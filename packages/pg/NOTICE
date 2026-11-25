@@ -17,6 +17,9 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
   rle.ts        from src/libbluray/decoders/rle.c (rle_crop_object)
   textst.ts     from src/libbluray/decoders/textst.h
   textst-decoder.ts from src/libbluray/decoders/textst_decode.c, graphics_processor.c (TextST dialog segments)
+  textst-render.ts from src/libbluray/decoders/textst_render.c, textst_render.h
+  textst-renderer.ts from src/libbluray/decoders/graphics_controller.c (TextST paths: _render_textst, _render_textst_region, _find_region_style, _textst_style_select)
+  rle-encode.ts from src/libbluray/decoders/rle.c, rle.h (the encoder: rle_begin, rle_add_bite, rle_compress_chunk, rle_add_eol, rle_get)
 
 overlay-plane.ts and palette.ts are original implementations that follow the overlay
 command semantics of libbluray's decoders/overlay.h; they contain no libbluray code.
