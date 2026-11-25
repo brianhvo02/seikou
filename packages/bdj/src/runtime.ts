@@ -13,7 +13,7 @@
 import type { ByteSource } from '@seikou/bdmv/byte-source';
 import { BdjError } from './errors';
 import { enqueueBdjEvent, type Coalesce, type QueuedBdjEvent } from './input';
-import type { FreeType } from './fonts/freetype';
+import type { FreeType } from '@seikou/engine/fonts/freetype';
 import { DEFAULT_FONT_PATH, systemFontFiles } from './fonts/system-fonts';
 import type { BdjErrorCode } from './errors';
 import type { BdjHost, TraceEntry } from './host';

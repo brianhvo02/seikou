@@ -1,6 +1,6 @@
 /*
  * FreeType for Seikou's BD-J text: the calls libbluray's BD-J natives make (bdj/native/java_awt_BDFontMetrics.c,
- * java_awt_BDGraphics.c), with the same arguments and load flags, so that src/engine/bdj/fonts/freetype.ts can give
+ * java_awt_BDGraphics.c), with the same arguments and load flags, so that packages/engine/src/fonts/freetype.ts can give
  * the port of those natives FreeType's results unchanged.
  *
  *   loadFontN       FT_New_Face (here from memory, face index 0 unless asked), FT_Set_Char_Size(face, 0, size << 6,

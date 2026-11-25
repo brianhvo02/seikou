@@ -1,5 +1,5 @@
 /*
- * Original code for Seikou: FreeType (packages/bdj/wasm/freetype/freetype.wasm) for BD-J text. The calls are the ones
+ * Original code for Seikou: FreeType (packages/engine/wasm/freetype/freetype.wasm) for BD-J text. The calls are the ones
  * libbluray's BD-J text natives make (bdj/native/java_awt_BDFontMetrics.c, java_awt_BDGraphics.c), with their
  * arguments, load flags and shifts, made in shim.c; this wraps them for the port of those natives.
  *
@@ -28,7 +28,11 @@ interface FreeTypeWasm {
   free(ptr: number): void;
 }
 
-/** A face's size metrics in pixels, as loadFontN sets BDFontMetrics' fields (plus the line height). */
+/**
+ * A face's size metrics in pixels, as loadFontN sets BDFontMetrics' fields (plus the line height).
+ *
+ * @internal
+ */
 export interface FreeTypeMetrics {
   /** ascender >> 6 */
   ascent: number;
@@ -42,7 +46,11 @@ export interface FreeTypeMetrics {
   height: number;
 }
 
-/** One glyph as drawStringN draws it after FT_Load_Char(face, c, FT_LOAD_RENDER). */
+/**
+ * One glyph as drawStringN draws it after FT_Load_Char(face, c, FT_LOAD_RENDER).
+ *
+ * @internal
+ */
 export interface FreeTypeGlyph {
   /** metrics.horiAdvance >> 6 */
   advance: number;
@@ -63,6 +71,8 @@ export interface FreeTypeGlyph {
 /**
  * FreeType as the BD-J text natives use it, in the BD-J worker. A face is a number (a pointer into the WASM memory)
  * that stays valid until free().
+ *
+ * @internal
  */
 export interface FreeType {
   /** FT_New_Memory_Face; throws FreeTypeError when FreeType cannot open it. The bytes are copied. */
@@ -89,7 +99,11 @@ export interface FreeType {
   memoryStats(): { readonly wasmBytes: number; readonly faces: number };
 }
 
-/** A FreeType call that failed, with FreeType's error code (FT_Err_*; 0x40 is FT_Err_Out_Of_Memory). */
+/**
+ * A FreeType call that failed, with FreeType's error code (FT_Err_*; 0x40 is FT_Err_Out_Of_Memory).
+ *
+ * @internal
+ */
 export class FreeTypeError extends Error {
   constructor(
     readonly code: number,
@@ -100,7 +114,11 @@ export class FreeTypeError extends Error {
   }
 }
 
-/** Loads freetype.wasm from its bytes or a fetch of it and initialises the library (FT_Init_FreeType). */
+/**
+ * Loads freetype.wasm from its bytes or a fetch of it and initialises the library (FT_Init_FreeType).
+ *
+ * @internal
+ */
 export async function loadFreeType(source: Uint8Array | Promise<Response>): Promise<FreeType> {
   const wasm = await instantiateStandaloneWasm<FreeTypeWasm>(
     source instanceof Uint8Array ? (source as Uint8Array<ArrayBuffer>) : source,

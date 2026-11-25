@@ -52,17 +52,6 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
                           (getXletProperty: dvb.org.id, dvb.app.id), bdj/bdj.c (_bdj_init's disc ID) and
                           bluray.c (bdj_disc_id from bdid_get); bdjo_get's backup BDJO
 
-FreeType (https://freetype.org), FreeType License (FTL)
-  Portions of this software are copyright © 2023 The FreeType Project
-  (www.freetype.org). All rights reserved.
-  freetype.wasm (wasm/freetype/), which src/fonts/freetype.ts loads for
-  BD-J text, is built from FreeType 2.13.2 as Ubuntu 24.04 ships it, used
-  under the FreeType License (FreeType is dual FTL / GPLv2). The licence text
-  is wasm/freetype/FTL.TXT; wasm/freetype/NOTICE has the exact source
-  and build. src/fonts/freetype.ts and wasm/freetype/shim.c are original
-  code that makes the FreeType calls of libbluray's
-  src/libbluray/bdj/native/java_awt_BDFontMetrics.c and java_awt_BDGraphics.c.
-
 DoppioJVM (https://github.com/plasma-umass/doppio), MIT
   Commit 41f41fbae16f23d2791471e150eeb50ad1247eb8 (cloned into .cache/doppio).
   Derived functions:

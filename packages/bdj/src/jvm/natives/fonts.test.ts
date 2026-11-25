@@ -11,7 +11,7 @@ import { fixtureDiscFiles } from '../../../../../tests/helpers/fixture-disc';
 import { syntheticSource } from '../../../../../tests/helpers/synthetic-disc';
 import { testBdjFonts } from '../../../../../tests/helpers/bdj-fonts';
 import type { BdjHost } from '../../host';
-import type { FreeType } from '../../fonts/freetype';
+import type { FreeType } from '@seikou/engine/fonts/freetype';
 import { DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE, JRE_FONT_FILES, systemFontFiles } from '../../fonts/system-fonts';
 import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';

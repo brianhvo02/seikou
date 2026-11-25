@@ -154,7 +154,7 @@ Documentation the design follows, beyond the upstream code above.
 LGPL-3.0-or-later for everything that doesn't carry its own licence (see [LICENSE](LICENSE), and [COPYING](COPYING) for the GNU GPL it supplements). Files ported from libbluray, libudfread and FFmpeg stay LGPL-2.1-or-later, as their upstreams released them, and the libass ports are `LGPL-2.1-or-later AND ISC`; their headers say so. Files marked LGPL-2.1-or-later are under the LGPL 2.1 ([LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt)) or, at your option, any later version, which lets the whole be distributed under version 3. Other third-party files keep their own licences (see Built on and the NOTICE files). Exceptions by directory:
 
 - `packages/bdj-classlib/`: GPLv2 with the Classpath Exception, with the Apache, SAX and ICU notices its [NOTICE](packages/bdj-classlib/NOTICE) lists.
-- `packages/bdj/wasm/freetype/`: the FreeType License.
+- `packages/engine/wasm/freetype/`: the FreeType License.
 - `src/ui/anime4k/` and `fixtures/shaders/anime4k/`: MIT (Anime4K).
 - `packages/ass/src/default-font.ttf` and `fixtures/ass/fonts/`: the DejaVu licence.
 - `fixtures/bdj-fonts/` and `fixtures/synthetic/disc-bdj-menu/` (Source Sans 3): SIL Open Font License 1.1.

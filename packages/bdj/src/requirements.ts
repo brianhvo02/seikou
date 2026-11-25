@@ -19,7 +19,7 @@ export const BDJ_REQUIREMENTS = {
   atomicsWait: 'Atomics.wait in workers',
   /** The engine worker starts the BD-J worker. */
   nestedWorkers: 'workers started from workers',
-  /** FreeType (packages/bdj/wasm/freetype). */
+  /** FreeType (packages/engine/wasm/freetype). */
   webAssembly: 'WebAssembly',
   /** The engine worker draws the BD-J plane through an OffscreenCanvas. */
   offscreenCanvas: 'OffscreenCanvas',

@@ -224,7 +224,7 @@ Install both packages beside the engine's:
 npm install --install-links file:../seikou/packages/bdj file:../seikou/packages/bdj-classlib
 ```
 
-`@seikou/bdj` holds the JVM, the BD-J runtime, the provider, the BD-J worker and `freetype.wasm`, the FreeType build BD-J draws its text with. `@seikou/bdj-classlib` holds the Java class library (`rt-bdj.jar`, `libbluray-j2se.jar`, `libbluray-awt-j2se.jar`) and its TypeScript intrinsics. The BD-J worker's entry inside `@seikou/bdj` imports the intrinsics, FreeType and the fallback font itself, so the host only loads the jars, whose URLs `CLASS_LIBRARY_URLS` gives. The two packages are under different licences (section 7): `@seikou/bdj-classlib` is GPLv2 with the Classpath Exception, with libbluray's jars under LGPL-2.1-or-later and a few classes under Apache-2.0, ICU's licence and SAX's public-domain notice.
+`@seikou/bdj` holds the JVM, the BD-J runtime, the provider, and the BD-J worker. `@seikou/bdj-classlib` holds the Java class library (`rt-bdj.jar`, `libbluray-j2se.jar`, `libbluray-awt-j2se.jar`) and its TypeScript intrinsics. The BD-J worker's entry inside `@seikou/bdj` imports the intrinsics, FreeType (which `@seikou/engine` carries, as `freetype.wasm`) and the fallback font itself, so the host only loads the jars, whose URLs `CLASS_LIBRARY_URLS` gives. The two packages are under different licences (section 7): `@seikou/bdj-classlib` is GPLv2 with the Classpath Exception, with libbluray's jars under LGPL-2.1-or-later and a few classes under Apache-2.0, ICU's licence and SAX's public-domain notice.
 
 Then write an engine worker entry like Seikou's `src/engine-worker.ts`. It calls `startEngineWorker` from `@seikou/engine/worker-main` with the package's assets and the provider:
 
@@ -292,7 +292,7 @@ Each piece carries its own licence. The files named here are the record; this se
 | DejaVu Sans (`packages/ass/src/default-font.ttf`) | The DejaVu fonts licence | `packages/ass/src/LICENSE-DejaVu.txt` |
 | `audio.wasm` (FFmpeg's AC-3, E-AC-3 and DTS decoders with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/audio/NOTICE` |
 | `video.wasm` (FFmpeg's MPEG-1, MPEG-2 and VC-1 decoders and parsers with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/video/NOTICE` |
-| `freetype.wasm` (FreeType 2.13.2 with `shim.c`) | FreeType: the FreeType License (FTL); `shim.c`: LGPL-2.1-or-later | `packages/bdj/wasm/freetype/NOTICE` and `packages/bdj/wasm/freetype/FTL.TXT` |
+| `freetype.wasm` (FreeType 2.13.2 with `shim.c`) | FreeType: the FreeType License (FTL); `shim.c`: LGPL-2.1-or-later | `packages/engine/wasm/freetype/NOTICE` and `packages/engine/wasm/freetype/FTL.TXT` |
 | `@seikou/bdj-classlib` as a whole | `GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD` (its `package.json`) | `packages/bdj-classlib/README.md` and the files below |
 | `packages/bdj-classlib/rt-bdj.jar` (OpenJDK 8 classes) | GPLv2 with the Classpath Exception | `packages/bdj-classlib/LICENSE`, `ASSEMBLY_EXCEPTION` and `NOTICE` |
 | The Apache Xerces classes in `rt-bdj.jar` (`com/sun/org/apache/xerces/internal/**`, `com/sun/xml/internal/stream/Entity*`) | Apache-2.0 | `packages/bdj-classlib/THIRD_PARTY_APACHE` |

@@ -83,6 +83,17 @@ FFmpeg decoders (wasm/video/), LGPL-2.1-or-later
   wasm/video/shim.c. See wasm/video/NOTICE for the exact source and build. decode/wasm-video.ts, which loads it, is
   original code.
 
+FreeType (https://freetype.org), FreeType License (FTL)
+  Portions of this software are copyright © 2023 The FreeType Project
+  (www.freetype.org). All rights reserved.
+  freetype.wasm (wasm/freetype/), which src/fonts/freetype.ts loads for
+  text (BD-J menus and TextST subtitles), is built from FreeType 2.13.2 as Ubuntu 24.04 ships it, used
+  under the FreeType License (FreeType is dual FTL / GPLv2). The licence text
+  is wasm/freetype/FTL.TXT; wasm/freetype/NOTICE has the exact source
+  and build. src/fonts/freetype.ts and wasm/freetype/shim.c are original
+  code that makes the FreeType calls of libbluray's
+  src/libbluray/bdj/native/java_awt_BDFontMetrics.c and java_awt_BDGraphics.c.
+
 wasm/video/bench/vc1-1080i.vc1 is third-party material, not Seikou's own code and not derived from the projects above.
   "Stumpy Lake forest in HD" by Microdac, 2008
   https://archive.org/details/MicrodacStumpyLakeforestinHD
