@@ -117,9 +117,9 @@ without it the disc's captions have no border over the picture. The owner chose 
 - **My call:** the stroke radius is 1, 2 and 3 pixels for thin, medium and thick (`BD_TEXTST_FONT_OUTLINE_*`), measured
   at the font's pixel size. The owner judges it by eye on `TEXTST_DISC_A`. The text box and line layout are unchanged
   (libbluray's advances, with no extra room for the border).
-- The renderer takes `outline: boolean` (on in the player). Every comparison with libbluray runs with it off, so the
-  rest of the port stays pixel-exact; the outline has its own unit test against our own committed bitmaps of the
-  synthetic disc's outlined dialogs, rebuilt by a script and never edited by hand.
+- It is one of the additions the renderer's `additions` switch turns on (§4b): every comparison with libbluray runs with
+  it off, so the rest of the port stays pixel-exact, and the outline is checked against the additions' own committed
+  hashes of the synthetic disc's outlined dialogs.
 - Inline font-style changes switch the outline on and off and change its colour and thickness as they do the style.
 
 ### 4b. The other gaps libbluray leaves (additions to the port)
