@@ -492,11 +492,13 @@ describe('PgStreamControl TextST', () => {
     expect(t.pg.plane.hash()).not.toBe(EMPTY);
     t.pg.tick(9_999_000);
     expect(t.pg.plane.hash()).toBe(EMPTY);
-    // the second item restarts the timer from the dialog after the last one visited: dialog 1 does not come back
+    // the second item opens its clip as libbluray does (GC_CTRL_PG_RESET, then the timer from the clip's time): the
+    // dialogs start again from the first, so dialog 1 shows again at 1 s of its clip time
     t.pg.tick(11_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hash()).not.toBe(EMPTY);
     for (let us = 12_000_000; us < 20_000_000; us += 500_000) t.pg.tick(us);
-    expect(t.pg.textSt?.shown).toBe(1); // hashing the plane at every step is slow: nothing more was shown
+    // hashing the plane at every step is slow: count instead (dialog 1 twice, then the forced one at 13.5 s)
+    expect(t.pg.textSt?.shown).toBe(3);
     expect(t.pg.plane.hash()).toBe(EMPTY);
     t.pg.tick(20_000_000); // 10 s of the second item's clip time, inside its IN–OUT
     expect(t.pg.plane.hash()).not.toBe(EMPTY);

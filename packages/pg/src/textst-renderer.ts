@@ -251,16 +251,13 @@ export class TextStRenderer {
     return { wakeupPts: null };
   }
 
-  /**
-   * GC_CTRL_PG_RESET (_reset_pg): closes the overlay if open and starts again from the first dialog. With
-   * `keepNext` (an addition, for a play item change in the engine) the overlay closes but the next dialog stays.
-   */
-  reset(keepNext = false): void {
+  /** GC_CTRL_PG_RESET (_reset_pg): closes the overlay if open and starts again from the first dialog. */
+  reset(): void {
     if (this.pgOpen) {
       this.emit('close', -1);
       this.pgOpen = false;
     }
-    if (!keepNext) this.nextDialogIdx = 0;
+    this.nextDialogIdx = 0;
     this.kept = null;
   }
 

@@ -188,10 +188,11 @@ export class TextStControl {
     const pos = this.host.locate(clockUs);
     if (!pos) return;
     if (this.lastIndex !== null && pos.index !== this.lastIndex && !this.catchUp) {
-      // a play item change restarts the timer (_init_textst_timer) without going back to the first dialog; what the
-      // last item left on the plane goes, since its clears are in that item's clip time
+      // a play item change opens its clip: _init_pg_stream's GC_CTRL_PG_RESET (the plane closes and the dialogs start
+      // again from the first, as in libbluray), then _init_textst_timer from the new clip's time; the queued operations
+      // of the last item go, since their times are in that item's clip time
       this.queue = [];
-      renderer.reset(true);
+      renderer.reset();
       this.drain(pos.clip90);
     }
     this.lastIndex = pos.index;
