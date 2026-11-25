@@ -2133,7 +2133,7 @@ describe('Player TextST subtitles', () => {
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
     await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
     await untilPlaying(h);
-    expect(subtitleEvents(h).at(-1)!.pg.map((t) => t.index)).toEqual([1, 3, 4, 5, 6]);
+    expect(subtitleEvents(h).at(-1)!.pg.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6]);
     await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
     await playUntil(h, 1_300_000);
     expect(h.pgDraws.at(-1)!.hash()).not.toBe(EMPTY);
@@ -2143,6 +2143,26 @@ describe('Player TextST subtitles', () => {
     expect(t!.shown).toBeGreaterThanOrEqual(1);
     await playUntil(h, 3_100_000);
     expect(h.pgDraws.at(-1)!.hash()).toBe(EMPTY);
+  });
+
+  it('draws PG stream 2 from its sub-path clip as stream 1 draws from the main clip', async () => {
+    const planeAt = async (stream: number): Promise<{ hash: string; sub: unknown }> => {
+      const h = await harness(undefined, { noOpen: true });
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream } });
+      await playUntil(h, 1_300_000);
+      const hash = h.pgDraws.at(-1)!.hash();
+      await playUntil(h, 1_900_000); // telemetry goes out every half second
+      return { hash, sub: lastTelemetry(h)!.pgSubPath };
+    };
+    const main = await planeAt(1);
+    const sub = await planeAt(2);
+    expect(main.hash).not.toBe(EMPTY);
+    expect(sub.hash).toBe(main.hash);
+    expect(main.sub).toBeNull();
+    expect(sub.sub).toBe('ready');
   });
 
   it('lists the user styles of the stream that has them and draws with the one picked', async () => {

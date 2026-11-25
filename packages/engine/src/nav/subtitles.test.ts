@@ -11,6 +11,7 @@ import type { UoOp } from '../hdmv/uo-mask';
 import { PSR, RegisterFile } from '../hdmv/registers';
 import { OverlayPlane } from '@seikou/pg';
 import { PgStreamControl, type TextStHost } from './subtitles';
+import { SubPathTooLargeError } from './subpath-pg';
 
 const PG_CODING = 0x90;
 const EMPTY = new OverlayPlane(1920, 1080).hash();
@@ -580,5 +581,188 @@ describe('PgStreamControl TextST', () => {
     t.pg.seek();
     t.pg.tick(1_000_000);
     expect(t.pg.plane.hash()).toBe(own);
+  });
+});
+
+// ---- Sub-path PG -------------------------------------------------------------------------------------------------
+
+/** A play item with PG stream 1 on the main path and stream 2, the same PID, on sub-path 2 (clip 00010). */
+function subPgItem(): PlayItem {
+  const mpls = parseMpls(buildMpls({
+    playItems: [{
+      clipId: '00001', inTime: CLIP_START / 2, outTime: CLIP_START / 2 + 45_000 * 60,
+      video: [{ pid: 0x1011, codingType: 0x1b }],
+      pg: [
+        { pid: 0x1200, codingType: PG_CODING, lang: 'eng' },
+        { pid: 0x1200, codingType: PG_CODING, lang: 'eng', streamType: 2, subPathId: 2, subClipId: 0 },
+        { pid: 0x1800, codingType: TEXT_CODING, lang: 'eng', streamType: 2, subPathId: 0, subClipId: 0, charCode: 1 },
+      ],
+    }],
+  }));
+  return mpls.playItems[0]!;
+}
+
+/** The display sets of both PG streams, in seconds of playlist time: a line at 1–3 s, another at 4–6 s, one at 10–20 s. */
+const PG_LINES: Array<[number, Uint8Array[]]> = [
+  [1, subtitleSegments({ x: 100 })], [3, clearSegments(1)],
+  [4, subtitleSegments({ x: 300, compositionNumber: 2 })], [6, clearSegments(3)],
+  [10, subtitleSegments({ x: 500, compositionNumber: 4 })], [20, clearSegments(5)],
+];
+
+/** The sub-path clip of PG_LINES: the same segments at the same times of the main clip's STC. */
+function subPgClip(): Uint8Array {
+  return muxM2ts(PG_LINES.flatMap(([s, segs]) => segs.map((payload) => ({ pid: 0x1200, streamId: 0xbd, pts: at(s), payload })))).bytes;
+}
+
+interface SubPgOptions {
+  /** How the read of 00010 ends: the default reads it all. */
+  read?: 'ok' | 'too-large' | 'fail' | 'gate';
+}
+
+function subPgSetup(opts: SubPgOptions = {}) {
+  const regs = new RegisterFile();
+  const reads: string[] = [];
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const host: TextStHost = {
+    additions: true,
+    subPathClip: (subPath, subClip) => (subClip === 0 ? (['00011', '00012', '00010'][subPath] ?? null) : null),
+    async readSubPathClip(clipId, signal, onChunk) {
+      reads.push(clipId);
+      if (clipId === '00011') { onChunk(textStClip(DIALOGS)); return; }
+      if (opts.read === 'too-large') throw new SubPathTooLargeError('00010');
+      const bytes = subPgClip();
+      const half = Math.floor(bytes.length / 2 / 192) * 192;
+      onChunk(bytes.subarray(0, 1000));
+      onChunk(bytes.subarray(1000, half));
+      if (opts.read === 'fail') throw new Error('read failed');
+      if (opts.read === 'gate') await gate;
+      signal.throwIfAborted();
+      onChunk(bytes.subarray(half));
+    },
+    clipFontFiles: async () => ['00000'],
+    readAuxFont: async () => new Uint8Array([1, 2, 3]),
+    textStGlyphs: async () => fakeGlyphs(),
+    locate: (playlistUs) => ({ index: 0, clip90: CLIP_START + playlistUs * 0.09, in90: CLIP_START, out90: CLIP_START + 60 * 90_000 }),
+  };
+  const pg = new PgStreamControl({ regs, isMasked: () => false, pidChanged: () => {}, textSt: host });
+  return { regs, pg, reads, release: () => release() };
+}
+
+/** Times (seconds of playlist time) the hashes are compared at: hashing the whole plane is slow, so not every tick. */
+const HASH_AT = new Set([0.5, 1, 3, 4, 6, 15, 20]);
+
+/** Ticks every 100 ms from 0 to 21 s, recording the plane's hash at the times of HASH_AT. */
+function planeHashes(pg: PgStreamControl, feedMain: boolean): string[] {
+  const hashes: string[] = [];
+  const fed = new Set<number>();
+  for (let k = 0; k <= 210; k++) {
+    const t = k * 100_000;
+    if (feedMain) {
+      // the pipeline delivers main-path units about a second ahead
+      for (const [s, segs] of PG_LINES) if (!fed.has(s) && s * 1e6 <= t + 1_000_000) { fed.add(s); push(pg, segs, s * 1e6); }
+    }
+    pg.tick(t);
+    if (HASH_AT.has(k / 10)) hashes.push(pg.plane.hash());
+  }
+  return hashes;
+}
+
+describe('PgStreamControl sub-path PG', () => {
+  it('stream 2 on a sub-path shows the same planes as stream 1 in the mux at the same times', async () => {
+    const main = subPgSetup();
+    main.regs.psrWrite(PSR.PG_STREAM, 0x80000001);
+    main.pg.playItemStarted(subPgItem(), false, 0);
+    const expected = planeHashes(main.pg, true);
+
+    const sub = subPgSetup();
+    sub.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    sub.pg.playItemStarted(subPgItem(), false, 0);
+    expect(sub.pg.pid).toBeNull();
+    expect(sub.pg.subPathPg).toBe('reading');
+    await settle();
+    expect(sub.reads).toEqual(['00010']);
+    expect(sub.pg.subPathPg).toBe('ready');
+    expect(planeHashes(sub.pg, false)).toEqual(expected);
+    expect(new Set(expected).size).toBeGreaterThan(2);
+  }, 20_000);
+
+  it('tracks() lists the sub-path PG stream', () => {
+    const t = subPgSetup();
+    t.pg.playItemStarted(subPgItem(), false);
+    expect(t.pg.tracks()).toEqual([{ index: 1, language: 'eng' }, { index: 2, language: 'eng' }, { index: 3, language: 'eng' }]);
+  });
+
+  it('a clip past the limit draws nothing and says so', async () => {
+    const t = subPgSetup({ read: 'too-large' });
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    expect(t.pg.subPathPg).toBe('too-large');
+    for (let us = 0; us < 4_000_000; us += 250_000) t.pg.tick(us);
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+  });
+
+  it('a failed read draws nothing, even what it read', async () => {
+    const t = subPgSetup({ read: 'fail' });
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    expect(t.pg.subPathPg).toBe('failed');
+    t.pg.tick(1_500_000);
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+  });
+
+  it('a seek feeds from the epoch start before the clock', async () => {
+    const t = subPgSetup();
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    t.pg.tick(1_000_000);
+    t.pg.seek();
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+    // 15 s lies in the epoch that started at 10 s
+    t.pg.tick(15_000_000);
+    expect(t.pg.plane.rgba({ x: 500, y: 900, w: 1, h: 1 })[3]).toBe(255);
+    t.pg.tick(20_000_000);
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+  });
+
+  it('display sets not read yet show once read, if still due', async () => {
+    const t = subPgSetup({ read: 'gate' });
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    expect(t.pg.subPathPg).toBe('reading');
+    t.pg.tick(1_000_000); // the first half is in: the line at 1 s
+    expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(255);
+    t.pg.tick(10_500_000); // the line at 10 s is in the half not read yet
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+    t.release();
+    await settle();
+    expect(t.pg.subPathPg).toBe('ready');
+    t.pg.tick(10_600_000);
+    expect(t.pg.plane.rgba({ x: 500, y: 900, w: 1, h: 1 })[3]).toBe(255);
+  });
+
+  it('switching to TextST and back resets the plane each time', async () => {
+    const t = subPgSetup();
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    t.pg.tick(1_000_000);
+    expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(255);
+    expect(t.pg.select({ pg: 3 })).toBe(true);
+    expect(t.pg.subPathPg).toBeNull();
+    await settle();
+    t.pg.tick(1_100_000); // TextST's first dialog, alone on the plane
+    expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(0);
+    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    t.pg.tick(4_000_000); // PG's second line would start here: nothing of PG draws
+    expect(t.pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(0);
+    expect(t.pg.select({ pg: 2 })).toBe(true);
+    expect(t.reads).toEqual(['00010', '00011']); // the index is kept
+    t.pg.tick(4_100_000);
+    expect(t.pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(255);
   });
 });

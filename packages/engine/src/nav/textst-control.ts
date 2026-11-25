@@ -10,7 +10,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import { PesAssembler } from '@seikou/bdmv/demux/pes-assembler';
+import { PesAssembler, type PesPacket } from '@seikou/bdmv/demux/pes-assembler';
 import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
 import type { OverlayOp } from '@seikou/pg';
 import type { TextStDialog, TextStDialogStyle, TextStUserStyle } from '@seikou/pg/textst';
@@ -72,17 +72,22 @@ export interface TextStTelemetry {
   readonly userStyle: number | null;
 }
 
-/** The PES payloads of PID 0x1800 in a clip read in chunks of any size (source packets may straddle them). */
-class TextStDemux {
+/**
+ * The PES packets of one PID in a clip read in chunks of any size (source packets may straddle them): TextST's 0x1800,
+ * or a sub-path PG stream's PID.
+ * @internal
+ */
+export class SubPathDemux {
   private carry = new Uint8Array(0);
   private readonly pes: PesAssembler;
 
-  constructor(onSegment: (payload: Uint8Array) => void) {
+  constructor(private readonly pid: number, onPes: (pes: PesPacket) => void) {
     this.pes = new PesAssembler((p) => {
-      if (p.pid === TEXTST_PID) onSegment(p.payload);
+      if (p.pid === pid) onPes(p);
     });
   }
 
+  /** Demuxes the next chunk of the clip; a source packet cut at its end waits for the next chunk. */
   push(chunk: Uint8Array): void {
     let bytes = chunk;
     if (this.carry.length) {
@@ -93,11 +98,12 @@ class TextStDemux {
     let o = 0;
     for (; o + SOURCE_PACKET <= bytes.length; o += SOURCE_PACKET) {
       const packet = parseSourcePacket(bytes, o);
-      if (packet && packet.pid === TEXTST_PID) this.pes.push(packet);
+      if (packet && packet.pid === this.pid) this.pes.push(packet);
     }
     this.carry = bytes.slice(o);
   }
 
+  /** The clip ended: hands over the last PES. */
   flush(): void {
     this.pes.flush();
   }
@@ -291,7 +297,7 @@ export class TextStControl {
     let glyphs: TextStGlyphs | null = null;
     let fonts = 0;
     try {
-      const demux = new TextStDemux((segment) => decoder.push(segment));
+      const demux = new SubPathDemux(TEXTST_PID, (p) => decoder.push(p.payload));
       await this.host.readSubPathClip(clipId, signal, (bytes) => demux.push(bytes));
       demux.flush();
       const fontFiles = await this.host.clipFontFiles(clipId, signal);

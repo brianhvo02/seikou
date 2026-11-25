@@ -220,6 +220,12 @@ export interface Telemetry {
     readonly clip: string; readonly dialogs: number; readonly fonts: number; readonly shown: number; readonly errors: number;
     readonly userStyles: number; readonly userStyle: number | null;
   } | null;
+  /**
+   * The read of the PG stream on a sub-path PSR2 selects (an addition: libbluray shows none): reading in the background,
+   * read whole, refused as larger than the memory profile's sub-path preload limit, or failed (the last two draw
+   * nothing); null when PSR2 selects no such stream.
+   */
+  readonly pgSubPath: 'reading' | 'ready' | 'too-large' | 'failed' | null;
   /** A text subtitle cue is on screen. */
   readonly textCue: boolean;
   /** Index (name order) of the subtitle set's file showing now, or null. */

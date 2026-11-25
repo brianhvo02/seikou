@@ -73,6 +73,7 @@ import type { UoOp } from './hdmv/uo-mask';
 import { Navigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
 import { PgStreamControl, type TextStHost } from './nav/subtitles';
+import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
@@ -2754,7 +2755,7 @@ export class Player {
     if (!source || !source.exists(path)) throw new DiscError('missing-file', `Missing sub-path clip ${path}`, [path]);
     if (source.size(path) > this.memory.igPreloadLimitBytes) {
       // desktop keeps libbluray's behaviour and message (PRELOAD_SIZE_LIMIT)
-      throw new DiscError('unreadable-stream', this.memoryName === 'constrained' ? constrainedMessage : `Sub-path clip ${path} is too large to preload`, [path]);
+      throw new SubPathTooLargeError(path, this.memoryName === 'constrained' ? constrainedMessage : undefined);
     }
     return { source, path };
   }
@@ -5129,6 +5130,7 @@ export class Player {
         pg: this.pg?.shown ?? this.encodeSubs?.pgs?.control.shown ?? null,
         pgErrors: this.pg?.errors ?? this.encodeSubs?.pgs?.control.errors ?? 0,
         textst: this.pg?.textSt ?? null,
+        pgSubPath: this.pg?.subPathPg ?? null,
         textCue: this.textCueVisible(),
         textFile: this.textOn ? this.textTrack?.renderer.fileAt(this.clock.nowUs())?.file ?? null : null,
         ass: this.assStats(),
