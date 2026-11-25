@@ -22,19 +22,16 @@ time as libbluray draws it, and be tested against it the same way PG and menus a
 
 ## Non-goals
 
-- **Sub-path PG** (PG, 0x90, with stream type 2 on an out-of-mux sub-path). libbluray does not decode it either
-  (`_init_pg_stream` keeps a PID only for the main path), and no disc we know of carries it. It stays unlisted and
-  undrawn; `docs/known-issues.md` says so, citing libbluray, and the roadmap line drops it.
-- What libbluray leaves unimplemented stays so (each logs once), except the outline (below): palette updates in a
-  dialog, text flows other than left-to-right, character codes other than UTF-8, `continous_present_flag`, and user styles
-  (`GC_CTRL_STYLE_SELECT`: no UI picks one).
+- Text flows other than left-to-right (right-to-left, and top-to-bottom for vertical Japanese and Chinese). libbluray
+  draws nothing for them and Seikou keeps that, logged once: doing them properly needs text shaping (HarfBuzz) beside
+  FreeType. The owner left them out (2026-11-24) until a disc uses them; `docs/known-issues.md` says so.
 - TextST in Picture in Picture's text track (`textCue`), in the encoder, or from NAS subtitle uploads.
 
 ## Anti-goals
 
 - Drawing TextST with the browser's text APIs. That was the other approach, and it was turned down because its pixels
   differ by browser and can't be compared with libbluray.
-- Any difference from libbluray's TextST pixels other than the outline, which the owner chose to add.
+- Any difference from libbluray's TextST pixels other than the additions in §4b, which the owner chose to fill.
 - Any change to how PG looks or times. PG goldens and E2E must pass unchanged.
 
 ## Constraints
@@ -125,6 +122,43 @@ without it the disc's captions have no border over the picture. The owner chose 
   synthetic disc's outlined dialogs, rebuilt by a script and never edited by hand.
 - Inline font-style changes switch the outline on and off and change its colour and thickness as they do the style.
 
+### 4b. The other gaps libbluray leaves (additions to the port)
+
+The owner chose (2026-11-24) to fill every TextST gap libbluray leaves except text direction, and to add sub-path PG
+(§5a). None of these can be compared with libbluray, the BD-ROM specification is not public, and `TEXTST_DISC_A` uses
+none of them (no forced, continuous or palette-update dialogs, one region each, UTF-8), so each is built from libbluray's
+decoded fields and their evident meaning, marked as an addition in the code, and pinned by its own cases on the
+synthetic disc. The renderer and `TextStRenderer` take `additions: boolean` (on in the player); every comparison with
+libbluray runs with it off, which also turns off the outline of §4a, so the port stays pixel-exact.
+
+- **Italic.** `_draw_string` obliques the slot after `FT_LOAD_RENDER`, which leaves the bitmap upright. With additions on,
+  the drawing pass loads the outline (`FT_LOAD_DEFAULT`), emboldens and obliques it there, as the measuring pass does,
+  then renders it (`FT_Render_Glyph`, a new shim call), so italic text slants and its advance matches the measurement.
+- **Character codes.** The STN entry's `char_code` (`bd_char_code_e`: 1 UTF-8, 2 UTF-16BE, 3 Shift-JIS, 4 EUC-KR,
+  5 GB18030, 6 GB2312, 7 Big5) decodes each string with the worker's `TextDecoder` (`utf-8`, `utf-16be`, `shift_jis`,
+  `euc-kr`, `gb18030`, `gbk`, `big5`) into code points for FreeType; UTF-8 stays on libbluray's own decoder so its
+  output is unchanged. A string a decoder rejects draws nothing and counts as an error.
+- **`continous_present_flag`.** A region with the flag continues the same region of the dialog before it when that
+  dialog ends exactly where this one starts: the end-of-dialog clear of that region is not emitted, and the new dialog
+  draws over it in the same flush, so a caption that carries on does not blink. Without an exact join it is drawn as
+  any dialog.
+- **Palette updates.** A dialog with `palette_update_flag` is drawn with the dialog style's palette, overridden by the
+  entries its update lists (**my call:** entries it doesn't list keep the style's values, where libbluray's decoder zeroes
+  them; zeroing would make every unlisted colour transparent, which can't be meant for a fade of one colour). The update
+  holds for that dialog only. Today libbluray skips such a dialog entirely.
+- **`forced_on_flag`**, as in §5: drawn with subtitles off.
+- **Viewer styles.** When the dialog style has user styles, the player's Subtitles menu gets a "Text style" group:
+  "As the disc sets it" and one item per user style, labelled from its deltas ("Larger text", "Smaller text", "Higher",
+  "Lower", combined, or "Style n" when no delta says more). The pick is the `selectTextStStyle` command (index or null;
+  `GC_CTRL_STYLE_SELECT`), applied from the next dialog drawn and kept for the open disc. A chosen user style adds its
+  deltas to the region style (region and text box position, text box size, font size, line space), clamped to the
+  1920×1080 plane, before rendering. Telemetry's `textst` gains `userStyles` and `userStyle`.
+- The synthetic disc's TextST clips carry a case for each: an italic line, a Shift-JIS stream and a UTF-16BE stream
+  (as a third and fourth TextST stream), two continuous dialogs, a palette-update fade over three dialogs, a forced
+  dialog, and two user styles (larger, higher). `scripts/make-textst-goldens.ts` renders them with additions on into
+  committed bitmap hashes (`tests/textst/golden/additions.json`), which `textst-additions.test.ts` checks; it is rerun
+  only after a deliberate change, never hand-edited.
+
 ### 5. Engine: selecting and presenting TextST (`nav/subtitles.ts`)
 
 `PgStreamControl` gains TextST beside PG, ported from `bluray.c`:
@@ -132,7 +166,7 @@ without it the disc's captions have no border over the picture. The owner chose 
 - `_find_pg_stream` returns the PID, the sub-path and sub-clip for a stream type 2 entry and its `char_code` for 0x92.
   `_init_pg_stream` keeps a main-path PID only for a main-path entry, so for a 0x92 entry no main-path PID is demuxed
   (`pid` is null) and `_preload_textst_subpath` runs.
-  A stream type 2 entry that is PG (0x90) stays undrawn, as in libbluray.
+  A stream type 2 entry that is PG (0x90) is sub-path PG (§5a).
 - `_preload_textst_subpath`: PID must be 0x1800; the sub-clip's whole `.m2ts` is read through a new
   `PgStreamControlDeps.preloadSubPathClip(clipId, signal)` (like the navigator's `preloadSubPathIg`, which it should
   share code with), demuxed for PID 0x1800 and decoded; then the CLPI's fonts are read from `BDMV/AUXDATA/` and added to
@@ -158,9 +192,27 @@ without it the disc's captions have no border over the picture. The owner chose 
   when any of its regions has `forced_on_flag`, as forced PG objects are. Turning subtitles off clears TextST from the plane.
 - A seek resets TextST like PG (`GC_CTRL_PG_RESET`): the plane clears and `next_dialog_idx` is found again from the
   clock. The preloaded dialogs and fonts are kept until the playlist closes or another TextST clip is selected.
-- `tracks()` lists 0x92 entries with their language (a sub-path PG entry stays out). The Subtitles menu shows them like
+- `tracks()` lists 0x92 and sub-path PG entries with their language. The Subtitles menu shows them like
   PG tracks; nothing marks them as text.
 - `Telemetry` gains, under the existing subtitles telemetry, `textst: { clip, dialogs, fonts, shown, errors } | null`.
+
+### 5a. Sub-path PG (an addition to the port)
+
+PG (0x90) on a sub-path (stream type 2, normally a type-5 out-of-mux synchronous sub-path) is decoded by the same
+`PgSegmentDecoder` and `PgRenderer` as main-path PG; libbluray keeps no PID for it and shows nothing.
+
+- **My call: read whole, keep compressed.** When PSR2 selects one, the sub-clip is read in the background in 2 MB
+  chunks (through the same `preloadSubPathClip` dependency, cancelled by a newer pick), demuxed for the entry's PID,
+  and its PES units kept as they are on the disc (RLE, not decoded bitmaps), indexed by PTS. Presentation feeds the
+  decoder from that index as the clock advances, a few seconds ahead, exactly as main-path units arrive from the
+  pipeline today, and from the start of the epoch before the clock after a seek. Memory is the stream's own bytes. The
+  read is capped by the memory profile's sub-path preload limit (as IG's: 64 MB constrained); past it, or when the read
+  fails, nothing is drawn and telemetry says why. Display sets whose PTS the read hasn't reached yet are shown once it
+  does, if still due.
+- PTS compare with the current play item's clip time as for TextST, and the display flag and forced objects work as
+  for main-path PG.
+- The synthetic disc gets one sub-path PG stream on a type-5 sub-path, whose images match the main-path PG stream's,
+  so the test checks the two give the same plane hashes at the same times.
 
 ### 6. Fixtures and tests
 
@@ -191,14 +243,15 @@ without it the disc's captions have no border over the picture. The owner chose 
   the three TextST clips, copied read-only from the NAS (well under 2 MB). The main clip is not copied.
 - **E2E** (`tests/e2e/textst.spec.ts`, every project): open `disc-textst`, pick each TextST track from the Subtitles
   menu, and check the PG plane shows a dialog at its time (telemetry `textst.shown` and a plane hash) and clears at its
-  end; subtitles off hides it; a seek into the long dialog shows it.
+  end; subtitles off hides it but not the forced dialog; a seek into the long dialog shows it; a Text style pick changes
+  the plane; the sub-path PG track matches the main-path one.
 - Unit tests for the CLPI font info, the decoder (segment fields, both regions, inline codes), the renderer against the
   goldens, and `PgStreamControl` (selection, mid-playlist pick, display flag and forced, seek, reset at playlist close).
 
 ### 7. Documentation
 
 `CLAUDE.md` (Subtitles paragraph; FreeType's new place; the fixture; vm-trace's new golden), `docs/known-issues.md`
-(TextST moves to resolved with the libbluray limits kept; sub-path PG as above), `docs/roadmap.md`,
+(TextST and sub-path PG move to resolved, with what goes beyond libbluray named; text direction stays open), `docs/roadmap.md`,
 `docs/playing-discs.md` where it lists subtitle kinds, and `packages/pg/README.md`.
 
 ## Checks by hand
