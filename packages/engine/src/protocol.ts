@@ -211,6 +211,15 @@ export interface Telemetry {
   readonly pg: { readonly objectsShown: number; readonly forced: number } | null;
   /** Corrupt PG segments dropped. */
   readonly pgErrors: number;
+  /**
+   * The text subtitle (TextST) stream PSR2 selects, or null with none: its sub-path clip, the dialogs and fonts loaded
+   * from it, dialogs shown so far, errors (a failed read, a missing or unreadable font, corrupt segments, strings its
+   * character code can't decode), the dialog style's user styles and the one chosen (null: the disc's own).
+   */
+  readonly textst: {
+    readonly clip: string; readonly dialogs: number; readonly fonts: number; readonly shown: number; readonly errors: number;
+    readonly userStyles: number; readonly userStyle: number | null;
+  } | null;
   /** A text subtitle cue is on screen. */
   readonly textCue: boolean;
   /** Index (name order) of the subtitle set's file showing now, or null. */
@@ -586,6 +595,11 @@ export type EngineCommand =
    */
   | { readonly type: 'selectSubtitle'; readonly choice: SubtitleChoice }
   /**
+   * A text subtitle (TextST) user style by its index in the `subtitles` event's `textStStyleLabels`, or null for the
+   * disc's own; used from the next dialog drawn and kept while the disc is open.
+   */
+  | { readonly type: 'selectTextStStyle'; readonly index: number | null }
+  /**
    * A subtitle set (SRT and/or ASS files, placed at episode starts) with fonts for its ASS files; replaces the old set.
    * `encoding` (a TextDecoder label) decodes files whose bytes are neither BOM-marked nor UTF-8; when such a file is
    * sent without one, the engine answers `subtitleEncodingNeeded` and loads nothing.
@@ -680,7 +694,9 @@ export type EngineEvent =
    * tracks); `text` describes the added subtitle files (null with none): the files in name order, the font families
    * their ASS needs and nothing supplied (`missingFonts`), and the playlist times where episodes start
    * (`episodeStarts`, microseconds, which the page offers as places to put a file); `selected` is what shows now (`pg`
-   * is a PgTrack index); `scale` is the text size factor (0.5 to 2).
+   * is a PgTrack index); `scale` is the text size factor (0.5 to 2). While a text subtitle (TextST) stream with user
+   * styles is selected, `textStStyleLabels` names each ("Larger text", "Higher", combined with ", ", or "Style n") and
+   * `textStStyle` is the one chosen (null: the disc's own); both are absent otherwise.
    */
   | {
     readonly type: 'subtitles';
@@ -688,6 +704,8 @@ export type EngineEvent =
     readonly text: { readonly files: readonly TextFileInfo[]; readonly missingFonts: readonly string[]; readonly episodeStarts: readonly number[] } | null;
     readonly selected: 'off' | 'text' | { readonly pg: number };
     readonly scale: number;
+    readonly textStStyleLabels?: readonly string[];
+    readonly textStStyle?: number | null;
   }
   /** The playback state; sent on changes only. */
   | { readonly type: 'state'; readonly state: PlaybackState }

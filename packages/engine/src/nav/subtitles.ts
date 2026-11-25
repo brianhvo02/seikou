@@ -1,5 +1,6 @@
 /*
  * Ported from libbluray src/libbluray/bluray.c (_find_pg_stream, _init_pg_stream, _select_pg_textst_stream,
+ * _preload_textst_subpath's stream lookup,
  * the PSR2 branch of _process_psr_change_event and the PG part of _update_clip_psrs)
  * Copyright (C) 2009-2010  Obliter0n
  * Copyright (C) 2009-2010  John Stebbins
@@ -12,9 +13,13 @@
 
 import type { PlayItem } from '@seikou/bdmv/mpls-parser';
 import { OverlayPlane, PgRenderer, PgSegmentDecoder, type OverlayOp, type PgDisplaySet } from '@seikou/pg';
+import { CodingType } from '@seikou/bdmv/stream-types';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import type { UoOp } from '../hdmv/uo-mask';
 import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
+import { TextStControl, type TextStHost, type TextStSelection, type TextStTelemetry } from './textst-control';
+
+export type { TextStClipPosition, TextStHost, TextStTelemetry } from './textst-control';
 
 /** A PG PES payload (one segment) in playlist time: its bytes, presentation time and, when the PES had one, decode time (microseconds). */
 export interface PgUnit { readonly data: Uint8Array; readonly ptsUs: number; readonly dtsUs?: number }
@@ -27,6 +32,8 @@ export interface PgStreamControlDeps {
   isMasked(op: UoOp): boolean;
   /** PSR2 now asks for another PID (or none), or turned the display on: the player restarts the pipeline at the current time. */
   pidChanged(pid: number | null): void;
+  /** TextST (text subtitle streams on sub-paths); without it they are not listed and draw nothing. */
+  readonly textSt?: TextStHost;
 }
 
 const MAX_QUEUED_SETS = 64;
@@ -50,9 +57,12 @@ export class PgStreamControl {
   private psrChanged = false;
   /** Playlist times of play item changes still ahead of presentation, ascending: PG resets as the clock gets to each. */
   private resetsAtUs: number[] = [];
+  /** TextST: drives the same plane as PG, only while PSR2 selects a TextST stream (when PG's PID is null). */
+  private readonly textst: TextStControl | null;
 
   constructor(private readonly deps: PgStreamControlDeps) {
     this.renderer = new PgRenderer({ displayFlag: () => (deps.regs.psrRead(PSR.PG_STREAM) >>> 31) === 1, onOverlay: (op) => this.applyOverlay(op) });
+    this.textst = deps.textSt ? new TextStControl(deps.textSt, (op) => this.applyOverlay(op)) : null;
     this.unsubscribe = deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
   }
 
@@ -79,6 +89,7 @@ export class PgStreamControl {
     } else {
       this.initPgStream();
     }
+    this.updateTextSt();
   }
 
   /** The PID to demux now, or null. */
@@ -110,11 +121,40 @@ export class PgStreamControl {
       this.shownValue = { objectsShown: drawn, forced: this.renderer.lastForced };
     }
     while (this.resetsAtUs.length > 0 && clockUs >= this.resetsAtUs[0]!) this.itemReset();
+    this.textst?.tick(clockUs);
   }
 
-  /** A seek: drop queued display sets and reset PG (GC_CTRL_PG_RESET in _seek_internal); the plane clears. */
+  /**
+   * A seek: drop queued display sets and reset PG (GC_CTRL_PG_RESET in _seek_internal), then _init_textst_timer; the
+   * plane clears.
+   */
   seek(): void {
     this.resetPg();
+    this.textst?.seek();
+  }
+
+  /**
+   * GC_CTRL_STYLE_SELECT: a TextST user style by its index in the dialog style (as `textStStyleLabels` lists them), or
+   * null for the disc's own; drawn with from the next dialog (with Seikou's additions on), and kept for the open disc.
+   */
+  selectTextStStyle(index: number | null): void {
+    if (index !== null && !(Number.isInteger(index) && index >= 0)) return;
+    this.textst?.selectUserStyle(index);
+  }
+
+  /** The TextST user style chosen, or null for the disc's own. */
+  get textStStyle(): number | null {
+    return this.textst?.userStyleIndex ?? null;
+  }
+
+  /** A label for each user style of the selected TextST stream ("Larger text", "Higher", …); empty without one. */
+  get textStStyleLabels(): string[] {
+    return this.textst?.styleLabels ?? [];
+  }
+
+  /** The selected TextST stream for telemetry, or null when PSR2 selects none. */
+  get textSt(): TextStTelemetry | null {
+    return this.textst?.telemetry ?? null;
   }
 
   /** _select_pg_textst_stream with the UO mask checked: 'off' clears the display flag, {pg: n} sets stream n and the flag. */
@@ -142,10 +182,16 @@ export class PgStreamControl {
     return true;
   }
 
-  /** PG tracks of the current play item (index = PSR2 stream number); sub-path streams are left out. */
+  /**
+   * Subtitle tracks of the current play item (index = PSR2 stream number): main-path PG and, with TextST, text subtitle
+   * streams; sub-path PG is left out.
+   */
   tracks(): Array<{ readonly index: number; readonly language: string }> {
     const pg = this.item?.stn.pg ?? [];
-    return pg.flatMap((s, i) => (s.streamType === 2 ? [] : [{ index: i + 1, language: s.lang }]));
+    return pg.flatMap((s, i) => {
+      const listed = s.streamType !== 2 || (this.textst !== null && s.codingType === CodingType.TEXT_SUBTITLE);
+      return listed ? [{ index: i + 1, language: s.lang }] : [];
+    });
   }
 
   /** PSR2 stream (1-based, 0 none) and display flag. */
@@ -168,6 +214,7 @@ export class PgStreamControl {
   /** Closes the plane and forgets the stream (disc closed). */
   stop(): void {
     this.unsubscribe();
+    this.textst?.stop();
     this.resetPg();
     this.item = null;
     this.pidValue = null;
@@ -190,8 +237,30 @@ export class PgStreamControl {
     const pid = this.findPgStream();
     if (pid === oldPid) this.resetRenderer();
     else this.initPgStream();
+    this.updateTextSt();
     // the reset dropped the subtitle on screen; re-reading from now brings back the current one
     if (pid !== oldPid || (pid !== null && this.selection.display)) this.deps.pidChanged(pid);
+  }
+
+  /**
+   * The TextST half of the PSR2 change (and of a play item start): the stream _find_pg_stream gives for a text
+   * subtitle entry on a sub-path, loaded by _preload_textst_subpath. Unlike libbluray, which loads TextST only at
+   * playlist open and on a change when TextST was already loaded, any selection of a TextST stream loads it.
+   */
+  private updateTextSt(): void {
+    if (!this.textst) return;
+    this.textst.select(this.findTextSt(), this.selection.display);
+  }
+
+  /** _find_pg_stream for a text subtitle entry: its sub-path, sub-clip, PID and char_code; null for any other stream. */
+  private findTextSt(): TextStSelection | null {
+    const stn = this.item?.stn;
+    if (!stn) return null;
+    const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
+    if (!(stream > 0 && stream <= stn.pg.length)) return null;
+    const entry = stn.pg[stream - 1]!;
+    if (entry.codingType !== CodingType.TEXT_SUBTITLE || entry.streamType !== 2) return null;
+    return { subPathId: entry.subPathId, subClipId: entry.subClipId, pid: entry.pid, charCode: entry.charCode };
   }
 
   /** _init_pg_stream */

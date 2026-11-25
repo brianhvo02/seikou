@@ -28,6 +28,18 @@ export interface TextStRendererDeps extends PgRendererDeps {
 }
 
 /**
+ * Which dialogs `TextStRenderer.update` may draw (an addition to the port; libbluray passes none): starts from
+ * `from` (inclusive) to `to` (exclusive), in 90 kHz clip time, and `late` to draw a dialog that started more than
+ * half a second ago but has not ended.
+ * @internal
+ */
+export interface TextStWindow {
+  readonly from?: number;
+  readonly to?: number;
+  readonly late?: boolean;
+}
+
+/**
  * _find_region_style: the region style with that id, or null.
  * @internal
  */
@@ -132,8 +144,13 @@ export class TextStRenderer {
    * _render_textst at the 90 kHz time `nowPts90k`: draws every dialog starting within the next second (skipping
    * ones that started over half a second ago, have ended, or only update the palette), with each one's clear
    * queued at its end. `wakeupPts` is the start of the first dialog left for later, or null.
+   *
+   * `window` is an addition to the port for the engine, which presents TextST against a play item's clock (libbluray
+   * calls it with none): a dialog starting before `from` is passed over, one starting at or after `to` is left for
+   * later (a dialog is due only while its start lies in the play item's IN to OUT), and with `late` the "too late"
+   * rule is lifted, so after a seek the dialog on screen at `nowPts90k` is drawn at once.
    */
-  update(nowPts90k: number): { wakeupPts: number | null } {
+  update(nowPts90k: number, window: TextStWindow = {}): { wakeupPts: number | null } {
     const s = this.style;
     if (!s || this.dialogs.length === 0) return { wakeupPts: null }; // "no TextST decoded"
     if (this.deps.glyphs.fontCount() < 1) return { wakeupPts: null }; // "no TextST renderer (missing fonts ?)"
@@ -147,11 +164,16 @@ export class TextStRenderer {
 
       // next dialog too far in future ?
       if (now < 1 || d.startPts >= now + 90000) return { wakeupPts: d.startPts };
+      // not in this play item yet (an addition: the window)
+      if (window.to !== undefined && d.startPts >= window.to) return { wakeupPts: d.startPts };
 
       this.nextDialogIdx = ii + 1;
 
-      // too late ?
-      if (d.startPts < now - 45000) { this.releaseKept(); continue; } // start time passed
+      // before this play item (an addition: the window)
+      if (window.from !== undefined && d.startPts < window.from) { this.releaseKept(); continue; }
+
+      // too late ? (lifted by the window's `late`, an addition)
+      if (!window.late && d.startPts < now - 45000) { this.releaseKept(); continue; } // start time passed
       if (d.endPts < now) { this.releaseKept(); continue; } // hide time passed
 
       // "Palette update not implemented" in libbluray; with additions on, drawn with the updated palette
@@ -229,13 +251,16 @@ export class TextStRenderer {
     return { wakeupPts: null };
   }
 
-  /** GC_CTRL_PG_RESET (_reset_pg): closes the overlay if open and starts again from the first dialog. */
-  reset(): void {
+  /**
+   * GC_CTRL_PG_RESET (_reset_pg): closes the overlay if open and starts again from the first dialog. With
+   * `keepNext` (an addition, for a play item change in the engine) the overlay closes but the next dialog stays.
+   */
+  reset(keepNext = false): void {
     if (this.pgOpen) {
       this.emit('close', -1);
       this.pgOpen = false;
     }
-    this.nextDialogIdx = 0;
+    if (!keepNext) this.nextDialogIdx = 0;
     this.kept = null;
   }
 

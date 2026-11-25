@@ -260,6 +260,8 @@ export async function replayPlayerBdj(
     createCompositor: () => opts.compositor ?? { resize: () => undefined, drawVideo: () => undefined },
     // the replay has its own timeout; the first-playlist timer would measure the virtual clock's real-time steps
     setTimer: () => () => undefined,
+    // libbluray draws TextST without Seikou's additions
+    textStAdditions: false,
     bdj: seikouBdjProvider({
       missing: [],
       createWorker: () =>

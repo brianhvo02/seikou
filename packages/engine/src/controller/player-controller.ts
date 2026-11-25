@@ -262,7 +262,13 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'soundEffect':
       return s; // handed to the audio output by the controller
     case 'subtitles':
-      return { ...s, subtitles: { pg: e.pg, text: e.text, selected: e.selected, scale: e.scale } };
+      return {
+        ...s,
+        subtitles: {
+          pg: e.pg, text: e.text, selected: e.selected, scale: e.scale,
+          ...(e.textStStyleLabels ? { textStStyleLabels: e.textStStyleLabels, textStStyle: e.textStStyle ?? null } : {}),
+        },
+      };
     case 'subtitleEncodingNeeded':
       return { ...s, encodingPrompt: { names: e.names } };
     case 'uoMask':
@@ -1124,6 +1130,17 @@ export class PlayerController {
       const selected = choice.kind === 'pg' ? { pg: choice.stream } : choice.kind === 'text' ? ('text' as const) : ('off' as const);
       this.update({ ...this.snapshot, subtitles: { ...subs, selected } });
     }
+  }
+
+  /**
+   * A text subtitle (TextST) viewer style: its index in `subtitles.textStStyleLabels`, or null for the disc's own. Drawn
+   * from the next caption and kept while the disc is open; shown at once in the snapshot's `subtitles.textStStyle`.
+   * @example ../../examples/player-controller.browser.ts#selectTextStStyle
+   */
+  selectTextStStyle(index: number | null): void {
+    this.post({ type: 'selectTextStStyle', index });
+    const subs = this.snapshot.subtitles;
+    if (subs?.textStStyleLabels) this.update({ ...this.snapshot, subtitles: { ...subs, textStStyle: index } });
   }
 
   /**

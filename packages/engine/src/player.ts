@@ -12,7 +12,7 @@
 
 import { AudioWriter } from './audio/audio-writer';
 import { OUTPUT_SAMPLE_RATE, RingWriter, ringViews } from './audio/ring';
-import type { Mpls, PlayItem } from '@seikou/bdmv/mpls-parser';
+import type { Mpls, PlayItem, SubPath } from '@seikou/bdmv/mpls-parser';
 import { BDJ_RUNTIME, bdjUnsupportedMessage, type BdjProvider } from './bdj-provider';
 import type {
   BackgroundStillLike,
@@ -72,7 +72,9 @@ import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
 import { Navigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
-import { PgStreamControl } from './nav/subtitles';
+import { PgStreamControl, type TextStHost } from './nav/subtitles';
+import type { FreeType } from './fonts/freetype';
+import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
 import { PlaybackPipeline, type PipelineAudioUnit, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { bufferRanges } from './playback/buffer-ranges';
@@ -194,6 +196,16 @@ export interface PlayerDeps {
    */
   readonly playerSettings?: PlayerSettings;
   /**
+   * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
+   * failed load is remembered for the player's life. Without it TextST streams draw nothing.
+   */
+  readonly loadFreeType?: () => Promise<FreeType>;
+  /**
+   * Seikou's additions to libbluray's TextST drawing (outlined, italic and non-UTF-8 text, forced and continuous
+   * dialogs, palette updates, user styles); true by default, false in the libbluray comparisons.
+   */
+  readonly textStAdditions?: boolean;
+  /**
    * Test-only (E2E, ?telemetry=1): telemetry carries the BD-J plane's hash once it settles (bdjPlane.hash), so a
    * browser test can compare it with the libbluray golden's.
    */
@@ -310,6 +322,10 @@ const MAX_DECODE_QUEUE = 8;
 /** How often the BD-J worker reports its memory in telemetry runs (its stats walk the file tree: kept coarse). */
 const BDJ_MEMORY_STATS_MS = 5000;
 const MENU_MEMORY_MESSAGE = "This disc's menus need more memory than this device allows.";
+/** A text subtitle (or sub-path PG) clip over the constrained profile's preload limit. */
+const SUBTITLE_MEMORY_MESSAGE = "This disc's subtitles need more memory than this device allows.";
+/** A sub-path clip is read in chunks of 10912 source packets (about 2 MB, a whole number of aligned units). */
+const SUB_PATH_CHUNK_BYTES = 10912 * 192;
 const NAS_WAITING_MESSAGE = 'Waiting for the NAS drive…';
 /** A NAS disc starts (and resumes) playing once this many seconds of stream, at the clip's recording rate, are read ahead of the reader; see remoteReadAhead. */
 const REMOTE_START_SECONDS = 3;
@@ -546,6 +562,8 @@ interface Session {
   /** An encoded episode's audio, routed by track number (its play item's STN is empty); null for a disc. */
   readonly encode: EncodeAudio | null;
   readonly playItems: readonly PlayItem[];
+  /** The playlist's sub-paths (an encode has none). */
+  readonly subPaths: readonly SubPath[];
   /** 1-based STN audio stream number; null when the playlist has no playable audio. */
   audioStream: number | null;
   readonly audioDecoders: Map<number, AudioDecoder>;
@@ -733,6 +751,10 @@ export class Player {
   private unsubscribePg: (() => void) | null = null;
   /** The PG track list last sent in a 'subtitles' event ('' forces the next one). */
   private sentPgTracks = '';
+  /** The TextST user style chosen for the open disc (selectTextStStyle), or null for the disc's own. */
+  private textStStyle: number | null = null;
+  /** FreeType for TextST, loaded on the first TextST selection; a failed load stays failed. */
+  private freeType: Promise<FreeType> | null = null;
   /** The user's subtitle set; it belongs to the open disc (kept across playlists, dropped with the disc). */
   private textTrack: TextTrack | null = null;
   /** The open encoded episode's own subtitles; null for a disc. */
@@ -1054,6 +1076,11 @@ export class Player {
           break;
         case 'selectSubtitle':
           this.selectSubtitle(cmd.choice);
+          break;
+        case 'selectTextStStyle':
+          this.textStStyle = cmd.index;
+          this.pg?.selectTextStStyle(cmd.index);
+          this.emitSubtitles();
           break;
         case 'addTextSubtitles':
           await this.addTextSubtitles(cmd.files, cmd.encoding, cmd.fonts ?? []);
@@ -1808,6 +1835,7 @@ export class Player {
         createDecoder: (stream) => createOpusDecoder(api, opusTrackConfig(audio.entries[stream - 1]!), () => this.deps.nowMs()),
       },
       playItems: [item],
+      subPaths: [],
       audioStream,
       audioDecoders: new Map(),
       audioDecoderLoads: new Map(),
@@ -2698,14 +2726,7 @@ export class Player {
 
   /** _preload_m2ts for an IG sub-path: the whole clip is demuxed into the PES units of every IG PID (0x1400 to 0x141f), in stream order. */
   private async preloadSubPathIg(clipId: string, signal: AbortSignal): Promise<IgUnit[]> {
-    while (this.switching) await this.switching; // read from the version a setLevel is putting in place
-    const source = this.source;
-    const path = streamPath(clipId);
-    if (!source || !source.exists(path)) throw new DiscError('missing-file', `Missing sub-path clip ${path}`, [path]);
-    if (source.size(path) > this.memory.igPreloadLimitBytes) {
-      // desktop keeps libbluray's behaviour and message (PRELOAD_SIZE_LIMIT)
-      throw new DiscError('unreadable-stream', this.memoryName === 'constrained' ? MENU_MEMORY_MESSAGE : `Sub-path clip ${path} is too large to preload`, [path]);
-    }
+    const { source, path } = await this.subPathClipSource(clipId, MENU_MEMORY_MESSAGE);
     const reader = new M2tsReader({ source, path, startSpn: 0, pids: new Set(Array.from({ length: 0x20 }, (_, k) => 0x1400 + k)) });
     const cancel = (): void => reader.cancel();
     signal.addEventListener('abort', cancel, { once: true });
@@ -2719,6 +2740,70 @@ export class Player {
     }
     if (signal.aborted) throw signal.reason;
     return units;
+  }
+
+  /**
+   * _preload_m2ts's checks for a sub-path clip (IG, TextST): the source to read it from once a level switch is done,
+   * refusing a missing clip or one over the memory profile's preload limit (`constrainedMessage` on the constrained
+   * profile, libbluray's own message otherwise).
+   */
+  private async subPathClipSource(clipId: string, constrainedMessage: string): Promise<{ source: FileSource | RemoteSource; path: string }> {
+    while (this.switching) await this.switching; // read from the version a setLevel is putting in place
+    const source = this.source;
+    const path = streamPath(clipId);
+    if (!source || !source.exists(path)) throw new DiscError('missing-file', `Missing sub-path clip ${path}`, [path]);
+    if (source.size(path) > this.memory.igPreloadLimitBytes) {
+      // desktop keeps libbluray's behaviour and message (PRELOAD_SIZE_LIMIT)
+      throw new DiscError('unreadable-stream', this.memoryName === 'constrained' ? constrainedMessage : `Sub-path clip ${path} is too large to preload`, [path]);
+    }
+    return { source, path };
+  }
+
+  /**
+   * _preload_m2ts for a TextST (and sub-path PG) clip: the whole clip read in aligned chunks of about 2 MB, each handed
+   * to `onChunk` in order as it arrives.
+   */
+  private async readSubPathClip(clipId: string, signal: AbortSignal, onChunk: (bytes: Uint8Array) => void): Promise<void> {
+    const { source, path } = await this.subPathClipSource(clipId, SUBTITLE_MEMORY_MESSAGE);
+    const size = source.size(path);
+    for (let offset = 0; offset < size; offset += SUB_PATH_CHUNK_BYTES) {
+      signal.throwIfAborted();
+      onChunk(await source.read(path, offset, Math.min(SUB_PATH_CHUNK_BYTES, size - offset), signal));
+    }
+    signal.throwIfAborted();
+  }
+
+  /** What PG's TextST half needs: the playing playlist's sub-paths, the disc's reads, FreeType and the clock's place. */
+  private textStHost(): TextStHost {
+    return {
+      additions: this.deps.textStAdditions ?? true,
+      subPathClip: (subPathId, subClipId) => this.session?.subPaths[subPathId]?.items[subClipId]?.clipId ?? null,
+      readSubPathClip: (clipId, signal, onChunk) => this.readSubPathClip(clipId, signal, onChunk),
+      clipFontFiles: async (clipId) => {
+        const source = this.source;
+        if (!source) throw new DiscError('missing-file', 'No disc is open');
+        return (await loadClips(source, [clipId])).get(clipId)?.fontFiles ?? [];
+      },
+      readAuxFont: async (fileId, signal) => {
+        const source = this.source;
+        const path = `BDMV/AUXDATA/${fileId}.OTF`; // nav_clip_textst_font
+        if (!source || !source.exists(path)) return null;
+        return source.read(path, 0, source.size(path), signal);
+      },
+      textStGlyphs: async () => {
+        const load = this.deps.loadFreeType;
+        if (!load) throw new Error('No FreeType for text subtitles');
+        this.freeType ??= load();
+        return createTextStGlyphs(await this.freeType);
+      },
+      locate: (playlistUs) => {
+        const s = this.session;
+        if (!s || s.encode || s.timeline.items.length === 0) return null;
+        const { item, clipTime45 } = s.timeline.locate(playlistUs);
+        return { index: item.index, clip90: clipTime45 * 2, in90: item.inTime * 2, out90: item.outTime * 2 };
+      },
+      changed: () => this.emitSubtitles(),
+    };
   }
 
   /** Drops the navigator (and with it the VM and the registers) and releases a hold. */
@@ -3329,6 +3414,7 @@ export class Player {
       videoCodecPrivate: null,
       encode: null,
       playItems: mpls.playItems,
+      subPaths: mpls.subPaths,
       audioStream: audioIndex,
       audioDecoders: new Map(),
       audioDecoderLoads: new Map(),
@@ -3399,6 +3485,7 @@ export class Player {
     this.pg = new PgStreamControl({
       regs,
       isMasked: (op) => this.navigator?.isMasked(op) ?? false,
+      textSt: this.textStHost(),
       pidChanged: () => {
         // like an audio switch: re-read from now with the new PID, so the current subtitle shows without waiting for the next
         const s = this.session;
@@ -3407,6 +3494,7 @@ export class Player {
         });
       },
     });
+    this.pg.selectTextStStyle(this.textStStyle);
     this.unsubscribePg = regs.onPsrEvent((e) => {
       if (e.type !== 'change' || e.psr !== PSR.PG_STREAM) return;
       // one subtitle choice at a time: the disc program turning a PG stream on hides the text track
@@ -3623,6 +3711,7 @@ export class Player {
     this.dropTextTrack();
     this.textOn = false;
     this.textScale = 1;
+    this.textStStyle = null;
     this.subtitlesDirty = true;
   }
 
@@ -3645,6 +3734,7 @@ export class Player {
     this.sentPgTracks = JSON.stringify(tracks);
     const { stream, display } = subs ? { stream: subs.choice, display: subs.choice > 0 } : (pg?.selection ?? { stream: 0, display: false });
     this.placeTextFiles();
+    const labels = subs ? [] : (pg?.textStStyleLabels ?? []);
     const track = this.textTrack;
     const placements = track?.renderer.set.placements() ?? [];
     this.deps.emit({
@@ -3659,6 +3749,7 @@ export class Player {
         : null,
       selected: this.textOn && track ? 'text' : display && stream > 0 ? { pg: stream } : 'off',
       scale: this.textScale,
+      ...(labels.length > 0 ? { textStStyleLabels: labels, textStStyle: pg?.textStStyle ?? null } : {}),
     });
   }
 
@@ -5037,6 +5128,7 @@ export class Player {
         soundsPlayed: this.soundsPlayed,
         pg: this.pg?.shown ?? this.encodeSubs?.pgs?.control.shown ?? null,
         pgErrors: this.pg?.errors ?? this.encodeSubs?.pgs?.control.errors ?? 0,
+        textst: this.pg?.textSt ?? null,
         textCue: this.textCueVisible(),
         textFile: this.textOn ? this.textTrack?.renderer.fileAt(this.clock.nowUs())?.file ?? null : null,
         ass: this.assStats(),
