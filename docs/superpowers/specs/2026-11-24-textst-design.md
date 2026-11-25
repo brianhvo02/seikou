@@ -25,8 +25,8 @@ time as libbluray draws it, and be tested against it the same way PG and menus a
 - **Sub-path PG** (PG, 0x90, with stream type 2 on an out-of-mux sub-path). libbluray does not decode it either
   (`_init_pg_stream` keeps a PID only for the main path), and no disc we know of carries it. It stays unlisted and
   undrawn; `docs/known-issues.md` says so, citing libbluray, and the roadmap line drops it.
-- What libbluray leaves unimplemented stays so (each logs once): palette updates in a dialog, outline font style,
-  text flows other than left-to-right, character codes other than UTF-8, `continous_present_flag`, and user styles
+- What libbluray leaves unimplemented stays so (each logs once), except the outline (below): palette updates in a
+  dialog, text flows other than left-to-right, character codes other than UTF-8, `continous_present_flag`, and user styles
   (`GC_CTRL_STYLE_SELECT`: no UI picks one).
 - TextST in Picture in Picture's text track (`textCue`), in the encoder, or from NAS subtitle uploads.
 
@@ -34,6 +34,7 @@ time as libbluray draws it, and be tested against it the same way PG and menus a
 
 - Drawing TextST with the browser's text APIs. That was the other approach, and it was turned down because its pixels
   differ by browser and can't be compared with libbluray.
+- Any difference from libbluray's TextST pixels other than the outline, which the owner chose to add.
 - Any change to how PG looks or times. PG goldens and E2E must pass unchanged.
 
 ## Constraints
@@ -105,6 +106,25 @@ the region (background bites, the box, background bites; `rle_*` as `graphics_co
 The ops go through `PgRendererDeps.onOverlay` into the same buffered `OverlayPlane` PG uses, so plane hashes compare with
 libbluray's as PG's do.
 
+### 4a. Outlined text (an addition to the port)
+
+libbluray decodes the outline style (`outline_border` in the region style and in inline font-style changes, with
+`outline_color` and `outline_thickness`) but draws no outline (`textst_render: unsupported style: outline`). Every
+caption on `TEXTST_DISC_A` asks for one (its region style has `outline_border`, outline colour 5, thickness medium), so
+without it the disc's captions have no border over the picture. The owner chose (2026-11-24) to draw it.
+
+- The outline is FreeType's own stroker (`FT_Stroker`, round joins and caps, through `FT_Glyph_StrokeBorder` on the
+  outline glyph), rasterised and written under the glyph in `outline_color` with the same 0x80 coverage threshold, then
+  the glyph's fill on top in the font colour, so letters keep their libbluray shape and gain a border around them.
+  The shim gains the stroker calls; the build must include FreeType's `ftstroke` and `ftglyph` modules.
+- **My call:** the stroke radius is 1, 2 and 3 pixels for thin, medium and thick (`BD_TEXTST_FONT_OUTLINE_*`), measured
+  at the font's pixel size. The owner judges it by eye on `TEXTST_DISC_A`. The text box and line layout are unchanged
+  (libbluray's advances, with no extra room for the border).
+- The renderer takes `outline: boolean` (on in the player). Every comparison with libbluray runs with it off, so the
+  rest of the port stays pixel-exact; the outline has its own unit test against our own committed bitmaps of the
+  synthetic disc's outlined dialogs, rebuilt by a script and never edited by hand.
+- Inline font-style changes switch the outline on and off and change its colour and thickness as they do the style.
+
 ### 5. Engine: selecting and presenting TextST (`nav/subtitles.ts`)
 
 `PgStreamControl` gains TextST beside PG, ported from `bluray.c`:
@@ -147,7 +167,7 @@ libbluray's as PG's do.
 - **Synthetic disc `fixtures/synthetic/disc-textst/`**, made by a new `scripts/make-textst-disc.ts` through
   `npm run fixture:synthetic`: a short H.264 main clip (like `disc-subs`) with one PG stream and two TextST streams in
   two languages on two type-4 sub-paths. Each TextST clip carries a dialog style with two region styles and a palette,
-  and dialogs covering: plain text; a newline; inline font size, colour and bold/italic changes; both alignments the
+  and dialogs covering: plain text; outlined text at each thickness and an inline outline change; a newline; inline font size, colour and bold/italic changes; both alignments the
   styles use; two regions in one dialog; a `forced_on_flag` dialog; a long dialog a seek can land in; non-ASCII UTF-8.
   The font is an SIL OFL OpenType font already in the repo (`fixtures/bdj-fonts/`), written into `BDMV/AUXDATA/` and named
   in each TextST clip's CLPI. The TextST segment writer goes in `tests/helpers/`.
@@ -184,7 +204,8 @@ libbluray's as PG's do.
 ## Checks by hand
 
 - On the NAS, `TEXTST_DISC_A` in Chrome and Safari on the Mac and on the iPhone: pick each TextST track from the
-  Subtitles menu and from the disc's own menu, and see the captions appear at the right moments over the film.
+  Subtitles menu and from the disc's own menu, and see the captions appear at the right moments over the film, with an
+  outline that reads well over bright scenes (adjust the 1/2/3 px radii if not).
 
 ## Left to the builder
 
