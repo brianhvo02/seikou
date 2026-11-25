@@ -15,6 +15,7 @@
 #include "libbluray/bluray.h"
 #include "libbluray/keys.h"
 #include "libbluray/decoders/overlay.h"
+#include "plane.h"
 
 extern void (*bd_trace_write_cb)(int psr, int reg, uint32_t val);
 extern void (*bd_trace_event_cb)(uint32_t event, uint32_t param);
@@ -28,8 +29,6 @@ extern int bd_trace_finished(BLURAY *bd);
 #define MAX_SETTLE  100000
 #define PSR_TIME    8
 #define PSR_PAGE    11
-#define PLANE_W     1920
-#define PLANE_H     1080
 
 /* ---- state seen through the trace callbacks ---- */
 
@@ -108,66 +107,17 @@ static void event_cb(uint32_t event, uint32_t param)
 }
 
 /*
- * ---- overlays: Y,Cr,Cb,T planes with the semantics and hash of packages/pg/src/overlay-plane.ts ----
+ * ---- overlays (plane.h) ----
  * IG is immediate. PG is buffered: draw and wipe change pg_back, BD_OVERLAY_FLUSH copies it to pg_plane (the
  * visible plane), and INIT, CLOSE and CLEAR reset both.
  */
-
-#define PLANE_BYTES (PLANE_W * PLANE_H * 4)
 
 static uint8_t ig_plane[PLANE_BYTES];
 static uint8_t pg_plane[PLANE_BYTES];
 static uint8_t pg_back[PLANE_BYTES];
 
-static void plane_put(uint8_t *plane, unsigned x, unsigned y, const BD_PG_PALETTE_ENTRY *pe)
-{
-    uint8_t *p = &plane[(y * PLANE_W + x) * 4];
-    p[0] = pe ? pe->Y : 0;
-    p[1] = pe ? pe->Cr : 0;
-    p[2] = pe ? pe->Cb : 0;
-    p[3] = pe ? pe->T : 0;
-}
-
-/* OverlayPlane.draw: RLE rows from (x, y); a zero-length element ends the row once it is full, else is skipped */
-static void plane_draw(uint8_t *plane, const struct bd_overlay_s *ov)
-{
-    long row = ov->y, col = 0;
-    unsigned i;
-
-    if (!ov->img || !ov->palette) {
-        return;
-    }
-    for (i = 0;; i++) {
-        const BD_PG_RLE_ELEM *e = &ov->img[i];
-        long c, end;
-        if (row >= (long)ov->y + ov->h) {
-            break;
-        }
-        if (e->len == 0) {
-            if (col >= ov->w) {
-                row++;
-                col = 0;
-                continue;
-            }
-            /* libbluray terminates img with an end-of-line after the last row; an early zero is skipped */
-            continue;
-        }
-        end = col + e->len < ov->w ? col + e->len : ov->w;
-        if (row >= 0 && row < PLANE_H) {
-            for (c = col; c < end; c++) {
-                long x = ov->x + c;
-                if (x >= 0 && x < PLANE_W) {
-                    plane_put(plane, (unsigned)x, (unsigned)row, &ov->palette[e->color]);
-                }
-            }
-        }
-        col += e->len;
-    }
-}
-
 static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
 {
-    unsigned x, y;
     int pg;
     uint8_t *target;
     (void)handle;
@@ -187,11 +137,7 @@ static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
             }
             break;
         case BD_OVERLAY_WIPE:
-            for (y = ov->y; y < (unsigned)ov->y + ov->h && y < PLANE_H; y++) {
-                for (x = ov->x; x < (unsigned)ov->x + ov->w && x < PLANE_W; x++) {
-                    plane_put(target, x, y, NULL);
-                }
-            }
+            plane_wipe(target, ov);
             break;
         case BD_OVERLAY_DRAW:
             plane_draw(target, ov);
@@ -204,20 +150,6 @@ static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
         default:
             break;
     }
-}
-
-/* FNV-1a 64 over every byte of a plane, as OverlayPlane.hash() */
-static const char *plane_hash(const uint8_t *plane)
-{
-    static char out[17];
-    uint64_t h = 0xcbf29ce484222325ull;
-    size_t i;
-    for (i = 0; i < PLANE_BYTES; i++) {
-        h ^= plane[i];
-        h *= 0x100000001b3ull;
-    }
-    snprintf(out, sizeof(out), "%016" PRIx64, h);
-    return out;
 }
 
 /* ---- script ---- */
