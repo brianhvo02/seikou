@@ -375,6 +375,8 @@ interface TextStSetupOptions {
   shortItems?: boolean;
   /** A read that waits until aborted, for that clip. */
   hang?: string;
+  /** Seikou's additions (default on); off as in the libbluray comparisons. */
+  additions?: boolean;
 }
 
 function textStSetup(opts: TextStSetupOptions = {}) {
@@ -384,7 +386,7 @@ function textStSetup(opts: TextStSetupOptions = {}) {
   const aborted: string[] = [];
   const clips = opts.clips ?? { '00011': textStClip(DIALOGS) };
   const host: TextStHost = {
-    additions: true,
+    additions: opts.additions ?? true,
     subPathClip: (subPath, subClip) => (subClip === 0 ? (['00011', '00012'][subPath] ?? null) : null),
     async readSubPathClip(clipId, signal, onChunk) {
       reads.push(clipId);
@@ -449,6 +451,24 @@ describe('PgStreamControl TextST', () => {
     await settle();
     expect(t.reads).toEqual(['00011']);
     t.pg.tick(12_100_000);
+    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+  });
+
+  it('with the additions off, a pick in the middle of the playlist loads nothing, as libbluray', async () => {
+    const t = textStSetup({ additions: false });
+    await showTextSt(t, 0x80000001); // PG to start with
+    expect(t.pg.select({ pg: 2 })).toBe(true);
+    await settle();
+    expect(t.reads).toEqual([]);
+    for (let us = 0; us <= 3_000_000; us += 250_000) t.pg.tick(us);
+    expect(t.pg.plane.hash()).toBe(EMPTY);
+  });
+
+  it('with the additions off, the dialogs show with the display flag off, as libbluray', async () => {
+    const t = textStSetup({ additions: false });
+    await showTextSt(t, 0x00000002);
+    t.pg.tick(0);
+    t.pg.tick(1_000_000);
     expect(t.pg.plane.hash()).not.toBe(EMPTY);
   });
 
@@ -617,6 +637,8 @@ function subPgClip(): Uint8Array {
 interface SubPgOptions {
   /** How the read of 00010 ends: the default reads it all. */
   read?: 'ok' | 'too-large' | 'fail' | 'gate';
+  /** Seikou's additions (default on); off as in the libbluray comparisons. */
+  additions?: boolean;
 }
 
 function subPgSetup(opts: SubPgOptions = {}) {
@@ -625,7 +647,7 @@ function subPgSetup(opts: SubPgOptions = {}) {
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const host: TextStHost = {
-    additions: true,
+    additions: opts.additions ?? true,
     subPathClip: (subPath, subClip) => (subClip === 0 ? (['00011', '00012', '00010'][subPath] ?? null) : null),
     async readSubPathClip(clipId, signal, onChunk) {
       reads.push(clipId);
@@ -685,6 +707,16 @@ describe('PgStreamControl sub-path PG', () => {
     expect(sub.pg.subPathPg).toBe('ready');
     expect(planeHashes(sub.pg, false)).toEqual(expected);
     expect(new Set(expected).size).toBeGreaterThan(2);
+  }, 20_000);
+
+  it('with the additions off, a sub-path PG stream reads nothing and draws nothing, as libbluray', async () => {
+    const t = subPgSetup({ additions: false });
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    t.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    expect(t.reads).toEqual([]);
+    expect(t.pg.subPathPg).toBeNull();
+    expect(planeHashes(t.pg, false).every((h) => h === EMPTY)).toBe(true);
   }, 20_000);
 
   it('tracks() lists the sub-path PG stream', () => {

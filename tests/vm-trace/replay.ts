@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Mpls } from '@seikou/bdmv/mpls-parser';
 import type { Clpi } from '@seikou/bdmv/clpi-parser';
@@ -14,7 +15,9 @@ import { normalizeDiscPaths } from '@seikou/engine/disc/paths';
 import { PSR, RegisterFile, type PsrEvent } from '@seikou/engine/hdmv/registers';
 import type { UoMask, UoOp } from '@seikou/engine/hdmv/uo-mask';
 import { Navigator, type IgUnit, type NavigatorEvent, type PlayAt, type PlaybackPort } from '@seikou/engine/nav/navigator';
-import { PgStreamControl } from '@seikou/engine/nav/subtitles';
+import { PgStreamControl, type TextStClipPosition, type TextStHost } from '@seikou/engine/nav/subtitles';
+import { loadFreeType, type FreeType } from '@seikou/engine/fonts/freetype';
+import { createTextStGlyphs } from '@seikou/engine/fonts/textst-glyphs';
 import { directoryEntries } from '../helpers/file-blob';
 import { dumpIgPages } from './dump-pages';
 import type { TraceEntry } from './format';
@@ -172,6 +175,28 @@ class SimPort implements PlaybackPort {
     this.onHold(on);
   }
 
+  /** The playlist playing, or null. */
+  get playlist(): Mpls | null {
+    return this.mpls;
+  }
+
+  /** TextST's clock: the play item, the clip time at the read position (as PSR8 has it) and the item's IN and OUT. */
+  textStPosition(): TextStClipPosition | null {
+    const pi = this.mpls?.playItems[this.item];
+    const time45 = this.currentClipTime45();
+    if (!pi || time45 === undefined) return null;
+    return { index: this.item, clip90: time45 * 2, in90: pi.inTime * 2, out90: pi.outTime * 2 };
+  }
+
+  /**
+   * _update_textst_timer's test: clip_block_pos (the end of the unit last read) at or past the SPN that
+   * nav_clip_time_search gives for the wakeup time, which must not be 0.
+   */
+  textStWakeupReached(wakeup90: number): boolean {
+    const spn = this.lookupPkt(this.item, Math.floor(wakeup90 / 2));
+    return spn !== 0 && this.bytes >= spn * 192;
+  }
+
   /** _update_time_psr_from_stream: nav_clip_packet_search at the read position. */
   currentClipTime45(): number | undefined {
     const pi = this.mpls?.playItems[this.item];
@@ -316,6 +341,39 @@ export interface ReplayOptions {
   readonly dumpPages?: (text: string) => void;
 }
 
+let freeType: Promise<FreeType> | null = null;
+
+/**
+ * TextST as libbluray's _preload_textst_subpath reads it (with Seikou's additions off): the sub-path clip and the CLPI's
+ * fonts from the disc folder, FreeType from the repository's freetype.wasm, the clock from the read position. Every read
+ * joins `pending`, so settling waits for a load, as libbluray loads synchronously.
+ */
+function textStHost(source: ByteSource, port: SimPort, pending: Set<Promise<unknown>>): TextStHost {
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    pending.add(p);
+    return p;
+  };
+  return {
+    additions: false,
+    subPathClip: (subPathId, subClipId) => port.playlist?.subPaths[subPathId]?.items[subClipId]?.clipId ?? null,
+    readSubPathClip: (clipId, signal, onChunk) => track((async () => {
+      const path = streamPath(clipId);
+      onChunk(await source.read(path, 0, source.size(path), signal));
+    })()),
+    clipFontFiles: (clipId) => track(loadClips(source, [clipId]).then((c) => c.get(clipId)?.fontFiles ?? [])),
+    readAuxFont: (fileId, signal) => track((async () => {
+      const path = `BDMV/AUXDATA/${fileId}.OTF`; // nav_clip_textst_font
+      return source.exists(path) ? source.read(path, 0, source.size(path), signal) : null;
+    })()),
+    textStGlyphs: () => track((async () => {
+      freeType ??= loadFreeType(readFileSync(new URL('../../packages/engine/wasm/freetype/freetype.wasm', import.meta.url)));
+      return createTextStGlyphs(await freeType);
+    })()),
+    locate: () => port.textStPosition(),
+    wakeupReached: (wakeup90) => port.textStWakeupReached(wakeup90),
+  };
+}
+
 export async function replay(discDir: URL, scriptText: string, opts: ReplayOptions = {}): Promise<TraceEntry[]> {
   const steps = parseScript(scriptText);
   const source = new FileSource(normalizeDiscPaths(await directoryEntries(fileURLToPath(discDir))));
@@ -374,7 +432,7 @@ export async function replay(discDir: URL, scriptText: string, opts: ReplayOptio
   port.setClips(clips);
   port.mainIg = mainIg;
   port.mainPg = mainPg;
-  const preloads = new Set<Promise<IgUnit[]>>();
+  const preloads = new Set<Promise<unknown>>();
   const emit = (e: NavigatorEvent): void => {
     switch (e.type) {
       case 'uoMask': trace.push({ k: 'uo', v: compressedMask(e.mask).toString(16) }); break;
@@ -400,7 +458,9 @@ export async function replay(discDir: URL, scriptText: string, opts: ReplayOptio
   const planeHash = (): string => navigator.igPlane?.hash() ?? emptyPlane;
   port.navigator = navigator;
   // the pipeline restart a PID change asks for has no counterpart here: the next read already uses the new PID
-  const pg = new PgStreamControl({ regs, isMasked: (op) => navigator.isMasked(op), pidChanged: () => undefined });
+  const pg = new PgStreamControl({
+    regs, isMasked: (op) => navigator.isMasked(op), pidChanged: () => undefined, textSt: textStHost(source, port, preloads),
+  });
   port.pg = pg;
 
   /**
@@ -439,6 +499,7 @@ export async function replay(discDir: URL, scriptText: string, opts: ReplayOptio
       case 'key': navigator.userInput(KEY_VK[s.key]); break;
       case 'mouse': navigator.mouseSelect(s.x, s.y); break;
       case 'subs': pg.select(s.what === 'off' ? 'off' : { pg: s.stream }); break;
+      case 'present': break; // TextST is always presented by the clock here (script.ts)
       case 'click':
         navigator.mouseSelect(s.x, s.y);
         navigator.userInput(BdVk.MOUSE_ACTIVATE);

@@ -1,0 +1,81 @@
+# TextST timing and selection against libbluray. With `present pts` the PG plane shows each flush at its PTS against
+# the clip time at the read position (an access point every second of disc-textst's clips), so a dialog shows from the
+# access point at or before its start. Steps every 21 reads, about half a second of clip 00000 (851 reads for 20 s).
+wait playlist 0
+present pts
+# stream 3 (TextST eng) picked mid-playlist: libbluray loads TextST only at playlist open (or over a loaded one), so
+# nothing shows, though dialog 0 would by the 105th read
+subs 3
+wait reads 105
+# title 1 opens playlist 0 again with stream 3: clip 00011 is loaded and its dialogs show through play item 1, then
+# again from its first dialog in play item 2 (next_dialog_idx is reset at the clip open)
+play title 1
+wait playlist 0
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+# stream 4 (TextST fra) over the loaded one, 10 reads into play item 2: clip 00012 replaces it and its dialogs show
+# from the clip time at the read position
+subs 4
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+# the display flag off, while dialog 0 shows: the PSR2 change resets PG (the dialog goes) and starts no timer, and
+# libbluray's TextST does not read the flag, so dialog 1 shows at its wakeup
+subs off
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+# the display flag on again while dialog 1 shows, less than half a second after its start: the reset takes it away and
+# no timer starts (_preload_textst_subpath finds the clip loaded), so it does not come back
+subs 4
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21
+wait reads 21

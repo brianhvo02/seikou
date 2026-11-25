@@ -49,6 +49,13 @@ export interface TextStHost {
   textStGlyphs(): Promise<TextStGlyphs>;
   /** The presented play item and clip time at a playlist time (microseconds), or null when no playlist plays. */
   locate(playlistUs: number): TextStClipPosition | null;
+  /**
+   * libbluray's wakeup test in _update_textst_timer, used only with the additions off: whether the reader has reached
+   * the access point of the presented clip at or before the 90 kHz clip time `wakeup90` (nav_clip_time_search; never
+   * when that is the clip's first packet, whose SPN 0 sets no wakeup). Without it the clock decides (`clip90` ≥
+   * `wakeup90`).
+   */
+  wakeupReached?(wakeup90: number): boolean;
   /** A load finished or failed: the track list and style labels may have changed. */
   changed?(): void;
 }
@@ -152,6 +159,13 @@ export class TextStControl {
   private shownCount = 0;
   private drawnSinceFlush = false;
   private selectErrors = 0;
+  /**
+   * With the additions off, libbluray's presentation timer (gc_wakeup_time and gc_wakeup_pos): the 90 kHz clip time the
+   * next _render_textst runs at, and when it runs: at the next tick, once the reader reaches it, or never.
+   */
+  private timer: { time90: number; due: 'now' | 'reached' | 'never' } = { time90: 0, due: 'never' };
+  /** _init_textst_timer is owed at the next tick (after a load or a seek), with the additions off. */
+  private timerInit = false;
 
   constructor(private readonly host: TextStHost, private readonly apply: (op: OverlayOp) => void) {}
 
@@ -201,15 +215,41 @@ export class TextStControl {
       renderer.reset();
       this.drain(pos.clip90);
     }
+    const itemChanged = this.lastIndex !== null && pos.index !== this.lastIndex;
     this.lastIndex = pos.index;
-    renderer.update(pos.clip90, { from: pos.in90, to: pos.out90, late: this.catchUp });
+    if (this.host.additions) {
+      // drawn from the clock: the dialogs due in the play item's window, and after a seek, a stream change or a load
+      // the one on screen even if it started long ago (additions)
+      renderer.update(pos.clip90, { from: pos.in90, to: pos.out90, late: this.catchUp });
+    } else {
+      this.runTimer(renderer, pos, itemChanged);
+    }
     this.catchUp = false;
     this.drain(pos.clip90);
+  }
+
+  /**
+   * With the additions off, libbluray's timer: _init_textst_timer at a clip open (a play item change), after a load and
+   * after a seek (the clip time at the clock, and _render_textst at once), then _update_textst_timer: _render_textst
+   * at the wakeup time once the reader reaches it, and the next wakeup from the first dialog left for later, while it
+   * lies in the play item's IN to OUT.
+   */
+  private runTimer(renderer: TextStRenderer, pos: TextStClipPosition, itemChanged: boolean): void {
+    if (itemChanged || this.timerInit) this.timer = { time90: pos.clip90, due: 'now' };
+    this.timerInit = false;
+    const t = this.timer;
+    if (t.due === 'never') return;
+    if (t.due === 'reached' && !(this.host.wakeupReached ? this.host.wakeupReached(t.time90) : pos.clip90 >= t.time90)) return;
+    // gc_run's time is 45 kHz (cmds.wakeup_time is start_pts / 2), so its low bit is lost
+    const { wakeupPts } = renderer.update(Math.floor(t.time90 / 2) * 2);
+    if (wakeupPts !== null && wakeupPts >= pos.in90 && wakeupPts < pos.out90) this.timer = { time90: wakeupPts, due: 'reached' };
+    else this.timer = { time90: 0, due: 'never' };
   }
 
   /** A seek (GC_CTRL_PG_RESET): the plane clears and the dialog on screen at the next tick is found from the clock. */
   seek(): void {
     this.restart();
+    this.timerInit = true;
   }
 
   /** GC_CTRL_STYLE_SELECT: the user style (an index into the dialog style's), or null for the disc's own; used from the next dialog drawn. */
@@ -246,6 +286,11 @@ export class TextStControl {
     };
   }
 
+  /** A TextST clip is loaded or loading (libbluray's st_textst.clip is set). */
+  get holdsClip(): boolean {
+    return this.loaded !== null || this.loading !== null;
+  }
+
   /** The playlist closed or the disc did: any load stops, the dialogs and fonts are freed and the plane clears. */
   stop(): void {
     this.loading?.abort.abort();
@@ -275,9 +320,12 @@ export class TextStControl {
     this.lastIndex = null;
   }
 
-  /** The dialogs to draw: all with the display flag on; with it off only those with a forced region (an addition). */
+  /**
+   * The dialogs to draw: all with the display flag on; with it off only those with a forced region (an addition:
+   * libbluray's _render_textst never reads the display flag, so with the additions off all are drawn).
+   */
   private visibleDialogs(dialogs: readonly TextStDialog[]): readonly TextStDialog[] {
-    if (this.display) return dialogs;
+    if (this.display || !this.host.additions) return dialogs;
     return dialogs.filter((d) => d.regions.some((r) => r.forcedOn));
   }
 
@@ -326,6 +374,7 @@ export class TextStControl {
     }
     this.loaded = { clipId, charCode, style, dialogs: decoder.dialogs, glyphs, fonts, errors, renderer };
     this.catchUp = true;
+    this.timerInit = true;
     this.lastIndex = null;
     this.host.changed?.();
   }

@@ -119,7 +119,7 @@ export class PgStreamControl {
       this.initPgStream();
     }
     this.updateSubPath(false);
-    this.updateTextSt();
+    this.updateTextSt(false);
   }
 
   /** The PID to demux now, or null. */
@@ -282,26 +282,32 @@ export class PgStreamControl {
     if (pid === oldPid) this.resetRenderer();
     else this.initPgStream();
     this.updateSubPath(true);
-    this.updateTextSt();
+    this.updateTextSt(true);
     // the reset dropped the subtitle on screen; re-reading from now brings back the current one
     if (pid !== oldPid || (pid !== null && this.selection.display)) this.deps.pidChanged(pid);
   }
 
   /**
    * The TextST half of the PSR2 change (and of a play item start): the stream _find_pg_stream gives for a text
-   * subtitle entry on a sub-path, loaded by _preload_textst_subpath. Unlike libbluray, which loads TextST only at
-   * playlist open and on a change when TextST was already loaded, any selection of a TextST stream loads it.
+   * subtitle entry on a sub-path, loaded by _preload_textst_subpath. libbluray loads TextST only at playlist open and,
+   * on a PSR2 change (`psrChange`), only when a TextST clip is already loaded; with the additions on, any selection of
+   * a TextST stream loads it.
    */
-  private updateTextSt(): void {
-    if (!this.textst) return;
-    this.textst.select(this.findTextSt(), this.selection.display);
+  private updateTextSt(psrChange: boolean): void {
+    const textst = this.textst;
+    if (!textst) return;
+    if (psrChange && !this.deps.textSt!.additions && !textst.holdsClip) return;
+    textst.select(this.findTextSt(), this.selection.display);
   }
 
-  /** The sub-path PG stream PSR2 selects (a stream type 2 entry of PG): its clip (null when the sub-path has none) and PID. */
+  /**
+   * The sub-path PG stream PSR2 selects (a stream type 2 entry of PG): its clip (null when the sub-path has none) and
+   * PID. PG on a sub-path is an addition (libbluray shows nothing), so with the additions off there is none.
+   */
   private findSubPath(): { readonly clipId: string | null; readonly pid: number } | null {
     const stn = this.item?.stn;
     const host = this.deps.textSt;
-    if (!stn || !host) return null;
+    if (!stn || !host || !host.additions) return null;
     const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
     if (!(stream > 0 && stream <= stn.pg.length)) return null;
     const entry = stn.pg[stream - 1]!;
