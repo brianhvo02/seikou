@@ -109,6 +109,10 @@ export interface Clpi {
   readonly numSourcePackets: number;
   /** `CLPI_CLIP_INFO.ts_recording_rate`: the clip's transport stream rate in bytes per second. */
   readonly recordingRate: number;
+  /** `CLPI_CLIP_INFO.application_type`: 1 main TS, 6 the sub TS of a text subtitle sub-path, and so on. */
+  readonly applicationType: number;
+  /** `CLPI_FONT_INFO`: the `file_id`s of the clip's fonts (`BDMV/AUXDATA/<id>.otf`); empty unless `applicationType` is 6. */
+  readonly fontFiles: readonly string[];
   /** `CLPI_SEQ_INFO.atc_seq`: the clip's ATC sequences. */
   readonly atcSequences: readonly AtcSequence[];
   /** `CLPI_PROG_INFO.progs`: the clip's program sequences. */
@@ -118,7 +122,7 @@ export interface Clpi {
 }
 
 /**
- * Parses the bytes of a `.clpi` clip information file (libbluray `_clpi_parse`: `_parse_clipinfo`, `_parse_sequence`,
+ * Parses the bytes of a `.clpi` clip information file (libbluray `_clpi_parse`: `_parse_clipinfo` with its ts type, ATC delta and font info blocks, `_parse_sequence`,
  * `_parse_program`, `_parse_cpi`). Throws a ParseError for a bad signature, an unsupported version, a read past the end
  * of the file, or a coarse EP entry whose fine entries lie outside the fine table. The clip marks, the extension data
  * and the 3D extensions are not read.
@@ -140,15 +144,37 @@ export function parseClpi(bytes: Uint8Array): Clpi {
   r.u32(); // ClipInfo length
   r.skip(2);
   r.u8(); // clip_stream_type
-  r.u8(); // application_type
-  r.skip(4); // reserved + is_atc_delta
+  const applicationType = r.u8();
+  const isAtcDelta = (r.u32() & 1) !== 0; // 31 reserved bits, then is_atc_delta
   const recordingRate = r.u32();
   const numSourcePackets = r.u32();
+  r.skip(128); // reserved
+  // ts type info block: skipped whole by its length
+  const tsTypeLength = r.u16();
+  const tsTypePos = r.position;
+  if (tsTypeLength) r.seek(tsTypePos + tsTypeLength);
+  if (isAtcDelta) {
+    r.skip(1);
+    const atcDeltaCount = r.u8();
+    r.skip(atcDeltaCount * 14); // delta 4, file_id 5, file_code 4, reserved 1
+  }
+  // font info: only a Sub TS for a sub-path of text subtitle (application type 6)
+  const fontFiles: string[] = [];
+  if (applicationType === 6) {
+    r.skip(1);
+    const fontCount = r.u8();
+    for (let i = 0; i < fontCount; i++) {
+      fontFiles.push(r.ascii(5));
+      r.skip(1);
+    }
+  }
 
   return {
     version,
     numSourcePackets,
     recordingRate,
+    applicationType,
+    fontFiles,
     atcSequences: readSequenceInfo(r, sequenceStart),
     programs: readProgramInfo(r, programStart),
     epMaps: readCpi(r, cpiStart),

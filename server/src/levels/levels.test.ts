@@ -13,7 +13,7 @@ function clip(entries: Array<{ pts: number; spn: number }>, presentationEnd: num
   return {
     version: '0200',
     numSourcePackets,
-    recordingRate: 6_000_000,
+    recordingRate: 6_000_000, applicationType: 1, fontFiles: [],
     atcSequences: [{ spnAtcStart: 0, offsetStcId: 0, stc: [{ pcrPid: 0x1001, spnStcStart: 0, presentationStart: entries[0]!.pts, presentationEnd }] }],
     programs: [
       {

@@ -250,6 +250,10 @@ export interface ClpiSpec {
   epMaps: Array<{ pid: number; entries: Array<{ pts: number; spn: number }> }>;
   /** STC sequences (PTS discontinuities) in one ATC sequence. Default: one spanning the clip. */
   stcSequences?: Array<{ spnStcStart: number; presentationStart: number; presentationEnd: number }>;
+  /** CLPI `application_type`; default 1 (main TS). Type 6 (text subtitle sub-TS) writes the font info block. */
+  applicationType?: number;
+  /** Font file ids (5 characters each) of the font info block; written only when `applicationType` is 6. */
+  fontFiles?: string[];
 }
 
 interface EpGroups {
@@ -280,7 +284,12 @@ export function buildClpi(spec: ClpiSpec): Uint8Array<ArrayBuffer> {
   w.zeros(12);
 
   const clipInfoAt = w.position;
-  w.u32(0).u16(0).u8(1).u8(1).u32(0).u32(48_000_000).u32(spec.numSourcePackets).zeros(128).u16(0);
+  w.u32(0).u16(0).u8(1).u8(spec.applicationType ?? 1).u32(0).u32(48_000_000).u32(spec.numSourcePackets).zeros(128).u16(0);
+  if (spec.applicationType === 6) {
+    const fonts = spec.fontFiles ?? [];
+    w.u8(0).u8(fonts.length);
+    for (const id of fonts) w.ascii(id).u8(0);
+  }
   w.patchU32(clipInfoAt, w.position - clipInfoAt - 4);
 
   const seqStart = w.position;

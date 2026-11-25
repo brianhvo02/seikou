@@ -44,7 +44,7 @@ const idle: ObjectSpec = { cmds: [] };
 function fakeClip(inTime: number, outTime: number): Clpi {
   const entries = [];
   for (let k = 0; inTime + k * 45000 <= outTime; k++) entries.push({ pts: inTime + k * 45000, spn: 6 + k * 100 });
-  return { version: '0200', numSourcePackets: 6 + entries.length * 100, recordingRate: 0, atcSequences: [], programs: [], epMaps: [{ pid: 0x1011, epStreamType: 1, entries }] };
+  return { version: '0200', numSourcePackets: 6 + entries.length * 100, recordingRate: 0, applicationType: 1, fontFiles: [], atcSequences: [], programs: [], epMaps: [{ pid: 0x1011, epStreamType: 1, entries }] };
 }
 
 function setup(opts: {
