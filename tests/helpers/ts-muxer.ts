@@ -7,6 +7,8 @@ export interface MuxUnit {
   payload: Uint8Array;
   /** Written as PES_extension_2 (Blu-ray TrueHD/AC-3 substreams use stream_id 0xFD with 0x72/0x76). */
   streamIdExtension?: number;
+  /** A whole PES packet (or, for a PSI PID, pointer field and section) to packetise as it is; `streamId`, `pts` and `payload` are then not used. */
+  raw?: Uint8Array;
 }
 
 export interface MuxResult {
@@ -26,6 +28,7 @@ export function writeTimestamp(out: Uint8Array, offset: number, prefix: number, 
 }
 
 function buildPes(u: MuxUnit): Uint8Array {
+  if (u.raw) return u.raw;
   const hasDts = u.dts !== undefined && u.dts !== u.pts;
   const hasExt = u.streamIdExtension !== undefined;
   const tsBytes = hasDts ? 10 : 5;

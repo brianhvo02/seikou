@@ -60,6 +60,8 @@ export interface StreamSpec {
   dynamicRange?: number;
   colorSpace?: number;
   hdrPlus?: boolean;
+  /** Text subtitle (coding type 0x92) only: `char_code` (1 UTF-8, 2 UTF-16BE, 3 Shift-JIS; default 1). */
+  charCode?: number;
 }
 
 export interface SubPlayItemSpec {
@@ -121,7 +123,7 @@ export interface MplsSpec {
 export function writeCodingInfo(
   w: ByteWriter,
   codingType: number,
-  opts: { format?: number; rate?: number; lang?: string; extraBytes?: number; dynamicRange?: number; colorSpace?: number; hdrPlus?: boolean } = {},
+  opts: { format?: number; rate?: number; lang?: string; extraBytes?: number; dynamicRange?: number; colorSpace?: number; hdrPlus?: boolean; charCode?: number } = {},
 ): void {
   const extra = opts.extraBytes ?? 0;
   w.u8(5 + extra).u8(codingType);
@@ -134,7 +136,7 @@ export function writeCodingInfo(
   } else if (isAudioCoding(codingType)) {
     w.bits(4, opts.format ?? 3).bits(4, opts.rate ?? 1).ascii(opts.lang ?? 'eng');
   } else if (codingType === CodingType.TEXT_SUBTITLE) {
-    w.u8(1).ascii(opts.lang ?? 'eng');
+    w.u8(opts.charCode ?? 1).ascii(opts.lang ?? 'eng');
   } else {
     w.ascii(opts.lang ?? 'eng').u8(0);
   }
@@ -147,7 +149,7 @@ function writeStream(w: ByteWriter, s: StreamSpec): void {
   if (streamType === 1) w.u16(s.pid).zeros(6);
   else if (streamType === 2) w.u8(s.subPathId ?? 0).u8(s.subClipId ?? 0).u16(s.pid).zeros(4);
   else w.u8(s.subPathId ?? 0).u16(s.pid).zeros(5);
-  writeCodingInfo(w, s.codingType, { format: s.format, rate: s.rate, lang: s.lang, extraBytes: s.extraAttrBytes, dynamicRange: s.dynamicRange, colorSpace: s.colorSpace, hdrPlus: s.hdrPlus });
+  writeCodingInfo(w, s.codingType, { format: s.format, rate: s.rate, lang: s.lang, extraBytes: s.extraAttrBytes, dynamicRange: s.dynamicRange, colorSpace: s.colorSpace, hdrPlus: s.hdrPlus, charCode: s.charCode });
 }
 
 /** A reference list: count, reserved byte, the ids, and a padding byte when the count is odd. */
