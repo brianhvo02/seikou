@@ -72,13 +72,15 @@ export interface TextStBitmap {
 
 /**
  * How `textStRender` runs: `additions` turns on what Seikou adds to libbluray (false in every libbluray
- * comparison), and `charCode` is the stream's character code (`textst_render_set_char_code`; libbluray reads
- * every string as UTF-8 whatever it says).
+ * comparison): outlined text, italic drawn slanted, and strings decoded by the stream's character code.
+ * `charCode` is that code (`textst_render_set_char_code`, `bd_char_code_e`; libbluray reads every string as UTF-8
+ * whatever it says), and `onError` is told of each string the code's decoder rejects (with additions on).
  * @internal
  */
 export interface TextStRenderOptions {
   readonly additions: boolean;
   readonly charCode: number;
+  readonly onError?: () => void;
 }
 
 const HALIGN_LEFT = 1;
@@ -124,6 +126,58 @@ interface RenderState {
   readonly glyphs: TextStGlyphs;
   /** The current face (the FT_Face _render_line keeps), or null before one is chosen. */
   face: number | null;
+  readonly opts: TextStRenderOptions;
+}
+
+/**
+ * An addition to the port: the `TextDecoder` label of each `bd_char_code_e` other than UTF-8 (1), which stays on
+ * libbluray's own decoder so its output is unchanged.
+ */
+const CHAR_CODE_LABELS: Readonly<Record<number, string>> = {
+  2: 'utf-16be', 3: 'shift_jis', 4: 'euc-kr', 5: 'gb18030', 6: 'gbk', 7: 'big5',
+};
+
+/** The string's code points as _draw_string reads them: libbluray's UTF-8 decoding. */
+function utf8CodePoints(bytes: Uint8Array): number[] {
+  const out: number[] = [];
+  for (let ii = 0; ii < bytes.length; ii++) {
+    const charSize = utf8CharSize(bytes, ii);
+    out.push(utf8CharGet(bytes, ii, charSize));
+    ii += charSize - 1;
+  }
+  return out;
+}
+
+/**
+ * The string's code points: libbluray's UTF-8 decoding, or with additions on, the stream's character code through
+ * `TextDecoder` (an addition to the port). Null when that decoder rejects the bytes.
+ */
+function codePoints(bytes: Uint8Array, opts: TextStRenderOptions): number[] | null {
+  const label = opts.additions ? CHAR_CODE_LABELS[opts.charCode] : undefined;
+  if (!label) return utf8CodePoints(bytes);
+  try {
+    const text = new TextDecoder(label, { fatal: true, ignoreBOM: true }).decode(bytes);
+    return Array.from(text, (ch) => ch.codePointAt(0)!);
+  } catch {
+    return null;
+  }
+}
+
+/** BD_TEXTST_FONT_OUTLINE_THIN, MEDIUM and THICK as stroke radii in pixels (outlined text, an addition to the port). */
+const OUTLINE_RADIUS: Readonly<Record<number, number>> = { 1: 1, 2: 2, 3: 3 };
+
+/** Writes the slot's coverage at 0x80 and above in `color`, with the glyph's origin at (x, y) on the baseline. */
+function blit(bmp: TextStBitmap, slot: TextStSlot, x: number, y: number, color: number): void {
+  for (let jj = 0; jj < slot.rows; jj++) {
+    for (let kk = 0; kk < slot.width; kk++) {
+      const pixel = slot.buffer[jj * slot.pitch + kk] ?? 0;
+      if (pixel & 0x80) {
+        const xpos = x + slot.left + kk;
+        const ypos = y - slot.top + jj;
+        if (xpos >= 0 && xpos < bmp.width && ypos >= 0 && ypos < bmp.height) bmp.mem[xpos + ypos * bmp.stride] = color;
+      }
+    }
+  }
 }
 
 /**
@@ -139,30 +193,40 @@ function drawString(
   const color = style.fontColor;
   const length = bytes.length;
   if (length <= 0) return -1;
-  const flags = bmp ? 'render' : 'default';
 
-  for (let ii = 0; ii < length; ii++) {
-    const charSize = utf8CharSize(bytes, ii);
-    const charCode = utf8CharGet(bytes, ii, charSize);
-    ii += charSize - 1;
+  const chars = codePoints(bytes, st.opts);
+  if (!chars) {
+    // an addition to the port: the stream's decoder rejected the string, so it draws nothing
+    if (bmp) st.opts.onError?.();
+    return x;
+  }
 
+  const synthBold = style.bold && !(g.styleFlags(face) & STYLE_FLAG_BOLD);
+  const synthItalic = style.italic && !(g.styleFlags(face) & STYLE_FLAG_ITALIC);
+  // Additions to the port: an outlined style is stroked, and synthesised italic is slanted, on the outline before it
+  // is rendered (libbluray obliques the rendered bitmap, which leaves it upright, and draws no outline).
+  const radius = st.opts.additions && style.outlineBorder ? (OUTLINE_RADIUS[style.outlineThickness] ?? 0) : 0;
+  const outlinePath = bmp !== null && st.opts.additions && (synthItalic || radius > 0);
+  const flags = bmp && !outlinePath ? 'render' : 'default';
+  // with an outline, every glyph's border is drawn before any fill, so no border covers a neighbour's fill
+  const fills: { slot: TextStSlot; x: number }[] = [];
+
+  for (const charCode of chars) {
     if (!g.loadChar(face, charCode, flags)) continue;
 
-    if (style.bold && !(g.styleFlags(face) & STYLE_FLAG_BOLD)) g.embolden(face);
-    if (style.italic && !(g.styleFlags(face) & STYLE_FLAG_ITALIC)) g.oblique(face);
+    if (synthBold) g.embolden(face);
+    if (synthItalic) g.oblique(face);
 
-    const slot = g.slot(face);
-    if (bmp && slot) {
-      for (let jj = 0; jj < slot.rows; jj++) {
-        for (let kk = 0; kk < slot.width; kk++) {
-          const pixel = slot.buffer[jj * slot.pitch + kk] ?? 0;
-          if (pixel & 0x80) {
-            const xpos = x + slot.left + kk;
-            const ypos = y - slot.top + jj;
-            if (xpos >= 0 && xpos < bmp.width && ypos >= 0 && ypos < bmp.height) bmp.mem[xpos + ypos * bmp.stride] = color;
-          }
-        }
-      }
+    let slot: TextStSlot | null;
+    if (outlinePath) {
+      const border = radius > 0 ? g.stroke(face, radius) : null;
+      if (border) blit(bmp!, border, x, y, style.outlineColor);
+      if (!g.renderSlot(face)) continue;
+      slot = g.slot(face);
+      if (slot) fills.push({ slot, x });
+    } else {
+      slot = g.slot(face);
+      if (bmp && slot) blit(bmp, slot, x, y, color);
     }
 
     // track max baseline when calculating line size
@@ -170,6 +234,7 @@ function drawString(
 
     x += slot ? slot.advanceX : 0;
   }
+  for (const fill of fills) blit(bmp!, fill.slot, fill.x, y, color);
   return x;
 }
 
@@ -213,7 +278,7 @@ function renderLine(
         style.outlineBorder = elem.outlineBorder;
         style.outlineColor = elem.outlineColor;
         style.outlineThickness = elem.outlineThickness;
-        // libbluray: "unsupported style: outline"
+        // libbluray: "unsupported style: outline" (drawn with additions on, an addition to the port)
         break;
       case 'fontSize':
         style.fontSize = elem.fontSize;
@@ -234,18 +299,17 @@ function renderLine(
 /**
  * textst_render: draws a dialog region's text into `bmp` (the text box, already filled with the background) with
  * the region style `baseStyle`. False where libbluray returns -1: no fonts loaded, so nothing is drawn. Text flows
- * other than left to right, and outlined text, are drawn left to right without an outline, as libbluray does (it
- * only logs them).
+ * other than left to right are drawn left to right, as libbluray does (it only logs them); outlined text is drawn
+ * without an outline, as libbluray does, unless `opts.additions` is on.
  * @internal
  */
 export function textStRender(
   glyphs: TextStGlyphs, bmp: TextStBitmap, baseStyle: TextStRegionStyle, region: TextStDialogRegion, opts: TextStRenderOptions,
 ): boolean {
-  void opts; // the additions are not yet different from libbluray here
   if (glyphs.fontCount() < 1) return false; // "no fonts loaded"
   // a text flow other than left to right (1): libbluray only logs "unsupported text flow type" and renders it left to right
 
-  const st: RenderState = { glyphs, face: null };
+  const st: RenderState = { glyphs, face: null, opts };
   const s: Style = { ...baseStyle }; // settings can be changed and reset with inline codes: a local copy
   const cursor: Cursor = { index: 0 };
   let xpos = 0;

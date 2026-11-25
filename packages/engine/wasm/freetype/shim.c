@@ -199,9 +199,11 @@ EXPORT int ft_stroke_slot(Face *h, int radius)
     FT_Stroker_Done(stroker);
     if (err)
         return err;
-    err = FT_Glyph_To_Bitmap(&g, FT_RENDER_MODE_NORMAL, 0, 1);
-    if (err)
+    err = FT_Glyph_To_Bitmap(&g, FT_RENDER_MODE_NORMAL, 0, 1); /* leaves the stroked glyph in g on failure */
+    if (err) {
+        FT_Done_Glyph(g);
         return err;
+    }
     h->stroked = g;
     return 0;
 }

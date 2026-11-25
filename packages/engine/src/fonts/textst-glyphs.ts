@@ -43,10 +43,7 @@ export function createTextStGlyphs(ft: FreeType): TextStGlyphs {
     oblique: (font) => ft.oblique(face(font)),
     renderSlot: (font) => ft.renderSlot(face(font)),
     ascender: (font) => ft.metrics(face(font)).ascent,
-    slot(font) {
-      const g = ft.slotGlyph(face(font));
-      return g ? toSlot(g) : null;
-    },
+    slot: (font) => toSlot(ft.slotGlyph(face(font))),
     stroke(font, radiusPx) {
       const g = ft.strokeSlot(face(font), radiusPx);
       return g ? toSlot(g) : null;

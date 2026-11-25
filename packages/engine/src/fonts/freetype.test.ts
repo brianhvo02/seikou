@@ -125,17 +125,37 @@ describe('freetype.wasm synthesis, explicit render and stroker', () => {
 
   it('embolden widens the rendered glyph', () => {
     expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
-    const w0 = ft.slotGlyph(face)!.width;
+    const w0 = ft.slotGlyph(face).width;
     expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
     ft.embolden(face);
-    expect(ft.slotGlyph(face)!.width).toBeGreaterThan(w0);
+    expect(ft.slotGlyph(face).width).toBeGreaterThan(w0);
+  });
+
+  it('embolden on the outline, then render, widens the glyph and its advance (the TextST outline path)', () => {
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    expect(ft.renderSlot(face)).toBe(true);
+    const plain = ft.slotGlyph(face);
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    ft.embolden(face);
+    expect(ft.renderSlot(face)).toBe(true);
+    const bold = ft.slotGlyph(face);
+    expect(bold.width).toBeGreaterThan(plain.width);
+    expect(bold.advance).toBeGreaterThan(plain.advance);
+  });
+
+  it('strokeSlot is null on a slot already rendered to a bitmap', () => {
+    expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
+    expect(ft.strokeSlot(face, 2)).toBeNull();
+    // and the face still strokes an outline afterwards
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    expect(ft.strokeSlot(face, 2)).not.toBeNull();
   });
 
   it('oblique before render slants', () => {
     expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
     ft.oblique(face);
     expect(ft.renderSlot(face)).toBe(true);
-    const g = ft.slotGlyph(face)!;
+    const g = ft.slotGlyph(face);
     const firstSet = (row: number): number => {
       for (let x = 0; x < g.width; x++) if (g.bitmap[row * g.width + x] > 0) return x;
       return -1;

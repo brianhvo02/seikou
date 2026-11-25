@@ -111,8 +111,11 @@ export interface FreeType {
   oblique(face: number): void;
   /** FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) on the loaded slot; false on failure. */
   renderSlot(face: number): boolean;
-  /** The loaded slot's current bitmap and metrics, with no reload; null for a slot with no bitmap format. */
-  slotGlyph(face: number): FreeTypeGlyph | null;
+  /**
+   * The loaded slot's current bitmap and metrics, with no reload; never null. A slot loaded with 'default' and not
+   * yet rendered holds an outline, and its bitmap fields are not a rendering of it (read only the advance then).
+   */
+  slotGlyph(face: number): FreeTypeGlyph;
   /**
    * An addition beyond libbluray, for TextST's outline: the loaded outline stroked outward by radiusPx (round caps and
    * joins) and rendered as a gray bitmap with its own left and top; null when the slot has no outline.
@@ -223,7 +226,7 @@ class WasmFreeType implements FreeType {
     return this.wasm.ft_render_slot(this.check(face)) === 0;
   }
 
-  slotGlyph(face: number): FreeTypeGlyph | null {
+  slotGlyph(face: number): FreeTypeGlyph {
     this.check(face);
     return this.readGlyph(face, false);
   }

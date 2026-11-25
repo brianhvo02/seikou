@@ -1,0 +1,275 @@
+{
+  "disc": "disc-textst",
+  "cases": [
+    {
+      "clip": "00011",
+      "charCode": 1,
+      "userStyle": null,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "57a805555f6552a8",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "45aa3f45b80b39b6",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1440000,
+          "endPts": 1530000,
+          "shown": "20b120f95e275880",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1575000,
+          "endPts": 1665000,
+          "shown": "00c238e302d1ae05",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1710000,
+          "endPts": 1800000,
+          "shown": "904f4a17bd5adbe1",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "ac80b6d46ca3945d",
+          "ended": "ac80b6d46ca3945d"
+        },
+        {
+          "startPts": 1980000,
+          "endPts": 2115000,
+          "shown": "ac80b6d46ca3945d",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2160000,
+          "endPts": 2205000,
+          "shown": "2a7d09ef4286a9b5",
+          "ended": "c13875b586443f15"
+        },
+        {
+          "startPts": 2205000,
+          "endPts": 2250000,
+          "shown": "c13875b586443f15",
+          "ended": "fa98fd1d0e6c42f5"
+        },
+        {
+          "startPts": 2250000,
+          "endPts": 2295000,
+          "shown": "fa98fd1d0e6c42f5",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "d3545457d8e8ce3e",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "283e62da3568bb11",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    },
+    {
+      "clip": "00012",
+      "charCode": 1,
+      "userStyle": null,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "c2d650778c062cd3",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "6934acef0e14905d",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "3f666cf8dcb03f67",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "1b8ebf949047e309",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "0cbe58f89b19d031",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    },
+    {
+      "clip": "00012",
+      "charCode": 1,
+      "userStyle": 0,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "e30dc82afe59e695",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "218e39d7f28407ec",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "894aacd225838bdd",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "0905014b6536096e",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "3c8f60170de45ecf",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    },
+    {
+      "clip": "00012",
+      "charCode": 1,
+      "userStyle": 1,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "0661dc08efd26cd3",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "97d28ba2b9f5905d",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "811472ec87b5ff67",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "7382a96f05076309",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "79a8b0a35d4c5031",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    },
+    {
+      "clip": "00013",
+      "charCode": 3,
+      "userStyle": null,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "307d40eaa7290d80",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "ceebc6f292c95e46",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "b69d2bc87be4f9a9",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "05d35b3b8fc956b2",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "696e63e46e02d22d",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    },
+    {
+      "clip": "00014",
+      "charCode": 2,
+      "userStyle": null,
+      "errors": 0,
+      "dialogs": [
+        {
+          "startPts": 990000,
+          "endPts": 1170000,
+          "shown": "97e585e2c8b567f2",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1215000,
+          "endPts": 1395000,
+          "shown": "52ec1c27257b6a62",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 1845000,
+          "endPts": 1980000,
+          "shown": "994ba09fba654027",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2340000,
+          "endPts": 2610000,
+          "shown": "9504022a859953cf",
+          "ended": "97d30483e5dd6325"
+        },
+        {
+          "startPts": 2790000,
+          "endPts": 2880000,
+          "shown": "c6166fc7aba3b8cb",
+          "ended": "97d30483e5dd6325"
+        }
+      ]
+    }
+  ]
+}

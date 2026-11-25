@@ -11,23 +11,15 @@
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseClpi } from '@seikou/bdmv/clpi-parser';
-import { PesAssembler } from '@seikou/bdmv/demux/pes-assembler';
-import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
-import { loadFreeType } from '@seikou/engine/fonts/freetype';
-import { createTextStGlyphs } from '@seikou/engine/fonts/textst-glyphs';
-import { OverlayPlane, type OverlayOp } from '@seikou/pg/overlay-plane';
-import { TextStDecoder } from '@seikou/pg/textst-decoder';
+import type { OverlayOp } from '@seikou/pg/overlay-plane';
 import { TextStRenderer } from '@seikou/pg/textst-renderer';
+import { clipGlyphs, decodeClip, hashedPlane, ROOT } from '../textst/support';
 
 interface GoldenOp { cmd: string; pts: number; x: number; y: number; w: number; h: number; hash?: string }
 interface GoldenStep { nowPts: number; ops: GoldenOp[]; planeHash: string }
 interface Golden { clip: string; charCode: number; dialogs: number; steps: GoldenStep[] }
 
-const ROOT = new URL('../../', import.meta.url);
 const GOLDEN = new URL('./golden/', import.meta.url);
-const TEXTST_PID = 0x1800;
-const SOURCE_PACKET = 192;
 
 /** The developer's TEXTST_DISC_A (gitignored), wherever it is kept. */
 function localDisc(): URL | null {
@@ -38,40 +30,10 @@ function localDisc(): URL | null {
   return null;
 }
 
-/** The segments of the clip's PID 0x1800, in order. */
-function textStSegments(m2ts: Uint8Array): Uint8Array[] {
-  const out: Uint8Array[] = [];
-  const pes = new PesAssembler((p) => { if (p.pid === TEXTST_PID) out.push(p.payload); });
-  for (let o = 0; o + SOURCE_PACKET <= m2ts.length; o += SOURCE_PACKET) {
-    const packet = parseSourcePacket(m2ts, o);
-    if (packet && packet.pid === TEXTST_PID) pes.push(packet);
-  }
-  pes.flush();
-  return out;
-}
-
-const freeType = loadFreeType(readFileSync(new URL('packages/engine/wasm/freetype/freetype.wasm', ROOT)));
-
 async function ours(disc: URL, golden: Golden): Promise<GoldenStep[]> {
-  const read = (path: string): Uint8Array => readFileSync(new URL(path, disc));
-  const decoder = new TextStDecoder();
-  for (const segment of textStSegments(read(`BDMV/STREAM/${golden.clip}.m2ts`))) decoder.push(segment);
-
-  const glyphs = createTextStGlyphs(await freeType);
-  glyphs.reset();
-  for (const font of parseClpi(read(`BDMV/CLIPINF/${golden.clip}.clpi`)).fontFiles) {
-    const path = new URL(`BDMV/AUXDATA/${font}.otf`, disc);
-    if (existsSync(path)) glyphs.addFont(readFileSync(path));
-  }
-
-  const plane = new OverlayPlane(1920, 1080, { buffered: true });
-  // hashing the whole plane is slow in JS: hash again only when its visible pixels changed
-  let lastHash = plane.hash();
-  plane.takeDirty();
-  const hash = (): string => {
-    if (plane.takeDirty()) lastHash = plane.hash();
-    return lastHash;
-  };
+  const { style, dialogs } = decodeClip(disc, golden.clip);
+  const glyphs = await clipGlyphs(disc, golden.clip);
+  const { plane, hash } = hashedPlane();
   let ops: GoldenOp[] = [];
   const renderer = new TextStRenderer({
     displayFlag: () => true,
@@ -84,9 +46,8 @@ async function ours(disc: URL, golden: Golden): Promise<GoldenStep[]> {
     glyphs,
     additions: false,
   });
-  if (!decoder.style) throw new Error(`no TextST style in ${golden.clip}`);
-  expect(decoder.dialogs.length).toBe(golden.dialogs);
-  renderer.setDialogs(decoder.style, decoder.dialogs, golden.charCode);
+  expect(dialogs.length).toBe(golden.dialogs);
+  renderer.setDialogs(style, dialogs, golden.charCode);
 
   const steps: GoldenStep[] = [];
   for (const { nowPts } of golden.steps) {
