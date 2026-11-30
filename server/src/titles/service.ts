@@ -679,6 +679,7 @@ export class TitleService {
       downloadRoots: this.opts.downloadRoots ?? new Set(),
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
+      tmdbSeasons: null,
     });
   }
 

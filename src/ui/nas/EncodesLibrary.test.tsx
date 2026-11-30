@@ -18,7 +18,7 @@ const LIST: EncodeShowList = {
 
 const CARD: ContinueItem = {
   kind: 'resume', discKey: '', discId: '', playlistId: 'mkv', encodeId: '100-2', timeUs: 754_000_000, durationUs: 1_420_000_000,
-  titleId: '100', titleName: 'Starfall Wanderer', poster: null, seasonId: '100', seasonNumber: 1, episode: 2, kindOfTitle: 'series',
+  titleId: '100', titleName: 'Starfall Wanderer', poster: null, seasonId: '100', seasonNumber: 1, seasonPart: null, episode: 2, kindOfTitle: 'series',
   updatedAt: 1, deviceName: 'Mac', settings: null,
 };
 

@@ -29,7 +29,7 @@ const S = 1e6;
 const SHOW: EncodeShow = {
   id: '100', name: 'Starfall Wanderer', poster: null,
   seasons: [
-    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, episodes: [{ episode: 1, id: '100-1', title: null, durationMs: 1 }, { episode: 2, id: '100-2', title: null, durationMs: 1 }] },
+    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: '100-1', title: null, durationMs: 1 }, { episode: 2, id: '100-2', title: null, durationMs: 1 }] },
   ],
 };
 const CHAPTERS = [
@@ -162,8 +162,8 @@ describe('the player for an encoded episode', () => {
     const tv: EncodeShow = {
       id: 'tv990101', name: 'Harbor Lights', poster: null,
       seasons: [
-        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, episodes: [{ episode: 1, id: 'tv990101s1-1', title: null, durationMs: 1 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1 }] },
-        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1 }] },
+        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: 'tv990101s1-1', title: null, durationMs: 1 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1 }] },
+        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, label: null, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1 }] },
       ],
     };
     const t = setup(snapshotAt('tv990101s1-2', 1310 * S), {

@@ -8,7 +8,7 @@ import { SeasonScreen } from './SeasonScreen';
 afterEach(cleanup);
 
 const SEASON: SeasonDetail = {
-  id: 's1', label: 'Season 1', number: 1, discs: [], extras: [],
+  id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, discs: [], extras: [],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },
     { number: 2, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00002' },

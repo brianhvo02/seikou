@@ -68,7 +68,7 @@ describe('startFromBeginning', () => {
 
 const item = (over: Partial<ContinueItem> = {}): ContinueItem => ({
   kind: 'resume', discKey: 'f.AB', discId: 'd1', playlistId: '00001', timeUs: 15 * 60_000_000, durationUs: 24 * 60_000_000,
-  titleId: 't', titleName: 'Starfall Wanderer', poster: null, seasonId: 's1', seasonNumber: 1, episode: 3, kindOfTitle: 'series',
+  titleId: 't', titleName: 'Starfall Wanderer', poster: null, seasonId: 's1', seasonNumber: 1, seasonPart: null, episode: 3, kindOfTitle: 'series',
   updatedAt: 1, deviceName: 'iPad', settings: null, ...over,
 });
 
@@ -78,7 +78,7 @@ describe('continueCard', () => {
   });
 
   it('reads "Movie · 1 h 31 min left" for a movie', () => {
-    const movie = item({ kindOfTitle: 'movie', seasonNumber: null, episode: null, timeUs: 29 * 60_000_000, durationUs: 120 * 60_000_000 });
+    const movie = item({ kindOfTitle: 'movie', seasonNumber: null, seasonPart: null, episode: null, timeUs: 29 * 60_000_000, durationUs: 120 * 60_000_000 });
     expect(continueCard(movie, null).line).toBe('Movie · 1 h 31 min left');
     expect(continueCard({ ...movie, durationUs: 125 * 60_000_000, timeUs: 60 * 60_000_000 }, null).line).toBe('Movie · 1 h 05 min left');
   });
@@ -88,7 +88,7 @@ describe('continueCard', () => {
   });
 
   it("names a card with no title by its disc, else as an untitled disc", () => {
-    const unknown = item({ titleName: null, titleId: null, seasonNumber: null, episode: null, kindOfTitle: null });
+    const unknown = item({ titleName: null, titleId: null, seasonNumber: null, seasonPart: null, episode: null, kindOfTitle: null });
     expect(continueCard(unknown, 'Vol.1')).toMatchObject({ title: 'Vol.1', line: '9 min left' });
     expect(continueCard(unknown, null).title).toBe(UNTITLED_DISC);
   });

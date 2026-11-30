@@ -7,6 +7,7 @@ import type { DiscEvidence } from './disc-evidence';
 import type { DiscMatch } from './match';
 import type { MusicArtist, MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
+import type { TmdbSeasonIndex } from './season-labels';
 import type { Entry, EntryNames } from './sources';
 
 // Every title and path here is made up (ruling R4).
@@ -59,6 +60,7 @@ function build(input: {
   downloadRoots?: string[];
   music?: Record<string, MusicRelease | null>;
   folderCovers?: Record<string, FolderCover | null>;
+  tmdbSeasons?: TmdbSeasonIndex | null;
 }): Catalogue {
   return buildCatalogue({
     matches: input.matches,
@@ -70,6 +72,7 @@ function build(input: {
     downloadRoots: new Set(input.downloadRoots ?? []),
     music: new Map(Object.entries(input.music ?? {})),
     folderCovers: new Map(Object.entries(input.folderCovers ?? {})),
+    tmdbSeasons: input.tmdbSeasons ?? null,
   });
 }
 
@@ -158,7 +161,7 @@ describe('buildCatalogue', () => {
     const detail = cat.detail('anilist:300')!;
     expect(detail.related.map((t) => [t.id, t.kind])).toEqual([['anilist:500', 'movie']]);
     const film = cat.detail('anilist:500')!;
-    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
+    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, seasonNumber: null, part: null, discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
   });
 
   it('lists a film with no series as a movie title', () => {
@@ -764,5 +767,77 @@ describe('buildCatalogue: music releases', () => {
     expect(artistOf('Paper Moon')).toEqual(joined);
     expect(artistOf('Harbor Lights')).toEqual(joined);
     expect(artistOf('Tide')).toEqual({ id: 'name:neon harbor', name: 'Neon Harbor', otherName: null });
+  });
+});
+
+describe('season labels', () => {
+  // Ember Blade with a split third season: 450 and 451 are two cours of TMDB season 3, then a Final Arc.
+  const P1 = entry('anilist:450', { english: 'Ember Blade Season 3' }, {
+    year: 2023, relations: [{ type: 'PREQUEL', id: 'anilist:120', format: 'TV', startDate: 20210407 }, { type: 'SEQUEL', id: 'anilist:451', format: 'TV', startDate: 20231001 }],
+  });
+  const P2 = entry('anilist:451', { english: 'Ember Blade Season 3 Part 2' }, {
+    year: 2023, relations: [{ type: 'PREQUEL', id: 'anilist:450', format: 'TV', startDate: 20230701 }, { type: 'SEQUEL', id: 'anilist:452', format: 'TV', startDate: 20240701 }],
+  });
+  const FINAL = entry('anilist:452', { english: 'Ember Blade: Final Arc' }, { year: 2024, relations: [{ type: 'PREQUEL', id: 'anilist:451', format: 'TV', startDate: 20231001 }] });
+  const S2b = entry('anilist:120', { english: 'Ember Blade Season 2' }, {
+    year: 2021, relations: [{ type: 'PREQUEL', id: 'anilist:300', format: 'TV', startDate: 20190405 }, { type: 'SEQUEL', id: 'anilist:450', format: 'TV', startDate: 20230701 }],
+  });
+  const index: TmdbSeasonIndex = {
+    get: (id) => ({ 'anilist:300': { tv: 1, season: 1 }, 'anilist:120': { tv: 1, season: 2 }, 'anilist:450': { tv: 1, season: 3 }, 'anilist:451': { tv: 1, season: 3 }, 'anilist:452': { tv: 1, season: 4 } } as Record<string, { tv: number; season: number }>)[id] ?? null,
+  };
+  const paths = ['S1', 'S2', 'S3A', 'S3B', 'S4'].map((n) => `media5/Ember Blade/${n}`);
+  const ids = ['anilist:300', 'anilist:120', 'anilist:450', 'anilist:451', 'anilist:452'];
+  const split = (extra: Partial<Parameters<typeof build>[0]> = {}) => build({
+    entries: [S1, S2b, P1, P2, FINAL],
+    evidence: paths.map((p) => ev(p)),
+    matches: paths.map((p, i) => filed(p, ids[i]!, i + 1, 1)),
+    tmdbSeasons: index,
+    ...extra,
+  });
+
+  it('parts share a season number and keep their ids', () => {
+    const cat = split();
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.number, x.seasonNumber, x.part])).toEqual([
+      ['anilist:300#season', 1, 1, null],
+      ['anilist:120#season', 2, 2, null],
+      ['anilist:450#season', 3, 3, 1],
+      ['anilist:451#season', 4, 3, 2],
+      ['anilist:452#season', 5, 4, null],
+    ]);
+    expect(detail.title.seasons).toBe(4);
+  });
+
+  it('an owner choice by place still files into the right part', () => {
+    const cat = split({
+      matches: [], evidence: [ev('media5/Misc/Disc')],
+      owner: owner({ [id('media5/Misc/Disc')]: { titleId: 'anilist:300', season: 4, disc: 1 } as OwnerChoice }),
+    });
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.seasonNumber, x.part])).toEqual([['anilist:451#season', 3, 2]]);
+  });
+
+  it('incomplete chain keeps place labels', () => {
+    // 450 is missing, so the chain isn't whole: every loaded season is labelled by its place
+    const cat = split({ entries: [S1, S2b, P2, FINAL] });
+    const detail = cat.detail('anilist:300')!;
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part]).toEqual([x.number, null]);
+  });
+
+  it('TMDB and own titles are unchanged', () => {
+    const cat = build({
+      entries: [HARBOR],
+      evidence: [ev('media5/Harbor Line/S2')],
+      matches: [filed('media5/Harbor Line/S2', 'tmdb-tv:7', 2, 1)],
+      tmdbSeasons: index,
+    });
+    const detail = cat.detail('tmdb-tv:7')!;
+    expect(detail.seasons.map((x) => [x.number, x.seasonNumber, x.part])).toEqual([[2, 2, null]]);
+  });
+
+  it('no index, no grouping', () => {
+    const detail = split({ tmdbSeasons: null }).detail('anilist:300')!;
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part]).toEqual([x.number, null]);
+    expect(detail.title.seasons).toBe(5);
   });
 });

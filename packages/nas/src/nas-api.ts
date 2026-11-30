@@ -194,7 +194,7 @@ export interface TitleSummary {
   readonly poster: string | null;
   /** The year the title started, else null. */
   readonly year: number | null;
-  /** How many seasons a series has; 0 for a movie or music title. */
+  /** How many seasons a series has, parts of one season counting once; 0 for a movie or music title. */
   readonly seasons: number;
   /** How many disc slots (discs and extras) the title holds; copies of a disc count once. */
   readonly discs: number;
@@ -246,6 +246,10 @@ export interface SeasonDetail {
   readonly label: string;
   /** The season's number, null for a movie or music title's single season. */
   readonly number: number | null;
+  /** The season number the library shows: parts of one season share it, while `number` stays the chain place. Null for a single season. */
+  readonly seasonNumber: number | null;
+  /** Which part of a split season this is (1-based), else null. */
+  readonly part: number | null;
   /** The season's discs, in disc order. */
   readonly discs: readonly DiscSlot[];
   /** The episode list, or null when the NAS can't tell which playlists are episodes (no Episodes tab then). */
@@ -413,6 +417,8 @@ export interface ContinueItem {
   readonly titleId: string | null; readonly titleName: string | null; readonly poster: string | null;
   /** The season and episode it is, when it is an episode; null otherwise. */
   readonly seasonId: string | null; readonly seasonNumber: number | null; readonly episode: number | null;
+  /** Which part of the season the episode is in, when the season is split; null otherwise. */
+  readonly seasonPart: number | null;
   readonly kindOfTitle: TitleKind | null;
   /** Epoch ms of the save the card comes from, and the device that made it. */
   readonly updatedAt: number; readonly deviceName: string;
@@ -698,6 +704,8 @@ export interface EncodeSeason {
   readonly kind: 'season' | 'film' | 'other';
   /** The season's number (its place in an AniList series' chain, a TMDB or own title's season number), else null. */
   readonly number: number | null;
+  /** The season and part the library shows, when a label was given for the row; null otherwise. */
+  readonly label: { readonly season: number; readonly part: number | null } | null;
   /** The row's episodes, by number. */
   readonly episodes: readonly EncodeEpisode[];
 }

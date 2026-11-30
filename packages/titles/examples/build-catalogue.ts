@@ -26,7 +26,7 @@ export default async function example(): Promise<void> {
     addedAt: new Map(),
     downloadRoots: new Set(),
     music: new Map(),
-    folderCovers: new Map(),
+    folderCovers: new Map(), tmdbSeasons: null,
   });
 
   const title = catalogue.titles[0]!;

@@ -100,6 +100,8 @@ const SEASON: SeasonDetail = {
   id: 'a:1#s1',
   label: 'Starfall Wanderer',
   number: 1,
+  seasonNumber: 1,
+  part: null,
   discs: [slot(1, 'd1', 'd1b'), slot(2, 'd2')],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },

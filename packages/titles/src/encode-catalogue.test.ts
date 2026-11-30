@@ -28,6 +28,20 @@ const first = entry(990001, 'Lantern Road', 'TV', [rel('SEQUEL', 990002, 'TV')],
 const second = entry(990002, 'Lantern Road Again', 'TV', [rel('PREQUEL', 990001, 'TV')], 2021);
 
 describe('buildEncodeCatalogue', () => {
+  it('row name shows the part when a label is given', () => {
+    const labels = (): ReadonlyMap<string, { season: number; part: number | null }> => new Map([
+      ['anilist:990001', { season: 1, part: null }], ['anilist:990002', { season: 1, part: 2 }],
+    ]);
+    const cat = buildEncodeCatalogue([enc(990001, 1), enc(990002, 1)], map(first, second), () => null, labels);
+    const seasons = cat.shows[0]!.seasons;
+    expect(seasons.map((x) => [x.name, x.number, x.label])).toEqual([
+      ['Season 1', 1, { season: 1, part: null }],
+      ['Season 1 · Part 2', 2, { season: 1, part: 2 }],
+    ]);
+    // without labels the names and numbers are as before
+    expect(buildEncodeCatalogue([enc(990001, 1), enc(990002, 1)], map(first, second)).shows[0]!.seasons.map((x) => [x.name, x.label])).toEqual([['Season 1', null], ['Season 2', null]]);
+  });
+
   it('two TV entries linked as sequels are one show with seasons 1 and 2', () => {
     const cat = buildEncodeCatalogue([enc(990002, 1), enc(990001, 2), enc(990001, 1)], map(first, second));
     expect(cat.shows).toHaveLength(1);

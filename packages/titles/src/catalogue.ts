@@ -17,6 +17,8 @@ import type { DiscMatch } from './match';
 import { artistKey, musicInfo, VARIOUS_ID } from './music-info';
 import type { MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
+import { seasonLabels } from './season-labels';
+import type { SeasonLabel, TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
 import type { Entry } from './sources';
 
@@ -56,6 +58,8 @@ export interface CatalogueInput {
   readonly music: ReadonlyMap<string, MusicRelease | null>;
   /** The image in each music release folder, by release group, or null for none. */
   readonly folderCovers: ReadonlyMap<string, FolderCover | null>;
+  /** Where the mapping list puts each AniList entry on TMDB, or null when there is no index (every season is then labelled by its place). */
+  readonly tmdbSeasons: TmdbSeasonIndex | null;
 }
 
 /** An image in a music release folder (from `findFolderCover`), with the size and time that tell a changed file. */
@@ -149,6 +153,10 @@ interface SeasonBuild {
   readonly discDbSeason: number | null;
   /** Listed even without discs (an own series' declared seasons). */
   readonly fixed: boolean;
+  /** The number the library shows: the season's label, else its number; null for a single season. */
+  readonly seasonNumber: number | null;
+  /** The season's part within a split season, else null. */
+  readonly part: number | null;
 }
 
 interface TitleBuild {
@@ -313,6 +321,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   // walked the real chain)
   const matcherSeason = new Map<string, number>();
   for (const m of input.matches) if (m.status === 'filed' && m.season !== null && !matcherSeason.has(m.entryId)) matcherSeason.set(m.entryId, m.season);
+  // each series' season labels, worked out once
+  const labelCache = new Map<Series, ReadonlyMap<string, SeasonLabel>>();
+  const labelsOf = (series: Series): ReadonlyMap<string, SeasonLabel> => {
+    let labels = labelCache.get(series);
+    if (!labels) labelCache.set(series, (labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks)));
+    return labels;
+  };
   const seasonOf = (series: Series, entryId: string): number | null => series.number.get(entryId) ?? matcherSeason.get(entryId) ?? null;
 
   const artById = new Map<string, { small: string; large: string }>();
@@ -329,10 +344,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     builds.set(b.id, b);
     return b;
   };
-  const season = (b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed'>, fixed = false): SeasonBuild => {
+  const season = (
+    b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed' | 'seasonNumber' | 'part'> & { readonly shown?: SeasonLabel }, fixed = false,
+  ): SeasonBuild => {
     let found = b.seasons.get(s.id);
     if (!found) {
-      found = { ...s, discs: [], extras: [], fixed };
+      const { shown, ...rest } = s;
+      found = { ...rest, discs: [], extras: [], fixed, seasonNumber: shown?.season ?? s.number, part: shown?.part ?? null };
       b.seasons.set(s.id, found);
     }
     return found;
@@ -401,6 +419,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         season: season(b, {
           id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${n}`, number: n, order: n,
           info: { episodes: m.episodes, runtimeMin: m.runtimeMin }, discDbSeason: null,
+          shown: labelsOf(series).get(m.id),
         }),
       });
       if (byOwner) {
@@ -585,7 +604,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       .sort((x, y) => x.order - y.order)
       .map((s) => {
         const discs = slots(s.discs);
-        return { id: s.id, label: s.label, number: s.number, discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras) };
+        return { id: s.id, label: s.label, number: s.number, seasonNumber: s.seasonNumber, part: s.part, discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras) };
       });
     const extras = slots(b.extras);
     const placed = [...[...b.seasons.values()].flatMap((s) => [...s.discs, ...s.extras]), ...b.extras];
@@ -594,7 +613,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       id: b.id, kind: b.kind, poster: release ? release.poster : b.poster, year: b.year,
       // a name in a disc's music choice follows the disc when its folder moves, so it comes first
       names: b.kind === 'music' && !b.own ? { ...b.names, display: musicChoiceNames.get(b.id) ?? owner.displayNames.get(b.id) ?? null } : b.names,
-      seasons: b.single ? 0 : seasons.length,
+      seasons: b.single ? 0 : new Set(seasons.map((x) => x.seasonNumber).filter((n) => n !== null)).size,
       discs: seasons.reduce((n, s) => n + s.discs.length + s.extras.length, extras.length),
       addedAt: placed.reduce((max, p) => Math.max(max, input.addedAt.get(p.e.discId) ?? 0), 0),
       own: b.own,

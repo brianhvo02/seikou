@@ -260,7 +260,7 @@ describe('subtitleErrorMessage', () => {
 describe('subtitleTarget', () => {
   const copy = (discId: string, folder: string, displayName: string | null = null) => ({ discId, root: 'r', folder, displayName });
   const season: SeasonDetail = {
-    id: 's1', label: 'Season 1', number: 1,
+    id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null,
     discs: [{ number: 1, label: 'Disc 1', copies: [copy('a', 'X/Vol.1'), copy('b', 'Y/Vol.1 copy', 'Vol.1 (copy)')] }, { number: 2, label: 'Disc 2', copies: [copy('c', 'X/Vol.2')] }],
     episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }],
     extras: [{ number: null, label: 'Bonus', copies: [copy('d', 'X/Bonus')] }],
@@ -278,7 +278,7 @@ describe('subtitleTarget', () => {
     });
   });
   it("takes no episodes on a movie's screen, and the title's own extras", () => {
-    const movie: SeasonDetail = { id: 'm', label: '', number: null, discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')] }], episodes: null, extras: [] };
+    const movie: SeasonDetail = { id: 'm', label: '', number: null, seasonNumber: null, part: null, discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')] }], episodes: null, extras: [] };
     const target = subtitleTarget('t', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')] }] });
     expect(target.season).toBeNull();
     expect(target.discs).toEqual([{ discId: 'm1', label: 'Harbor' }, { discId: 'x', label: 'Extras · Harbor Extras' }]);
