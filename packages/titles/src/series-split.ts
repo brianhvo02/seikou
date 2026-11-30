@@ -72,7 +72,12 @@ function sharedPrefix(a: string, b: string): number {
   return n;
 }
 
-function namesUnrelated(a: Entry, b: Entry): boolean | null {
+/**
+ * Whether no usable name of `a` contains, or shares a 6-character prefix with, a usable name of `b`; null when either
+ * has no usable name.
+ * @internal
+ */
+export function namesUnrelated(a: Entry, b: Entry): boolean | null {
   const left = usableNames(a);
   const right = usableNames(b);
   if (left.length === 0 || right.length === 0) return null;
@@ -82,7 +87,11 @@ function namesUnrelated(a: Entry, b: Entry): boolean | null {
   return true;
 }
 
-function tmdbDifferent(mapping: TmdbSeasonIndex | null, prequelId: string, entryId: string): boolean | null {
+/**
+ * Whether the mapping list puts two entries on different TMDB series; null when it lacks either.
+ * @internal
+ */
+export function tmdbDifferent(mapping: TmdbSeasonIndex | null, prequelId: string, entryId: string): boolean | null {
   const a = mapping?.get(prequelId) ?? null;
   const b = mapping?.get(entryId) ?? null;
   return a === null || b === null ? null : a.tv !== b.tv;
@@ -133,11 +142,23 @@ function startDates(entries: ReadonlyMap<string, Entry>): (id: string) => number
   };
 }
 
+/**
+ * An entry's start as YYYYMMDD (00 for an unknown month or day), from the relations that name it, else its own date
+ * or year; null when none is known. Read from the index built once per entries map.
+ * @internal
+ */
+export function startOf(entries: ReadonlyMap<string, Entry>, id: string): number | null {
+  return indexOf(entries).start(id);
+}
+
 /** A YYYYMMDD date with a known month and day. */
 const fullDate = (d: number): boolean => d % 100 !== 0 && Math.floor(d / 100) % 100 !== 0;
 
-/** Whether `a` starts later than `b`: by the whole date when both are full, else by year alone. */
-const laterStart = (a: number, b: number): boolean =>
+/**
+ * Whether `a` starts later than `b`: by the whole date when both are full, else by year alone.
+ * @internal
+ */
+export const laterStart = (a: number, b: number): boolean =>
   fullDate(a) && fullDate(b) ? a > b : Math.floor(a / 10000) > Math.floor(b / 10000);
 
 /** The TV prequel → member pairs of a series whose both ends are loaded members, in member order. */
