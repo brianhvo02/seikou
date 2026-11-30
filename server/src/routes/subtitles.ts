@@ -124,10 +124,14 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
         ? { kind: 'chapter', discKey, playlistId: f.playlistId, chapter: f.chapter, ...(f.titleId !== undefined ? { titleId: f.titleId } : {}) }
         : null;
     }
-    // a season of the series under any title it shows as: a client writes the raw series id of a split-off title's season
-    const ep = titles ? seasonInSeries(titles.service.catalogue(), f.titleId, f.seasonId)?.season.episodes?.find((e) => e.number === f.episode) : undefined;
+    // a season of the series under any title it shows as; it is stored under the raw series id (the title's `seriesId`),
+    // whichever id the client sent, so a split or an undone split never moves it
+    const cat = titles?.service.catalogue();
+    const found = cat ? seasonInSeries(cat, f.titleId, f.seasonId) : null;
+    const ep = found?.season.episodes?.find((e) => e.number === f.episode);
     const discKey = ep ? keyOf(ep.discId) : null;
-    return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: f.titleId, seasonId: f.seasonId, episode: f.episode } : null;
+    const raw = (found && cat?.detail(found.titleId)?.seriesId) ?? f.titleId;
+    return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode } : null;
   };
 
   /** The disc keys of every copy of a title's discs, in its seasons and extras. */
@@ -162,9 +166,16 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     const seasons = new Set(titleId !== null ? (titles?.service.catalogue().detail(titleId)?.seasons ?? []).map((x) => x.id) : []);
     const onSeason = (a: SubtitleAttachment): boolean =>
       titleId !== null && titles !== undefined && a.kind === 'episode' && seasons.has(a.seasonId) && sameSeries(titles.service.catalogue(), a.titleId, titleId);
+    // an episode upload naming this title whose season another title shows now (a spin-off split from it) is that
+    // title's; one whose season no title shows stays here, so the owners can find it and attach it again
+    const shownElsewhere = (a: SubtitleAttachment): boolean => {
+      if (titleId === null || titles === undefined || a.kind !== 'episode') return false;
+      const at = seasonInSeries(titles.service.catalogue(), a.titleId, a.seasonId);
+      return at !== null && at.titleId !== titleId;
+    };
     const found = store.list()
       .filter((s) => all !== null || (discKey !== null && s.attachment.discKey === discKey)
-        || (titleId !== null && (s.attachment.titleId === titleId || onSeason(s.attachment)
+        || (titleId !== null && ((s.attachment.titleId === titleId && !shownElsewhere(s.attachment)) || onSeason(s.attachment)
           || ((s.attachment.kind === 'chapter' || titleGone(s.attachment.titleId)) && keys.has(s.attachment.discKey)))))
       .map(withAttached)
       .filter((s) => owner || s.attached !== false)

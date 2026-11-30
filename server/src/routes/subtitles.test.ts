@@ -472,7 +472,28 @@ describe('split series', () => {
     const owner = await tokenFor('Owner', true);
     const made = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 } });
     expect(made.attachment).toEqual({ kind: 'episode', discKey: KEY, playlistId: '00002', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 });
-    const listed = (await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent('anilist:600~split')}`, owner)).json()) as StoredSubtitle[];
-    expect(listed.map((x) => x.id)).toEqual([made.id]);
+    const listed = async (titleId: string): Promise<string[]> =>
+      ((await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent(titleId)}`, owner)).json()) as StoredSubtitle[]).map((x) => x.id);
+    expect(await listed('anilist:600~split')).toEqual([made.id]);
+    // the series' own title doesn't list a season its split-off title shows, though the upload names the raw series id
+    const own = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:501#season', episode: 1 } });
+    expect(await listed('anilist:500')).toEqual([own.id]);
+  });
+
+  it('an upload whose season no title shows any more stays listed on the raw series title', async () => {
+    catalogue = split;
+    const owner = await tokenFor('Owner', true);
+    const made = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 } });
+    // the split-off title is gone and nothing holds its season
+    catalogue = { ...split, titles: [{ ...summary, id: 'anilist:500' }], detail: (id: string) => (id === 'anilist:500' ? details[id] : null) } as unknown as Catalogue;
+    const listed = ((await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent('anilist:500')}`, owner)).json()) as StoredSubtitle[]).map((x) => x.id);
+    expect(listed).toEqual([made.id]);
+  });
+
+  it('an episode upload naming the display id is stored under the raw series id', async () => {
+    catalogue = split;
+    const owner = await tokenFor('Owner', true);
+    const made = await createSub(owner, { for: { kind: 'episode', titleId: 'anilist:600~split', seasonId: 'anilist:600#season', episode: 1 } });
+    expect(made.attachment).toMatchObject({ titleId: 'anilist:500', seasonId: 'anilist:600#season', playlistId: '00002' });
   });
 });
