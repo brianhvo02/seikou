@@ -31,7 +31,11 @@ export interface RawPlace {
 export interface Rereading {
   readonly discId: string;
   readonly filed: RawPlace;
-  readonly target: RawPlace;
+  /**
+   * Where the disc is shown (automatic) or suggested. Null only for a suggestion whose rule found the shape but no one
+   * place to suggest: the disc stays where it was filed, and "Keep as filed" is the only action.
+   */
+  readonly target: RawPlace | null;
   readonly reason: RereadReason;
   readonly automatic: boolean;
 }
@@ -168,9 +172,12 @@ function partsFor(slots: readonly (readonly ReadDisc[])[], parts: readonly ReadS
 export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rereading[] {
   const out = new Map<string, Rereading>();
   const movable = (d: ReadDisc): boolean => d.choice !== null && !d.keep;
-  const add = (d: ReadDisc, target: RawPlace, reason: RereadReason, automatic: boolean): void => {
-    if (!movable(d) || out.has(d.discId) || samePlace(d.choice!, target)) return;
-    out.set(d.discId, { discId: d.discId, filed: d.choice!, target: { seriesId: target.seriesId, place: target.place }, reason, automatic });
+  const add = (d: ReadDisc, target: RawPlace | null, reason: RereadReason, automatic: boolean): void => {
+    if (!movable(d) || out.has(d.discId) || (target !== null && samePlace(d.choice!, target))) return;
+    out.set(d.discId, {
+      discId: d.discId, filed: d.choice!, target: target === null ? null : { seriesId: target.seriesId, place: target.place }, reason,
+      automatic: automatic && target !== null,
+    });
   };
 
   // groups of choices by the raw place they name
@@ -225,22 +232,35 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const c = counts(slots, cands[0]!.runtimeMin ?? at.runtimeMin);
     const total = c === null ? null : sum(c);
     const fitsHere = total !== null && at.episodes === total;
+    // with place p's count unknown, "doesn't fit place p" can't be decided: a fit is only suggested
+    const sure = at.episodes !== null;
+    const all = (target: RawPlace | null, automatic: boolean): void => {
+      for (const s of slots) for (const d of s) add(d, target, 'parts-changed', automatic);
+    };
     if (cands.length === 1) {
       const target = cands[0]!;
-      if (total === null || target.episodes === null) for (const s of slots) for (const d of s) add(d, target, 'parts-changed', false);
-      else if (total === target.episodes && !fitsHere) for (const s of slots) for (const d of s) add(d, target, 'parts-changed', true);
+      if (total === null || target.episodes === null) all(target, false);
+      else if (total === target.episodes) all(fitsHere ? null : target, sure);
       return true;
     }
-    if (total === null || fitsHere || !cands.every((s) => s.label.part !== null)) return true;
+    if (!cands.every((s) => s.label.part !== null)) return true;
+    if (total === null) {
+      all(null, false);
+      return true;
+    }
     const one = cands.filter((s) => s.episodes === total);
-    if (one.length === 1) {
-      for (const s of slots) for (const d of s) add(d, one[0]!, 'parts-changed', true);
-      return true;
-    }
     const sizes = partSizes(cands);
-    if (sizes !== null && sum(sizes) === total) {
+    const whole = sizes !== null && sum(sizes) === total;
+    if (fitsHere) {
+      if (one.length > 0 || whole) all(null, false);
+    } else if (one.length === 1) {
+      all(one[0]!, sure);
+    } else if (one.length > 1) {
+      all(null, false);
+    } else if (whole) {
       const split = partsFor(slots, cands, cands[0]!.runtimeMin ?? at.runtimeMin);
-      if (split) slots.forEach((s, i) => s.forEach((d) => add(d, split[i]!, 'parts-changed', true)));
+      if (split) slots.forEach((s, i) => s.forEach((d) => add(d, split[i]!, 'parts-changed', sure)));
+      else all(null, false);
     }
     return true;
   }

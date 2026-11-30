@@ -704,7 +704,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     };
     return texts[r.reason]();
   };
-  const moved = new Map(rereadings.filter((r) => r.automatic).map((r) => [r.discId, r]));
+  const moved = new Map(rereadings.flatMap((r) => (r.automatic && r.target !== null ? [[r.discId, { ...r, target: r.target }] as const] : [])));
   for (const f of filedDiscs) {
     const r = moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;

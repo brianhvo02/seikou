@@ -137,6 +137,37 @@ describe('re-reading discs', () => {
     expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
+  it('parts-changed with place p\'s count unknown is a suggestion', () => {
+    const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
+    const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: null } : en));
+    const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
+    expect(cat.rereadings).toEqual(discs.map((d) => (
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', automatic: false })));
+    expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
+  });
+
+  it('parts-changed with no one place to suggest is listed with no target', () => {
+    // Season 2 in two cours, and discs whose episodes are unknown: no part can be named
+    const R4 = 'anilist:903';
+    const cours = [
+      ...kiln().map((en) => (en.id === R3 ? { ...en, episodes: 6, relations: [...en.relations, rel('SEQUEL', R4)] } : en)),
+      entry(R4, { english: 'Kiln Road Season 2 Part 2' }, { year: 2014, episodes: 6, runtimeMin: 24, relations: [rel('PREQUEL', R3)] }),
+    ];
+    const coursIndex: TmdbSeasonIndex = { get: (x) => (x === R4 ? { tv: 50, season: 2 } : kilnIndex.get(x)) };
+    const unsure = [1, 2].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, UNSURE));
+    const a = build({ entries: cours, evidence: unsure, owner: owner(Object.fromEntries(unsure.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: coursIndex });
+    expect(a.rereadings).toEqual(unsure.map((d) => (
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', automatic: false })));
+    expect(where(a, unsure[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
+    // a sum that fits both place 2 and the real Season 2
+    const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
+    const both = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
+    const b = build({ entries: both, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
+    expect(b.rereadings).toEqual(discs.map((d) => (
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', automatic: false })));
+    expect(where(b, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
+  });
+
   it('box spans parts', () => {
     const discs = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, episodes(2)));
     // Part 1 has 6 episodes and Part 2 8, so the box splits after its third disc
