@@ -20,6 +20,8 @@ import type { OwnerSnapshot } from './owner-store';
 import { hasPlainSeasons, seasonJoins, seasonLabels } from './season-labels';
 import type { TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
+import { displayTitles, linkKey } from './series-split';
+import type { DisplayTitle } from './series-split';
 import type { Entry } from './sources';
 
 /** The library as the app shows it, built by `buildCatalogue` from matches, metadata and the owner's choices. */
@@ -60,6 +62,11 @@ export interface CatalogueInput {
   readonly folderCovers: ReadonlyMap<string, FolderCover | null>;
   /** Where the mapping list puts each AniList entry on TMDB, or null when there is no index (every season is then labelled by its place). */
   readonly tmdbSeasons: TmdbSeasonIndex | null;
+  /**
+   * The keys (`<prequel id>><entry id>`) of the AniList links that are split, so the later side shows as its own
+   * title. Worked out by the caller (the server decides once for every view); an empty set joins every series.
+   */
+  readonly splitLinks: ReadonlySet<string>;
 }
 
 /** An image in a music release folder (from `findFolderCover`), with the size and time that tell a changed file. */
@@ -116,6 +123,8 @@ const TV_FORMATS = new Set(['TV', 'TV_SHORT']);
 /** Relations that tie a film or OVA to a series; CHARACTER, OTHER and the like don't. */
 const STORY_LINKS = new Set(['SEQUEL', 'PREQUEL', 'PARENT', 'SIDE_STORY', 'SUMMARY']);
 
+/** What a split-off display title's id ends with, after its root member's id. */
+const SPLIT_SUFFIX = '~split';
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const hash = (text: string, length: number): string => createHash('sha256').update(text).digest('hex').slice(0, length);
@@ -169,7 +178,12 @@ interface TitleBuild {
   readonly single: boolean;
   /** The AniList row entry this title is, to tie it to a series. */
   readonly row: Entry | null;
+  /** The series this title shows: a display title's part of an AniList series, with display places. */
   readonly series: Series | null;
+  /** The raw AniList series the title is part of, whose places stored numbers name. */
+  readonly rawSeries: Series | null;
+  /** The display title this title is, for an AniList series. */
+  readonly part: DisplayTitle | null;
   readonly seasons: Map<string, SeasonBuild>;
   readonly extras: Placed[];
 }
@@ -332,8 +346,12 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
 
   const builds = new Map<string, TitleBuild>();
-  const newTitle = (t: Omit<TitleBuild, 'seasons' | 'extras' | 'row' | 'series'> & { row?: Entry; series?: Series }): TitleBuild => {
-    const b: TitleBuild = { ...t, row: t.row ?? null, series: t.series ?? null, seasons: new Map(), extras: [] };
+  const newTitle = (
+    t: Omit<TitleBuild, 'seasons' | 'extras' | 'row' | 'series' | 'rawSeries' | 'part'> & { row?: Entry; series?: Series; rawSeries?: Series; part?: DisplayTitle },
+  ): TitleBuild => {
+    const b: TitleBuild = {
+      ...t, row: t.row ?? null, series: t.series ?? null, rawSeries: t.rawSeries ?? null, part: t.part ?? null, seasons: new Map(), extras: [],
+    };
     builds.set(b.id, b);
     return b;
   };
@@ -349,7 +367,31 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
   const entryNames = (en: Entry): TitleNames => ({ ...en.names, display: null });
 
-  const seriesTitle = (series: Series): TitleBuild => {
+  // display titles: a raw series' parts once its split links are cut; a series with no split member is its one part
+  const prequels = tvPrequels(entries);
+  const splitEntries = new Set([...input.splitLinks].map((key) => key.slice(key.indexOf('>') + 1)));
+  const partsCache = new Map<string, readonly DisplayTitle[]>();
+  const partsOf = (raw: Series): readonly DisplayTitle[] => {
+    let parts = partsCache.get(raw.id);
+    if (!parts) {
+      parts = raw.members.some((m) => splitEntries.has(m.id))
+        ? displayTitles(raw, input.splitLinks, entries)
+        : [{ id: raw.id, keepsSeriesId: true, series: raw }];
+      partsCache.set(raw.id, parts);
+    }
+    return parts;
+  };
+  /** The part holding a member; the part that keeps the series id for any other chain id. */
+  const partHolding = (raw: Series, memberId: string): DisplayTitle =>
+    partsOf(raw).find((p) => p.series.members.some((m) => m.id === memberId)) ?? partsOf(raw)[0]!;
+  /** The part a title id names: the display title with that id, else the part holding it. */
+  const partNamed = (raw: Series, titleId: string): DisplayTitle => partsOf(raw).find((p) => p.id === titleId) ?? partHolding(raw, titleId);
+  /** The raw series a title id names: any chain id, or a split-off display title's id through its root member. */
+  const rawSeriesOf = (titleId: string): Series | undefined =>
+    seriesOf.get(titleId) ?? (titleId.endsWith(SPLIT_SUFFIX) ? seriesOf.get(titleId.slice(0, -SPLIT_SUFFIX.length)) : undefined);
+
+  const seriesTitle = (part: DisplayTitle, raw: Series): TitleBuild => {
+    const series = part.series;
     const head = series.members[0]!;
     const known = builds.get(series.id);
     if (known) return known;
@@ -358,7 +400,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const synonyms = [...new Set([...head.names.synonyms, ...series.members.slice(1).flatMap((m) =>
       [m.names.english, m.names.romaji, m.names.native, ...m.names.synonyms].filter((n): n is string => n !== null && n.trim() !== '' && !headNames.has(n)))])];
     return newTitle({
-      id: series.id, kind: 'series', names: { ...entryNames(head), synonyms }, year: head.year, own: false, single: false, series,
+      id: series.id, kind: 'series', names: { ...entryNames(head), synonyms }, year: head.year, own: false, single: false, series, rawSeries: raw, part,
       poster: artId(series.members.find((en) => en.poster !== null)?.poster ?? null),
       banner: artId(bannerArt(series.members.find((en) => en.banner !== null)?.banner ?? null)),
     });
@@ -402,30 +444,50 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       return { title: b, season: numbered(b, n, null, null) };
     }
     const en = entries.get(titleId);
-    // an AniList series, by the id of any entry in its chain, loaded or not
-    const series = seriesOf.get(titleId);
+    // an AniList series, by the id of any entry in its chain, loaded or not, or by a split-off title's id; numbers are
+    // raw chain places, and a member then lands in the display title that holds it
+    const series = rawSeriesOf(titleId);
     if (series) {
-      const b = seriesTitle(series);
-      const memberSeason = (m: Entry, n: number): Target => ({
-        title: b,
-        season: season(b, {
-          id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${n}`, number: n, order: n,
-          info: { episodes: m.episodes, runtimeMin: m.runtimeMin }, discDbSeason: null,
-          member: m.id,
-        }),
-      });
+      const home = (): TitleBuild => seriesTitle(byOwner ? partNamed(series, titleId) : partHolding(series, titleId), series);
+      const memberSeason = (m: Entry, n: number): Target => {
+        const part = partHolding(series, m.id);
+        const b = seriesTitle(part, series);
+        return {
+          title: b,
+          season: season(b, {
+            id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${part.series.number.get(m.id) ?? n}`, number: n, order: n,
+            info: { episodes: m.episodes, runtimeMin: m.runtimeMin }, discDbSeason: null,
+            member: m.id,
+          }),
+        };
+      };
       if (byOwner) {
         // any chain id names the whole series, and only the choice's season picks a season: the loaded
-        // entry with that number, else a plain season of that number; with no season, the series' extras or Unsorted
-        if (seasonNo === null) return extras ? { title: b, season: null } : 'no-season';
+        // entry with that number, else a plain season of that number in the part that keeps the series id; with no
+        // season, the named title's extras or Unsorted
+        if (seasonNo === null) {
+          const b = home();
+          return extras ? { title: b, season: null } : 'no-season';
+        }
         const m = series.members.find((x) => seasonOf(series, x.id) === seasonNo);
-        return m ? memberSeason(m, seasonNo) : { title: b, season: numbered(b, seasonNo, null, null) };
+        if (m) return memberSeason(m, seasonNo);
+        const kept = seriesTitle(partsOf(series)[0]!, series);
+        return { title: kept, season: numbered(kept, seasonNo, null, null) };
       }
-      if (!en) return 'no-title';
+      if (!en) {
+        home();
+        return 'no-title';
+      }
       const counted = series.number.get(en.id);
-      if (seasonNo !== null && counted !== undefined && counted !== seasonNo) return 'no-season';
+      if (seasonNo !== null && counted !== undefined && counted !== seasonNo) {
+        home();
+        return 'no-season';
+      }
       const n = seasonNo ?? seasonOf(series, en.id);
-      if (n === null) return extras ? { title: b, season: null } : 'no-season';
+      if (n === null) {
+        const b = home();
+        return extras ? { title: b, season: null } : 'no-season';
+      }
       return memberSeason(en, n);
     }
     // filed under an entry that isn't loaded yet
@@ -524,13 +586,16 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     put(target, { e, disc }, extras);
   }
 
-  // AniList rows (films, OVAs) tied to a series in the catalogue by a story relation are also listed under it
+  // AniList rows (films, OVAs) tied to a series in the catalogue by a story relation are also listed under it, under
+  // the display title holding the member they name
   const relatedOf = new Map<string, TitleBuild[]>();
   const seriesBuilds = [...builds.values()].filter((s) => s.series !== null);
+  const shownSeriesOf = new Map<string, Series>();
+  for (const [id, raw] of seriesOf) if (partsCache.has(raw.id)) shownSeriesOf.set(id, partHolding(raw, id).series);
   for (const b of builds.values()) {
     const row = b.row;
     if (row === null) continue;
-    const parent = storyParent(row, seriesOf, builds, seriesBuilds);
+    const parent = storyParent(row, shownSeriesOf, builds, seriesBuilds);
     if (!parent) continue;
     relatedOf.set(parent.id, [...(relatedOf.get(parent.id) ?? []), b]);
   }
@@ -588,6 +653,33 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return id;
   });
 
+  /** A member's one TV prequel among its display title's members, else null (none, several, or only across a split). */
+  const onlyPrequel = (shown: Series, memberId: string): string | null => {
+    const before = [...(prequels.get(memberId) ?? [])].filter((id) => shown.members.some((m) => m.id === id));
+    return before.length === 1 ? before[0]! : null;
+  };
+  /**
+   * The display title across a split-off part's split link, and the link's key: a link into the part (its prequel
+   * outside) first, else a link out of it, in member order.
+   */
+  const splitFrom = (part: DisplayTitle, raw: Series): TitleDetail['splitFrom'] => {
+    const inPart = new Set(part.series.members.map((m) => m.id));
+    const across = (prequelId: string, entryId: string): boolean => input.splitLinks.has(linkKey(prequelId, entryId)) &&
+      raw.members.some((m) => m.id === (inPart.has(entryId) ? prequelId : entryId));
+    const found = (otherId: string, key: string): TitleDetail['splitFrom'] => {
+      const other = partHolding(raw, otherId);
+      const names = other.series.members[0]!.names;
+      return { titleId: other.id, titleName: names.english ?? names.romaji ?? names.native ?? other.id, key };
+    };
+    for (const m of part.series.members) {
+      for (const p of prequels.get(m.id) ?? []) if (!inPart.has(p) && across(p, m.id)) return found(p, linkKey(p, m.id));
+    }
+    for (const m of part.series.members) {
+      for (const x of raw.members) if (!inPart.has(x.id) && prequels.get(x.id)?.has(m.id) && across(m.id, x.id)) return found(x.id, linkKey(m.id, x.id));
+    }
+    return null;
+  };
+
   const details = new Map<string, Omit<TitleDetail, 'related'>>();
   const summaries = new Map<string, TitleSummary>();
   for (const b of builds.values()) {
@@ -604,7 +696,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const join = s.member !== null ? joins?.get(s.member) : undefined;
       return {
         id: s.id, label: s.label, number: s.number, seasonNumber: label?.season ?? s.number, part: label?.part ?? null,
-        joins: join !== undefined ? { season: join } : null, discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras),
+        joins: join !== undefined ? { season: join } : null, prequelId: s.member !== null && b.series ? onlyPrequel(b.series, s.member) : null,
+        discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras),
       };
     });
     const extras = slots(b.extras);
@@ -622,7 +715,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       ...(release ? { music: release.music } : {}),
     };
     summaries.set(b.id, summary);
-    details.set(b.id, { title: summary, banner: b.banner, seasons, extras });
+    details.set(b.id, {
+      title: summary, banner: b.banner, seasons, extras, seriesId: b.rawSeries?.id ?? b.id,
+      splitFrom: b.part && b.rawSeries && !b.part.keepsSeriesId ? splitFrom(b.part, b.rawSeries) : null,
+    });
   }
 
   const entrySummary = (id: string): TitleSummary | null => {
@@ -659,12 +755,18 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   const byYear = (a: TitleSummary, b: TitleSummary): number => (a.year ?? Infinity) - (b.year ?? Infinity) || naturalOrder(a.id, b.id);
   const titles = [...summaries.values()].sort((a, b) => naturalOrder(a.id, b.id));
+  /** The other display titles of a title's raw series that the catalogue lists. */
+  const siblings = (id: string): TitleSummary[] => {
+    const raw = builds.get(id)?.rawSeries;
+    if (!raw) return [];
+    return partsOf(raw).filter((p) => p.id !== id).map((p) => summaries.get(p.id)).filter((t): t is TitleSummary => t !== undefined);
+  };
   return {
     titles,
     detail(id) {
       const d = details.get(id);
       if (!d) return null;
-      return { ...d, related: (relatedOf.get(id) ?? []).map((b) => summaries.get(b.id)!).sort(byYear) };
+      return { ...d, related: [...(relatedOf.get(id) ?? []).map((b) => summaries.get(b.id)!), ...siblings(id)].sort(byYear) };
     },
     unsorted,
     hidden,

@@ -40,8 +40,10 @@ describe('anilistPlace', () => {
     title: t,
     banner: null,
     related: [],
+    seriesId: t.id,
+    splitFrom: null,
     extras: [],
-    seasons: seasons.map(([id, number]) => ({ id, label: id, number, seasonNumber: number, part: null, joins: null, discs: [], episodes: null, extras: [] })),
+    seasons: seasons.map(([id, number]) => ({ id, label: id, number, seasonNumber: number, part: null, joins: null, prequelId: null, discs: [], episodes: null, extras: [] })),
   });
   const series = summary('anilist:990201', 'series');
   const film = summary('anilist:990301', 'movie');

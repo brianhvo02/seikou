@@ -789,6 +789,7 @@ export class TitleService {
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
       tmdbSeasons: this.opts.tmdbSeasons(),
+      splitLinks: new Set(),
     });
   }
 

@@ -108,8 +108,8 @@ const episodes: EpisodeRef[] = [
 /** What the catalogue says now (a test moves an episode to another playlist). */
 let currentEpisodes: EpisodeRef[] = episodes;
 const detail = (id: string): TitleDetail => ({
-  title: summary(id), banner: null, related: [], extras: [],
-  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, discs: [slot], episodes: currentEpisodes, extras: [] }],
+  title: summary(id), banner: null, related: [], extras: [], seriesId: id, splitFrom: null,
+  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, discs: [slot], episodes: currentEpisodes, extras: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
   titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [],

@@ -256,6 +256,11 @@ export interface SeasonDetail {
    * nothing). An older NAS doesn't send it; the app reads that as null.
    */
   readonly joins: { readonly season: number } | null;
+  /**
+   * For an AniList season with exactly one TV prequel in its title, that prequel's entry id, so a client can name the
+   * link between them (`<prequelId>><entry id>`) to split it off; else null, as across a link already split.
+   */
+  readonly prequelId: string | null;
   /** The season's discs, in disc order. */
   readonly discs: readonly DiscSlot[];
   /** The episode list, or null when the NAS can't tell which playlists are episodes (no Episodes tab then). */
@@ -273,6 +278,16 @@ export interface TitleDetail {
   readonly related: readonly TitleSummary[];
   /** Discs filed as extras of the title as a whole. */
   readonly extras: readonly DiscSlot[];
+  /**
+   * The id a client sends back wherever it writes a title id (owner choices, subtitle attachments): the AniList
+   * series' raw id, shared by every title split from it, else the title's own id.
+   */
+  readonly seriesId: string;
+  /**
+   * For a title split off an AniList series (one that doesn't keep the series id): the title on the other side of its
+   * split link, by id and shown name, and the link's key (`<prequel id>><entry id>`). Null for any other title.
+   */
+  readonly splitFrom: { readonly titleId: string; readonly titleName: string; readonly key: string } | null;
 }
 
 /** What the owner decided for one disc. */
