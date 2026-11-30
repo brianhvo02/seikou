@@ -106,9 +106,8 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
                 {g.rows.map((s) => {
                   const label = seasonLabel(s);
                   const rowName = grouped ? `Part ${s.part}` : label;
-                  const entryId = s.id.endsWith('#season') ? s.id.slice(0, -'#season'.length) : null;
-                  const at = detail.seasons.indexOf(s);
-                  const previous = detail.seasons[at - 1]?.seasonNumber ?? null;
+                  // the menu only where the NAS says a link can move the row: `joins` names the season it would join
+                  const entryId = s.id.endsWith('#season') && s.joins !== null ? s.id.slice(0, -'#season'.length) : null;
                   return (
                     <li key={s.id} className={owner && entryId ? 'season-row-item has-menu' : 'season-row-item'}>
                       <button type="button" className="title-row" data-testid="season-row" data-label={label} data-season-id={s.id} onClick={() => onSeason(s.id)}>
@@ -120,8 +119,8 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
                         </span>
                         <span className="title-chevron" aria-hidden="true">›</span>
                       </button>
-                      {owner && entryId && (
-                        <SeasonLinkMenu nas={owner.nas} entryId={entryId} label={label} previousSeason={previous} onChanged={owner.onChanged} onError={setLinkError} />
+                      {owner && entryId && s.joins && (
+                        <SeasonLinkMenu nas={owner.nas} entryId={entryId} label={label} joinsSeason={s.joins.season} onChanged={owner.onChanged} onError={setLinkError} />
                       )}
                     </li>
                   );

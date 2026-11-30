@@ -17,8 +17,8 @@ import type { DiscMatch } from './match';
 import { artistKey, musicInfo, VARIOUS_ID } from './music-info';
 import type { MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
-import { seasonLabels } from './season-labels';
-import type { SeasonLabel, TmdbSeasonIndex } from './season-labels';
+import { hasPlainSeasons, seasonJoins, seasonLabels } from './season-labels';
+import type { TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
 import type { Entry } from './sources';
 
@@ -153,10 +153,8 @@ interface SeasonBuild {
   readonly discDbSeason: number | null;
   /** Listed even without discs (an own series' declared seasons). */
   readonly fixed: boolean;
-  /** The number the library shows: the season's label, else its number; null for a single season. */
-  readonly seasonNumber: number | null;
-  /** The season's part within a split season, else null. */
-  readonly part: number | null;
+  /** The AniList member this season is (`anilist:<n>`), whose label it shows; null for any other season. */
+  readonly member: string | null;
 }
 
 interface TitleBuild {
@@ -321,13 +319,6 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   // walked the real chain)
   const matcherSeason = new Map<string, number>();
   for (const m of input.matches) if (m.status === 'filed' && m.season !== null && !matcherSeason.has(m.entryId)) matcherSeason.set(m.entryId, m.season);
-  // each series' season labels, worked out once
-  const labelCache = new Map<Series, ReadonlyMap<string, SeasonLabel>>();
-  const labelsOf = (series: Series): ReadonlyMap<string, SeasonLabel> => {
-    let labels = labelCache.get(series);
-    if (!labels) labelCache.set(series, (labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks)));
-    return labels;
-  };
   const seasonOf = (series: Series, entryId: string): number | null => series.number.get(entryId) ?? matcherSeason.get(entryId) ?? null;
 
   const artById = new Map<string, { small: string; large: string }>();
@@ -345,12 +336,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return b;
   };
   const season = (
-    b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed' | 'seasonNumber' | 'part'> & { readonly shown?: SeasonLabel }, fixed = false,
+    b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed' | 'member'> & { readonly member?: string }, fixed = false,
   ): SeasonBuild => {
     let found = b.seasons.get(s.id);
     if (!found) {
-      const { shown, ...rest } = s;
-      found = { ...rest, discs: [], extras: [], fixed, seasonNumber: shown?.season ?? s.number, part: shown?.part ?? null };
+      found = { ...s, discs: [], extras: [], fixed, member: s.member ?? null };
       b.seasons.set(s.id, found);
     }
     return found;
@@ -419,7 +409,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         season: season(b, {
           id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${n}`, number: n, order: n,
           info: { episodes: m.episodes, runtimeMin: m.runtimeMin }, discDbSeason: null,
-          shown: labelsOf(series).get(m.id),
+          member: m.id,
         }),
       });
       if (byOwner) {
@@ -599,13 +589,22 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const details = new Map<string, Omit<TitleDetail, 'related'>>();
   const summaries = new Map<string, TitleSummary>();
   for (const b of builds.values()) {
-    const seasons: SeasonDetail[] = [...b.seasons.values()]
+    const shownSeasons = [...b.seasons.values()]
       .filter((s) => s.fixed || s.discs.length > 0 || s.extras.length > 0)
-      .sort((x, y) => x.order - y.order)
-      .map((s) => {
-        const discs = slots(s.discs);
-        return { id: s.id, label: s.label, number: s.number, seasonNumber: s.seasonNumber, part: s.part, discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras) };
-      });
+      .sort((x, y) => x.order - y.order);
+    // an AniList series' labels; one holding a plain `#s<n>` season is labelled by place, as the admin routes label it
+    const plain = hasPlainSeasons(shownSeasons.map((s) => s.id));
+    const labels = b.series ? seasonLabels(b.series, input.tmdbSeasons, owner.seasonLinks, plain) : null;
+    const joins = b.series && labels ? seasonJoins(b.series, labels, plain) : null;
+    const seasons: SeasonDetail[] = shownSeasons.map((s) => {
+      const discs = slots(s.discs);
+      const label = s.member !== null ? labels?.get(s.member) : undefined;
+      const join = s.member !== null ? joins?.get(s.member) : undefined;
+      return {
+        id: s.id, label: s.label, number: s.number, seasonNumber: label?.season ?? s.number, part: label?.part ?? null,
+        joins: join !== undefined ? { season: join } : null, discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras),
+      };
+    });
     const extras = slots(b.extras);
     const placed = [...[...b.seasons.values()].flatMap((s) => [...s.discs, ...s.extras]), ...b.extras];
     const release = releases.get(b.id);

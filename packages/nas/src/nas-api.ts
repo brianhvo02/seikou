@@ -250,6 +250,12 @@ export interface SeasonDetail {
   readonly seasonNumber: number | null;
   /** Which part of a split season this is (1-based), else null. */
   readonly part: number | null;
+  /**
+   * For an AniList season an owner can link to the season before it: the label season it would join as a part (its
+   * single TV prequel's), else null (no single prequel, or a chain the library labels by place, where links do
+   * nothing). An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly joins: { readonly season: number } | null;
   /** The season's discs, in disc order. */
   readonly discs: readonly DiscSlot[];
   /** The episode list, or null when the NAS can't tell which playlists are episodes (no Episodes tab then). */

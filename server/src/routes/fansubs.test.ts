@@ -114,7 +114,7 @@ const episodes: EpisodeRef[] = [
 ];
 const detail: TitleDetail = {
   title: summary, banner: null, related: [], extras: [],
-  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, discs: [slot], episodes, extras: [] }],
+  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, discs: [slot], episodes, extras: [] }],
 };
 const catalogue = { titles: [summary], detail: (id: string) => (id === TITLE ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
 

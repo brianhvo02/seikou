@@ -11,18 +11,18 @@ const TITLE: TitleSummary = {
   id: 'anilist:1', kind: 'series', names: { english: 'Ember Blade', romaji: null, native: null, synonyms: [], display: null },
   poster: null, year: 2020, seasons: 2, discs: 3, addedAt: 1, own: false,
 };
-const season = (id: string, number: number, seasonNumber: number | null, part: number | null, label = 'Ember Blade'): SeasonDetail => ({
-  id, label, number, seasonNumber, part, discs: [], episodes: null, extras: [],
+const season = (id: string, number: number, seasonNumber: number | null, part: number | null, label = 'Ember Blade', joins: number | null = null): SeasonDetail => ({
+  id, label, number, seasonNumber, part, joins: joins === null ? null : { season: joins }, discs: [], episodes: null, extras: [],
 });
 const DETAIL: TitleDetail = {
   title: TITLE, banner: null, related: [], extras: [],
-  seasons: [season('anilist:11#season', 1, 1, null), season('anilist:12#season', 2, 2, 1, 'Ember Blade Part 1'), season('anilist:13#season', 3, 2, 2, 'Ember Blade Part 2')],
+  seasons: [season('anilist:11#season', 1, 1, null), season('anilist:12#season', 2, 2, 1, 'Ember Blade Part 1', 1), season('anilist:13#season', 3, 2, 2, 'Ember Blade Part 2', 2)],
 };
 
-function show(owner: boolean, setSeasonLink = vi.fn(async () => {}), onChanged = vi.fn()): { setSeasonLink: typeof setSeasonLink; onChanged: typeof onChanged } {
+function show(owner: boolean, setSeasonLink = vi.fn(async () => {}), onChanged = vi.fn(), detail = DETAIL): { setSeasonLink: typeof setSeasonLink; onChanged: typeof onChanged } {
   const nas = { admin: { setSeasonLink } } as unknown as NasClient;
   render(
-    <SeriesScreen nas={nas} detail={DETAIL} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={() => {}} onOpen={() => {}}
+    <SeriesScreen nas={nas} detail={detail} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={() => {}} onOpen={() => {}}
       owner={owner ? { nas, tmdb: false, onChanged } : undefined} />,
   );
   return { setSeasonLink, onChanged };
@@ -61,5 +61,22 @@ describe('seasons with parts', () => {
     expect(screen.getByRole('menu')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('names the season the link joins, not the row above, when the prequel has no disc', async () => {
+    // places 1 and 3 have discs; place 3's prequel (place 2, Season 2) has none, so the row above is Season 1
+    const gap: TitleDetail = { ...DETAIL, seasons: [season('anilist:11#season', 1, 1, null), season('anilist:13#season', 3, 3, null, 'Ember Blade Season 3', 2)] };
+    const { setSeasonLink } = show(true, undefined, undefined, gap);
+    fireEvent.click(screen.getAllByTestId('season-link-menu').find((b) => b.getAttribute('data-menu-id') === 'anilist:13')!);
+    expect(screen.queryByRole('menuitem', { name: 'Part of Season 1' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Part of Season 2' }));
+    await waitFor(() => expect(setSeasonLink).toHaveBeenCalledWith('anilist:13', 'part'));
+  });
+
+  it('offers no row menu where a link would do nothing', () => {
+    // the first season has no prequel; on an incomplete chain the NAS sends no joins for any row
+    const plain: TitleDetail = { ...DETAIL, seasons: [season('anilist:11#season', 1, 1, null), season('anilist:13#season', 3, 3, null, 'Ember Blade Season 3')] };
+    show(true, undefined, undefined, plain);
+    expect(screen.queryAllByTestId('season-link-menu')).toHaveLength(0);
   });
 });

@@ -11,7 +11,7 @@ const summary = (id: string, kind: TitleKind, display: string): TitleSummary => 
 });
 const ep = (number: number, discId: string, playlistId: string): EpisodeRef => ({ number, name: null, runtimeMin: 24, discId, playlistId });
 const slot = (discId: string, ...copies: string[]): DiscSlot => ({ number: 1, label: 'Disc 1', copies: [discId, ...copies].map((d) => ({ discId: d, root: 'r', folder: d, displayName: null })) });
-const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, seasonNumber: number, part: null, discs, episodes, extras: [] });
+const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, seasonNumber: number, part: null, joins: null, discs, episodes, extras: [] });
 
 const star = summary('star', 'series', 'Starfall Wanderer');
 const starDetail: TitleDetail = {

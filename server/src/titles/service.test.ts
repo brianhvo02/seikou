@@ -13,6 +13,7 @@ import { downloadRootNames, evidenceKey, fixtureSources, loadDiscDbOrNone, relea
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
+import type { AnilistSeasons } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 
 // Every title and path here is made up (ruling R4).
@@ -1211,4 +1212,41 @@ describe('TitleService season parts', () => {
     expect(await s.anilistSeasons(990330)).toBe('no-season');
     expect(await s.anilistSeasons(990399)).toBe('not-found');
   });
+
+  it('a plain season from an owner choice labels the series by place everywhere, and its links are not listed', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A, B], anilist: fake({}, KILN), owner, tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(990323)).toMatchObject({ season: 4, label: { season: 3, part: 2 } });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:990320', season: 4, disc: null });
+    owner.setSeasonLink('anilist:990322', 'season');
+    s.rebuild();
+    expect(s.seasonLinks().decided.map((l) => l.entry.id)).toEqual(['anilist:990322']);
+    // a choice of season 9, which no member has, makes the plain season anilist:990320#s9
+    owner.setChoice(B.discId, null, { kind: 'title', titleId: 'anilist:990320', season: 9, disc: null });
+    s.rebuild();
+    expect(s.catalogue().detail('anilist:990320')!.seasons.map((x) => [x.id, x.seasonNumber, x.part])).toEqual([['anilist:990323#season', 4, null], ['anilist:990320#s9', 9, null]]);
+    expect(await s.anilistPlace(990323)).toMatchObject({ season: 4, label: { season: 4, part: null } });
+    expect(((await s.anilistSeasons(990321)) as AnilistSeasons).seasons.map((x) => [x.place, x.label])).toEqual([
+      [1, { season: 1, part: null }], [2, { season: 2, part: null }], [3, { season: 3, part: null }], [4, { season: 4, part: null }],
+    ]);
+    expect(s.seasonLinks()).toEqual({ conflicts: [], decided: [] });
+  });
+
+  it('lists no links of a series whose chain is incomplete', async () => {
+    // Split Pass forks after its first season (two sequels in place 2), so its chain can't be grouped and links do nothing
+    const fork = [
+      entry('anilist:990330', { english: 'Split Pass' }, { relations: [rel('SEQUEL', 'anilist:990331', 20210101), rel('SEQUEL', 'anilist:990332', 20210601)] }),
+      entry('anilist:990331', { english: 'Split Pass Part 2' }, { relations: [rel('PREQUEL', 'anilist:990330', 20200101)] }),
+      entry('anilist:990332', { english: 'Split Pass West' }, { relations: [rel('PREQUEL', 'anilist:990330', 20200101)] }),
+    ];
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A], anilist: fake({}, fork), owner, tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(990330)).toMatchObject({ titleId: 'anilist:990330', season: 1 });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:990330', season: 1, disc: null });
+    owner.setSeasonLink('anilist:990331', 'part');
+    s.rebuild();
+    expect(s.catalogue().detail('anilist:990330')!.seasons.map((x) => [x.id, x.joins])).toEqual([['anilist:990330#season', null]]);
+    expect(s.seasonLinks()).toEqual({ conflicts: [], decided: [] });
+  });
 });
+

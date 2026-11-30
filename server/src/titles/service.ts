@@ -18,7 +18,7 @@ import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
 import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
 import type { Catalogue, FolderCover, Series } from '@seikou/titles/catalogue';
-import { completeChain, seasonLabels, seriesLinks } from '@seikou/titles/season-labels';
+import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
@@ -391,7 +391,7 @@ export class TitleService {
     // a choice names the season by number, which files into the first member with it: another with the same number
     // (a fork in the chain) would take the disc
     if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
-    const label = this.labelsOf(series).get(start.id) ?? { season, part: null };
+    const label = this.seasonLabelsOf(series).get(start.id) ?? { season, part: null };
     return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label };
   }
 
@@ -407,7 +407,7 @@ export class TitleService {
     if (walked === 'not-found') return 'not-found';
     const { series } = walked;
     if (series === null || !completeChain(series)) return 'no-season';
-    const labels = this.labelsOf(series);
+    const labels = this.seasonLabelsOf(series);
     const seasons = series.members
       .map((m) => ({ m, place: series.number.get(m.id)! }))
       .sort((a, b) => a.place - b.place)
@@ -419,7 +419,8 @@ export class TitleService {
    * The season links of every AniList series with a filed disc (`GET admin/season-links`): `conflicts` are the links the
    * owner hasn't decided whose signals disagree (the mapping puts the two on one TMDB season but the entry's names carry
    * no part marker, or they carry one but the mapping says otherwise or nothing), `decided` every link the owner has set.
-   * Labels are the catalogue's, by the same rules. Uses only what is held: no network access.
+   * A series the library labels by place (an incomplete chain, or one holding a plain `#s<n>` season) is left out,
+   * since its links do nothing. Labels are the catalogue's, by the same rules. Uses only what is held: no network access.
    */
   seasonLinks(): SeasonLinks {
     const mapping = this.opts.tmdbSeasons();
@@ -433,7 +434,9 @@ export class TitleService {
       const title = filed.get(series.id);
       if (!title || seen.has(series.id)) continue;
       seen.add(series.id);
-      const labels = seasonLabels(series, mapping, set);
+      const plain = this.plainSeries(series.id);
+      if (!labelledChain(series, plain)) continue;
+      const labels = seasonLabels(series, mapping, set, plain);
       const byId = new Map(series.members.map((m) => [m.id, m]));
       const side = (id: string): SeasonLinkItem['entry'] | null => {
         const en = byId.get(id)!;
@@ -513,9 +516,18 @@ export class TitleService {
     return out;
   }
 
-  /** A series' season labels by the catalogue's rules, with the mapping list and the owner's settings as they are now. */
-  private labelsOf(series: Series): ReadonlyMap<string, SeasonLabel> {
-    return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks);
+  /**
+   * A series' season labels by the catalogue's rules, with the mapping list and the owner's settings as they are now,
+   * by member id: by place, with no parts, for a series whose chain is incomplete or that the catalogue holds a plain
+   * `#s<n>` season of. The Encodes library and the admin routes label seasons through it.
+   */
+  seasonLabelsOf(series: Series): ReadonlyMap<string, SeasonLabel> {
+    return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks, this.plainSeries(series.id));
+  }
+
+  /** Whether the built catalogue holds a plain `#s<n>` season (from an owner's choice) in series `seriesId`. */
+  private plainSeries(seriesId: string): boolean {
+    return hasPlainSeasons((this.built.detail(seriesId)?.seasons ?? []).map((s) => s.id));
   }
 
   /**

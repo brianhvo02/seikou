@@ -161,7 +161,7 @@ describe('buildCatalogue', () => {
     const detail = cat.detail('anilist:300')!;
     expect(detail.related.map((t) => [t.id, t.kind])).toEqual([['anilist:500', 'movie']]);
     const film = cat.detail('anilist:500')!;
-    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, seasonNumber: null, part: null, discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
+    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, seasonNumber: null, part: null, joins: null, discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
   });
 
   it('lists a film with no series as a movie title', () => {
@@ -839,5 +839,46 @@ describe('season labels', () => {
     const detail = split({ tmdbSeasons: null }).detail('anilist:300')!;
     for (const x of detail.seasons) expect([x.seasonNumber, x.part]).toEqual([x.number, null]);
     expect(detail.title.seasons).toBe(5);
+  });
+
+  it('each season names the season a link would join it to', () => {
+    const detail = split().detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.joins])).toEqual([
+      ['anilist:300#season', null],
+      ['anilist:120#season', { season: 1 }],
+      ['anilist:450#season', { season: 2 }],
+      ['anilist:451#season', { season: 3 }],
+      ['anilist:452#season', { season: 3 }],
+    ]);
+  });
+
+  it('a season whose prequel has no disc still names the prequel\'s season', () => {
+    // Season 2 (place 2) holds no disc, so the row above Season 3 is Season 1; the link would join Season 2
+    const kept = [0, 2, 3, 4];
+    const detail = split({ evidence: kept.map((i) => ev(paths[i]!)), matches: kept.map((i) => filed(paths[i]!, ids[i]!, i + 1, 1)) }).detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.joins])).toEqual([
+      ['anilist:300#season', null],
+      ['anilist:450#season', { season: 2 }],
+      ['anilist:451#season', { season: 3 }],
+      ['anilist:452#season', { season: 3 }],
+    ]);
+  });
+
+  it('an incomplete chain offers no links', () => {
+    const detail = split({ entries: [S1, S2b, P2, FINAL] }).detail('anilist:300')!;
+    for (const x of detail.seasons) expect(x.joins).toBeNull();
+  });
+
+  it('a plain season from an owner choice labels the whole series by place', () => {
+    // a choice of season 9, which no member has, makes the plain season anilist:300#s9
+    const extra = ev('media5/Misc/Disc');
+    const cat = split({
+      evidence: [...paths.map((p) => ev(p)), extra],
+      owner: owner({ [extra.discId]: { titleId: 'anilist:300', season: 9, disc: 1 } as OwnerChoice }),
+    });
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => x.id)).toContain('anilist:300#s9');
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part, x.joins]).toEqual([x.number, null, null]);
+    expect(detail.title.seasons).toBe(6);
   });
 });

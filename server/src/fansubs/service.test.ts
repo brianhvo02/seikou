@@ -109,7 +109,7 @@ const episodes: EpisodeRef[] = [
 let currentEpisodes: EpisodeRef[] = episodes;
 const detail = (id: string): TitleDetail => ({
   title: summary(id), banner: null, related: [], extras: [],
-  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, discs: [slot], episodes: currentEpisodes, extras: [] }],
+  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, discs: [slot], episodes: currentEpisodes, extras: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
   titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [],

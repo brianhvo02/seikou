@@ -125,6 +125,22 @@ export function seriesLinks(series: Series, mapping: TmdbSeasonIndex | null): re
 }
 
 /**
+ * A season id the catalogue makes for a season number no loaded member has (`<series>#s<n>`), as an owner's choice
+ * of a plain season number does.
+ */
+const PLAIN_SEASON = /#s\d+$/;
+
+/**
+ * Whether any of a series' season ids is a plain `#s<n>` season, one an owner's choice made for a number no loaded
+ * member has. Such a series is labelled by place, with no parts.
+ * @internal
+ */
+export function hasPlainSeasons(seasonIds: Iterable<string>): boolean {
+  for (const id of seasonIds) if (PLAIN_SEASON.test(id)) return true;
+  return false;
+}
+
+/**
  * Whether a series can be grouped into parts: its root is loaded (not provisional), every member has its own chain
  * place, and no two members share one (a fork).
  * @internal
@@ -136,20 +152,29 @@ export function completeChain(series: Series): boolean {
 }
 
 /**
+ * The one rule for whether a series is labelled with parts at all: its chain is complete and it holds no plain
+ * `#s<n>` season (`plain`). Every other series is labelled by place, and its season links do nothing.
+ * @internal
+ */
+export function labelledChain(series: Series, plain: boolean): boolean {
+  return !plain && completeChain(series);
+}
+
+/**
  * Each member's season and part, by member id. A member joins its prequel's season as the next part when the owner
  * says `part`, or, with no owner setting, when the mapping list puts both on the same TMDB season and one of its
  * names carries a part marker; otherwise it starts the next season (an owner `season` always does). Only a series
- * whose every member has its own chain place (no fork) is grouped: any other is labelled by place, with no parts, for the members
- * that have one.
+ * that `labelledChain` accepts (`plain`: it holds a plain `#s<n>` season) is grouped: any other is labelled by place,
+ * with no parts, for the members that have one.
  * @internal
  */
 export function seasonLabels(
-  series: Series, mapping: TmdbSeasonIndex | null, links: ReadonlyMap<string, SeasonLinkAs>,
+  series: Series, mapping: TmdbSeasonIndex | null, links: ReadonlyMap<string, SeasonLinkAs>, plain = false,
 ): ReadonlyMap<string, SeasonLabel> {
   const out = new Map<string, SeasonLabel>();
   const placed = series.members.filter((m) => series.number.has(m.id))
     .sort((a, b) => series.number.get(a.id)! - series.number.get(b.id)!);
-  if (!completeChain(series)) {
+  if (!labelledChain(series, plain)) {
     for (const m of placed) out.set(m.id, { season: series.number.get(m.id)!, part: null });
     return out;
   }
@@ -166,5 +191,23 @@ export function seasonLabels(
   groups.forEach((group, i) => {
     group.forEach((m, j) => out.set(m.id, { season: i + 1, part: group.length > 1 ? j + 1 : null }));
   });
+  return out;
+}
+
+/**
+ * For each member a season link can move, the season it would join as a part: its single TV prequel's label season,
+ * by member id. Empty for a series `labelledChain` refuses, where links do nothing; a member with no single prequel
+ * in the series is left out.
+ * @internal
+ */
+export function seasonJoins(
+  series: Series, labels: ReadonlyMap<string, SeasonLabel>, plain = false,
+): ReadonlyMap<string, number> {
+  const out = new Map<string, number>();
+  if (!labelledChain(series, plain)) return out;
+  for (const link of seriesLinks(series, null)) {
+    const before = labels.get(link.prequelId);
+    if (before) out.set(link.entryId, before.season);
+  }
   return out;
 }

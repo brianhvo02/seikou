@@ -7,15 +7,15 @@ interface SeasonLinkMenuProps {
   readonly entryId: string;
   /** The row's label, for the button's name. */
   readonly label: string;
-  /** The season number of the row before this one, offered as "Part of Season N"; null when there is none. */
-  readonly previousSeason: number | null;
+  /** The season the entry would join as a part (its prequel's, as the NAS sends it), offered as "Part of Season N". */
+  readonly joinsSeason: number;
   /** The setting was saved: the title is fetched again. */
   readonly onChanged: () => void;
   readonly onError: (message: string) => void;
 }
 
-/** An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of the season before it, or as its own season. */
-export function SeasonLinkMenu({ nas, entryId, label, previousSeason, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
+/** An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of its prequel's season, or as its own season. */
+export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -91,13 +91,11 @@ export function SeasonLinkMenu({ nas, entryId, label, previousSeason, onChanged,
       </button>
       {open && (
         <ul ref={listRef} role="menu" className="music-menu-list" aria-label={`Change ${label}`} onKeyDown={moveFocus}>
-          {previousSeason !== null && (
-            <li role="none">
-              <button type="button" role="menuitem" data-testid="season-link-part" disabled={busy} onClick={() => set('part')}>
-                {`Part of Season ${previousSeason}`}
-              </button>
-            </li>
-          )}
+          <li role="none">
+            <button type="button" role="menuitem" data-testid="season-link-part" disabled={busy} onClick={() => set('part')}>
+              {`Part of Season ${joinsSeason}`}
+            </button>
+          </li>
           <li role="none">
             <button type="button" role="menuitem" data-testid="season-link-season" disabled={busy} onClick={() => set('season')}>
               Its own season
