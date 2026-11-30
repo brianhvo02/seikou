@@ -58,6 +58,39 @@ function chainIds(en: Entry): string[] {
   const links = tv ? ['PREQUEL', 'SEQUEL'] : ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SUMMARY'];
   return en.relations.filter((r) => links.includes(r.type) && TV_FORMATS.has(r.format ?? '')).map((r) => r.id);
 }
+/** The most non-TV entries a join link may pass through, so the most the server holds between two seasons. */
+const MAX_BETWEEN_HOPS = 3;
+/**
+ * The non-TV entries between seasons, from every raw series root (a TV entry with no TV PREQUEL) in `roots`: each one
+ * its PREQUEL relations name, and theirs, at most `MAX_BETWEEN_HOPS` deep, ending at a TV entry. `get` says what is
+ * held; `held` are the ones reached that are, `missing` the ones named and not held (their own PREQUELs unknown yet).
+ */
+function betweenEntries(roots: Iterable<Entry>, get: (id: string) => Entry | undefined): { held: Set<string>; missing: Set<string> } {
+  const held = new Set<string>();
+  const missing = new Set<string>();
+  for (const root of roots) {
+    if (root.source !== 'anilist' || !isAnilistTv(root) || root.relations.some((r) => r.type === 'PREQUEL' && TV_FORMATS.has(r.format ?? ''))) continue;
+    const seen = new Set<string>([root.id]);
+    let frontier: Entry[] = [root];
+    for (let hop = 1; hop <= MAX_BETWEEN_HOPS && frontier.length > 0; hop++) {
+      const next: Entry[] = [];
+      for (const cur of frontier) {
+        for (const r of cur.relations) {
+          if (r.type !== 'PREQUEL' || TV_FORMATS.has(r.format ?? '') || seen.has(r.id)) continue;
+          seen.add(r.id);
+          const en = get(r.id);
+          if (!en) missing.add(r.id);
+          else if (!isAnilistTv(en)) {
+            held.add(r.id);
+            next.push(en);
+          }
+        }
+      }
+      frontier = next;
+    }
+  }
+  return { held, missing };
+}
 /** The display title holding a member; the one that keeps the series id for any other id. */
 const partHolding = (parts: readonly DisplayTitle[], memberId: string): DisplayTitle =>
   parts.find((p) => p.series.members.some((m) => m.id === memberId)) ?? parts[0]!;
@@ -752,9 +785,14 @@ export class TitleService {
     }
     if (ids.length > 0) {
       const chains = this.chainsOf(ids);
-      this.pruneEncodeEntries((id) => sourceOf(id) !== 'anilist' || chains.has(id));
+      // the in-between entries of the roots that survive: filed entries and the encode entries on a chain
+      const alive = new Map<string, Entry>(this.filedEntries());
+      for (const [id, en] of this.encodeEntries) if (en.source === 'anilist' && (!TV_FORMATS.has(en.format ?? '') || chains.has(id))) alive.set(id, en);
+      const between = betweenEntries([...alive.values()], (id) => alive.get(id)).held;
+      this.pruneEncodeEntries((id) => sourceOf(id) !== 'anilist' || chains.has(id) || between.has(id));
     }
     this.fetchMissing(missing);
+    this.fetchBetween();
     return out;
   }
 
@@ -832,39 +870,62 @@ export class TitleService {
    */
   private fetchMissing(ids: ReadonlyMap<string, number>): void {
     if (this.closed) return;
+    this.wantEncodeEntries(ids);
+    this.startEncodeFetch();
+  }
+
+  /** Adds `ids` (with their places) to the background fetch's list, leaving out ones that missed lately. */
+  private wantEncodeEntries(ids: ReadonlyMap<string, number>): void {
     const now = this.now();
     for (const [id, place] of ids) {
       const failed = this.encodeFailedAt.get(id);
       if (failed !== undefined && now - failed < ENCODE_RETRY_MS) continue;
       this.encodeWanted.set(id, Math.min(place, this.encodeWanted.get(id) ?? place));
     }
+  }
+
+  /**
+   * Holds the non-TV entries between seasons: those within `MAX_BETWEEN_HOPS` PREQUEL hops of a raw series root, over
+   * every AniList entry held (the filed ones and the encodes'). One the matcher's cache already has is kept at once;
+   * the rest are fetched in the background through the same paced list, at the last place so no chain is followed
+   * from them (the chain limit stays per raw series). Call after the held entries changed.
+   */
+  private fetchBetween(): void {
+    if (this.closed) return;
+    this.wantEncodeEntries(this.settleBetween());
+    this.startEncodeFetch();
+    if (!this.encodeFetching && this.encodeEntriesDirty) this.saveEncodeEntries();
+  }
+
+  /** Moves in-between entries the matcher's cache holds into the held ones, and answers the ones nothing holds (place and all). */
+  private settleBetween(): Map<string, number> {
+    for (let moved = true; moved;) {
+      moved = false;
+      const held = this.heldAnilistEntries();
+      for (const id of betweenEntries(held.values(), (n) => held.get(n)).missing) {
+        const cached = this.cache.get(`anilist-entry:${id}`)?.value[0];
+        if (!cached) continue;
+        this.encodeEntries.set(id, cached);
+        this.encodeEntriesDirty = true;
+        moved = true;
+      }
+    }
+    const held = this.heldAnilistEntries();
+    return new Map([...betweenEntries(held.values(), (n) => held.get(n)).missing].map((id) => [id, MAX_CHAIN_ENTRIES]));
+  }
+
+  /** Runs the background fetch over the wanted ids unless one runs; it asks again for in-between entries as entries arrive. */
+  private startEncodeFetch(): void {
     if (this.encodeFetching || this.encodeWanted.size === 0) return;
     this.encodeFetching = (async () => {
       let added = false;
       try {
-        while (!this.closed && this.encodeWanted.size > 0) {
-          const [id, place] = this.encodeWanted.entries().next().value!;
-          this.encodeWanted.delete(id);
-          if (this.knownEntry(id)) continue;
-          const src = this.sourceFor(id);
-          try {
-            const en = src ? await src.entry(id) : null;
-            if (!en) {
-              this.encodeFailedAt.set(id, this.now());
-              continue;
-            }
-            this.encodeEntries.set(id, en);
-            this.encodeEntriesDirty = true;
-            added = true;
-            if (place >= MAX_CHAIN_ENTRIES) continue;
-            for (const next of chainIds(en)) {
-              if (!this.knownEntry(next) && !this.encodeWanted.has(next)) this.encodeWanted.set(next, place + 1);
-            }
-          } catch (err) {
-            // an unexpected error is backed off like a miss, so a request doesn't retry it every time
-            if (!(err instanceof SourceUnavailable)) console.error('loading an entry for the encodes failed', err);
-            this.encodeFailedAt.set(id, this.now());
-          }
+        for (;;) {
+          await this.drainEncodeWanted(() => { added = true; });
+          if (this.closed) break;
+          // an arrived film or special may name another one before the season
+          this.wantEncodeEntries(this.settleBetween());
+          if (this.encodeWanted.size === 0) break;
         }
       } finally {
         this.encodeWanted.clear();
@@ -874,6 +935,34 @@ export class TitleService {
         if (added && !this.closed) this.refreshSplit();
       }
     })();
+  }
+
+  /** Fetches every wanted id one at a time, following chains as `fetchMissing` says; `onAdded` runs when an entry was kept. */
+  private async drainEncodeWanted(onAdded: () => void): Promise<void> {
+    while (!this.closed && this.encodeWanted.size > 0) {
+      const [id, place] = this.encodeWanted.entries().next().value!;
+      this.encodeWanted.delete(id);
+      if (this.knownEntry(id)) continue;
+      const src = this.sourceFor(id);
+      try {
+        const en = src ? await src.entry(id) : null;
+        if (!en) {
+          this.encodeFailedAt.set(id, this.now());
+          continue;
+        }
+        this.encodeEntries.set(id, en);
+        this.encodeEntriesDirty = true;
+        onAdded();
+        if (place >= MAX_CHAIN_ENTRIES) continue;
+        for (const next of chainIds(en)) {
+          if (!this.knownEntry(next) && !this.encodeWanted.has(next)) this.encodeWanted.set(next, place + 1);
+        }
+      } catch (err) {
+        // an unexpected error is backed off like a miss, so a request doesn't retry it every time
+        if (!(err instanceof SourceUnavailable)) console.error('loading an entry for the encodes failed', err);
+        this.encodeFailedAt.set(id, this.now());
+      }
+    }
   }
 
   /** Drops loaded encode entries `keep` refuses (off the chains of the encode index's ids, or named by no encode) and saves if any went. */
@@ -1082,6 +1171,7 @@ export class TitleService {
     if (this.lastRefreshAt === null || (refreshed && this.due(this.lastRefreshAt, REFRESH_MS))) this.lastRefreshAt = now;
     this.rebuild();
     this.save();
+    this.fetchBetween();
     await this.lookUpMusic(evidence, keys, now, retryDue);
   }
 

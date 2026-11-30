@@ -356,6 +356,86 @@ describe('TitleService', () => {
     expect(Object.keys(metadata().entries).sort()).toEqual(['anilist:120', 'anilist:300', 'anilist:450']);
   });
 
+  describe('the entries between two seasons', () => {
+    const rel = (type: string, id: string, format: string) => ({ type, id, format, startDate: null });
+    const heldFile = (): string[] => {
+      const f = JSON.parse(readFileSync(join(dir, 'encode-entries.json'), 'utf8')) as { entries: Record<string, Entry> };
+      return Object.keys(f.entries).sort();
+    };
+    /** Willow Gate (TV) then `between` non-TV entries, then Willow Gate Dusk (TV), each linked to its neighbours. */
+    function willow(between: number): { entries: Entry[]; disc1: DiscEvidence; disc2: DiscEvidence } {
+      const first = entry('anilist:600', { english: 'Willow Gate' }, { year: 2018, episodes: 12, relations: [rel('SEQUEL', 'anilist:601', 'MOVIE')] });
+      const mids = Array.from({ length: between }, (_, i) => entry(`anilist:${601 + i}`, { english: `Willow Gate Special ${i + 1}` }, {
+        format: i === 0 ? 'MOVIE' : 'SPECIAL', year: 2019,
+        relations: [
+          rel('PREQUEL', i === 0 ? 'anilist:600' : `anilist:${600 + i}`, i === 0 ? 'TV' : 'SPECIAL'),
+          rel('SEQUEL', i === between - 1 ? 'anilist:700' : `anilist:${602 + i}`, i === between - 1 ? 'TV' : 'SPECIAL'),
+        ],
+      }));
+      const last = entry('anilist:700', { english: 'Willow Gate Dusk' }, { year: 2020, episodes: 12, relations: [rel('PREQUEL', `anilist:${600 + between}`, between === 0 ? 'TV' : 'SPECIAL')] });
+      return {
+        entries: [first, ...mids, last],
+        disc1: ev('media1/Anime/Willow Gate/[BDMV] Willow Gate Vol.1', { eng: 'Willow Gate' }),
+        disc2: ev('media1/Anime/Willow Gate Dusk/[BDMV] Willow Gate Dusk Vol.1', { eng: 'Willow Gate Dusk' }),
+      };
+    }
+    const sourceFor = (w: ReturnType<typeof willow>): ReturnType<typeof fake> =>
+      fake({ 'Willow Gate': [w.entries[0]!], 'Willow Gate Dusk': [w.entries.at(-1)!] }, w.entries);
+
+    it('fetches the film between two seasons', async () => {
+      const w = willow(1);
+      const anilist = sourceFor(w);
+      const s = service({ evidence: () => [w.disc1, w.disc2], anilist });
+      await s.runNow();
+      await s.encodeEntriesIdle();
+      expect(discsOf(s, 'anilist:600')).toBeGreaterThan(0);
+      expect(anilist.calls).toContain('entry:anilist:601');
+      expect(heldFile()).toEqual(['anilist:601']);
+    });
+
+    it('stops at 3 hops', async () => {
+      const w = willow(5);
+      const anilist = sourceFor(w);
+      const s = service({ evidence: () => [w.disc1, w.disc2], anilist });
+      await s.runNow();
+      await s.encodeEntriesIdle();
+      expect(heldFile()).toEqual(['anilist:603', 'anilist:604', 'anilist:605']);
+      expect(anilist.calls).not.toContain('entry:anilist:602');
+      expect(anilist.calls).not.toContain('entry:anilist:601');
+    });
+
+    it('fetches one entry at a time through the source, never a TV entry beside them', async () => {
+      const w = willow(3);
+      const anilist = sourceFor(w);
+      const s = service({ evidence: () => [w.disc1, w.disc2], anilist });
+      await s.runNow();
+      await s.encodeEntriesIdle();
+      const between = anilist.calls.filter((c) => /^entry:anilist:60[1-3]$/.test(c));
+      expect(between).toEqual(['entry:anilist:603', 'entry:anilist:602', 'entry:anilist:601']);
+      expect(anilist.calls.filter((c) => c === 'entry:anilist:600').length).toBeLessThanOrEqual(1);
+    });
+
+    it('prunes in-between entries no root needs', async () => {
+      const w = willow(1);
+      const anilist = sourceFor(w);
+      let evidence = [w.disc1, w.disc2];
+      const s = service({ evidence: () => evidence, anilist });
+      await s.runNow();
+      await s.encodeEntriesIdle();
+      expect(heldFile()).toEqual(['anilist:601']);
+      // while a root stands the film stays
+      s.entriesFor([999]);
+      await s.encodeEntriesIdle();
+      expect(heldFile()).toEqual(['anilist:601']);
+      evidence = [];
+      clock += 8 * DAY;
+      await s.runNow();
+      s.entriesFor([999]);
+      await s.encodeEntriesIdle();
+      expect(heldFile().includes('anilist:601')).toBe(false);
+    });
+  });
+
   it('loads at most 30 entries of one chain', async () => {
     const chain = Array.from({ length: 40 }, (_, i) => entry(`anilist:${1000 + i}`, { english: i === 0 ? 'Long Saga' : `Long Saga Part ${i + 1}` }, {
       year: 2000 + i, episodes: 12,
