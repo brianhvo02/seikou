@@ -36,7 +36,9 @@ const detail = {
 };
 // the ids the title's discs are filed under: a rematch can give them another
 let liveTitleIds = new Set(['star']);
-const catalogue = { titles: [summary], detail: (id: string) => (liveTitleIds.has(id) ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
+const plainCatalogue = { titles: [summary], detail: (id: string) => (liveTitleIds.has(id) ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
+/** The catalogue the routes read; a test swaps it. */
+let catalogue = plainCatalogue;
 
 let tmp: string;
 let data: string;
@@ -52,6 +54,7 @@ beforeEach(async () => {
   auth = new Auth(new Store(data), Date.now);
   gate = 'everyone';
   liveTitleIds = new Set(['star']);
+  catalogue = plainCatalogue;
   discs = [
     { discId: 'disc1', fingerprint: FP, playlists: [playlist('00001'), playlist('00002')] },
     { discId: DISC2, fingerprint: null, playlists: [playlist('00800', 3)] },
@@ -447,5 +450,29 @@ describe('subtitle routes', () => {
       expect((await rcall('POST', '/api/subtitles', owner, meta({ fonts: [] }))).status).toBe(400);
       expect((await rcall('POST', '/api/subtitles', owner, meta({ release, fonts: [{ name: 'F.ttf', sha256: 'zz', size: 1 }] }))).status).toBe(400);
     });
+  });
+});
+
+describe('split series', () => {
+  // the made-up series anilist:500 whose later season (anilist:600) the library shows as its own title, anilist:600~split
+  const season = (id: string, playlistId: string) => ({
+    id, label: '', number: 1, discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }],
+    episodes: [{ number: 1, name: null, runtimeMin: 24, discId: 'disc1', playlistId }], extras: [],
+  });
+  const details: Record<string, unknown> = {
+    'anilist:500': { ...detail, title: { ...summary, id: 'anilist:500' }, extras: [], seriesId: 'anilist:500', seasons: [season('anilist:501#season', '00001')] },
+    'anilist:600~split': { ...detail, title: { ...summary, id: 'anilist:600~split' }, extras: [], seriesId: 'anilist:500', seasons: [season('anilist:600#season', '00002')] },
+  };
+  const split = {
+    titles: Object.keys(details).map((id) => ({ ...summary, id })), detail: (id: string) => details[id] ?? null, unsorted: [], hidden: [], art: () => null, provisional: [],
+  } as unknown as Catalogue;
+
+  it("an episode upload naming the raw series id attaches to a split-off title's season and is listed there", async () => {
+    catalogue = split;
+    const owner = await tokenFor('Owner', true);
+    const made = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 } });
+    expect(made.attachment).toEqual({ kind: 'episode', discKey: KEY, playlistId: '00002', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 });
+    const listed = (await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent('anilist:600~split')}`, owner)).json()) as StoredSubtitle[];
+    expect(listed.map((x) => x.id)).toEqual([made.id]);
   });
 });

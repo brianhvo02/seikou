@@ -670,6 +670,13 @@ describe('admin series links', () => {
     expect(res.status).toBe(204);
     const shown = (await (await call('GET', '/titles/anilist%3A600~split', t)).json()) as TitleDetail;
     expect(shown.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
+    // undone through same-show, the stored display id still files the disc, back in the series
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:600~split', season: 3 });
+    expect(await titleIds(t)).toEqual(['anilist:500']);
+    const joined = (await (await call('GET', '/titles/anilist%3A500', t)).json()) as TitleDetail;
+    expect(joined.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 3]]);
+    expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
   });
 
   it('PUT rejects a bad key with 400', async () => {
@@ -688,5 +695,9 @@ describe('admin series links', () => {
     expect((await call('GET', '/admin/series-links', guest)).status).toBe(403);
     expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, guest, { as: 'same-show' })).status).toBe(403);
     expect(owner.snapshot().seriesLinks.size).toBe(0);
+    // the same routes answer an owner
+    const t = await ownerToken();
+    expect((await call('GET', '/admin/series-links', t)).status).toBe(200);
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
   });
 });

@@ -14,6 +14,7 @@ import { BadFontError, BadNameError, EmptyBodyError, NotFoundError, FONTS_LIMIT_
 import type { SubtitleMeta } from '../subtitle-store';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
+import { sameSeries, seasonInSeries } from '../titles/season-lookup';
 
 const LIST = '/api/subtitles';
 const PREFIX = `${LIST}/`;
@@ -87,7 +88,7 @@ const validOffset = (v: unknown): v is number => typeof v === 'number' && Number
  * (404 to a guest while the title gate is `owners`, as the title routes answer; a guest never sees one that isn't
  * attached); only owners create, upload, edit and delete. Behind `requireToken` (401 `unauthorized`).
  * - `GET /api/subtitles?discKey=` or `?titleId=` lists (owners only: `?all=1`, 403 otherwise; anything else 400).
- * - `POST /api/subtitles {name, language, offsetMs?, for, release?, fonts?, fontsMissing?}` (owner, 201; `release` and the fonts it brings, by name, SHA-256 and size, make a release upload and the answer adds `needFonts`; new fonts past 50 MB are left out and the upload marked `fontsMissing`, as `fontsMissing: true` marks one whose fonts the client dropped; guests don't list it until it is lined up) where `for` is an episode (title, season, number)
+ * - `POST /api/subtitles {name, language, offsetMs?, for, release?, fonts?, fontsMissing?}` (owner, 201; `release` and the fonts it brings, by name, SHA-256 and size, make a release upload and the answer adds `needFonts`; new fonts past 50 MB are left out and the upload marked `fontsMissing`, as `fontsMissing: true` marks one whose fonts the client dropped; guests don't list it until it is lined up) where `for` is an episode (title, season, number; the title by any id of its series, as a split-off title's season is stored under the raw series id)
  *   or a chapter of a disc's playlist; 400 `bad-request`, or `not-found` when the attachment does not resolve.
  * - `PATCH /api/subtitles/<id>` (owner) changes name, language, offset or attachment; 404 for an unknown id.
  * - `PUT /api/subtitles/<id>/file/<name>` and `PUT <id>/fonts/<name>` (owner) take the bytes: 400 `empty`, `bad-name` or `bad-font`,
@@ -123,7 +124,8 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
         ? { kind: 'chapter', discKey, playlistId: f.playlistId, chapter: f.chapter, ...(f.titleId !== undefined ? { titleId: f.titleId } : {}) }
         : null;
     }
-    const ep = titles?.service.catalogue().detail(f.titleId)?.seasons.find((s) => s.id === f.seasonId)?.episodes?.find((e) => e.number === f.episode);
+    // a season of the series under any title it shows as: a client writes the raw series id of a split-off title's season
+    const ep = titles ? seasonInSeries(titles.service.catalogue(), f.titleId, f.seasonId)?.season.episodes?.find((e) => e.number === f.episode) : undefined;
     const discKey = ep ? keyOf(ep.discId) : null;
     return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: f.titleId, seasonId: f.seasonId, episode: f.episode } : null;
   };
@@ -155,9 +157,14 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     // an episode upload is listed by its disc too once the title it names is gone (a rematch gave the disc another id),
     // so the owners of the title its disc is under now can see it and attach it again
     const titleGone = (id: string | undefined): boolean => id !== undefined && !titles?.service.catalogue().detail(id);
+    // an episode upload on one of the title's seasons is the title's under any id of its series (the raw series id it
+    // is stored with, while the title is a spin-off split from the series)
+    const seasons = new Set(titleId !== null ? (titles?.service.catalogue().detail(titleId)?.seasons ?? []).map((x) => x.id) : []);
+    const onSeason = (a: SubtitleAttachment): boolean =>
+      titleId !== null && titles !== undefined && a.kind === 'episode' && seasons.has(a.seasonId) && sameSeries(titles.service.catalogue(), a.titleId, titleId);
     const found = store.list()
       .filter((s) => all !== null || (discKey !== null && s.attachment.discKey === discKey)
-        || (titleId !== null && (s.attachment.titleId === titleId
+        || (titleId !== null && (s.attachment.titleId === titleId || onSeason(s.attachment)
           || ((s.attachment.kind === 'chapter' || titleGone(s.attachment.titleId)) && keys.has(s.attachment.discKey)))))
       .map(withAttached)
       .filter((s) => owner || s.attached !== false)

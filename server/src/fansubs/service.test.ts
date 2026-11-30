@@ -169,7 +169,7 @@ function fakeAligner(answer: FansubAlignment): { calls: string[]; align: NonNull
   return { calls, align: async (_disc, _playlist, _ms, ass) => { calls.push(ass); return answer; } };
 }
 
-function setup(over: { tosho?: (t: Tosho) => Tosho; titles?: readonly string[]; align?: boolean; startAt?: number; realSleep?: boolean;
+function setup(over: { tosho?: (t: Tosho) => Tosho; titles?: readonly string[]; catalogue?: Catalogue; align?: boolean; startAt?: number; realSleep?: boolean;
   aligner?: ConstructorParameters<typeof FansubService>[0]['aligner'];
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>; windowEnd?: { hour: number; minute: number }; maxFansubBytes?: number; log?: (m: string) => void;
 } = {}): Setup {
@@ -184,7 +184,7 @@ function setup(over: { tosho?: (t: Tosho) => Tosho; titles?: readonly string[]; 
     store, state, seadex: sources.seadex, tosho: over.tosho ? over.tosho(sources.tosho) : sources.tosho,
     // a cache of its own: a later setup in the same test fetches the fixtures as they are then
     cache: new FetchCache(join(dataDir, `fansub-cache-${services.length}`), 1 << 30),
-    titles: { catalogue: () => catalogue(over.titles ?? [TITLE]) },
+    titles: { catalogue: () => over.catalogue ?? catalogue(over.titles ?? [TITLE]) },
     discs: async (id) => (id === 'speech' ? folderDiscSource(discDir, { id: 'speech', name: 'Speech' }) : null),
     discKey: (id) => `d.${id}`,
     // Without a duration nothing is lined up: the tests that don't look at the alignment skip ffmpeg.
@@ -203,8 +203,8 @@ const fansubsOf = (store: SubtitleStore, episode: number): StoredSubtitle[] =>
     .sort((a, b) => a.source!.track - b.source!.track);
 
 /** Makes a release upload of `text` on an episode, as the owner's release form does, and lands its file. */
-async function releaseUpload(store: SubtitleStore, episode: number, track: number, text: string, opts: { ext?: string; fileName?: string } = {}): Promise<string> {
-  const attachment = { kind: 'episode' as const, discKey: 'd.speech', playlistId: episode === 1 ? '00000' : '00001', titleId: TITLE, seasonId: SEASON, episode };
+async function releaseUpload(store: SubtitleStore, episode: number, track: number, text: string, opts: { ext?: string; fileName?: string; titleId?: string } = {}): Promise<string> {
+  const attachment = { kind: 'episode' as const, discKey: 'd.speech', playlistId: episode === 1 ? '00000' : '00001', titleId: opts.titleId ?? TITLE, seasonId: SEASON, episode };
   const { stored } = store.createRelease(
     { name: `GroupR · Track ${track}`, language: 'en', offsetMs: 0, attachment },
     { group: 'GroupR', fileName: opts.fileName ?? `[GroupR] Starfall Wanderer - 0${episode}.mkv`, fileSize: 5000, track, trackName: `Track ${track}` }, [],
@@ -720,5 +720,73 @@ describe('FansubService', () => {
       expect(state.isDeleted(5000, 0)).toBe(false);
       expect(state.isDeleted(0, 0)).toBe(false);
     });
+  });
+});
+
+describe('split series', () => {
+  // Starfall Wanderer's season (anilist:900001) was a season of the made-up series anilist:900000 until the owner's
+  // library split it off as its own title, anilist:900001~split
+  const RAW = 'anilist:900000';
+  const SPLIT = 'anilist:900001~split';
+  /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
+  const shown = (id: string, seriesId: string): Catalogue => ({
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [],
+    detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON })) } : null),
+  });
+  const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);
+
+  it("a split title's run replaces the combined title's earlier fansubs on its season, and stores the raw series id", async () => {
+    const before = setup({ catalogue: shown(RAW, RAW) });
+    await before.svc.runTitle(RAW);
+    const earlier = fansubsOf(before.store, 1).map((s) => s.id);
+    expect(earlier).toHaveLength(2);
+    const { svc, store } = setup({ catalogue: shown(SPLIT, RAW) });
+    const result = await svc.runTitle(SPLIT);
+    expect(result.episodes[`${SEASON}#1`]).toEqual({ status: 'attached' });
+    const now = fansubsOf(store, 1);
+    expect(now).toHaveLength(2);
+    expect(now.map((s) => s.id).filter((id) => earlier.includes(id))).toEqual([]);
+    expect(titleIds(store, 1)).toEqual([RAW, RAW]);
+    expect(titleIds(store, 2)).toEqual([RAW, RAW]);
+  });
+
+  it("a split title's run skips an episode holding a release upload stored under the raw id", async () => {
+    const { svc, store } = setup({ catalogue: shown(SPLIT, RAW) });
+    const id = await releaseUpload(store, 1, 2, FULL, { titleId: RAW });
+    const result = await svc.runTitle(SPLIT);
+    expect(fansubsOf(store, 1)).toEqual([]);
+    expect(store.get(id)).toMatchObject({ source: { kind: 'release' } });
+    expect(result.episodes[`${SEASON}#1`]).toEqual({ status: 'attached' });
+    expect(titleIds(store, 2)).toEqual([RAW, RAW]);
+  });
+
+  it('after the split is undone, a run replaces fansubs stored under the display id', async () => {
+    const store = setup().store;
+    // what a run on the split title wrote before raw ids were stored
+    const made = store.createFansub(
+      {
+        name: 'Old · Full', language: 'en', offsetMs: 0,
+        attachment: { kind: 'episode', discKey: 'd.speech', playlistId: '00000', titleId: SPLIT, seasonId: SEASON, episode: 1 },
+        source: { kind: 'fansub', group: 'Old', tracker: 'Nyaa', rank: 'best', toshoFileId: 999, track: 0, trackName: 'Full', alignment: { kind: 'original' }, linedUpOn: { discKey: 'd.speech', playlistId: '00000' } },
+      },
+      { name: '999-0.ass', data: Buffer.from(FULL), original: Buffer.from(FULL) }, [],
+    );
+    const { svc, store: after } = setup({ catalogue: shown(RAW, RAW) });
+    await svc.runTitle(RAW);
+    expect(after.get(made.id)).toBeNull();
+    expect(titleIds(after, 1)).toEqual([RAW, RAW]);
+  });
+
+  it('a fansub deleted on a split title is remembered there, so its undelete brings the track back', async () => {
+    const { svc, store, state } = setup({ catalogue: shown(SPLIT, RAW) });
+    await svc.runTitle(SPLIT);
+    const [full] = fansubsOf(store, 1);
+    svc.deleted(full!);
+    store.delete(full!.id);
+    await svc.runTitle(SPLIT);
+    expect(fansubsOf(store, 1).map((s) => s.source!.track)).toEqual([1]);
+    state.undelete(SPLIT);
+    await svc.runTitle(SPLIT);
+    expect(fansubsOf(store, 1).map((s) => s.source!.track)).toEqual([0, 1]);
   });
 });
