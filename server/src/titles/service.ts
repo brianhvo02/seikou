@@ -722,11 +722,21 @@ export class TitleService {
     return out;
   }
 
-  /** The entries the disc catalogue is built from: the filed ones, with the held films and specials between seasons. */
+  /**
+   * The entries the disc catalogue is built from: the filed ones, with the held films and specials between seasons and
+   * every held member of the series at either end of a joined link (`joinLinksNow`), so a series held only for the
+   * Encodes library joins in the disc catalogue as everywhere else and the joined title is built.
+   */
   private catalogueEntries(): Map<string, Entry> {
     const out = this.filedEntries();
     const held = this.heldAnilistEntries();
     for (const id of betweenEntries(held.values(), (n) => held.get(n)).held) if (!out.has(id)) out.set(id, held.get(id)!);
+    if (this.joins.size > 0) {
+      const seriesOf = anilistSeries(held);
+      for (const key of this.joins) {
+        for (const end of key.split('~>')) for (const m of seriesOf.get(end)?.members ?? []) if (!out.has(m.id)) out.set(m.id, m);
+      }
+    }
     return out;
   }
 
@@ -879,11 +889,11 @@ export class TitleService {
     const place = (p: { readonly seriesId: string; readonly place: number }): RereadingPlace => {
       const at = shownAt.get(`${p.seriesId}#${p.place}`);
       if (at) return { seriesId: p.seriesId, place: p.place, ...at };
-      const titleId = catalogue.aliasOf(p.seriesId) ?? p.seriesId;
-      const d = catalogue.detail(titleId);
+      // the title the raw series shows as, when the library built one; never a title it didn't build
+      const d = catalogue.detail(catalogue.aliasOf(p.seriesId) ?? p.seriesId);
       const names = d?.title.names;
       return {
-        seriesId: p.seriesId, place: p.place, titleId: d?.title.id ?? titleId,
+        seriesId: p.seriesId, place: p.place, titleId: d?.title.id ?? null,
         titleName: names?.display ?? names?.english ?? names?.romaji ?? names?.native ?? nameOf(p.seriesId), label: null,
       };
     };

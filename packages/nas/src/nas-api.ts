@@ -522,8 +522,11 @@ export interface SeriesJoins {
 export interface RereadingPlace {
   readonly seriesId: string;
   readonly place: number;
-  /** The title that shows the place, else the title the raw series shows as. */
-  readonly titleId: string;
+  /**
+   * The title that shows the place, else the title the raw series shows as; null when the library builds no title for
+   * it (no disc of the series is filed), so a client never links to a title that isn't there.
+   */
+  readonly titleId: string | null;
   readonly titleName: string;
   readonly label: SeasonPartLabel | null;
 }

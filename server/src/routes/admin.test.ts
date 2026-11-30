@@ -958,6 +958,18 @@ describe('admin series joins', () => {
       });
     });
 
+    it('a place no built title shows names no title', async () => {
+      const t = await ownerToken();
+      const real = service.catalogue();
+      vi.spyOn(service, 'catalogue').mockReturnValue({
+        ...real, aliasOf: real.aliasOf, detail: real.detail, art: real.art,
+        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:821', place: 3 }, target: null, reason: 'plain-season', automatic: false }],
+      });
+      const body = (await (await call('GET', '/admin/rereadings', t)).json()) as { suggested: { filed: unknown }[] };
+      expect(body.suggested.map((x) => x.filed)).toEqual([{ seriesId: 'anilist:821', place: 3, titleId: null, titleName: 'Willow Gate: The Movie', label: null }]);
+      expect(service.catalogue().detail('anilist:821')).toBeNull();
+    });
+
     it('the re-filed mark is for owners only', async () => {
       const t = await ownerToken();
       const guest = await paired({ newPerson: { name: 'Mika', owner: false } }, 'Phone');

@@ -1515,6 +1515,24 @@ describe('TitleService series joins', () => {
     expect(anilist.calls).toContain('entry:anilist:821');
   });
 
+  it('a join whose earlier series is held only for the encodes is the same in every view', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [D2], anilist: fake({}, WILLOW), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(822);
+    owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:822', season: 1, disc: null });
+    s.rebuild();
+    // Willow Gate itself is held only because an encode of it is in the Encodes library
+    s.entriesFor([820]);
+    await s.encodeEntriesIdle();
+    expect([...s.joinLinksNow()]).toEqual([KEY]);
+    expect(s.catalogue().aliasOf('anilist:822')).toBe('anilist:820');
+    const place = (await s.anilistPlace(822)) as AnilistPlace;
+    expect(place.displayTitleId).toBe('anilist:820');
+    expect(s.catalogue().detail(place.displayTitleId!)).not.toBeNull();
+    expect(s.catalogue().detail('anilist:820')!.seasons.map((x) => [x.id, x.seasonNumber])).toEqual([['anilist:822#season', 2]]);
+    expect(s.seriesJoins().suggested).toEqual([expect.objectContaining({ key: KEY, joined: true })]);
+  });
+
   it('owner separate keeps the two shows, and undoing it joins them again', async () => {
     const owner = new OwnerStore(dir);
     const s = await joined(owner);
