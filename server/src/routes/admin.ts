@@ -325,7 +325,7 @@ const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
 /**
  * Ids a choice may file a disc under: a source entry or an own title. A spin-off's display id (`anilist:<n>~split`) is
- * taken too; the catalogue files it by its raw place.
+ * taken too, and stored as the raw series id it was split from (`TitleService.rawTitleId`).
  */
 const TITLE_ID = /^(?:anilist:\d+(?:~split)?|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
 /** A series link's key, `anilist:<prequel>>anilist:<entry>`. */
@@ -522,7 +522,9 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
   }
   if (method !== 'PUT') return null;
   const body = await readJson(req);
-  const choice = isObject(body) && hasKeys(body, ['choice'], ['applyToGroup']) ? parseChoice(body.choice) : null;
+  const parsed = isObject(body) && hasKeys(body, ['choice'], ['applyToGroup']) ? parseChoice(body.choice) : null;
+  // a spin-off's display id is stored as its raw series, so a stored choice keeps its meaning whatever is split later
+  const choice = parsed !== null && (parsed.kind === 'title' || parsed.kind === 'extras') ? { ...parsed, titleId: titles.service.rawTitleId(parsed.titleId) } : parsed;
   const applyToGroup = isObject(body) ? (body.applyToGroup ?? false) : false;
   if (choice === null || typeof applyToGroup !== 'boolean') throw new HttpError(400, 'bad choice');
   // the other discs are numbered from this one's number, so it needs one

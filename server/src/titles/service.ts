@@ -33,6 +33,9 @@ import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable, withSharperPoster } from '@seikou/titles/sources';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
 
+/** The ending of a spin-off's display id, `<root member id>~split`. */
+const SPLIT_SUFFIX = '~split';
+
 const DAY_MS = 86_400_000;
 const RETRY_UNSORTED_MS = 7 * DAY_MS;
 const REFRESH_MS = 30 * DAY_MS;
@@ -300,6 +303,17 @@ export class TitleService {
     return this.built;
   }
 
+  /**
+   * The id a choice stores for title id `titleId`: a spin-off's display id (`anilist:<n>~split`) as the raw series id
+   * it was split from (the catalogue's `seriesId`, else the series of its root member among the filed entries, else
+   * that member's id, which names the same series), any other id as it is. A stored choice never names a display id.
+   */
+  rawTitleId(titleId: string): string {
+    if (!titleId.endsWith(SPLIT_SUFFIX)) return titleId;
+    const root = titleId.slice(0, -SPLIT_SUFFIX.length);
+    return this.built.detail(titleId)?.seriesId ?? anilistSeries(this.filedEntries()).get(root)?.id ?? root;
+  }
+
   /** The service's progress and counts, from the last built catalogue. */
   status(): TitleStatus {
     let filed = 0;
@@ -531,12 +545,14 @@ export class TitleService {
   }
 
   /**
-   * A walked chain's display titles: its links split by the signals over the entries walked (with the filed ones) and
-   * the owner's settings. A link whose signal needs an entry that wasn't walked is unknown there, so it stays joined.
+   * A walked chain's display titles: its links split where the last build split them (`splitLinksNow`), so the answer
+   * agrees with the library, and where the signals over the entries walked (with the filed ones) and the owner's
+   * settings split them, for links the build had no entries for. A link whose signal needs an entry that wasn't walked
+   * is unknown there, so the walk alone keeps it joined.
    */
   private walkedParts(series: Series, entries: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
-    const split = splitLinks(linkSignals(series, entries, this.opts.tmdbSeasons()), this.opts.owner.snapshot().seriesLinks);
-    return displayTitles(series, split, entries);
+    const walked = splitLinks(linkSignals(series, entries, this.opts.tmdbSeasons()), this.opts.owner.snapshot().seriesLinks);
+    return displayTitles(series, new Set([...this.split, ...walked]), entries);
   }
 
   /** A display title's name: the catalogue's (with the owner's display name) when it lists it, else its first member's. */

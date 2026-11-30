@@ -197,7 +197,8 @@ export interface AnilistPlace {
 /**
  * Where the NAS's catalogue (`titles` with their `details`) has AniList entry `anilistId`, for an owner's choice:
  *
- * - a member of a series (its season `anilist:<id>#season`): the series' title id and that season's number, since the
+ * - a member of a series (its season `anilist:<id>#season`): the series' raw id (the detail's `seriesId`, so a
+ *   spin-off split from a series answers that series, never its display id) and that season's raw number, since the
  *   NAS files a series choice without a season in Unsorted;
  * - an entry of its own (its season `anilist:<id>#discs`, or a film title `anilist:<id>`): that title, no season;
  * - null when the entry appears nowhere, so which of the two it is can't be told.
@@ -205,8 +206,10 @@ export interface AnilistPlace {
 export function anilistPlace(titles: readonly TitleSummary[], details: Readonly<Record<string, TitleDetail>>, anilistId: number): AnilistPlace | null {
   const id = `anilist:${anilistId}`;
   for (const t of titles) {
-    const s = details[t.id]?.seasons.find((x) => x.id === `${id}#season` && x.number !== null);
-    if (s !== undefined) return { titleId: t.id, season: s.number };
+    const d = details[t.id];
+    const s = d?.seasons.find((x) => x.id === `${id}#season` && x.number !== null);
+    // a spin-off's title answers its raw series id (an older NAS sends no `seriesId`, and splits nothing)
+    if (s !== undefined) return { titleId: d?.seriesId ?? t.id, season: s.number };
   }
   for (const t of titles) {
     if ((details[t.id]?.seasons ?? []).some((x) => x.id === `${id}#discs`) || (t.id === id && t.kind === 'movie')) return { titleId: t.id, season: null };

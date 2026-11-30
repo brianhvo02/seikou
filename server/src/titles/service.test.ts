@@ -1309,6 +1309,29 @@ describe('TitleService spin-offs', () => {
     expect(encodes(s, [700, 800]).shows.map((x) => [x.id, x.name])).toEqual([['700~split', 'Glass Harbor'], ['700', 'Lantern Academy']]);
   });
 
+  it('anilist-place and anilist-seasons split as the library does', async () => {
+    // Moss Garden and Paper Lantern carry no dates of their own; only the encoded film Paper Lantern Recital names
+    // their start dates (Paper Lantern aired first), so a walk of their chain alone can't tell the split
+    const FILM = entry('anilist:910', { english: 'Paper Lantern Recital' }, {
+      format: 'MOVIE', relations: [{ type: 'SIDE_STORY', id: 'anilist:900', format: 'TV', startDate: 20160401 }, { type: 'SIDE_STORY', id: 'anilist:901', format: 'TV', startDate: 20120401 }],
+    });
+    const MOSS = [
+      entry('anilist:900', { english: 'Moss Garden' }, { relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] }),
+      entry('anilist:901', { english: 'Paper Lantern' }, { relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] }),
+    ];
+    const s = service({ evidence: () => [A], anilist: fake({}, [...MOSS, FILM]), owner: new OwnerStore(dir), tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(901)).toMatchObject({ titleId: 'anilist:900', season: 2, displayTitleId: 'anilist:900' });
+    s.entriesFor([910]);
+    await s.encodeEntriesIdle();
+    expect([...s.splitLinksNow()]).toContain('anilist:900>anilist:901');
+    // split as the build decided; the walk has no dates, so the part holding the raw root keeps its id
+    expect(await s.anilistPlace(901)).toMatchObject({ titleId: 'anilist:900', season: 2, label: { season: 1, part: null }, displayTitleId: 'anilist:901~split' });
+    expect(await s.anilistPlace(900)).toMatchObject({ titleId: 'anilist:900', season: 1, label: { season: 1, part: null }, displayTitleId: 'anilist:900' });
+    expect(((await s.anilistSeasons(900)) as AnilistSeasons).seasons.map((x) => [x.place, x.label, x.titleName])).toEqual([
+      [1, { season: 1, part: null }, 'Moss Garden'], [2, { season: 1, part: null }, 'Paper Lantern'],
+    ]);
+  });
+
   it('owner same-show undoes a split after rebuild', async () => {
     const owner = new OwnerStore(dir);
     const s = await filed(owner);

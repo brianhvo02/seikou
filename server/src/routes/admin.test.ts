@@ -670,13 +670,29 @@ describe('admin series links', () => {
     expect(res.status).toBe(204);
     const shown = (await (await call('GET', '/titles/anilist%3A600~split', t)).json()) as TitleDetail;
     expect(shown.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
-    // undone through same-show, the stored display id still files the disc, back in the series
+    // the display id is stored as the raw series; undone through same-show, it files the disc back in the series
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:500', season: 3 });
     expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
-    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:600~split', season: 3 });
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:500', season: 3 });
     expect(await titleIds(t)).toEqual(['anilist:500']);
     const joined = (await (await call('GET', '/titles/anilist%3A500', t)).json()) as TitleDetail;
     expect(joined.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 3]]);
     expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
+  });
+
+  it('a display id is stored as the raw series, even with no title behind it', async () => {
+    const t = await ownerToken();
+    // joined, so anilist:600~split names no title; its root member's series is still Kiln Road
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
+    expect(service.catalogue().detail('anilist:600~split')).toBeNull();
+    const put = (choice: unknown) => call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice });
+    expect((await put({ kind: 'title', titleId: 'anilist:600~split', season: 4, disc: null })).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'title', titleId: 'anilist:500', season: 4 });
+    expect((await put({ kind: 'extras', titleId: 'anilist:600~split', season: null })).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'extras', titleId: 'anilist:500' });
+    // other ids are stored as they are
+    expect((await put({ kind: 'title', titleId: 'anilist:601', season: 4, disc: null })).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:601' });
   });
 
   it('PUT rejects a bad key with 400', async () => {
