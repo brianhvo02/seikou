@@ -54,7 +54,7 @@ export interface LinkSignals {
  * marks, `Part 1` counts too, because this list is only one of two votes and never decides alone.
  */
 const PART_MARK = new RegExp([
-  '\\bpart\\s*(?:\\d+|iii|ii|iv)\\b',
+  '\\bpart\\s*(?:\\d+|iii|ii|iv|i)\\b',
   '\\b(?:\\d+(?:st|nd|rd|th)|first|second|third|fourth)\\s+cour\\b',
   '\\bcour\\s*\\d+\\b',
   '第\\s*\\d+\\s*クール',
@@ -93,7 +93,7 @@ function prequelsOf(series: Series): Map<string, Set<string>> {
   for (const en of series.members) {
     for (const r of en.relations) {
       if (r.type === 'PREQUEL' && TV.has(r.format ?? '')) add(en.id, r.id);
-      else if (r.type === 'SEQUEL' && TV.has(r.format ?? '')) add(r.id, en.id);
+      else if (r.type === 'SEQUEL') add(r.id, en.id);
     }
   }
   return out;
@@ -128,7 +128,7 @@ export function seriesLinks(series: Series, mapping: TmdbSeasonIndex | null): re
  * Each member's season and part, by member id. A member joins its prequel's season as the next part when the owner
  * says `part`, or, with no owner setting, when the mapping list puts both on the same TMDB season and one of its
  * names carries a part marker; otherwise it starts the next season (an owner `season` always does). Only a series
- * whose every member has a chain place is grouped: any other is labelled by place, with no parts, for the members
+ * whose every member has its own chain place (no fork) is grouped: any other is labelled by place, with no parts, for the members
  * that have one.
  * @internal
  */
@@ -138,7 +138,9 @@ export function seasonLabels(
   const out = new Map<string, SeasonLabel>();
   const placed = series.members.filter((m) => series.number.has(m.id))
     .sort((a, b) => series.number.get(a.id)! - series.number.get(b.id)!);
-  const complete = !series.provisional && placed.length === series.members.length;
+  // two members with one place are a fork, a chain that can't be numbered
+  const forked = new Set(placed.map((m) => series.number.get(m.id)!)).size !== placed.length;
+  const complete = !series.provisional && placed.length === series.members.length && !forked;
   if (!complete) {
     for (const m of placed) out.set(m.id, { season: series.number.get(m.id)!, part: null });
     return out;

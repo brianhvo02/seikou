@@ -97,6 +97,22 @@ describe('seasonLabels', () => {
   });
 });
 
+describe('a fork', () => {
+  it('is labelled by place, with no parts', () => {
+    const all = [
+      entry('anilist:300', 'Ember Blade', null, null, { relations: [{ type: 'SEQUEL', id: 'anilist:450', format: 'TV', startDate: null }, { type: 'SEQUEL', id: 'anilist:460', format: 'TV', startDate: null }] }),
+      entry('anilist:450', 'Ember Blade Side A', 'anilist:300', null),
+      entry('anilist:460', 'Ember Blade Side B Part 2', 'anilist:300', 'anilist:461'),
+      entry('anilist:461', 'Ember Blade Later', 'anilist:460', null),
+    ];
+    const series = anilistSeries(new Map(all.map((e) => [e.id, e]))).get('anilist:300')!;
+    const m = index({ 'anilist:450': { tv: 77, season: 2 }, 'anilist:460': { tv: 77, season: 2 }, 'anilist:461': { tv: 77, season: 3 } });
+    const l = seasonLabels(series, m, new Map([['anilist:460', 'part' as const]]));
+    for (const [id, place] of series.number) expect(l.get(id)).toEqual({ season: place, part: null });
+    expect(l.size).toBe(series.number.size);
+  });
+});
+
 describe('partMarker', () => {
   const m = (english: string, more: Partial<EntryNames> = {}): string | null => partMarker(entry('anilist:1', english, null, null, {}, more));
   it('reads the part wordings', () => {
@@ -109,6 +125,7 @@ describe('partMarker', () => {
   });
 
   it('reads the rest of the list, in any name and any case', () => {
+    expect(m('X Part I')).toBe('Part I');
     expect(m('X Part II')).toBe('Part II');
     expect(m('X part iii')).toBe('part iii');
     expect(m('X Second Cour')).toBe('Second Cour');
