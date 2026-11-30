@@ -291,7 +291,10 @@ export interface SubtitleDisc {
 
 /** What a screen's subtitles can be for: a season's episodes (none on a movie's screen) and the discs it shows. */
 export interface SubtitleTarget {
+  /** The title as the screen shows it: what listings and fansub runs ask by. */
   readonly titleId: string;
+  /** The raw series id, which an attachment names (a split-off title shows another id than the series it belongs to). */
+  readonly seriesId: string;
   readonly season: { readonly id: string; readonly episodes: readonly EpisodeRef[] } | null;
   readonly discs: readonly SubtitleDisc[];
 }
@@ -299,10 +302,11 @@ export interface SubtitleTarget {
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
 /**
- * A screen's target: `seasons`' discs and extras (and a title's own `extras`), each copy labelled with its disc and its
+ * A screen's target: `titleId` is the title as shown and `seriesId` its raw series id (`TitleDetail.seriesId`), which
+ * attachments carry; `seasons`' discs and extras (and a title's own `extras`), each copy labelled with its disc and its
  * name; with `episodes`, the first season's episodes when it has them.
  */
-export function subtitleTarget(titleId: string, seasons: readonly SeasonDetail[], opts: { readonly episodes: boolean; readonly extras?: readonly DiscSlot[] }): SubtitleTarget {
+export function subtitleTarget(titleId: string, seriesId: string, seasons: readonly SeasonDetail[], opts: { readonly episodes: boolean; readonly extras?: readonly DiscSlot[] }): SubtitleTarget {
   const discs: SubtitleDisc[] = [];
   const add = (heading: string, slot: DiscSlot): void => {
     for (const c of slot.copies) {
@@ -316,7 +320,17 @@ export function subtitleTarget(titleId: string, seasons: readonly SeasonDetail[]
   }
   for (const slot of opts.extras ?? []) add(slot.label, slot);
   const first = seasons[0];
-  return { titleId, season: opts.episodes && first?.episodes ? { id: first.id, episodes: first.episodes } : null, discs };
+  return { titleId, seriesId, season: opts.episodes && first?.episodes ? { id: first.id, episodes: first.episodes } : null, discs };
+}
+
+/** What an episode's subtitles attach to: the target's season and the raw series id, never the title as shown. */
+export function episodeAttachment(target: SubtitleTarget, seasonId: string, episode: number): SubtitleFor {
+  return { kind: 'episode', titleId: target.seriesId, seasonId, episode };
+}
+
+/** What a chapter's subtitles attach to: the disc, playlist and chapter, with the raw series id of the title they came from. */
+export function chapterAttachment(target: SubtitleTarget, discId: string, playlistId: string, chapter: number): SubtitleFor {
+  return { kind: 'chapter', discId, playlistId, chapter, titleId: target.seriesId };
 }
 
 async function sha256Hex(data: Uint8Array): Promise<string> {

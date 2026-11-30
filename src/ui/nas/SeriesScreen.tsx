@@ -38,7 +38,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
   // A movie's subtitles, for owners: the upload sheet and the list (attached to a disc and chapter).
   const movieOwner = title.kind === 'movie' ? owner : undefined;
   const { subs, error: subsError, reload } = useStoredSubtitles(nas, title.id, movieOwner !== undefined);
-  const target = useMemo(() => subtitleTarget(title.id, detail.seasons, { episodes: false, extras: detail.extras }), [title.id, detail.seasons, detail.extras]);
+  const target = useMemo(() => subtitleTarget(title.id, detail.seriesId, detail.seasons, { episodes: false, extras: detail.extras }), [title.id, detail.seriesId, detail.seasons, detail.extras]);
   const manifestOf = useManifests(movieOwner?.nas ?? null);
   const discKeys = useDiscKeys(manifestOf, target, movieOwner !== undefined && (subs ?? []).length > 0);
   const [fansub, setFansub] = useState<FansubTitleState | null>(null);
@@ -47,6 +47,25 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
   const [uploading, setUploading] = useState(false);
   const uploadPanel = useId();
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const { splitFrom } = detail;
+  const sameShow = (): void => {
+    if (!splitFrom) return;
+    setUndoing(true);
+    setLinkError(null);
+    owner?.nas.admin.setSeriesLink(splitFrom.key, 'same-show').then(
+      () => {
+        setUndoing(false);
+        // this title is gone once its parts join the other: show that one
+        owner.onChanged();
+        onTitle(splitFrom.titleId);
+      },
+      (err: unknown) => {
+        setUndoing(false);
+        setLinkError(err instanceof Error ? err.message : String(err));
+      },
+    );
+  };
 
   return (
     <section className="titles series-screen" data-testid="series-screen" data-title-id={title.id}>
@@ -73,6 +92,21 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
           )}
         </div>
       </div>
+      {splitFrom && (
+        <div className="split-line" data-testid="split-line">
+          <span>
+            Split from{' '}
+            <button type="button" className="split-link" data-testid="split-from" data-title-id={splitFrom.titleId} onClick={() => onTitle(splitFrom.titleId)}>
+              {splitFrom.titleName}
+            </button>
+          </span>
+          {owner && (
+            <button type="button" className="subtitle-add" data-testid="same-show" disabled={undoing} onClick={sameShow}>
+              Same show
+            </button>
+          )}
+        </div>
+      )}
       {movieOwner && adding && (
         <div id={uploadPanel}>
           <SubtitleUpload
@@ -107,7 +141,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
                   const label = seasonLabel(s);
                   const rowName = grouped ? `Part ${s.part}` : label;
                   // the menu only where the NAS says a link can move the row: `joins` names the season it would join
-                  const entryId = s.id.endsWith('#season') && s.joins !== null ? s.id.slice(0, -'#season'.length) : null;
+                  const entryId = s.id.endsWith('#season') && (s.joins !== null || s.prequelId !== null) ? s.id.slice(0, -'#season'.length) : null;
                   return (
                     <li key={s.id} className={owner && entryId ? 'season-row-item has-menu' : 'season-row-item'}>
                       <button type="button" className="title-row" data-testid="season-row" data-label={label} data-season-id={s.id} onClick={() => onSeason(s.id)}>
@@ -119,8 +153,8 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
                         </span>
                         <span className="title-chevron" aria-hidden="true">›</span>
                       </button>
-                      {owner && entryId && s.joins && (
-                        <SeasonLinkMenu nas={owner.nas} entryId={entryId} label={label} joinsSeason={s.joins.season} onChanged={owner.onChanged} onError={setLinkError} />
+                      {owner && entryId && (
+                        <SeasonLinkMenu nas={owner.nas} entryId={entryId} label={label} joinsSeason={s.joins?.season ?? null} prequelId={s.prequelId} onChanged={owner.onChanged} onError={setLinkError} />
                       )}
                     </li>
                   );
@@ -136,14 +170,14 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
               <div key={g.rows[0]!.id}>{list}</div>
             );
           })}
-          {linkError && (
-            <p className="owner-message" role="alert">
-              {linkError}
-            </p>
-          )}
         </div>
       ) : (
         detail.seasons.map((s) => <DiscList key={s.id} season={s} discs={s.discs} onOpen={onOpen} owner={owner} />)
+      )}
+      {linkError && (
+        <p className="owner-message" role="alert">
+          {linkError}
+        </p>
       )}
       {movieOwner && (subs || subsError) && (
         <SubtitleList nas={movieOwner.nas} target={target} listing={subs ? ownerListing(subs, null, new Set(detail.seasons.map((s) => s.id))) : null} error={subsError} manifestOf={manifestOf} discKeys={discKeys} onChanged={reload} />

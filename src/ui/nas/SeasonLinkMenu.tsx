@@ -8,14 +8,16 @@ interface SeasonLinkMenuProps {
   /** The row's label, for the button's name. */
   readonly label: string;
   /** The season the entry would join as a part (its prequel's, as the NAS sends it), offered as "Part of Season N". */
-  readonly joinsSeason: number;
+  readonly joinsSeason: number | null;
+  /** The entry's one TV prequel inside the title (`TitleDetail` season `prequelId`), which makes "Split off as its own title" possible. */
+  readonly prequelId?: string | null;
   /** The setting was saved: the title is fetched again. */
   readonly onChanged: () => void;
   readonly onError: (message: string) => void;
 }
 
-/** An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of its prequel's season, or as its own season. */
-export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
+/** An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of its prequel's season, as its own season, or split off as its own title. */
+export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = null, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -74,6 +76,22 @@ export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, onChanged, on
     );
   };
 
+  const splitOff = (): void => {
+    setBusy(true);
+    nas.admin.setSeriesLink(`${prequelId}>${entryId}`, 'spin-off').then(
+      () => {
+        setBusy(false);
+        close(false);
+        onChanged();
+      },
+      (err: unknown) => {
+        setBusy(false);
+        close(true);
+        onError(err instanceof Error ? err.message : String(err));
+      },
+    );
+  };
+
   return (
     <div className="music-menu season-link-menu" ref={rootRef}>
       <button
@@ -91,16 +109,27 @@ export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, onChanged, on
       </button>
       {open && (
         <ul ref={listRef} role="menu" className="music-menu-list" aria-label={`Change ${label}`} onKeyDown={moveFocus}>
-          <li role="none">
-            <button type="button" role="menuitem" data-testid="season-link-part" disabled={busy} onClick={() => set('part')}>
-              {`Part of Season ${joinsSeason}`}
-            </button>
-          </li>
-          <li role="none">
-            <button type="button" role="menuitem" data-testid="season-link-season" disabled={busy} onClick={() => set('season')}>
-              Its own season
-            </button>
-          </li>
+          {joinsSeason !== null && (
+            <>
+              <li role="none">
+                <button type="button" role="menuitem" data-testid="season-link-part" disabled={busy} onClick={() => set('part')}>
+                  {`Part of Season ${joinsSeason}`}
+                </button>
+              </li>
+              <li role="none">
+                <button type="button" role="menuitem" data-testid="season-link-season" disabled={busy} onClick={() => set('season')}>
+                  Its own season
+                </button>
+              </li>
+            </>
+          )}
+          {prequelId !== null && (
+            <li role="none">
+              <button type="button" role="menuitem" data-testid="season-link-split" disabled={busy} onClick={splitOff}>
+                Split off as its own title
+              </button>
+            </li>
+          )}
         </ul>
       )}
     </div>

@@ -114,6 +114,8 @@ interface SeasonScreenProps {
   /** For this person's progress through the title's episodes, and the languages stored for them. */
   readonly nas: Pick<NasClient, 'titleProgress' | 'subtitlesForTitle'>;
   readonly titleId: string;
+  /** The raw series id (`TitleDetail.seriesId`), which subtitle attachments name. */
+  readonly seriesId: string;
   readonly seriesName: string;
   /** 'Season 2', 'Extras', … */
   readonly heading: string;
@@ -132,7 +134,7 @@ type Tab = 'episodes' | 'discs';
 const TABS: readonly Tab[] = ['episodes', 'discs'];
 
 /** A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known. */
-export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner }: SeasonScreenProps): ReactElement {
+export function SeasonScreen({ nas, titleId, seriesId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner }: SeasonScreenProps): ReactElement {
   const episodes = season.episodes;
   /** Places by disc id and playlist id; null until known (or when the NAS has none to give). */
   const [progress, setProgress] = useState<Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null>(null);
@@ -150,7 +152,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   // Stored subtitles: language tags on the episodes for everyone; the upload sheet and the list for owners.
   const { subs, error: subsError, reload } = useStoredSubtitles(nas, titleId, episodes !== null || owner !== undefined);
   const tags = useMemo(() => tagsByEpisode((subs ?? []).filter((s) => s.attached !== false), season.id), [subs, season.id]);
-  const target = useMemo(() => subtitleTarget(titleId, [season], { episodes: true }), [titleId, season]);
+  const target = useMemo(() => subtitleTarget(titleId, seriesId, [season], { episodes: true }), [titleId, seriesId, season]);
   const manifestOf = useManifests(owner?.nas ?? null);
   const discKeys = useDiscKeys(manifestOf, target, owner !== undefined && (subs ?? []).some((s) => s.attachment.kind === 'chapter'));
   const listing = useMemo(() => (subs ? ownerListing(subs, { id: season.id, discKeys: new Set(discKeys.keys.keys()) }, new Set(seasonIds)) : null), [subs, season.id, discKeys, seasonIds]);
