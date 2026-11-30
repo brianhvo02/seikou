@@ -950,6 +950,8 @@ describe('spin-off titles', () => {
     const cat = kiln(lone({ kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 }));
     expect(cat.titles.map((t) => t.id)).toEqual(['anilist:600~split']);
     expect(cat.detail('anilist:600~split')!.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
+    // Kiln Road has no disc, so no title: the link names it with no id to open
+    expect(cat.detail('anilist:600~split')!.splitFrom).toEqual({ titleId: null, titleName: 'Kiln Road', key: SPLIT });
   });
 
   it('a choice naming a display id resolves', () => {

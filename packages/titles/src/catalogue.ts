@@ -660,7 +660,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
   /**
    * The display title across a split-off part's split link, and the link's key: a link into the part (its prequel
-   * outside) first, else a link out of it, in member order.
+   * outside) first, else a link out of it, in member order. Its id is null when the library has no title there.
    */
   const splitFrom = (part: DisplayTitle, raw: Series): TitleDetail['splitFrom'] => {
     const inPart = new Set(part.series.members.map((m) => m.id));
@@ -669,7 +669,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const found = (otherId: string, key: string): TitleDetail['splitFrom'] => {
       const other = partHolding(raw, otherId);
       const names = other.series.members[0]!.names;
-      return { titleId: other.id, titleName: names.english ?? names.romaji ?? names.native ?? other.id, key };
+      // the other part is a title only while a disc or choice builds it
+      return { titleId: builds.has(other.id) ? other.id : null, titleName: names.english ?? names.romaji ?? names.native ?? other.id, key };
     };
     for (const m of part.series.members) {
       for (const p of prequels.get(m.id) ?? []) if (!inPart.has(p) && across(p, m.id)) return found(p, linkKey(p, m.id));

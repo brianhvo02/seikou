@@ -140,8 +140,9 @@ export function forgetDriveQuestion(d: NasDrive): string {
 export function uploadLine(s: StoredSubtitle, titleNames: ReadonlyMap<string, string>): { name: string; language: string; where: string; attached: boolean } {
   const a = s.attachment;
   const title = (id: string | undefined): string | null => (id === undefined ? null : (titleNames.get(id) ?? null));
+  // an episode upload is named by the title showing its season (a spin-off's), else the series it is stored under
   const place = a.kind === 'episode'
-    ? `${title(a.titleId) ?? 'A title no longer on the NAS'} · episode ${a.episode}`
+    ? `${title(s.displayTitleId) ?? title(a.titleId) ?? 'A title no longer on the NAS'} · episode ${a.episode}`
     : `${title(a.titleId) ?? 'A disc'} · playlist ${a.playlistId} · chapter ${a.chapter + 1}`;
   const attached = s.attached !== false;
   const language = LANGUAGES.find((l) => l.code.toLowerCase() === s.language.toLowerCase())?.label ?? s.language;

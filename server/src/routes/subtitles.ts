@@ -148,6 +148,14 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     return keys;
   };
 
+  /** An episode upload with the title that shows its season now (a spin-off's display id), for the list of them all. */
+  const withShownTitle = (s: StoredSubtitle): StoredSubtitle => {
+    const a = s.attachment;
+    if (a.kind !== 'episode' || titles === undefined) return s;
+    const at = seasonInSeries(titles.service.catalogue(), a.titleId, a.seasonId);
+    return at !== null ? { ...s, displayTitleId: at.titleId } : s;
+  };
+
   const list = (query: URLSearchParams, owner: boolean): Response => {
     const discKey = query.get('discKey');
     const titleId = query.get('titleId');
@@ -182,6 +190,7 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
       // a release upload is the owner's alone until it is lined up
       .filter((s) => owner || !isRelease(s) || s.source.alignment !== null)
       .map((s) => (owner ? (isFansub(s) && fansubs?.stale(s) ? { ...s, stale: true } : s) : withoutUploader(s)))
+      .map((s) => (all !== null ? withShownTitle(s) : s))
       .sort((a, b) => a.uploadedAt - b.uploadedAt || a.id.localeCompare(b.id));
     return json(200, found, { 'Cache-Control': 'no-store' });
   };

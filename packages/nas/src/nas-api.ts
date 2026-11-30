@@ -285,9 +285,10 @@ export interface TitleDetail {
   readonly seriesId: string;
   /**
    * For a title split off an AniList series (one that doesn't keep the series id): the title on the other side of its
-   * split link, by id and shown name, and the link's key (`<prequel id>><entry id>`). Null for any other title.
+   * split link, by id and shown name, and the link's key (`<prequel id>><entry id>`). `titleId` is null when the library
+   * holds no title there (no disc of that side is filed), so there is nothing to open. Null for any other title.
    */
-  readonly splitFrom: { readonly titleId: string; readonly titleName: string; readonly key: string } | null;
+  readonly splitFrom: { readonly titleId: string | null; readonly titleName: string; readonly key: string } | null;
 }
 
 /** What the owner decided for one disc. */
@@ -660,6 +661,11 @@ export interface StoredSubtitle {
   readonly attached?: boolean;
   /** Set by the route for owners: a fansub lined up on a disc or playlist the episode no longer resolves to. */
   readonly stale?: boolean;
+  /**
+   * Set by the route in the list of every upload (`?all=1`), for an episode upload whose season a title shows: that
+   * title's id, a spin-off's display id where the season is split off the series the attachment names.
+   */
+  readonly displayTitleId?: string;
   /** Where a fansub or a release track came from; absent for a plain owner upload. */
   readonly source?: FansubSource | ReleaseSource;
   /** A fansub whose script names fonts its archive didn't carry. */

@@ -113,6 +113,19 @@ describe('a split-off title', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('unreachable');
   });
 
+  it('names the other side as text when it has no title, and stays after Same show', async () => {
+    const lone: TitleDetail = { ...SPLIT, splitFrom: { ...SPLIT.splitFrom!, titleId: null } };
+    const { setSeriesLink, onChanged, onTitle } = show(true, undefined, undefined, lone);
+    expect(screen.getByTestId('split-line').textContent).toContain('Split from Kiln Road');
+    expect(screen.queryByTestId('split-from')).toBeNull();
+    expect(screen.getByTestId('split-from-name').textContent).toBe('Kiln Road');
+    fireEvent.click(screen.getByTestId('same-show'));
+    await waitFor(() => expect(setSeriesLink).toHaveBeenCalledWith('anilist:501>anilist:600', 'same-show'));
+    // the title is fetched again where it is; the library leaves it if it answers 404
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(onTitle).not.toHaveBeenCalled();
+  });
+
   it('shows no line on a title that is not split', () => {
     show(true);
     expect(screen.queryByTestId('split-line')).toBeNull();

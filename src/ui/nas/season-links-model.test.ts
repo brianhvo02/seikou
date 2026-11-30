@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { SeasonLinkItem, SeriesLinkItem } from '@seikou/nas/nas-api';
-import { linkSignals, linkTitle, partButtonLabel, seriesSignalsText } from './season-links-model';
+import { linkSignals, linkTitle, partButtonLabel, seriesSignalsText, seriesStateText } from './season-links-model';
 
 const item = (over: Partial<SeasonLinkItem> = {}): SeasonLinkItem => ({
   titleId: 'anilist:1',
@@ -47,4 +47,9 @@ it('describes spin-off signals', () => {
   expect(seriesSignalsText(series({ namesUnrelated: true, gapYears: 5 }))).toBe('Names unrelated · 5 years apart');
   expect(seriesSignalsText(series({ namesUnrelated: true, gapYears: 2 }))).toBe('Names unrelated');
   expect(seriesSignalsText(series())).toBe('');
+});
+
+it('seriesStateText says whether the link is split now', () => {
+  expect(seriesStateText(series({ split: true }))).toBe('Split now');
+  expect(seriesStateText(series({ split: false }))).toBe('Kept as one show');
 });

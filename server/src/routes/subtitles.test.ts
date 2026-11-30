@@ -490,6 +490,18 @@ describe('split series', () => {
     expect(listed).toEqual([made.id]);
   });
 
+  it('the list of every upload names the title showing an episode upload\'s season', async () => {
+    catalogue = split;
+    const owner = await tokenFor('Owner', true);
+    const spin = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 } });
+    const own = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:501#season', episode: 1 } });
+    const all = (await (await call('GET', '/api/subtitles?all=1', owner)).json()) as StoredSubtitle[];
+    expect(Object.fromEntries(all.map((x) => [x.id, x.displayTitleId]))).toEqual({ [spin.id]: 'anilist:600~split', [own.id]: 'anilist:500' });
+    // a title's own listing carries none
+    const listed = (await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent('anilist:600~split')}`, owner)).json()) as StoredSubtitle[];
+    expect(listed.map((x) => x.displayTitleId)).toEqual([undefined]);
+  });
+
   it('an episode upload naming the display id is stored under the raw series id', async () => {
     catalogue = split;
     const owner = await tokenFor('Owner', true);

@@ -56,9 +56,10 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
     owner?.nas.admin.setSeriesLink(splitFrom.key, 'same-show').then(
       () => {
         setUndoing(false);
-        // this title is gone once its parts join the other: show that one
+        // this title joins the other: show that one, or, when the other has no title yet, this one fetched again (a
+        // title that answers 404 then leaves for the library)
         owner.onChanged();
-        onTitle(splitFrom.titleId);
+        if (splitFrom.titleId !== null) onTitle(splitFrom.titleId);
       },
       (err: unknown) => {
         setUndoing(false);
@@ -96,9 +97,13 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
         <div className="split-line" data-testid="split-line">
           <span>
             Split from{' '}
-            <button type="button" className="split-link" data-testid="split-from" data-title-id={splitFrom.titleId} onClick={() => onTitle(splitFrom.titleId)}>
-              {splitFrom.titleName}
-            </button>
+            {splitFrom.titleId !== null ? (
+              <button type="button" className="split-link" data-testid="split-from" data-title-id={splitFrom.titleId} onClick={() => onTitle(splitFrom.titleId!)}>
+                {splitFrom.titleName}
+              </button>
+            ) : (
+              <span data-testid="split-from-name" lang={nameLang(splitFrom.titleName)}>{splitFrom.titleName}</span>
+            )}
           </span>
           {owner && (
             <button type="button" className="subtitle-add" data-testid="same-show" disabled={undoing} onClick={sameShow}>

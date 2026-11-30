@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import type { SeasonLinkItem, SeasonLinks, SeriesLinkItem, SeriesLinks } from '@seikou/nas/nas-api';
-import { linkSignals, linkTitle, partButtonLabel, seasonLinkError, seriesLinkError, seriesLinkTitle, seriesSignalsText } from './season-links-model';
+import { linkSignals, linkTitle, partButtonLabel, seasonLinkError, seriesLinkError, seriesLinkTitle, seriesSignalsText, seriesStateText } from './season-links-model';
 import { NasHttpError, type NasClient } from './nas-client';
 
 /**
@@ -190,6 +190,7 @@ function SpinOffLinks({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesL
               <span>
                 <strong>{seriesLinkTitle(item)}</strong>
                 <span className="title-muted season-link-signals" data-testid="series-link-signals">{seriesSignalsText(item)}</span>
+                <span className="title-muted season-link-signals" data-testid="series-link-state">{seriesStateText(item)}</span>
               </span>
               <span className="admin-confirm">
                 <button type="button" data-testid="series-link-spin-off" disabled={busy} onClick={() => decide(item, 'spin-off')}>

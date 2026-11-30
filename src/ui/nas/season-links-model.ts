@@ -42,6 +42,11 @@ export function seriesSignalsText(item: SeriesLinkItem): string {
   return parts.join(' · ');
 }
 
+/** Whether a suggested link is split in the library now, by the rule, in the owner's words. */
+export function seriesStateText(item: SeriesLinkItem): string {
+  return item.split ? 'Split now' : 'Kept as one show';
+}
+
 /** The message for a spin-off setting that couldn't be saved. */
 export function seriesLinkError(err: unknown): string {
   return `Couldn't save the spin-off setting: ${err instanceof Error ? err.message : String(err)}`;

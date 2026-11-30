@@ -146,8 +146,15 @@ it('lists suggested spin-offs', async () => {
   const row = await screen.findByTestId('series-link');
   expect(row.textContent).toContain('Kiln Road Final → Tide Bell Academy');
   expect(screen.getByTestId('series-link-signals').textContent).toBe('Names unrelated · TMDB: different shows');
+  expect(screen.getByTestId('series-link-state').textContent).toBe('Kept as one show');
   expect(screen.getByTestId('series-link-spin-off').textContent).toBe('Spin-off');
   expect(screen.getByTestId('series-link-same-show').textContent).toBe('Same show');
+});
+
+it('says a suggested link the rule split is split now', async () => {
+  render(<SeasonLinksSection nas={{ admin: fakeSeries({ suggested: [{ ...spin, split: true, entry: { ...spin.entry, titleId: 'anilist:600~split', titleName: 'Tide Bell Academy' } }], decided: [] }) }} />);
+  await screen.findByTestId('series-link');
+  expect(screen.getByTestId('series-link-state').textContent).toBe('Split now');
 });
 
 it('a click PUTs and moves the row to Decided', async () => {
