@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds freetype.wasm (FreeType and shim.c) in Docker, reproducibly, for BD-J text.
+# Builds freetype.wasm (FreeType and shim.c) in Docker, reproducibly, for BD-J and TextST text.
 # Pinned: the emsdk image audio.wasm uses (by digest), and FreeType as Ubuntu 24.04 ships it to the libbluray BD-J
 # harness (tools/bdj-trace/Dockerfile: apt snapshot 20261015T000000Z, libfreetype6 2.13.2+dfsg-1ubuntu0.2): the
 # source package from that snapshot, checked by SHA-256, with Ubuntu's patches that touch the library (its options
