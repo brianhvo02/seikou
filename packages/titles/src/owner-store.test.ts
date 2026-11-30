@@ -273,4 +273,42 @@ describe('OwnerStore', () => {
       expect(() => new OwnerStore(dir).setSeasonLink('tmdb:1', 'part')).toThrow();
     });
   });
+
+  describe('series links', () => {
+    it('loads a file without seriesLinks', () => {
+      writeFileSync(join(dir, 'owner.json'), '{"choices":{},"ownTitles":[],"displayNames":{},"gate":null}');
+      expect(new OwnerStore(dir).snapshot().seriesLinks.size).toBe(0);
+    });
+
+    it('sets and clears a link, through the file', () => {
+      const s = new OwnerStore(dir);
+      s.setSeriesLink('anilist:1>anilist:2', 'spin-off');
+      s.setSeriesLink('anilist:2>anilist:3', 'same-show');
+      expect(new OwnerStore(dir).snapshot().seriesLinks).toEqual(new Map([['anilist:1>anilist:2', 'spin-off'], ['anilist:2>anilist:3', 'same-show']]));
+      s.setSeriesLink('anilist:1>anilist:2', null);
+      s.setSeriesLink('anilist:2>anilist:3', null);
+      expect(new OwnerStore(dir).snapshot().seriesLinks.size).toBe(0);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('seriesLinks');
+    });
+
+    it('keeps the bytes of a file that never used series links', () => {
+      const s = new OwnerStore(dir);
+      s.setGate('everyone');
+      const before = readFileSync(join(dir, 'owner.json'), 'utf8');
+      s.setSeriesLink('anilist:1>anilist:5', null);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).toBe(before);
+    });
+
+    it('rejects a malformed seriesLinks', () => {
+      const ok = '"anilist:1>anilist:2"';
+      for (const links of [`{${ok}:{"as":"maybe","setAt":1}}`, `{${ok}:{"as":"spin-off"}}`, `{${ok}:5}`, '[]', '{"anilist:1":{"as":"spin-off","setAt":1}}', '{"anilist:1>tmdb-tv:2":{"as":"spin-off","setAt":1}}', '{"anilist:0>anilist:2":{"as":"spin-off","setAt":1}}']) {
+        writeFileSync(join(dir, 'owner.json'), `{"choices":{},"ownTitles":[],"displayNames":{},"gate":null,"seriesLinks":${links}}`);
+        expect(() => new OwnerStore(dir).snapshot()).toThrow(/owner\.json is corrupt/);
+      }
+    });
+
+    it('refuses to set a link for a bad key', () => {
+      expect(() => new OwnerStore(dir).setSeriesLink('anilist:1', 'spin-off')).toThrow();
+    });
+  });
 });
