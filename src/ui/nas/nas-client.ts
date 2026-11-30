@@ -1,5 +1,5 @@
 import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
-import { continueItemFromWire, encodeShowFromWire, titleDetailFromWire } from './wire-compat';
+import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
 import type { NasPairing, NasStore } from './nas-store';
@@ -394,7 +394,7 @@ export class NasClient {
       await this.ok(`admin/series-joins/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
     },
     /** The discs shown elsewhere than the owner filed them, and the re-readings only suggested. */
-    rereadings: async (): Promise<Rereadings> => (await this.json('admin/rereadings')) as Rereadings,
+    rereadings: async (): Promise<Rereadings> => rereadingsFromWire((await this.json('admin/rereadings')) as Rereadings),
     /** Keeps a disc where the owner filed it, whatever a re-reading finds (true), or lets re-readings apply again (false). */
     setKeepAsFiled: async (discId: string, keep: boolean): Promise<void> => {
       await this.ok(`admin/rereadings/${encodeURIComponent(discId)}`, jsonBody('PUT', { keepAsFiled: keep }));

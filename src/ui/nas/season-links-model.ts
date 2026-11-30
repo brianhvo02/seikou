@@ -87,10 +87,10 @@ export function rereadPlaceText(place: RereadingPlace): string {
 
 /**
  * The owner choice "Move it" saves for a suggestion: the target's raw series and raw place, never a joined number, with
- * no disc number (the matcher's); null when the suggestion has no one place to move to.
+ * the disc number the owner's choice gave; null when the suggestion has no one place to move to.
  */
 export function moveChoice(item: RereadingItem): OwnerChoice | null {
-  return item.target === null ? null : { kind: 'title', titleId: item.target.seriesId, season: item.target.place, disc: null };
+  return item.target === null ? null : { kind: 'title', titleId: item.target.seriesId, season: item.target.place, disc: item.disc };
 }
 
 /** The message for a re-filed disc whose setting couldn't be saved. */

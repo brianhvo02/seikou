@@ -3,7 +3,7 @@
  * Fills in what an older NAS leaves out of its answers, so the screens read one shape whatever the NAS runs. The site
  * deploys before the NAS, and self-hosters run older images, so a field added to the wire is missing for a while.
  */
-import type { ContinueItem, DiscSlot, EncodeShow, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
+import type { ContinueItem, DiscSlot, EncodeShow, RereadingItem, Rereadings, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
 
 /** A season as a NAS from before season parts or joins sends it: no label season, part, link or raw series. */
 type OldSeason = Omit<SeasonDetail, 'seasonNumber' | 'part' | 'joins' | 'prequelId' | 'seriesId'> & Partial<Pick<SeasonDetail, 'seasonNumber' | 'part' | 'joins' | 'prequelId' | 'seriesId'>>;
@@ -52,4 +52,10 @@ export function encodeShowFromWire(raw: EncodeShow): EncodeShow {
   const seasons = (raw as { seasons?: unknown }).seasons;
   if (!Array.isArray(seasons)) return raw;
   return { ...raw, seasons: (seasons as EncodeShow['seasons']).map((s) => ({ ...s, label: (s as Partial<typeof s>).label ?? null })) };
+}
+
+/** The re-readings as the NAS answered them, with every item's `disc` present (null from a NAS that doesn't send it). */
+export function rereadingsFromWire(raw: Rereadings): Rereadings {
+  const item = (r: RereadingItem): RereadingItem => ({ ...r, disc: (r as Partial<RereadingItem>).disc ?? null });
+  return { automatic: (raw.automatic ?? []).map(item), suggested: (raw.suggested ?? []).map(item) };
 }

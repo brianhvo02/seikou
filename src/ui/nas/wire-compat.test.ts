@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import type { TitleDetail } from '@seikou/nas/nas-api';
-import { titleDetailFromWire } from './wire-compat';
+import type { Rereadings, TitleDetail } from '@seikou/nas/nas-api';
+import { rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 
 describe('titleDetailFromWire', () => {
   it('wire-compat fills seasonDetail.seriesId, joinedWith and rereadReason for an old NAS', () => {
@@ -39,5 +39,19 @@ describe('titleDetailFromWire', () => {
     expect(filled.joinedWith).toEqual({ titleName: 'Willow Gate Season 2', key: 'anilist:700~>anilist:702' });
     expect(filled.seasons[0]!.seriesId).toBe('anilist:702');
     expect(filled.seasons[0]!.discs[0]!.rereadReason).toBe('Box spans both parts');
+  });
+});
+
+describe('rereadingsFromWire', () => {
+  it('reads a re-reading without a disc number as null, and keeps one that has it', () => {
+    const at = { seriesId: 'anilist:702', place: 1, titleId: 'anilist:700', titleName: 'Willow Gate', label: null };
+    const base = { folder: 'f', filed: at, target: at, reason: 'plain-season', reasonText: 'r' };
+    const raw = {
+      automatic: [{ ...base, discId: 'a', automatic: true }],
+      suggested: [{ ...base, discId: 'b', automatic: false, disc: 3 }],
+    } as unknown as Rereadings;
+    const filled = rereadingsFromWire(raw);
+    expect(filled.automatic[0]!.disc).toBeNull();
+    expect(filled.suggested[0]!.disc).toBe(3);
   });
 });

@@ -532,7 +532,7 @@ export interface RereadingPlace {
 }
 /**
  * One owner choice re-read from current metadata, as `GET admin/rereadings` lists it. "Move it" saves a choice of
- * `target.seriesId` and `target.place`; a suggestion whose `target` is null offers only "Keep as filed".
+ * `target.seriesId`, `target.place` and `disc`; a suggestion whose `target` is null offers only "Keep as filed".
  * @internal
  */
 export interface RereadingItem {
@@ -541,6 +541,8 @@ export interface RereadingItem {
   readonly folder: string;
   /** Where the owner's choice filed it. */
   readonly filed: RereadingPlace;
+  /** The disc number the owner's choice gave it, else null; "Move it" saves it again with the target. */
+  readonly disc: number | null;
   /** Where it is shown (automatic) or suggested; null for a suggestion with no one place to suggest. */
   readonly target: RereadingPlace | null;
   readonly reason: 'plain-season' | 'parts-changed' | 'box-spans-parts';

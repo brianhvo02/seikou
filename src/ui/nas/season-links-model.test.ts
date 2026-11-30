@@ -73,7 +73,9 @@ it('names a re-reading place by label, and Move it saves the raw series and plac
   const target = { seriesId: 'anilist:702', place: 4, titleId: 'anilist:700', titleName: 'Willow Gate', label: { season: 3, part: 2 } };
   expect(rereadPlaceText(target)).toBe('Willow Gate · Season 3 · Part 2');
   expect(rereadPlaceText({ ...target, label: null, place: 5 })).toBe('Willow Gate · Season 5');
-  const item: RereadingItem = { discId: 'd', folder: 'f', filed: { ...target, place: 3 }, target, reason: 'parts-changed', reasonText: 'r', automatic: false };
-  expect(moveChoice(item)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: null });
+  const item: RereadingItem = { discId: 'd', folder: 'f', filed: { ...target, place: 3 }, disc: 2, target, reason: 'parts-changed', reasonText: 'r', automatic: false };
+  // the disc keeps the number the owner gave it
+  expect(moveChoice(item)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: 2 });
+  expect(moveChoice({ ...item, disc: null })).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: null });
   expect(moveChoice({ ...item, target: null })).toBeNull();
 });

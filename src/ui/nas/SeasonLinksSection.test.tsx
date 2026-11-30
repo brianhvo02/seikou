@@ -279,13 +279,13 @@ const place = (seriesId: string, place: number, titleName: string, season: numbe
   seriesId, place, titleId: seriesId, titleName, label: season === null ? null : { season, part },
 });
 const autoRead: RereadingItem = {
-  discId: 'd1', folder: 'Willow Gate S2 Disc 1',
+  discId: 'd1', folder: 'Willow Gate S2 Disc 1', disc: 1,
   filed: place('anilist:702', 2, 'Willow Gate', null),
   target: place('anilist:700', 2, 'Willow Gate', 2),
   reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true,
 };
 const suggestion: RereadingItem = {
-  discId: 'd2', folder: 'Willow Gate S3 Box',
+  discId: 'd2', folder: 'Willow Gate S3 Box', disc: 2,
   filed: place('anilist:702', 3, 'Willow Gate', 3),
   target: place('anilist:702', 4, 'Willow Gate', 3, 2),
   reason: 'parts-changed', reasonText: 'Filed as Season 3 before seasons had parts', automatic: false,
@@ -325,7 +325,7 @@ it('Re-filed discs lists automatic ones with Keep as filed and suggestions with 
   expect(screen.queryAllByRole('link')).toHaveLength(0);
 
   fireEvent.click(within(suggested[0]!).getByTestId('reread-move'));
-  await waitFor(() => expect(admin.setChoice).toHaveBeenCalledWith('d2', { kind: 'title', titleId: 'anilist:702', season: 4, disc: null }));
+  await waitFor(() => expect(admin.setChoice).toHaveBeenCalledWith('d2', { kind: 'title', titleId: 'anilist:702', season: 4, disc: 2 }));
   await waitFor(() => expect(screen.getAllByTestId('reread-suggested')).toHaveLength(1));
   fireEvent.click(within(screen.getByTestId('reread-automatic')).getByTestId('reread-keep'));
   await waitFor(() => expect(admin.setKeepAsFiled).toHaveBeenCalledWith('d1', true));

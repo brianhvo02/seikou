@@ -900,8 +900,14 @@ export class TitleService {
     const text = (r: Rereading): string =>
       r.reason === 'plain-season' ? `Filed as Season ${r.filed.place} of ${nameOf(r.filed.seriesId)}`
         : r.reason === 'parts-changed' ? `Filed as Season ${r.filed.place} before seasons had parts` : 'Box spans both parts';
+    const { choices } = this.opts.owner.snapshot();
+    // the disc number the owner gave, which "Move it" keeps
+    const discOf = (discId: string): number | null => {
+      const c = choices.get(discId);
+      return c?.kind === 'title' ? c.disc : null;
+    };
     const items = catalogue.rereadings.map((r): RereadingItem => ({
-      discId: r.discId, folder: folders.get(r.discId) ?? r.discId, filed: place(r.filed), target: r.target === null ? null : place(r.target),
+      discId: r.discId, folder: folders.get(r.discId) ?? r.discId, filed: place(r.filed), disc: discOf(r.discId), target: r.target === null ? null : place(r.target),
       reason: r.reason, reasonText: text(r), automatic: r.automatic,
     }));
     return { automatic: items.filter((i) => i.automatic), suggested: items.filter((i) => !i.automatic) };

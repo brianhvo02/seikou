@@ -920,11 +920,11 @@ describe('admin series joins', () => {
   describe('re-readings', () => {
     // Willow Gate Season 2's disc filed as a plain Season 2 of Willow Gate: shown in the joined title's Season 2
     beforeEach(() => {
-      owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:820', season: 2, disc: null });
+      owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:820', season: 2, disc: 3 });
       service.rebuild();
     });
     const moved = {
-      discId: D2.discId, folder: D2.path,
+      discId: D2.discId, folder: D2.path, disc: 3,
       filed: { seriesId: 'anilist:820', place: 2, titleId: 'anilist:820', titleName: 'Willow Gate', label: null },
       target: { seriesId: 'anilist:822', place: 1, titleId: 'anilist:820', titleName: 'Willow Gate', label: { season: 2, part: null } },
       reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate', automatic: true,
@@ -952,7 +952,7 @@ describe('admin series joins', () => {
       expect(await (await call('GET', '/admin/rereadings', t)).json()).toEqual({
         automatic: [],
         suggested: [{
-          discId: D3.discId, folder: D3.path, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false,
+          discId: D3.discId, folder: D3.path, disc: null, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false,
           filed: { seriesId: 'anilist:822', place: 2, titleId: 'anilist:830~split', titleName: 'Tide Bell Academy', label: { season: 1, part: null } },
         }],
       });
