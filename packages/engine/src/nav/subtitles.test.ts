@@ -9,12 +9,10 @@ import { clearSegments, endSegment, pcsSegment, pdsSegment, odsSegment, subtitle
 import { parseMpls, type PlayItem } from '@seikou/bdmv/mpls-parser';
 import type { UoOp } from '../hdmv/uo-mask';
 import { PSR, RegisterFile } from '../hdmv/registers';
-import { OverlayPlane } from '@seikou/pg';
 import { PgStreamControl, type TextStHost } from './subtitles';
 import { SubPathTooLargeError } from './subpath-pg';
 
 const PG_CODING = 0x90;
-const EMPTY = new OverlayPlane(1920, 1080).hash();
 
 function item(streams: Array<{ pid: number; lang: string; streamType?: number }> = [{ pid: 0x1200, lang: 'eng' }, { pid: 0x1201, lang: 'jpn' }]): PlayItem {
   const mpls = parseMpls(buildMpls({
@@ -66,15 +64,15 @@ describe('PgStreamControl', () => {
     push(pg, subtitleSegments({}), 5_000_000);
     push(pg, clearSegments(1), 7_000_000);
     pg.tick(4_999_999);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pg.shown).toBeNull();
     pg.tick(5_000_000);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
     expect(pg.shown).toEqual({ objectsShown: 1, forced: 0 });
     pg.tick(6_999_999);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
     pg.tick(7_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pg.shown).toEqual({ objectsShown: 0, forced: 0 });
   });
 
@@ -84,9 +82,9 @@ describe('PgStreamControl', () => {
     pg.playItemStarted(item(), false);
     push(pg, subtitleSegments({}), 5_000_000, 4_000_000);
     pg.tick(4_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     pg.tick(5_000_000);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
   });
 
   it('clears at once on a seek and never shows what was queued before it', () => {
@@ -96,11 +94,11 @@ describe('PgStreamControl', () => {
     push(pg, subtitleSegments({ x: 10 }), 1_000_000);
     push(pg, subtitleSegments({ x: 500 }), 3_000_000);
     pg.tick(1_000_000);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
     pg.seek();
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     pg.tick(3_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     push(pg, subtitleSegments({ x: 200 }), 20_000_000);
     pg.tick(20_000_000);
     expect(pg.plane.rgba({ x: 200, y: 900, w: 1, h: 1 })[3]).toBe(255);
@@ -112,9 +110,9 @@ describe('PgStreamControl', () => {
     pg.playItemStarted(item(), false);
     push(pg, subtitleSegments({}), 1_000_000);
     pg.tick(1_000_000);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
     expect(pg.select({ pg: 2 })).toBe(true);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pids).toEqual([0x1201]);
     expect(pg.pid).toBe(0x1201);
     expect(pg.selection).toEqual({ stream: 2, display: true });
@@ -131,7 +129,7 @@ describe('PgStreamControl', () => {
     expect(pg.selection).toEqual({ stream: 1, display: false });
     push(pg, subtitleSegments({ x: 10 }), 1_000_000);
     pg.tick(1_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     push(pg, subtitleSegments({ x: 20, forced: true }), 2_000_000);
     pg.tick(2_000_000);
     expect(pg.plane.rgba({ x: 20, y: 900, w: 1, h: 1 })[3]).toBe(255);
@@ -147,7 +145,7 @@ describe('PgStreamControl', () => {
     pg.tick(1_000_000);
     expect(pg.plane.rgba({ x: 10, y: 900, w: 1, h: 1 })[3]).toBe(255);
     expect(pg.select('off')).toBe(true);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pids).toEqual([]); // same PID, nothing more to show now: no restart
     pg.tick(3_000_000);
     expect(pg.plane.rgba({ x: 20, y: 900, w: 1, h: 1 })[3]).toBe(255);
@@ -189,7 +187,7 @@ describe('PgStreamControl', () => {
     pg.tick(1_000_000);
     regs.psrWrite(PSR.PG_STREAM, 0x80000002); // SET_STREAM
     pg.tick(1_010_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pids).toEqual([0x1201]);
   });
 
@@ -220,7 +218,7 @@ describe('PgStreamControl', () => {
     pg.tick(1_000_000);
     expect(pg.plane.rgba({ x: 10, y: 900, w: 1, h: 1 })[3]).toBe(255);
     pg.tick(2_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY); // _init_pg_stream at the item change
+    expect(pg.plane.hasContent).toBe(false); // _init_pg_stream at the item change
     pg.tick(2_500_000);
     expect(pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(255);
     expect(pids).toEqual([]);
@@ -236,7 +234,7 @@ describe('PgStreamControl', () => {
     pg.tick(1_500_000);
     expect(pg.plane.rgba({ x: 10, y: 900, w: 1, h: 1 })[3]).toBe(255);
     pg.tick(2_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
   });
 
   it('resets at each of two play item boundaries that the reader passes within its read-ahead', () => {
@@ -249,11 +247,11 @@ describe('PgStreamControl', () => {
     push(pg, subtitleSegments({ x: 300 }), 2_500_000);
     pg.playItemStarted(item(), false, 3_000_000); // item C, read before presentation reaches B
     pg.tick(2_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY); // A's subtitle ends with A
+    expect(pg.plane.hasContent).toBe(false); // A's subtitle ends with A
     pg.tick(2_500_000);
     expect(pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(255);
     pg.tick(3_000_000);
-    expect(pg.plane.hash()).toBe(EMPTY); // and B's with B
+    expect(pg.plane.hasContent).toBe(false); // and B's with B
   });
 
   it('after a seek starts the item at the target, a subtitle due at the target still shows', () => {
@@ -288,9 +286,9 @@ describe('PgStreamControl', () => {
     expect(pg.errors).toBe(1);
     push(pg, subtitleSegments({}), 2000);
     pg.tick(2000);
-    expect(pg.plane.hash()).not.toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(true);
     pg.stop();
-    expect(pg.plane.hash()).toBe(EMPTY);
+    expect(pg.plane.hasContent).toBe(false);
     expect(pg.pid).toBeNull();
   });
 });
@@ -427,13 +425,13 @@ describe('PgStreamControl TextST', () => {
     expect(t.reads).toEqual(['00011']);
     expect(t.pg.pid).toBeNull();
     t.pg.tick(999_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     t.pg.tick(1_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(2_999_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(3_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     expect(t.pg.textSt).toMatchObject({ clip: '00011', dialogs: 3, fonts: 1, shown: 1, errors: 0 });
     // the same stream again (the display toggled) loads nothing more
     expect(t.pg.select('off')).toBe(true);
@@ -451,7 +449,7 @@ describe('PgStreamControl TextST', () => {
     await settle();
     expect(t.reads).toEqual(['00011']);
     t.pg.tick(12_100_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
   });
 
   it('with the additions off, a pick in the middle of the playlist loads nothing, as libbluray', async () => {
@@ -461,7 +459,7 @@ describe('PgStreamControl TextST', () => {
     await settle();
     expect(t.reads).toEqual([]);
     for (let us = 0; us <= 3_000_000; us += 250_000) t.pg.tick(us);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
   });
 
   it('with the additions off, the dialogs show with the display flag off, as libbluray', async () => {
@@ -469,7 +467,7 @@ describe('PgStreamControl TextST', () => {
     await showTextSt(t, 0x00000002);
     t.pg.tick(0);
     t.pg.tick(1_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
   });
 
   it('a newer pick aborts an older load', async () => {
@@ -482,13 +480,26 @@ describe('PgStreamControl TextST', () => {
     expect(t.pg.textSt).toMatchObject({ clip: '00012', dialogs: 1, shown: 1 });
   });
 
+  it('drops a picked user style the next TextST stream does not have', async () => {
+    const t = textStSetup({ clips: { '00011': textStClip(DIALOGS, [{ id: 0, fontSize: 12 }, { id: 1 }, { id: 2 }, { id: 3 }]), '00012': textStClip(DIALOGS, [{ id: 0, fontSize: 12 }]) } });
+    await showTextSt(t);
+    t.pg.selectTextStStyle(3);
+    expect(t.pg.textStStyle).toBe(3);
+    expect(t.pg.textStStyleLabels).toHaveLength(4);
+    expect(t.pg.select({ pg: 3 })).toBe(true);
+    await settle();
+    expect(t.pg.textSt).toMatchObject({ clip: '00012', userStyles: 1, userStyle: null });
+    expect(t.pg.textStStyle).toBeNull();
+    expect(t.pg.textStStyleLabels).toHaveLength(1);
+  });
+
   it('switching TextST back to PG restores PG', async () => {
     const t = textStSetup();
     await showTextSt(t);
     t.pg.tick(1_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     expect(t.pg.select({ pg: 1 })).toBe(true);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     expect(t.pids).toEqual([0x1200]);
     expect(t.pg.textSt).toBeNull();
     push(t.pg, subtitleSegments({ x: 100 }), 1_500_000);
@@ -502,7 +513,7 @@ describe('PgStreamControl TextST', () => {
     t.pg.tick(12_000_000);
     expect(t.reads).toEqual(['00011']);
     expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(0);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
   });
 
   it('dialog outside the play item is not drawn', async () => {
@@ -510,19 +521,19 @@ describe('PgStreamControl TextST', () => {
     const t = textStSetup({ shortItems: true });
     await showTextSt(t);
     t.pg.tick(1_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(9_999_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     // the second item opens its clip as libbluray does (GC_CTRL_PG_RESET, then the timer from the clip's time): the
     // dialogs start again from the first, so dialog 1 shows again at 1 s of its clip time
     t.pg.tick(11_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     for (let us = 12_000_000; us < 20_000_000; us += 500_000) t.pg.tick(us);
     // hashing the plane at every step is slow: count instead (dialog 1 twice, then the forced one at 13.5 s)
     expect(t.pg.textSt?.shown).toBe(3);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     t.pg.tick(20_000_000); // 10 s of the second item's clip time, inside its IN–OUT
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
   });
 
   it('missing font draws nothing and counts an error', async () => {
@@ -530,7 +541,7 @@ describe('PgStreamControl TextST', () => {
     await showTextSt(t);
     t.pg.tick(1_000_000);
     t.pg.tick(1_500_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     expect(t.pg.textSt).toMatchObject({ clip: '00011', dialogs: 3, fonts: 0, shown: 0, errors: 1 });
   });
 
@@ -542,7 +553,7 @@ describe('PgStreamControl TextST', () => {
     t.pg.tick(3_000_000);
     t.pg.tick(5_000_000);
     t.pg.seek();
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     t.pg.tick(1_000_000);
     expect(t.pg.plane.hash()).toBe(one);
   });
@@ -553,30 +564,30 @@ describe('PgStreamControl TextST', () => {
     t.pg.tick(1_000_000);
     t.pg.seek();
     t.pg.tick(15_000_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(20_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
   });
 
   it('display off hides all but the forced dialog, and turning subtitles off clears TextST', async () => {
     const t = textStSetup();
     await showTextSt(t, 0x00000002);
     t.pg.tick(1_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     t.pg.tick(3_500_000);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(5_500_000);
     t.pg.tick(10_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
 
     const on = textStSetup();
     await showTextSt(on);
     on.pg.tick(1_000_000);
-    expect(on.pg.plane.hash()).not.toBe(EMPTY);
+    expect(on.pg.plane.hasContent).toBe(true);
     expect(on.pg.select('off')).toBe(true);
-    expect(on.pg.plane.hash()).toBe(EMPTY);
+    expect(on.pg.plane.hasContent).toBe(false);
     on.pg.tick(1_500_000);
-    expect(on.pg.plane.hash()).toBe(EMPTY);
+    expect(on.pg.plane.hasContent).toBe(false);
   });
 
   it('tracks() lists the TextST streams', () => {
@@ -674,7 +685,7 @@ function subPgSetup(opts: SubPgOptions = {}) {
 /** Times (seconds of playlist time) the hashes are compared at: hashing the whole plane is slow, so not every tick. */
 const HASH_AT = new Set([0.5, 1, 3, 4, 6, 15, 20]);
 
-/** Ticks every 100 ms from 0 to 21 s, recording the plane's hash at the times of HASH_AT. */
+/** Ticks every 100 ms from 0 to 21 s, recording the plane's hash ('empty' when nothing shows) at the times of HASH_AT. */
 function planeHashes(pg: PgStreamControl, feedMain: boolean): string[] {
   const hashes: string[] = [];
   const fed = new Set<number>();
@@ -685,7 +696,7 @@ function planeHashes(pg: PgStreamControl, feedMain: boolean): string[] {
       for (const [s, segs] of PG_LINES) if (!fed.has(s) && s * 1e6 <= t + 1_000_000) { fed.add(s); push(pg, segs, s * 1e6); }
     }
     pg.tick(t);
-    if (HASH_AT.has(k / 10)) hashes.push(pg.plane.hash());
+    if (HASH_AT.has(k / 10)) hashes.push(pg.plane.hasContent ? pg.plane.hash() : 'empty');
   }
   return hashes;
 }
@@ -707,7 +718,7 @@ describe('PgStreamControl sub-path PG', () => {
     expect(sub.pg.subPathPg).toBe('ready');
     expect(planeHashes(sub.pg, false)).toEqual(expected);
     expect(new Set(expected).size).toBeGreaterThan(2);
-  }, 20_000);
+  });
 
   it('with the additions off, a sub-path PG stream reads nothing and draws nothing, as libbluray', async () => {
     const t = subPgSetup({ additions: false });
@@ -716,8 +727,8 @@ describe('PgStreamControl sub-path PG', () => {
     await settle();
     expect(t.reads).toEqual([]);
     expect(t.pg.subPathPg).toBeNull();
-    expect(planeHashes(t.pg, false).every((h) => h === EMPTY)).toBe(true);
-  }, 20_000);
+    expect(planeHashes(t.pg, false).every((h) => h === 'empty')).toBe(true);
+  });
 
   it('tracks() lists the sub-path PG stream', () => {
     const t = subPgSetup();
@@ -732,7 +743,7 @@ describe('PgStreamControl sub-path PG', () => {
     await settle();
     expect(t.pg.subPathPg).toBe('too-large');
     for (let us = 0; us < 4_000_000; us += 250_000) t.pg.tick(us);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
   });
 
   it('a failed read draws nothing, even what it read', async () => {
@@ -742,7 +753,7 @@ describe('PgStreamControl sub-path PG', () => {
     await settle();
     expect(t.pg.subPathPg).toBe('failed');
     t.pg.tick(1_500_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
   });
 
   it('a seek feeds from the epoch start before the clock', async () => {
@@ -752,12 +763,12 @@ describe('PgStreamControl sub-path PG', () => {
     await settle();
     t.pg.tick(1_000_000);
     t.pg.seek();
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     // 15 s lies in the epoch that started at 10 s
     t.pg.tick(15_000_000);
     expect(t.pg.plane.rgba({ x: 500, y: 900, w: 1, h: 1 })[3]).toBe(255);
     t.pg.tick(20_000_000);
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
   });
 
   it('display sets not read yet show once read, if still due', async () => {
@@ -769,7 +780,7 @@ describe('PgStreamControl sub-path PG', () => {
     t.pg.tick(1_000_000); // the first half is in: the line at 1 s
     expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(255);
     t.pg.tick(10_500_000); // the line at 10 s is in the half not read yet
-    expect(t.pg.plane.hash()).toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(false);
     t.release();
     await settle();
     expect(t.pg.subPathPg).toBe('ready');
@@ -789,7 +800,7 @@ describe('PgStreamControl sub-path PG', () => {
     await settle();
     t.pg.tick(1_100_000); // TextST's first dialog, alone on the plane
     expect(t.pg.plane.rgba({ x: 100, y: 900, w: 1, h: 1 })[3]).toBe(0);
-    expect(t.pg.plane.hash()).not.toBe(EMPTY);
+    expect(t.pg.plane.hasContent).toBe(true);
     t.pg.tick(4_000_000); // PG's second line would start here: nothing of PG draws
     expect(t.pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(0);
     expect(t.pg.select({ pg: 2 })).toBe(true);

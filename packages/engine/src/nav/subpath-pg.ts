@@ -1,5 +1,7 @@
 /*
- * Seikou: PG subtitles on a sub-path, an addition to the port (libbluray keeps no PID for them and shows nothing).
+ * Original code for Seikou: PG subtitles on a sub-path, an addition to the port (libbluray keeps no PID for them and shows nothing).
+ *
+ * Copyright (C) 2026  Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */

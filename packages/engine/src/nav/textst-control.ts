@@ -366,6 +366,8 @@ export class TextStControl {
     this.loading = null;
     errors += decoder.errors;
     const style = decoder.style;
+    // a style picked for another stream may not exist in this one: back to the stream's own
+    if (this.userStyle !== null && this.userStyle >= (style?.userStyles.length ?? 0)) this.userStyle = null;
     let renderer: TextStRenderer | null = null;
     if (glyphs && style) {
       renderer = new TextStRenderer({ displayFlag: () => this.display, onOverlay: (op) => this.queue.push(op), glyphs, additions: this.host.additions });

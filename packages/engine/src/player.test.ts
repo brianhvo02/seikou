@@ -2136,30 +2136,32 @@ describe('Player TextST subtitles', () => {
     expect(subtitleEvents(h).at(-1)!.pg.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6]);
     await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
     await playUntil(h, 1_300_000);
-    expect(h.pgDraws.at(-1)!.hash()).not.toBe(EMPTY);
+    expect(h.pgDraws.at(-1)!.hasContent).toBe(true);
     await playUntil(h, 1_900_000); // telemetry goes out every half second
     const t = lastTelemetry(h)!.textst;
     expect(t).toMatchObject({ clip: '00011', dialogs: 12, fonts: 1, errors: 0, userStyles: 0, userStyle: null });
     expect(t!.shown).toBeGreaterThanOrEqual(1);
     await playUntil(h, 3_100_000);
-    expect(h.pgDraws.at(-1)!.hash()).toBe(EMPTY);
+    expect(h.pgDraws.at(-1)!.hasContent).toBe(false);
   });
 
   it('draws PG stream 2 from its sub-path clip as stream 1 draws from the main clip', async () => {
-    const planeAt = async (stream: number): Promise<{ hash: string; sub: unknown }> => {
+    const planeAt = async (stream: number): Promise<{ hash: string; shown: boolean; sub: unknown }> => {
       const h = await harness(undefined, { noOpen: true });
       await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
       await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
       await untilPlaying(h);
       await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream } });
       await playUntil(h, 1_300_000);
-      const hash = h.pgDraws.at(-1)!.hash();
+      const plane = h.pgDraws.at(-1)!;
+      const shown = plane.hasContent;
+      const hash = plane.hash();
       await playUntil(h, 1_900_000); // telemetry goes out every half second
-      return { hash, sub: lastTelemetry(h)!.pgSubPath };
+      return { hash, shown, sub: lastTelemetry(h)!.pgSubPath };
     };
     const main = await planeAt(1);
     const sub = await planeAt(2);
-    expect(main.hash).not.toBe(EMPTY);
+    expect(main.shown).toBe(true);
     expect(sub.hash).toBe(main.hash);
     expect(main.sub).toBeNull();
     expect(sub.sub).toBe('ready');
@@ -2176,6 +2178,36 @@ describe('Player TextST subtitles', () => {
     expect(subtitleEvents(h).at(-1)!.textStStyle).toBe(1);
     await playUntil(h, 1_300_000);
     expect(lastTelemetry(h)!.textst).toMatchObject({ clip: '00012', userStyles: 2, userStyle: 1 });
+  });
+
+  describe('on the constrained profile', () => {
+    const SUBTITLE_MEMORY = "This disc's subtitles need more memory than this device allows.";
+    const memoryNotices = (h: Harness) => h.events.filter((e) => e.type === 'notice' && e.code === 'subtitle-memory');
+    const openBig = async (clip: string): Promise<Harness> => {
+      const files = fixtureDiscFiles('disc-textst');
+      files.set(`BDMV/STREAM/${clip}.m2ts`, new Uint8Array(65 * 1024 * 1024));
+      const h = await harness(undefined, { noOpen: true }, 'constrained');
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      return h;
+    };
+
+    it('tells the user once when a TextST clip is over the memory limit', async () => {
+      const h = await openBig('00011');
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+      await vi.waitFor(() => expect(memoryNotices(h)).toEqual([{ type: 'notice', code: 'subtitle-memory', message: SUBTITLE_MEMORY }]));
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+      await h.play(300);
+      expect(memoryNotices(h)).toHaveLength(1);
+    });
+
+    it('tells the user when a sub-path PG clip is over the memory limit', async () => {
+      const h = await openBig('00010');
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+      await vi.waitFor(() => expect(memoryNotices(h)).toHaveLength(1));
+    });
   });
 });
 

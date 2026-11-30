@@ -151,10 +151,11 @@ export interface ElementQueryTelemetry {
  * - `subtitle-file`: a subtitle file the user added could not be read, wholly or in part.
  * - `subtitle-fonts`: fonts for ASS subtitles could not be read or are missing.
  * - `menu-memory`: the disc's menus need more memory than this device allows.
+ * - `subtitle-memory`: the disc's text subtitles or sub-path PG track need more memory than this device allows.
  * - `nas-waiting`: a NAS disc's read is waiting for the NAS drive (cleared by `noticeCleared`).
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'nas-waiting';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 

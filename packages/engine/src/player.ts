@@ -735,6 +735,8 @@ export class Player {
   private nasWaiting = false;
   /** The open disc's bdj-storage notice has been sent: once per disc open, whatever BD-J sessions the disc runs. */
   private bdjStorageNotice = false;
+  /** The open disc's subtitle-memory notice has been sent: once per disc open. */
+  private subtitleMemoryNotice = false;
   /** telemetry bdjPlane.hash: the plane and its version at the last telemetry, and the hash of a settled version. */
   private planeSeen: { plane: GraphicsPlaneReaderLike; version: number; hash: string | null } | null = null;
   /** A BD-J First Play's worker, booting while the disc opens, until enterBdj adopts it. */
@@ -1631,6 +1633,7 @@ export class Player {
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
     this.bdjStorageNotice = false;
+    this.subtitleMemoryNotice = false;
     this.stopBdj();
     this.dropEarlyBdj();
     this.stopNavigator();
@@ -1711,6 +1714,7 @@ export class Player {
       this.missingAudioLogged = new Set();
       this.levelAudioAsked = null;
       this.bdjStorageNotice = false;
+      this.subtitleMemoryNotice = false;
       this.stopBdj();
       this.dropEarlyBdj();
       this.stopNavigator();
@@ -2765,7 +2769,13 @@ export class Player {
    * to `onChunk` in order as it arrives.
    */
   private async readSubPathClip(clipId: string, signal: AbortSignal, onChunk: (bytes: Uint8Array) => void): Promise<void> {
-    const { source, path } = await this.subPathClipSource(clipId, SUBTITLE_MEMORY_MESSAGE);
+    const { source, path } = await this.subPathClipSource(clipId, SUBTITLE_MEMORY_MESSAGE).catch((err: unknown) => {
+      if (err instanceof DiscError && err.message === SUBTITLE_MEMORY_MESSAGE && !this.subtitleMemoryNotice) {
+        this.subtitleMemoryNotice = true;
+        this.notice('subtitle-memory', SUBTITLE_MEMORY_MESSAGE);
+      }
+      throw err;
+    });
     const size = source.size(path);
     for (let offset = 0; offset < size; offset += SUB_PATH_CHUNK_BYTES) {
       signal.throwIfAborted();
