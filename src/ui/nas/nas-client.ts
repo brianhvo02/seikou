@@ -1,4 +1,4 @@
-import type { CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, SeasonLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
 import type { NasPairing, NasStore } from './nas-store';
@@ -374,6 +374,8 @@ export class NasClient {
     setMusic: async (titleId: string, change: { readonly artist?: string | null; readonly rejectMatch?: boolean }): Promise<void> => {
       await this.ok(`admin/music/${encodeURIComponent(titleId)}`, jsonBody('PUT', change));
     },
+    /** The season links that conflict and the ones the owner has decided. */
+    seasonLinks: async (): Promise<SeasonLinks> => (await this.json('admin/season-links')) as SeasonLinks,
     /** Reads an AniList entry (`anilist:<n>`) as a part of the season before it, as its own season, or as the mapping has it (null). */
     setSeasonLink: async (entryId: string, as: 'part' | 'season' | null): Promise<void> => {
       await this.ok(`admin/season-links/${encodeURIComponent(entryId)}`, jsonBody('PUT', { as }));

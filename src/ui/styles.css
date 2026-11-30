@@ -710,3 +710,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .season-group-name { margin: 8px 14px 0; font-size: 0.95rem; font-weight: 600; color: var(--mist); }
 .season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
 .season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
+.season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.season-link-signals { display: block; }
+.season-links-decided { margin-top: 12px; }
+.season-links-decided summary { cursor: pointer; color: var(--mist); }
