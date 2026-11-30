@@ -82,6 +82,41 @@ describe('buildEncodeCatalogue', () => {
   });
 });
 
+describe('series joins', () => {
+  // Willow Gate, its film, then Willow Gate Season 2: the film breaks the TV chain.
+  const wa = entry(990801, 'Willow Gate', 'TV', [rel('SEQUEL', 990802, 'MOVIE', 20180301)], 2016);
+  const wm = entry(990802, 'Willow Gate: The Movie', 'MOVIE', [rel('PREQUEL', 990801, 'TV', 20160401), rel('SEQUEL', 990803, 'TV', 20200401)], 2018);
+  const wb = entry(990803, 'Willow Gate Season 2', 'TV', [rel('PREQUEL', 990802, 'MOVIE', 20180301)], 2020);
+  const encodes = () => [enc(990801, 1), enc(990802, 1), enc(990803, 1)];
+
+  it('encode catalogue follows the join', () => {
+    const joins = new Set(['anilist:990801~>anilist:990803']);
+    const cat = buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, undefined, new Set(), joins);
+    expect(cat.shows.map((s) => s.id)).toEqual(['990801']);
+    expect(cat.shows[0]!.seasons.map((s) => [s.anilistId, s.kind, s.number, s.name])).toEqual([
+      [990801, 'season', 1, 'Season 1'],
+      [990803, 'season', 1, 'Season 2'],
+      [990802, 'film', null, 'Willow Gate: The Movie'],
+    ]);
+    expect(cat.show('990803')).toBeNull();
+    expect(nextEncodeEpisode(cat, '990801-1')).toBe('990803-1');
+    // labels are asked of the joined series, numbered through
+    const asked: string[][] = [];
+    buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, (series) => {
+      asked.push(series.members.map((m) => `${m.id}=${series.number.get(m.id)}`));
+      return new Map();
+    }, undefined, joins);
+    expect(asked).toEqual([['anilist:990801=1', 'anilist:990803=2']]);
+  });
+
+  it('without joins the two series are two shows, as before', () => {
+    const before = buildEncodeCatalogue(encodes(), map(wa, wm, wb));
+    expect(before.shows.map((s) => s.id).sort()).toEqual(['990801', '990803']);
+    const reversed = buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, undefined, new Set(), new Set(['anilist:990803~>anilist:990801']));
+    expect([reversed.shows, reversed.art]).toEqual([before.shows, before.art]);
+  });
+});
+
 describe('nextEncodeEpisode', () => {
   it('next episode crosses into the next season and is null at the end', () => {
     const film = entry(990003, 'Film', 'MOVIE', [rel('SIDE_STORY', 990001, 'TV')]);

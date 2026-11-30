@@ -113,8 +113,8 @@ const episodes: EpisodeRef[] = [
   { number: 2, name: null, runtimeMin: null, discId: 'speech', playlistId: '00001' },
 ];
 const detail: TitleDetail = {
-  title: summary, banner: null, related: [], extras: [], seriesId: summary.id, splitFrom: null,
-  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, discs: [slot], episodes, extras: [] }],
+  title: summary, banner: null, related: [], extras: [], seriesId: summary.id, splitFrom: null, joinedWith: null,
+  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: summary.id, discs: [slot], episodes, extras: [] }],
 };
 const catalogue = { titles: [summary], detail: (id: string) => (id === TITLE ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
 

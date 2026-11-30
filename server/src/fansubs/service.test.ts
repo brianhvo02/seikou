@@ -108,11 +108,11 @@ const episodes: EpisodeRef[] = [
 /** What the catalogue says now (a test moves an episode to another playlist). */
 let currentEpisodes: EpisodeRef[] = episodes;
 const detail = (id: string): TitleDetail => ({
-  title: summary(id), banner: null, related: [], extras: [], seriesId: id, splitFrom: null,
-  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, discs: [slot], episodes: currentEpisodes, extras: [] }],
+  title: summary(id), banner: null, related: [], extras: [], seriesId: id, splitFrom: null, joinedWith: null,
+  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
-  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [],
+  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null,
 });
 
 let root: string;
@@ -730,7 +730,7 @@ describe('split series', () => {
   const SPLIT = 'anilist:900001~split';
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
-    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [],
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null,
     detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);

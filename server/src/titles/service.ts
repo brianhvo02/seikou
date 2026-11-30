@@ -1035,6 +1035,7 @@ export class TitleService {
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
       tmdbSeasons: this.opts.tmdbSeasons(),
       splitLinks: this.split,
+      joinLinks: new Set(),
     });
   }
 

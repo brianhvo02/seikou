@@ -20,6 +20,8 @@ import type { OwnerSnapshot } from './owner-store';
 import { hasPlainSeasons, seasonJoins, seasonLabels } from './season-labels';
 import type { TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
+import { joinDisplayTitles } from './series-join';
+import type { JoinedTitle } from './series-join';
 import { displayTitles, linkKey } from './series-split';
 import type { DisplayTitle } from './series-split';
 import type { Entry } from './sources';
@@ -28,8 +30,10 @@ import type { Entry } from './sources';
 export interface Catalogue {
   /** Every title, in natural order of id. */
   readonly titles: readonly TitleSummary[];
-  /** One title with its seasons, discs and episodes; null for an unknown id. */
+  /** One title with its seasons, discs and episodes; null for an unknown id. A joined-in title's id (`aliasOf`) answers the joined title. */
   detail(id: string): TitleDetail | null;
+  /** The joined title a display title's id was joined into (the later end of a join, such as B's raw id), else null. */
+  aliasOf(titleId: string): string | null;
   /** Discs no title could be found for, each with why. */
   readonly unsorted: readonly UnsortedItem[];
   /** Discs the owner hid. */
@@ -67,6 +71,11 @@ export interface CatalogueInput {
    * title. Worked out by the caller (the server decides once for every view); an empty set joins every series.
    */
   readonly splitLinks: ReadonlySet<string>;
+  /**
+   * The keys (`<earlier id>~><later id>`, from `joinedLinks`) of the join links that are joined, so the two raw series
+   * show as one title. Applied after the split links; an empty set joins nothing.
+   */
+  readonly joinLinks: ReadonlySet<string>;
 }
 
 /** An image in a music release folder (from `findFolderCover`), with the size and time that tell a changed file. */
@@ -125,6 +134,8 @@ const STORY_LINKS = new Set(['SEQUEL', 'PREQUEL', 'PARENT', 'SIDE_STORY', 'SUMMA
 
 /** What a split-off display title's id ends with, after its root member's id. */
 const SPLIT_SUFFIX = '~split';
+/** The span of season orders a part of a joined title takes, so a later part's seasons follow the earlier part's. */
+const PART_ORDER_SPAN = 1_000_000;
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const hash = (text: string, length: number): string => createHash('sha256').update(text).digest('hex').slice(0, length);
@@ -164,6 +175,8 @@ interface SeasonBuild {
   readonly fixed: boolean;
   /** The AniList member this season is (`anilist:<n>`), whose label it shows; null for any other season. */
   readonly member: string | null;
+  /** The raw AniList series whose numbers the season's `number` counts in; null for the title's own id. */
+  readonly seriesId: string | null;
 }
 
 interface TitleBuild {
@@ -182,8 +195,10 @@ interface TitleBuild {
   readonly series: Series | null;
   /** The raw AniList series the title is part of, whose places stored numbers name. */
   readonly rawSeries: Series | null;
-  /** The display title this title is, for an AniList series. */
+  /** The display title this title is, for an AniList series: the first part of a joined title. */
   readonly part: DisplayTitle | null;
+  /** The join group this title shows, or null when it is not joined. */
+  readonly joined: JoinedTitle | null;
   readonly seasons: Map<string, SeasonBuild>;
   readonly extras: Placed[];
 }
@@ -347,20 +362,24 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   const builds = new Map<string, TitleBuild>();
   const newTitle = (
-    t: Omit<TitleBuild, 'seasons' | 'extras' | 'row' | 'series' | 'rawSeries' | 'part'> & { row?: Entry; series?: Series; rawSeries?: Series; part?: DisplayTitle },
+    t: Omit<TitleBuild, 'seasons' | 'extras' | 'row' | 'series' | 'rawSeries' | 'part' | 'joined'> & {
+      row?: Entry; series?: Series; rawSeries?: Series; part?: DisplayTitle; joined?: JoinedTitle;
+    },
   ): TitleBuild => {
     const b: TitleBuild = {
-      ...t, row: t.row ?? null, series: t.series ?? null, rawSeries: t.rawSeries ?? null, part: t.part ?? null, seasons: new Map(), extras: [],
+      ...t, row: t.row ?? null, series: t.series ?? null, rawSeries: t.rawSeries ?? null, part: t.part ?? null, joined: t.joined ?? null,
+      seasons: new Map(), extras: [],
     };
     builds.set(b.id, b);
     return b;
   };
   const season = (
-    b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed' | 'member'> & { readonly member?: string }, fixed = false,
+    b: TitleBuild, s: Omit<SeasonBuild, 'discs' | 'extras' | 'fixed' | 'member' | 'seriesId'> & { readonly member?: string; readonly seriesId?: string },
+    fixed = false,
   ): SeasonBuild => {
     let found = b.seasons.get(s.id);
     if (!found) {
-      found = { ...s, discs: [], extras: [], fixed, member: s.member ?? null };
+      found = { ...s, discs: [], extras: [], fixed, member: s.member ?? null, seriesId: s.seriesId ?? null };
       b.seasons.set(s.id, found);
     }
     return found;
@@ -390,8 +409,21 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const rawSeriesOf = (titleId: string): Series | undefined =>
     seriesOf.get(titleId) ?? (titleId.endsWith(SPLIT_SUFFIX) ? seriesOf.get(titleId.slice(0, -SPLIT_SUFFIX.length)) : undefined);
 
-  const seriesTitle = (part: DisplayTitle, raw: Series): TitleBuild => {
-    const series = part.series;
+  // joined titles: display titles of different raw series joined across a film or special, after the splits
+  const joined = joinDisplayTitles(seriesOf, partsOf, input.joinLinks, entries);
+  /** The title id a display title shows under: its joined title's, else its own. */
+  const shownId = (partId: string): string => joined.get(partId)?.id ?? partId;
+  /** Where a display title's seasons start in its title's season order: after the parts joined before it. */
+  const orderBase = (part: DisplayTitle): number => {
+    const at = joined.get(part.id)?.parts.findIndex((p) => p.part.id === part.id) ?? 0;
+    return Math.max(at, 0) * PART_ORDER_SPAN;
+  };
+
+  const seriesTitle = (shown: DisplayTitle, shownRaw: Series): TitleBuild => {
+    const join = joined.get(shown.id);
+    const part = join ? join.parts[0]!.part : shown;
+    const raw = join ? join.parts[0]!.raw : shownRaw;
+    const series = join ? join.series : part.series;
     const head = series.members[0]!;
     const known = builds.get(series.id);
     if (known) return known;
@@ -401,6 +433,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       [m.names.english, m.names.romaji, m.names.native, ...m.names.synonyms].filter((n): n is string => n !== null && n.trim() !== '' && !headNames.has(n)))])];
     return newTitle({
       id: series.id, kind: 'series', names: { ...entryNames(head), synonyms }, year: head.year, own: false, single: false, series, rawSeries: raw, part,
+      joined: join,
       poster: artId(series.members.find((en) => en.poster !== null)?.poster ?? null),
       banner: artId(bannerArt(series.members.find((en) => en.banner !== null)?.banner ?? null)),
     });
@@ -412,8 +445,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   });
   const singleSeason = (b: TitleBuild, info: SeasonBuild['info']): SeasonBuild =>
     season(b, { id: `${b.id}#discs`, label: '', number: null, order: 0, info, discDbSeason: null });
-  const numbered = (b: TitleBuild, n: number, info: SeasonBuild['info'], discDbSeason: number | null, fixed = false): SeasonBuild =>
-    season(b, { id: `${b.id}#s${n}`, label: `Season ${n}`, number: n, order: n, info, discDbSeason }, fixed);
+  /** A plain season `n`; `of` is the id it is numbered under and `base` its place in the title's order, for a joined part. */
+  const numbered = (
+    b: TitleBuild, n: number, info: SeasonBuild['info'], discDbSeason: number | null, fixed = false, of?: { readonly id: string; readonly seriesId: string; readonly base: number },
+  ): SeasonBuild =>
+    season(b, {
+      id: `${of?.id ?? b.id}#s${n}`, label: `Season ${n}`, number: n, order: (of?.base ?? 0) + n, info, discDbSeason, ...(of ? { seriesId: of.seriesId } : {}),
+    }, fixed);
 
   const ownTitle = (t: OwnTitle): TitleBuild => {
     const existing = builds.get(t.id);
@@ -455,9 +493,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         return {
           title: b,
           season: season(b, {
-            id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${part.series.number.get(m.id) ?? n}`, number: n, order: n,
+            id: `${m.id}#season`, label: m.names.english ?? m.names.romaji ?? `Season ${b.series!.number.get(m.id) ?? n}`, number: n, order: orderBase(part) + n,
             info: { episodes: m.episodes, runtimeMin: m.runtimeMin }, discDbSeason: null,
-            member: m.id,
+            member: m.id, seriesId: series.id,
           }),
         };
       };
@@ -471,8 +509,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         }
         const m = series.members.find((x) => seasonOf(series, x.id) === seasonNo);
         if (m) return memberSeason(m, seasonNo);
-        const kept = seriesTitle(partsOf(series)[0]!, series);
-        return { title: kept, season: numbered(kept, seasonNo, null, null) };
+        const keeps = partsOf(series)[0]!;
+        const kept = seriesTitle(keeps, series);
+        return { title: kept, season: numbered(kept, seasonNo, null, null, false, { id: keeps.id, seriesId: series.id, base: orderBase(keeps) }) };
       }
       if (!en) {
         home();
@@ -591,7 +630,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const relatedOf = new Map<string, TitleBuild[]>();
   const seriesBuilds = [...builds.values()].filter((s) => s.series !== null);
   const shownSeriesOf = new Map<string, Series>();
-  for (const [id, raw] of seriesOf) if (partsCache.has(raw.id)) shownSeriesOf.set(id, partHolding(raw, id).series);
+  for (const [id, raw] of seriesOf) {
+    if (!partsCache.has(raw.id)) continue;
+    const part = partHolding(raw, id);
+    shownSeriesOf.set(id, joined.get(part.id)?.series ?? part.series);
+  }
   for (const b of builds.values()) {
     const row = b.row;
     if (row === null) continue;
@@ -670,7 +713,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const other = partHolding(raw, otherId);
       const names = other.series.members[0]!.names;
       // the other part is a title only while a disc or choice builds it
-      return { titleId: builds.has(other.id) ? other.id : null, titleName: names.english ?? names.romaji ?? names.native ?? other.id, key };
+      const titleId = shownId(other.id);
+      return { titleId: builds.has(titleId) ? titleId : null, titleName: names.english ?? names.romaji ?? names.native ?? other.id, key };
     };
     for (const m of part.series.members) {
       for (const p of prequels.get(m.id) ?? []) if (!inPart.has(p) && across(p, m.id)) return found(p, linkKey(p, m.id));
@@ -679,6 +723,14 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       for (const x of raw.members) if (!inPart.has(x.id) && prequels.get(x.id)?.has(m.id) && across(m.id, x.id)) return found(x.id, linkKey(m.id, x.id));
     }
     return null;
+  };
+
+  /** The first title joined into a joined title: its name (its first member's) and the join's key. */
+  const joinedWith = (join: JoinedTitle | null): TitleDetail['joinedWith'] => {
+    const later = join?.parts[1];
+    if (!later || later.key === null) return null;
+    const names = later.part.series.members[0]!.names;
+    return { titleName: names.english ?? names.romaji ?? names.native ?? later.part.id, key: later.key };
   };
 
   const details = new Map<string, Omit<TitleDetail, 'related'>>();
@@ -698,6 +750,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       return {
         id: s.id, label: s.label, number: s.number, seasonNumber: label?.season ?? s.number, part: label?.part ?? null,
         joins: join !== undefined ? { season: join } : null, prequelId: s.member !== null && b.series ? onlyPrequel(b.series, s.member) : null,
+        seriesId: s.seriesId ?? b.rawSeries?.id ?? b.id,
         discs, episodes: b.own ? null : episodes(s, discs), extras: slots(s.extras),
       };
     });
@@ -719,6 +772,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     details.set(b.id, {
       title: summary, banner: b.banner, seasons, extras, seriesId: b.rawSeries?.id ?? b.id,
       splitFrom: b.part && b.rawSeries && !b.part.keepsSeriesId ? splitFrom(b.part, b.rawSeries) : null,
+      joinedWith: joinedWith(b.joined),
     });
   }
 
@@ -756,19 +810,44 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   const byYear = (a: TitleSummary, b: TitleSummary): number => (a.year ?? Infinity) - (b.year ?? Infinity) || naturalOrder(a.id, b.id);
   const titles = [...summaries.values()].sort((a, b) => naturalOrder(a.id, b.id));
-  /** The other display titles of a title's raw series that the catalogue lists. */
+  /** The other display titles of a title's raw series (each raw series of a joined title) that the catalogue lists. */
   const siblings = (id: string): TitleSummary[] => {
-    const raw = builds.get(id)?.rawSeries;
-    if (!raw) return [];
-    return partsOf(raw).filter((p) => p.id !== id).map((p) => summaries.get(p.id)).filter((t): t is TitleSummary => t !== undefined);
+    const b = builds.get(id);
+    if (!b?.rawSeries) return [];
+    const raws = b.joined ? [...new Set(b.joined.parts.map((p) => p.raw))] : [b.rawSeries];
+    const out: TitleSummary[] = [];
+    for (const raw of raws) {
+      for (const p of partsOf(raw)) {
+        const shown = shownId(p.id);
+        const t = summaries.get(shown);
+        if (shown !== id && t !== undefined && !out.includes(t)) out.push(t);
+      }
+    }
+    return out;
   };
+  /** The non-TV entries a joined title's links pass through that no other list names, as summaries. */
+  const passedThrough = (id: string, listed: readonly TitleSummary[]): TitleSummary[] => {
+    const join = builds.get(id)?.joined;
+    if (!join) return [];
+    const out: TitleSummary[] = [];
+    for (const v of join.parts.flatMap((p) => p.via)) {
+      const t = entrySummary(v);
+      if (t !== null && !listed.some((x) => x.id === t.id) && !out.some((x) => x.id === t.id)) out.push(t);
+    }
+    return out;
+  };
+  const aliases = new Map<string, string>();
+  for (const join of new Set(joined.values())) for (const p of join.parts.slice(1)) aliases.set(p.part.id, join.id);
   return {
     titles,
-    detail(id) {
+    detail(asked) {
+      const id = details.has(asked) ? asked : aliases.get(asked) ?? asked;
       const d = details.get(id);
       if (!d) return null;
-      return { ...d, related: [...(relatedOf.get(id) ?? []).map((b) => summaries.get(b.id)!), ...siblings(id)].sort(byYear) };
+      const stories = (relatedOf.get(id) ?? []).map((b) => summaries.get(b.id)!);
+      return { ...d, related: [...stories, ...passedThrough(id, stories), ...siblings(id)].sort(byYear) };
     },
+    aliasOf: (titleId) => aliases.get(titleId) ?? null,
     unsorted,
     hidden,
     art: (id) => {
