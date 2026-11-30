@@ -731,7 +731,7 @@ describe('split series', () => {
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
     titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
-    detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON })) } : null),
+    detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON, seriesId })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);
 

@@ -12,7 +12,7 @@ import type { Library } from '../library';
 import { continueWatching, continueWatchingEncodes, encodeShowProgress, titleProgress } from '@seikou/titles/up-next';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
 import type { EncodeIndex } from '../encodes/index-store';
-import { encodeCatalogueOf, FIRST_SCAN_WAIT_MS } from './encodes';
+import { encodeCatalogueOf, encodeShow, FIRST_SCAN_WAIT_MS } from './encodes';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
 
@@ -88,7 +88,8 @@ export function playbackRoutes(auth: Auth, store: PlaybackStore, catalogue: Play
       const items = built ? continueWatchingEncodes(places, built) : continueWatchingEncodes(places.filter((p) => !p.finished), NO_ENCODES);
       return json(200, items, { 'Cache-Control': 'no-store' });
     }
-    const found = built && !show.includes('/') ? built.show(decodeSegment(show)) : null;
+    // a show joined into another answers the joined show (`encodeShow`)
+    const found = built && !show.includes('/') ? encodeShow(built, decodeSegment(show), titles) : null;
     return found ? json(200, encodeShowProgress(places, found), { 'Cache-Control': 'no-store' }) : json(404, { error: 'not found' });
   };
   return async (req, url) => {

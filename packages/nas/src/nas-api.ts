@@ -339,13 +339,14 @@ export interface AnilistPlace {
   readonly name: string;
   /**
    * The season and part the library shows for that place, counted within the title the library shows it under (its
-   * display title, which may be a spin-off split from the series); null for a non-TV entry.
+   * display title, which may be a spin-off split from the series, or a title joined from two series across a film,
+   * numbered through); null for a non-TV entry.
    */
   readonly label: SeasonPartLabel | null;
   /**
-   * The id of the title the library shows the season under: `titleId` itself, or `<member id>~split` when the series
-   * is split and the entry is in a spin-off. Only for display; a choice still names `titleId` and `season`. Null for a
-   * non-TV entry.
+   * The id of the title the library shows the season under: `titleId` itself, `<member id>~split` when the series
+   * is split and the entry is in a spin-off, or the earlier series' title id when the series is joined to it. Only for
+   * display; a choice still names `titleId` and `season`. Null for a non-TV entry.
    */
   readonly displayTitleId: string | null;
 }
@@ -465,6 +466,93 @@ export interface SeriesLinkItem {
 export interface SeriesLinks {
   readonly suggested: readonly SeriesLinkItem[];
   readonly decided: readonly SeriesLinkItem[];
+}
+/**
+ * One end of a join link, as `GET admin/series-joins` lists it.
+ * @internal
+ */
+export interface SeriesJoinEnd {
+  /** The AniList TV entry, `anilist:<n>`. */
+  readonly id: string;
+  /** The entry's name. */
+  readonly name: string;
+  /** The name of the title the entry's own series shows as on its own (before any join). */
+  readonly titleName: string;
+}
+/**
+ * A join link between two AniList series that a film, special or other non-TV entry stands between, as
+ * `GET admin/series-joins` lists it: the signals that the two are one show, whether they are joined now, and the
+ * owner's setting. A signal is null when the entries can't say.
+ * @internal
+ */
+export interface SeriesJoinItem {
+  /** The link's key, `anilist:<earlier>~>anilist:<later>`, which `PUT admin/series-joins/<key>` takes. */
+  readonly key: string;
+  /** The earlier TV entry. */
+  readonly earlier: SeriesJoinEnd;
+  /** The later TV entry, the first season of its own series. */
+  readonly later: SeriesJoinEnd;
+  /** The names of the non-TV entries between the two, earlier first. */
+  readonly via: readonly string[];
+  /** A name of one contains, or shares a 6-character prefix with, a name of the other. */
+  readonly namesRelated: boolean | null;
+  /** The mapping list puts both on the same TMDB series. */
+  readonly tmdbSame: boolean | null;
+  /** The earlier entry started airing before the later one. */
+  readonly datesInOrder: boolean | null;
+  /** Whether the library shows the two as one title now. */
+  readonly joined: boolean;
+  /** The owner's setting for the link, or null. */
+  readonly owner: 'same-show' | 'separate' | null;
+}
+/**
+ * `GET admin/series-joins`: of the series with a filed disc, the join links the rule joins or would list with no owner
+ * setting, and every link the owner has set.
+ * @internal
+ */
+export interface SeriesJoins {
+  readonly suggested: readonly SeriesJoinItem[];
+  readonly decided: readonly SeriesJoinItem[];
+}
+/**
+ * A place of a re-reading: a raw series and its own chain place (what a choice stores), with the title and the label
+ * the library shows for it; `label` is null when no season of the library has that place (a plain season number).
+ * @internal
+ */
+export interface RereadingPlace {
+  readonly seriesId: string;
+  readonly place: number;
+  /** The title that shows the place, else the title the raw series shows as. */
+  readonly titleId: string;
+  readonly titleName: string;
+  readonly label: SeasonPartLabel | null;
+}
+/**
+ * One owner choice re-read from current metadata, as `GET admin/rereadings` lists it. "Move it" saves a choice of
+ * `target.seriesId` and `target.place`; a suggestion whose `target` is null offers only "Keep as filed".
+ * @internal
+ */
+export interface RereadingItem {
+  readonly discId: string;
+  /** The disc's folder, under its library root. */
+  readonly folder: string;
+  /** Where the owner's choice filed it. */
+  readonly filed: RereadingPlace;
+  /** Where it is shown (automatic) or suggested; null for a suggestion with no one place to suggest. */
+  readonly target: RereadingPlace | null;
+  readonly reason: 'plain-season' | 'parts-changed' | 'box-spans-parts';
+  /** The reason in words, as the disc's mark shows it to owners. */
+  readonly reasonText: string;
+  /** True when the disc is shown at `target`; false for a suggestion, which moves nothing. */
+  readonly automatic: boolean;
+}
+/**
+ * `GET admin/rereadings`: the discs shown elsewhere than filed, and the suggestions.
+ * @internal
+ */
+export interface Rereadings {
+  readonly automatic: readonly RereadingItem[];
+  readonly suggested: readonly RereadingItem[];
 }
 /** A title the owner added by hand, for discs the sources don't know. */
 export interface OwnTitle {

@@ -49,7 +49,7 @@ async function start(configured: boolean, opts: { scan?: boolean; waitMs?: numbe
   const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
   const encodes = configured ? new EncodeIndex({ dir: opts.dirOverride ?? dir, dataDir: data, log: () => {}, settleMs: 0 }) : undefined;
   if (encodes && opts.scan !== false) void encodes.scan().catch(() => {});
-  const titles = { service: { gate: () => gate, entriesFor: () => known, encodeNames: () => names, seasonLabelsOf: () => labels, splitLinksNow: () => split, addEncodeArt: (a: Map<string, unknown>) => { for (const [k, v] of a) arts.set(k, v); } }, owner: {} } as unknown as TitleLibrary;
+  const titles = { service: { gate: () => gate, entriesFor: () => known, encodeNames: () => names, seasonLabelsOf: () => labels, splitLinksNow: () => split, joinLinksNow: () => new Set(), betweenEntriesHeld: () => new Map(), addEncodeArt: (a: Map<string, unknown>) => { for (const [k, v] of a) arts.set(k, v); } }, owner: {} } as unknown as TitleLibrary;
   const server = createServer(appHandlers({
     auth, library, bdjStore: new BdjStore(data), publicBase: 'https://nas.example/bluray/api/', titles, ...(encodes ? { encodes } : {}), ...(opts.waitMs !== undefined ? { encodesWaitMs: opts.waitMs } : {}),
   }));

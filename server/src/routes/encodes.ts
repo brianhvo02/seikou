@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { stat } from 'node:fs/promises';
-import type { DiscManifest } from '@seikou/nas/nas-api';
+import type { DiscManifest, EncodeShow } from '@seikou/nas/nas-api';
 import { titlePart } from '@seikou/nas/encode-title';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
 import type { EncodeCatalogue } from '@seikou/titles/encode-catalogue';
@@ -46,8 +46,8 @@ const notFound = (): Response => json(404, { error: 'not found' });
  * come from `UploadStore`.
  * The library: `GET /api/encodes/shows` (`{ shows: { id, name, poster, episodeCount, anilistIds, titles }[], unfiled? }`, `anilistIds` the AniList entries of a show's seasons,
  * `titles` the title parts of its rows, `unfiled`, the files the index could not file, as paths under `ENCODES_DIR`, for owners only) and
- * `GET /api/encodes/shows/<id>` (an `EncodeShow`; `<id>` an AniList number (`<n>~split` for a show split off its series), `tv<n>`, `mv<n>` or `own<hex>`), AniList titles grouped as the disc
- * catalogue groups them. They answer from the entries the title service has cached and never wait for AniList or TMDB.
+ * `GET /api/encodes/shows/<id>` (an `EncodeShow`; `<id>` an AniList number (`<n>~split` for a show split off its series), `tv<n>`, `mv<n>` or `own<hex>`; the id of a show
+ * joined into another answers the joined show), AniList titles grouped (split and joined) as the disc catalogue groups them. They answer from the entries the title service has cached and never wait for AniList or TMDB.
  * `GET /api/encodes/ids` (`{ ids }`, every listed encode's id, sorted) answers under the same rules.
  * An encode's id is `<titlePart>-<episode>` (`@seikou/nas`'s `encode-id.ts`): an AniList entry's, a TMDB series
  * season's, a TMDB film's or an own title's.
@@ -131,7 +131,7 @@ export function encodeRoutes(auth: Auth, encodes: EncodeIndex | undefined, title
     if (match[2] !== undefined) return json(200, { ids: encodes.list().map((e) => e.id).sort() });
     const built = catalogue();
     if (match[1] !== undefined) {
-      const show = built.show(match[1]);
+      const show = encodeShow(built, match[1], titles);
       return show ? json(200, show) : notFound();
     }
     const shows = built.shows.map((s) => ({
@@ -185,16 +185,31 @@ export function encodeRoutes(auth: Auth, encodes: EncodeIndex | undefined, title
 export function encodeCatalogueOf(encodes: EncodeIndex, titles: TitleLibrary | undefined): EncodeCatalogue {
   const list = encodes.list();
   const anilistIds = [...new Set(list.flatMap((e) => (e.title.source === 'anilist' ? [e.title.anilistId] : [])))];
-  const entries = titles ? titles.service.entriesFor(anilistIds) : new Map();
+  const entries = new Map(titles ? titles.service.entriesFor(anilistIds) : []);
+  // the films and specials between seasons, so a show joined across one is seen as the disc library sees it
+  if (titles) for (const [n, en] of titles.service.betweenEntriesHeld()) if (!entries.has(n)) entries.set(n, en);
   const others = [...new Map(list.filter((e) => e.title.source !== 'anilist').map((e) => [titlePart(e.title), e.title])).values()];
   const names = titles ? titles.service.encodeNames(others) : undefined;
   // AniList season rows carry the label the disc library shows (Season 3 · Part 2); their number stays the chain place.
-  // A series splits into shows by the same split links the disc library uses.
+  // A series splits into shows, and two series join into one, by the same split and join links the disc library uses.
   const built = buildEncodeCatalogue(
     list, entries, names, titles ? (series) => titles.service.seasonLabelsOf(series) : undefined, titles?.service.splitLinksNow(),
+    titles?.service.joinLinksNow(),
   );
   titles?.service.addEncodeArt(built.art);
   return built;
+}
+
+/**
+ * A show by id, or null; a show joined into another across a film or special (the later end of one of the title
+ * service's `joinLinksNow`, by its AniList number) answers the show holding its first season, so its old id keeps working.
+ */
+export function encodeShow(built: EncodeCatalogue, id: string, titles: TitleLibrary | undefined): EncodeShow | null {
+  const own = built.show(id);
+  if (own || !titles || !/^\d{1,10}$/.test(id)) return own;
+  const later = `anilist:${id}`;
+  if (![...titles.service.joinLinksNow()].some((key) => key.endsWith(`~>${later}`))) return null;
+  return built.shows.find((s) => s.seasons.some((x) => x.anilistId === Number(id) && x.kind === 'season')) ?? null;
 }
 
 function stripPath(entry: EncodeEntry): Omit<EncodeEntry, 'path'> {

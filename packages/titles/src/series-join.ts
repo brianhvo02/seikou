@@ -103,7 +103,7 @@ function reach(root: Entry, entries: ReadonlyMap<string, Entry>): Map<string, re
  * The join links among raw series. A link joins an earlier TV entry A to the later TV entry B, the root of a different
  * raw series, when B's prequel relations reach A through 1 to 3 loaded non-TV entries and reach no other TV entry.
  * A link the spin-off rule splits never joins: nothing is found from a series root that is the later end of a split
- * link, nor from a link whose own key is split. Links come in the order of `seriesOf`.
+ * link, nor from a link whose own key is split. Links come in the order of `seriesOf`, each once.
  * @internal
  */
 export function joinLinks(
@@ -118,7 +118,11 @@ export function joinLinks(
     if (at > 0) splitInto.add(key.slice(at + 1));
   }
   const out: JoinSignals[] = [];
+  // `seriesOf` names each series once per member
+  const seen = new Set<Series>();
   for (const series of seriesOf.values()) {
+    if (seen.has(series)) continue;
+    seen.add(series);
     const root = series.members.find((m) => m.id === series.id);
     if (!root || series.provisional || (tvPrev.get(root.id)?.size ?? 0) > 0 || splitInto.has(root.id)) continue;
     const reached = reach(root, entries);

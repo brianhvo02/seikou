@@ -47,6 +47,14 @@ describe('join links', () => {
     expect(autoJoin(found[0]!)).toBe(true);
   });
 
+  it('a later series of several seasons gives its link once', () => {
+    const entries = willow();
+    const C = 'anilist:4';
+    entries.set(B, { ...entries.get(B)!, relations: [...entries.get(B)!.relations, { type: 'SEQUEL', id: C, format: 'TV', startDate: 20220401 }] });
+    entries.set(C, entry(C, 'Willow Gate Season 3', 'TV', [{ type: 'PREQUEL', id: B, startDate: 20200401 }], { year: 2022, startDate: 20220401 }));
+    expect(links(entries, sameShow).map((s) => [s.earlierId, s.laterId])).toEqual([[A, B]]);
+  });
+
   it('a special and a different-format prequel are links too', () => {
     const entries = mapOf([
       entry(A, 'Willow Gate', 'TV', [{ type: 'SEQUEL', id: FILM, format: 'OVA' }], { year: 2016, startDate: 20160401 }),

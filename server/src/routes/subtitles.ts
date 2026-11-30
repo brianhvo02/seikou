@@ -130,7 +130,8 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     const found = cat ? seasonInSeries(cat, f.titleId, f.seasonId) : null;
     const ep = found?.season.episodes?.find((e) => e.number === f.episode);
     const discKey = ep ? keyOf(ep.discId) : null;
-    const raw = (found && cat?.detail(found.titleId)?.seriesId) ?? f.titleId;
+    // the season's own raw series: in a joined title, the later series' for its seasons
+    const raw = found?.season.seriesId ?? f.titleId;
     return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode } : null;
   };
 

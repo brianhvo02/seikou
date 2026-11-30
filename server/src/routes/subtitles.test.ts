@@ -456,7 +456,7 @@ describe('subtitle routes', () => {
 describe('split series', () => {
   // the made-up series anilist:500 whose later season (anilist:600) the library shows as its own title, anilist:600~split
   const season = (id: string, playlistId: string) => ({
-    id, label: '', number: 1, discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }],
+    id, label: '', number: 1, seriesId: 'anilist:500', discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }],
     episodes: [{ number: 1, name: null, runtimeMin: 24, discId: 'disc1', playlistId }], extras: [],
   });
   const details: Record<string, unknown> = {
@@ -507,5 +507,26 @@ describe('split series', () => {
     const owner = await tokenFor('Owner', true);
     const made = await createSub(owner, { for: { kind: 'episode', titleId: 'anilist:600~split', seasonId: 'anilist:600#season', episode: 1 } });
     expect(made.attachment).toMatchObject({ titleId: 'anilist:500', seasonId: 'anilist:600#season', playlistId: '00002' });
+  });
+  it("an episode upload from a joined title is stored under the later series, and its id finds it", async () => {
+    // Willow Gate (anilist:820) joined with Willow Gate Season 2 (anilist:822) across a film: one title, anilist:820
+    const joinedSeason = (id: string, seriesId: string, playlistId: string) => ({ ...season(id, playlistId), seriesId });
+    const joinedDetail = {
+      ...detail, title: { ...summary, id: 'anilist:820' }, extras: [], seriesId: 'anilist:820',
+      seasons: [joinedSeason('anilist:820#season', 'anilist:820', '00001'), joinedSeason('anilist:822#season', 'anilist:822', '00002')],
+    };
+    catalogue = {
+      titles: [{ ...summary, id: 'anilist:820' }], detail: (id: string) => (id === 'anilist:820' || id === 'anilist:822' ? joinedDetail : null),
+      aliasOf: (id: string) => (id === 'anilist:822' ? 'anilist:820' : null), unsorted: [], hidden: [], art: () => null, provisional: [],
+    } as unknown as Catalogue;
+    const owner = await tokenFor('Owner', true);
+    const made = await createWithFile(owner, { for: { kind: 'episode', titleId: 'anilist:820', seasonId: 'anilist:822#season', episode: 1 } });
+    expect(made.attachment).toMatchObject({ titleId: 'anilist:822', seasonId: 'anilist:822#season', playlistId: '00002' });
+    const listed = async (titleId: string): Promise<string[]> =>
+      ((await (await call('GET', `/api/subtitles?titleId=${encodeURIComponent(titleId)}`, owner)).json()) as StoredSubtitle[]).map((x) => x.id);
+    expect(await listed('anilist:820')).toEqual([made.id]);
+    expect(await listed('anilist:822')).toEqual([made.id]);
+    const all = (await (await call('GET', '/api/subtitles?all=1', owner)).json()) as StoredSubtitle[];
+    expect(all.map((x) => x.displayTitleId)).toEqual(['anilist:820']);
   });
 });
