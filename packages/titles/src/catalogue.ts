@@ -48,7 +48,16 @@ export interface Catalogue {
    * The owner choices re-read from current metadata, in evidence order: those shown elsewhere than filed
    * (`automatic`) and those only suggested. Choices are never rewritten.
    */
-  readonly rereadings: readonly Rereading[];
+  readonly rereadings: readonly CatalogueRereading[];
+}
+
+/**
+ * A re-read choice with its reason in words, the one text both the disc's Re-filed mark (`DiscSlot.rereadReason`) and
+ * the owner's Re-filed discs list show.
+ * @internal
+ */
+export interface CatalogueRereading extends Rereading {
+  readonly reasonText: string;
 }
 
 /** Everything `buildCatalogue` reads. It is all in memory: the catalogue is built without network or disk access. */
@@ -704,11 +713,12 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     };
     return texts[r.reason]();
   };
-  const moved = new Map(rereadings.flatMap((r) => (r.automatic && r.target !== null ? [[r.discId, { ...r, target: r.target }] as const] : [])));
+  const reread: CatalogueRereading[] = rereadings.map((r) => ({ ...r, reasonText: reasonText(r) }));
+  const moved = new Map(reread.flatMap((r) => (r.automatic && r.target !== null ? [[r.discId, { ...r, target: r.target }] as const] : [])));
   for (const f of filedDiscs) {
     const r = moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
-    if (r && shown !== null && typeof shown !== 'string') put(shown, { e: f.e, disc: f.disc, reread: reasonText(r) }, false);
+    if (r && shown !== null && typeof shown !== 'string') put(shown, { e: f.e, disc: f.disc, reread: r.reasonText }, false);
     else put(f.target, { e: f.e, disc: f.disc }, f.extras);
   }
 
@@ -945,7 +955,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       return artById.get(id) ?? (file !== undefined ? { file } : null);
     },
     provisional: [...new Set([...seriesOf.values()].filter((x) => x.provisional && builds.has(x.id)).map((x) => x.id))],
-    rereadings,
+    rereadings: reread,
   };
 }
 

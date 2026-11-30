@@ -27,7 +27,6 @@ import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/
 import type { DisplayTitle, SplitSignals } from '@seikou/titles/series-split';
 import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin } from '@seikou/titles/series-join';
 import type { JoinedTitle } from '@seikou/titles/series-join';
-import type { Rereading } from '@seikou/titles/rereading';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
 import type { DiscEvidence } from './evidence';
@@ -94,6 +93,51 @@ function betweenEntries(roots: Iterable<Entry>, get: (id: string) => Entry | und
       }
       frontier = next;
     }
+  }
+  return { held, missing };
+}
+/**
+ * The entries after a series' last season, for a series an owner filed a disc under a season number none of its
+ * members has: from each of `lasts` (a series' last TV member), its SEQUEL relations through at most
+ * `MAX_BETWEEN_HOPS` non-TV entries, and the first TV entry they reach. When they reach more than one TV entry, which no
+ * join links, nothing further is asked for. `held` and `missing` as `betweenEntries` answers them.
+ */
+function forwardEntries(lasts: Iterable<Entry>, get: (id: string) => Entry | undefined): { held: Set<string>; missing: Set<string> } {
+  const held = new Set<string>();
+  const missing = new Set<string>();
+  for (const last of lasts) {
+    const seen = new Set<string>([last.id]);
+    const mine = { held: new Set<string>(), missing: new Set<string>() };
+    const tv = new Set<string>();
+    let frontier: Entry[] = [last];
+    // one more read than there are hops: the last non-TV entry's relations name the TV entry after it
+    for (let hop = 1; hop <= MAX_BETWEEN_HOPS + 1 && frontier.length > 0; hop++) {
+      const next: Entry[] = [];
+      for (const cur of frontier) {
+        for (const r of cur.relations) {
+          if (r.type !== 'SEQUEL' || seen.has(r.id)) continue;
+          if (TV_FORMATS.has(r.format ?? '')) {
+            // the last member's own TV sequel is on its chain, not after it
+            if (cur !== last) tv.add(r.id);
+            continue;
+          }
+          if (hop > MAX_BETWEEN_HOPS) continue;
+          seen.add(r.id);
+          const en = get(r.id);
+          if (!en) mine.missing.add(r.id);
+          else if (isAnilistTv(en)) tv.add(r.id);
+          else {
+            mine.held.add(r.id);
+            next.push(en);
+          }
+        }
+      }
+      frontier = next;
+    }
+    for (const id of mine.held) held.add(id);
+    if (tv.size > 1) continue;
+    for (const id of mine.missing) missing.add(id);
+    for (const id of tv) (get(id) ? held : missing).add(id);
   }
   return { held, missing };
 }
@@ -712,13 +756,14 @@ export class TitleService {
   }
 
   /**
-   * The held films and specials between seasons (`betweenEntries` from the held roots), by AniList number, for the
-   * Encodes catalogue to see the joins across them; none of them is on a TV chain.
+   * The held entries between seasons (`heldBetween`: the films and specials before a series root, and those after a
+   * plain season's series with the season they reach), by AniList number, for the Encodes catalogue to see the joins
+   * across them.
    */
   betweenEntriesHeld(): ReadonlyMap<number, Entry> {
     const held = this.heldAnilistEntries();
     const out = new Map<number, Entry>();
-    for (const id of betweenEntries(held.values(), (n) => held.get(n)).held) out.set(Number(id.slice('anilist:'.length)), held.get(id)!);
+    for (const id of this.heldBetween(held)) out.set(Number(id.slice('anilist:'.length)), held.get(id)!);
     return out;
   }
 
@@ -730,14 +775,67 @@ export class TitleService {
   private catalogueEntries(): Map<string, Entry> {
     const out = this.filedEntries();
     const held = this.heldAnilistEntries();
-    for (const id of betweenEntries(held.values(), (n) => held.get(n)).held) if (!out.has(id)) out.set(id, held.get(id)!);
-    if (this.joins.size > 0) {
-      const seriesOf = anilistSeries(held);
-      for (const key of this.joins) {
-        for (const end of key.split('~>')) for (const m of seriesOf.get(end)?.members ?? []) if (!out.has(m.id)) out.set(m.id, m);
-      }
+    for (const id of this.heldBetween(held)) if (!out.has(id)) out.set(id, held.get(id)!);
+    for (const m of this.joinPartners(held, () => true)) if (!out.has(m.id)) out.set(m.id, m);
+    return out;
+  }
+
+  /**
+   * The held members of the AniList series at both ends of each joined link (`joinLinksNow`) one of whose ends `touches`
+   * names a member of: what a catalogue built over some entries adds so it joins as every view does.
+   */
+  private joinPartners(held: ReadonlyMap<string, Entry>, touches: (id: string) => boolean): Entry[] {
+    if (this.joins.size === 0) return [];
+    const seriesOf = anilistSeries(held);
+    const out = new Map<string, Entry>();
+    for (const key of this.joins) {
+      const ends = key.split('~>').map((end) => seriesOf.get(end)?.members ?? []);
+      if (!ends.some((members) => members.some((m) => touches(m.id)))) continue;
+      for (const members of ends) for (const m of members) out.set(m.id, m);
+    }
+    return [...out.values()];
+  }
+
+  /**
+   * The held members of both series of each joined link (`joinLinksNow`) with a member in `entries` (by AniList number),
+   * by AniList number: what the Encodes catalogue adds, as the disc catalogue adds them, so a show encoded on one side
+   * of a join is the joined title there too.
+   */
+  joinPartnersHeld(entries: ReadonlyMap<number, Entry>): ReadonlyMap<number, Entry> {
+    const out = new Map<number, Entry>();
+    for (const m of this.joinPartners(this.heldAnilistEntries(), (id) => entries.has(Number(id.slice('anilist:'.length))))) {
+      out.set(Number(m.id.slice('anilist:'.length)), m);
     }
     return out;
+  }
+
+  /**
+   * The last TV member of each held AniList series the owner filed a disc under by a season number none of its members
+   * has (a plain season), where `forwardEntries` starts.
+   */
+  private plainLasts(held: ReadonlyMap<string, Entry>): Entry[] {
+    const seriesOf = anilistSeries(held);
+    const out = new Map<string, Entry>();
+    for (const c of this.opts.owner.snapshot().choices.values()) {
+      if (c.kind !== 'title' || c.season === null) continue;
+      const series = seriesOf.get(c.titleId);
+      if (!series || out.has(series.id) || [...series.number.values()].includes(c.season)) continue;
+      const last = series.members.at(-1);
+      if (last) out.set(series.id, last);
+    }
+    return [...out.values()];
+  }
+
+  /** The held entries between seasons: before a series root (`betweenEntries`) and after a plain season's series (`forwardEntries`). */
+  private heldBetween(held: ReadonlyMap<string, Entry>): Set<string> {
+    const get = (n: string): Entry | undefined => held.get(n);
+    return new Set([...betweenEntries(held.values(), get).held, ...forwardEntries(this.plainLasts(held), get).held]);
+  }
+
+  /** The entries between seasons named and not held, as `heldBetween` reads them. */
+  private missingBetween(held: ReadonlyMap<string, Entry>): Set<string> {
+    const get = (n: string): Entry | undefined => held.get(n);
+    return new Set([...betweenEntries(held.values(), get).missing, ...forwardEntries(this.plainLasts(held), get).missing]);
   }
 
   /** Every AniList entry held, by id: the filed entries and the encodes' chain entries. */
@@ -897,9 +995,6 @@ export class TitleService {
         titleName: names?.display ?? names?.english ?? names?.romaji ?? names?.native ?? nameOf(p.seriesId), label: null,
       };
     };
-    const text = (r: Rereading): string =>
-      r.reason === 'plain-season' ? `Filed as Season ${r.filed.place} of ${nameOf(r.filed.seriesId)}`
-        : r.reason === 'parts-changed' ? `Filed as Season ${r.filed.place} before seasons had parts` : 'Box spans both parts';
     const { choices } = this.opts.owner.snapshot();
     // the disc number the owner gave, which "Move it" keeps
     const discOf = (discId: string): number | null => {
@@ -908,7 +1003,7 @@ export class TitleService {
     };
     const items = catalogue.rereadings.map((r): RereadingItem => ({
       discId: r.discId, folder: folders.get(r.discId) ?? r.discId, filed: place(r.filed), disc: discOf(r.discId), target: r.target === null ? null : place(r.target),
-      reason: r.reason, reasonText: text(r), automatic: r.automatic,
+      reason: r.reason, reasonText: r.reasonText, automatic: r.automatic,
     }));
     return { automatic: items.filter((i) => i.automatic), suggested: items.filter((i) => !i.automatic) };
   }
@@ -1013,6 +1108,9 @@ export class TitleService {
       const alive = new Map<string, Entry>(this.filedEntries());
       for (const [id, en] of this.encodeEntries) if (en.source === 'anilist' && (!TV_FORMATS.has(en.format ?? '') || chains.has(id))) alive.set(id, en);
       const between = betweenEntries([...alive.values()], (id) => alive.get(id)).held;
+      // and those after a plain season's series, read over everything held so a next season held for it counts
+      const all = this.heldAnilistEntries();
+      for (const id of forwardEntries(this.plainLasts(alive), (n) => all.get(n)).held) between.add(id);
       this.pruneEncodeEntries((id) => sourceOf(id) !== 'anilist' || chains.has(id) || between.has(id));
     }
     this.fetchMissing(missing);
@@ -1109,10 +1207,12 @@ export class TitleService {
   }
 
   /**
-   * Holds the non-TV entries between seasons: those within `MAX_BETWEEN_HOPS` PREQUEL hops of a raw series root, over
-   * every AniList entry held (the filed ones and the encodes'). One the matcher's cache already has is kept at once;
-   * the rest are fetched in the background through the same paced list, at the last place so no chain is followed
-   * from them (the chain limit stays per raw series). Call after the held entries changed.
+   * Holds the entries between seasons, over every AniList entry held (the filed ones and the encodes'): the non-TV
+   * entries within `MAX_BETWEEN_HOPS` PREQUEL hops of a raw series root, and, after a series the owner filed a plain
+   * season of, the non-TV entries within as many SEQUEL hops of its last season and the TV entry they reach
+   * (`forwardEntries`). One the matcher's cache already has is kept at once; the rest are fetched in the background
+   * through the same paced list, at the last place so no chain is followed from them (the chain limit stays per raw
+   * series). Call after the held entries or the owner's choices changed.
    */
   private fetchBetween(): void {
     if (this.closed) return;
@@ -1121,12 +1221,20 @@ export class TitleService {
     if (!this.encodeFetching && this.encodeEntriesDirty) this.saveEncodeEntries();
   }
 
+  /**
+   * Holds the entries between seasons that what is held now names (`fetchBetween`), in the background: after an owner
+   * choice, so a plain season filed past a series' last season fetches the film and the next season it may join.
+   */
+  fetchBetweenNow(): void {
+    this.fetchBetween();
+  }
+
   /** Moves in-between entries the matcher's cache holds into the held ones, and answers the ones nothing holds (place and all). */
   private settleBetween(): Map<string, number> {
     for (let moved = true; moved;) {
       moved = false;
       const held = this.heldAnilistEntries();
-      for (const id of betweenEntries(held.values(), (n) => held.get(n)).missing) {
+      for (const id of this.missingBetween(held)) {
         const cached = this.cache.get(`anilist-entry:${id}`)?.value[0];
         if (!cached) continue;
         this.encodeEntries.set(id, cached);
@@ -1134,8 +1242,7 @@ export class TitleService {
         moved = true;
       }
     }
-    const held = this.heldAnilistEntries();
-    return new Map([...betweenEntries(held.values(), (n) => held.get(n)).missing].map((id) => [id, MAX_CHAIN_ENTRIES]));
+    return new Map([...this.missingBetween(this.heldAnilistEntries())].map((id) => [id, MAX_CHAIN_ENTRIES]));
   }
 
   /** Runs the background fetch over the wanted ids unless one runs; it asks again for in-between entries as entries arrive. */

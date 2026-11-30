@@ -1533,6 +1533,116 @@ describe('TitleService series joins', () => {
     expect(s.seriesJoins().suggested).toEqual([expect.objectContaining({ key: KEY, joined: true })]);
   });
 
+  const enc = (n: number) => ({ id: `${n}-1`, path: '/x', title: { source: 'anilist', anilistId: n } as EncodeTitle, titleName: null, anilistId: n, episode: 1, episodeTitle: null, durationMs: 1000 });
+  /** Where a disc is shown in the catalogue: title, season, disc number and re-reading text. */
+  const shownAt = (s: TitleService, discId: string) => s.catalogue().titles.flatMap((t) => (s.catalogue().detail(t.id)?.seasons ?? []).flatMap((x) => x.discs
+    .filter((d) => d.copies.some((c) => c.discId === discId)).map((d) => [t.id, x.id, d.rereadReason])));
+
+  it('the Encodes library joins when only the later series is encoded', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [D1], anilist: fake({}, WILLOW), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(820);
+    owner.setChoice(D1.discId, null, { kind: 'title', titleId: 'anilist:820', season: 1, disc: null });
+    s.rebuild();
+    // only Willow Gate Season 2 is encoded
+    s.entriesFor([822]);
+    await s.encodeEntriesIdle();
+    expect([...s.joinLinksNow()]).toEqual([KEY]);
+    expect(s.catalogue().aliasOf('anilist:822')).toBe('anilist:820');
+    const shows = encodeCatalogueOf({ list: () => [enc(822)] } as unknown as EncodeIndex, { service: s, owner });
+    // the same title the disc library shows, with the encoded season as its Season 2
+    expect(shows.shows.map((x) => [x.id, x.name])).toEqual([['820', 'Willow Gate']]);
+    expect(shows.show('820')!.seasons.map((x) => [x.anilistId, x.number, x.label])).toEqual([[822, 1, { season: 2, part: null }]]);
+  });
+
+  it('a hand-filed plain season fetches the film and the next season, and is shown there once joined', async () => {
+    const owner = new OwnerStore(dir);
+    const anilist = fake({}, WILLOW);
+    const s = service({ evidence: () => [D1, D2], anilist, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(820);
+    owner.setChoice(D1.discId, null, { kind: 'title', titleId: 'anilist:820', season: 1, disc: null });
+    // Season 2 of Willow Gate: a place no member of its AniList series has
+    owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:820', season: 2, disc: null });
+    s.rebuild();
+    expect(anilist.calls).not.toContain('entry:anilist:822');
+    s.fetchBetweenNow();
+    await s.encodeEntriesIdle();
+    expect(anilist.calls).toEqual(expect.arrayContaining(['entry:anilist:821', 'entry:anilist:822']));
+    expect([...s.joinLinksNow()]).toEqual([KEY]);
+    expect(s.seriesJoins().suggested).toEqual([expect.objectContaining({ key: KEY, joined: true })]);
+    expect(shownAt(s, D2.discId)).toEqual([['anilist:820', 'anilist:822#season', 'Filed as Season 2 of Willow Gate']]);
+    // the list and the disc's mark name it the same way
+    const item = s.rereadings().automatic.find((r) => r.discId === D2.discId)!;
+    expect(item.reasonText).toBe(shownAt(s, D2.discId)[0]![2]);
+  });
+
+  it('the walk after a plain season stops after three entries, and at a fork', async () => {
+    const special = (n: number, prev: string, next: string, nextFormat: string) => entry(`anilist:${n}`, { english: `Rowan Hollow Special ${n}` }, {
+      format: 'SPECIAL', relations: [rel('PREQUEL', prev, n === 851 ? 'TV' : 'SPECIAL', 20170101), rel('SEQUEL', next, nextFormat, 20180101)],
+    });
+    const ROWAN = [
+      entry('anilist:850', { english: 'Rowan Hollow' }, { year: 2016, relations: [rel('SEQUEL', 'anilist:851', 'SPECIAL', 20170101)] }),
+      special(851, 'anilist:850', 'anilist:852', 'SPECIAL'), special(852, 'anilist:851', 'anilist:853', 'SPECIAL'),
+      special(853, 'anilist:852', 'anilist:854', 'SPECIAL'), special(854, 'anilist:853', 'anilist:855', 'TV'),
+      entry('anilist:855', { english: 'Rowan Hollow Season 2' }, { year: 2020, relations: [rel('PREQUEL', 'anilist:854', 'SPECIAL', 20180101)] }),
+    ];
+    const FORK = [
+      entry('anilist:860', { english: 'Ash Meadow' }, { year: 2016, relations: [rel('SEQUEL', 'anilist:861', 'MOVIE', 20170101)] }),
+      entry('anilist:861', { english: 'Ash Meadow: The Movie' }, {
+        format: 'MOVIE', relations: [rel('PREQUEL', 'anilist:860', 'TV', 20160101), rel('SEQUEL', 'anilist:862', 'TV', 20180101), rel('SEQUEL', 'anilist:863', 'TV', 20180101)],
+      }),
+      entry('anilist:862', { english: 'Ash Meadow Season 2' }, { relations: [rel('PREQUEL', 'anilist:861', 'MOVIE', 20170101)] }),
+      entry('anilist:863', { english: 'Ash Meadow Side' }, { relations: [rel('PREQUEL', 'anilist:861', 'MOVIE', 20170101)] }),
+    ];
+    const owner = new OwnerStore(dir);
+    const anilist = fake({}, [...ROWAN, ...FORK]);
+    const s = service({ evidence: () => [D1, D2], anilist, owner });
+    await s.anilistPlace(850);
+    await s.anilistPlace(860);
+    owner.setChoice(D1.discId, null, { kind: 'title', titleId: 'anilist:850', season: 2, disc: null });
+    owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:860', season: 2, disc: null });
+    s.rebuild();
+    s.fetchBetweenNow();
+    await s.encodeEntriesIdle();
+    const fetched = anilist.calls.filter((c) => /^entry:anilist:8(5[1-5]|6[1-3])$/.test(c)).sort();
+    expect(fetched).toEqual(['entry:anilist:851', 'entry:anilist:852', 'entry:anilist:853', 'entry:anilist:861']);
+  });
+
+  it('a film between two seasons whose link does not join changes nothing', async () => {
+    // Copper Bell, its film, then Night Orchard: names unrelated, so the two stay apart and the film is no one's
+    const COPPER = [
+      entry('anilist:870', { english: 'Copper Bell' }, { year: 2016, episodes: 12, relations: [rel('SEQUEL', 'anilist:871', 'MOVIE', 20180301)] }),
+      entry('anilist:871', { english: 'Copper Bell: The Movie' }, {
+        format: 'MOVIE', kind: 'movie', year: 2018, relations: [rel('PREQUEL', 'anilist:870', 'TV', 20160401), rel('SEQUEL', 'anilist:872', 'TV', 20200401)],
+      }),
+      entry('anilist:872', { english: 'Night Orchard' }, { year: 2020, episodes: 12, relations: [rel('PREQUEL', 'anilist:871', 'MOVIE', 20180301)] }),
+    ];
+    const rows2: Record<string, TmdbSeason> = { 'anilist:870': { tv: 8700, season: 1 }, 'anilist:872': { tv: 8700, season: 2 } };
+    const owner = new OwnerStore(dir);
+    const C1 = ev('media1/Anime/Copper Bell/[BDMV] Copper Bell Vol.1', { eng: 'Copper Bell' });
+    const C2 = ev('media1/Anime/Night Orchard/[BDMV] Night Orchard Vol.1', { eng: 'Night Orchard' });
+    const s = service({ evidence: () => [C1, C2], anilist: fake({}, COPPER), owner, tmdbSeasons: () => ({ get: (id) => rows2[id] ?? null }) });
+    await s.anilistPlace(870);
+    await s.anilistPlace(872);
+    owner.setChoice(C1.discId, null, { kind: 'title', titleId: 'anilist:870', season: 1, disc: null });
+    owner.setChoice(C2.discId, null, { kind: 'title', titleId: 'anilist:872', season: 1, disc: null });
+    s.rebuild();
+    await s.encodeEntriesIdle();
+    expect(s.joinLinksNow().size).toBe(0);
+    expect(s.seriesJoins()).toEqual({ suggested: [], decided: [] });
+    expect(s.catalogue().titles.map((t) => [t.id, t.kind, t.names.english, t.discs])).toEqual([
+      ['anilist:870', 'series', 'Copper Bell', 1], ['anilist:872', 'series', 'Night Orchard', 1],
+    ]);
+    for (const [id, season] of [['anilist:870', 'anilist:870#season'], ['anilist:872', 'anilist:872#season']] as const) {
+      const d = s.catalogue().detail(id)!;
+      expect(d.seasons.map((x) => [x.id, x.number, x.seasonNumber, x.seriesId])).toEqual([[season, 1, 1, id]]);
+      expect(d.related).toEqual([]);
+      expect(d.joinedWith).toBeNull();
+    }
+    expect(s.catalogue().detail('anilist:871')).toBeNull();
+    expect(s.catalogue().aliasOf('anilist:872')).toBeNull();
+  });
+
   it('owner separate keeps the two shows, and undoing it joins them again', async () => {
     const owner = new OwnerStore(dir);
     const s = await joined(owner);

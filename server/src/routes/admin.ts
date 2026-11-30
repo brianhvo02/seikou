@@ -491,7 +491,8 @@ function parsedNumber(e: DiscEvidence): number | null {
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 
 /**
- * After an owner change: the catalogue is built again at once; a choice naming an entry that isn't loaded
+ * After an owner change: the catalogue is built again at once; a title choice with a season also holds the entries
+ * between seasons it names (`fetchBetweenNow`); a choice naming an entry that isn't loaded
  * (its disc stays Unsorted as `no-title`) also starts a run in the background to load it, and so does filing a disc as
  * Music, so its release is looked up and its folder cover found.
  */
@@ -504,6 +505,8 @@ function rebuildAfter(titles: TitleLibrary, library: Library, discId?: string, c
     return;
   }
   if (discId === undefined || choice === undefined || (choice.kind !== 'title' && choice.kind !== 'extras') || choice.titleId.startsWith('own:')) return;
+  // a plain season past the series' last one fetches the film and the season it may join
+  if (choice.kind === 'title' && choice.season !== null) titles.service.fetchBetweenNow();
   if (titles.service.catalogue().unsorted.some((u) => u.discId === discId && u.reason === 'no-title')) {
     titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
   }

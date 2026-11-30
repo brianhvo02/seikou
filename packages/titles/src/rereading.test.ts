@@ -100,7 +100,7 @@ describe('re-reading discs', () => {
     const disc = ev('media5/Willow/S2 Disc 1', episodes(3));
     const cat = build({ entries: [WA, WM, WB], evidence: [disc], owner: owner({ [disc.discId]: title(B, 2, 1) }), tmdb: willowIndex, joins: [JOIN] });
     expect(cat.rereadings).toEqual([
-      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', automatic: true },
+      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true },
     ]);
     expect(where(cat, disc.discId)).toEqual([[A, `${B}#season`, 1, 'Filed as Season 2 of Willow Gate Season 2']]);
     // not joined, the plain season stays
@@ -113,7 +113,7 @@ describe('re-reading discs', () => {
     const disc = ev('media5/Willow/S2 Box', episodes(3));
     const cat = build({ entries: [WA, WM, WB_MORE, WB3], evidence: [disc], owner: owner({ [disc.discId]: title(B, 2, 1) }), tmdb: willowIndex, joins: [JOIN] });
     expect(cat.rereadings).toEqual([
-      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', automatic: false },
+      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: false },
     ]);
     expect(where(cat, disc.discId)).toEqual([[A, `${B3}#season`, 1, null]]);
     // episodes that fit the stored season: nothing to suggest
@@ -125,7 +125,7 @@ describe('re-reading discs', () => {
     const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
     const cat = build({ entries: kiln(), evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', automatic: true })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: true })));
     expect(discs.map((d) => where(cat, d.discId))).toEqual(discs.map((_, i) => [[R1, `${R3}#season`, i + 1, 'Filed as Season 2 before seasons had parts']]));
   });
 
@@ -133,7 +133,7 @@ describe('re-reading discs', () => {
     const discs = [1, 2].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, n === 1 ? episodes(2) : UNSURE));
     const cat = build({ entries: kiln(), evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
     expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
@@ -142,7 +142,7 @@ describe('re-reading discs', () => {
     const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: null } : en));
     const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
     expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
@@ -157,14 +157,14 @@ describe('re-reading discs', () => {
     const unsure = [1, 2].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, UNSURE));
     const a = build({ entries: cours, evidence: unsure, owner: owner(Object.fromEntries(unsure.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: coursIndex });
     expect(a.rereadings).toEqual(unsure.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
     expect(where(a, unsure[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
     // a sum that fits both place 2 and the real Season 2
     const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
     const both = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
     const b = build({ entries: both, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(b.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
     expect(where(b, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
@@ -174,7 +174,7 @@ describe('re-reading discs', () => {
     const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
     const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 1, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.slice(3).map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 1 }, target: { seriesId: R1, place: 2 }, reason: 'box-spans-parts', automatic: true })));
+      { discId: d.discId, filed: { seriesId: R1, place: 1 }, target: { seriesId: R1, place: 2 }, reason: 'box-spans-parts', reasonText: 'Box spans both parts', automatic: true })));
     expect(discs.map((d) => where(cat, d.discId))).toEqual(discs.map((_, i) =>
       [i < 3 ? [R1, `${R1}#season`, i + 1, null] : [R1, `${R2}#season`, i + 1, 'Box spans both parts']]));
   });

@@ -947,7 +947,7 @@ describe('admin series joins', () => {
       const real = service.catalogue();
       vi.spyOn(service, 'catalogue').mockReturnValue({
         ...real, aliasOf: real.aliasOf, detail: real.detail, art: real.art,
-        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:822', place: 2 }, target: null, reason: 'parts-changed', automatic: false }],
+        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:822', place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false }],
       });
       expect(await (await call('GET', '/admin/rereadings', t)).json()).toEqual({
         automatic: [],
@@ -963,7 +963,7 @@ describe('admin series joins', () => {
       const real = service.catalogue();
       vi.spyOn(service, 'catalogue').mockReturnValue({
         ...real, aliasOf: real.aliasOf, detail: real.detail, art: real.art,
-        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:821', place: 3 }, target: null, reason: 'plain-season', automatic: false }],
+        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:821', place: 3 }, target: null, reason: 'plain-season', reasonText: 'Filed as Season 3 of Willow Gate: The Movie', automatic: false }],
       });
       const body = (await (await call('GET', '/admin/rereadings', t)).json()) as { suggested: { filed: unknown }[] };
       expect(body.suggested.map((x) => x.filed)).toEqual([{ seriesId: 'anilist:821', place: 3, titleId: null, titleName: 'Willow Gate: The Movie', label: null }]);

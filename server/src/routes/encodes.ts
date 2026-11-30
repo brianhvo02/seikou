@@ -188,6 +188,8 @@ export function encodeCatalogueOf(encodes: EncodeIndex, titles: TitleLibrary | u
   const entries = new Map(titles ? titles.service.entriesFor(anilistIds) : []);
   // the films and specials between seasons, so a show joined across one is seen as the disc library sees it
   if (titles) for (const [n, en] of titles.service.betweenEntriesHeld()) if (!entries.has(n)) entries.set(n, en);
+  // and both series of a join one of whose sides is encoded, so the show is the joined title even when one side has none
+  if (titles) for (const [n, en] of titles.service.joinPartnersHeld(entries)) if (!entries.has(n)) entries.set(n, en);
   const others = [...new Map(list.filter((e) => e.title.source !== 'anilist').map((e) => [titlePart(e.title), e.title])).values()];
   const names = titles ? titles.service.encodeNames(others) : undefined;
   // AniList season rows carry the label the disc library shows (Season 3 · Part 2); their number stays the chain place.
