@@ -9,7 +9,7 @@ import type { NasClient } from './nas-client';
 import { episodeProgress } from './resume-model';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
-import { languageTag, ownerListing, subtitleTarget, tagsByEpisode } from './subtitle-model';
+import { languageTag, ownerListing, seasonSubtitleTarget, tagsByEpisode } from './subtitle-model';
 import type { PreflightDisc } from './Preflight';
 import { copiesLabel, discHeading, episodeMeta } from './title-model';
 import { nameLang } from '../name-lang';
@@ -34,7 +34,8 @@ interface DiscListProps {
 
 /**
  * Disc cards: the disc and its episodes, how many copies, then one line per copy (drive and folder) that opens it, and
- * for owners a way to file that copy differently.
+ * for owners a way to file that copy differently and, on a disc shown elsewhere than it was filed, a "Re-filed" mark
+ * with the reason.
  */
 export function DiscList({ season, discs, onOpen, owner }: DiscListProps): ReactElement {
   return (
@@ -47,6 +48,12 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
               <span className="title-row-name">{discHeading(season, d)}</span>
               {copies && <span className="title-muted">{copies}</span>}
             </div>
+            {owner && d.rereadReason && (
+              // shown elsewhere than the owner filed it: the mark says why, for owners only
+              <p className="disc-refiled" data-testid="disc-refiled">
+                <span className="tag">Re-filed</span> <span className="title-muted">{d.rereadReason}</span>
+              </p>
+            )}
             {d.copies.map((c) => {
               const copy = (
                 <button key={c.discId} type="button" className="disc-copy" data-testid="disc-copy" onClick={() => onOpen(preflightDisc(c))}>
@@ -114,8 +121,6 @@ interface SeasonScreenProps {
   /** For this person's progress through the title's episodes, and the languages stored for them. */
   readonly nas: Pick<NasClient, 'titleProgress' | 'subtitlesForTitle'>;
   readonly titleId: string;
-  /** The raw series id (`TitleDetail.seriesId`), which subtitle attachments name. */
-  readonly seriesId: string;
   readonly seriesName: string;
   /** 'Season 2', 'Extras', … */
   readonly heading: string;
@@ -134,7 +139,7 @@ type Tab = 'episodes' | 'discs';
 const TABS: readonly Tab[] = ['episodes', 'discs'];
 
 /** A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known. */
-export function SeasonScreen({ nas, titleId, seriesId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner }: SeasonScreenProps): ReactElement {
+export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner }: SeasonScreenProps): ReactElement {
   const episodes = season.episodes;
   /** Places by disc id and playlist id; null until known (or when the NAS has none to give). */
   const [progress, setProgress] = useState<Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null>(null);
@@ -152,7 +157,8 @@ export function SeasonScreen({ nas, titleId, seriesId, seriesName, heading, seas
   // Stored subtitles: language tags on the episodes for everyone; the upload sheet and the list for owners.
   const { subs, error: subsError, reload } = useStoredSubtitles(nas, titleId, episodes !== null || owner !== undefined);
   const tags = useMemo(() => tagsByEpisode((subs ?? []).filter((s) => s.attached !== false), season.id), [subs, season.id]);
-  const target = useMemo(() => subtitleTarget(titleId, seriesId, [season], { episodes: true }), [titleId, seriesId, season]);
+  // attachments name the season's own raw series, which in a joined title may not be the title's
+  const target = useMemo(() => seasonSubtitleTarget(titleId, season), [titleId, season]);
   const manifestOf = useManifests(owner?.nas ?? null);
   const discKeys = useDiscKeys(manifestOf, target, owner !== undefined && (subs ?? []).some((s) => s.attachment.kind === 'chapter'));
   const listing = useMemo(() => (subs ? ownerListing(subs, { id: season.id, discKeys: new Set(discKeys.keys.keys()) }, new Set(seasonIds)) : null), [subs, season.id, discKeys, seasonIds]);

@@ -47,7 +47,7 @@ function fakeNas(over: Partial<Record<string, unknown>> = {}): NasClient {
 const show = (nas: NasClient, owner: boolean): void => {
   render(
     <SeasonScreen
-      nas={nas} titleId="t1" seriesId="t1" seriesName="Starfall Wanderer" heading="Season 1" season={SEASON} seasonIds={['s1']}
+      nas={nas} titleId="t1" seriesName="Starfall Wanderer" heading="Season 1" season={SEASON} seasonIds={['s1']}
       onBack={() => {}} onOpen={() => {}} owner={owner ? { nas, tmdb: false, onChanged: () => {} } : undefined}
     />,
   );
@@ -57,7 +57,7 @@ describe('a part of a season', () => {
   it('title shows Season N · Part M', async () => {
     const nas = fakeNas();
     const part = { ...SEASON, seasonNumber: 2, part: 1 };
-    render(<SeasonScreen nas={nas} titleId="t1" seriesId="t1" seriesName="Ember Blade" heading={seasonLabel(part)} season={part} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
+    render(<SeasonScreen nas={nas} titleId="t1" seriesName="Ember Blade" heading={seasonLabel(part)} season={part} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
     const screenEl = await screen.findByTestId('season-screen');
     expect(within(screenEl).getByRole('heading', { level: 2 }).textContent).toContain('Season 2 · Part 1');
   });
@@ -118,7 +118,7 @@ describe('fansubs on the season screen', () => {
     const opened: string[] = [];
     const nas = fakeNas({ fansubTitle: vi.fn(async () => RAN), subtitlesForTitle: vi.fn(async () => [track('a', 'Full', 1, { kind: 'offset', offsetMs: 0, confidence: 1 })]) });
     render(
-      <SeasonScreen nas={nas} titleId="t1" seriesId="t1" seriesName="S" heading="Season 1" season={SEASON} seasonIds={['s1']} onBack={() => {}} onOpen={(d) => opened.push(d.name)} owner={{ nas, tmdb: false, onChanged: () => {} }} />,
+      <SeasonScreen nas={nas} titleId="t1" seriesName="S" heading="Season 1" season={SEASON} seasonIds={['s1']} onBack={() => {}} onOpen={(d) => opened.push(d.name)} owner={{ nas, tmdb: false, onChanged: () => {} }} />,
     );
     const open = (await screen.findAllByTestId('fansub-open'))[0]!;
     expect(open.getAttribute('aria-label')).toBe('Fansubs for episode 1');
@@ -136,5 +136,32 @@ describe('fansubs on the season screen', () => {
     fireEvent.click(await screen.findByTestId('fansub-run'));
     await waitFor(() => expect(nas.runFansubs).toHaveBeenCalledTimes(1));
     expect(screen.queryByText('Bring back the tracks you deleted?')).toBeNull();
+  });
+});
+
+describe('re-filed discs', () => {
+  const copy = { discId: 'd1', root: 'Anime', folder: 'Willow Gate S2 Disc 1', displayName: null };
+  const reread = { ...SEASON, discs: [{ number: 1, label: 'Disc 1', copies: [copy], rereadReason: 'Filed as Season 2 of Willow Gate Season 2' }] };
+  const render1 = (owner: boolean): void => {
+    const nas = fakeNas();
+    render(
+      <SeasonScreen nas={nas} titleId="t1" seriesName="Willow Gate" heading="Season 2" season={reread} seasonIds={['s1']}
+        onBack={() => {}} onOpen={() => {}} owner={owner ? { nas, tmdb: false, onChanged: () => {} } : undefined} />,
+    );
+  };
+
+  it('a re-read disc shows Re-filed with its reason to owners', async () => {
+    render1(true);
+    fireEvent.click(await screen.findByRole('tab', { name: /Discs/ }));
+    const mark = await screen.findByTestId('disc-refiled');
+    expect(mark.textContent).toContain('Re-filed');
+    expect(mark.textContent).toContain('Filed as Season 2 of Willow Gate Season 2');
+  });
+
+  it('shows a viewer no mark', async () => {
+    render1(false);
+    fireEvent.click(await screen.findByRole('tab', { name: /Discs/ }));
+    await screen.findAllByTestId('disc-card');
+    expect(screen.queryByTestId('disc-refiled')).toBeNull();
   });
 });

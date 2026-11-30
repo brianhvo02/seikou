@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { SeasonLinkItem, SeriesLinkItem } from '@seikou/nas/nas-api';
+import type { OwnerChoice, RereadingItem, RereadingPlace, SeasonLinkItem, SeriesJoinItem, SeriesLinkItem } from '@seikou/nas/nas-api';
 
 /** One link as the owner reads it: the prequel's name, an arrow, the entry's name. */
 export function linkTitle(item: SeasonLinkItem): string {
@@ -50,4 +50,50 @@ export function seriesStateText(item: SeriesLinkItem): string {
 /** The message for a spin-off setting that couldn't be saved. */
 export function seriesLinkError(err: unknown): string {
   return `Couldn't save the spin-off setting: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/** A join link as the owner reads it: the two titles the series show as on their own, `<A title> + <B title>`. */
+export function joinTitle(item: SeriesJoinItem): string {
+  return `${item.earlier.titleName} + ${item.later.titleName}`;
+}
+
+/** What stands between the two and the signals that say they are one show, joined with ` · `. */
+export function joinSignalsText(item: SeriesJoinItem): string {
+  const parts: string[] = [];
+  if (item.via.length > 0) parts.push(`Through ${item.via.join(', ')}`);
+  if (item.namesRelated === true) parts.push('Names related');
+  if (item.tmdbSame === true) parts.push('TMDB: same show');
+  else if (item.tmdbSame === false) parts.push('TMDB: different shows');
+  if (item.datesInOrder === true) parts.push('Aired in order');
+  else if (item.datesInOrder === false) parts.push('The later one aired first');
+  return parts.join(' · ');
+}
+
+/** Whether a suggested join is one title in the library now, in the owner's words. */
+export function joinStateText(item: SeriesJoinItem): string {
+  return item.joined ? 'Joined now' : 'Kept as two shows';
+}
+
+/** The message for a joined shows setting that couldn't be saved. */
+export function seriesJoinError(err: unknown): string {
+  return `Couldn't save the joined shows setting: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/** A re-reading's place as the owner reads it: the title, then the season and part it shows as, else the bare number. */
+export function rereadPlaceText(place: RereadingPlace): string {
+  const season = place.label === null ? `Season ${place.place}` : `Season ${place.label.season}${place.label.part !== null ? ` · Part ${place.label.part}` : ''}`;
+  return `${place.titleName} · ${season}`;
+}
+
+/**
+ * The owner choice "Move it" saves for a suggestion: the target's raw series and raw place, never a joined number, with
+ * no disc number (the matcher's); null when the suggestion has no one place to move to.
+ */
+export function moveChoice(item: RereadingItem): OwnerChoice | null {
+  return item.target === null ? null : { kind: 'title', titleId: item.target.seriesId, season: item.target.place, disc: null };
+}
+
+/** The message for a re-filed disc whose setting couldn't be saved. */
+export function rereadError(err: unknown): string {
+  return `Couldn't save the re-filed disc: ${err instanceof Error ? err.message : String(err)}`;
 }

@@ -11,13 +11,18 @@ interface SeasonLinkMenuProps {
   readonly joinsSeason: number | null;
   /** The entry's one TV prequel inside the title (`TitleDetail` season `prequelId`), which makes "Split off as its own title" possible. */
   readonly prequelId?: string | null;
+  /** On the first row of the later series of a joined title, the join's key, which makes "Not the same show as the season before" possible. */
+  readonly separateKey?: string | null;
   /** The setting was saved: the title is fetched again. */
   readonly onChanged: () => void;
   readonly onError: (message: string) => void;
 }
 
-/** An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of its prequel's season, as its own season, or split off as its own title. */
-export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = null, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
+/**
+ * An owner's "⋯" menu on a season row of an AniList series: read the entry as a part of its prequel's season, as its own
+ * season, split off as its own title, or, where a joined title's later series starts, keep the two shows apart.
+ */
+export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = null, separateKey = null, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -76,6 +81,27 @@ export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = n
     );
   };
 
+  /** Saves a setting, then closes the menu and fetches the title again; an error closes it and is reported. */
+  const save = (write: Promise<void>): void => {
+    setBusy(true);
+    write.then(
+      () => {
+        setBusy(false);
+        close(false);
+        onChanged();
+      },
+      (err: unknown) => {
+        setBusy(false);
+        close(true);
+        onError(err instanceof Error ? err.message : String(err));
+      },
+    );
+  };
+
+  const separate = (): void => {
+    if (separateKey !== null) save(nas.admin.setSeriesJoin(separateKey, 'separate'));
+  };
+
   const splitOff = (): void => {
     setBusy(true);
     nas.admin.setSeriesLink(`${prequelId}>${entryId}`, 'spin-off').then(
@@ -122,6 +148,13 @@ export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = n
                 </button>
               </li>
             </>
+          )}
+          {separateKey !== null && (
+            <li role="none">
+              <button type="button" role="menuitem" data-testid="season-link-separate" disabled={busy} onClick={separate}>
+                Not the same show as the season before
+              </button>
+            </li>
           )}
           {prequelId !== null && (
             <li role="none">

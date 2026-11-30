@@ -1,4 +1,4 @@
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, SeasonLinks, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -386,6 +386,18 @@ export class NasClient {
     /** Splits an AniList entry off its prequel as its own title (`spin-off`), keeps them one show (`same-show`), or leaves it to the NAS (null); `key` is `<prequel id>><entry id>`. */
     setSeriesLink: async (key: string, as: 'spin-off' | 'same-show' | null): Promise<void> => {
       await this.ok(`admin/series-links/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
+    },
+    /** The join links between two AniList series that a film or special stands between, and the ones the owner has decided. */
+    seriesJoins: async (): Promise<SeriesJoins> => (await this.json('admin/series-joins')) as SeriesJoins,
+    /** Shows two series joined across a film as one title (`same-show`), keeps them apart (`separate`), or leaves it to the NAS (null); `key` is `<earlier id>~><later id>`. */
+    setSeriesJoin: async (key: string, as: 'same-show' | 'separate' | null): Promise<void> => {
+      await this.ok(`admin/series-joins/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
+    },
+    /** The discs shown elsewhere than the owner filed them, and the re-readings only suggested. */
+    rereadings: async (): Promise<Rereadings> => (await this.json('admin/rereadings')) as Rereadings,
+    /** Keeps a disc where the owner filed it, whatever a re-reading finds (true), or lets re-readings apply again (false). */
+    setKeepAsFiled: async (discId: string, keep: boolean): Promise<void> => {
+      await this.ok(`admin/rereadings/${encodeURIComponent(discId)}`, jsonBody('PUT', { keepAsFiled: keep }));
     },
     /**
      * The seasons of an AniList TV entry's chain, by label; 'no-season' when the chain can't be numbered (a fork, an

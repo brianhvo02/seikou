@@ -48,6 +48,21 @@ it('saving sends the place', async () => {
   expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:10', season: 4, disc: null });
 });
 
+it("saving through the picker names the option's raw series, not the picked entry", async () => {
+  const later: AnilistSeasons = {
+    titleId: 'anilist:702',
+    seasons: [
+      { place: 1, label: { season: 2, part: null }, name: 'Willow Gate Season 2', entryId: 'anilist:702', titleName: 'Willow Gate' },
+      { place: 2, label: { season: 3, part: null }, name: 'Willow Gate Season 3', entryId: 'anilist:703', titleName: 'Willow Gate' },
+    ],
+  };
+  const { setChoice } = setup(async () => later, [{ ...summary('anilist:703'), seasonHint: 2 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  await screen.findByRole('combobox');
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  await waitFor(() => expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:702', season: 2, disc: null }));
+});
+
 it('fork falls back to the position box', async () => {
   setup(async () => 'no-season', [{ ...summary('anilist:10'), seasonHint: 2 }]);
   fireEvent.click(screen.getByTestId('title-option'));

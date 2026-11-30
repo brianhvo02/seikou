@@ -323,6 +323,14 @@ export function subtitleTarget(titleId: string, seriesId: string, seasons: reado
   return { titleId, seriesId, season: opts.episodes && first?.episodes ? { id: first.id, episodes: first.episodes } : null, discs };
 }
 
+/**
+ * A season screen's target: the title as shown, and the season's own raw series (`SeasonDetail.seriesId`), which in a
+ * title joined from two series may differ from the title's.
+ */
+export function seasonSubtitleTarget(titleId: string, season: SeasonDetail): SubtitleTarget {
+  return subtitleTarget(titleId, season.seriesId, [season], { episodes: true });
+}
+
 /** What an episode's subtitles attach to: the target's season and the raw series id, never the title as shown. */
 export function episodeAttachment(target: SubtitleTarget, seasonId: string, episode: number): SubtitleFor {
   return { kind: 'episode', titleId: target.seriesId, seasonId, episode };

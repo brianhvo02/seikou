@@ -236,13 +236,15 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
 
   const fileUnder = (title: TitleSummary): void => {
     const s = parseNumber(season);
+    // a season picked from the chain's options is a place of the chain's raw series, which the choice names
+    const seriesId = typeof chain === 'object' && s !== null && s !== undefined ? seasonOptions(chain).find((o) => o.value === s)?.seriesId : undefined;
     if (asExtras) {
       // a blank season puts it with the title's own extras
       if (title.kind === 'series' && s === undefined) {
         setError('Season is a number from 1 to 1000, or blank for the title\'s extras.');
         return;
       }
-      const choice = extrasChoice(title, s ?? null);
+      const choice = extrasChoice(title, s ?? null, seriesId);
       const where = choice.kind === 'extras' && choice.season !== null ? `season ${choice.season} of ${displayName(title)}` : displayName(title);
       choose(choice, `Filed with the extras of ${where}.`);
       return;
@@ -256,7 +258,7 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
       setError('Disc / volume is a number from 1 to 1000, or blank.');
       return;
     }
-    choose(titleChoice(title, s ?? null, d), `Filed under ${displayName(title)}.`);
+    choose(titleChoice(title, s ?? null, d, seriesId), `Filed under ${displayName(title)}.`);
   };
 
   /** Search runs on submit: own titles, then AniList, then TMDB, one source at a time as the NAS allows. */

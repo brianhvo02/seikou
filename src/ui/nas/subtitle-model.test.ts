@@ -8,7 +8,7 @@ import { NasHttpError } from './nas-client';
 import { releaseRow, type ReleaseRow } from './release-model';
 import {
   FONTS_LIMIT_BYTES, LANGUAGES, chapterAttachment, editPatch, episodeAttachment, encodePickStartUs, episodeFirstChapter, offsetFrom, storedForEncode, ownerListing, SUBTITLE_LIMIT_BYTES, forPlaylist, forSeason, formatOffset, languageTag, parseOffset, playlistChoices, sameLanguage, startFor,
-  subtitleErrorMessage, subtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
+  subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
 } from './subtitle-model';
 
 const file = (name: string, size = 10): File => new File([new Uint8Array(size)], name);
@@ -289,6 +289,20 @@ describe('subtitleTarget', () => {
     const target = subtitleTarget('t', 't', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')], rereadReason: null }] });
     expect(target.season).toBeNull();
     expect(target.discs).toEqual([{ discId: 'm1', label: 'Harbor' }, { discId: 'x', label: 'Extras · Harbor Extras' }]);
+  });
+});
+
+describe('seasonSubtitleTarget', () => {
+  it("writes from a joined title use the season's seriesId", () => {
+    const later: SeasonDetail = {
+      id: 'anilist:702#season', label: 'Willow Gate Season 2', number: 1, seasonNumber: 2, part: null, joins: null, prequelId: null, seriesId: 'anilist:702',
+      discs: [], episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }], extras: [],
+    };
+    // the joined title keeps the earlier series' id; the season belongs to the later series
+    const target = seasonSubtitleTarget('anilist:700', later);
+    expect(target.titleId).toBe('anilist:700');
+    expect(episodeAttachment(target, later.id, 1)).toEqual({ kind: 'episode', titleId: 'anilist:702', seasonId: 'anilist:702#season', episode: 1 });
+    expect(chapterAttachment(target, 'a', '00001', 0).titleId).toBe('anilist:702');
   });
 });
 

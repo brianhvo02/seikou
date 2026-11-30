@@ -56,14 +56,17 @@ export function parseNumber(text: string): number | null | undefined {
   return n >= 1 && n <= 1000 ? n : undefined;
 }
 
-/** Filing a disc under `title`: the season counts for a series only. */
-export function titleChoice(title: TitleSummary, season: number | null, disc: number | null): OwnerChoice {
-  return { kind: 'title', titleId: title.id, season: title.kind === 'series' ? season : null, disc };
+/**
+ * Filing a disc under `title`: the season counts for a series only. `seriesId`, the raw series of a season picked from
+ * the chain's options, is the title the choice names in place of the picked entry.
+ */
+export function titleChoice(title: TitleSummary, season: number | null, disc: number | null, seriesId?: string): OwnerChoice {
+  return { kind: 'title', titleId: seriesId ?? title.id, season: title.kind === 'series' ? season : null, disc };
 }
 
-/** Filing a bonus disc with `title`'s extras: a series' season's when one is given, else the title's own. */
-export function extrasChoice(title: TitleSummary, season: number | null): OwnerChoice {
-  return { kind: 'extras', titleId: title.id, season: title.kind === 'series' ? season : null };
+/** Filing a bonus disc with `title`'s extras: a series' season's when one is given, else the title's own; `seriesId` as for `titleChoice`. */
+export function extrasChoice(title: TitleSummary, season: number | null, seriesId?: string): OwnerChoice {
+  return { kind: 'extras', titleId: seriesId ?? title.id, season: title.kind === 'series' ? season : null };
 }
 
 /** Search results from several sources as one list, each title once, in the order found. */
@@ -131,14 +134,17 @@ export function seasonOnPick(t: TitleSummary | UnsortedSuggestion, field: Season
 }
 
 /**
- * The picker's options for an AniList chain: 'Season 3 · Part 2 — <name>', each with its place as the value. When the
- * chain is shown as more than one title, each option leads with its title: 'Tide Bell Academy · Season 1 — <name>'.
+ * The picker's options for an AniList chain: 'Season 3 · Part 2 — <name>', each with its place as the value and the
+ * chain's raw series as `seriesId`, which a choice names with that place (the labels may count on from another series
+ * the library joined it to). When the chain is shown as more than one title, each option leads with its title:
+ * 'Tide Bell Academy · Season 1 — <name>'.
  */
-export function seasonOptions(a: AnilistSeasons): { value: number; text: string }[] {
+export function seasonOptions(a: AnilistSeasons): { value: number; text: string; seriesId: string }[] {
   const split = new Set(a.seasons.map((s) => s.titleName)).size > 1;
   return a.seasons.map((s) => ({
     value: s.place,
     text: `${split ? `${s.titleName} · ` : ''}Season ${s.label.season}${s.label.part !== null ? ` · Part ${s.label.part}` : ''} — ${s.name}`,
+    seriesId: a.titleId,
   }));
 }
 
