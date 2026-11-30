@@ -63,6 +63,12 @@ export default async function example(): Promise<void> {
     // #endregion
     if (store.snapshot().choices.size !== 0) throw new Error('the choice was not cleared');
 
+    // #region setSeasonLink
+    store.setSeasonLink('anilist:990002', 'part'); // the entry is a part of its prequel's season
+    console.log(store.snapshot().seasonLinks.get('anilist:990002'));
+    store.setSeasonLink('anilist:990002', null); // back to what the catalogue works out
+    // #endregion
+
     // #region deleteTitle
     store.setChoice('disc-2', null, { kind: 'title', titleId: title.id, season: 1, disc: 2 });
     store.deleteTitle(title.id); // discs filed under it return to Unsorted

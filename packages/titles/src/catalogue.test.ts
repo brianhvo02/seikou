@@ -46,7 +46,7 @@ const filed = (path: string, entryId: string, season: number | null, disc: numbe
   ({ discId: id(path), status: 'filed', entryId, season, disc, bonus, via: ['folder'] });
 
 function owner(choices: Record<string, OwnerChoice> = {}, ownTitles: OwnTitle[] = [], displayNames: Record<string, string> = {}): OwnerSnapshot {
-  return { choices: new Map(Object.entries(choices)), ownTitles, displayNames: new Map(Object.entries(displayNames)), gate: null };
+  return { choices: new Map(Object.entries(choices)), ownTitles, displayNames: new Map(Object.entries(displayNames)), gate: null, seasonLinks: new Map() };
 }
 
 function build(input: {

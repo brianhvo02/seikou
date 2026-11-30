@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -233,5 +233,44 @@ describe('OwnerStore', () => {
     expect(s.gate()).toBe('everyone');
     utimesSync(file, 1_700_000_000, 1_700_000_005);
     expect(() => s.gate()).toThrow(/corrupt/);
+  });
+
+  describe('season links', () => {
+    it('loads a file without seasonLinks', () => {
+      writeFileSync(join(dir, 'owner.json'), '{"choices":{},"ownTitles":[],"displayNames":{},"gate":null}');
+      expect(new OwnerStore(dir).snapshot().seasonLinks.size).toBe(0);
+    });
+
+    it('sets and clears a link, through the file', () => {
+      const s = new OwnerStore(dir);
+      s.setSeasonLink('anilist:2', 'part');
+      s.setSeasonLink('anilist:3', 'season');
+      expect(new OwnerStore(dir).snapshot().seasonLinks).toEqual(new Map([['anilist:2', 'part'], ['anilist:3', 'season']]));
+      s.setSeasonLink('anilist:2', null);
+      s.setSeasonLink('anilist:3', null);
+      expect(new OwnerStore(dir).snapshot().seasonLinks.size).toBe(0);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('seasonLinks');
+    });
+
+    it('keeps the bytes of a file that never used links', () => {
+      const s = new OwnerStore(dir);
+      s.setGate('everyone');
+      const before = readFileSync(join(dir, 'owner.json'), 'utf8');
+      s.setSeasonLink('anilist:5', null);
+      s.setDisplayName('x', 'y');
+      s.setDisplayName('x', null);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).toBe(before);
+    });
+
+    it('rejects a malformed seasonLinks', () => {
+      for (const links of ['{"anilist:1":{"as":"maybe","setAt":1}}', '{"anilist:1":{"as":"part"}}', '{"anilist:1":5}', '[]', '{"anilist:x":{"as":"part","setAt":1}}', '{"anilist:0":{"as":"part","setAt":1}}', '{"tmdb:1":{"as":"part","setAt":1}}']) {
+        writeFileSync(join(dir, 'owner.json'), `{"choices":{},"ownTitles":[],"displayNames":{},"gate":null,"seasonLinks":${links}}`);
+        expect(() => new OwnerStore(dir).snapshot()).toThrow(/owner\.json is corrupt/);
+      }
+    });
+
+    it('refuses to set a link for an id that is not an AniList entry', () => {
+      expect(() => new OwnerStore(dir).setSeasonLink('tmdb:1', 'part')).toThrow();
+    });
   });
 });

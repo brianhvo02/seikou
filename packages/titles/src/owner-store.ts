@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
 import { isCode, lockFile, replaceAtomically } from './atomic-json';
+import type { SeasonLinkAs } from './season-labels';
 
 /** The owner's decisions at one moment, as `OwnerStore.snapshot` reads them. */
 export interface OwnerSnapshot {
@@ -13,6 +14,8 @@ export interface OwnerSnapshot {
   readonly displayNames: ReadonlyMap<string, string>;
   /** Who may use the title routes: `owners`, `everyone`, or null when the owner never set it (the server's default applies). */
   readonly gate: 'owners' | 'everyone' | null;
+  /** How the owner forced the link from an AniList entry to its prequel, by entry id (`anilist:<n>`): a part of the same season, or a season of its own. */
+  readonly seasonLinks: ReadonlyMap<string, SeasonLinkAs>;
 }
 
 /** `direct`: the owner chose for this disc; `group`: filed with "apply to the group" from another disc. */
@@ -23,7 +26,10 @@ interface OwnerData {
   ownTitles: OwnTitle[];
   displayNames: Record<string, string>;
   gate: 'owners' | 'everyone' | null;
+  seasonLinks?: Record<string, { as: SeasonLinkAs; setAt: number }>;
 }
+
+const ANILIST_KEY = /^anilist:[1-9][0-9]*$/;
 
 function fail(file: string, what: string): never {
   throw new Error(`${file} is corrupt: ${what}`);
@@ -56,6 +62,7 @@ export class OwnerStore {
       ownTitles: data.ownTitles,
       displayNames: new Map(Object.entries(data.displayNames)),
       gate: data.gate,
+      seasonLinks: new Map(Object.entries(data.seasonLinks ?? {}).map(([id, l]) => [id, l.as])),
     };
   }
 
@@ -183,6 +190,23 @@ export class OwnerStore {
   }
 
   /**
+   * Forces the link from an AniList entry (`anilist:<n>`) to be a `part` of its prequel's season or a `season` of its own; null clears it.
+   * Throws when `entryId` is not an AniList entry id.
+   * @example ../examples/owner-store.ts#setSeasonLink
+   */
+  setSeasonLink(entryId: string, as: SeasonLinkAs | null): void {
+    if (!ANILIST_KEY.test(entryId)) throw new Error(`Not an AniList entry id: ${entryId}`);
+    this.update((d) => {
+      if (as === null) {
+        if (d.seasonLinks) delete d.seasonLinks[entryId];
+        if (d.seasonLinks && Object.keys(d.seasonLinks).length === 0) delete d.seasonLinks;
+      } else {
+        d.seasonLinks = { ...d.seasonLinks, [entryId]: { as, setAt: Date.now() } };
+      }
+    });
+  }
+
+  /**
    * Applies choices to discs by content fingerprint (copies and moved discs are the same disc), after each scan:
    * - A present disc whose fingerprint is known or changed gets it stored.
    * - Every present disc with a non-null fingerprint and no choice of its own takes the choice stored under that
@@ -255,7 +279,7 @@ export class OwnerStore {
       fail(this.file, 'not valid JSON');
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail(this.file, 'not a JSON object');
-    const { choices, ownTitles, displayNames, gate } = parsed as Record<string, unknown>;
+    const { choices, ownTitles, displayNames, gate, seasonLinks } = parsed as Record<string, unknown>;
     const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
     if (!isObj(choices)) fail(this.file, '"choices" is not an object');
     if (!Array.isArray(ownTitles)) fail(this.file, '"ownTitles" is not an array');
@@ -282,6 +306,13 @@ export class OwnerStore {
       if (!isObj(o) || !str(o!.id) || !kinds.includes(o!.kind as string) || !str(o!.name) || !num(o!.seasons)) bad(`ownTitles[${i}]`);
     });
     for (const [id, v] of Object.entries(displayNames as Record<string, unknown>)) if (!str(v)) bad(`displayNames.${id}`);
+    if (seasonLinks !== undefined) {
+      if (!isObj(seasonLinks)) fail(this.file, '"seasonLinks" is not an object');
+      for (const [id, l] of Object.entries(seasonLinks as Record<string, unknown>)) {
+        const o = l as Record<string, unknown> | null;
+        if (!ANILIST_KEY.test(id) || !isObj(o) || (o!.as !== 'part' && o!.as !== 'season') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seasonLinks.${id}`);
+      }
+    }
     return parsed as OwnerData;
   }
 }
