@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { anilistSeries } from './catalogue';
 import type { TmdbSeason, TmdbSeasonIndex } from './season-labels';
-import { autoSplit, displayTitles, linkKey, linkSignals, splitLinks } from './series-split';
+import { autoSplit, displayTitles, entriesIndexBuilds, linkKey, linkSignals, splitLinks } from './series-split';
 import type { DisplayTitle, SeriesLinkAs, SplitSignals } from './series-split';
 import type { Entry, EntryNames } from './sources';
 
@@ -216,5 +216,49 @@ describe('displayTitles', () => {
     const raw = seriesOf(kiln, 'anilist:500');
     const parts = displayTitles({ ...raw, provisional: true }, new Set([linkKey('anilist:501', 'anilist:600')]), kiln);
     expect(parts.map((p) => p.series.provisional)).toEqual([true, false]);
+  });
+});
+
+describe('a large library', () => {
+  // 600 made-up series of four TV seasons each, the second link of each split
+  const all: Entry[] = [];
+  for (let n = 0; n < 600; n++) {
+    const ids = [0, 1, 2, 3].map((k) => `anilist:${10000 + n * 4 + k}`);
+    ids.forEach((id, k) => {
+      const rels: Rel[] = [];
+      if (k > 0) rels.push({ type: 'PREQUEL', id: ids[k - 1]!, startDate: 20000101 + (k - 1) * 10000 });
+      if (k < 3) rels.push({ type: 'SEQUEL', id: ids[k + 1]!, startDate: 20000101 + (k + 1) * 10000 });
+      all.push(entry(id, { english: k < 2 ? `Glassway ${n} Part ${k}` : `Orchid Lantern ${n} Part ${k}` }, rels, { year: 2000 + k }));
+    });
+  }
+  const entries = mapOf(all);
+
+  it('indexes the entries once for every series, however many there are', () => {
+    const before = entriesIndexBuilds();
+    const series = [...new Set(anilistSeries(entries).values())];
+    expect(series).toHaveLength(600);
+    const signals = series.flatMap((s) => linkSignals(s, entries, null));
+    expect(signals).toHaveLength(1800);
+    const split = new Set(series.map((s) => linkKey(s.members[1]!.id, s.members[2]!.id)));
+    const parts = series.flatMap((s) => displayTitles(s, split, entries));
+    expect(parts).toHaveLength(1200);
+    expect(entriesIndexBuilds() - before).toBe(1);
+  });
+
+  it('a series no split key names is answered without indexing', () => {
+    const fresh = mapOf(all);
+    const before = entriesIndexBuilds();
+    const raw = anilistSeries(fresh).get('anilist:10000')!;
+    expect(displayTitles(raw, new Set([linkKey('anilist:10005', 'anilist:10006')]), fresh)).toEqual([{ id: raw.id, keepsSeriesId: true, series: raw }]);
+    expect(entriesIndexBuilds()).toBe(before);
+  });
+
+  it('a map that grew is indexed again', () => {
+    const grown = mapOf(all.slice(0, 8));
+    const before = entriesIndexBuilds();
+    linkSignals(anilistSeries(grown).get('anilist:10000')!, grown, null);
+    grown.set(all[8]!.id, all[8]!);
+    linkSignals(anilistSeries(grown).get('anilist:10000')!, grown, null);
+    expect(entriesIndexBuilds() - before).toBe(2);
   });
 });

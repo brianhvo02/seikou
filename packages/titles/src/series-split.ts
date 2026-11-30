@@ -88,6 +88,36 @@ function tmdbDifferent(mapping: TmdbSeasonIndex | null, prequelId: string, entry
   return a === null || b === null ? null : a.tv !== b.tv;
 }
 
+/** What `indexOf` built for one entries map, with the map's size then, so a map that grew is indexed again. */
+interface EntriesIndex {
+  readonly size: number;
+  readonly prequels: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly start: (id: string) => number | null;
+}
+
+/** The index of each entries map seen, so deciding the links of every series walks the entries once, not per series. */
+const indexes = new WeakMap<ReadonlyMap<string, Entry>, EntriesIndex>();
+let indexBuilds = 0;
+
+/**
+ * How many times an entries map was indexed (its TV prequels and start dates) since the module loaded: one per map
+ * (and per change of its size), however many series are decided over it.
+ * @internal
+ */
+export function entriesIndexBuilds(): number {
+  return indexBuilds;
+}
+
+/** The TV prequels (`tvPrequels`) and start dates of `entries`, built once per map. */
+function indexOf(entries: ReadonlyMap<string, Entry>): EntriesIndex {
+  const known = indexes.get(entries);
+  if (known && known.size === entries.size) return known;
+  indexBuilds++;
+  const index: EntriesIndex = { size: entries.size, prequels: tvPrequels(entries), start: startDates(entries) };
+  indexes.set(entries, index);
+  return index;
+}
+
 /**
  * Each entry's start as YYYYMMDD (00 for an unknown month or day): the date a relation pointing at it carries, else
  * its own `startDate`, else its year; absent when none is known.
@@ -112,7 +142,7 @@ const laterStart = (a: number, b: number): boolean =>
 
 /** The TV prequel → member pairs of a series whose both ends are loaded members, in member order. */
 function memberLinks(series: Series, entries: ReadonlyMap<string, Entry>): { prequel: Entry; entry: Entry }[] {
-  const prequels = tvPrequels(entries);
+  const { prequels } = indexOf(entries);
   const byId = new Map(series.members.map((m) => [m.id, m]));
   const out: { prequel: Entry; entry: Entry }[] = [];
   for (const en of series.members) {
@@ -130,7 +160,7 @@ function memberLinks(series: Series, entries: ReadonlyMap<string, Entry>): { pre
  * @internal
  */
 export function linkSignals(series: Series, entries: ReadonlyMap<string, Entry>, mapping: TmdbSeasonIndex | null): readonly SplitSignals[] {
-  const start = startDates(entries);
+  const { start } = indexOf(entries);
   return memberLinks(series, entries).map(({ prequel, entry }) => {
     const before = start(prequel.id);
     const after = start(entry.id);
@@ -197,7 +227,13 @@ export interface DisplayTitle {
  */
 export function displayTitles(raw: Series, split: ReadonlySet<string>, entries: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
   const memberIds = new Set(raw.members.map((m) => m.id));
-  const prequels = tvPrequels(entries);
+  // a split key names both ends; one with both among the members may cut this series, any other can't
+  const named = [...split].some((key) => {
+    const at = key.indexOf('>');
+    return at > 0 && memberIds.has(key.slice(0, at)) && memberIds.has(key.slice(at + 1));
+  });
+  if (!named) return [{ id: raw.id, keepsSeriesId: true, series: raw }];
+  const { prequels, start } = indexOf(entries);
   const isSplit = (prequel: string, entry: string): boolean => split.has(linkKey(prequel, entry));
   const touched = [...memberIds].some((id) => [...prequels.get(id) ?? []].some((p) => memberIds.has(p) && isSplit(p, id)));
   if (!touched) return [{ id: raw.id, keepsSeriesId: true, series: raw }];
@@ -236,7 +272,6 @@ export function displayTitles(raw: Series, split: ReadonlySet<string>, entries: 
     group.push(m);
   }
 
-  const start = startDates(entries);
   const when = (id: string): number => start(id) ?? Number.MAX_SAFE_INTEGER;
   const earliest = (group: readonly Entry[]): number => Math.min(...group.map((m) => when(m.id)));
   const holdsRoot = (group: readonly Entry[]): boolean => group.some((m) => m.id === raw.id) ||
