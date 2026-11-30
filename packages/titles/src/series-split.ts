@@ -33,12 +33,17 @@ export interface SplitSignals {
   readonly namesUnrelated: boolean | null;
   /** The mapping list puts both on TMDB, on different TMDB series. */
   readonly tmdbDifferent: boolean | null;
-  /** The prequel started later than the entry. */
+  /**
+   * The prequel started later than the entry. Two full dates compare as YYYYMMDD; when either has an unknown month or
+   * day (`00`), only the years compare, so a date known to the day never reads as later than one known only to its
+   * year in the same year.
+   */
   readonly reversedDates: boolean | null;
   /** The years between the two starts, either way round; a hint for the owner, never a signal. */
   readonly gapYears: number | null;
 }
 
+const TV_FORMATS = new Set(['TV', 'TV_SHORT']);
 const PREFIX = 6;
 const MIN_NAME = 4;
 const MIN_CJK_NAME = 2;
@@ -98,6 +103,13 @@ function startDates(entries: ReadonlyMap<string, Entry>): (id: string) => number
   };
 }
 
+/** A YYYYMMDD date with a known month and day. */
+const fullDate = (d: number): boolean => d % 100 !== 0 && Math.floor(d / 100) % 100 !== 0;
+
+/** Whether `a` starts later than `b`: by the whole date when both are full, else by year alone. */
+const laterStart = (a: number, b: number): boolean =>
+  fullDate(a) && fullDate(b) ? a > b : Math.floor(a / 10000) > Math.floor(b / 10000);
+
 /** The TV prequel → member pairs of a series whose both ends are loaded members, in member order. */
 function memberLinks(series: Series, entries: ReadonlyMap<string, Entry>): { prequel: Entry; entry: Entry }[] {
   const prequels = tvPrequels(entries);
@@ -128,7 +140,7 @@ export function linkSignals(series: Series, entries: ReadonlyMap<string, Entry>,
       entryId: entry.id,
       namesUnrelated: namesUnrelated(prequel, entry),
       tmdbDifferent: tmdbDifferent(mapping, prequel.id, entry.id),
-      reversedDates: known ? before > after : null,
+      reversedDates: known ? laterStart(before, after) : null,
       gapYears: known ? Math.abs(Math.floor(after / 10000) - Math.floor(before / 10000)) : null,
     };
   });
@@ -179,7 +191,8 @@ export interface DisplayTitle {
  * The display titles of a raw series under the split links `split`. With no link of this series split, the one
  * display title is the raw series itself (the same object). Otherwise the part holding the earliest-aired member
  * (ties go to the part holding the raw root) keeps the raw id and comes first, and the rest follow by start date.
- * Members joined only through an entry that isn't loaded stay together.
+ * Members joined only through a TV entry that isn't loaded stay together, as in the raw series; an unloaded entry of
+ * another format (a film both name as SEQUEL) joins nothing.
  * @internal
  */
 export function displayTitles(raw: Series, split: ReadonlySet<string>, entries: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
@@ -189,7 +202,7 @@ export function displayTitles(raw: Series, split: ReadonlySet<string>, entries: 
   const touched = [...memberIds].some((id) => [...prequels.get(id) ?? []].some((p) => memberIds.has(p) && isSplit(p, id)));
   if (!touched) return [{ id: raw.id, keepsSeriesId: true, series: raw }];
 
-  // union the members along unsplit links, through prequels that aren't loaded too
+  // union the members along unsplit links, and through TV entries that aren't loaded, as `anilistSeries` joins them
   const parent = new Map<string, string>();
   const find = (id: string): string => {
     let root = id;
@@ -204,13 +217,15 @@ export function displayTitles(raw: Series, split: ReadonlySet<string>, entries: 
   };
   for (const id of memberIds) parent.set(id, id);
   for (const id of memberIds) {
-    for (const p of prequels.get(id) ?? []) {
-      if (memberIds.has(p) ? !isSplit(p, id) : !entries.has(p)) union(p, id);
-    }
+    for (const p of prequels.get(id) ?? []) if (memberIds.has(p) && !isSplit(p, id)) union(p, id);
   }
-  for (const [id, before] of prequels) {
-    if (entries.has(id)) continue; // an unloaded sequel named by a member's SEQUEL relation
-    for (const p of before) if (memberIds.has(p)) union(p, id);
+  for (const m of raw.members) {
+    for (const rel of m.relations) {
+      if ((rel.type === 'PREQUEL' || rel.type === 'SEQUEL') && !entries.has(rel.id) && TV_FORMATS.has(rel.format ?? '')) {
+        if (!parent.has(rel.id)) parent.set(rel.id, rel.id);
+        union(m.id, rel.id);
+      }
+    }
   }
 
   const groups = new Map<string, Entry[]>();

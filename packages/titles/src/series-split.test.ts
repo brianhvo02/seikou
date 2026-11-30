@@ -8,14 +8,14 @@ import type { Entry, EntryNames } from './sources';
 
 // Every title here is made up.
 
-type Rel = { readonly type: 'PREQUEL' | 'SEQUEL'; readonly id: string; readonly startDate?: number | null };
+type Rel = { readonly type: 'PREQUEL' | 'SEQUEL'; readonly id: string; readonly startDate?: number | null; readonly format?: string };
 
 function entry(id: string, names: Partial<EntryNames>, rels: readonly Rel[], more: Partial<Entry> = {}): Entry {
   return {
     source: 'anilist', id, kind: 'series', format: 'TV',
     names: { english: null, romaji: null, native: null, synonyms: [], ...names },
     animation: true, year: null, episodes: null, runtimeMin: null, seasons: [],
-    relations: rels.map((r) => ({ type: r.type, id: r.id, format: 'TV', startDate: r.startDate ?? null })),
+    relations: rels.map((r) => ({ type: r.type, id: r.id, format: r.format ?? 'TV', startDate: r.startDate ?? null })),
     poster: null, banner: null, ...more,
   };
 }
@@ -138,6 +138,16 @@ describe('linkSignals and autoSplit', () => {
     expect(s.gapYears).toBe(1);
   });
 
+  it('dates at different precision compare by year', () => {
+    const sameYear = pairSignal(pair({ english: 'Quiet Lantern' }, { english: 'Marble Comet' }, { startDate: 20140701 }, { startDate: 20140000 }));
+    expect(sameYear.reversedDates).toBe(false);
+    expect(autoSplit(sameYear)).toBe(false);
+    const dayUnknown = pairSignal(pair({ english: 'Quiet Lantern' }, { english: 'Marble Comet' }, { startDate: 20140712 }, { startDate: 20140700 }));
+    expect(dayUnknown.reversedDates).toBe(false);
+    const laterYear = pairSignal(pair({ english: 'Quiet Lantern' }, { english: 'Marble Comet' }, { startDate: 20160000 }, { startDate: 20140702 }));
+    expect(laterYear.reversedDates).toBe(true);
+  });
+
   it('short and CJK names are ignored', () => {
     const short = pairSignal(pair({ english: 'Quiet Lantern', synonyms: ['QLX'] }, { english: 'Marble Comet', synonyms: ['QLX'] }));
     expect(short.namesUnrelated).toBe(true);
@@ -176,6 +186,19 @@ describe('displayTitles', () => {
       { id: 'anilist:800', keepsSeriesId: true, seriesId: 'anilist:800', places: { 'anilist:800': 1, 'anilist:801': 2 } },
       { id: 'anilist:802~split', keepsSeriesId: false, seriesId: 'anilist:802~split', places: { 'anilist:802': 1 } },
     ]);
+  });
+
+  it('an unloaded MOVIE two members name as SEQUEL doesn\'t join them', () => {
+    const fork = (format: string) => mapOf([
+      entry('anilist:810', { english: 'Velvet Orbit' }, [{ type: 'SEQUEL', id: 'anilist:811' }, { type: 'SEQUEL', id: 'anilist:999', format }], { year: 2001 }),
+      entry('anilist:811', { english: 'Granite Choir' }, [{ type: 'PREQUEL', id: 'anilist:810' }, { type: 'SEQUEL', id: 'anilist:999', format }], { year: 2005 }),
+    ]);
+    const split = new Set([linkKey('anilist:810', 'anilist:811')]);
+    const movie = fork('MOVIE');
+    expect(displayTitles(seriesOf(movie, 'anilist:810'), split, movie).map((p) => p.id)).toEqual(['anilist:810', 'anilist:811~split']);
+    // an unloaded TV sequel both name does join them, as it does in the raw series
+    const tv = fork('TV');
+    expect(displayTitles(seriesOf(tv, 'anilist:810'), split, tv).map((p) => p.id)).toEqual(['anilist:810']);
   });
 
   it('no split returns the raw series', () => {
