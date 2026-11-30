@@ -108,3 +108,66 @@ describe('freetype.wasm against the libbluray harness FreeType', () => {
     expect(() => ft.metrics(face)).toThrow(/no face/);
   });
 });
+
+describe('freetype.wasm synthesis, explicit render and stroker', () => {
+  let ft: FreeType;
+  let face: number;
+  const CHAR_L = 0x6c;
+  beforeAll(async () => {
+    ft = await loadFreeType(read('../../wasm/freetype/freetype.wasm'));
+    face = ft.newFace(font);
+    ft.setSize(face, 40);
+  });
+
+  it('styleFlags of a regular face is 0', () => {
+    expect(ft.styleFlags(face)).toBe(0);
+  });
+
+  it('embolden widens the rendered glyph', () => {
+    expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
+    const w0 = ft.slotGlyph(face).width;
+    expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
+    ft.embolden(face);
+    expect(ft.slotGlyph(face).width).toBeGreaterThan(w0);
+  });
+
+  it('embolden on the outline, then render, widens the glyph and its advance (the TextST outline path)', () => {
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    expect(ft.renderSlot(face)).toBe(true);
+    const plain = ft.slotGlyph(face);
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    ft.embolden(face);
+    expect(ft.renderSlot(face)).toBe(true);
+    const bold = ft.slotGlyph(face);
+    expect(bold.width).toBeGreaterThan(plain.width);
+    expect(bold.advance).toBeGreaterThan(plain.advance);
+  });
+
+  it('strokeSlot is null on a slot already rendered to a bitmap', () => {
+    expect(ft.loadChar(face, CHAR_L, 'render')).toBe(true);
+    expect(ft.strokeSlot(face, 2)).toBeNull();
+    // and the face still strokes an outline afterwards
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    expect(ft.strokeSlot(face, 2)).not.toBeNull();
+  });
+
+  it('oblique before render slants', () => {
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    ft.oblique(face);
+    expect(ft.renderSlot(face)).toBe(true);
+    const g = ft.slotGlyph(face);
+    const firstSet = (row: number): number => {
+      for (let x = 0; x < g.width; x++) if (g.bitmap[row * g.width + x] > 0) return x;
+      return -1;
+    };
+    expect(firstSet(0)).toBeGreaterThan(firstSet(g.rows - 1));
+  });
+
+  it('stroke at radius 2 grows the box by about 4', () => {
+    const plain = ft.glyph(face, CHAR_L)!;
+    expect(ft.loadChar(face, CHAR_L, 'default')).toBe(true);
+    const s = ft.strokeSlot(face, 2)!;
+    expect(Math.abs(s.width - (plain.width + 4))).toBeLessThanOrEqual(1);
+    expect(Math.abs(s.rows - (plain.rows + 4))).toBeLessThanOrEqual(1);
+  });
+});

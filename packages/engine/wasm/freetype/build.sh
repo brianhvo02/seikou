@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds freetype.wasm (FreeType and shim.c) in Docker, reproducibly, for BD-J text.
+# Builds freetype.wasm (FreeType and shim.c) in Docker, reproducibly, for BD-J and TextST text.
 # Pinned: the emsdk image audio.wasm uses (by digest), and FreeType as Ubuntu 24.04 ships it to the libbluray BD-J
 # harness (tools/bdj-trace/Dockerfile: apt snapshot 20261015T000000Z, libfreetype6 2.13.2+dfsg-1ubuntu0.2): the
 # source package from that snapshot, checked by SHA-256, with Ubuntu's patches that touch the library (its options
@@ -38,7 +38,7 @@ patch -p1 --quiet < /out/ftgrays-dda.patch
 
 FT=src
 SOURCES="$FT/base/ftsystem.c $FT/base/ftinit.c $FT/base/ftdebug.c $FT/base/ftbase.c
-  $FT/base/ftbitmap.c $FT/base/ftglyph.c $FT/base/ftmm.c $FT/base/ftbbox.c
+  $FT/base/ftbitmap.c $FT/base/ftglyph.c $FT/base/ftsynth.c $FT/base/ftstroke.c $FT/base/ftmm.c $FT/base/ftbbox.c
   $FT/truetype/truetype.c $FT/cff/cff.c $FT/sfnt/sfnt.c $FT/autofit/autofit.c $FT/pshinter/pshinter.c
   $FT/psaux/psaux.c $FT/psnames/psnames.c $FT/smooth/smooth.c"
 emcc -Oz -sSUPPORT_LONGJMP=wasm -sWASM_LEGACY_EXCEPTIONS=1 -DFT2_BUILD_LIBRARY \
@@ -46,7 +46,7 @@ emcc -Oz -sSUPPORT_LONGJMP=wasm -sWASM_LEGACY_EXCEPTIONS=1 -DFT2_BUILD_LIBRARY \
   -Iinclude -I/out/config \
   $SOURCES /out/shim.c \
   -sSTANDALONE_WASM --no-entry -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=2MB -sFILESYSTEM=0 -sSTACK_SIZE=1MB \
-  -sEXPORTED_FUNCTIONS=_ft_init,_ft_last_error,_ft_new_face,_ft_done_face,_ft_family_name,_ft_style_name,_ft_set_char_size,_ft_size_metrics,_ft_load_char,_ft_glyph_info,_ft_glyph_bitmap,_ft_kerning,_malloc,_free \
+  -sEXPORTED_FUNCTIONS=_ft_init,_ft_last_error,_ft_new_face,_ft_done_face,_ft_family_name,_ft_style_name,_ft_set_char_size,_ft_size_metrics,_ft_load_char,_ft_glyph_info,_ft_glyph_bitmap,_ft_kerning,_ft_style_flags,_ft_embolden,_ft_oblique,_ft_render_slot,_ft_stroke_slot,_ft_stroke_info,_ft_stroke_bitmap,_malloc,_free \
   -o /build/freetype.wasm
 cp /build/freetype.wasm /out/freetype.wasm
 cd /out && sha256sum freetype.wasm > freetype.wasm.sha256

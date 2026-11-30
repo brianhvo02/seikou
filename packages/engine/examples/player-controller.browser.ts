@@ -265,6 +265,12 @@ async function textSubtitles(controller: PlayerController): Promise<void> {
   // #endregion
   await until(controller, (s) => s.subtitles?.selected === 'off', 'subtitles off');
 
+  // #region selectTextStStyle
+  // a text subtitle stream's viewer styles, by their index in subtitles.textStStyleLabels; null for the disc's own
+  if (controller.getSnapshot().subtitles?.textStStyleLabels?.length) controller.selectTextStStyle(0);
+  else controller.selectTextStStyle(null);
+  // #endregion
+
   // #region shiftSubtitleFile
   controller.shiftSubtitleFile(0, 500); // the set's first file, half a second later
   // #endregion

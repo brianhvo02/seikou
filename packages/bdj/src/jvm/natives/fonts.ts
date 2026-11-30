@@ -1,5 +1,5 @@
 /*
- * libbluray's BD-J font and text natives over FreeType (packages/bdj/wasm/freetype/freetype.wasm, through fonts/freetype.ts).
+ * libbluray's BD-J font and text natives over FreeType (packages/engine/wasm/freetype/freetype.wasm, through fonts/freetype.ts).
  * Ported from libbluray src/libbluray/bdj/native/java_awt_BDFontMetrics.c (Java_java_awt_BDFontMetrics_initN,
  * destroyN, unloadFontConfigN, resolveFontN, getFontFamilyAndStyleN, loadFontN, destroyFontN, charWidthN,
  * stringWidthN, charsWidthN) and java_awt_BDGraphics.c (Java_java_awt_BDGraphics_drawStringN, registered for
@@ -13,8 +13,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import type { FreeType, FreeTypeGlyph } from '../../fonts/freetype';
-import { FreeTypeError } from '../../fonts/freetype';
+import type { FreeType, FreeTypeGlyph } from '@seikou/engine/fonts/freetype';
+import { FreeTypeError } from '@seikou/engine/fonts/freetype';
 import { Invoke, Suspend } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import type { JClass, JMethod } from '../loader';

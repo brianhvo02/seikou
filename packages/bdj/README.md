@@ -57,7 +57,7 @@ const bdj = seikouBdjProvider({
 - The BD-J worker: `bdj-worker.ts`, `runtime.ts`, `worker-host.ts` (what Java's libbluray natives call), `disc-info.ts` (libbluray's title list), `errors.ts`.
 - The engine worker's side: `session.ts`, `player-host.ts`, `events.ts` (the PSR events Java hears), `early-worker.ts` (a worker started before its session), `input.ts`, `background.ts`.
 - Shared memory: `shared-registers.ts`, `status-block.ts`, `graphics-plane.ts`.
-- Text: `fonts/freetype.ts` (the WASM module in `wasm/freetype/`, rebuilt only with `npm run wasm:build:freetype` at the repository root) and `fonts/system-fonts.ts` (the JRE's logical fonts resolve to the bundled default font).
+- Text: FreeType itself (`@seikou/engine/fonts/freetype` and its WASM module in the engine's `wasm/freetype/`, rebuilt only with `npm run wasm:build:freetype` at the repository root) lives in `@seikou/engine`; `fonts/system-fonts.ts` here (the JRE's logical fonts resolve to the bundled default font).
 - Saved data: `store/scopes.ts`, `store/scope-sync.ts`, `store/idb-store.ts`, `store/nas-store.ts`, `store/tar.ts`.
 - Tests and traces: `tests/bdj/` (conformance against HotSpot, control-call traces, key scripts) and `tools/bdj-trace/`.
 

@@ -20,6 +20,21 @@ function clipWith(entries: Array<{ pts: number; spn: number }>): Uint8Array {
 }
 
 describe('parseClpi', () => {
+  it('font info of a text subtitle clip', () => {
+    const clpi = parseClpi(
+      buildClpi({ numSourcePackets: 10, streams: [{ pid: 0x1800, codingType: CodingType.TEXT_SUBTITLE }], presentationStart: BASE, presentationEnd: BASE + 450_000, epMaps: [], applicationType: 6, fontFiles: ['00000', '00001'] }),
+    );
+    expect(clpi.applicationType).toBe(6);
+    expect(clpi.fontFiles).toEqual(['00000', '00001']);
+    expect(clpi.programs[0].streams[0].pid).toBe(0x1800);
+  });
+
+  it('no font info for other clips', () => {
+    const clpi = parseClpi(clipWith([{ pts: BASE, spn: 0 }]));
+    expect(clpi.applicationType).toBe(1);
+    expect(clpi.fontFiles).toEqual([]);
+  });
+
   it('parses clip info, sequences and program streams', () => {
     const clpi = parseClpi(clipWith([{ pts: BASE, spn: 0 }]));
     expect(clpi.version).toBe('0200');

@@ -60,6 +60,8 @@ export interface StreamSpec {
   dynamicRange?: number;
   colorSpace?: number;
   hdrPlus?: boolean;
+  /** Text subtitle (coding type 0x92) only: `char_code` (1 UTF-8, 2 UTF-16BE, 3 Shift-JIS; default 1). */
+  charCode?: number;
 }
 
 export interface SubPlayItemSpec {
@@ -121,7 +123,7 @@ export interface MplsSpec {
 export function writeCodingInfo(
   w: ByteWriter,
   codingType: number,
-  opts: { format?: number; rate?: number; lang?: string; extraBytes?: number; dynamicRange?: number; colorSpace?: number; hdrPlus?: boolean } = {},
+  opts: { format?: number; rate?: number; lang?: string; extraBytes?: number; dynamicRange?: number; colorSpace?: number; hdrPlus?: boolean; charCode?: number } = {},
 ): void {
   const extra = opts.extraBytes ?? 0;
   w.u8(5 + extra).u8(codingType);
@@ -134,7 +136,7 @@ export function writeCodingInfo(
   } else if (isAudioCoding(codingType)) {
     w.bits(4, opts.format ?? 3).bits(4, opts.rate ?? 1).ascii(opts.lang ?? 'eng');
   } else if (codingType === CodingType.TEXT_SUBTITLE) {
-    w.u8(1).ascii(opts.lang ?? 'eng');
+    w.u8(opts.charCode ?? 1).ascii(opts.lang ?? 'eng');
   } else {
     w.ascii(opts.lang ?? 'eng').u8(0);
   }
@@ -147,7 +149,7 @@ function writeStream(w: ByteWriter, s: StreamSpec): void {
   if (streamType === 1) w.u16(s.pid).zeros(6);
   else if (streamType === 2) w.u8(s.subPathId ?? 0).u8(s.subClipId ?? 0).u16(s.pid).zeros(4);
   else w.u8(s.subPathId ?? 0).u16(s.pid).zeros(5);
-  writeCodingInfo(w, s.codingType, { format: s.format, rate: s.rate, lang: s.lang, extraBytes: s.extraAttrBytes, dynamicRange: s.dynamicRange, colorSpace: s.colorSpace, hdrPlus: s.hdrPlus });
+  writeCodingInfo(w, s.codingType, { format: s.format, rate: s.rate, lang: s.lang, extraBytes: s.extraAttrBytes, dynamicRange: s.dynamicRange, colorSpace: s.colorSpace, hdrPlus: s.hdrPlus, charCode: s.charCode });
 }
 
 /** A reference list: count, reserved byte, the ids, and a padding byte when the count is odd. */
@@ -250,6 +252,10 @@ export interface ClpiSpec {
   epMaps: Array<{ pid: number; entries: Array<{ pts: number; spn: number }> }>;
   /** STC sequences (PTS discontinuities) in one ATC sequence. Default: one spanning the clip. */
   stcSequences?: Array<{ spnStcStart: number; presentationStart: number; presentationEnd: number }>;
+  /** CLPI `application_type`; default 1 (main TS). Type 6 (text subtitle sub-TS) writes the font info block. */
+  applicationType?: number;
+  /** Font file ids (5 characters each) of the font info block; written only when `applicationType` is 6. */
+  fontFiles?: string[];
 }
 
 interface EpGroups {
@@ -280,7 +286,12 @@ export function buildClpi(spec: ClpiSpec): Uint8Array<ArrayBuffer> {
   w.zeros(12);
 
   const clipInfoAt = w.position;
-  w.u32(0).u16(0).u8(1).u8(1).u32(0).u32(48_000_000).u32(spec.numSourcePackets).zeros(128).u16(0);
+  w.u32(0).u16(0).u8(1).u8(spec.applicationType ?? 1).u32(0).u32(48_000_000).u32(spec.numSourcePackets).zeros(128).u16(0);
+  if (spec.applicationType === 6) {
+    const fonts = spec.fontFiles ?? [];
+    w.u8(0).u8(fonts.length);
+    for (const id of fonts) w.ascii(id).u8(0);
+  }
   w.patchU32(clipInfoAt, w.position - clipInfoAt - 4);
 
   const seqStart = w.position;

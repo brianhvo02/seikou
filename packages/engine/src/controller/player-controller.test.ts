@@ -826,6 +826,18 @@ describe('subtitles', () => {
     expect(s.encodingPrompt).toBeNull();
   });
 
+  it('keeps the TextST style labels and choice, and sends a style pick', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.emit(subs({ selected: { pg: 2 }, textStStyleLabels: ['Larger text', 'Higher'], textStStyle: null }));
+    expect(c.getSnapshot().subtitles).toMatchObject({ textStStyleLabels: ['Larger text', 'Higher'], textStStyle: null });
+    c.selectTextStStyle(1);
+    expect(posted(worker)).toEqual([{ type: 'selectTextStStyle', index: 1 }]);
+    expect(c.getSnapshot().subtitles?.textStStyle).toBe(1);
+    worker.emit(subs({ selected: { pg: 1 } }));
+    expect(c.getSnapshot().subtitles).not.toHaveProperty('textStStyleLabels');
+  });
+
   it('selects, shifts by absolute offsets with a notice, and scales in steps', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

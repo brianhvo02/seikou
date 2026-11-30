@@ -83,7 +83,7 @@
      // Find the closest access unit to the requested position
      nav_clip_time_search(bd->st0.clip, tick, &clip_pkt, &out_pkt);
  
-@@ -3934,6 +3952,12 @@
+@@ -3934,6 +3952,22 @@
      return bytes;
  }
  
@@ -91,6 +91,16 @@
 +int bd_trace_finished(BLURAY *bd)
 +{
 +    return bd->title_type == title_hdmv && bd->hdmv_vm && !hdmv_vm_running(bd->hdmv_vm) && (!bd->title || !bd->st0.clip);
++}
++
++/* vm-trace: the clip time (45 kHz) at the read position, as _update_time_psr_from_stream finds it; 0 without a clip */
++uint32_t bd_trace_clip_time(BLURAY *bd)
++{
++    uint32_t clip_pkt, clip_time = 0;
++    if (bd->title && bd->st0.clip) {
++        nav_clip_packet_search(bd->st0.clip, SPN(bd->st0.clip_pos), &clip_pkt, &clip_time);
++    }
++    return clip_time;
 +}
 +
  int bd_read_ext(BLURAY *bd, unsigned char *buf, int len, BD_EVENT *event)

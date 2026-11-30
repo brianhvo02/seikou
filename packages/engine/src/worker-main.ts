@@ -20,6 +20,7 @@ import type { FromVideoWorker, ToVideoWorker } from './decode/video-worker-proto
 import { createAudioDecoderFactory } from './decode/audio-decoder';
 import { loadAudioWasm } from './decode/wasm-audio';
 import { browserVideoCodecApi } from './decode/video-decoder';
+import { loadFreeType } from './fonts/freetype';
 import { Player } from './player';
 import type { EngineCommand, EngineEvent } from './protocol';
 import { createWebGpuHdrPresenter, type HdrCanvasLike } from './render/hdr-presenter';
@@ -65,6 +66,11 @@ export interface EngineWorkerOptions {
   readonly bdj?: BdjProvider;
   /** audio.wasm's URL (`@seikou/engine/audio.wasm?url`). */
   readonly audioWasmUrl: string;
+  /**
+   * freetype.wasm's URL (`@seikou/engine/freetype.wasm?url`): text subtitle (TextST) streams are drawn with FreeType,
+   * fetched the first time one is selected. Without it they draw nothing.
+   */
+  readonly freetypeWasmUrl?: string;
   /** The default ASS font's URL (`@seikou/ass/default-font.ttf?url`). */
   readonly defaultFontUrl: string;
   /**
@@ -90,7 +96,7 @@ export interface EngineWorkerOptions {
 
 /** Starts the engine in this worker: a Player that answers the page's commands. */
 export function startEngineWorker(options: EngineWorkerOptions): Player {
-  const { bdj, audioWasmUrl, defaultFontUrl, videoWasmUrl, videoBenchUrls } = options;
+  const { bdj, audioWasmUrl, defaultFontUrl, videoWasmUrl, videoBenchUrls, freetypeWasmUrl } = options;
   const scope = options.scope ?? (self as unknown as WorkerScope);
   const testFlags = engineWorkerTestFlags();
   // the MPEG-1, MPEG-2 and VC-1 decoder's worker, started by the first playlist that needs it (the literal URL is what
@@ -119,6 +125,7 @@ export function startEngineWorker(options: EngineWorkerOptions): Player {
     createShaderBackend: (events) => createWebGlBackend((w, h) => new OffscreenCanvas(w, h), events),
     // Commands run one at a time, so a stalled download would block every later one: give up and report it instead.
     createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(fetch(audioWasmUrl, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) }))),
+    ...(freetypeWasmUrl ? { loadFreeType: () => loadFreeType(fetch(freetypeWasmUrl, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) })) } : {}),
     planeHashTelemetry: testFlags.has('telemetry'),
     memoryTelemetry: testFlags.has('telemetry'),
     videoCapture: testFlags.has('telemetry'),

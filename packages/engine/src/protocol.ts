@@ -151,10 +151,11 @@ export interface ElementQueryTelemetry {
  * - `subtitle-file`: a subtitle file the user added could not be read, wholly or in part.
  * - `subtitle-fonts`: fonts for ASS subtitles could not be read or are missing.
  * - `menu-memory`: the disc's menus need more memory than this device allows.
+ * - `subtitle-memory`: the disc's text subtitles or sub-path PG track need more memory than this device allows.
  * - `nas-waiting`: a NAS disc's read is waiting for the NAS drive (cleared by `noticeCleared`).
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'nas-waiting';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -211,6 +212,21 @@ export interface Telemetry {
   readonly pg: { readonly objectsShown: number; readonly forced: number } | null;
   /** Corrupt PG segments dropped. */
   readonly pgErrors: number;
+  /**
+   * The text subtitle (TextST) stream PSR2 selects, or null with none: its sub-path clip, the dialogs and fonts loaded
+   * from it, dialogs shown so far, errors (a failed read, a missing or unreadable font, corrupt segments, strings its
+   * character code can't decode), the dialog style's user styles and the one chosen (null: the disc's own).
+   */
+  readonly textst: {
+    readonly clip: string; readonly dialogs: number; readonly fonts: number; readonly shown: number; readonly errors: number;
+    readonly userStyles: number; readonly userStyle: number | null;
+  } | null;
+  /**
+   * The read of the PG stream on a sub-path PSR2 selects (an addition: libbluray shows none): reading in the background,
+   * read whole, refused as larger than the memory profile's sub-path preload limit, or failed (the last two draw
+   * nothing); null when PSR2 selects no such stream.
+   */
+  readonly pgSubPath: 'reading' | 'ready' | 'too-large' | 'failed' | null;
   /** A text subtitle cue is on screen. */
   readonly textCue: boolean;
   /** Index (name order) of the subtitle set's file showing now, or null. */
@@ -586,6 +602,11 @@ export type EngineCommand =
    */
   | { readonly type: 'selectSubtitle'; readonly choice: SubtitleChoice }
   /**
+   * A text subtitle (TextST) user style by its index in the `subtitles` event's `textStStyleLabels`, or null for the
+   * disc's own; used from the next dialog drawn and kept while the disc is open.
+   */
+  | { readonly type: 'selectTextStStyle'; readonly index: number | null }
+  /**
    * A subtitle set (SRT and/or ASS files, placed at episode starts) with fonts for its ASS files; replaces the old set.
    * `encoding` (a TextDecoder label) decodes files whose bytes are neither BOM-marked nor UTF-8; when such a file is
    * sent without one, the engine answers `subtitleEncodingNeeded` and loads nothing.
@@ -680,7 +701,9 @@ export type EngineEvent =
    * tracks); `text` describes the added subtitle files (null with none): the files in name order, the font families
    * their ASS needs and nothing supplied (`missingFonts`), and the playlist times where episodes start
    * (`episodeStarts`, microseconds, which the page offers as places to put a file); `selected` is what shows now (`pg`
-   * is a PgTrack index); `scale` is the text size factor (0.5 to 2).
+   * is a PgTrack index); `scale` is the text size factor (0.5 to 2). While a text subtitle (TextST) stream with user
+   * styles is selected, `textStStyleLabels` names each ("Larger text", "Higher", combined with ", ", or "Style n") and
+   * `textStStyle` is the one chosen (null: the disc's own); both are absent otherwise.
    */
   | {
     readonly type: 'subtitles';
@@ -688,6 +711,8 @@ export type EngineEvent =
     readonly text: { readonly files: readonly TextFileInfo[]; readonly missingFonts: readonly string[]; readonly episodeStarts: readonly number[] } | null;
     readonly selected: 'off' | 'text' | { readonly pg: number };
     readonly scale: number;
+    readonly textStStyleLabels?: readonly string[];
+    readonly textStStyle?: number | null;
   }
   /** The playback state; sent on changes only. */
   | { readonly type: 'state'; readonly state: PlaybackState }

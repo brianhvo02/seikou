@@ -7,10 +7,16 @@ export type ScriptStep =
   | { readonly op: 'key'; readonly key: KeyName }
   | { readonly op: 'mouse' | 'click'; readonly x: number; readonly y: number }
   | { readonly op: 'play'; readonly title: number }
-  /** The PG display flag off, stream kept (harness: bd_select_stream(PG_TEXTST, 1, 0)). */
+  /** The PG display flag off, stream kept (harness: bd_select_stream(PG_TEXTST, <PSR2's stream>, 0)). */
   | { readonly op: 'subs'; readonly what: 'off' }
   /** PG stream n with the display flag (harness: bd_select_stream(PG_TEXTST, n, 1)). */
-  | { readonly op: 'subs'; readonly what: 'on'; readonly stream: number };
+  | { readonly op: 'subs'; readonly what: 'on'; readonly stream: number }
+  /**
+   * From now on the PG plane presents each flush at its PTS against the clip time at the read position, as a player
+   * does (`present pts`); before it the harness presents every flush at once. The replay draws TextST by that clock
+   * whatever the mode and main-path PG as it is read, so a script in this mode shows no main-path PG.
+   */
+  | { readonly op: 'present'; readonly what: 'pts' };
 
 const KEYS: readonly string[] = ['up', 'down', 'left', 'right', 'ok', 'topmenu', 'popup', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -43,6 +49,10 @@ export function parseScript(text: string): ScriptStep[] {
         if (a === 'off') steps.push({ op: 'subs', what: 'off' });
         else if (a !== undefined && /^[1-9]\d*$/.test(a)) steps.push({ op: 'subs', what: 'on', stream: Number(a) });
         else bad();
+        break;
+      case 'present':
+        if (a !== 'pts' || b !== undefined) bad();
+        steps.push({ op: 'present', what: 'pts' });
         break;
       case 'play':
         if (a !== 'title') bad();

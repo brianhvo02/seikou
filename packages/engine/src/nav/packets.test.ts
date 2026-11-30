@@ -8,7 +8,7 @@ const IN = 524_280;
 const clip: Clpi = {
   version: '0200',
   numSourcePackets: 1000,
-  recordingRate: 0,
+  recordingRate: 0, applicationType: 1, fontFiles: [],
   atcSequences: [],
   programs: [],
   epMaps: [{ pid: 0x1011, epStreamType: 1, entries: [{ pts: IN, spn: 4 }, { pts: IN + 45_000, spn: 200 }, { pts: IN + 90_000, spn: 400 }] }],

@@ -15,21 +15,23 @@
 #include "libbluray/bluray.h"
 #include "libbluray/keys.h"
 #include "libbluray/decoders/overlay.h"
+#include "plane.h"
 
 extern void (*bd_trace_write_cb)(int psr, int reg, uint32_t val);
 extern void (*bd_trace_event_cb)(uint32_t event, uint32_t param);
 extern void (*bd_trace_seek_cb)(int what, uint32_t value);
 extern void bd_trace_tick(void);
 extern int bd_trace_finished(BLURAY *bd);
+extern uint32_t bd_trace_clip_time(BLURAY *bd);
 
 #define READ_SIZE   6144
 #define MAX_READS   10000000
 #define TAIL_READS  200
 #define MAX_SETTLE  100000
+#define PSR_PG      2
 #define PSR_TIME    8
 #define PSR_PAGE    11
-#define PLANE_W     1920
-#define PLANE_H     1080
+#define MAX_PENDING 64
 
 /* ---- state seen through the trace callbacks ---- */
 
@@ -37,6 +39,8 @@ static int tracing;
 static long last_title = -1, last_playlist = -1, last_page = -1;
 static int menu_open, popup_open, errored, ended;
 static long reads_done, reads_base;
+/* PSR2 (PG stream and display flag) as last written; the clip time (45 kHz) at the read position, for `present pts` */
+static uint32_t last_psr2 = 0xfff, last_time45;
 
 static void emit_value(const char *kind, uint32_t v)
 {
@@ -47,6 +51,9 @@ static void write_cb(int psr, int reg, uint32_t val)
 {
     if (psr && reg == PSR_PAGE) {
         last_page = val;
+    }
+    if (psr && reg == PSR_PG) {
+        last_psr2 = val;
     }
     if (!tracing || (psr && reg == PSR_TIME)) {
         return;
@@ -108,66 +115,70 @@ static void event_cb(uint32_t event, uint32_t param)
 }
 
 /*
- * ---- overlays: Y,Cr,Cb,T planes with the semantics and hash of packages/pg/src/overlay-plane.ts ----
+ * ---- overlays (plane.h) ----
  * IG is immediate. PG is buffered: draw and wipe change pg_back, BD_OVERLAY_FLUSH copies it to pg_plane (the
  * visible plane), and INIT, CLOSE and CLEAR reset both.
+ *
+ * After the script's `present pts` step a PG flush is presented at its PTS, as a player presents it: a flush whose PTS
+ * the clock has not reached waits, holding a copy of pg_back, and flushes are presented in order once the clock (the
+ * clip time at the read position as _update_time_psr_from_stream finds it, taken after each settle) reaches them;
+ * INIT, CLOSE and CLEAR drop the waiting ones. Before it, every flush is presented at once (libbluray decodes main-path PG as it reads).
  */
-
-#define PLANE_BYTES (PLANE_W * PLANE_H * 4)
 
 static uint8_t ig_plane[PLANE_BYTES];
 static uint8_t pg_plane[PLANE_BYTES];
 static uint8_t pg_back[PLANE_BYTES];
 
-static void plane_put(uint8_t *plane, unsigned x, unsigned y, const BD_PG_PALETTE_ENTRY *pe)
+static int present_pts;
+static struct { int64_t pts; uint8_t *plane; } pending[MAX_PENDING];
+static int npending;
+
+static void drop_pending(void)
 {
-    uint8_t *p = &plane[(y * PLANE_W + x) * 4];
-    p[0] = pe ? pe->Y : 0;
-    p[1] = pe ? pe->Cr : 0;
-    p[2] = pe ? pe->Cb : 0;
-    p[3] = pe ? pe->T : 0;
+    int i;
+    for (i = 0; i < npending; i++) {
+        free(pending[i].plane);
+    }
+    npending = 0;
 }
 
-/* OverlayPlane.draw: RLE rows from (x, y); a zero-length element ends the row once it is full, else is skipped */
-static void plane_draw(uint8_t *plane, const struct bd_overlay_s *ov)
+/* presents the waiting flushes the clock has reached, in order */
+static void present_due(void)
 {
-    long row = ov->y, col = 0;
-    unsigned i;
+    int i, n = 0;
+    while (n < npending && (pending[n].pts < 0 || pending[n].pts <= 2 * (int64_t)last_time45)) {
+        memcpy(pg_plane, pending[n].plane, PLANE_BYTES);
+        free(pending[n].plane);
+        n++;
+    }
+    for (i = n; i < npending; i++) {
+        pending[i - n] = pending[i];
+    }
+    npending -= n;
+}
 
-    if (!ov->img || !ov->palette) {
+static void pg_flush(int64_t pts)
+{
+    if (!present_pts || (npending == 0 && (pts < 0 || pts <= 2 * (int64_t)last_time45))) {
+        memcpy(pg_plane, pg_back, PLANE_BYTES);
         return;
     }
-    for (i = 0;; i++) {
-        const BD_PG_RLE_ELEM *e = &ov->img[i];
-        long c, end;
-        if (row >= (long)ov->y + ov->h) {
-            break;
-        }
-        if (e->len == 0) {
-            if (col >= ov->w) {
-                row++;
-                col = 0;
-                continue;
-            }
-            /* libbluray terminates img with an end-of-line after the last row; an early zero is skipped */
-            continue;
-        }
-        end = col + e->len < ov->w ? col + e->len : ov->w;
-        if (row >= 0 && row < PLANE_H) {
-            for (c = col; c < end; c++) {
-                long x = ov->x + c;
-                if (x >= 0 && x < PLANE_W) {
-                    plane_put(plane, (unsigned)x, (unsigned)row, &ov->palette[e->color]);
-                }
-            }
-        }
-        col += e->len;
+    if (npending == MAX_PENDING) {
+        fprintf(stderr, "too many PG flushes waiting\n");
+        exit(3);
     }
+    pending[npending].pts = pts;
+    pending[npending].plane = malloc(PLANE_BYTES);
+    if (!pending[npending].plane) {
+        fprintf(stderr, "out of memory\n");
+        exit(3);
+    }
+    memcpy(pending[npending].plane, pg_back, PLANE_BYTES);
+    npending++;
 }
 
 static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
 {
-    unsigned x, y;
     int pg;
     uint8_t *target;
     (void)handle;
@@ -184,21 +195,18 @@ static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
             memset(target, 0, PLANE_BYTES);
             if (pg) {
                 memset(pg_plane, 0, PLANE_BYTES);
+                drop_pending();
             }
             break;
         case BD_OVERLAY_WIPE:
-            for (y = ov->y; y < (unsigned)ov->y + ov->h && y < PLANE_H; y++) {
-                for (x = ov->x; x < (unsigned)ov->x + ov->w && x < PLANE_W; x++) {
-                    plane_put(target, x, y, NULL);
-                }
-            }
+            plane_wipe(target, ov);
             break;
         case BD_OVERLAY_DRAW:
             plane_draw(target, ov);
             break;
         case BD_OVERLAY_FLUSH:
             if (pg) {
-                memcpy(pg_plane, pg_back, PLANE_BYTES);
+                pg_flush(ov->pts);
             }
             break;
         default:
@@ -206,23 +214,9 @@ static void overlay_proc(void *handle, const struct bd_overlay_s * const ov)
     }
 }
 
-/* FNV-1a 64 over every byte of a plane, as OverlayPlane.hash() */
-static const char *plane_hash(const uint8_t *plane)
-{
-    static char out[17];
-    uint64_t h = 0xcbf29ce484222325ull;
-    size_t i;
-    for (i = 0; i < PLANE_BYTES; i++) {
-        h ^= plane[i];
-        h *= 0x100000001b3ull;
-    }
-    snprintf(out, sizeof(out), "%016" PRIx64, h);
-    return out;
-}
-
 /* ---- script ---- */
 
-typedef enum { S_WAIT_TITLE, S_WAIT_PLAYLIST, S_WAIT_READS, S_WAIT_PAGE, S_WAIT_MENU, S_WAIT_POPUP, S_WAIT_END, S_KEY, S_MOUSE, S_CLICK, S_PLAY_TITLE, S_SUBS_OFF, S_SUBS_ON } step_kind;
+typedef enum { S_WAIT_TITLE, S_WAIT_PLAYLIST, S_WAIT_READS, S_WAIT_PAGE, S_WAIT_MENU, S_WAIT_POPUP, S_WAIT_END, S_KEY, S_MOUSE, S_CLICK, S_PLAY_TITLE, S_SUBS_OFF, S_SUBS_ON, S_PRESENT_PTS } step_kind;
 typedef struct { step_kind kind; int a, b; } step_t;
 
 static const struct { const char *name; uint32_t vk; } KEYS[] = {
@@ -286,6 +280,8 @@ static int parse_script(const char *path, step_t **out)
         } else if (!strcmp(w1, "subs") && cnt == 2 && w2[0] >= '1' && w2[0] <= '9') {
             s.kind = S_SUBS_ON;
             s.a = atoi(w2);
+        } else if (!strcmp(w1, "present") && !strcmp(w2, "pts") && cnt == 2) {
+            s.kind = S_PRESENT_PTS;
         } else if (!strcmp(w1, "play") && !strcmp(w2, "title") && cnt >= 3) {
             s.kind = S_PLAY_TITLE;
             s.a = a;
@@ -335,6 +331,10 @@ static void settle(BLURAY *bd)
         }
     }
     ended = bd_trace_finished(bd);
+    if (present_pts) {
+        last_time45 = bd_trace_clip_time(bd);
+        present_due();
+    }
 }
 
 static void run_step(BLURAY *bd, const step_t *s)
@@ -347,8 +347,9 @@ static void run_step(BLURAY *bd, const step_t *s)
             bd_user_input(bd, -1, BD_VK_MOUSE_ACTIVATE);
             break;
         case S_PLAY_TITLE: bd_play_title(bd, (unsigned)s->a); break;
-        /* the PG display flag off, stream 1 kept (the replay's PgStreamControl.select('off')) */
-        case S_SUBS_OFF: bd_select_stream(bd, BLURAY_PG_TEXTST_STREAM, 1, 0); break;
+        case S_PRESENT_PTS: present_pts = 1; break;
+        /* the PG display flag off, the stream kept (the replay's PgStreamControl.select('off')) */
+        case S_SUBS_OFF: bd_select_stream(bd, BLURAY_PG_TEXTST_STREAM, last_psr2 & 0xfff, 0); break;
         /* PG stream N with the display flag (the replay's PgStreamControl.select({ pg: N })) */
         case S_SUBS_ON: bd_select_stream(bd, BLURAY_PG_TEXTST_STREAM, (uint32_t)s->a, 1); break;
         default: break;
@@ -385,6 +386,8 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    /* PSR2's writes from here on are tracked (last_psr2); nothing is printed before tracing starts */
+    bd_trace_write_cb = write_cb;
     /* PG is decoded only with this setting; it also sets PSR2's display flag (bd_set_player_setting) */
     bd_set_player_setting(bd, BLURAY_PLAYER_SETTING_DECODE_PG, 1);
 
@@ -394,7 +397,6 @@ int main(int argc, char **argv)
     }
     bd_register_overlay_proc(bd, NULL, overlay_proc);
 
-    bd_trace_write_cb = write_cb;
     bd_trace_event_cb = event_cb;
     bd_trace_seek_cb = seek_cb;
     tracing = 1;

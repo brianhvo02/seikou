@@ -231,6 +231,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           stored={storedSubtitles}
           search={toshoSearch}
           onSelect={(choice) => controller.selectSubtitle(choice)}
+          onTextStStyle={(i) => controller.selectTextStStyle(i)}
           mkvTracks={mkvTracks}
           onPickMkvTrack={(t) => onPickMkvTrack?.(t)}
           onLoadFiles={(files) => {

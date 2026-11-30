@@ -1,7 +1,8 @@
 /*
- * Original code for Seikou: FreeType (packages/bdj/wasm/freetype/freetype.wasm) for BD-J text. The calls are the ones
- * libbluray's BD-J text natives make (bdj/native/java_awt_BDFontMetrics.c, java_awt_BDGraphics.c), with their
- * arguments, load flags and shifts, made in shim.c; this wraps them for the port of those natives.
+ * Original code for Seikou: FreeType (packages/engine/wasm/freetype/freetype.wasm) for BD-J text and TextST subtitles.
+ * The calls are the ones libbluray's BD-J text natives and its TextST renderer make (bdj/native/java_awt_BDFontMetrics.c,
+ * java_awt_BDGraphics.c, decoders/textst_render.c), with their arguments, load flags and shifts, made in shim.c; this
+ * wraps them for the ports of those, in either worker, plus an outline stroker TextST adds.
  *
  * Copyright (C) 2026  Seikou contributors
  *
@@ -24,11 +25,22 @@ interface FreeTypeWasm {
   ft_glyph_info(face: number, out: number): void;
   ft_glyph_bitmap(face: number, out: number): void;
   ft_kerning(face: number, left: number, right: number): number;
+  ft_style_flags(face: number): number;
+  ft_embolden(face: number): void;
+  ft_oblique(face: number): void;
+  ft_render_slot(face: number): number;
+  ft_stroke_slot(face: number, radius: number): number;
+  ft_stroke_info(face: number, out: number): void;
+  ft_stroke_bitmap(face: number, out: number): void;
   malloc(size: number): number;
   free(ptr: number): void;
 }
 
-/** A face's size metrics in pixels, as loadFontN sets BDFontMetrics' fields (plus the line height). */
+/**
+ * A face's size metrics in pixels, as loadFontN sets BDFontMetrics' fields (plus the line height).
+ *
+ * @internal
+ */
 export interface FreeTypeMetrics {
   /** ascender >> 6 */
   ascent: number;
@@ -42,7 +54,11 @@ export interface FreeTypeMetrics {
   height: number;
 }
 
-/** One glyph as drawStringN draws it after FT_Load_Char(face, c, FT_LOAD_RENDER). */
+/**
+ * One glyph as drawStringN draws it after FT_Load_Char(face, c, FT_LOAD_RENDER).
+ *
+ * @internal
+ */
 export interface FreeTypeGlyph {
   /** metrics.horiAdvance >> 6 */
   advance: number;
@@ -61,8 +77,10 @@ export interface FreeTypeGlyph {
 }
 
 /**
- * FreeType as the BD-J text natives use it, in the BD-J worker. A face is a number (a pointer into the WASM memory)
+ * FreeType as the BD-J text natives and the TextST renderer use it, in whichever worker needs text. A face is a number (a pointer into the WASM memory)
  * that stays valid until free().
+ *
+ * @internal
  */
 export interface FreeType {
   /** FT_New_Memory_Face; throws FreeTypeError when FreeType cannot open it. The bytes are copied. */
@@ -83,13 +101,37 @@ export interface FreeType {
   glyph(face: number, codepoint: number): FreeTypeGlyph | null;
   /** FT_Get_Kerning (FT_KERNING_DEFAULT) between two characters, x in 26.6 pixels. libbluray does not kern. */
   kerning(face: number, left: number, right: number): number;
+  /** face->style_flags: bit 0 italic, bit 1 bold. */
+  styleFlags(face: number): number;
+  /** FT_Load_Char with FT_LOAD_DEFAULT (no bitmap yet) or FT_LOAD_RENDER; false when the load fails. */
+  loadChar(face: number, codepoint: number, flags: 'default' | 'render'): boolean;
+  /** FT_GlyphSlot_Embolden on the loaded slot. */
+  embolden(face: number): void;
+  /** FT_GlyphSlot_Oblique on the loaded slot (an outline slot: before it is rendered). */
+  oblique(face: number): void;
+  /** FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) on the loaded slot; false on failure. */
+  renderSlot(face: number): boolean;
+  /**
+   * The loaded slot's current bitmap and metrics, with no reload; never null. A slot loaded with 'default' and not
+   * yet rendered holds an outline, and its bitmap fields are not a rendering of it (read only the advance then).
+   */
+  slotGlyph(face: number): FreeTypeGlyph;
+  /**
+   * An addition beyond libbluray, for TextST's outline: the loaded outline stroked outward by radiusPx (round caps and
+   * joins) and rendered as a gray bitmap with its own left and top; null when the slot has no outline.
+   */
+  strokeSlot(face: number, radiusPx: number): FreeTypeGlyph | null;
   /** FT_Done_Face and the face's copy of the font. */
   free(face: number): void;
   /** The WASM memory (which never shrinks) and the faces open in it (memory accounting). */
   memoryStats(): { readonly wasmBytes: number; readonly faces: number };
 }
 
-/** A FreeType call that failed, with FreeType's error code (FT_Err_*; 0x40 is FT_Err_Out_Of_Memory). */
+/**
+ * A FreeType call that failed, with FreeType's error code (FT_Err_*; 0x40 is FT_Err_Out_Of_Memory).
+ *
+ * @internal
+ */
 export class FreeTypeError extends Error {
   constructor(
     readonly code: number,
@@ -100,7 +142,11 @@ export class FreeTypeError extends Error {
   }
 }
 
-/** Loads freetype.wasm from its bytes or a fetch of it and initialises the library (FT_Init_FreeType). */
+/**
+ * Loads freetype.wasm from its bytes or a fetch of it and initialises the library (FT_Init_FreeType).
+ *
+ * @internal
+ */
 export async function loadFreeType(source: Uint8Array | Promise<Response>): Promise<FreeType> {
   const wasm = await instantiateStandaloneWasm<FreeTypeWasm>(
     source instanceof Uint8Array ? (source as Uint8Array<ArrayBuffer>) : source,
@@ -157,14 +203,51 @@ class WasmFreeType implements FreeType {
 
   glyph(face: number, codepoint: number): FreeTypeGlyph | null {
     if (this.wasm.ft_load_char(this.check(face), codepoint, 1) !== 0) return null;
-    this.wasm.ft_glyph_info(face, this.ints);
+    return this.readGlyph(face, false);
+  }
+
+  styleFlags(face: number): number {
+    return this.wasm.ft_style_flags(this.check(face));
+  }
+
+  loadChar(face: number, codepoint: number, flags: 'default' | 'render'): boolean {
+    return this.wasm.ft_load_char(this.check(face), codepoint, flags === 'render' ? 1 : 0) === 0;
+  }
+
+  embolden(face: number): void {
+    this.wasm.ft_embolden(this.check(face));
+  }
+
+  oblique(face: number): void {
+    this.wasm.ft_oblique(this.check(face));
+  }
+
+  renderSlot(face: number): boolean {
+    return this.wasm.ft_render_slot(this.check(face)) === 0;
+  }
+
+  slotGlyph(face: number): FreeTypeGlyph {
+    this.check(face);
+    return this.readGlyph(face, false);
+  }
+
+  strokeSlot(face: number, radiusPx: number): FreeTypeGlyph | null {
+    if (this.wasm.ft_stroke_slot(this.check(face), radiusPx) !== 0) return null;
+    return this.readGlyph(face, true);
+  }
+
+  /** The slot's bitmap (or the stroked glyph's) as the shim reports it. */
+  private readGlyph(face: number, stroked: boolean): FreeTypeGlyph {
+    if (stroked) this.wasm.ft_stroke_info(face, this.ints);
+    else this.wasm.ft_glyph_info(face, this.ints);
     const [advance, left, top, width, rows, pixelMode] = this.readInts(6);
     const size = width * rows;
     let bitmap = new Uint8Array(0);
     if (size > 0) {
       const out = this.wasm.malloc(size);
       if (out === 0) throw new FreeTypeError(0x40, 'malloc');
-      this.wasm.ft_glyph_bitmap(face, out);
+      if (stroked) this.wasm.ft_stroke_bitmap(face, out);
+      else this.wasm.ft_glyph_bitmap(face, out);
       bitmap = new Uint8Array(this.wasm.memory.buffer, out, size).slice();
       this.wasm.free(out);
     }

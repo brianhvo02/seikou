@@ -7,6 +7,7 @@ import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-build
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
 import type { RemoteDiscSpec } from './disc/disc-spec';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
+import { loadFreeType } from './fonts/freetype';
 import { MemoryDirectory } from '../../../tests/helpers/memory-fs';
 import { CACHE_DIR, safeName } from './disc/read-ahead-cache';
 import { CLIP_START_PTS, buildSyntheticDisc, discEntries, dummyAudioStream, lpcmStream, syntheticClip, type SyntheticAudioStream, type SyntheticClipSpec, type SyntheticDiscSpec, type SyntheticPgStream, type SyntheticPlaylistSpec, type SyntheticSubPathIg } from '../../../tests/helpers/synthetic-disc';
@@ -149,7 +150,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
@@ -201,6 +202,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     ...(opts.makeVideoFrame ? { makeVideoFrame: opts.makeVideoFrame } : {}),
     ...(opts.videoWasm ? { videoWasm: opts.videoWasm(() => clock.ms) } : {}),
     ...(opts.setTimer ? { setTimer: opts.setTimer } : {}),
+    ...(opts.loadFreeType ? { loadFreeType: opts.loadFreeType } : {}),
     createCompositor: () => ({
       resize: () => undefined,
       drawVideo: (f) => {
@@ -2122,6 +2124,90 @@ describe('Player PG subtitles', () => {
     const plane = h.pgDraws.at(-1)!;
     await h.player.handle({ type: 'close' });
     expect(plane.hash()).toBe(EMPTY);
+  });
+});
+
+describe('Player TextST subtitles', () => {
+  it('reads the TextST clip and its font from the disc and draws the first dialog at 1 s', async () => {
+    const h = await harness(undefined, { noOpen: true, loadFreeType: () => loadFreeType(readFileSync('packages/engine/wasm/freetype/freetype.wasm')) });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    expect(subtitleEvents(h).at(-1)!.pg.map((t) => t.index)).toEqual([1, 2, 3, 4, 5, 6]);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+    await playUntil(h, 1_300_000);
+    expect(h.pgDraws.at(-1)!.hasContent).toBe(true);
+    await playUntil(h, 1_900_000); // telemetry goes out every half second
+    const t = lastTelemetry(h)!.textst;
+    expect(t).toMatchObject({ clip: '00011', dialogs: 12, fonts: 1, errors: 0, userStyles: 0, userStyle: null });
+    expect(t!.shown).toBeGreaterThanOrEqual(1);
+    await playUntil(h, 3_100_000);
+    expect(h.pgDraws.at(-1)!.hasContent).toBe(false);
+  });
+
+  it('draws PG stream 2 from its sub-path clip as stream 1 draws from the main clip', async () => {
+    const planeAt = async (stream: number): Promise<{ hash: string; shown: boolean; sub: unknown }> => {
+      const h = await harness(undefined, { noOpen: true });
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream } });
+      await playUntil(h, 1_300_000);
+      const plane = h.pgDraws.at(-1)!;
+      const shown = plane.hasContent;
+      const hash = plane.hash();
+      await playUntil(h, 1_900_000); // telemetry goes out every half second
+      return { hash, shown, sub: lastTelemetry(h)!.pgSubPath };
+    };
+    const main = await planeAt(1);
+    const sub = await planeAt(2);
+    expect(main.shown).toBe(true);
+    expect(sub.hash).toBe(main.hash);
+    expect(main.sub).toBeNull();
+    expect(sub.sub).toBe('ready');
+  });
+
+  it('lists the user styles of the stream that has them and draws with the one picked', async () => {
+    const h = await harness(undefined, { noOpen: true, loadFreeType: () => loadFreeType(readFileSync('packages/engine/wasm/freetype/freetype.wasm')) });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-textst')) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 4 } });
+    await vi.waitFor(() => expect(subtitleEvents(h).at(-1)!.textStStyleLabels).toEqual(['Larger text', 'Higher']));
+    await h.player.handle({ type: 'selectTextStStyle', index: 1 });
+    expect(subtitleEvents(h).at(-1)!.textStStyle).toBe(1);
+    await playUntil(h, 1_300_000);
+    expect(lastTelemetry(h)!.textst).toMatchObject({ clip: '00012', userStyles: 2, userStyle: 1 });
+  });
+
+  describe('on the constrained profile', () => {
+    const SUBTITLE_MEMORY = "This disc's subtitles need more memory than this device allows.";
+    const memoryNotices = (h: Harness) => h.events.filter((e) => e.type === 'notice' && e.code === 'subtitle-memory');
+    const openBig = async (clip: string): Promise<Harness> => {
+      const files = fixtureDiscFiles('disc-textst');
+      files.set(`BDMV/STREAM/${clip}.m2ts`, new Uint8Array(65 * 1024 * 1024));
+      const h = await harness(undefined, { noOpen: true }, 'constrained');
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      return h;
+    };
+
+    it('tells the user once when a TextST clip is over the memory limit', async () => {
+      const h = await openBig('00011');
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+      await vi.waitFor(() => expect(memoryNotices(h)).toEqual([{ type: 'notice', code: 'subtitle-memory', message: SUBTITLE_MEMORY }]));
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 3 } });
+      await h.play(300);
+      expect(memoryNotices(h)).toHaveLength(1);
+    });
+
+    it('tells the user when a sub-path PG clip is over the memory limit', async () => {
+      const h = await openBig('00010');
+      await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+      await vi.waitFor(() => expect(memoryNotices(h)).toHaveLength(1));
+    });
   });
 });
 

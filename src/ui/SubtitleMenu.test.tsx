@@ -169,3 +169,47 @@ describe('SubtitleMenu: other tracks of a picked MKV', () => {
     expect(pick).toHaveBeenCalledWith(expect.objectContaining({ track: expect.objectContaining({ number: 5 }) }));
   });
 });
+
+describe('SubtitleMenu: text subtitles (TextST)', () => {
+  const draw = (state: SubtitlesState, onTextStStyle = vi.fn(), onSelect = vi.fn()) => {
+    render(
+      <SubtitleMenu
+        subtitles={state} isMasked={() => false} chapters={[]} nowUs={0} showingFile={null}
+        onSelect={onSelect} onTextStStyle={onTextStStyle} onLoadFiles={() => {}} onAddFonts={() => {}} onShift={() => {}} onStart={() => {}} onScale={() => {}} onRemove={() => {}} onOpenChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    return { onTextStStyle, onSelect };
+  };
+  const base: SubtitlesState = { pg: [{ index: 3, language: 'eng' }, { index: 4, language: 'fra' }], text: null, selected: { pg: 3 }, scale: 1 };
+
+  it('lists a text subtitle stream among the disc tracks by language, and picks it as a track', () => {
+    const { onSelect } = draw(base);
+    expect(screen.getByTestId('subtitle-pg-4').textContent).toBe('French');
+    fireEvent.click(screen.getByTestId('subtitle-pg-4'));
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'pg', stream: 4 });
+  });
+
+  it('has no Text style group without style labels', () => {
+    draw(base);
+    expect(screen.queryByTestId('textst-style-group')).toBeNull();
+    expect(screen.queryByTestId('textst-style-default')).toBeNull();
+  });
+
+  it('lists the disc default and each label, marks the chosen one and picks by index', () => {
+    const { onTextStStyle } = draw({ ...base, textStStyleLabels: ['Larger text', 'Higher', 'Style 3'], textStStyle: 1 });
+    expect(screen.getByTestId('textst-style-group').textContent).toBe('Text style');
+    expect(screen.getByTestId('textst-style-default').textContent).toBe('As the disc sets it');
+    expect(screen.getByTestId('textst-style-default').getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('textst-style-1').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('textst-style-0').textContent).toBe('Larger text');
+    fireEvent.click(screen.getByTestId('textst-style-0'));
+    expect(onTextStStyle).toHaveBeenCalledWith(0);
+  });
+
+  it('picks the disc default as null', () => {
+    const { onTextStStyle } = draw({ ...base, textStStyleLabels: ['Larger text'], textStStyle: 0 });
+    fireEvent.click(screen.getByTestId('textst-style-default'));
+    expect(onTextStStyle).toHaveBeenCalledWith(null);
+  });
+});

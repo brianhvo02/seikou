@@ -16,7 +16,7 @@ import type { DiscModel } from '@seikou/engine/disc/open-disc';
 import type { ByteSource } from '@seikou/bdmv/byte-source';
 import { RemoteSource } from '@seikou/engine/disc/remote-source';
 import { BdjError } from './errors';
-import type { FreeType } from './fonts/freetype';
+import type { FreeType } from '@seikou/engine/fonts/freetype';
 import type { NativeTable } from './jvm/natives/index';
 import type { JitMode } from './jvm/jvm';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from './graphics-plane';
@@ -170,7 +170,7 @@ export interface BdjWorkerOptions {
   readonly jitThreshold?: number;
   /**
    * FreeType for the BD-J text natives (java_awt_BDFontMetrics.c, java_awt_BDGraphics.c), loaded when text is first
-   * needed, not at boot: the entry fetches packages/bdj/wasm/freetype/freetype.wasm. Calls share one load.
+   * needed, not at boot: the entry fetches packages/engine/wasm/freetype/freetype.wasm. Calls share one load.
    */
   readonly loadFreeType?: () => Promise<FreeType>;
   /** The bundled fallback font (packages/ass/src/default-font.ttf), the JRE font files' bytes; fetched when first read. */

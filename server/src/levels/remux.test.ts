@@ -556,7 +556,7 @@ describe('the plan holds what an interval keeps', () => {
   const clpi = (durations45: readonly number[], pg = 0) => ({
     version: '0200',
     numSourcePackets: durations45.length * 1000,
-    recordingRate: 48_000_000,
+    recordingRate: 48_000_000, applicationType: 1, fontFiles: [],
     atcSequences: [{ spnAtcStart: 0, offsetStcId: 0, stc: [{ pcrPid: VIDEO, spnStcStart: 0, presentationStart: 0, presentationEnd: durations45.reduce((a, b) => a + b, 0) }] }],
     programs: [
       {

@@ -18,6 +18,7 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
     nav/packets.ts       derived from libbluray navigation.c (_fill_clip, _fill_mark), clpi_parse.c (clpi_lookup_spn) and bluray.c (_find_next_playmark)
     nav/navigator.ts      from src/libbluray/bluray.c (HDMV title and navigation parts, _find_ig_stream, _preload_ig_subpath, _preload_subpaths, _init_ig_stream, bd_user_input, bd_mouse_select)
     nav/subtitles.ts      from src/libbluray/bluray.c (_find_pg_stream, _init_pg_stream, _select_pg_textst_stream, PSR2 events)
+    nav/textst-control.ts from src/libbluray/bluray.c (_preload_textst_subpath, _init_textst_timer, _update_textst_timer, PSR2 events)
     nav/stream-psrs.ts    from src/libbluray/bluray.c (_update_stream_psr_by_lang)
     nav/playback-psrs.ts  from src/libbluray/bluray.c (_update_playlist_psrs, _update_clip_psrs, _update_time_psr,
                           _update_chapter_psr, _is_interactive_title) and bdnav/navigation.c (nav_clip_time_search,
@@ -82,6 +83,17 @@ FFmpeg decoders (wasm/video/), LGPL-2.1-or-later
   video.wasm is built from FFmpeg n9.0.2 (mpeg1video, mpeg2video and vc1 decoders, mpegvideo and vc1 parsers) and
   wasm/video/shim.c. See wasm/video/NOTICE for the exact source and build. decode/wasm-video.ts, which loads it, is
   original code.
+
+FreeType (https://freetype.org), FreeType License (FTL)
+  Portions of this software are copyright © 2023 The FreeType Project
+  (www.freetype.org). All rights reserved.
+  freetype.wasm (wasm/freetype/), which src/fonts/freetype.ts loads for
+  text (BD-J menus and TextST subtitles), is built from FreeType 2.13.2 as Ubuntu 24.04 ships it, used
+  under the FreeType License (FreeType is dual FTL / GPLv2). The licence text
+  is wasm/freetype/FTL.TXT; wasm/freetype/NOTICE has the exact source
+  and build. src/fonts/freetype.ts and wasm/freetype/shim.c are original
+  code that makes the FreeType calls of libbluray's
+  src/libbluray/bdj/native/java_awt_BDFontMetrics.c and java_awt_BDGraphics.c.
 
 wasm/video/bench/vc1-1080i.vc1 is third-party material, not Seikou's own code and not derived from the projects above.
   "Stumpy Lake forest in HD" by Microdac, 2008

@@ -2,7 +2,7 @@
  * Original code for Seikou: the BD-J worker's entry point. Like the engine worker's entry, which loads the class
  * library's jars, it brings in the class library's own intrinsics (packages/bdj-classlib/intrinsics, GPLv2 with the
  * Classpath Exception); the engine does not import from the class library. It also gives the worker
- * FreeType (packages/bdj/wasm/freetype/freetype.wasm) and the fallback font (packages/ass/src/default-font.ttf), each fetched the
+ * FreeType (packages/engine/wasm/freetype/freetype.wasm) and the fallback font (packages/ass/src/default-font.ttf), each fetched the
  * first time BD-J text needs it.
  *
  * Copyright (C) 2026  Seikou contributors
@@ -10,11 +10,11 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import freetypeWasmUrl from '../wasm/freetype/freetype.wasm?url';
+import freetypeWasmUrl from '@seikou/engine/freetype.wasm?url';
 import defaultFontUrl from '@seikou/ass/default-font.ttf?url';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 import { runBdjWorker, type BdjPort } from './bdj-worker';
-import { loadFreeType, type FreeType } from './fonts/freetype';
+import { loadFreeType, type FreeType } from '@seikou/engine/fonts/freetype';
 import { IdbBdjStore } from './store/idb-store';
 
 /** As the engine worker's asset fetches (the audio wasm, the default font, the class library jars). */

@@ -1,6 +1,7 @@
 /*
  * Ported from libbluray src/libbluray/bluray.c (_find_pg_stream, _init_pg_stream, _select_pg_textst_stream,
- * the PSR2 branch of _process_psr_change_event and the PG part of _update_clip_psrs)
+ * _preload_textst_subpath's stream lookup,
+ * the PSR2 branch of _process_psr_change_event and the PG part of _update_clip_psrs); PG on a sub-path is an addition
  * Copyright (C) 2009-2010  Obliter0n
  * Copyright (C) 2009-2010  John Stebbins
  * Copyright (C) 2010-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
@@ -12,9 +13,15 @@
 
 import type { PlayItem } from '@seikou/bdmv/mpls-parser';
 import { OverlayPlane, PgRenderer, PgSegmentDecoder, type OverlayOp, type PgDisplaySet } from '@seikou/pg';
+import { CodingType } from '@seikou/bdmv/stream-types';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import type { UoOp } from '../hdmv/uo-mask';
 import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
+import { TextStControl, type TextStHost, type TextStSelection, type TextStTelemetry } from './textst-control';
+import { pts90ToUs } from '../util/time';
+import { SubPathPgIndex, SubPathTooLargeError } from './subpath-pg';
+
+export type { TextStClipPosition, TextStHost, TextStTelemetry } from './textst-control';
 
 /** A PG PES payload (one segment) in playlist time: its bytes, presentation time and, when the PES had one, decode time (microseconds). */
 export interface PgUnit { readonly data: Uint8Array; readonly ptsUs: number; readonly dtsUs?: number }
@@ -27,9 +34,24 @@ export interface PgStreamControlDeps {
   isMasked(op: UoOp): boolean;
   /** PSR2 now asks for another PID (or none), or turned the display on: the player restarts the pipeline at the current time. */
   pidChanged(pid: number | null): void;
+  /** TextST (text subtitle streams on sub-paths); without it they are not listed and draw nothing. */
+  readonly textSt?: TextStHost;
 }
 
 const MAX_QUEUED_SETS = 64;
+/** How far ahead of the clock a sub-path PG stream's display sets are decoded, as main-path ones arrive from the pipeline. */
+const SUB_PATH_LOOKAHEAD_US = 3_000_000;
+
+/** A sub-path PG stream's read: reading, read whole, refused as over the preload limit, or failed (nothing shows). */
+export type SubPathPgStatus = 'reading' | 'ready' | 'too-large' | 'failed';
+
+interface SubPathPgLoad {
+  readonly clipId: string | null;
+  readonly pid: number;
+  readonly index: SubPathPgIndex;
+  status: SubPathPgStatus;
+  readonly abort: AbortController;
+}
 const DISPLAY_FLAG = 0x80000000;
 
 /**
@@ -50,9 +72,24 @@ export class PgStreamControl {
   private psrChanged = false;
   /** Playlist times of play item changes still ahead of presentation, ascending: PG resets as the clock gets to each. */
   private resetsAtUs: number[] = [];
+  /** TextST: drives the same plane as PG, only while PSR2 selects a TextST stream (when PG's PID is null). */
+  private readonly textst: TextStControl | null;
+  /**
+   * PG on a sub-path (an addition: libbluray shows nothing): the selected stream's clip, read whole in the background
+   * and kept compressed; it feeds this PG decoder from the clock while `subActive`.
+   */
+  private sub: SubPathPgLoad | null = null;
+  private subActive = false;
+  /** The next feed starts from the epoch start before the clock (after a seek, a reset or a play item change). */
+  private subNeedStart = true;
+  /** Clip time (µs) from which the next feed takes display sets. */
+  private subNextUs = 0;
+  /** The play item the last feed was in. */
+  private subItem: number | null = null;
 
   constructor(private readonly deps: PgStreamControlDeps) {
     this.renderer = new PgRenderer({ displayFlag: () => (deps.regs.psrRead(PSR.PG_STREAM) >>> 31) === 1, onOverlay: (op) => this.applyOverlay(op) });
+    this.textst = deps.textSt ? new TextStControl(deps.textSt, (op) => this.applyOverlay(op)) : null;
     this.unsubscribe = deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
   }
 
@@ -72,13 +109,17 @@ export class PgStreamControl {
     this.item = item;
     if (ownPsrs) this.updateClipPsrs(item);
     this.psrChanged = false;
-    if (startUs !== undefined && (this.sets.length > 0 || this.renderer.open)) {
+    if (startUs !== undefined && this.subActive && this.sameSubPath()) {
+      // sub-path PG resets itself when presentation reaches the new item (feedSubPath)
+    } else if (startUs !== undefined && (this.sets.length > 0 || this.renderer.open)) {
       this.decoder.reset();
       this.resetsAtUs = [...this.resetsAtUs.filter((t) => t < startUs), startUs];
       this.pidValue = this.findPgStream();
     } else {
       this.initPgStream();
     }
+    this.updateSubPath(false);
+    this.updateTextSt(false);
   }
 
   /** The PID to demux now, or null. */
@@ -103,6 +144,13 @@ export class PgStreamControl {
   /** Acts on a PSR2 change, then renders the display sets whose PTS ≤ clock, in order. */
   tick(clockUs: number): void {
     this.applyPsrChange();
+    this.feedSubPath(clockUs);
+    this.renderDue(clockUs);
+    this.textst?.tick(clockUs);
+  }
+
+  /** Renders the queued display sets whose PTS ≤ clock, in order, and the play item resets presentation has reached. */
+  private renderDue(clockUs: number): void {
     while (this.sets.length > 0 && this.sets[0]!.pts <= clockUs) {
       while (this.resetsAtUs.length > 0 && this.sets[0]!.pts >= this.resetsAtUs[0]!) this.itemReset();
       const ds = this.sets.shift()!;
@@ -112,9 +160,42 @@ export class PgStreamControl {
     while (this.resetsAtUs.length > 0 && clockUs >= this.resetsAtUs[0]!) this.itemReset();
   }
 
-  /** A seek: drop queued display sets and reset PG (GC_CTRL_PG_RESET in _seek_internal); the plane clears. */
+  /**
+   * A seek: drop queued display sets and reset PG (GC_CTRL_PG_RESET in _seek_internal), then _init_textst_timer; the
+   * plane clears.
+   */
   seek(): void {
     this.resetPg();
+    this.textst?.seek();
+  }
+
+  /**
+   * GC_CTRL_STYLE_SELECT: a TextST user style by its index in the dialog style (as `textStStyleLabels` lists them), or
+   * null for the disc's own; drawn with from the next dialog (with Seikou's additions on), and kept for the open disc.
+   */
+  selectTextStStyle(index: number | null): void {
+    if (index !== null && !(Number.isInteger(index) && index >= 0)) return;
+    this.textst?.selectUserStyle(index);
+  }
+
+  /** The TextST user style chosen, or null for the disc's own. */
+  get textStStyle(): number | null {
+    return this.textst?.userStyleIndex ?? null;
+  }
+
+  /** A label for each user style of the selected TextST stream ("Larger text", "Higher", …); empty without one. */
+  get textStStyleLabels(): string[] {
+    return this.textst?.styleLabels ?? [];
+  }
+
+  /** The read of the sub-path PG stream PSR2 selects, or null when it selects none. */
+  get subPathPg(): SubPathPgStatus | null {
+    return this.subActive ? this.sub?.status ?? null : null;
+  }
+
+  /** The selected TextST stream for telemetry, or null when PSR2 selects none. */
+  get textSt(): TextStTelemetry | null {
+    return this.textst?.telemetry ?? null;
   }
 
   /** _select_pg_textst_stream with the UO mask checked: 'off' clears the display flag, {pg: n} sets stream n and the flag. */
@@ -142,10 +223,16 @@ export class PgStreamControl {
     return true;
   }
 
-  /** PG tracks of the current play item (index = PSR2 stream number); sub-path streams are left out. */
+  /**
+   * Subtitle tracks of the current play item (index = PSR2 stream number): main-path PG and, with a host to read
+   * sub-paths, text subtitle streams and PG on sub-paths.
+   */
   tracks(): Array<{ readonly index: number; readonly language: string }> {
     const pg = this.item?.stn.pg ?? [];
-    return pg.flatMap((s, i) => (s.streamType === 2 ? [] : [{ index: i + 1, language: s.lang }]));
+    return pg.flatMap((s, i) => {
+      const listed = s.streamType !== 2 || (this.textst !== null && (s.codingType === CodingType.TEXT_SUBTITLE || s.codingType === CodingType.PG));
+      return listed ? [{ index: i + 1, language: s.lang }] : [];
+    });
   }
 
   /** PSR2 stream (1-based, 0 none) and display flag. */
@@ -168,6 +255,10 @@ export class PgStreamControl {
   /** Closes the plane and forgets the stream (disc closed). */
   stop(): void {
     this.unsubscribe();
+    this.textst?.stop();
+    this.sub?.abort.abort();
+    this.sub = null;
+    this.subActive = false;
     this.resetPg();
     this.item = null;
     this.pidValue = null;
@@ -190,8 +281,139 @@ export class PgStreamControl {
     const pid = this.findPgStream();
     if (pid === oldPid) this.resetRenderer();
     else this.initPgStream();
+    this.updateSubPath(true);
+    this.updateTextSt(true);
     // the reset dropped the subtitle on screen; re-reading from now brings back the current one
     if (pid !== oldPid || (pid !== null && this.selection.display)) this.deps.pidChanged(pid);
+  }
+
+  /**
+   * The TextST half of the PSR2 change (and of a play item start): the stream _find_pg_stream gives for a text
+   * subtitle entry on a sub-path, loaded by _preload_textst_subpath. libbluray loads TextST only at playlist open and,
+   * on a PSR2 change (`psrChange`), only when a TextST clip is already loaded; with the additions on, any selection of
+   * a TextST stream loads it.
+   */
+  private updateTextSt(psrChange: boolean): void {
+    const textst = this.textst;
+    if (!textst) return;
+    if (psrChange && !this.deps.textSt!.additions && !textst.holdsClip) return;
+    textst.select(this.findTextSt(), this.selection.display);
+  }
+
+  /**
+   * The sub-path PG stream PSR2 selects (a stream type 2 entry of PG): its clip (null when the sub-path has none) and
+   * PID. PG on a sub-path is an addition (libbluray shows nothing), so with the additions off there is none.
+   */
+  private findSubPath(): { readonly clipId: string | null; readonly pid: number } | null {
+    const stn = this.item?.stn;
+    const host = this.deps.textSt;
+    if (!stn || !host || !host.additions) return null;
+    const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
+    if (!(stream > 0 && stream <= stn.pg.length)) return null;
+    const entry = stn.pg[stream - 1]!;
+    if (entry.codingType !== CodingType.PG || entry.streamType !== 2) return null;
+    return { clipId: host.subPathClip(entry.subPathId, entry.subClipId), pid: entry.pid };
+  }
+
+  /** PSR2 still selects the sub-path PG stream being fed. */
+  private sameSubPath(): boolean {
+    const sel = this.findSubPath();
+    return sel !== null && this.sub !== null && sel.clipId === this.sub.clipId && sel.pid === this.sub.pid;
+  }
+
+  /**
+   * The sub-path PG half of a PSR2 change (with `restart`) or a play item start: a newly selected stream starts its
+   * read (cancelling another's), and selecting, leaving or (on a PSR2 change) touching it resets PG, so one stream
+   * at a time drives the plane and the next feed starts from the epoch before the clock.
+   */
+  private updateSubPath(restart: boolean): void {
+    const sel = this.findSubPath();
+    if (!sel) {
+      if (this.subActive) {
+        this.subActive = false;
+        this.resetPg();
+      }
+      return;
+    }
+    const same = this.sub !== null && this.sub.clipId === sel.clipId && this.sub.pid === sel.pid;
+    if (!same) {
+      this.sub?.abort.abort();
+      this.sub = this.loadSubPath(sel.clipId, sel.pid);
+    }
+    if (!this.subActive || !same || restart) {
+      this.subActive = true;
+      this.resetPg();
+    }
+  }
+
+  /** Reads a sub-path PG clip whole in the background into an index of its PES units. */
+  private loadSubPath(clipId: string | null, pid: number): SubPathPgLoad {
+    const load: SubPathPgLoad = { clipId, pid, index: new SubPathPgIndex(pid), status: 'reading', abort: new AbortController() };
+    const host = this.deps.textSt;
+    if (clipId === null || !host) {
+      load.status = 'failed';
+      return load;
+    }
+    const signal = load.abort.signal;
+    host.readSubPathClip(clipId, signal, (bytes) => load.index.add(bytes)).then(() => {
+      if (signal.aborted) return;
+      load.index.finish();
+      load.status = 'ready';
+      host.changed?.();
+    }, (err: unknown) => {
+      if (signal.aborted) return;
+      load.status = err instanceof SubPathTooLargeError ? 'too-large' : 'failed';
+      // nothing of a failed read shows, not even what it read
+      if (this.sub === load && this.subActive) this.resetPg();
+      host.changed?.();
+    });
+    return load;
+  }
+
+  /**
+   * Feeds the decoder from the sub-path index as the clock advances: the display sets up to a few seconds ahead
+   * within the presented play item, their clip times turned into playlist time at the clock's place. After a reset
+   * it starts from the epoch start at or before the clock, once the read has got that far; sets read late are fed
+   * (and shown at once, if their time has passed) when they arrive.
+   */
+  private feedSubPath(clockUs: number): void {
+    const load = this.sub;
+    const host = this.deps.textSt;
+    if (!this.subActive || !load || !host || load.status === 'too-large' || load.status === 'failed') return;
+    const pos = host.locate(clockUs);
+    if (!pos) return;
+    if (this.subItem !== null && pos.index !== this.subItem) this.resetPg(); // a play item change: as _init_pg_stream's reset
+    this.subItem = pos.index;
+    const index = load.index;
+    const nowUs = pts90ToUs(pos.clip90);
+    const untilUs = Math.min(nowUs + SUB_PATH_LOOKAHEAD_US, pts90ToUs(pos.out90) - 1);
+    if (this.subNeedStart) {
+      if (!index.complete && index.readUntilUs < nowUs) return; // the epoch start may not be read yet
+      this.subNeedStart = false;
+      this.subNextUs = index.epochStartAt(nowUs) ?? nowUs;
+    }
+    const covered = index.complete ? untilUs : Math.min(untilUs, index.readUntilUs);
+    if (covered < this.subNextUs) return;
+    const toPlaylist = (us: number): number => clockUs + (us - nowUs);
+    for (const unit of index.unitsFrom(this.subNextUs, covered)) {
+      const ds = this.decoder.push(unit.data, toPlaylist(unit.ptsUs), unit.dtsUs === undefined ? null : toPlaylist(unit.dtsUs));
+      if (!ds) continue;
+      this.sets.push(ds);
+      if (this.sets.length >= MAX_QUEUED_SETS) this.renderDue(clockUs); // catching up from an epoch start long ago
+      if (this.sets.length > MAX_QUEUED_SETS) this.sets.shift();
+    }
+    this.subNextUs = covered + 1;
+  }
+
+  /** _find_pg_stream for a text subtitle entry: its sub-path, sub-clip, PID and char_code; null for any other stream. */
+  private findTextSt(): TextStSelection | null {
+    const stn = this.item?.stn;
+    if (!stn) return null;
+    const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
+    if (!(stream > 0 && stream <= stn.pg.length)) return null;
+    const entry = stn.pg[stream - 1]!;
+    if (entry.codingType !== CodingType.TEXT_SUBTITLE || entry.streamType !== 2) return null;
+    return { subPathId: entry.subPathId, subClipId: entry.subClipId, pid: entry.pid, charCode: entry.charCode };
   }
 
   /** _init_pg_stream */
@@ -216,6 +438,8 @@ export class PgStreamControl {
 
   /** GC_CTRL_PG_RESET: _reset_pg frees the decoder and display set and closes the overlay. */
   private resetPg(): void {
+    this.subNeedStart = true;
+    this.subItem = null;
     this.sets = [];
     this.decoder.reset();
     this.resetRenderer();
