@@ -267,8 +267,9 @@ export function storyParent<T extends { readonly series: Series | null }>(
 /**
  * Each loaded AniList TV entry's TV prequels, worked out once per build: those its own PREQUEL relations name, and
  * the loaded TV entries whose SEQUEL relation names it.
+ * @internal
  */
-function tvPrequels(entries: ReadonlyMap<string, Entry>): Map<string, Set<string>> {
+export function tvPrequels(entries: ReadonlyMap<string, Entry>): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   const add = (id: string, prequel: string): void => {
     let set = out.get(id);
@@ -289,8 +290,9 @@ function tvPrequels(entries: ReadonlyMap<string, Entry>): Map<string, Set<string
  * An AniList TV entry's place in its chain, counted along single TV prequel links back to a loaded root (a loaded TV
  * entry with no TV prequel), or null when a link leads to an entry that isn't loaded, or branches. A prequel is named
  * by the entry's own PREQUEL relation or by a loaded TV entry's SEQUEL relation to it (`prequels`, from `tvPrequels`).
+ * @internal
  */
-function chainPlace(en: Entry, entries: ReadonlyMap<string, Entry>, prequels: ReadonlyMap<string, ReadonlySet<string>>): number | null {
+export function chainPlace(en: Entry, entries: ReadonlyMap<string, Entry>, prequels: ReadonlyMap<string, ReadonlySet<string>>): number | null {
   let cur = en;
   for (let place = 1; place <= entries.size; place++) {
     const before = prequels.get(cur.id);
