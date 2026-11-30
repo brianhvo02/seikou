@@ -34,14 +34,24 @@ describe('seasonTitle', () => {
 });
 
 describe('anilistPlace', () => {
+  it('a spin-off answers its raw series id', () => {
+    const spin = summary('anilist:990502~split', 'series');
+    const d = { ...detail(spin, [['anilist:990502#season', 3]]), seriesId: 'anilist:990500' };
+    expect(anilistPlace([spin], { [spin.id]: d }, 990502)).toEqual({ titleId: 'anilist:990500', season: 3 });
+    // an older NAS sends no seriesId
+    const { seriesId: _seriesId, ...old } = d;
+    expect(anilistPlace([spin], { [spin.id]: old as TitleDetail }, 990502)).toEqual({ titleId: 'anilist:990502~split', season: 3 });
+  });
   const summary = (id: string, kind: 'series' | 'movie'): TitleSummary =>
     ({ id, kind, names: { english: id, romaji: null, native: null, synonyms: [], display: null }, poster: null, year: null, seasons: 0, discs: 0, addedAt: 0, own: false }) as TitleSummary;
   const detail = (t: TitleSummary, seasons: [string, number | null][]): TitleDetail => ({
     title: t,
     banner: null,
     related: [],
+    seriesId: t.id,
+    splitFrom: null,
     extras: [],
-    seasons: seasons.map(([id, number]) => ({ id, label: id, number, seasonNumber: number, part: null, joins: null, discs: [], episodes: null, extras: [] })),
+    seasons: seasons.map(([id, number]) => ({ id, label: id, number, seasonNumber: number, part: null, joins: null, prequelId: null, discs: [], episodes: null, extras: [] })),
   });
   const series = summary('anilist:990201', 'series');
   const film = summary('anilist:990301', 'movie');

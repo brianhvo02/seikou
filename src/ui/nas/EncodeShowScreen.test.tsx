@@ -118,6 +118,16 @@ describe('the encodes show screen', () => {
     expect(nas.encodeShow).toHaveBeenCalledWith('300');
   });
 
+  it('follows a spun-off show whose id changed, found by its AniList number', async () => {
+    const nas = fakeNas({
+      encodeShow: vi.fn(async () => null),
+      encodeShows: vi.fn(async () => ({ shows: [{ id: '600', name: 'Tide Bell Academy', poster: null, episodeCount: 2, anilistIds: [600], titles: ['600'] }] })),
+    });
+    const history = fakeHistory();
+    render(<EncodeShowScreen nas={nas} history={history} showId="600~split" />);
+    await waitFor(() => expect(history.replace).toHaveBeenCalledWith({ kind: 'encodeShow', showId: '600' }));
+  });
+
   it('goes back to the list when no show holds it', async () => {
     const nas = fakeNas({ encodeShow: vi.fn(async () => null), encodeShows: vi.fn(async () => ({ shows: [{ id: '300', name: 'Lantern Tide', poster: null, episodeCount: 1, anilistIds: [300], titles: ['300'] }] })) });
     const history = fakeHistory();

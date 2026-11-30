@@ -119,5 +119,41 @@
       "poster": null,
       "banner": null
     }
+  ],
+  "Harbor Bell": [
+    {
+      "source": "anilist",
+      "id": "anilist:900201",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Harbor Bell", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2014,
+      "startDate": 20140701,
+      "episodes": 1,
+      "runtimeMin": 0.0667,
+      "seasons": [],
+      "relations": [{ "type": "PREQUEL", "id": "anilist:900202", "format": "TV", "startDate": 20160701 }],
+      "poster": null,
+      "banner": null
+    }
+  ],
+  "Quartz Ferry": [
+    {
+      "source": "anilist",
+      "id": "anilist:900202",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Quartz Ferry", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2016,
+      "startDate": 20160701,
+      "episodes": 1,
+      "runtimeMin": 0.0667,
+      "seasons": [],
+      "relations": [{ "type": "SEQUEL", "id": "anilist:900201", "format": "TV", "startDate": 20140701 }],
+      "poster": null,
+      "banner": null
+    }
   ]
 }

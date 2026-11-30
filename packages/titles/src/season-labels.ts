@@ -64,7 +64,11 @@ const PART_MARK = new RegExp([
   '\\bkouhen\\b',
 ].join('|'), 'i');
 
-const namesOf = (en: Entry): string[] =>
+/**
+ * An entry's names that aren't blank: English, romaji, native, then its synonyms.
+ * @internal
+ */
+export const namesOf = (en: Entry): string[] =>
   [en.names.english, en.names.romaji, en.names.native, ...en.names.synonyms].filter((n): n is string => n !== null && n.trim() !== '');
 
 /**

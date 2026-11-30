@@ -69,6 +69,12 @@ export default async function example(): Promise<void> {
     store.setSeasonLink('anilist:990002', null); // back to what the catalogue works out
     // #endregion
 
+    // #region setSeriesLink
+    store.setSeriesLink('anilist:990001>anilist:990002', 'spin-off'); // the entry is a show of its own, not a season
+    console.log(store.snapshot().seriesLinks.get('anilist:990001>anilist:990002'));
+    store.setSeriesLink('anilist:990001>anilist:990002', null); // back to what the signals say
+    // #endregion
+
     // #region deleteTitle
     store.setChoice('disc-2', null, { kind: 'title', titleId: title.id, season: 1, disc: 2 });
     store.deleteTitle(title.id); // discs filed under it return to Unsorted

@@ -31,8 +31,10 @@ const message = (err: unknown): string => (err instanceof Error ? err.message : 
  * (the screen left).
  */
 async function findMoved(nas: Pick<NasClient, 'encodeShow' | 'encodeShows'>, showId: string, live: () => boolean): Promise<string | null> {
-  if (!/^\d+$/.test(showId)) return null;
-  const title = { source: 'anilist' as const, anilistId: Number(showId) };
+  // an AniList show is its entry's number, or that number and `~split` for a spun-off title
+  const digits = /^(\d+)(?:~split)?$/.exec(showId)?.[1];
+  if (digits === undefined) return null;
+  const title = { source: 'anilist' as const, anilistId: Number(digits) };
   const { shows } = await nas.encodeShows();
   const listed = listedShowOf(shows, title);
   if (listed !== undefined) return listed;

@@ -130,11 +130,15 @@ export function seasonOnPick(t: TitleSummary | UnsortedSuggestion, field: Season
   return field.hinted ? { season: '', hinted: false } : field;
 }
 
-/** The picker's options for an AniList chain: 'Season 3 · Part 2 — <name>', each with its place as the value. */
+/**
+ * The picker's options for an AniList chain: 'Season 3 · Part 2 — <name>', each with its place as the value. When the
+ * chain is shown as more than one title, each option leads with its title: 'Tide Bell Academy · Season 1 — <name>'.
+ */
 export function seasonOptions(a: AnilistSeasons): { value: number; text: string }[] {
+  const split = new Set(a.seasons.map((s) => s.titleName)).size > 1;
   return a.seasons.map((s) => ({
     value: s.place,
-    text: `Season ${s.label.season}${s.label.part !== null ? ` · Part ${s.label.part}` : ''} — ${s.name}`,
+    text: `${split ? `${s.titleName} · ` : ''}Season ${s.label.season}${s.label.part !== null ? ` · Part ${s.label.part}` : ''} — ${s.name}`,
   }));
 }
 

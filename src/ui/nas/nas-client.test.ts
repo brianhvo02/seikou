@@ -225,13 +225,13 @@ describe('NasClient', () => {
     server.nas = answer;
     expect(await nas.me()).toEqual({ owner: false, titleLibrary: true });
     expect(await nas.titles()).toEqual([{ id: 'anilist:1' }]);
-    expect(await nas.title('anilist:1')).toEqual({ title: { id: 'anilist:1' } });
+    expect(await nas.title('anilist:1')).toEqual({ title: { id: 'anilist:1' }, seriesId: 'anilist:1', splitFrom: null });
     expect(asked).toEqual(['me Bearer ', 'titles Bearer ', 'titles/anilist%3A1 Bearer ']);
     const { token } = await nas.session();
     expect(await nas.artUrl('0123456789abcdef0123456789abcdef', 'large')).toBe(`${BASE}art/0123456789abcdef0123456789abcdef?size=large&t=${encodeURIComponent(token)}`);
   });
 
-  it('reads an older NAS\'s title and Continue watching cards, which carry no season labels, by place', async () => {
+  it('an old NAS gives seriesId = the title id, and reads its title and Continue watching cards, which carry no season labels, by place', async () => {
     const server = fakeServer();
     const nas = client(server);
     await nas.pair(await server.code(), 'iPad');
@@ -268,6 +268,10 @@ describe('NasClient', () => {
     expect(detail.seasons.map(seasonLabel)).toEqual(['Season 1', 'Season 2']);
     expect(seasonGroups(detail.seasons).map((g) => g.rows.length)).toEqual([1, 1]);
     expect(titleMeta(detail)).toContain('2 seasons');
+    // an old NAS never splits a series: the raw series is the title, nothing is split from, no season has a prequel to split from
+    expect(detail.seriesId).toBe('anilist:1');
+    expect(detail.splitFrom).toBeNull();
+    expect(detail.seasons.map((x) => x.prequelId)).toEqual([null, null]);
     const [card] = await nas.continueWatching();
     expect(card!.seasonPart).toBeNull();
     const line = continueCard(card!, null).line;

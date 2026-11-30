@@ -9,7 +9,7 @@ import { seasonLabel } from './title-model';
 afterEach(cleanup);
 
 const SEASON: SeasonDetail = {
-  id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, discs: [], extras: [],
+  id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, discs: [], extras: [],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },
     { number: 2, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00002' },
@@ -47,7 +47,7 @@ function fakeNas(over: Partial<Record<string, unknown>> = {}): NasClient {
 const show = (nas: NasClient, owner: boolean): void => {
   render(
     <SeasonScreen
-      nas={nas} titleId="t1" seriesName="Starfall Wanderer" heading="Season 1" season={SEASON} seasonIds={['s1']}
+      nas={nas} titleId="t1" seriesId="t1" seriesName="Starfall Wanderer" heading="Season 1" season={SEASON} seasonIds={['s1']}
       onBack={() => {}} onOpen={() => {}} owner={owner ? { nas, tmdb: false, onChanged: () => {} } : undefined}
     />,
   );
@@ -57,7 +57,7 @@ describe('a part of a season', () => {
   it('title shows Season N · Part M', async () => {
     const nas = fakeNas();
     const part = { ...SEASON, seasonNumber: 2, part: 1 };
-    render(<SeasonScreen nas={nas} titleId="t1" seriesName="Ember Blade" heading={seasonLabel(part)} season={part} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
+    render(<SeasonScreen nas={nas} titleId="t1" seriesId="t1" seriesName="Ember Blade" heading={seasonLabel(part)} season={part} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
     const screenEl = await screen.findByTestId('season-screen');
     expect(within(screenEl).getByRole('heading', { level: 2 }).textContent).toContain('Season 2 · Part 1');
   });
@@ -118,7 +118,7 @@ describe('fansubs on the season screen', () => {
     const opened: string[] = [];
     const nas = fakeNas({ fansubTitle: vi.fn(async () => RAN), subtitlesForTitle: vi.fn(async () => [track('a', 'Full', 1, { kind: 'offset', offsetMs: 0, confidence: 1 })]) });
     render(
-      <SeasonScreen nas={nas} titleId="t1" seriesName="S" heading="Season 1" season={SEASON} seasonIds={['s1']} onBack={() => {}} onOpen={(d) => opened.push(d.name)} owner={{ nas, tmdb: false, onChanged: () => {} }} />,
+      <SeasonScreen nas={nas} titleId="t1" seriesId="t1" seriesName="S" heading="Season 1" season={SEASON} seasonIds={['s1']} onBack={() => {}} onOpen={(d) => opened.push(d.name)} owner={{ nas, tmdb: false, onChanged: () => {} }} />,
     );
     const open = (await screen.findAllByTestId('fansub-open'))[0]!;
     expect(open.getAttribute('aria-label')).toBe('Fansubs for episode 1');

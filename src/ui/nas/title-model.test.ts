@@ -103,6 +103,7 @@ const SEASON: SeasonDetail = {
   seasonNumber: 1,
   part: null,
   joins: null,
+  prequelId: null,
   discs: [slot(1, 'd1', 'd1b'), slot(2, 'd2')],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },
@@ -137,6 +138,8 @@ describe('labels', () => {
       seasons: [SEASON, { ...SEASON, id: 'a:1#s2', number: 2, seasonNumber: 2 }],
       related: [{ ...HARBOR, year: 2023 }],
       extras: [],
+      seriesId: STARFALL.id,
+      splitFrom: null,
     };
     expect(titleMeta(detail)).toBe('TV · 2016–2023 · 2 seasons, 1 movie');
     expect(titleMeta({ ...detail, title: { ...HARBOR, year: 2019 }, seasons: [], related: [] })).toBe('Movie · 2019');
@@ -154,7 +157,7 @@ describe('season parts', () => {
   });
 
   it('titleMeta counts seasons, not parts', () => {
-    const detail: TitleDetail = { title: STARFALL, banner: null, seasons: [parts[0]!, parts[1]!, parts[2]!], related: [], extras: [] };
+    const detail: TitleDetail = { title: STARFALL, banner: null, seasons: [parts[0]!, parts[1]!, parts[2]!], related: [], extras: [], seriesId: STARFALL.id, splitFrom: null };
     expect(titleMeta(detail)).toBe('TV · 2 seasons');
   });
 

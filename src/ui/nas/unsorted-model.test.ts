@@ -164,15 +164,29 @@ describe('seasonOptions', () => {
     const a: AnilistSeasons = {
       titleId: 'anilist:10',
       seasons: [
-        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10' },
-        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11' },
-        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12' },
+        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10', titleName: 'Starfall Wanderer' },
+        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11', titleName: 'Starfall Wanderer' },
+        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12', titleName: 'Starfall Wanderer' },
       ],
     };
     expect(seasonOptions(a)).toEqual([
       { value: 1, text: 'Season 1 — Starfall Wanderer' },
       { value: 3, text: 'Season 2 · Part 1 — Starfall Wanderer 2' },
       { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2' },
+    ]);
+  });
+
+  it('names the display title when the chain splits', () => {
+    const a: AnilistSeasons = {
+      titleId: 'anilist:500',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:500', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 1, part: null }, name: 'Tide Bell Academy', entryId: 'anilist:600', titleName: 'Tide Bell Academy' },
+      ],
+    };
+    expect(seasonOptions(a)).toEqual([
+      { value: 1, text: 'Kiln Road · Season 1 — Kiln Road' },
+      { value: 3, text: 'Tide Bell Academy · Season 1 — Tide Bell Academy' },
     ]);
   });
 });

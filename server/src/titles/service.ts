@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AnilistPlace, AnilistSeasons, SeasonLinkItem, SeasonLinks, TitleSummary } from '@seikou/nas/nas-api';
+import type { AnilistPlace, AnilistSeasons, SeasonLinkItem, SeasonLinks, SeriesLinkItem, SeriesLinks, TitleSummary } from '@seikou/nas/nas-api';
 import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
@@ -20,6 +20,8 @@ import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicG
 import type { Catalogue, FolderCover, Series } from '@seikou/titles/catalogue';
 import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
+import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/series-split';
+import type { DisplayTitle, SplitSignals } from '@seikou/titles/series-split';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
 import type { DiscEvidence } from './evidence';
@@ -30,6 +32,9 @@ import type { OwnerStore } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable, withSharperPoster } from '@seikou/titles/sources';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
+
+/** The ending of a spin-off's display id, `<root member id>~split`. */
+const SPLIT_SUFFIX = '~split';
 
 const DAY_MS = 86_400_000;
 const RETRY_UNSORTED_MS = 7 * DAY_MS;
@@ -53,6 +58,9 @@ function chainIds(en: Entry): string[] {
   const links = tv ? ['PREQUEL', 'SEQUEL'] : ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SUMMARY'];
   return en.relations.filter((r) => links.includes(r.type) && TV_FORMATS.has(r.format ?? '')).map((r) => r.id);
 }
+/** The display title holding a member; the one that keeps the series id for any other id. */
+const partHolding = (parts: readonly DisplayTitle[], memberId: string): DisplayTitle =>
+  parts.find((p) => p.series.members.some((m) => m.id === memberId)) ?? parts[0]!;
 const isNullableString = (v: unknown): v is string | null => v === null || typeof v === 'string';
 const isNullableNumber = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -254,6 +262,8 @@ export class TitleService {
   /** The matching rules the matches were made under (null: unknown, from a file before the field). */
   private rulesVersion: number | null = null;
   private built!: Catalogue;
+  /** The split links the last build used; see `splitLinksNow`. */
+  private split: ReadonlySet<string> = new Set();
   private running: Promise<void> | null = null;
   private again = false;
   private groupsDone = 0;
@@ -291,6 +301,17 @@ export class TitleService {
   /** The last built catalogue; served while a run is going. */
   catalogue(): Catalogue {
     return this.built;
+  }
+
+  /**
+   * The id a choice stores for title id `titleId`: a spin-off's display id (`anilist:<n>~split`) as the raw series id
+   * it was split from (the catalogue's `seriesId`, else the series of its root member among the filed entries, else
+   * that member's id, which names the same series), any other id as it is. A stored choice never names a display id.
+   */
+  rawTitleId(titleId: string): string {
+    if (!titleId.endsWith(SPLIT_SUFFIX)) return titleId;
+    const root = titleId.slice(0, -SPLIT_SUFFIX.length);
+    return this.built.detail(titleId)?.seriesId ?? anilistSeries(this.filedEntries()).get(root)?.id ?? root;
   }
 
   /** The service's progress and counts, from the last built catalogue. */
@@ -376,13 +397,15 @@ export class TitleService {
    * season and part the library shows for it; any other entry is a title of its own with no season and no label. The
    * chain comes from `chainSeries`. `not-found` when AniList doesn't know the entry; `no-season` when its chain gives it
    * no season number (a prequel AniList didn't give, or a branch) and no match filed it with one, or another member of
-   * the series has the same number. A source that is down throws `SourceUnavailable`.
+   * the series has the same number. `titleId` and `season` stay the raw series and place, which a choice stores; the
+   * label and `displayTitleId` are the display title's, where a spin-off split from the series shows the entry (split by
+   * `walkedParts`). A source that is down throws `SourceUnavailable`.
    */
   async anilistPlace(anilistId: number, signal?: AbortSignal): Promise<AnilistPlace | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
     if (walked === 'not-found') return 'not-found';
-    const { start, series } = walked;
-    if (series === null) return { titleId: start.id, season: null, name: entryName(start) ?? start.names.native ?? start.id, label: null };
+    const { start, series, entries, filed } = walked;
+    if (series === null) return { titleId: start.id, season: null, name: entryName(start) ?? start.names.native ?? start.id, label: null, displayTitleId: null };
     // the catalogue's numbering: the chain's count, else the matcher's season, so the season a choice names is the one the catalogue shows
     const matcherSeason = this.matcherSeasons();
     const seasonOf = (id: string): number | null => series.number.get(id) ?? matcherSeason.get(id) ?? null;
@@ -391,8 +414,10 @@ export class TitleService {
     // a choice names the season by number, which files into the first member with it: another with the same number
     // (a fork in the chain) would take the disc
     if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
-    const label = this.seasonLabelsOf(series).get(start.id) ?? { season, part: null };
-    return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label };
+    // the label and title the library shows: within the display title holding the entry, split as the entries walked say
+    const part = partHolding(this.walkedParts(series, entries, filed), start.id);
+    const label = this.seasonLabelsOf(part.series).get(start.id) ?? { season, part: null };
+    return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label, displayTitleId: part.id };
   }
 
   /**
@@ -400,18 +425,26 @@ export class TitleService {
    * and part the library shows for each, whether or not a disc of it is filed, for the owner's season picker. The chain
    * comes from `chainSeries`, so a choice made from the answer files the disc at once. `not-found` when AniList doesn't
    * know the entry; `no-season` for an entry that isn't TV, or a chain that can't be numbered whole (a fork, a prequel
-   * AniList didn't give). A source that is down throws `SourceUnavailable`.
+   * AniList didn't give). Each member keeps its raw place, with the label and the name of the display title that shows
+   * it (split by `walkedParts`). A source that is down throws `SourceUnavailable`.
    */
   async anilistSeasons(anilistId: number, signal?: AbortSignal): Promise<AnilistSeasons | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
     if (walked === 'not-found') return 'not-found';
-    const { series } = walked;
+    const { series, entries, filed } = walked;
     if (series === null || !completeChain(series)) return 'no-season';
-    const labels = this.seasonLabelsOf(series);
+    const parts = this.walkedParts(series, entries, filed);
+    const labels = new Map(parts.map((p) => [p.id, this.seasonLabelsOf(p.series)]));
     const seasons = series.members
       .map((m) => ({ m, place: series.number.get(m.id)! }))
       .sort((a, b) => a.place - b.place)
-      .map(({ m, place }) => ({ place, label: labels.get(m.id) ?? { season: place, part: null }, name: entryName(m) ?? `Season ${place}`, entryId: m.id }));
+      .map(({ m, place }) => {
+        const part = partHolding(parts, m.id);
+        return {
+          place, label: labels.get(part.id)!.get(m.id) ?? { season: place, part: null }, name: entryName(m) ?? `Season ${place}`, entryId: m.id,
+          titleName: this.displayTitleName(part),
+        };
+      });
     return { titleId: series.id, seasons };
   }
 
@@ -420,7 +453,8 @@ export class TitleService {
    * owner hasn't decided whose signals disagree (the mapping puts the two on one TMDB season but the entry's names carry
    * no part marker, or they carry one but the mapping says otherwise or nothing), `decided` every link the owner has set.
    * A series the library labels by place (an incomplete chain, or one holding a plain `#s<n>` season) is left out,
-   * since its links do nothing. Labels are the catalogue's, by the same rules. Uses only what is held: no network access.
+   * since its links do nothing. Series are taken by display title (`splitLinksNow`), so `titleId` may be a spin-off's
+   * `<member id>~split`. Labels are the catalogue's, by the same rules. Uses only what is held: no network access.
    */
   seasonLinks(): SeasonLinks {
     const mapping = this.opts.tmdbSeasons();
@@ -430,10 +464,16 @@ export class TitleService {
     const conflicts: SeasonLinkItem[] = [];
     const decided: SeasonLinkItem[] = [];
     const seen = new Set<string>();
-    for (const series of anilistSeries(this.filedEntries()).values()) {
+    const entries = this.filedEntries();
+    // by display title, as the catalogue labels them: a split link joins nothing, so it is never a season link
+    const shown = [...anilistSeries(entries).values()].flatMap((raw) => {
+      if (seen.has(raw.id)) return [];
+      seen.add(raw.id);
+      return displayTitles(raw, this.split, entries).map((p) => p.series);
+    });
+    for (const series of shown) {
       const title = filed.get(series.id);
-      if (!title || seen.has(series.id)) continue;
-      seen.add(series.id);
+      if (!title) continue;
       const plain = this.plainSeries(series.id);
       if (!labelledChain(series, plain)) continue;
       const labels = seasonLabels(series, mapping, set, plain);
@@ -469,7 +509,7 @@ export class TitleService {
    * (`keepUsed`), so a choice made from the answer files the disc there at once. `series` is null for an entry that
    * isn't TV. A source that is down throws `SourceUnavailable`.
    */
-  private async chainSeries(anilistId: number, signal?: AbortSignal): Promise<{ start: Entry; series: Series | null } | 'not-found'> {
+  private async chainSeries(anilistId: number, signal?: AbortSignal): Promise<{ start: Entry; series: Series | null; entries: ReadonlyMap<string, Entry>; filed: ReadonlyMap<string, Entry> } | 'not-found'> {
     const src = this.opts.anilist;
     const now = this.now();
     const fetched = new Map<string, Entry>();
@@ -484,7 +524,7 @@ export class TitleService {
     if (!start) return 'not-found';
     if (!isAnilistTv(start)) {
       this.keepUsed([start], fetched, now);
-      return { start, series: null };
+      return { start, series: null, entries: new Map([[start.id, start]]), filed: new Map([[start.id, start]]) };
     }
     const chain = new Map<string, Entry>();
     const queue = [start.id];
@@ -499,14 +539,121 @@ export class TitleService {
       }
     }
     this.keepUsed([...chain.values()], fetched, now);
-    const entries = this.filedEntries();
-    for (const [id, en] of chain) if (!entries.has(id)) entries.set(id, en);
-    return { start, series: anilistSeries(entries).get(start.id)! };
+    // every entry held, as the build decides its split over them; the disc catalogue names its display titles over the
+    // filed ones alone, so the walk keeps those apart
+    const entries = this.heldAnilistEntries();
+    const filed = this.filedEntries();
+    for (const [id, en] of chain) {
+      if (!entries.has(id)) entries.set(id, en);
+      if (!filed.has(id)) filed.set(id, en);
+    }
+    return { start, series: anilistSeries(entries).get(start.id)!, entries, filed };
+  }
+
+  /**
+   * A walked chain's display titles: its links split where the last build split them (`splitLinksNow`), so the answer
+   * agrees with the library, and where the signals over the entries walked (with the filed ones) and the owner's
+   * settings split them, for links the build had no entries for. A link whose signal needs an entry that wasn't walked
+   * is unknown there, so the walk alone keeps it joined. `entries` (everything held, with the walk) decide the split;
+   * `filed` (the filed entries, with the walk) name the display titles, as the disc catalogue does.
+   */
+  private walkedParts(series: Series, entries: ReadonlyMap<string, Entry>, filed: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
+    const walked = splitLinks(linkSignals(series, entries, this.opts.tmdbSeasons()), this.opts.owner.snapshot().seriesLinks);
+    return displayTitles(series, new Set([...this.split, ...walked]), filed);
+  }
+
+  /** A display title's name: the catalogue's (with the owner's display name) when it lists it, else its first member's. */
+  private displayTitleName(part: DisplayTitle): string {
+    const names = this.built.detail(part.id)?.title.names;
+    const head = part.series.members[0]!;
+    return names?.display ?? names?.english ?? names?.romaji ?? names?.native ?? entryName(head) ?? head.names.native ?? part.id;
   }
 
   /** The filed entries, by id: what the catalogue is built from. */
   private filedEntries(): Map<string, Entry> {
     return new Map([...this.entries].map(([id, d]) => [id, d.value]));
+  }
+
+  /**
+   * The links split now, as `linkKey`s: decided once per build, over every AniList entry held (the filed entries and
+   * the encodes' chain entries) with the mapping list and the owner's series links, and handed to the disc catalogue,
+   * the Encodes library and the admin routes, so a link is never split in one and joined in another. Decided again
+   * when the encodes' entries change; a change rebuilds the catalogue.
+   */
+  splitLinksNow(): ReadonlySet<string> {
+    return this.split;
+  }
+
+  /** Every AniList entry held, by id: the filed entries and the encodes' chain entries. */
+  private heldAnilistEntries(): Map<string, Entry> {
+    const out = this.filedEntries();
+    for (const [id, en] of this.encodeEntries) if (en.source === 'anilist' && !out.has(id)) out.set(id, en);
+    return out;
+  }
+
+  /** The signals of every link of every series over `entries`. */
+  private signalsOf(entries: ReadonlyMap<string, Entry>): SplitSignals[] {
+    const mapping = this.opts.tmdbSeasons();
+    const seen = new Set<string>();
+    const out: SplitSignals[] = [];
+    for (const series of anilistSeries(entries).values()) {
+      // a series of one member has no link
+      if (seen.has(series.id) || series.members.length < 2) continue;
+      seen.add(series.id);
+      out.push(...linkSignals(series, entries, mapping));
+    }
+    return out;
+  }
+
+  /** The split links over every entry held, as `splitLinksNow` describes. */
+  private decideSplit(): ReadonlySet<string> {
+    const held = this.heldAnilistEntries();
+    return splitLinks(this.signalsOf(held), this.opts.owner.snapshot().seriesLinks);
+  }
+
+  /** Decides the split links again after the encodes' entries changed, and rebuilds the catalogue when they moved. */
+  private refreshSplit(): void {
+    const next = this.decideSplit();
+    if (next.size !== this.split.size || [...next].some((k) => !this.split.has(k))) this.rebuild();
+  }
+
+  /**
+   * The spin-off links of every AniList series with a filed disc (`GET admin/series-links`): `suggested` are the links
+   * with a signal and no owner setting, `decided` every link the owner has set. Each end names the display title the
+   * library shows it under, by the split `splitLinksNow` gives. Uses only what is held: no network access.
+   */
+  seriesLinks(): SeriesLinks {
+    const filed = new Set(this.built.titles.filter((t) => t.kind === 'series' && t.discs > 0).map((t) => t.id));
+    const set = this.opts.owner.snapshot().seriesLinks;
+    const held = this.heldAnilistEntries();
+    const filedEntries = this.filedEntries();
+    const suggested: SeriesLinkItem[] = [];
+    const decided: SeriesLinkItem[] = [];
+    const seen = new Set<string>();
+    // the series as the disc catalogue builds them, so their display titles have the catalogue's ids
+    for (const series of anilistSeries(filedEntries).values()) {
+      if (seen.has(series.id)) continue;
+      seen.add(series.id);
+      const parts = displayTitles(series, this.split, filedEntries);
+      if (!parts.some((p) => filed.has(p.id))) continue;
+      const end = (id: string): SeriesLinkItem['entry'] => {
+        const en = held.get(id)!;
+        const part = partHolding(parts, id);
+        return { id, name: entryName(en) ?? en.names.native ?? id, titleId: part.id, titleName: this.displayTitleName(part) };
+      };
+      for (const signal of linkSignals(series, held, this.opts.tmdbSeasons())) {
+        const key = linkKey(signal.prequelId, signal.entryId);
+        const owner = set.get(key) ?? null;
+        const { namesUnrelated, tmdbDifferent, reversedDates, gapYears } = signal;
+        const item: SeriesLinkItem = {
+          key, prequel: end(signal.prequelId), entry: end(signal.entryId), namesUnrelated, tmdbDifferent, reversedDates, gapYears,
+          split: this.split.has(key), owner,
+        };
+        if (owner !== null) decided.push(item);
+        else if (namesUnrelated === true || tmdbDifferent === true || reversedDates === true) suggested.push(item);
+      }
+    }
+    return { suggested, decided };
   }
 
   /** The season each filed match gives its entry, the first per entry, as the catalogue falls back to it. */
@@ -517,9 +664,11 @@ export class TitleService {
   }
 
   /**
-   * A series' season labels by the catalogue's rules, with the mapping list and the owner's settings as they are now,
-   * by member id: by place, with no parts, for a series whose chain is incomplete or that the catalogue holds a plain
-   * `#s<n>` season of. The Encodes library and the admin routes label seasons through it.
+   * A display title's season labels by the catalogue's rules, with the mapping list and the owner's settings as they
+   * are now, by member id: by place, with no parts, for a series whose chain is incomplete or that the catalogue holds
+   * a plain `#s<n>` season of. `series` is a display title's series (`displayTitles` under `splitLinksNow`, its `id` the
+   * display title's; the raw series itself when none of its links is split), so a spin-off is labelled from its own
+   * places. The Encodes library and the admin routes label seasons through it.
    */
   seasonLabelsOf(series: Series): ReadonlyMap<string, SeasonLabel> {
     return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks, this.plainSeries(series.id));
@@ -691,6 +840,7 @@ export class TitleService {
     }
     if (this.encodeFetching || this.encodeWanted.size === 0) return;
     this.encodeFetching = (async () => {
+      let added = false;
       try {
         while (!this.closed && this.encodeWanted.size > 0) {
           const [id, place] = this.encodeWanted.entries().next().value!;
@@ -705,6 +855,7 @@ export class TitleService {
             }
             this.encodeEntries.set(id, en);
             this.encodeEntriesDirty = true;
+            added = true;
             if (place >= MAX_CHAIN_ENTRIES) continue;
             for (const next of chainIds(en)) {
               if (!this.knownEntry(next) && !this.encodeWanted.has(next)) this.encodeWanted.set(next, place + 1);
@@ -718,20 +869,24 @@ export class TitleService {
       } finally {
         this.encodeWanted.clear();
         this.encodeFetching = null;
-        // the disc catalogue doesn't change when these arrive; the encodes catalogue is built per request
+        // the encodes catalogue is built per request; the disc catalogue changes only when these split a link anew
         if (this.encodeEntriesDirty) this.saveEncodeEntries();
+        if (added && !this.closed) this.refreshSplit();
       }
     })();
   }
 
   /** Drops loaded encode entries `keep` refuses (off the chains of the encode index's ids, or named by no encode) and saves if any went. */
   private pruneEncodeEntries(keep: (id: string) => boolean): void {
+    let dropped = false;
     for (const id of [...this.encodeEntries.keys()]) {
       if (keep(id)) continue;
       this.encodeEntries.delete(id);
       this.encodeEntriesDirty = true;
+      dropped = true;
     }
     if (this.encodeEntriesDirty && !this.encodeFetching) this.saveEncodeEntries();
+    if (dropped) this.refreshSplit();
   }
 
   /** Writes `encode-entries.json` (its own file: matching runs rebuild and prune metadata.json); a failure is logged. */
@@ -778,6 +933,7 @@ export class TitleService {
 
   /** Builds the catalogue again from what is known, with no network access: after an owner change. */
   rebuild(): void {
+    this.split = this.decideSplit();
     this.built = buildCatalogue({
       matches: [...this.matches.values()],
       entries: new Map([...this.entries].map(([id, d]) => [id, d.value])),
@@ -789,6 +945,7 @@ export class TitleService {
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
       tmdbSeasons: this.opts.tmdbSeasons(),
+      splitLinks: this.split,
     });
   }
 

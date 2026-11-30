@@ -1006,7 +1006,7 @@ test('an owner browses the NAS by title: shelves, search, a series and its seaso
 async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await openTitles(page, browserName);
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
-  await expect(shelf('series')).toHaveText(/^Series\s*1$/);
+  await expect(shelf('series')).toHaveText(/^Series\s*3$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
   await expect(shelf('music')).toHaveText(/^Music\s*1$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
@@ -1049,6 +1049,31 @@ async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await expect(page.getByTestId('disc-card')).toHaveText([/^Disc 1 · Episode 1/, /^Disc 2/]);
   await expect(page.getByTestId('disc-copy').first()).toContainText('Anime/Starfall Wanderer (星降りの旅人)/Starfall Wanderer Vol.1');
 }
+
+test('a prequel spin-off shows as its own title', async ({ page, browserName }) => {
+  // Harbor Bell (2014) lists Quartz Ferry (2016) as its prequel, with unrelated names: the library splits them.
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
+    await expect(card('Harbor Bell')).toBeVisible();
+    await expect(card('Quartz Ferry')).toBeVisible();
+
+    await card('Harbor Bell').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Harbor Bell');
+    await expect(page.getByTestId('related-row')).toContainText('Quartz Ferry');
+    // its raw place in the chain is 2, after Quartz Ferry; split off, its one season is counted from 1
+    await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="season-row"]')).toContainText('Season 1');
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+    await page.goBack();
+
+    await card('Quartz Ferry').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Quartz Ferry');
+    await expect(page.getByTestId('related-row')).toContainText('Harbor Bell');
+    await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+  });
+});
 
 test("tapping an episode plays the episode's playlist", async ({ page, browserName }) => {
   await openTitles(page, browserName);

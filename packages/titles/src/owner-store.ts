@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
 import { isCode, lockFile, replaceAtomically } from './atomic-json';
 import type { SeasonLinkAs } from './season-labels';
+import type { SeriesLinkAs } from './series-split';
 
 /** The owner's decisions at one moment, as `OwnerStore.snapshot` reads them. */
 export interface OwnerSnapshot {
@@ -16,6 +17,8 @@ export interface OwnerSnapshot {
   readonly gate: 'owners' | 'everyone' | null;
   /** How the owner forced the link from an AniList entry to its prequel, by entry id (`anilist:<n>`): a part of the same season, or a season of its own. */
   readonly seasonLinks: ReadonlyMap<string, SeasonLinkAs>;
+  /** How the owner forced the link from an AniList entry to its prequel to be a spin-off or the same show, by `linkKey` (`anilist:<prequel>>anilist:<entry>`). */
+  readonly seriesLinks: ReadonlyMap<string, SeriesLinkAs>;
 }
 
 /** `direct`: the owner chose for this disc; `group`: filed with "apply to the group" from another disc. */
@@ -27,9 +30,11 @@ interface OwnerData {
   displayNames: Record<string, string>;
   gate: 'owners' | 'everyone' | null;
   seasonLinks?: Record<string, { as: SeasonLinkAs; setAt: number }>;
+  seriesLinks?: Record<string, { as: SeriesLinkAs; setAt: number }>;
 }
 
 const ANILIST_KEY = /^anilist:[1-9][0-9]*$/;
+const LINK_KEY = /^anilist:[1-9][0-9]*>anilist:[1-9][0-9]*$/;
 
 function fail(file: string, what: string): never {
   throw new Error(`${file} is corrupt: ${what}`);
@@ -63,6 +68,7 @@ export class OwnerStore {
       displayNames: new Map(Object.entries(data.displayNames)),
       gate: data.gate,
       seasonLinks: new Map(Object.entries(data.seasonLinks ?? {}).map(([id, l]) => [id, l.as])),
+      seriesLinks: new Map(Object.entries(data.seriesLinks ?? {}).map(([id, l]) => [id, l.as])),
     };
   }
 
@@ -207,6 +213,23 @@ export class OwnerStore {
   }
 
   /**
+   * Forces the link from an AniList entry to its prequel (a `linkKey`, `anilist:<prequel>>anilist:<entry>`) to be a `spin-off` or the `same-show`; null clears it.
+   * Throws when `key` is not such a key.
+   * @example ../examples/owner-store.ts#setSeriesLink
+   */
+  setSeriesLink(key: string, as: SeriesLinkAs | null): void {
+    if (!LINK_KEY.test(key)) throw new Error(`Not a series link key: ${key}`);
+    this.update((d) => {
+      if (as === null) {
+        if (d.seriesLinks) delete d.seriesLinks[key];
+        if (d.seriesLinks && Object.keys(d.seriesLinks).length === 0) delete d.seriesLinks;
+      } else {
+        d.seriesLinks = { ...d.seriesLinks, [key]: { as, setAt: Date.now() } };
+      }
+    });
+  }
+
+  /**
    * Applies choices to discs by content fingerprint (copies and moved discs are the same disc), after each scan:
    * - A present disc whose fingerprint is known or changed gets it stored.
    * - Every present disc with a non-null fingerprint and no choice of its own takes the choice stored under that
@@ -279,7 +302,7 @@ export class OwnerStore {
       fail(this.file, 'not valid JSON');
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail(this.file, 'not a JSON object');
-    const { choices, ownTitles, displayNames, gate, seasonLinks } = parsed as Record<string, unknown>;
+    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks } = parsed as Record<string, unknown>;
     const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
     if (!isObj(choices)) fail(this.file, '"choices" is not an object');
     if (!Array.isArray(ownTitles)) fail(this.file, '"ownTitles" is not an array');
@@ -311,6 +334,13 @@ export class OwnerStore {
       for (const [id, l] of Object.entries(seasonLinks as Record<string, unknown>)) {
         const o = l as Record<string, unknown> | null;
         if (!ANILIST_KEY.test(id) || !isObj(o) || (o!.as !== 'part' && o!.as !== 'season') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seasonLinks.${id}`);
+      }
+    }
+    if (seriesLinks !== undefined) {
+      if (!isObj(seriesLinks)) fail(this.file, '"seriesLinks" is not an object');
+      for (const [id, l] of Object.entries(seriesLinks as Record<string, unknown>)) {
+        const o = l as Record<string, unknown> | null;
+        if (!LINK_KEY.test(id) || !isObj(o) || (o!.as !== 'spin-off' && o!.as !== 'same-show') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seriesLinks.${id}`);
       }
     }
     return parsed as OwnerData;
