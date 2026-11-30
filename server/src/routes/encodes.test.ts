@@ -14,6 +14,7 @@ import { retagged } from '../encodes/test-retag';
 import { createServer } from '../http';
 import { Library } from '../library';
 import { Store } from '../store';
+import type { SeasonLabel } from '@seikou/titles/season-labels';
 import type { Entry } from '@seikou/titles/sources';
 import type { TitleLibrary } from './titles';
 
@@ -25,6 +26,7 @@ let auth: Auth;
 let gate: 'owners' | 'everyone';
 let known: Map<number, Entry>;
 let names: (t: EncodeTitle) => { name: string; poster: string | null; film?: boolean } | null;
+let labels: Map<string, SeasonLabel>;
 const arts = new Map<string, unknown>();
 
 /** A made-up AniList TV entry. */
@@ -46,7 +48,7 @@ async function start(configured: boolean, opts: { scan?: boolean; waitMs?: numbe
   const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
   const encodes = configured ? new EncodeIndex({ dir: opts.dirOverride ?? dir, dataDir: data, log: () => {}, settleMs: 0 }) : undefined;
   if (encodes && opts.scan !== false) void encodes.scan().catch(() => {});
-  const titles = { service: { gate: () => gate, entriesFor: () => known, encodeNames: () => names, addEncodeArt: (a: Map<string, unknown>) => { for (const [k, v] of a) arts.set(k, v); } }, owner: {} } as unknown as TitleLibrary;
+  const titles = { service: { gate: () => gate, entriesFor: () => known, encodeNames: () => names, seasonLabelsOf: () => labels, addEncodeArt: (a: Map<string, unknown>) => { for (const [k, v] of a) arts.set(k, v); } }, owner: {} } as unknown as TitleLibrary;
   const server = createServer(appHandlers({
     auth, library, bdjStore: new BdjStore(data), publicBase: 'https://nas.example/bluray/api/', titles, ...(encodes ? { encodes } : {}), ...(opts.waitMs !== undefined ? { encodesWaitMs: opts.waitMs } : {}),
   }));
@@ -64,6 +66,7 @@ beforeEach(() => {
   gate = 'everyone';
   known = new Map();
   names = () => null;
+  labels = new Map();
   arts.clear();
 });
 afterEach(() => {
@@ -283,6 +286,20 @@ describe('encodes routes', () => {
       expect((await library('shows', guest)).status).toBe(404);
       const owner = await token('Owner', true);
       expect((((await (await library('shows', owner)).json()) as { shows: { anilistIds: number[] }[] }).shows[0]!.anilistIds)).toEqual([990001, 990002]);
+    });
+
+    it("names an AniList season row by the title service's label, keeping its number the chain place", async () => {
+      // Lantern Road's first entry and its sequel are one split season: Season 3 · Part 1 and Part 2
+      known = new Map([
+        [990000, { ...tv(990000, 'Lantern Road'), year: 2019, relations: [{ type: 'SEQUEL', id: 'anilist:990001', format: 'TV', startDate: null }] }],
+        [990001, { ...tv(990001, 'Lantern Road Part 2'), relations: [{ type: 'PREQUEL', id: 'anilist:990000', format: 'TV', startDate: null }] }],
+      ]);
+      labels = new Map([['anilist:990000', { season: 3, part: 1 }], ['anilist:990001', { season: 3, part: 2 }]]);
+      const index = await start(true);
+      await index!.ready(5000);
+      const t = await token('Guest', false);
+      const show = (await (await library('shows/990000', t)).json()) as { seasons: { anilistId: number; name: string; number: number; label: unknown }[] };
+      expect(show.seasons.map((x) => [x.anilistId, x.name, x.number, x.label])).toEqual([[990001, 'Season 3 · Part 2', 2, { season: 3, part: 2 }]]);
     });
 
     it('lists shows of every kind of title, and serves a TMDB series with its seasons', async () => {

@@ -188,7 +188,8 @@ export function encodeCatalogueOf(encodes: EncodeIndex, titles: TitleLibrary | u
   const entries = titles ? titles.service.entriesFor(anilistIds) : new Map();
   const others = [...new Map(list.filter((e) => e.title.source !== 'anilist').map((e) => [titlePart(e.title), e.title])).values()];
   const names = titles ? titles.service.encodeNames(others) : undefined;
-  const built = buildEncodeCatalogue(list, entries, names);
+  // AniList season rows carry the label the disc library shows (Season 3 · Part 2); their number stays the chain place
+  const built = buildEncodeCatalogue(list, entries, names, titles ? (series) => titles.service.seasonLabelsOf(series) : undefined);
   titles?.service.addEncodeArt(built.art);
   return built;
 }
