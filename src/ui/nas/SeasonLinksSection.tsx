@@ -58,7 +58,8 @@ export function SeasonLinksSection({ nas }: { nas: { admin: Pick<NasClient['admi
     [nas],
   );
 
-  if (unsupported || (links === null && !failed)) return null;
+  if (unsupported) return <SpinOffLinks nas={nas} />;
+  if (links === null && !failed) return null;
   return (
     <section className="admin-season-links" data-testid="nas-season-links" aria-labelledby="admin-season-links-head">
       <h3 id="admin-season-links-head">Season parts</h3>
@@ -128,8 +129,9 @@ export function SeasonLinksSection({ nas }: { nas: { admin: Pick<NasClient['admi
 /** The Spin-offs list: series links whose signals say the entry is a show of its own, and the ones the owner has set. */
 function SpinOffLinks({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesLinks' | 'setSeriesLink'> } }): ReactElement | null {
   const [links, setLinks] = useState<SeriesLinks | null>(null);
-  /** A NAS from before the series links route (404), or a failed load: no list. */
+  /** A NAS from before the series links route (404): no list. */
   const [missing, setMissing] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,7 +139,11 @@ function SpinOffLinks({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesL
     let live = true;
     nas.admin.seriesLinks().then(
       (l) => live && setLinks(l),
-      () => live && setMissing(true),
+      (err: unknown) => {
+        if (!live) return;
+        if (err instanceof NasHttpError && err.status === 404) setMissing(true);
+        else setFailed(true);
+      },
     );
     return () => {
       live = false;
@@ -169,11 +175,13 @@ function SpinOffLinks({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesL
     [nas],
   );
 
-  if (missing || links === null) return null;
+  if (missing || (links === null && !failed)) return null;
   return (
     <div className="admin-series-links" data-testid="nas-series-links">
       <h4>Spin-offs</h4>
-      {links.suggested.length === 0 ? (
+      {links === null ? (
+        <p className="status">The spin-offs didn't load.</p>
+      ) : links.suggested.length === 0 ? (
         <p className="status" data-testid="series-links-empty">Nothing to check</p>
       ) : (
         <ul className="library-rows">
@@ -195,7 +203,7 @@ function SpinOffLinks({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesL
           ))}
         </ul>
       )}
-      {links.decided.length > 0 && (
+      {links !== null && links.decided.length > 0 && (
         <details className="season-links-decided" data-testid="series-links-decided">
           <summary>Decided ({links.decided.length})</summary>
           <ul className="library-rows">

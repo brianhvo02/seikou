@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { SeasonLinkItem, SeasonLinks, SeriesLinkItem, SeriesLinks } from '@seikou/nas/nas-api';
 import { SeasonLinksSection } from './SeasonLinksSection';
+import { NasHttpError } from './nas-client';
 
 afterEach(cleanup);
 
@@ -182,4 +183,19 @@ it('an empty spin-off list shows Nothing to check, and a failed save shows an er
   fireEvent.click(await screen.findByTestId('series-link-same-show'));
   expect((await screen.findByTestId('series-links-error')).textContent).toBe("Couldn't save the spin-off setting: boom");
   expect(screen.getAllByTestId('series-link')).toHaveLength(1);
+});
+
+it('shows a load failure for the spin-offs, hides the list on a 404, and shows it when Season parts 404s', async () => {
+  const base = fakeSeries({ suggested: [], decided: [] });
+  render(<SeasonLinksSection nas={{ admin: { ...base, seriesLinks: async () => { throw new Error('500'); } } }} />);
+  expect((await screen.findByText("The spin-offs didn't load.")).tagName).toBe('P');
+  cleanup();
+  const gone = { ...base, seriesLinks: async () => { throw new NasHttpError(404, 'nope'); } };
+  render(<SeasonLinksSection nas={{ admin: gone }} />);
+  await screen.findByText('Nothing to check');
+  expect(screen.queryByTestId('nas-series-links')).toBeNull();
+  cleanup();
+  const noSeason = { ...fakeSeries({ suggested: [spin], decided: [] }), seasonLinks: async () => { throw new NasHttpError(404, 'nope'); } };
+  render(<SeasonLinksSection nas={{ admin: noSeason }} />);
+  expect(await screen.findByTestId('series-link')).toBeTruthy();
 });
