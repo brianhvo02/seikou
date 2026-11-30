@@ -296,9 +296,8 @@ what would change that decision.
 
 ## Subtitles
 
-- **HDMV TextST streams (stream type 0x92) are not decoded.** No local disc carries one. *Revisit when* a disc does.
-- **PG carried in sub-paths is not decoded**, as in libbluray (it decodes main-path PG only); such tracks are left out
-  of the subtitle menu. *Revisit if* a disc carries its only subtitles in a sub-path.
+- **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikou does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
+- **A TextST font that fails to load draws nothing for its dialogs.** libbluray still draws the dialog's background boxes; here a clip whose fonts all fail (a missing file, a corrupt font) shows no box, and telemetry's `textst.errors` counts it.
 - **After a seek or a PG stream switch, a subtitle comes back only if it began at most about 5 s before the target.**
   The pipeline reads the PG PID alone from the EP entry 5 s before the target (`PG_SEEK_LEAD_US`, never before the
   play item's IN time), so the display set on screen at the target is drawn at once; libbluray shows nothing until the
@@ -982,6 +981,7 @@ Fill in from `probe.html` on each device.
 
 ## Resolved (for reference)
 
+- **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikou's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
 - **Resolved: the read-ahead cache was one per origin, not per tab (2026-11-20).** A second tab could clear the first tab's cache folder, and two tabs on the same disc competed for the same files until one fill gave up. Each disc folder now has a Web Lock, held while a tab has it open: a second tab on the same disc takes a folder of its own (`<disc>.1`, up to eight), and clearing (another disc, a disc not on the NAS, the 24-hour expiry) removes only folders whose lock is free (`read-ahead-cache.ts`).
 - **Resolved: a disc program's own audio choice at a level was ignored (2026-11-20).** A level's playlists list only the stream it carries, as stream 1, so the program's PSR1 was clamped to 1 at every play item. The program now reads the level's playlists with the original's audio streams (`withOriginalAudio`, `disc/level-program.ts`), so PSR1 keeps the disc's numbering; the level's stream plays whatever PSR1 says, and when the program (or a pick) wants a stream the level doesn't carry the engine sends `levelAudioWanted` once and the player reopens the level with that audio, as the stream would change at the original. A level switch sets PSR1 to the stream it carries, and a disc opened at a level starts with PSR1 there, so the program's language default doesn't restart the level at once; only a stream the program sets itself does.
 - **Resolved: a level switch during a BD-J time still restarted the still's timer (2026-11-19).** The restart carries the still's end (`RestartPoint.still`), so the reopened playlist meets the still again with the time it had left; the same holds for a switch of video path or shaders.

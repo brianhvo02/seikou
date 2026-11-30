@@ -16,7 +16,7 @@ Seikou is free software under the [GNU Lesser General Public License, version 3 
 - [Apache Xerces](https://xerces.apache.org), by the Apache Software Foundation, [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). The XML reader inside that class library.
 - [SAX](http://www.saxproject.org), by David Megginson and the SAX project, public domain. The XML interfaces inside it.
 - [ICU4J](https://icu.unicode.org), by IBM and others, under the [Unicode licence](https://github.com/unicode-org/icu/blob/main/icu4c/LICENSE) today and, for the ICU4J 4.4 classes bundled here, the ICU permission notice kept in `packages/bdj-classlib/THIRD_PARTY_ICU` in the source. Text normalisation inside it.
-- [FreeType](https://freetype.org), under the [FreeType License](https://freetype.org/license.html). Draws the text in BD-J menus.
+- [FreeType](https://freetype.org), under the [FreeType License](https://freetype.org/license.html). Draws the text in BD-J menus and in disc text subtitles (TextST).
 
 Portions of this software are copyright © 2023 The FreeType Project (www.freetype.org). All rights reserved.
 

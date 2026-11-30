@@ -1,6 +1,6 @@
 # @seikou/pg
 
-Presentation Graphics (PG), the Blu-ray bitmap subtitles, ported from libbluray. The package decodes PG streams into display sets, renders them at their presentation time as overlay operations, and applies those operations to an RGBA surface a canvas can draw.
+Presentation Graphics (PG), the Blu-ray bitmap subtitles, and TextST, its text subtitles, ported from libbluray. The package decodes PG streams into display sets, renders them at their presentation time as overlay operations, and applies those operations to an RGBA surface a canvas can draw.
 
 The reference, with an example for every function, is at [/developers/pg](https://bluray.pages.dev/developers/pg).
 
@@ -16,6 +16,10 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `palette.ts` | Internal: converts YCrCb palette entries to RGBA. |
 | `pg-renderer.ts` (`PgRenderer`) | Turns display sets into overlay operations at their presentation time. |
 | `composition.ts` | Internal: renders one composition object. |
+| `textst-decoder.ts`, `textst.ts` | Internal: TextST dialog segments and their types. |
+| `textst-render.ts` | Internal: lays out a dialog's text and draws it with FreeType glyphs the host supplies (`TextStGlyphs`). |
+| `textst-renderer.ts` (`TextStRenderer`) | Internal: turns dialogs into the same overlay operations `PgRenderer` emits, at their presentation time. Its `additions` option turns on what libbluray leaves out (outline, italic, other character codes, continuous dialogs, palette updates). |
+| `rle-encode.ts` | Internal: run-length encoding of the regions TextST draws. |
 | `overlay-plane.ts` (`OverlayPlane`) | Applies overlay operations to an RGBA surface. |
 
 ## What a consumer must provide
