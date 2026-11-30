@@ -963,12 +963,23 @@ describe('spin-off titles', () => {
 
   it('same-show restores today\'s catalogue exactly', () => {
     const entries = new Map([K1, K2, T1, T2].map((en) => [en.id, en]));
-    const raw = anilistSeries(entries).get('anilist:500')!;
-    const signals = linkSignals(raw, entries, kilnIndex);
-    expect([...splitLinks(signals, new Map())]).toEqual([SPLIT]);
-    const undone = splitLinks(signals, new Map([[SPLIT, 'same-show' as const]]));
-    const today = kiln({ splitLinks: [] });
-    expect(everything(kiln({ splitLinks: [...undone] }))).toEqual(everything(today));
+    const signals = linkSignals(anilistSeries(entries).get('anilist:500')!, entries, kilnIndex);
+    const disc = ev('media5/Misc/Disc');
+    const choice: OwnerChoice = { kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 };
+    // the split as the server decides it: the rule, then the owner's setting
+    const built = (o: OwnerSnapshot, splits: readonly string[]) => kiln({ evidence: [...kilnPaths.map((p) => ev(p)), disc], owner: o, splitLinks: splits });
+    const decided = (o: OwnerSnapshot) => built(o, [...splitLinks(signals, o.seriesLinks)]);
+    const withChoice = owner({ [disc.discId]: choice });
+    const sameShow: OwnerSnapshot = { ...withChoice, seriesLinks: new Map([[SPLIT, 'same-show' as const]]) };
+    const holder = (cat: Catalogue) => cat.titles.flatMap((t) => cat.detail(t.id)!.seasons
+      .filter((s) => s.discs.some((d) => d.copies.some((c) => c.discId === disc.discId))).map((s) => [t.id, s.id]));
+
+    const split = decided(withChoice);
+    expect(holder(split)).toEqual([['anilist:600~split', 'anilist:600#season']]);
+    const undone = decided(sameShow);
+    expect(holder(undone)).toEqual([['anilist:500', 'anilist:600#season']]);
+    const today = built(withChoice, []);
+    expect(everything(undone)).toEqual(everything(today));
     expect(today.titles.map((t) => [t.id, t.seasons])).toEqual([['anilist:500', 4]]);
     expect(today.detail('anilist:500')!.seasons.map((s) => [s.id, s.number])).toEqual(kilnIds.map((x, i) => [`${x}#season`, i + 1]));
     expect(today.detail('anilist:500')!.splitFrom).toBeNull();
@@ -987,6 +998,8 @@ describe('spin-off titles', () => {
       splitLinks: splits,
     });
     expect(everything(ember([SPLIT, linkKey('anilist:1', 'anilist:2')]))).toEqual(everything(ember([])));
+    // keys that name real members but no real link: one prequel that isn't in the chain, one link reversed
+    expect(everything(ember([linkKey('anilist:999', 'anilist:120'), linkKey('anilist:120', 'anilist:300')]))).toEqual(everything(ember([])));
     expect(ember([]).detail('anilist:300')!.seriesId).toBe('anilist:300');
   });
 
