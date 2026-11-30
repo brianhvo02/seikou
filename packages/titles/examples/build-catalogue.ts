@@ -21,12 +21,12 @@ export default async function example(): Promise<void> {
     matches,
     entries: new Map([[show.id, show]]),
     evidence: [evidence, { ...evidence, discId: 'disc-b', path: 'Mystery/Disc', segments: ['Mystery', 'Disc'], playlists: [] }],
-    owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map() },
+    owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set() },
     discdb: { lookup: () => null },
     addedAt: new Map(),
     downloadRoots: new Set(),
     music: new Map(),
-    folderCovers: new Map(), tmdbSeasons: null, splitLinks: new Set(),
+    folderCovers: new Map(), tmdbSeasons: null, splitLinks: new Set(), joinLinks: new Set(),
   });
 
   const title = catalogue.titles[0]!;

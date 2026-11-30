@@ -311,4 +311,83 @@ describe('OwnerStore', () => {
       expect(() => new OwnerStore(dir).setSeriesLink('anilist:1', 'spin-off')).toThrow();
     });
   });
+  describe('series joins and keep as filed', () => {
+    const EMPTY = '{"choices":{},"ownTitles":[],"displayNames":{},"gate":null';
+    const choice = { kind: 'hidden' } as const;
+
+    it('loads a file without seriesJoins or keepAsFiled', () => {
+      writeFileSync(join(dir, 'owner.json'), `${EMPTY}}`);
+      const snap = new OwnerStore(dir).snapshot();
+      expect(snap.seriesJoins.size).toBe(0);
+      expect(snap.keepAsFiled.size).toBe(0);
+    });
+
+    it('sets and clears a join, through the file', () => {
+      const s = new OwnerStore(dir);
+      s.setSeriesJoin('anilist:1~>anilist:3', 'same-show');
+      s.setSeriesJoin('anilist:3~>anilist:4', 'separate');
+      expect(new OwnerStore(dir).snapshot().seriesJoins).toEqual(new Map([['anilist:1~>anilist:3', 'same-show'], ['anilist:3~>anilist:4', 'separate']]));
+      s.setSeriesJoin('anilist:1~>anilist:3', null);
+      s.setSeriesJoin('anilist:3~>anilist:4', null);
+      expect(new OwnerStore(dir).snapshot().seriesJoins.size).toBe(0);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('seriesJoins');
+    });
+
+    it('sets and clears keepAsFiled, through the file', () => {
+      const s = new OwnerStore(dir);
+      s.setKeepAsFiled('d1', true, 'FP1');
+      s.setKeepAsFiled('d2', true, null);
+      expect(new OwnerStore(dir).snapshot().keepAsFiled).toEqual(new Set(['d1', 'd2']));
+      s.setKeepAsFiled('d1', false, 'FP1');
+      s.setKeepAsFiled('d2', false, null);
+      expect(new OwnerStore(dir).snapshot().keepAsFiled.size).toBe(0);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('keepAsFiled');
+    });
+
+    it('keeps the bytes of a file that never used them', () => {
+      const s = new OwnerStore(dir);
+      s.setGate('everyone');
+      const before = readFileSync(join(dir, 'owner.json'), 'utf8');
+      s.setSeriesJoin('anilist:1~>anilist:5', null);
+      s.setKeepAsFiled('d1', false, null);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).toBe(before);
+    });
+
+    it('rejects a malformed seriesJoins', () => {
+      const ok = '"anilist:1~>anilist:2"';
+      for (const v of [`{${ok}:{"as":"spin-off","setAt":1}}`, `{${ok}:{"as":"same-show"}}`, `{${ok}:5}`, '[]', '{"anilist:1>anilist:2":{"as":"same-show","setAt":1}}', '{"anilist:1~>tmdb-tv:2":{"as":"same-show","setAt":1}}', '{"anilist:0~>anilist:2":{"as":"same-show","setAt":1}}']) {
+        writeFileSync(join(dir, 'owner.json'), `${EMPTY},"seriesJoins":${v}}`);
+        expect(() => new OwnerStore(dir).snapshot()).toThrow(/owner\.json is corrupt/);
+      }
+    });
+
+    it('rejects a malformed keepAsFiled', () => {
+      for (const v of ['{"d1":{"fingerprint":1,"setAt":1}}', '{"d1":{"fingerprint":null}}', '{"d1":5}', '[]']) {
+        writeFileSync(join(dir, 'owner.json'), `${EMPTY},"keepAsFiled":${v}}`);
+        expect(() => new OwnerStore(dir).snapshot()).toThrow(/owner\.json is corrupt/);
+      }
+    });
+
+    it('refuses to set a join for a bad key', () => {
+      expect(() => new OwnerStore(dir).setSeriesJoin('anilist:1>anilist:2', 'same-show')).toThrow();
+      expect(() => new OwnerStore(dir).setSeriesJoin('anilist:1', 'same-show')).toThrow();
+    });
+
+    it('keepAsFiled follows a copy by fingerprint', () => {
+      const s = new OwnerStore(dir);
+      s.setKeepAsFiled('a', true, 'FP');
+      s.reattach([{ id: 'a', fingerprint: 'FP' }, { id: 'b', fingerprint: 'FP' }, { id: 'c', fingerprint: 'OTHER' }]);
+      expect(s.snapshot().keepAsFiled).toEqual(new Set(['a', 'b']));
+      s.setKeepAsFiled('b', false, 'FP'); // clearing one clears the copies
+      expect(s.snapshot().keepAsFiled.size).toBe(0);
+    });
+
+    it('a new choice clears keepAsFiled for that disc', () => {
+      const s = new OwnerStore(dir);
+      s.setKeepAsFiled('a', true, 'FP');
+      s.setKeepAsFiled('z', true, 'FPZ');
+      s.setChoice('a', 'FP', choice);
+      expect(s.snapshot().keepAsFiled).toEqual(new Set(['z']));
+    });
+  });
 });

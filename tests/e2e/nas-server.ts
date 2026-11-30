@@ -58,6 +58,9 @@ export const TITLE_DISCS: Readonly<Record<string, string>> = {
   // A made-up prequel spin-off that aired after its original (anilist:900201 and 900202): the library splits them.
   'Anime/Harbor Bell/Harbor Bell Vol.1': 'disc-menu',
   'Anime/Quartz Ferry/Quartz Ferry Vol.1': 'disc-vm',
+  // A made-up show split by a film (anilist:900301, 900302 and 900303): joined only when the owner says so.
+  'Anime/Willow Gate/Willow Gate Vol.1': 'disc-hevc-sdr',
+  'Anime/Willow Gate Dawn/Willow Gate Dawn Vol.1': 'disc-interlaced',
   [MUSIC_RELEASE]: 'disc3',
 };
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { SeasonLinkItem, SeasonLinks, SeriesLinkItem, SeriesLinks } from '@seikou/nas/nas-api';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { RereadingItem, Rereadings, SeasonLinkItem, SeasonLinks, SeriesJoinItem, SeriesJoins, SeriesLinkItem, SeriesLinks } from '@seikou/nas/nas-api';
 import { SeasonLinksSection } from './SeasonLinksSection';
 import { NasHttpError } from './nas-client';
 
@@ -18,7 +18,15 @@ const conflict: SeasonLinkItem = {
   owner: null,
 };
 
-const noSeries = { seriesLinks: async (): Promise<SeriesLinks> => ({ suggested: [], decided: [] }), setSeriesLink: async () => {} };
+/** The joins and re-filed discs lists, empty. */
+const noJoins = {
+  seriesJoins: async (): Promise<SeriesJoins> => ({ suggested: [], decided: [] }),
+  setSeriesJoin: async () => {},
+  rereadings: async (): Promise<Rereadings> => ({ automatic: [], suggested: [] }),
+  setKeepAsFiled: async () => {},
+  setChoice: async () => [],
+};
+const noSeries = { seriesLinks: async (): Promise<SeriesLinks> => ({ suggested: [], decided: [] }), setSeriesLink: async () => {}, ...noJoins };
 
 function fake(state: SeasonLinks) {
   let current = state;
@@ -43,7 +51,7 @@ it('lists a conflict with its signals and two buttons, and a click saves it and 
   expect(screen.getByTestId('season-link-part').textContent).toBe('Part of Season 3');
   expect(screen.getByTestId('season-link-season').textContent).toBe('Its own season');
   fireEvent.click(screen.getByTestId('season-link-part'));
-  await waitFor(() => expect(screen.getByText('Nothing to check')).toBeTruthy());
+  await waitFor(() => expect(screen.queryByTestId('season-link')).toBeNull());
   expect(admin.setSeasonLink).toHaveBeenCalledWith('anilist:2', 'part');
   const decided = screen.getByTestId('season-links-decided') as HTMLDetailsElement;
   expect(decided.open).toBe(false);
@@ -138,7 +146,7 @@ function fakeSeries(state: SeriesLinks) {
     current = { suggested: as === null ? [moved] : [], decided: as === null ? [] : [moved] };
   });
   const seriesLinks = vi.fn(async () => current);
-  return { seasonLinks: async () => ({ conflicts: [], decided: [] }), setSeasonLink: async () => {}, seriesLinks, setSeriesLink };
+  return { seasonLinks: async () => ({ conflicts: [], decided: [] }), setSeasonLink: async () => {}, seriesLinks, setSeriesLink, ...noJoins };
 }
 
 it('lists suggested spin-offs', async () => {
@@ -205,4 +213,136 @@ it('shows a load failure for the spin-offs, hides the list on a 404, and shows i
   const noSeason = { ...fakeSeries({ suggested: [spin], decided: [] }), seasonLinks: async () => { throw new NasHttpError(404, 'nope'); } };
   render(<SeasonLinksSection nas={{ admin: noSeason }} />);
   expect(await screen.findByTestId('series-link')).toBeTruthy();
+});
+
+const join: SeriesJoinItem = {
+  key: 'anilist:700~>anilist:702',
+  earlier: { id: 'anilist:700', name: 'Willow Gate', titleName: 'Willow Gate' },
+  later: { id: 'anilist:702', name: 'Willow Gate Season 2', titleName: 'Willow Gate Season 2' },
+  via: ['Willow Gate: The Movie'],
+  namesRelated: true,
+  tmdbSame: null,
+  datesInOrder: true,
+  joined: false,
+  owner: null,
+};
+
+function fakeJoins(state: SeriesJoins) {
+  let current = state;
+  const setSeriesJoin = vi.fn(async (key: string, as: 'same-show' | 'separate' | null) => {
+    const it = [...current.suggested, ...current.decided].find((x) => x.key === key)!;
+    const moved = { ...it, owner: as, joined: as === 'same-show' };
+    current = { suggested: as === null ? [moved] : [], decided: as === null ? [] : [moved] };
+  });
+  const seriesJoins = vi.fn(async () => current);
+  return { ...noSeries, seasonLinks: async () => ({ conflicts: [], decided: [] }), setSeasonLink: async () => {}, seriesJoins, setSeriesJoin };
+}
+
+it('Joined shows lists links with Same show / Separate shows', async () => {
+  const admin = fakeJoins({ suggested: [join], decided: [] });
+  render(<SeasonLinksSection nas={{ admin }} />);
+  const row = await screen.findByTestId('series-join');
+  expect(row.textContent).toContain('Willow Gate + Willow Gate Season 2');
+  expect(screen.getByTestId('series-join-signals').textContent).toBe('Through Willow Gate: The Movie · Names related · Aired in order');
+  expect(screen.getByTestId('series-join-state').textContent).toBe('Kept as two shows');
+  fireEvent.click(screen.getByTestId('series-join-same-show'));
+  await waitFor(() => expect(admin.setSeriesJoin).toHaveBeenCalledWith('anilist:700~>anilist:702', 'same-show'));
+  await waitFor(() => expect(screen.queryByTestId('series-join')).toBeNull());
+  const decided = screen.getByTestId('series-joins-decided') as HTMLDetailsElement;
+  expect(decided.textContent).toContain('Same show');
+  expect(screen.getByTestId('series-join-change').textContent).toBe('Separate shows');
+  fireEvent.click(screen.getByTestId('series-join-change'));
+  await waitFor(() => expect(admin.setSeriesJoin).toHaveBeenLastCalledWith('anilist:700~>anilist:702', 'separate'));
+  fireEvent.click(await screen.findByTestId('series-join-undo'));
+  await waitFor(() => expect(admin.setSeriesJoin).toHaveBeenLastCalledWith('anilist:700~>anilist:702', null));
+  await waitFor(() => expect(screen.getByTestId('series-join')).toBeTruthy());
+});
+
+it('Joined shows: a joined suggestion says so, a failed save shows an error, a 404 hides the list', async () => {
+  render(<SeasonLinksSection nas={{ admin: fakeJoins({ suggested: [{ ...join, joined: true }], decided: [] }) }} />);
+  expect((await screen.findByTestId('series-join-state')).textContent).toBe('Joined now');
+  cleanup();
+  const failing = { ...fakeJoins({ suggested: [join], decided: [] }), setSeriesJoin: async () => { throw new Error('boom'); } };
+  render(<SeasonLinksSection nas={{ admin: failing }} />);
+  fireEvent.click(await screen.findByTestId('series-join-separate'));
+  expect((await screen.findByTestId('series-joins-error')).textContent).toBe("Couldn't save the joined shows setting: boom");
+  cleanup();
+  render(<SeasonLinksSection nas={{ admin: { ...fakeJoins({ suggested: [], decided: [] }), seriesJoins: async () => { throw new NasHttpError(404, 'nope'); } } }} />);
+  await screen.findByTestId('nas-series-links');
+  expect(screen.queryByTestId('nas-series-joins')).toBeNull();
+  cleanup();
+  render(<SeasonLinksSection nas={{ admin: { ...fakeJoins({ suggested: [], decided: [] }), seriesJoins: async () => { throw new Error('500'); } } }} />);
+  expect(await screen.findByText("The joined shows didn't load.")).toBeTruthy();
+});
+
+const place = (seriesId: string, place: number, titleName: string, season: number | null, part: number | null = null) => ({
+  seriesId, place, titleId: seriesId, titleName, label: season === null ? null : { season, part },
+});
+const autoRead: RereadingItem = {
+  discId: 'd1', folder: 'Willow Gate S2 Disc 1', disc: 1,
+  filed: place('anilist:702', 2, 'Willow Gate', null),
+  target: place('anilist:700', 2, 'Willow Gate', 2),
+  reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true,
+};
+const suggestion: RereadingItem = {
+  discId: 'd2', folder: 'Willow Gate S3 Box', disc: 2,
+  filed: place('anilist:702', 3, 'Willow Gate', 3),
+  target: place('anilist:702', 4, 'Willow Gate', 3, 2),
+  reason: 'parts-changed', reasonText: 'Filed as Season 3 before seasons had parts', automatic: false,
+};
+const loose: RereadingItem = { ...suggestion, discId: 'd3', folder: 'Willow Gate Extra', target: null };
+
+function fakeRereads(state: Rereadings) {
+  let current = state;
+  const setKeepAsFiled = vi.fn(async (discId: string, keep: boolean) => {
+    if (keep) current = { automatic: current.automatic.filter((x) => x.discId !== discId), suggested: current.suggested.filter((x) => x.discId !== discId) };
+  });
+  const setChoice = vi.fn(async (discId: string) => {
+    current = { ...current, suggested: current.suggested.filter((x) => x.discId !== discId) };
+    return [];
+  });
+  const rereadings = vi.fn(async () => current);
+  return { ...noSeries, seasonLinks: async () => ({ conflicts: [], decided: [] }), setSeasonLink: async () => {}, rereadings, setKeepAsFiled, setChoice };
+}
+
+it('Re-filed discs lists automatic ones with Keep as filed and suggestions with Move it / Keep as filed', async () => {
+  const admin = fakeRereads({ automatic: [autoRead], suggested: [suggestion, loose] });
+  render(<SeasonLinksSection nas={{ admin }} />);
+  const auto = await screen.findByTestId('reread-automatic');
+  expect(auto.textContent).toContain('Willow Gate S2 Disc 1');
+  expect(auto.textContent).toContain('Filed as Season 2 of Willow Gate Season 2');
+  expect(auto.textContent).toContain('Shown in Willow Gate · Season 2');
+  expect(within(auto).queryByTestId('reread-move')).toBeNull();
+  const suggested = screen.getAllByTestId('reread-suggested');
+  expect(suggested).toHaveLength(2);
+  expect(suggested[0]!.textContent).toContain('Suggested: Willow Gate · Season 3 · Part 2');
+  expect(within(suggested[0]!).getByTestId('reread-move').textContent).toBe('Move it');
+  expect(within(suggested[0]!).getByTestId('reread-keep').textContent).toBe('Keep as filed');
+  // no one place to move it to: Keep as filed only
+  expect(within(suggested[1]!).queryByTestId('reread-move')).toBeNull();
+  expect(within(suggested[1]!).getByTestId('reread-keep')).toBeTruthy();
+  // nothing links to a title
+  expect(screen.queryAllByRole('link')).toHaveLength(0);
+
+  fireEvent.click(within(suggested[0]!).getByTestId('reread-move'));
+  await waitFor(() => expect(admin.setChoice).toHaveBeenCalledWith('d2', { kind: 'title', titleId: 'anilist:702', season: 4, disc: 2 }));
+  await waitFor(() => expect(screen.getAllByTestId('reread-suggested')).toHaveLength(1));
+  fireEvent.click(within(screen.getByTestId('reread-automatic')).getByTestId('reread-keep'));
+  await waitFor(() => expect(admin.setKeepAsFiled).toHaveBeenCalledWith('d1', true));
+  await waitFor(() => expect(screen.queryByTestId('reread-automatic')).toBeNull());
+});
+
+it('Re-filed discs: an empty list says so, a failed save shows an error, a 404 hides the list', async () => {
+  render(<SeasonLinksSection nas={{ admin: fakeRereads({ automatic: [], suggested: [] }) }} />);
+  expect(await screen.findByTestId('rereads-empty')).toBeTruthy();
+  cleanup();
+  const failing = { ...fakeRereads({ automatic: [autoRead], suggested: [] }), setKeepAsFiled: async () => { throw new Error('boom'); } };
+  render(<SeasonLinksSection nas={{ admin: failing }} />);
+  fireEvent.click(await screen.findByTestId('reread-keep'));
+  expect((await screen.findByTestId('rereads-error')).textContent).toBe("Couldn't save the re-filed disc: boom");
+  expect(screen.getAllByTestId('reread-automatic')).toHaveLength(1);
+  cleanup();
+  render(<SeasonLinksSection nas={{ admin: { ...fakeRereads({ automatic: [], suggested: [] }), rereadings: async () => { throw new NasHttpError(404, 'nope'); } } }} />);
+  await screen.findByTestId('nas-series-links');
+  expect(screen.queryByTestId('nas-rereads')).toBeNull();
 });

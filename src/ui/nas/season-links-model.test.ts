@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { SeasonLinkItem, SeriesLinkItem } from '@seikou/nas/nas-api';
-import { linkSignals, linkTitle, partButtonLabel, seriesSignalsText, seriesStateText } from './season-links-model';
+import type { RereadingItem, SeasonLinkItem, SeriesJoinItem, SeriesLinkItem } from '@seikou/nas/nas-api';
+import { joinSignalsText, joinStateText, joinTitle, linkSignals, linkTitle, moveChoice, partButtonLabel, rereadPlaceText, seriesSignalsText, seriesStateText } from './season-links-model';
 
 const item = (over: Partial<SeasonLinkItem> = {}): SeasonLinkItem => ({
   titleId: 'anilist:1',
@@ -52,4 +52,30 @@ it('describes spin-off signals', () => {
 it('seriesStateText says whether the link is split now', () => {
   expect(seriesStateText(series({ split: true }))).toBe('Split now');
   expect(seriesStateText(series({ split: false }))).toBe('Kept as one show');
+});
+
+const join: SeriesJoinItem = {
+  key: 'anilist:700~>anilist:702',
+  earlier: { id: 'anilist:700', name: 'Willow Gate', titleName: 'Willow Gate' },
+  later: { id: 'anilist:702', name: 'Willow Gate Season 2', titleName: 'Willow Gate Season 2' },
+  via: ['Willow Gate: The Movie'], namesRelated: true, tmdbSame: true, datesInOrder: true, joined: true, owner: null,
+};
+
+it('reads a join link as <A> + <B> with what stands between and its signals', () => {
+  expect(joinTitle(join)).toBe('Willow Gate + Willow Gate Season 2');
+  expect(joinSignalsText(join)).toBe('Through Willow Gate: The Movie · Names related · TMDB: same show · Aired in order');
+  expect(joinSignalsText({ ...join, via: [], namesRelated: null, tmdbSame: null, datesInOrder: false })).toBe('The later one aired first');
+  expect(joinStateText(join)).toBe('Joined now');
+  expect(joinStateText({ ...join, joined: false })).toBe('Kept as two shows');
+});
+
+it('names a re-reading place by label, and Move it saves the raw series and place', () => {
+  const target = { seriesId: 'anilist:702', place: 4, titleId: 'anilist:700', titleName: 'Willow Gate', label: { season: 3, part: 2 } };
+  expect(rereadPlaceText(target)).toBe('Willow Gate · Season 3 · Part 2');
+  expect(rereadPlaceText({ ...target, label: null, place: 5 })).toBe('Willow Gate · Season 5');
+  const item: RereadingItem = { discId: 'd', folder: 'f', filed: { ...target, place: 3 }, disc: 2, target, reason: 'parts-changed', reasonText: 'r', automatic: false };
+  // the disc keeps the number the owner gave it
+  expect(moveChoice(item)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: 2 });
+  expect(moveChoice({ ...item, disc: null })).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: null });
+  expect(moveChoice({ ...item, target: null })).toBeNull();
 });

@@ -12,20 +12,20 @@ const TITLE: TitleSummary = {
   poster: null, year: 2020, seasons: 2, discs: 3, addedAt: 1, own: false,
 };
 const season = (id: string, number: number, seasonNumber: number | null, part: number | null, label = 'Ember Blade', joins: number | null = null): SeasonDetail => ({
-  id, label, number, seasonNumber, part, joins: joins === null ? null : { season: joins }, prequelId: null, discs: [], episodes: null, extras: [],
+  id, label, number, seasonNumber, part, joins: joins === null ? null : { season: joins }, prequelId: null, seriesId: 'anilist:11', discs: [], episodes: null, extras: [],
 });
 const DETAIL: TitleDetail = {
-  title: TITLE, banner: null, related: [], extras: [], seriesId: TITLE.id, splitFrom: null,
+  title: TITLE, banner: null, related: [], extras: [], seriesId: TITLE.id, splitFrom: null, joinedWith: null,
   seasons: [season('anilist:11#season', 1, 1, null), season('anilist:12#season', 2, 2, 1, 'Ember Blade Part 1', 1), season('anilist:13#season', 3, 2, 2, 'Ember Blade Part 2', 2)],
 };
 
-function show(owner: boolean, setSeasonLink = vi.fn(async () => {}), onChanged = vi.fn(), detail = DETAIL, setSeriesLink = vi.fn(async () => {}), onTitle = vi.fn()): { setSeasonLink: typeof setSeasonLink; onChanged: typeof onChanged; setSeriesLink: typeof setSeriesLink; onTitle: typeof onTitle } {
-  const nas = { admin: { setSeasonLink, setSeriesLink } } as unknown as NasClient;
+function show(owner: boolean, setSeasonLink = vi.fn(async () => {}), onChanged = vi.fn(), detail = DETAIL, setSeriesLink = vi.fn(async () => {}), onTitle = vi.fn(), setSeriesJoin = vi.fn(async () => {})): { setSeasonLink: typeof setSeasonLink; onChanged: typeof onChanged; setSeriesLink: typeof setSeriesLink; onTitle: typeof onTitle; setSeriesJoin: typeof setSeriesJoin } {
+  const nas = { admin: { setSeasonLink, setSeriesLink, setSeriesJoin } } as unknown as NasClient;
   render(
     <SeriesScreen nas={nas} detail={detail} onBack={() => {}} onSeason={() => {}} onExtras={() => {}} onTitle={onTitle} onOpen={() => {}}
       owner={owner ? { nas, tmdb: false, onChanged } : undefined} />,
   );
-  return { setSeasonLink, onChanged, setSeriesLink, onTitle };
+  return { setSeasonLink, onChanged, setSeriesLink, onTitle, setSeriesJoin };
 }
 
 describe('seasons with parts', () => {
@@ -157,5 +157,60 @@ describe('related', () => {
     const row = screen.getByTestId('related-row');
     expect(row.getAttribute('data-title-id')).toBe('anilist:600~split');
     expect(row.textContent).toContain('Tide Bell Academy');
+  });
+});
+
+const WILLOW: TitleSummary = { ...TITLE, id: 'anilist:700', names: { english: 'Willow Gate', romaji: null, native: null, synonyms: [], display: null } };
+const FILM: TitleSummary = { ...TITLE, id: 'anilist:701', kind: 'movie', seasons: 0, discs: 0, names: { english: 'Willow Gate: The Movie', romaji: null, native: null, synonyms: [], display: null } };
+const inSeries = (s: SeasonDetail, seriesId: string): SeasonDetail => ({ ...s, seriesId });
+const JOINED: TitleDetail = {
+  ...DETAIL, title: WILLOW, seriesId: 'anilist:700', related: [FILM],
+  joinedWith: { titleName: 'Willow Gate Season 2', key: 'anilist:700~>anilist:702' },
+  seasons: [
+    inSeries(season('anilist:700#season', 1, 1, null, 'Willow Gate'), 'anilist:700'),
+    inSeries(season('anilist:702#season', 1, 2, null, 'Willow Gate Season 2'), 'anilist:702'),
+  ],
+};
+
+describe('a joined title', () => {
+  it('a joined title shows Joined with <B> and, for an owner, Separate shows', async () => {
+    const { setSeriesJoin, onChanged } = show(true, undefined, undefined, JOINED);
+    expect(screen.getByTestId('joined-line').textContent).toContain('Joined with Willow Gate Season 2');
+    fireEvent.click(screen.getByTestId('separate-shows'));
+    await waitFor(() => expect(setSeriesJoin).toHaveBeenCalledWith('anilist:700~>anilist:702', 'separate'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('shows a viewer the line without the button', () => {
+    show(false, undefined, undefined, JOINED);
+    expect(screen.getByTestId('joined-line').textContent).toContain('Joined with Willow Gate Season 2');
+    expect(screen.queryByTestId('separate-shows')).toBeNull();
+  });
+
+  it('shows the error when Separate shows fails', async () => {
+    show(true, undefined, undefined, JOINED, undefined, undefined, vi.fn(async () => { throw new Error('The NAS is unreachable.'); }));
+    fireEvent.click(screen.getByTestId('separate-shows'));
+    expect((await screen.findByRole('alert')).textContent).toContain('unreachable');
+  });
+
+  it('the row menu offers Not the same show as the season before', async () => {
+    const { setSeriesJoin, onChanged } = show(true, undefined, undefined, JOINED);
+    const menus = screen.getAllByTestId('season-link-menu');
+    // only the row whose previous season comes from the other series
+    expect(menus.map((m) => m.getAttribute('data-menu-id'))).toEqual(['anilist:702']);
+    fireEvent.click(menus[0]!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Not the same show as the season before' }));
+    await waitFor(() => expect(setSeriesJoin).toHaveBeenCalledWith('anilist:700~>anilist:702', 'separate'));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  });
+
+  it('lists a passed-through film with no disc as a row that opens nothing', () => {
+    const { onTitle } = show(false, undefined, undefined, JOINED);
+    expect(screen.queryAllByTestId('related-row')).toHaveLength(0);
+    const row = screen.getByTestId('related-unopenable');
+    expect(row.textContent).toContain('Willow Gate: The Movie');
+    expect(row.tagName).not.toBe('BUTTON');
+    fireEvent.click(row);
+    expect(onTitle).not.toHaveBeenCalled();
   });
 });

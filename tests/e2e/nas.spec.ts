@@ -1006,7 +1006,7 @@ test('an owner browses the NAS by title: shelves, search, a series and its seaso
 async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await openTitles(page, browserName);
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
-  await expect(shelf('series')).toHaveText(/^Series\s*3$/);
+  await expect(shelf('series')).toHaveText(/^Series\s*5$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
   await expect(shelf('music')).toHaveText(/^Music\s*1$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
@@ -1072,6 +1072,38 @@ test('a prequel spin-off shows as its own title', async ({ page, browserName }) 
     await expect(page.getByTestId('related-row')).toContainText('Harbor Bell');
     await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
     await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+  });
+});
+
+test('a show split by a film is one title', async ({ page, browserName }) => {
+  // Willow Gate (2019) and Willow Gate Dawn (2021) are separated by a film. The stand-in has no TMDB mapping, so the
+  // library only suggests the join until the owner says it is the same show.
+  const key = 'anilist:900301~>anilist:900303';
+  const join = (as: 'same-show' | null) => ownerApi(`admin/series-joins/${encodeURIComponent(key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ as }) });
+  await exclusivelyAsync('catalogue', async () => {
+    try {
+      expect((await join('same-show')).status).toBe(204);
+      await openTitles(page, browserName);
+      const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
+      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*4$/);
+      await expect(card('Willow Gate')).toHaveCount(1);
+      await expect(card('Willow Gate Dawn')).toHaveCount(0);
+
+      await card('Willow Gate').click();
+      await expect(page.getByTestId('series-name')).toHaveText('Willow Gate');
+      await expect(page.getByTestId('joined-with-name')).toHaveText('Willow Gate Dawn');
+      await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+      await expect(page.locator('[data-testid="season-row"][data-label="Season 2"]')).toBeVisible();
+      // the film the show passes through is under Related, with no disc to open
+      await expect(page.getByTestId('related-unopenable')).toContainText('The Long Dusk');
+
+      // the later season's own id still opens the joined title
+      await page.goto('/nas/title/anilist%3A900303');
+      await expect(page.getByTestId('series-name')).toHaveText('Willow Gate');
+      await expect(page.locator('[data-testid="season-row"]')).toHaveCount(2);
+    } finally {
+      await join(null);
+    }
   });
 });
 

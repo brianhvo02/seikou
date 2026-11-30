@@ -32,7 +32,7 @@ import type { Tosho, ToshoFile, ToshoRelease, ToshoTrack } from '@seikou/fansubs
 import { fetchTrack, languageName, mostDialogue } from '@seikou/fansubs/tracks';
 import { titleUnits } from './units';
 import type { Unit, UnitEpisode } from './units';
-import { sameSeries, seasonInSeries, seriesIdOf } from '../titles/season-lookup';
+import { sameSeries, seasonInSeries } from '../titles/season-lookup';
 
 const IDLE_STEP_MS = 30_000;
 /** The nightly pass starts no earlier than 18:00 local time. */
@@ -745,10 +745,11 @@ export class FansubService {
       : UNSURE;
     signal.throwIfAborted();
 
-    // an episode is stored under the raw series (a spin-off's `seriesId`), as every attachment is
+    // an episode is stored under the raw series that holds its season (a spin-off's `seriesId`, the later series of a
+    // joined title), as every attachment is
     const attachment: SubtitleAttachment = unit.season === null
       ? { kind: 'chapter', discKey, playlistId: ep.playlistId, chapter: 0, titleId }
-      : { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: seriesIdOf(this.opts.titles.catalogue(), titleId), seasonId: unit.seasonId, episode: ep.number };
+      : { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: unit.seriesId, seasonId: unit.seasonId, episode: ep.number };
     // The episode's earlier fansubs make way for the new ones; the owner's edits to a track carry over to its new copy.
     // A release upload made on the episode while its tracks were fetched: it is left alone all the same. From here to
     // the last `createFansub` nothing awaits, so none can arrive unseen.

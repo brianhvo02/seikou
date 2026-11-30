@@ -7,7 +7,10 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AnilistPlace, AnilistSeasons, SeasonLinkItem, SeasonLinks, SeriesLinkItem, SeriesLinks, TitleSummary } from '@seikou/nas/nas-api';
+import type {
+  AnilistPlace, AnilistSeasons, RereadingItem, RereadingPlace, Rereadings, SeasonLinkItem, SeasonLinks, SeriesJoinItem, SeriesJoins, SeriesLinkItem, SeriesLinks,
+  TitleSummary,
+} from '@seikou/nas/nas-api';
 import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
@@ -22,6 +25,8 @@ import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLink
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/series-split';
 import type { DisplayTitle, SplitSignals } from '@seikou/titles/series-split';
+import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin } from '@seikou/titles/series-join';
+import type { JoinedTitle } from '@seikou/titles/series-join';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
 import type { DiscEvidence } from './evidence';
@@ -58,8 +63,86 @@ function chainIds(en: Entry): string[] {
   const links = tv ? ['PREQUEL', 'SEQUEL'] : ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SUMMARY'];
   return en.relations.filter((r) => links.includes(r.type) && TV_FORMATS.has(r.format ?? '')).map((r) => r.id);
 }
+/** The most non-TV entries a join link may pass through, so the most the server holds between two seasons. */
+const MAX_BETWEEN_HOPS = 3;
+/**
+ * The non-TV entries between seasons, from every raw series root (a TV entry with no TV PREQUEL) in `roots`: each one
+ * its PREQUEL relations name, and theirs, at most `MAX_BETWEEN_HOPS` deep, ending at a TV entry. `get` says what is
+ * held; `held` are the ones reached that are, `missing` the ones named and not held (their own PREQUELs unknown yet).
+ */
+function betweenEntries(roots: Iterable<Entry>, get: (id: string) => Entry | undefined): { held: Set<string>; missing: Set<string> } {
+  const held = new Set<string>();
+  const missing = new Set<string>();
+  for (const root of roots) {
+    if (root.source !== 'anilist' || !isAnilistTv(root) || root.relations.some((r) => r.type === 'PREQUEL' && TV_FORMATS.has(r.format ?? ''))) continue;
+    const seen = new Set<string>([root.id]);
+    let frontier: Entry[] = [root];
+    for (let hop = 1; hop <= MAX_BETWEEN_HOPS && frontier.length > 0; hop++) {
+      const next: Entry[] = [];
+      for (const cur of frontier) {
+        for (const r of cur.relations) {
+          if (r.type !== 'PREQUEL' || TV_FORMATS.has(r.format ?? '') || seen.has(r.id)) continue;
+          seen.add(r.id);
+          const en = get(r.id);
+          if (!en) missing.add(r.id);
+          else if (!isAnilistTv(en)) {
+            held.add(r.id);
+            next.push(en);
+          }
+        }
+      }
+      frontier = next;
+    }
+  }
+  return { held, missing };
+}
+/**
+ * The entries after a series' last season, for a series an owner filed a disc under a season number none of its
+ * members has: from each of `lasts` (a series' last TV member), its SEQUEL relations through at most
+ * `MAX_BETWEEN_HOPS` non-TV entries, and the first TV entry they reach. When they reach more than one TV entry, which no
+ * join links, nothing further is asked for. `held` and `missing` as `betweenEntries` answers them.
+ */
+function forwardEntries(lasts: Iterable<Entry>, get: (id: string) => Entry | undefined): { held: Set<string>; missing: Set<string> } {
+  const held = new Set<string>();
+  const missing = new Set<string>();
+  for (const last of lasts) {
+    const seen = new Set<string>([last.id]);
+    const mine = { held: new Set<string>(), missing: new Set<string>() };
+    const tv = new Set<string>();
+    let frontier: Entry[] = [last];
+    // one more read than there are hops: the last non-TV entry's relations name the TV entry after it
+    for (let hop = 1; hop <= MAX_BETWEEN_HOPS + 1 && frontier.length > 0; hop++) {
+      const next: Entry[] = [];
+      for (const cur of frontier) {
+        for (const r of cur.relations) {
+          if (r.type !== 'SEQUEL' || seen.has(r.id)) continue;
+          if (TV_FORMATS.has(r.format ?? '')) {
+            // the last member's own TV sequel is on its chain, not after it
+            if (cur !== last) tv.add(r.id);
+            continue;
+          }
+          if (hop > MAX_BETWEEN_HOPS) continue;
+          seen.add(r.id);
+          const en = get(r.id);
+          if (!en) mine.missing.add(r.id);
+          else if (isAnilistTv(en)) tv.add(r.id);
+          else {
+            mine.held.add(r.id);
+            next.push(en);
+          }
+        }
+      }
+      frontier = next;
+    }
+    for (const id of mine.held) held.add(id);
+    if (tv.size > 1) continue;
+    for (const id of mine.missing) missing.add(id);
+    for (const id of tv) (get(id) ? held : missing).add(id);
+  }
+  return { held, missing };
+}
 /** The display title holding a member; the one that keeps the series id for any other id. */
-const partHolding = (parts: readonly DisplayTitle[], memberId: string): DisplayTitle =>
+const partHolding = <T extends Pick<DisplayTitle, 'series'>>(parts: readonly T[], memberId: string): T =>
   parts.find((p) => p.series.members.some((m) => m.id === memberId)) ?? parts[0]!;
 const isNullableString = (v: unknown): v is string | null => v === null || typeof v === 'string';
 const isNullableNumber = (v: unknown): v is number | null => v === null || (typeof v === 'number' && Number.isFinite(v));
@@ -264,6 +347,8 @@ export class TitleService {
   private built!: Catalogue;
   /** The split links the last build used; see `splitLinksNow`. */
   private split: ReadonlySet<string> = new Set();
+  /** The join links the last build used; see `joinLinksNow`. */
+  private joins: ReadonlySet<string> = new Set();
   private running: Promise<void> | null = null;
   private again = false;
   private groupsDone = 0;
@@ -399,7 +484,9 @@ export class TitleService {
    * no season number (a prequel AniList didn't give, or a branch) and no match filed it with one, or another member of
    * the series has the same number. `titleId` and `season` stay the raw series and place, which a choice stores; the
    * label and `displayTitleId` are the display title's, where a spin-off split from the series shows the entry (split by
-   * `walkedParts`). A source that is down throws `SourceUnavailable`.
+   * `walkedParts`), or the joined title's when that display title is joined to another series across a film or special
+   * (`joinedOver`): the title a disc filed there shows under once it is filed. A source that is down throws
+   * `SourceUnavailable`.
    */
   async anilistPlace(anilistId: number, signal?: AbortSignal): Promise<AnilistPlace | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
@@ -416,8 +503,9 @@ export class TitleService {
     if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
     // the label and title the library shows: within the display title holding the entry, split as the entries walked say
     const part = partHolding(this.walkedParts(series, entries, filed), start.id);
-    const label = this.seasonLabelsOf(part.series).get(start.id) ?? { season, part: null };
-    return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label, displayTitleId: part.id };
+    const shown = this.joinedOver(entries, filed).get(part.id) ?? part;
+    const label = this.seasonLabelsOf(shown.series).get(start.id) ?? { season: shown.series.number.get(start.id) ?? season, part: null };
+    return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label, displayTitleId: shown.id };
   }
 
   /**
@@ -426,14 +514,16 @@ export class TitleService {
    * comes from `chainSeries`, so a choice made from the answer files the disc at once. `not-found` when AniList doesn't
    * know the entry; `no-season` for an entry that isn't TV, or a chain that can't be numbered whole (a fork, a prequel
    * AniList didn't give). Each member keeps its raw place, with the label and the name of the display title that shows
-   * it (split by `walkedParts`). A source that is down throws `SourceUnavailable`.
+   * it (split by `walkedParts`), or of the joined title that display title is part of (`joinedOver`). A source that is
+   * down throws `SourceUnavailable`.
    */
   async anilistSeasons(anilistId: number, signal?: AbortSignal): Promise<AnilistSeasons | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
     if (walked === 'not-found') return 'not-found';
     const { series, entries, filed } = walked;
     if (series === null || !completeChain(series)) return 'no-season';
-    const parts = this.walkedParts(series, entries, filed);
+    const joined = this.joinedOver(entries, filed);
+    const parts = this.walkedParts(series, entries, filed).map((p) => joined.get(p.id) ?? p);
     const labels = new Map(parts.map((p) => [p.id, this.seasonLabelsOf(p.series)]));
     const seasons = series.members
       .map((m) => ({ m, place: series.number.get(m.id)! }))
@@ -441,8 +531,8 @@ export class TitleService {
       .map(({ m, place }) => {
         const part = partHolding(parts, m.id);
         return {
-          place, label: labels.get(part.id)!.get(m.id) ?? { season: place, part: null }, name: entryName(m) ?? `Season ${place}`, entryId: m.id,
-          titleName: this.displayTitleName(part),
+          place, label: labels.get(part.id)!.get(m.id) ?? { season: part.series.number.get(m.id) ?? place, part: null }, name: entryName(m) ?? `Season ${place}`,
+          entryId: m.id, titleName: this.displayTitleName(part),
         };
       });
     return { titleId: series.id, seasons };
@@ -538,7 +628,10 @@ export class TitleService {
         if ((r.type === 'PREQUEL' || r.type === 'SEQUEL') && TV_FORMATS.has(r.format ?? '') && !chain.has(r.id)) queue.push(r.id);
       }
     }
+    // the films and specials before the chain's first season, so a join across them is seen before any disc is filed
+    const between = await this.betweenOf([...chain.values()], get);
     this.keepUsed([...chain.values()], fetched, now);
+    this.holdBetween(between);
     // every entry held, as the build decides its split over them; the disc catalogue names its display titles over the
     // filed ones alone, so the walk keeps those apart
     const entries = this.heldAnilistEntries();
@@ -562,8 +655,70 @@ export class TitleService {
     return displayTitles(series, new Set([...this.split, ...walked]), filed);
   }
 
+  /**
+   * The non-TV entries within `MAX_BETWEEN_HOPS` PREQUEL hops of the raw series roots among `chain`, through `get`
+   * (held, else fetched). Only the non-TV ones are given; the walk ends at a TV entry or an entry no source has.
+   */
+  private async betweenOf(chain: readonly Entry[], get: (id: string) => Promise<Entry | null>): Promise<Entry[]> {
+    const out: Entry[] = [];
+    for (const root of chain) {
+      if (root.relations.some((r) => r.type === 'PREQUEL' && TV_FORMATS.has(r.format ?? ''))) continue;
+      const seen = new Set<string>([root.id]);
+      let frontier: Entry[] = [root];
+      for (let hop = 1; hop <= MAX_BETWEEN_HOPS && frontier.length > 0; hop++) {
+        const next: Entry[] = [];
+        for (const cur of frontier) {
+          for (const r of cur.relations) {
+            if (r.type !== 'PREQUEL' || TV_FORMATS.has(r.format ?? '') || seen.has(r.id)) continue;
+            seen.add(r.id);
+            const en = await get(r.id);
+            if (en && !isAnilistTv(en)) {
+              out.push(en);
+              next.push(en);
+            }
+          }
+        }
+        frontier = next;
+      }
+    }
+    return out;
+  }
+
+  /** Holds in-between entries with the encodes' entries (none the filed entries have); decides the links again if any is new. */
+  private holdBetween(between: readonly Entry[]): void {
+    let added = false;
+    for (const en of between) {
+      if (this.entries.has(en.id) || this.encodeEntries.has(en.id)) continue;
+      this.encodeEntries.set(en.id, en);
+      this.encodeEntriesDirty = true;
+      added = true;
+    }
+    if (!added) return;
+    if (!this.encodeFetching) this.saveEncodeEntries();
+    this.refreshSplit();
+  }
+
+  /**
+   * The joined titles over a walk's entries, by the display id of each display title in one: the join links over
+   * `entries` (every entry held, with the walk) and the owner's settings, after the splits there, with the display
+   * titles named by `walkedParts`, as the library joins them.
+   */
+  private joinedOver(entries: ReadonlyMap<string, Entry>, filed: ReadonlyMap<string, Entry>): ReadonlyMap<string, JoinedTitle> {
+    const snap = this.opts.owner.snapshot();
+    const split = new Set([...this.split, ...splitLinks(this.signalsOf(entries), snap.seriesLinks)]);
+    const seriesOf = anilistSeries(entries);
+    const joins = joinedLinks(joinLinks(seriesOf, entries, this.opts.tmdbSeasons(), split), snap.seriesJoins);
+    const parts = new Map<string, readonly DisplayTitle[]>();
+    const partsOf = (raw: Series): readonly DisplayTitle[] => {
+      let found = parts.get(raw.id);
+      if (!found) parts.set(raw.id, (found = this.walkedParts(raw, entries, filed)));
+      return found;
+    };
+    return joinDisplayTitles(seriesOf, partsOf, joins, entries);
+  }
+
   /** A display title's name: the catalogue's (with the owner's display name) when it lists it, else its first member's. */
-  private displayTitleName(part: DisplayTitle): string {
+  private displayTitleName(part: Pick<DisplayTitle, 'id' | 'series'>): string {
     const names = this.built.detail(part.id)?.title.names;
     const head = part.series.members[0]!;
     return names?.display ?? names?.english ?? names?.romaji ?? names?.native ?? entryName(head) ?? head.names.native ?? part.id;
@@ -582,6 +737,105 @@ export class TitleService {
    */
   splitLinksNow(): ReadonlySet<string> {
     return this.split;
+  }
+
+  /**
+   * The join links joined now, as `joinKey`s: decided once per build, after the splits (`splitLinksNow`), over every
+   * AniList entry held (the filed entries, the encodes' chain entries and the films and specials between seasons) with
+   * the mapping list and the owner's series joins, and handed to the disc catalogue, the Encodes library and the admin
+   * routes, so two series are never one show in one view and two in another. Decided again with the splits.
+   */
+  joinLinksNow(): ReadonlySet<string> {
+    return this.joins;
+  }
+
+  /** The join links over every entry held after `split`, as `joinLinksNow` describes; every map is made fresh. */
+  private decideJoins(split: ReadonlySet<string>): ReadonlySet<string> {
+    const held = this.heldAnilistEntries();
+    return joinedLinks(joinLinks(anilistSeries(held), held, this.opts.tmdbSeasons(), split), this.opts.owner.snapshot().seriesJoins);
+  }
+
+  /**
+   * The held entries between seasons (`heldBetween`: the films and specials before a series root, and those after a
+   * plain season's series with the season they reach), by AniList number, for the Encodes catalogue to see the joins
+   * across them.
+   */
+  betweenEntriesHeld(): ReadonlyMap<number, Entry> {
+    const held = this.heldAnilistEntries();
+    const out = new Map<number, Entry>();
+    for (const id of this.heldBetween(held)) out.set(Number(id.slice('anilist:'.length)), held.get(id)!);
+    return out;
+  }
+
+  /**
+   * The entries the disc catalogue is built from: the filed ones, with the held films and specials between seasons and
+   * every held member of the series at either end of a joined link (`joinLinksNow`), so a series held only for the
+   * Encodes library joins in the disc catalogue as everywhere else and the joined title is built.
+   */
+  private catalogueEntries(): Map<string, Entry> {
+    const out = this.filedEntries();
+    const held = this.heldAnilistEntries();
+    for (const id of this.heldBetween(held)) if (!out.has(id)) out.set(id, held.get(id)!);
+    for (const m of this.joinPartners(held, () => true)) if (!out.has(m.id)) out.set(m.id, m);
+    return out;
+  }
+
+  /**
+   * The held members of the AniList series at both ends of each joined link (`joinLinksNow`) one of whose ends `touches`
+   * names a member of: what a catalogue built over some entries adds so it joins as every view does.
+   */
+  private joinPartners(held: ReadonlyMap<string, Entry>, touches: (id: string) => boolean): Entry[] {
+    if (this.joins.size === 0) return [];
+    const seriesOf = anilistSeries(held);
+    const out = new Map<string, Entry>();
+    for (const key of this.joins) {
+      const ends = key.split('~>').map((end) => seriesOf.get(end)?.members ?? []);
+      if (!ends.some((members) => members.some((m) => touches(m.id)))) continue;
+      for (const members of ends) for (const m of members) out.set(m.id, m);
+    }
+    return [...out.values()];
+  }
+
+  /**
+   * The held members of both series of each joined link (`joinLinksNow`) with a member in `entries` (by AniList number),
+   * by AniList number: what the Encodes catalogue adds, as the disc catalogue adds them, so a show encoded on one side
+   * of a join is the joined title there too.
+   */
+  joinPartnersHeld(entries: ReadonlyMap<number, Entry>): ReadonlyMap<number, Entry> {
+    const out = new Map<number, Entry>();
+    for (const m of this.joinPartners(this.heldAnilistEntries(), (id) => entries.has(Number(id.slice('anilist:'.length))))) {
+      out.set(Number(m.id.slice('anilist:'.length)), m);
+    }
+    return out;
+  }
+
+  /**
+   * The last TV member of each held AniList series the owner filed a disc under by a season number none of its members
+   * has (a plain season), where `forwardEntries` starts.
+   */
+  private plainLasts(held: ReadonlyMap<string, Entry>): Entry[] {
+    const seriesOf = anilistSeries(held);
+    const out = new Map<string, Entry>();
+    for (const c of this.opts.owner.snapshot().choices.values()) {
+      if (c.kind !== 'title' || c.season === null) continue;
+      const series = seriesOf.get(c.titleId);
+      if (!series || out.has(series.id) || [...series.number.values()].includes(c.season)) continue;
+      const last = series.members.at(-1);
+      if (last) out.set(series.id, last);
+    }
+    return [...out.values()];
+  }
+
+  /** The held entries between seasons: before a series root (`betweenEntries`) and after a plain season's series (`forwardEntries`). */
+  private heldBetween(held: ReadonlyMap<string, Entry>): Set<string> {
+    const get = (n: string): Entry | undefined => held.get(n);
+    return new Set([...betweenEntries(held.values(), get).held, ...forwardEntries(this.plainLasts(held), get).held]);
+  }
+
+  /** The entries between seasons named and not held, as `heldBetween` reads them. */
+  private missingBetween(held: ReadonlyMap<string, Entry>): Set<string> {
+    const get = (n: string): Entry | undefined => held.get(n);
+    return new Set([...betweenEntries(held.values(), get).missing, ...forwardEntries(this.plainLasts(held), get).missing]);
   }
 
   /** Every AniList entry held, by id: the filed entries and the encodes' chain entries. */
@@ -611,10 +865,15 @@ export class TitleService {
     return splitLinks(this.signalsOf(held), this.opts.owner.snapshot().seriesLinks);
   }
 
-  /** Decides the split links again after the encodes' entries changed, and rebuilds the catalogue when they moved. */
+  /**
+   * Decides the split and join links again after the held entries changed, and rebuilds the catalogue when they moved.
+   * A join needs the film or special between its seasons, so one arriving changes the joins and is listed then.
+   */
   private refreshSplit(): void {
     const next = this.decideSplit();
-    if (next.size !== this.split.size || [...next].some((k) => !this.split.has(k))) this.rebuild();
+    const joins = this.decideJoins(next);
+    const differ = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size !== b.size || [...a].some((k) => !b.has(k));
+    if (differ(next, this.split) || differ(joins, this.joins)) this.rebuild();
   }
 
   /**
@@ -654,6 +913,99 @@ export class TitleService {
       }
     }
     return { suggested, decided };
+  }
+
+  /**
+   * The join links of every AniList series with a filed disc (`GET admin/series-joins`): `suggested` are the links the
+   * rule joins or would list (names related, nothing known against it) with no owner setting, `decided` every link the
+   * owner has set. Each end names the title its own series shows as before any join. Links are found over every entry
+   * held, after the splits `splitLinksNow` gives, so a link the spin-off rule splits is never listed. Uses only what is
+   * held: no network access.
+   */
+  seriesJoins(): SeriesJoins {
+    const set = this.opts.owner.snapshot().seriesJoins;
+    const held = this.heldAnilistEntries();
+    const filedEntries = this.filedEntries();
+    const seriesOf = anilistSeries(held);
+    const filed = new Set(this.built.titles.filter((t) => t.kind === 'series' && t.discs > 0).map((t) => t.id));
+    const suggested: SeriesJoinItem[] = [];
+    const decided: SeriesJoinItem[] = [];
+    const end = (id: string): { item: SeriesJoinItem['earlier']; shownId: string } => {
+      const en = held.get(id)!;
+      const raw = seriesOf.get(id)!;
+      // named over the filed entries as the disc catalogue names them, with the series' own members it lacks
+      const names = new Map(filedEntries);
+      for (const m of raw.members) if (!names.has(m.id)) names.set(m.id, m);
+      const part = partHolding(displayTitles(raw, this.split, names), id);
+      const joinedInto = this.built.aliasOf(part.id);
+      const head = part.series.members[0]!;
+      const titleName = joinedInto === null ? this.displayTitleName(part) : entryName(head) ?? head.names.native ?? part.id;
+      return { item: { id, name: entryName(en) ?? en.names.native ?? id, titleName }, shownId: joinedInto ?? part.id };
+    };
+    for (const signal of joinLinks(seriesOf, held, this.opts.tmdbSeasons(), this.split)) {
+      const key = joinKey(signal.earlierId, signal.laterId);
+      const earlier = end(signal.earlierId);
+      const later = end(signal.laterId);
+      if (!filed.has(earlier.shownId) && !filed.has(later.shownId)) continue;
+      const owner = set.get(key) ?? null;
+      const { namesRelated, tmdbSame, datesInOrder } = signal;
+      const item: SeriesJoinItem = {
+        key, earlier: earlier.item, later: later.item, via: signal.via.map((id) => { const en = held.get(id)!; return entryName(en) ?? en.names.native ?? id; }),
+        namesRelated, tmdbSame, datesInOrder, joined: this.joins.has(key), owner,
+      };
+      if (owner !== null) decided.push(item);
+      else if (autoJoin(signal) || listedJoin(signal)) suggested.push(item);
+    }
+    return { suggested, decided };
+  }
+
+  /**
+   * The owner choices the catalogue re-reads (`GET admin/rereadings`): `automatic` the discs shown elsewhere than
+   * filed, `suggested` the ones only suggested, each place with the title and label the library shows for it.
+   */
+  rereadings(): Rereadings {
+    const catalogue = this.catalogue();
+    const held = this.heldAnilistEntries();
+    const folders = new Map(this.opts.library.evidence().map((e) => [e.discId, e.path]));
+    // every season the library shows, by its raw series and place
+    const shownAt = new Map<string, { titleId: string; titleName: string; label: RereadingPlace['label'] }>();
+    for (const t of catalogue.titles) {
+      if (t.kind !== 'series') continue;
+      const d = catalogue.detail(t.id);
+      if (!d) continue;
+      const titleName = t.names.display ?? t.names.english ?? t.names.romaji ?? t.names.native ?? t.id;
+      for (const x of d.seasons) {
+        if (x.number === null || !x.id.endsWith('#season')) continue;
+        const key = `${x.seriesId}#${x.number}`;
+        if (!shownAt.has(key)) shownAt.set(key, { titleId: t.id, titleName, label: x.seasonNumber === null ? null : { season: x.seasonNumber, part: x.part } });
+      }
+    }
+    const nameOf = (seriesId: string): string => {
+      const en = held.get(seriesId);
+      return en ? entryName(en) ?? en.names.native ?? seriesId : seriesId;
+    };
+    const place = (p: { readonly seriesId: string; readonly place: number }): RereadingPlace => {
+      const at = shownAt.get(`${p.seriesId}#${p.place}`);
+      if (at) return { seriesId: p.seriesId, place: p.place, ...at };
+      // the title the raw series shows as, when the library built one; never a title it didn't build
+      const d = catalogue.detail(catalogue.aliasOf(p.seriesId) ?? p.seriesId);
+      const names = d?.title.names;
+      return {
+        seriesId: p.seriesId, place: p.place, titleId: d?.title.id ?? null,
+        titleName: names?.display ?? names?.english ?? names?.romaji ?? names?.native ?? nameOf(p.seriesId), label: null,
+      };
+    };
+    const { choices } = this.opts.owner.snapshot();
+    // the disc number the owner gave, which "Move it" keeps
+    const discOf = (discId: string): number | null => {
+      const c = choices.get(discId);
+      return c?.kind === 'title' ? c.disc : null;
+    };
+    const items = catalogue.rereadings.map((r): RereadingItem => ({
+      discId: r.discId, folder: folders.get(r.discId) ?? r.discId, filed: place(r.filed), disc: discOf(r.discId), target: r.target === null ? null : place(r.target),
+      reason: r.reason, reasonText: r.reasonText, automatic: r.automatic,
+    }));
+    return { automatic: items.filter((i) => i.automatic), suggested: items.filter((i) => !i.automatic) };
   }
 
   /** The season each filed match gives its entry, the first per entry, as the catalogue falls back to it. */
@@ -752,9 +1104,17 @@ export class TitleService {
     }
     if (ids.length > 0) {
       const chains = this.chainsOf(ids);
-      this.pruneEncodeEntries((id) => sourceOf(id) !== 'anilist' || chains.has(id));
+      // the in-between entries of the roots that survive: filed entries and the encode entries on a chain
+      const alive = new Map<string, Entry>(this.filedEntries());
+      for (const [id, en] of this.encodeEntries) if (en.source === 'anilist' && (!TV_FORMATS.has(en.format ?? '') || chains.has(id))) alive.set(id, en);
+      const between = betweenEntries([...alive.values()], (id) => alive.get(id)).held;
+      // and those after a plain season's series, read over everything held so a next season held for it counts
+      const all = this.heldAnilistEntries();
+      for (const id of forwardEntries(this.plainLasts(alive), (n) => all.get(n)).held) between.add(id);
+      this.pruneEncodeEntries((id) => sourceOf(id) !== 'anilist' || chains.has(id) || between.has(id));
     }
     this.fetchMissing(missing);
+    this.fetchBetween();
     return out;
   }
 
@@ -832,39 +1192,71 @@ export class TitleService {
    */
   private fetchMissing(ids: ReadonlyMap<string, number>): void {
     if (this.closed) return;
+    this.wantEncodeEntries(ids);
+    this.startEncodeFetch();
+  }
+
+  /** Adds `ids` (with their places) to the background fetch's list, leaving out ones that missed lately. */
+  private wantEncodeEntries(ids: ReadonlyMap<string, number>): void {
     const now = this.now();
     for (const [id, place] of ids) {
       const failed = this.encodeFailedAt.get(id);
       if (failed !== undefined && now - failed < ENCODE_RETRY_MS) continue;
       this.encodeWanted.set(id, Math.min(place, this.encodeWanted.get(id) ?? place));
     }
+  }
+
+  /**
+   * Holds the entries between seasons, over every AniList entry held (the filed ones and the encodes'): the non-TV
+   * entries within `MAX_BETWEEN_HOPS` PREQUEL hops of a raw series root, and, after a series the owner filed a plain
+   * season of, the non-TV entries within as many SEQUEL hops of its last season and the TV entry they reach
+   * (`forwardEntries`). One the matcher's cache already has is kept at once; the rest are fetched in the background
+   * through the same paced list, at the last place so no chain is followed from them (the chain limit stays per raw
+   * series). Call after the held entries or the owner's choices changed.
+   */
+  private fetchBetween(): void {
+    if (this.closed) return;
+    this.wantEncodeEntries(this.settleBetween());
+    this.startEncodeFetch();
+    if (!this.encodeFetching && this.encodeEntriesDirty) this.saveEncodeEntries();
+  }
+
+  /**
+   * Holds the entries between seasons that what is held now names (`fetchBetween`), in the background: after an owner
+   * choice, so a plain season filed past a series' last season fetches the film and the next season it may join.
+   */
+  fetchBetweenNow(): void {
+    this.fetchBetween();
+  }
+
+  /** Moves in-between entries the matcher's cache holds into the held ones, and answers the ones nothing holds (place and all). */
+  private settleBetween(): Map<string, number> {
+    for (let moved = true; moved;) {
+      moved = false;
+      const held = this.heldAnilistEntries();
+      for (const id of this.missingBetween(held)) {
+        const cached = this.cache.get(`anilist-entry:${id}`)?.value[0];
+        if (!cached) continue;
+        this.encodeEntries.set(id, cached);
+        this.encodeEntriesDirty = true;
+        moved = true;
+      }
+    }
+    return new Map([...this.missingBetween(this.heldAnilistEntries())].map((id) => [id, MAX_CHAIN_ENTRIES]));
+  }
+
+  /** Runs the background fetch over the wanted ids unless one runs; it asks again for in-between entries as entries arrive. */
+  private startEncodeFetch(): void {
     if (this.encodeFetching || this.encodeWanted.size === 0) return;
     this.encodeFetching = (async () => {
       let added = false;
       try {
-        while (!this.closed && this.encodeWanted.size > 0) {
-          const [id, place] = this.encodeWanted.entries().next().value!;
-          this.encodeWanted.delete(id);
-          if (this.knownEntry(id)) continue;
-          const src = this.sourceFor(id);
-          try {
-            const en = src ? await src.entry(id) : null;
-            if (!en) {
-              this.encodeFailedAt.set(id, this.now());
-              continue;
-            }
-            this.encodeEntries.set(id, en);
-            this.encodeEntriesDirty = true;
-            added = true;
-            if (place >= MAX_CHAIN_ENTRIES) continue;
-            for (const next of chainIds(en)) {
-              if (!this.knownEntry(next) && !this.encodeWanted.has(next)) this.encodeWanted.set(next, place + 1);
-            }
-          } catch (err) {
-            // an unexpected error is backed off like a miss, so a request doesn't retry it every time
-            if (!(err instanceof SourceUnavailable)) console.error('loading an entry for the encodes failed', err);
-            this.encodeFailedAt.set(id, this.now());
-          }
+        for (;;) {
+          await this.drainEncodeWanted(() => { added = true; });
+          if (this.closed) break;
+          // an arrived film or special may name another one before the season
+          this.wantEncodeEntries(this.settleBetween());
+          if (this.encodeWanted.size === 0) break;
         }
       } finally {
         this.encodeWanted.clear();
@@ -874,6 +1266,34 @@ export class TitleService {
         if (added && !this.closed) this.refreshSplit();
       }
     })();
+  }
+
+  /** Fetches every wanted id one at a time, following chains as `fetchMissing` says; `onAdded` runs when an entry was kept. */
+  private async drainEncodeWanted(onAdded: () => void): Promise<void> {
+    while (!this.closed && this.encodeWanted.size > 0) {
+      const [id, place] = this.encodeWanted.entries().next().value!;
+      this.encodeWanted.delete(id);
+      if (this.knownEntry(id)) continue;
+      const src = this.sourceFor(id);
+      try {
+        const en = src ? await src.entry(id) : null;
+        if (!en) {
+          this.encodeFailedAt.set(id, this.now());
+          continue;
+        }
+        this.encodeEntries.set(id, en);
+        this.encodeEntriesDirty = true;
+        onAdded();
+        if (place >= MAX_CHAIN_ENTRIES) continue;
+        for (const next of chainIds(en)) {
+          if (!this.knownEntry(next) && !this.encodeWanted.has(next)) this.encodeWanted.set(next, place + 1);
+        }
+      } catch (err) {
+        // an unexpected error is backed off like a miss, so a request doesn't retry it every time
+        if (!(err instanceof SourceUnavailable)) console.error('loading an entry for the encodes failed', err);
+        this.encodeFailedAt.set(id, this.now());
+      }
+    }
   }
 
   /** Drops loaded encode entries `keep` refuses (off the chains of the encode index's ids, or named by no encode) and saves if any went. */
@@ -934,9 +1354,10 @@ export class TitleService {
   /** Builds the catalogue again from what is known, with no network access: after an owner change. */
   rebuild(): void {
     this.split = this.decideSplit();
+    this.joins = this.decideJoins(this.split);
     this.built = buildCatalogue({
       matches: [...this.matches.values()],
-      entries: new Map([...this.entries].map(([id, d]) => [id, d.value])),
+      entries: this.catalogueEntries(),
       evidence: this.opts.library.evidence(),
       owner: this.opts.owner.snapshot(),
       discdb: this.opts.discdb,
@@ -946,6 +1367,7 @@ export class TitleService {
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
       tmdbSeasons: this.opts.tmdbSeasons(),
       splitLinks: this.split,
+      joinLinks: this.joins,
     });
   }
 
@@ -1082,6 +1504,7 @@ export class TitleService {
     if (this.lastRefreshAt === null || (refreshed && this.due(this.lastRefreshAt, REFRESH_MS))) this.lastRefreshAt = now;
     this.rebuild();
     this.save();
+    this.fetchBetween();
     await this.lookUpMusic(evidence, keys, now, retryDue);
   }
 

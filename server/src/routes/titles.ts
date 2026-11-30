@@ -5,6 +5,7 @@ import { HttpError, json } from '../http';
 import type { Handler, Response } from '../http';
 import type { RelayState } from '../rtc/relay';
 import { signalTicketFor } from '../rtc/signal-proof';
+import type { DiscSlot, TitleDetail } from '@seikou/nas/nas-api';
 import type { OwnerStore } from '@seikou/titles/owner-store';
 import type { TitleService } from '../titles/service';
 import { bearerToken } from './admin';
@@ -13,6 +14,12 @@ import { bearerToken } from './admin';
 export interface TitleLibrary {
   readonly service: TitleService;
   readonly owner: OwnerStore;
+}
+
+/** A title as a non-owner sees it: the re-filed mark on its disc slots is the owners' alone. */
+function withoutRereadReasons(detail: TitleDetail): TitleDetail {
+  const slots = (list: readonly DiscSlot[]): DiscSlot[] => list.map((d) => (d.rereadReason === null ? d : { ...d, rereadReason: null }));
+  return { ...detail, extras: slots(detail.extras), seasons: detail.seasons.map((x) => ({ ...x, discs: slots(x.discs), extras: slots(x.extras) })) };
 }
 
 /** The catalogue's art ids (`artIdOf`); anything else is unknown. */
@@ -75,8 +82,9 @@ export function titleRoutes(
     const catalogue = service.catalogue();
     if (isTitles) {
       if (segments.length === 0) return json(200, { titles: catalogue.titles });
+      // a joined-in title's id (`aliasOf`) answers the joined title
       const detail = catalogue.detail(decodeSegment(segments[0]!));
-      return detail ? json(200, detail) : notFound();
+      return detail ? json(200, device.owner ? detail : withoutRereadReasons(detail)) : notFound();
     }
 
     const artId = segments[0]!;

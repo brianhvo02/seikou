@@ -171,7 +171,9 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  *   rendezvous registered it), `DELETE codes/<id>`.
  * - `GET drives`, `POST drives/<name>/forget` (404 `unknown-drive`, 409 `drive-present` or `scanning`), `POST rescan` (202).
  * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
- *   titles, names, music, season links, series links, the Unsorted and Hidden lists, `PUT settings/title-library` and
+ *   titles, names, music, season links, series links, series joins (`GET series-joins`, `PUT series-joins/<key>
+ *   {as}`: 400 `bad key` or `bad join`), re-readings (`GET rereadings`, `PUT rereadings/<discId> {keepAsFiled}`: 400
+ *   `bad keep`, 404 `unknown disc`), the Unsorted and Hidden lists, `PUT settings/title-library` and
  *   `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
  * - `GET` and `PUT relay` with the relay, `GET encoding` with the quality levels.
  */
@@ -330,6 +332,8 @@ const MAX_PAGE = 200;
 const TITLE_ID = /^(?:anilist:\d+(?:~split)?|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
 /** A series link's key, `anilist:<prequel>>anilist:<entry>`. */
 const SERIES_LINK_KEY = /^anilist:[1-9]\d{0,9}>anilist:[1-9]\d{0,9}$/;
+/** A join link's key, `anilist:<earlier>~>anilist:<later>`. */
+const SERIES_JOIN_KEY = /^anilist:[1-9]\d{0,9}~>anilist:[1-9]\d{0,9}$/;
 const KINDS: readonly TitleKind[] = ['series', 'movie', 'music'];
 const LOOKUP_TIMEOUT_MS = 10_000;
 const LOOKUPS_PER_MINUTE = 20;
@@ -487,7 +491,8 @@ function parsedNumber(e: DiscEvidence): number | null {
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 
 /**
- * After an owner change: the catalogue is built again at once; a choice naming an entry that isn't loaded
+ * After an owner change: the catalogue is built again at once; a title choice with a season also holds the entries
+ * between seasons it names (`fetchBetweenNow`); a choice naming an entry that isn't loaded
  * (its disc stays Unsorted as `no-title`) also starts a run in the background to load it, and so does filing a disc as
  * Music, so its release is looked up and its folder cover found.
  */
@@ -500,6 +505,8 @@ function rebuildAfter(titles: TitleLibrary, library: Library, discId?: string, c
     return;
   }
   if (discId === undefined || choice === undefined || (choice.kind !== 'title' && choice.kind !== 'extras') || choice.titleId.startsWith('own:')) return;
+  // a plain season past the series' last one fetches the film and the season it may join
+  if (choice.kind === 'title' && choice.season !== null) titles.service.fetchBetweenNow();
   if (titles.service.catalogue().unsorted.some((u) => u.discId === discId && u.reason === 'no-title')) {
     titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
   }
@@ -715,6 +722,31 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
       const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
       if (as !== 'spin-off' && as !== 'same-show' && as !== null) throw new HttpError(400, 'bad link');
       owner.setSeriesLink(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // a link between two AniList series across a film or special, by its key: one show, or two
+    case 'GET series-joins':
+      return json(200, service.seriesJoins());
+    case 'PUT series-joins/:id': {
+      if (!SERIES_JOIN_KEY.test(id!)) throw new HttpError(400, 'bad key');
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'same-show' && as !== 'separate' && as !== null) throw new HttpError(400, 'bad join');
+      owner.setSeriesJoin(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // owner choices shown elsewhere than filed, or suggested, and the disc's "Keep as filed"
+    case 'GET rereadings':
+      return json(200, service.rereadings());
+    case 'PUT rereadings/:id': {
+      const body = await readJson(req);
+      const keep = isObject(body) && hasKeys(body, ['keepAsFiled']) ? body.keepAsFiled : undefined;
+      if (typeof keep !== 'boolean') throw new HttpError(400, 'bad keep');
+      const disc = library.evidence().find((e) => e.discId === id);
+      if (!disc) return json(404, { error: 'unknown disc' });
+      owner.setKeepAsFiled(disc.discId, keep, disc.fingerprint);
       rebuildAfter(titles, library);
       return { status: 204 };
     }

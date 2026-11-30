@@ -717,3 +717,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .season-links-decided { margin-top: 12px; }
 .season-links-decided summary { cursor: pointer; color: var(--mist); }
 .admin-series-links { margin-top: 16px; }
+/* Joined shows: a film or special the title passes through, with no disc, is listed but opens nothing. */
+.title-row-static { border: 1px solid transparent; cursor: default; }
+/* A disc shown elsewhere than the owner filed it: the owner's mark and its reason. */
+.disc-refiled { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 0.88em; }

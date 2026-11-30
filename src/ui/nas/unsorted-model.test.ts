@@ -170,10 +170,23 @@ describe('seasonOptions', () => {
       ],
     };
     expect(seasonOptions(a)).toEqual([
-      { value: 1, text: 'Season 1 — Starfall Wanderer' },
-      { value: 3, text: 'Season 2 · Part 1 — Starfall Wanderer 2' },
-      { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2' },
+      { value: 1, text: 'Season 1 — Starfall Wanderer', seriesId: 'anilist:10' },
+      { value: 3, text: 'Season 2 · Part 1 — Starfall Wanderer 2', seriesId: 'anilist:10' },
+      { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2', seriesId: 'anilist:10' },
     ]);
+  });
+
+  it('Unsorted options carry seriesId', () => {
+    // the later series of a joined title: its seasons are labelled on from the earlier one's, but a choice names its own raw series
+    const a: AnilistSeasons = {
+      titleId: 'anilist:702',
+      seasons: [{ place: 1, label: { season: 2, part: null }, name: 'Willow Gate Season 2', entryId: 'anilist:702', titleName: 'Willow Gate' }],
+    };
+    const [option] = seasonOptions(a);
+    expect(option).toEqual({ value: 1, text: 'Season 2 — Willow Gate Season 2', seriesId: 'anilist:702' });
+    const picked = summary({ id: 'anilist:703' });
+    expect(titleChoice(picked, option!.value, 2, option!.seriesId)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 1, disc: 2 });
+    expect(extrasChoice(picked, option!.value, option!.seriesId)).toEqual({ kind: 'extras', titleId: 'anilist:702', season: 1 });
   });
 
   it('names the display title when the chain splits', () => {
@@ -185,8 +198,8 @@ describe('seasonOptions', () => {
       ],
     };
     expect(seasonOptions(a)).toEqual([
-      { value: 1, text: 'Kiln Road · Season 1 — Kiln Road' },
-      { value: 3, text: 'Tide Bell Academy · Season 1 — Tide Bell Academy' },
+      { value: 1, text: 'Kiln Road · Season 1 — Kiln Road', seriesId: 'anilist:500' },
+      { value: 3, text: 'Tide Bell Academy · Season 1 — Tide Bell Academy', seriesId: 'anilist:500' },
     ]);
   });
 });

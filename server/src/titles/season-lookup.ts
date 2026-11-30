@@ -9,7 +9,11 @@ import type { Catalogue } from '@seikou/titles/catalogue';
 
 const SPLIT = '~split';
 
-/** The raw series a title id stands for: a title's `seriesId`, else the id itself (one no title has, or not a series). */
+/**
+ * The raw series a title id stands for: a title's `seriesId`, else the id itself (one no title has, or not a series).
+ * The id of a series joined into another title stands for that title's `seriesId`, the earlier series': a season's own
+ * raw series is its `SeasonDetail.seriesId`.
+ */
 export function seriesIdOf(catalogue: Pick<Catalogue, 'detail'>, titleId: string): string {
   return catalogue.detail(titleId)?.seriesId ?? titleId;
 }
@@ -25,16 +29,17 @@ export function sameSeries(catalogue: Pick<Catalogue, 'detail'>, attachmentTitle
 }
 
 /**
- * Season `seasonId` of the series `titleId` names, and the title that shows it now: in that title, else in another
- * display title of the same raw series (its `seriesId`), else, for a spin-off's display id no title has any more, in
- * whichever AniList title holds the season. Null when none does.
+ * Season `seasonId` of the series `titleId` names, and the title that shows it now: in that title (the joined title,
+ * by its own id, for the id of a series joined into it), else in another display title of the same raw series (its
+ * `seriesId`), else, for a spin-off's display id no title has any more, in whichever AniList title holds the season.
+ * Null when none does.
  */
 export function seasonInSeries(
   catalogue: Pick<Catalogue, 'titles' | 'detail'>, titleId: string, seasonId: string,
 ): { readonly titleId: string; readonly season: SeasonDetail } | null {
   const own = catalogue.detail(titleId);
   const hit = own?.seasons.find((s) => s.id === seasonId);
-  if (hit) return { titleId, season: hit };
+  if (own && hit) return { titleId: own.title.id, season: hit };
   if (!titleId.startsWith('anilist:')) return null;
   const raw = own?.seriesId ?? (titleId.endsWith(SPLIT) ? null : titleId);
   for (const t of catalogue.titles) {

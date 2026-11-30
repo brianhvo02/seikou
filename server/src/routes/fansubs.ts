@@ -16,6 +16,7 @@ import type { FansubState } from '../fansubs/state';
 import { NotFoundOnTosho } from '@seikou/fansubs/tosho';
 import type { Tosho, ToshoFile, ToshoRelease } from '@seikou/fansubs/tosho';
 import { titleUnits } from '../fansubs/units';
+import type { Catalogue } from '@seikou/titles/catalogue';
 import { json, readJson } from '../http';
 import type { Handler, Response } from '../http';
 import { RateLimited } from '@seikou/titles/pacer';
@@ -66,6 +67,26 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
   const catalogue = titles ? () => titles.service.catalogue() : null;
 
   const withMark = (s: StoredSubtitle): StoredSubtitle => (service.stale(s) ? { ...s, stale: true } : s);
+
+  /** The ids with a saved state that are joined into title `titleId` (`aliasOf`): a later series' own id, from before the join. */
+  const joinedIn = (titleId: string, cat: Catalogue): string[] => state.ids().filter((other) => other !== titleId && cat.aliasOf(other) === titleId);
+  /**
+   * Title `titleId`'s state, with what was saved under the ids joined into it read in for their seasons: their season
+   * lines and episode marks fill in what the title's own state lacks, so a joined series' fansubs stay where they were.
+   */
+  const joinedState = (titleId: string, cat: Catalogue): FansubTitleState => {
+    const own = state.title(titleId);
+    const others = joinedIn(titleId, cat).map((other) => state.title(other)).filter((t): t is FansubTitleState => t !== null);
+    if (others.length === 0) return own ?? blank(titleId);
+    const runs = others.flatMap((t) => (t.lastRunAt === null ? [] : [t.lastRunAt]));
+    const base = own ?? { ...blank(titleId), lastRunAt: runs.length > 0 ? Math.max(...runs) : null, nothingFound: others.every((t) => t.nothingFound) };
+    return {
+      ...base,
+      running: base.running || others.some((t) => t.running),
+      seasons: Object.assign({}, ...others.map((t) => t.seasons), base.seasons),
+      episodes: Object.assign({}, ...others.map((t) => t.episodes), base.episodes),
+    };
+  };
 
   const download = async (path: string | null): Promise<Response> => {
     if (path === null) return notFound();
@@ -181,18 +202,22 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       return json(200, { languages: state.languages() });
     }
     if (what === 'titles' && id !== undefined && id !== '') {
-      if (!catalogue?.().detail(id)) return notFound();
-      if (action === undefined) return allow('GET') ?? json(200, state.title(id) ?? blank(id), { 'Cache-Control': 'no-store' });
+      const cat = catalogue?.();
+      const detail = cat?.detail(id);
+      if (!cat || !detail) return notFound();
+      // a joined-in title's id answers the joined title: its runs, its state and its deleted tracks are the joined title's
+      const titleId = detail.title.id;
+      if (action === undefined) return allow('GET') ?? json(200, joinedState(titleId, cat), { 'Cache-Control': 'no-store' });
       if (action === 'run') {
         const refused = allow('POST');
         if (refused) return refused;
         // a title that already runs (a nightly run waiting for the NAS to be idle) is hurried
-        return json(202, service.runNow(id));
+        return json(202, service.runNow(titleId));
       }
       if (action === 'undelete') {
         const refused = allow('POST');
         if (refused) return refused;
-        state.undelete(id);
+        for (const one of [titleId, ...joinedIn(titleId, cat)]) state.undelete(one);
         return { status: 204 };
       }
       return notFound();

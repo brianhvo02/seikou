@@ -46,6 +46,11 @@ export class FansubState {
     return complete(t) ? t : null;
   }
 
+  /** The ids of every title with a saved state. */
+  ids(): string[] {
+    return Object.keys(this.read().titles);
+  }
+
   /** At start: a run that was going when the process stopped is no longer running. */
   clearRunning(): void {
     this.change((s) => {

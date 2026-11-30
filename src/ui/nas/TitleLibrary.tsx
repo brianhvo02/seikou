@@ -138,7 +138,7 @@ const isGateClosed = (err: unknown): boolean => err instanceof NasHttpError && e
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Pseudo-season holding a title's own extras, shown like a season without episodes. */
-const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, discs: d.extras, episodes: null, extras: [] });
+const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: d.seriesId, discs: d.extras, episodes: null, extras: [] });
 
 /** A title card's or row's title and what it opens. */
 interface TitleCardProps {
@@ -558,7 +558,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const season = seasonKey === 'extras' ? extrasSeason(detail) : detail.seasons.find((s) => seasonKey !== null && openId !== null && s.id === seasonIdOf(openId, seasonKey));
     if (season) {
       return (
-        <SeasonScreen nas={nas} titleId={detail.title.id} seriesId={detail.seriesId} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} />
+        <SeasonScreen nas={nas} titleId={detail.title.id} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} />
       );
     }
     return <SeriesScreen nas={nas} detail={detail} onBack={back} onSeason={openSeason} onExtras={() => openSeason('extras')} onTitle={openTitle} onOpen={openDisc} owner={filing} />;

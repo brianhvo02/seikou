@@ -43,6 +43,17 @@ export function guessEpisodes(
 }
 
 /**
+ * How many episodes one disc holds, by the same per-disc logic as `guessEpisodes` without its total check: the episode
+ * playlists for a season whose episodes run `runtimeMin` minutes. Null when unsure (an uncertain runtime, episodes that
+ * can't be ordered, or no runtime); 0 is a known count.
+ * @internal
+ */
+export function discEpisodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number): number | null {
+  if (!(runtimeMin > 0)) return null;
+  return discEpisodes(playlists, runtimeMin * 60)?.length ?? null;
+}
+
+/**
  * One disc's episode playlists in order, or null when they can't be ordered or a runtime is uncertain. Play-all playlists (at least two
  * episodes long) and short ones (openings, endings, previews) fall outside the runtime window. Playlists with the same
  * clip list count once. Clips shared by several episodes (an opening, an ending) are allowed, but each episode needs a

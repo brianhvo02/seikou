@@ -225,7 +225,7 @@ describe('NasClient', () => {
     server.nas = answer;
     expect(await nas.me()).toEqual({ owner: false, titleLibrary: true });
     expect(await nas.titles()).toEqual([{ id: 'anilist:1' }]);
-    expect(await nas.title('anilist:1')).toEqual({ title: { id: 'anilist:1' }, seriesId: 'anilist:1', splitFrom: null });
+    expect(await nas.title('anilist:1')).toEqual({ title: { id: 'anilist:1' }, seriesId: 'anilist:1', splitFrom: null, joinedWith: null });
     expect(asked).toEqual(['me Bearer ', 'titles Bearer ', 'titles/anilist%3A1 Bearer ']);
     const { token } = await nas.session();
     expect(await nas.artUrl('0123456789abcdef0123456789abcdef', 'large')).toBe(`${BASE}art/0123456789abcdef0123456789abcdef?size=large&t=${encodeURIComponent(token)}`);
