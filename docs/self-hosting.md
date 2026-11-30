@@ -47,6 +47,7 @@ Edit `.env`. Empty values mean unset.
 | `TZ`, `NIGHTLY_SCAN_AT` | Time zone and `HH:MM` of the nightly scan (default `04:00`). |
 | `TITLE_LIBRARY` | Who opens the title library: `everyone` (every paired person) or `owners`. The server's own default is `owners`; `.env.example` sets `everyone`. The owner can change it in the app afterwards. |
 | `TMDB_API_KEY` | Enables TMDB lookups. Never logged. |
+| `ANIME_LISTS_URL` | Where the AniList to TMDB season list (Fribb's anime-lists) is downloaded from, weekly, to group a split season's parts. Default the list on GitHub; empty: no list, so only the owner's own choices group parts. |
 | `DISCOGS_TOKEN` | Adds Discogs to music lookups (MusicBrainz otherwise). |
 | `LOOKUP_CONTACT` | An email address or URL named in the User-Agent of music lookups, as MusicBrainz asks. Printable ASCII only. |
 | `LEVELS_BACKEND` | `qsv` (Quick Sync, needs `compose.gpu.yaml`) or `off`. `x264` exists for development and CI. The server's own default, if unset, is `qsv`; `.env.example` sets `off`. A failed encoder self-test at start also leaves Original only. |

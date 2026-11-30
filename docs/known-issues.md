@@ -952,6 +952,9 @@ Fill in from `probe.html` on each device.
 - **Fansubs: the `mobile-chromium` Playwright project doesn't run `tests/e2e/nas.spec.ts`,** so the player search's phone layout was checked by hand once.
 - **Local fonts (`queryLocalFonts`) were dropped** by the owner's choice (the API is Chrome and Edge only); fonts come from Anime Tosho, the subtitle store, or are added by hand. A family none of those supply is still drawn with the device's installed font of that name, through CSS `local()`, which every supported browser has (see ASS subtitles).
 
+- **Season parts: an incomplete chain is labelled by place.** Parts and renumbering apply only to an AniList series whose every season got its number from the chain walk. A series with a missing middle entry, a provisional series (a prequel not loaded yet), a fork (more than one TV prequel) or plain `#s{n}` seasons from owner choices shows `Season <place>` with no parts, so a split season there shows as two seasons and a gap in the numbers is possible, as before. Shifting numbers from a partly known chain could put a later season under the wrong number. The label follows when the chain completes. *Revisit if* owners find many such series.
+- **Season parts: the mapping list is community data.** Without a copy (first start offline) or without `ANIME_LISTS_URL` nothing groups on its own, and the part-marker list is short on purpose (a marker only votes with the mapping). A grouping the signals get wrong is fixed by the owner's setting. *Revisit if* the Season parts conflict list shows wordings the marker list misses.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built
