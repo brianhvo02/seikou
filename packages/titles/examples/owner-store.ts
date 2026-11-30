@@ -75,6 +75,18 @@ export default async function example(): Promise<void> {
     store.setSeriesLink('anilist:990001>anilist:990002', null); // back to what the signals say
     // #endregion
 
+    // #region setSeriesJoin
+    store.setSeriesJoin('anilist:990001~>anilist:990003', 'same-show'); // the two series are one show across a film or special
+    console.log(store.snapshot().seriesJoins.get('anilist:990001~>anilist:990003'));
+    store.setSeriesJoin('anilist:990001~>anilist:990003', null); // back to what the signals say
+    // #endregion
+
+    // #region setKeepAsFiled
+    store.setKeepAsFiled('disc-9', true, 'FINGERPRINT-K'); // no re-reading moves this disc
+    console.log(store.snapshot().keepAsFiled.has('disc-9'));
+    store.setKeepAsFiled('disc-9', false, 'FINGERPRINT-K');
+    // #endregion
+
     // #region deleteTitle
     store.setChoice('disc-2', null, { kind: 'title', titleId: title.id, season: 1, disc: 2 });
     store.deleteTitle(title.id); // discs filed under it return to Unsorted
