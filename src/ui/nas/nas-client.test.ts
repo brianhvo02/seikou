@@ -26,6 +26,8 @@ import { normalizeCode } from '@seikou/nas/pairing-code';
 import { NAS_MESSAGES, NasBusyError, NasClient, NasLostError, PLACE_TIMEOUT_MS, defaultDeviceName, groupCodeInput } from './nas-client';
 import type { NasClientDeps } from './nas-client';
 import type { NasPairing, NasStore } from './nas-store';
+import { continueCard } from './resume-model';
+import { seasonGroups, seasonLabel, titleMeta } from './title-model';
 
 const RENDEZVOUS = 'https://rendezvous.example';
 const BASE = 'https://nas.example/bluray/api/';
@@ -227,6 +229,50 @@ describe('NasClient', () => {
     expect(asked).toEqual(['me Bearer ', 'titles Bearer ', 'titles/anilist%3A1 Bearer ']);
     const { token } = await nas.session();
     expect(await nas.artUrl('0123456789abcdef0123456789abcdef', 'large')).toBe(`${BASE}art/0123456789abcdef0123456789abcdef?size=large&t=${encodeURIComponent(token)}`);
+  });
+
+  it('reads an older NAS\'s title and Continue watching cards, which carry no season labels, by place', async () => {
+    const server = fakeServer();
+    const nas = client(server);
+    await nas.pair(await server.code(), 'iPad');
+    const real = server.fetch;
+    // the shapes a NAS from before season parts sends: no seasonNumber, part, joins or seasonPart
+    const oldSeason = (n: number) => ({ id: `anilist:${n}#season`, label: `Ember Blade ${n}`, number: n, discs: [], episodes: [], extras: [] });
+    const answer = async (url: URL, init?: RequestInit): Promise<Response> => {
+      const route = url.pathname.slice(new URL(BASE).pathname.length);
+      if (route.startsWith('session')) {
+        server.nas = undefined;
+        try {
+          return await real(url, init);
+        } finally {
+          server.nas = answer;
+        }
+      }
+      if (route === 'titles/anilist%3A1') {
+        return Response.json({
+          title: { id: 'anilist:1', kind: 'series', names: { english: 'Ember Blade', romaji: null, native: null, synonyms: [], display: null }, poster: null, year: 2020, seasons: 2, discs: 2, addedAt: 1, own: false },
+          banner: null, related: [], extras: [], seasons: [oldSeason(1), oldSeason(2)],
+        });
+      }
+      if (route === 'me/playback') {
+        return Response.json([{
+          kind: 'up-next', discKey: 'd.x', discId: 'x', playlistId: '00001', timeUs: 0, durationUs: 1, finished: false, settings: null, titleId: 'anilist:1', titleName: 'Ember Blade',
+          poster: null, seasonId: 'anilist:2#season', seasonNumber: 2, episode: 3, kindOfTitle: 'series', updatedAt: 1, deviceName: 'iPad',
+        }]);
+      }
+      return Response.json({ error: 'not found' }, { status: 404 });
+    };
+    server.nas = answer;
+    const detail = await nas.title('anilist:1');
+    expect(detail.seasons.map((x) => [x.number, x.seasonNumber, x.part, x.joins])).toEqual([[1, 1, null, null], [2, 2, null, null]]);
+    expect(detail.seasons.map(seasonLabel)).toEqual(['Season 1', 'Season 2']);
+    expect(seasonGroups(detail.seasons).map((g) => g.rows.length)).toEqual([1, 1]);
+    expect(titleMeta(detail)).toContain('2 seasons');
+    const [card] = await nas.continueWatching();
+    expect(card!.seasonPart).toBeNull();
+    const line = continueCard(card!, null).line;
+    expect(line).toBe('Up next · S2 · Episode 3');
+    expect(JSON.stringify([detail.seasons.map(seasonLabel), titleMeta(detail), line])).not.toContain('undefined');
   });
 
   it('resolves a disc key, null when the NAS has none', async () => {

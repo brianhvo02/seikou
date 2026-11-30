@@ -1,4 +1,5 @@
 import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, SeasonLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import { continueItemFromWire, encodeShowFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
 import type { NasPairing, NasStore } from './nas-store';
@@ -616,7 +617,7 @@ export class NasClient {
 
   /** A title's seasons, movies and extras. */
   async title(id: string): Promise<TitleDetail> {
-    return (await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail;
+    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail);
   }
 
   /**
@@ -806,7 +807,7 @@ export class NasClient {
   async continueWatching(opts: { readonly timeoutMs?: number; readonly library?: 'encodes' } = {}): Promise<ContinueItem[]> {
     const res = await this.authed(opts.library ? `me/playback?library=${opts.library}` : 'me/playback', {}, false, opts.timeoutMs);
     if (!res.ok) throw await httpError(res);
-    return (await res.json()) as ContinueItem[];
+    return ((await res.json()) as ContinueItem[]).map(continueItemFromWire);
   }
 
   /**
@@ -835,7 +836,7 @@ export class NasClient {
     const res = await this.authed(`encodes/shows/${encodeURIComponent(id)}`);
     if (res.status === 404) return null;
     if (!res.ok) throw await httpError(res);
-    return (await res.json()) as EncodeShow;
+    return encodeShowFromWire((await res.json()) as EncodeShow);
   }
 
   /** An encoded episode as the NAS indexed it (chapters, tracks); null when the NAS has none by that id. */
