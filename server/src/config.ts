@@ -1,5 +1,7 @@
 import { advertisable, neverDockerOrTailscale } from './rtc/public-address';
 
+const DEFAULT_ANIME_LISTS_URL = 'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json';
+
 /** One folder of discs the server scans (`LIBRARY_ROOTS`). */
 export interface LibraryRoot {
   /** The root's name as devices see it. */
@@ -34,6 +36,8 @@ export interface Config {
   rendezvousUrl: string | undefined;
   /** `TMDB_API_KEY`; null (unset or empty) means AniList and TheDiscDB only. Never logged. */
   tmdbApiKey: string | null;
+  /** `ANIME_LISTS_URL`, where the AniList to TMDB season mapping is downloaded from; null (set but empty) disables it. */
+  animeListsUrl: string | null;
   /** `DISCOGS_TOKEN`; null (unset or empty) means MusicBrainz only. Never logged. */
   discogsToken: string | null;
   /** `TITLE_LIBRARY`: who gets the title routes until the owner sets it. */
@@ -91,7 +95,7 @@ export interface RtcConfig {
 /** The hosted player, which pairing links open unless `APP_URL` says otherwise. */
 export const DEFAULT_APP_URL = 'https://bluray.pages.dev/';
 
-/** Reads `LIBRARY_ROOTS` (comma-separated `name=dir` or `name=dir@group`), `DATA_DIR`, `PORT`, `NIGHTLY_SCAN_AT` (`HH:MM`), `SCAN_PAUSE_MS`, `PUBLIC_BASE` (required), `APP_URL`, `LOOKUP_CONTACT`, `TRUSTED_PROXY`, `RENDEZVOUS_URL`, `TMDB_API_KEY`, `DISCOGS_TOKEN`, `TITLE_LIBRARY`, `RTC_PORT`, `RTC_LAN_ADDRESS`, `RTC_ADVERTISE`, `LEVELS_BACKEND`, `TRANSCODE_CACHE_BYTES`, `ENCODES_DIR`, `FFMPEG_PATH` and `FFPROBE_PATH`. */
+/** Reads `LIBRARY_ROOTS` (comma-separated `name=dir` or `name=dir@group`), `DATA_DIR`, `PORT`, `NIGHTLY_SCAN_AT` (`HH:MM`), `SCAN_PAUSE_MS`, `PUBLIC_BASE` (required), `APP_URL`, `LOOKUP_CONTACT`, `TRUSTED_PROXY`, `RENDEZVOUS_URL`, `TMDB_API_KEY`, `ANIME_LISTS_URL`, `DISCOGS_TOKEN`, `TITLE_LIBRARY`, `RTC_PORT`, `RTC_LAN_ADDRESS`, `RTC_ADVERTISE`, `LEVELS_BACKEND`, `TRANSCODE_CACHE_BYTES`, `ENCODES_DIR`, `FFMPEG_PATH` and `FFPROBE_PATH`. */
 export function loadConfig(env: Record<string, string | undefined>): Config {
   const roots = (env.LIBRARY_ROOTS ?? '')
     .split(',')
@@ -115,7 +119,7 @@ export function loadConfig(env: Record<string, string | undefined>): Config {
   for (const { group } of roots) {
     if (group !== undefined && seen.has(group)) throw new Error(`LIBRARY_ROOTS group "${group}" is also a root name`);
   }
-  return { roots, dataDir: env.DATA_DIR ?? '/data', port: parsePort(env.PORT), nightlyScanAt: parseTime(env.NIGHTLY_SCAN_AT), scanPauseMs: parsePause(env.SCAN_PAUSE_MS), publicBase: parseBase(env.PUBLIC_BASE), appUrl: parseAppUrl(env.APP_URL), lookupContact: parseContact(env.LOOKUP_CONTACT), trustedProxy: parseProxy(env.TRUSTED_PROXY), rendezvousUrl: parseRendezvous(env.RENDEZVOUS_URL), tmdbApiKey: env.TMDB_API_KEY?.trim() || null, discogsToken: env.DISCOGS_TOKEN?.trim() || null, titleLibrary: parseTitleLibrary(env.TITLE_LIBRARY), encodesDir: env.ENCODES_DIR?.trim() || null, rtc: parseRtc(env), levels: parseLevels(env), fansubs: parseFansubs(env) };
+  return { roots, dataDir: env.DATA_DIR ?? '/data', port: parsePort(env.PORT), nightlyScanAt: parseTime(env.NIGHTLY_SCAN_AT), scanPauseMs: parsePause(env.SCAN_PAUSE_MS), publicBase: parseBase(env.PUBLIC_BASE), appUrl: parseAppUrl(env.APP_URL), lookupContact: parseContact(env.LOOKUP_CONTACT), trustedProxy: parseProxy(env.TRUSTED_PROXY), rendezvousUrl: parseRendezvous(env.RENDEZVOUS_URL), tmdbApiKey: env.TMDB_API_KEY?.trim() || null, animeListsUrl: env.ANIME_LISTS_URL === undefined ? DEFAULT_ANIME_LISTS_URL : env.ANIME_LISTS_URL.trim() || null, discogsToken: env.DISCOGS_TOKEN?.trim() || null, titleLibrary: parseTitleLibrary(env.TITLE_LIBRARY), encodesDir: env.ENCODES_DIR?.trim() || null, rtc: parseRtc(env), levels: parseLevels(env), fansubs: parseFansubs(env) };
 }
 
 function parseRtc(env: Record<string, string | undefined>): RtcConfig {

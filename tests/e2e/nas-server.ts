@@ -136,6 +136,8 @@ export const NAS_ENV: Readonly<Record<string, string>> = {
   FANSUB_FIXTURE,
   // Fansubs run only from the owner's button here: a nightly pass would attach tracks to the fixture series mid-run.
   FANSUB_NIGHTLY: 'off',
+  // No mapping download: the tests never reach the network.
+  ANIME_LISTS_URL: '',
   // The WebRTC route on loopback: no STUN discovery, and a UDP port of its own.
   RTC_ADVERTISE: '127.0.0.1',
   RTC_PORT: '47990',

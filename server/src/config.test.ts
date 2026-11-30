@@ -6,6 +6,11 @@ const BASE = 'https://nas.example.com/bluray/api/';
 const REQUIRED = { PUBLIC_BASE: BASE };
 
 describe('loadConfig', () => {
+  it('reads ANIME_LISTS_URL, empty disabling it', () => {
+    expect(loadConfig({ ...REQUIRED, ANIME_LISTS_URL: 'https://x/l.json' })).toMatchObject({ animeListsUrl: 'https://x/l.json' });
+    expect(loadConfig({ ...REQUIRED, ANIME_LISTS_URL: '' })).toMatchObject({ animeListsUrl: null });
+  });
+
   it('reads roots, data dir and port', () => {
     expect(loadConfig({ LIBRARY_ROOTS: 'media0=/library/media0, media2=/library/media2', DATA_DIR: '/d', PORT: '4192', PUBLIC_BASE: BASE })).toEqual({
       roots: [
@@ -21,6 +26,7 @@ describe('loadConfig', () => {
       lookupContact: null,
       trustedProxy: null,
       tmdbApiKey: null,
+      animeListsUrl: 'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json',
       discogsToken: null,
       titleLibrary: 'owners',
       encodesDir: null,
@@ -42,6 +48,7 @@ describe('loadConfig', () => {
       lookupContact: null,
       trustedProxy: null,
       tmdbApiKey: null,
+      animeListsUrl: 'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json',
       discogsToken: null,
       titleLibrary: 'owners',
       encodesDir: null,

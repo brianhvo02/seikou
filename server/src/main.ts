@@ -53,6 +53,7 @@ import { fixtureMusicSource } from '@seikou/titles/music-sources';
 import type { MusicRelease, MusicSource } from '@seikou/titles/music-sources';
 import { OwnerStore } from '@seikou/titles/owner-store';
 import { Pacer } from '@seikou/titles/pacer';
+import { AnimeListsStore } from './titles/anime-lists-store';
 import { downloadRootNames, fixtureSources, loadDiscDbOrNone, releaseFolderOf, TitleService } from './titles/service';
 import { lookupUserAgent } from '@seikou/titles/sources';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
@@ -223,6 +224,8 @@ async function serve(config: Config): Promise<void> {
   });
 
   const rendezvous = rendezvousRegistrar(config);
+  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log });
+  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
   const relay = new RelayState(config.dataDir, Date.now);
   // the key's thumbprint, read (or made) locally: `me` gives it to pairings made before the WebRTC route
   const nasId = rendezvous ? await rendezvous.localNasId() : null;
@@ -299,6 +302,7 @@ async function serve(config: Config): Promise<void> {
       if (sweepTimer) clearInterval(sweepTimer);
       encodes?.close();
       titles.close();
+      animeLists.stop();
       fansubs.close();
       levels?.close();
       void stopRtc();
