@@ -53,6 +53,7 @@ import { fixtureMusicSource } from '@seikou/titles/music-sources';
 import type { MusicRelease, MusicSource } from '@seikou/titles/music-sources';
 import { OwnerStore } from '@seikou/titles/owner-store';
 import { Pacer } from '@seikou/titles/pacer';
+import { AnimeListsStore } from './titles/anime-lists-store';
 import { downloadRootNames, fixtureSources, loadDiscDbOrNone, releaseFolderOf, TitleService } from './titles/service';
 import { lookupUserAgent } from '@seikou/titles/sources';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
@@ -204,6 +205,10 @@ async function serve(config: Config): Promise<void> {
   const library = new Library(config.roots, join(config.dataDir, 'library.json'), { scanPauseMs: config.scanPauseMs });
   const auth = new Auth(new Store(config.dataDir), Date.now);
   const owner = new OwnerStore(config.dataDir);
+  // a refreshed mapping relabels at once; `titles` is set before any refresh can end
+  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log, onChange: () => titles.rebuild() });
+  // the cache loads synchronously here, so even the first catalogue build has the mapping
+  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
   const titles = new TitleService({
     library,
     owner,
@@ -220,6 +225,7 @@ async function serve(config: Config): Promise<void> {
     art: new ArtCache(join(config.dataDir, 'art'), fetch),
     downloadRoots: downloadRootNames(config.roots),
     titleLibrary: config.titleLibrary,
+    tmdbSeasons: () => animeLists.index(),
   });
 
   const rendezvous = rendezvousRegistrar(config);
@@ -299,6 +305,7 @@ async function serve(config: Config): Promise<void> {
       if (sweepTimer) clearInterval(sweepTimer);
       encodes?.close();
       titles.close();
+      animeLists.stop();
       fansubs.close();
       levels?.close();
       void stopRtc();

@@ -7,6 +7,10 @@
  */
 import { anilistSeries, artIdOf, isAnilistTv, storyParent } from './catalogue';
 import type { Series } from './catalogue';
+import type { SeasonLabel } from './season-labels';
+import { joinDisplayTitles } from './series-join';
+import { displayTitles } from './series-split';
+import type { DisplayTitle } from './series-split';
 import type { Entry } from './sources';
 import { nextInShow } from './encode-next';
 import type { EncodeEpisode, EncodeSeason, EncodeShow } from '@seikou/nas/nas-api';
@@ -45,6 +49,8 @@ export type EncodeNames = (title: EncodeTitle) => { readonly name: string; reado
 const anilistKey = (n: number): string => `anilist:${n}`;
 const entryName = (en: Entry): string => en.names.english ?? en.names.romaji ?? en.names.native ?? en.id;
 const numberOf = (id: string): number => Number(id.slice('anilist:'.length));
+/** A show's id from its display title's id: `anilist:42` is `42`, `anilist:42~split` is `42~split`. */
+const showIdOf = (titleId: string): string => titleId.slice('anilist:'.length);
 
 /** When an entry started, as YYYYMMDD; the year when the day is unknown; last when unknown. */
 function startOf(en: Entry, others: ReadonlyMap<string, Entry>): number {
@@ -60,10 +66,22 @@ function startOf(en: Entry, others: ReadonlyMap<string, Entry>): number {
  * named `AniList <id>` until the metadata arrives. Other titles (`otherShows`): a TMDB series is the show `tv<id>` with
  * its seasons by number, a TMDB film the show `mv<id>` with one film row, an own title the show `own<hex>` with its
  * seasons by number and, for encodes with no season, one row (a film when `names` says so). Their names come from
- * `names`, else the encodes' `TITLE_NAME`, else `TMDB <id>` or `Own title`. Only titles with encodes are listed.
+ * `names`, else the encodes' `TITLE_NAME`, else `TMDB <id>` or `Own title`. Only titles with encodes are listed. With
+ * `labels` (a series' season labels by member id) an AniList season row carries its label and is named `Season N` or
+ * `Season N · Part M`; its `number` stays the chain place. With `split` (the title service's split links, `linkKey`s) a
+ * series is grouped by display title as the disc catalogue groups it: each part is its own show, the part that keeps
+ * the series id as before and every other as `<root number>~split`, its seasons named from its own places (`labels`
+ * gets the part's series) while their numbers stay the chain places. Without it, or with no link of a series split,
+ * the series is one show as before. With `joins` (the join keys, `<earlier id>~><later id>`) display titles of two raw
+ * series joined across a film or special are one show with the earlier one's id, its seasons named by places counted
+ * on through the join (`labels` gets the joined series), while each season's number stays its place in its own raw
+ * series.
  * @example ../examples/build-encode-catalogue.ts
  */
-export function buildEncodeCatalogue(encodes: readonly EncodeEntryLike[], anilist: ReadonlyMap<number, Entry>, names: EncodeNames = () => null): EncodeCatalogue {
+export function buildEncodeCatalogue(
+  encodes: readonly EncodeEntryLike[], anilist: ReadonlyMap<number, Entry>, names: EncodeNames = () => null,
+  labels?: (series: Series) => ReadonlyMap<string, SeasonLabel>, split?: ReadonlySet<string>, joins?: ReadonlySet<string>,
+): EncodeCatalogue {
   const byEntry = new Map<number, EncodeEntryLike[]>();
   const others: EncodeEntryLike[] = [];
   for (const e of encodes) {
@@ -84,10 +102,33 @@ export function buildEncodeCatalogue(encodes: readonly EncodeEntryLike[], anilis
   const episodesOf = (n: number): EncodeEpisode[] => episodeList(byEntry.get(n) ?? []);
   const anilistTitle = (n: number): EncodeTitle => ({ source: 'anilist', anilistId: n });
 
-  // a build per series, found by the series id; films attach to these
-  interface Build { readonly series: Series | null; readonly rows: Entry[] }
+  // a build per display title (a series with no split link is its one part), found by its id; films attach to these
+  // `rawOf`: the raw series of each member, whose places the season numbers keep
+  interface Build { readonly series: Series | null; readonly rawOf: (memberId: string) => Series | undefined; readonly rows: Entry[] }
   const builds = new Map<string, Build>();
-  for (const s of seriesOf.values()) if (!builds.has(s.id)) builds.set(s.id, { series: s, rows: [] });
+  const partsOf = (raw: Series): readonly DisplayTitle[] =>
+    split && split.size > 0 ? displayTitles(raw, split, entries) : [{ id: raw.id, keepsSeriesId: true, series: raw }];
+  const parts = new Map<string, readonly DisplayTitle[]>();
+  for (const raw of seriesOf.values()) if (!parts.has(raw.id)) parts.set(raw.id, partsOf(raw));
+  const joined = joinDisplayTitles(seriesOf, (raw) => parts.get(raw.id)!, joins ?? new Set(), entries);
+  for (const [rawId, of] of parts) {
+    const raw = seriesOf.get(rawId)!;
+    for (const part of of) {
+      const join = joined.get(part.id);
+      if (!join) builds.set(part.id, { series: part.series, rawOf: () => raw, rows: [] });
+      else if (!builds.has(join.id)) {
+        builds.set(join.id, { series: join.series, rawOf: (m) => join.parts.find((p) => p.part.series.members.some((x) => x.id === m))?.raw, rows: [] });
+      }
+    }
+  }
+  // each chain id's series as shown, for the story links of films: the display title holding it, else the one that
+  // keeps the series id (for a chain id that isn't loaded), as joined
+  const shownSeriesOf = new Map<string, Series>();
+  for (const [id, raw] of seriesOf) {
+    const of = parts.get(raw.id)!;
+    const part = of.find((p) => p.series.members.some((m) => m.id === id)) ?? of[0]!;
+    shownSeriesOf.set(id, joined.get(part.id)?.series ?? part.series);
+  }
   const lone: Entry[] = [];
   const missing: number[] = [];
   for (const n of [...byEntry.keys()].sort((a, b) => a - b)) {
@@ -95,34 +136,39 @@ export function buildEncodeCatalogue(encodes: readonly EncodeEntryLike[], anilis
     if (!en) missing.push(n);
     else if (isAnilistTv(en) && seriesOf.has(en.id)) continue; // a season of its series
     else {
-      const parent = storyParent(en, seriesOf, builds, [...builds.values()]);
+      const parent = storyParent(en, shownSeriesOf, builds, [...builds.values()]);
       if (parent) parent.rows.push(en);
       else lone.push(en);
     }
   }
 
   const rowSeason = (en: Entry): EncodeSeason => ({
-    title: anilistTitle(numberOf(en.id)), anilistId: numberOf(en.id), name: entryName(en), kind: en.format === 'MOVIE' ? 'film' : 'other', number: null, episodes: episodesOf(numberOf(en.id)),
+    title: anilistTitle(numberOf(en.id)), anilistId: numberOf(en.id), name: entryName(en), kind: en.format === 'MOVIE' ? 'film' : 'other', number: null, label: null, episodes: episodesOf(numberOf(en.id)),
   });
   const shows: EncodeShow[] = [];
   for (const b of builds.values()) {
     const series = b.series!;
     const seasons: EncodeSeason[] = [];
+    const labelsOfSeries = labels?.(series);
     series.members.forEach((m, i) => {
       const n = numberOf(m.id);
       if (!byEntry.has(n)) return;
-      const number = series.number.get(m.id) ?? null;
-      seasons.push({ title: anilistTitle(n), anilistId: n, name: number !== null ? `Season ${number}` : entryName(m), kind: 'season', number: number ?? (series.provisional ? null : i + 1), episodes: episodesOf(n) });
+      // the chain place in the raw series, and the place within the display title (the same for an unsplit series)
+      const number = b.rawOf(m.id)?.number.get(m.id) ?? null;
+      const place = series.number.get(m.id) ?? null;
+      const label = labelsOfSeries?.get(m.id) ?? null;
+      const shown = label ? (label.part === null ? `Season ${label.season}` : `Season ${label.season} · Part ${label.part}`) : place !== null ? `Season ${place}` : entryName(m);
+      seasons.push({ title: anilistTitle(n), anilistId: n, name: shown, kind: 'season', number: number ?? (series.provisional ? null : i + 1), label, episodes: episodesOf(n) });
     });
     const rows = [...b.rows].sort((x, y) => startOf(x, entries) - startOf(y, entries) || numberOf(x.id) - numberOf(y.id));
     seasons.push(...rows.map(rowSeason));
     if (seasons.length === 0) continue;
     const head = series.members[0]!;
-    shows.push({ id: String(numberOf(series.id)), name: entryName(head), poster: posterOf(series.members.find((m) => m.poster !== null)), seasons });
+    shows.push({ id: showIdOf(series.id), name: entryName(head), poster: posterOf(series.members.find((m) => m.poster !== null)), seasons });
   }
   for (const en of lone) shows.push({ id: String(numberOf(en.id)), name: entryName(en), poster: posterOf(en), seasons: [rowSeason(en)] });
   for (const n of missing) {
-    shows.push({ id: String(n), name: `AniList ${n}`, poster: null, seasons: [{ title: anilistTitle(n), anilistId: n, name: `AniList ${n}`, kind: 'season', number: 1, episodes: episodesOf(n) }] });
+    shows.push({ id: String(n), name: `AniList ${n}`, poster: null, seasons: [{ title: anilistTitle(n), anilistId: n, name: `AniList ${n}`, kind: 'season', number: 1, label: null, episodes: episodesOf(n) }] });
   }
   shows.push(...otherShows(others, names));
   shows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }) || a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -158,7 +204,7 @@ function otherShows(encodes: readonly EncodeEntryLike[], names: EncodeNames): En
       const title = row[0]!.title;
       const number = seasonOf(title);
       const kind = number !== null ? 'season' : title.source === 'tmdb-movie' || known?.film === true ? 'film' : 'other';
-      return { title, anilistId: null, name: number !== null ? `Season ${number}` : name, kind, number, episodes: episodeList(row) };
+      return { title, anilistId: null, name: number !== null ? `Season ${number}` : name, kind, number, label: null, episodes: episodeList(row) };
     });
     shows.push({ id, name, poster: known?.poster ?? null, seasons });
   }

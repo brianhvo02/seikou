@@ -13,6 +13,8 @@ import { createServer } from '../http';
 import { Library } from '../library';
 import type { TitleLibrary } from './titles';
 import type { Catalogue } from '@seikou/titles/catalogue';
+import type { SeasonLabel } from '@seikou/titles/season-labels';
+import type { Entry } from '@seikou/titles/sources';
 import type { DiscEvidence } from '../titles/evidence';
 import { PlaybackStore } from '../playback-store';
 import type { EncodeIndex } from '../encodes/index-store';
@@ -240,13 +242,19 @@ describe('encode places', () => {
   const encodePlace = (over: Partial<PlaybackPlace> = {}): PlaybackPlace => place({ discKey: EKEY, discId: '990001-1', playlistId: 'mkv', psrs: [], ...over });
   const entry = (episode: number) => ({ id: `990001-${episode}`, title: { source: 'anilist' as const, anilistId: 990001 }, titleName: null, anilistId: 990001, episode, episodeTitle: null, durationMs: 1_440_000, path: '/x' });
   let gate: 'owners' | 'everyone' = 'everyone';
+  let known: Map<number, Entry> = new Map();
+  let labels: Map<string, SeasonLabel> = new Map();
   let url = '';
   let stop: (() => void) | undefined;
 
   beforeEach(async () => {
     gate = 'everyone';
+    known = new Map();
+    labels = new Map();
     const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
-    const titles = { service: { gate: () => gate, catalogue: () => ({ titles: [], detail: () => null }), entriesFor: () => new Map(), encodeNames: () => () => null, addEncodeArt: () => {} }, owner: {} } as unknown as TitleLibrary;
+    const titles = {
+      service: { gate: () => gate, catalogue: () => ({ titles: [], detail: () => null }), entriesFor: () => known, encodeNames: () => () => null, seasonLabelsOf: () => labels, splitLinksNow: () => new Set(), joinLinksNow: () => new Set(), betweenEntriesHeld: () => new Map(), joinPartnersHeld: () => new Map(), addEncodeArt: () => {} }, owner: {},
+    } as unknown as TitleLibrary;
     const encodes = { ready: async () => true, list: () => [entry(1), entry(2)] } as unknown as EncodeIndex;
     const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), playbackStore: new PlaybackStore(data), publicBase: 'https://nas.example/bluray/api/', titles, encodes }));
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -284,6 +292,18 @@ describe('encode places', () => {
     const bad = await at('GET', '/api/me/playback/e.0.1', token);
     expect([bad.status, await bad.json()]).toEqual([404, { error: 'bad-key' }]);
     expect((await at('GET', `/api/discs/resolve/${EKEY}`, token)).status).toBe(404);
+  });
+
+  it("an encodes card carries the season's label from the title service", async () => {
+    known = new Map([[990001, {
+      source: 'anilist', id: 'anilist:990001', kind: 'series', format: 'TV', names: { english: 'Lantern Road', romaji: null, native: null, synonyms: [] }, animation: true, year: 2020,
+      episodes: 12, runtimeMin: 24, seasons: [], relations: [], poster: null, banner: null,
+    } as Entry]]);
+    labels = new Map([['anilist:990001', { season: 3, part: 2 }]]);
+    const { token } = await tokenFor('Mika', false);
+    await at('PUT', `/api/me/playback/${EKEY}/mkv`, token, encodePlace({ finished: true, updatedAt: 2000 }));
+    const list = (await (await at('GET', '/api/me/playback?library=encodes', token)).json()) as unknown[];
+    expect(list).toEqual([expect.objectContaining({ kind: 'up-next', encodeId: '990001-2', seasonNumber: 3, seasonPart: 2 })]);
   });
 
   it('continue watching lists encodes only in the encodes list', async () => {

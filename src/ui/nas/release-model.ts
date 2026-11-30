@@ -78,11 +78,15 @@ export function canUpload(rows: readonly ReleaseRow[]): boolean {
 /**
  * The episodes in the seasons ahead of `seasonId`, for numbering that runs on across seasons: over the seasons in order,
  * each AniList season (`anilist:<id>#season`) counts its highest episode number, as the NAS counts it for Find fansubs.
+ * Only seasons of the same raw series (`seriesId`) count, so a joined title's later series starts again at 0.
  */
-export function seasonBefore(seasons: readonly { readonly id: string; readonly episodes: readonly { readonly number: number }[] | null }[], seasonId: string): number {
+export function seasonBefore(seasons: readonly { readonly id: string; readonly seriesId?: string; readonly episodes: readonly { readonly number: number }[] | null }[], seasonId: string): number {
+  // a joined title's seasons count on per raw series, as the NAS numbers fansub episodes
+  const own = seasons.find((s) => s.id === seasonId)?.seriesId;
   let before = 0;
   for (const s of seasons) {
     if (s.id === seasonId) return before;
+    if (s.seriesId !== own) continue;
     if (/^anilist:\d+#season$/.test(s.id)) before += Math.max(0, ...(s.episodes ?? []).map((e) => e.number));
   }
   return before;

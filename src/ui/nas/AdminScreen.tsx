@@ -6,6 +6,7 @@ import { FansubLanguages } from './FansubLanguages';
 import { EncodingNowSection } from './EncodingNowSection';
 import { RelaySettings } from './RelaySettings';
 import { DrivesSection } from './DrivesSection';
+import { SeasonLinksSection } from './SeasonLinksSection';
 import { SubtitleUploadsSection } from './SubtitleUploadsSection';
 import { PeopleSection } from './PeopleSection';
 import { MAX_PERSON_NAME, NEW_PERSON, codeSummary, rendezvousNotice } from './people-model';
@@ -549,6 +550,7 @@ export function AdminScreen({ nas, thisDeviceId, onClose, onAccessLost, now = Da
         </button>
       </div>
       <DrivesSection nas={nas} />
+      <SeasonLinksSection nas={nas} />
       <RelaySettings nas={nas} />
       <EncodingNowSection nas={nas} />
       <FansubLanguages nas={nas} />

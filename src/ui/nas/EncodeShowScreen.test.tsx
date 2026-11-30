@@ -12,9 +12,9 @@ afterEach(cleanup);
 const SHOW: EncodeShow = {
   id: '100', name: 'Starfall Wanderer', poster: null,
   seasons: [
-    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, episodes: [{ episode: 1, id: '100-1', title: 'The Long Night', durationMs: 1_440_000 }, { episode: 2, id: '100-2', title: null, durationMs: 1_420_000 }] },
-    { title: { source: 'anilist' as const, anilistId: 103 }, anilistId: 103, name: 'Starfall Wanderer: Ember Road', kind: 'film', number: null, episodes: [{ episode: 1, id: '103-1', title: null, durationMs: 6_000_000 }] },
-    { title: { source: 'anilist' as const, anilistId: 101 }, anilistId: 101, name: 'Starfall Wanderer Season 2', kind: 'season', number: 2, episodes: [{ episode: 1, id: '101-1', title: null, durationMs: 1_440_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: '100-1', title: 'The Long Night', durationMs: 1_440_000 }, { episode: 2, id: '100-2', title: null, durationMs: 1_420_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 103 }, anilistId: 103, name: 'Starfall Wanderer: Ember Road', kind: 'film', number: null, label: null, episodes: [{ episode: 1, id: '103-1', title: null, durationMs: 6_000_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 101 }, anilistId: 101, name: 'Starfall Wanderer Season 2', kind: 'season', number: 2, label: null, episodes: [{ episode: 1, id: '101-1', title: null, durationMs: 1_440_000 }] },
   ],
 };
 
@@ -69,8 +69,8 @@ describe('the encodes show screen', () => {
     const tv: EncodeShow = {
       id: 'tv990101', name: 'Harbor Lights', poster: null,
       seasons: [
-        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, episodes: [{ episode: 1, id: 'tv990101s1-1', title: 'Low Tide', durationMs: 1_440_000 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1_440_000 }] },
-        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1_440_000 }] },
+        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: 'tv990101s1-1', title: 'Low Tide', durationMs: 1_440_000 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1_440_000 }] },
+        { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, label: null, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1_440_000 }] },
       ],
     };
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -92,7 +92,7 @@ describe('the encodes show screen', () => {
   });
 
   it('follows a show whose id changed to the show holding it', async () => {
-    const moved: EncodeShow = { ...SHOW, id: '90', seasons: [{ title: { source: 'anilist' as const, anilistId: 90 }, anilistId: 90, name: 'Starfall Wanderer Zero', kind: 'season', number: 1, episodes: [] }, ...SHOW.seasons] };
+    const moved: EncodeShow = { ...SHOW, id: '90', seasons: [{ title: { source: 'anilist' as const, anilistId: 90 }, anilistId: 90, name: 'Starfall Wanderer Zero', kind: 'season', number: 1, label: null, episodes: [] }, ...SHOW.seasons] };
     const nas = fakeNas({
       encodeShow: vi.fn(async (id: string) => (id === '90' ? moved : id === '300' ? { id: '300', name: 'Lantern Tide', poster: null, seasons: [] } : null)),
       encodeShows: vi.fn(async () => ({
@@ -107,7 +107,7 @@ describe('the encodes show screen', () => {
   });
 
   it('follows a moved show on a NAS whose list has no AniList ids, by fetching its shows', async () => {
-    const moved: EncodeShow = { ...SHOW, id: '90', seasons: [{ title: { source: 'anilist' as const, anilistId: 90 }, anilistId: 90, name: 'Starfall Wanderer Zero', kind: 'season', number: 1, episodes: [] }, ...SHOW.seasons] };
+    const moved: EncodeShow = { ...SHOW, id: '90', seasons: [{ title: { source: 'anilist' as const, anilistId: 90 }, anilistId: 90, name: 'Starfall Wanderer Zero', kind: 'season', number: 1, label: null, episodes: [] }, ...SHOW.seasons] };
     const nas = fakeNas({
       encodeShow: vi.fn(async (id: string) => (id === '90' ? moved : id === '300' ? { id: '300', name: 'Lantern Tide', poster: null, seasons: [] } : null)),
       encodeShows: vi.fn(async () => ({ shows: [{ id: '300', name: 'Lantern Tide', poster: null, episodeCount: 1 }, { id: '90', name: 'Starfall Wanderer', poster: null, episodeCount: 4 }] })),
@@ -116,6 +116,16 @@ describe('the encodes show screen', () => {
     render(<EncodeShowScreen nas={nas} history={history} showId="100" />);
     await waitFor(() => expect(history.replace).toHaveBeenCalledWith({ kind: 'encodeShow', showId: '90' }));
     expect(nas.encodeShow).toHaveBeenCalledWith('300');
+  });
+
+  it('follows a spun-off show whose id changed, found by its AniList number', async () => {
+    const nas = fakeNas({
+      encodeShow: vi.fn(async () => null),
+      encodeShows: vi.fn(async () => ({ shows: [{ id: '600', name: 'Tide Bell Academy', poster: null, episodeCount: 2, anilistIds: [600], titles: ['600'] }] })),
+    });
+    const history = fakeHistory();
+    render(<EncodeShowScreen nas={nas} history={history} showId="600~split" />);
+    await waitFor(() => expect(history.replace).toHaveBeenCalledWith({ kind: 'encodeShow', showId: '600' }));
   });
 
   it('goes back to the list when no show holds it', async () => {

@@ -110,3 +110,13 @@ it('maps a running number onto the second season', () => {
   expect(seasonBefore(seasons, 'anilist:1#season')).toBe(0);
   expect(releaseRow(file('[G] Star - 14.mkv'), { count: 2, before }).episode).toBe(1);
 });
+
+it('counts running numbers within the season\'s own series in a joined title', () => {
+  const seasons = [
+    { id: 'anilist:700#season', seriesId: 'anilist:700', episodes: Array.from({ length: 12 }, (_, i) => ({ number: i + 1 })) },
+    { id: 'anilist:702#season', seriesId: 'anilist:702', episodes: Array.from({ length: 12 }, (_, i) => ({ number: i + 1 })) },
+    { id: 'anilist:703#season', seriesId: 'anilist:702', episodes: [{ number: 1 }] },
+  ];
+  expect(seasonBefore(seasons, 'anilist:702#season')).toBe(0);
+  expect(seasonBefore(seasons, 'anilist:703#season')).toBe(12);
+});

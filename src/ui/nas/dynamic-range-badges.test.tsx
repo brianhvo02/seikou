@@ -15,7 +15,7 @@ const title = (more: Partial<TitleSummary> = {}): TitleSummary => ({
   poster: null, year: 2024, seasons: 0, discs: 1, addedAt: 0, own: false, ...more,
 });
 const copy = (discId: string, more: Partial<DiscRef> = {}): DiscRef => ({ discId, root: 'media5', folder: `Starfall Wanderer/${discId}`, displayName: null, ...more });
-const season: SeasonDetail = { id: 's', label: '', number: null, discs: [], episodes: null, extras: [] };
+const season: SeasonDetail = { id: 's', label: '', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: 't', discs: [], episodes: null, extras: [] };
 const badges = (): string[] => screen.queryAllByTestId('dynamic-range-badge').map((b) => b.textContent ?? '');
 
 describe('dynamic range badges', () => {
@@ -33,7 +33,7 @@ describe('dynamic range badges', () => {
   });
 
   it("shows each disc copy's own badge", () => {
-    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('uhd', { dynamicRange: 'hdr10' }), copy('bd', { dynamicRange: null })] }];
+    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('uhd', { dynamicRange: 'hdr10' }), copy('bd', { dynamicRange: null })], rereadReason: null }];
     render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
     expect(badges()).toEqual(['HDR10']);
   });

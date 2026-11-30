@@ -3,7 +3,7 @@ import type { DiscManifest, StoredSubtitle, SubtitleFor } from '@seikou/nas/nas-
 import { formatTime } from '../format';
 import type { NasClient } from './nas-client';
 import { ReleaseUpload } from './ReleaseUpload';
-import { LANGUAGES, editPatch, offsetFrom, playlistChoices, subtitleErrorMessage, uploadSubtitle, validateUpload, type PlaylistChoice, type SubtitleTarget } from './subtitle-model';
+import { LANGUAGES, chapterAttachment, editPatch, episodeAttachment, offsetFrom, playlistChoices, subtitleErrorMessage, uploadSubtitle, validateUpload, type PlaylistChoice, type SubtitleTarget } from './subtitle-model';
 
 /** A disc's manifest, fetched once per screen. */
 export type ManifestOf = (discId: string) => Promise<DiscManifest>;
@@ -105,12 +105,12 @@ export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey =
   const subtitleName = files.find((f) => /\.(?:srt|ass|ssa)$/i.test(f.name))?.name;
 
   const forOf = (): SubtitleFor | string => {
-    if (forValue.startsWith('episode:') && target.season) return { kind: 'episode', titleId: target.titleId, seasonId: target.season.id, episode: Number(forValue.slice('episode:'.length)) };
+    if (forValue.startsWith('episode:') && target.season) return episodeAttachment(target, target.season.id, Number(forValue.slice('episode:'.length)));
     if (forValue === CHAPTER) {
       if (discId === '') return 'Choose a disc.';
       if (!playlist) return 'Choose a playlist.';
       if (chapter >= playlist.chapters.length) return 'Choose a chapter.';
-      return { kind: 'chapter', discId, playlistId: playlist.id, chapter, titleId: target.titleId };
+      return chapterAttachment(target, discId, playlist.id, chapter);
     }
     return 'Choose what the subtitles are for.';
   };
@@ -160,19 +160,19 @@ export function SubtitleUpload({ nas, target, manifestOf, editing, discIdOfKey =
     const season = target.season;
     // A movie's release goes to its main playlist, as Find fansubs attaches a movie's.
     const targetOf = async (episode: number): Promise<SubtitleFor> => {
-      if (season) return { kind: 'episode', titleId: target.titleId, seasonId: season.id, episode };
+      if (season) return episodeAttachment(target, season.id, episode);
       const disc = target.discs[0];
       if (!disc) throw new Error('This title has no disc to attach the subtitles to.');
       const choice = playlistChoices(await manifestOf(disc.discId))[0];
       if (!choice) throw new Error('This disc has no playlist of a minute or more.');
-      return { kind: 'chapter', discId: disc.discId, playlistId: choice.id, chapter: 0, titleId: target.titleId };
+      return chapterAttachment(target, disc.discId, choice.id, 0);
     };
     return (
       <div className="subtitle-upload" data-testid="subtitle-upload" aria-label="Upload subtitles from releases">
         <ReleaseUpload
           nas={nas}
           files={mkvs}
-          season={{ seasonId: season?.id ?? '', titleId: target.titleId, count: season?.episodes.length ?? 1, before: seasonsBefore }}
+          season={{ seasonId: season?.id ?? '', titleId: target.seriesId, count: season?.episodes.length ?? 1, before: seasonsBefore }}
           episodes={season?.episodes ?? []}
           targetOf={targetOf}
           onBusy={onBusy}

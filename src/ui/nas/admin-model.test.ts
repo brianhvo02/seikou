@@ -214,6 +214,15 @@ describe('uploadLine', () => {
     });
   });
 
+  it("names an episode upload by the title showing its season, a spin-off's over its series'", () => {
+    const shown = new Map([['anilist:500', 'Kiln Road'], ['anilist:600~split', 'Tide Bell Academy']]);
+    const a = { kind: 'episode', discKey: 'f.X', playlistId: '00002', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 1 } as const;
+    expect(uploadLine(sub(a, { displayTitleId: 'anilist:600~split' }), shown).where).toBe('Tide Bell Academy · episode 1');
+    // from an older NAS (no display id), or a display title not in the list: the series it is stored under
+    expect(uploadLine(sub(a), shown).where).toBe('Kiln Road · episode 1');
+    expect(uploadLine(sub(a, { displayTitleId: 'anilist:999~split' }), shown).where).toBe('Kiln Road · episode 1');
+  });
+
   it('names a chapter upload by its title when it has one, else as a disc, with the chapter counted from 1', () => {
     expect(uploadLine(sub({ kind: 'chapter', discKey: 'd.0123456789abcdef', playlistId: '00800', chapter: 0, titleId: 'star' }), names).where).toBe(
       'Starfall Wanderer · playlist 00800 · chapter 1',

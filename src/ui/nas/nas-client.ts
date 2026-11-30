@@ -1,4 +1,5 @@
-import type { CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
 import type { NasPairing, NasStore } from './nas-store';
@@ -374,6 +375,44 @@ export class NasClient {
     setMusic: async (titleId: string, change: { readonly artist?: string | null; readonly rejectMatch?: boolean }): Promise<void> => {
       await this.ok(`admin/music/${encodeURIComponent(titleId)}`, jsonBody('PUT', change));
     },
+    /** The season links that conflict and the ones the owner has decided. */
+    seasonLinks: async (): Promise<SeasonLinks> => (await this.json('admin/season-links')) as SeasonLinks,
+    /** Reads an AniList entry (`anilist:<n>`) as a part of the season before it, as its own season, or as the mapping has it (null). */
+    setSeasonLink: async (entryId: string, as: 'part' | 'season' | null): Promise<void> => {
+      await this.ok(`admin/season-links/${encodeURIComponent(entryId)}`, jsonBody('PUT', { as }));
+    },
+    /** The links between a series' seasons that look like separate shows, and the ones the owner has decided. */
+    seriesLinks: async (): Promise<SeriesLinks> => (await this.json('admin/series-links')) as SeriesLinks,
+    /** Splits an AniList entry off its prequel as its own title (`spin-off`), keeps them one show (`same-show`), or leaves it to the NAS (null); `key` is `<prequel id>><entry id>`. */
+    setSeriesLink: async (key: string, as: 'spin-off' | 'same-show' | null): Promise<void> => {
+      await this.ok(`admin/series-links/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
+    },
+    /** The join links between two AniList series that a film or special stands between, and the ones the owner has decided. */
+    seriesJoins: async (): Promise<SeriesJoins> => (await this.json('admin/series-joins')) as SeriesJoins,
+    /** Shows two series joined across a film as one title (`same-show`), keeps them apart (`separate`), or leaves it to the NAS (null); `key` is `<earlier id>~><later id>`. */
+    setSeriesJoin: async (key: string, as: 'same-show' | 'separate' | null): Promise<void> => {
+      await this.ok(`admin/series-joins/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
+    },
+    /** The discs shown elsewhere than the owner filed them, and the re-readings only suggested. */
+    rereadings: async (): Promise<Rereadings> => rereadingsFromWire((await this.json('admin/rereadings')) as Rereadings),
+    /** Keeps a disc where the owner filed it, whatever a re-reading finds (true), or lets re-readings apply again (false). */
+    setKeepAsFiled: async (discId: string, keep: boolean): Promise<void> => {
+      await this.ok(`admin/rereadings/${encodeURIComponent(discId)}`, jsonBody('PUT', { keepAsFiled: keep }));
+    },
+    /**
+     * The seasons of an AniList TV entry's chain, by label; 'no-season' when the chain can't be numbered (a fork, an
+     * incomplete chain or a non-TV entry) and 'not-found' for an entry the NAS doesn't know. Other refusals (429, 503)
+     * come as NasHttpError.
+     */
+    anilistSeasons: async (id: number): Promise<AnilistSeasons | 'no-season' | 'not-found'> => {
+      try {
+        return (await this.json(`admin/anilist-seasons/${id}`)) as AnilistSeasons;
+      } catch (err) {
+        if (err instanceof NasHttpError && err.status === 409 && err.code === 'no-season') return 'no-season';
+        if (err instanceof NasHttpError && err.status === 404) return 'not-found';
+        throw err;
+      }
+    },
     createTitle: async (kind: TitleKind, name: string, seasons: number | null): Promise<OwnTitle> =>
       (await this.json('admin/titles', jsonBody('POST', kind === 'series' ? { kind, name, seasons } : { kind, name }))) as OwnTitle,
     /** Renames an own title, or changes an own series' number of seasons. */
@@ -596,7 +635,7 @@ export class NasClient {
 
   /** A title's seasons, movies and extras. */
   async title(id: string): Promise<TitleDetail> {
-    return (await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail;
+    return titleDetailFromWire((await this.json(`titles/${encodeURIComponent(id)}`)) as TitleDetail);
   }
 
   /**
@@ -786,7 +825,7 @@ export class NasClient {
   async continueWatching(opts: { readonly timeoutMs?: number; readonly library?: 'encodes' } = {}): Promise<ContinueItem[]> {
     const res = await this.authed(opts.library ? `me/playback?library=${opts.library}` : 'me/playback', {}, false, opts.timeoutMs);
     if (!res.ok) throw await httpError(res);
-    return (await res.json()) as ContinueItem[];
+    return ((await res.json()) as ContinueItem[]).map(continueItemFromWire);
   }
 
   /**
@@ -815,7 +854,7 @@ export class NasClient {
     const res = await this.authed(`encodes/shows/${encodeURIComponent(id)}`);
     if (res.status === 404) return null;
     if (!res.ok) throw await httpError(res);
-    return (await res.json()) as EncodeShow;
+    return encodeShowFromWire((await res.json()) as EncodeShow);
   }
 
   /** An encoded episode as the NAS indexed it (chapters, tracks); null when the NAS has none by that id. */

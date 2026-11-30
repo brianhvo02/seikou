@@ -63,6 +63,30 @@ export default async function example(): Promise<void> {
     // #endregion
     if (store.snapshot().choices.size !== 0) throw new Error('the choice was not cleared');
 
+    // #region setSeasonLink
+    store.setSeasonLink('anilist:990002', 'part'); // the entry is a part of its prequel's season
+    console.log(store.snapshot().seasonLinks.get('anilist:990002'));
+    store.setSeasonLink('anilist:990002', null); // back to what the catalogue works out
+    // #endregion
+
+    // #region setSeriesLink
+    store.setSeriesLink('anilist:990001>anilist:990002', 'spin-off'); // the entry is a show of its own, not a season
+    console.log(store.snapshot().seriesLinks.get('anilist:990001>anilist:990002'));
+    store.setSeriesLink('anilist:990001>anilist:990002', null); // back to what the signals say
+    // #endregion
+
+    // #region setSeriesJoin
+    store.setSeriesJoin('anilist:990001~>anilist:990003', 'same-show'); // the two series are one show across a film or special
+    console.log(store.snapshot().seriesJoins.get('anilist:990001~>anilist:990003'));
+    store.setSeriesJoin('anilist:990001~>anilist:990003', null); // back to what the signals say
+    // #endregion
+
+    // #region setKeepAsFiled
+    store.setKeepAsFiled('disc-9', true, 'FINGERPRINT-K'); // no re-reading moves this disc
+    console.log(store.snapshot().keepAsFiled.has('disc-9'));
+    store.setKeepAsFiled('disc-9', false, 'FINGERPRINT-K');
+    // #endregion
+
     // #region deleteTitle
     store.setChoice('disc-2', null, { kind: 'title', titleId: title.id, season: 1, disc: 2 });
     store.deleteTitle(title.id); // discs filed under it return to Unsorted

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerChoice, OwnTitle } from '@seikou/nas/nas-api';
-import { artIdOf, buildCatalogue } from './catalogue';
+import { anilistSeries, artIdOf, buildCatalogue } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
 import type { DiscDbHit } from './discdb';
 import type { DiscEvidence } from './disc-evidence';
 import type { DiscMatch } from './match';
 import type { MusicArtist, MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
+import type { TmdbSeasonIndex } from './season-labels';
+import { joinKey, joinLinks, joinedLinks } from './series-join';
+import { linkKey, linkSignals, splitLinks } from './series-split';
 import type { Entry, EntryNames } from './sources';
 
 // Every title and path here is made up (ruling R4).
@@ -46,7 +49,7 @@ const filed = (path: string, entryId: string, season: number | null, disc: numbe
   ({ discId: id(path), status: 'filed', entryId, season, disc, bonus, via: ['folder'] });
 
 function owner(choices: Record<string, OwnerChoice> = {}, ownTitles: OwnTitle[] = [], displayNames: Record<string, string> = {}): OwnerSnapshot {
-  return { choices: new Map(Object.entries(choices)), ownTitles, displayNames: new Map(Object.entries(displayNames)), gate: null };
+  return { choices: new Map(Object.entries(choices)), ownTitles, displayNames: new Map(Object.entries(displayNames)), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set() };
 }
 
 function build(input: {
@@ -59,6 +62,9 @@ function build(input: {
   downloadRoots?: string[];
   music?: Record<string, MusicRelease | null>;
   folderCovers?: Record<string, FolderCover | null>;
+  tmdbSeasons?: TmdbSeasonIndex | null;
+  splitLinks?: readonly string[];
+  joinLinks?: readonly string[];
 }): Catalogue {
   return buildCatalogue({
     matches: input.matches,
@@ -70,6 +76,9 @@ function build(input: {
     downloadRoots: new Set(input.downloadRoots ?? []),
     music: new Map(Object.entries(input.music ?? {})),
     folderCovers: new Map(Object.entries(input.folderCovers ?? {})),
+    tmdbSeasons: input.tmdbSeasons ?? null,
+    splitLinks: new Set(input.splitLinks ?? []),
+    joinLinks: new Set(input.joinLinks ?? []),
   });
 }
 
@@ -113,7 +122,10 @@ describe('buildCatalogue', () => {
       [2, 'Ember Blade Season 2', id('media5/Ember Blade/S2D1')],
       [3, 'Hinokiri no Ken: Kanketsu-hen', id('media5/Ember Blade/S3D1')],
     ]);
-    expect(detail.seasons[0]!.discs[0]).toEqual({ number: 1, label: 'Disc 1', copies: [{ discId: id('media5/Ember Blade/S1D1'), root: 'media5', folder: 'Ember Blade/S1D1', displayName: null, dynamicRange: null }] });
+    expect(detail.seasons[0]!.discs[0]).toEqual({
+      number: 1, label: 'Disc 1', copies: [{ discId: id('media5/Ember Blade/S1D1'), root: 'media5', folder: 'Ember Blade/S1D1', displayName: null, dynamicRange: null }],
+      rereadReason: null,
+    });
   });
 
   it('gives each disc its dynamic range and a title the best of its discs', () => {
@@ -158,7 +170,7 @@ describe('buildCatalogue', () => {
     const detail = cat.detail('anilist:300')!;
     expect(detail.related.map((t) => [t.id, t.kind])).toEqual([['anilist:500', 'movie']]);
     const film = cat.detail('anilist:500')!;
-    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
+    expect(film.seasons).toEqual([{ id: expect.any(String), label: '', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: 'anilist:500', discs: [expect.objectContaining({ copies: [expect.objectContaining({ discId: id('media5/Ember Blade/Ashfall') })] })], episodes: null, extras: [] }]);
   });
 
   it('lists a film with no series as a movie title', () => {
@@ -764,5 +776,492 @@ describe('buildCatalogue: music releases', () => {
     expect(artistOf('Paper Moon')).toEqual(joined);
     expect(artistOf('Harbor Lights')).toEqual(joined);
     expect(artistOf('Tide')).toEqual({ id: 'name:neon harbor', name: 'Neon Harbor', otherName: null });
+  });
+});
+
+describe('season labels', () => {
+  // Ember Blade with a split third season: 450 and 451 are two cours of TMDB season 3, then a Final Arc.
+  const P1 = entry('anilist:450', { english: 'Ember Blade Season 3' }, {
+    year: 2023, relations: [{ type: 'PREQUEL', id: 'anilist:120', format: 'TV', startDate: 20210407 }, { type: 'SEQUEL', id: 'anilist:451', format: 'TV', startDate: 20231001 }],
+  });
+  const P2 = entry('anilist:451', { english: 'Ember Blade Season 3 Part 2' }, {
+    year: 2023, relations: [{ type: 'PREQUEL', id: 'anilist:450', format: 'TV', startDate: 20230701 }, { type: 'SEQUEL', id: 'anilist:452', format: 'TV', startDate: 20240701 }],
+  });
+  const FINAL = entry('anilist:452', { english: 'Ember Blade: Final Arc' }, { year: 2024, relations: [{ type: 'PREQUEL', id: 'anilist:451', format: 'TV', startDate: 20231001 }] });
+  const S2b = entry('anilist:120', { english: 'Ember Blade Season 2' }, {
+    year: 2021, relations: [{ type: 'PREQUEL', id: 'anilist:300', format: 'TV', startDate: 20190405 }, { type: 'SEQUEL', id: 'anilist:450', format: 'TV', startDate: 20230701 }],
+  });
+  const index: TmdbSeasonIndex = {
+    get: (id) => ({ 'anilist:300': { tv: 1, season: 1 }, 'anilist:120': { tv: 1, season: 2 }, 'anilist:450': { tv: 1, season: 3 }, 'anilist:451': { tv: 1, season: 3 }, 'anilist:452': { tv: 1, season: 4 } } as Record<string, { tv: number; season: number }>)[id] ?? null,
+  };
+  const paths = ['S1', 'S2', 'S3A', 'S3B', 'S4'].map((n) => `media5/Ember Blade/${n}`);
+  const ids = ['anilist:300', 'anilist:120', 'anilist:450', 'anilist:451', 'anilist:452'];
+  const split = (extra: Partial<Parameters<typeof build>[0]> = {}) => build({
+    entries: [S1, S2b, P1, P2, FINAL],
+    evidence: paths.map((p) => ev(p)),
+    matches: paths.map((p, i) => filed(p, ids[i]!, i + 1, 1)),
+    tmdbSeasons: index,
+    ...extra,
+  });
+
+  it('parts share a season number and keep their ids', () => {
+    const cat = split();
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.number, x.seasonNumber, x.part])).toEqual([
+      ['anilist:300#season', 1, 1, null],
+      ['anilist:120#season', 2, 2, null],
+      ['anilist:450#season', 3, 3, 1],
+      ['anilist:451#season', 4, 3, 2],
+      ['anilist:452#season', 5, 4, null],
+    ]);
+    expect(detail.title.seasons).toBe(4);
+  });
+
+  it('an owner choice by place still files into the right part', () => {
+    const cat = split({
+      matches: [], evidence: [ev('media5/Misc/Disc')],
+      owner: owner({ [id('media5/Misc/Disc')]: { titleId: 'anilist:300', season: 4, disc: 1 } as OwnerChoice }),
+    });
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.seasonNumber, x.part])).toEqual([['anilist:451#season', 3, 2]]);
+  });
+
+  it('incomplete chain keeps place labels', () => {
+    // 450 is missing, so the chain isn't whole: every loaded season is labelled by its place
+    const cat = split({ entries: [S1, S2b, P2, FINAL] });
+    const detail = cat.detail('anilist:300')!;
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part]).toEqual([x.number, null]);
+  });
+
+  it('TMDB and own titles are unchanged', () => {
+    const cat = build({
+      entries: [HARBOR],
+      evidence: [ev('media5/Harbor Line/S2')],
+      matches: [filed('media5/Harbor Line/S2', 'tmdb-tv:7', 2, 1)],
+      tmdbSeasons: index,
+    });
+    const detail = cat.detail('tmdb-tv:7')!;
+    expect(detail.seasons.map((x) => [x.number, x.seasonNumber, x.part])).toEqual([[2, 2, null]]);
+  });
+
+  it('no index, no grouping', () => {
+    const detail = split({ tmdbSeasons: null }).detail('anilist:300')!;
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part]).toEqual([x.number, null]);
+    expect(detail.title.seasons).toBe(5);
+  });
+
+  it('each season names the season a link would join it to', () => {
+    const detail = split().detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.joins])).toEqual([
+      ['anilist:300#season', null],
+      ['anilist:120#season', { season: 1 }],
+      ['anilist:450#season', { season: 2 }],
+      ['anilist:451#season', { season: 3 }],
+      ['anilist:452#season', { season: 3 }],
+    ]);
+  });
+
+  it('a season whose prequel has no disc still names the prequel\'s season', () => {
+    // Season 2 (place 2) holds no disc, so the row above Season 3 is Season 1; the link would join Season 2
+    const kept = [0, 2, 3, 4];
+    const detail = split({ evidence: kept.map((i) => ev(paths[i]!)), matches: kept.map((i) => filed(paths[i]!, ids[i]!, i + 1, 1)) }).detail('anilist:300')!;
+    expect(detail.seasons.map((x) => [x.id, x.joins])).toEqual([
+      ['anilist:300#season', null],
+      ['anilist:450#season', { season: 2 }],
+      ['anilist:451#season', { season: 3 }],
+      ['anilist:452#season', { season: 3 }],
+    ]);
+  });
+
+  it('an incomplete chain offers no links', () => {
+    const detail = split({ entries: [S1, S2b, P2, FINAL] }).detail('anilist:300')!;
+    for (const x of detail.seasons) expect(x.joins).toBeNull();
+  });
+
+  it('a plain season from an owner choice labels the whole series by place', () => {
+    // a choice of season 9, which no member has, makes the plain season anilist:300#s9
+    const extra = ev('media5/Misc/Disc');
+    const cat = split({
+      evidence: [...paths.map((p) => ev(p)), extra],
+      owner: owner({ [extra.discId]: { titleId: 'anilist:300', season: 9, disc: 1 } as OwnerChoice }),
+    });
+    const detail = cat.detail('anilist:300')!;
+    expect(detail.seasons.map((x) => x.id)).toContain('anilist:300#s9');
+    for (const x of detail.seasons) expect([x.seasonNumber, x.part, x.joins]).toEqual([x.number, null, null]);
+    expect(detail.title.seasons).toBe(6);
+  });
+});
+
+describe('spin-off titles', () => {
+  // Kiln Road (two seasons) with Tide Bell Academy attached as its sequel.
+  const K1 = entry('anilist:500', { english: 'Kiln Road', romaji: 'Kiln Road' }, {
+    year: 1998, startDate: 19980410, relations: [{ type: 'SEQUEL', id: 'anilist:501', format: 'TV', startDate: 20140405 }],
+  });
+  const K2 = entry('anilist:501', { english: 'Kiln Road Final', romaji: 'Kiln Road Final' }, {
+    year: 2014, relations: [{ type: 'PREQUEL', id: 'anilist:500', format: 'TV', startDate: 19980410 }, { type: 'SEQUEL', id: 'anilist:600', format: 'TV', startDate: 20230701 }],
+  });
+  const T1 = entry('anilist:600', { english: 'Tide Bell Academy', romaji: 'Tide Bell Gakuen' }, {
+    year: 2023, relations: [{ type: 'PREQUEL', id: 'anilist:501', format: 'TV', startDate: 20140405 }, { type: 'SEQUEL', id: 'anilist:601', format: 'TV', startDate: 20240702 }],
+  });
+  const T2 = entry('anilist:601', { english: 'Tide Bell Academy Season 2', romaji: 'Tide Bell Gakuen 2' }, {
+    year: 2024, relations: [{ type: 'PREQUEL', id: 'anilist:600', format: 'TV', startDate: 20230701 }],
+  });
+  const kilnIndex: TmdbSeasonIndex = {
+    get: (id) => ({ 'anilist:500': { tv: 10, season: 1 }, 'anilist:501': { tv: 10, season: 2 }, 'anilist:600': { tv: 20, season: 1 }, 'anilist:601': { tv: 20, season: 2 } } as Record<string, { tv: number; season: number }>)[id] ?? null,
+  };
+  const SPLIT = linkKey('anilist:501', 'anilist:600');
+  const kilnPaths = ['K1', 'K2', 'T1', 'T2'].map((n) => `media5/Kiln/${n}`);
+  const kilnIds = ['anilist:500', 'anilist:501', 'anilist:600', 'anilist:601'];
+  const kiln = (extra: Partial<Parameters<typeof build>[0]> = {}) => build({
+    entries: [K1, K2, T1, T2],
+    evidence: kilnPaths.map((p) => ev(p)),
+    matches: kilnPaths.map((p, i) => filed(p, kilnIds[i]!, i + 1, 1)),
+    tmdbSeasons: kilnIndex,
+    splitLinks: [SPLIT],
+    ...extra,
+  });
+  const everything = (cat: Catalogue) => ({ titles: cat.titles, details: cat.titles.map((t) => cat.detail(t.id)), unsorted: cat.unsorted, provisional: cat.provisional });
+  const lone = (choice: OwnerChoice) => ({
+    matches: [], evidence: [ev('media5/Misc/Disc')], owner: owner({ [id('media5/Misc/Disc')]: choice }),
+  });
+
+  it('a split makes two titles linked under Related', () => {
+    const cat = kiln();
+    expect(cat.titles.map((t) => [t.id, t.names.english, t.seasons])).toEqual([
+      ['anilist:500', 'Kiln Road', 2],
+      ['anilist:600~split', 'Tide Bell Academy', 2],
+    ]);
+    const kilnRoad = cat.detail('anilist:500')!;
+    const tideBell = cat.detail('anilist:600~split')!;
+    expect(kilnRoad.related).toContainEqual(tideBell.title);
+    expect(tideBell.related).toContainEqual(kilnRoad.title);
+    expect(kilnRoad.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:500#season', 1, 1], ['anilist:501#season', 2, 2]]);
+    expect(tideBell.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1], ['anilist:601#season', 4, 2]]);
+    expect(kilnRoad.seriesId).toBe('anilist:500');
+    expect(tideBell.seriesId).toBe('anilist:500');
+    expect(kilnRoad.splitFrom).toBeNull();
+    expect(tideBell.splitFrom).toEqual({ titleId: 'anilist:500', titleName: 'Kiln Road', key: 'anilist:501>anilist:600' });
+  });
+
+  it('a season names its one TV prequel in its display title', () => {
+    const cat = kiln();
+    const prequel = (titleId: string, seasonId: string) => cat.detail(titleId)!.seasons.find((s) => s.id === seasonId)!.prequelId;
+    expect(prequel('anilist:500', 'anilist:500#season')).toBeNull();
+    expect(prequel('anilist:500', 'anilist:501#season')).toBe('anilist:500');
+    expect(prequel('anilist:600~split', 'anilist:600#season')).toBeNull();
+    expect(prequel('anilist:600~split', 'anilist:601#season')).toBe('anilist:600');
+  });
+
+  it('a raw choice lands in the split-off title', () => {
+    const cat = kiln(lone({ kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 }));
+    expect(cat.titles.map((t) => t.id)).toEqual(['anilist:600~split']);
+    expect(cat.detail('anilist:600~split')!.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
+    // Kiln Road has no disc, so no title: the link names it with no id to open
+    expect(cat.detail('anilist:600~split')!.splitFrom).toEqual({ titleId: null, titleName: 'Kiln Road', key: SPLIT });
+  });
+
+  it('a choice naming a display id resolves', () => {
+    const raw = kiln(lone({ kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 }));
+    const display = kiln(lone({ kind: 'title', titleId: 'anilist:600~split', season: 3, disc: 1 }));
+    expect(everything(display)).toEqual(everything(raw));
+    // and with the split undone, it files where a raw choice does
+    expect(everything(kiln({ ...lone({ kind: 'title', titleId: 'anilist:600~split', season: 3, disc: 1 }), splitLinks: [] })))
+      .toEqual(everything(kiln({ ...lone({ kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 }), splitLinks: [] })));
+  });
+
+  it('same-show restores today\'s catalogue exactly', () => {
+    const entries = new Map([K1, K2, T1, T2].map((en) => [en.id, en]));
+    const signals = linkSignals(anilistSeries(entries).get('anilist:500')!, entries, kilnIndex);
+    const disc = ev('media5/Misc/Disc');
+    const choice: OwnerChoice = { kind: 'title', titleId: 'anilist:500', season: 3, disc: 1 };
+    // the split as the server decides it: the rule, then the owner's setting
+    const built = (o: OwnerSnapshot, splits: readonly string[]) => kiln({ evidence: [...kilnPaths.map((p) => ev(p)), disc], owner: o, splitLinks: splits });
+    const decided = (o: OwnerSnapshot) => built(o, [...splitLinks(signals, o.seriesLinks)]);
+    const withChoice = owner({ [disc.discId]: choice });
+    const sameShow: OwnerSnapshot = { ...withChoice, seriesLinks: new Map([[SPLIT, 'same-show' as const]]) };
+    const holder = (cat: Catalogue) => cat.titles.flatMap((t) => cat.detail(t.id)!.seasons
+      .filter((s) => s.discs.some((d) => d.copies.some((c) => c.discId === disc.discId))).map((s) => [t.id, s.id]));
+
+    const split = decided(withChoice);
+    expect(holder(split)).toEqual([['anilist:600~split', 'anilist:600#season']]);
+    const undone = decided(sameShow);
+    expect(holder(undone)).toEqual([['anilist:500', 'anilist:600#season']]);
+    const today = built(withChoice, []);
+    expect(everything(undone)).toEqual(everything(today));
+    expect(today.titles.map((t) => [t.id, t.seasons])).toEqual([['anilist:500', 4]]);
+    expect(today.detail('anilist:500')!.seasons.map((s) => [s.id, s.number])).toEqual(kilnIds.map((x, i) => [`${x}#season`, i + 1]));
+    expect(today.detail('anilist:500')!.splitFrom).toBeNull();
+  });
+
+  it('a series with no split is unchanged', () => {
+    const ember = (splits: string[]) => build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1'), ev('media5/Ember Blade/S2D1'), ev('media5/Ember Blade/S3D1'), ev('media5/Ember Blade/Ashfall')],
+      matches: [
+        filed('media5/Ember Blade/S1D1', 'anilist:300', 1, 1),
+        filed('media5/Ember Blade/S2D1', 'anilist:120', 2, 1),
+        filed('media5/Ember Blade/S3D1', 'anilist:450', 3, 1),
+        filed('media5/Ember Blade/Ashfall', 'anilist:500', null, null),
+      ],
+      splitLinks: splits,
+    });
+    expect(everything(ember([SPLIT, linkKey('anilist:1', 'anilist:2')]))).toEqual(everything(ember([])));
+    // keys that name real members but no real link: one prequel that isn't in the chain, one link reversed
+    expect(everything(ember([linkKey('anilist:999', 'anilist:120'), linkKey('anilist:120', 'anilist:300')]))).toEqual(everything(ember([])));
+    expect(ember([]).detail('anilist:300')!.seriesId).toBe('anilist:300');
+  });
+
+  it('a prequel that aired later keeps the original on the old id', () => {
+    const original = entry('anilist:700', { english: 'Lumen Harbor' }, { year: 2014, relations: [{ type: 'PREQUEL', id: 'anilist:701', format: 'TV', startDate: 20160705 }] });
+    const spinOff = entry('anilist:701', { english: 'Copper Wren Chronicle' }, { year: 2016, relations: [{ type: 'SEQUEL', id: 'anilist:700', format: 'TV', startDate: 20140702 }] });
+    const cat = build({
+      entries: [original, spinOff],
+      evidence: [ev('media5/Lumen/D1'), ev('media5/Wren/D1')],
+      matches: [filed('media5/Lumen/D1', 'anilist:700', 2, 1), filed('media5/Wren/D1', 'anilist:701', 1, 1)],
+      splitLinks: [linkKey('anilist:701', 'anilist:700')],
+    });
+    expect(cat.titles.map((t) => [t.id, t.names.english])).toEqual([['anilist:701', 'Lumen Harbor'], ['anilist:701~split', 'Copper Wren Chronicle']]);
+    const kept = cat.detail('anilist:701')!;
+    const split = cat.detail('anilist:701~split')!;
+    expect(kept.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:700#season', 2, 1]]);
+    expect(split.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:701#season', 1, 1]]);
+    expect(kept.related).toContainEqual(split.title);
+    expect(split.related).toContainEqual(kept.title);
+    expect(split.splitFrom).toEqual({ titleId: 'anilist:701', titleName: 'Lumen Harbor', key: 'anilist:701>anilist:700' });
+    expect(kept.seriesId).toBe('anilist:701');
+    expect(split.seriesId).toBe('anilist:701');
+  });
+
+  it('plain seasons go to the part that keeps the id', () => {
+    const extra = ev('media5/Misc/Disc');
+    const cat = kiln({
+      evidence: [...kilnPaths.map((p) => ev(p)), extra],
+      owner: owner({ [extra.discId]: { kind: 'title', titleId: 'anilist:500', season: 9, disc: 1 } }),
+    });
+    const kilnRoad = cat.detail('anilist:500')!;
+    expect(kilnRoad.seasons.map((s) => s.id)).toContain('anilist:500#s9');
+    for (const s of kilnRoad.seasons) expect([s.seasonNumber, s.part, s.joins]).toEqual([s.number, null, null]);
+    expect(cat.detail('anilist:600~split')!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.joins])).toEqual([
+      ['anilist:600#season', 3, 1, null],
+      ['anilist:601#season', 4, 2, { season: 1 }],
+    ]);
+  });
+
+  it('joins is null across a split', () => {
+    const cat = kiln();
+    expect(cat.detail('anilist:600~split')!.seasons.find((s) => s.id === 'anilist:600#season')!.joins).toBeNull();
+    expect(cat.detail('anilist:500')!.seasons.find((s) => s.id === 'anilist:501#season')!.joins).toEqual({ season: 1 });
+  });
+
+  it('an extras choice naming a display id stays in that title', () => {
+    const cat = kiln(lone({ kind: 'extras', titleId: 'anilist:600~split', season: null }));
+    expect(cat.titles.map((t) => t.id)).toEqual(['anilist:600~split']);
+    expect(cat.detail('anilist:600~split')!.extras).toHaveLength(1);
+  });
+
+  it('TMDB and own titles carry their own id as seriesId', () => {
+    const cat = build({ entries: [HARBOR], evidence: [ev('media5/Harbor Line/S2')], matches: [filed('media5/Harbor Line/S2', 'tmdb-tv:7', 2, 1)] });
+    const detail = cat.detail('tmdb-tv:7')!;
+    expect(detail.seriesId).toBe('tmdb-tv:7');
+    expect(detail.splitFrom).toBeNull();
+    expect(detail.seasons[0]!.prequelId).toBeNull();
+  });
+});
+
+describe('series joins', () => {
+  // Willow Gate (2016), its film (2018), then Willow Gate Season 2 (2020) in two cours: the film breaks the TV chain.
+  const A = 'anilist:800';
+  const MOVIE = 'anilist:801';
+  const B = 'anilist:802';
+  const B2 = 'anilist:803';
+  const WA = entry(A, { english: 'Willow Gate', romaji: 'Willow Gate' }, {
+    year: 2016, startDate: 20160401, episodes: 3, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: MOVIE, format: 'MOVIE', startDate: 20180301 }],
+  });
+  const WM = entry(MOVIE, { english: 'Willow Gate: The Movie', romaji: 'Willow Gate: The Movie' }, {
+    kind: 'movie', format: 'MOVIE', year: 2018, startDate: 20180301,
+    relations: [{ type: 'PREQUEL', id: A, format: 'TV', startDate: 20160401 }, { type: 'SEQUEL', id: B, format: 'TV', startDate: 20200401 }],
+  });
+  const WB = entry(B, { english: 'Willow Gate Season 2', romaji: 'Willow Gate Season 2' }, {
+    year: 2020, startDate: 20200401, episodes: 3, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: MOVIE, format: 'MOVIE', startDate: 20180301 }],
+  });
+  const WB2 = entry(B2, { english: 'Willow Gate Season 2 Part 2', romaji: 'Willow Gate Season 2 Part 2' }, {
+    year: 2020, startDate: 20201001, relations: [{ type: 'PREQUEL', id: B, format: 'TV', startDate: 20200401 }],
+  });
+  const WB_COURS = { ...WB, relations: [...WB.relations, { type: 'SEQUEL', id: B2, format: 'TV', startDate: 20201001 }] };
+  const willowIndex: TmdbSeasonIndex = {
+    get: (id) => ({ [A]: { tv: 40, season: 1 }, [B]: { tv: 40, season: 2 }, [B2]: { tv: 40, season: 2 } } as Record<string, { tv: number; season: number }>)[id] ?? null,
+  };
+  const JOIN = joinKey(A, B);
+  const willow = (extra: Partial<Parameters<typeof build>[0]> = {}) => build({
+    entries: [WA, WM, WB],
+    evidence: [ev('media5/Willow/S1'), ev('media5/Willow/S2')],
+    matches: [filed('media5/Willow/S1', A, 1, 1), filed('media5/Willow/S2', B, 1, 1)],
+    tmdbSeasons: willowIndex,
+    joinLinks: [JOIN],
+    ...extra,
+  });
+  const everything = (cat: Catalogue, ids: readonly string[] = []) => ({
+    titles: cat.titles,
+    details: cat.titles.map((t) => cat.detail(t.id)),
+    unsorted: cat.unsorted,
+    hidden: cat.hidden,
+    provisional: cat.provisional,
+    aliases: ids.map((x) => [x, cat.aliasOf(x), cat.detail(x)]),
+  });
+
+  it('a join makes one title numbered through', () => {
+    const cat = willow();
+    expect(cat.titles.map((t) => [t.id, t.names.english, t.seasons])).toEqual([[A, 'Willow Gate', 2]]);
+    const detail = cat.detail(A)!;
+    expect(detail.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part, s.seriesId])).toEqual([
+      [`${A}#season`, 1, 1, null, A],
+      [`${B}#season`, 1, 2, null, B],
+    ]);
+    expect(detail.related.map((t) => t.id)).toEqual([MOVIE]);
+    expect(detail.joinedWith).toEqual({ titleName: 'Willow Gate Season 2', key: JOIN });
+    expect(detail.seriesId).toBe(A);
+    expect(detail.splitFrom).toBeNull();
+    // across a join there is no single TV prequel to name, and no link to join as a part
+    expect(detail.seasons.map((s) => [s.prequelId, s.joins])).toEqual([[null, null], [null, null]]);
+  });
+
+  it('a title that is not joined says so', () => {
+    const cat = willow({ joinLinks: [] });
+    expect(cat.titles.map((t) => t.id)).toEqual([A, B]);
+    expect(cat.detail(A)!.joinedWith).toBeNull();
+    expect(cat.detail(B)!.joinedWith).toBeNull();
+    expect(cat.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.seriesId])).toEqual([[`${B}#season`, 1, 1, B]]);
+  });
+
+  it('a split cour in B keeps its parts across the join', () => {
+    const cat = willow({
+      entries: [WA, WM, WB_COURS, WB2],
+      evidence: [ev('media5/Willow/S1'), ev('media5/Willow/S2A'), ev('media5/Willow/S2B')],
+      matches: [filed('media5/Willow/S1', A, 1, 1), filed('media5/Willow/S2A', B, 1, 1), filed('media5/Willow/S2B', B2, 2, 1)],
+    });
+    const detail = cat.detail(A)!;
+    expect(detail.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part, s.seriesId])).toEqual([
+      [`${A}#season`, 1, 1, null, A],
+      [`${B}#season`, 1, 2, 1, B],
+      [`${B2}#season`, 2, 2, 2, B],
+    ]);
+    expect(detail.title.seasons).toBe(2);
+    // the cour's own link still offers to join Season 2
+    expect(detail.seasons[2]!.joins).toEqual({ season: 2 });
+    expect(detail.seasons[2]!.prequelId).toBe(B);
+  });
+
+  it('stored choices land in the same member', () => {
+    const lone = ev('media5/Misc/Disc');
+    const choice = (titleId: string, season: number) => willow({
+      evidence: [ev('media5/Willow/S1'), lone], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: owner({ [lone.discId]: { kind: 'title', titleId, season, disc: 2 } }),
+    });
+    const holder = (cat: Catalogue) => cat.titles.flatMap((t) => cat.detail(t.id)!.seasons
+      .filter((s) => s.discs.some((d) => d.copies.some((c) => c.discId === lone.discId))).map((s) => [t.id, s.id, s.number, s.seasonNumber]));
+    expect(holder(choice(B, 1))).toEqual([[A, `${B}#season`, 1, 2]]);
+    // the same choice before the join names the same member
+    expect(holder(build({ entries: [WA, WM, WB], evidence: [ev('media5/Willow/S1'), lone], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: owner({ [lone.discId]: { kind: 'title', titleId: B, season: 1, disc: 2 } }), tmdbSeasons: willowIndex }))).toEqual([[B, `${B}#season`, 1, 1]]);
+    // A's own place 1 stays A's season
+    expect(holder(choice(A, 1))).toEqual([[A, `${A}#season`, 1, 1]]);
+    // a plain season of B is read as the joined Season 2, B's own season
+    expect(holder(choice(B, 2))).toEqual([[A, `${B}#season`, 1, 2]]);
+    // kept as filed, it keeps B's raw id in its season id
+    const kept = willow({
+      evidence: [ev('media5/Willow/S1'), lone], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: { ...owner({ [lone.discId]: { kind: 'title', titleId: B, season: 2, disc: 2 } }), keepAsFiled: new Set([lone.discId]) },
+    });
+    expect(holder(kept)).toEqual([[A, `${B}#s2`, 2, 2]]);
+    expect(kept.detail(A)!.seasons.find((s) => s.id === `${B}#s2`)!.seriesId).toBe(B);
+  });
+
+  it('a plain season read into a split cour leaves the joined labels in parts', () => {
+    // Willow Gate's Season 2 aired in two cours of three; a box filed as plain Season 2 of Willow Gate covers both
+    const cours = [WA, WM, WB_COURS, { ...WB2, episodes: 3, runtimeMin: 24 }];
+    const box = [1, 2].map((n) => ev(`media5/Willow/S2 Vol ${n}`, { playlists: THREE_EPISODES }));
+    const cat = willow({
+      entries: cours, evidence: [ev('media5/Willow/S1'), ...box], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: owner(Object.fromEntries(box.map((d, i) => [d.discId, { kind: 'title', titleId: A, season: 2, disc: i + 1 }]))),
+    });
+    expect(cat.rereadings.map((r) => [r.discId, r.target, r.reason, r.automatic])).toEqual([
+      [box[0]!.discId, { seriesId: B, place: 1 }, 'plain-season', true],
+      [box[1]!.discId, { seriesId: B, place: 2 }, 'plain-season', true],
+    ]);
+    expect(cat.detail(A)!.seasons.map((s) => [s.id, s.seasonNumber, s.part, s.discs.map((d) => [d.number, d.rereadReason])])).toEqual([
+      [`${A}#season`, 1, null, [[1, null]]],
+      [`${B}#season`, 2, 1, [[1, 'Filed as Season 2 of Willow Gate']]],
+      [`${B2}#season`, 2, 2, [[2, 'Filed as Season 2 of Willow Gate']]],
+    ]);
+  });
+
+  it('B\'s id is an alias', () => {
+    const cat = willow();
+    expect(cat.aliasOf(B)).toBe(A);
+    expect(cat.aliasOf(A)).toBeNull();
+    expect(cat.aliasOf(MOVIE)).toBeNull();
+    expect(cat.aliasOf('anilist:999')).toBeNull();
+    expect(cat.detail(B)).toEqual(cat.detail(A));
+    expect(willow({ joinLinks: [] }).aliasOf(B)).toBeNull();
+  });
+
+  it('the film keeps its own title and is listed under Related', () => {
+    const cat = willow({
+      evidence: [ev('media5/Willow/S1'), ev('media5/Willow/S2'), ev('media5/Willow/Movie')],
+      matches: [filed('media5/Willow/S1', A, 1, 1), filed('media5/Willow/S2', B, 1, 1), filed('media5/Willow/Movie', MOVIE, null, null)],
+    });
+    expect(cat.titles.map((t) => t.id)).toEqual([A, MOVIE]);
+    expect(cat.detail(A)!.related).toEqual([cat.titles.find((t) => t.id === MOVIE)]);
+  });
+
+  it('no join, no change', () => {
+    const ids = [A, MOVIE, B, 'anilist:300', 'anilist:120'];
+    const none = everything(willow({ joinLinks: [] }), ids);
+    // keys that name no join link: reversed, between members of one series, to an entry that is not a root, unknown ids
+    const bogus = [joinKey(B, A), joinKey(A, MOVIE), joinKey(MOVIE, B), joinKey('anilist:1', 'anilist:2'), `${A}>${B}`, 'nonsense'];
+    expect(everything(willow({ joinLinks: bogus }), ids)).toEqual(none);
+    // a library with no join link at all is the same with or without join keys
+    const ember = (joins: string[]) => build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1'), ev('media5/Ember Blade/S2D1'), ev('media5/Ember Blade/Ashfall')],
+      matches: [filed('media5/Ember Blade/S1D1', 'anilist:300', 1, 1), filed('media5/Ember Blade/S2D1', 'anilist:120', 2, 1), filed('media5/Ember Blade/Ashfall', 'anilist:500', null, null)],
+      joinLinks: joins,
+    });
+    expect(everything(ember([JOIN, joinKey('anilist:300', 'anilist:450')]), ids)).toEqual(everything(ember([]), ids));
+  });
+
+  it('separate restores today\'s catalogue exactly', () => {
+    const entries = new Map([WA, WM, WB].map((en) => [en.id, en]));
+    const signals = joinLinks(anilistSeries(entries), entries, willowIndex, new Set());
+    const lone = ev('media5/Misc/Disc');
+    const withChoice = owner({ [lone.discId]: { kind: 'title', titleId: B, season: 1, disc: 2 } });
+    const separate: OwnerSnapshot = { ...withChoice, seriesJoins: new Map([[JOIN, 'separate' as const]]) };
+    const built = (o: OwnerSnapshot, joins: readonly string[]) => willow({
+      evidence: [ev('media5/Willow/S1'), ev('media5/Willow/S2'), lone], owner: o, joinLinks: joins,
+    });
+    const decided = (o: OwnerSnapshot) => built(o, [...joinedLinks(signals, o.seriesJoins)]);
+    const ids = [A, B, MOVIE];
+
+    const joined = decided(withChoice);
+    expect(joined.titles.map((t) => t.id)).toEqual([A]);
+    const undone = decided(separate);
+    const today = built(withChoice, []);
+    expect(everything(undone, ids)).toEqual(everything(today, ids));
+    expect(today.titles.map((t) => [t.id, t.seasons])).toEqual([[A, 1], [B, 1]]);
+    expect(today.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.discs.length])).toEqual([[`${B}#season`, 1, 1, 2]]);
+  });
+
+  it('a join never stitches a spin-off back into the series it was split from', () => {
+    // Kiln Road's sequel Tide Bell is split off; a key naming Kiln Road's last season and Tide Bell joins nothing
+    const K1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, startDate: 20100401, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: 20200401 }] });
+    const T1 = entry('anilist:901', { english: 'Tide Bell Academy' }, { year: 2020, startDate: 20200401, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: 20100401 }] });
+    const make = (joins: string[]) => build({
+      entries: [K1, T1], evidence: [ev('media5/Kiln/K1'), ev('media5/Kiln/T1')],
+      matches: [filed('media5/Kiln/K1', 'anilist:900', 1, 1), filed('media5/Kiln/T1', 'anilist:901', 2, 1)],
+      splitLinks: [linkKey('anilist:900', 'anilist:901')], joinLinks: joins,
+    });
+    expect(everything(make([joinKey('anilist:900', 'anilist:901'), joinKey('anilist:900', 'anilist:901~split')]), ['anilist:901~split']))
+      .toEqual(everything(make([]), ['anilist:901~split']));
+    expect(make([]).titles.map((t) => t.id)).toEqual(['anilist:900', 'anilist:901~split']);
   });
 });

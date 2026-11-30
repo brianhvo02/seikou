@@ -28,6 +28,20 @@ const first = entry(990001, 'Lantern Road', 'TV', [rel('SEQUEL', 990002, 'TV')],
 const second = entry(990002, 'Lantern Road Again', 'TV', [rel('PREQUEL', 990001, 'TV')], 2021);
 
 describe('buildEncodeCatalogue', () => {
+  it('row name shows the part when a label is given', () => {
+    const labels = (): ReadonlyMap<string, { season: number; part: number | null }> => new Map([
+      ['anilist:990001', { season: 1, part: null }], ['anilist:990002', { season: 1, part: 2 }],
+    ]);
+    const cat = buildEncodeCatalogue([enc(990001, 1), enc(990002, 1)], map(first, second), () => null, labels);
+    const seasons = cat.shows[0]!.seasons;
+    expect(seasons.map((x) => [x.name, x.number, x.label])).toEqual([
+      ['Season 1', 1, { season: 1, part: null }],
+      ['Season 1 · Part 2', 2, { season: 1, part: 2 }],
+    ]);
+    // without labels the names and numbers are as before
+    expect(buildEncodeCatalogue([enc(990001, 1), enc(990002, 1)], map(first, second)).shows[0]!.seasons.map((x) => [x.name, x.label])).toEqual([['Season 1', null], ['Season 2', null]]);
+  });
+
   it('two TV entries linked as sequels are one show with seasons 1 and 2', () => {
     const cat = buildEncodeCatalogue([enc(990002, 1), enc(990001, 2), enc(990001, 1)], map(first, second));
     expect(cat.shows).toHaveLength(1);
@@ -65,6 +79,41 @@ describe('buildEncodeCatalogue', () => {
     const cat = buildEncodeCatalogue([enc(5, 1)], map(film));
     expect(cat.shows[0]).toMatchObject({ id: '5', name: 'Lonely Film' });
     expect(cat.shows[0]!.seasons[0]).toMatchObject({ kind: 'film', number: null });
+  });
+});
+
+describe('series joins', () => {
+  // Willow Gate, its film, then Willow Gate Season 2: the film breaks the TV chain.
+  const wa = entry(990801, 'Willow Gate', 'TV', [rel('SEQUEL', 990802, 'MOVIE', 20180301)], 2016);
+  const wm = entry(990802, 'Willow Gate: The Movie', 'MOVIE', [rel('PREQUEL', 990801, 'TV', 20160401), rel('SEQUEL', 990803, 'TV', 20200401)], 2018);
+  const wb = entry(990803, 'Willow Gate Season 2', 'TV', [rel('PREQUEL', 990802, 'MOVIE', 20180301)], 2020);
+  const encodes = () => [enc(990801, 1), enc(990802, 1), enc(990803, 1)];
+
+  it('encode catalogue follows the join', () => {
+    const joins = new Set(['anilist:990801~>anilist:990803']);
+    const cat = buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, undefined, new Set(), joins);
+    expect(cat.shows.map((s) => s.id)).toEqual(['990801']);
+    expect(cat.shows[0]!.seasons.map((s) => [s.anilistId, s.kind, s.number, s.name])).toEqual([
+      [990801, 'season', 1, 'Season 1'],
+      [990803, 'season', 1, 'Season 2'],
+      [990802, 'film', null, 'Willow Gate: The Movie'],
+    ]);
+    expect(cat.show('990803')).toBeNull();
+    expect(nextEncodeEpisode(cat, '990801-1')).toBe('990803-1');
+    // labels are asked of the joined series, numbered through
+    const asked: string[][] = [];
+    buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, (series) => {
+      asked.push(series.members.map((m) => `${m.id}=${series.number.get(m.id)}`));
+      return new Map();
+    }, undefined, joins);
+    expect(asked).toEqual([['anilist:990801=1', 'anilist:990803=2']]);
+  });
+
+  it('without joins the two series are two shows, as before', () => {
+    const before = buildEncodeCatalogue(encodes(), map(wa, wm, wb));
+    expect(before.shows.map((s) => s.id).sort()).toEqual(['990801', '990803']);
+    const reversed = buildEncodeCatalogue(encodes(), map(wa, wm, wb), () => null, undefined, new Set(), new Set(['anilist:990803~>anilist:990801']));
+    expect([reversed.shows, reversed.art]).toEqual([before.shows, before.art]);
   });
 });
 
@@ -142,5 +191,35 @@ describe('titles beyond AniList', () => {
     expect(nextInShow(tv, 'tv990101s2-1')).toBeNull();
     expect(nextInShow(cat.show('mv990102')!, 'mv990102-1')).toBeNull();
     expect(nextEncodeEpisode(cat, 'own0000000000004000800000000000000a-1')).toBeNull();
+  });
+});
+
+describe('split series', () => {
+  // Kiln Road's second season is followed on AniList by Tide Bell Academy, another show; that link is split
+  const kiln = entry(500, 'Kiln Road', 'TV', [rel('SEQUEL', 501, 'TV')], 2018);
+  const final = entry(501, 'Kiln Road Final', 'TV', [rel('PREQUEL', 500, 'TV'), rel('SEQUEL', 600, 'TV')], 2019);
+  const academy = entry(600, 'Tide Bell Academy', 'TV', [rel('PREQUEL', 501, 'TV'), rel('SEQUEL', 601, 'TV')], 2020);
+  const academy2 = entry(601, 'Tide Bell Academy 2nd Season', 'TV', [rel('PREQUEL', 600, 'TV')], 2021);
+  const film = entry(602, 'Tide Bell Academy: The Film', 'MOVIE', [rel('SIDE_STORY', 600, 'TV')], 2022);
+  const encodes = [enc(501, 1), enc(600, 1), enc(601, 1), enc(602, 1)];
+  const entries = map(kiln, final, academy, academy2, film);
+
+  it('a split series gives two shows', () => {
+    const cat = buildEncodeCatalogue(encodes, entries, () => null, undefined, new Set(['anilist:501>anilist:600']));
+    expect(cat.shows.map((s) => [s.id, s.name])).toEqual([['500', 'Kiln Road'], ['600~split', 'Tide Bell Academy']]);
+    expect(cat.show('500')!.seasons.map((x) => [x.anilistId, x.name, x.number])).toEqual([[501, 'Season 2', 2]]);
+    // the spin-off's seasons are named from its own places; their numbers stay the chain places; its film follows them
+    expect(cat.show('600~split')!.seasons.map((x) => [x.anilistId, x.kind, x.name, x.number])).toEqual([
+      [600, 'season', 'Season 1', 3], [601, 'season', 'Season 2', 4], [602, 'film', 'Tide Bell Academy: The Film', null],
+    ]);
+    expect(nextEncodeEpisode(cat, '501-1')).toBeNull();
+    expect(nextEncodeEpisode(cat, '600-1')).toBe('601-1');
+  });
+
+  it('without a split set, or with an empty one, the catalogue is as before', () => {
+    const before = buildEncodeCatalogue(encodes, entries);
+    const empty = buildEncodeCatalogue(encodes, entries, () => null, undefined, new Set());
+    expect([empty.shows, empty.art]).toEqual([before.shows, before.art]);
+    expect(before.shows.map((s) => s.id)).toEqual(['500']);
   });
 });

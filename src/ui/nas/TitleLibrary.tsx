@@ -138,7 +138,7 @@ const isGateClosed = (err: unknown): boolean => err instanceof NasHttpError && e
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Pseudo-season holding a title's own extras, shown like a season without episodes. */
-const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, discs: d.extras, episodes: null, extras: [] });
+const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: d.seriesId, discs: d.extras, episodes: null, extras: [] });
 
 /** A title card's or row's title and what it opens. */
 interface TitleCardProps {

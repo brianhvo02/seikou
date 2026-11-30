@@ -170,8 +170,11 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  * - `GET codes`, `POST codes {personId | newPerson: {name, owner}, invite?}` (answers the code, link and whether the
  *   rendezvous registered it), `DELETE codes/<id>`.
  * - `GET drives`, `POST drives/<name>/forget` (404 `unknown-drive`, 409 `drive-present` or `scanning`), `POST rescan` (202).
- * - With the title library: `GET lookup`, `GET anilist-place/<id>`, the disc choices, own titles, names, music, the
- *   Unsorted and Hidden lists, `PUT settings/title-library` and `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
+ * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
+ *   titles, names, music, season links, series links, series joins (`GET series-joins`, `PUT series-joins/<key>
+ *   {as}`: 400 `bad key` or `bad join`), re-readings (`GET rereadings`, `PUT rereadings/<discId> {keepAsFiled}`: 400
+ *   `bad keep`, 404 `unknown disc`), the Unsorted and Hidden lists, `PUT settings/title-library` and
+ *   `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
  * - `GET` and `PUT relay` with the relay, `GET encoding` with the quality levels.
  */
 export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
@@ -207,6 +210,7 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
     if (opts.titles) {
       if (route === 'GET lookup') return lookupRoute(url, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       if (route === 'GET anilist-place/:id') return anilistPlaceRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
+      if (route === 'GET anilist-seasons/:id') return anilistSeasonsRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       const answer = await titleAdminRoute(route, id === undefined ? undefined : decode(id), req, url, opts.library, opts.titles);
       if (answer) return answer;
     }
@@ -321,8 +325,15 @@ const MAX_QUERY = 200;
 const MAX_NUMBER = 1000;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
-/** Ids a choice may file a disc under: a source entry or an own title. */
-const TITLE_ID = /^(?:anilist:\d+|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
+/**
+ * Ids a choice may file a disc under: a source entry or an own title. A spin-off's display id (`anilist:<n>~split`) is
+ * taken too, and stored as the raw series id it was split from (`TitleService.rawTitleId`).
+ */
+const TITLE_ID = /^(?:anilist:\d+(?:~split)?|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
+/** A series link's key, `anilist:<prequel>>anilist:<entry>`. */
+const SERIES_LINK_KEY = /^anilist:[1-9]\d{0,9}>anilist:[1-9]\d{0,9}$/;
+/** A join link's key, `anilist:<earlier>~>anilist:<later>`. */
+const SERIES_JOIN_KEY = /^anilist:[1-9]\d{0,9}~>anilist:[1-9]\d{0,9}$/;
 const KINDS: readonly TitleKind[] = ['series', 'movie', 'music'];
 const LOOKUP_TIMEOUT_MS = 10_000;
 const LOOKUPS_PER_MINUTE = 20;
@@ -398,13 +409,35 @@ async function limitedLookup(device: string, limiter: LookupLimiter, timeoutMs: 
  * its series shares.
  */
 async function anilistPlaceRoute(rawId: string, device: string, titles: TitleLibrary, limiter: LookupLimiter, timeoutMs: number): Promise<Response> {
-  const n = /^[1-9]\d{0,9}$/.test(rawId) ? Number(rawId) : NaN;
-  if (!Number.isSafeInteger(n) || n > 2 ** 31 - 1) throw new HttpError(400, 'bad id');
+  const n = anilistNumber(rawId);
   return limitedLookup(device, limiter, timeoutMs, async (signal) => {
     const place = await titles.service.anilistPlace(n, signal);
     if (place === 'not-found') return json(404, { error: 'not-found' });
     if (place === 'no-season') return json(409, { error: 'no-season' });
     return json(200, place);
+  });
+}
+
+/** An AniList id as a route gives it: 1 to 2^31 - 1 in plain digits, else 400 `bad id`. */
+function anilistNumber(rawId: string): number {
+  const n = /^[1-9]\d{0,9}$/.test(rawId) ? Number(rawId) : NaN;
+  if (!Number.isSafeInteger(n) || n > 2 ** 31 - 1) throw new HttpError(400, 'bad id');
+  return n;
+}
+
+/**
+ * `GET admin/anilist-seasons/<anilistId>`: every member of that AniList entry's chain with the season and part the
+ * library shows for it, even when the NAS holds no disc of it (`TitleService.anilistSeasons`), under the lookups'
+ * limits, which it shares with `anilist-place`. 404 `not-found` for an entry AniList doesn't know, 409 `no-season` for
+ * an entry that isn't TV or a chain that can't be numbered whole (a fork, a missing prequel).
+ */
+async function anilistSeasonsRoute(rawId: string, device: string, titles: TitleLibrary, limiter: LookupLimiter, timeoutMs: number): Promise<Response> {
+  const n = anilistNumber(rawId);
+  return limitedLookup(device, limiter, timeoutMs, async (signal) => {
+    const seasons = await titles.service.anilistSeasons(n, signal);
+    if (seasons === 'not-found') return json(404, { error: 'not-found' });
+    if (seasons === 'no-season') return json(409, { error: 'no-season' });
+    return json(200, seasons);
   });
 }
 
@@ -458,7 +491,8 @@ function parsedNumber(e: DiscEvidence): number | null {
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 
 /**
- * After an owner change: the catalogue is built again at once; a choice naming an entry that isn't loaded
+ * After an owner change: the catalogue is built again at once; a title choice with a season also holds the entries
+ * between seasons it names (`fetchBetweenNow`); a choice naming an entry that isn't loaded
  * (its disc stays Unsorted as `no-title`) also starts a run in the background to load it, and so does filing a disc as
  * Music, so its release is looked up and its folder cover found.
  */
@@ -471,6 +505,8 @@ function rebuildAfter(titles: TitleLibrary, library: Library, discId?: string, c
     return;
   }
   if (discId === undefined || choice === undefined || (choice.kind !== 'title' && choice.kind !== 'extras') || choice.titleId.startsWith('own:')) return;
+  // a plain season past the series' last one fetches the film and the season it may join
+  if (choice.kind === 'title' && choice.season !== null) titles.service.fetchBetweenNow();
   if (titles.service.catalogue().unsorted.some((u) => u.discId === discId && u.reason === 'no-title')) {
     titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
   }
@@ -493,7 +529,10 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
   }
   if (method !== 'PUT') return null;
   const body = await readJson(req);
-  const choice = isObject(body) && hasKeys(body, ['choice'], ['applyToGroup']) ? parseChoice(body.choice) : null;
+  const parsed = isObject(body) && hasKeys(body, ['choice'], ['applyToGroup']) ? parseChoice(body.choice) : null;
+  // a spin-off's display id is stored as its raw series when the choice names a season, so it keeps its meaning whatever
+  // is split later; with no season the title id itself says which part holds the disc, so it is kept as sent
+  const choice = parsed !== null && (parsed.kind === 'title' || parsed.kind === 'extras') && parsed.season !== null ? { ...parsed, titleId: titles.service.rawTitleId(parsed.titleId) } : parsed;
   const applyToGroup = isObject(body) ? (body.applyToGroup ?? false) : false;
   if (choice === null || typeof applyToGroup !== 'boolean') throw new HttpError(400, 'bad choice');
   // the other discs are numbered from this one's number, so it needs one
@@ -661,6 +700,56 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
     }
     case 'GET metadata/:id':
       return id === 'status' ? json(200, service.status()) : null;
+    case 'GET season-links':
+      return json(200, service.seasonLinks());
+    case 'PUT season-links/:id': {
+      // the later entry of the link, by its AniList id
+      if (!id!.startsWith('anilist:')) throw new HttpError(400, 'bad id');
+      anilistNumber(id!.slice('anilist:'.length));
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'part' && as !== 'season' && as !== null) throw new HttpError(400, 'bad link');
+      owner.setSeasonLink(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // a link between an AniList entry and its TV prequel, by its key: a spin-off of its own, or the same show
+    case 'GET series-links':
+      return json(200, service.seriesLinks());
+    case 'PUT series-links/:id': {
+      if (!SERIES_LINK_KEY.test(id!)) throw new HttpError(400, 'bad key');
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'spin-off' && as !== 'same-show' && as !== null) throw new HttpError(400, 'bad link');
+      owner.setSeriesLink(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // a link between two AniList series across a film or special, by its key: one show, or two
+    case 'GET series-joins':
+      return json(200, service.seriesJoins());
+    case 'PUT series-joins/:id': {
+      if (!SERIES_JOIN_KEY.test(id!)) throw new HttpError(400, 'bad key');
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'same-show' && as !== 'separate' && as !== null) throw new HttpError(400, 'bad join');
+      owner.setSeriesJoin(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // owner choices shown elsewhere than filed, or suggested, and the disc's "Keep as filed"
+    case 'GET rereadings':
+      return json(200, service.rereadings());
+    case 'PUT rereadings/:id': {
+      const body = await readJson(req);
+      const keep = isObject(body) && hasKeys(body, ['keepAsFiled']) ? body.keepAsFiled : undefined;
+      if (typeof keep !== 'boolean') throw new HttpError(400, 'bad keep');
+      const disc = library.evidence().find((e) => e.discId === id);
+      if (!disc) return json(404, { error: 'unknown disc' });
+      owner.setKeepAsFiled(disc.discId, keep, disc.fingerprint);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
     default:
       return null;
   }

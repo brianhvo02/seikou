@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { TitleSummary, UnsortedReason } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, TitleSummary, UnsortedReason } from '@seikou/nas/nas-api';
 import { NasHttpError } from './nas-client';
 import {
   REASON_TEXT,
   applyNumber,
+  seasonOptions,
   seasonPrefill,
   seasonOnPick,
   blurayComSearchUrl,
@@ -155,5 +156,50 @@ describe('seasonOnPick', () => {
     expect(seasonOnPick(plain, { season: '4', hinted: false })).toEqual({ season: '4', hinted: false });
     // a pick without a hint clears an earlier hint
     expect(seasonOnPick(plain, { season: '2', hinted: true })).toEqual({ season: '', hinted: false });
+  });
+});
+
+describe('seasonOptions', () => {
+  it('labels parts and keeps places', () => {
+    const a: AnilistSeasons = {
+      titleId: 'anilist:10',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10', titleName: 'Starfall Wanderer' },
+        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11', titleName: 'Starfall Wanderer' },
+        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12', titleName: 'Starfall Wanderer' },
+      ],
+    };
+    expect(seasonOptions(a)).toEqual([
+      { value: 1, text: 'Season 1 — Starfall Wanderer', seriesId: 'anilist:10' },
+      { value: 3, text: 'Season 2 · Part 1 — Starfall Wanderer 2', seriesId: 'anilist:10' },
+      { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2', seriesId: 'anilist:10' },
+    ]);
+  });
+
+  it('Unsorted options carry seriesId', () => {
+    // the later series of a joined title: its seasons are labelled on from the earlier one's, but a choice names its own raw series
+    const a: AnilistSeasons = {
+      titleId: 'anilist:702',
+      seasons: [{ place: 1, label: { season: 2, part: null }, name: 'Willow Gate Season 2', entryId: 'anilist:702', titleName: 'Willow Gate' }],
+    };
+    const [option] = seasonOptions(a);
+    expect(option).toEqual({ value: 1, text: 'Season 2 — Willow Gate Season 2', seriesId: 'anilist:702' });
+    const picked = summary({ id: 'anilist:703' });
+    expect(titleChoice(picked, option!.value, 2, option!.seriesId)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 1, disc: 2 });
+    expect(extrasChoice(picked, option!.value, option!.seriesId)).toEqual({ kind: 'extras', titleId: 'anilist:702', season: 1 });
+  });
+
+  it('names the display title when the chain splits', () => {
+    const a: AnilistSeasons = {
+      titleId: 'anilist:500',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:500', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 1, part: null }, name: 'Tide Bell Academy', entryId: 'anilist:600', titleName: 'Tide Bell Academy' },
+      ],
+    };
+    expect(seasonOptions(a)).toEqual([
+      { value: 1, text: 'Kiln Road · Season 1 — Kiln Road', seriesId: 'anilist:500' },
+      { value: 3, text: 'Tide Bell Academy · Season 1 — Tide Bell Academy', seriesId: 'anilist:500' },
+    ]);
   });
 });

@@ -7,8 +7,8 @@ import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import { NasHttpError } from './nas-client';
 import { releaseRow, type ReleaseRow } from './release-model';
 import {
-  FONTS_LIMIT_BYTES, LANGUAGES, editPatch, encodePickStartUs, episodeFirstChapter, offsetFrom, storedForEncode, ownerListing, SUBTITLE_LIMIT_BYTES, forPlaylist, forSeason, formatOffset, languageTag, parseOffset, playlistChoices, sameLanguage, startFor,
-  subtitleErrorMessage, subtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
+  FONTS_LIMIT_BYTES, LANGUAGES, chapterAttachment, editPatch, episodeAttachment, encodePickStartUs, episodeFirstChapter, offsetFrom, storedForEncode, ownerListing, SUBTITLE_LIMIT_BYTES, forPlaylist, forSeason, formatOffset, languageTag, parseOffset, playlistChoices, sameLanguage, startFor,
+  subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
 } from './subtitle-model';
 
 const file = (name: string, size = 10): File => new File([new Uint8Array(size)], name);
@@ -260,14 +260,15 @@ describe('subtitleErrorMessage', () => {
 describe('subtitleTarget', () => {
   const copy = (discId: string, folder: string, displayName: string | null = null) => ({ discId, root: 'r', folder, displayName });
   const season: SeasonDetail = {
-    id: 's1', label: 'Season 1', number: 1,
-    discs: [{ number: 1, label: 'Disc 1', copies: [copy('a', 'X/Vol.1'), copy('b', 'Y/Vol.1 copy', 'Vol.1 (copy)')] }, { number: 2, label: 'Disc 2', copies: [copy('c', 'X/Vol.2')] }],
+    id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 't',
+    discs: [{ number: 1, label: 'Disc 1', copies: [copy('a', 'X/Vol.1'), copy('b', 'Y/Vol.1 copy', 'Vol.1 (copy)')], rereadReason: null }, { number: 2, label: 'Disc 2', copies: [copy('c', 'X/Vol.2')], rereadReason: null }],
     episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }],
-    extras: [{ number: null, label: 'Bonus', copies: [copy('d', 'X/Bonus')] }],
+    extras: [{ number: null, label: 'Bonus', copies: [copy('d', 'X/Bonus')], rereadReason: null }],
   };
   it("labels each copy with its disc and name, and takes the season's episodes", () => {
-    expect(subtitleTarget('t', [season], { episodes: true })).toEqual({
+    expect(subtitleTarget('t', 't', [season], { episodes: true })).toEqual({
       titleId: 't',
+      seriesId: 't',
       season: { id: 's1', episodes: season.episodes },
       discs: [
         { discId: 'a', label: 'Disc 1 · Episode 1 · Vol.1' },
@@ -277,11 +278,31 @@ describe('subtitleTarget', () => {
       ],
     });
   });
+  it('an episode upload from a split-off title sends the raw series id', () => {
+    const target = subtitleTarget('anilist:600~split', 'anilist:500', [season], { episodes: true });
+    expect(target.titleId).toBe('anilist:600~split');
+    expect(episodeAttachment(target, 'anilist:600#season', 2)).toEqual({ kind: 'episode', titleId: 'anilist:500', seasonId: 'anilist:600#season', episode: 2 });
+    expect(chapterAttachment(target, 'a', '00001', 0)).toEqual({ kind: 'chapter', discId: 'a', playlistId: '00001', chapter: 0, titleId: 'anilist:500' });
+  });
   it("takes no episodes on a movie's screen, and the title's own extras", () => {
-    const movie: SeasonDetail = { id: 'm', label: '', number: null, discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')] }], episodes: null, extras: [] };
-    const target = subtitleTarget('t', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')] }] });
+    const movie: SeasonDetail = { id: 'm', label: '', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: 't', discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')], rereadReason: null }], episodes: null, extras: [] };
+    const target = subtitleTarget('t', 't', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')], rereadReason: null }] });
     expect(target.season).toBeNull();
     expect(target.discs).toEqual([{ discId: 'm1', label: 'Harbor' }, { discId: 'x', label: 'Extras · Harbor Extras' }]);
+  });
+});
+
+describe('seasonSubtitleTarget', () => {
+  it("writes from a joined title use the season's seriesId", () => {
+    const later: SeasonDetail = {
+      id: 'anilist:702#season', label: 'Willow Gate Season 2', number: 1, seasonNumber: 2, part: null, joins: null, prequelId: null, seriesId: 'anilist:702',
+      discs: [], episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }], extras: [],
+    };
+    // the joined title keeps the earlier series' id; the season belongs to the later series
+    const target = seasonSubtitleTarget('anilist:700', later);
+    expect(target.titleId).toBe('anilist:700');
+    expect(episodeAttachment(target, later.id, 1)).toEqual({ kind: 'episode', titleId: 'anilist:702', seasonId: 'anilist:702#season', episode: 1 });
+    expect(chapterAttachment(target, 'a', '00001', 0).titleId).toBe('anilist:702');
   });
 });
 

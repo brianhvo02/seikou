@@ -110,7 +110,7 @@ function timeLeft(item: Pick<ContinueItem, 'timeUs' | 'durationUs'>): string {
 /** What a Continue watching card shows: its title, its line, and its progress (null: no bar). */
 export function continueCard(item: ContinueItem, discName: string | null): { readonly title: string; readonly line: string; readonly percent: number | null } {
   const title = item.titleName ?? (discName || UNTITLED_DISC);
-  const episode = item.episode !== null ? [...(item.seasonNumber !== null ? [`S${item.seasonNumber}`] : []), `Episode ${item.episode}`].join(' · ') : null;
+  const episode = item.episode !== null ? [...(item.seasonNumber !== null ? [item.seasonPart !== null ? `S${item.seasonNumber} · Part ${item.seasonPart}` : `S${item.seasonNumber}`] : []), `Episode ${item.episode}`].join(' · ') : null;
   if (item.kind === 'up-next') return { title, line: episode ? `Up next · ${episode}` : 'Up next', percent: null };
   const left = item.durationUs > 0 ? timeLeft(item) : null;
   const parts = item.kindOfTitle === 'movie' ? ['Movie', ...(left ? [left] : [])] : [...(episode ? [episode] : []), ...(left ? [left] : [])];

@@ -1006,7 +1006,7 @@ test('an owner browses the NAS by title: shelves, search, a series and its seaso
 async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await openTitles(page, browserName);
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
-  await expect(shelf('series')).toHaveText(/^Series\s*1$/);
+  await expect(shelf('series')).toHaveText(/^Series\s*5$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
   await expect(shelf('music')).toHaveText(/^Music\s*1$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
@@ -1049,6 +1049,63 @@ async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await expect(page.getByTestId('disc-card')).toHaveText([/^Disc 1 · Episode 1/, /^Disc 2/]);
   await expect(page.getByTestId('disc-copy').first()).toContainText('Anime/Starfall Wanderer (星降りの旅人)/Starfall Wanderer Vol.1');
 }
+
+test('a prequel spin-off shows as its own title', async ({ page, browserName }) => {
+  // Harbor Bell (2014) lists Quartz Ferry (2016) as its prequel, with unrelated names: the library splits them.
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
+    await expect(card('Harbor Bell')).toBeVisible();
+    await expect(card('Quartz Ferry')).toBeVisible();
+
+    await card('Harbor Bell').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Harbor Bell');
+    await expect(page.getByTestId('related-row')).toContainText('Quartz Ferry');
+    // its raw place in the chain is 2, after Quartz Ferry; split off, its one season is counted from 1
+    await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="season-row"]')).toContainText('Season 1');
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+    await page.goBack();
+
+    await card('Quartz Ferry').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Quartz Ferry');
+    await expect(page.getByTestId('related-row')).toContainText('Harbor Bell');
+    await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+  });
+});
+
+test('a show split by a film is one title', async ({ page, browserName }) => {
+  // Willow Gate (2019) and Willow Gate Dawn (2021) are separated by a film. The stand-in has no TMDB mapping, so the
+  // library only suggests the join until the owner says it is the same show.
+  const key = 'anilist:900301~>anilist:900303';
+  const join = (as: 'same-show' | null) => ownerApi(`admin/series-joins/${encodeURIComponent(key)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ as }) });
+  await exclusivelyAsync('catalogue', async () => {
+    try {
+      expect((await join('same-show')).status).toBe(204);
+      await openTitles(page, browserName);
+      const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
+      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*4$/);
+      await expect(card('Willow Gate')).toHaveCount(1);
+      await expect(card('Willow Gate Dawn')).toHaveCount(0);
+
+      await card('Willow Gate').click();
+      await expect(page.getByTestId('series-name')).toHaveText('Willow Gate');
+      await expect(page.getByTestId('joined-with-name')).toHaveText('Willow Gate Dawn');
+      await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
+      await expect(page.locator('[data-testid="season-row"][data-label="Season 2"]')).toBeVisible();
+      // the film the show passes through is under Related, with no disc to open
+      await expect(page.getByTestId('related-unopenable')).toContainText('The Long Dusk');
+
+      // the later season's own id still opens the joined title
+      await page.goto('/nas/title/anilist%3A900303');
+      await expect(page.getByTestId('series-name')).toHaveText('Willow Gate');
+      await expect(page.locator('[data-testid="season-row"]')).toHaveCount(2);
+    } finally {
+      await join(null);
+    }
+  });
+});
 
 test("tapping an episode plays the episode's playlist", async ({ page, browserName }) => {
   await openTitles(page, browserName);
@@ -1862,7 +1919,7 @@ test("an owner files a bonus disc with a season's extras, then with the title's 
       await bonus.locator(`[data-testid="title-option"][data-name="${name}"]`).click();
       await bonus.getByTestId('unsorted-extras').check();
       await expect(bonus.getByTestId('unsorted-disc')).toBeDisabled();
-      await bonus.getByTestId('unsorted-season').fill('1');
+      await bonus.getByTestId('unsorted-season').selectOption('1');
       await bonus.getByTestId('unsorted-file').click();
       await expect(page.getByTestId('unsorted-notice')).toContainText(`Filed with the extras of season 1 of ${name}.`);
 
@@ -1883,7 +1940,7 @@ test("an owner files a bonus disc with a season's extras, then with the title's 
       await refile.getByTestId('unsorted-search-button').click();
       await refile.locator(`[data-testid="title-option"][data-name="${name}"]`).first().click();
       await refile.getByTestId('unsorted-extras').check();
-      await refile.getByTestId('unsorted-season').fill('');
+      await refile.getByTestId('unsorted-season').selectOption('');
       await refile.getByTestId('unsorted-file').click();
       await expect(page.getByTestId('disc-card')).toHaveCount(1);
       await expect(page.getByRole('heading', { name: 'Extras' })).toHaveCount(0);

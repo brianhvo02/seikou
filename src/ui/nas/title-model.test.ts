@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, SeasonDetail, TitleDetail, TitleKind, TitleNames, TitleSummary } from '@seikou/nas/nas-api';
-import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, seasonCounts, seasonLabel, secondaryName, shelf, titleMeta } from './title-model';
+import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, seasonCounts, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
 
 // Every title here is made up (ruling R4).
 
@@ -95,11 +95,16 @@ describe('names', () => {
   });
 });
 
-const slot = (number: number, ...discIds: string[]): DiscSlot => ({ number, label: `Disc ${number}`, copies: discIds.map((discId) => ({ discId, root: 'media1', folder: `Anime/${discId}`, displayName: null })) });
+const slot = (number: number, ...discIds: string[]): DiscSlot => ({ number, label: `Disc ${number}`, copies: discIds.map((discId) => ({ discId, root: 'media1', folder: `Anime/${discId}`, displayName: null })), rereadReason: null });
 const SEASON: SeasonDetail = {
   id: 'a:1#s1',
   label: 'Starfall Wanderer',
   number: 1,
+  seasonNumber: 1,
+  part: null,
+  joins: null,
+  prequelId: null,
+  seriesId: 'a:1',
   discs: [slot(1, 'd1', 'd1b'), slot(2, 'd2')],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },
@@ -112,7 +117,7 @@ const SEASON: SeasonDetail = {
 describe('labels', () => {
   it('names and counts a season', () => {
     expect(seasonLabel(SEASON)).toBe('Season 1');
-    expect(seasonLabel({ ...SEASON, number: null, label: 'Specials' })).toBe('Specials');
+    expect(seasonLabel({ ...SEASON, number: null, seasonNumber: null, label: 'Specials' })).toBe('Specials');
     expect(seasonCounts(SEASON)).toBe('3 episodes · 2 discs');
     expect(seasonCounts({ ...SEASON, episodes: null, discs: [slot(1, 'd1')] })).toBe('1 disc');
   });
@@ -131,12 +136,42 @@ describe('labels', () => {
     const detail: TitleDetail = {
       title: { ...STARFALL, year: 2016 },
       banner: null,
-      seasons: [SEASON, { ...SEASON, id: 'a:1#s2', number: 2 }],
+      seasons: [SEASON, { ...SEASON, id: 'a:1#s2', number: 2, seasonNumber: 2 }],
       related: [{ ...HARBOR, year: 2023 }],
       extras: [],
+      seriesId: STARFALL.id,
+      splitFrom: null,
+      joinedWith: null,
     };
     expect(titleMeta(detail)).toBe('TV · 2016–2023 · 2 seasons, 1 movie');
     expect(titleMeta({ ...detail, title: { ...HARBOR, year: 2019 }, seasons: [], related: [] })).toBe('Movie · 2019');
+  });
+});
+
+describe('season parts', () => {
+  const row = (id: string, number: number, seasonNumber: number | null, part: number | null): SeasonDetail => ({ ...SEASON, id, number, seasonNumber, part });
+  const parts = [row('a:1#s1', 1, 1, null), row('a:1#s2', 2, 2, 1), row('a:1#s3', 3, 2, 2), row('a:1#s4', 4, 3, null)];
+
+  it('labels a part', () => {
+    expect(seasonLabel(parts[1]!)).toBe('Season 2 · Part 1');
+    expect(seasonLabel(parts[0]!)).toBe('Season 1');
+    expect(seasonLabel({ ...SEASON, number: null, seasonNumber: null, label: 'Specials' })).toBe('Specials');
+  });
+
+  it('titleMeta counts seasons, not parts', () => {
+    const detail: TitleDetail = { title: STARFALL, banner: null, seasons: [parts[0]!, parts[1]!, parts[2]!], related: [], extras: [], seriesId: STARFALL.id, splitFrom: null, joinedWith: null };
+    expect(titleMeta(detail)).toBe('TV · 2 seasons');
+  });
+
+  it('seasonGroups groups consecutive parts', () => {
+    const special = row('a:1#x', 9, null, null);
+    const groups = seasonGroups([...parts, special]);
+    expect(groups.map((g) => [g.seasonNumber, g.rows.map((r) => r.id)])).toEqual([
+      [1, ['a:1#s1']],
+      [2, ['a:1#s2', 'a:1#s3']],
+      [3, ['a:1#s4']],
+      [null, ['a:1#x']],
+    ]);
   });
 });
 

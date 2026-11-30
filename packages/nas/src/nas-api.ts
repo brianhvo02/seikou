@@ -194,7 +194,7 @@ export interface TitleSummary {
   readonly poster: string | null;
   /** The year the title started, else null. */
   readonly year: number | null;
-  /** How many seasons a series has; 0 for a movie or music title. */
+  /** How many seasons a series has, parts of one season counting once; 0 for a movie or music title. */
   readonly seasons: number;
   /** How many disc slots (discs and extras) the title holds; copies of a disc count once. */
   readonly discs: number;
@@ -227,6 +227,11 @@ export interface DiscSlot {
   readonly label: string;
   /** Every copy of the disc, the preferred one first. */
   readonly copies: readonly DiscRef[];
+  /**
+   * When the disc is shown somewhere other than where the owner filed it (a re-reading), the reason for owners, such
+   * as "Filed as Season 2 before seasons had parts"; else null. An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly rereadReason: string | null;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -246,6 +251,26 @@ export interface SeasonDetail {
   readonly label: string;
   /** The season's number, null for a movie or music title's single season. */
   readonly number: number | null;
+  /** The season number the library shows: parts of one season share it, while `number` stays the chain place. Null for a single season. */
+  readonly seasonNumber: number | null;
+  /** Which part of a split season this is (1-based), else null. */
+  readonly part: number | null;
+  /**
+   * For an AniList season an owner can link to the season before it: the label season it would join as a part (its
+   * single TV prequel's), else null (no single prequel, or a chain the library labels by place, where links do
+   * nothing). An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly joins: { readonly season: number } | null;
+  /**
+   * For an AniList season with exactly one TV prequel in its title, that prequel's entry id, so a client can name the
+   * link between them (`<prequelId>><entry id>`) to split it off; else null, as across a link already split.
+   */
+  readonly prequelId: string | null;
+  /**
+   * The raw series id whose numbers `number` counts in, which a client writes back with `number` to file a disc in this
+   * season: for a title joined from two AniList series, the series that holds this season; else the title's `seriesId`.
+   */
+  readonly seriesId: string;
   /** The season's discs, in disc order. */
   readonly discs: readonly DiscSlot[];
   /** The episode list, or null when the NAS can't tell which playlists are episodes (no Episodes tab then). */
@@ -263,6 +288,22 @@ export interface TitleDetail {
   readonly related: readonly TitleSummary[];
   /** Discs filed as extras of the title as a whole. */
   readonly extras: readonly DiscSlot[];
+  /**
+   * The id a client sends back wherever it writes a title id (owner choices, subtitle attachments): the AniList
+   * series' raw id, shared by every title split from it, else the title's own id.
+   */
+  readonly seriesId: string;
+  /**
+   * For a title split off an AniList series (one that doesn't keep the series id): the title on the other side of its
+   * split link, by id and shown name, and the link's key (`<prequel id>><entry id>`). `titleId` is null when the library
+   * holds no title there (no disc of that side is filed), so there is nothing to open. Null for any other title.
+   */
+  readonly splitFrom: { readonly titleId: string | null; readonly titleName: string; readonly key: string } | null;
+  /**
+   * For a title joined from two AniList series across a film or special: the name the later series had as a title of
+   * its own, and the join's key (`<earlier id>~><later id>`). Null for any other title.
+   */
+  readonly joinedWith: { readonly titleName: string; readonly key: string } | null;
 }
 
 /** What the owner decided for one disc. */
@@ -276,13 +317,248 @@ export type OwnerChoice =
   /** Keep the disc out of the library listings. */
   | { readonly kind: 'hidden' };
 /**
+ * A season as the library shows it: its number and, for a split season, which part this is.
+ * @internal
+ */
+export interface SeasonPartLabel {
+  readonly season: number;
+  /** 1-based within a split season, null for a season that isn't split. */
+  readonly part: number | null;
+}
+/**
  * `GET admin/anilist-place/<anilistId>`: where an owner's choice files a disc under that AniList entry, whether or not
  * the NAS holds a disc of it. A TV entry in a chain is its series (`titleId`, as the catalogue keys it) and its season
  * number in the chain; a film, OVA or other non-TV entry is a title of its own (`anilist:<id>`) with no season. `name`
  * is what that season or title shows.
  * @internal
  */
-export interface AnilistPlace { readonly titleId: string; readonly season: number | null; readonly name: string }
+export interface AnilistPlace {
+  readonly titleId: string;
+  /** The entry's place in its chain, which a choice names; null for a non-TV entry. */
+  readonly season: number | null;
+  readonly name: string;
+  /**
+   * The season and part the library shows for that place, counted within the title the library shows it under (its
+   * display title, which may be a spin-off split from the series, or a title joined from two series across a film,
+   * numbered through); null for a non-TV entry.
+   */
+  readonly label: SeasonPartLabel | null;
+  /**
+   * The id of the title the library shows the season under: `titleId` itself, `<member id>~split` when the series
+   * is split and the entry is in a spin-off, or the earlier series' title id when the series is joined to it. Only for
+   * display; a choice still names `titleId` and `season`. Null for a non-TV entry.
+   */
+  readonly displayTitleId: string | null;
+}
+/**
+ * `GET admin/anilist-seasons/<anilistId>`: every member of a TV entry's chain, in place order, whether or not the NAS
+ * holds a disc of it, for the owner's season picker. A choice saves the `place`.
+ * @internal
+ */
+export interface AnilistSeasons {
+  /** The series, as the catalogue keys it. */
+  readonly titleId: string;
+  readonly seasons: readonly {
+    /** The member's place in the chain. */
+    readonly place: number;
+    /** The season and part the library shows for it. */
+    readonly label: SeasonPartLabel;
+    /** The member's name. */
+    readonly name: string;
+    /** The member's AniList entry id (`anilist:<n>`). */
+    readonly entryId: string;
+    /** The name of the title the library shows the member under (a spin-off's own name when the series is split). */
+    readonly titleName: string;
+  }[];
+}
+/**
+ * One AniList entry of a season link, with the label the library shows for it.
+ * @internal
+ */
+export interface SeasonLinkEntry {
+  /** `anilist:<n>`. */
+  readonly id: string;
+  readonly name: string;
+  readonly label: SeasonPartLabel;
+}
+/**
+ * Where the mapping list puts an AniList entry on TMDB.
+ * @internal
+ */
+export interface SeasonLinkTmdb {
+  /** The TMDB TV series id. */
+  readonly tv: number;
+  /** The TMDB season number. */
+  readonly season: number;
+}
+/**
+ * A link between an AniList entry and its single TV prequel, as `GET admin/season-links` lists it: the signals that
+ * decide whether the entry is the next part of its prequel's season, and the owner's setting.
+ * @internal
+ */
+export interface SeasonLinkItem {
+  /** The title the series shows as, as the catalogue keys it (a spin-off's `<member id>~split` when it is split). */
+  readonly titleId: string;
+  /** That title's name. */
+  readonly titleName: string;
+  readonly prequel: SeasonLinkEntry;
+  readonly entry: SeasonLinkEntry;
+  /** The mapping list's rows for the two entries, null where it has none. */
+  readonly tmdb: { readonly prequel: SeasonLinkTmdb | null; readonly entry: SeasonLinkTmdb | null };
+  /** Whether the mapping list puts both on the same TMDB season (1 or more); `unknown` when it can't say. */
+  readonly mapping: 'same' | 'different' | 'unknown';
+  /** The part marker found in the entry's names, or null. */
+  readonly marker: string | null;
+  /** The owner's setting for the link, or null. */
+  readonly owner: 'part' | 'season' | null;
+}
+/**
+ * `GET admin/season-links`: of the series with a filed disc, the links whose signals disagree and the owner hasn't
+ * decided, and every link the owner has.
+ * @internal
+ */
+export interface SeasonLinks {
+  readonly conflicts: readonly SeasonLinkItem[];
+  readonly decided: readonly SeasonLinkItem[];
+}
+/**
+ * One end of a series link, as `GET admin/series-links` lists it.
+ * @internal
+ */
+export interface SeriesLinkEnd {
+  /** The AniList entry, `anilist:<n>`. */
+  readonly id: string;
+  /** The entry's name. */
+  readonly name: string;
+  /** The title the library shows the entry under: the series' id, or a spin-off's `<member id>~split`. */
+  readonly titleId: string;
+  /** That title's name. */
+  readonly titleName: string;
+}
+/**
+ * A PREQUEL/SEQUEL link of an AniList series, as `GET admin/series-links` lists it: the signals that it joins two
+ * different shows, whether it is split now, and the owner's setting. A signal is null when the entries can't say.
+ * @internal
+ */
+export interface SeriesLinkItem {
+  /** The link's key, `anilist:<prequel>>anilist:<entry>`, which `PUT admin/series-links/<key>` takes. */
+  readonly key: string;
+  readonly prequel: SeriesLinkEnd;
+  readonly entry: SeriesLinkEnd;
+  /** No name of one entry contains, or shares a 6-character prefix with, a name of the other. */
+  readonly namesUnrelated: boolean | null;
+  /** The mapping list puts the two on different TMDB series. */
+  readonly tmdbDifferent: boolean | null;
+  /** The prequel started airing after the entry. */
+  readonly reversedDates: boolean | null;
+  /** The years between the two starts, either way round: a hint, never a signal. */
+  readonly gapYears: number | null;
+  /** Whether the library shows the entry as a title of its own now. */
+  readonly split: boolean;
+  /** The owner's setting for the link, or null. */
+  readonly owner: 'spin-off' | 'same-show' | null;
+}
+/**
+ * `GET admin/series-links`: of the series with a filed disc, the links with a signal and no owner setting, and every
+ * link the owner has set.
+ * @internal
+ */
+export interface SeriesLinks {
+  readonly suggested: readonly SeriesLinkItem[];
+  readonly decided: readonly SeriesLinkItem[];
+}
+/**
+ * One end of a join link, as `GET admin/series-joins` lists it.
+ * @internal
+ */
+export interface SeriesJoinEnd {
+  /** The AniList TV entry, `anilist:<n>`. */
+  readonly id: string;
+  /** The entry's name. */
+  readonly name: string;
+  /** The name of the title the entry's own series shows as on its own (before any join). */
+  readonly titleName: string;
+}
+/**
+ * A join link between two AniList series that a film, special or other non-TV entry stands between, as
+ * `GET admin/series-joins` lists it: the signals that the two are one show, whether they are joined now, and the
+ * owner's setting. A signal is null when the entries can't say.
+ * @internal
+ */
+export interface SeriesJoinItem {
+  /** The link's key, `anilist:<earlier>~>anilist:<later>`, which `PUT admin/series-joins/<key>` takes. */
+  readonly key: string;
+  /** The earlier TV entry. */
+  readonly earlier: SeriesJoinEnd;
+  /** The later TV entry, the first season of its own series. */
+  readonly later: SeriesJoinEnd;
+  /** The names of the non-TV entries between the two, earlier first. */
+  readonly via: readonly string[];
+  /** A name of one contains, or shares a 6-character prefix with, a name of the other. */
+  readonly namesRelated: boolean | null;
+  /** The mapping list puts both on the same TMDB series. */
+  readonly tmdbSame: boolean | null;
+  /** The earlier entry started airing before the later one. */
+  readonly datesInOrder: boolean | null;
+  /** Whether the library shows the two as one title now. */
+  readonly joined: boolean;
+  /** The owner's setting for the link, or null. */
+  readonly owner: 'same-show' | 'separate' | null;
+}
+/**
+ * `GET admin/series-joins`: of the series with a filed disc, the join links the rule joins or would list with no owner
+ * setting, and every link the owner has set.
+ * @internal
+ */
+export interface SeriesJoins {
+  readonly suggested: readonly SeriesJoinItem[];
+  readonly decided: readonly SeriesJoinItem[];
+}
+/**
+ * A place of a re-reading: a raw series and its own chain place (what a choice stores), with the title and the label
+ * the library shows for it; `label` is null when no season of the library has that place (a plain season number).
+ * @internal
+ */
+export interface RereadingPlace {
+  readonly seriesId: string;
+  readonly place: number;
+  /**
+   * The title that shows the place, else the title the raw series shows as; null when the library builds no title for
+   * it (no disc of the series is filed), so a client never links to a title that isn't there.
+   */
+  readonly titleId: string | null;
+  readonly titleName: string;
+  readonly label: SeasonPartLabel | null;
+}
+/**
+ * One owner choice re-read from current metadata, as `GET admin/rereadings` lists it. "Move it" saves a choice of
+ * `target.seriesId`, `target.place` and `disc`; a suggestion whose `target` is null offers only "Keep as filed".
+ * @internal
+ */
+export interface RereadingItem {
+  readonly discId: string;
+  /** The disc's folder, under its library root. */
+  readonly folder: string;
+  /** Where the owner's choice filed it. */
+  readonly filed: RereadingPlace;
+  /** The disc number the owner's choice gave it, else null; "Move it" saves it again with the target. */
+  readonly disc: number | null;
+  /** Where it is shown (automatic) or suggested; null for a suggestion with no one place to suggest. */
+  readonly target: RereadingPlace | null;
+  readonly reason: 'plain-season' | 'parts-changed' | 'box-spans-parts';
+  /** The reason in words, as the disc's mark shows it to owners. */
+  readonly reasonText: string;
+  /** True when the disc is shown at `target`; false for a suggestion, which moves nothing. */
+  readonly automatic: boolean;
+}
+/**
+ * `GET admin/rereadings`: the discs shown elsewhere than filed, and the suggestions.
+ * @internal
+ */
+export interface Rereadings {
+  readonly automatic: readonly RereadingItem[];
+  readonly suggested: readonly RereadingItem[];
+}
 /** A title the owner added by hand, for discs the sources don't know. */
 export interface OwnTitle {
   /** `own:<uuid>`. */
@@ -413,6 +689,8 @@ export interface ContinueItem {
   readonly titleId: string | null; readonly titleName: string | null; readonly poster: string | null;
   /** The season and episode it is, when it is an episode; null otherwise. */
   readonly seasonId: string | null; readonly seasonNumber: number | null; readonly episode: number | null;
+  /** Which part of the season the episode is in, when the season is split; null otherwise. */
+  readonly seasonPart: number | null;
   readonly kindOfTitle: TitleKind | null;
   /** Epoch ms of the save the card comes from, and the device that made it. */
   readonly updatedAt: number; readonly deviceName: string;
@@ -491,6 +769,11 @@ export interface StoredSubtitle {
   readonly attached?: boolean;
   /** Set by the route for owners: a fansub lined up on a disc or playlist the episode no longer resolves to. */
   readonly stale?: boolean;
+  /**
+   * Set by the route in the list of every upload (`?all=1`), for an episode upload whose season a title shows: that
+   * title's id, a spin-off's display id where the season is split off the series the attachment names.
+   */
+  readonly displayTitleId?: string;
   /** Where a fansub or a release track came from; absent for a plain owner upload. */
   readonly source?: FansubSource | ReleaseSource;
   /** A fansub whose script names fonts its archive didn't carry. */
@@ -698,6 +981,8 @@ export interface EncodeSeason {
   readonly kind: 'season' | 'film' | 'other';
   /** The season's number (its place in an AniList series' chain, a TMDB or own title's season number), else null. */
   readonly number: number | null;
+  /** The season and part the library shows, when a label was given for the row; null otherwise. */
+  readonly label: { readonly season: number; readonly part: number | null } | null;
   /** The row's episodes, by number. */
   readonly episodes: readonly EncodeEpisode[];
 }
@@ -705,8 +990,8 @@ export interface EncodeSeason {
 /** A show: a series' seasons then its films and others, or one film. `poster` is an art id, never a URL. */
 export interface EncodeShow {
   /**
-   * An AniList show's root entry id, as a string; `tv<tmdbId>` for a TMDB series, `mv<tmdbId>` for a TMDB film,
-   * `own<32 hex>` for an own title.
+   * An AniList show's root entry id, as a string, or `<n>~split` for a show split off its AniList series (its own
+   * root entry's number); `tv<tmdbId>` for a TMDB series, `mv<tmdbId>` for a TMDB film, `own<32 hex>` for an own title.
    */
   readonly id: string;
   readonly name: string;

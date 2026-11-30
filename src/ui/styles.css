@@ -703,3 +703,21 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .release-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--rim); }
 .release-name { overflow-wrap: anywhere; }
 .release-track-row { display: flex; align-items: center; gap: 8px; }
+
+/* Season parts: a season heading over its part rows, and an owner's menu beside a season row. */
+.season-groups { display: flex; flex-direction: column; gap: 8px; }
+.season-group { display: flex; flex-direction: column; gap: 4px; }
+.season-group-name { margin: 8px 14px 0; font-size: 0.95rem; font-weight: 600; color: var(--mist); }
+.split-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; color: var(--mist); font-size: 0.9em; }
+.split-link { background: none; border: 0; padding: 0; font: inherit; color: var(--laser); cursor: pointer; text-decoration: underline; }
+.season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
+.season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
+.season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.season-link-signals { display: block; }
+.season-links-decided { margin-top: 12px; }
+.season-links-decided summary { cursor: pointer; color: var(--mist); }
+.admin-series-links { margin-top: 16px; }
+/* Joined shows: a film or special the title passes through, with no disc, is listed but opens nothing. */
+.title-row-static { border: 1px solid transparent; cursor: default; }
+/* A disc shown elsewhere than the owner filed it: the owner's mark and its reason. */
+.disc-refiled { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 0.88em; }

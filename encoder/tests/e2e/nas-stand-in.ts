@@ -55,6 +55,7 @@ export function nasEnv(dir: string = nasDir()): Record<string, string> {
     MUSIC_FIXTURE: join(REPO, 'tests/e2e/fixtures/nas-music.json'),
     FANSUB_FIXTURE: join(REPO, 'tests/e2e/fixtures/fansubs'),
     FANSUB_NIGHTLY: 'off',
+    ANIME_LISTS_URL: '',
     LEVELS_BACKEND: 'off',
   };
 }

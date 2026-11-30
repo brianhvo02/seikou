@@ -64,9 +64,24 @@ export function initials(name: string): string {
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-/** A season's row label: 'Season 2', or the source's label when the season has no number. */
+/** A season's row label: 'Season 3 · Part 2', 'Season 3', or the source's label when the season has no number. */
 export function seasonLabel(s: SeasonDetail): string {
-  return s.number !== null ? `Season ${s.number}` : s.label;
+  if (s.seasonNumber === null) return s.label;
+  return s.part !== null ? `Season ${s.seasonNumber} · Part ${s.part}` : `Season ${s.seasonNumber}`;
+}
+
+/**
+ * The series screen's rows in groups: consecutive rows that share a season number and have parts form one group,
+ * and every other row (a season without parts, a movie, an extra) is a group of its own.
+ */
+export function seasonGroups(seasons: readonly SeasonDetail[]): readonly { readonly seasonNumber: number | null; readonly rows: readonly SeasonDetail[] }[] {
+  const groups: { seasonNumber: number | null; rows: SeasonDetail[] }[] = [];
+  for (const s of seasons) {
+    const last = groups[groups.length - 1];
+    if (last && s.part !== null && s.seasonNumber !== null && last.seasonNumber === s.seasonNumber && last.rows[0]!.part !== null) last.rows.push(s);
+    else groups.push({ seasonNumber: s.seasonNumber, rows: [s] });
+  }
+  return groups;
 }
 
 /** '12 episodes · 6 discs', or just the discs when the episodes aren't known. */
@@ -86,7 +101,7 @@ export function titleMeta(d: TitleDetail): string {
     parts.push(lo === hi ? String(lo) : `${lo}–${hi}`);
   }
   if (d.title.kind === 'series') {
-    const counts = [plural(d.seasons.filter((s) => s.number !== null).length, 'season')];
+    const counts = [plural(new Set(d.seasons.map((s) => s.seasonNumber).filter((n) => n !== null)).size, 'season')];
     const movies = d.related.filter((r) => r.kind === 'movie').length;
     if (movies > 0) counts.push(plural(movies, 'movie'));
     parts.push(counts.join(', '));

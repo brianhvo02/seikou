@@ -107,14 +107,14 @@ const summary: TitleSummary = {
   id: TITLE, kind: 'series', names: { english: 'Starfall Wanderer', romaji: null, native: null, synonyms: [], display: 'Starfall Wanderer' },
   poster: null, year: 2020, seasons: 1, discs: 1, addedAt: 0, own: false,
 };
-const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }] };
+const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null };
 const episodes: EpisodeRef[] = [
   { number: 1, name: null, runtimeMin: null, discId: 'speech', playlistId: '00000' },
   { number: 2, name: null, runtimeMin: null, discId: 'speech', playlistId: '00001' },
 ];
 const detail: TitleDetail = {
-  title: summary, banner: null, related: [], extras: [],
-  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, discs: [slot], episodes, extras: [] }],
+  title: summary, banner: null, related: [], extras: [], seriesId: summary.id, splitFrom: null, joinedWith: null,
+  seasons: [{ id: SEASON, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: summary.id, discs: [slot], episodes, extras: [] }],
 };
 const catalogue = { titles: [summary], detail: (id: string) => (id === TITLE ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
 

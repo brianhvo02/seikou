@@ -11,10 +11,10 @@ const al = (anilistId: number) => ({ source: 'anilist' as const, anilistId });
 const SHOW: EncodeShow = {
   id: '100', name: 'Starfall Wanderer', poster: null,
   seasons: [
-    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, episodes: [{ episode: 1, id: '100-1', title: 'The Long Night', durationMs: 1_440_000 }, { episode: 2, id: '100-2', title: null, durationMs: 1_420_000 }] },
-    { title: { source: 'anilist' as const, anilistId: 103 }, anilistId: 103, name: 'Starfall Wanderer: Ember Road', kind: 'film', number: null, episodes: [{ episode: 1, id: '103-1', title: null, durationMs: 6_000_000 }] },
-    { title: { source: 'anilist' as const, anilistId: 104 }, anilistId: 104, name: 'Starfall Wanderer Picture Drama', kind: 'other', number: null, episodes: [{ episode: 1, id: '104-1', title: null, durationMs: 300_000 }] },
-    { title: { source: 'anilist' as const, anilistId: 101 }, anilistId: 101, name: 'Starfall Wanderer Season 2', kind: 'season', number: 2, episodes: [{ episode: 1, id: '101-1', title: null, durationMs: 1_440_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 100 }, anilistId: 100, name: 'Starfall Wanderer', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: '100-1', title: 'The Long Night', durationMs: 1_440_000 }, { episode: 2, id: '100-2', title: null, durationMs: 1_420_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 103 }, anilistId: 103, name: 'Starfall Wanderer: Ember Road', kind: 'film', number: null, label: null, episodes: [{ episode: 1, id: '103-1', title: null, durationMs: 6_000_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 104 }, anilistId: 104, name: 'Starfall Wanderer Picture Drama', kind: 'other', number: null, label: null, episodes: [{ episode: 1, id: '104-1', title: null, durationMs: 300_000 }] },
+    { title: { source: 'anilist' as const, anilistId: 101 }, anilistId: 101, name: 'Starfall Wanderer Season 2', kind: 'season', number: 2, label: null, episodes: [{ episode: 1, id: '101-1', title: null, durationMs: 1_440_000 }] },
   ],
 };
 
@@ -22,8 +22,8 @@ const SHOW: EncodeShow = {
 const TV: EncodeShow = {
   id: 'tv990101', name: 'Harbor Lights', poster: null,
   seasons: [
-    { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, episodes: [{ episode: 1, id: 'tv990101s1-1', title: null, durationMs: 1 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1 }] },
-    { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1 }] },
+    { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 1 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: 'tv990101s1-1', title: null, durationMs: 1 }, { episode: 2, id: 'tv990101s1-2', title: null, durationMs: 1 }] },
+    { title: { source: 'tmdb-tv' as const, tmdbId: 990101, season: 2 }, anilistId: null, name: 'Harbor Lights', kind: 'season', number: 2, label: null, episodes: [{ episode: 1, id: 'tv990101s2-1', title: null, durationMs: 1 }] },
   ],
 };
 
@@ -136,7 +136,7 @@ describe('the show grid', () => {
 describe('continue watching cards', () => {
   const card = (over: Partial<ContinueItem>): ContinueItem => ({
     kind: 'resume', discKey: '', discId: '', playlistId: 'mkv', encodeId: '100-2', timeUs: 754_900_000, durationUs: 1_420_000_000,
-    titleId: '100', titleName: 'Starfall Wanderer', poster: null, seasonId: null, seasonNumber: 1, episode: 2, kindOfTitle: 'series',
+    titleId: '100', titleName: 'Starfall Wanderer', poster: null, seasonId: null, seasonNumber: 1, seasonPart: null, episode: 2, kindOfTitle: 'series',
     updatedAt: 1, deviceName: 'Mac', settings: null, ...over,
   });
   it('resumes a place and starts an Up next episode from its beginning', () => {
@@ -195,7 +195,7 @@ describe('the show screen', () => {
 });
 
 describe('a show whose id changed', () => {
-  const other: EncodeShow = { id: '300', name: 'Lantern Tide', poster: null, seasons: [{ title: { source: 'anilist' as const, anilistId: 300 }, anilistId: 300, name: 'Lantern Tide', kind: 'season', number: 1, episodes: [{ episode: 1, id: '300-1', title: null, durationMs: 1 }] }] };
+  const other: EncodeShow = { id: '300', name: 'Lantern Tide', poster: null, seasons: [{ title: { source: 'anilist' as const, anilistId: 300 }, anilistId: 300, name: 'Lantern Tide', kind: 'season', number: 1, label: null, episodes: [{ episode: 1, id: '300-1', title: null, durationMs: 1 }] }] };
   it('is found again by an AniList id among its seasons', () => {
     expect(showContaining([other, SHOW], { anilistId: 101 })).toBe('100');
   });
@@ -228,7 +228,7 @@ describe('the next episode', () => {
   });
 
   it('goes on within an other row, as the NAS\'s Up next does', () => {
-    const ova = { title: { source: 'anilist' as const, anilistId: 105 }, anilistId: 105, name: 'Starfall Wanderer OVA', kind: 'other' as const, number: null, episodes: [{ episode: 1, id: '105-1', title: null, durationMs: 1 }, { episode: 2, id: '105-2', title: null, durationMs: 1 }] };
+    const ova = { title: { source: 'anilist' as const, anilistId: 105 }, anilistId: 105, name: 'Starfall Wanderer OVA', kind: 'other' as const, number: null, label: null, episodes: [{ episode: 1, id: '105-1', title: null, durationMs: 1 }, { episode: 2, id: '105-2', title: null, durationMs: 1 }] };
     const show: EncodeShow = { ...SHOW, seasons: [...SHOW.seasons, ova] };
     expect(nextEpisode(show, '105-1')?.id).toBe('105-2');
     expect(nextEpisode(show, '105-2')).toBeNull();

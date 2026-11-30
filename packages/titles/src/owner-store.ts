@@ -3,6 +3,9 @@ import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
 import { isCode, lockFile, replaceAtomically } from './atomic-json';
+import type { SeasonLinkAs } from './season-labels';
+import type { SeriesJoinAs } from './series-join';
+import type { SeriesLinkAs } from './series-split';
 
 /** The owner's decisions at one moment, as `OwnerStore.snapshot` reads them. */
 export interface OwnerSnapshot {
@@ -13,6 +16,14 @@ export interface OwnerSnapshot {
   readonly displayNames: ReadonlyMap<string, string>;
   /** Who may use the title routes: `owners`, `everyone`, or null when the owner never set it (the server's default applies). */
   readonly gate: 'owners' | 'everyone' | null;
+  /** How the owner forced the link from an AniList entry to its prequel, by entry id (`anilist:<n>`): a part of the same season, or a season of its own. */
+  readonly seasonLinks: ReadonlyMap<string, SeasonLinkAs>;
+  /** How the owner forced the link from an AniList entry to its prequel to be a spin-off or the same show, by `linkKey` (`anilist:<prequel>>anilist:<entry>`). */
+  readonly seriesLinks: ReadonlyMap<string, SeriesLinkAs>;
+  /** How the owner decided a join link (`anilist:<earlier>~>anilist:<later>`, a `joinKey`) reads: the `same-show` or `separate` shows. */
+  readonly seriesJoins: ReadonlyMap<string, SeriesJoinAs>;
+  /** The discs the owner marked "Keep as filed", by disc id, with the copies of them `reattach` found by fingerprint. */
+  readonly keepAsFiled: ReadonlySet<string>;
 }
 
 /** `direct`: the owner chose for this disc; `group`: filed with "apply to the group" from another disc. */
@@ -23,6 +34,25 @@ interface OwnerData {
   ownTitles: OwnTitle[];
   displayNames: Record<string, string>;
   gate: 'owners' | 'everyone' | null;
+  seasonLinks?: Record<string, { as: SeasonLinkAs; setAt: number }>;
+  seriesLinks?: Record<string, { as: SeriesLinkAs; setAt: number }>;
+  seriesJoins?: Record<string, { as: SeriesJoinAs; setAt: number }>;
+  keepAsFiled?: Record<string, { fingerprint: string | null; setAt: number }>;
+}
+
+const ANILIST_KEY = /^anilist:[1-9][0-9]*$/;
+const LINK_KEY = /^anilist:[1-9][0-9]*>anilist:[1-9][0-9]*$/;
+const JOIN_KEY = /^anilist:[1-9][0-9]*~>anilist:[1-9][0-9]*$/;
+
+/** Removes a disc's "Keep as filed" mark and its copies' (the marks sharing a fingerprint). */
+function dropKeep(d: OwnerData, discId: string, fingerprint: string | null): void {
+  const keep = d.keepAsFiled;
+  if (!keep) return;
+  const own = keep[discId];
+  const fp = fingerprint ?? own?.fingerprint ?? null;
+  delete keep[discId];
+  if (fp !== null) for (const [id, e] of Object.entries(keep)) if (e.fingerprint === fp) delete keep[id];
+  if (Object.keys(keep).length === 0) delete d.keepAsFiled;
 }
 
 function fail(file: string, what: string): never {
@@ -56,6 +86,10 @@ export class OwnerStore {
       ownTitles: data.ownTitles,
       displayNames: new Map(Object.entries(data.displayNames)),
       gate: data.gate,
+      seasonLinks: new Map(Object.entries(data.seasonLinks ?? {}).map(([id, l]) => [id, l.as])),
+      seriesLinks: new Map(Object.entries(data.seriesLinks ?? {}).map(([id, l]) => [id, l.as])),
+      seriesJoins: new Map(Object.entries(data.seriesJoins ?? {}).map(([id, l]) => [id, l.as])),
+      keepAsFiled: new Set(Object.keys(data.keepAsFiled ?? {})),
     };
   }
 
@@ -82,6 +116,7 @@ export class OwnerStore {
   setChoice(discId: string, fingerprint: string | null, choice: OwnerChoice, origin: ChoiceOrigin = 'direct'): void {
     this.update((d) => {
       d.choices[discId] = { choice, fingerprint, setAt: Date.now(), propagated: false, origin };
+      dropKeep(d, discId, fingerprint); // a new choice ends "Keep as filed", for the disc and its copies
     });
   }
 
@@ -183,6 +218,71 @@ export class OwnerStore {
   }
 
   /**
+   * Forces the link from an AniList entry (`anilist:<n>`) to be a `part` of its prequel's season or a `season` of its own; null clears it.
+   * Throws when `entryId` is not an AniList entry id.
+   * @example ../examples/owner-store.ts#setSeasonLink
+   */
+  setSeasonLink(entryId: string, as: SeasonLinkAs | null): void {
+    if (!ANILIST_KEY.test(entryId)) throw new Error(`Not an AniList entry id: ${entryId}`);
+    this.update((d) => {
+      if (as === null) {
+        if (d.seasonLinks) delete d.seasonLinks[entryId];
+        if (d.seasonLinks && Object.keys(d.seasonLinks).length === 0) delete d.seasonLinks;
+      } else {
+        d.seasonLinks = { ...d.seasonLinks, [entryId]: { as, setAt: Date.now() } };
+      }
+    });
+  }
+
+  /**
+   * Forces the link from an AniList entry to its prequel (a `linkKey`, `anilist:<prequel>>anilist:<entry>`) to be a `spin-off` or the `same-show`; null clears it.
+   * Throws when `key` is not such a key.
+   * @example ../examples/owner-store.ts#setSeriesLink
+   */
+  setSeriesLink(key: string, as: SeriesLinkAs | null): void {
+    if (!LINK_KEY.test(key)) throw new Error(`Not a series link key: ${key}`);
+    this.update((d) => {
+      if (as === null) {
+        if (d.seriesLinks) delete d.seriesLinks[key];
+        if (d.seriesLinks && Object.keys(d.seriesLinks).length === 0) delete d.seriesLinks;
+      } else {
+        d.seriesLinks = { ...d.seriesLinks, [key]: { as, setAt: Date.now() } };
+      }
+    });
+  }
+
+  /**
+   * Forces how a join link (a `joinKey`, `anilist:<earlier>~>anilist:<later>`) reads: the `same-show` or `separate` shows; null clears it.
+   * Throws when `key` is not such a key.
+   * @internal
+   * @example ../examples/owner-store.ts#setSeriesJoin
+   */
+  setSeriesJoin(key: string, as: SeriesJoinAs | null): void {
+    if (!JOIN_KEY.test(key)) throw new Error(`Not a series join key: ${key}`);
+    this.update((d) => {
+      if (as === null) {
+        if (d.seriesJoins) delete d.seriesJoins[key];
+        if (d.seriesJoins && Object.keys(d.seriesJoins).length === 0) delete d.seriesJoins;
+      } else {
+        d.seriesJoins = { ...d.seriesJoins, [key]: { as, setAt: Date.now() } };
+      }
+    });
+  }
+
+  /**
+   * Marks a disc "Keep as filed", so no re-reading moves it, or clears the mark. The fingerprint lets the mark reach
+   * copies of the disc at the next `reattach`; clearing it clears the copies' too. A new choice for the disc also clears it.
+   * @internal
+   * @example ../examples/owner-store.ts#setKeepAsFiled
+   */
+  setKeepAsFiled(discId: string, keep: boolean, fingerprint: string | null): void {
+    this.update((d) => {
+      if (keep) d.keepAsFiled = { ...d.keepAsFiled, [discId]: { fingerprint, setAt: Date.now() } };
+      else dropKeep(d, discId, fingerprint);
+    });
+  }
+
+  /**
    * Applies choices to discs by content fingerprint (copies and moved discs are the same disc), after each scan:
    * - A present disc whose fingerprint is known or changed gets it stored.
    * - Every present disc with a non-null fingerprint and no choice of its own takes the choice stored under that
@@ -216,6 +316,20 @@ export class OwnerStore {
         else {
           entry.choice = from.choice;
           entry.setAt = from.setAt;
+        }
+      }
+      const keep = d.keepAsFiled;
+      if (keep) {
+        for (const disc of discs) {
+          const own = keep[disc.id];
+          if (own && disc.fingerprint !== null && own.fingerprint !== disc.fingerprint) own.fingerprint = disc.fingerprint;
+        }
+        const marks = new Map<string, number>();
+        for (const e of Object.values(keep)) if (e.fingerprint !== null && !(marks.get(e.fingerprint)! >= e.setAt)) marks.set(e.fingerprint, e.setAt);
+        for (const disc of discs) {
+          if (disc.fingerprint === null || keep[disc.id] !== undefined) continue;
+          const setAt = marks.get(disc.fingerprint);
+          if (setAt !== undefined) keep[disc.id] = { fingerprint: disc.fingerprint, setAt };
         }
       }
       for (const disc of discs) {
@@ -255,7 +369,7 @@ export class OwnerStore {
       fail(this.file, 'not valid JSON');
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail(this.file, 'not a JSON object');
-    const { choices, ownTitles, displayNames, gate } = parsed as Record<string, unknown>;
+    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks, seriesJoins, keepAsFiled } = parsed as Record<string, unknown>;
     const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
     if (!isObj(choices)) fail(this.file, '"choices" is not an object');
     if (!Array.isArray(ownTitles)) fail(this.file, '"ownTitles" is not an array');
@@ -282,6 +396,34 @@ export class OwnerStore {
       if (!isObj(o) || !str(o!.id) || !kinds.includes(o!.kind as string) || !str(o!.name) || !num(o!.seasons)) bad(`ownTitles[${i}]`);
     });
     for (const [id, v] of Object.entries(displayNames as Record<string, unknown>)) if (!str(v)) bad(`displayNames.${id}`);
+    if (seasonLinks !== undefined) {
+      if (!isObj(seasonLinks)) fail(this.file, '"seasonLinks" is not an object');
+      for (const [id, l] of Object.entries(seasonLinks as Record<string, unknown>)) {
+        const o = l as Record<string, unknown> | null;
+        if (!ANILIST_KEY.test(id) || !isObj(o) || (o!.as !== 'part' && o!.as !== 'season') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seasonLinks.${id}`);
+      }
+    }
+    if (seriesLinks !== undefined) {
+      if (!isObj(seriesLinks)) fail(this.file, '"seriesLinks" is not an object');
+      for (const [id, l] of Object.entries(seriesLinks as Record<string, unknown>)) {
+        const o = l as Record<string, unknown> | null;
+        if (!LINK_KEY.test(id) || !isObj(o) || (o!.as !== 'spin-off' && o!.as !== 'same-show') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seriesLinks.${id}`);
+      }
+    }
+    if (seriesJoins !== undefined) {
+      if (!isObj(seriesJoins)) fail(this.file, '"seriesJoins" is not an object');
+      for (const [id, l] of Object.entries(seriesJoins as Record<string, unknown>)) {
+        const o = l as Record<string, unknown> | null;
+        if (!JOIN_KEY.test(id) || !isObj(o) || (o!.as !== 'same-show' && o!.as !== 'separate') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seriesJoins.${id}`);
+      }
+    }
+    if (keepAsFiled !== undefined) {
+      if (!isObj(keepAsFiled)) fail(this.file, '"keepAsFiled" is not an object');
+      for (const [id, k] of Object.entries(keepAsFiled as Record<string, unknown>)) {
+        const o = k as Record<string, unknown> | null;
+        if (!isObj(o) || !(o!.fingerprint === null || str(o!.fingerprint)) || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`keepAsFiled.${id}`);
+      }
+    }
     return parsed as OwnerData;
   }
 }

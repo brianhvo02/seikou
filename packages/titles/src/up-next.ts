@@ -22,7 +22,7 @@ export const CONTINUE_LIMIT = 50;
 /** The disc ids a place's key stands for: every copy sharing the fingerprint of an `f.` key, the one id of a `d.` key. */
 export type DiscsOf = (discKey: string) => readonly string[];
 
-const NO_CATALOGUE = { titleId: null, titleName: null, poster: null, seasonId: null, seasonNumber: null, episode: null, kindOfTitle: null } as const;
+const NO_CATALOGUE = { titleId: null, titleName: null, poster: null, seasonId: null, seasonNumber: null, seasonPart: null, episode: null, kindOfTitle: null } as const;
 
 /** The name a title is shown by: the owner's display name, then English, romaji, native. */
 function nameOf(t: TitleSummary): string | null {
@@ -73,11 +73,11 @@ function nextEpisode(slot: EpisodeSlot): EpisodeSlot | null {
   return next?.episodes && next.episodes.length > 0 ? { detail: slot.detail, seasonIndex: slot.seasonIndex + 1, index: 0 } : null;
 }
 
-function catalogueFields(slot: EpisodeSlot): Pick<ContinueItem, 'titleId' | 'titleName' | 'poster' | 'seasonId' | 'seasonNumber' | 'episode' | 'kindOfTitle'> {
+function catalogueFields(slot: EpisodeSlot): Pick<ContinueItem, 'titleId' | 'titleName' | 'poster' | 'seasonId' | 'seasonNumber' | 'seasonPart' | 'episode' | 'kindOfTitle'> {
   const { title } = slot.detail;
   const season = slot.detail.seasons[slot.seasonIndex]!;
   return {
-    titleId: title.id, titleName: nameOf(title), poster: title.poster, seasonId: season.id, seasonNumber: season.number,
+    titleId: title.id, titleName: nameOf(title), poster: title.poster, seasonId: season.id, seasonNumber: season.seasonNumber, seasonPart: season.part,
     episode: episodeAt(slot).number, kindOfTitle: title.kind,
   };
 }
@@ -171,10 +171,10 @@ function indexEncodes(catalogue: EncodeCatalogue): Map<string, EncodeSlot> {
   return index;
 }
 
-function encodeFields(slot: EncodeSlot): Pick<ContinueItem, 'titleId' | 'titleName' | 'poster' | 'seasonId' | 'seasonNumber' | 'episode' | 'kindOfTitle'> {
+function encodeFields(slot: EncodeSlot): Pick<ContinueItem, 'titleId' | 'titleName' | 'poster' | 'seasonId' | 'seasonNumber' | 'seasonPart' | 'episode' | 'kindOfTitle'> {
   const { show, season, episode } = slot;
   return {
-    titleId: show.id, titleName: show.name, poster: show.poster, seasonId: titlePart(season.title), seasonNumber: season.number, episode: episode.episode,
+    titleId: show.id, titleName: show.name, poster: show.poster, seasonId: titlePart(season.title), seasonNumber: season.label?.season ?? season.number, seasonPart: season.label?.part ?? null, episode: episode.episode,
     kindOfTitle: show.seasons.every((s) => s.kind === 'film') ? 'movie' : 'series',
   };
 }

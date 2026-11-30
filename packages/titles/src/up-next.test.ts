@@ -10,12 +10,12 @@ const summary = (id: string, kind: TitleKind, display: string): TitleSummary => 
   id, kind, names: { english: null, romaji: null, native: null, synonyms: [], display }, poster: `art-${id}`, year: null, seasons: 1, discs: 1, addedAt: 0, own: false,
 });
 const ep = (number: number, discId: string, playlistId: string): EpisodeRef => ({ number, name: null, runtimeMin: 24, discId, playlistId });
-const slot = (discId: string, ...copies: string[]): DiscSlot => ({ number: 1, label: 'Disc 1', copies: [discId, ...copies].map((d) => ({ discId: d, root: 'r', folder: d, displayName: null })) });
-const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, discs, episodes, extras: [] });
+const slot = (discId: string, ...copies: string[]): DiscSlot => ({ number: 1, label: 'Disc 1', copies: [discId, ...copies].map((d) => ({ discId: d, root: 'r', folder: d, displayName: null })), rereadReason: null });
+const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId: id, discs, episodes, extras: [] });
 
 const star = summary('star', 'series', 'Starfall Wanderer');
 const starDetail: TitleDetail = {
-  title: star, banner: null, related: [], extras: [],
+  title: star, banner: null, related: [], extras: [], seriesId: star.id, splitFrom: null, joinedWith: null,
   seasons: [
     season('s1', 1, [slot('dA', 'dA2'), slot('dB')], [ep(1, 'dA', '00001'), ep(2, 'dA', '00002'), ep(3, 'dB', '00001')]),
     season('s2', 2, [slot('dC')], [ep(1, 'dC', '00001')]),
@@ -23,16 +23,16 @@ const starDetail: TitleDetail = {
 };
 const unknown = summary('unk', 'series', 'Moon Harbor');
 const unknownDetail: TitleDetail = {
-  title: unknown, banner: null, related: [], extras: [],
+  title: unknown, banner: null, related: [], extras: [], seriesId: unknown.id, splitFrom: null, joinedWith: null,
   seasons: [season('u1', 1, [slot('dU')], [ep(1, 'dU', '00001')]), season('u2', 2, [slot('dV')], null)],
 };
 const film = summary('film', 'movie', 'Lantern Road');
-const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras: [], seasons: [season('m', null, [slot('dM')], [ep(1, 'dM', '00001')])] };
+const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras: [], seriesId: film.id, splitFrom: null, joinedWith: null, seasons: [season('m', null, [slot('dM')], [ep(1, 'dM', '00001')])] };
 
 const catalogue: Catalogue = {
   titles: [star, unknown, film],
   detail: (id) => ({ star: starDetail, unk: unknownDetail, film: filmDetail })[id] ?? null,
-  unsorted: [], hidden: [], art: () => null, provisional: [],
+  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
 };
 
 const settings = { pgLanguage: null, textFiles: [], audioLanguage: null, psr1: 1, psr2: 2, psr3: 3, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
@@ -139,12 +139,12 @@ describe('encodes', () => {
   const show: EncodeShow = {
     id: '990001', name: 'Lantern Road', poster: 'art-lr',
     seasons: [
-      { title: { source: 'anilist', anilistId: 990001 }, anilistId: 990001, name: 'Season 1', kind: 'season', number: 1, episodes: [episode(990001, 1), episode(990001, 2)] },
-      { title: { source: 'anilist', anilistId: 990002 }, anilistId: 990002, name: 'Season 2', kind: 'season', number: 2, episodes: [episode(990002, 1)] },
-      { title: { source: 'anilist', anilistId: 990003 }, anilistId: 990003, name: 'Lantern Road: The Film', kind: 'film', number: null, episodes: [episode(990003, 1)] },
+      { title: { source: 'anilist', anilistId: 990001 }, anilistId: 990001, name: 'Season 1', kind: 'season', number: 1, label: null, episodes: [episode(990001, 1), episode(990001, 2)] },
+      { title: { source: 'anilist', anilistId: 990002 }, anilistId: 990002, name: 'Season 2', kind: 'season', number: 2, label: null, episodes: [episode(990002, 1)] },
+      { title: { source: 'anilist', anilistId: 990003 }, anilistId: 990003, name: 'Lantern Road: The Film', kind: 'film', number: null, label: null, episodes: [episode(990003, 1)] },
     ],
   };
-  const lone: EncodeShow = { id: '990009', name: 'Quiet Film', poster: null, seasons: [{ title: { source: 'anilist', anilistId: 990009 }, anilistId: 990009, name: 'Quiet Film', kind: 'film', number: null, episodes: [episode(990009, 1)] }] };
+  const lone: EncodeShow = { id: '990009', name: 'Quiet Film', poster: null, seasons: [{ title: { source: 'anilist', anilistId: 990009 }, anilistId: 990009, name: 'Quiet Film', kind: 'film', number: null, label: null, episodes: [episode(990009, 1)] }] };
   const encodes: EncodeCatalogue = { shows: [show, lone], show: (id) => [show, lone].find((s) => s.id === id) ?? null, art: new Map() };
   const at = (anilistId: number, n: number, over: Partial<PlaybackPlace> = {}): PlaybackPlace =>
     place(`${anilistId}-${n}`, 'mkv', { discKey: `e.${anilistId}.${n}`, ...over });
@@ -156,9 +156,19 @@ describe('encodes', () => {
     const items = continueWatchingEncodes([disc, enc], encodes);
     expect(items).toEqual([{
       kind: 'resume', encodeId: '990001-1', discKey: '', discId: '', playlistId: 'mkv', timeUs: 5_000_000, durationUs: 60_000_000,
-      titleId: '990001', titleName: 'Lantern Road', poster: 'art-lr', seasonId: '990001', seasonNumber: 1, episode: 1, kindOfTitle: 'series',
+      titleId: '990001', titleName: 'Lantern Road', poster: 'art-lr', seasonId: '990001', seasonNumber: 1, seasonPart: null, episode: 1, kindOfTitle: 'series',
       updatedAt: 1000, deviceName: 'Phone', settings: null,
     }]);
+  });
+
+  it('continue item carries season and part labels', () => {
+    const labelled: EncodeShow = { ...show, seasons: [{ ...show.seasons[1]!, number: 4, label: { season: 3, part: 2 } }] };
+    const cat2: EncodeCatalogue = { shows: [labelled], show: () => labelled, art: new Map() };
+    const [card] = continueWatchingEncodes([at(990002, 1)], cat2);
+    expect(card).toMatchObject({ seasonNumber: 3, seasonPart: 2 });
+    const parted: TitleDetail = { ...starDetail, seasons: [{ ...starDetail.seasons[0]!, seasonNumber: 3, part: 2 }] };
+    const cat: Catalogue = { ...catalogue, detail: (id) => (id === 'star' ? parted : null) };
+    expect(continueWatching([place('dA', '00001')], cat, discsOf, (id) => `d.${id}`)[0]).toMatchObject({ seasonNumber: 3, seasonPart: 2 });
   });
 
   it('up next after a finished encode episode is the next encode episode', () => {
@@ -186,15 +196,15 @@ describe('encodes', () => {
     const tv: EncodeShow = {
       id: 'tv990101', name: 'Brasswick Lane', poster: null,
       seasons: [
-        { title: { source: 'tmdb-tv', tmdbId: 990101, season: 1 }, anilistId: null, name: 'Season 1', kind: 'season', number: 1, episodes: [tvEp(1, 1)] },
-        { title: { source: 'tmdb-tv', tmdbId: 990101, season: 2 }, anilistId: null, name: 'Season 2', kind: 'season', number: 2, episodes: [tvEp(2, 1)] },
+        { title: { source: 'tmdb-tv', tmdbId: 990101, season: 1 }, anilistId: null, name: 'Season 1', kind: 'season', number: 1, label: null, episodes: [tvEp(1, 1)] },
+        { title: { source: 'tmdb-tv', tmdbId: 990101, season: 2 }, anilistId: null, name: 'Season 2', kind: 'season', number: 2, label: null, episodes: [tvEp(2, 1)] },
       ],
     };
     const cat: EncodeCatalogue = { shows: [tv], show: (id) => (id === tv.id ? tv : null), art: new Map() };
     const tvAt = (season: number, n: number, over: Partial<PlaybackPlace> = {}): PlaybackPlace =>
       place(`tv990101s${season}-${n}`, 'mkv', { discKey: `e.tv990101s${season}.${n}`, ...over });
     expect(continueWatchingEncodes([tvAt(1, 1)], cat)).toEqual([expect.objectContaining({
-      kind: 'resume', encodeId: 'tv990101s1-1', titleId: 'tv990101', titleName: 'Brasswick Lane', seasonId: 'tv990101s1', seasonNumber: 1, kindOfTitle: 'series',
+      kind: 'resume', encodeId: 'tv990101s1-1', titleId: 'tv990101', titleName: 'Brasswick Lane', seasonId: 'tv990101s1', seasonNumber: 1, seasonPart: null, kindOfTitle: 'series',
     })]);
     expect(continueWatchingEncodes([tvAt(1, 1, { finished: true })], cat)[0]).toMatchObject({ kind: 'up-next', encodeId: 'tv990101s2-1', seasonId: 'tv990101s2' });
   });
