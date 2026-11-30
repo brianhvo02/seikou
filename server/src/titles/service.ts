@@ -404,7 +404,7 @@ export class TitleService {
   async anilistPlace(anilistId: number, signal?: AbortSignal): Promise<AnilistPlace | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
     if (walked === 'not-found') return 'not-found';
-    const { start, series, entries } = walked;
+    const { start, series, entries, filed } = walked;
     if (series === null) return { titleId: start.id, season: null, name: entryName(start) ?? start.names.native ?? start.id, label: null, displayTitleId: null };
     // the catalogue's numbering: the chain's count, else the matcher's season, so the season a choice names is the one the catalogue shows
     const matcherSeason = this.matcherSeasons();
@@ -415,7 +415,7 @@ export class TitleService {
     // (a fork in the chain) would take the disc
     if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
     // the label and title the library shows: within the display title holding the entry, split as the entries walked say
-    const part = partHolding(this.walkedParts(series, entries), start.id);
+    const part = partHolding(this.walkedParts(series, entries, filed), start.id);
     const label = this.seasonLabelsOf(part.series).get(start.id) ?? { season, part: null };
     return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label, displayTitleId: part.id };
   }
@@ -431,9 +431,9 @@ export class TitleService {
   async anilistSeasons(anilistId: number, signal?: AbortSignal): Promise<AnilistSeasons | 'not-found' | 'no-season'> {
     const walked = await this.chainSeries(anilistId, signal);
     if (walked === 'not-found') return 'not-found';
-    const { series, entries } = walked;
+    const { series, entries, filed } = walked;
     if (series === null || !completeChain(series)) return 'no-season';
-    const parts = this.walkedParts(series, entries);
+    const parts = this.walkedParts(series, entries, filed);
     const labels = new Map(parts.map((p) => [p.id, this.seasonLabelsOf(p.series)]));
     const seasons = series.members
       .map((m) => ({ m, place: series.number.get(m.id)! }))
@@ -509,7 +509,7 @@ export class TitleService {
    * (`keepUsed`), so a choice made from the answer files the disc there at once. `series` is null for an entry that
    * isn't TV. A source that is down throws `SourceUnavailable`.
    */
-  private async chainSeries(anilistId: number, signal?: AbortSignal): Promise<{ start: Entry; series: Series | null; entries: ReadonlyMap<string, Entry> } | 'not-found'> {
+  private async chainSeries(anilistId: number, signal?: AbortSignal): Promise<{ start: Entry; series: Series | null; entries: ReadonlyMap<string, Entry>; filed: ReadonlyMap<string, Entry> } | 'not-found'> {
     const src = this.opts.anilist;
     const now = this.now();
     const fetched = new Map<string, Entry>();
@@ -524,7 +524,7 @@ export class TitleService {
     if (!start) return 'not-found';
     if (!isAnilistTv(start)) {
       this.keepUsed([start], fetched, now);
-      return { start, series: null, entries: new Map([[start.id, start]]) };
+      return { start, series: null, entries: new Map([[start.id, start]]), filed: new Map([[start.id, start]]) };
     }
     const chain = new Map<string, Entry>();
     const queue = [start.id];
@@ -539,20 +539,27 @@ export class TitleService {
       }
     }
     this.keepUsed([...chain.values()], fetched, now);
-    const entries = this.filedEntries();
-    for (const [id, en] of chain) if (!entries.has(id)) entries.set(id, en);
-    return { start, series: anilistSeries(entries).get(start.id)!, entries };
+    // every entry held, as the build decides its split over them; the disc catalogue names its display titles over the
+    // filed ones alone, so the walk keeps those apart
+    const entries = this.heldAnilistEntries();
+    const filed = this.filedEntries();
+    for (const [id, en] of chain) {
+      if (!entries.has(id)) entries.set(id, en);
+      if (!filed.has(id)) filed.set(id, en);
+    }
+    return { start, series: anilistSeries(entries).get(start.id)!, entries, filed };
   }
 
   /**
    * A walked chain's display titles: its links split where the last build split them (`splitLinksNow`), so the answer
    * agrees with the library, and where the signals over the entries walked (with the filed ones) and the owner's
    * settings split them, for links the build had no entries for. A link whose signal needs an entry that wasn't walked
-   * is unknown there, so the walk alone keeps it joined.
+   * is unknown there, so the walk alone keeps it joined. `entries` (everything held, with the walk) decide the split;
+   * `filed` (the filed entries, with the walk) name the display titles, as the disc catalogue does.
    */
-  private walkedParts(series: Series, entries: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
+  private walkedParts(series: Series, entries: ReadonlyMap<string, Entry>, filed: ReadonlyMap<string, Entry>): readonly DisplayTitle[] {
     const walked = splitLinks(linkSignals(series, entries, this.opts.tmdbSeasons()), this.opts.owner.snapshot().seriesLinks);
-    return displayTitles(series, new Set([...this.split, ...walked]), entries);
+    return displayTitles(series, new Set([...this.split, ...walked]), filed);
   }
 
   /** A display title's name: the catalogue's (with the owner's display name) when it lists it, else its first member's. */

@@ -523,8 +523,9 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
   if (method !== 'PUT') return null;
   const body = await readJson(req);
   const parsed = isObject(body) && hasKeys(body, ['choice'], ['applyToGroup']) ? parseChoice(body.choice) : null;
-  // a spin-off's display id is stored as its raw series, so a stored choice keeps its meaning whatever is split later
-  const choice = parsed !== null && (parsed.kind === 'title' || parsed.kind === 'extras') ? { ...parsed, titleId: titles.service.rawTitleId(parsed.titleId) } : parsed;
+  // a spin-off's display id is stored as its raw series when the choice names a season, so it keeps its meaning whatever
+  // is split later; with no season the title id itself says which part holds the disc, so it is kept as sent
+  const choice = parsed !== null && (parsed.kind === 'title' || parsed.kind === 'extras') && parsed.season !== null ? { ...parsed, titleId: titles.service.rawTitleId(parsed.titleId) } : parsed;
   const applyToGroup = isObject(body) ? (body.applyToGroup ?? false) : false;
   if (choice === null || typeof applyToGroup !== 'boolean') throw new HttpError(400, 'bad choice');
   // the other discs are numbered from this one's number, so it needs one

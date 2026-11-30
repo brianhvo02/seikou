@@ -13,7 +13,7 @@ import { downloadRootNames, evidenceKey, fixtureSources, loadDiscDbOrNone, relea
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
-import type { AnilistSeasons } from '@seikou/nas/nas-api';
+import type { AnilistPlace, AnilistSeasons } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
 import { anilistSeries } from '@seikou/titles/catalogue';
@@ -1319,14 +1319,25 @@ describe('TitleService spin-offs', () => {
       entry('anilist:900', { english: 'Moss Garden' }, { relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] }),
       entry('anilist:901', { english: 'Paper Lantern' }, { relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] }),
     ];
-    const s = service({ evidence: () => [A], anilist: fake({}, [...MOSS, FILM]), owner: new OwnerStore(dir), tmdbSeasons: () => MAPPING });
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A], anilist: fake({}, [...MOSS, FILM]), owner, tmdbSeasons: () => MAPPING });
     expect(await s.anilistPlace(901)).toMatchObject({ titleId: 'anilist:900', season: 2, displayTitleId: 'anilist:900' });
     s.entriesFor([910]);
     await s.encodeEntriesIdle();
     expect([...s.splitLinksNow()]).toContain('anilist:900>anilist:901');
-    // split as the build decided; the walk has no dates, so the part holding the raw root keeps its id
-    expect(await s.anilistPlace(901)).toMatchObject({ titleId: 'anilist:900', season: 2, label: { season: 1, part: null }, displayTitleId: 'anilist:901~split' });
-    expect(await s.anilistPlace(900)).toMatchObject({ titleId: 'anilist:900', season: 1, label: { season: 1, part: null }, displayTitleId: 'anilist:900' });
+    // split as the build decided, over every entry held (the film's dates included); the id is one the library uses
+    const p901 = (await s.anilistPlace(901)) as AnilistPlace;
+    const p900 = (await s.anilistPlace(900)) as AnilistPlace;
+    // the library names its parts over the filed entries, which carry no dates: the root keeps the series' id
+    expect([p901.displayTitleId, p900.displayTitleId]).toEqual(['anilist:901~split', 'anilist:900']);
+    // and each names a title the catalogue builds once a disc is filed in it
+    for (const [place, id] of [[p901, 'anilist:901~split'], [p900, 'anilist:900']] as const) {
+      owner.setChoice(A.discId, null, { kind: 'title', titleId: place.titleId, season: place.season!, disc: null });
+      s.rebuild();
+      expect(s.catalogue().titles.map((t) => t.id), id).toContain(id);
+    }
+    expect(p901).toMatchObject({ titleId: 'anilist:900', season: 2, label: { season: 1, part: null } });
+    expect(p900).toMatchObject({ titleId: 'anilist:900', season: 1, label: { season: 1, part: null } });
     expect(((await s.anilistSeasons(900)) as AnilistSeasons).seasons.map((x) => [x.place, x.label, x.titleName])).toEqual([
       [1, { season: 1, part: null }, 'Moss Garden'], [2, { season: 1, part: null }, 'Paper Lantern'],
     ]);

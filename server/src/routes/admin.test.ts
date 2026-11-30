@@ -688,11 +688,28 @@ describe('admin series links', () => {
     const put = (choice: unknown) => call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice });
     expect((await put({ kind: 'title', titleId: 'anilist:600~split', season: 4, disc: null })).status).toBe(204);
     expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'title', titleId: 'anilist:500', season: 4 });
+    // with no season the id itself says which part holds the disc, so it is kept as sent
     expect((await put({ kind: 'extras', titleId: 'anilist:600~split', season: null })).status).toBe(204);
-    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'extras', titleId: 'anilist:500' });
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'extras', titleId: 'anilist:600~split' });
     // other ids are stored as they are
     expect((await put({ kind: 'title', titleId: 'anilist:601', season: 4, disc: null })).status).toBe(204);
     expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ titleId: 'anilist:601' });
+  });
+
+  it('extras of a spin-off stay in the spin-off, and resolve to the kept title once the split is undone', async () => {
+    const t = await ownerToken();
+    const put = (choice: unknown) => call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice });
+    expect((await put({ kind: 'extras', titleId: 'anilist:600~split', season: null })).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'extras', titleId: 'anilist:600~split', season: null });
+    const extrasOf = (id: string): string[] => service.catalogue().detail(id)?.extras.flatMap((e) => e.copies.map((c) => c.discId)) ?? [];
+    expect(extrasOf('anilist:600~split')).toContain(DISC.discId);
+    expect(service.catalogue().detail('anilist:500')).toBeNull();
+    expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
+    // undone, the stored ~split choice still files the disc, in the title that kept the id
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
+    expect(service.catalogue().detail('anilist:600~split')).toBeNull();
+    expect(extrasOf('anilist:500')).toContain(DISC.discId);
+    expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
   });
 
   it('PUT rejects a bad key with 400', async () => {
