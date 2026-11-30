@@ -466,13 +466,22 @@ export class TitleService {
     if (!src) return [];
     const found = await src.search(query, { urgent: true, signal });
     return found.map((en) => {
+      // a library title with the hit's id stands in for it only when it shows that entry: after a spin-off split the
+      // series' id belongs to whichever part aired first, which may be another show
       const known = listed.get(en.id);
-      if (known) return known;
+      if (known && this.titleShowsEntry(known.id, en.id)) return known;
       return {
         id: en.id, kind: en.kind, names: { ...en.names, display: null }, poster: en.poster === null ? null : this.registerArt(en.poster),
         year: en.year, seasons: en.seasons.length, discs: 0, addedAt: 0, own: false,
       };
     });
+  }
+
+  /** Whether library title `titleId` shows AniList entry `entryId`: a title with no seasons (a film), or one with a season of that member. */
+  private titleShowsEntry(titleId: string, entryId: string): boolean {
+    const detail = this.built.detail(titleId);
+    if (!detail || detail.seasons.length === 0) return true;
+    return detail.seasons.some((s) => s.id.startsWith(`${entryId}#`));
   }
 
   /**

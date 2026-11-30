@@ -1391,6 +1391,32 @@ describe('TitleService spin-offs', () => {
     expect(encodes(s, [700, 800]).shows.map((x) => [x.id, x.name])).toEqual([['700~split', 'Glass Harbor'], ['700', 'Lantern Academy']]);
   });
 
+  it('a lookup hit is the library title only when that title shows the entry', async () => {
+    // Lantern Academy aired before Glass Harbor, so its title keeps the series' id (Glass Harbor's); a search for Glass
+    // Harbor must not come back as Lantern Academy's title
+    const owner = new OwnerStore(dir);
+    const src = fake({ 'Glass Harbor': [ENCODED[0]!], 'Lantern Academy': [ENCODED[1]!] }, [...SPIN, ...ENCODED]);
+    const s = service({ evidence: () => [A, B], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(800)).toMatchObject({ titleId: 'anilist:700', season: 2, displayTitleId: 'anilist:700' });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:700', season: 2, disc: null });
+    owner.setChoice(B.discId, null, { kind: 'title', titleId: 'anilist:700', season: 1, disc: null });
+    s.rebuild();
+    expect(s.catalogue().titles.map((t) => [t.id, t.names.english]).sort()).toEqual([['anilist:700', 'Lantern Academy'], ['anilist:700~split', 'Glass Harbor']]);
+    const glass = await s.lookup('Glass Harbor', 'anilist');
+    expect(glass.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:700', 'Glass Harbor', 0]]);
+    const lantern = await s.lookup('Lantern Academy', 'anilist');
+    expect(lantern.map((t) => [t.id, t.names.english])).toEqual([['anilist:800', 'Lantern Academy']]);
+  });
+
+  it('a lookup hit that is a library title of its own still answers that title', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A], anilist: fake({ 'Kiln Road': [SPIN[0]!] }, [...SPIN, ...ENCODED]), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(500);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:500', season: 1, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Kiln Road', 'anilist')).map((t) => [t.id, t.discs])).toEqual([['anilist:500', 1]]);
+  });
+
   it('anilist-place and anilist-seasons split as the library does', async () => {
     // Moss Garden and Paper Lantern carry no dates of their own; only the encoded film Paper Lantern Recital names
     // their start dates (Paper Lantern aired first), so a walk of their chain alone can't tell the split
