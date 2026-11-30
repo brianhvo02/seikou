@@ -20,6 +20,7 @@ import { OwnerStore } from '@seikou/titles/owner-store';
 import { TitleService } from '../titles/service';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
+import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 
 // Every title and path here is made up (ruling R4).
 
@@ -58,6 +59,18 @@ const ORPHAN = entry('anilist:990305', { english: 'Gull Return' }, { relations: 
 const FORK = entry('anilist:990310', { english: 'Fork Road' }, { relations: [rel('SEQUEL', 'anilist:990311', 'TV', 20230101), rel('SEQUEL', 'anilist:990312', 'TV', 20230701)] });
 const FORK_A = entry('anilist:990311', { english: 'Fork Road East' }, { year: 2023, relations: [rel('PREQUEL', 'anilist:990310', 'TV', 20220101)] });
 const FORK_B = entry('anilist:990312', { english: 'Fork Road West' }, { year: 2023, relations: [rel('PREQUEL', 'anilist:990310', 'TV', 20220101)] });
+// Kiln Road: four TV entries in one chain, none on any disc; the mapping puts the last two on one TMDB season
+const KILN = [
+  entry('anilist:990320', { english: 'Kiln Road' }, { relations: [rel('SEQUEL', 'anilist:990321', 'TV', 20210101)] }),
+  entry('anilist:990321', { english: 'Kiln Road Season 2' }, { relations: [rel('PREQUEL', 'anilist:990320', 'TV', 20200101), rel('SEQUEL', 'anilist:990322', 'TV', 20220101)] }),
+  entry('anilist:990322', { english: 'Kiln Road Season 3' }, { relations: [rel('PREQUEL', 'anilist:990321', 'TV', 20210101), rel('SEQUEL', 'anilist:990323', 'TV', 20230101)] }),
+  entry('anilist:990323', { english: 'Kiln Road Season 3 Part 2' }, { relations: [rel('PREQUEL', 'anilist:990322', 'TV', 20220101)] }),
+];
+const KILN_ROWS: Record<string, TmdbSeason> = {
+  'anilist:990320': { tv: 9903, season: 1 }, 'anilist:990321': { tv: 9903, season: 2 },
+  'anilist:990322': { tv: 9903, season: 3 }, 'anilist:990323': { tv: 9903, season: 3 },
+};
+const KILN_MAPPING: TmdbSeasonIndex = { get: (id) => KILN_ROWS[id] ?? null };
 
 type SearchOpts = Parameters<MetadataSource['search']>[1];
 
@@ -121,13 +134,13 @@ async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: num
   evidence = [A, ...BOX, COPY, ...(opts.more ?? [])];
   vi.spyOn(library, 'evidence').mockImplementation(() => evidence);
   owner = new OwnerStore(data);
-  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B] });
+  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B], 'Kiln Road': KILN });
   artFetch = vi.fn(async () => new Response(Buffer.from('PNGDATA'), { headers: { 'Content-Type': 'image/png' } }));
   service = new TitleService({
     library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
     folderCover: opts.folderCover ?? (async () => null), locateRelease: (_id, group) => join(tmp, 'mnt', group),
     art: new ArtCache(join(data, 'art'), artFetch as unknown as typeof fetch), titleLibrary: opts.gate ?? 'owners',
-    now: () => clock, setTimer: () => () => {},
+    now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => KILN_MAPPING,
   });
   await service.runNow();
   const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner }, relay, lookupTimeoutMs: opts.lookupTimeoutMs, nasId: opts.nasId, issueTicket: opts.issueTicket }));
@@ -281,6 +294,7 @@ describe('owner title routes', () => {
       ['GET', '/api/admin/hidden'],
       ['GET', '/api/admin/lookup?q=x&source=own'],
       ['GET', '/api/admin/anilist-place/990302'],
+      ['GET', '/api/admin/anilist-seasons/990302'],
       ['PUT', `/api/admin/discs/${encodeURIComponent(A.discId)}/choice`, { choice: { kind: 'hidden' } }],
       ['DELETE', `/api/admin/discs/${encodeURIComponent(A.discId)}/choice`],
       ['PUT', `/api/admin/names/${encodeURIComponent(A.discId)}`, { name: 'x' }],
@@ -762,8 +776,8 @@ describe('GET admin/anilist-place', () => {
     expect(service.catalogue().titles.some((x) => x.id === 'anilist:990301')).toBe(false);
     const res = await place(t, 990302);
     expect(res.status).toBe(200);
-    const answer = (await res.json()) as { titleId: string; season: number | null; name: string };
-    expect(answer).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second' });
+    const answer = (await res.json()) as { titleId: string; season: number | null; name: string; label: unknown };
+    expect(answer).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
     // both entries of the chain were fetched, urgent, ahead of matching
     expect(new Set(anilist.entries)).toEqual(new Set(['anilist:990302', 'anilist:990301']));
     await file(t, A, answer);
@@ -782,7 +796,7 @@ describe('GET admin/anilist-place', () => {
     service.entriesFor([990302]);
     await service.encodeEntriesIdle();
     anilist.entries.length = 0;
-    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second' });
+    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
     expect(anilist.entries).toEqual([]);
     // a run started now would wait on AniList: the disc must be filed without one
     let release!: () => void;
@@ -798,9 +812,9 @@ describe('GET admin/anilist-place', () => {
   it("answers a first season as its series' season 1, and asks AniList nothing for entries it holds", async () => {
     await start();
     const t = await token(true);
-    expect(await (await place(t, 990301)).json()).toEqual({ titleId: 'anilist:990301', season: 1, name: 'Tide Bell' });
+    expect(await (await place(t, 990301)).json()).toEqual({ titleId: 'anilist:990301', season: 1, name: 'Tide Bell', label: { season: 1, part: null } });
     anilist.entries.length = 0;
-    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second' });
+    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
     expect(anilist.entries).toEqual([]);
   });
 
@@ -808,11 +822,11 @@ describe('GET admin/anilist-place', () => {
     await start();
     const t = await token(true);
     const film = (await (await place(t, 990303)).json()) as { titleId: string; season: number | null };
-    expect(film).toEqual({ titleId: 'anilist:990303', season: null, name: 'Shiokane Gekijouban' });
+    expect(film).toEqual({ titleId: 'anilist:990303', season: null, name: 'Shiokane Gekijouban', label: null });
     await file(t, A, film);
     expect((await detail(t, 'anilist:990303')).seasons.flatMap((s) => s.discs.flatMap((d) => d.copies.map((c) => c.discId)))).toEqual([A.discId]);
     const lone = (await (await place(t, 990304)).json()) as { titleId: string; season: number | null };
-    expect(lone).toEqual({ titleId: 'anilist:990304', season: 1, name: 'Lone Gull' });
+    expect(lone).toEqual({ titleId: 'anilist:990304', season: 1, name: 'Lone Gull', label: { season: 1, part: null } });
     await file(t, BOX[1]!, lone);
     const shown = await detail(t, 'anilist:990304');
     expect(shown.seasons.map((s) => [s.id, s.number])).toEqual([['anilist:990304#season', 1]]);
@@ -833,7 +847,7 @@ describe('GET admin/anilist-place', () => {
     const fork = await place(t, 990311);
     expect(fork.status).toBe(409);
     expect(await fork.json()).toEqual({ error: 'no-season' });
-    expect(await (await place(t, 990310)).json()).toEqual({ titleId: 'anilist:990310', season: 1, name: 'Fork Road' });
+    expect(await (await place(t, 990310)).json()).toEqual({ titleId: 'anilist:990310', season: 1, name: 'Fork Road', label: { season: 1, part: null } });
   });
 
   it('answers 503 source-unreachable when AniList is down or slow, and shares the lookup limits', async () => {
@@ -871,5 +885,66 @@ describe('GET admin/anilist-place', () => {
     anilist.hold = null;
     expect((await busy).status).toBe(200);
     expect((await place(t, 990302)).status).toBe(200);
+  });
+  it('anilist-place adds the label, keeping season as the place in the chain', async () => {
+    await start();
+    const t = await token(true);
+    const res = await place(t, 990323);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ titleId: 'anilist:990320', season: 4, name: 'Kiln Road Season 3 Part 2', label: { season: 3, part: 2 } });
+  });
+});
+
+describe('GET admin/anilist-seasons', () => {
+  const seasons = async (t: string, id: string | number): Promise<Response> => get(`/api/admin/anilist-seasons/${id}`, t);
+
+  it('anilist-seasons lists the chain with unfiled entries', async () => {
+    await start();
+    const t = await token(true);
+    expect(service.catalogue().titles.some((x) => x.id === 'anilist:990320')).toBe(false);
+    const res = await seasons(t, 990322);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      titleId: 'anilist:990320',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320' },
+        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321' },
+        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322' },
+        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323' },
+      ],
+    });
+    // a choice saved from it files the disc at once, under the place
+    const filed = await send('PUT', `/api/admin/discs/${encodeURIComponent(A.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:990320', season: 4, disc: null } });
+    expect(filed.status).toBe(204);
+    const shown = (await (await get('/api/titles/anilist%3A990320', t)).json()) as TitleDetail;
+    expect(shown.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part])).toEqual([['anilist:990323#season', 4, 3, 2]]);
+  });
+
+  it('anilist-seasons answers no-season for a fork', async () => {
+    await start();
+    const t = await token(true);
+    for (const id of [990310, 990311, 990305, 990303]) {
+      const res = await seasons(t, id);
+      expect(res.status, String(id)).toBe(409);
+      expect(await res.json()).toEqual({ error: 'no-season' });
+    }
+    const unknown = await seasons(t, 990399);
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'not-found' });
+    for (const bad of ['abc', '0', 'anilist%3A990301']) expect((await seasons(t, bad)).status, bad).toBe(400);
+  });
+
+  it('shares the lookup limits and answers 503 source-unreachable when AniList is down', async () => {
+    await start();
+    const t = await token(true);
+    anilist.down = true;
+    const down = await seasons(t, 990321);
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: 'source-unreachable' });
+    anilist.down = false;
+    for (let i = 0; i < 19; i++) expect((await get('/api/admin/lookup?q=Ember&source=anilist', t)).status, `lookup ${i}`).toBe(200);
+    const over = await seasons(t, 990321);
+    expect(over.status).toBe(429);
+    expect(await over.json()).toEqual({ error: 'too-many-lookups' });
   });
 });

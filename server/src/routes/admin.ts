@@ -170,8 +170,9 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  * - `GET codes`, `POST codes {personId | newPerson: {name, owner}, invite?}` (answers the code, link and whether the
  *   rendezvous registered it), `DELETE codes/<id>`.
  * - `GET drives`, `POST drives/<name>/forget` (404 `unknown-drive`, 409 `drive-present` or `scanning`), `POST rescan` (202).
- * - With the title library: `GET lookup`, `GET anilist-place/<id>`, the disc choices, own titles, names, music, the
- *   Unsorted and Hidden lists, `PUT settings/title-library` and `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
+ * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
+ *   titles, names, music, season links, the Unsorted and Hidden lists, `PUT settings/title-library` and
+ *   `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
  * - `GET` and `PUT relay` with the relay, `GET encoding` with the quality levels.
  */
 export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
@@ -207,6 +208,7 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
     if (opts.titles) {
       if (route === 'GET lookup') return lookupRoute(url, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       if (route === 'GET anilist-place/:id') return anilistPlaceRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
+      if (route === 'GET anilist-seasons/:id') return anilistSeasonsRoute(id!, device.id, opts.titles, lookups, opts.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS);
       const answer = await titleAdminRoute(route, id === undefined ? undefined : decode(id), req, url, opts.library, opts.titles);
       if (answer) return answer;
     }
@@ -398,13 +400,35 @@ async function limitedLookup(device: string, limiter: LookupLimiter, timeoutMs: 
  * its series shares.
  */
 async function anilistPlaceRoute(rawId: string, device: string, titles: TitleLibrary, limiter: LookupLimiter, timeoutMs: number): Promise<Response> {
-  const n = /^[1-9]\d{0,9}$/.test(rawId) ? Number(rawId) : NaN;
-  if (!Number.isSafeInteger(n) || n > 2 ** 31 - 1) throw new HttpError(400, 'bad id');
+  const n = anilistNumber(rawId);
   return limitedLookup(device, limiter, timeoutMs, async (signal) => {
     const place = await titles.service.anilistPlace(n, signal);
     if (place === 'not-found') return json(404, { error: 'not-found' });
     if (place === 'no-season') return json(409, { error: 'no-season' });
     return json(200, place);
+  });
+}
+
+/** An AniList id as a route gives it: 1 to 2^31 - 1 in plain digits, else 400 `bad id`. */
+function anilistNumber(rawId: string): number {
+  const n = /^[1-9]\d{0,9}$/.test(rawId) ? Number(rawId) : NaN;
+  if (!Number.isSafeInteger(n) || n > 2 ** 31 - 1) throw new HttpError(400, 'bad id');
+  return n;
+}
+
+/**
+ * `GET admin/anilist-seasons/<anilistId>`: every member of that AniList entry's chain with the season and part the
+ * library shows for it, even when the NAS holds no disc of it (`TitleService.anilistSeasons`), under the lookups'
+ * limits, which it shares with `anilist-place`. 404 `not-found` for an entry AniList doesn't know, 409 `no-season` for
+ * an entry that isn't TV or a chain that can't be numbered whole (a fork, a missing prequel).
+ */
+async function anilistSeasonsRoute(rawId: string, device: string, titles: TitleLibrary, limiter: LookupLimiter, timeoutMs: number): Promise<Response> {
+  const n = anilistNumber(rawId);
+  return limitedLookup(device, limiter, timeoutMs, async (signal) => {
+    const seasons = await titles.service.anilistSeasons(n, signal);
+    if (seasons === 'not-found') return json(404, { error: 'not-found' });
+    if (seasons === 'no-season') return json(409, { error: 'no-season' });
+    return json(200, seasons);
   });
 }
 
@@ -661,6 +685,19 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
     }
     case 'GET metadata/:id':
       return id === 'status' ? json(200, service.status()) : null;
+    case 'GET season-links':
+      return json(200, service.seasonLinks());
+    case 'PUT season-links/:id': {
+      // the later entry of the link, by its AniList id
+      if (!id!.startsWith('anilist:')) throw new HttpError(400, 'bad id');
+      anilistNumber(id!.slice('anilist:'.length));
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'part' && as !== 'season' && as !== null) throw new HttpError(400, 'bad link');
+      owner.setSeasonLink(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
     default:
       return null;
   }

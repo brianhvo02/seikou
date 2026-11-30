@@ -13,6 +13,7 @@ import { downloadRootNames, evidenceKey, fixtureSources, loadDiscDbOrNone, relea
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
+import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 
 // Every title and path here is made up (ruling R4).
 
@@ -101,8 +102,10 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 function service(opts: {
   evidence: () => readonly DiscEvidence[]; anilist: MetadataSource; tmdb?: MetadataSource | null; owner?: OwnerStore; downloadRoots?: string[];
   musicbrainz?: MusicSource | null; discogs?: MusicSource | null; folderCover?: (dir: string) => Promise<FolderCover | null>; locateRelease?: (discId: string, group: string) => string | null;
+  tmdbSeasons?: () => TmdbSeasonIndex | null;
 }): TitleService {
   return new TitleService({
+    tmdbSeasons: opts.tmdbSeasons ?? (() => null),
     musicbrainz: opts.musicbrainz ?? null,
     discogs: opts.discogs ?? null,
     folderCover: opts.folderCover ?? (async () => null),
@@ -812,7 +815,7 @@ describe('TitleService', () => {
     const owner = new OwnerStore(dir);
     const s = new TitleService({
       library: { evidence: () => [] }, owner, dataDir: dir, anilist: fake({}), tmdb: null, discdb: { lookup: () => null },
-      musicbrainz: null, discogs: null, folderCover: async () => null, locateRelease: () => null,
+      musicbrainz: null, discogs: null, folderCover: async () => null, locateRelease: () => null, tmdbSeasons: () => null,
       art: new ArtCache(join(dir, 'art'), vi.fn()), titleLibrary: 'everyone', setTimer: () => () => {},
     });
     expect(s.gate()).toBe('everyone');
@@ -1157,5 +1160,55 @@ describe('releaseFolderOf', () => {
     expect(releaseFolderOf('/mnt/a/Music/Rel/Disc 1', ['Music', 'Rel', 'Disc 1'], 'Music/Rel')).toBe('/mnt/a/Music/Rel');
     expect(releaseFolderOf('/mnt/a/Music/Rel.iso', ['Music', 'Rel.iso'], 'Music/Rel.iso')).toBe('/mnt/a/Music/Rel.iso');
     expect(releaseFolderOf('/mnt/a/Music/Rel/BD', ['Music', 'Rel', 'BD'], 'Music/Other')).toBeNull();
+  });
+});
+
+describe('TitleService season parts', () => {
+  const rel = (type: string, id: string, startDate: number) => ({ type, id, format: 'TV', startDate });
+  // Kiln Road: four TV entries in one chain, the last two one TMDB season split in two parts
+  const KILN = [
+    entry('anilist:990320', { english: 'Kiln Road' }, { relations: [rel('SEQUEL', 'anilist:990321', 20210101)] }),
+    entry('anilist:990321', { english: 'Kiln Road Season 2' }, { relations: [rel('PREQUEL', 'anilist:990320', 20200101), rel('SEQUEL', 'anilist:990322', 20220101)] }),
+    entry('anilist:990322', { english: 'Kiln Road Season 3' }, { relations: [rel('PREQUEL', 'anilist:990321', 20210101), rel('SEQUEL', 'anilist:990323', 20230101)] }),
+    entry('anilist:990323', { english: 'Kiln Road Season 3 Part 2' }, { relations: [rel('PREQUEL', 'anilist:990322', 20220101)] }),
+  ];
+  const rows: Record<string, TmdbSeason> = {
+    'anilist:990320': { tv: 9903, season: 1 }, 'anilist:990321': { tv: 9903, season: 2 },
+    'anilist:990322': { tv: 9903, season: 3 }, 'anilist:990323': { tv: 9903, season: 3 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => rows[id] ?? null };
+
+  it('builds the catalogue with the mapping tmdbSeasons gives at each build', async () => {
+    const owner = new OwnerStore(dir);
+    let mapping: TmdbSeasonIndex | null = null;
+    const s = service({ evidence: () => [A], anilist: fake({}, KILN), owner, tmdbSeasons: () => mapping });
+    expect(await s.anilistPlace(990323)).toMatchObject({ titleId: 'anilist:990320', season: 4 });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:990320', season: 4, disc: null });
+    s.rebuild();
+    const shown = () => s.catalogue().detail('anilist:990320')!.seasons.map((x) => [x.number, x.seasonNumber, x.part]);
+    expect(shown()).toEqual([[4, 4, null]]);
+    mapping = MAPPING;
+    s.rebuild();
+    expect(shown()).toEqual([[4, 3, 2]]);
+  });
+
+  it('lists every season of the chain with its label, and no-season for a fork', async () => {
+    const fork = [
+      entry('anilist:990330', { english: 'Split Pass' }, { relations: [rel('SEQUEL', 'anilist:990331', 20210101), rel('SEQUEL', 'anilist:990332', 20210601)] }),
+      entry('anilist:990331', { english: 'Split Pass East' }, { relations: [rel('PREQUEL', 'anilist:990330', 20200101)] }),
+      entry('anilist:990332', { english: 'Split Pass West' }, { relations: [rel('PREQUEL', 'anilist:990330', 20200101)] }),
+    ];
+    const s = service({ evidence: () => [], anilist: fake({}, [...KILN, ...fork]), tmdbSeasons: () => MAPPING });
+    expect(await s.anilistSeasons(990321)).toEqual({
+      titleId: 'anilist:990320',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320' },
+        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321' },
+        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322' },
+        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323' },
+      ],
+    });
+    expect(await s.anilistSeasons(990330)).toBe('no-season');
+    expect(await s.anilistSeasons(990399)).toBe('not-found');
   });
 });

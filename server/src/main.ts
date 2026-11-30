@@ -205,6 +205,7 @@ async function serve(config: Config): Promise<void> {
   const library = new Library(config.roots, join(config.dataDir, 'library.json'), { scanPauseMs: config.scanPauseMs });
   const auth = new Auth(new Store(config.dataDir), Date.now);
   const owner = new OwnerStore(config.dataDir);
+  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log });
   const titles = new TitleService({
     library,
     owner,
@@ -221,11 +222,11 @@ async function serve(config: Config): Promise<void> {
     art: new ArtCache(join(config.dataDir, 'art'), fetch),
     downloadRoots: downloadRootNames(config.roots),
     titleLibrary: config.titleLibrary,
+    tmdbSeasons: () => animeLists.index(),
   });
+  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
 
   const rendezvous = rendezvousRegistrar(config);
-  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log });
-  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
   const relay = new RelayState(config.dataDir, Date.now);
   // the key's thumbprint, read (or made) locally: `me` gives it to pairings made before the WebRTC route
   const nasId = rendezvous ? await rendezvous.localNasId() : null;

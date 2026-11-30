@@ -143,6 +143,7 @@ export async function startNasTestServer(opts: NasTestServerOptions = {}): Promi
       folderCover: async () => null,
       locateRelease: () => null,
       titleLibrary: 'everyone',
+      tmdbSeasons: () => null,
     });
     titles = { service: titleService, owner };
     await titleService.runNow();

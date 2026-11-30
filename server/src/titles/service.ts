@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { AnilistPlace, TitleSummary } from '@seikou/nas/nas-api';
+import type { AnilistPlace, AnilistSeasons, SeasonLinkItem, SeasonLinks, TitleSummary } from '@seikou/nas/nas-api';
 import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { EncodeNames } from '@seikou/titles/encode-catalogue';
@@ -17,7 +17,9 @@ import type { LibraryRoot } from '../config';
 import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
 import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
-import type { Catalogue, FolderCover } from '@seikou/titles/catalogue';
+import type { Catalogue, FolderCover, Series } from '@seikou/titles/catalogue';
+import { completeChain, seasonLabels, seriesLinks } from '@seikou/titles/season-labels';
+import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
 import type { DiscEvidence } from './evidence';
@@ -39,6 +41,8 @@ const TICK_MS = DAY_MS;
 /** Entries loaded per PREQUEL/SEQUEL chain, at most, so a long franchise can't make one disc fetch without end; it is also the place a TMDB entry takes in the encodes' walk order (the last). */
 const MAX_CHAIN_ENTRIES = 30;
 const TV_FORMATS = new Set(['TV', 'TV_SHORT']);
+/** An entry's English name, else its romaji one, or null. */
+const entryName = (en: Entry): string | null => en.names.english ?? en.names.romaji;
 /** The matcher's cache keys for entries looked up by id (`anilist-entry:anilist:1`, `tmdb-entry:tmdb-tv:2`). */
 const ENTRY_KEY = /^(?:anilist|tmdb)-entry:(.+)$/;
 /** An AniList entry the encodes catalogue asked for and the source didn't give isn't asked for again this soon. */
@@ -120,6 +124,8 @@ export interface TitleServiceOptions {
   readonly now?: () => number;
   /** Schedules `fn` once after `ms` and returns the function that cancels it. Default: an unref'd `setTimeout`. */
   readonly setTimer?: (fn: () => void, ms: number) => () => void;
+  /** The mapping list's AniList-to-TMDB season index as it is now, asked at each build; null while there is none. */
+  readonly tmdbSeasons: () => TmdbSeasonIndex | null;
 }
 
 interface Dated<T> {
@@ -366,15 +372,100 @@ export class TitleService {
   /**
    * Where an owner's choice files a disc under AniList entry `anilistId` (`GET admin/anilist-place`), whether or not a
    * disc of it is filed: a TV entry is its series, by the id the catalogue keys the series by, and its place in the chain
-   * (the same numbering the catalogue gives it, falling back to the matcher's season as the catalogue does); any other
-   * entry is a title of its own with no season. The entry and its TV PREQUEL/SEQUEL chain (at most 30, as a run walks
-   * it) come from what is held, else from AniList, urgent and abortable like the owner's lookups; the entries the
-   * answer used are kept with the filed entries, so a choice made from the answer files the disc there at once.
-   * `not-found` when AniList doesn't know the entry; `no-season` when its chain gives it no season number (a prequel
-   * AniList didn't give, or a branch) and no match filed it with one, or another member of the series has the same
-   * number. A source that is down throws `SourceUnavailable`.
+   * (the same numbering the catalogue gives it, falling back to the matcher's season as the catalogue does), with the
+   * season and part the library shows for it; any other entry is a title of its own with no season and no label. The
+   * chain comes from `chainSeries`. `not-found` when AniList doesn't know the entry; `no-season` when its chain gives it
+   * no season number (a prequel AniList didn't give, or a branch) and no match filed it with one, or another member of
+   * the series has the same number. A source that is down throws `SourceUnavailable`.
    */
   async anilistPlace(anilistId: number, signal?: AbortSignal): Promise<AnilistPlace | 'not-found' | 'no-season'> {
+    const walked = await this.chainSeries(anilistId, signal);
+    if (walked === 'not-found') return 'not-found';
+    const { start, series } = walked;
+    if (series === null) return { titleId: start.id, season: null, name: entryName(start) ?? start.names.native ?? start.id, label: null };
+    // the catalogue's numbering: the chain's count, else the matcher's season, so the season a choice names is the one the catalogue shows
+    const matcherSeason = this.matcherSeasons();
+    const seasonOf = (id: string): number | null => series.number.get(id) ?? matcherSeason.get(id) ?? null;
+    const season = seasonOf(start.id);
+    if (season === null) return 'no-season';
+    // a choice names the season by number, which files into the first member with it: another with the same number
+    // (a fork in the chain) would take the disc
+    if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
+    const label = this.labelsOf(series).get(start.id) ?? { season, part: null };
+    return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label };
+  }
+
+  /**
+   * Every member of AniList entry `anilistId`'s chain (`GET admin/anilist-seasons`), in place order, with the season
+   * and part the library shows for each, whether or not a disc of it is filed, for the owner's season picker. The chain
+   * comes from `chainSeries`, so a choice made from the answer files the disc at once. `not-found` when AniList doesn't
+   * know the entry; `no-season` for an entry that isn't TV, or a chain that can't be numbered whole (a fork, a prequel
+   * AniList didn't give). A source that is down throws `SourceUnavailable`.
+   */
+  async anilistSeasons(anilistId: number, signal?: AbortSignal): Promise<AnilistSeasons | 'not-found' | 'no-season'> {
+    const walked = await this.chainSeries(anilistId, signal);
+    if (walked === 'not-found') return 'not-found';
+    const { series } = walked;
+    if (series === null || !completeChain(series)) return 'no-season';
+    const labels = this.labelsOf(series);
+    const seasons = series.members
+      .map((m) => ({ m, place: series.number.get(m.id)! }))
+      .sort((a, b) => a.place - b.place)
+      .map(({ m, place }) => ({ place, label: labels.get(m.id) ?? { season: place, part: null }, name: entryName(m) ?? `Season ${place}`, entryId: m.id }));
+    return { titleId: series.id, seasons };
+  }
+
+  /**
+   * The season links of every AniList series with a filed disc (`GET admin/season-links`): `conflicts` are the links the
+   * owner hasn't decided whose signals disagree (the mapping puts the two on one TMDB season but the entry's names carry
+   * no part marker, or they carry one but the mapping says otherwise or nothing), `decided` every link the owner has set.
+   * Labels are the catalogue's, by the same rules. Uses only what is held: no network access.
+   */
+  seasonLinks(): SeasonLinks {
+    const mapping = this.opts.tmdbSeasons();
+    const set = this.opts.owner.snapshot().seasonLinks;
+    const filed = new Map(this.built.titles.filter((t) => t.kind === 'series' && t.discs > 0).map((t) => [t.id, t]));
+    const matcherSeason = this.matcherSeasons();
+    const conflicts: SeasonLinkItem[] = [];
+    const decided: SeasonLinkItem[] = [];
+    const seen = new Set<string>();
+    for (const series of anilistSeries(this.filedEntries()).values()) {
+      const title = filed.get(series.id);
+      if (!title || seen.has(series.id)) continue;
+      seen.add(series.id);
+      const labels = seasonLabels(series, mapping, set);
+      const byId = new Map(series.members.map((m) => [m.id, m]));
+      const side = (id: string): SeasonLinkItem['entry'] | null => {
+        const en = byId.get(id)!;
+        const place = series.number.get(id) ?? matcherSeason.get(id);
+        const label = labels.get(id) ?? (place === undefined ? undefined : { season: place, part: null });
+        return label === undefined ? null : { id, name: entryName(en) ?? en.names.native ?? id, label };
+      };
+      for (const link of seriesLinks(series, mapping)) {
+        const prequel = side(link.prequelId);
+        const entry = side(link.entryId);
+        if (prequel === null || entry === null) continue;
+        const owner = set.get(link.entryId) ?? null;
+        const item: SeasonLinkItem = {
+          titleId: series.id, titleName: title.names.display ?? title.names.english ?? title.names.romaji ?? title.names.native ?? series.id,
+          prequel, entry, tmdb: { prequel: mapping?.get(link.prequelId) ?? null, entry: mapping?.get(link.entryId) ?? null },
+          mapping: link.mapping, marker: link.marker, owner,
+        };
+        if (owner !== null) decided.push(item);
+        else if ((link.mapping === 'same') !== (link.marker !== null)) conflicts.push(item);
+      }
+    }
+    return { conflicts, decided };
+  }
+
+  /**
+   * AniList entry `anilistId` and, for a TV entry, its series as the catalogue will build it: over the filed entries
+   * with its TV PREQUEL/SEQUEL chain among them (at most 30, as a run walks it). The entries come from what is held,
+   * else from AniList, urgent and abortable like the owner's lookups; the ones used are kept with the filed entries
+   * (`keepUsed`), so a choice made from the answer files the disc there at once. `series` is null for an entry that
+   * isn't TV. A source that is down throws `SourceUnavailable`.
+   */
+  private async chainSeries(anilistId: number, signal?: AbortSignal): Promise<{ start: Entry; series: Series | null } | 'not-found'> {
     const src = this.opts.anilist;
     const now = this.now();
     const fetched = new Map<string, Entry>();
@@ -387,10 +478,9 @@ export class TitleService {
     };
     const start = await get(`anilist:${anilistId}`);
     if (!start) return 'not-found';
-    const named = (en: Entry): string | null => en.names.english ?? en.names.romaji;
     if (!isAnilistTv(start)) {
       this.keepUsed([start], fetched, now);
-      return { titleId: start.id, season: null, name: named(start) ?? start.names.native ?? start.id };
+      return { start, series: null };
     }
     const chain = new Map<string, Entry>();
     const queue = [start.id];
@@ -405,20 +495,26 @@ export class TitleService {
       }
     }
     this.keepUsed([...chain.values()], fetched, now);
-    // the series as the catalogue will build it: over the filed entries with this chain among them
-    const entries = new Map([...this.entries].map(([id, d]) => [id, d.value]));
+    const entries = this.filedEntries();
     for (const [id, en] of chain) if (!entries.has(id)) entries.set(id, en);
-    const series = anilistSeries(entries).get(start.id)!;
-    // the catalogue's numbering: the chain's count, else the matcher's season, so the season a choice names is the one the catalogue shows
-    const matcherSeason = new Map<string, number>();
-    for (const m of this.matches.values()) if (m.status === 'filed' && m.season !== null && !matcherSeason.has(m.entryId)) matcherSeason.set(m.entryId, m.season);
-    const seasonOf = (id: string): number | null => series.number.get(id) ?? matcherSeason.get(id) ?? null;
-    const season = seasonOf(start.id);
-    if (season === null) return 'no-season';
-    // a choice names the season by number, which files into the first member with it: another with the same number
-    // (a fork in the chain) would take the disc
-    if (series.members.some((m) => m.id !== start.id && seasonOf(m.id) === season)) return 'no-season';
-    return { titleId: series.id, season, name: named(start) ?? `Season ${season}` };
+    return { start, series: anilistSeries(entries).get(start.id)! };
+  }
+
+  /** The filed entries, by id: what the catalogue is built from. */
+  private filedEntries(): Map<string, Entry> {
+    return new Map([...this.entries].map(([id, d]) => [id, d.value]));
+  }
+
+  /** The season each filed match gives its entry, the first per entry, as the catalogue falls back to it. */
+  private matcherSeasons(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const m of this.matches.values()) if (m.status === 'filed' && m.season !== null && !out.has(m.entryId)) out.set(m.entryId, m.season);
+    return out;
+  }
+
+  /** A series' season labels by the catalogue's rules, with the mapping list and the owner's settings as they are now. */
+  private labelsOf(series: Series): ReadonlyMap<string, SeasonLabel> {
+    return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks);
   }
 
   /**
@@ -679,7 +775,7 @@ export class TitleService {
       downloadRoots: this.opts.downloadRoots ?? new Set(),
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
-      tmdbSeasons: null,
+      tmdbSeasons: this.opts.tmdbSeasons(),
     });
   }
 

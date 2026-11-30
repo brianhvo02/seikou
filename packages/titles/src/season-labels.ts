@@ -125,6 +125,17 @@ export function seriesLinks(series: Series, mapping: TmdbSeasonIndex | null): re
 }
 
 /**
+ * Whether a series can be grouped into parts: its root is loaded (not provisional), every member has its own chain
+ * place, and no two members share one (a fork).
+ * @internal
+ */
+export function completeChain(series: Series): boolean {
+  const places = series.members.map((m) => series.number.get(m.id));
+  if (series.provisional || places.some((n) => n === undefined)) return false;
+  return new Set(places).size === places.length;
+}
+
+/**
  * Each member's season and part, by member id. A member joins its prequel's season as the next part when the owner
  * says `part`, or, with no owner setting, when the mapping list puts both on the same TMDB season and one of its
  * names carries a part marker; otherwise it starts the next season (an owner `season` always does). Only a series
@@ -138,10 +149,7 @@ export function seasonLabels(
   const out = new Map<string, SeasonLabel>();
   const placed = series.members.filter((m) => series.number.has(m.id))
     .sort((a, b) => series.number.get(a.id)! - series.number.get(b.id)!);
-  // two members with one place are a fork, a chain that can't be numbered
-  const forked = new Set(placed.map((m) => series.number.get(m.id)!)).size !== placed.length;
-  const complete = !series.provisional && placed.length === series.members.length && !forked;
-  if (!complete) {
+  if (!completeChain(series)) {
     for (const m of placed) out.set(m.id, { season: series.number.get(m.id)!, part: null });
     return out;
   }
