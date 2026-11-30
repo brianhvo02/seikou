@@ -1061,6 +1061,10 @@ test('a prequel spin-off shows as its own title', async ({ page, browserName }) 
     await card('Harbor Bell').click();
     await expect(page.getByTestId('series-name')).toHaveText('Harbor Bell');
     await expect(page.getByTestId('related-row')).toContainText('Quartz Ferry');
+    // its raw place in the chain is 2, after Quartz Ferry; split off, its one season is counted from 1
+    await expect(page.locator('[data-testid="season-row"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="season-row"]')).toContainText('Season 1');
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 1"]')).toBeVisible();
     await page.goBack();
 
     await card('Quartz Ferry').click();
