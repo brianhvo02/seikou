@@ -175,4 +175,18 @@ describe('seasonOptions', () => {
       { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2' },
     ]);
   });
+
+  it('names the display title when the chain splits', () => {
+    const a: AnilistSeasons = {
+      titleId: 'anilist:500',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:500', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 1, part: null }, name: 'Tide Bell Academy', entryId: 'anilist:600', titleName: 'Tide Bell Academy' },
+      ],
+    };
+    expect(seasonOptions(a)).toEqual([
+      { value: 1, text: 'Kiln Road · Season 1 — Kiln Road' },
+      { value: 3, text: 'Tide Bell Academy · Season 1 — Tide Bell Academy' },
+    ]);
+  });
 });

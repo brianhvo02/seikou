@@ -716,3 +716,4 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .season-link-signals { display: block; }
 .season-links-decided { margin-top: 12px; }
 .season-links-decided summary { cursor: pointer; color: var(--mist); }
+.admin-series-links { margin-top: 16px; }

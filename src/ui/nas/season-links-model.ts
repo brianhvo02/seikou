@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import type { SeasonLinkItem } from '@seikou/nas/nas-api';
+import type { SeasonLinkItem, SeriesLinkItem } from '@seikou/nas/nas-api';
 
 /** One link as the owner reads it: the prequel's name, an arrow, the entry's name. */
 export function linkTitle(item: SeasonLinkItem): string {
@@ -21,4 +21,28 @@ export function linkSignals(item: SeasonLinkItem): string {
 /** The message for a season link that couldn't be saved. */
 export function seasonLinkError(err: unknown): string {
   return `Couldn't save the season link: ${err instanceof Error ? err.message : String(err)}`;
+}
+
+/** A spin-off link as the owner reads it: the prequel's name, an arrow, the entry's name. */
+export function seriesLinkTitle(item: SeriesLinkItem): string {
+  return `${item.prequel.name} → ${item.entry.name}`;
+}
+
+/** The signals that make an entry look like a show of its own, joined with ` · `; empty when none fires. */
+export function seriesSignalsText(item: SeriesLinkItem): string {
+  const parts: string[] = [];
+  if (item.namesUnrelated === true) parts.push('Names unrelated');
+  if (item.tmdbDifferent === true) parts.push('TMDB: different shows');
+  const years = item.gapYears ?? 0;
+  if (item.reversedDates === true) {
+    parts.push(years >= 1 ? `Aired ${years} ${years === 1 ? 'year' : 'years'} before its prequel` : 'Aired before its prequel');
+  } else if (years >= 3) {
+    parts.push(`${years} years apart`);
+  }
+  return parts.join(' · ');
+}
+
+/** The message for a spin-off setting that couldn't be saved. */
+export function seriesLinkError(err: unknown): string {
+  return `Couldn't save the spin-off setting: ${err instanceof Error ? err.message : String(err)}`;
 }

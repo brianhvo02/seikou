@@ -108,3 +108,20 @@ it('labels the field Season while the picker shows, and the place only on the fa
   expect(await screen.findByRole('combobox', { name: 'Season' })).toBeTruthy();
   expect(screen.queryByText('Position in the AniList chain')).toBeNull();
 });
+
+it('saving a split-off season sends the raw place', async () => {
+  const split: AnilistSeasons = {
+    titleId: 'anilist:500',
+    seasons: [
+      { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:500', titleName: 'Kiln Road' },
+      { place: 3, label: { season: 1, part: null }, name: 'Tide Bell Academy', entryId: 'anilist:600', titleName: 'Tide Bell Academy' },
+    ],
+  };
+  const { setChoice } = setup(async () => split, [{ ...summary('anilist:500'), seasonHint: 3 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  const select = (await screen.findByRole('combobox')) as HTMLSelectElement;
+  expect(select.selectedOptions[0]!.textContent).toBe('Tide Bell Academy · Season 1 — Tide Bell Academy');
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  await waitFor(() => expect(setChoice).toHaveBeenCalled());
+  expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:500', season: 3, disc: null });
+});

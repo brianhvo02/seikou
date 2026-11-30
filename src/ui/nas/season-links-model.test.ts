@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { SeasonLinkItem } from '@seikou/nas/nas-api';
-import { linkSignals, linkTitle, partButtonLabel } from './season-links-model';
+import type { SeasonLinkItem, SeriesLinkItem } from '@seikou/nas/nas-api';
+import { linkSignals, linkTitle, partButtonLabel, seriesSignalsText } from './season-links-model';
 
 const item = (over: Partial<SeasonLinkItem> = {}): SeasonLinkItem => ({
   titleId: 'anilist:1',
@@ -23,4 +23,28 @@ it('describes the signals', () => {
 it('names the link and the part button', () => {
   expect(linkTitle(item())).toBe('Ember Blade Season 3 → Ember Blade Season 3 Part 2');
   expect(partButtonLabel(item())).toBe('Part of Season 3');
+});
+
+const series = (over: Partial<SeriesLinkItem> = {}): SeriesLinkItem => ({
+  key: 'anilist:501>anilist:600',
+  prequel: { id: 'anilist:501', name: 'Kiln Road Final', titleId: 'anilist:500', titleName: 'Kiln Road' },
+  entry: { id: 'anilist:600', name: 'Tide Bell Academy', titleId: 'anilist:500', titleName: 'Kiln Road' },
+  namesUnrelated: false,
+  tmdbDifferent: false,
+  reversedDates: false,
+  gapYears: null,
+  split: false,
+  owner: null,
+  ...over,
+});
+
+it('describes spin-off signals', () => {
+  expect(seriesSignalsText(series({ namesUnrelated: true, tmdbDifferent: true, reversedDates: true, gapYears: 2 }))).toBe(
+    'Names unrelated · TMDB: different shows · Aired 2 years before its prequel',
+  );
+  expect(seriesSignalsText(series({ reversedDates: true, gapYears: 0 }))).toBe('Aired before its prequel');
+  expect(seriesSignalsText(series({ namesUnrelated: null, tmdbDifferent: true }))).toBe('TMDB: different shows');
+  expect(seriesSignalsText(series({ namesUnrelated: true, gapYears: 5 }))).toBe('Names unrelated · 5 years apart');
+  expect(seriesSignalsText(series({ namesUnrelated: true, gapYears: 2 }))).toBe('Names unrelated');
+  expect(seriesSignalsText(series())).toBe('');
 });
