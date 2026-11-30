@@ -959,6 +959,11 @@ Fill in from `probe.html` on each device.
 - **Spin-offs: which title keeps the old id can change once a missing air date loads.** The part with the earliest-aired member keeps the old title id. While an entry's start date hasn't loaded, the choice goes on what is known, so a later load can move the old id to the other title, and its links, progress and fansub state with it. *Revisit if* it shows up in practice.
 - **Spin-offs: a plain season number from an owner choice shows its raw number on the title that keeps the old id.** A choice whose number no member has (a plain `#s<n>` season) lands in the title that keeps the old id and shows `Season <place>` as before, with season parts off for that title. A split-off title counts its own seasons from 1, so the two numbers can differ for the same entry.
 
+- **Series joins: ONA-only franchises stay separate titles.** An ONA series whose second season is also ONA is not a TV chain at all, so each entry stays its own title; joins only bridge two TV entries across non-TV ones. Treating ONA chains as series would be a separate change. *Revisit if* owners find many.
+- **Series joins: a collision is only ever suggested.** When a disc's filed number means something different after a join and the disc's episodes fit the joined reading but not the stored one (or the evidence is ambiguous), the NAS never moves the disc by itself. It is listed under Re-filed discs, with **Move it** only when exactly one place fits.
+- **Series joins: the season row menu covers only a title's first join.** "Not the same show as the season before" is offered for the first join of a title; a title joined more than once is separated from NAS settings' Joined shows list.
+- **Series joins: the in-between film is fetched only through PREQUEL relations from the later season.** The server walks up to three hops of PREQUEL links from the later season's side, so a film that the later season doesn't list as its prequel (only the earlier season lists it as a sequel) is never fetched and the link isn't found. *Revisit if* a real show is missed this way.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built
