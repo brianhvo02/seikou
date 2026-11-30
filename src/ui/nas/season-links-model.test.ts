@@ -6,7 +6,7 @@ const item = (over: Partial<SeasonLinkItem> = {}): SeasonLinkItem => ({
   titleId: 'anilist:1',
   titleName: 'Ember Blade',
   prequel: { id: 'anilist:1', name: 'Ember Blade Season 3', label: { season: 3, part: null } },
-  entry: { id: 'anilist:2', name: 'Ember Blade Season 3 Part 2', label: { season: 3, part: 2 } },
+  entry: { id: 'anilist:2', name: 'Ember Blade Season 3 Part 2', label: { season: 4, part: 2 } },
   tmdb: { prequel: { tv: 77, season: 3 }, entry: { tv: 77, season: 3 } },
   mapping: 'same',
   marker: 'Part 2',

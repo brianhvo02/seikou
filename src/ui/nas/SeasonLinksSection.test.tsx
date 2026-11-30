@@ -10,7 +10,7 @@ const conflict: SeasonLinkItem = {
   titleId: 'anilist:1',
   titleName: 'Ember Blade',
   prequel: { id: 'anilist:1', name: 'Ember Blade Season 3', label: { season: 3, part: null } },
-  entry: { id: 'anilist:2', name: 'Ember Blade Season 3 Part 2', label: { season: 3, part: 2 } },
+  entry: { id: 'anilist:2', name: 'Ember Blade Season 3 Part 2', label: { season: 4, part: 2 } },
   tmdb: { prequel: { tv: 77, season: 3 }, entry: { tv: 77, season: 3 } },
   mapping: 'same',
   marker: 'Part 2',
@@ -69,4 +69,45 @@ it('shows Nothing to check for an empty list and an error when a save fails', as
   render(<SeasonLinksSection nas={{ admin }} />);
   fireEvent.click(await screen.findByTestId('season-link-season'));
   expect((await screen.findByTestId('season-links-error')).textContent).toBe("Couldn't save the season link: boom");
+});
+
+it('offers the opposite choice on a decided link and keeps a conflict whose save failed', async () => {
+  const admin = fake({ conflicts: [], decided: [{ ...conflict, owner: 'season' }] });
+  render(<SeasonLinksSection nas={{ admin }} />);
+  await screen.findByTestId('season-links-decided');
+  expect(screen.getByTestId('season-link-change').textContent).toBe('Part of Season 3');
+  fireEvent.click(screen.getByTestId('season-link-change'));
+  await waitFor(() => expect(admin.setSeasonLink).toHaveBeenCalledWith('anilist:2', 'part'));
+  cleanup();
+  const partDecided = fake({ conflicts: [], decided: [{ ...conflict, owner: 'part' }] });
+  render(<SeasonLinksSection nas={{ admin: partDecided }} />);
+  await screen.findByTestId('season-links-decided');
+  expect(screen.getByTestId('season-link-change').textContent).toBe('Its own season');
+  fireEvent.click(screen.getByTestId('season-link-change'));
+  await waitFor(() => expect(partDecided.setSeasonLink).toHaveBeenCalledWith('anilist:2', 'season'));
+});
+
+it('keeps the item in conflicts when the save fails, and says so when only the reload fails', async () => {
+  const failing = {
+    seasonLinks: async () => ({ conflicts: [conflict], decided: [] }),
+    setSeasonLink: async () => {
+      throw new Error('boom');
+    },
+  };
+  render(<SeasonLinksSection nas={{ admin: failing }} />);
+  fireEvent.click(await screen.findByTestId('season-link-part'));
+  await screen.findByTestId('season-links-error');
+  expect(screen.getAllByTestId('season-link')).toHaveLength(1);
+  cleanup();
+  let calls = 0;
+  const reload = {
+    seasonLinks: async () => {
+      if (calls++ > 0) throw new Error('offline');
+      return { conflicts: [conflict], decided: [] };
+    },
+    setSeasonLink: async () => {},
+  };
+  render(<SeasonLinksSection nas={{ admin: reload }} />);
+  fireEvent.click(await screen.findByTestId('season-link-part'));
+  expect((await screen.findByTestId('season-links-error')).textContent).toBe("Saved, but couldn't reload the list: offline");
 });

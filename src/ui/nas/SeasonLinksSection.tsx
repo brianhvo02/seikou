@@ -36,19 +36,23 @@ export function SeasonLinksSection({ nas }: { nas: { admin: Pick<NasClient['admi
     (item: SeasonLinkItem, as: 'part' | 'season' | null): void => {
       setBusy(true);
       setError(null);
-      nas.admin
-        .setSeasonLink(item.entry.id, as)
-        .then(() => nas.admin.seasonLinks())
-        .then(
-          (l) => {
-            setLinks(l);
-            setBusy(false);
-          },
-          (err: unknown) => {
-            setError(seasonLinkError(err));
-            setBusy(false);
-          },
-        );
+      nas.admin.setSeasonLink(item.entry.id, as).then(
+        () =>
+          nas.admin.seasonLinks().then(
+            (l) => {
+              setLinks(l);
+              setBusy(false);
+            },
+            (err: unknown) => {
+              setError(`Saved, but couldn't reload the list: ${err instanceof Error ? err.message : String(err)}`);
+              setBusy(false);
+            },
+          ),
+        (err: unknown) => {
+          setError(seasonLinkError(err));
+          setBusy(false);
+        },
+      );
     },
     [nas],
   );
@@ -95,9 +99,14 @@ export function SeasonLinksSection({ nas }: { nas: { admin: Pick<NasClient['admi
                         {item.owner === 'part' ? partButtonLabel(item) : 'Its own season'}
                       </span>
                     </span>
+                    <span className="admin-confirm">
+                    <button type="button" data-testid="season-link-change" disabled={busy} onClick={() => decide(item, item.owner === 'part' ? 'season' : 'part')}>
+                      {item.owner === 'part' ? 'Its own season' : partButtonLabel(item)}
+                    </button>
                     <button type="button" data-testid="season-link-undo" disabled={busy} onClick={() => decide(item, null)}>
                       Undo
                     </button>
+                    </span>
                   </li>
                 ))}
               </ul>
