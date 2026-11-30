@@ -122,7 +122,10 @@ describe('buildCatalogue', () => {
       [2, 'Ember Blade Season 2', id('media5/Ember Blade/S2D1')],
       [3, 'Hinokiri no Ken: Kanketsu-hen', id('media5/Ember Blade/S3D1')],
     ]);
-    expect(detail.seasons[0]!.discs[0]).toEqual({ number: 1, label: 'Disc 1', copies: [{ discId: id('media5/Ember Blade/S1D1'), root: 'media5', folder: 'Ember Blade/S1D1', displayName: null, dynamicRange: null }] });
+    expect(detail.seasons[0]!.discs[0]).toEqual({
+      number: 1, label: 'Disc 1', copies: [{ discId: id('media5/Ember Blade/S1D1'), root: 'media5', folder: 'Ember Blade/S1D1', displayName: null, dynamicRange: null }],
+      rereadReason: null,
+    });
   });
 
   it('gives each disc its dynamic range and a title the best of its discs', () => {
@@ -1162,10 +1165,34 @@ describe('series joins', () => {
       owner: owner({ [lone.discId]: { kind: 'title', titleId: B, season: 1, disc: 2 } }), tmdbSeasons: willowIndex }))).toEqual([[B, `${B}#season`, 1, 1]]);
     // A's own place 1 stays A's season
     expect(holder(choice(A, 1))).toEqual([[A, `${A}#season`, 1, 1]]);
-    // a plain season of B keeps B's raw id in its season id
-    const plain = choice(B, 2);
-    expect(holder(plain)).toEqual([[A, `${B}#s2`, 2, 2]]);
-    expect(plain.detail(A)!.seasons.find((s) => s.id === `${B}#s2`)!.seriesId).toBe(B);
+    // a plain season of B is read as the joined Season 2, B's own season
+    expect(holder(choice(B, 2))).toEqual([[A, `${B}#season`, 1, 2]]);
+    // kept as filed, it keeps B's raw id in its season id
+    const kept = willow({
+      evidence: [ev('media5/Willow/S1'), lone], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: { ...owner({ [lone.discId]: { kind: 'title', titleId: B, season: 2, disc: 2 } }), keepAsFiled: new Set([lone.discId]) },
+    });
+    expect(holder(kept)).toEqual([[A, `${B}#s2`, 2, 2]]);
+    expect(kept.detail(A)!.seasons.find((s) => s.id === `${B}#s2`)!.seriesId).toBe(B);
+  });
+
+  it('a plain season read into a split cour leaves the joined labels in parts', () => {
+    // Willow Gate's Season 2 aired in two cours of three; a box filed as plain Season 2 of Willow Gate covers both
+    const cours = [WA, WM, WB_COURS, { ...WB2, episodes: 3, runtimeMin: 24 }];
+    const box = [1, 2].map((n) => ev(`media5/Willow/S2 Vol ${n}`, { playlists: THREE_EPISODES }));
+    const cat = willow({
+      entries: cours, evidence: [ev('media5/Willow/S1'), ...box], matches: [filed('media5/Willow/S1', A, 1, 1)],
+      owner: owner(Object.fromEntries(box.map((d, i) => [d.discId, { kind: 'title', titleId: A, season: 2, disc: i + 1 }]))),
+    });
+    expect(cat.rereadings.map((r) => [r.discId, r.target, r.reason, r.automatic])).toEqual([
+      [box[0]!.discId, { seriesId: B, place: 1 }, 'plain-season', true],
+      [box[1]!.discId, { seriesId: B, place: 2 }, 'plain-season', true],
+    ]);
+    expect(cat.detail(A)!.seasons.map((s) => [s.id, s.seasonNumber, s.part, s.discs.map((d) => [d.number, d.rereadReason])])).toEqual([
+      [`${A}#season`, 1, null, [[1, null]]],
+      [`${B}#season`, 2, 1, [[1, 'Filed as Season 2 of Willow Gate']]],
+      [`${B2}#season`, 2, 2, [[2, 'Filed as Season 2 of Willow Gate']]],
+    ]);
   });
 
   it('B\'s id is an alias', () => {

@@ -33,7 +33,7 @@ describe('dynamic range badges', () => {
   });
 
   it("shows each disc copy's own badge", () => {
-    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('uhd', { dynamicRange: 'hdr10' }), copy('bd', { dynamicRange: null })] }];
+    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('uhd', { dynamicRange: 'hdr10' }), copy('bd', { dynamicRange: null })], rereadReason: null }];
     render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
     expect(badges()).toEqual(['HDR10']);
   });

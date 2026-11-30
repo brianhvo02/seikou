@@ -17,6 +17,8 @@ import type { DiscMatch } from './match';
 import { artistKey, musicInfo, VARIOUS_ID } from './music-info';
 import type { MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
+import { rereadDiscs } from './rereading';
+import type { RawPlace, ReadDisc, ReadSeason, Rereading, RereadModel, RereadReason } from './rereading';
 import { hasPlainSeasons, seasonJoins, seasonLabels } from './season-labels';
 import type { TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
@@ -42,6 +44,11 @@ export interface Catalogue {
   art(id: string): { small: string; large: string } | { file: string } | null;
   /** AniList series whose chain isn't loaded back to its root: their id may change once it is. */
   readonly provisional: readonly string[];
+  /**
+   * The owner choices re-read from current metadata, in evidence order: those shown elsewhere than filed
+   * (`automatic`) and those only suggested. Choices are never rewritten.
+   */
+  readonly rereadings: readonly Rereading[];
 }
 
 /** Everything `buildCatalogue` reads. It is all in memory: the catalogue is built without network or disk access. */
@@ -86,6 +93,7 @@ export interface FolderCover {
 }
 
 type MusicChoice = Extract<OwnerChoice, { kind: 'music' }>;
+type TitleChoice = Extract<OwnerChoice, { kind: 'title' }>;
 
 /**
  * The music release group of a disc, or null when it isn't music: its music match's release folder, else, for a disc
@@ -154,10 +162,11 @@ export interface Series {
   readonly number: ReadonlyMap<string, number>;
 }
 
-/** A disc placed in a title, with its disc number. */
+/** A disc placed in a title, with its disc number and, when it is shown by a re-reading, the reason's text. */
 interface Placed {
   readonly e: DiscEvidence;
   readonly disc: number | null;
+  readonly reread?: string;
 }
 
 interface SeasonBuild {
@@ -579,6 +588,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
 
   const hidden: DiscRef[] = [];
+  /** Discs with a place in a title, before re-reading, with the owner's `title` choice that put them there. */
+  const filedDiscs: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null }[] = [];
   /** `seasons`: the matcher's season for a suggestion, by entry id, where it worked one out. */
   const unsortedDiscs: { e: DiscEvidence; reason: UnsortedReason; suggestions: readonly string[]; seasons: Readonly<Record<string, number>> }[] = [];
   for (const e of input.evidence) {
@@ -605,6 +616,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         unsortedDiscs.push({ e, reason: target, suggestions, seasons: matchSeasons(match) });
         continue;
       }
+      filedDiscs.push({ e, target, disc, extras, choice: choice.kind === 'title' ? choice : null });
+      continue;
     } else if (!match) {
       continue; // not matched yet
     } else if (match.status === 'music') {
@@ -622,7 +635,81 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         continue;
       }
     }
-    put(target, { e, disc }, extras);
+    filedDiscs.push({ e, target, disc, extras, choice: null });
+  }
+
+  // re-reading: each AniList season as the rules read it, in a title's numbering or a raw series' own
+  const readCache = new Map<string, readonly ReadSeason[]>();
+  const titleSeries = new Map<string, Series>();
+  /** The title showing a display title, remembering its series for `titleSeasons`. */
+  const showing = (part: DisplayTitle): { title: string; joined: boolean } => {
+    const join = joined.get(part.id);
+    const title = shownId(part.id);
+    titleSeries.set(title, join?.series ?? part.series);
+    return { title, joined: join !== undefined };
+  };
+  const readSeasons = (key: string, series: Series, plain: boolean): readonly ReadSeason[] => {
+    const cached = readCache.get(`${key}:${plain}`);
+    if (cached) return cached;
+    const labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks, plain);
+    const out = series.members.flatMap((m): ReadSeason[] => {
+      const raw = seriesOf.get(m.id);
+      const label = labels.get(m.id);
+      const place = raw ? seasonOf(raw, m.id) : null;
+      if (!raw || !label || place === null) return [];
+      return [{ seriesId: raw.id, place, ...showing(partHolding(raw, m.id)), label, episodes: m.episodes, runtimeMin: m.runtimeMin }];
+    });
+    readCache.set(`${key}:${plain}`, out);
+    return out;
+  };
+  const rereadModel: RereadModel = {
+    titleSeasons: (title, plain) => {
+      const series = titleSeries.get(title);
+      return series ? readSeasons(`title:${title}`, series, plain) : [];
+    },
+    seriesSeasons: (seriesId, plain) => {
+      const raw = seriesOf.get(seriesId);
+      return raw ? readSeasons(`raw:${raw.id}`, raw, plain) : [];
+    },
+    plainTitle: (seriesId) => {
+      const raw = seriesOf.get(seriesId);
+      return raw ? showing(partsOf(raw)[0]!) : null;
+    },
+  };
+  const readDisc = (f: (typeof filedDiscs)[number]): ReadDisc => {
+    const { e, target: { season: s }, disc } = f;
+    const raw: RawPlace | null = s !== null && s.seriesId !== null && s.number !== null ? { seriesId: s.seriesId, place: s.number } : null;
+    return {
+      discId: e.discId,
+      slot: disc !== null ? `n${disc}` : e.fingerprint !== null ? `f${e.fingerprint}` : `d${e.discId}`,
+      disc, folder: discRef(e).folder, playlists: e.playlists,
+      choice: !f.extras && f.choice !== null && f.choice.season !== null && raw !== null ? { seriesId: raw.seriesId, place: f.choice.season } : null,
+      keep: owner.keepAsFiled.has(e.discId),
+      shownAt: !f.extras && raw !== null && s!.member !== null ? raw : null,
+      plainAt: raw !== null && s!.member === null ? raw : null,
+    };
+  };
+  const rereadings = rereadDiscs(filedDiscs.map(readDisc), rereadModel);
+  /** The name a raw series' plain seasons were shown under before any join: its first display title's first member's. */
+  const oldName = (seriesId: string): string => {
+    const raw = seriesOf.get(seriesId);
+    const names = raw ? partsOf(raw)[0]!.series.members[0]?.names : undefined;
+    return names?.english ?? names?.romaji ?? names?.native ?? seriesId;
+  };
+  const reasonText = (r: Rereading): string => {
+    const texts: Record<RereadReason, () => string> = {
+      'plain-season': () => `Filed as Season ${r.filed.place} of ${oldName(r.filed.seriesId)}`,
+      'parts-changed': () => `Filed as Season ${r.filed.place} before seasons had parts`,
+      'box-spans-parts': () => 'Box spans both parts',
+    };
+    return texts[r.reason]();
+  };
+  const moved = new Map(rereadings.filter((r) => r.automatic).map((r) => [r.discId, r]));
+  for (const f of filedDiscs) {
+    const r = moved.get(f.e.discId);
+    const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
+    if (r && shown !== null && typeof shown !== 'string') put(shown, { e: f.e, disc: f.disc, reread: reasonText(r) }, false);
+    else put(f.target, { e: f.e, disc: f.disc }, f.extras);
   }
 
   // AniList rows (films, OVAs) tied to a series in the catalogue by a story relation are also listed under it, under
@@ -657,7 +744,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       .map((ps) => {
         const copies = ps.map((p) => discRef(p.e)).sort(copyOrder);
         const number = ps[0]!.disc;
-        return { number, label: number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder)), copies };
+        return {
+          number, label: number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder)), copies,
+          rereadReason: ps.find((p) => p.reread !== undefined)?.reread ?? null,
+        };
       })
       .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || naturalOrder(a.copies[0]!.folder, b.copies[0]!.folder));
   };
@@ -855,6 +945,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       return artById.get(id) ?? (file !== undefined ? { file } : null);
     },
     provisional: [...new Set([...seriesOf.values()].filter((x) => x.provisional && builds.has(x.id)).map((x) => x.id))],
+    rereadings,
   };
 }
 

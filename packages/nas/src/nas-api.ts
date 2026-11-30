@@ -227,6 +227,11 @@ export interface DiscSlot {
   readonly label: string;
   /** Every copy of the disc, the preferred one first. */
   readonly copies: readonly DiscRef[];
+  /**
+   * When the disc is shown somewhere other than where the owner filed it (a re-reading), the reason for owners, such
+   * as "Filed as Season 2 before seasons had parts"; else null. An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly rereadReason: string | null;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {

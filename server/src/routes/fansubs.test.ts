@@ -107,7 +107,7 @@ const summary: TitleSummary = {
   id: TITLE, kind: 'series', names: { english: 'Starfall Wanderer', romaji: null, native: null, synonyms: [], display: 'Starfall Wanderer' },
   poster: null, year: 2020, seasons: 1, discs: 1, addedAt: 0, own: false,
 };
-const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }] };
+const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null };
 const episodes: EpisodeRef[] = [
   { number: 1, name: null, runtimeMin: null, discId: 'speech', playlistId: '00000' },
   { number: 2, name: null, runtimeMin: null, discId: 'speech', playlistId: '00001' },
