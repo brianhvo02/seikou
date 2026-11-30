@@ -54,8 +54,14 @@ export function encodeShowFromWire(raw: EncodeShow): EncodeShow {
   return { ...raw, seasons: (seasons as EncodeShow['seasons']).map((s) => ({ ...s, label: (s as Partial<typeof s>).label ?? null })) };
 }
 
-/** The re-readings as the NAS answered them, with every item's `disc` present (null from a NAS that doesn't send it). */
+/**
+ * The re-readings as the NAS answered them, with every item's `disc` and `suggestedSeason` present (null from a NAS
+ * that doesn't send them).
+ */
 export function rereadingsFromWire(raw: Rereadings): Rereadings {
-  const item = (r: RereadingItem): RereadingItem => ({ ...r, disc: (r as Partial<RereadingItem>).disc ?? null });
+  const item = (r: RereadingItem): RereadingItem => {
+    const old = r as Partial<RereadingItem>;
+    return { ...r, disc: old.disc ?? null, suggestedSeason: old.suggestedSeason ?? null };
+  };
   return { automatic: (raw.automatic ?? []).map(item), suggested: (raw.suggested ?? []).map(item) };
 }

@@ -550,6 +550,11 @@ export interface RereadingItem {
   readonly reasonText: string;
   /** True when the disc is shown at `target`; false for a suggestion, which moves nothing. */
   readonly automatic: boolean;
+  /**
+   * For a suggestion with no target, the season it means as the library numbers that title's seasons (every part of
+   * it could hold the disc); null otherwise.
+   */
+  readonly suggestedSeason: number | null;
 }
 /**
  * `GET admin/rereadings`: the discs shown elsewhere than filed, and the suggestions.

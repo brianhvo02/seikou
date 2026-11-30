@@ -666,7 +666,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const label = labels.get(m.id);
       const place = raw ? seasonOf(raw, m.id) : null;
       if (!raw || !label || place === null) return [];
-      return [{ seriesId: raw.id, place, ...showing(partHolding(raw, m.id)), label, episodes: m.episodes, runtimeMin: m.runtimeMin }];
+      return [{ seriesId: raw.id, place, ...showing(partHolding(raw, m.id)), label, episodes: m.episodes, runtimeMin: m.runtimeMin,
+        tmdbSeason: input.tmdbSeasons?.get(m.id)?.season ?? null }];
     });
     readCache.set(`${key}:${plain}`, out);
     return out;

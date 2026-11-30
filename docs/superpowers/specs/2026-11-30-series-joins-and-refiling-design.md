@@ -228,6 +228,14 @@ series, the join still applies to the part of B that holds B's root.
      it is listed as a suggestion, never moved automatically.
    - Rule 2 reads place p against the season-parts labels of its own raw series (the numbering before any join),
      because that's the change it corrects.
+   - *(Settled after the real-library check.)* A raw series that begins after the show's Season 1 (its first entry
+     follows a film or special, and no join applies) counts its labels from 1, while its owner filed by the show's
+     numbers. Rule 2 shifts those labels by one less than the TMDB season the mapping list puts the series' first
+     season on, so Season p is the show's Season p. With that shift, place p can be a later part of the very season
+     p names (filed at "Season 2 · Part 2" for a box of Part 1); rule 2 then weighs the season's other parts, and a
+     disc that fits only place p stays unlisted. A choice at the first part of the season it names stays rule 3's.
+   - A suggestion with no one target carries the season it means (`suggestedSeason`), numbered as the title shows
+     its seasons, so the owner sees "Suggested: Season 2" beside where it was filed.
 4. **"Fits" in rule 2 is a group test.** The discs filed at place p, taken together, add up to the target season's (or
    part's) episode count by the per-disc episode counts, and don't add up to place p's member's count. One disc on its
    own never decides.

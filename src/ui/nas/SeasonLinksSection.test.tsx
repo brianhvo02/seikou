@@ -282,15 +282,15 @@ const autoRead: RereadingItem = {
   discId: 'd1', folder: 'Willow Gate S2 Disc 1', disc: 1,
   filed: place('anilist:702', 2, 'Willow Gate', null),
   target: place('anilist:700', 2, 'Willow Gate', 2),
-  reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true,
+  reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true, suggestedSeason: null,
 };
 const suggestion: RereadingItem = {
   discId: 'd2', folder: 'Willow Gate S3 Box', disc: 2,
   filed: place('anilist:702', 3, 'Willow Gate', 3),
   target: place('anilist:702', 4, 'Willow Gate', 3, 2),
-  reason: 'parts-changed', reasonText: 'Filed as Season 3 before seasons had parts', automatic: false,
+  reason: 'parts-changed', reasonText: 'Filed as Season 3 before seasons had parts', automatic: false, suggestedSeason: null,
 };
-const loose: RereadingItem = { ...suggestion, discId: 'd3', folder: 'Willow Gate Extra', target: null };
+const loose: RereadingItem = { ...suggestion, discId: 'd3', folder: 'Willow Gate Extra', target: null, suggestedSeason: 4 };
 
 function fakeRereads(state: Rereadings) {
   let current = state;
@@ -320,6 +320,7 @@ it('Re-filed discs lists automatic ones with Keep as filed and suggestions with 
   expect(within(suggested[0]!).getByTestId('reread-keep').textContent).toBe('Keep as filed');
   // no one place to move it to: Keep as filed only
   expect(within(suggested[1]!).queryByTestId('reread-move')).toBeNull();
+  expect(suggested[1]!.textContent).toContain('Filed in Willow Gate · Season 3 · Suggested: Season 4');
   expect(within(suggested[1]!).getByTestId('reread-keep')).toBeTruthy();
   // nothing links to a title
   expect(screen.queryAllByRole('link')).toHaveLength(0);

@@ -95,12 +95,40 @@ const kilnIndex: TmdbSeasonIndex = {
   get: (x) => ({ [R1]: { tv: 50, season: 1 }, [R2]: { tv: 50, season: 1 }, [R3]: { tv: 50, season: 2 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
 };
 
+// Harbor Light: Season 1 (H1), a film, then the show's Season 2 in two cours (Y1, Y2) and Season 3 (Y3). Y1's prequel
+// is the film, so Y1 starts a raw series of its own, not joined, that counts its seasons from 1 while TMDB and the
+// owner number them from 2.
+const H1 = 'anilist:700';
+const HFILM = 'anilist:701';
+const Y1 = 'anilist:702';
+const Y2 = 'anilist:703';
+const Y3 = 'anilist:704';
+const harbor = (): Entry[] => [
+  entry(H1, { english: 'Harbor Light' }, { year: 2015, episodes: 12, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: HFILM, format: 'MOVIE', startDate: 20170101 }] }),
+  entry(HFILM, { english: 'Harbor Light: The Movie' }, {
+    kind: 'movie', format: 'MOVIE', year: 2017, relations: [rel('PREQUEL', H1), { type: 'SEQUEL', id: Y1, format: 'TV', startDate: 20190101 }],
+  }),
+  entry(Y1, { english: 'Harbor Light Season 2' }, {
+    year: 2019, episodes: 13, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: HFILM, format: 'MOVIE', startDate: 20170101 }, rel('SEQUEL', Y2)],
+  }),
+  entry(Y2, { english: 'Harbor Light Season 2 Part 2' }, { year: 2019, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', Y1), rel('SEQUEL', Y3)] }),
+  entry(Y3, { english: 'Harbor Light Season 3' }, { year: 2021, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', Y2)] }),
+];
+const harborIndex: TmdbSeasonIndex = {
+  get: (x) => ({ [H1]: { tv: 60, season: 1 }, [Y1]: { tv: 60, season: 2 }, [Y2]: { tv: 60, season: 2 }, [Y3]: { tv: 60, season: 3 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
+};
+/** The two "2nd Season" volumes, filed before seasons had parts as Season 2 of Y1's title, with their episodes. */
+const harborVols = (perDisc: readonly Playlist[][]): { discs: DiscEvidence[]; owner: OwnerSnapshot } => {
+  const discs = perDisc.map((p, i) => ev(`media5/Harbor/Harbor Light 2nd Season Vol.${i + 1}`, p));
+  return { discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(Y1, 2, i + 1)]))) };
+};
+
 describe('re-reading discs', () => {
   it('plain season across a join', () => {
     const disc = ev('media5/Willow/S2 Disc 1', episodes(3));
     const cat = build({ entries: [WA, WM, WB], evidence: [disc], owner: owner({ [disc.discId]: title(B, 2, 1) }), tmdb: willowIndex, joins: [JOIN] });
     expect(cat.rereadings).toEqual([
-      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true },
+      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true, suggestedSeason: null },
     ]);
     expect(where(cat, disc.discId)).toEqual([[A, `${B}#season`, 1, 'Filed as Season 2 of Willow Gate Season 2']]);
     // not joined, the plain season stays
@@ -113,7 +141,7 @@ describe('re-reading discs', () => {
     const disc = ev('media5/Willow/S2 Box', episodes(3));
     const cat = build({ entries: [WA, WM, WB_MORE, WB3], evidence: [disc], owner: owner({ [disc.discId]: title(B, 2, 1) }), tmdb: willowIndex, joins: [JOIN] });
     expect(cat.rereadings).toEqual([
-      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: false },
+      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: false, suggestedSeason: null },
     ]);
     expect(where(cat, disc.discId)).toEqual([[A, `${B3}#season`, 1, null]]);
     // episodes that fit the stored season: nothing to suggest
@@ -125,7 +153,7 @@ describe('re-reading discs', () => {
     const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
     const cat = build({ entries: kiln(), evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: true })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: true, suggestedSeason: null })));
     expect(discs.map((d) => where(cat, d.discId))).toEqual(discs.map((_, i) => [[R1, `${R3}#season`, i + 1, 'Filed as Season 2 before seasons had parts']]));
   });
 
@@ -133,7 +161,7 @@ describe('re-reading discs', () => {
     const discs = [1, 2].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, n === 1 ? episodes(2) : UNSURE));
     const cat = build({ entries: kiln(), evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: null })));
     expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
@@ -142,7 +170,7 @@ describe('re-reading discs', () => {
     const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: null } : en));
     const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: { seriesId: R1, place: 3 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: null })));
     expect(where(cat, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
@@ -157,15 +185,35 @@ describe('re-reading discs', () => {
     const unsure = [1, 2].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, UNSURE));
     const a = build({ entries: cours, evidence: unsure, owner: owner(Object.fromEntries(unsure.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: coursIndex });
     expect(a.rereadings).toEqual(unsure.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: 2 })));
     expect(where(a, unsure[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
     // a sum that fits both place 2 and the real Season 2
     const discs = [1, 2, 3, 4].map((n) => ev(`media5/Kiln/S2 Disc ${n}`, episodes(2)));
     const both = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
     const b = build({ entries: both, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 2, i + 1)]))), tmdb: kilnIndex });
     expect(b.rereadings).toEqual(discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false })));
+      { discId: d.discId, filed: { seriesId: R1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: 2 })));
     expect(where(b, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
+  });
+
+  it('parts-changed reads a later series in the show\'s numbers', () => {
+    // the title numbers Y's seasons from 1 (its row reads Season 1 · Part 2 beside the entry's own name), as the
+    // re-reading's labels do
+    const unsure = harborVols([UNSURE, UNSURE]);
+    const a = build({ entries: harbor(), evidence: unsure.discs, owner: unsure.owner, tmdb: harborIndex });
+    expect(a.detail(Y1)!.seasons.map((s) => [s.id, s.seasonNumber, s.part, s.label])).toEqual([[`${Y2}#season`, 1, 2, 'Harbor Light Season 2 Part 2']]);
+    // the owner's Season 2 is the show's Season 2, Y's own Season 1, never Y3: with no episodes, it names the season
+    expect(a.rereadings).toEqual(unsure.discs.map((d) => (
+      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: 1 })));
+    // volumes that hold Part 1's 13 episodes and not Part 2's 12 move to Part 1
+    const part1 = harborVols([episodes(7), episodes(6)]);
+    const b = build({ entries: harbor(), evidence: part1.discs, owner: part1.owner, tmdb: harborIndex });
+    expect(b.rereadings).toEqual(part1.discs.map((d) => (
+      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: { seriesId: Y1, place: 1 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: true, suggestedSeason: null })));
+    expect(where(b, part1.discs[0]!.discId)).toEqual([[Y1, `${Y1}#season`, 1, 'Filed as Season 2 before seasons had parts']]);
+    // volumes that hold Part 2's 12 are where they belong, though Season 3 has 12 too
+    const part2 = harborVols([episodes(6), episodes(6)]);
+    expect(build({ entries: harbor(), evidence: part2.discs, owner: part2.owner, tmdb: harborIndex }).rereadings).toEqual([]);
   });
 
   it('box spans parts', () => {
@@ -174,7 +222,7 @@ describe('re-reading discs', () => {
     const entries = kiln().map((en) => (en.id === R2 ? { ...en, episodes: 8 } : en));
     const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(R1, 1, i + 1)]))), tmdb: kilnIndex });
     expect(cat.rereadings).toEqual(discs.slice(3).map((d) => (
-      { discId: d.discId, filed: { seriesId: R1, place: 1 }, target: { seriesId: R1, place: 2 }, reason: 'box-spans-parts', reasonText: 'Box spans both parts', automatic: true })));
+      { discId: d.discId, filed: { seriesId: R1, place: 1 }, target: { seriesId: R1, place: 2 }, reason: 'box-spans-parts', reasonText: 'Box spans both parts', automatic: true, suggestedSeason: null })));
     expect(discs.map((d) => where(cat, d.discId))).toEqual(discs.map((_, i) =>
       [i < 3 ? [R1, `${R1}#season`, i + 1, null] : [R1, `${R2}#season`, i + 1, 'Box spans both parts']]));
   });

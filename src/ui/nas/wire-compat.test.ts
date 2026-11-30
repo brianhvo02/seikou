@@ -43,15 +43,17 @@ describe('titleDetailFromWire', () => {
 });
 
 describe('rereadingsFromWire', () => {
-  it('reads a re-reading without a disc number as null, and keeps one that has it', () => {
+  it('reads a re-reading without a disc number or suggested season as null, and keeps one that has them', () => {
     const at = { seriesId: 'anilist:702', place: 1, titleId: 'anilist:700', titleName: 'Willow Gate', label: null };
     const base = { folder: 'f', filed: at, target: at, reason: 'plain-season', reasonText: 'r' };
     const raw = {
       automatic: [{ ...base, discId: 'a', automatic: true }],
-      suggested: [{ ...base, discId: 'b', automatic: false, disc: 3 }],
+      suggested: [{ ...base, discId: 'b', automatic: false, disc: 3, target: null, suggestedSeason: 2 }],
     } as unknown as Rereadings;
     const filled = rereadingsFromWire(raw);
     expect(filled.automatic[0]!.disc).toBeNull();
     expect(filled.suggested[0]!.disc).toBe(3);
+    expect(filled.automatic[0]!.suggestedSeason).toBeNull();
+    expect(filled.suggested[0]!.suggestedSeason).toBe(2);
   });
 });

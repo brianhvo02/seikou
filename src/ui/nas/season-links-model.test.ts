@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { RereadingItem, SeasonLinkItem, SeriesJoinItem, SeriesLinkItem } from '@seikou/nas/nas-api';
-import { joinSignalsText, joinStateText, joinTitle, linkSignals, linkTitle, moveChoice, partButtonLabel, rereadPlaceText, seriesSignalsText, seriesStateText } from './season-links-model';
+import { joinSignalsText, joinStateText, joinTitle, linkSignals, linkTitle, moveChoice, partButtonLabel, rereadPlaceLine, rereadPlaceText, seriesSignalsText, seriesStateText } from './season-links-model';
 
 const item = (over: Partial<SeasonLinkItem> = {}): SeasonLinkItem => ({
   titleId: 'anilist:1',
@@ -73,9 +73,18 @@ it('names a re-reading place by label, and Move it saves the raw series and plac
   const target = { seriesId: 'anilist:702', place: 4, titleId: 'anilist:700', titleName: 'Willow Gate', label: { season: 3, part: 2 } };
   expect(rereadPlaceText(target)).toBe('Willow Gate · Season 3 · Part 2');
   expect(rereadPlaceText({ ...target, label: null, place: 5 })).toBe('Willow Gate · Season 5');
-  const item: RereadingItem = { discId: 'd', folder: 'f', filed: { ...target, place: 3 }, disc: 2, target, reason: 'parts-changed', reasonText: 'r', automatic: false };
+  const item: RereadingItem = { discId: 'd', folder: 'f', filed: { ...target, place: 3 }, disc: 2, target, reason: 'parts-changed', reasonText: 'r', automatic: false, suggestedSeason: null };
   // the disc keeps the number the owner gave it
   expect(moveChoice(item)).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: 2 });
   expect(moveChoice({ ...item, disc: null })).toEqual({ kind: 'title', titleId: 'anilist:702', season: 4, disc: null });
   expect(moveChoice({ ...item, target: null })).toBeNull();
+});
+
+it('says where a re-read disc is shown or suggested, and the season a suggestion with no one place means', () => {
+  const at = { seriesId: 'anilist:702', place: 2, titleId: 'anilist:702', titleName: 'Willow Gate', label: { season: 1, part: 2 } };
+  const item: RereadingItem = { discId: 'd', folder: 'f', filed: at, disc: 1, target: { ...at, place: 1, label: { season: 1, part: 1 } }, reason: 'parts-changed', reasonText: 'r', automatic: true, suggestedSeason: null };
+  expect(rereadPlaceLine(item)).toBe('Shown in Willow Gate · Season 1 · Part 1');
+  expect(rereadPlaceLine({ ...item, automatic: false })).toBe('Suggested: Willow Gate · Season 1 · Part 1');
+  expect(rereadPlaceLine({ ...item, automatic: false, target: null })).toBe('Filed in Willow Gate · Season 1 · Part 2');
+  expect(rereadPlaceLine({ ...item, automatic: false, target: null, suggestedSeason: 2 })).toBe('Filed in Willow Gate · Season 1 · Part 2 · Suggested: Season 2');
 });

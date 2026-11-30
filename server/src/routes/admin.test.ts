@@ -927,7 +927,7 @@ describe('admin series joins', () => {
       discId: D2.discId, folder: D2.path, disc: 3,
       filed: { seriesId: 'anilist:820', place: 2, titleId: 'anilist:820', titleName: 'Willow Gate', label: null },
       target: { seriesId: 'anilist:822', place: 1, titleId: 'anilist:820', titleName: 'Willow Gate', label: { season: 2, part: null } },
-      reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate', automatic: true,
+      reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate', automatic: true, suggestedSeason: null,
     };
 
     it('lists, keeps as filed and clears', async () => {
@@ -942,18 +942,18 @@ describe('admin series joins', () => {
       expect(await list()).toEqual({ automatic: [moved], suggested: [] });
     });
 
-    it('a suggestion with nothing to move to keeps its null target', async () => {
+    it('a suggestion with nothing to move to keeps its null target and names its season', async () => {
       const t = await ownerToken();
       const real = service.catalogue();
       vi.spyOn(service, 'catalogue').mockReturnValue({
         ...real, aliasOf: real.aliasOf, detail: real.detail, art: real.art,
-        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:822', place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false }],
+        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:822', place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: 2 }],
       });
       expect(await (await call('GET', '/admin/rereadings', t)).json()).toEqual({
         automatic: [],
         suggested: [{
           discId: D3.discId, folder: D3.path, disc: null, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false,
-          filed: { seriesId: 'anilist:822', place: 2, titleId: 'anilist:830~split', titleName: 'Tide Bell Academy', label: { season: 1, part: null } },
+          suggestedSeason: 2, filed: { seriesId: 'anilist:822', place: 2, titleId: 'anilist:830~split', titleName: 'Tide Bell Academy', label: { season: 1, part: null } },
         }],
       });
     });
@@ -963,7 +963,7 @@ describe('admin series joins', () => {
       const real = service.catalogue();
       vi.spyOn(service, 'catalogue').mockReturnValue({
         ...real, aliasOf: real.aliasOf, detail: real.detail, art: real.art,
-        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:821', place: 3 }, target: null, reason: 'plain-season', reasonText: 'Filed as Season 3 of Willow Gate: The Movie', automatic: false }],
+        rereadings: [{ discId: D3.discId, filed: { seriesId: 'anilist:821', place: 3 }, target: null, reason: 'plain-season', reasonText: 'Filed as Season 3 of Willow Gate: The Movie', automatic: false, suggestedSeason: null }],
       });
       const body = (await (await call('GET', '/admin/rereadings', t)).json()) as { suggested: { filed: unknown }[] };
       expect(body.suggested.map((x) => x.filed)).toEqual([{ seriesId: 'anilist:821', place: 3, titleId: null, titleName: 'Willow Gate: The Movie', label: null }]);

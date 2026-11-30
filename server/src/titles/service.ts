@@ -1003,7 +1003,7 @@ export class TitleService {
     };
     const items = catalogue.rereadings.map((r): RereadingItem => ({
       discId: r.discId, folder: folders.get(r.discId) ?? r.discId, filed: place(r.filed), disc: discOf(r.discId), target: r.target === null ? null : place(r.target),
-      reason: r.reason, reasonText: r.reasonText, automatic: r.automatic,
+      reason: r.reason, reasonText: r.reasonText, automatic: r.automatic, suggestedSeason: r.suggestedSeason,
     }));
     return { automatic: items.filter((i) => i.automatic), suggested: items.filter((i) => !i.automatic) };
   }
