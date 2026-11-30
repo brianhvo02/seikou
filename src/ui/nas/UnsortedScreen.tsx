@@ -164,6 +164,7 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
   /** The picked AniList title's chain: loading, its seasons, or none (the number box stands in). */
   const [chain, setChain] = useState<AnilistSeasons | 'loading' | 'none'>('none');
   const chains = useRef(new Map<number, AnilistSeasons | 'none'>());
+  const inflight = useRef(new Map<number, Promise<AnilistSeasons | 'none'>>());
   const pickedId = useRef<string | null>(null);
   const place = discPlace(disc.path);
   const ownTitle = disc.discTitles[0]?.name ?? null;
@@ -181,14 +182,31 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
       return;
     }
     setChain('loading');
-    nas.admin.anilistSeasons(n).then(
-      (a) => (typeof a === 'string' ? 'none' : a),
-      () => 'none' as const,
-    ).then((result) => {
-      chains.current.set(n, result);
+    let request = inflight.current.get(n);
+    if (request === undefined) {
+      // only a definitive answer is kept; a refusal or network failure is tried again at the next pick
+      request = nas.admin.anilistSeasons(n).then(
+        (a): AnilistSeasons | 'none' => {
+          const result = typeof a === 'string' ? 'none' : a;
+          chains.current.set(n, result);
+          return result;
+        },
+        () => 'none' as const,
+      ).finally(() => inflight.current.delete(n));
+      inflight.current.set(n, request);
+    }
+    void request.then((result) => {
       if (pickedId.current === t.id) setChain(result);
     });
   };
+
+  // what the picker shows is what is saved: a season that is no place of the chain is dropped
+  useEffect(() => {
+    if (typeof chain === 'object' && season !== '' && !chain.seasons.some((s) => String(s.place) === season)) {
+      setSeason('');
+      setHinted(false);
+    }
+  }, [chain, season]);
 
   const pick = (t: TitleSummary | UnsortedSuggestion): void => {
     setPicked(t);
@@ -332,7 +350,7 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
               setSeason(e.target.value);
               setHinted(false);
             }}>
-              {!seasonOptions(chain).some((o) => String(o.value) === season) && <option value="">Choose a season</option>}
+              <option value="">{asExtras ? "No season (the title's extras)" : 'Choose a season'}</option>
               {seasonOptions(chain).map((o) => (
                 <option key={o.value} value={String(o.value)}>
                   {o.text}

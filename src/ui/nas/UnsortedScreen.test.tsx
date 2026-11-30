@@ -75,3 +75,29 @@ it('TMDB pick keeps the number box labelled Season', () => {
   expect((screen.getByTestId('unsorted-season') as HTMLInputElement).value).toBe('2');
   expect(anilistSeasons).not.toHaveBeenCalled();
 });
+
+it('drops a hint that is no place of the chain, so nothing hidden is saved', async () => {
+  const { setChoice } = setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 9 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  const select = (await screen.findByRole('combobox')) as HTMLSelectElement;
+  await waitFor(() => expect(select.value).toBe(''));
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  expect(setChoice).not.toHaveBeenCalled();
+  expect(screen.getByTestId('unsorted-error')).toBeTruthy();
+});
+
+it('offers a blank season again after one is chosen, and retries after a failed lookup', async () => {
+  const seasons = vi.fn<() => Promise<AnilistSeasons>>().mockRejectedValueOnce(new Error('down')).mockResolvedValue(chain);
+  setup(seasons, [{ ...summary('anilist:10'), seasonHint: 4 }, { ...summary('anilist:20'), seasonHint: null }]);
+  fireEvent.click(screen.getAllByTestId('title-option')[0]!);
+  await screen.findByText('Position in the AniList chain');
+  await waitFor(() => expect((screen.getByTestId('unsorted-season') as HTMLInputElement).disabled).toBe(false));
+  fireEvent.click(screen.getAllByTestId('title-option')[1]!);
+  fireEvent.click(screen.getAllByTestId('title-option')[0]!);
+  const select = (await screen.findByRole('combobox')) as HTMLSelectElement;
+  expect(seasons).toHaveBeenCalledTimes(3);
+  fireEvent.change(select, { target: { value: '3' } });
+  expect(select.value).toBe('3');
+  fireEvent.change(select, { target: { value: '' } });
+  expect(select.value).toBe('');
+});
