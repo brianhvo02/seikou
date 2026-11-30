@@ -92,4 +92,36 @@ describe('AnimeListsStore', () => {
     await s.start();
     expect(s.index()).toBeNull();
   });
+  it('calls onChange after a refresh that changed the index, never after a failed or unchanged one', async () => {
+    vi.useFakeTimers();
+    writeCache(NOW - 8 * DAY);
+    let answer: unknown = [row];
+    let fail = false;
+    const f = vi.fn(async () => {
+      if (fail) throw new Error('offline');
+      return new Response(JSON.stringify(answer));
+    }) as unknown as typeof fetch;
+    const onChange = vi.fn();
+    const s = (store = new AnimeListsStore({ dataDir: dir, url: 'https://x/', fetch: f, now: () => NOW, log: (m) => logs.push(m), minRows: 1, onChange }));
+    // the cache's load feeds the index synchronously, before the first refresh resolves
+    const started = s.start();
+    expect(s.index()?.get('anilist:1')).toEqual({ tv: 10, season: 1 });
+    await started;
+    expect(onChange).toHaveBeenCalledOnce();
+    // the same rows again: unchanged
+    await vi.advanceTimersByTimeAsync(7 * DAY);
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenCalledOnce();
+    // a failed refresh
+    fail = true;
+    await vi.advanceTimersByTimeAsync(7 * DAY);
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenCalledOnce();
+    // new rows
+    fail = false;
+    answer = [row, { anilist_id: 3, themoviedb_id: { tv: 30 }, season: { tmdb: 1 } }];
+    await vi.advanceTimersByTimeAsync(7 * DAY);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(s.index()?.get('anilist:3')).toEqual({ tv: 30, season: 1 });
+  });
 });

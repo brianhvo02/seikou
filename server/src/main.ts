@@ -205,7 +205,10 @@ async function serve(config: Config): Promise<void> {
   const library = new Library(config.roots, join(config.dataDir, 'library.json'), { scanPauseMs: config.scanPauseMs });
   const auth = new Auth(new Store(config.dataDir), Date.now);
   const owner = new OwnerStore(config.dataDir);
-  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log });
+  // a refreshed mapping relabels at once; `titles` is set before any refresh can end
+  const animeLists = new AnimeListsStore({ dataDir: config.dataDir, url: config.animeListsUrl, fetch, now: Date.now, log: console.log, onChange: () => titles.rebuild() });
+  // the cache loads synchronously here, so even the first catalogue build has the mapping
+  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
   const titles = new TitleService({
     library,
     owner,
@@ -224,7 +227,6 @@ async function serve(config: Config): Promise<void> {
     titleLibrary: config.titleLibrary,
     tmdbSeasons: () => animeLists.index(),
   });
-  void animeLists.start().catch((err: unknown) => console.error('anime-lists start failed', err));
 
   const rendezvous = rendezvousRegistrar(config);
   const relay = new RelayState(config.dataDir, Date.now);

@@ -23,6 +23,8 @@ export interface AnimeListsStoreOptions {
   log: (message: string) => void;
   /** Fewest rows a download must give to be saved (default 1000); a smaller one is a truncated or wrong file. */
   minRows?: number;
+  /** Called after a refresh that changed the mapping (not after a failed or unchanged one), so the catalogue can relabel. */
+  onChange?: () => void;
 }
 
 interface Cache {
@@ -47,7 +49,10 @@ export class AnimeListsStore {
     return this.view;
   }
 
-  /** Loads the cache, refreshes when it is missing or over 7 days old, and schedules weekly refreshes. */
+  /**
+   * Loads the cache (synchronously, before the returned promise first waits, so `index()` has it at once), refreshes
+   * when it is missing or over 7 days old, and schedules weekly refreshes.
+   */
   async start(): Promise<void> {
     if (this.opts.url === null) return;
     this.load();
@@ -89,10 +94,12 @@ export class AnimeListsStore {
       const rows = compactAnimeLists(await res.json());
       const count = Object.keys(rows).length;
       if (count < (this.opts.minRows ?? DEFAULT_MIN_ROWS)) throw new Error(`only ${count} usable rows`);
+      const changed = this.cache === null || JSON.stringify(this.cache.rows) !== JSON.stringify(rows);
       const cache: Cache = { fetchedAt: this.opts.now(), rows };
       replaceAtomically(this.file(), JSON.stringify(cache));
       this.set(cache);
       this.failing = false;
+      if (changed) this.opts.onChange?.();
     } catch (err) {
       if (!this.failing) this.opts.log(`anime-lists refresh failed, keeping the old mapping: ${err instanceof Error ? err.message : String(err)}`);
       this.failing = true;

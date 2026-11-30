@@ -452,6 +452,7 @@ export class TitleService {
           mapping: link.mapping, marker: link.marker, owner,
         };
         if (owner !== null) decided.push(item);
+        // signals disagree; this includes a marker with `unknown` mapping (no rows to confirm it)
         else if ((link.mapping === 'same') !== (link.marker !== null)) conflicts.push(item);
       }
     }
