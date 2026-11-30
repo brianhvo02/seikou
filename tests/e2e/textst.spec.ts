@@ -96,33 +96,37 @@ test('shows a picked TextST stream at its time and clears it', async ({ page }) 
 test('with subtitles off shows the forced dialog only', async ({ page }) => {
   await open(page);
   await pause(page);
+  // no PG display set is on at 11 s, so PG stream 1 there is the bare frame
+  await pick(page, 'subtitle-pg-1');
+  await page.keyboard.press('Escape');
+  await pausedAt(page, 11_000_000);
+  const bare11 = await settledHash(page);
   await pick(page, 'subtitle-pg-3');
   await page.keyboard.press('Escape');
   await pausedAt(page, 11_000_000);
-  const on = await settledHash(page);
+  const on11 = await settledHash(page);
+  await pausedAt(page, 1_500_000);
+  const on1 = await settledHash(page);
+  expect(on11).not.toBe(bare11); // the forced dialog is drawn
   await pick(page, 'subtitle-off');
   await page.keyboard.press('Escape');
   await pausedAt(page, 11_000_000);
-  const forced = await settledHash(page);
-  // the forced dialog stays; the unforced one (1.0 s) goes
-  expect(forced).toBe(on);
-  // the unforced dialog at 1.0 s draws nothing: no dialog is counted as shown while it is due
-  const before = (await telemetry(page))!.textst?.shown ?? 0;
+  expect(await settledHash(page)).toBe(on11); // and stays with subtitles off
   await pausedAt(page, 1_500_000);
-  await settledHash(page);
-  expect((await telemetry(page))!.textst?.shown ?? 0).toBe(before);
+  expect(await settledHash(page)).not.toBe(on1); // the unforced dialog goes
 });
 
 test('a seek into the long dialog shows it', async ({ page }) => {
   await open(page);
   await pause(page);
+  await pick(page, 'subtitle-off');
+  await page.keyboard.press('Escape');
+  await pausedAt(page, 17_000_000);
+  const off = await settledHash(page);
   await pick(page, 'subtitle-pg-3');
   await page.keyboard.press('Escape');
-  await pausedAt(page, 20_000_000);
-  const none = await settledHash(page);
   await pausedAt(page, 17_000_000);
-  const during = await settledHash(page);
-  expect(during).not.toBe(none);
+  expect(await settledHash(page)).not.toBe(off);
   expect((await telemetry(page))!.textst?.shown).toBeGreaterThanOrEqual(1);
 });
 
@@ -148,10 +152,15 @@ test('the Text style group changes the drawing', async ({ page }) => {
 test('sub-path PG draws what the main-mux PG draws', async ({ page }) => {
   await open(page);
   await pause(page);
+  await pick(page, 'subtitle-off');
+  await page.keyboard.press('Escape');
+  await pausedAt(page, 1_500_000);
+  const off = await settledHash(page);
   await pick(page, 'subtitle-pg-1');
   await page.keyboard.press('Escape');
   await pausedAt(page, 1_500_000);
   const main = await settledHash(page);
+  expect(main).not.toBe(off); // PG draws something
   await pick(page, 'subtitle-pg-2');
   await page.keyboard.press('Escape');
   await pausedAt(page, 1_500_000);
