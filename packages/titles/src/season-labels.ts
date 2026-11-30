@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import type { Series } from './catalogue';
+import type { Entry } from './sources';
+
+/**
+ * A season as the library shows it: its number and, when the season is split, which part of it this is.
+ * @internal
+ */
+export interface SeasonLabel {
+  readonly season: number;
+  /** 1-based within a split season, null for a season that isn't split. */
+  readonly part: number | null;
+}
+
+/**
+ * Where the mapping list puts an AniList entry on TMDB.
+ * @internal
+ */
+export interface TmdbSeason {
+  readonly tv: number;
+  readonly season: number;
+}
+
+/**
+ * The mapping list, by entry id (`anilist:<n>`).
+ * @internal
+ */
+export interface TmdbSeasonIndex {
+  /** The TMDB series and season an entry maps to, or null when the list has none. */
+  get(entryId: string): TmdbSeason | null;
+}
+
+/**
+ * An owner's setting for how an entry follows its prequel: as the next part of its season, or as a new season.
+ * @internal
+ */
+export type SeasonLinkAs = 'part' | 'season';
+
+/**
+ * The two signals for one link between an entry and its single TV prequel.
+ * @internal
+ */
+export interface LinkSignals {
+  readonly prequelId: string;
+  readonly entryId: string;
+  /** Whether the mapping list puts both on the same TMDB series and season (1 or more); `unknown` when it can't say. */
+  readonly mapping: 'same' | 'different' | 'unknown';
+  /** The part marker found in the entry's names, or null. */
+  readonly marker: string | null;
+}
+
+/**
+ * Wordings of a later part, matched on NFKC-normalised names without regard to case. Unlike the matcher's sequel
+ * marks, `Part 1` counts too, because this list is only one of two votes and never decides alone.
+ */
+const PART_MARK = new RegExp([
+  '\\bpart\\s*(?:\\d+|iii|ii|iv)\\b',
+  '\\b(?:\\d+(?:st|nd|rd|th)|first|second|third|fourth)\\s+cour\\b',
+  '\\bcour\\s*\\d+\\b',
+  '第\\s*\\d+\\s*クール',
+  '分割',
+  '後編',
+  '後半',
+  '\\bkouhen\\b',
+].join('|'), 'i');
+
+const namesOf = (en: Entry): string[] =>
+  [en.names.english, en.names.romaji, en.names.native, ...en.names.synonyms].filter((n): n is string => n !== null && n.trim() !== '');
+
+/**
+ * The part marker (`Part 2`, `2nd Cour`, `第2クール`, `後編` and the like) in one of an entry's names, as the
+ * normalised text that matched, or null.
+ * @internal
+ */
+export function partMarker(en: Entry): string | null {
+  for (const name of namesOf(en)) {
+    const hit = PART_MARK.exec(name.normalize('NFKC'));
+    if (hit) return hit[0];
+  }
+  return null;
+}
+
+const TV = new Set(['TV', 'TV_SHORT']);
+
+/** The ids of each member's TV prequels: its own PREQUEL relations and the SEQUEL relations that name it. */
+function prequelsOf(series: Series): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const add = (id: string, prequel: string): void => {
+    let set = out.get(id);
+    if (!set) out.set(id, (set = new Set()));
+    set.add(prequel);
+  };
+  for (const en of series.members) {
+    for (const r of en.relations) {
+      if (r.type === 'PREQUEL' && TV.has(r.format ?? '')) add(en.id, r.id);
+      else if (r.type === 'SEQUEL' && TV.has(r.format ?? '')) add(r.id, en.id);
+    }
+  }
+  return out;
+}
+
+function mappingSignal(mapping: TmdbSeasonIndex | null, prequelId: string, entryId: string): LinkSignals['mapping'] {
+  const a = mapping?.get(prequelId) ?? null;
+  const b = mapping?.get(entryId) ?? null;
+  if (a === null || b === null || a.season < 1 || b.season < 1) return 'unknown';
+  return a.tv === b.tv && a.season === b.season ? 'same' : 'different';
+}
+
+/**
+ * The signals for every member that has a single TV prequel in the series, one entry each, in member order.
+ * @internal
+ */
+export function seriesLinks(series: Series, mapping: TmdbSeasonIndex | null): readonly LinkSignals[] {
+  const prequels = prequelsOf(series);
+  const byId = new Map(series.members.map((m) => [m.id, m]));
+  const out: LinkSignals[] = [];
+  for (const en of series.members) {
+    const before = prequels.get(en.id);
+    if (!before || before.size !== 1) continue;
+    const prequelId = [...before][0]!;
+    if (!byId.has(prequelId)) continue;
+    out.push({ prequelId, entryId: en.id, mapping: mappingSignal(mapping, prequelId, en.id), marker: partMarker(en) });
+  }
+  return out;
+}
+
+/**
+ * Each member's season and part, by member id. A member joins its prequel's season as the next part when the owner
+ * says `part`, or, with no owner setting, when the mapping list puts both on the same TMDB season and one of its
+ * names carries a part marker; otherwise it starts the next season (an owner `season` always does). Only a series
+ * whose every member has a chain place is grouped: any other is labelled by place, with no parts, for the members
+ * that have one.
+ * @internal
+ */
+export function seasonLabels(
+  series: Series, mapping: TmdbSeasonIndex | null, links: ReadonlyMap<string, SeasonLinkAs>,
+): ReadonlyMap<string, SeasonLabel> {
+  const out = new Map<string, SeasonLabel>();
+  const placed = series.members.filter((m) => series.number.has(m.id))
+    .sort((a, b) => series.number.get(a.id)! - series.number.get(b.id)!);
+  const complete = !series.provisional && placed.length === series.members.length;
+  if (!complete) {
+    for (const m of placed) out.set(m.id, { season: series.number.get(m.id)!, part: null });
+    return out;
+  }
+  const signals = new Map(seriesLinks(series, mapping).map((l) => [l.entryId, l]));
+  const groups: Entry[][] = [];
+  for (const m of placed) {
+    const link = signals.get(m.id);
+    const set = links.get(m.id);
+    const joins = link !== undefined && groups.length > 0 &&
+      (set === 'part' || (set === undefined && link.mapping === 'same' && link.marker !== null));
+    if (joins) groups[groups.length - 1]!.push(m);
+    else groups.push([m]);
+  }
+  groups.forEach((group, i) => {
+    group.forEach((m, j) => out.set(m.id, { season: i + 1, part: group.length > 1 ? j + 1 : null }));
+  });
+  return out;
+}
