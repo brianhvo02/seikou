@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { TitleSummary, UnsortedReason } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, TitleSummary, UnsortedReason } from '@seikou/nas/nas-api';
 import { NasHttpError } from './nas-client';
 import {
   REASON_TEXT,
   applyNumber,
+  seasonOptions,
   seasonPrefill,
   seasonOnPick,
   blurayComSearchUrl,
@@ -155,5 +156,23 @@ describe('seasonOnPick', () => {
     expect(seasonOnPick(plain, { season: '4', hinted: false })).toEqual({ season: '4', hinted: false });
     // a pick without a hint clears an earlier hint
     expect(seasonOnPick(plain, { season: '2', hinted: true })).toEqual({ season: '', hinted: false });
+  });
+});
+
+describe('seasonOptions', () => {
+  it('labels parts and keeps places', () => {
+    const a: AnilistSeasons = {
+      titleId: 'anilist:10',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10' },
+        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11' },
+        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12' },
+      ],
+    };
+    expect(seasonOptions(a)).toEqual([
+      { value: 1, text: 'Season 1 — Starfall Wanderer' },
+      { value: 3, text: 'Season 2 · Part 1 — Starfall Wanderer 2' },
+      { value: 4, text: 'Season 2 · Part 2 — Starfall Wanderer 2 Part 2' },
+    ]);
   });
 });

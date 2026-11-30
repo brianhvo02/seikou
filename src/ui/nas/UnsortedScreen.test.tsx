@@ -1,0 +1,77 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { AnilistSeasons, TitleSummary, UnsortedSuggestion } from '@seikou/nas/nas-api';
+import { DiscCard, type FilingDisc } from './UnsortedScreen';
+import type { NasClient } from './nas-client';
+
+afterEach(cleanup);
+
+const summary = (id: string, over: Partial<TitleSummary> = {}): TitleSummary =>
+  ({ id, kind: 'series', names: { primary: 'Starfall Wanderer', english: null, native: null }, poster: null, year: 2020, seasons: 0, discs: 0, addedAt: 0, own: false, ...over }) as TitleSummary;
+
+const chain: AnilistSeasons = {
+  titleId: 'anilist:10',
+  seasons: [
+    { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10' },
+    { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11' },
+    { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12' },
+  ],
+};
+
+function disc(suggestions: UnsortedSuggestion[]): FilingDisc {
+  return { discId: 'd1', path: 'shelf/Starfall Wanderer D1', discTitles: [], reason: 'no-season', suggestions, catalogueNumber: null, groupSize: 1 };
+}
+
+function setup(seasons: NasClient['admin']['anilistSeasons'], suggestions: UnsortedSuggestion[]) {
+  const setChoice = vi.fn(async () => []);
+  const nas = { admin: { anilistSeasons: seasons, setChoice, lookup: vi.fn(async () => []) } } as unknown as NasClient;
+  render(<DiscCard nas={nas} disc={disc(suggestions)} tmdb={false} onFiled={() => {}} onCreated={() => {}} />);
+  return { setChoice };
+}
+
+it('AniList pick shows a picker preselected from seasonHint', async () => {
+  setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 4 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  const select = (await screen.findByRole('combobox')) as HTMLSelectElement;
+  expect(select.tagName).toBe('SELECT');
+  expect(select.value).toBe('4');
+  expect(select.selectedOptions[0]!.textContent).toBe('Season 2 · Part 2 — Starfall Wanderer 2 Part 2');
+});
+
+it('saving sends the place', async () => {
+  const { setChoice } = setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 4 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  await screen.findByRole('combobox');
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  await waitFor(() => expect(setChoice).toHaveBeenCalled());
+  expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:10', season: 4, disc: null });
+});
+
+it('fork falls back to the position box', async () => {
+  setup(async () => 'no-season', [{ ...summary('anilist:10'), seasonHint: 2 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  await screen.findByText('Position in the AniList chain');
+  const box = screen.getByTestId('unsorted-season') as HTMLInputElement;
+  expect(box.tagName).toBe('INPUT');
+  expect(box.value).toBe('2');
+  expect(box.disabled).toBe(false);
+});
+
+it('keeps the number box disabled while the chain loads', async () => {
+  let done: (a: AnilistSeasons) => void = () => {};
+  setup(() => new Promise((r) => { done = r; }), [{ ...summary('anilist:10'), seasonHint: 4 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  expect((screen.getByTestId('unsorted-season') as HTMLInputElement).disabled).toBe(true);
+  done(chain);
+  expect(((await screen.findByRole('combobox')) as HTMLSelectElement).value).toBe('4');
+});
+
+it('TMDB pick keeps the number box labelled Season', () => {
+  const anilistSeasons = vi.fn(async () => chain);
+  setup(anilistSeasons, [{ ...summary('tmdb-tv:5'), seasonHint: 2 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  expect(screen.getByText('Season')).toBeTruthy();
+  expect((screen.getByTestId('unsorted-season') as HTMLInputElement).value).toBe('2');
+  expect(anilistSeasons).not.toHaveBeenCalled();
+});

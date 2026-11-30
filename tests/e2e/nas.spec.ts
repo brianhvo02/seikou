@@ -1862,7 +1862,7 @@ test("an owner files a bonus disc with a season's extras, then with the title's 
       await bonus.locator(`[data-testid="title-option"][data-name="${name}"]`).click();
       await bonus.getByTestId('unsorted-extras').check();
       await expect(bonus.getByTestId('unsorted-disc')).toBeDisabled();
-      await bonus.getByTestId('unsorted-season').fill('1');
+      await bonus.getByTestId('unsorted-season').selectOption('1');
       await bonus.getByTestId('unsorted-file').click();
       await expect(page.getByTestId('unsorted-notice')).toContainText(`Filed with the extras of season 1 of ${name}.`);
 
@@ -1883,7 +1883,7 @@ test("an owner files a bonus disc with a season's extras, then with the title's 
       await refile.getByTestId('unsorted-search-button').click();
       await refile.locator(`[data-testid="title-option"][data-name="${name}"]`).first().click();
       await refile.getByTestId('unsorted-extras').check();
-      await refile.getByTestId('unsorted-season').fill('');
+      await refile.getByTestId('unsorted-season').selectOption('');
       await refile.getByTestId('unsorted-file').click();
       await expect(page.getByTestId('disc-card')).toHaveCount(1);
       await expect(page.getByRole('heading', { name: 'Extras' })).toHaveCount(0);

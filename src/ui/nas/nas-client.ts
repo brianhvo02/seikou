@@ -1,4 +1,4 @@
-import type { CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, SeasonLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, SeasonLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
 import type { NasPairing, NasStore } from './nas-store';
@@ -379,6 +379,20 @@ export class NasClient {
     /** Reads an AniList entry (`anilist:<n>`) as a part of the season before it, as its own season, or as the mapping has it (null). */
     setSeasonLink: async (entryId: string, as: 'part' | 'season' | null): Promise<void> => {
       await this.ok(`admin/season-links/${encodeURIComponent(entryId)}`, jsonBody('PUT', { as }));
+    },
+    /**
+     * The seasons of an AniList TV entry's chain, by label; 'no-season' when the chain can't be numbered (a fork, an
+     * incomplete chain or a non-TV entry) and 'not-found' for an entry the NAS doesn't know. Other refusals (429, 503)
+     * come as NasHttpError.
+     */
+    anilistSeasons: async (id: number): Promise<AnilistSeasons | 'no-season' | 'not-found'> => {
+      try {
+        return (await this.json(`admin/anilist-seasons/${id}`)) as AnilistSeasons;
+      } catch (err) {
+        if (err instanceof NasHttpError && err.status === 409 && err.code === 'no-season') return 'no-season';
+        if (err instanceof NasHttpError && err.status === 404) return 'not-found';
+        throw err;
+      }
     },
     createTitle: async (kind: TitleKind, name: string, seasons: number | null): Promise<OwnTitle> =>
       (await this.json('admin/titles', jsonBody('POST', kind === 'series' ? { kind, name, seasons } : { kind, name }))) as OwnTitle,

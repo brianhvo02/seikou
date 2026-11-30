@@ -1,4 +1,4 @@
-import type { OwnerChoice, TitleSummary, UnsortedReason, UnsortedSuggestion } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, OwnerChoice, TitleSummary, UnsortedReason, UnsortedSuggestion } from '@seikou/nas/nas-api';
 import { NasHttpError, type SkippedDisc } from './nas-client';
 
 /** The owner screens' words and choices: Unsorted, its search, and filing a disc. Original code. */
@@ -128,4 +128,18 @@ export function seasonOnPick(t: TitleSummary | UnsortedSuggestion, field: Season
   const prefill = seasonPrefill(t);
   if (prefill !== '') return { season: prefill, hinted: true };
   return field.hinted ? { season: '', hinted: false } : field;
+}
+
+/** The picker's options for an AniList chain: 'Season 3 · Part 2 — <name>', each with its place as the value. */
+export function seasonOptions(a: AnilistSeasons): { value: number; text: string }[] {
+  return a.seasons.map((s) => ({
+    value: s.place,
+    text: `Season ${s.label.season}${s.label.part !== null ? ` · Part ${s.label.part}` : ''} — ${s.name}`,
+  }));
+}
+
+/** The AniList entry number of a title id (`anilist:<n>`), else null. */
+export function anilistEntryNumber(titleId: string): number | null {
+  const m = /^anilist:(\d+)$/.exec(titleId);
+  return m ? Number(m[1]) : null;
 }

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import type { OwnerChoice, TitleKind, TitleSummary, UnsortedItem, UnsortedReason, UnsortedSuggestion } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, OwnerChoice, TitleKind, TitleSummary, UnsortedItem, UnsortedReason, UnsortedSuggestion } from '@seikou/nas/nas-api';
 import type { NasClient, SkippedDisc } from './nas-client';
 import { Poster } from './Poster';
 import { displayName } from './title-model';
-import { applyNumber, blurayComSearchUrl, discPlace, extrasChoice, lookupFailure, mergeResults, parseNumber, reasonText, seasonOnPick, skippedText, suggestionLine, titleChoice } from './unsorted-model';
+import { anilistEntryNumber, applyNumber, blurayComSearchUrl, discPlace, extrasChoice, lookupFailure, mergeResults, parseNumber, reasonText, seasonOnPick, seasonOptions, skippedText, suggestionLine, titleChoice } from './unsorted-model';
 import { nameLang } from '../name-lang';
 
 const PAGE = 50;
@@ -161,11 +161,39 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
   const [created, setCreated] = useState<TitleSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The picked AniList title's chain: loading, its seasons, or none (the number box stands in). */
+  const [chain, setChain] = useState<AnilistSeasons | 'loading' | 'none'>('none');
+  const chains = useRef(new Map<number, AnilistSeasons | 'none'>());
+  const pickedId = useRef<string | null>(null);
   const place = discPlace(disc.path);
   const ownTitle = disc.discTitles[0]?.name ?? null;
 
+  /** Asks for a picked AniList series' seasons once per title; an answer for a title no longer picked is dropped. */
+  const loadChain = (t: TitleSummary | UnsortedSuggestion): void => {
+    const n = t.kind === 'series' ? anilistEntryNumber(t.id) : null;
+    if (n === null) {
+      setChain('none');
+      return;
+    }
+    const known = chains.current.get(n);
+    if (known !== undefined) {
+      setChain(known);
+      return;
+    }
+    setChain('loading');
+    nas.admin.anilistSeasons(n).then(
+      (a) => (typeof a === 'string' ? 'none' : a),
+      () => 'none' as const,
+    ).then((result) => {
+      chains.current.set(n, result);
+      if (pickedId.current === t.id) setChain(result);
+    });
+  };
+
   const pick = (t: TitleSummary | UnsortedSuggestion): void => {
     setPicked(t);
+    pickedId.current = t.id;
+    loadChain(t);
     // Season starts at the suggestion's hint; without one it is blank and must be given, but what the
     // owner typed stays
     const next = seasonOnPick(t, { season, hinted });
@@ -298,11 +326,25 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
       )}
       <div className="owner-numbers">
         <label className="owner-field">
-          <span>Season</span>
-          <input type="text" inputMode="numeric" data-testid="unsorted-season" value={season} disabled={!seasonUsed} onChange={(e) => {
-            setSeason(e.target.value);
-            setHinted(false);
-          }} />
+          <span>{picked !== null && anilistEntryNumber(picked.id) !== null ? 'Position in the AniList chain' : 'Season'}</span>
+          {typeof chain === 'object' && seasonUsed ? (
+            <select data-testid="unsorted-season" value={season} onChange={(e) => {
+              setSeason(e.target.value);
+              setHinted(false);
+            }}>
+              {!seasonOptions(chain).some((o) => String(o.value) === season) && <option value="">Choose a season</option>}
+              {seasonOptions(chain).map((o) => (
+                <option key={o.value} value={String(o.value)}>
+                  {o.text}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input type="text" inputMode="numeric" data-testid="unsorted-season" value={season} disabled={!seasonUsed || chain === 'loading'} onChange={(e) => {
+              setSeason(e.target.value);
+              setHinted(false);
+            }} />
+          )}
         </label>
         <label className="owner-field">
           <span>Disc / volume</span>
