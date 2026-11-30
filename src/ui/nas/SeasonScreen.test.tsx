@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import type { FansubAlignment, FansubTitleState, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { NasClient } from './nas-client';
 import { SeasonScreen } from './SeasonScreen';
+import { seasonLabel } from './title-model';
 
 afterEach(cleanup);
 
@@ -51,6 +52,16 @@ const show = (nas: NasClient, owner: boolean): void => {
     />,
   );
 };
+
+describe('a part of a season', () => {
+  it('title shows Season N · Part M', async () => {
+    const nas = fakeNas();
+    const part = { ...SEASON, seasonNumber: 2, part: 1 };
+    render(<SeasonScreen nas={nas} titleId="t1" seriesName="Ember Blade" heading={seasonLabel(part)} season={part} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
+    const screenEl = await screen.findByTestId('season-screen');
+    expect(within(screenEl).getByRole('heading', { level: 2 }).textContent).toContain('Season 2 · Part 1');
+  });
+});
 
 describe('fansubs on the season screen', () => {
   it('shows a guest no fansub line', async () => {

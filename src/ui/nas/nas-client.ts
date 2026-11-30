@@ -374,6 +374,10 @@ export class NasClient {
     setMusic: async (titleId: string, change: { readonly artist?: string | null; readonly rejectMatch?: boolean }): Promise<void> => {
       await this.ok(`admin/music/${encodeURIComponent(titleId)}`, jsonBody('PUT', change));
     },
+    /** Reads an AniList entry (`anilist:<n>`) as a part of the season before it, as its own season, or as the mapping has it (null). */
+    setSeasonLink: async (entryId: string, as: 'part' | 'season' | null): Promise<void> => {
+      await this.ok(`admin/season-links/${encodeURIComponent(entryId)}`, jsonBody('PUT', { as }));
+    },
     createTitle: async (kind: TitleKind, name: string, seasons: number | null): Promise<OwnTitle> =>
       (await this.json('admin/titles', jsonBody('POST', kind === 'series' ? { kind, name, seasons } : { kind, name }))) as OwnTitle,
     /** Renames an own title, or changes an own series' number of seasons. */

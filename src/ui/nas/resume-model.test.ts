@@ -77,6 +77,10 @@ describe('continueCard', () => {
     expect(continueCard(item(), null)).toEqual({ title: 'Starfall Wanderer', line: 'S1 · Episode 3 · 9 min left', percent: 63 });
   });
 
+  it('shows S3 · Part 2 for a season with parts', () => {
+    expect(continueCard(item({ seasonNumber: 3, seasonPart: 2 }), null).line).toBe('S3 · Part 2 · Episode 3 · 9 min left');
+  });
+
   it('reads "Movie · 1 h 31 min left" for a movie', () => {
     const movie = item({ kindOfTitle: 'movie', seasonNumber: null, seasonPart: null, episode: null, timeUs: 29 * 60_000_000, durationUs: 120 * 60_000_000 });
     expect(continueCard(movie, null).line).toBe('Movie · 1 h 31 min left');

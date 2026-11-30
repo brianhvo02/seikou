@@ -7,10 +7,11 @@ import type { NasClient } from './nas-client';
 import { Poster } from './Poster';
 import type { OwnerFiling } from './FileDifferently';
 import { DiscList, type OpenDisc } from './SeasonScreen';
+import { SeasonLinkMenu } from './SeasonLinkMenu';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
 import { ownerListing, subtitleTarget } from './subtitle-model';
-import { displayName, seasonCounts, seasonLabel, secondaryName, titleMeta } from './title-model';
+import { displayName, seasonCounts, seasonGroups, seasonLabel, secondaryName, titleMeta } from './title-model';
 import { nameLang } from '../name-lang';
 
 interface SeriesScreenProps {
@@ -45,6 +46,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState(false);
   const uploadPanel = useId();
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   return (
     <section className="titles series-screen" data-testid="series-screen" data-title-id={title.id}>
@@ -96,24 +98,51 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
         </>
       )}
       {isSeries ? (
-        <ul className="title-list">
-          {detail.seasons.map((s) => {
-            const label = seasonLabel(s);
-            return (
-              <li key={s.id}>
-                <button type="button" className="title-row" data-testid="season-row" data-label={label} data-season-id={s.id} onClick={() => onSeason(s.id)}>
-                  <Poster nas={nas} artId={title.poster} name={name} size="small" className="title-thumb" />
-                  <span className="title-row-text">
-                    <span className="title-row-name">{label}</span>
-                    {s.label && s.label !== label && s.label !== name && <span className="title-muted">{s.label}</span>}
-                    <span className="title-muted">{seasonCounts(s)}</span>
-                  </span>
-                  <span className="title-chevron" aria-hidden="true">›</span>
-                </button>
-              </li>
+        <div className="season-groups">
+          {seasonGroups(detail.seasons).map((g) => {
+            const grouped = g.rows[0]!.part !== null && g.seasonNumber !== null;
+            const list = (
+              <ul className="title-list">
+                {g.rows.map((s) => {
+                  const label = seasonLabel(s);
+                  const rowName = grouped ? `Part ${s.part}` : label;
+                  const entryId = s.id.endsWith('#season') ? s.id.slice(0, -'#season'.length) : null;
+                  const at = detail.seasons.indexOf(s);
+                  const previous = detail.seasons[at - 1]?.seasonNumber ?? null;
+                  return (
+                    <li key={s.id} className={owner && entryId ? 'season-row-item has-menu' : 'season-row-item'}>
+                      <button type="button" className="title-row" data-testid="season-row" data-label={label} data-season-id={s.id} onClick={() => onSeason(s.id)}>
+                        <Poster nas={nas} artId={title.poster} name={name} size="small" className="title-thumb" />
+                        <span className="title-row-text">
+                          <span className="title-row-name">{rowName}</span>
+                          {s.label && s.label !== label && s.label !== name && <span className="title-muted">{s.label}</span>}
+                          <span className="title-muted">{seasonCounts(s)}</span>
+                        </span>
+                        <span className="title-chevron" aria-hidden="true">›</span>
+                      </button>
+                      {owner && entryId && (
+                        <SeasonLinkMenu nas={owner.nas} entryId={entryId} label={label} previousSeason={previous} onChanged={owner.onChanged} onError={setLinkError} />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+            return grouped ? (
+              <section key={g.rows[0]!.id} className="season-group" data-testid="season-group">
+                <h3 className="season-group-name">{`Season ${g.seasonNumber}`}</h3>
+                {list}
+              </section>
+            ) : (
+              <div key={g.rows[0]!.id}>{list}</div>
             );
           })}
-        </ul>
+          {linkError && (
+            <p className="owner-message" role="alert">
+              {linkError}
+            </p>
+          )}
+        </div>
       ) : (
         detail.seasons.map((s) => <DiscList key={s.id} season={s} discs={s.discs} onOpen={onOpen} owner={owner} />)
       )}

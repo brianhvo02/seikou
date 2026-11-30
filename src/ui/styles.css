@@ -703,3 +703,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .release-row { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--rim); }
 .release-name { overflow-wrap: anywhere; }
 .release-track-row { display: flex; align-items: center; gap: 8px; }
+
+/* Season parts: a season heading over its part rows, and an owner's menu beside a season row. */
+.season-groups { display: flex; flex-direction: column; gap: 8px; }
+.season-group { display: flex; flex-direction: column; gap: 4px; }
+.season-group-name { margin: 8px 14px 0; font-size: 0.95rem; font-weight: 600; color: var(--mist); }
+.season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
+.season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
