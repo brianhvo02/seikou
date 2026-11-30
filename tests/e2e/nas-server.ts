@@ -55,6 +55,9 @@ export const TITLE_DISCS: Readonly<Record<string, string>> = {
   'Anime/Starfall Wanderer (星降りの旅人)/Starfall Wanderer Vol.1': 'disc1',
   'Anime/Starfall Wanderer (星降りの旅人)/Starfall Wanderer Vol.2': 'disc-subs',
   'Anime/Moonlit Harbor (月影の港)/Moonlit Harbor': 'disc2',
+  // A made-up prequel spin-off that aired after its original (anilist:900201 and 900202): the library splits them.
+  'Anime/Harbor Bell/Harbor Bell Vol.1': 'disc-menu',
+  'Anime/Quartz Ferry/Quartz Ferry Vol.1': 'disc-vm',
   [MUSIC_RELEASE]: 'disc3',
 };
 
