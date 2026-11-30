@@ -39,6 +39,8 @@ interface SubtitleMenuProps {
   readonly mkvTracks?: readonly MkvListedTrack[];
   onPickMkvTrack?(t: MkvListedTrack): void;
   onSelect(choice: SubtitleChoice): void;
+  /** Picks a text subtitle (TextST) user style by its index in the labels, or null for the disc's own. */
+  onTextStStyle?(index: number | null): void;
   onLoadFiles(files: readonly File[]): void;
   onAddFonts(files: readonly File[]): void;
   onShift(file: number, deltaMs: number): void;
@@ -53,7 +55,7 @@ interface SubtitleMenuProps {
  * Disc PG tracks, the user's subtitle files (each placed at an episode start, with its own timing), size, fonts,
  * Off, and loading files. Keyboard handling as AudioMenu.
  */
-export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored = null, search = null, mkvTracks = [], onPickMkvTrack, isMasked, onSelect, onLoadFiles, onAddFonts, onShift, onStart, onScale, onRemove, onOpenChange }: SubtitleMenuProps): ReactElement | null {
+export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored = null, search = null, mkvTracks = [], onPickMkvTrack, isMasked, onSelect, onTextStStyle, onLoadFiles, onAddFonts, onShift, onStart, onScale, onRemove, onOpenChange }: SubtitleMenuProps): ReactElement | null {
   const [open, setOpen] = useState(false);
   /** The menu's own rows, or the Anime Tosho search's steps in their place. */
   const [view, setView] = useState<'main' | 'tosho'>('main');
@@ -132,7 +134,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
   };
 
   if (!subtitles) return null;
-  const { pg, text, selected, scale } = subtitles;
+  const { pg, text, selected, scale, textStStyleLabels = [], textStStyle = null } = subtitles;
   const hasAss = text?.files.some((f) => f.format === 'ass') ?? false;
   // file 0 keeps the single-file test ids
   const tid = (name: string, i: number): string => (i === 0 ? name : `${name}-${i}`);
@@ -201,6 +203,25 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 onClick={() => choose({ kind: 'pg', stream: t.index })}
               >
                 {languageName(t.language) || `Subtitles ${t.index}`}
+              </button>
+            </li>
+          ))}
+          {textStStyleLabels.length > 0 && (
+            <li role="presentation" className="subtitle-group" data-testid="textst-style-group">
+              Text style
+            </li>
+          )}
+          {textStStyleLabels.length > 0 && (
+            <li role="none">
+              <button type="button" role="menuitemradio" aria-checked={textStStyle === null} data-testid="textst-style-default" onClick={() => { close(true); onTextStStyle?.(null); }}>
+                As the disc sets it
+              </button>
+            </li>
+          )}
+          {textStStyleLabels.map((label, i) => (
+            <li key={i} role="none">
+              <button type="button" role="menuitemradio" aria-checked={textStStyle === i} data-testid={`textst-style-${i}`} onClick={() => { close(true); onTextStStyle?.(i); }}>
+                {label}
               </button>
             </li>
           ))}
