@@ -75,7 +75,12 @@ export class AnimeListsStore {
     try {
       const parsed = JSON.parse(readFileSync(this.file(), 'utf8')) as Partial<Cache>;
       if (typeof parsed.fetchedAt !== 'number' || typeof parsed.rows !== 'object' || parsed.rows === null) return;
-      this.set({ fetchedAt: parsed.fetchedAt, rows: parsed.rows });
+      // keep only `[tv, season]` number pairs: a hand-edited row could otherwise make two broken rows compare as one season
+      const rows: Record<string, [number, number]> = {};
+      for (const [id, r] of Object.entries(parsed.rows as Record<string, unknown>)) {
+        if (Array.isArray(r) && r.length === 2 && Number.isFinite(r[0]) && Number.isFinite(r[1])) rows[id] = [r[0] as number, r[1] as number];
+      }
+      this.set({ fetchedAt: parsed.fetchedAt, rows });
     } catch {
       // No cache, or an unreadable one: start without.
     }

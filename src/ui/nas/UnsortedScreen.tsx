@@ -287,6 +287,8 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
   };
 
   const seasonUsed = picked === null || picked.kind === 'series';
+  /** The labelled season picker shows for an AniList series whose chain the NAS could list. */
+  const showPicker = typeof chain === 'object' && seasonUsed;
   return (
     <article className="owner-card" data-testid="unsorted-card" data-folder={place.name} data-disc-id={disc.discId}>
       {disc.reason !== null && (
@@ -344,8 +346,9 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
       )}
       <div className="owner-numbers">
         <label className="owner-field">
-          <span>{picked !== null && anilistEntryNumber(picked.id) !== null ? 'Position in the AniList chain' : 'Season'}</span>
-          {typeof chain === 'object' && seasonUsed ? (
+          {/* the labelled picker saves a place but names seasons by label; only the AniList fallback box takes a raw place */}
+          <span>{showPicker || picked === null || anilistEntryNumber(picked.id) === null ? 'Season' : 'Position in the AniList chain'}</span>
+          {showPicker ? (
             <select data-testid="unsorted-season" value={season} onChange={(e) => {
               setSeason(e.target.value);
               setHinted(false);

@@ -101,3 +101,10 @@ it('offers a blank season again after one is chosen, and retries after a failed 
   fireEvent.change(select, { target: { value: '' } });
   expect(select.value).toBe('');
 });
+
+it('labels the field Season while the picker shows, and the place only on the fallback box', async () => {
+  setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 4 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  expect(await screen.findByRole('combobox', { name: 'Season' })).toBeTruthy();
+  expect(screen.queryByText('Position in the AniList chain')).toBeNull();
+});

@@ -39,6 +39,15 @@ describe('AnimeListsStore', () => {
     expect(s.index()?.get('anilist:1')).toEqual({ tv: 10, season: 1 });
   });
 
+  it('drops cache rows that are not two numbers, so two broken rows never read as one TMDB season', async () => {
+    const rows = { '1': ['x', 3], '2': ['x', 3], '3': [7, 2], '4': [7], '5': 'bad', '6': [7, 2, 9], '7': [null, null] };
+    writeFileSync(cacheFile(), JSON.stringify({ fetchedAt: NOW - DAY, rows }));
+    const s = make('https://x/', body([row]));
+    await s.start();
+    const index = s.index()!;
+    expect(['1', '2', '3', '4', '5', '6', '7'].map((n) => index.get(`anilist:${n}`))).toEqual([null, null, { tv: 7, season: 2 }, null, null, null, null]);
+  });
+
   it('refreshes a stale cache', async () => {
     writeCache(NOW - 8 * DAY);
     const f = body([row]);
