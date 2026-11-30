@@ -164,9 +164,9 @@ describe('seasonOptions', () => {
     const a: AnilistSeasons = {
       titleId: 'anilist:10',
       seasons: [
-        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10' },
-        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11' },
-        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12' },
+        { place: 1, label: { season: 1, part: null }, name: 'Starfall Wanderer', entryId: 'anilist:10', titleName: 'Starfall Wanderer' },
+        { place: 3, label: { season: 2, part: 1 }, name: 'Starfall Wanderer 2', entryId: 'anilist:11', titleName: 'Starfall Wanderer' },
+        { place: 4, label: { season: 2, part: 2 }, name: 'Starfall Wanderer 2 Part 2', entryId: 'anilist:12', titleName: 'Starfall Wanderer' },
       ],
     };
     expect(seasonOptions(a)).toEqual([

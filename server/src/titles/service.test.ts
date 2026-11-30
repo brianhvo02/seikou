@@ -15,6 +15,9 @@ import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import type { AnilistSeasons } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
+import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
+import { anilistSeries } from '@seikou/titles/catalogue';
+import { displayTitles } from '@seikou/titles/series-split';
 
 // Every title and path here is made up (ruling R4).
 
@@ -1203,10 +1206,10 @@ describe('TitleService season parts', () => {
     expect(await s.anilistSeasons(990321)).toEqual({
       titleId: 'anilist:990320',
       seasons: [
-        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320' },
-        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321' },
-        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322' },
-        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323' },
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320', titleName: 'Kiln Road' },
+        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322', titleName: 'Kiln Road' },
+        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323', titleName: 'Kiln Road' },
       ],
     });
     expect(await s.anilistSeasons(990330)).toBe('no-season');
@@ -1250,3 +1253,71 @@ describe('TitleService season parts', () => {
   });
 });
 
+
+describe('TitleService spin-offs', () => {
+  const rel = (type: string, id: string, startDate: number) => ({ type, id, format: 'TV', startDate });
+  // Kiln Road's final season is followed on AniList by Tide Bell Academy, another show on TMDB; the encodes alone hold
+  // Glass Harbor, followed by Lantern Academy, another show that aired before it
+  const SPIN = [
+    entry('anilist:500', { english: 'Kiln Road' }, { year: 2018, relations: [rel('SEQUEL', 'anilist:501', 20190401)] }),
+    entry('anilist:501', { english: 'Kiln Road Final' }, { year: 2019, relations: [rel('PREQUEL', 'anilist:500', 20180401), rel('SEQUEL', 'anilist:600', 20200401)] }),
+    entry('anilist:600', { english: 'Tide Bell Academy' }, { year: 2020, relations: [rel('PREQUEL', 'anilist:501', 20190401), rel('SEQUEL', 'anilist:601', 20210401)] }),
+    entry('anilist:601', { english: 'Tide Bell Academy 2nd Season' }, { year: 2021, relations: [rel('PREQUEL', 'anilist:600', 20200401)] }),
+  ];
+  const ENCODED = [
+    entry('anilist:700', { english: 'Glass Harbor' }, { year: 2016, relations: [rel('SEQUEL', 'anilist:800', 20120401)] }),
+    entry('anilist:800', { english: 'Lantern Academy' }, { year: 2012, relations: [rel('PREQUEL', 'anilist:700', 20160401)] }),
+  ];
+  const rows: Record<string, TmdbSeason> = {
+    'anilist:500': { tv: 5000, season: 1 }, 'anilist:501': { tv: 5000, season: 2 },
+    'anilist:600': { tv: 6000, season: 1 }, 'anilist:601': { tv: 6000, season: 2 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => rows[id] ?? null };
+  const enc = (n: number) => ({ id: `${n}-1`, title: { source: 'anilist', anilistId: n } as EncodeTitle, titleName: null, episode: 1, episodeTitle: null, durationMs: 1000 });
+  const SPLIT = 'anilist:501>anilist:600';
+
+  async function filed(owner: OwnerStore): Promise<TitleService> {
+    const s = service({ evidence: () => [A], anilist: fake({}, [...SPIN, ...ENCODED]), owner, tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(600)).toMatchObject({ titleId: 'anilist:500', season: 3, displayTitleId: 'anilist:600~split' });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:500', season: 3, disc: null });
+    s.rebuild();
+    return s;
+  }
+  const encodes = (s: TitleService, ids: number[]) =>
+    buildEncodeCatalogue(ids.map(enc), s.entriesFor(ids), () => null, (series) => s.seasonLabelsOf(series), s.splitLinksNow());
+
+  it('splits once for every view', async () => {
+    const s = await filed(new OwnerStore(dir));
+    expect([...s.splitLinksNow()]).toEqual([SPLIT]);
+    // the disc catalogue
+    expect(s.catalogue().titles.map((t) => t.id)).toEqual(['anilist:600~split']);
+    expect(s.catalogue().detail('anilist:600~split')!.seasons.map((x) => [x.number, x.seasonNumber, x.part])).toEqual([[3, 1, null]]);
+    // the server's labels, by display title
+    const raw = anilistSeries(new Map(SPIN.map((en) => [en.id, en]))).get('anilist:500')!;
+    const parts = displayTitles(raw, s.splitLinksNow(), new Map(SPIN.map((en) => [en.id, en])));
+    expect(parts.map((p) => p.id)).toEqual(['anilist:500', 'anilist:600~split']);
+    expect(s.seasonLabelsOf(parts[1]!.series).get('anilist:600')).toEqual({ season: 1, part: null });
+    // the Encodes catalogue
+    const cat = encodes(s, [501, 600]);
+    expect(cat.shows.map((x) => [x.id, x.name])).toEqual([['500', 'Kiln Road'], ['600~split', 'Tide Bell Academy']]);
+    expect(cat.show('600~split')!.seasons.map((x) => [x.anilistId, x.name, x.number, x.label])).toEqual([[600, 'Season 1', 3, { season: 1, part: null }]]);
+    // a link only the encodes' entries hold is decided by the same set, once they arrive
+    s.entriesFor([800]);
+    await s.encodeEntriesIdle();
+    expect(new Set(s.splitLinksNow())).toEqual(new Set([SPLIT, 'anilist:700>anilist:800']));
+    // Lantern Academy aired first, so it keeps the series' id
+    expect(encodes(s, [700, 800]).shows.map((x) => [x.id, x.name])).toEqual([['700~split', 'Glass Harbor'], ['700', 'Lantern Academy']]);
+  });
+
+  it('owner same-show undoes a split after rebuild', async () => {
+    const owner = new OwnerStore(dir);
+    const s = await filed(owner);
+    owner.setSeriesLink(SPLIT, 'same-show');
+    s.rebuild();
+    expect(s.splitLinksNow().size).toBe(0);
+    expect(s.catalogue().titles.map((t) => t.id)).toEqual(['anilist:500']);
+    expect(s.catalogue().detail('anilist:500')!.seasons.map((x) => [x.id, x.number, x.seasonNumber])).toEqual([['anilist:600#season', 3, 3]]);
+    expect(encodes(s, [501, 600]).shows.map((x) => x.id)).toEqual(['500']);
+    expect(await s.anilistPlace(600)).toEqual({ titleId: 'anilist:500', season: 3, name: 'Tide Bell Academy', label: { season: 3, part: null }, displayTitleId: 'anilist:500' });
+  });
+});

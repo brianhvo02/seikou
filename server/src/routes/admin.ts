@@ -171,7 +171,7 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  *   rendezvous registered it), `DELETE codes/<id>`.
  * - `GET drives`, `POST drives/<name>/forget` (404 `unknown-drive`, 409 `drive-present` or `scanning`), `POST rescan` (202).
  * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
- *   titles, names, music, season links, the Unsorted and Hidden lists, `PUT settings/title-library` and
+ *   titles, names, music, season links, series links, the Unsorted and Hidden lists, `PUT settings/title-library` and
  *   `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
  * - `GET` and `PUT relay` with the relay, `GET encoding` with the quality levels.
  */
@@ -323,8 +323,13 @@ const MAX_QUERY = 200;
 const MAX_NUMBER = 1000;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 200;
-/** Ids a choice may file a disc under: a source entry or an own title. */
-const TITLE_ID = /^(?:anilist:\d+|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
+/**
+ * Ids a choice may file a disc under: a source entry or an own title. A spin-off's display id (`anilist:<n>~split`) is
+ * taken too; the catalogue files it by its raw place.
+ */
+const TITLE_ID = /^(?:anilist:\d+(?:~split)?|tmdb-(?:tv|movie):\d+|own:[0-9a-f-]{36})$/;
+/** A series link's key, `anilist:<prequel>>anilist:<entry>`. */
+const SERIES_LINK_KEY = /^anilist:[1-9]\d{0,9}>anilist:[1-9]\d{0,9}$/;
 const KINDS: readonly TitleKind[] = ['series', 'movie', 'music'];
 const LOOKUP_TIMEOUT_MS = 10_000;
 const LOOKUPS_PER_MINUTE = 20;
@@ -695,6 +700,18 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
       const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
       if (as !== 'part' && as !== 'season' && as !== null) throw new HttpError(400, 'bad link');
       owner.setSeasonLink(id!, as);
+      rebuildAfter(titles, library);
+      return { status: 204 };
+    }
+    // a link between an AniList entry and its TV prequel, by its key: a spin-off of its own, or the same show
+    case 'GET series-links':
+      return json(200, service.seriesLinks());
+    case 'PUT series-links/:id': {
+      if (!SERIES_LINK_KEY.test(id!)) throw new HttpError(400, 'bad key');
+      const body = await readJson(req);
+      const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
+      if (as !== 'spin-off' && as !== 'same-show' && as !== null) throw new HttpError(400, 'bad link');
+      owner.setSeriesLink(id!, as);
       rebuildAfter(titles, library);
       return { status: 204 };
     }

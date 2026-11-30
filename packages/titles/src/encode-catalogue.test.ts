@@ -158,3 +158,33 @@ describe('titles beyond AniList', () => {
     expect(nextEncodeEpisode(cat, 'own0000000000004000800000000000000a-1')).toBeNull();
   });
 });
+
+describe('split series', () => {
+  // Kiln Road's second season is followed on AniList by Tide Bell Academy, another show; that link is split
+  const kiln = entry(500, 'Kiln Road', 'TV', [rel('SEQUEL', 501, 'TV')], 2018);
+  const final = entry(501, 'Kiln Road Final', 'TV', [rel('PREQUEL', 500, 'TV'), rel('SEQUEL', 600, 'TV')], 2019);
+  const academy = entry(600, 'Tide Bell Academy', 'TV', [rel('PREQUEL', 501, 'TV'), rel('SEQUEL', 601, 'TV')], 2020);
+  const academy2 = entry(601, 'Tide Bell Academy 2nd Season', 'TV', [rel('PREQUEL', 600, 'TV')], 2021);
+  const film = entry(602, 'Tide Bell Academy: The Film', 'MOVIE', [rel('SIDE_STORY', 600, 'TV')], 2022);
+  const encodes = [enc(501, 1), enc(600, 1), enc(601, 1), enc(602, 1)];
+  const entries = map(kiln, final, academy, academy2, film);
+
+  it('a split series gives two shows', () => {
+    const cat = buildEncodeCatalogue(encodes, entries, () => null, undefined, new Set(['anilist:501>anilist:600']));
+    expect(cat.shows.map((s) => [s.id, s.name])).toEqual([['500', 'Kiln Road'], ['600~split', 'Tide Bell Academy']]);
+    expect(cat.show('500')!.seasons.map((x) => [x.anilistId, x.name, x.number])).toEqual([[501, 'Season 2', 2]]);
+    // the spin-off's seasons are named from its own places; their numbers stay the chain places; its film follows them
+    expect(cat.show('600~split')!.seasons.map((x) => [x.anilistId, x.kind, x.name, x.number])).toEqual([
+      [600, 'season', 'Season 1', 3], [601, 'season', 'Season 2', 4], [602, 'film', 'Tide Bell Academy: The Film', null],
+    ]);
+    expect(nextEncodeEpisode(cat, '501-1')).toBeNull();
+    expect(nextEncodeEpisode(cat, '600-1')).toBe('601-1');
+  });
+
+  it('without a split set, or with an empty one, the catalogue is as before', () => {
+    const before = buildEncodeCatalogue(encodes, entries);
+    const empty = buildEncodeCatalogue(encodes, entries, () => null, undefined, new Set());
+    expect([empty.shows, empty.art]).toEqual([before.shows, before.art]);
+    expect(before.shows.map((s) => s.id)).toEqual(['500']);
+  });
+});

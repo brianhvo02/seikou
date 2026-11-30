@@ -561,3 +561,132 @@ describe('admin season links', () => {
     expect(owner.snapshot().seasonLinks.size).toBe(0);
   });
 });
+
+describe('admin series links', () => {
+  const tv = (id: string, english: string, year: number, relations: [string, string, number][]): Entry => ({
+    source: 'anilist', id, kind: 'series', format: 'TV', names: { english, romaji: null, native: null, synonyms: [] }, animation: true,
+    year, episodes: 12, runtimeMin: null, seasons: [], poster: null, banner: null,
+    relations: relations.map(([type, to, startDate]) => ({ type, id: to, format: 'TV', startDate })),
+  });
+  // Kiln Road's final season is followed on AniList by Tide Bell Academy, another show on TMDB (split by the rule);
+  // Ash Gate's sequel is on another TMDB show under a related name (a signal, no split) but has no disc, so isn't listed
+  const ENTRIES = [
+    tv('anilist:500', 'Kiln Road', 2018, [['SEQUEL', 'anilist:501', 20190401]]),
+    tv('anilist:501', 'Kiln Road Final', 2019, [['PREQUEL', 'anilist:500', 20180401], ['SEQUEL', 'anilist:600', 20200401]]),
+    tv('anilist:600', 'Tide Bell Academy', 2020, [['PREQUEL', 'anilist:501', 20190401], ['SEQUEL', 'anilist:601', 20210401]]),
+    tv('anilist:601', 'Tide Bell Academy 2nd Season', 2021, [['PREQUEL', 'anilist:600', 20200401]]),
+    tv('anilist:700', 'Ash Gate', 2015, [['SEQUEL', 'anilist:701', 20160401]]),
+    tv('anilist:701', 'Ash Gate Returns', 2016, [['PREQUEL', 'anilist:700', 20150401]]),
+  ];
+  const ROWS: Record<string, TmdbSeason> = {
+    'anilist:500': { tv: 5000, season: 1 }, 'anilist:501': { tv: 5000, season: 2 },
+    'anilist:600': { tv: 6000, season: 1 }, 'anilist:601': { tv: 6000, season: 2 },
+    'anilist:700': { tv: 7000, season: 1 }, 'anilist:701': { tv: 7001, season: 1 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => ROWS[id] ?? null };
+  const DISC: DiscEvidence = {
+    discId: 'id:media1/Anime/Tide Bell Academy/Vol.1', path: 'media1/Anime/Tide Bell Academy/Vol.1', fingerprint: null, discTitles: [],
+    segments: ['Anime', 'Tide Bell Academy', 'Vol.1'], catalogueNumbers: [], playlists: [], dynamicRange: null,
+  };
+  const KEY = 'anilist:501>anilist:600';
+
+  let service: TitleService;
+  let owner: OwnerStore;
+  let at = '';
+  let stop: () => void = () => {};
+  beforeEach(async () => {
+    const data = join(tmp, 'data');
+    const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
+    vi.spyOn(library, 'evidence').mockImplementation(() => [DISC]);
+    const byId = new Map(ENTRIES.map((en) => [en.id, en]));
+    const anilist: MetadataSource = { search: async () => [], entry: async (id) => byId.get(id) ?? null };
+    owner = new OwnerStore(data);
+    service = new TitleService({
+      library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
+      folderCover: async () => null, locateRelease: () => null, art: new ArtCache(join(data, 'art'), vi.fn()),
+      now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => MAPPING,
+    });
+    // both chains are held; the disc is filed at Tide Bell Academy's raw place, 3 in Kiln Road's chain
+    await service.anilistPlace(600);
+    await service.anilistPlace(701);
+    owner.setChoice(DISC.discId, null, { kind: 'title', titleId: 'anilist:500', season: 3, disc: null });
+    service.rebuild();
+    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner } }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    stop = () => {
+      server.close();
+      server.closeAllConnections();
+      service.close();
+    };
+  });
+  afterEach(() => stop());
+
+  const call = (method: string, path: string, token: string, body?: unknown): Promise<Response> =>
+    fetch(`${at}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  const links = async (token: string): Promise<{ suggested: unknown[]; decided: unknown[] }> => {
+    const res = await call('GET', '/admin/series-links', token);
+    expect(res.status).toBe(200);
+    return res.json() as Promise<{ suggested: unknown[]; decided: unknown[] }>;
+  };
+  const titleIds = async (token: string): Promise<string[]> =>
+    ((await (await call('GET', '/titles', token)).json()) as { titles: { id: string }[] }).titles.map((t) => t.id).sort();
+  const item = (split: boolean, setting: 'spin-off' | 'same-show' | null) => ({
+    key: KEY,
+    prequel: { id: 'anilist:501', name: 'Kiln Road Final', titleId: 'anilist:500', titleName: 'Kiln Road' },
+    entry: { id: 'anilist:600', name: 'Tide Bell Academy', titleId: split ? 'anilist:600~split' : 'anilist:500', titleName: split ? 'Tide Bell Academy' : 'Kiln Road' },
+    namesUnrelated: true, tmdbDifferent: true, reversedDates: false, gapYears: 1, split, owner: setting,
+  });
+
+  it('series-links lists suggestions with their signals', async () => {
+    const t = await ownerToken();
+    expect(await links(t)).toEqual({ suggested: [item(true, null)], decided: [] });
+  });
+
+  it('PUT sets, clears and rebuilds', async () => {
+    const t = await ownerToken();
+    expect(await titleIds(t)).toEqual(['anilist:600~split']);
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: 'same-show' })).status).toBe(204);
+    expect(owner.snapshot().seriesLinks.get(KEY)).toBe('same-show');
+    expect(await titleIds(t)).toEqual(['anilist:500']);
+    const joined = (await (await call('GET', '/titles/anilist%3A500', t)).json()) as TitleDetail;
+    expect(joined.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 3]]);
+    expect(await links(t)).toEqual({ suggested: [], decided: [item(false, 'same-show')] });
+    expect((await call('PUT', `/admin/series-links/${KEY}`, t, { as: 'spin-off' })).status).toBe(204);
+    expect(await links(t)).toEqual({ suggested: [], decided: [item(true, 'spin-off')] });
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, { as: null })).status).toBe(204);
+    expect(owner.snapshot().seriesLinks.has(KEY)).toBe(false);
+    expect(await titleIds(t)).toEqual(['anilist:600~split']);
+    expect(await links(t)).toEqual({ suggested: [item(true, null)], decided: [] });
+  });
+
+  it('a choice naming the display id files the disc at its raw place', async () => {
+    const t = await ownerToken();
+    const res = await call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:600~split', season: 3, disc: null } });
+    expect(res.status).toBe(204);
+    const shown = (await (await call('GET', '/titles/anilist%3A600~split', t)).json()) as TitleDetail;
+    expect(shown.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
+  });
+
+  it('PUT rejects a bad key with 400', async () => {
+    const t = await ownerToken();
+    for (const body of [{ as: 'spinoff' }, {}, { as: 'spin-off', more: 1 }, 'not json', ['spin-off']]) {
+      expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, t, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    for (const key of ['anilist:600', 'anilist:501>tmdb-tv:5', 'anilist:0>anilist:600', '501>600', 'anilist:501>anilist:600>anilist:601', 'anilist:501>anilist:abc']) {
+      expect((await call('PUT', `/admin/series-links/${encodeURIComponent(key)}`, t, { as: 'spin-off' })).status, key).toBe(400);
+    }
+    expect(owner.snapshot().seriesLinks.size).toBe(0);
+  });
+
+  it('non-owner gets 403', async () => {
+    const guest = await paired({ newPerson: { name: 'Mika', owner: false } }, 'Phone');
+    expect((await call('GET', '/admin/series-links', guest)).status).toBe(403);
+    expect((await call('PUT', `/admin/series-links/${encodeURIComponent(KEY)}`, guest, { as: 'same-show' })).status).toBe(403);
+    expect(owner.snapshot().seriesLinks.size).toBe(0);
+  });
+});

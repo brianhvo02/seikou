@@ -70,7 +70,18 @@ const KILN_ROWS: Record<string, TmdbSeason> = {
   'anilist:990320': { tv: 9903, season: 1 }, 'anilist:990321': { tv: 9903, season: 2 },
   'anilist:990322': { tv: 9903, season: 3 }, 'anilist:990323': { tv: 9903, season: 3 },
 };
-const KILN_MAPPING: TmdbSeasonIndex = { get: (id) => KILN_ROWS[id] ?? null };
+// Kiln Road's final season is followed on AniList by Tide Bell Academy, another show on TMDB: the link is split
+const SPIN = [
+  entry('anilist:500', { english: 'Kiln Road' }, { year: 2018, relations: [rel('SEQUEL', 'anilist:501', 'TV', 20190401)] }),
+  entry('anilist:501', { english: 'Kiln Road Final' }, { year: 2019, relations: [rel('PREQUEL', 'anilist:500', 'TV', 20180401), rel('SEQUEL', 'anilist:600', 'TV', 20200401)] }),
+  entry('anilist:600', { english: 'Tide Bell Academy' }, { year: 2020, relations: [rel('PREQUEL', 'anilist:501', 'TV', 20190401), rel('SEQUEL', 'anilist:601', 'TV', 20210401)] }),
+  entry('anilist:601', { english: 'Tide Bell Academy 2nd Season' }, { year: 2021, relations: [rel('PREQUEL', 'anilist:600', 'TV', 20200401)] }),
+];
+const SPIN_ROWS: Record<string, TmdbSeason> = {
+  'anilist:500': { tv: 5000, season: 1 }, 'anilist:501': { tv: 5000, season: 2 },
+  'anilist:600': { tv: 6000, season: 1 }, 'anilist:601': { tv: 6000, season: 2 },
+};
+const KILN_MAPPING: TmdbSeasonIndex = { get: (id) => KILN_ROWS[id] ?? SPIN_ROWS[id] ?? null };
 
 type SearchOpts = Parameters<MetadataSource['search']>[1];
 
@@ -134,7 +145,7 @@ async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: num
   evidence = [A, ...BOX, COPY, ...(opts.more ?? [])];
   vi.spyOn(library, 'evidence').mockImplementation(() => evidence);
   owner = new OwnerStore(data);
-  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B], 'Kiln Road': KILN });
+  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B], 'Kiln Road': KILN, Spin: SPIN });
   artFetch = vi.fn(async () => new Response(Buffer.from('PNGDATA'), { headers: { 'Content-Type': 'image/png' } }));
   service = new TitleService({
     library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
@@ -776,8 +787,8 @@ describe('GET admin/anilist-place', () => {
     expect(service.catalogue().titles.some((x) => x.id === 'anilist:990301')).toBe(false);
     const res = await place(t, 990302);
     expect(res.status).toBe(200);
-    const answer = (await res.json()) as { titleId: string; season: number | null; name: string; label: unknown };
-    expect(answer).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
+    const answer = (await res.json()) as { titleId: string; season: number | null; name: string; label: unknown; displayTitleId: string | null };
+    expect(answer).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null }, displayTitleId: 'anilist:990301' });
     // both entries of the chain were fetched, urgent, ahead of matching
     expect(new Set(anilist.entries)).toEqual(new Set(['anilist:990302', 'anilist:990301']));
     await file(t, A, answer);
@@ -796,7 +807,7 @@ describe('GET admin/anilist-place', () => {
     service.entriesFor([990302]);
     await service.encodeEntriesIdle();
     anilist.entries.length = 0;
-    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
+    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null }, displayTitleId: 'anilist:990301' });
     expect(anilist.entries).toEqual([]);
     // a run started now would wait on AniList: the disc must be filed without one
     let release!: () => void;
@@ -812,9 +823,9 @@ describe('GET admin/anilist-place', () => {
   it("answers a first season as its series' season 1, and asks AniList nothing for entries it holds", async () => {
     await start();
     const t = await token(true);
-    expect(await (await place(t, 990301)).json()).toEqual({ titleId: 'anilist:990301', season: 1, name: 'Tide Bell', label: { season: 1, part: null } });
+    expect(await (await place(t, 990301)).json()).toEqual({ titleId: 'anilist:990301', season: 1, name: 'Tide Bell', label: { season: 1, part: null }, displayTitleId: 'anilist:990301' });
     anilist.entries.length = 0;
-    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null } });
+    expect(await (await place(t, 990302)).json()).toEqual({ titleId: 'anilist:990301', season: 2, name: 'Tide Bell Second', label: { season: 2, part: null }, displayTitleId: 'anilist:990301' });
     expect(anilist.entries).toEqual([]);
   });
 
@@ -822,11 +833,11 @@ describe('GET admin/anilist-place', () => {
     await start();
     const t = await token(true);
     const film = (await (await place(t, 990303)).json()) as { titleId: string; season: number | null };
-    expect(film).toEqual({ titleId: 'anilist:990303', season: null, name: 'Shiokane Gekijouban', label: null });
+    expect(film).toEqual({ titleId: 'anilist:990303', season: null, name: 'Shiokane Gekijouban', label: null, displayTitleId: null });
     await file(t, A, film);
     expect((await detail(t, 'anilist:990303')).seasons.flatMap((s) => s.discs.flatMap((d) => d.copies.map((c) => c.discId)))).toEqual([A.discId]);
     const lone = (await (await place(t, 990304)).json()) as { titleId: string; season: number | null };
-    expect(lone).toEqual({ titleId: 'anilist:990304', season: 1, name: 'Lone Gull', label: { season: 1, part: null } });
+    expect(lone).toEqual({ titleId: 'anilist:990304', season: 1, name: 'Lone Gull', label: { season: 1, part: null }, displayTitleId: 'anilist:990304' });
     await file(t, BOX[1]!, lone);
     const shown = await detail(t, 'anilist:990304');
     expect(shown.seasons.map((s) => [s.id, s.number])).toEqual([['anilist:990304#season', 1]]);
@@ -847,7 +858,7 @@ describe('GET admin/anilist-place', () => {
     const fork = await place(t, 990311);
     expect(fork.status).toBe(409);
     expect(await fork.json()).toEqual({ error: 'no-season' });
-    expect(await (await place(t, 990310)).json()).toEqual({ titleId: 'anilist:990310', season: 1, name: 'Fork Road', label: { season: 1, part: null } });
+    expect(await (await place(t, 990310)).json()).toEqual({ titleId: 'anilist:990310', season: 1, name: 'Fork Road', label: { season: 1, part: null }, displayTitleId: 'anilist:990310' });
   });
 
   it('answers 503 source-unreachable when AniList is down or slow, and shares the lookup limits', async () => {
@@ -891,7 +902,37 @@ describe('GET admin/anilist-place', () => {
     const t = await token(true);
     const res = await place(t, 990323);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ titleId: 'anilist:990320', season: 4, name: 'Kiln Road Season 3 Part 2', label: { season: 3, part: 2 } });
+    expect(await res.json()).toEqual({ titleId: 'anilist:990320', season: 4, name: 'Kiln Road Season 3 Part 2', label: { season: 3, part: 2 }, displayTitleId: 'anilist:990320' });
+  });
+});
+
+describe('split series in the admin lookups', () => {
+  it('anilist-place keeps raw titleId and season', async () => {
+    await start();
+    const t = await token(true);
+    const res = await get('/api/admin/anilist-place/600', t);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ titleId: 'anilist:500', season: 3, name: 'Tide Bell Academy', label: { season: 1, part: null }, displayTitleId: 'anilist:600~split' });
+    expect(await (await get('/api/admin/anilist-place/501', t)).json()).toEqual({ titleId: 'anilist:500', season: 2, name: 'Kiln Road Final', label: { season: 2, part: null }, displayTitleId: 'anilist:500' });
+    // a choice from the answer files the disc under the raw place, which shows in the split-off title
+    const filed = await send('PUT', `/api/admin/discs/${encodeURIComponent(A.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:500', season: 3, disc: null } });
+    expect(filed.status).toBe(204);
+    const shown = (await (await get('/api/titles/anilist%3A600~split', t)).json()) as TitleDetail;
+    expect(shown.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 1]]);
+  });
+
+  it('anilist-seasons names each display title', async () => {
+    await start();
+    const t = await token(true);
+    expect(await (await get('/api/admin/anilist-seasons/601', t)).json()).toEqual({
+      titleId: 'anilist:500',
+      seasons: [
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:500', titleName: 'Kiln Road' },
+        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Final', entryId: 'anilist:501', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 1, part: null }, name: 'Tide Bell Academy', entryId: 'anilist:600', titleName: 'Tide Bell Academy' },
+        { place: 4, label: { season: 2, part: null }, name: 'Tide Bell Academy 2nd Season', entryId: 'anilist:601', titleName: 'Tide Bell Academy' },
+      ],
+    });
   });
 });
 
@@ -907,10 +948,10 @@ describe('GET admin/anilist-seasons', () => {
     expect(await res.json()).toEqual({
       titleId: 'anilist:990320',
       seasons: [
-        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320' },
-        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321' },
-        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322' },
-        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323' },
+        { place: 1, label: { season: 1, part: null }, name: 'Kiln Road', entryId: 'anilist:990320', titleName: 'Kiln Road' },
+        { place: 2, label: { season: 2, part: null }, name: 'Kiln Road Season 2', entryId: 'anilist:990321', titleName: 'Kiln Road' },
+        { place: 3, label: { season: 3, part: 1 }, name: 'Kiln Road Season 3', entryId: 'anilist:990322', titleName: 'Kiln Road' },
+        { place: 4, label: { season: 3, part: 2 }, name: 'Kiln Road Season 3 Part 2', entryId: 'anilist:990323', titleName: 'Kiln Road' },
       ],
     });
     // a choice saved from it files the disc at once, under the place

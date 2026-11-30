@@ -468,7 +468,7 @@ export class FansubService {
 
   private async nightlyPass(): Promise<void> {
     while (!this.closed && this.now() < this.nightlyEndAt) {
-      const ids = this.opts.titles.catalogue().titles.map((t) => t.id).filter((id) => /^anilist:\d+$/.test(id));
+      const ids = this.opts.titles.catalogue().titles.map((t) => t.id).filter((id) => /^anilist:\d+(?:~split)?$/.test(id));
       const next = this.opts.state.due(ids, this.now()).find((id) => !this.tried.has(id));
       if (next === undefined) return;
       this.tried.add(next);

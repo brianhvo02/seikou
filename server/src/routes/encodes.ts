@@ -21,7 +21,7 @@ const ROUTE = new RegExp(`^/api/encodes/(?:(status)|(${ID})(?:/(manifest|files/E
 export const FIRST_SCAN_WAIT_MS = 30_000;
 
 /** A show's id: an AniList entry's number, `tv<tmdbId>`, `mv<tmdbId>` or `own<32 hex>`. */
-const SHOWS_ROUTE = /^\/api\/encodes\/(?:shows(?:\/(\d{1,15}|tv\d{1,15}|mv\d{1,15}|own[0-9a-f]{32}))?|(ids))$/;
+const SHOWS_ROUTE = /^\/api\/encodes\/(?:shows(?:\/(\d{1,15}(?:~split)?|tv\d{1,15}|mv\d{1,15}|own[0-9a-f]{32}))?|(ids))$/;
 const UPLOAD_ROUTE = /^\/api\/encodes\/uploads(?:\/([^/]+)(\/complete)?)?$/;
 const DELETE_ROUTE = new RegExp(`^/api/encodes/(${ID})$`);
 const CONTENT_RANGE = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/;
@@ -46,7 +46,7 @@ const notFound = (): Response => json(404, { error: 'not found' });
  * come from `UploadStore`.
  * The library: `GET /api/encodes/shows` (`{ shows: { id, name, poster, episodeCount, anilistIds, titles }[], unfiled? }`, `anilistIds` the AniList entries of a show's seasons,
  * `titles` the title parts of its rows, `unfiled`, the files the index could not file, as paths under `ENCODES_DIR`, for owners only) and
- * `GET /api/encodes/shows/<id>` (an `EncodeShow`; `<id>` an AniList number, `tv<n>`, `mv<n>` or `own<hex>`), AniList titles grouped as the disc
+ * `GET /api/encodes/shows/<id>` (an `EncodeShow`; `<id>` an AniList number (`<n>~split` for a show split off its series), `tv<n>`, `mv<n>` or `own<hex>`), AniList titles grouped as the disc
  * catalogue groups them. They answer from the entries the title service has cached and never wait for AniList or TMDB.
  * `GET /api/encodes/ids` (`{ ids }`, every listed encode's id, sorted) answers under the same rules.
  * An encode's id is `<titlePart>-<episode>` (`@seikou/nas`'s `encode-id.ts`): an AniList entry's, a TMDB series
@@ -188,8 +188,11 @@ export function encodeCatalogueOf(encodes: EncodeIndex, titles: TitleLibrary | u
   const entries = titles ? titles.service.entriesFor(anilistIds) : new Map();
   const others = [...new Map(list.filter((e) => e.title.source !== 'anilist').map((e) => [titlePart(e.title), e.title])).values()];
   const names = titles ? titles.service.encodeNames(others) : undefined;
-  // AniList season rows carry the label the disc library shows (Season 3 · Part 2); their number stays the chain place
-  const built = buildEncodeCatalogue(list, entries, names, titles ? (series) => titles.service.seasonLabelsOf(series) : undefined);
+  // AniList season rows carry the label the disc library shows (Season 3 · Part 2); their number stays the chain place.
+  // A series splits into shows by the same split links the disc library uses.
+  const built = buildEncodeCatalogue(
+    list, entries, names, titles ? (series) => titles.service.seasonLabelsOf(series) : undefined, titles?.service.splitLinksNow(),
+  );
   titles?.service.addEncodeArt(built.art);
   return built;
 }
