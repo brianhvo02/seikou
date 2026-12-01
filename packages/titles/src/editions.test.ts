@@ -267,11 +267,52 @@ describe('sortEditions', () => {
     expect(out[0]!.region).toBe('JP');
   });
 
-  it('an unknown tag makes a new edition', () => {
+  it('a new tag that fits joins the edition there, its key an alias', () => {
     const discs = [...jpVolumes('m/Paper Kite Vol.1-6'), d('n/Paper Kite Vol.7', { fp: 'jp7', disc: 7, eps: eps(7), tag: { key: 'ffee01' } })];
     const out = sort(discs);
-    expect(out.map((x) => x.key)).toEqual(['set:jp1', 'ffee01']);
-    expect(out[1]!.label).toBe('1 disc');
+    expect(out.map((x) => x.keys)).toEqual([['set:jp1', 'ffee01']]);
+    expect(out[0]!.key).toBe('set:jp1');
+    expect(out[0]!.label).toBe('Japan · 7 discs');
+  });
+
+  it('a new tag that clashes makes a new edition', () => {
+    const discs = [...jpVolumes('m/Paper Kite Vol.1-6'), d('n/Paper Kite US Disc 1', { fp: 'us1', disc: 1, eps: [1, 2, 3, 4, 5, 6], tag: { key: 'ffee01', label: 'Paper Kite US' } })];
+    const out = sort(discs);
+    expect(out.map((x) => x.keys)).toEqual([['set:jp1'], ['ffee01']]);
+    expect(out[1]!.label).toBe('Paper Kite US');
+  });
+
+  it('single-volume grabs, each with its own key, are one edition', () => {
+    const grab = (n: number, key: string, fp = `g${n}`): EditionDisc => d(`m/Paper Kite Vol.${n}`, { fp, disc: n, tag: { key, region: 'JP', label: `Paper Kite Vol.${n}` } });
+    const grabs = [grab(1, 'aa01'), grab(2, 'aa02'), grab(3, 'aa03')];
+    const out = sort(grabs);
+    expect(out.map((x) => [x.key, x.keys, ids(x.discs)])).toEqual([['aa01', ['aa01', 'aa02', 'aa03'], ids(grabs)]]);
+    expect(out[0]!.region).toBe('JP');
+    // one release's name stands for no edition of several grabs
+    expect(out[0]!.label).toBe('Japan · 3 discs');
+    // a later disc with one of the aliases lands there too
+    const later = d('n/Elsewhere/Paper Kite Vol.4', { fp: 'g4', disc: 4, tag: { key: 'aa02' } });
+    expect(sort([...grabs, later]).map((x) => ids(x.discs))).toEqual([[...ids(grabs), later.e.discId]]);
+    // the owner's name, given under an alias, names the edition
+    const named = sort(grabs, owner({ names: new Map([['aa03', { label: 'Paper Kite JP', region: null }]]) }));
+    expect(named[0]!.label).toBe('Paper Kite JP');
+    // a second release's grab that clashes is its own edition
+    const us = d('n/Paper Kite US', { fp: 'u1', disc: 1, tag: { key: 'bb01', region: 'US' } });
+    expect(sort([...grabs, us]).map((x) => [x.key, ids(x.discs)])).toEqual([['aa01', ids(grabs)], ['bb01', [us.e.discId]]]);
+    // the owner's merge and move by an alias apply to the edition
+    expect(sort([...grabs, us], owner({ merged: new Map([['bb01', 'aa03']]) })).map((x) => [x.key, x.discs.length])).toEqual([['aa01', 4]]);
+    expect(sort([...grabs, us], owner({ moves: new Map([[us.e.discId, 'aa02']]) })).map((x) => [x.key, x.discs.length])).toEqual([['aa01', 4]]);
+  });
+
+  it('copies stay copies across a tagged and an untagged placement, in either order', () => {
+    const tag = { key: 'cc01' };
+    const us = usDiscs('m/Kiln Road US');
+    // the grab holds a copy of the US Disc 1 and a different Disc 2, so it clashes with the US set
+    const grab = [d('n/Grab/Disc 1', { id: 'copy1', fp: 'us1', disc: 1, tag }), d('n/Grab/Disc 2', { fp: 'z2', disc: 2, tag })];
+    const want = [['cc01', ['m/Kiln Road US/Disc 1', 'copy1', 'n/Grab/Disc 2'].sort()], ['set:us1', ['m/Kiln Road US/Disc 2']]];
+    const shape = (out: ReturnType<typeof sort>) => out.map((x) => [x.key, ids(x.discs).sort()]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    expect(shape(sort([...us, ...grab]))).toEqual(want);
+    expect(shape(sort([...grab, ...us]))).toEqual(want);
   });
 
   it('owner move, name and merge win', () => {

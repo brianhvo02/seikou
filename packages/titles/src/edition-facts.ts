@@ -51,7 +51,10 @@ export function setOf(e: DiscEvidence): string {
   return k === 0 ? segs[0]! : segs.slice(0, k).join('/');
 }
 
-/** The publisher named by the first of `catalogueNumbers` whose prefix is known, or null. */
+/**
+ * The publisher named by the first of `catalogueNumbers` whose prefix is known, or null.
+ * @internal
+ */
 export function publisherOf(catalogueNumbers: readonly string[]): string | null {
   for (const n of catalogueNumbers) {
     const name = knownPrefix(n) ? CATALOGUE_PUBLISHERS[prefixOf(n)] : null;
@@ -63,6 +66,7 @@ export function publisherOf(catalogueNumbers: readonly string[]): string | null 
 /**
  * The country a release is from: `JP` when a catalogue number has a known Japanese prefix or the discs' only title
  * language is `jpn`, `US` when their title languages are `eng` alone, else null.
+ * @internal
  */
 export function regionOf(evidence: readonly DiscEvidence[]): string | null {
   if (evidence.some((e) => e.catalogueNumbers.some(knownPrefix))) return 'JP';
@@ -72,7 +76,10 @@ export function regionOf(evidence: readonly DiscEvidence[]): string | null {
   return only === 'jpn' ? 'JP' : only === 'eng' ? 'US' : null;
 }
 
-/** The audio and subtitle language codes of `evidence`, each in the order first seen across the discs. */
+/**
+ * The audio and subtitle language codes of `evidence`, each in the order first seen across the discs.
+ * @internal
+ */
 export function languagesOf(evidence: readonly DiscEvidence[]): { audio: string[]; subtitles: string[] } {
   const audio = new Set<string>();
   const subtitles = new Set<string>();

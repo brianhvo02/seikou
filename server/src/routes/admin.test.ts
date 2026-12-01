@@ -1142,7 +1142,8 @@ describe('admin editions', () => {
     const path = '/admin/editions/preferred/anilist%3A990';
     expect((await call('PUT', path, t, { key: AUTO })).status).toBe(204);
     expect(owner.snapshot().editions.preferred.get('anilist:990')).toBe(AUTO);
-    expect(await summary(t)).toEqual([[HASH, 3, false], [AUTO, 2, true]]);
+    // the preferred edition leads the list
+    expect(await summary(t)).toEqual([[AUTO, 2, true], [HASH, 3, false]]);
     expect((await call('PUT', path, t, { key: null })).status).toBe(204);
     expect(await summary(t)).toEqual([[HASH, 3, true], [AUTO, 2, false]]);
     expect((await call('PUT', '/admin/editions/preferred/anilist%3A404', t, { key: AUTO })).status).toBe(404);

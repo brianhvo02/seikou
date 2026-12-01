@@ -21,12 +21,14 @@ export interface EditionDisc {
 }
 
 /**
- * One edition of a season: its stable key, its discs (copies included, by disc number), the details read from them and
- * the name it shows under. `firstSeen` is the earliest `firstSeen` of its discs.
+ * One edition of a season: its stable key, every key that names it (`keys`: the key, then the edition tags that joined
+ * it, in the order they did), its discs (copies included, by disc number), the details read from them and the name it
+ * shows under. `firstSeen` is the earliest `firstSeen` of its discs.
  * @internal
  */
 export interface Edition {
   readonly key: string;
+  readonly keys: readonly string[];
   readonly discs: readonly EditionDisc[];
   readonly region: string | null;
   readonly publisher: string | null;
@@ -56,6 +58,8 @@ interface Unit {
 /** An edition being built: its key, its discs, and per disc identity the number and episodes it holds. */
 interface Building {
   key: string;
+  /** The tag keys that joined it: discs with any of them land here. */
+  readonly aliases: string[];
   readonly discs: EditionDisc[];
   readonly held: Map<string, EditionDisc>;
   /** The identities of the set that gave the key; null for a tag's edition, whose key never changes. */
@@ -227,7 +231,10 @@ export function builtLabel(region: string | null, count: number): string {
 /**
  * Splits one season's placed discs into editions, in `firstSeen` order:
  * 1. a disc the owner moved goes to that edition key;
- * 2. discs whose choices carry a tag are one edition per tag key;
+ * 2. discs whose choices carry a tag are one unit per tag key: a key an edition already has (as its key or an alias)
+ *    groups there; a new key joins an edition it fits (as in 4, preferring one holding copies of its discs, then one
+ *    sharing a top-level stem), its key then an alias of that edition, else starts an edition keyed by the tag; copies
+ *    of its discs placed untagged elsewhere follow it, so copies stay copies;
  * 3. the other discs group by their release folder (`setOf`), split where two releases sit side by side;
  * 4. those groups, taken in `firstSeen` order, join an edition where no episode is covered twice and no disc shares a
  *    number with a different disc unless one of the two looks like a bonus disc (numbers don't count where both
@@ -235,6 +242,9 @@ export function builtLabel(region: string | null, count: number): string {
  *    the first such edition, else they start an edition keyed `set:` and the fingerprint (else the disc id) of the
  *    group's lowest-numbered disc; an edition founded by spare copies alone takes the key of the set they are copies of;
  * 5. the owner's merges apply last (a cycle back to an edition leaves it as it is).
+ *
+ * The owner's moves, merges and names may name an edition by any of its keys. A tag key in `fixed` names a release
+ * already decided (a film's, by the caller's own rule): it never joins another edition.
  *
  * Copies (the same fingerprint) share an edition and count once. A moved disc still counts where it would have been
  * for the sort itself and the key, so moving a disc out never renames the edition it left.
@@ -244,6 +254,7 @@ export function sortEditions(
   discs: readonly EditionDisc[],
   owner: OwnerSnapshot['editions'],
   firstSeen: (e: DiscEvidence) => number,
+  fixed: ReadonlySet<string> = new Set(),
 ): Edition[] {
   const seen = (x: EditionDisc): number => firstSeen(x.e);
   const bonus = bonusDiscs(discs);
@@ -271,17 +282,47 @@ export function sortEditions(
     hold(ed.held, xs);
     for (const x of xs) if (!placed.has(same(x))) placed.set(same(x), ed);
   };
+  const named = (key: string): Building | undefined => editions.find((b) => b.key === key || b.aliases.includes(key));
   const found = (key: string): Building => {
-    let ed = editions.find((b) => b.key === key);
+    let ed = named(key);
     if (!ed) {
-      ed = { key, discs: [], held: new Map(), founders: null };
+      ed = { key, aliases: [], discs: [], held: new Map(), founders: null };
       editions.push(ed);
     }
     return ed;
   };
+  /** The first of `candidates` holding one of `discs`' copies, else sharing a top-level stem with them, else the first. */
+  const choose = (candidates: readonly Building[], discs: readonly EditionDisc[]): Building | undefined => {
+    const ids = new Set(discs.map(same));
+    const stems = new Set(discs.map(topStem));
+    return candidates.find((ed) => [...ed.held.keys()].some((id) => ids.has(id)))
+      ?? candidates.find((ed) => ed.discs.some((y) => stems.has(topStem(y))))
+      ?? candidates[0];
+  };
+  /** Moves the discs of `xs`' identities placed untagged in another edition into `ed`, so copies stay copies. */
+  const gather = (ed: Building, xs: readonly EditionDisc[]): void => {
+    for (const id of new Set(xs.map(same))) {
+      const there = placed.get(id);
+      placed.set(id, ed);
+      if (!there || there === ed) continue;
+      const untagged = there.discs.filter((y) => same(y) === id && y.tag === null);
+      if (untagged.length === 0) continue;
+      there.discs.splice(0, there.discs.length, ...there.discs.filter((y) => !untagged.includes(y)));
+      if (!there.discs.some((y) => same(y) === id)) there.held.delete(id);
+      ed.discs.push(...untagged);
+    }
+  };
   for (const unit of units) {
     if (unit.tagKey !== null) {
-      add(found(unit.tagKey), unit.discs);
+      // a key the season holds groups as before; a new one joins an edition it fits, its key then an alias there
+      let ed = named(unit.tagKey);
+      if (!ed && !fixed.has(unit.tagKey)) {
+        ed = choose(editions.filter((b) => b.discs.length > 0 && fits(b.held, unit.discs, bonus)), unit.discs);
+        ed?.aliases.push(unit.tagKey);
+      }
+      ed ??= found(unit.tagKey);
+      gather(ed, unit.discs);
+      add(ed, unit.discs);
       continue;
     }
     // copies of a disc already placed follow it
@@ -296,7 +337,7 @@ export function sortEditions(
     }
     if (rest.length > 0) {
       // a set continuing a run of top-level folders (`<show> Vol.3` after `<show> Vol.1`) joins that run's edition first
-      const fitting = editions.filter((ed) => fits(ed.held, rest, bonus));
+      const fitting = editions.filter((ed) => ed.discs.length > 0 && fits(ed.held, rest, bonus));
       const stems = new Set(rest.map(topStem));
       const join = fitting.find((ed) => ed.discs.some((y) => stems.has(topStem(y)))) ?? fitting[0];
       if (join) {
@@ -320,13 +361,26 @@ export function sortEditions(
   }
 
   // the owner's moves
+  // an owner's edit made under any of an edition's keys applies to it
+  const primary = new Map<string, string>();
+  for (const ed of editions) for (const alias of ed.aliases) primary.set(alias, ed.key);
+  const resolve = (key: string): string => primary.get(key) ?? key;
+  const aliasesOf = new Map(editions.map((ed) => [ed.key, ed.aliases]));
   const members = new Map<string, EditionDisc[]>(editions.map((ed) => [ed.key, [...ed.discs]]));
   for (const x of discs) {
-    const to = owner.moves.get(x.e.discId);
-    if (to === undefined) continue;
+    const raw = owner.moves.get(x.e.discId);
+    if (raw === undefined) continue;
+    const to = resolve(raw);
     for (const [key, xs] of members) if (xs.includes(x)) members.set(key, xs.filter((y) => y !== x));
     members.set(to, [...(members.get(to) ?? []), x]);
   }
+  const mergedInto = (key: string): string | undefined => {
+    for (const k of [key, ...(aliasesOf.get(key) ?? [])]) {
+      const to = owner.merged.get(k);
+      if (to !== undefined) return resolve(to);
+    }
+    return undefined;
+  };
 
   // the owner's merges, followed to the last edition on the chain that holds discs
   const holds = (key: string): boolean => (members.get(key)?.length ?? 0) > 0;
@@ -334,13 +388,13 @@ export function sortEditions(
     let at = key;
     let last = key;
     const visited = new Set([key]);
-    for (let next = owner.merged.get(at); next !== undefined && !visited.has(next); next = owner.merged.get(at)) {
+    for (let next = mergedInto(at); next !== undefined && !visited.has(next); next = mergedInto(at)) {
       visited.add(next);
       at = next;
       if (holds(at)) last = at;
     }
     // a cycle back to the start merges nothing
-    return owner.merged.get(at) === key ? key : last;
+    return mergedInto(at) === key ? key : last;
   };
   const merged = new Map<string, EditionDisc[]>();
   for (const [key, xs] of members) {
@@ -353,14 +407,17 @@ export function sortEditions(
   for (const [key, xs] of merged) {
     const sorted = [...xs].sort((a, b) => byNumber(a, b) || (a.e.path < b.e.path ? -1 : a.e.path > b.e.path ? 1 : 0));
     const evidence = sorted.map((x) => x.e);
-    const name = owner.names.get(key);
-    const tags = sorted.flatMap((x) => (x.tag?.key === key ? [x.tag] : []));
+    const keys = [key, ...(aliasesOf.get(key) ?? [])];
+    const name = keys.map((k) => owner.names.get(k)).find((n) => n !== undefined);
+    const tags = sorted.flatMap((x) => (x.tag !== null && keys.includes(x.tag.key) ? [x.tag] : []));
     const region = name?.region ?? tags.find((t) => t.region !== undefined)?.region ?? regionOf(evidence);
     const catalogueNumbers = [...new Set(evidence.flatMap((e) => e.catalogueNumbers))];
     const languages = languagesOf(evidence);
-    const label = name?.label ?? tags.find((t) => t.label !== undefined)?.label ?? builtLabel(region, new Set(sorted.map(same)).size);
+    // one grab's release name names no edition several grabs joined
+    const tagLabel = keys.length === 1 ? tags.find((t) => t.label !== undefined)?.label : undefined;
+    const label = name?.label ?? tagLabel ?? builtLabel(region, new Set(sorted.map(same)).size);
     out.push({
-      key, discs: sorted, region, publisher: publisherOf(catalogueNumbers), catalogueNumbers, languages, label,
+      key, keys, discs: sorted, region, publisher: publisherOf(catalogueNumbers), catalogueNumbers, languages, label,
       firstSeen: Math.min(...sorted.map(seen)),
     });
   }

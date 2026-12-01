@@ -36,7 +36,7 @@ const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras
 const catalogue: Catalogue = {
   titles: [star, unknown, film],
   detail: (id) => ({ star: starDetail, unk: unknownDetail, film: filmDetail })[id] ?? null,
-  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, seasonEdition: () => null,
+  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null,
 };
 
 const settings = { pgLanguage: null, textFiles: [], audioLanguage: null, psr1: 1, psr2: 2, psr3: 3, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
@@ -174,7 +174,7 @@ describe('editions', () => {
 
   it('the catalogue shows the Japanese edition, and the US one is there to ask for', () => {
     const s1 = kite.detail(show.id)!.seasons[0]!;
-    expect(s1.editions.map((e) => [e.key, e.shown])).toEqual([[usKey, false], [jpKey, true]]);
+    expect(s1.editions.map((e) => [e.key, e.shown])).toEqual([[jpKey, true], [usKey, false]]);
     expect(s1.episodes!.every((e) => jp.some((d) => d.discId === e.discId))).toBe(true);
     const part = kite.seasonEdition(show.id, s1.id, usKey)!;
     expect(part.episodes!.map((e) => [e.number, e.discId, e.playlistId])).toEqual(

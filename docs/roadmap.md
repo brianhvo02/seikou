@@ -21,6 +21,7 @@ Short tasks that unblock or protect what is already deployed.
 | **Playlist ends:** a playlist ends 100 ms after its last picture, so a still at the end can end early; picking a PG stream re-reads the playlist, which shows the next picture of a slideshow early. | S–M | needs a disc |
 | **Device coverage:** iPad over the NAS, real Android Chrome (HEVC, USB OTG), the iPhone row of the probe table, Blob slicing over 4 GiB on iOS, long press on real hardware, and the alphabet bar on a later iOS build. | M | needs a device |
 | **A friend abroad over WebRTC.** The route has only been measured through a VPN. Record a real friend's throughput and start-up time. | S | needs a person |
+| **One numbering kind per set, not per season:** within an entry and season, the matcher's rule that every disc uses one numbering kind (`kinds` in `packages/titles/src/match.ts`) should apply per set (`setOf`), not across sets, so a `Disc N` set beside a `Vol.N` set files instead of going to Unsorted. | S | |
 | **The BD-J library's open cases:** 8 discs that fail in native libbluray too (a check by hand on the device) and 5 unconfirmed discs (3 that likely need their 3.5 GB menu clip copied, 1 too large to copy, 1 with a long opening video before the menu). | M | |
 
 ## Later: bigger pieces

@@ -551,7 +551,7 @@ describe('editions', () => {
     };
     return {
       titles: [summary], detail: (id: string) => (id === 'star' ? { ...detail, extras: [], seasons: [season] } : null), unsorted: [], hidden: [], art: () => null, provisional: [],
-      aliasOf: () => null, rereadings: [], editionOf: () => null,
+      aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => (k === 'us-grab' ? 'us' : k),
       seasonEdition: (titleId: string, seasonId: string, key: string) => (titleId === 'star' && seasonId === 's1' ? parts[key] ?? null : null),
     } as unknown as Catalogue;
   };
@@ -562,6 +562,8 @@ describe('editions', () => {
     catalogue = showing('jp');
     const us = await createSub(owner, { for: { ...episodeFor, edition: 'us' } });
     expect(us.attachment).toMatchObject({ kind: 'episode', discKey: US_KEY, playlistId: '00002', titleId: 'star', seasonId: 's1', episode: 2 });
+    // any key of the edition names it: an edition tag that joined it
+    expect((await createSub(owner, { for: { ...episodeFor, edition: 'us-grab' } })).attachment).toMatchObject({ discKey: US_KEY, playlistId: '00002' });
     // no edition, or one the season doesn't hold: the shown edition's disc, as before
     expect((await createSub(owner)).attachment).toMatchObject({ discKey: KEY, playlistId: '00002' });
     expect((await createSub(owner, { for: { ...episodeFor, edition: 'nowhere' } })).attachment).toMatchObject({ discKey: KEY, playlistId: '00002' });

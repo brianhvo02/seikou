@@ -55,6 +55,11 @@ export interface Catalogue {
   /** The key of the edition a disc filed in a season belongs to; null for a disc in no season (music, extras of a whole title, Unsorted, Hidden). */
   editionOf(discId: string): string | null;
   /**
+   * The key an edition goes by (the one `editionOf` and every season's editions give) for any of its keys: an edition
+   * tag that joined an edition names it too. Any other key is given back as it is.
+   */
+  editionKey(key: string): string;
+  /**
    * A season's discs, extras and episodes as it shows them with edition `key` shown, whichever edition is shown: so a
    * place or an attachment on another edition's disc finds its episode. Null for an unknown title or season, or a
    * season holding no disc of that edition. Built on first ask and kept with the catalogue.
@@ -690,6 +695,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   type Filed = (typeof filedDiscs)[number];
   const editionOfDisc = new Map<string, string>();
   const editionByKey = new Map<string, Edition>();
+  /** An edition tag key that joined an edition, to the key the edition goes by. */
+  const editionAlias = new Map<string, string>();
+  const editionKey = (key: string): string => editionAlias.get(key) ?? key;
   if (input.editions !== false) {
     const groups = new Map<string, { title: TitleBuild; season: SeasonBuild | null; discs: Filed[] }>();
     for (const f of filedDiscs) {
@@ -708,9 +716,15 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const bonus = bonusDiscIds(plain);
       const known = knownEpisodes(discs.filter((f) => !f.extras && !bonus.has(f.e.discId)), info, s?.discDbSeason ?? null);
       let sorted: EditionDisc[] = plain.map((x) => (x.episodes === null ? { ...x, episodes: known.get(x.e.discId) ?? null } : x));
-      if (isFilm(b)) sorted = filmSets(sorted, input.firstSeen, bonus, entries.get(b.id)?.runtimeMin ?? b.row?.runtimeMin ?? null);
-      for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId))) {
+      // a film's releases are decided by its own rule, given as tags that never join another edition
+      const fixed = new Set<string>();
+      if (isFilm(b)) {
+        sorted = filmSets(sorted, input.firstSeen, bonus, entries.get(b.id)?.runtimeMin ?? b.row?.runtimeMin ?? null);
+        sorted.forEach((x, i) => { if (plain[i]!.tag === null) fixed.add(x.tag!.key); });
+      }
+      for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId), fixed)) {
         for (const x of ed.discs) editionOfDisc.set(x.e.discId, ed.key);
+        for (const alias of ed.keys.slice(1)) editionAlias.set(alias, ed.key);
         const seen = editionByKey.get(ed.key);
         if (!seen || ed.firstSeen < seen.firstSeen) editionByKey.set(ed.key, ed);
       }
@@ -722,12 +736,19 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    * is in the season, else from the playlists, for a set (the discs of one release folder, or of one edition tag) of
    * two or more discs numbered 1 to n whose every disc's episode count is known, numbered on through the set from 1
    * and at most the season's count. A disc on its own is never guessed (a lone volume or bonus disc can't say where it
-   * starts). A disc the guess can't reach is left out (unknown).
+   * starts). A disc the guess can't reach is left out (unknown). In a season with no TheDiscDB season (an AniList
+   * entry) whose discs' hits name more than one TheDiscDB season, every disc is left out.
    */
   function knownEpisodes(discs: readonly Filed[], info: SeasonBuild['info'], discDbSeason: number | null): Map<string, readonly number[]> {
     const out = new Map<string, readonly number[]>();
     if (info === null) return out;
     const count = info.episodes;
+    // a season TheDiscDB doesn't number (an AniList entry) whose hits name two TheDiscDB seasons: their episode numbers
+    // restart, so they would clash across one release
+    if (discDbSeason === null) {
+      const seasons = new Set(discs.flatMap((f) => (f.e.fingerprint !== null ? input.discdb.lookup(f.e.fingerprint)?.episodes.map((ep) => ep.season) ?? [] : [])));
+      if (seasons.size > 1) return out;
+    }
     for (const f of discs) {
       const hit = f.e.fingerprint !== null ? input.discdb.lookup(f.e.fingerprint) : null;
       const kept = hit?.episodes.filter((ep) => discDbSeason === null || ep.season === discDbSeason) ?? [];
@@ -939,15 +960,20 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const of = (list: readonly Placed[], key: string): Placed[] => list.filter((p) => p.edition === key);
   /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
-   * season holds it, else the preferred edition) and every edition summed up; else all of them and no editions.
+   * season holds it, else the preferred edition) and every edition summed up, the preferred one first and the others
+   * in the order they formed; else all of them and no editions.
    * `slotCount` counts the disc and extras slots of every edition.
    */
   const showEditions = (b: TitleBuild, s: SeasonBuild): { discs: Placed[]; extras: Placed[]; editions: EditionSummary[]; slotCount: number } => {
     const keys = [...new Set([...s.discs, ...s.extras].flatMap((p) => (p.edition !== undefined ? [p.edition] : [])))];
     if (keys.length < 2) return { discs: s.discs, extras: s.extras, editions: [], slotCount: slots(s.discs).length + slots(s.extras).length };
-    const eds = keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen);
-    const preferred = preferredEdition(sourceOf(b), eds, owner.editions.preferred.get(b.id) ?? null);
-    const pick = input.editionPick?.(b.id) ?? null;
+    const byTime = keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen);
+    const ownerPick = owner.editions.preferred.get(b.id);
+    const preferred = preferredEdition(sourceOf(b), byTime, ownerPick !== undefined ? editionKey(ownerPick) : null);
+    // the switch's order: the preferred edition, then the others as they formed (never the shown one first)
+    const eds = [...byTime.filter((ed) => ed.key === preferred), ...byTime.filter((ed) => ed.key !== preferred)];
+    const asked = input.editionPick?.(b.id) ?? null;
+    const pick = asked !== null ? editionKey(asked) : null;
     const shown = pick !== null && keys.includes(pick) ? pick : preferred;
     let slotCount = 0;
     const editions = eds.map((ed): EditionSummary => {
@@ -1122,7 +1148,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    * One edition's discs, extras and episodes in a season, as the season would show them with it shown. Kept only for
    * an edition the season holds, so keys a client sends never grow the memo.
    */
-  const seasonEdition = (titleId: string, seasonId: string, key: string): SeasonEdition | null => {
+  const seasonEdition = (titleId: string, seasonId: string, asked: string): SeasonEdition | null => {
+    const key = editionKey(asked);
     const id = builds.has(titleId) ? titleId : aliases.get(titleId) ?? titleId;
     const b = builds.get(id);
     const s = b?.seasons.get(seasonId);
@@ -1158,6 +1185,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     provisional: [...new Set([...seriesOf.values()].filter((x) => x.provisional && builds.has(x.id)).map((x) => x.id))],
     rereadings: reread,
     editionOf: (discId) => editionOfDisc.get(discId) ?? null,
+    editionKey,
     seasonEdition,
   };
 }

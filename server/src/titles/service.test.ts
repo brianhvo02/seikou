@@ -1922,6 +1922,20 @@ describe('TitleService editions', () => {
     s.close();
   });
 
+  it('titleDetail takes a pick by any key of an edition', async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    // the second set's Vol.2 came as a grab of its own: its key joins the set's edition
+    SET_B.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: i === 1 ? 'kite-b2' : 'kite-b' } }));
+    const s = service({ evidence: () => [...SET_A, ...SET_B], anilist: fake({}, [KITE]), owner });
+    await s.runNow();
+    expect(s.catalogue().editionKey('kite-b2')).toBe('kite-b');
+    const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b2' })!;
+    expect(picked.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['kite-a', 2, false], ['kite-b', 3, true]]);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
+    s.close();
+  });
+
   it("titleDetail shows a viewer's picked edition, leaves the shared catalogue alone, and is built once per pick", async () => {
     const owner = new OwnerStore(dir);
     file(owner, SET_A, 'kite-a');

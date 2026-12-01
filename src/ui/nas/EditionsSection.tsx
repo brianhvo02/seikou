@@ -195,7 +195,9 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
                     })}
                   </ul>
                   <p className="title-muted" data-testid="edition-move-note">
-                    To move discs of another edition, pick it above first.
+                    {detail.title.kind === 'series'
+                      ? 'To move discs of another edition, open the season and pick it there first.'
+                      : 'To move discs of another edition, pick it above first.'}
                   </p>
                 </>
               )}

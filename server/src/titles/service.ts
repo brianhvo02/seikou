@@ -1448,7 +1448,8 @@ export class TitleService {
     const shared = this.built.detail(titleId);
     if (!shared || !this.input) return shared;
     const id = shared.title.id;
-    const pick = Object.hasOwn(picks, id) ? picks[id]! : null;
+    // a pick by any key of an edition (an edition tag that joined it) names it
+    const pick = Object.hasOwn(picks, id) ? this.built.editionKey(picks[id]!) : null;
     if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === pick && !e.shown))) return shared;
     const cacheKey = `${id}\n${pick}`;
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;

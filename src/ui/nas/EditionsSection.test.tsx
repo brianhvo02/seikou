@@ -17,8 +17,8 @@ const season = (editions: EditionSummary[]): SeasonDetail => ({
   id: 'anilist:900#season', label: 'Paper Kite', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 'anilist:900',
   discs: [slot(1, 'jp1'), slot(2, 'jp2')], episodes: null, extras: [], editions,
 });
-const detail = (editions: EditionSummary[]): TitleDetail => ({
-  title: { id: 'anilist:900', kind: 'series', names: { display: null, english: 'Paper Kite', romaji: null, native: null, synonyms: [] }, poster: null, year: 2020, seasons: 1, discs: 8, addedAt: 1, own: false },
+const detail = (editions: EditionSummary[], kind: TitleDetail['title']['kind'] = 'series'): TitleDetail => ({
+  title: { id: 'anilist:900', kind, names: { display: null, english: 'Paper Kite', romaji: null, native: null, synonyms: [] }, poster: null, year: 2020, seasons: 1, discs: 8, addedAt: 1, own: false },
   banner: null, seasons: [season(editions)], related: [], extras: [], seriesId: 'anilist:900', splitFrom: null, joinedWith: null,
 });
 
@@ -71,7 +71,7 @@ it('owners can rename, move and set preferred', async () => {
   expect(discs.map((d) => d.textContent)).toEqual([expect.stringContaining('Disc 1'), expect.stringContaining('Disc 2')]);
   fireEvent.change(within(discs[1]!).getByTestId('edition-move'), { target: { value: 'set:us' } });
   await waitFor(() => expect(admin.moveDiscEdition).toHaveBeenCalledWith('jp2', 'set:us'));
-  expect(screen.getByTestId('edition-move-note').textContent).toBe('To move discs of another edition, pick it above first.');
+  expect(screen.getByTestId('edition-move-note').textContent).toBe('To move discs of another edition, open the season and pick it there first.');
   const back = within(screen.getAllByTestId('edition-disc')[0]!).getByTestId('edition-move') as HTMLSelectElement;
   const automatic = [...back.options].find((o) => o.textContent === 'Back to automatic')!;
   fireEvent.change(back, { target: { value: automatic.value } });
@@ -117,4 +117,12 @@ it('hides on a NAS without the editions routes, and says when the list did not l
   const failed = { ...fakeAdmin(), editions: vi.fn(async () => { throw new Error('offline'); }) };
   render(<EditionsSection nas={{ admin: failed }} detail={detail([JP, US])} onChanged={() => {}} />);
   expect(await screen.findByText('The editions didn’t load.')).toBeTruthy();
+});
+
+it('on a movie or music title, the move note points at the switch above', async () => {
+  for (const kind of ['movie', 'music'] as const) {
+    render(<EditionsSection nas={{ admin: fakeAdmin() }} detail={detail([JP, US], kind)} onChanged={() => {}} />);
+    expect((await screen.findByTestId('edition-move-note')).textContent).toBe('To move discs of another edition, pick it above first.');
+    cleanup();
+  }
 });
