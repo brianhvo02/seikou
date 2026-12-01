@@ -728,9 +728,18 @@ describe('matchDiscs', () => {
         // N4: volumes and a box set run separately: Volume 2/Disc 1 is disc 3, never 5
         expect(await states([`${b}/Volume 1/Disc 1`, `${b}/Volume 1/Disc 2`, `${b}/Volume 2/Disc 1`,
           `${b}/BOX 1/Disc 1`, `${b}/BOX 1/Disc 2`, `${b}/BOX 1/Disc 3`, `${b}/BOX 1/Disc 4`])).toEqual([N, N, N, N, N, N, N]);
-        // N5: two editions on two roots run separately; where they disagree, neither is placed
+        // N5: two sets on two roots, each of two discs or more, are numbered each by its own: two editions, not a clash
         expect(await states([`${b}/Volume 1/Disc 1`, `${b}/Volume 1/Disc 2`, `${b}/Volume 2/Disc 1`,
-          `${c}/Volume 1/Disc 1`, `${c}/Volume 1/Disc 2`, `${c}/Volume 1/Disc 3`])).toEqual([N, N, N, N, N, N]);
+          `${c}/Volume 1/Disc 1`, `${c}/Volume 1/Disc 2`, `${c}/Volume 1/Disc 3`])).toEqual([1, 2, 3, 1, 2, 3]);
+        // a set numbered by disc beside a set numbered by volume, each in its own release folder, both place
+        const us = 'media1/Anime/Quill Harbor (US)';
+        expect(await states([`${us}/Disc 1`, `${us}/Disc 2`, `${c}/Quill Harbor Vol.1`, `${c}/Quill Harbor Vol.2`, `${c}/Quill Harbor Vol.3`]))
+          .toEqual([1, 2, 1, 2, 3]);
+        // but a lone disc beside them keeps the season-wide rule: one numbering kind, or none placed
+        expect(await states([`${us}/Disc 1`, `${us}/Disc 2`, 'media2/Quill Harbor Vol.3'])).toEqual([N, N, N]);
+        // and within one set, two kinds still clash
+        expect(await states([`${us}/Disc 1`, `${us}/Disc 2`, `${us}/Quill Harbor Vol.3`, `${c}/Quill Harbor Vol.1`, `${c}/Quill Harbor Vol.2`]))
+          .toEqual([N, N, N, 1, 2]);
         // M5: once two numberings clash in a slot, no disc of either keeps a number (L7)
         expect(await states([`${b}/Box 1/Disc 1`, `${b}/Box 1/Disc 2`, `${b}/Volume 1`])).toEqual([N, N, N]);
         // P2: the clash counts within one group folder too (L18)

@@ -1050,6 +1050,7 @@ Fill in from `probe.html` on each device.
 - **Grabs of two releases that fit can merge.** A Shūkō grab whose key the season doesn't hold yet joins an edition it fits (one grab per volume is one release), so a grab of another release that clashes with nothing there (different disc numbers, episodes unknown) joins it too; the owner splits it by moving its discs. A film's grab never joins: every tagged release of a film is its own edition. A grab's key is read in each season on its own, so one that joined an edition in one season and is an edition of its own in another names each where it is.
 - **A lone later volume joins the first edition.** A volume whose folder name matches neither set (a flat "Vol.7" after both sets) joins the first edition; the owner moves it.
 - **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
+- **A lone disc keeps two sets from numbering apart.** Two sets numbered two ways are numbered each on its own only when each holds two discs or more and neither set folder sits in the other's. A single disc beside them could be either set's, so the season keeps one numbering and the differently numbered discs go to Unsorted with no disc number; the owner files them.
 - **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
 
 ## Resolved (for reference)
