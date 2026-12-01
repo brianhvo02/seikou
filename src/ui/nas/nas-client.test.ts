@@ -377,6 +377,45 @@ describe('NasClient', () => {
     ]);
   });
 
+  it("sends the editions routes and the viewer's pick, with keys percent-encoded", async () => {
+    const server = fakeServer();
+    const nas = client(server);
+    await nas.pair(await server.code(), 'iPad');
+    const real = server.fetch;
+    const sent: string[] = [];
+    const answer = async (url: URL, init?: RequestInit): Promise<Response> => {
+      const route = url.pathname.slice(new URL(BASE).pathname.length) + url.search;
+      if (route.startsWith('session')) {
+        server.nas = undefined;
+        try {
+          return await real(url, init);
+        } finally {
+          server.nas = answer;
+        }
+      }
+      sent.push(`${init?.method ?? 'GET'} ${route}${typeof init?.body === 'string' ? ` ${init.body}` : ''}`);
+      if (route.startsWith('admin/editions/anilist')) return Response.json({ seasons: [{ seasonId: 'anilist:900#season', editions: [] }] });
+      if (route.startsWith('admin/editions/set')) return Response.json({ error: 'merge-cycle' }, { status: 409 });
+      if (route === 'me/player-settings') return Response.json({ nextEpisodeCountdown: true, discPreferences: null, editions: { 'anilist:900': 'set:us' } });
+      return new Response(null, { status: 204 });
+    };
+    server.nas = answer;
+    expect(await nas.admin.editions('anilist:900')).toEqual({ seasons: [{ seasonId: 'anilist:900#season', editions: [] }] });
+    await expect(nas.admin.renameEdition('set:us', { mergeInto: 'set:jp' })).rejects.toMatchObject({ status: 409, code: 'merge-cycle' });
+    await nas.admin.moveDiscEdition('d1', 'set:us');
+    await nas.admin.moveDiscEdition('d1', null);
+    await nas.admin.setPreferredEdition('anilist:900', 'set:us');
+    await nas.setEditionPick('anilist:900', 'set:us');
+    expect(sent).toEqual([
+      'GET admin/editions/anilist%3A900',
+      'PUT admin/editions/set%3Aus {"mergeInto":"set:jp"}',
+      'PUT admin/editions/discs/d1 {"key":"set:us"}',
+      'PUT admin/editions/discs/d1 {"key":null}',
+      'PUT admin/editions/preferred/anilist%3A900 {"key":"set:us"}',
+      'PUT me/player-settings {"editions":{"anilist:900":"set:us"}}',
+    ]);
+  });
+
   it("sends the owner's people, device and code routes", async () => {
     const server = fakeServer();
     const nas = client(server);
@@ -1414,9 +1453,9 @@ describe('NasClient places', () => {
     const server = fakeServer();
     const nas = client(server);
     await nas.pair(await server.code(), 'iPad');
-    expect(await nas.playerSettings()).toEqual({ nextEpisodeCountdown: false, discPreferences: null });
-    expect(await nas.putPlayerSettings({ nextEpisodeCountdown: true })).toEqual({ nextEpisodeCountdown: true, discPreferences: null });
-    expect(await nas.playerSettings()).toEqual({ nextEpisodeCountdown: true, discPreferences: null });
+    expect(await nas.playerSettings()).toEqual({ nextEpisodeCountdown: false, discPreferences: null, editions: {} });
+    expect(await nas.putPlayerSettings({ nextEpisodeCountdown: true })).toEqual({ nextEpisodeCountdown: true, discPreferences: null, editions: {} });
+    expect(await nas.playerSettings()).toEqual({ nextEpisodeCountdown: true, discPreferences: null, editions: {} });
     expect(await nas.encodeBase('100-3')).toBe(`${BASE}encodes/100-3/`);
     const encodePlace = playbackPlace({ discKey: 'e.100.3', discId: '100-3', playlistId: 'mkv', psrs: [] });
     expect(await nas.putPlace(encodePlace)).toBe('stored');

@@ -307,6 +307,14 @@ export interface EditionSummary {
   readonly preferred: boolean;
   readonly shown: boolean;
 }
+/**
+ * `GET admin/editions/<titleId>`: a title's editions season by season, each season's as `SeasonDetail.editions` lists
+ * them (empty for a season of one).
+ * @internal
+ */
+export interface TitleEditions {
+  readonly seasons: readonly { readonly seasonId: string; readonly editions: readonly EditionSummary[] }[];
+}
 /** `poster` and `banner` are art ids for `GET art/<id>`, never source URLs. */
 export interface TitleDetail {
   readonly title: TitleSummary;

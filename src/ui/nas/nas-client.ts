@@ -1,4 +1,4 @@
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -392,6 +392,23 @@ export class NasClient {
     /** Shows two series joined across a film as one title (`same-show`), keeps them apart (`separate`), or leaves it to the NAS (null); `key` is `<earlier id>~><later id>`. */
     setSeriesJoin: async (key: string, as: 'same-show' | 'separate' | null): Promise<void> => {
       await this.ok(`admin/series-joins/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
+    },
+    /** A title's editions season by season (a season of one edition lists none); 404 from a NAS without editions. */
+    editions: async (titleId: string): Promise<TitleEditions> => (await this.json(`admin/editions/${encodeURIComponent(titleId)}`)) as TitleEditions,
+    /**
+     * Names an edition, sets its region, or merges it into another (`mergeInto`); a field left out keeps its value and
+     * null clears it. A merge that would go in a circle is refused with 409 `merge-cycle`.
+     */
+    renameEdition: async (key: string, change: { readonly label?: string | null; readonly region?: string | null; readonly mergeInto?: string | null }): Promise<void> => {
+      await this.ok(`admin/editions/${encodeURIComponent(key)}`, jsonBody('PUT', change));
+    },
+    /** Moves a disc (and its copies) to the edition with this key, or back where the NAS sorts it (null). */
+    moveDiscEdition: async (discId: string, key: string | null): Promise<void> => {
+      await this.ok(`admin/editions/discs/${encodeURIComponent(discId)}`, jsonBody('PUT', { key }));
+    },
+    /** The edition a title shows everyone who hasn't picked another, or the NAS's own rule (null). */
+    setPreferredEdition: async (titleId: string, key: string | null): Promise<void> => {
+      await this.ok(`admin/editions/preferred/${encodeURIComponent(titleId)}`, jsonBody('PUT', { key }));
     },
     /** The discs shown elsewhere than the owner filed them, and the re-readings only suggested. */
     rereadings: async (): Promise<Rereadings> => rereadingsFromWire((await this.json('admin/rereadings')) as Rereadings),
@@ -888,6 +905,14 @@ export class NasClient {
   /** Stores this person's player settings (without disc preferences the NAS keeps its own); answers what it stored. */
   async putPlayerSettings(settings: PlayerSettingsBody): Promise<PlayerSettings> {
     return (await this.json('me/player-settings', jsonBody('PUT', settings))) as PlayerSettings;
+  }
+
+  /**
+   * This person's edition of a title (`TitleDetail.title.id`): a key shows that edition wherever a season holds it, null
+   * goes back to the preferred one. Their other picks and settings stay.
+   */
+  async setEditionPick(titleId: string, key: string | null): Promise<void> {
+    await this.putPlayerSettings({ editions: { [titleId]: key } });
   }
 
   /** The subtitles stored for a disc (owners also see those no longer attached). */

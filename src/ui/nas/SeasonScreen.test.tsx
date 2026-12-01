@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { FansubAlignment, FansubTitleState, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { DiscRef, DiscSlot, EditionSummary, FansubAlignment, FansubTitleState, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { NasClient } from './nas-client';
 import { SeasonScreen } from './SeasonScreen';
 import { seasonLabel } from './title-model';
+import { languageTag } from './subtitle-model';
 
 afterEach(cleanup);
 
@@ -163,5 +164,77 @@ describe('re-filed discs', () => {
     fireEvent.click(await screen.findByRole('tab', { name: /Discs/ }));
     await screen.findAllByTestId('disc-card');
     expect(screen.queryByTestId('disc-refiled')).toBeNull();
+  });
+});
+
+describe('editions', () => {
+  const copy = (id: string, folder: string): DiscRef => ({ discId: id, root: 'Anime', folder, displayName: null });
+  const slot = (n: number, id: string, folder: string, episodes: DiscSlot['episodes']): DiscSlot => ({ number: n, label: `Disc ${n}`, copies: [copy(id, folder)], rereadReason: null, episodes });
+  const edition = (key: string, label: string, audio: string[], subtitles: string[], shown: boolean, preferred: boolean): EditionSummary => ({
+    key, label, region: null, publisher: null, catalogueNumbers: [], languages: { audio, subtitles }, discCount: 2, preferred, shown,
+  });
+  const JP = edition('set:jp', 'Japan · 6 discs', ['jpn'], [], true, true);
+  const US = edition('set:us', 'US · 2 discs', ['jpn', 'eng'], ['eng'], false, false);
+  const japan: SeasonDetail = {
+    ...SEASON, episodes: null,
+    discs: [slot(2, 'jp2', 'Paper Kite Vol.2', { first: 7, last: 12 }), slot(3, 'jp3', 'Paper Kite Vol.3', { first: 13, last: 13 })],
+    editions: [JP, US],
+  };
+  const us: SeasonDetail = { ...japan, discs: [slot(1, 'us1', 'Paper Kite US Disc 1', { first: 1, last: 13 })], editions: [{ ...JP, shown: false }, { ...US, shown: true }] };
+
+  it('disc rows show their episode range', async () => {
+    render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={japan} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} />);
+    const cards = await screen.findAllByTestId('disc-card');
+    expect(cards.map((c) => c.querySelector('.title-row-name')!.textContent)).toEqual(['Disc 2 · Episodes 7–12', 'Disc 3 · Episode 13']);
+  });
+
+  it('a season with one edition shows no switch', async () => {
+    const one = { ...SEASON, discs: [slot(1, 'd1', 'Kiln Road Disc 1', { first: 1, last: 2 })] };
+    render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Kiln Road" heading="Season 1" season={one} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => {}} />);
+    await screen.findByTestId('season-screen');
+    expect(screen.queryByTestId('edition-switch')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /Discs/ }));
+    expect(screen.getByTestId('disc-card').querySelector('.title-row-name')!.textContent).toBe('Disc 1 · Episodes 1–2');
+  });
+
+  it('the switch saves the pick and shows that edition', async () => {
+    const picked: (string | null)[] = [];
+    const nas = fakeNas();
+    const props = { nas, titleId: 't1', seriesName: 'Paper Kite', heading: 'Season 1', seasonIds: ['s1'], onBack: () => {}, onOpen: () => {} };
+    const { rerender } = render(<SeasonScreen {...props} season={japan} onPickEdition={async (e) => void picked.push(e.key)} />);
+    const options = await screen.findAllByTestId('edition-option');
+    expect(options.map((o) => o.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    expect(options.map((o) => within(o).getByTestId('edition-label').textContent)).toEqual(['Japan · 6 discs', 'US · 2 discs']);
+    expect(options.map((o) => within(o).getByTestId('edition-languages').textContent)).toEqual(['Japanese only', 'English dub, English subs']);
+    fireEvent.click(options[1]!);
+    await waitFor(() => expect(picked).toEqual(['set:us']));
+    // the title comes back with the picked edition shown
+    rerender(<SeasonScreen {...props} season={us} onPickEdition={async (e) => void picked.push(e.key)} />);
+    expect(screen.getAllByTestId('edition-option').map((o) => o.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+    expect(screen.getAllByTestId('disc-copy').map((c) => c.querySelector('.disc-copy-folder')!.textContent)).toEqual(['Paper Kite US Disc 1']);
+    // picking the shown edition again sends nothing
+    fireEvent.click(screen.getAllByTestId('edition-option')[1]!);
+    expect(picked).toEqual(['set:us']);
+  });
+
+  it("tags an episode only with the uploads on the shown edition's discs", async () => {
+    const withEpisodes = { ...japan, episodes: [{ number: 7, name: null, runtimeMin: 24, discId: 'jp2', playlistId: '00001' }] };
+    const upload = (id: string, language: string, discKey: string): StoredSubtitle => ({
+      id, name: id, language, offsetMs: 0, fileName: `${id}.srt`, fileSize: 1, fonts: [], uploadedAt: 1,
+      attachment: { kind: 'episode', discKey, playlistId: '00001', titleId: 't1', seasonId: 's1', episode: 7 },
+    });
+    const nas = fakeNas({
+      subtitlesForTitle: vi.fn(async () => [upload('a', 'en', 'd.jp2'), upload('b', 'fr', 'd.us1')]),
+      // no streams to hash: a disc's key is its id
+      manifest: vi.fn(async () => ({ files: [] })),
+    });
+    render(<SeasonScreen nas={nas} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={withEpisodes} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => {}} />);
+    await waitFor(() => expect(screen.getAllByTestId('episode-subtitle-tag').map((t) => t.textContent)).toEqual([languageTag('en')]));
+  });
+
+  it('says why a pick failed', async () => {
+    render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={japan} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => Promise.reject(new Error('The NAS is offline.'))} />);
+    fireEvent.click((await screen.findAllByTestId('edition-option'))[1]!);
+    expect((await screen.findByTestId('edition-error')).textContent).toContain('The NAS is offline.');
   });
 });

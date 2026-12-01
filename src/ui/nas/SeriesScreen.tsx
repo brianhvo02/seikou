@@ -1,6 +1,8 @@
-import { useId, useMemo, useState, type ReactElement } from 'react';
-import type { FansubTitleState, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
+import { Fragment, useId, useMemo, useState, type ReactElement } from 'react';
+import type { EditionSummary, FansubTitleState, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { EditionsSection } from './EditionsSection';
+import { EditionSwitch } from './EditionSwitch';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
 import { FansubLine } from './FansubLine';
 import type { NasClient } from './nas-client';
@@ -27,16 +29,19 @@ interface SeriesScreenProps {
   /** A related title: a movie or side story of the series. */
   readonly onTitle: (titleId: string) => void;
   readonly onOpen: OpenDisc;
-  /** For owners: "File differently…" on a movie's or music title's discs, and a movie's subtitles. */
+  /** For owners: "File differently…" on a movie's or music title's discs, a movie's subtitles, and the Editions section. */
   readonly owner?: OwnerFiling;
+  /** On a movie's or music title's season of two or more editions: saves this person's pick and shows the title again with it. */
+  readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
 }
 
 /**
  * A title: banner, poster and names, then its seasons, related movies and extras; a movie or music title lists its discs.
  * A split-off title says what it was split from, and a joined title what was joined into it, each with the owner's way
- * back.
+ * back. A movie or music title of two or more editions has the edition switch above its discs, and owners get the
+ * Editions section on any title that has editions.
  */
-export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner }: SeriesScreenProps): ReactElement {
+export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle, onOpen, owner, onPickEdition }: SeriesScreenProps): ReactElement {
   const { title } = detail;
   const name = displayName(title);
   const native = secondaryName(title);
@@ -221,8 +226,14 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
           })}
         </div>
       ) : (
-        detail.seasons.map((s) => <DiscList key={s.id} season={s} discs={s.discs} onOpen={onOpen} owner={owner} />)
+        detail.seasons.map((s) => (
+          <Fragment key={s.id}>
+            {onPickEdition && <EditionSwitch season={s} onPick={onPickEdition} />}
+            <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} />
+          </Fragment>
+        ))
       )}
+      {owner && <EditionsSection nas={owner.nas} detail={detail} onChanged={owner.onChanged} />}
       {linkError && (
         <p className="owner-message" role="alert">
           {linkError}

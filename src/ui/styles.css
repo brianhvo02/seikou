@@ -721,3 +721,20 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .title-row-static { border: 1px solid transparent; cursor: default; }
 /* A disc shown elsewhere than the owner filed it: the owner's mark and its reason. */
 .disc-refiled { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 0.88em; }
+/* Editions: the switch above a season's discs (a card per edition, the shown one ringed), and the owner's section. */
+.edition-switch-wrap { display: flex; flex-direction: column; gap: 6px; }
+.edition-switch { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 8px; }
+.edition-option { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; text-align: left; font-weight: 400; background: var(--deep); border: 1px solid var(--rim); border-radius: var(--r-l); }
+.edition-option.selected { border-color: var(--laser); box-shadow: inset 0 0 0 1px var(--laser); }
+.edition-option-label { font-weight: 600; overflow-wrap: anywhere; }
+.editions-section { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.editions-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.editions-head .title-section { margin: 0; }
+.editions-season { display: flex; flex-direction: column; gap: 6px; }
+.editions-season-name { margin: 4px 0 0; font-size: 0.95rem; font-weight: 600; color: var(--mist); }
+.edition-row { display: flex; padding: 8px 12px; background: var(--deep); border-radius: var(--r-m); align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.edition-row-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.edition-row-text strong { overflow-wrap: anywhere; }
+.edition-rename { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
+.edition-rename label { display: flex; flex-direction: column; gap: 2px; font-size: 0.88em; color: var(--mist); }
+.edition-rename input[maxlength='2'] { width: 4em; text-transform: uppercase; }
