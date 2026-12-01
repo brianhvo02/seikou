@@ -1165,10 +1165,10 @@ function isFilm(b: TitleBuild): boolean {
 /**
  * A film's discs with an edition tag for each release: every set (release folder) is its own edition, since a second
  * release of a film is one whatever its numbers, unless it holds a disc an earlier set holds (a copy), its discs and
- * those of an earlier set are all numbered with no number shared (the rest of one release in another folder), it
- * shares its parent folder with an earlier set (`Feature` and `Special Features` under one film folder), or every disc
- * of it looks like a bonus disc (`bonus`, by disc id), which joins the first release. A disc the owner tagged keeps
- * its tag. A set's key is the one the sort would give it: `set:` and its lowest-numbered disc.
+ * those of an earlier set are all numbered with no number shared (the rest of one release in another folder), or every
+ * disc of it looks like a bonus disc (`bonus`, by disc id: a `Special Features` folder), which joins the first
+ * release. Sharing a folder joins nothing: two feature releases side by side are two editions. A disc the owner tagged
+ * keeps its tag. A set's key is the one the sort would give it: `set:` and its lowest-numbered disc.
  */
 function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => number, bonus: ReadonlySet<string>): EditionDisc[] {
   const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
@@ -1178,18 +1178,11 @@ function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => 
     (setOf(a[0]!.e) < setOf(b[0]!.e) ? -1 : 1));
   const releases: EditionDisc[][] = [];
   const numbered = (xs: readonly EditionDisc[]): boolean => xs.every((x) => x.disc !== null);
-  /** The folder holding a disc's set, or '' at the top of a root, where no two sets count as sharing it. */
-  const parentOf = (x: EditionDisc): string => {
-    const set = setOf(x.e);
-    return set.includes('/') ? set.slice(0, set.lastIndexOf('/')) : '';
-  };
   for (const set of ordered) {
     const ids = new Set(set.map(same));
     const numbers = new Set(set.map((x) => x.disc));
-    const parent = parentOf(set[0]!);
     const into = releases.find((r) => r.some((x) => ids.has(same(x)))) ??
       releases.find((r) => numbered(r) && numbered(set) && r.every((x) => !numbers.has(x.disc))) ??
-      (parent !== '' ? releases.find((r) => r.some((x) => parentOf(x) === parent)) : undefined) ??
       (set.every((x) => bonus.has(x.e.discId)) ? releases[0] : undefined);
     if (into) into.push(...set);
     else releases.push([...set]);

@@ -1561,6 +1561,18 @@ describe('editions: one set beside its bonus discs', () => {
     expect(season.discs.map((d) => d.copies[0]!.discId)).toEqual([feature.discId, specials.discId]);
   });
 
+  it('two feature releases side by side in one folder are two editions', () => {
+    const film = entry('tmdb-movie:77', { english: 'Lantern Night' });
+    const first = ev('media4/Movies/Lantern Night.iso', { fingerprint: 'FMA', playlists: [pl('00001', 110, ['00001'])] });
+    const remaster = ev('media4/Movies/Lantern Night Remaster.iso', { fingerprint: 'FMB', playlists: [pl('00001', 112, ['00001'])] });
+    const cat = build({
+      entries: [film], evidence: [first, remaster], matches: [first, remaster].map((d) => filed(d.path, 'tmdb-movie:77', null, null)),
+      firstSeen: { [first.discId]: 1, [remaster.discId]: 2 },
+    });
+    expect([first, remaster].map((d) => cat.editionOf(d.discId))).toEqual(['set:FMA', 'set:FMB']);
+    expect(cat.detail('tmdb-movie:77')!.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['set:FMA', 1, true], ['set:FMB', 1, false]]);
+  });
+
   it('an edition\'s built label counts the discs of the season shown', () => {
     const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
     const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
