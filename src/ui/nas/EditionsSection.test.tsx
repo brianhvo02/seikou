@@ -71,7 +71,7 @@ it('owners can rename, move and set preferred', async () => {
   expect(discs.map((d) => d.textContent)).toEqual([expect.stringContaining('Disc 1'), expect.stringContaining('Disc 2')]);
   fireEvent.change(within(discs[1]!).getByTestId('edition-move'), { target: { value: 'set:us' } });
   await waitFor(() => expect(admin.moveDiscEdition).toHaveBeenCalledWith('jp2', 'set:us'));
-  expect(screen.getByTestId('edition-move-note').textContent).toBe('To move discs of another edition, pick it on the season first.');
+  expect(screen.getByTestId('edition-move-note').textContent).toBe('To move discs of another edition, pick it above first.');
   const back = within(screen.getAllByTestId('edition-disc')[0]!).getByTestId('edition-move') as HTMLSelectElement;
   const automatic = [...back.options].find((o) => o.textContent === 'Back to automatic')!;
   fireEvent.change(back, { target: { value: automatic.value } });
