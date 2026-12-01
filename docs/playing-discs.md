@@ -11,6 +11,8 @@ Discs with MPEG-2 or VC-1 video (many older discs, concerts and TV shows) play w
 
 If the browser cannot run BD-J (it lacks something BD-J needs), the first screen says so, and such a disc opens to a list of its playlists.
 
+A DVD (a `VIDEO_TS` folder or a DVD `.iso`) opens to the list of its titles, each with its chapters and audio tracks: the player doesn't run DVD menus yet. Its MPEG-2 video plays with a picture as above, and its Dolby Digital and LPCM sound play in every browser.
+
 The control bar has:
 
 - **Top Menu** and **Pop-up**, when the disc has them.

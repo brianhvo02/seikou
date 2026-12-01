@@ -33,7 +33,7 @@ import type {
   WorkerLike,
 } from './bdj-types';
 import { indexUsesBdj, type IndexBdmv } from '@seikou/bdmv/index-parser';
-import { CodingType, codingName, isVideoCoding } from '@seikou/bdmv/stream-types';
+import { CodingType, isVideoCoding } from '@seikou/bdmv/stream-types';
 import { MasterClock } from './clock/master-clock';
 import { Decimator } from './decode/decimator';
 import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
@@ -45,7 +45,7 @@ import { WasmVideoDecoder, frameFromPicture } from './decode/wasm-video-decoder'
 import { wasmVideoCodecFor } from './decode/wasm-video';
 import type { FromVideoWorker, ToVideoWorker } from './decode/video-worker-protocol';
 import { CODING_AV1 } from './decode/av1';
-import { CODING_OPUS, OPUS_NAME, browserAudioDecoderApi, createOpusDecoder, opusTrackConfig, type AudioDecoderApi } from './decode/opus-decoder';
+import { CODING_OPUS, browserAudioDecoderApi, createOpusDecoder, opusTrackConfig, type AudioDecoderApi } from './decode/opus-decoder';
 import { EncodePipeline, type EncodeSubtitleUnit } from './encode/encode-pipeline';
 import { defaultAudioStream, encodeAudioTracks, encodeChapters, encodePlayItem, encodeTimeline, encodeVideoTrack, openEncodeFile } from './encode/encode-session';
 import { MkvAssTrack, PgsControl, defaultSubtitle, encodeSubtitleTracks, fontAttachments, resolveMkvAssFonts, shownSubtitle, type EncodeSubtitleTrack } from './encode/mkv-subtitles';
@@ -81,6 +81,7 @@ import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSinks, type Pipe
 import { DvdPipeline } from './playback/dvd-pipeline';
 import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
+import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
 import { audioTracks } from './playback/tracks';
 import type { FontFile } from '@seikou/ass/font-tables';
@@ -601,10 +602,6 @@ interface Session {
   audioRecoveryQueued: boolean;
 }
 
-/** A coding type's name for notices and telemetry: Opus (an encode's) or a disc's. */
-function audioCodingName(codingType: number): string {
-  return codingType === CODING_OPUS ? OPUS_NAME : codingName(codingType);
-}
 
 function isMediaError(err: unknown): boolean {
   return err instanceof DiscError || err instanceof UnsupportedCodecError || err instanceof ParseError;
@@ -1983,7 +1980,9 @@ export class Player {
    */
   private async openAt(disc: DiscModel, start: StartPoint): Promise<void> {
     const mpls = disc.playlists.get(start.playlistId);
-    if (!mpls || mpls.playItems.length === 0 || !/^\d{5}$/.test(start.playlistId)) {
+    // a Blu-ray playlist's number, or a DVD title's synthetic id (T01, T02…)
+    const startable = disc.format === 'dvd' ? /^T\d{2,}$/ : /^\d{5}$/;
+    if (!mpls || mpls.playItems.length === 0 || !startable.test(start.playlistId)) {
       this.deps.emit({ type: 'startFailed', reason: 'no-playlist' });
       this.setState('idle');
       return;
@@ -2024,7 +2023,7 @@ export class Player {
       return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs };
     }
     if (this.bdj) return { mode: 'bdj', title: null, psrs: this.bdj.regs.snapshot().psrs, gprs: null };
-    return { mode: 'none', title: null, psrs: this.pgRegs?.snapshot().psrs ?? [], gprs: null };
+    return { mode: this.disc?.format === 'dvd' ? 'dvd' : 'none', title: null, psrs: this.pgRegs?.snapshot().psrs ?? [], gprs: null };
   }
 
   /** A close or another open came while the disc opened (read its metadata, or filled): it is dropped unopened. */
@@ -3338,7 +3337,7 @@ export class Player {
       return true;
     }
     if (!choice.audio && choice.unsupportedAudio.length > 0) {
-      const codec = [...new Set(choice.unsupportedAudio.map((a) => codingName(a.codingType)))].join(', ');
+      const codec = [...new Set(choice.unsupportedAudio.map((a) => streamCodingName(a.codingType)))].join(', ');
       this.deps.emit({ type: 'unsupported', kind: 'audio', codec, message: `This playlist's audio (${codec}) can't be played yet, so video will play without sound.` });
     }
     // libbluray opens a playlist whatever its video: one the browser can't decode plays without a picture (audio,
@@ -3490,7 +3489,7 @@ export class Player {
     // the disc's no-picture notice, only for a playlist that opened (one that failed to open does not use it up)
     if (!picture && this.noPictureNotice === 'unsent') {
       this.noPictureNotice = 'shown';
-      this.deps.emit({ type: 'unsupported', kind: 'video', codec: codingName(choice.video.codingType), message: NO_PICTURE_MESSAGE, noPicture: true });
+      this.deps.emit({ type: 'unsupported', kind: 'video', codec: streamCodingName(choice.video.codingType), message: NO_PICTURE_MESSAGE, noPicture: true });
     } else if (picture && this.noPictureNotice === 'shown') {
       this.noPictureNotice = 'cleared'; // the picture is back: the notice goes, and this disc does not show it again
       this.deps.emit({ type: 'noticeCleared', code: 'no-picture' });
@@ -4634,7 +4633,7 @@ export class Player {
   }
 
   private audioUnavailable(s: Session, codingType: number, err: unknown): void {
-    const codec = audioCodingName(codingType);
+    const codec = streamCodingName(codingType);
     const reason = err instanceof Error ? err.message : String(err);
     const message = codingType === CODING_OPUS && err instanceof UnsupportedCodecError ? err.message : `${codec} audio can't be played (${reason}), so video will play without sound.`;
     this.deps.emit({ type: 'unsupported', kind: 'audio', codec, message });
@@ -4651,7 +4650,7 @@ export class Player {
       if (s.failedAudioTypes.has(type)) return;
       if (!PLAYABLE_AUDIO.has(type) && !(s.encode && type === CODING_OPUS)) {
         s.failedAudioTypes.add(type);
-        this.audioUnavailable(s, type, new Error(`${audioCodingName(type)} audio is not supported.`));
+        this.audioUnavailable(s, type, new Error(`${streamCodingName(type)} audio is not supported.`));
         return;
       }
       const gen = this.seekGeneration;
@@ -4676,7 +4675,7 @@ export class Player {
   /** A decoder's stream-level failure (UnsupportedCodecError): a notice, and the rest plays without sound. */
   private audioDecoderFailed(s: Session, err: unknown): void {
     if (!(err instanceof UnsupportedCodecError)) throw err;
-    this.deps.emit({ type: 'unsupported', kind: 'audio', codec: audioCodingName(err.codingType), message: err.message });
+    this.deps.emit({ type: 'unsupported', kind: 'audio', codec: streamCodingName(err.codingType), message: err.message });
     this.disableAudio(s, err.message, false);
   }
 
@@ -4716,7 +4715,7 @@ export class Player {
   }
 
   private noteAudioDecoding(s: Session, codingType: number): void {
-    this.audioCodec = audioCodingName(codingType);
+    this.audioCodec = streamCodingName(codingType);
     const decoding = s.audioDecoders.get(codingType)?.decoding?.() ?? null;
     const description = decoding ? describeAudioDecoding(this.audioCodec, codingType, decoding) : this.audioCodec;
     if (description === this.audioDescription) return;
@@ -4733,7 +4732,7 @@ export class Player {
       s.audioErrorsInRow += result.failedFrames;
       if (s.audioErrorsInRow > MAX_AUDIO_ERRORS_IN_ROW) {
         s.audioErrorDisabled = true;
-        this.disableAudio(s, `The ${audioCodingName(codingType)} audio is too damaged to play, so playback continues without sound.`);
+        this.disableAudio(s, `The ${streamCodingName(codingType)} audio is too damaged to play, so playback continues without sound.`);
         return;
       }
     }
@@ -5235,7 +5234,7 @@ export class Player {
     } else if (err instanceof UnsupportedCodecError && err.codingType === CODING_AV1) {
       this.deps.emit({ type: 'unsupported', kind: 'video', codec: 'AV1', message: err.message, reason: 'av1' });
     } else if (err instanceof UnsupportedCodecError) {
-      this.deps.emit({ type: 'unsupported', kind: isVideoCoding(err.codingType) ? 'video' : 'audio', codec: codingName(err.codingType), message: err.message });
+      this.deps.emit({ type: 'unsupported', kind: isVideoCoding(err.codingType) ? 'video' : 'audio', codec: streamCodingName(err.codingType), message: err.message });
     } else if (err instanceof MkvReadError || err instanceof NotMatroskaError) {
       this.deps.emit({ type: 'error', code: 'corrupt-disc', message: `The episode's file is damaged: ${err.message}`, paths: [] });
     } else if (err instanceof ParseError) {

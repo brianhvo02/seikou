@@ -457,6 +457,9 @@ describe('Player', () => {
     await h.play(500);
     expect(h.events.filter((e) => e.type === 'error' || (e.type === 'unsupported' && e.kind === 'audio'))).toEqual([]);
     expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    await h.player.handle({ type: 'readPlace' });
+    const place = h.events.filter((e) => e.type === 'placeState').at(-1);
+    expect(place).toMatchObject({ type: 'placeState', mode: 'dvd', title: null, gprs: null });
   });
 
   it('re-enables audio on the next seek once a stalled output is running again', async () => {
@@ -3404,6 +3407,19 @@ describe('Player opening at a place (resume)', () => {
     expect(times(h)[0]).toBeGreaterThanOrEqual(0.9e6);
     expect(await readPlace(h)).toMatchObject({ mode: 'none', title: null, gprs: null }); // no navigator: the playlist plays on its own
     expect(startFailures(h)).toEqual([]);
+  });
+
+  it("opens a DVD straight into a title at a time, with the DVD's registers", async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: fixture('disc-dvd') }, start: { playlistId: 'T01', timeUs: 2e6, hdmv: null, playback: { psr1: 2, psr2: 0, psr3: 1 } } });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(startFailures(h)).toEqual([]);
+    expect(chapterIds(h)).toEqual(['T01']);
+    expect(times(h)[0]).toBeGreaterThanOrEqual(1.9e6);
+    expect(await readPlace(h)).toMatchObject({ mode: 'dvd', title: null, gprs: null });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: fixture('disc-dvd') }, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null } });
+    expect(startFailures(h)).toEqual(['no-playlist']);
   });
 
   it('reports a start playlist the disc lacks, and a time past the end', async () => {

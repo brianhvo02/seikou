@@ -100,6 +100,10 @@ describe('isPlaybackPlace', () => {
     const p = place();
     return { ...p, settings: { ...p.settings, textFiles: [{ name: 'ep1.ass', size: 10, startUs: 0, offsetMs: 900, ...file }] } };
   };
+  it("takes a DVD title's place (mode dvd) and refuses an unknown mode", () => {
+    expect(isPlaybackPlace(place({ playlistId: 'T01', mode: 'dvd' }))).toBe(true);
+    expect(isPlaybackPlace({ ...place(), mode: 'dvd-vm' })).toBe(false);
+  });
   it('takes a text file with or without a stored subtitle id and language', () => {
     expect(isPlaybackPlace(withFile({}))).toBe(true);
     expect(isPlaybackPlace(withFile({ subtitleId: 'a'.repeat(64), language: 'en' }))).toBe(true);

@@ -700,8 +700,11 @@ export interface PlaybackPlace {
   readonly timeUs: number; readonly durationUs: number;
   /** True once the playlist counts as watched; a finished place resumes nothing. */
   readonly finished: boolean;
-  /** The program running: an HDMV one, a BD-J one, or none (a playlist picked directly). */
-  readonly mode: 'hdmv' | 'bdj' | 'none';
+  /**
+   * The program running: an HDMV one, a BD-J one, a DVD's (`dvd`: a DVD title, resumed at its playlist and time, with
+   * the private PG registers as `none` has), or none (a playlist picked directly).
+   */
+  readonly mode: 'hdmv' | 'bdj' | 'dvd' | 'none';
   /** The title number the program was in (PSR4); null when none. */
   readonly title: number | null;
   /** All 128 player status registers, in order. */

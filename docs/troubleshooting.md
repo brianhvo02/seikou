@@ -10,11 +10,11 @@ The browser lacks a feature the player needs (WebCodecs, AudioWorklet, Offscreen
 **"This disc can't be played because these files are missing."**
 You picked a folder without all of the disc. Choose the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF`.
 
-**"Drop the disc folder itself (the folder that contains BDMV), or one .iso image."**
-You dropped files and no folder. Drop the disc folder, the `BDMV` folder, or a single `.iso` image.
+**"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image."**
+You dropped files and no folder. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, or a single `.iso` image.
 
-**"… is not a Blu-ray image" or "… can't be read as a Blu-ray image"**
-The `.iso` you picked isn't a Blu-ray disc (it has no `BDMV` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+**"… is not a Blu-ray or DVD image" or "… can't be read as a Blu-ray image or a DVD image"**
+The `.iso` you picked isn't a Blu-ray or DVD disc (it has neither a `BDMV` nor a `VIDEO_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
 
 **"… has a file this player can't read"**
 A file in the image has a long unrecorded stretch the player won't fill in. Extract the image to a folder and open that.

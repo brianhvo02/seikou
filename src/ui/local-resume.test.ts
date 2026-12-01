@@ -20,6 +20,17 @@ describe('localKeyOf', () => {
     expect(localKeyOf(entries(false))).toBeNull();
     expect(localKeyOf([])).toBeNull();
   });
+
+  it("fingerprints a DVD folder by its VIDEO_TS files, wherever the folder was picked", () => {
+    const dvd = (root: string): [string, { size: number }][] => [
+      [`${root}VIDEO_TS/VIDEO_TS.IFO`, { size: 12_288 }],
+      [`${root}VIDEO_TS/VTS_01_0.IFO`, { size: 20_480 }],
+      [`${root}VIDEO_TS/VTS_01_1.VOB`, { size: 2_826_240 }],
+    ];
+    const key = localKeyOf(dvd(''));
+    expect(key).toMatch(/^f\.[0-9A-F]{32}$/);
+    expect(localKeyOf(dvd('Made-up Disc/'))).toBe(key);
+  });
 });
 
 describe('askOrOpen', () => {

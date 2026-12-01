@@ -408,8 +408,11 @@ export interface StartPoint {
  * `placeState`; its `psrs` and `gprs` are what `StartPoint.hdmv` hands back to resume a title.
  */
 export interface PlaceState {
-  /** Whose registers these are: the HDMV navigator's, the BD-J title's, or the private PG ones of a disc with no program. */
-  readonly mode: 'hdmv' | 'bdj' | 'none';
+  /**
+   * Whose registers these are: the HDMV navigator's, the BD-J title's, or the private PG ones of a disc with no program
+   * (`dvd` for a DVD's, `none` for any other).
+   */
+  readonly mode: 'hdmv' | 'bdj' | 'dvd' | 'none';
   /** PSR4 under an HDMV title, else null. */
   readonly title: number | null;
   /** All 128 PSRs (empty with no disc open). */

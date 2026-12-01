@@ -51,7 +51,7 @@ export function isPlaybackPlace(v: unknown): v is PlaybackPlace {
   if (!isObject(v)) return false;
   if (typeof v.discKey !== 'string' || typeof v.discId !== 'string' || typeof v.playlistId !== 'string') return false;
   if (!num(v.timeUs) || !num(v.durationUs) || typeof v.finished !== 'boolean' || !num(v.updatedAt) || typeof v.deviceName !== 'string') return false;
-  if (v.mode !== 'hdmv' && v.mode !== 'bdj' && v.mode !== 'none') return false;
+  if (v.mode !== 'hdmv' && v.mode !== 'bdj' && v.mode !== 'dvd' && v.mode !== 'none') return false;
   if (v.title !== null && !num(v.title)) return false;
   if (!Array.isArray(v.psrs) || !v.psrs.every(num)) return false;
   if (v.gprs !== null && !(isObject(v.gprs) && Object.values(v.gprs).every(num))) return false;
