@@ -493,6 +493,23 @@ export class NasTitles {
     return new Map(library.discs().map((d) => [d.discId, d]));
   }
 
+  /**
+   * A title's seasons without the NAS's DVDs, which the encoder doesn't take: their copies, the slots left with none,
+   * the episodes the NAS lists on them, and the seasons left with no disc. So a DVD is never a disc to check.
+   */
+  private withoutDvds(seasons: readonly TitleDetail['seasons'][number][]): TitleDetail['seasons'][number][] {
+    const dvds = nasLibraryOf(this.app).dvdIds();
+    if (dvds.size === 0) return [...seasons];
+    return seasons.flatMap((s) => {
+      const discs = s.discs.flatMap((slot) => {
+        const copies = slot.copies.filter((c) => !dvds.has(c.discId));
+        return copies.length === 0 ? [] : [copies.length === slot.copies.length ? slot : { ...slot, copies }];
+      });
+      if (discs.length === 0 && s.discs.length > 0) return [];
+      return [{ ...s, discs, ...(s.episodes ? { episodes: s.episodes.filter((e) => !dvds.has(e.discId)) } : {}) }];
+    });
+  }
+
   /** The shows, with how many of their episodes are encoded, and Unsorted. `client` must be the paired one. */
   async shows(client: NasClient, o: { refresh?: boolean } = {}): Promise<ShowsAnswer> {
     const { raw, reachable, stale, encodedKnown } = await this.fetch(client, o);
@@ -503,7 +520,7 @@ export class NasTitles {
     const records = new RecordStore(this.app.dataDir);
     const shows: NasShow[] = [];
     for (const t of raw.titles) {
-      const seasons = raw.details[t.id]?.seasons ?? [];
+      const seasons = this.withoutDvds(raw.details[t.id]?.seasons ?? []);
       let encoded = 0;
       let toEncode = 0;
       for (const s of seasons) {
@@ -559,7 +576,7 @@ export class NasTitles {
     const infos = new EpisodeInfoStore(this.app.dataDir);
     const records = new RecordStore(this.app.dataDir);
     const seasons: NasSeason[] = [];
-    for (const s of detail.seasons) {
+    for (const s of this.withoutDvds(detail.seasons)) {
       const title = seasonTitle(s.id);
       const discs: NasSeasonDisc[] = [];
       for (const slot of s.discs) discs.push(await this.discOf(slot, s.episodes, mirror, title, ids, infos, records));

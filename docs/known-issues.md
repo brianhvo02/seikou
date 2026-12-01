@@ -975,7 +975,9 @@ Fill in from `probe.html` on each device.
   `mpeg2=1`, else `unplayable`), and a device whose decoder is too slow has no lower level to fall back to.
   *Revisit if* a device that matters can't keep up with a DVD.
 - **The encoder doesn't take DVDs.** `seikou-encode` reads Blu-ray playlists only; a DVD can't be cut into episodes
-  or sent to the Encodes library. *Revisit if* the owner wants the DVD series encoded (the roadmap's next DVD item).
+  or sent to the Encodes library, and the encoder app leaves the NAS's DVDs out of its library and of By show, so a
+  DVD filed under a show never holds back its season's Queue. *Revisit if* the owner wants the DVD series encoded (the
+  roadmap's next DVD item).
 - **Only the first angle plays.** A multi-angle title plays its first angle's cells; the angle UO and SPRM 3 don't
   switch anything. The owner's library has no multi-angle DVD. *Revisit if* one turns up.
 - **MP2 (MPEG audio) tracks don't play.** They are listed in the Audio menu, greyed out with their codec named; the

@@ -57,14 +57,22 @@ afterEach(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
 
-it('lists every disc of the NAS with its key as the NAS works it out, and its playlists', async () => {
+it('lists every Blu-ray of the NAS with its key as the NAS works it out, and its playlists, and leaves its DVDs out', async () => {
   const library = new NasLibrary(app);
   expect(library.reachable).toBeNull();
   await library.scan();
   expect(library.reachable).toBe(true);
-  const listed = await standInDiscs(app.nas.client!);
+  const all = await standInDiscs(app.nas.client!);
+  const dvds = all.filter((d) => d.format === 'dvd');
+  expect(dvds.length).toBeGreaterThan(0);
+  expect([...library.dvdIds()].sort()).toEqual(dvds.map((d) => d.id).sort());
+  const listed = all.filter((d) => d.format !== 'dvd');
   expect(listed.length).toBeGreaterThan(5);
   expect(library.discs().map((d) => d.discId).sort()).toEqual(listed.map((d) => d.id).sort());
+  // kept through nas-library.json
+  const again = new NasLibrary(app);
+  await (again as unknown as { load(): Promise<void> }).load();
+  expect([...again.dvdIds()].sort()).toEqual(dvds.map((d) => d.id).sort());
   for (const entry of listed) {
     const manifest = await app.nas.client!.json<DiscManifest>(`discs/${entry.id}/manifest`);
     const disc = library.discs().find((d) => d.discId === entry.id)!;
@@ -131,7 +139,7 @@ it('a pairing made while a scan for the earlier one runs gets a scan of its own'
     const second = library.scan();
     expect(second).not.toBe(first);
     await Promise.all([first, second]);
-    const theirs = await standInDiscs(otherApp.nas.client!);
+    const theirs = (await standInDiscs(otherApp.nas.client!)).filter((d) => d.format !== 'dvd');
     expect(library.discs().map((d) => d.discId).sort()).toEqual(theirs.map((d) => d.id).sort());
     expect(library.discs().some((d) => d.relPath === 'syn/disc1-only-here')).toBe(true);
     expect(library.reachable).toBe(true);

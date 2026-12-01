@@ -30,6 +30,8 @@ const NO_TAGS = { ANILIST_ID: null, ENCODER: null, SEIKOU_DISC_KEY: null, TITLE_
 let nas: NasTestServer;
 let tmp: string;
 let ownTitleId: string;
+/** The NAS's id of the DVD filed as Lantern Notes' second disc. */
+let dvdDiscId: string;
 /** The NAS's id of Lantern Road's second disc, whose manifest `failManifest` can make fail. */
 let vmDiscId: string;
 let failManifest: string | null = null;
@@ -53,6 +55,9 @@ beforeAll(async () => {
   const unsorted = (await admin.json<{ items: UnsortedItem[] }>('admin/unsorted?limit=200')).items;
   const disc2 = unsorted.find((u) => u.path === 'syn/disc2')!;
   expect((await post(`admin/discs/${disc2.discId}/choice`, 'PUT', { choice: { kind: 'title', titleId: ownTitleId, season: 1, disc: 1 } })).status).toBe(204);
+  // a DVD filed beside it, which the encoder doesn't take
+  dvdDiscId = unsorted.find((u) => u.path === 'syn/disc-dvd')!.discId;
+  expect((await post(`admin/discs/${dvdDiscId}/choice`, 'PUT', { choice: { kind: 'title', titleId: ownTitleId, season: 1, disc: 2 } })).status).toBe(204);
   const file = join(tmp, 'own.mkv');
   writeFileSync(file, retagged(1, { ...NO_TAGS, SEIKOU_TITLE: ownTitleId, SEASON: '1', EPISODE: '1' }));
   await uploadEpisode(admin, file, 'own-1.mkv', { id: null, sha256: null, size: 0, sent: 0 });
@@ -186,6 +191,15 @@ describe('the NAS catalogue routes', () => {
     ]);
     const listed = (await get('/api/nas/shows')).body.shows.find((s: { titleId: string }) => s.titleId === ownTitleId);
     expect(listed).toMatchObject({ encoded: 1, toEncode: 1 });
+  });
+
+  it('leave out a DVD filed under a show, so it is never a disc to check before the season can be queued', async () => {
+    await pair();
+    const season = (await show(ownTitleId)).body.seasons[0];
+    expect(season.discs.map((d: { discId: string }) => d.discId)).not.toContain(dvdDiscId);
+    expect(season.discs).toHaveLength(1);
+    const listed = (await get('/api/nas/shows')).body.shows.find((s: { titleId: string }) => s.titleId === ownTitleId);
+    expect(listed.discs).toBe(1);
   });
 
   it('list a disc the encoder mirrors no copy of as unavailable, never checked', async () => {
