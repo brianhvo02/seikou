@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseVts } from '../ifo/vts';
 import { parseDsi, parsePci } from './nav';
-import { PsReader, type PsRead, type PsUnit } from './ps-reader';
+import { PsReader, PsShortReadError, type PsRead, type PsUnit } from './ps-reader';
 import { vobFileOf, type VobFile } from './vob-files';
 
 const dir = resolve(__dirname, '../../../../fixtures/synthetic/disc-dvd/VIDEO_TS');
@@ -287,5 +287,114 @@ describe('the VMG menu NAV pack', () => {
   it('rejects a PCI or DSI that is too short', () => {
     expect(() => parsePci(new Uint8Array(10))).toThrow();
     expect(() => parseDsi(new Uint8Array(10))).toThrow();
+  });
+});
+
+/** A PES timestamp's five bytes (with the '0010' prefix of a PTS-only header). */
+function ptsBytes(pts: number): number[] {
+  return [0x21 | ((pts / 0x2000_0000) & 0x0e), (pts >>> 22) & 0xff, ((pts >>> 14) & 0xfe) | 1, (pts >>> 7) & 0xff, ((pts << 1) & 0xfe) | 1];
+}
+
+/** An MPEG-2 PES packet of stream `id`, with a PTS when one is given. */
+function pes(id: number, pts: number | undefined, payload: ArrayLike<number>): Uint8Array {
+  const header = pts === undefined ? [0x81, 0x00, 0x00] : [0x81, 0x80, 0x05, ...ptsBytes(pts)];
+  const length = header.length + payload.length;
+  return new Uint8Array([0, 0, 1, id, length >> 8, length & 0xff, ...header, ...Array.from(payload)]);
+}
+
+/** A 2048-byte MPEG-2 pack holding `packets`, filled up with a padding packet. */
+function pack(...packets: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(2048);
+  out.set([0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1, 0x01, 0x89, 0xc3, 0xf8]);
+  let at = 14;
+  for (const p of packets) {
+    out.set(p, at);
+    at += p.length;
+  }
+  const pad = 2048 - at - 6;
+  if (pad < 0 && at !== 2048) throw new Error('the packets leave 1 to 5 bytes, too few for padding');
+  if (pad >= 0) {
+    out.set([0, 0, 1, 0xbe, pad >> 8, pad & 0xff], at);
+    out.fill(0xff, at + 6);
+  }
+  return out;
+}
+
+/** A reader over packs held in memory as one file, whose listed size may exceed what it holds. */
+function memReader(packs: readonly Uint8Array[], listedSectors = packs.length): PsReader {
+  const bytes = new Uint8Array(packs.length * 2048);
+  packs.forEach((p, i) => bytes.set(p, i * 2048));
+  return new PsReader(async (_path, offset, length) => bytes.slice(offset, offset + length), [{ path: 'mem', size: listedSectors * 2048 }]);
+}
+
+describe('partial and damaged streams', () => {
+  // A 3000-byte subpicture unit (its first two bytes give its size) over two packs: the first with the PTS.
+  const spu = Uint8Array.from({ length: 3000 }, (_, i) => (i * 7) & 0xff);
+  spu.set([0x0b, 0xb8]);
+  const first = pack(pes(0xbd, 9000, [0x20, ...spu.subarray(0, 1900)]));
+  const rest = pack(pes(0xbd, undefined, [0x20, ...spu.subarray(1900)]));
+  const subpictures = (units: PsUnit[]): PsUnit[] => units.filter((u) => u.kind === 'subpicture');
+
+  it('joins a subpicture unit across packs', async () => {
+    const units = subpictures(await collect(memReader([first, rest]), 0, 1));
+    expect(units).toHaveLength(1);
+    expect(units[0]!.pts).toBe(9000);
+    expect(units[0]!.data).toEqual(spu);
+  });
+
+  it('drops the rest of a subpicture unit whose start was not read', async () => {
+    expect(subpictures(await collect(memReader([first, rest]), 1, 1))).toEqual([]);
+  });
+
+  it('drops a subpicture unit cut short by the range’s end or by the next unit', async () => {
+    expect(subpictures(await collect(memReader([first, rest]), 0, 0))).toEqual([]);
+    const next = pack(pes(0xbd, 12000, [0x20, 0x00, 0x04, 0xaa, 0xbb]));
+    const units = subpictures(await collect(memReader([first, next]), 0, 1));
+    expect(units.map((u) => [u.pts, [...u.data]])).toEqual([[12000, [0x00, 0x04, 0xaa, 0xbb]]]);
+  });
+
+  it('drops a fixture subpicture packet read without its PTS', async () => {
+    // The fixture's first subpicture unit fits in one packet (sector 244); with its PTS flag cleared it reads as the
+    // tail of a unit whose start was missed.
+    const sector = file('VTS_01_1.VOB').slice(244 * 2048, 245 * 2048);
+    const whole = await collect(memReader([sector]), 0, 0);
+    expect(subpictures(whole)).toHaveLength(1);
+    const at = 14 + (sector[13]! & 7);
+    let p = at;
+    while (sector[p + 3] !== 0xbd || !(sector[p + 9 + sector[p + 8]!]! >= 0x20 && sector[p + 9 + sector[p + 8]!]! <= 0x3f)) {
+      p += 6 + ((sector[p + 4]! << 8) | sector[p + 5]!);
+    }
+    sector[p + 7] = 0; // no PTS (its five bytes become header stuffing)
+    expect(subpictures(await collect(memReader([sector]), 0, 0))).toEqual([]);
+  });
+
+  it('skips malformed packs without throwing', async () => {
+    const good = pack(pes(0xbd, 4500, [0x80, 1, 0, 1, 0x0b, 0x77, 1, 2]));
+    const badLength = pack(new Uint8Array([0, 0, 1, 0xe0, 0xff, 0xff, 0x81, 0x80, 5]));
+    const headerPastEnd = pack(new Uint8Array([0, 0, 1, 0xbd, 0, 3, 0x81, 0x80, 0xff]));
+    const mpeg1 = pack(pes(0xbd, 4500, [0x80, 1, 0, 1, 9, 9]));
+    mpeg1[4] = 0x21; // '0010' MPEG-1 pack header
+    const zeroLength = pack(new Uint8Array([0, 0, 1, 0xe0, 0, 0]), new Uint8Array([0, 0, 1, 0xbf, 0, 0]));
+    let seed = 12345;
+    const noise = Uint8Array.from({ length: 2048 }, () => ((seed = (seed * 1103515245 + 12345) >>> 0) >>> 24));
+    const noisyPack = pack();
+    noisyPack.set(noise.subarray(0, 2034), 14);
+    const units = await collect(memReader([badLength, headerPastEnd, mpeg1, zeroLength, noise, noisyPack, good]), 0, 6);
+    expect(units.filter((u) => u.kind === 'audio').map((u) => [u.sector, u.pts, [...u.data]])).toEqual([[6, 4500, [0x0b, 0x77, 1, 2]]]);
+  });
+
+  it('throws PsShortReadError after yielding what a short file held', async () => {
+    const good = pack(pes(0xbd, 4500, [0x80, 1, 0, 1, 0x0b, 0x77]));
+    const reader = memReader([good, good], 4);
+    const seen: PsUnit[] = [];
+    const run = async (): Promise<void> => {
+      for await (const u of reader.units(0, 3)) seen.push(u);
+    };
+    const error = await run().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PsShortReadError);
+    expect((error as PsShortReadError).sector).toBe(2);
+    expect(seen).toHaveLength(2);
+    // A range past the last file's end is short too.
+    await expect(collect(memReader([good]), 0, 1)).rejects.toBeInstanceOf(PsShortReadError);
   });
 });

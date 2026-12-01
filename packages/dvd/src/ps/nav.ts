@@ -22,7 +22,7 @@ const BUTTON_SIZE = 18;
  */
 export type DvdHighlightStatus = 'none' | 'new' | 'same' | 'commands';
 
-/** One state's colours: palette indices and contrasts (0-15) for the emphasis 2, emphasis 1, pattern and background pixels. @internal */
+/** One state's colours: palette indices and contrasts (0-15) for the background, pattern, emphasis 1 and emphasis 2 pixels. @internal */
 export interface DvdButtonColours {
   /** CLUT indices, in subpicture pixel order: background, pattern, emphasis 1, emphasis 2. */
   readonly colours: readonly [number, number, number, number];

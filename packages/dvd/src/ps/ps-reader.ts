@@ -19,7 +19,11 @@ export type PsUnitKind = 'video' | 'audio' | 'subpicture' | 'nav';
 export interface DvdLpcmHeader {
   /** The count of audio frames that start in this packet. */
   readonly frames: number;
-  /** The first access unit pointer: where the first frame starting here begins, counted as the format counts it. */
+  /**
+   * The first access unit pointer: where the first frame starting in this packet begins, counted in bytes from the
+   * pointer field's own last byte (header byte 3), so that frame starts `firstAccessUnit - 4` bytes into the unit's
+   * `data` (0 when no frame starts here).
+   */
   readonly firstAccessUnit: number;
   /** Bits per sample: 16, 20 or 24 (null for the reserved value). */
   readonly quantization: 16 | 20 | 24 | null;
@@ -32,12 +36,15 @@ export interface DvdLpcmHeader {
 /**
  * One piece of a stream from the program stream:
  * - `video`: an MPEG video PES payload (stream 0xE0-0xEF), joined with the PES packets after it that carry no PTS,
- *   so it starts where its PTS applies and runs to the next PES with a PTS (or the next NAV pack). Its edges need
- *   not be picture edges: a decoder's elementary stream parser finds those.
+ *   so it begins at a PES with a PTS and runs to the next one (or the next NAV pack). Its PTS belongs to the first
+ *   picture that starts in it, and it normally begins with the tail of the picture before: its edges are not picture
+ *   edges, which a decoder's elementary stream parser finds. Only the first unit of a range that starts mid-VOBU can
+ *   lack a PTS.
  * - `audio`: one PES payload of an audio stream, the private stream 1 substream header removed (AC-3 0x80-0x87 and
  *   DTS 0x88-0x8F: 4 bytes; LPCM 0xA0-0xA7: 7 bytes, read into `lpcm`); MPEG audio (0xC0-0xDF) as it is.
  * - `subpicture`: a whole subpicture unit (substream 0x20-0x3F, its 1-byte header removed), joined across packets by
- *   the size its first two bytes give.
+ *   the size its first two bytes give, always with its PTS. Pieces of a unit whose start was not read (a range that
+ *   begins inside it) and a unit cut short (by the range's end, or by the next unit's start) are dropped.
  * - `nav`: a NAV pack's PCI (`substream` 0) or DSI (`substream` 1), the byte that names it removed.
  *
  * `pts` and `dts` are 90 kHz ticks (33 bits); `sector` is the logical sector of the pack the unit starts in.
@@ -60,6 +67,23 @@ export interface PsUnit {
   readonly sector: number;
   /** The LPCM packet header, for LPCM audio. */
   readonly lpcm?: DvdLpcmHeader;
+}
+
+/**
+ * A VOB file that ends before its listed size: the read of `sector` came back short (a damaged or partly copied
+ * disc). `PsReader.units` throws it after yielding every unit of the sectors it did read.
+ * @internal
+ */
+export class PsShortReadError extends Error {
+  constructor(
+    /** The first logical sector that could not be read. */
+    readonly sector: number,
+    /** The file whose read came back short. */
+    readonly path: string,
+  ) {
+    super(`VOB read came back short at sector ${sector} (${path})`);
+    this.name = 'PsShortReadError';
+  }
 }
 
 /** Options for a `PsReader`. @internal */
@@ -104,8 +128,9 @@ export class PsReader {
   }
 
   /**
-   * The units of logical sectors `first` to `last` (inclusive). A sector that is not an MPEG-2 pack is skipped; the
-   * range ends early at the last file's end or at a short read.
+   * The units of logical sectors `first` to `last` (inclusive). A sector that is not an MPEG-2 pack is skipped. A
+   * range past the last file's end, or a read that comes back short, yields what was read and then throws
+   * `PsShortReadError` naming the first sector missing.
    */
   async *units(first: number, last: number, signal?: AbortSignal): AsyncGenerator<PsUnit> {
     const pending = new Map<number, Pending>();
@@ -113,7 +138,10 @@ export class PsReader {
     while (sector <= last) {
       signal?.throwIfAborted();
       const run = vobRunOf(this.files, sector);
-      if (!run || run.sectors === 0) break;
+      if (!run || run.sectors === 0) {
+        yield* flushAll(pending);
+        throw new PsShortReadError(sector, this.files.at(-1)?.path ?? '');
+      }
       const count = Math.min(this.chunkSectors, run.sectors, last - sector + 1);
       const bytes = await this.read(run.path, run.offset, count * SECTOR, signal);
       signal?.throwIfAborted();
@@ -121,10 +149,13 @@ export class PsReader {
       for (let i = 0; i < whole; i++) {
         yield* packUnits(bytes.subarray(i * SECTOR, (i + 1) * SECTOR), sector + i, pending);
       }
-      if (whole < count) break;
+      if (whole < count) {
+        yield* flushAll(pending);
+        throw new PsShortReadError(sector + whole, run.path);
+      }
       sector += count;
     }
-    for (const p of pending.values()) yield finish(p);
+    yield* flushAll(pending);
   }
 }
 
@@ -205,13 +236,18 @@ function* join(
   if (unit && head.pts !== undefined) {
     // A new time stamp starts a new unit.
     pending.delete(key);
-    yield finish(unit);
+    const done = finish(unit);
+    if (done) yield done;
     unit = undefined;
   }
   if (!unit) {
+    // A subpicture unit always starts in a PES with a PTS: a piece without one belongs to a unit whose start was
+    // not read, and its first bytes are no size.
+    if (head.kind === 'subpicture' && head.pts === undefined) return;
     unit = { ...head, parts: [], size: 0, want: 0 };
     pending.set(key, unit);
   }
+  // Copied, since the read buffer may be reused; `finish` then copies only to join several parts.
   unit.parts.push(payload.slice());
   unit.size += payload.length;
   if (unit.kind === 'subpicture') {
@@ -221,7 +257,8 @@ function* join(
     }
     if (unit.want > 0 && unit.size >= unit.want) {
       pending.delete(key);
-      yield finish(unit);
+      const done = finish(unit);
+      if (done) yield done;
     }
   }
 }
@@ -237,9 +274,23 @@ function flushKind(pending: Map<number, Pending>, kind: Pending['kind']): PsUnit
   return null;
 }
 
-/** A pending unit as a `PsUnit`. */
-function finish(p: Pending): PsUnit {
-  const data = p.parts.length === 1 ? p.parts[0]! : concat(p.parts, p.size);
+/** Finishes every pending unit, at the end of a range. */
+function* flushAll(pending: Map<number, Pending>): Generator<PsUnit> {
+  for (const p of pending.values()) {
+    const done = finish(p);
+    if (done) yield done;
+  }
+  pending.clear();
+}
+
+/**
+ * A pending unit as a `PsUnit`; null for a subpicture unit short of its size,
+ * which is dropped. A subpicture unit's data is cut to its size.
+ */
+function finish(p: Pending): PsUnit | null {
+  if (p.kind === 'subpicture' && (p.want === 0 || p.size < p.want)) return null;
+  const joined = p.parts.length === 1 ? p.parts[0]! : concat(p.parts, p.size);
+  const data = p.kind === 'subpicture' ? joined.subarray(0, p.want) : joined;
   const unit: { -readonly [K in keyof PsUnit]: PsUnit[K] } = { kind: p.kind, streamId: p.streamId, data, sector: p.sector };
   if (p.substream !== undefined) unit.substream = p.substream;
   if (p.pts !== undefined) unit.pts = p.pts;
