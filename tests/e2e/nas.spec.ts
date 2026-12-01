@@ -2671,6 +2671,9 @@ test('a stored subtitle and my offset come back when I resume', async ({ page, b
     await openEpisode1(page);
     await page.getByTestId('nas-play').click();
     await waitForPlaying(page);
+    // Pause inside [3 s, 3.8 s) of the 4 s episode: a place past 95% is finished and offers no resume. A pause that lands
+    // 0.5 s late (a slow click on a busy machine) would cross that line from 3.3 s, so the wait ends as soon as 'Resume at 0:03'
+    // is possible.
     await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(3_050_000);
     await page.getByTestId('video-canvas').click();
     await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
