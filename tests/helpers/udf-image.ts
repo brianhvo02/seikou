@@ -283,11 +283,13 @@ export function buildUdfImage(files: readonly { readonly path: string; readonly 
   const PARTITION = 300;
   interface Dir {
     readonly dirs: Map<string, Dir>;
-    readonly files: Map<string, Uint8Array>;
+    /** Each file's name, and its path, which keys its blocks. */
+    readonly files: Map<string, string>;
     block: number;
   }
   const newDir = (): Dir => ({ dirs: new Map(), files: new Map(), block: 0 });
   const root = newDir();
+  const bytesOf = new Map<string, Uint8Array>();
   for (const { path, bytes } of files) {
     const parts = path.split('/');
     let dir = root;
@@ -295,20 +297,21 @@ export function buildUdfImage(files: readonly { readonly path: string; readonly 
       if (!dir.dirs.has(part)) dir.dirs.set(part, newDir());
       dir = dir.dirs.get(part)!;
     }
-    dir.files.set(parts[parts.length - 1]!, bytes);
+    dir.files.set(parts[parts.length - 1]!, path);
+    bytesOf.set(path, bytes);
   }
   // partition blocks: 0 the File Set Descriptor, then a file entry per directory and file, then the files' data
   let next = 1;
-  const fileBlocks = new Map<Uint8Array, number>();
+  const entryAt = new Map<string, number>();
   const number = (dir: Dir): void => {
     dir.block = next++;
-    for (const bytes of dir.files.values()) fileBlocks.set(bytes, next++);
+    for (const path of dir.files.values()) entryAt.set(path, next++);
     for (const d of dir.dirs.values()) number(d);
   };
   number(root);
-  const dataAt = new Map<Uint8Array, number>();
-  for (const bytes of fileBlocks.keys()) {
-    dataAt.set(bytes, next);
+  const dataAt = new Map<string, number>();
+  for (const [path, bytes] of bytesOf) {
+    dataAt.set(path, next);
     next += Math.max(1, Math.ceil(bytes.length / BLOCK));
   }
   const image = new Uint8Array((PARTITION + next) * BLOCK);
@@ -347,18 +350,19 @@ export function buildUdfImage(files: readonly { readonly path: string; readonly 
   tag(part(0), 256);
   const write = (dir: Dir): void => {
     const ids = fids(
-      [...[...dir.dirs].map(([name, d]): Fid => [name, d.block, true]), ...[...dir.files].map(([name, bytes]): Fid => [name, fileBlocks.get(bytes)!, false])],
+      [...[...dir.dirs].map(([name, d]): Fid => [name, d.block, true]), ...[...dir.files].map(([name, path]): Fid => [name, entryAt.get(path)!, false])],
       { partition: 0 },
     );
     const b = part(dir.block);
     if (ids.length > BLOCK - 176) throw new Error('directory too large for an embedded file entry');
     b.set(ids, fileEntry(b, { ext: false, fileType: 4, kind: 3, length: ids.length, lAd: ids.length }));
     tag(b, 261);
-    for (const [, bytes] of dir.files) {
-      const fe = part(fileBlocks.get(bytes)!);
-      shortAd(fe, fileEntry(fe, { ext: false, fileType: 5, kind: 0, length: bytes.length, lAd: 8 }), bytes.length, dataAt.get(bytes)!);
+    for (const path of dir.files.values()) {
+      const bytes = bytesOf.get(path)!;
+      const fe = part(entryAt.get(path)!);
+      shortAd(fe, fileEntry(fe, { ext: false, fileType: 5, kind: 0, length: bytes.length, lAd: 8 }), bytes.length, dataAt.get(path)!);
       tag(fe, 261);
-      image.set(bytes, (PARTITION + dataAt.get(bytes)!) * BLOCK);
+      image.set(bytes, (PARTITION + dataAt.get(path)!) * BLOCK);
     }
     for (const d of dir.dirs.values()) write(d);
   };

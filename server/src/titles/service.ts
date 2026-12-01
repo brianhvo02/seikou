@@ -1539,17 +1539,6 @@ export class TitleService {
     // a box family is matched whole, so the discs of a box set are numbered across all its boxes, not per box folder
     const families = new Set([...dirty].map(boxFamily).filter((f): f is string => f !== null));
     if (families.size > 0) for (const d of keys.values()) if (families.has(boxFamily(d.group) ?? '\0')) dirty.add(d.group);
-    // a DVD in a Blu-ray set's folder is filed from its set's matches, so it and the set (its group, or its group's
-    // parent) are matched together
-    for (const e of evidence) {
-      if (e.format !== 'dvd') continue;
-      const group = groupKey(e);
-      const parent = parentOf(group);
-      if (dirty.has(group) || dirty.has(parent)) {
-        dirty.add(group);
-        if (parent.includes('/')) dirty.add(parent);
-      }
-    }
     const toMatch = evidence.filter((e) => dirty.has(groupKey(e)));
 
     // the rules may read entries' start dates, which entries cached before entries carried one lack: those the discs name
