@@ -61,30 +61,44 @@ interface Unit {
 
 /** An edition being built: its key, its discs, and per disc identity the number and episodes it holds. */
 interface Building {
-  readonly key: string;
+  key: string;
   readonly discs: EditionDisc[];
   readonly held: Map<string, EditionDisc>;
+  /** The identities of the set that gave the key; null for a tag's edition, whose key never changes. */
+  founders: ReadonlySet<string> | null;
 }
 
 /**
- * Whether two different discs can't sit in one edition: they hold the same disc number (unless either is known to
- * hold no episodes, as a bonus disc filed with a volume's number), or they cover an episode both.
+ * How two different discs clash. With both discs' episodes known, only covering an episode both is a clash
+ * (`strong`), whatever their numbers. Otherwise the same disc number is a `weak` clash, unless either disc is known to
+ * hold no episodes (a bonus disc filed with a volume's number).
  */
-function collides(a: EditionDisc, b: EditionDisc): boolean {
+function clash(a: EditionDisc, b: EditionDisc): 'strong' | 'weak' | null {
+  if (a.episodes !== null && b.episodes !== null) {
+    const theirs = new Set(b.episodes);
+    return a.episodes.some((n) => theirs.has(n)) ? 'strong' : null;
+  }
   const empty = (x: EditionDisc): boolean => x.episodes !== null && x.episodes.length === 0;
-  if (a.disc !== null && a.disc === b.disc && !empty(a) && !empty(b)) return true;
-  if (a.episodes === null || b.episodes === null) return false;
-  const theirs = new Set(b.episodes);
-  return a.episodes.some((n) => theirs.has(n));
+  return a.disc !== null && a.disc === b.disc && !empty(a) && !empty(b) ? 'weak' : null;
 }
 
-/** Whether `discs` can join a group holding `held`: no collision with a disc of another identity. */
+/**
+ * Whether `discs` can join a group holding `held`: none of them covers an episode a disc of another identity covers,
+ * and fewer than two of them share a number with one. A single disc sharing a number (a bonus disc, a volume of
+ * unknown episodes) is not reason enough to split.
+ */
 function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[]): boolean {
+  const weak = new Set<string>();
   for (const x of discs) {
     if (held.has(same(x))) continue;
-    for (const [id, y] of held) if (id !== same(x) && collides(x, y)) return false;
+    for (const [id, y] of held) {
+      if (id === same(x)) continue;
+      const c = clash(x, y);
+      if (c === 'strong') return false;
+      if (c === 'weak') weak.add(same(x));
+    }
   }
-  return true;
+  return weak.size < 2;
 }
 
 const hold = (held: Map<string, EditionDisc>, discs: readonly EditionDisc[]): void => {
@@ -154,10 +168,11 @@ function builtLabel(region: string | null, count: number, languages: { audio: re
  * 1. a disc the owner moved goes to that edition key;
  * 2. discs whose choices carry a tag are one edition per tag key;
  * 3. the other discs group by their release folder (`setOf`), split where two releases sit side by side;
- * 4. those groups, taken in `firstSeen` order, join the first edition where no disc number collides with a different
- *    disc and no episode is covered twice, else start an edition keyed `set:` and the fingerprint (else the disc id) of
- *    the group's lowest-numbered disc;
- * 5. the owner's merges apply last.
+ * 4. those groups, taken in `firstSeen` order, join the first edition where no episode is covered twice and at most
+ *    one of their discs shares a number with a different disc (numbers don't count where both discs' episodes are
+ *    known), else start an edition keyed `set:` and the fingerprint (else the disc id) of the group's lowest-numbered
+ *    disc; an edition founded by spare copies alone takes the key of the set they are copies of;
+ * 5. the owner's merges apply last (a cycle back to an edition leaves it as it is).
  *
  * Copies (the same fingerprint) share an edition and count once. A moved disc still counts where it would have been
  * for the sort itself and the key, so moving a disc out never renames the edition it left.
@@ -196,7 +211,7 @@ export function sortEditions(
   const found = (key: string): Building => {
     let ed = editions.find((b) => b.key === key);
     if (!ed) {
-      ed = { key, discs: [], held: new Map() };
+      ed = { key, discs: [], held: new Map(), founders: null };
       editions.push(ed);
     }
     return ed;
@@ -208,14 +223,34 @@ export function sortEditions(
     }
     // copies of a disc already placed follow it
     const rest: EditionDisc[] = [];
+    const into = new Set<Building>();
     for (const x of unit.discs) {
       const there = placed.get(same(x));
-      if (there) add(there, [x]);
-      else rest.push(x);
+      if (there) {
+        add(there, [x]);
+        into.add(there);
+      } else rest.push(x);
     }
-    if (rest.length === 0) continue;
-    const join = editions.find((ed) => fits(ed.held, rest));
-    add(join ?? found(setKey(unit.discs)), rest);
+    if (rest.length > 0) {
+      const join = editions.find((ed) => fits(ed.held, rest));
+      if (join) {
+        add(join, rest);
+        into.add(join);
+      } else {
+        const ed = found(setKey(unit.discs));
+        ed.founders = new Set(unit.discs.map(same));
+        add(ed, rest);
+        continue;
+      }
+    }
+    // an edition founded by spare copies alone takes its key from the set they are copies of
+    const ids = new Set(unit.discs.map(same));
+    const [ed] = into;
+    const key = setKey(unit.discs);
+    if (into.size === 1 && ed!.founders !== null && [...ed!.founders].every((id) => ids.has(id)) && ed!.key !== key && !editions.some((b) => b.key === key)) {
+      ed!.key = key;
+      ed!.founders = ids;
+    }
   }
 
   // the owner's moves
@@ -238,7 +273,8 @@ export function sortEditions(
       at = next;
       if (holds(at)) last = at;
     }
-    return last;
+    // a cycle back to the start merges nothing
+    return owner.merged.get(at) === key ? key : last;
   };
   const merged = new Map<string, EditionDisc[]>();
   for (const [key, xs] of members) {

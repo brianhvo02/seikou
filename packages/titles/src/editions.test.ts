@@ -85,6 +85,16 @@ describe('sortEditions', () => {
     const out = sort(discs);
     expect(out).toHaveLength(1);
     expect(out[0]!.discs).toHaveLength(7);
+    expect(out[0]!.key).toBe('set:jp1');
+  });
+
+  it('removing a spare copy keeps the key', () => {
+    const set = jpVolumes('m/Paper Kite Vol.1-6');
+    const spare = d('n/Spare/Paper Kite Vol.3', { id: 'spare', fp: 'jp3', disc: 3, eps: eps(3) });
+    const withSpare = sort([spare, ...set]);
+    const without = sort(set);
+    expect(withSpare.map((x) => x.key)).toEqual(['set:jp1']);
+    expect(without.map((x) => x.key)).toEqual(withSpare.map((x) => x.key));
   });
 
   it('single volumes arriving one per folder join', () => {
@@ -141,6 +151,45 @@ describe('sortEditions', () => {
     const out = sort(discs);
     expect(out).toHaveLength(1);
     expect(out[0]!.discs).toHaveLength(7);
+  });
+
+  it('a colliding second set splits with episodes unknown', () => {
+    const us = usDiscs('m/Kiln Road US');
+    const jp = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Kiln Road Vol.1-6/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n }));
+    const out = sort([...us, ...jp]);
+    expect(out.map((x) => ids(x.discs))).toEqual([ids(us), ids(jp)]);
+  });
+
+  it('a bonus disc of unknown episodes in its set folder stays', () => {
+    const vols = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Kiln Road Vol.1-6/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n, eps: eps(n) }));
+    const bonus = d('m/Kiln Road Vol.1-6/Kiln Road Bonus Disc', { fp: 'kb', disc: 1, eps: null });
+    const out = sort([...vols, bonus]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+    expect(out[0]!.key).toBe('set:k1');
+  });
+
+  it('a bonus disc of unknown episodes beside flat volumes stays', () => {
+    const vols = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n, eps: eps(n) }));
+    const bonus = d('m/Kiln Road Bonus Disc', { fp: 'kb', disc: 1, eps: null });
+    const out = sort([...vols, bonus]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+  });
+
+  it('boxes numbered per box with disjoint known episodes join', () => {
+    const box = (b: number): EditionDisc[] =>
+      [1, 2, 3].map((n) => d(`m/Kiln Road BOX ${b}/Disc ${n}`, { fp: `b${b}d${n}`, disc: n, eps: eps((b - 1) * 3 + n) }));
+    const out = sort([...box(1), ...box(2)]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(6);
+  });
+
+  it('a merge cycle keeps both editions and their keys', () => {
+    const us = usDiscs('m/Paper Kite US');
+    const jp = jpVolumes('m/Paper Kite Vol.1-6');
+    const out = sort([...us, ...jp], owner({ merged: new Map([['set:us1', 'set:jp1'], ['set:jp1', 'set:us1']]) }));
+    expect(out.map((x) => [x.key, ids(x.discs)])).toEqual([['set:us1', ids(us)], ['set:jp1', ids(jp)]]);
   });
 
   it('a tag groups discs across folders', () => {
