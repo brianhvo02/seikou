@@ -105,12 +105,25 @@ test('title 1 plays in sync across its cells and the timestamp restart, with its
   await openDvd(page);
   await playTitle(page, 'T01');
   await expect(page.getByTestId('player').locator('.chapter-tick')).toHaveCount(3);
+  // the notices shown, so an audio output that gave out ('audio-disabled') tells itself apart from a slow start
+  const said = async (): Promise<string> => (await page.getByRole('status').allInnerTexts()).join(' | ');
+  if (!skipsSync(browserName)) {
+    // title 1's audio clock has taken over before the windows are counted: the first samples can still be the menu's
+    // pictures, or title 1 while its audio decoder loads on the wall clock
+    await expect
+      .poll(async () => {
+        const t = await sample(page);
+        return t?.clockMode === 'audio' && t.clockUs > 0 ? 'audio' : `${t?.clockMode ?? 'no telemetry'}; notices: ${await said()}`;
+      }, { timeout: 10_000 })
+      .toBe('audio');
+  }
   const windows = await collectWindows(page, 7_500_000);
   expect(windows.length).toBeGreaterThan(5);
   if (skipsSync(browserName)) {
     test.info().annotations.push({ type: 'skipped check', description: NO_FIREFOX_AUDIO });
   } else {
-    for (const w of windows) expect(w.clockMode).toBe('audio');
+    const notices = await said();
+    for (const w of windows) expect(w.clockMode, `at ${w.clockUs} us; notices: ${notices}`).toBe('audio');
     expectInSync(windows);
   }
   const t = (await sample(page))!;
