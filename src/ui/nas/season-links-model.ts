@@ -86,6 +86,16 @@ export function rereadPlaceText(place: RereadingPlace): string {
 }
 
 /**
+ * A Re-filed discs row's place line: where the disc is shown, the one place suggested, or, for a suggestion with no
+ * one place, where it was filed and the season it is suggested for when the rule named one.
+ */
+export function rereadPlaceLine(item: RereadingItem): string {
+  if (item.target !== null) return `${item.automatic ? 'Shown in' : 'Suggested:'} ${rereadPlaceText(item.target)}`;
+  const filed = `Filed in ${rereadPlaceText(item.filed)}`;
+  return item.suggestedSeason !== null ? `${filed} · Suggested: Season ${item.suggestedSeason}` : filed;
+}
+
+/**
  * The owner choice "Move it" saves for a suggestion: the target's raw series and raw place, never a joined number, with
  * the disc number the owner's choice gave; null when the suggestion has no one place to move to.
  */

@@ -19,7 +19,7 @@ import type { MusicRelease } from './music-sources';
 import type { OwnerSnapshot } from './owner-store';
 import { rereadDiscs } from './rereading';
 import type { RawPlace, ReadDisc, ReadSeason, Rereading, RereadModel, RereadReason } from './rereading';
-import { hasPlainSeasons, seasonJoins, seasonLabels } from './season-labels';
+import { hasPlainSeasons, seasonJoins, seasonLabels, shiftable } from './season-labels';
 import type { TmdbSeasonIndex } from './season-labels';
 import { parseName } from './parse-name';
 import { joinDisplayTitles } from './series-join';
@@ -92,6 +92,8 @@ export interface CatalogueInput {
    * show as one title. Applied after the split links; an empty set joins nothing.
    */
   readonly joinLinks: ReadonlySet<string>;
+  /** The later ends of join links that stay apart (`separateShows`): those series start at Season 1. */
+  readonly separateShows?: ReadonlySet<string>;
 }
 
 /** An image in a music release folder (from `findFolderCover`), with the size and time that tell a changed file. */
@@ -427,6 +429,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const rawSeriesOf = (titleId: string): Series | undefined =>
     seriesOf.get(titleId) ?? (titleId.endsWith(SPLIT_SUFFIX) ? seriesOf.get(titleId.slice(0, -SPLIT_SUFFIX.length)) : undefined);
 
+  /** The later ends of join links that stay apart, whose series start at Season 1. */
+  const separate = input.separateShows ?? new Set<string>();
   // joined titles: display titles of different raw series joined across a film or special, after the splits
   const joined = joinDisplayTitles(seriesOf, partsOf, input.joinLinks, entries);
   /** The title id a display title shows under: its joined title's, else its own. */
@@ -648,6 +652,16 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   }
 
   // re-reading: each AniList season as the rules read it, in a title's numbering or a raw series' own
+  /**
+   * Whether a raw series' own numbering shifts to the show's, as its title's does: not split, and not the later end
+   * of a join (whose seasons its joined title numbers on from the earlier end's).
+   */
+  const rawShift = (raw: Series): boolean => {
+    if (!shiftable(raw, input.splitLinks, separate)) return false;
+    const part = partsOf(raw)[0]!;
+    const join = joined.get(part.id);
+    return !join || join.parts.find((x) => x.part.id === part.id)?.key === null;
+  };
   const readCache = new Map<string, readonly ReadSeason[]>();
   const titleSeries = new Map<string, Series>();
   /** The title showing a display title, remembering its series for `titleSeasons`. */
@@ -657,10 +671,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     titleSeries.set(title, join?.series ?? part.series);
     return { title, joined: join !== undefined };
   };
-  const readSeasons = (key: string, series: Series, plain: boolean): readonly ReadSeason[] => {
-    const cached = readCache.get(`${key}:${plain}`);
+  const readSeasons = (key: string, series: Series, plain: boolean, shift: boolean): readonly ReadSeason[] => {
+    const cached = readCache.get(`${key}:${plain}:${shift}`);
     if (cached) return cached;
-    const labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks, plain);
+    const labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks, plain, shift);
     const out = series.members.flatMap((m): ReadSeason[] => {
       const raw = seriesOf.get(m.id);
       const label = labels.get(m.id);
@@ -668,17 +682,17 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       if (!raw || !label || place === null) return [];
       return [{ seriesId: raw.id, place, ...showing(partHolding(raw, m.id)), label, episodes: m.episodes, runtimeMin: m.runtimeMin }];
     });
-    readCache.set(`${key}:${plain}`, out);
+    readCache.set(`${key}:${plain}:${shift}`, out);
     return out;
   };
   const rereadModel: RereadModel = {
-    titleSeasons: (title, plain) => {
+    titleSeasons: (title, plain, shifted) => {
       const series = titleSeries.get(title);
-      return series ? readSeasons(`title:${title}`, series, plain) : [];
+      return series ? readSeasons(`title:${title}`, series, plain, shifted && shiftable(series, input.splitLinks, separate)) : [];
     },
     seriesSeasons: (seriesId, plain) => {
       const raw = seriesOf.get(seriesId);
-      return raw ? readSeasons(`raw:${raw.id}`, raw, plain) : [];
+      return raw ? readSeasons(`raw:${raw.id}`, raw, plain, rawShift(raw)) : [];
     },
     plainTitle: (seriesId) => {
       const raw = seriesOf.get(seriesId);
@@ -841,7 +855,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       .sort((x, y) => x.order - y.order);
     // an AniList series' labels; one holding a plain `#s<n>` season is labelled by place, as the admin routes label it
     const plain = hasPlainSeasons(shownSeasons.map((s) => s.id));
-    const labels = b.series ? seasonLabels(b.series, input.tmdbSeasons, owner.seasonLinks, plain) : null;
+    const labels = b.series ? seasonLabels(b.series, input.tmdbSeasons, owner.seasonLinks, plain, shiftable(b.series, input.splitLinks, separate)) : null;
     const joins = b.series && labels ? seasonJoins(b.series, labels, plain) : null;
     const seasons: SeasonDetail[] = shownSeasons.map((s) => {
       const discs = slots(s.discs);

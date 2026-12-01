@@ -134,7 +134,11 @@ export function showGroups(show: EncodeShow): ShowGroup[] {
     .sort((a, b) => KIND_ORDER[a.season.kind] - KIND_ORDER[b.season.kind] || a.i - b.i)
     .map(({ season }) => {
       const numbered = season.kind === 'season' && season.number !== null;
-      const heading = numbered ? `Season ${season.number}` : season.name;
+      // the label the disc library shows (Season 2 · Part 1), else the place from a NAS that sends no label
+      const label = season.label ?? null;
+      const heading = !numbered ? season.name
+        : label !== null ? (label.part !== null ? `Season ${label.season} · Part ${label.part}` : `Season ${label.season}`)
+          : `Season ${season.number}`;
       const sub = season.kind === 'film' ? 'Film' : numbered && season.name !== show.name && season.name !== heading ? season.name : null;
       // a row from a NAS before titles beyond AniList has only its AniList id, which is its title part too
       const title = season.title as EncodeTitle | undefined;

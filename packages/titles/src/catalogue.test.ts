@@ -1130,7 +1130,8 @@ describe('series joins', () => {
     expect(cat.titles.map((t) => t.id)).toEqual([A, B]);
     expect(cat.detail(A)!.joinedWith).toBeNull();
     expect(cat.detail(B)!.joinedWith).toBeNull();
-    expect(cat.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.seriesId])).toEqual([[`${B}#season`, 1, 1, B]]);
+    // on its own, B is numbered as the show numbers it: TMDB puts its first season on Season 2
+    expect(cat.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.seriesId])).toEqual([[`${B}#season`, 1, 2, B]]);
   });
 
   it('a split cour in B keeps its parts across the join', () => {
@@ -1162,7 +1163,7 @@ describe('series joins', () => {
     expect(holder(choice(B, 1))).toEqual([[A, `${B}#season`, 1, 2]]);
     // the same choice before the join names the same member
     expect(holder(build({ entries: [WA, WM, WB], evidence: [ev('media5/Willow/S1'), lone], matches: [filed('media5/Willow/S1', A, 1, 1)],
-      owner: owner({ [lone.discId]: { kind: 'title', titleId: B, season: 1, disc: 2 } }), tmdbSeasons: willowIndex }))).toEqual([[B, `${B}#season`, 1, 1]]);
+      owner: owner({ [lone.discId]: { kind: 'title', titleId: B, season: 1, disc: 2 } }), tmdbSeasons: willowIndex }))).toEqual([[B, `${B}#season`, 1, 2]]);
     // A's own place 1 stays A's season
     expect(holder(choice(A, 1))).toEqual([[A, `${A}#season`, 1, 1]]);
     // a plain season of B is read as the joined Season 2, B's own season
@@ -1248,7 +1249,7 @@ describe('series joins', () => {
     const today = built(withChoice, []);
     expect(everything(undone, ids)).toEqual(everything(today, ids));
     expect(today.titles.map((t) => [t.id, t.seasons])).toEqual([[A, 1], [B, 1]]);
-    expect(today.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.discs.length])).toEqual([[`${B}#season`, 1, 1, 2]]);
+    expect(today.detail(B)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.discs.length])).toEqual([[`${B}#season`, 1, 2, 2]]);
   });
 
   it('a join never stitches a spin-off back into the series it was split from', () => {

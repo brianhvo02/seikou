@@ -1608,7 +1608,7 @@ describe('TitleService series joins', () => {
     expect(fetched).toEqual(['entry:anilist:851', 'entry:anilist:852', 'entry:anilist:853', 'entry:anilist:861']);
   });
 
-  it('a film between two seasons whose link does not join changes nothing', async () => {
+  it('a film between two seasons whose link does not join changes nothing, and the later show (names unrelated) starts at Season 1 though TMDB files it as Season 2', async () => {
     // Copper Bell, its film, then Night Orchard: names unrelated, so the two stay apart and the film is no one's
     const COPPER = [
       entry('anilist:870', { english: 'Copper Bell' }, { year: 2016, episodes: 12, relations: [rel('SEQUEL', 'anilist:871', 'MOVIE', 20180301)] }),
@@ -1643,7 +1643,7 @@ describe('TitleService series joins', () => {
     expect(s.catalogue().aliasOf('anilist:872')).toBeNull();
   });
 
-  it('owner separate keeps the two shows, and undoing it joins them again', async () => {
+  it('owner separate keeps the two shows, the later one starting at Season 1 though TMDB files it as Season 2, and undoing it joins them again', async () => {
     const owner = new OwnerStore(dir);
     const s = await joined(owner);
     owner.setSeriesJoin(KEY, 'separate');
@@ -1655,5 +1655,109 @@ describe('TitleService series joins', () => {
     owner.setSeriesJoin(KEY, null);
     s.rebuild();
     expect([...s.joinLinksNow()]).toEqual([KEY]);
+  });
+});
+
+describe('TitleService season numbers as the show numbers them', () => {
+  const rel = (type: string, id: string, format: string, startDate: number) => ({ type, id, format, startDate });
+  // Ember Fall, a side story, their film, then Ember Fall Season 2 in two cours and Season 3. The film follows both TV
+  // entries, so Season 2's root reaches two and has no join link: its series starts a title of its own, which TMDB
+  // files from Season 2
+  const EMBER = [
+    entry('anilist:940', { english: 'Ember Fall' }, { year: 2015, episodes: 12, relations: [rel('SEQUEL', 'anilist:941', 'MOVIE', 20170101)] }),
+    entry('anilist:945', { english: 'Ember Fall Side Tales' }, { year: 2016, episodes: 6, relations: [rel('SEQUEL', 'anilist:941', 'MOVIE', 20170101)] }),
+    entry('anilist:941', { english: 'Ember Fall: The Movie' }, {
+      format: 'MOVIE', kind: 'movie', year: 2017,
+      relations: [rel('PREQUEL', 'anilist:940', 'TV', 20150101), rel('PREQUEL', 'anilist:945', 'TV', 20160101), rel('SEQUEL', 'anilist:942', 'TV', 20190101)],
+    }),
+    entry('anilist:942', { english: 'Ember Fall Season 2' }, {
+      year: 2019, episodes: 12, relations: [rel('PREQUEL', 'anilist:941', 'MOVIE', 20170101), rel('SEQUEL', 'anilist:943', 'TV', 20190701)],
+    }),
+    entry('anilist:943', { english: 'Ember Fall Season 2 Part 2' }, {
+      year: 2019, episodes: 12, relations: [rel('PREQUEL', 'anilist:942', 'TV', 20190101), rel('SEQUEL', 'anilist:944', 'TV', 20210101)],
+    }),
+    entry('anilist:944', { english: 'Ember Fall Season 3' }, { year: 2021, episodes: 12, relations: [rel('PREQUEL', 'anilist:943', 'TV', 20190701)] }),
+  ];
+  const rows: Record<string, TmdbSeason> = {
+    'anilist:940': { tv: 9400, season: 1 }, 'anilist:942': { tv: 9400, season: 2 }, 'anilist:943': { tv: 9400, season: 2 }, 'anilist:944': { tv: 9400, season: 3 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => rows[id] ?? null };
+  const discs = [1, 2, 3].map((n) => ev(`media1/Anime/Ember Fall Season 2/[BDMV] Ember Fall Vol.${n}`, { eng: 'Ember Fall Season 2' }));
+
+  async function filed(owner: OwnerStore): Promise<TitleService> {
+    const s = service({ evidence: () => discs, anilist: fake({}, EMBER), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(942);
+    discs.forEach((d, i) => owner.setChoice(d.discId, null, { kind: 'title', titleId: 'anilist:942', season: i + 1, disc: null }));
+    s.rebuild();
+    return s;
+  }
+
+  it('the title, anilist-place, anilist-seasons and the Encodes rows show Season 2 Part 1/2 and Season 3; stored places stay', async () => {
+    const owner = new OwnerStore(dir);
+    const s = await filed(owner);
+    expect(s.joinLinksNow().size).toBe(0);
+    expect(s.catalogue().detail('anilist:942')!.seasons.map((x) => [x.id, x.number, x.seasonNumber, x.part])).toEqual([
+      ['anilist:942#season', 1, 2, 1], ['anilist:943#season', 2, 2, 2], ['anilist:944#season', 3, 3, null],
+    ]);
+    expect(await s.anilistPlace(942)).toEqual({ titleId: 'anilist:942', season: 1, name: 'Ember Fall Season 2', label: { season: 2, part: 1 }, displayTitleId: 'anilist:942' });
+    expect((await s.anilistSeasons(943) as AnilistSeasons).seasons.map((x) => [x.place, x.label])).toEqual([
+      [1, { season: 2, part: 1 }], [2, { season: 2, part: 2 }], [3, { season: 3, part: null }],
+    ]);
+    const enc = (n: number) => ({ id: `${n}-1`, path: '/x', title: { source: 'anilist', anilistId: n } as EncodeTitle, titleName: null, anilistId: n, episode: 1, episodeTitle: null, durationMs: 1000 });
+    const shows = encodeCatalogueOf({ list: () => [enc(942), enc(943), enc(944)] } as unknown as EncodeIndex, { service: s, owner });
+    expect(shows.show('942')!.seasons.map((x) => [x.anilistId, x.number, x.label])).toEqual([
+      [942, 1, { season: 2, part: 1 }], [943, 2, { season: 2, part: 2 }], [944, 3, { season: 3, part: null }],
+    ]);
+    // the owner's choices are kept as raw places
+    expect(discs.map((d) => owner.snapshot().choices.get(d.discId))).toEqual([1, 2, 3].map((n) => ({ kind: 'title', titleId: 'anilist:942', season: n, disc: null })));
+  });
+
+  it('the Season parts list labels a decided link in the show\'s numbers', async () => {
+    const owner = new OwnerStore(dir);
+    const s = await filed(owner);
+    owner.setSeasonLink('anilist:943', 'part');
+    s.rebuild();
+    expect(s.seasonLinks().decided.map((x) => [x.prequel.label, x.entry.label])).toEqual([[{ season: 2, part: 1 }, { season: 2, part: 2 }]]);
+  });
+});
+
+describe('TitleService Season parts list and a joined title', () => {
+  const rel = (type: string, id: string, format: string, startDate: number) => ({ type, id, format, startDate });
+  // Moss Lantern Season 2 in two cours (TMDB Season 2), its film, Moss Lantern Season 3 (TMDB Season 3), joined across
+  // the film; Season 3 is followed by Copper Kettle Club, a spin-off TMDB lists as another show, split off
+  const MOSS = [
+    entry('anilist:950', { english: 'Moss Lantern Season 2' }, { year: 2015, episodes: 12, relations: [rel('SEQUEL', 'anilist:951', 'TV', 20150701)] }),
+    entry('anilist:951', { english: 'Moss Lantern Season 2 Part 2' }, {
+      year: 2015, episodes: 12, relations: [rel('PREQUEL', 'anilist:950', 'TV', 20150101), rel('SEQUEL', 'anilist:952', 'MOVIE', 20170101)],
+    }),
+    entry('anilist:952', { english: 'Moss Lantern: The Movie' }, {
+      format: 'MOVIE', kind: 'movie', year: 2017, relations: [rel('PREQUEL', 'anilist:951', 'TV', 20150701), rel('SEQUEL', 'anilist:953', 'TV', 20190101)],
+    }),
+    entry('anilist:953', { english: 'Moss Lantern Season 3' }, {
+      year: 2019, episodes: 12, relations: [rel('PREQUEL', 'anilist:952', 'MOVIE', 20170101), rel('SEQUEL', 'anilist:954', 'TV', 20210101)],
+    }),
+    entry('anilist:954', { english: 'Copper Kettle Club' }, { year: 2021, episodes: 12, relations: [rel('PREQUEL', 'anilist:953', 'TV', 20190101)] }),
+  ];
+  const rows: Record<string, TmdbSeason> = {
+    'anilist:950': { tv: 9500, season: 2 }, 'anilist:951': { tv: 9500, season: 2 }, 'anilist:953': { tv: 9500, season: 3 }, 'anilist:954': { tv: 9540, season: 1 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => rows[id] ?? null };
+
+  it('labels a joined title\'s first series unshifted, as the title does, when a later part has a spin-off split off', async () => {
+    const owner = new OwnerStore(dir);
+    const discs = [ev('media1/Anime/Moss Lantern/[BDMV] Moss Lantern S2 Vol.1', { eng: 'Moss Lantern' }), ev('media1/Anime/Moss Lantern/[BDMV] Moss Lantern S3 Vol.1', { eng: 'Moss Lantern' })];
+    const s = service({ evidence: () => discs, anilist: fake({}, MOSS), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(950);
+    await s.anilistPlace(953);
+    owner.setChoice(discs[0]!.discId, null, { kind: 'title', titleId: 'anilist:950', season: 1, disc: null });
+    owner.setChoice(discs[1]!.discId, null, { kind: 'title', titleId: 'anilist:953', season: 1, disc: null });
+    owner.setSeasonLink('anilist:951', 'part');
+    s.rebuild();
+    expect([...s.joinLinksNow()]).toEqual(['anilist:951~>anilist:953']);
+    expect([...s.splitLinksNow()]).toEqual(['anilist:953>anilist:954']);
+    expect(s.catalogue().detail('anilist:950')!.seasons.map((x) => [x.id, x.seasonNumber, x.part])).toEqual([
+      ['anilist:950#season', 1, 1], ['anilist:953#season', 2, null],
+    ]);
+    expect(s.seasonLinks().decided.map((x) => [x.prequel.label, x.entry.label])).toEqual([[{ season: 1, part: 1 }, { season: 1, part: 2 }]]);
   });
 });

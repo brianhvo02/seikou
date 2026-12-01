@@ -159,6 +159,16 @@ describe('the show screen', () => {
     expect(groups[2]!.sub).toBe('Film');
   });
 
+  it('heads a season by the label the disc library shows, not its place', () => {
+    const [one, two] = SHOW.seasons.filter((s) => s.kind === 'season');
+    const shifted: EncodeShow = {
+      ...SHOW, seasons: [{ ...one!, label: { season: 2, part: 1 } }, { ...two!, label: { season: 2, part: 2 } }, ...SHOW.seasons.filter((s) => s.kind !== 'season')],
+    };
+    expect(showGroups(shifted).slice(0, 2).map((g) => [g.season.number, g.heading])).toEqual([[1, 'Season 2 · Part 1'], [2, 'Season 2 · Part 2']]);
+    // with no label, the place
+    expect(showGroups({ ...SHOW, seasons: SHOW.seasons.map((s) => ({ ...s, label: null })) }).slice(0, 2).map((g) => g.heading)).toEqual(['Season 1', 'Season 2']);
+  });
+
   it("keys a show's groups by their title, so rows of titles without an AniList id stay apart", () => {
     expect(showGroups(SHOW).map((g) => g.key)).toEqual(['100', '101', '103', '104']);
     const groups = showGroups(TV);

@@ -38,6 +38,11 @@ export interface Rereading {
   readonly target: RawPlace | null;
   readonly reason: RereadReason;
   readonly automatic: boolean;
+  /**
+   * For a suggestion with no target, the season it means, as the title that shows it numbers its seasons (the season
+   * every candidate part belongs to); null otherwise.
+   */
+  readonly suggestedSeason: number | null;
 }
 
 /**
@@ -83,9 +88,16 @@ export interface ReadDisc {
  * @internal
  */
 export interface RereadModel {
-  /** A title's seasons in its own numbering (joined titles numbered through). */
-  titleSeasons(title: string, plain: boolean): readonly ReadSeason[];
-  /** A raw series' seasons in its own numbering, before any join. */
+  /**
+   * A title's seasons in its own numbering (joined titles numbered through): as shown (`shifted`, counted from the
+   * show's season its first one is where `seasonLabels` shifts it), or counted from 1, the numbering the owner's plain
+   * season numbers were filed in before any shift existed.
+   */
+  titleSeasons(title: string, plain: boolean, shifted: boolean): readonly ReadSeason[];
+  /**
+   * A raw series' seasons in its own numbering, before any join: counted from the show's season its first one is
+   * (`seasonLabels`' shift) when the series is neither split nor a join's later end, as its title counts them.
+   */
   seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
   /** The title a raw series' plain seasons are shown in, and whether it is joined; null for an unknown series. */
   plainTitle(seriesId: string): { readonly title: string; readonly joined: boolean } | null;
@@ -172,11 +184,11 @@ function partsFor(slots: readonly (readonly ReadDisc[])[], parts: readonly ReadS
 export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rereading[] {
   const out = new Map<string, Rereading>();
   const movable = (d: ReadDisc): boolean => d.choice !== null && !d.keep;
-  const add = (d: ReadDisc, target: RawPlace | null, reason: RereadReason, automatic: boolean): void => {
+  const add = (d: ReadDisc, target: RawPlace | null, reason: RereadReason, automatic: boolean, meant: number | null = null): void => {
     if (!movable(d) || out.has(d.discId) || (target !== null && samePlace(d.choice!, target))) return;
     out.set(d.discId, {
       discId: d.discId, filed: d.choice!, target: target === null ? null : { seriesId: target.seriesId, place: target.place }, reason,
-      automatic: automatic && target !== null,
+      automatic: automatic && target !== null, suggestedSeason: target === null ? meant : null,
     });
   };
 
@@ -191,7 +203,8 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const { seriesId, place: n } = group[0]!.choice!;
     const home = model.plainTitle(seriesId);
     if (!home?.joined) continue;
-    const cands = model.titleSeasons(home.title, false).filter((s) => s.label.season === n);
+    // a plain number was filed against the numbering counted from 1, never the shifted one
+    const cands = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
     if (cands.length === 1 && cands[0]!.label.part === null) {
       for (const d of plain) add(d, cands[0]!, 'plain-season', true);
     } else if (cands.length > 1 && cands.every((s) => s.label.part !== null)) {
@@ -222,20 +235,46 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     collision(seriesId, p, slots);
   }
 
-  /** Rule 2; true when it found the shape. */
+  /** A season's number as the title that shows it numbers its seasons. */
+  function shownSeason(s: ReadSeason): number {
+    return model.titleSeasons(s.title, plainTitles.has(s.title), true).find((x) => samePlace(x, s))?.label.season ?? s.label.season;
+  }
+
+  /**
+   * Rule 2; true when it found the shape. Place p is read as the show's Season p in the raw series' own labels, which
+   * a series that begins after the show's Season 1 counts from the show's season (a shifted series). A choice at the
+   * first part of the season p names is the box case, left to rule 3; one at a later part of it (only possible in a
+   * shifted series) is read here. A reading in a shifted series leans on the mapping list as well as the labels, so it
+   * is only ever suggested, and only when the counts are known and place p's own season can't take the discs (they
+   * fit place p, or rule 3 splits them across its parts).
+   */
   function partsChanged(seriesId: string, p: number, slots: readonly (readonly ReadDisc[])[]): boolean {
     const own = model.seriesSeasons(seriesId, plainSeries.has(seriesId));
     const at = own.find((s) => s.place === p);
-    if (!at || at.label.part === null || at.label.season === p) return false;
+    // unshifted, a label season is at most its place, and equals it only while every earlier member starts a season
+    // of its own, so a member labelled {p, k} at place p has k = 1: only a shifted series reaches a later part here
+    if (!at || at.label.part === null || (at.label.season === p && at.label.part === 1)) return false;
     const cands = own.filter((s) => s.label.season === p).sort((a, b) => (a.label.part ?? 0) - (b.label.part ?? 0));
     if (cands.length === 0) return false;
     const c = counts(slots, cands[0]!.runtimeMin ?? at.runtimeMin);
     const total = c === null ? null : sum(c);
     const fitsHere = total !== null && at.episodes === total;
+    // a labelled chain (and only one has parts) starts at Season 1 unless it is shifted
+    const shifted = Math.min(...own.map((s) => s.label.season)) > 1;
+    if (shifted) {
+      if (total === null || fitsHere) return false;
+      const home = own.filter((s) => s.label.season === at.label.season).sort((a, b) => a.label.part! - b.label.part!);
+      if (partsFor(slots, home, at.runtimeMin) !== null) return false;
+    }
+    const meant = shownSeason(cands[0]!);
+    // the other places p could mean; place p itself is one of them when it is a later part of that season
+    const others = cands.filter((s) => !samePlace(s, at));
     // with place p's count unknown, "doesn't fit place p" can't be decided: a fit is only suggested
-    const sure = at.episodes !== null;
+    const sure = !shifted && at.episodes !== null;
     const all = (target: RawPlace | null, automatic: boolean): void => {
-      for (const s of slots) for (const d of s) add(d, target, 'parts-changed', automatic);
+      // a season with no one part to name, when it is the season the disc is shown in already, says nothing
+      if (target === null && meant === shownSeason(at)) return;
+      for (const s of slots) for (const d of s) add(d, target, 'parts-changed', automatic, meant);
     };
     if (cands.length === 1) {
       const target = cands[0]!;
@@ -248,7 +287,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
       all(null, false);
       return true;
     }
-    const one = cands.filter((s) => s.episodes === total);
+    const one = others.filter((s) => s.episodes === total);
     const sizes = partSizes(cands);
     const whole = sizes !== null && sum(sizes) === total;
     if (fitsHere) {
@@ -269,7 +308,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
   function collision(seriesId: string, n: number, slots: readonly (readonly ReadDisc[])[]): void {
     const stored = model.seriesSeasons(seriesId, false).find((s) => s.place === n);
     if (!stored?.joined) return;
-    const cands = model.titleSeasons(stored.title, plainTitles.has(stored.title)).filter((s) => s.label.season === n);
+    const cands = model.titleSeasons(stored.title, plainTitles.has(stored.title), false).filter((s) => s.label.season === n);
     if (cands.length !== 1 || cands[0]!.label.part !== null || samePlace(cands[0]!, stored)) return;
     const target = cands[0]!;
     const c = counts(slots, target.runtimeMin);
@@ -286,7 +325,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const at = shown[0]!.shownAt!;
     const home = model.seriesSeasons(at.seriesId, false).find((s) => s.place === at.place);
     if (!home) continue;
-    const numbering = model.titleSeasons(home.title, plainTitles.has(home.title));
+    const numbering = model.titleSeasons(home.title, plainTitles.has(home.title), true);
     const here = numbering.find((s) => samePlace(s, at));
     if (!here || here.label.part === null) continue;
     const parts = numbering.filter((s) => s.label.season === here.label.season).sort((a, b) => a.label.part! - b.label.part!);

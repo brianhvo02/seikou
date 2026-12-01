@@ -228,6 +228,24 @@ series, the join still applies to the part of B that holds B's root.
      it is listed as a suggestion, never moved automatically.
    - Rule 2 reads place p against the season-parts labels of its own raw series (the numbering before any join),
      because that's the change it corrects.
+   - *(Settled after the real-library check.)* A raw series that begins after the show's Season 1 (its first entry
+     follows a film or special) is numbered as the show numbers it, everywhere: `seasonLabels` counts its seasons from
+     the TMDB season the mapping list puts its first season on, with the parts grouped exactly as before. This
+     applies only when the series isn't split by a spin-off link, isn't the later end of a join (a joined title is
+     shifted from its first member, the earlier show's), and isn't a show kept apart (`separateShows`): no shift when
+     the owner marked its join link "separate", or when the link isn't one the owner would be asked about
+     (`listedJoin` false: names unrelated or unknown, TMDB lists different shows, or the dates are reversed). It is
+     shifted when it has no join link at all or the link is undecided (names related, nothing known against it).
+     Rule 1 and the collision suggestion read joined titles unshifted: the owner's plain numbers were filed before
+     any shift existed. Rule 2 reads place p against these
+     labels, so Season p is the show's Season p. In a shifted series place p can be a later part of the very season
+     p names, and rule 2 then weighs that season's other parts. A reading in a shifted series is only ever a
+     suggestion, and only with known counts. When place p's own season also takes the discs (they fit place p, or
+     rule 3 splits them across its parts), it isn't listed and rule 3 runs as before. A choice at the first part of
+     the season it names stays rule 3's.
+   - A suggestion with no one target carries the season it means (`suggestedSeason`), numbered as the title shows
+     its seasons, so the owner sees "Suggested: Season 2" beside where it was filed. It isn't listed when that is the season
+     the disc is shown in already.
 4. **"Fits" in rule 2 is a group test.** The discs filed at place p, taken together, add up to the target season's (or
    part's) episode count by the per-disc episode counts, and don't add up to place p's member's count. One disc on its
    own never decides.

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import type { RereadingItem, Rereadings, SeasonLinkItem, SeasonLinks, SeriesJoinItem, SeriesJoins, SeriesLinkItem, SeriesLinks } from '@seikou/nas/nas-api';
 import {
-  joinSignalsText, joinStateText, joinTitle, linkSignals, linkTitle, moveChoice, partButtonLabel, rereadError, rereadPlaceText, seasonLinkError,
+  joinSignalsText, joinStateText, joinTitle, linkSignals, linkTitle, moveChoice, partButtonLabel, rereadError, rereadPlaceLine, seasonLinkError,
   seriesJoinError, seriesLinkError, seriesLinkTitle, seriesSignalsText, seriesStateText,
 } from './season-links-model';
 import { NasHttpError, type NasClient } from './nas-client';
@@ -285,7 +285,7 @@ function RefiledDiscs({ nas }: { nas: { admin: Pick<NasClient['admin'], 'rereadi
         <strong lang={nameLang(item.folder)}>{item.folder}</strong>
         <span className="title-muted season-link-signals">{item.reasonText}</span>
         <span className="title-muted season-link-signals">
-          {item.automatic && item.target !== null ? `Shown in ${rereadPlaceText(item.target)}` : item.target !== null ? `Suggested: ${rereadPlaceText(item.target)}` : `Filed in ${rereadPlaceText(item.filed)}`}
+          {rereadPlaceLine(item)}
         </span>
       </span>
       <span className="admin-confirm">
