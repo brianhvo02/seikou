@@ -175,7 +175,7 @@ function partsFor(slots: readonly (readonly ReadDisc[])[], parts: readonly ReadS
 
 /**
  * Where each owner choice is shown, by the three rules: a plain season across a join is read in the joined
- * numbering (by place where the parts leave no season of that number); a place number whose meaning season parts changed is read as the season it was meant to be when the
+ * numbering; a place number whose meaning season parts changed is read as the season it was meant to be when the
  * discs filed there fit it and not the place; a box filed under one part of a split season is split across the parts
  * at the one point the episode counts allow. A disc moves (`automatic`) only when its rule leaves exactly one target;
  * a choice whose shape is found but whose evidence can't decide is a suggestion. Only `title` choices not kept as
@@ -204,10 +204,8 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const { seriesId, place: n } = group[0]!.choice!;
     const home = model.plainTitle(seriesId);
     if (!home?.joined) continue;
-    // a plain number was filed against the numbering counted from 1, never the shifted one; where the parts leave no
-    // season n, it was filed by place (before parts, or while the plain season kept the title labelled by place)
-    const inParts = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
-    const cands = inParts.length > 0 ? inParts : model.titleSeasons(home.title, true, false).filter((s) => s.label.season === n);
+    // a plain number was filed against the numbering counted from 1, never the shifted one
+    const cands = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
     if (cands.length === 1 && cands[0]!.label.part === null) {
       for (const d of plain) add(d, cands[0]!, 'plain-season', true);
     } else if (cands.length > 1 && cands.every((s) => s.label.part !== null)) {
@@ -216,11 +214,14 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
       const split = partsFor(slots, parts, parts[0]!.runtimeMin);
       if (split) slots.forEach((s, i) => s.forEach((d) => add(d, split[i]!, 'plain-season', true)));
       else {
-        // no one split: discs that could all be Part 1's (a box missing its later volumes) suggest Part 1, else the
-        // season, as the title shows it; a plain row is never "already in" that season, so it is always listed
+        // no one split: discs that only Part 1 could hold (more episodes than any other part, no more than Part 1's: a
+        // box missing a volume) suggest Part 1, else the season, as the title shows it; a plain row is never "already
+        // in" that season, so it is always listed
         const c = counts(slots, parts[0]!.runtimeMin);
         const first = parts[0]!;
-        const fitsFirst = c !== null && first.episodes !== null && sum(c) <= first.episodes;
+        const total = c === null ? null : sum(c);
+        const fitsFirst = total !== null && first.episodes !== null && total <= first.episodes &&
+          parts.slice(1).every((x) => x.episodes !== null && total > x.episodes);
         const meant = model.titleSeasons(home.title, false, true).find((x) => samePlace(x, first))?.label.season ?? n;
         for (const d of plain) add(d, fitsFirst ? first : null, 'plain-season', false, meant);
       }

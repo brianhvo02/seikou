@@ -282,10 +282,10 @@ describe('re-reading discs', () => {
     expect(build({ entries: harbor(), evidence: part2.discs, owner: part2.owner, tmdb: harborIndex, joins }).rereadings).toEqual([]);
   });
 
-  it('a plain season of a later end, filed by place, is read onto the joined title\'s place of that number', () => {
+  it('a plain number that only a reading by place would find moves nothing', () => {
     // Ash Hollow, its Season 2 in two cours (places 2 and 3), a film, then Ash Hollow Season 3 (B), joined. While the
     // title holds the plain Season 4 it is labelled by place, so B shows as Season 4 beside the plain row; in parts B
-    // is Season 3, so a reading in parts finds no Season 4
+    // is Season 3, and the plain Season 4 may be a season AniList keeps out of the chain: nothing is read
     const S1 = 'anilist:960';
     const S2 = 'anilist:961';
     const S3 = 'anilist:962';
@@ -309,13 +309,14 @@ describe('re-reading discs', () => {
     expect(build4(late.map((d) => d.discId)).detail(S1)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part, s.discs.length])).toEqual([
       [`${S1}#season`, 1, 1, null, 1], [`${S2}#season`, 2, 2, null, 1], [`${S3}#season`, 3, 3, null, 1], [`${S4}#s4`, 4, 4, null, 5],
     ]);
-    const cat = build4([]);
-    expect(cat.rereadings).toEqual(late.map((d) => (
-      { discId: d.discId, filed: { seriesId: S4, place: 4 }, target: { seriesId: S4, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 4 of Ash Hollow Season 3', automatic: true, suggestedSeason: null })));
-    // moved, the plain row is gone and the title is labelled in parts: one row for B, as Season 3
-    expect(cat.detail(S1)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part, s.discs.length])).toEqual([
-      [`${S1}#season`, 1, 1, null, 1], [`${S2}#season`, 2, 2, 1, 1], [`${S3}#season`, 3, 2, 2, 1], [`${S4}#season`, 1, 3, null, 5],
-    ]);
+    expect(build4([]).rereadings).toEqual([]);
+    // the owner's real Season 4, an ONA outside the chain: 10 episodes never move onto B's 12
+    const ona = [1, 2].map((n) => ev(`media5/Ash/S4 ONA Vol.${n}`, episodes(5)));
+    const onaCat = build({
+      entries: ash, evidence: ona, owner: owner(Object.fromEntries(ona.map((d, i) => [d.discId, title(S4, 4, i + 1)]))), tmdb: index, joins: [joinKey(S3, S4)],
+    });
+    expect(onaCat.rereadings).toEqual([]);
+    expect(onaCat.detail(S1)!.seasons.map((s) => s.id)).toEqual([`${S4}#s4`]);
   });
 
   it('a plain season whose number is split into parts, with no unique split, is suggested', () => {
@@ -346,12 +347,18 @@ describe('re-reading discs', () => {
     };
     const item = (discId: string, target: { seriesId: string; place: number } | null, suggestedSeason: number | null) =>
       ({ discId, filed: { seriesId: B1, place: 4 }, target, reason: 'plain-season', reasonText: 'Filed as Season 4 of Fern Hill Season 4', automatic: false, suggestedSeason });
-    // 11 episodes, at most Part 1's 13: Part 1 is suggested, nothing moves
+    // 11 episodes: Part 1 (13) or Part 2 (12) could hold them, so only the season is suggested, nothing moves
     const known = fernBuild([episodes(2), episodes(2), episodes(2), episodes(2), episodes(3)]);
-    expect(known.cat.rereadings).toEqual(known.discs.map((d) => item(d.discId, { seriesId: B1, place: 1 }, null)));
+    expect(known.cat.rereadings).toEqual(known.discs.map((d) => item(d.discId, null, 4)));
     expect(known.cat.detail(F1)!.seasons.map((s) => [s.id, s.seasonNumber, s.discs.length])).toEqual([
       [`${F1}#season`, 1, 1], [`${F2}#season`, 2, 1], [`${F3}#season`, 3, 1], [`${B1}#s4`, 4, 5],
     ]);
+    // 13 episodes, more than Part 2's 12: only Part 1 could hold them, so Part 1 is suggested
+    const first = fernBuild([episodes(2), episodes(2), episodes(3), episodes(3), episodes(3)]);
+    expect(first.cat.rereadings).toEqual(first.discs.map((d) => item(d.discId, { seriesId: B1, place: 1 }, null)));
+    // a whole Part 2 box (12) fits within Part 1's 13 too, but Part 2 holds it as well: only the season
+    const second = fernBuild([episodes(2), episodes(2), episodes(2), episodes(3), episodes(3)]);
+    expect(second.cat.rereadings).toEqual(second.discs.map((d) => item(d.discId, null, 4)));
     // a volume with unknown episodes: no part to name, Season 4 suggested, still listed from the plain row
     const unsure = fernBuild([episodes(2), UNSURE, episodes(2), episodes(2), episodes(3)]);
     expect(unsure.cat.rereadings).toEqual(unsure.discs.map((d) => item(d.discId, null, 4)));
