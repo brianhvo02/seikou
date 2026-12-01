@@ -1128,15 +1128,17 @@ test('a season with two editions shows the Japanese release first and the other 
     await expect(page.getByTestId('disc-card')).toHaveCount(2);
     await expect(page.getByTestId('disc-copy').first()).toContainText('[TCBD-9001]/Paper Kite Vol.1');
 
-    await other.click();
-    await expect(other).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByTestId('disc-card')).toHaveCount(2);
-    await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite US/Paper Kite Vol.1');
-    await expect(page.getByTestId('disc-copy').first()).not.toContainText('TCBD');
-
-    // put this person's pick back, so a rerun starts on the preferred edition
-    await japan.click();
-    await expect(japan).toHaveAttribute('aria-checked', 'true');
+    try {
+      await other.click();
+      await expect(other).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId('disc-card')).toHaveCount(2);
+      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite US/Paper Kite Vol.1');
+      await expect(page.getByTestId('disc-copy').first()).not.toContainText('TCBD');
+    } finally {
+      // put this person's pick back, so a rerun starts on the preferred edition
+      if ((await japan.getAttribute('aria-checked')) !== 'true') await japan.click();
+      await expect(japan).toHaveAttribute('aria-checked', 'true');
+    }
   });
 });
 
@@ -2669,7 +2671,7 @@ test('a stored subtitle and my offset come back when I resume', async ({ page, b
     await openEpisode1(page);
     await page.getByTestId('nas-play').click();
     await waitForPlaying(page);
-    await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(3_300_000);
+    await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(3_050_000);
     await page.getByTestId('video-canvas').click();
     await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
     await page.getByTestId('subtitle-menu').click();

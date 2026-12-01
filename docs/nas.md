@@ -49,7 +49,7 @@ Which one you see. A season with two or more editions shows an **edition switch*
 
 Every disc row shows its episode range ("Disc 2 · Episodes 7–12") where the NAS knows the episodes.
 
-Owner tools. On a title with two or more editions, the **Editions** section of the title screen lets an owner **Rename** an edition and set its **region**, **Merge** it into another (when the NAS split a release that is really one), **Move** a disc from one edition to another, **Set preferred** (the edition everyone sees first), and **Back to automatic** to drop the owner's changes. To move discs of another edition, pick it on the switch first. Shūkō, the owner's sorter, sends the same edition choice with a disc.
+Owner tools. On a title with two or more editions, the **Editions** section of the title screen lets an owner **Rename** an edition and set its **region**, **Merge** it into another (when the NAS split a release that is really one), **Move** a disc from one edition to another, **Set preferred** (the edition everyone sees first), and **Back to automatic** to drop the owner's changes. To move discs of another edition, pick it on the switch first. A tool that files discs for you can name the edition too.
 
 HDR discs carry a badge: **DV** (Dolby Vision), **HDR10+** or **HDR10**, as the disc itself records it. A title shows the best of its discs, so a film you have on UHD and on Blu-ray shows the UHD's badge, and each disc in its list shows its own. The folder browser and the screen before playing show the same badges beside **UHD** and **ISO**.
 

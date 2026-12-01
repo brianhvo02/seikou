@@ -12,7 +12,7 @@
  * tests/e2e/fixtures/fansubs (`FANSUB_FIXTURE`).
  */
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -280,7 +280,6 @@ function coverPng(): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-/** Sets every file and folder under `dir` to `when`, deepest first. */
 /**
  * Makes every play item of a folder's playlists last `seconds` (its out time moved from its in time), keeping each file's
  * times: the scan leaves out discs written moments ago.
@@ -300,6 +299,27 @@ function stretchPlaylists(dir: string, seconds: number): void {
   }
 }
 
+/**
+ * Appends `packets` TS null packets (192-byte source packets: a 4-byte extra header, then sync byte, PID 0x1FFF and
+ * stuffing) to each clip of a folder, so its size, and with it the content hash the library fingerprints a disc by,
+ * differs from the fixture disc it was copied from. Keeps each file's times. Throws when a clip's size still equals the
+ * original's.
+ */
+function padClips(dir: string, original: string, packets: number): void {
+  const packet = Buffer.alloc(192, 0xff);
+  packet.set([0, 0, 0, 0, 0x47, 0x1f, 0xff, 0x10], 0);
+  const stream = join(dir, 'BDMV/STREAM');
+  for (const name of readdirSync(stream)) {
+    if (!name.endsWith('.m2ts')) continue;
+    const path = join(stream, name);
+    const before = statSync(path);
+    appendFileSync(path, Buffer.concat(Array.from({ length: packets }, () => packet)));
+    utimesSync(path, before.atime, before.mtime);
+    if (statSync(path).size === statSync(join(original, 'BDMV/STREAM', name)).size) throw new Error(`${path} still has its original's size`);
+  }
+}
+
+/** Sets every file and folder under `dir` to `when`, deepest first. */
 function backdateTree(dir: string, when: Date): void {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     if (e.isDirectory()) backdateTree(join(dir, e.name), when);
@@ -321,10 +341,13 @@ async function main(): Promise<void> {
   backdateTree(join(NAS_E2E_DIR, 'encodes'), new Date('2024-01-01T00:00:00Z'));
   for (const project of PROJECTS) for (const name of [project, `${project}-open`]) restoreChangedDisc(name);
   for (const [folder, disc] of Object.entries(TITLE_DISCS)) cpSync(join(REPO, 'fixtures/synthetic', disc), join(NAS_ROOT, folder), { recursive: true, preserveTimestamps: true });
-  for (const [folder, disc] of Object.entries(EDITION_DISCS)) {
-    cpSync(join(REPO, 'fixtures/synthetic', disc), join(NAS_ROOT, folder), { recursive: true, preserveTimestamps: true });
+  // each copy gets its own clip size, so none shares a fingerprint (and with it a saved place) with its fixture disc
+  Object.entries(EDITION_DISCS).forEach(([folder, disc], i) => {
+    const original = join(REPO, 'fixtures/synthetic', disc);
+    cpSync(original, join(NAS_ROOT, folder), { recursive: true, preserveTimestamps: true });
     stretchPlaylists(join(NAS_ROOT, folder, 'BDMV/PLAYLIST'), 24 * 60);
-  }
+    padClips(join(NAS_ROOT, folder), original, i + 1);
+  });
   cpSync(join(REPO, 'encoder/fixtures/disc-speech'), join(NAS_ROOT, ENCODE_SOURCE_FOLDER), { recursive: true });
   backdateTree(join(NAS_ROOT, ENCODE_SOURCE_FOLDER, '..'), new Date('2024-01-01T00:00:00Z'));
   const cover = join(NAS_ROOT, MUSIC_RELEASE, 'cover.png');
