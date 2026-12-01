@@ -21,8 +21,12 @@ export const MAX_EDITION_PICKS = 200;
 export const PLAYER_SETTINGS_LIMIT_BYTES = 4096;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-/** A title id as a pick names it: 1 to 100 printable ASCII characters. */
-const PICK_TITLE = /^[\x21-\x7e]{1,100}$/;
+/**
+ * A title id as a pick names it: a source, a colon and the rest (`anilist:990`, `own:<uuid>`), up to 100 printable
+ * ASCII characters. Never a bare number, which JavaScript would order ahead of the other keys, out of the order picks
+ * were set in.
+ */
+const PICK_TITLE = /^[a-z][a-z-]*:[\x21-\x7e]{1,90}$/;
 /** An edition key by the owner store's rule. */
 const isEditionKey = (v: unknown): v is string => typeof v === 'string' && parseEditionTag({ key: v }) !== null;
 

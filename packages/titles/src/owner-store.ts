@@ -92,6 +92,17 @@ function pruneEditions(d: OwnerData): void {
   if (Object.keys(e).length === 0) delete d.editions;
 }
 
+/**
+ * Thrown by `OwnerStore.setEditionMerge` when the merge would make a cycle, so a caller can tell it from a failed write.
+ * @internal
+ */
+export class MergeCycleError extends Error {
+  constructor(from: string, into: string) {
+    super(`Merging ${from} into ${into} would make a cycle`);
+    this.name = 'MergeCycleError';
+  }
+}
+
 /** True when following merges from `start` reaches `target` (or `start` is `target`). */
 function mergeReaches(merged: Record<string, string>, start: string, target: string): boolean {
   const seen = new Set<string>();
@@ -386,7 +397,8 @@ export class OwnerStore {
   }
 
   /**
-   * Merges the edition `from` into `into`, or clears the merge with null. Throws on a bad key or when the merge would make a cycle.
+   * Merges the edition `from` into `into`, or clears the merge with null. Throws on a bad key, and `MergeCycleError`
+   * when the merge would make a cycle (before anything is written).
    * @internal
    * @example ../examples/owner-store.ts#setEditionMerge
    */
@@ -396,7 +408,7 @@ export class OwnerStore {
       const merged = { ...d.editions?.merged };
       if (into === null) delete merged[from];
       else {
-        if (mergeReaches(merged, into, from)) throw new Error(`Merging ${from} into ${into} would make a cycle`);
+        if (mergeReaches(merged, into, from)) throw new MergeCycleError(from, into);
         merged[from] = into;
       }
       d.editions = { ...d.editions, merged };

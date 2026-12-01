@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OwnerChoice } from '@seikou/nas/nas-api';
-import { OwnerStore } from './owner-store';
+import { MergeCycleError, OwnerStore } from './owner-store';
 
 let dir: string;
 beforeEach(() => {
@@ -376,8 +376,17 @@ describe('OwnerStore', () => {
       const s = new OwnerStore(dir);
       s.setEditionMerge('a', 'b');
       s.setEditionMerge('b', 'c');
-      expect(() => s.setEditionMerge('c', 'a')).toThrow(/cycle/);
-      expect(() => s.setEditionMerge('a', 'a')).toThrow(/cycle/);
+      const thrown = (f: () => void): unknown => {
+        try {
+          f();
+        } catch (err) {
+          return err;
+        }
+        return null;
+      };
+      // a typed error, so a caller tells a cycle from a failed write
+      expect(thrown(() => s.setEditionMerge('c', 'a'))).toBeInstanceOf(MergeCycleError);
+      expect(thrown(() => s.setEditionMerge('a', 'a'))).toBeInstanceOf(MergeCycleError);
       expect(new OwnerStore(dir).snapshot().editions.merged.size).toBe(2);
     });
 

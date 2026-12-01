@@ -98,7 +98,7 @@ describe('PlayerSettingsStore', () => {
     store.put('mika', { editions: { 'anilist:999': 'k' } });
     expect(Object.keys(store.get('mika').editions!)).toContain('anilist:6');
     mkdirSync(join(tmp, 'users', 'sora'), { recursive: true });
-    writeFileSync(join(tmp, 'users', 'sora', 'player-settings.json'), JSON.stringify({ nextEpisodeCountdown: true, editions: { 'anilist:1': 'a b', 'anilist:2': 3, 'anilist:3': 'ok' } }));
+    writeFileSync(join(tmp, 'users', 'sora', 'player-settings.json'), JSON.stringify({ nextEpisodeCountdown: true, editions: { 'anilist:1': 'a b', 'anilist:2': 3, 'anilist:3': 'ok', '17': 'k' } }));
     expect(store.get('sora').editions).toEqual({ 'anilist:3': 'ok' });
   });
 
@@ -107,6 +107,8 @@ describe('PlayerSettingsStore', () => {
     for (const bad of [
       { editions: null }, { editions: [] }, { editions: { 'anilist:990': '' } }, { editions: { 'anilist:990': 'a b' } },
       { editions: { 'anilist:990': 'k'.repeat(129) } }, { editions: { 'anilist:990': 4 } }, { editions: { '': 'k' } }, { editions: { 'a b': 'k' } },
+      // a title id names its source; a bare number would sort ahead of the others and break the newest-first cap
+      { editions: { '990': 'k' } }, { editions: { anilist: 'k' } }, { editions: { ':990': 'k' } },
     ]) expect(isPlayerSettingsBody(bad), JSON.stringify(bad)).toBe(false);
   });
 });

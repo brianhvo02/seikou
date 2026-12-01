@@ -1175,4 +1175,15 @@ describe('admin editions', () => {
     ] as const) expect((await call(method, path, guest, body)).status, path).toBe(403);
     expect(owner.snapshot().editions).toEqual({ moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() });
   });
+  it('a failed write of the merge is a server error, not a merge cycle', async () => {
+    const t = await ownerToken();
+    await fileGrab(t);
+    const failing = vi.spyOn(owner, 'setEditionMerge').mockImplementation(() => {
+      throw Object.assign(new Error('EACCES: permission denied, open owner.json'), { code: 'EACCES' });
+    });
+    const res = await call('PUT', `/admin/editions/${HASH}`, t, { mergeInto: AUTO });
+    expect(res.status).toBe(500);
+    expect(await res.text()).not.toContain('merge-cycle');
+    failing.mockRestore();
+  });
 });

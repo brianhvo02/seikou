@@ -13,7 +13,7 @@ import type { LevelService } from '../levels/level-service';
 import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
-import { parseEditionTag } from '@seikou/titles/owner-store';
+import { MergeCycleError, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { TitleLibrary } from './titles';
@@ -806,8 +806,10 @@ async function editionRoute(route: string, rawKey: string, req: Parameters<Handl
   if (mergeInto !== undefined) {
     try {
       owner.setEditionMerge(key, mergeInto as string | null);
-    } catch {
-      return json(409, { error: 'merge-cycle' });
+    } catch (err) {
+      // only a cycle is the owner's to fix; a failed write goes to the 500 handler
+      if (err instanceof MergeCycleError) return json(409, { error: 'merge-cycle' });
+      throw err;
     }
   }
   if (label !== undefined || region !== undefined) {
