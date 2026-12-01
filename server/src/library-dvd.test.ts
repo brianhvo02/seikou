@@ -41,6 +41,48 @@ describe('DVDs in the library', () => {
     expect(iso).toMatchObject({ kind: 'iso', format: 'dvd' });
   });
 
+  it('keeps walking a folder whose VIDEO_TS makes it a DVD: Blu-rays and images beside it are listed as before', async () => {
+    const box = join(tmp, 'root/[Box] Brasswick Collection');
+    cpSync(join(DVD, 'VIDEO_TS'), join(box, 'VIDEO_TS'), { recursive: true });
+    mkdirSync(join(box, 'Disc 1/BDMV'), { recursive: true });
+    writeFileSync(join(box, 'Disc 1/BDMV/index.bdmv'), 'x');
+    mkdirSync(join(box, 'Extras/Disc 2/BDMV'), { recursive: true });
+    writeFileSync(join(box, 'Extras/Disc 2/BDMV/index.bdmv'), 'x');
+    writeFileSync(join(box, 'Disc 3.iso'), buildUdfImage([{ path: 'BDMV/INDEX.BDMV', bytes: new Uint8Array([1, 2, 3]) }]));
+    const blurays = (lib: Library): Map<string, string> => {
+      const out = new Map<string, string>();
+      const walk = (path: string): void => {
+        const node = lib.list(path)!;
+        for (const d of node.discs) if (d.format === undefined) out.set(d.path, d.id);
+        for (const f of node.folders) walk(f.path);
+      };
+      walk('mediaA');
+      return out;
+    };
+
+    const mixed = new Library(roots(), join(tmp, 'mixed.json'), FAST);
+    await mixed.scan();
+    expect(mixed.list('mediaA')!.discs.find((d) => d.path === 'mediaA/[Box] Brasswick Collection')).toMatchObject({ format: 'dvd' });
+    const withDvd = blurays(mixed);
+
+    // The same tree without the VIDEO_TS is what the scan saw before DVDs: the Blu-rays keep their ids.
+    rmSync(join(box, 'VIDEO_TS'), { recursive: true });
+    const before = new Library(roots(), join(tmp, 'before.json'), FAST);
+    await before.scan();
+    const withoutDvd = blurays(before);
+    for (const p of ['Disc 1', 'Extras/Disc 2', 'Disc 3.iso']) expect(withoutDvd.has(`mediaA/[Box] Brasswick Collection/${p}`)).toBe(true);
+    expect(withDvd).toEqual(withoutDvd);
+  });
+
+  it('ignores a VIDEO_TS beside a BDMV, even while the Blu-ray is not yet listed', async () => {
+    const hybrid = join(tmp, 'root/Hybrid Disc');
+    cpSync(join(DVD, 'VIDEO_TS'), join(hybrid, 'VIDEO_TS'), { recursive: true });
+    mkdirSync(join(hybrid, 'BDMV'), { recursive: true }); // no index.bdmv yet
+    const lib = new Library(roots(), join(tmp, 'library.json'), FAST);
+    await lib.scan();
+    expect(lib.list('mediaA')!.discs.some((d) => d.path === 'mediaA/Hybrid Disc')).toBe(false);
+  });
+
   it('keeps the format through the cache file', async () => {
     const file = join(tmp, 'library.json');
     await new Library(roots(), file, FAST).scan();

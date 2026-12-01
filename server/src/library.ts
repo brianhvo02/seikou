@@ -314,14 +314,13 @@ export class Library {
             continue;
           }
         }
-        // A Blu-ray's BDMV wins over a VIDEO_TS beside it, as in the app.
-        const videoTs = entries.find((e) => e.isDir && e.name.toLowerCase() === 'video_ts');
+        // A VIDEO_TS beside a BDMV is ignored (the Blu-ray is the disc, as in the app), even while that Blu-ray isn't
+        // listed. A DVD folder's other subfolders and images are still walked, so a Blu-ray or an image beside a bonus
+        // DVD is listed as it was before DVDs were.
+        const videoTs = bdmv ? undefined : entries.find((e) => e.isDir && e.name.toLowerCase() === 'video_ts');
         if (videoTs) {
           const disc = await this.dvdDisc(dir.rel, join(dir.abs, videoTs.name), previous);
-          if (disc) {
-            out.push(disc);
-            continue;
-          }
+          if (disc) out.push(disc);
         }
         for (const e of entries) {
           if (e.name.startsWith('.') || SKIPPED.has(e.name.toLowerCase()) || e === bdmv || e === videoTs) continue;
