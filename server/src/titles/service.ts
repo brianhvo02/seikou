@@ -457,7 +457,7 @@ export class TitleService {
 
   /**
    * The owner's search when filing a disc differently: AniList or TMDB through their paced sources, ahead of background
-   * matching, or the own titles by name. A title the catalogue lists comes back as listed. Other results' posters are
+   * matching, or the own titles by name. An AniList hit comes back as the library title that holds its entry (a split-off part's own, or the joined title), under the hit's `anilist:<n>` id; an own title or a TMDB title the catalogue lists as listed. Other results' posters are
    * registered for `lookupArtUrls`, so the art route can serve them. No TMDB key: no results. A source that is down throws `SourceUnavailable`; aborting
    * `signal` rejects with its reason.
    */
@@ -477,13 +477,35 @@ export class TitleService {
     if (!src) return [];
     const found = await src.search(query, { urgent: true, signal });
     return found.map((en) => {
-      const known = listed.get(en.id);
-      if (known) return known;
+      // the library title that shows the entry stands in for it, with the hit's own id (clients take the AniList id from
+      // it; a split-off part's `~split` id is the library's, not AniList's)
+      const shown = source === 'anilist' ? this.titleHoldingEntry(en.id) : null;
+      const known = shown === null ? undefined : listed.get(shown);
+      if (known) return { ...known, id: en.id };
+      // a film or other non-TV entry is a title of its own (no series holds it), and a TMDB hit is the title with its id
+      const same = source === 'anilist' && en.kind === 'series' ? undefined : listed.get(en.id);
+      if (same) return same;
       return {
         id: en.id, kind: en.kind, names: { ...en.names, display: null }, poster: en.poster === null ? null : this.registerArt(en.poster),
         year: en.year, seasons: en.seasons.length, discs: 0, addedAt: 0, own: false,
       };
     });
+  }
+
+  /**
+   * The id of the library's display title that holds AniList entry `entryId`: its series' display titles over the entries
+   * held (split by `splitLinksNow`, named over the filed entries as the catalogue names them), then the joined title
+   * (`aliasOf`). Null for an entry no held series holds. Uses only what is held: no network access.
+   */
+  private titleHoldingEntry(entryId: string): string | null {
+    const raw = anilistSeries(this.heldAnilistEntries()).get(entryId);
+    if (!raw) return null;
+    const names = this.filedEntries();
+    for (const m of raw.members) if (!names.has(m.id)) names.set(m.id, m);
+    const part = partHolding(displayTitles(raw, this.split, names), entryId);
+    // only the member the display title is (its first), and not a title joined into another: any other keeps its own name
+    if (part.series.members[0]!.id !== entryId || this.built.aliasOf(part.id) !== null) return null;
+    return part.id;
   }
 
   /**

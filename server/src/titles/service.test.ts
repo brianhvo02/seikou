@@ -1391,6 +1391,78 @@ describe('TitleService spin-offs', () => {
     expect(encodes(s, [700, 800]).shows.map((x) => [x.id, x.name])).toEqual([['700~split', 'Glass Harbor'], ['700', 'Lantern Academy']]);
   });
 
+  it('a lookup hit is the library title only when that title shows the entry', async () => {
+    // Lantern Academy aired before Glass Harbor, so its title keeps the series' id (Glass Harbor's); a search for Glass
+    // Harbor must not come back as Lantern Academy's title
+    const owner = new OwnerStore(dir);
+    const src = fake({ 'Glass Harbor': [ENCODED[0]!], 'Lantern Academy': [ENCODED[1]!] }, [...SPIN, ...ENCODED]);
+    const s = service({ evidence: () => [A, B], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    expect(await s.anilistPlace(800)).toMatchObject({ titleId: 'anilist:700', season: 2, displayTitleId: 'anilist:700' });
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:700', season: 2, disc: null });
+    owner.setChoice(B.discId, null, { kind: 'title', titleId: 'anilist:700', season: 1, disc: null });
+    s.rebuild();
+    expect(s.catalogue().titles.map((t) => [t.id, t.names.english]).sort()).toEqual([['anilist:700', 'Lantern Academy'], ['anilist:700~split', 'Glass Harbor']]);
+    const glass = await s.lookup('Glass Harbor', 'anilist');
+    // the split-off part's own title, under the hit's AniList id (the library's `~split` id is no AniList id)
+    expect(glass.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:700', 'Glass Harbor', 1]]);
+    const lantern = await s.lookup('Lantern Academy', 'anilist');
+    expect(lantern.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:800', 'Lantern Academy', 1]]);
+  });
+
+  it('a lookup hit of a title with only title-level extras is that title, not another show\'s', async () => {
+    const owner = new OwnerStore(dir);
+    const src = fake({ 'Glass Harbor': [ENCODED[0]!], 'Lantern Academy': [ENCODED[1]!] }, [...SPIN, ...ENCODED]);
+    const s = service({ evidence: () => [A, B], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(800);
+    // Lantern Academy keeps the id `anilist:700` and holds a season; Glass Harbor (split off) holds only extras
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:700', season: 2, disc: null });
+    owner.setChoice(B.discId, null, { kind: 'extras', titleId: 'anilist:700~split', season: null });
+    s.rebuild();
+    const glass = await s.lookup('Glass Harbor', 'anilist');
+    expect(glass.map((t) => [t.id, t.names.english])).toEqual([['anilist:700', 'Glass Harbor']]);
+    expect(glass[0]!.names.english).not.toBe('Lantern Academy');
+  });
+
+  it('a lookup hit of a later season of an unsplit series keeps its own name', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A], anilist: fake({ 'Kiln Road': [SPIN[0]!, SPIN[1]!] }, [...SPIN, ...ENCODED]), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(500);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:500', season: 1, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Kiln Road', 'anilist')).map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:500', 'Kiln Road', 1], ['anilist:501', 'Kiln Road Final', 0]]);
+  });
+
+  it('a lookup hit of a plain season filed on a title that keeps the id is not that other show\'s', async () => {
+    const owner = new OwnerStore(dir);
+    const src = fake({ 'Glass Harbor': [ENCODED[0]!], 'Lantern Academy': [ENCODED[1]!] }, [...SPIN, ...ENCODED]);
+    const s = service({ evidence: () => [A, B], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(800);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:700', season: 5, disc: null });
+    owner.setChoice(B.discId, null, { kind: 'title', titleId: 'anilist:700', season: 1, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Glass Harbor', 'anilist')).map((t) => [t.id, t.names.english])).toEqual([['anilist:700', 'Glass Harbor']]);
+    expect((await s.lookup('Lantern Academy', 'anilist')).map((t) => [t.id, t.names.english])).toEqual([['anilist:800', 'Lantern Academy']]);
+  });
+
+  it('a lookup hit that is a film filed on its own carries its disc', async () => {
+    const owner = new OwnerStore(dir);
+    const film = entry('anilist:950', { english: 'Ember Tide: The Film' }, { format: 'MOVIE', kind: 'movie', year: 2020 });
+    const s = service({ evidence: () => [A], anilist: fake({ 'Ember Tide': [film] }, [film]), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(950);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:950', season: null, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Ember Tide', 'anilist')).map((t) => [t.id, t.kind, t.discs])).toEqual([['anilist:950', 'movie', 1]]);
+  });
+
+  it('a lookup hit that is a library title of its own still answers that title', async () => {
+    const owner = new OwnerStore(dir);
+    const s = service({ evidence: () => [A], anilist: fake({ 'Kiln Road': [SPIN[0]!] }, [...SPIN, ...ENCODED]), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(500);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:500', season: 1, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Kiln Road', 'anilist')).map((t) => [t.id, t.discs])).toEqual([['anilist:500', 1]]);
+  });
+
   it('anilist-place and anilist-seasons split as the library does', async () => {
     // Moss Garden and Paper Lantern carry no dates of their own; only the encoded film Paper Lantern Recital names
     // their start dates (Paper Lantern aired first), so a walk of their chain alone can't tell the split
@@ -1493,6 +1565,22 @@ describe('TitleService series joins', () => {
       }],
       decided: [],
     });
+  });
+
+  it('a lookup hit of a joined title: the earlier end carries the title, the later end keeps its own name', async () => {
+    const owner = new OwnerStore(dir);
+    const hit = WILLOW[2]!;
+    const src = fake({ 'Willow Gate Season 2': [hit], 'Willow Gate': [WILLOW[0]!] }, WILLOW);
+    const s = service({ evidence: () => [D1, D2], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(820);
+    await s.anilistPlace(822);
+    owner.setChoice(D1.discId, null, { kind: 'title', titleId: 'anilist:820', season: 1, disc: null });
+    owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:822', season: 1, disc: null });
+    s.rebuild();
+    const found = await s.lookup('Willow Gate Season 2', 'anilist');
+    expect(found.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:822', 'Willow Gate Season 2', 0]]);
+    const earlier = await s.lookup('Willow Gate', 'anilist');
+    expect(earlier.map((t) => [t.id, t.names.english, t.discs, t.seasons])).toEqual([['anilist:820', 'Willow Gate', 2, 2]]);
   });
 
   it('anilist-place keeps raw on a joined title', async () => {
