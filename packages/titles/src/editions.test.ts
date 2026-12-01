@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { describe, expect, it } from 'vitest';
+import type { EditionTag } from '@seikou/nas/nas-api';
+import type { DiscEvidence } from './disc-evidence';
+import { setOf } from './edition-facts';
+import { sortEditions, type EditionDisc } from './editions';
+import type { OwnerEditions } from './owner-store';
+
+interface Opts {
+  readonly id?: string;
+  readonly fp?: string | null;
+  readonly disc?: number | null;
+  readonly eps?: readonly number[] | null;
+  readonly tag?: EditionTag | null;
+  readonly audio?: readonly string[];
+  readonly subtitles?: readonly string[];
+  readonly titleLang?: string;
+  readonly catalogue?: readonly string[];
+}
+
+const d = (path: string, o: Opts = {}): EditionDisc => {
+  const e: DiscEvidence = {
+    discId: o.id ?? path,
+    path,
+    fingerprint: o.fp === undefined ? `fp:${path}` : o.fp,
+    discTitles: o.titleLang ? [{ lang: o.titleLang, name: 'Paper Kite' }] : [],
+    segments: path.split('/').slice(1),
+    catalogueNumbers: o.catalogue ?? [],
+    playlists: [],
+    dynamicRange: null,
+    languages: o.audio || o.subtitles ? { audio: o.audio ?? [], subtitles: o.subtitles ?? [] } : null,
+  };
+  return { e, disc: o.disc ?? null, tag: o.tag ?? null, episodes: o.eps ?? null };
+};
+
+const owner = (o: Partial<OwnerEditions> = {}): OwnerEditions => ({
+  moves: o.moves ?? new Map(),
+  names: o.names ?? new Map(),
+  merged: o.merged ?? new Map(),
+  preferred: o.preferred ?? new Map(),
+});
+
+/** First seen in the order given. */
+const inOrder = (discs: readonly EditionDisc[]) => {
+  const seen = new Map(discs.map((x, i) => [x.e.discId, i]));
+  return (e: DiscEvidence): number => seen.get(e.discId) ?? 1e9;
+};
+const sort = (discs: readonly EditionDisc[], o: OwnerEditions = owner()) => sortEditions(discs, o, inOrder(discs));
+const ids = (discs: readonly EditionDisc[]): string[] => discs.map((x) => x.e.discId);
+
+const eps = (n: number): number[] => [2 * n - 1, 2 * n];
+const jpVolumes = (dir: string, from = 1, to = 6): EditionDisc[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i).map((n) =>
+    d(`${dir}/Paper Kite Vol.${n}`, { fp: `jp${n}`, disc: n, eps: eps(n), audio: ['jpn'], subtitles: ['jpn'], titleLang: 'jpn', catalogue: [`TCBD-99${n.toString().padStart(2, '0')}`] }));
+const usDiscs = (dir: string, epsOf: (n: number) => number[] | null = () => null): EditionDisc[] =>
+  [1, 2].map((n) => d(`${dir}/Disc ${n}`, { fp: `us${n}`, disc: n, eps: epsOf(n), audio: ['eng', 'jpn'], subtitles: ['eng'], titleLang: 'eng' }));
+
+describe('sortEditions', () => {
+  it('one set is one edition', () => {
+    const discs = jpVolumes('m/Paper Kite Vol.1-6');
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    const [ed] = out;
+    expect(ed!.key).toBe('set:jp1');
+    expect(ids(ed!.discs)).toEqual(ids(discs));
+    expect(ed!.region).toBe('JP');
+    expect(ed!.publisher).toBe('TC Entertainment');
+    expect(ed!.catalogueNumbers).toEqual(['TCBD-9901', 'TCBD-9902', 'TCBD-9903', 'TCBD-9904', 'TCBD-9905', 'TCBD-9906']);
+    expect(ed!.languages).toEqual({ audio: ['jpn'], subtitles: ['jpn'] });
+    expect(ed!.label).toBe('Japan · 6 discs · Japanese');
+    expect(ed!.firstSeen).toBe(0);
+  });
+
+  it('the same disc twice is one disc', () => {
+    const discs = [...jpVolumes('m/Paper Kite Vol.1-6'), d('n/Spare/Paper Kite Vol.1', { id: 'copy', fp: 'jp1', disc: 1, eps: eps(1), audio: ['jpn'], titleLang: 'jpn' })];
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+    expect(out[0]!.label).toBe('Japan · 6 discs · Japanese');
+  });
+
+  it('a copy seen first does not split its set', () => {
+    const copy = d('n/Paper Kite Vol.2', { id: 'copy', fp: 'jp2', disc: 2, eps: eps(2) });
+    const discs = [copy, ...jpVolumes('m/Paper Kite Vol.1-6')];
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+  });
+
+  it('single volumes arriving one per folder join', () => {
+    const discs = [...jpVolumes('m', 1, 3), ...jpVolumes('m', 4, 6)];
+    expect(new Set(discs.map((x) => setOf(x.e))).size).toBe(6);
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.key).toBe('set:jp1');
+    expect(out[0]!.discs).toHaveLength(6);
+  });
+
+  it('single volumes join without known episodes', () => {
+    const discs = [1, 2, 3].map((n) => d(`m/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n }));
+    expect(sort(discs)).toHaveLength(1);
+  });
+
+  it('a colliding second set splits', () => {
+    const us = usDiscs('m/Paper Kite US');
+    const jp = jpVolumes('m/Paper Kite Vol.1-6');
+    const out = sort([...us, ...jp]);
+    expect(out.map((x) => x.key)).toEqual(['set:us1', 'set:jp1']);
+    expect(ids(out[0]!.discs)).toEqual(ids(us));
+    expect(ids(out[1]!.discs)).toEqual(ids(jp));
+    expect(out[0]!.label).toBe('US · 2 discs · English, Japanese');
+    expect(out[0]!.region).toBe('US');
+  });
+
+  it('a second set covering the same episodes splits', () => {
+    const us = usDiscs('m/Paper Kite US', (n) => Array.from({ length: 6 }, (_, i) => (n - 1) * 6 + i + 1));
+    const jp = jpVolumes('m/Paper Kite Vol.3-6', 3, 6);
+    const out = sort([...us, ...jp]);
+    expect(out).toHaveLength(2);
+    expect(ids(out[1]!.discs)).toEqual(ids(jp));
+    expect(out[1]!.key).toBe('set:jp3');
+  });
+
+  it('two releases side by side under one show folder split', () => {
+    const us = [1, 2].map((n) => d(`m/Paper Kite/Paper Kite US Disc ${n}`, { fp: `us${n}`, disc: n }));
+    const jp = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Paper Kite/Paper Kite JP Vol.${n}`, { fp: `jp${n}`, disc: n }));
+    expect(new Set([...us, ...jp].map((x) => setOf(x.e))).size).toBe(1);
+    const out = sort([...us, ...jp]);
+    expect(out.map((x) => ids(x.discs))).toEqual([ids(us), ids(jp)]);
+    expect(out.map((x) => x.key)).toEqual(['set:us1', 'set:jp1']);
+  });
+
+  it('two releases side by side split by episodes alone', () => {
+    const us = [1].map((n) => d(`m/Paper Kite/Paper Kite US Disc ${n}`, { fp: `us${n}`, disc: n, eps: [1, 2, 3, 4, 5, 6] }));
+    const jp = [2, 3].map((n) => d(`m/Paper Kite/Paper Kite JP Vol.${n}`, { fp: `jp${n}`, disc: n, eps: eps(n) }));
+    expect(sort([...us, ...jp])).toHaveLength(2);
+  });
+
+  it('a bonus disc sharing a number with a volume stays in its set', () => {
+    const discs = [...jpVolumes('m/Paper Kite Vol.1-6'), d('m/Paper Kite Vol.1-6/Bonus', { fp: 'bonus', disc: 1, eps: [] })];
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+  });
+
+  it('a tag groups discs across folders', () => {
+    const tag = { key: 'a1b2c3', region: 'JP', label: 'Paper Kite JP BD' };
+    const discs = [d('m/Paper Kite/Disc 1', { fp: 'a', disc: 1, tag }), d('n/Elsewhere/Disc 2', { fp: 'b', disc: 2, tag: { key: 'a1b2c3' } })];
+    const out = sort(discs);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.key).toBe('a1b2c3');
+    expect(out[0]!.label).toBe('Paper Kite JP BD');
+    expect(out[0]!.region).toBe('JP');
+  });
+
+  it('an unknown tag makes a new edition', () => {
+    const discs = [...jpVolumes('m/Paper Kite Vol.1-6'), d('n/Paper Kite Vol.7', { fp: 'jp7', disc: 7, eps: eps(7), tag: { key: 'ffee01' } })];
+    const out = sort(discs);
+    expect(out.map((x) => x.key)).toEqual(['set:jp1', 'ffee01']);
+    expect(out[1]!.label).toBe('1 disc');
+  });
+
+  it('owner move, name and merge win', () => {
+    const us = usDiscs('m/Paper Kite US');
+    const jp = jpVolumes('m/Paper Kite Vol.1-6');
+    const moved = sort([...us, ...jp], owner({
+      moves: new Map([[jp[5]!.e.discId, 'set:us1']]),
+      names: new Map([['set:us1', { label: 'Kiln Road US', region: 'CA' }]]),
+    }));
+    expect(moved.map((x) => x.key)).toEqual(['set:us1', 'set:jp1']);
+    expect(ids(moved[0]!.discs)).toEqual([...ids(us), jp[5]!.e.discId]);
+    expect(moved[0]!.label).toBe('Kiln Road US');
+    expect(moved[0]!.region).toBe('CA');
+    expect(moved[1]!.discs).toHaveLength(5);
+
+    const toNew = sort([...us, ...jp], owner({ moves: new Map([[us[1]!.e.discId, 'owner-made']]) }));
+    expect(toNew.map((x) => x.key)).toEqual(['set:us1', 'owner-made', 'set:jp1']);
+
+    const merged = sort([...us, ...jp], owner({ merged: new Map([['set:jp1', 'set:us1']]) }));
+    expect(merged).toHaveLength(1);
+    expect(merged[0]!.key).toBe('set:us1');
+    expect(merged[0]!.discs).toHaveLength(8);
+
+    const unknownTarget = sort([...us, ...jp], owner({ merged: new Map([['set:jp1', 'gone']]) }));
+    expect(unknownTarget).toHaveLength(2);
+  });
+
+  it('a move wins over a tag', () => {
+    const tag = { key: 'a1b2c3' };
+    const discs = [d('m/A/Disc 1', { fp: 'a', disc: 1, tag }), d('m/A/Disc 2', { fp: 'b', disc: 2, tag })];
+    const out = sort(discs, owner({ moves: new Map([['m/A/Disc 2', 'other']]) }));
+    expect(out.map((x) => [x.key, ids(x.discs)])).toEqual([['a1b2c3', ['m/A/Disc 1']], ['other', ['m/A/Disc 2']]]);
+  });
+
+  it('the key survives a folder move', () => {
+    const before = sort(jpVolumes('m/Paper Kite Vol.1-6'));
+    const after = sort(jpVolumes('n/Archive/Paper Kite BOX').map((x) => ({ ...x, e: { ...x.e, discId: `new:${x.e.discId}` } })));
+    expect(after.map((x) => x.key)).toEqual(before.map((x) => x.key));
+  });
+
+  it('moving the lowest disc out keeps the edition key', () => {
+    const jp = jpVolumes('m/Paper Kite Vol.1-6');
+    const out = sort(jp, owner({ moves: new Map([[jp[0]!.e.discId, 'elsewhere']]) }));
+    expect(out.map((x) => x.key)).toEqual(['elsewhere', 'set:jp1']);
+    expect(out[1]!.discs).toHaveLength(5);
+  });
+
+  it('labels are built from the facts', () => {
+    const fr = [1, 2].map((n) => d(`m/Kiln Road FR/Disc ${n}`, { fp: `fr${n}`, disc: n, audio: ['fra', 'jpn'], subtitles: ['fra', 'eng'] }));
+    expect(sort(fr)[0]!.label).toBe('2 discs · French, Japanese · English subs');
+    expect(sort([d('m/Kiln Road', { fp: 'x' })])[0]!.label).toBe('1 disc');
+  });
+});

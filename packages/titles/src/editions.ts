@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * Sorting one season's placed discs into editions: the releases a season's discs come from. Original code.
+ */
+import type { EditionTag } from '@seikou/nas/nas-api';
+import type { DiscEvidence } from './disc-evidence';
+import { languagesOf, publisherOf, regionOf, setOf } from './edition-facts';
+import type { OwnerSnapshot } from './owner-store';
+
+/**
+ * One placed disc of a season as the edition sort sees it: its evidence, its disc number, the edition tag its owner
+ * choice carries, and the episode numbers it holds (null when unknown, empty when it holds none).
+ * @internal
+ */
+export interface EditionDisc {
+  readonly e: DiscEvidence;
+  readonly disc: number | null;
+  readonly tag: EditionTag | null;
+  readonly episodes: readonly number[] | null;
+}
+
+/**
+ * One edition of a season: its stable key, its discs (copies included, by disc number), the details read from them and
+ * the name it shows under. `firstSeen` is the earliest `firstSeen` of its discs.
+ * @internal
+ */
+export interface Edition {
+  readonly key: string;
+  readonly discs: readonly EditionDisc[];
+  readonly region: string | null;
+  readonly publisher: string | null;
+  readonly catalogueNumbers: readonly string[];
+  readonly languages: { audio: readonly string[]; subtitles: readonly string[] };
+  readonly label: string;
+  readonly firstSeen: number;
+}
+
+/** Country names for the built label; any other region shows as its code. */
+const REGION_NAMES: Readonly<Record<string, string>> = {
+  JP: 'Japan', US: 'US', GB: 'UK', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand', FR: 'France', DE: 'Germany',
+  IT: 'Italy', ES: 'Spain', KR: 'Korea', TW: 'Taiwan', HK: 'Hong Kong', CN: 'China',
+};
+/** Language names for the built label (ISO 639-2, both forms); any other code shows as itself. */
+const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  jpn: 'Japanese', eng: 'English', fra: 'French', fre: 'French', deu: 'German', ger: 'German', spa: 'Spanish',
+  ita: 'Italian', kor: 'Korean', zho: 'Chinese', chi: 'Chinese', por: 'Portuguese', rus: 'Russian',
+};
+/** Codes that name no language. */
+const NO_LANGUAGE = new Set(['und', 'zxx', 'mis', 'mul']);
+
+/** The identity of a disc: its fingerprint, or its id when it has none. Copies share it. */
+const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
+
+/** A run of discs that is placed as a whole. */
+interface Unit {
+  readonly discs: EditionDisc[];
+  readonly firstSeen: number;
+  /** A tag's key; null for a set, which may join an edition already there. */
+  readonly tagKey: string | null;
+}
+
+/** An edition being built: its key, its discs, and per disc identity the number and episodes it holds. */
+interface Building {
+  readonly key: string;
+  readonly discs: EditionDisc[];
+  readonly held: Map<string, EditionDisc>;
+}
+
+/**
+ * Whether two different discs can't sit in one edition: they hold the same disc number (unless either is known to
+ * hold no episodes, as a bonus disc filed with a volume's number), or they cover an episode both.
+ */
+function collides(a: EditionDisc, b: EditionDisc): boolean {
+  const empty = (x: EditionDisc): boolean => x.episodes !== null && x.episodes.length === 0;
+  if (a.disc !== null && a.disc === b.disc && !empty(a) && !empty(b)) return true;
+  if (a.episodes === null || b.episodes === null) return false;
+  const theirs = new Set(b.episodes);
+  return a.episodes.some((n) => theirs.has(n));
+}
+
+/** Whether `discs` can join a group holding `held`: no collision with a disc of another identity. */
+function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[]): boolean {
+  for (const x of discs) {
+    if (held.has(same(x))) continue;
+    for (const [id, y] of held) if (id !== same(x) && collides(x, y)) return false;
+  }
+  return true;
+}
+
+const hold = (held: Map<string, EditionDisc>, discs: readonly EditionDisc[]): void => {
+  for (const x of discs) if (!held.has(same(x))) held.set(same(x), x);
+};
+
+/** The letters of a folder name, lowercased: the name a run of volumes or discs shares (`paper kite vol`). */
+function stem(name: string): string {
+  return name.normalize('NFKC').replace(/\.iso$/i, '').toLowerCase().replace(/[^\p{L}]+/gu, ' ').trim();
+}
+
+/**
+ * The runs of discs inside one set folder: discs whose folders below it share a stem stay together, and a run that
+ * collides with the runs before it (two releases side by side under one show folder) is split off.
+ */
+function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionDisc) => number): EditionDisc[][] {
+  const depth = set === '' ? 0 : set.split('/').length;
+  const byStem = new Map<string, EditionDisc[]>();
+  for (const x of discs) {
+    const s = stem(x.e.segments[depth] ?? '');
+    byStem.set(s, [...(byStem.get(s) ?? []), x]);
+  }
+  const runs = [...byStem.entries()]
+    .map(([s, xs]) => ({ s, xs, first: Math.min(...xs.map(seen)) }))
+    .sort((a, b) => a.first - b.first || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
+  const parts: { discs: EditionDisc[]; held: Map<string, EditionDisc> }[] = [];
+  for (const run of runs) {
+    const part = parts.find((p) => fits(p.held, run.xs));
+    if (part) {
+      part.discs.push(...run.xs);
+      hold(part.held, run.xs);
+    } else {
+      const held = new Map<string, EditionDisc>();
+      hold(held, run.xs);
+      parts.push({ discs: [...run.xs], held });
+    }
+  }
+  return parts.map((p) => p.discs);
+}
+
+/** Disc number order (no number last), then identity, so the order never depends on a folder. */
+const byNumber = (a: EditionDisc, b: EditionDisc): number =>
+  (a.disc ?? Infinity) - (b.disc ?? Infinity) || (same(a) < same(b) ? -1 : same(a) > same(b) ? 1 : 0);
+
+/** The key a set founding an edition gives it: `set:` and the identity of its lowest-numbered disc. */
+const setKey = (discs: readonly EditionDisc[]): string => {
+  const low = [...discs].sort(byNumber)[0]!;
+  return `set:${low.e.fingerprint ?? low.e.discId}`;
+};
+
+const nameOf = (code: string): string => LANGUAGE_NAMES[code] ?? code;
+
+/** The label built from an edition's details: region, disc count, audio languages and other subtitle languages. */
+function builtLabel(region: string | null, count: number, languages: { audio: readonly string[]; subtitles: readonly string[] }): string {
+  const parts: string[] = [];
+  if (region !== null) parts.push(REGION_NAMES[region] ?? region);
+  parts.push(count === 1 ? '1 disc' : `${count} discs`);
+  const audio = languages.audio.filter((l) => !NO_LANGUAGE.has(l));
+  if (audio.length > 0) parts.push(audio.map(nameOf).join(', '));
+  const subs = languages.subtitles.filter((l) => !NO_LANGUAGE.has(l) && !audio.includes(l));
+  if (subs.length > 0) parts.push(`${subs.map(nameOf).join(', ')} subs`);
+  return parts.join(' · ');
+}
+
+/**
+ * Splits one season's placed discs into editions, in `firstSeen` order:
+ * 1. a disc the owner moved goes to that edition key;
+ * 2. discs whose choices carry a tag are one edition per tag key;
+ * 3. the other discs group by their release folder (`setOf`), split where two releases sit side by side;
+ * 4. those groups, taken in `firstSeen` order, join the first edition where no disc number collides with a different
+ *    disc and no episode is covered twice, else start an edition keyed `set:` and the fingerprint (else the disc id) of
+ *    the group's lowest-numbered disc;
+ * 5. the owner's merges apply last.
+ *
+ * Copies (the same fingerprint) share an edition and count once. A moved disc still counts where it would have been
+ * for the sort itself and the key, so moving a disc out never renames the edition it left.
+ * @internal
+ */
+export function sortEditions(
+  discs: readonly EditionDisc[],
+  owner: OwnerSnapshot['editions'],
+  firstSeen: (e: DiscEvidence) => number,
+): Edition[] {
+  const seen = (x: EditionDisc): number => firstSeen(x.e);
+  const units: Unit[] = [];
+  const tagged = new Map<string, EditionDisc[]>();
+  const sets = new Map<string, EditionDisc[]>();
+  for (const x of discs) {
+    if (x.tag !== null) tagged.set(x.tag.key, [...(tagged.get(x.tag.key) ?? []), x]);
+    else {
+      const s = setOf(x.e);
+      sets.set(s, [...(sets.get(s) ?? []), x]);
+    }
+  }
+  for (const [key, xs] of tagged) units.push({ discs: xs, firstSeen: Math.min(...xs.map(seen)), tagKey: key });
+  for (const [set, xs] of sets) {
+    for (const part of splitSet(set, xs, seen)) units.push({ discs: part, firstSeen: Math.min(...part.map(seen)), tagKey: null });
+  }
+  units.sort((a, b) => a.firstSeen - b.firstSeen || (a.tagKey === null ? 1 : 0) - (b.tagKey === null ? 1 : 0) || setKey(a.discs).localeCompare(setKey(b.discs)));
+
+  // the sort, with every disc where it would be without the owner's moves
+  const editions: Building[] = [];
+  const placed = new Map<string, Building>();
+  const add = (ed: Building, xs: readonly EditionDisc[]): void => {
+    ed.discs.push(...xs);
+    hold(ed.held, xs);
+    for (const x of xs) if (!placed.has(same(x))) placed.set(same(x), ed);
+  };
+  const found = (key: string): Building => {
+    let ed = editions.find((b) => b.key === key);
+    if (!ed) {
+      ed = { key, discs: [], held: new Map() };
+      editions.push(ed);
+    }
+    return ed;
+  };
+  for (const unit of units) {
+    if (unit.tagKey !== null) {
+      add(found(unit.tagKey), unit.discs);
+      continue;
+    }
+    // copies of a disc already placed follow it
+    const rest: EditionDisc[] = [];
+    for (const x of unit.discs) {
+      const there = placed.get(same(x));
+      if (there) add(there, [x]);
+      else rest.push(x);
+    }
+    if (rest.length === 0) continue;
+    const join = editions.find((ed) => fits(ed.held, rest));
+    add(join ?? found(setKey(unit.discs)), rest);
+  }
+
+  // the owner's moves
+  const members = new Map<string, EditionDisc[]>(editions.map((ed) => [ed.key, [...ed.discs]]));
+  for (const x of discs) {
+    const to = owner.moves.get(x.e.discId);
+    if (to === undefined) continue;
+    for (const [key, xs] of members) if (xs.includes(x)) members.set(key, xs.filter((y) => y !== x));
+    members.set(to, [...(members.get(to) ?? []), x]);
+  }
+
+  // the owner's merges, followed to the last edition on the chain that holds discs
+  const holds = (key: string): boolean => (members.get(key)?.length ?? 0) > 0;
+  const target = (key: string): string => {
+    let at = key;
+    let last = key;
+    const visited = new Set([key]);
+    for (let next = owner.merged.get(at); next !== undefined && !visited.has(next); next = owner.merged.get(at)) {
+      visited.add(next);
+      at = next;
+      if (holds(at)) last = at;
+    }
+    return last;
+  };
+  const merged = new Map<string, EditionDisc[]>();
+  for (const [key, xs] of members) {
+    if (xs.length === 0) continue;
+    const into = target(key);
+    merged.set(into, [...(merged.get(into) ?? []), ...xs]);
+  }
+
+  const out: Edition[] = [];
+  for (const [key, xs] of merged) {
+    const sorted = [...xs].sort((a, b) => byNumber(a, b) || (a.e.path < b.e.path ? -1 : a.e.path > b.e.path ? 1 : 0));
+    const evidence = sorted.map((x) => x.e);
+    const name = owner.names.get(key);
+    const tags = sorted.flatMap((x) => (x.tag?.key === key ? [x.tag] : []));
+    const region = name?.region ?? tags.find((t) => t.region !== undefined)?.region ?? regionOf(evidence);
+    const catalogueNumbers = [...new Set(evidence.flatMap((e) => e.catalogueNumbers))];
+    const languages = languagesOf(evidence);
+    const label = name?.label ?? tags.find((t) => t.label !== undefined)?.label ?? builtLabel(region, new Set(sorted.map(same)).size, languages);
+    out.push({
+      key, discs: sorted, region, publisher: publisherOf(catalogueNumbers), catalogueNumbers, languages, label,
+      firstSeen: Math.min(...sorted.map(seen)),
+    });
+  }
+  return out.sort((a, b) => a.firstSeen - b.firstSeen || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
