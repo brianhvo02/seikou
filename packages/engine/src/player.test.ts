@@ -449,14 +449,14 @@ describe('Player', () => {
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
   }, 30_000);
 
-  it("plays a DVD title whose only audio is LPCM, without sound until it can be decoded, and doesn't crash", async () => {
+  it('plays a DVD title whose only audio is LPCM, with sound on the audio clock', async () => {
     const h = await harness(undefined, { noOpen: true });
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
     await h.player.handle({ type: 'playPlaylist', playlistId: 'T02' });
     await untilPlaying(h);
     await h.play(500);
-    expect(h.events.some((e) => e.type === 'error')).toBe(false);
-    expect(lastTelemetry(h)?.clockMode).toBe('wall');
+    expect(h.events.filter((e) => e.type === 'error' || (e.type === 'unsupported' && e.kind === 'audio'))).toEqual([]);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
   });
 
   it('re-enables audio on the next seek once a stalled output is running again', async () => {
