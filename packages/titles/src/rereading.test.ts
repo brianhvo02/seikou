@@ -251,11 +251,13 @@ describe('re-reading discs', () => {
       [i < 2 ? [Y1, `${Y2}#season`, i + 1, null] : [Y1, `${Y3}#season`, i + 1, 'Box spans both parts']]));
   });
 
-  it('a later series joined or split is never shifted', () => {
+  it('a later series split is never shifted; joined, it is read in the joined numbering with the same guards', () => {
     const part1 = harborVols([episodes(7), episodes(6)]);
-    // joined to the show: its title numbers it already
+    // joined to the show: read as its title numbers it (Season 2 · Part 1/2), so a Part 2 filing holding Part 1's 13
+    // episodes is suggested for Part 1, as an unjoined shifted series' is, never moved
     const joined = build({ entries: harbor(), evidence: part1.discs, owner: part1.owner, tmdb: harborIndex, joins: [joinKey(H1, Y1)] });
-    expect(joined.rereadings).toEqual([]);
+    expect(joined.rereadings).toEqual(part1.discs.map((d) => (
+      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: { seriesId: Y1, place: 1 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: null })));
     // a spin-off after Y3, split off into its own title, which TMDB files as Season 2 of its parent
     const SPIN = 'anilist:705';
     const spun = [
@@ -265,6 +267,101 @@ describe('re-reading discs', () => {
     const index: TmdbSeasonIndex = { get: (x) => (x === SPIN ? { tv: 60, season: 2 } : harborIndex.get(x)) };
     const split = build({ entries: spun, evidence: part1.discs, owner: part1.owner, tmdb: index, splits: [linkKey(Y3, SPIN)] });
     expect(split.rereadings).toEqual([]);
+  });
+
+  it('a join\'s later end reads rule 2 in the joined title\'s numbering, and its own season takes the discs', () => {
+    // Harbor Light joined across its film: Season 1, Season 2 · Part 1/2, Season 3. The two "2nd Season" volumes,
+    // filed as Y's Season 2 before parts, are shown at Season 2 · Part 2; never suggested for Y3
+    const joins = [joinKey(H1, Y1)];
+    const unsure = harborVols([UNSURE, UNSURE]);
+    const a = build({ entries: harbor(), evidence: [ev('media5/Harbor/S1', episodes(6)), ...unsure.discs], matches: [filed('media5/Harbor/S1', H1, 1, 1)], owner: unsure.owner, tmdb: harborIndex, joins });
+    expect(a.detail(H1)!.seasons.map((s) => [s.id, s.seasonNumber, s.part])).toEqual([[`${H1}#season`, 1, null], [`${Y2}#season`, 2, 2]]);
+    expect(a.rereadings).toEqual([]);
+    // volumes whose counts fit Part 2, or Season 3's 12 as well: nothing either
+    const part2 = harborVols([episodes(6), episodes(6)]);
+    expect(build({ entries: harbor(), evidence: part2.discs, owner: part2.owner, tmdb: harborIndex, joins }).rereadings).toEqual([]);
+  });
+
+  it('a plain number that only a reading by place would find moves nothing', () => {
+    // Ash Hollow, its Season 2 in two cours (places 2 and 3), a film, then Ash Hollow Season 3 (B), joined. While the
+    // title holds the plain Season 4 it is labelled by place, so B shows as Season 4 beside the plain row; in parts B
+    // is Season 3, and the plain Season 4 may be a season AniList keeps out of the chain: nothing is read
+    const S1 = 'anilist:960';
+    const S2 = 'anilist:961';
+    const S3 = 'anilist:962';
+    const FILM = 'anilist:963';
+    const S4 = 'anilist:964';
+    const ash = [
+      entry(S1, { english: 'Ash Hollow' }, { year: 2010, episodes: 12, runtimeMin: 24, relations: [rel('SEQUEL', S2)] }),
+      entry(S2, { english: 'Ash Hollow Season 2' }, { year: 2012, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', S1), rel('SEQUEL', S3)] }),
+      entry(S3, { english: 'Ash Hollow Season 2 Part 2' }, { year: 2013, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', S2), { type: 'SEQUEL', id: FILM, format: 'MOVIE', startDate: 20160101 }] }),
+      entry(FILM, { english: 'Ash Hollow: The Movie' }, { kind: 'movie', format: 'MOVIE', year: 2016, relations: [rel('PREQUEL', S3), { type: 'SEQUEL', id: S4, format: 'TV', startDate: 20180101 }] }),
+      entry(S4, { english: 'Ash Hollow Season 3' }, { year: 2018, episodes: 12, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: FILM, format: 'MOVIE', startDate: 20160101 }] }),
+    ];
+    const index: TmdbSeasonIndex = { get: (x) => ({ [S1]: { tv: 70, season: 1 }, [S2]: { tv: 70, season: 2 }, [S3]: { tv: 70, season: 2 }, [S4]: { tv: 70, season: 3 } } as Record<string, { tv: number; season: number }>)[x] ?? null };
+    const early = [1, 2, 3].map((n) => ev(`media5/Ash/S${n}`, episodes(12)));
+    const late = [2, 3, 4, 5, 6].map((n) => ev(`media5/Ash/S4 Vol.${n}`, episodes(2)));
+    const build4 = (keep: readonly string[]) => build({
+      entries: ash, evidence: [...early, ...late], matches: early.map((d, i) => filed(d.path, [S1, S2, S3][i]!, i + 1, 1)),
+      owner: owner(Object.fromEntries(late.map((d, i) => [d.discId, title(S4, 4, i + 2)])), keep), tmdb: index, joins: [joinKey(S3, S4)],
+    });
+    // kept as filed: the plain row, the title labelled by place
+    expect(build4(late.map((d) => d.discId)).detail(S1)!.seasons.map((s) => [s.id, s.number, s.seasonNumber, s.part, s.discs.length])).toEqual([
+      [`${S1}#season`, 1, 1, null, 1], [`${S2}#season`, 2, 2, null, 1], [`${S3}#season`, 3, 3, null, 1], [`${S4}#s4`, 4, 4, null, 5],
+    ]);
+    expect(build4([]).rereadings).toEqual([]);
+    // the owner's real Season 4, an ONA outside the chain: 10 episodes never move onto B's 12
+    const ona = [1, 2].map((n) => ev(`media5/Ash/S4 ONA Vol.${n}`, episodes(5)));
+    const onaCat = build({
+      entries: ash, evidence: ona, owner: owner(Object.fromEntries(ona.map((d, i) => [d.discId, title(S4, 4, i + 1)]))), tmdb: index, joins: [joinKey(S3, S4)],
+    });
+    expect(onaCat.rereadings).toEqual([]);
+    expect(onaCat.detail(S1)!.seasons.map((s) => s.id)).toEqual([`${S4}#s4`]);
+  });
+
+  it('a plain season whose number is split into parts, with no unique split, is suggested', () => {
+    // Fern Hill Seasons 1-3, a special, then Fern Hill Season 4 in two cours (B1 13 episodes, B2 12), joined. Volumes
+    // 2-6 of the first cour (Vol.1 missing, a bonus disc beside Vol.3) were filed as the plain Season 4 of B
+    const [F1, F2, F3, SP, B1, B2] = ['anilist:970', 'anilist:971', 'anilist:972', 'anilist:973', 'anilist:974', 'anilist:975'];
+    const fern = [
+      entry(F1, { english: 'Fern Hill' }, { year: 2010, episodes: 12, runtimeMin: 24, relations: [rel('SEQUEL', F2)] }),
+      entry(F2, { english: 'Fern Hill Season 2' }, { year: 2012, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', F1), rel('SEQUEL', F3)] }),
+      entry(F3, { english: 'Fern Hill Season 3' }, { year: 2014, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', F2), { type: 'SEQUEL', id: SP, format: 'SPECIAL', startDate: 20160101 }] }),
+      entry(SP, { english: 'Fern Hill Special' }, { kind: 'movie', format: 'SPECIAL', year: 2016, relations: [rel('PREQUEL', F3), { type: 'SEQUEL', id: B1, format: 'TV', startDate: 20180101 }] }),
+      entry(B1, { english: 'Fern Hill Season 4' }, { year: 2018, episodes: 13, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: SP, format: 'SPECIAL', startDate: 20160101 }, rel('SEQUEL', B2)] }),
+      entry(B2, { english: 'Fern Hill Season 4 Part 2' }, { year: 2019, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', B1)] }),
+    ];
+    const index: TmdbSeasonIndex = {
+      get: (x) => ({ [F1]: { tv: 80, season: 1 }, [F2]: { tv: 80, season: 2 }, [F3]: { tv: 80, season: 3 }, [B1]: { tv: 80, season: 4 }, [B2]: { tv: 80, season: 4 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
+    };
+    const early = [1, 2, 3].map((n) => ev(`media5/Fern/S${n}`, episodes(12)));
+    const fernBuild = (perVol: Playlist[][]) => {
+      const vols = perVol.map((p, i) => ev(`media5/Fern/S4 Vol.${i + 2}`, p));
+      const bonus = ev('media5/Fern/S4 Vol.3 Bonus', UNSURE);
+      const choices = Object.fromEntries([...vols.map((d, i) => [d.discId, title(B1, 4, i + 2)]), [bonus.discId, title(B1, 4, 3)]]);
+      const cat = build({
+        entries: fern, evidence: [...early, ...vols, bonus], matches: early.map((d, i) => filed(d.path, [F1, F2, F3][i]!, i + 1, 1)),
+        owner: owner(choices), tmdb: index, joins: [joinKey(F3, B1)],
+      });
+      return { cat, discs: [...vols, bonus] };
+    };
+    const item = (discId: string, target: { seriesId: string; place: number } | null, suggestedSeason: number | null) =>
+      ({ discId, filed: { seriesId: B1, place: 4 }, target, reason: 'plain-season', reasonText: 'Filed as Season 4 of Fern Hill Season 4', automatic: false, suggestedSeason });
+    // 11 episodes: Part 1 (13) or Part 2 (12) could hold them, so only the season is suggested, nothing moves
+    const known = fernBuild([episodes(2), episodes(2), episodes(2), episodes(2), episodes(3)]);
+    expect(known.cat.rereadings).toEqual(known.discs.map((d) => item(d.discId, null, 4)));
+    expect(known.cat.detail(F1)!.seasons.map((s) => [s.id, s.seasonNumber, s.discs.length])).toEqual([
+      [`${F1}#season`, 1, 1], [`${F2}#season`, 2, 1], [`${F3}#season`, 3, 1], [`${B1}#s4`, 4, 5],
+    ]);
+    // 13 episodes, more than Part 2's 12: only Part 1 could hold them, so Part 1 is suggested
+    const first = fernBuild([episodes(2), episodes(2), episodes(3), episodes(3), episodes(3)]);
+    expect(first.cat.rereadings).toEqual(first.discs.map((d) => item(d.discId, { seriesId: B1, place: 1 }, null)));
+    // a whole Part 2 box (12) fits within Part 1's 13 too, but Part 2 holds it as well: only the season
+    const second = fernBuild([episodes(2), episodes(2), episodes(2), episodes(3), episodes(3)]);
+    expect(second.cat.rereadings).toEqual(second.discs.map((d) => item(d.discId, null, 4)));
+    // a volume with unknown episodes: no part to name, Season 4 suggested, still listed from the plain row
+    const unsure = fernBuild([episodes(2), UNSURE, episodes(2), episodes(2), episodes(3)]);
+    expect(unsure.cat.rereadings).toEqual(unsure.discs.map((d) => item(d.discId, null, 4)));
   });
 
   it('box spans parts', () => {

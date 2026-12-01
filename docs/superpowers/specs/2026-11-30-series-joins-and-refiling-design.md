@@ -237,8 +237,12 @@ series, the join still applies to the part of B that holds B's root.
      (`listedJoin` false: names unrelated or unknown, TMDB lists different shows, or the dates are reversed). It is
      shifted when it has no join link at all or the link is undecided (names related, nothing known against it).
      Rule 1 and the collision suggestion read joined titles unshifted: the owner's plain numbers were filed before
-     any shift existed. Rule 2 reads place p against these
-     labels, so Season p is the show's Season p. In a shifted series place p can be a later part of the very season
+     any shift existed. Where season n has parts and no one split of the discs fits them, rule 1 suggests Part 1 when
+     the counts are known and only Part 1 could hold them (no more than its episodes, more than any other part's),
+     else the season with no target; a disc in a plain row is always listed. A number no season has in parts is not
+     read at all (it may be a season outside the chain, such as an ONA). Rule 2 reads
+     place p against these labels, so Season p is the show's Season p; for a join's later end, against the joined
+     title's numbering, with the same guards. In a shifted series place p can be a later part of the very season
      p names, and rule 2 then weighs that season's other parts. A reading in a shifted series is only ever a
      suggestion, and only with known counts. When place p's own season also takes the discs (they fit place p, or
      rule 3 splits them across its parts), it isn't listed and rule 3 runs as before. A choice at the first part of

@@ -656,11 +656,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    * Whether a raw series' own numbering shifts to the show's, as its title's does: not split, and not the later end
    * of a join (whose seasons its joined title numbers on from the earlier end's).
    */
-  const rawShift = (raw: Series): boolean => {
-    if (!shiftable(raw, input.splitLinks, separate)) return false;
-    const part = partsOf(raw)[0]!;
-    const join = joined.get(part.id);
-    return !join || join.parts.find((x) => x.part.id === part.id)?.key === null;
+  const rawShift = (raw: Series): boolean => shiftable(raw, input.splitLinks, separate) && !laterEnd(raw);
+  /** Whether an unsplit raw series is the later end of a join: its title numbers it on from the earlier end's. */
+  const laterEnd = (raw: Series): boolean => {
+    const parts = partsOf(raw);
+    if (parts.length !== 1) return false;
+    const join = joined.get(parts[0]!.id);
+    return join !== undefined && join.parts.find((x) => x.part.id === parts[0]!.id)?.key !== null;
   };
   const readCache = new Map<string, readonly ReadSeason[]>();
   const titleSeries = new Map<string, Series>();
@@ -692,7 +694,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     },
     seriesSeasons: (seriesId, plain) => {
       const raw = seriesOf.get(seriesId);
-      return raw ? readSeasons(`raw:${raw.id}`, raw, plain, rawShift(raw)) : [];
+      if (!raw) return [];
+      // a join's later end is read in the numbering its joined title shows, as a shifted series is in the show's
+      if (laterEnd(raw)) return rereadModel.titleSeasons(showing(partsOf(raw)[0]!).title, plain, true).filter((s) => s.seriesId === raw.id);
+      return readSeasons(`raw:${raw.id}`, raw, plain, rawShift(raw));
     },
     plainTitle: (seriesId) => {
       const raw = seriesOf.get(seriesId);

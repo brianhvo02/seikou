@@ -95,8 +95,9 @@ export interface RereadModel {
    */
   titleSeasons(title: string, plain: boolean, shifted: boolean): readonly ReadSeason[];
   /**
-   * A raw series' seasons in its own numbering, before any join: counted from the show's season its first one is
-   * (`seasonLabels`' shift) when the series is neither split nor a join's later end, as its title counts them.
+   * A raw series' seasons in its own numbering: counted from the show's season its first one is (`seasonLabels`'
+   * shift) when the series is neither split nor a join's later end, as its title counts them; for a join's later end,
+   * as its joined title numbers them (the frame the title shows).
    */
   seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
   /** The title a raw series' plain seasons are shown in, and whether it is joined; null for an unknown series. */
@@ -212,6 +213,18 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
       const slots = slotsOf(plain);
       const split = partsFor(slots, parts, parts[0]!.runtimeMin);
       if (split) slots.forEach((s, i) => s.forEach((d) => add(d, split[i]!, 'plain-season', true)));
+      else {
+        // no one split: discs that only Part 1 could hold (more episodes than any other part, no more than Part 1's: a
+        // box missing a volume) suggest Part 1, else the season, as the title shows it; a plain row is never "already
+        // in" that season, so it is always listed
+        const c = counts(slots, parts[0]!.runtimeMin);
+        const first = parts[0]!;
+        const total = c === null ? null : sum(c);
+        const fitsFirst = total !== null && first.episodes !== null && total <= first.episodes &&
+          parts.slice(1).every((x) => x.episodes !== null && total > x.episodes);
+        const meant = model.titleSeasons(home.title, false, true).find((x) => samePlace(x, first))?.label.season ?? n;
+        for (const d of plain) add(d, fitsFirst ? first : null, 'plain-season', false, meant);
+      }
     }
   }
 
