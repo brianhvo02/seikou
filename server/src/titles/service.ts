@@ -491,7 +491,9 @@ export class TitleService {
     const names = this.filedEntries();
     for (const m of raw.members) if (!names.has(m.id)) names.set(m.id, m);
     const part = partHolding(displayTitles(raw, this.split, names), entryId);
-    return this.built.aliasOf(part.id) ?? part.id;
+    // only the member the display title is (its first), and not a title joined into another: any other keeps its own name
+    if (part.series.members[0]!.id !== entryId || this.built.aliasOf(part.id) !== null) return null;
+    return part.id;
   }
 
   /**
