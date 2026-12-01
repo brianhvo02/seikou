@@ -112,7 +112,7 @@ const detail = (id: string): TitleDetail => ({
   seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [], editions: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
-  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null,
+  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => k, seasonEdition: () => null,
 });
 
 let root: string;
@@ -781,7 +781,7 @@ describe('split series', () => {
   const SPLIT = 'anilist:900001~split';
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
-    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null,
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => k, seasonEdition: () => null,
     detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON, seriesId })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);

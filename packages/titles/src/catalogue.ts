@@ -55,10 +55,11 @@ export interface Catalogue {
   /** The key of the edition a disc filed in a season belongs to; null for a disc in no season (music, extras of a whole title, Unsorted, Hidden). */
   editionOf(discId: string): string | null;
   /**
-   * The key an edition goes by (the one `editionOf` and every season's editions give) for any of its keys: an edition
-   * tag that joined an edition names it too. Any other key is given back as it is.
+   * The key an edition of a title's season goes by (the one `editionOf` and the season's editions give) for any of its
+   * keys in that season: an edition tag that joined an edition there names it too, though the same tag may be an
+   * edition of its own in another season. Any other key, or an unknown title or season, is given back as it is.
    */
-  editionKey(key: string): string;
+  editionKey(titleId: string, seasonId: string, key: string): string;
   /**
    * A season's discs, extras and episodes as it shows them with edition `key` shown, whichever edition is shown: so a
    * place or an attachment on another edition's disc finds its episode. Null for an unknown title or season, or a
@@ -695,9 +696,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   type Filed = (typeof filedDiscs)[number];
   const editionOfDisc = new Map<string, string>();
   const editionByKey = new Map<string, Edition>();
-  /** An edition tag key that joined an edition, to the key the edition goes by. */
+  /**
+   * An edition tag key that joined an edition, to the key the edition goes by, keyed by the title and season the sort
+   * ran in (`<title id>\n<season id>\n<key>`): one tag can join an edition in one season and found its own in another.
+   */
   const editionAlias = new Map<string, string>();
-  const editionKey = (key: string): string => editionAlias.get(key) ?? key;
+  /** The title and season (`<title id>\n<season id>`) each disc's edition was sorted in. */
+  const sortedIn = new Map<string, string>();
   if (input.editions !== false) {
     const groups = new Map<string, { title: TitleBuild; season: SeasonBuild | null; discs: Filed[] }>();
     for (const f of filedDiscs) {
@@ -716,15 +721,19 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const bonus = bonusDiscIds(plain);
       const known = knownEpisodes(discs.filter((f) => !f.extras && !bonus.has(f.e.discId)), info, s?.discDbSeason ?? null);
       let sorted: EditionDisc[] = plain.map((x) => (x.episodes === null ? { ...x, episodes: known.get(x.e.discId) ?? null } : x));
-      // a film's releases are decided by its own rule, given as tags that never join another edition
+      // a film's releases are decided by its own rule, given as tags that never join another edition; a disc's own tag
+      // names a release too, since a second release of a film is always its own edition
       const fixed = new Set<string>();
       if (isFilm(b)) {
         sorted = filmSets(sorted, input.firstSeen, bonus, entries.get(b.id)?.runtimeMin ?? b.row?.runtimeMin ?? null);
-        sorted.forEach((x, i) => { if (plain[i]!.tag === null) fixed.add(x.tag!.key); });
+        for (const x of sorted) fixed.add(x.tag!.key);
       }
       for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId), fixed)) {
-        for (const x of ed.discs) editionOfDisc.set(x.e.discId, ed.key);
-        for (const alias of ed.keys.slice(1)) editionAlias.set(alias, ed.key);
+        for (const x of ed.discs) {
+          editionOfDisc.set(x.e.discId, ed.key);
+          sortedIn.set(x.e.discId, `${b.id}\n${s?.id ?? '#discs'}`);
+        }
+        for (const alias of ed.keys.slice(1)) editionAlias.set(`${b.id}\n${s?.id ?? '#discs'}\n${alias}`, ed.key);
         const seen = editionByKey.get(ed.key);
         if (!seen || ed.firstSeen < seen.firstSeen) editionByKey.set(ed.key, ed);
       }
@@ -959,6 +968,19 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   const of = (list: readonly Placed[], key: string): Placed[] => list.filter((p) => p.edition === key);
   /**
+   * The key the edition named by `key` (any of its keys) goes by in season `s`: an edition tag that joined an edition
+   * of the season, where its discs were sorted, names that edition. Any other key is given back as it is.
+   */
+  const keyIn = (s: SeasonBuild, key: string): string => {
+    for (const p of [...s.discs, ...s.extras]) {
+      if (p.edition === undefined) continue;
+      if (p.edition === key) return key;
+      const where = sortedIn.get(p.e.discId);
+      if (where !== undefined && editionAlias.get(`${where}\n${key}`) === p.edition) return p.edition;
+    }
+    return key;
+  };
+  /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
    * season holds it, else the preferred edition) and every edition summed up, the preferred one first and the others
    * in the order they formed; else all of them and no editions.
@@ -969,11 +991,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     if (keys.length < 2) return { discs: s.discs, extras: s.extras, editions: [], slotCount: slots(s.discs).length + slots(s.extras).length };
     const byTime = keys.map((k) => editionByKey.get(k)!).sort(byFirstSeen);
     const ownerPick = owner.editions.preferred.get(b.id);
-    const preferred = preferredEdition(sourceOf(b), byTime, ownerPick !== undefined ? editionKey(ownerPick) : null);
+    const preferred = preferredEdition(sourceOf(b), byTime, ownerPick !== undefined ? keyIn(s, ownerPick) : null);
     // the switch's order: the preferred edition, then the others as they formed (never the shown one first)
     const eds = [...byTime.filter((ed) => ed.key === preferred), ...byTime.filter((ed) => ed.key !== preferred)];
     const asked = input.editionPick?.(b.id) ?? null;
-    const pick = asked !== null ? editionKey(asked) : null;
+    const pick = asked !== null ? keyIn(s, asked) : null;
     const shown = pick !== null && keys.includes(pick) ? pick : preferred;
     let slotCount = 0;
     const editions = eds.map((ed): EditionSummary => {
@@ -1144,16 +1166,26 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const aliases = new Map<string, string>();
   for (const join of new Set(joined.values())) for (const p of join.parts.slice(1)) aliases.set(p.part.id, join.id);
   const editionParts = new Map<string, SeasonEdition>();
+  /** A title's season build by the title's id or an id joined into it. */
+  const seasonBuild = (titleId: string, seasonId: string): { b: TitleBuild; s: SeasonBuild } | null => {
+    const b = builds.get(builds.has(titleId) ? titleId : aliases.get(titleId) ?? titleId);
+    const s = b?.seasons.get(seasonId);
+    return b && s ? { b, s } : null;
+  };
+  const editionKey = (titleId: string, seasonId: string, key: string): string => {
+    const found = seasonBuild(titleId, seasonId);
+    return found ? keyIn(found.s, key) : key;
+  };
   /**
    * One edition's discs, extras and episodes in a season, as the season would show them with it shown. Kept only for
    * an edition the season holds, so keys a client sends never grow the memo.
    */
   const seasonEdition = (titleId: string, seasonId: string, asked: string): SeasonEdition | null => {
-    const key = editionKey(asked);
-    const id = builds.has(titleId) ? titleId : aliases.get(titleId) ?? titleId;
-    const b = builds.get(id);
-    const s = b?.seasons.get(seasonId);
-    if (!b || !s) return null;
+    const found = seasonBuild(titleId, seasonId);
+    if (!found) return null;
+    const { b, s } = found;
+    const id = b.id;
+    const key = keyIn(s, asked);
     const memo = `${id}\n${seasonId}\n${key}`;
     const known = editionParts.get(memo);
     if (known) return known;

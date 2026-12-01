@@ -133,8 +133,8 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     // whichever id the client sent, so a split or an undone split never moves it
     const cat = titles?.service.catalogue();
     const found = cat ? seasonInSeries(cat, f.titleId, f.seasonId) : null;
-    // the edition the app shows (by any of its keys), where the season holds it; else the one the NAS shows
-    const edition = cat && f.edition !== undefined ? cat.editionKey(f.edition) : null;
+    // the edition the app shows (by any of its keys in this season), where the season holds it; else the one the NAS shows
+    const edition = cat && found && f.edition !== undefined ? cat.editionKey(found.titleId, found.season.id, f.edition) : null;
     const picked = found && cat && edition !== null && found.season.editions.some((ed) => ed.key === edition)
       ? cat.seasonEdition(found.titleId, found.season.id, edition) : null;
     const ep = (picked ? picked.episodes : found?.season.episodes)?.find((e) => e.number === f.episode);

@@ -1448,9 +1448,11 @@ export class TitleService {
     const shared = this.built.detail(titleId);
     if (!shared || !this.input) return shared;
     const id = shared.title.id;
-    // a pick by any key of an edition (an edition tag that joined it) names it
-    const pick = Object.hasOwn(picks, id) ? this.built.editionKey(picks[id]!) : null;
-    if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === pick && !e.shown))) return shared;
+    // a pick by any key of an edition (an edition tag that joined it) names it, read in each season on its own: one
+    // tag can join an edition in one season and be an edition of its own in another
+    const pick = Object.hasOwn(picks, id) ? picks[id]! : null;
+    const built = this.built;
+    if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === built.editionKey(id, s.id, pick) && !e.shown))) return shared;
     const cacheKey = `${id}\n${pick}`;
     if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
     const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);

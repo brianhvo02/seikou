@@ -13,7 +13,7 @@ import { downloadRootNames, evidenceKey, fixtureSources, loadDiscDbOrNone, relea
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
-import type { AnilistPlace, AnilistSeasons } from '@seikou/nas/nas-api';
+import type { AnilistPlace, AnilistSeasons, TitleDetail } from '@seikou/nas/nas-api';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { buildEncodeCatalogue } from '@seikou/titles/encode-catalogue';
 import { anilistSeries } from '@seikou/titles/catalogue';
@@ -1929,10 +1929,32 @@ describe('TitleService editions', () => {
     SET_B.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: i === 1 ? 'kite-b2' : 'kite-b' } }));
     const s = service({ evidence: () => [...SET_A, ...SET_B], anilist: fake({}, [KITE]), owner });
     await s.runNow();
-    expect(s.catalogue().editionKey('kite-b2')).toBe('kite-b');
+    expect(s.catalogue().editionKey('anilist:990', s.catalogue().detail('anilist:990')!.seasons[0]!.id, 'kite-b2')).toBe('kite-b');
     const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b2' })!;
     expect(picked.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['kite-a', 2, false], ['kite-b', 3, true]]);
     expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
+    s.close();
+  });
+
+  it('titleDetail reads a pick in each season: an edition of its own in one, an alias in another', async () => {
+    const kite1 = entry('anilist:990', { english: 'Paper Kite' }, { year: 2020, episodes: 12, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:991', format: 'TV', startDate: 20220101 }] });
+    const kite2 = entry('anilist:991', { english: 'Paper Kite 2' }, { year: 2022, episodes: 12, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:990', format: 'TV', startDate: 20200101 }] });
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    // season 1: the grab tag-t is the second set's Vol.2 and joins its edition
+    SET_B.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: i === 1 ? 'tag-t' : 'kite-b' } }));
+    // season 2: tag-t clashes with the set there and is an edition of its own
+    const s2c = [1, 2].map((n) => disc(`media1/Anime/PaperKite2C/Disc${n}`, 6, `FC${n}`));
+    const s2t = [1, 2].map((n) => disc(`media2/Anime/PaperKite2T/Disc${n}`, 6, `FT${n}`));
+    const place = (discs: readonly DiscEvidence[], key: string): void =>
+      discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 2, disc: i + 1, edition: { key } }));
+    place(s2c, 'kite-c');
+    place(s2t, 'tag-t');
+    const s = service({ evidence: () => [...SET_A, ...SET_B, ...s2c, ...s2t], anilist: fake({}, [kite1, kite2]), owner });
+    await s.runNow();
+    const shown = (d: TitleDetail): [string, boolean][][] => d.seasons.map((x) => x.editions.map((e) => [e.key, e.shown]));
+    expect(shown(s.catalogue().detail('anilist:990')!)).toEqual([[['kite-a', true], ['kite-b', false]], [['kite-c', true], ['tag-t', false]]]);
+    expect(shown(s.titleDetail('anilist:990', { 'anilist:990': 'tag-t' })!)).toEqual([[['kite-a', false], ['kite-b', true]], [['kite-c', false], ['tag-t', true]]]);
     s.close();
   });
 

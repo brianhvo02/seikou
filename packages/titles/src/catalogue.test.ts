@@ -1434,9 +1434,9 @@ describe('editions', () => {
     const season = cat.detail('anilist:990')!.seasons[0]!;
     expect(shownOf(season)).toEqual([['g1', 6, true, true], [usKey, 2, false, false]]);
     expect(jp.map((d) => cat.editionOf(d.discId))).toEqual(jp.map(() => 'g1'));
-    expect(cat.editionKey('g4')).toBe('g1');
-    expect(cat.editionKey(usKey)).toBe(usKey);
-    expect(cat.editionKey('set:nowhere')).toBe('set:nowhere');
+    expect(cat.editionKey('anilist:990', season.id, 'g4')).toBe('g1');
+    expect(cat.editionKey('anilist:990', season.id, usKey)).toBe(usKey);
+    expect(cat.editionKey('anilist:990', season.id, 'set:nowhere')).toBe('set:nowhere');
     expect(cat.seasonEdition('anilist:990', season.id, 'g4')).toBe(cat.seasonEdition('anilist:990', season.id, 'g1'));
     // a viewer's pick and the owner's preferred pick by an alias
     expect(shownOf(kite({ owner: o, matches: [], editionPick: () => 'g5' }).detail('anilist:990')!.seasons[0]!)).toEqual([['g1', 6, true, true], [usKey, 2, false, false]]);
@@ -1589,6 +1589,80 @@ describe('editions', () => {
     const d2 = ev('media4/Lantern Night [Disc 2]/BD', { fingerprint: 'FD2' });
     const two = build({ entries: [film], evidence: [d1, d2], matches: [filed(d1.path, 'tmdb-movie:77', null, 1), filed(d2.path, 'tmdb-movie:77', null, 2)] });
     expect(two.detail('tmdb-movie:77')!.seasons[0]!.editions).toEqual([]);
+  });
+
+  it('a tag that is an alias in one season and its own edition in another names each where it is', () => {
+    // Kiln Road, two seasons: in season 1 the grab T fits the US set and joins it; in season 2 it clashes with the US
+    // set and founds its own edition
+    const show = entry('tmdb-tv:991', { english: 'Kiln Road' }, { seasons: [{ number: 1, episodes: 12, runtimeMin: 24 }, { number: 2, episodes: 12, runtimeMin: 24 }] });
+    const eng = { audio: ['eng'], subtitles: ['eng'] };
+    const jpn = { audio: ['jpn'], subtitles: ['jpn'] };
+    const a = [1, 2].map((n) => ev(`media1/Kiln Road US S1/Disc ${n}`, { playlists: eps(6), languages: eng }));
+    const c = [1, 2].map((n) => ev(`media2/Kiln Road JP S1/Vol.${n}`, { playlists: eps(6), languages: jpn }));
+    const t1 = ev('media1/Kiln Road US S1/Bonus', { languages: jpn });
+    const b = [1, 2].map((n) => ev(`media1/Kiln Road US S2/Disc ${n}`, { playlists: eps(6), languages: eng }));
+    const t2 = [1, 2].map((n) => ev(`media3/Kiln Road Grab S2/Disc ${n}`, { playlists: eps(6), languages: jpn }));
+    const choice = (season: number, disc: number | null, tag?: string): OwnerChoice =>
+      ({ kind: 'title', titleId: 'tmdb-tv:991', season, disc, ...(tag !== undefined ? { edition: { key: tag } } : {}) } as OwnerChoice);
+    const o = owner({
+      ...Object.fromEntries(a.map((d, i) => [d.discId, choice(1, i + 1)])),
+      ...Object.fromEntries(c.map((d, i) => [d.discId, choice(1, i + 1)])),
+      [t1.discId]: choice(1, null, 'T'),
+      ...Object.fromEntries(b.map((d, i) => [d.discId, choice(2, i + 1)])),
+      ...Object.fromEntries(t2.map((d, i) => [d.discId, choice(2, i + 1, 'T')])),
+    });
+    const aKey = `set:${a[0]!.discId}`;
+    const bKey = `set:${b[0]!.discId}`;
+    const cKey = `set:${c[0]!.discId}`;
+    // the owner prefers the Japanese set, which only season 1 holds
+    const preferC: OwnerSnapshot = { ...o, editions: { ...o.editions, preferred: new Map([['tmdb-tv:991', cKey]]) } };
+    const kiln = (extra: Partial<Parameters<typeof build>[0]> = {}) => build({
+      entries: [show], evidence: [...a, ...c, t1, ...b, ...t2], matches: [], owner: preferC,
+      firstSeen: Object.fromEntries([...[...a, ...b].map((d) => [d.discId, 1]), ...c.map((d) => [d.discId, 2]), ...[t1, ...t2].map((d) => [d.discId, 3])]), ...extra,
+    });
+    const cat = kiln();
+    expect(cat.editionOf(t1.discId)).toBe(aKey);
+    expect(t2.map((d) => cat.editionOf(d.discId))).toEqual(['T', 'T']);
+    const [s1, s2] = cat.detail('tmdb-tv:991')!.seasons;
+    expect(cat.editionKey('tmdb-tv:991', s1!.id, 'T')).toBe(aKey);
+    expect(cat.editionKey('tmdb-tv:991', s2!.id, 'T')).toBe('T');
+    expect(cat.editionKey('tmdb-tv:991', s2!.id, 'set:nowhere')).toBe('set:nowhere');
+    expect(shownOf(s2!)).toEqual([[bKey, 2, true, true], ['T', 2, false, false]]);
+    // season 2's part of T is its own discs
+    const part = cat.seasonEdition('tmdb-tv:991', s2!.id, 'T')!;
+    expect(part.discs.flatMap((d) => d.copies.map((x) => x.discId))).toEqual(t2.map((d) => d.discId));
+    expect(part.episodes!.map((e) => e.discId)).toEqual([...Array<string>(6).fill(t2[0]!.discId), ...Array<string>(6).fill(t2[1]!.discId)]);
+    // in season 1, T is the US set's
+    expect(cat.seasonEdition('tmdb-tv:991', s1!.id, 'T')).toBe(cat.seasonEdition('tmdb-tv:991', s1!.id, aKey));
+    // a viewer's pick of T shows T in season 2 and, where T is an alias, the US set in season 1
+    const [p1, p2] = kiln({ editionPick: () => 'T' }).detail('tmdb-tv:991')!.seasons;
+    expect(shownOf(p2!)).toEqual([[bKey, 2, true, false], ['T', 2, false, true]]);
+    expect(shownOf(p1!)).toEqual([[cKey, 2, true, false], [aKey, 3, false, true]]);
+    // the owner's preferred pick by T, too
+    const preferT: OwnerSnapshot = { ...o, editions: { ...o.editions, preferred: new Map([['tmdb-tv:991', 'T']]) } };
+    const [q1, q2] = kiln({ owner: preferT }).detail('tmdb-tv:991')!.seasons;
+    expect(shownOf(q2!)).toEqual([['T', 2, true, true], [bKey, 2, false, false]]);
+    expect(shownOf(q1!)).toEqual([[aKey, 3, true, true], [cKey, 2, false, false]]);
+  });
+
+  it('a tagged second release of a film is its own edition', () => {
+    const film = entry('tmdb-movie:77', { english: 'Lantern Night' });
+    const first = ev('media4/Lantern Night (2012)/BD', { fingerprint: 'FT1', playlists: [pl('00001', 110, ['00001'])] });
+    const deluxe = ev('media4/Lantern Night Deluxe/BD', { fingerprint: 'FT2', playlists: [pl('00001', 112, ['00001'])] });
+    const bonus = ev('media4/Lantern Night Deluxe/Bonus', { fingerprint: 'FT3', playlists: [pl('00001', 20, ['00001'])] });
+    const grab = (key: string) => ({ kind: 'title', titleId: 'tmdb-movie:77', season: null, disc: null, edition: { key, label: 'Lantern Night Deluxe' } } as OwnerChoice);
+    const one = build({
+      entries: [film], evidence: [first, deluxe], matches: [filed(first.path, 'tmdb-movie:77', null, null)],
+      owner: owner({ [deluxe.discId]: grab('hashA') }), firstSeen: { [first.discId]: 1, [deluxe.discId]: 2 },
+    });
+    expect([first, deluxe].map((d) => one.editionOf(d.discId))).toEqual(['set:FT1', 'hashA']);
+    expect(one.detail('tmdb-movie:77')!.seasons[0]!.editions.map((e) => [e.key, e.discCount])).toEqual([['set:FT1', 1], ['hashA', 1]]);
+    // two discs with the same tag stay one edition
+    const two = build({
+      entries: [film], evidence: [first, deluxe, bonus], matches: [filed(first.path, 'tmdb-movie:77', null, null)],
+      owner: owner({ [deluxe.discId]: grab('hashA'), [bonus.discId]: grab('hashA') }), firstSeen: { [first.discId]: 1, [deluxe.discId]: 2, [bonus.discId]: 3 },
+    });
+    expect([first, deluxe, bonus].map((d) => two.editionOf(d.discId))).toEqual(['set:FT1', 'hashA', 'hashA']);
   });
 });
 
