@@ -221,7 +221,7 @@ export class DvdVm {
     }
   }
 
-  /** Groups 0 and 1: register in byte 3 against an immediate in bytes 4-5 (flag bit 55) or a register in byte 5. */
+  /** Group 0 and the links of group 1: register in byte 3 against an immediate in bytes 4-5 (flag bit 55) or a register in byte 5. */
   private condOne(c: Bits): boolean {
     const op = c.get(54, 3);
     if (op === 0) return true;
@@ -327,7 +327,11 @@ export class DvdVm {
     }
   }
 
-  /** RSM: back to the title a CallSS left, with its SPRM 4 to 8; nothing when there is none. */
+  /**
+   * RSM: back to the title a CallSS left, with its SPRM 4 to 8; nothing when there is none. The button the RSM
+   * command names is not used, since the title's own SPRM 8 comes back with it, and the resume information is kept,
+   * so a later RSM goes back to the same place until another CallSS replaces it.
+   */
   private resumeLink(): Step {
     const r = this.rsm;
     if (!r) return CONTINUE;
@@ -341,7 +345,10 @@ export class DvdVm {
   private jump(c: Bits): Step {
     const cmd = c.get(51, 4);
     if (![1, 2, 3, 5, 6, 8].includes(cmd)) return fail(`unknown jump command ${cmd}`);
-    if (!this.condOne(c)) return CONTINUE;
+    // A jump's own operands fill bytes 2-5, so its compare is register against register in bytes 6 and 7, with no
+    // immediate form.
+    const op = c.get(54, 3);
+    if (op !== 0 && !this.compare(op, this.regs.operand(c.byte(6)), this.regs.operand(c.byte(7)))) return CONTINUE;
     switch (cmd) {
       case 1:
         return { kind: 'exit' };
@@ -410,6 +417,8 @@ export class DvdVm {
     if (setCmd > 6 || setCmd === 5) return fail(`unknown system set command ${setCmd}`);
     if (!isLinkCommand(linkCmd)) return fail(`unknown link command ${linkCmd}`);
     const op = c.get(54, 3);
+    // A compare and a link both use bytes 6-7, so one command can't hold both.
+    if (op !== 0 && linkCmd !== 0) return fail('a compare and a link in one system set');
     // Registers only, in bytes 6 and 7.
     if (op !== 0 && !this.compare(op, this.regs.operand(c.byte(6)), this.regs.operand(c.byte(7)))) return CONTINUE;
     const imm = c.get(60, 1) === 1;
@@ -423,20 +432,22 @@ export class DvdVm {
         break;
       }
       case 2:
-        // SetNVTMR: the timer in seconds and the PGC to link to when it runs out.
-        this.regs.setSprm(9, imm ? c.u16(2) : this.regs.gprm(c.byte(3) & 0x0f));
-        this.regs.setSprm(10, c.get(14, 15));
+        // SetNVTMR: the timer in seconds (bytes 2-3, or the register in byte 3) and, in bytes 4-5, the PGC to link to
+        // when it runs out.
+        this.regs.setSprm(9, imm ? c.u16(2) : this.regs.operand(c.byte(3)));
+        this.regs.setSprm(10, c.u16(4) & 0x7fff);
         this.timerFraction = 0;
         break;
       case 3: {
-        // SetGPRMMD: a value, the register (bits 19-16) and its mode (bit 23 set is counter).
-        const value = imm ? c.u16(2) : this.regs.gprm(c.byte(3) & 0x0f);
+        // SetGPRMMD: a value (bytes 2-3, or the register in byte 3), the register (bits 19-16) and its mode (bit 23
+        // set is counter).
+        const value = imm ? c.u16(2) : this.regs.operand(c.byte(3));
         this.regs.setGprmMode(c.get(19, 4), value, c.get(23, 1) === 1);
         break;
       }
       case 4:
-        // SetAMXMD: the karaoke audio mixing mode.
-        this.regs.setSprm(11, imm ? c.u16(2) : this.regs.gprm(c.byte(3) & 0x0f));
+        // SetAMXMD: the karaoke audio mixing mode, from bytes 4-5 or the GPRM in bits 19-16.
+        this.regs.setSprm(11, imm ? c.u16(4) : this.regs.gprm(c.get(19, 4)));
         break;
       case 6:
         // SetHL_BTNN: the highlighted button, as button number times 1024.
@@ -456,6 +467,8 @@ export class DvdVm {
     if (setOp > 11) return fail(`unknown set operation ${setOp}`);
     if (!isLinkCommand(linkCmd)) return fail(`unknown link command ${linkCmd}`);
     const op = c.get(54, 3);
+    // A compare and a link both use bytes 6-7, so one command can't hold both.
+    if (op !== 0 && linkCmd !== 0) return fail('a compare and a link in one set');
     if (op !== 0) {
       // Register in byte 2 against an immediate in bytes 6-7 (bit 55) or a register in byte 7.
       const b = c.get(55, 1) ? c.u16(6) : this.regs.operand(c.byte(7));
@@ -475,22 +488,32 @@ export class DvdVm {
     if (setOp > 11) return fail(`unknown set operation ${setOp}`);
     const sub = c.get(4, 5);
     if (![0, 1, 2, 3, 5, 6, 7, 9, 10, 11, 12, 13, 16].includes(sub)) return fail(`unknown link sub-instruction ${sub}`);
+    // The set's GPRM is in bits 51-48 in all three types; the compare's second operand is an immediate in bytes 4-5
+    // (bit 55) or a register in byte 5. The layouts follow the public VM instruction table (mpucoder's DVD info pages).
     const reg = c.get(51, 4);
-    // The set's source: an immediate in bytes 2-3 (bit 60) or a register in byte 3.
-    const doSet = (): Step | null => this.set(setOp, reg, c.get(60, 1) === 1, c.u16(2), c.byte(3));
-    // The compare: the set's register against an immediate in bytes 4-5 (bit 55) or a register in byte 5.
-    const holds = (): boolean => {
+    const setImmediate = c.get(60, 1) === 1;
+    const cmpImmediate = c.get(55, 1) === 1;
+    const second = (): number => (cmpImmediate ? c.u16(4) : this.regs.operand(c.byte(5)));
+    const compare = (first: number): boolean => {
       const op = c.get(54, 3);
-      if (op === 0) return true;
-      const b = c.get(55, 1) ? c.u16(4) : this.regs.operand(c.byte(5));
-      return this.compare(op, this.regs.gprm(reg), b);
+      return op === 0 || this.compare(op, first, second());
     };
     if (type === 4) {
+      // The set's source an immediate in bytes 2-3 or a register in byte 3; the compare is the set's register after
+      // the set.
+      const doSet = (): Step | null => this.set(setOp, reg, setImmediate, c.u16(2), c.byte(3));
+      const holds = (): boolean => compare(this.regs.gprm(reg));
       // Set, then link when the result compares.
       const s = doSet();
       if (s) return s;
       return holds() ? this.linkSubInstruction(c) : CONTINUE;
     }
+    // Types 5 and 6 compare a register of their own with the second operand. With a register source the source is in
+    // byte 2 and the compare's register in byte 3; with an immediate source (bytes 2-3) the compare's register moves
+    // to byte 4, which leaves no room for an immediate compare.
+    if (setImmediate && cmpImmediate) return fail('an immediate set and an immediate compare in one command');
+    const doSet = (): Step | null => this.set(setOp, reg, setImmediate, c.u16(2), c.byte(2));
+    const holds = (): boolean => compare(this.regs.operand(c.byte(setImmediate ? 4 : 3)));
     if (type === 5) {
       // Compare, then set and link.
       if (!holds()) return CONTINUE;
@@ -524,6 +547,8 @@ export class DvdVm {
         r = b;
         break;
       }
+      // The public descriptions leave overflow open: results are clamped to 0..0xFFFF, and a division or remainder by
+      // zero gives 0xFFFF.
       case 3:
         r = Math.min(a + b, 0xffff);
         break;

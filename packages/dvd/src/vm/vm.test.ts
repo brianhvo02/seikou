@@ -9,6 +9,9 @@ import { PsReader, type PsUnit } from '../ps/ps-reader';
 import { DvdVm, type DvdLocation } from './vm';
 import { languageCode } from './registers';
 
+/** An 8-byte command from hex text such as `30 26 00 02 00 c0 00 02`. */
+const hexCmd = (text: string): Uint8Array => cmd(...text.split(' ').map((b) => parseInt(b, 16)));
+
 /** An 8-byte command from its bytes. */
 const cmd = (...b: number[]): Uint8Array => {
   if (b.length !== 8) throw new Error('a command is 8 bytes');
@@ -279,6 +282,45 @@ describe('jumps and calls', () => {
     expect(v.resume).toBeNull();
   });
 
+  it('compares a jump’s registers in bytes 6 and 7', () => {
+    // dvdauthor's `if (g0 <op> g2) jump vmgm menu 2;`, compiled: the jump's own operands fill bytes 2-5.
+    const jump = { kind: 'jump', target: { kind: 'vmgPgc', pgc: 2 } };
+    const cases: Array<[string, number, number, boolean]> = [
+      ['30 26 00 02 00 c0 00 02', 3, 3, true],
+      ['30 26 00 02 00 c0 00 02', 4, 3, false],
+      ['30 36 00 02 00 c0 00 02', 3, 3, false],
+      ['30 36 00 02 00 c0 00 02', 4, 3, true],
+      ['30 46 00 02 00 c0 00 02', 3, 3, true],
+      ['30 46 00 02 00 c0 00 02', 4, 3, true],
+      ['30 46 00 02 00 c0 00 02', 2, 3, false],
+      ['30 56 00 02 00 c0 00 02', 4, 3, true],
+      ['30 56 00 02 00 c0 00 02', 3, 3, false],
+      ['30 66 00 02 00 c0 00 02', 4, 3, false],
+      ['30 66 00 02 00 c0 00 02', 3, 3, true],
+      ['30 76 00 02 00 c0 00 02', 3, 3, false],
+      ['30 76 00 02 00 c0 00 02', 4, 3, false],
+      ['30 76 00 02 00 c0 00 02', 2, 3, true],
+    ];
+    for (const [bytes, g0, g2, taken] of cases) {
+      const v = vm();
+      v.setGprm(0, g0);
+      v.setGprm(2, g2);
+      expect(v.run([hexCmd(bytes)], 0), `${bytes} with g0=${g0}, g2=${g2}`).toEqual(taken ? jump : { kind: 'next' });
+    }
+  });
+
+  it('compares a call’s registers in bytes 6 and 7, keeping the resume information only when it calls', () => {
+    // if (g1 == g3) call vmgm pgc 1, resume cell 1.
+    const call = hexCmd('30 28 00 01 01 c0 01 03');
+    const v = vm();
+    v.setGprm(1, 5);
+    expect(v.run([call], 0)).toEqual({ kind: 'next' });
+    expect(v.resume).toBeNull();
+    v.setGprm(3, 5);
+    expect(v.run([call], 0)).toEqual({ kind: 'jump', target: { kind: 'call', to: { kind: 'vmgPgc', pgc: 1 }, resumeCell: 1 } });
+    expect(v.resume?.resumeCell).toBe(1);
+  });
+
   it('refuses a menu id that names no menu', () => {
     expect(vm().run([cmd(0x30, 0x06, 0, 0, 0, 0x41, 0, 0)], 0).kind).toBe('error');
   });
@@ -298,7 +340,7 @@ describe('SetSystem', () => {
 
   it('sets the navigation timer and links to its PGC when it runs out', () => {
     const v = vm();
-    v.run([cmd(0x52, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x09)], 0);
+    v.run([cmd(0x52, 0x00, 0x00, 0x05, 0x00, 0x09, 0x00, 0x00)], 0);
     expect([v.sprm(9), v.sprm(10)]).toEqual([5, 9]);
     expect(v.tick(3)).toBeNull();
     expect(v.sprm(9)).toBe(2);
@@ -307,9 +349,21 @@ describe('SetSystem', () => {
     expect(v.tick(1)).toBeNull();
   });
 
+  it('sets the navigation timer from a register, and carries a link in bytes 6-7', () => {
+    const v = vm();
+    v.setGprm(7, 30);
+    // SetNVTMR g7, PGC 4; LinkPGN 2.
+    expect(v.run([cmd(0x42, 0x06, 0x00, 0x07, 0x00, 0x04, 0x00, 0x02)], 0)).toEqual({ kind: 'link', target: { kind: 'program', program: 2 } });
+    expect([v.sprm(9), v.sprm(10)]).toEqual([30, 4]);
+  });
+
+  it('refuses a compare and a link in one system set', () => {
+    expect(vm().run([cmd(0x56, 0x26, 0x00, 0x00, 0x08, 0x00, 0x00, 0x01)], 0).kind).toBe('error');
+  });
+
   it('runs the navigation timer only in a title', () => {
     const v = vm();
-    v.run([cmd(0x52, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x09)], 0);
+    v.run([cmd(0x52, 0x00, 0x00, 0x05, 0x00, 0x09, 0x00, 0x00)], 0);
     v.setLocation({ domain: 'vmgm', vts: 0, title: 0, vtsTitle: 0, pgc: 1, program: 1, cell: 1 });
     expect(v.tick(10)).toBeNull();
     expect(v.sprm(9)).toBe(5);
@@ -317,8 +371,12 @@ describe('SetSystem', () => {
 
   it('sets the karaoke mixing mode and the highlighted button', () => {
     const v = vm();
-    v.run([cmd(0x54, 0x00, 0x00, 0x12, 0, 0, 0, 0)], 0);
+    // SetAMXMD: an immediate in bytes 4-5, or the GPRM in byte 5's low nibble.
+    v.run([cmd(0x54, 0x00, 0x00, 0x00, 0x00, 0x12, 0, 0)], 0);
     expect(v.sprm(11)).toBe(0x12);
+    v.setGprm(9, 0x21);
+    v.run([cmd(0x44, 0x00, 0x00, 0x00, 0x00, 0x09, 0, 0)], 0);
+    expect(v.sprm(11)).toBe(0x21);
     v.run([cmd(0x56, 0x00, 0x00, 0x00, 0x0c, 0x00, 0, 0)], 0);
     expect(v.sprm(8)).toBe(3 << 10);
     v.setGprm(6, 2 << 10);
@@ -390,17 +448,18 @@ describe('Set', () => {
     expect(v.run([setImm(2, 0, 3)], 0).kind).toBe('error');
   });
 
-  it('sets and links: the set and the link only when the compare holds', () => {
+  it('sets only when the compare holds, and sets then links without one', () => {
     const v = vm();
-    // if (g5 == n) { g0 = 7; LinkPGCN 3 }: Set type with I, mov, compare I with EQ and LinkPGCN; compare register in
-    // byte 2, its immediate in bytes 6-7 (which are also the link's operand: the PGC number is the compared value).
-    const c = (n: number) => cmd(0x71, 0xa4, 0x05, 0x00, 0x00, 0x07, 0x00, n);
+    // if (g5 == n) g0 = 7: compare register in byte 2, its immediate in bytes 6-7.
+    const c = (n: number) => cmd(0x71, 0xa0, 0x05, 0x00, 0x00, 0x07, 0x00, n);
     v.setGprm(5, 3);
-    expect(v.run([c(3)], 0)).toEqual({ kind: 'link', target: { kind: 'pgc', pgc: 3 } });
+    expect(v.run([c(3)], 0)).toEqual({ kind: 'next' });
     expect(v.gprm(0)).toBe(7);
     v.setGprm(0, 0);
     expect(v.run([c(4)], 0)).toEqual({ kind: 'next' });
     expect(v.gprm(0)).toBe(0);
+    // A compare and a link both need bytes 6-7: refused.
+    expect(v.run([cmd(0x71, 0xa4, 0x05, 0x00, 0x00, 0x07, 0x00, 0x03)], 0).kind).toBe('error');
     // No compare: set, then link.
     expect(v.run([cmd(0x71, 0x06, 0x00, 0x01, 0x00, 0x08, 0x00, 0x02)], 0)).toEqual({ kind: 'link', target: { kind: 'program', program: 2 } });
     expect(v.gprm(1)).toBe(8);
@@ -419,23 +478,35 @@ describe('Set', () => {
 
   it('compare, then set and link (type 5)', () => {
     const v = vm();
-    v.setGprm(2, 4);
-    // if (g2 == 4) { g2 = 9; LinkTopCell }.
-    const c = (n: number) => cmd(0xb1, 0xa2, 0x00, 0x09, 0x00, n, 0x00, 0x01);
-    expect(v.run([c(5)], 0)).toEqual({ kind: 'next' });
-    expect(v.gprm(2)).toBe(4);
-    expect(v.run([c(4)], 0)).toEqual({ kind: 'link', target: { kind: 'cell', cell: 3 } });
+    v.setGprm(4, 4);
+    // if (g4 == g3) { g2 = 9; LinkTopCell }: immediate source in bytes 2-3, compare registers in bytes 4 and 5.
+    const c = cmd(0xb1, 0x22, 0x00, 0x09, 0x04, 0x03, 0x00, 0x01);
+    v.setGprm(3, 5);
+    expect(v.run([c], 0)).toEqual({ kind: 'next' });
+    expect(v.gprm(2)).toBe(0);
+    v.setGprm(3, 4);
+    expect(v.run([c], 0)).toEqual({ kind: 'link', target: { kind: 'cell', cell: 3 } });
     expect(v.gprm(2)).toBe(9);
+    // if (g3 == n) { g2 += g5; LinkNextCell }: register source in byte 2, compare register in byte 3, immediate in 4-5.
+    v.setGprm(5, 1);
+    const d = (n: number) => cmd(0xa3, 0xa2, 0x05, 0x03, 0x00, n, 0x00, 0x02);
+    expect(v.run([d(9)], 0)).toEqual({ kind: 'next' });
+    expect(v.run([d(4)], 0)).toEqual({ kind: 'link', target: { kind: 'cell', cell: 4 } });
+    expect(v.gprm(2)).toBe(10);
+    // An immediate source with an immediate compare has no room: refused.
+    expect(v.run([cmd(0xb1, 0xa2, 0x00, 0x09, 0x00, 0x04, 0x00, 0x01)], 0).kind).toBe('error');
   });
 
   it('compare and set, then always link (type 6)', () => {
     const v = vm();
-    v.setGprm(2, 4);
-    // if (g2 == 5) g2 = 9; LinkTailPGC.
-    const c = (n: number) => cmd(0xd1, 0xa2, 0x00, 0x09, 0x00, n, 0x00, 0x0d);
-    expect(v.run([c(5)], 0)).toEqual({ kind: 'link', target: { kind: 'tail' } });
-    expect(v.gprm(2)).toBe(4);
-    expect(v.run([c(4)], 0)).toEqual({ kind: 'link', target: { kind: 'tail' } });
+    v.setGprm(4, 4);
+    // if (g4 == g3) g2 = 9; LinkTailPGC.
+    const c = cmd(0xd1, 0x22, 0x00, 0x09, 0x04, 0x03, 0x00, 0x0d);
+    v.setGprm(3, 5);
+    expect(v.run([c], 0)).toEqual({ kind: 'link', target: { kind: 'tail' } });
+    expect(v.gprm(2)).toBe(0);
+    v.setGprm(3, 4);
+    expect(v.run([c], 0)).toEqual({ kind: 'link', target: { kind: 'tail' } });
     expect(v.gprm(2)).toBe(9);
   });
 });
