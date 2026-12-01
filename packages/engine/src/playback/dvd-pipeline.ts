@@ -216,7 +216,8 @@ export class DvdPipeline implements SessionPipeline {
               if (!nav) continue;
               const atUs = at(nav.pci.vobuStartPtm).us;
               this.current = { path: vobFileOf(this.files, u.sector)?.path ?? this.current.path, recordingRate };
-              if (nav.dsi) this.sinks.nav?.(nav.pci, nav.dsi, atUs);
+              // the navigator needs the PCI (buttons, UOP masks) even when the pack's DSI doesn't parse
+              this.sinks.nav?.(nav.pci, nav.dsi, atUs);
               const surely = Math.min(atUs, itemEndUs);
               if (this.reached === null || surely > this.reached) this.reached = surely;
             }

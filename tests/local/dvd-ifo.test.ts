@@ -41,9 +41,13 @@ describe.skipIf(!existsSync(README))('local DVD IFO samples', () => {
       expect(Math.max(...dvd.vmg.titles.map((t) => t.chapterCount))).toBe(facts.max_chapters);
       expect(dvd.vmg.menuUnits.length > 0).toBe(facts.vmg_menu);
       expect(dvd.titleSets).toHaveLength(facts.nvts);
-      // Every title is a playlist with a chapter per PTT, the longest listed first.
+      expect(dvd.warnings ?? [], 'damaged title sets').toEqual([]);
+      // Every title is a playlist with a chapter per PTT, the longest listed first; the menus and first play are
+      // playlists too, under ids of their own, and the summaries list the titles only.
       const { playlists, summaries } = dvdPlaylists(dvd);
-      expect(playlists.size, 'playlists').toBe(facts.titles);
+      const titles = [...playlists.keys()].filter((id) => /^T\d{2,}$/.test(id));
+      expect(titles, 'title playlists').toHaveLength(facts.titles);
+      expect(summaries.map((s) => s.id).sort()).toEqual(titles.sort());
       expect(summaries.every((s) => s.playable && s.durationUs > 0)).toBe(true);
       dvd.vmg.titles.forEach((title, t) => {
         const id = `T${String(t + 1).padStart(2, '0')}`;
@@ -52,6 +56,7 @@ describe.skipIf(!existsSync(README))('local DVD IFO samples', () => {
       expect(summaries.map((s) => s.durationUs)).toEqual(summaries.map((s) => s.durationUs).sort((a, b) => b - a));
       dvd.titleSets.forEach((vts, i) => {
         const want = facts.vts[i]!;
+        if (!vts) throw new Error(`VTS ${i + 1} is missing`);
         const video = vts.attributes.video;
         expect(video.coding === 'mpeg2' ? 'MPEG-2' : 'MPEG-1', `VTS ${i + 1} coding`).toBe(want.coding);
         expect(video.system.toUpperCase(), `VTS ${i + 1} system`).toBe(want.system);

@@ -8,6 +8,7 @@ import { bcdTimeUs } from './time';
 import { parseVmg } from './vmg';
 import { parseVts } from './vts';
 import { openDvd } from '../open-dvd';
+import { dvdPlaylists } from '../model';
 
 const dir = resolve(__dirname, '../../../../fixtures/synthetic/disc-dvd/VIDEO_TS');
 const file = (name: string): Uint8Array => new Uint8Array(readFileSync(resolve(dir, name)));
@@ -170,6 +171,30 @@ describe('robustness', () => {
     await expect(openDvd(async () => new Uint8Array(10))).rejects.toThrow(DvdParseError);
   });
 
+  it('rejects with the read error itself when neither copy could be read (the source failed, not the disc)', async () => {
+    const failure = new Error('the NAS did not answer');
+    const opening = openDvd(async () => {
+      throw failure;
+    });
+    await expect(opening).rejects.toBe(failure);
+    const vtsUnread = openDvd(async (path) => {
+      if (path.startsWith('VIDEO_TS/VTS_02_0.')) throw failure;
+      return file(path.replace(/^VIDEO_TS\//, ''));
+    });
+    await expect(vtsUnread).rejects.toBe(failure);
+  });
+
+  it('leaves out a title set whose two copies are damaged, with a warning, and keeps the rest', async () => {
+    const dvd = await openDvd(async (path) => (path.startsWith('VIDEO_TS/VTS_02_0.') ? new Uint8Array(100) : file(path.replace(/^VIDEO_TS\//, ''))));
+    expect(dvd.titleSets).toHaveLength(2);
+    expect(dvd.titleSets[0]).toBeDefined();
+    expect(dvd.titleSets[1]).toBeUndefined();
+    expect(dvd.warnings).toEqual([expect.stringContaining('Title set 2 is damaged')]);
+    const { playlists, summaries } = dvdPlaylists(dvd);
+    expect(summaries.map((s) => s.id)).toEqual(['T01']);
+    expect(playlists.has('T02')).toBe(false);
+  });
+
   it('refuses a VMG that counts no title sets, or more than 99, and reads the .BUP instead', async () => {
     for (const count of [0, 100]) {
       const bad = file('VIDEO_TS.IFO').slice();
@@ -184,6 +209,19 @@ describe('robustness', () => {
       expect(dvd.titleSets).toHaveLength(2);
       expect(reads).toContain('VIDEO_TS/VIDEO_TS.BUP');
     }
+  });
+});
+
+describe('menu language units', () => {
+  it('gives a unit whose language code is not two letters the code xx, so its menu playlist ids are printable', () => {
+    const bytes = file('VIDEO_TS.IFO').slice();
+    const unitTable = new DataView(bytes.buffer).getUint32(0xc8) * 2048;
+    bytes[unitTable + 8] = 0;
+    bytes[unitTable + 9] = 0;
+    const vmg = parseVmg(bytes);
+    expect(vmg.menuUnits[0]!.language).toBe('xx');
+    const ids = [...dvdPlaylists({ vmg, titleSets: [] }).playlists.keys()].filter((id) => id.startsWith('M'));
+    expect(ids).toEqual(['Mxx-1']);
   });
 });
 

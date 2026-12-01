@@ -78,10 +78,10 @@ export interface PipelineSinks {
    */
   itemStarted?(index: number, startUs: number): void;
   /**
-   * A DVD's NAV pack: its PCI and the DSI of the same pack, with the VOBU's start time in playlist time. Only a DVD's
+   * A DVD's NAV pack: its PCI and the DSI of the same pack (null when it doesn't parse), with the VOBU's start time in playlist time. Only a DVD's
    * reads call it.
    */
-  nav?(pci: Pci, dsi: Dsi, atUs: number): void;
+  nav?(pci: Pci, dsi: Dsi | null, atUs: number): void;
   /** Backpressure: reading pauses while this returns true. */
   isFull(): boolean;
   /** Every play item has been read to its end. */

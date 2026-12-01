@@ -261,6 +261,24 @@ describe('openDisc on a DVD', () => {
     await expect(openDisc(disc(files))).rejects.toMatchObject({ code: 'not-bdmv', paths: ['VIDEO_TS/VIDEO_TS.IFO'] });
   });
 
+  it('opens the titles of the title sets that parse, with a warning for one whose IFO and BUP are both damaged', async () => {
+    const files = dvdFiles();
+    files['My Dvd/VIDEO_TS/VTS_02_0.IFO'] = new Uint8Array(100);
+    files['My Dvd/VIDEO_TS/VTS_02_0.BUP'] = new Uint8Array(100);
+    const model = await openDisc(disc(files));
+    expect(model.summaries.map((s) => s.id)).toEqual(['T01']);
+    expect(model.warnings).toEqual([expect.stringContaining('Title set 2 is damaged')]);
+  });
+
+  it('passes a read failure on, not as damaged IFO files', async () => {
+    const source = disc(dvdFiles());
+    const read = source.read.bind(source);
+    source.read = (path, ...rest) => (/VIDEO_TS\.(IFO|BUP)$/.test(path) ? Promise.reject(new Error('the NAS did not answer')) : read(path, ...rest));
+    const opening = openDisc(source);
+    await expect(opening).rejects.toThrow('the NAS did not answer');
+    await expect(opening).rejects.not.toMatchObject({ code: 'not-bdmv' });
+  });
+
   it('opens a disc holding VIDEO_TS but no BDMV/INDEX.BDMV as a DVD, even beside other BDMV files', async () => {
     const bdmvLeftovers = Object.fromEntries(Object.entries(baseFiles()).filter(([p]) => !p.endsWith('index.bdmv')).map(([p, b]) => [p.replace('Movie/', 'My Dvd/'), b]));
     const model = await openDisc(disc({ ...dvdFiles(), ...bdmvLeftovers }));

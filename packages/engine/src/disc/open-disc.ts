@@ -175,7 +175,7 @@ async function openDvdDisc(source: ByteSource): Promise<DiscModel> {
     throw err;
   }
   const { playlists, summaries } = dvdPlaylists(dvd);
-  return { format: 'dvd', dvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [] };
+  return { format: 'dvd', dvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [...(dvd.warnings ?? [])] };
 }
 
 /**

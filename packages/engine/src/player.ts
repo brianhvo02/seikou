@@ -3525,7 +3525,7 @@ export class Player {
       },
       ...(dvd
         ? {
-          nav: (pci: Pci, _dsi: Dsi, atUs: number) => {
+          nav: (pci: Pci, _dsi: Dsi | null, atUs: number) => {
             const nav = this.navigator;
             if (ref.current && ref.current === this.session && nav instanceof DvdNavigator) nav.pushNav(pci, atUs);
           },

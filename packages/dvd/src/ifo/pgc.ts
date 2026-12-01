@@ -148,7 +148,7 @@ export interface DvdMenuPgc {
 
 /** A menu language unit: the menu PGCs for one language. */
 export interface DvdMenuUnit {
-  /** The two-letter ISO 639 language code. */
+  /** The two-letter ISO 639 language code, lower case; `xx` when the disc's code isn't two letters. */
   readonly language: string;
   /** The language code extension. */
   readonly codeExtension: number;
@@ -307,8 +307,12 @@ export function parseTitlePgcit(ifo: IfoBytes, at: number): DvdTitlePgc[] {
   }));
 }
 
+/** The language of a menu unit whose code isn't two letters. @internal */
+export const UNKNOWN_MENU_LANGUAGE = 'xx';
+
 /**
- * Reads a menu PGCI unit table (VMGM_PGCI_UT or VTSM_PGCI_UT) at byte `at`: one unit per menu language.
+ * Reads a menu PGCI unit table (VMGM_PGCI_UT or VTSM_PGCI_UT) at byte `at`: one unit per menu language (`xx` for a code
+ * that isn't two letters).
  * @internal
  */
 export function parseMenuUnits(ifo: IfoBytes, at: number): DvdMenuUnit[] {
@@ -323,7 +327,8 @@ export function parseMenuUnits(ifo: IfoBytes, at: number): DvdMenuUnit[] {
     if (offset < 8 || offset > end) throw new DvdParseError(`${what}: language unit ${i + 1} at offset ${offset} lies outside the table`);
     const code = ifo.ascii(p, 2, what);
     return {
-      language: /^[a-zA-Z]{2}$/.test(code) ? code.toLowerCase() : code,
+      // a code of anything but two letters (NULs and spaces on real discs) is `xx`, so menu playlist ids stay printable
+      language: /^[a-zA-Z]{2}$/.test(code) ? code.toLowerCase() : UNKNOWN_MENU_LANGUAGE,
       codeExtension: ifo.u8(p + 2, what),
       menus: ifo.u8(p + 3, what),
       pgcs: pgcSearch(ifo, at + offset, 'menu language unit', (category, parentalMask, pgc) => {

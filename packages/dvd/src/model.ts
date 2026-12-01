@@ -351,7 +351,7 @@ export function dvdPlaylists(dvd: Dvd): { playlists: Map<string, Mpls>; summarie
   const fp = dvd.vmg.firstPlayPgc;
   const fpMpls = fp ? pgcMpls(fp, pgcCells(fp, 0), (c) => clipIdIn('M', 0, dvd.vmg.menuCellAddresses, fp, c), dvd.vmg.menuAttributes) : null;
   if (fpMpls) playlists.set(DVD_FIRST_PLAY_ID, fpMpls);
-  const domains = [{ vtsNumber: 0, domain: dvd.vmg as Vmg | Vts }, ...dvd.titleSets.map((domain, i) => ({ vtsNumber: i + 1, domain }))];
+  const domains = [{ vtsNumber: 0, domain: dvd.vmg as Vmg | Vts }, ...dvd.titleSets.flatMap((domain, i) => (domain ? [{ vtsNumber: i + 1, domain }] : []))];
   for (const { vtsNumber, domain } of domains) {
     for (const unit of domain.menuUnits) {
       unit.pgcs.forEach(({ pgc }, i) => {

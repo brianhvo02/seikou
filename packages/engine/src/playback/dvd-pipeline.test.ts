@@ -39,7 +39,7 @@ interface Recorded {
   video: PipelineUnit[];
   audio: PipelineAudioUnit[];
   pg: PipelineUnit[];
-  nav: Array<{ pci: Pci; dsi: Dsi; atUs: number }>;
+  nav: Array<{ pci: Pci; dsi: Dsi | null; atUs: number }>;
   items: Array<[number, number]>;
   ended: number;
   failed: unknown[];
@@ -102,7 +102,7 @@ describe('DvdPipeline on the synthetic DVD', () => {
     expect(rec.audio.at(-1)!.ptsUs).toBeGreaterThan(7_500_000);
     // a NAV pack per VOBU, its PCI and DSI from the same pack, in time order
     expect(rec.nav.length).toBeGreaterThan(10);
-    expect(rec.nav.every((n) => n.pci.navSector === n.dsi.navSector)).toBe(true);
+    expect(rec.nav.every((n) => n.pci.navSector === n.dsi?.navSector)).toBe(true);
     for (let i = 1; i < rec.nav.length; i++) expect(rec.nav[i]!.atUs).toBeGreaterThan(rec.nav[i - 1]!.atUs);
     expect(p.doneUs).toBe(new Timeline(playlists.get('T01')!.playItems).durationUs);
     expect(p.readUs).toBeGreaterThan(7_000_000);

@@ -166,7 +166,7 @@ export function dvdRegistersFromRecord(record: Readonly<Record<number, number>>)
  */
 export function dvdHasMenu(dvd: Dvd): boolean {
   const has = (units: readonly DvdMenuUnit[], type: string): boolean => units.some((u) => u.pgcs.some((p) => p.entry && p.menuType === type));
-  return has(dvd.vmg.menuUnits, 'title') || dvd.titleSets.some((vts) => has(vts.menuUnits, 'root'));
+  return has(dvd.vmg.menuUnits, 'title') || dvd.titleSets.some((vts) => vts !== undefined && has(vts.menuUnits, 'root'));
 }
 
 /**
