@@ -27,10 +27,14 @@ export interface NasDisc {
   readonly sizeBytes: number;
 }
 
-/** `nas-library.json`: the NAS (by API base) the listing came from, and the listing. */
+/**
+ * `nas-library.json`: the NAS (by API base) the listing came from, the listing, and the ids of the NAS's DVDs, which the
+ * encoder doesn't take, so they are left out of the listing (absent from a file written before DVDs).
+ */
 interface SavedListing {
   readonly base: string;
   readonly discs: NasDisc[];
+  readonly dvds?: readonly string[];
 }
 
 /** How many manifests a scan asks for at once. */
@@ -57,7 +61,8 @@ async function readSaved(path: string): Promise<SavedListing | null> {
   try {
     const v = JSON.parse(await readFile(path, 'utf8')) as Partial<SavedListing> | null;
     if (typeof v?.base !== 'string' || !Array.isArray(v.discs)) return null;
-    return { base: v.base, discs: v.discs.filter(validDisc) };
+    const dvds = Array.isArray(v.dvds) ? v.dvds.filter((id): id is string => typeof id === 'string') : [];
+    return { base: v.base, discs: v.discs.filter(validDisc), dvds };
   } catch {
     return null;
   }
@@ -133,13 +138,16 @@ export class NasLibrary {
   private async run(client: NasClient | null): Promise<void> {
     await this.load();
     if (client === null) return;
-    let entries: DiscEntry[];
+    let all: DiscEntry[];
     try {
-      entries = await listAll(client);
+      all = await listAll(client);
     } catch {
       if (this.app.nas.client === client) this.lastReachable = false;
       return;
     }
+    // the encoder encodes Blu-rays only: the NAS's DVDs are left out, their ids kept so its shows can leave them out too
+    const entries = all.filter((e) => e.format !== 'dvd');
+    const dvds = all.filter((e) => e.format === 'dvd').map((e) => e.id).sort();
     const cached = new Map((this.listing?.base === client.base ? this.listing.discs : []).map((d) => [d.discId, d]));
     const discs: (NasDisc | null)[] = new Array<NasDisc | null>(entries.length).fill(null);
     let next = 0;
@@ -176,6 +184,7 @@ export class NasLibrary {
     const listing: SavedListing = {
       base: client.base,
       discs: discs.filter((d): d is NasDisc => d !== null).sort((a, b) => a.relPath.localeCompare(b.relPath) || a.discId.localeCompare(b.discId)),
+      dvds,
     };
     this.listing = listing;
     this.lastReachable = true;
@@ -193,6 +202,13 @@ export class NasLibrary {
     const client = this.app.nas.client;
     if (client === null || this.listing === null || this.listing.base !== client.base) return [];
     return this.listing.discs;
+  }
+
+  /** The NAS ids of the DVDs the last listing of the paired NAS left out. */
+  dvdIds(): ReadonlySet<string> {
+    const client = this.app.nas.client;
+    if (client === null || this.listing === null || this.listing.base !== client.base) return new Set();
+    return new Set(this.listing.dvds ?? []);
   }
 
   /** The first disc of the listing with `key`, or null. */

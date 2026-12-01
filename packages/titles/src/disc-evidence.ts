@@ -16,4 +16,6 @@ export interface DiscEvidence {
    * unread, so cached evidence without it is read again.
    */
   readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] } | null;
+  /** `dvd` for a DVD-Video disc, whose `playlists` are its titles (`T01` on); absent for a Blu-ray. */
+  readonly format?: 'dvd';
 }

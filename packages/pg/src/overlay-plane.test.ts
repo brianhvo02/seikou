@@ -221,3 +221,52 @@ describe('OverlayPlane buffered', () => {
     expect(plane.hasContent).toBe(false);
   });
 });
+
+describe('BT.601 palettes (DVD subpictures)', () => {
+  // ITU-R BT.601 limited range: R = 1.164(Y-16) + 1.596(Cr-128), G = 1.164(Y-16) - 0.392(Cb-128) - 0.813(Cr-128),
+  // B = 1.164(Y-16) + 2.017(Cb-128)
+  const rgb = (px: number) => [px & 0xff, (px >>> 8) & 0xff, (px >>> 16) & 0xff, px >>> 24];
+
+  it('matches the BT.601 reference values', () => {
+    expect(rgb(ycrcbToRgba({ y: 235, cr: 128, cb: 128, t: 255 }, 'bt601'))).toEqual([255, 255, 255, 255]);
+    expect(rgb(ycrcbToRgba({ y: 16, cr: 128, cb: 128, t: 255 }, 'bt601'))).toEqual([0, 0, 0, 255]);
+    // 100% red, green and blue in BT.601 limited YCbCr
+    const red = rgb(ycrcbToRgba({ y: 81, cr: 240, cb: 90, t: 255 }, 'bt601'));
+    expect(red[0]).toBeGreaterThanOrEqual(253);
+    expect(red[1]).toBeLessThanOrEqual(1);
+    expect(red[2]).toBeLessThanOrEqual(1);
+    const green = rgb(ycrcbToRgba({ y: 145, cr: 34, cb: 54, t: 128 }, 'bt601'));
+    expect(green[0]).toBeLessThanOrEqual(1);
+    expect(green[1]).toBeGreaterThanOrEqual(254);
+    expect(green[2]).toBeLessThanOrEqual(1);
+    expect(green[3]).toBe(128);
+    const blue = rgb(ycrcbToRgba({ y: 41, cr: 110, cb: 240, t: 255 }, 'bt601'));
+    expect(blue[0]).toBeLessThanOrEqual(1);
+    expect(blue[1]).toBeLessThanOrEqual(1);
+    expect(blue[2]).toBeGreaterThanOrEqual(254);
+    // a mid grey with chroma: 1.164·(120-16) + 1.596·20 = 152.98, 121.06 - 0.392·(-10) - 0.813·20 = 108.72, 121.06 - 20.17 = 100.89
+    expect(rgb(ycrcbToRgba({ y: 120, cr: 148, cb: 118, t: 255 }, 'bt601'))).toEqual([153, 109, 101, 255]);
+  });
+
+  it('keeps BT.709 the default', () => {
+    const e = { y: 81, cr: 240, cb: 90, t: 255 };
+    expect(ycrcbToRgba(e)).toBe(ycrcbToRgba(e, 'bt709'));
+    expect(ycrcbToRgba(e, 'bt601')).not.toBe(ycrcbToRgba(e));
+  });
+
+  it('converts a plane with its own matrix', () => {
+    const e = { y: 81, cr: 240, cb: 90, t: 255 };
+    const op: OverlayOp = { cmd: 'draw', pts: -1, x: 0, y: 0, w: 1, h: 1, palette: [e], img: [{ len: 1, color: 0 }] };
+    const dvd = new OverlayPlane(720, 480, { matrix: 'bt601', fitVideo: true });
+    const bd = new OverlayPlane(720, 480);
+    dvd.apply(op);
+    bd.apply(op);
+    expect(dvd.matrix).toBe('bt601');
+    expect(dvd.fitVideo).toBe(true);
+    expect(bd.matrix).toBe('bt709');
+    expect(bd.fitVideo).toBe(false);
+    const px = (p: OverlayPlane) => new Uint32Array(p.rgba({ x: 0, y: 0, w: 1, h: 1 }).buffer)[0];
+    expect(px(dvd)).toBe(ycrcbToRgba(e, 'bt601'));
+    expect(px(bd)).toBe(ycrcbToRgba(e));
+  });
+});

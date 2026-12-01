@@ -78,6 +78,58 @@ export type NavigatorEvent =
   /** The program cannot go on (a movie object failed to start, the VM errored or did not settle). */
   | { readonly type: 'error'; readonly message: string };
 
+/**
+ * A disc's menu program as the player drives it: the HDMV `Navigator`, or a DVD's `DvdNavigator`. The player tells it of
+ * presentation (playlist opens, play item changes, marks, seeks, item ends, the end of the playlist) and user input, and
+ * it drives playback back through its `PlaybackPort`.
+ */
+export interface DiscNavigator {
+  /** The plane of menu graphics to composite over the video, or null when it draws none of its own. */
+  readonly igPlane: OverlayPlane | null;
+  /** Corrupt menu graphics dropped so far. */
+  readonly igErrors: number;
+  /** The user operations the disc forbids now. */
+  readonly uoMask: UoMask;
+  /** Draw operations applied since the last call. */
+  takeDrawCount(): number;
+  /** A menu graphics unit of the main path arrived. */
+  pushIg(unit: IgUnit): void;
+  /** The presentation position moved (a seek): queued graphics from the old read position are dropped. */
+  seekGraphics(): void;
+  /** Starts the disc's program at its first play. */
+  start(): void;
+  /** Runs a title (0 is the top menu); false when it cannot start. */
+  playTitle(title: number): boolean;
+  /** Calls the disc's menu; false when there is none or the disc forbids it. */
+  menuCall(): boolean;
+  /** A remote key (a `BdVk` value); negative when nothing took it. */
+  userInput(key: number): number;
+  /** Moves the selection to the button at (x, y) in the 1920×1080 menu space; negative without a menu, 0 outside every button. */
+  mouseSelect(x: number, y: number): number;
+  /** The button at (x, y) in the 1920×1080 menu space, or null; it changes nothing. */
+  hitTest(x: number, y: number): number | null;
+  /** One render tick at playlist time `clockUs`. */
+  tick(clockUs: number): void;
+  /** The player opened `playlistId` at play item `item` for the navigator (called from inside `PlaybackPort.playPlaylist`). */
+  playlistStarted(playlistId: string, item: number): void;
+  /** Presentation moved to play item `item`. */
+  playItemChanged(item: number): void;
+  /** Presentation passed one or more marks and is at packet `clipPkt` of play item `item`. */
+  markReached(item: number, clipPkt: number): void;
+  /** A user seek landed at `clipTime45` in play item `item`. */
+  seeked(item: number, clipTime45: number): void;
+  /** The open playlist ended. */
+  playlistEnded(): void;
+  /** Play item `item` (a still item) reached its end. */
+  playItemEnded(item: number): void;
+  /** Whether `op` is forbidden now. */
+  isMasked(op: UoOp): boolean;
+  /** The disc closed or a playlist was picked directly: the program stops, without telling the port to stop playback. */
+  stop(): void;
+  /** The same disc in another version (a quality level). */
+  replaceDisc(disc: DiscModel): void;
+}
+
 /** What a `Navigator` is built from. */
 export interface NavigatorDeps {
   /** The opened disc; its `movieObjects` must be non-null (a disc without them has no navigator). */
@@ -165,7 +217,7 @@ interface SubIgPreload {
  * is driven by the player's calls and its `tick`. BD-J titles are only reported (`bdjTitle`); the player starts
  * BD-J and drops the navigator meanwhile. `tests/vm-trace` compares it with libbluray's traces.
  */
-export class Navigator {
+export class Navigator implements DiscNavigator {
   private readonly gc: GraphicsController;
   private readonly igDecoder = new IgSegmentDecoder();
   /** The IG overlay (main path only), sized by the composition's video descriptor; null before the first display set. */

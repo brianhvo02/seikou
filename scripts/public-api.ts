@@ -13,8 +13,8 @@ import { parseSource } from './doc-check';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The ten documented packages. */
-export const PACKAGES = ['bdmv', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'bdj', 'bdj-classlib'] as const;
+/** The eleven documented packages. */
+export const PACKAGES = ['bdmv', 'dvd', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'bdj', 'bdj-classlib'] as const;
 
 /** Marks an import whose names are not known (`import * as ns`, a bare dynamic `import()`). */
 export const UNKNOWN_NAMES = '*';

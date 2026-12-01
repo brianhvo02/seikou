@@ -35,6 +35,7 @@ The `@seikou/*` packages, each with what it does, its modules, what a consumer p
 - [Developer reference](https://bluray.pages.dev/developers): every package's public API, with a runnable example for each function.
 - [Integrating Seikou](integrating.md): using the packages in your own page or tool, with a minimal player, hosting, subtitles, BD-J and the licences.
 - [@seikou/bdmv](../packages/bdmv/README.md): the Blu-ray format, ISO images and the M2TS demuxer.
+- [@seikou/dvd](../packages/dvd/README.md): the DVD-Video format.
 - [@seikou/engine](../packages/engine/README.md): the player engine.
 - [@seikou/pg](../packages/pg/README.md): PG subtitles.
 - [@seikou/ass](../packages/ass/README.md): the ASS renderer.

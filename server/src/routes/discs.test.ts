@@ -1,6 +1,6 @@
 import { spawnSync, type spawn as nodeSpawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import { afterEach, beforeAll, afterAll, beforeEach, describe, expect, it, vi } 
 import { parseClpi } from '@seikou/bdmv/clpi-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import type { DiscManifest } from '@seikou/nas/nas-api';
+import { buildUdfImage } from '../../../tests/helpers/udf-image';
 import { appHandlers } from '../app';
 import type { Auth } from '../auth';
 import { BdjStore } from '../bdj-store';
@@ -90,6 +91,9 @@ beforeAll(async () => {
   const root = join(tmp, 'root');
   cpSync(join(SYNTHETIC, 'disc-levels'), join(root, 'levels'), { recursive: true });
   cpSync(join(SYNTHETIC, 'disc-mpeg2'), join(root, 'mpeg2'), { recursive: true });
+  cpSync(join(SYNTHETIC, 'disc-dvd'), join(root, 'dvd'), { recursive: true });
+  const videoTs = join(SYNTHETIC, 'disc-dvd/VIDEO_TS');
+  writeFileSync(join(root, 'dvd.iso'), buildUdfImage(readdirSync(videoTs).map((n) => ({ path: `VIDEO_TS/${n}`, bytes: readFileSync(join(videoTs, n)) }))));
   library = new Library([{ name: 'mediaA', dir: root }], join(tmp, 'library.json'), { scanPauseMs: 0, now: () => Date.now() + 3_600_001 });
   await library.scan();
   for (const d of library.list('mediaA')!.discs) ids[d.name] = d.id;
@@ -285,6 +289,47 @@ describe('disc routes at a quality level', () => {
     expect([...b.headers.entries()].filter(([k]) => k !== 'date')).toEqual([...a.headers.entries()].filter(([k]) => k !== 'date'));
     expect(Buffer.from(await b.arrayBuffer())).toEqual(Buffer.from(await a.arrayBuffer()));
     expect(capacity.inUse().viewings).toEqual([]);
+  });
+});
+
+describe('DVDs', () => {
+  type Levels = { levels: { level: string; available: boolean; reason?: string }[] };
+  beforeEach(async () => {
+    await listen([discRoutes(library, { service, auth })]);
+  });
+
+  it('offers a DVD at Original only, to a client whose decoder plays MPEG-2', async () => {
+    for (const disc of ['dvd', 'dvd.iso']) {
+      const withDecoder = (await (await fetch(withToken(`/discs/${ids[disc]}/levels?hevc=1&hevc10=1&hdr=1&mpeg2=1`))).json()) as Levels;
+      expect(withDecoder.levels).toEqual([expect.objectContaining({ level: 'original', available: true })]);
+      const without = (await (await fetch(withToken(`/discs/${ids[disc]}/levels?hevc=1&hevc10=1&hdr=1`))).json()) as Levels;
+      expect(without.levels).toEqual([expect.objectContaining({ level: 'original', available: false, reason: 'unplayable' })]);
+    }
+  });
+
+  it('refuses a DVD at a quality level', async () => {
+    expect((await fetch(withToken(`/discs/${ids.dvd}/manifest?level=h264-1080&audio=1`))).status).toBe(404);
+    expect((await fetch(withToken(`/discs/${ids.dvd}/files/VIDEO_TS/VTS_01_1.VOB?level=h264-1080&audio=1`))).status).toBe(404);
+    expect(capacity.inUse().viewings).toEqual([]);
+  });
+
+  it('serves a DVD’s manifest and range reads of its VOBs, folder and image alike', async () => {
+    const vob = readFileSync(join(SYNTHETIC, 'disc-dvd/VIDEO_TS/VTS_01_1.VOB'));
+    for (const disc of ['dvd', 'dvd.iso']) {
+      // the probe first: an ISO probe as a connection's last answer holds server.close() (as for a Blu-ray image)
+      const probe = await fetch(withToken(`/discs/${ids[disc]}/probe`));
+      expect(probe.status).toBe(200);
+      expect((await probe.arrayBuffer()).byteLength).toBe(vob.length);
+      const manifest = (await (await fetch(withToken(`/discs/${ids[disc]}/manifest`))).json()) as DiscManifest;
+      expect(manifest.files.find((f) => f.path === 'VIDEO_TS/VTS_01_1.VOB')?.size).toBe(vob.length);
+      expect(manifest.inline['VIDEO_TS/VIDEO_TS.IFO']).toBeDefined();
+      const res = await fetch(withToken(`/discs/${ids[disc]}/files/VIDEO_TS/VTS_01_1.VOB`), { headers: { Range: 'bytes=2048-4095' } });
+      expect(res.status).toBe(206);
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(vob.subarray(2048, 4096));
+      const bdmv = await fetch(withToken(`/discs/${ids[disc]}/files/BDMV/INDEX.BDMV`));
+      expect(bdmv.status).toBe(404);
+      await bdmv.arrayBuffer();
+    }
   });
 });
 

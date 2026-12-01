@@ -11,11 +11,13 @@ Discs with MPEG-2 or VC-1 video (many older discs, concerts and TV shows) play w
 
 If the browser cannot run BD-J (it lacks something BD-J needs), the first screen says so, and such a disc opens to a list of its playlists.
 
+A DVD (a `VIDEO_TS` folder or a DVD `.iso`) opens to its menu, which the arrow keys and Enter, a click or a tap work as on a DVD player; **Top Menu** (or M) calls its title menu and **Pop-up** (or P) its menu, and a disc whose menu offers to resume goes back to where the title was. If the menu can't run ("This DVD's menus couldn't run … Choose a title to play."), the list of its titles opens instead; **Titles** in the control bar opens that list any time. The menu comes in your menu language when the disc has it (see Disc preferences). Its MPEG-2 video plays with a picture as above, deinterlaced, and its Dolby Digital, LPCM and DTS sound play in every browser. Only decrypted discs play: the player does not remove a DVD's copy protection (CSS), as it doesn't a Blu-ray's. A disc with several camera angles plays its first, and MPEG audio tracks (MP2, rare on DVDs) are greyed out in the Audio menu.
+
 The control bar has:
 
 - **Top Menu** and **Pop-up**, when the disc has them.
 - **Remote**, an on-screen remote with arrows, OK, number keys, Top Menu and Pop-up. It is useful on a phone.
-- **Titles** (HDMV) or **Playlists** (BD-J and others): choose what to play from a list. The main feature is marked.
+- **Titles** (HDMV and DVD) or **Playlists** (BD-J and others): choose what to play from a list. The main feature is marked.
 
 A disc may block something at a given moment. The player then says "The disc doesn't allow this here." and the button is greyed out.
 
@@ -23,7 +25,7 @@ A disc may block something at a given moment. The player then says "The disc doe
 
 - **Audio** menu: pick a track. Supported: LPCM, AC-3, E-AC-3, DTS, Dolby TrueHD and DTS-HD. On a computer TrueHD and DTS-HD Master Audio play lossless, and the playing track is marked **lossless**; on a phone or tablet they play through their Dolby Digital or DTS core, marked **core**. A track the player cannot play is greyed out with its codec named. Press `A` to go to the next track.
 - **Surround sound:** where the sound device has six or eight channels (a receiver over HDMI, a surround interface), the player plays 5.1 and 7.1 as they are; elsewhere it mixes to stereo. Atmos and DTS:X play as their 7.1 base, since a web page can't pass a stream on to a receiver. If voices go missing on a device that claims more channels than it has speakers, set **Video output → Sound** to **Always stereo** and reload the page.
-- **Subtitles** menu: Off, each subtitle track on the disc, and any file you add. Press `S` to cycle. Forced captions show even with subtitles off. Some discs carry text subtitles (drawn by the player in a font stored on the disc) and subtitles kept apart from the main video; both are listed with the other tracks. When a text subtitle track offers several styles, the menu also has a **Text style** group: As the disc sets it, or a larger, smaller, higher or lower version. Text that reads right to left or top to bottom is shown left to right.
+- **Subtitles** menu: Off, each subtitle track on the disc, and any file you add. Press `S` to cycle. Forced captions show even with subtitles off. Some discs carry text subtitles (drawn by the player in a font stored on the disc) and subtitles kept apart from the main video; both are listed with the other tracks. A DVD's subtitles are listed the same way, and its forced subtitles show with subtitles off too. After a jump forward, a DVD subtitle that started before the jump shows only if it was already read; otherwise the next one is the first to show. When a text subtitle track offers several styles, the menu also has a **Text style** group: As the disc sets it, or a larger, smaller, higher or lower version. Text that reads right to left or top to bottom is shown left to right.
 
 ### Disc preferences
 
@@ -136,7 +138,7 @@ The on-screen **Remote** has arrows, OK, `0` to `9`, Top Menu and Pop-up. Play, 
 
 ## Resume
 
-A disc remembers where you stopped, per playlist. The next time you open it:
+A disc remembers where you stopped, per playlist (on a DVD, per title). The next time you open it:
 
 - You are asked **Resume at m:ss** or **Start from beginning**, with the device and time you stopped. On a disc, **Start from beginning** opens it as if for the first time, with its intro and menu, and forgets where you stopped, so the next open doesn't ask again. On an episode, it plays the episode from the start with the audio and subtitles you had.
 - A place in the first 30 seconds (or first 5% of a short playlist) asks nothing and plays from the start. So does a place near the end: a finished playlist starts over.

@@ -1,7 +1,8 @@
 /*
  * Ported from libbluray src/libbluray/bluray.c (_find_pg_stream, _init_pg_stream, _select_pg_textst_stream,
  * _preload_textst_subpath's stream lookup,
- * the PSR2 branch of _process_psr_change_event and the PG part of _update_clip_psrs); PG on a sub-path is an addition
+ * the PSR2 branch of _process_psr_change_event and the PG part of _update_clip_psrs); PG on a sub-path and DVD
+ * subpicture streams are additions
  * Copyright (C) 2009-2010  Obliter0n
  * Copyright (C) 2009-2010  John Stebbins
  * Copyright (C) 2010-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
@@ -14,6 +15,8 @@
 import type { PlayItem } from '@seikou/bdmv/mpls-parser';
 import { OverlayPlane, PgRenderer, PgSegmentDecoder, type OverlayOp, type PgDisplaySet } from '@seikou/pg';
 import { CodingType } from '@seikou/bdmv/stream-types';
+import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
+import type { DvdSpuControl } from './dvd-spu-control';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import type { UoOp } from '../hdmv/uo-mask';
 import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
@@ -36,6 +39,11 @@ export interface PgStreamControlDeps {
   pidChanged(pid: number | null): void;
   /** TextST (text subtitle streams on sub-paths); without it they are not listed and draw nothing. */
   readonly textSt?: TextStHost;
+  /**
+   * A DVD's subpictures: while PSR2 selects a DVD subpicture stream its units go here instead of the PG decoder, and
+   * its plane is the one that shows. Absent on a Blu-ray.
+   */
+  readonly dvdSpu?: DvdSpuControl;
 }
 
 const MAX_QUEUED_SETS = 64;
@@ -93,9 +101,22 @@ export class PgStreamControl {
     this.unsubscribe = deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
   }
 
-  /** Buffered; replaced by one of the composition's size when the PG overlay opens at another size. */
+  /**
+   * Buffered; replaced by one of the composition's size when the PG overlay opens at another size. While a DVD
+   * subpicture stream is selected, the DVD control's plane.
+   */
   get plane(): OverlayPlane {
-    return this.planeValue;
+    const dvd = this.deps.dvdSpu;
+    return dvd && dvd.stream !== null ? dvd.plane : this.planeValue;
+  }
+
+  /**
+   * The DVD subpicture stream PSR2 selects (its substream id), the units decoded of it and whether one is drawn now;
+   * null when none is selected.
+   */
+  get dvdSubpicture(): { readonly substream: number; readonly decoded: number; readonly shown: boolean } | null {
+    const dvd = this.deps.dvdSpu;
+    return dvd && dvd.stream !== null ? { substream: dvd.stream, decoded: dvd.decoded, shown: dvd.showing } : null;
   }
 
   /**
@@ -120,6 +141,7 @@ export class PgStreamControl {
     }
     this.updateSubPath(false);
     this.updateTextSt(false);
+    this.updateDvd();
   }
 
   /** The PID to demux now, or null. */
@@ -130,6 +152,11 @@ export class PgStreamControl {
   /** Decodes one PG segment; a completed display set joins the queue (the oldest is dropped past 64). Ignored while no PG stream is selected. */
   push(unit: PgUnit): void {
     if (this.pidValue === null) return;
+    const dvd = this.deps.dvdSpu;
+    if (dvd && dvd.stream !== null) {
+      if (dvd.stream === this.pidValue) dvd.push(unit);
+      return;
+    }
     const ds = this.decoder.push(unit.data, unit.ptsUs, unit.dtsUs ?? null);
     if (!ds) return;
     this.sets.push(ds);
@@ -147,6 +174,7 @@ export class PgStreamControl {
     this.feedSubPath(clockUs);
     this.renderDue(clockUs);
     this.textst?.tick(clockUs);
+    this.deps.dvdSpu?.tick(clockUs);
   }
 
   /** Renders the queued display sets whose PTS ≤ clock, in order, and the play item resets presentation has reached. */
@@ -167,6 +195,7 @@ export class PgStreamControl {
   seek(): void {
     this.resetPg();
     this.textst?.seek();
+    this.deps.dvdSpu?.seek();
   }
 
   /**
@@ -263,6 +292,7 @@ export class PgStreamControl {
     this.item = null;
     this.pidValue = null;
     this.psrChanged = false;
+    this.deps.dvdSpu?.setStream(null);
   }
 
   private onPsrEvent(e: PsrEvent): void {
@@ -283,6 +313,7 @@ export class PgStreamControl {
     else this.initPgStream();
     this.updateSubPath(true);
     this.updateTextSt(true);
+    this.updateDvd();
     // the reset dropped the subtitle on screen; re-reading from now brings back the current one
     if (pid !== oldPid || (pid !== null && this.selection.display)) this.deps.pidChanged(pid);
   }
@@ -414,6 +445,16 @@ export class PgStreamControl {
     const entry = stn.pg[stream - 1]!;
     if (entry.codingType !== CodingType.TEXT_SUBTITLE || entry.streamType !== 2) return null;
     return { subPathId: entry.subPathId, subClipId: entry.subClipId, pid: entry.pid, charCode: entry.charCode };
+  }
+
+  /** The DVD half of a PSR2 change or a play item start: the DVD control follows the selected subpicture stream, if any. */
+  private updateDvd(): void {
+    const dvd = this.deps.dvdSpu;
+    if (!dvd) return;
+    const stn = this.item?.stn;
+    const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
+    const entry = stn && stream > 0 && stream <= stn.pg.length ? stn.pg[stream - 1]! : null;
+    dvd.setStream(entry?.codingType === CODING_DVD_SUBPICTURE ? entry.pid : null);
   }
 
   /** _init_pg_stream */

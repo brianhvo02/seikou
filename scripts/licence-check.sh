@@ -61,7 +61,8 @@ derived() {
 # Each NOTICE with its paths' base: a package's are relative to its src/.
 count=0
 for pair in packages/ass/NOTICE:packages/ass/src packages/bdmv/NOTICE:packages/bdmv/src \
-  packages/engine/NOTICE:packages/engine/src packages/pg/NOTICE:packages/pg/src packages/bdj/NOTICE:packages/bdj/src; do
+  packages/engine/NOTICE:packages/engine/src packages/pg/NOTICE:packages/pg/src packages/bdj/NOTICE:packages/bdj/src \
+  packages/dvd/NOTICE:packages/dvd/src; do
   notice="${pair%%:*}" base="${pair#*:}"
   while IFS= read -r path; do
     count=$((count + 1))

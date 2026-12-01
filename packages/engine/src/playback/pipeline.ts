@@ -15,6 +15,8 @@ import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import { clipInfoPath, streamPath } from '../disc/open-disc';
 import { M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
 import type { PlayItem } from '@seikou/bdmv/mpls-parser';
+import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
+import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import type { Timeline } from '../nav/timeline';
 import { audioEntryFor, igEntryFor } from './stream-selection';
 
@@ -56,6 +58,8 @@ export interface PipelineAudioUnit extends PipelineUnit {
   readonly streamIdExtension?: number;
   /** A Matroska block's DiscardPadding in microseconds (an encode's last Opus packet). */
   readonly discardPaddingUs?: number;
+  /** A DVD LPCM unit's packet header (its first packet's, when several were joined). */
+  readonly dvdLpcm?: DvdLpcmHeader;
 }
 
 /** Where a pipeline delivers what it reads; implemented by the session on the engine worker. */
@@ -73,6 +77,11 @@ export interface PipelineSinks {
    * PIDs are chosen, so a setPgStream made here applies to this item.
    */
   itemStarted?(index: number, startUs: number): void;
+  /**
+   * A DVD's NAV pack: its PCI and the DSI of the same pack (null when it doesn't parse), with the VOBU's start time in playlist time. Only a DVD's
+   * reads call it.
+   */
+  nav?(pci: Pci, dsi: Dsi | null, atUs: number): void;
   /** Backpressure: reading pauses while this returns true. */
   isFull(): boolean;
   /** Every play item has been read to its end. */
@@ -82,8 +91,8 @@ export interface PipelineSinks {
 }
 
 /**
- * What the player drives a session's reads through: the M2TS reader (PlaybackPipeline) or an encode's Matroska reader
- * (EncodePipeline). Both feed PipelineSinks.
+ * What the player drives a session's reads through: the M2TS reader (PlaybackPipeline), an encode's Matroska reader
+ * (EncodePipeline) or a DVD title's program stream reader (DvdPipeline). All feed PipelineSinks.
  */
 export interface SessionPipeline {
   /** Starts reading at `fromUs` (playlist time), stopping any read under way. */

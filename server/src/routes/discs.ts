@@ -10,7 +10,7 @@ import { json, requestSignal } from '../http';
 import type { Handler, Response } from '../http';
 import { IsoTrees, isoFileStream, isoUnchanged } from '../iso';
 import { RetryLater } from '../levels/clip-run';
-import { viewingIdOf, type EncodedLevel, type LevelService } from '../levels/level-service';
+import { LEVEL_LABELS, viewingIdOf, type EncodedLevel, type LevelService } from '../levels/level-service';
 import type { Library } from '../library';
 import { buildIsoManifest, buildManifest, discUnchanged, largestClip, largestIsoClip, resolveDiscFile, resolveIsoFile } from '../manifest';
 import { parseRange } from '../ranges';
@@ -110,7 +110,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     }
     if (action === 'manifest') return json(200, await buildIsoManifest(abs, tree, disc));
     if (action === 'probe') {
-      const clip = largestIsoClip(tree);
+      const clip = largestIsoClip(tree, disc.format);
       if (!clip) return notFound();
       return bytes(req, (start, end) => isoFileStream(abs, clip, start, end), 200, 0, Math.min(clip.size, PROBE_BYTES) - 1);
     }
@@ -120,7 +120,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     } catch {
       return notFound();
     }
-    const file = resolveIsoFile(tree, path);
+    const file = resolveIsoFile(tree, path, disc.format);
     return file ? serveBytes(req, file.size, (start, end) => isoFileStream(abs, file, start, end)) : notFound();
   };
 
@@ -168,6 +168,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
 
     const disc = library.disc(id);
     if (!disc) return discChanged();
+    if (atLevel && disc.format === 'dvd') return dvdLevels(action, url);
     if (atLevel) {
       // The disc must be as the scan saw it, as for the original; the level service then checks each clip's identity.
       const abs = library.locate(disc);
@@ -180,7 +181,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
 
     if (action === 'manifest') return json(200, await buildManifest(dir, disc));
     if (action === 'probe') {
-      const clip = await largestClip(dir);
+      const clip = await largestClip(dir, disc.format);
       if (!clip) return notFound();
       return bytes(req, (start, end) => createReadStream(clip.abs, { start, end }), 200, 0, Math.min(clip.size, PROBE_BYTES) - 1);
     }
@@ -190,9 +191,20 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     } catch {
       return notFound();
     }
-    const file = await resolveDiscFile(dir, path);
+    const file = await resolveDiscFile(dir, path, disc.format);
     return file ? serveFile(req, file) : notFound();
   };
+}
+
+/**
+ * A DVD's level routes: it is offered at Original only, and as an MPEG-2 Blu-ray's Original is, only to a client whose
+ * own decoder plays MPEG-2 (`mpeg2=1`); a manifest or file at any other level is 404.
+ */
+function dvdLevels(action: string, url: URL): Response {
+  if (action !== 'levels') return notFound();
+  if (!Number.isInteger(audioParam(url))) return notFound();
+  const original = { level: 'original', label: LEVEL_LABELS.original, budgetMbps: 0 };
+  return json(200, { levels: [flag(url, 'mpeg2') ? { ...original, available: true } : { ...original, available: false, reason: 'unplayable' }] });
 }
 
 /** The `audio` query (1-based, as PSR1), 1 when absent; NaN when it isn't a whole number. */

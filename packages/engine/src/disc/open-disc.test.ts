@@ -6,6 +6,8 @@ import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
 import { checkStreamReadable, loadClips, openDisc, readBdid } from './open-disc';
 import { normalizeDiscPaths } from './paths';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const VIDEO = [{ pid: 0x1011, codingType: CodingType.AVC }];
 
@@ -221,3 +223,74 @@ describe('readBdid', () => {
     expect(await readBdid(disc(baseFiles()))).toBeNull();
   });
 });
+
+describe('openDisc on a DVD', () => {
+  const DVD = 'fixtures/synthetic/disc-dvd/VIDEO_TS';
+  /** The synthetic DVD's IFO and BUP files (its VOBs left out: opening reads none), under `Name/VIDEO_TS/`. */
+  const dvdFiles = (): Record<string, Uint8Array<ArrayBuffer>> =>
+    Object.fromEntries(readdirSync(DVD).filter((n) => /\.(IFO|BUP)$/.test(n)).map((n) => [`My Dvd/VIDEO_TS/${n}`, new Uint8Array(readFileSync(join(DVD, n)))]));
+
+  it('opens VIDEO_TS as a DVD model: the titles and menus as playlists, no index titles, clips or movie objects', async () => {
+    const model = await openDisc(disc(dvdFiles()));
+    expect(model.format).toBe('dvd');
+    expect(model.dvd?.vmg.titles).toHaveLength(2);
+    expect(model.summaries.map((s) => [s.id, s.chapterCount, s.playable])).toEqual([
+      ['T01', 3, true],
+      ['T02', 1, true],
+    ]);
+    // the VMG menu's PGC plays as a playlist too, for the menus; the picker lists titles only
+    expect([...model.playlists.keys()]).toEqual(['T01', 'T02', 'Men-1']);
+    expect(model.index.titles).toEqual([]);
+    expect(model.usesBdj).toBe(false);
+    expect(model.clips.size).toBe(0);
+    expect(model.movieObjects).toBeNull();
+    expect(model.sounds).toBeNull();
+  });
+
+  it('opens from the .BUP files when the IFOs are damaged', async () => {
+    const files = dvdFiles();
+    files['My Dvd/VIDEO_TS/VIDEO_TS.IFO'] = new Uint8Array(100);
+    const model = await openDisc(disc(files));
+    expect(model.summaries).toHaveLength(2);
+  });
+
+  it('fails with not-bdmv naming the IFO when neither copy parses', async () => {
+    const files = dvdFiles();
+    files['My Dvd/VIDEO_TS/VIDEO_TS.IFO'] = new Uint8Array(100);
+    files['My Dvd/VIDEO_TS/VIDEO_TS.BUP'] = new Uint8Array(100);
+    await expect(openDisc(disc(files))).rejects.toMatchObject({ code: 'not-bdmv', paths: ['VIDEO_TS/VIDEO_TS.IFO'] });
+  });
+
+  it('opens the titles of the title sets that parse, with a warning for one whose IFO and BUP are both damaged', async () => {
+    const files = dvdFiles();
+    files['My Dvd/VIDEO_TS/VTS_02_0.IFO'] = new Uint8Array(100);
+    files['My Dvd/VIDEO_TS/VTS_02_0.BUP'] = new Uint8Array(100);
+    const model = await openDisc(disc(files));
+    expect(model.summaries.map((s) => s.id)).toEqual(['T01']);
+    expect(model.warnings).toEqual([expect.stringContaining('Title set 2 is damaged')]);
+  });
+
+  it('passes a read failure on, not as damaged IFO files', async () => {
+    const source = disc(dvdFiles());
+    const read = source.read.bind(source);
+    source.read = (path, ...rest) => (/VIDEO_TS\.(IFO|BUP)$/.test(path) ? Promise.reject(new Error('the NAS did not answer')) : read(path, ...rest));
+    const opening = openDisc(source);
+    await expect(opening).rejects.toThrow('the NAS did not answer');
+    await expect(opening).rejects.not.toMatchObject({ code: 'not-bdmv' });
+  });
+
+  it('opens a disc holding VIDEO_TS but no BDMV/INDEX.BDMV as a DVD, even beside other BDMV files', async () => {
+    const bdmvLeftovers = Object.fromEntries(Object.entries(baseFiles()).filter(([p]) => !p.endsWith('index.bdmv')).map(([p, b]) => [p.replace('Movie/', 'My Dvd/'), b]));
+    const model = await openDisc(disc({ ...dvdFiles(), ...bdmvLeftovers }));
+    expect(model.format).toBe('dvd');
+    expect(model.summaries.map((s) => s.id)).toEqual(['T01', 'T02']);
+  });
+
+  it('keeps a Blu-ray a Blu-ray when the disc also holds VIDEO_TS', async () => {
+    const model = await openDisc(disc({ ...baseFiles(), ...Object.fromEntries(Object.entries(dvdFiles()).map(([p, b]) => [p.replace('My Dvd/', 'Movie/'), b])) }));
+    expect(model.format).toBe('bdmv');
+    expect(model.dvd).toBeUndefined();
+    expect(model.summaries[0]?.id).toBe('00000');
+  });
+});
+

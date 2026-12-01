@@ -10,11 +10,11 @@ The browser lacks a feature the player needs (WebCodecs, AudioWorklet, Offscreen
 **"This disc can't be played because these files are missing."**
 You picked a folder without all of the disc. Choose the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF`.
 
-**"Drop the disc folder itself (the folder that contains BDMV), or one .iso image."**
-You dropped files and no folder. Drop the disc folder, the `BDMV` folder, or a single `.iso` image.
+**"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image."**
+You dropped files and no folder. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, or a single `.iso` image.
 
-**"… is not a Blu-ray image" or "… can't be read as a Blu-ray image"**
-The `.iso` you picked isn't a Blu-ray disc (it has no `BDMV` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+**"… is not a Blu-ray or DVD image" or "… can't be read as a Blu-ray image or a DVD image"**
+The `.iso` you picked isn't a Blu-ray or DVD disc (it has neither a `BDMV` nor a `VIDEO_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
 
 **"… has a file this player can't read"**
 A file in the image has a long unrecorded stretch the player won't fill in. Extract the image to a folder and open that.
@@ -31,7 +31,7 @@ For a disc in Recent discs, the browser asked for permission and it was refused.
 The disc's video is MPEG-2 or VC-1, which browsers cannot decode, and the player's own decoder for them couldn't start on this device or failed on this disc (the browser can't start it, or it is offline and the decoder was never downloaded: play such a disc once while online and it is kept). Sound, subtitles and menus still work over black. The notice shows once per disc and clears when something with a picture starts. On a NAS with quality levels, a level that re-encodes the disc gives a picture.
 
 **An MPEG-2 or VC-1 disc stutters, or its picture lags behind the sound**
-The player decodes these formats itself, on the device's processor. A slow device skips some pictures to keep up. On a NAS disc the player switches to a re-encoded level by itself when its decoder fails or can't keep up; for a local folder, close other tabs, or play the disc from a NAS with quality levels.
+The player decodes these formats itself, on the device's processor. A slow device skips some pictures to keep up. On a NAS disc the player switches to a re-encoded level by itself when its decoder fails or can't keep up; for a local folder, close other tabs, or play the disc from a NAS with quality levels. A DVD has no re-encoded levels, so on a slow device it plays with skipped pictures either way.
 
 **Moving edges show combing (fine horizontal lines)**
 The disc is interlaced and is drawn as it was recorded: Deinterlacing is Off, the browser has no WebGL2, or the graphics chip failed. Set **Deinterlacing** to **Auto** in Video output, or see [Deinterlacing](playing-discs.md#deinterlacing).
@@ -85,6 +85,9 @@ The disc blocks that action at this moment (for example skipping a warning). Wai
 
 **"This disc's saved data can't be kept right now, so progress you make may be lost."**
 A BD-J disc saves things such as scores or settings. This device could not keep them (no room, or the NAS refused). It shows once per disc. Free some space on the device and open the disc again.
+
+**"This DVD's menus couldn't run (…). Choose a title to play."**
+The disc's menu program did something the player can't follow, nothing played within 10 seconds of opening it, or it went round its program chains without playing anything. The list of the disc's titles opens; pick one. **Titles** in the control bar opens the list again later.
 
 ## Subtitles
 

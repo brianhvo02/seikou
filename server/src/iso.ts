@@ -64,14 +64,20 @@ export function readIsoTree(abs: string): Promise<ReadonlyMap<string, UdfFile>> 
 }
 
 /**
- * The UDF tree of the image at `abs` if it is a Blu-ray disc (as `isoIsDisc`), parsed once; null otherwise. An image
- * that isn't a disc costs only the probe. Read errors propagate.
+ * The UDF tree of the image at `abs` (parsed once) and which disc it holds, by the file that marks the disc's root as
+ * the app tells them apart: `bdmv` for BDMV/INDEX.BDMV, else `dvd` for VIDEO_TS/VIDEO_TS.IFO or its backup; null for an
+ * image that is neither, or isn't UDF. An image that isn't a disc costs only the probe. Read errors propagate.
  */
-export async function isoDiscTree(abs: string): Promise<ReadonlyMap<string, UdfFile> | null> {
+export async function isoDiscTree(abs: string): Promise<{ tree: ReadonlyMap<string, UdfFile>; format: 'bdmv' | 'dvd' } | null> {
   try {
     return await withImage(abs, async (read, size) => {
       const image = await UdfImage.open(read);
-      return (await image.find('BDMV/INDEX.BDMV')) ? treeOf(await image.files(), size) : null;
+      const format = (await image.find('BDMV/INDEX.BDMV'))
+        ? 'bdmv'
+        : (await image.find('VIDEO_TS/VIDEO_TS.IFO')) || (await image.find('VIDEO_TS/VIDEO_TS.BUP'))
+          ? 'dvd'
+          : null;
+      return format ? { tree: treeOf(await image.files(), size), format } : null;
     });
   } catch (err) {
     if (err instanceof UdfError) return null;

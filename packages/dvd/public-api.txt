@@ -1,0 +1,41 @@
+# @seikou/dvd public API: opening a disc's IFO files, its titles as synthetic playlists, the two IFO parsers and their error, with every type their
+# results reach.
+# open-dvd
+openDvd
+DvdReadFile
+DvdInfo
+# model
+dvdPlaylists
+Dvd
+DvdStreamEntry
+DvdPlaylistSummary
+# ifo/vmg, ifo/vts
+parseVmg
+Vmg
+parseVts
+Vts
+# ifo/reader
+DvdParseError
+# ifo/pgc
+Pgc
+DvdCell
+DvdCellPosition
+DvdAudioControl
+DvdSubpictureControl
+DvdClutEntry
+DvdCommand
+DvdMenuType
+DvdTitlePgc
+DvdMenuPgc
+DvdMenuUnit
+# ifo/tables
+DvdTitle
+DvdPtt
+DvdTimeMap
+DvdCellAddress
+# ifo/attributes
+DvdDomainAttributes
+DvdVideoAttributes
+DvdAudioAttributes
+DvdAudioCoding
+DvdSubpictureAttributes

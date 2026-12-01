@@ -6,12 +6,13 @@ Everything named here is exported by a package under `packages/` in the Seikou r
 
 ## 1. The packages
 
-Seikou's reusable code is ten npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
+Seikou's reusable code is eleven npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
 
 | Package | What it holds | Use it for |
 | --- | --- | --- |
 | `@seikou/engine` | The player engine (its worker) and `PlayerController`, the page-side store that drives it. | A player. |
 | `@seikou/bdmv` | Parsers for `index.bdmv`, playlists, clips, movie objects, BDJO, `sound.bdmv` and `id.bdmv`, the UDF reader for ISO images, the M2TS demuxer and the H.264 and HEVC parameter-set readers. | Reading a disc without playing it, in Node or a browser. |
+| `@seikou/dvd` | Parsers for a DVD-Video disc's IFO files (`VIDEO_TS.IFO` and `VTS_nn_0.IFO`): titles, chapters, program chains, menus, stream attributes and address tables, and its titles as Blu-ray-shaped playlists. The engine plays DVDs with it. | Reading a DVD without playing it. |
 | `@seikou/pg` | The PG subtitle decoder and renderer. | Drawing disc subtitles yourself. |
 | `@seikou/ass` | The ASS renderer, ported from libass, with the DejaVu Sans fallback font. | Drawing ASS subtitles on a canvas. |
 | `@seikou/matroska` | Matroska and WebM writing and reading. | Reading or writing MKV files. |
@@ -21,7 +22,7 @@ Seikou's reusable code is ten npm workspace packages, imported as `@seikou/<name
 | `@seikou/titles` | Library naming and metadata: folder names, AniList, TMDB, MusicBrainz, Discogs, TheDiscDB. | A server that files discs under titles. |
 | `@seikou/fansubs` | Finding fansub releases and lining their subtitles up with a disc's audio. | A server or tool that fetches fansubs. |
 
-A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
+A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
 
 ## 2. Hosting
 
@@ -68,7 +69,7 @@ Vite's dev server pre-bundles the dependencies it finds in `node_modules`, and t
 ```ts
 export default defineConfig({
   plugins: [isolateEveryResponse],
-  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
+  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/dvd', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
 });
 ```
 
@@ -80,8 +81,9 @@ The packages are not published to npm. Install them from a checkout of the repos
 
 ```sh
 npm install --install-links \
-  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/pg \
-  file:../seikou/packages/ass file:../seikou/packages/matroska file:../seikou/packages/nas
+  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/dvd \
+  file:../seikou/packages/pg file:../seikou/packages/ass file:../seikou/packages/matroska \
+  file:../seikou/packages/nas
 ```
 
 For BD-J, add `file:../seikou/packages/bdj file:../seikou/packages/bdj-classlib` (section 6).
@@ -170,7 +172,7 @@ What each step does:
 - `attachCanvas(canvas)` transfers the canvas to the worker as an `OffscreenCanvas`. After that only the engine draws on it, and `resize(width, height)` sets its drawing size in pixels.
 - Video is drawn on the canvas by default, and HDR shows there without its HDR. A host with a `<video>` element under the canvas attaches it with `attachVideoElement(video)` and sends `setVideoPath('auto')` before opening a disc, so HDR streams play through the browser's video player with their HDR (`'element'` sends every H.264 and HEVC stream there). A second canvas stacked over the first, handed over with `attachHdrCanvas(canvas)`, lets the engine draw subtitles and menus over HDR video at HDR graphics white through WebGPU on a display that reports HDR; without it they stay SDR.
 - `startAudio()` must run inside a user gesture, or the browser keeps the AudioContext suspended. It resolves once the audio ring has reached the engine, and never rejects; open the disc after it, or the first playlist plays without sound.
-- `open(entries)` takes `[path, File]` pairs. The paths can start anywhere above `BDMV/` (a picked folder's `webkitRelativePath`, such as `disc1/BDMV/index.bdmv`); the engine finds the folder that holds `BDMV`. For files dropped on the page, `walkEntries(entries, maxDepth)` turns `webkitGetAsEntry()` entries into the same pairs.
+- `open(entries)` takes `[path, File]` pairs. The paths can start anywhere above `BDMV/` (a picked folder's `webkitRelativePath`, such as `disc1/BDMV/index.bdmv`); the engine finds the folder that holds `BDMV`, or `VIDEO_TS` for a DVD (a folder holding both opens as the Blu-ray). For files dropped on the page, `walkEntries(entries, maxDepth)` turns `webkitGetAsEntry()` entries into the same pairs.
 - The snapshot (`getSnapshot()`, a `PlayerSnapshot`) is replaced on every change, and `subscribe(listener)` calls the listener after each one, so it fits React's `useSyncExternalStore` as well as plain code. Its `engineState` goes `loading`, then `idle` with `playlists` listed, then `playing`, `paused`, `buffering` or `ended`, or `error` with `error.message`. `notices` holds messages for the viewer, such as the BD-J notice.
 - A disc with an HDMV menu program runs its First Play by itself (the snapshot's `indexTitles` is set). Other discs wait in `idle`, and the host picks a playlist with `playPlaylist(id)`; Seikou shows a picker. The example plays the longest playable one.
 - Commands: `play()`, `pause()`, `togglePlay()`, `seek(timeUs)` (microseconds from the playlist's start), `seekBy(deltaUs)`, `nextChapter()`, `prevChapter()`, `selectAudio(index)` with an index from `snapshot.audioTracks`, `selectSubtitle(choice)`, `setVolume(volume)` and `toggleMute()`. Disc menus take `menuKey(key)` and `pointer(kind, x, y)` in the 1920 by 1080 menu space, and `menuCall()` opens the top menu. `closeDisc()` closes the disc and resets the snapshot.

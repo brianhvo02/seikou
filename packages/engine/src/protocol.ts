@@ -155,7 +155,7 @@ export interface ElementQueryTelemetry {
  * - `nas-waiting`: a NAS disc's read is waiting for the NAS drive (cleared by `noticeCleared`).
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -227,6 +227,11 @@ export interface Telemetry {
    * nothing); null when PSR2 selects no such stream.
    */
   readonly pgSubPath: 'reading' | 'ready' | 'too-large' | 'failed' | null;
+  /**
+   * The DVD subpicture stream PSR2 selects (its substream id, 0x20 + n), the units of it decoded and whether one is
+   * drawn now; null when none is.
+   */
+  readonly dvdSubpicture: { readonly substream: number; readonly decoded: number; readonly shown: boolean } | null;
   /** A text subtitle cue is on screen. */
   readonly textCue: boolean;
   /** Index (name order) of the subtitle set's file showing now, or null. */
@@ -401,6 +406,11 @@ export interface StartPoint {
   readonly hdmv: { readonly title: number; readonly psrs: readonly number[]; readonly gprs: Readonly<Record<number, number>> } | null;
   /** PSRs 1–3 (audio, PG, angle) for direct playback; ignored when hdmv is set. */
   readonly playback: { readonly psr1: number; readonly psr2: number; readonly psr3: number } | null;
+  /**
+   * Resume a DVD title under its program: the disc's title number and the VM's registers as `PlaceState.gprs` holds them
+   * for a DVD; absent or null plays the playlist directly.
+   */
+  readonly dvd?: { readonly title: number; readonly registers: Readonly<Record<number, number>> } | null;
 }
 
 /**
@@ -408,13 +418,19 @@ export interface StartPoint {
  * `placeState`; its `psrs` and `gprs` are what `StartPoint.hdmv` hands back to resume a title.
  */
 export interface PlaceState {
-  /** Whose registers these are: the HDMV navigator's, the BD-J title's, or the private PG ones of a disc with no program. */
-  readonly mode: 'hdmv' | 'bdj' | 'none';
-  /** PSR4 under an HDMV title, else null. */
+  /**
+   * Whose registers these are: the HDMV navigator's, the BD-J title's, or the private PG ones of a disc with no program
+   * (`dvd` for a DVD's, `none` for any other).
+   */
+  readonly mode: 'hdmv' | 'bdj' | 'dvd' | 'none';
+  /** PSR4 under an HDMV title, the DVD title number under a DVD's program, else null. */
   readonly title: number | null;
   /** All 128 PSRs (empty with no disc open). */
   readonly psrs: number[];
-  /** The non-zero GPRs, only under an HDMV title. */
+  /**
+   * The non-zero GPRs, only under an HDMV title; under a DVD's program the VM's registers (GPRM n at n, counter mode at
+   * 16 + n, SPRM n at 32 + n, zeros left out), which `StartPoint.dvd` hands back.
+   */
   readonly gprs: Record<number, number> | null;
 }
 

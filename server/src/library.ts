@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { DiscEntry, FolderEntry } from '@seikou/nas/nas-api';
 import { discId } from './disc-id';
 import { isoDiscTree, readIsoTree } from './iso';
+import { dvdIdFile } from './manifest';
 import { readFolderEvidence, readIsoEvidence } from './titles/evidence';
 import type { DiscEvidence } from './titles/evidence';
 
@@ -45,7 +46,7 @@ export function nextNightly(now: Date, at: { hour: number; minute: number } = { 
 }
 
 /**
- * The disc library: scans the configured roots (folders with BDMV, and `.iso` files read through the UDF reader), keeps the
+ * The disc library: scans the configured roots (folders with BDMV or VIDEO_TS, and `.iso` files read through the UDF reader), keeps the
  * discs and their evidence in a cache file, and answers listings from the last completed scan while the next one runs.
  * A disc still changing (see `SETTLE_MS`) is left out, and a root that is missing or empty keeps its earlier discs.
  */
@@ -215,6 +216,7 @@ export class Library {
       typeof d.name === 'string' &&
       typeof d.path === 'string' &&
       (d.kind === 'folder' || d.kind === 'iso') &&
+      (d.format === undefined || d.format === 'bdmv' || d.format === 'dvd') &&
       typeof d.sizeBytes === 'number' &&
       this.roots.some((r) => d.path === r.name || (d.path as string).startsWith(`${r.name}/`))
     );
@@ -312,8 +314,16 @@ export class Library {
             continue;
           }
         }
+        // A VIDEO_TS beside a BDMV is ignored (the Blu-ray is the disc, as in the app), even while that Blu-ray isn't
+        // listed. A DVD folder's other subfolders and images are still walked, so a Blu-ray or an image beside a bonus
+        // DVD is listed as it was before DVDs were.
+        const videoTs = bdmv ? undefined : entries.find((e) => e.isDir && e.name.toLowerCase() === 'video_ts');
+        if (videoTs) {
+          const disc = await this.dvdDisc(dir.rel, join(dir.abs, videoTs.name), previous);
+          if (disc) out.push(disc);
+        }
         for (const e of entries) {
-          if (e.name.startsWith('.') || SKIPPED.has(e.name.toLowerCase()) || e === bdmv) continue;
+          if (e.name.startsWith('.') || SKIPPED.has(e.name.toLowerCase()) || e === bdmv || e === videoTs) continue;
           const rel = `${dir.rel}/${e.name}`;
           if (e.isDir) {
             if (dir.depth < MAX_DEPTH) next.push({ rel, abs: join(dir.abs, e.name), depth: dir.depth + 1 });
@@ -350,7 +360,7 @@ export class Library {
   }
 
   /**
-   * An ISO disc if the image's UDF tree has BDMV/INDEX.BDMV. Its id is made from the path, image size and mtime; an
+   * An ISO disc if the image's UDF tree has BDMV/INDEX.BDMV, or VIDEO_TS/VIDEO_TS.IFO (a DVD). Its id is made from the path, image size and mtime; an
    * image whose id is already known either way (a disc in `previous`, or not a disc) isn't read again.
    */
   private async isoDisc(rel: string, abs: string, name: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
@@ -361,8 +371,9 @@ export class Library {
       return null; // Vanished mid-scan.
     }
     const id = discId(rel, st.size, st.mtimeMs);
-    const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size };
-    if (previous.get(id)?.kind === 'iso') {
+    const known = previous.get(id);
+    if (known?.kind === 'iso') {
+      const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, ...(known.format === 'dvd' ? { format: 'dvd' as const } : {}) };
       if (!this.carryEvidence(id) && (await this.isSettled(abs, this.now()))) {
         await this.readEvidence(disc, async () => readIsoEvidence(disc, abs, await readIsoTree(abs)));
       }
@@ -372,9 +383,10 @@ export class Library {
     if (this.notDiscs.has(id)) return null;
     try {
       // A disc's tree is parsed once, for both the probe and the evidence.
-      const tree = await isoDiscTree(abs);
-      if (tree) {
-        await this.readEvidence(disc, () => readIsoEvidence(disc, abs, tree));
+      const found = await isoDiscTree(abs);
+      if (found) {
+        const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, ...(found.format === 'dvd' ? { format: 'dvd' as const } : {}) };
+        await this.readEvidence(disc, () => readIsoEvidence(disc, abs, found.tree));
         return disc;
       }
       this.notDiscs.add(id);
@@ -386,8 +398,9 @@ export class Library {
   }
 
   /**
-   * Whether nothing of a disc changed in the last `SETTLE_MS`. `abs` is an ISO file or a BDMV directory; for the
-   * directory the newest mtime of index.bdmv and the files of PLAYLIST, CLIPINF and STREAM counts.
+   * Whether nothing of a disc changed in the last `SETTLE_MS`. `abs` is an ISO file, a BDMV directory or a VIDEO_TS
+   * directory; for a BDMV directory the newest mtime of index.bdmv and the files of PLAYLIST, CLIPINF and STREAM counts,
+   * for VIDEO_TS that of its IFO, BUP and VOB files.
    */
   async isSettled(abs: string, nowMs: number): Promise<boolean> {
     let newest = 0;
@@ -397,9 +410,12 @@ export class Library {
       if (st.isDirectory()) {
         const entries = (await this.readDir(abs)) ?? [];
         const files: string[] = [];
+        const dvd = abs.slice(abs.lastIndexOf('/') + 1).toLowerCase() === 'video_ts';
         for (const e of entries) {
           const lower = e.name.toLowerCase();
-          if (e.isFile && lower === 'index.bdmv') files.push(join(abs, e.name));
+          if (dvd) {
+            if (e.isFile && /\.(ifo|bup|vob)$/.test(lower)) files.push(join(abs, e.name));
+          } else if (e.isFile && lower === 'index.bdmv') files.push(join(abs, e.name));
           else if (e.isDir && (lower === 'playlist' || lower === 'clipinf' || lower === 'stream')) {
             for (const f of (await this.readDir(join(abs, e.name))) ?? []) if (f.isFile) files.push(join(abs, e.name, f.name));
           }
@@ -471,6 +487,44 @@ export class Library {
     await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
     return disc;
   }
+
+  /**
+   * A folder DVD if `videoTsDir` holds VIDEO_TS.IFO (or its backup), whose identity makes the id; its size is that of
+   * its VOBs, carried over from `previous` when the id is unchanged.
+   */
+  private async dvdDisc(rel: string, videoTsDir: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
+    await this.pace();
+    const idFile = await dvdIdFile(videoTsDir);
+    if (!idFile) return null;
+    let st;
+    try {
+      st = await stat(idFile);
+    } catch {
+      return null;
+    }
+    const id = discId(rel, st.size, st.mtimeMs);
+    const name = rel.slice(rel.lastIndexOf('/') + 1);
+    const known = previous.get(id);
+    const discDir = join(videoTsDir, '..');
+    if (known && known.kind === 'folder' && known.format === 'dvd') {
+      const disc: DiscEntry = { ...known, name, path: rel };
+      if (!this.carryEvidence(id) && (await this.isSettled(videoTsDir, this.now()))) await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
+      return disc;
+    }
+    if (!(await this.isSettled(videoTsDir, this.now()))) return this.keepPrevious(rel, previous);
+    let sizeBytes = 0;
+    for (const f of (await this.readDir(videoTsDir)) ?? []) {
+      if (!f.isFile || !f.name.toUpperCase().endsWith('.VOB')) continue;
+      try {
+        sizeBytes += (await stat(join(videoTsDir, f.name))).size;
+      } catch {
+        // Vanished mid-scan.
+      }
+    }
+    const disc: DiscEntry = { id, name, path: rel, kind: 'folder', sizeBytes, format: 'dvd' };
+    await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
+    return disc;
+  }
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
@@ -501,7 +555,9 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
     // evidence cached before dynamic ranges were recorded lacks the field, and is read again
     (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10') &&
     // evidence cached before languages were recorded lacks the field, and is read again
-    (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles)))
+    (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles))) &&
+    // a DVD's evidence says so, and only a DVD's
+    ev.format === (disc.format === 'dvd' ? 'dvd' : undefined)
   );
 }
 

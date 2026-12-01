@@ -95,7 +95,14 @@ export async function storageRoom(storage: StorageManagerLike | undefined, recla
   }
 }
 
-/** The main playlist's length (its play items', 45 kHz) and the bytes of its clips, each clip once. */
+/** A DVD title's clip id (`V`, the title set in two digits, the cell's address entry in four). */
+const DVD_CLIP = /^V(\d{2})\d{4}$/;
+
+/**
+ * The main playlist's length (its play items', 45 kHz) and the bytes of its clips, each clip once: a Blu-ray clip's
+ * `.M2TS`, and for a DVD title all of its title set's VOBs (`VTS_nn_1.VOB` on; more than the title when the set holds
+ * several).
+ */
 export function playlistFacts(
   playItems: readonly { readonly clipId: string; readonly inTime: number; readonly outTime: number }[],
   fileSizes: ReadonlyMap<string, number>,
@@ -103,7 +110,15 @@ export function playlistFacts(
   const durationS = playItems.reduce((sum, p) => sum + Math.max(0, p.outTime - p.inTime), 0) / 45_000;
   const clips = new Set(playItems.map((p) => p.clipId));
   let playlistBytes = 0;
-  for (const id of clips) playlistBytes += fileSizes.get(`BDMV/STREAM/${id}.M2TS`) ?? 0;
+  const titleSets = new Set<string>();
+  for (const id of clips) {
+    const dvd = DVD_CLIP.exec(id);
+    if (dvd) titleSets.add(dvd[1]!);
+    else playlistBytes += fileSizes.get(`BDMV/STREAM/${id}.M2TS`) ?? 0;
+  }
+  for (const vts of titleSets) {
+    for (const [path, size] of fileSizes) if (new RegExp(`^VIDEO_TS/VTS_${vts}_[1-9]\\.VOB$`).test(path)) playlistBytes += size;
+  }
   return { durationS, playlistBytes };
 }
 

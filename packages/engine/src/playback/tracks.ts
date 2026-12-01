@@ -1,6 +1,6 @@
 import type { StnTable } from '@seikou/bdmv/mpls-parser';
-import { codingName } from '@seikou/bdmv/stream-types';
 import type { AudioTrack, ChannelsLabel } from '../protocol';
+import { streamCodingName } from './coding-name';
 import { PLAYABLE_AUDIO } from './stream-selection';
 
 /** A short channel layout label from an STN `audio_format` value (libbluray `mpls_data.h`): 1 mono, 3 stereo, 6 multichannel, 12 stereo and multichannel; empty for any other. */
@@ -25,7 +25,7 @@ export function channelsLabel(format: number): ChannelsLabel {
 export function audioTracks(stn: StnTable, playable: ReadonlySet<number> = PLAYABLE_AUDIO): AudioTrack[] {
   return stn.audio.map((s, i) => ({
     index: i + 1,
-    codec: codingName(s.codingType),
+    codec: streamCodingName(s.codingType),
     language: s.lang,
     channels: channelsLabel(s.format),
     playable: !s.subPath && playable.has(s.codingType),

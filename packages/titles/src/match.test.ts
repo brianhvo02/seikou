@@ -1340,3 +1340,96 @@ describe('matchDiscs', () => {
     });
   });
 });
+
+describe('DVDs in a Blu-ray set', () => {
+  const dvd = (path: string): DiscEvidence => ({
+    ...ev(path),
+    format: 'dvd',
+    playlists: [{ id: 'T01', durationS: 1500, chapters: 6, clips: ['V010001'] }],
+  });
+  // real evidence paths start with the library root's name
+  const box = 'mediaA/Anime/[BDMV][220629][火斬りの剣] BD-BOX';
+  const bd1 = `${box}/DISC1`;
+  const bd2 = `${box}/DISC2`;
+  const special = `${box}/VIDEO_DISC`;
+  const set = (): DiscEvidence[] => [ev(bd1, { jpn: '火斬りの剣' }), ev(bd2, { jpn: '火斬りの剣' })];
+
+  it('files a DVD that matches nothing as extras of the title its sibling Blu-rays are filed under', async () => {
+    const { matches } = await matchDiscs([...set(), dvd(special)], ctx(fake({ 火斬りの剣: [EMBER] }), null));
+    expect(byDisc(matches, special)).toEqual({ discId: `id:${special}`, status: 'filed', entryId: 'anilist:100', season: null, disc: null, bonus: true, via: ['folder'] });
+  });
+
+  it('leaves the Blu-rays’ matches byte for byte as they are without the DVD', async () => {
+    // a box numbered by folder order (no disc numbers in the names), with its count in the folder name
+    const counted = 'mediaA/Anime/[BDMV][火斬りの剣][2 Discs]';
+    const plain = [ev(`${counted}/AAA`, { jpn: '火斬りの剣' }), ev(`${counted}/BBB`, { jpn: '火斬りの剣' })];
+    const library = [...set(), ...plain, ev('mediaA/Anime/[BDMV] Starfall Traveler/Starfall Traveler 特典', { eng: 'Starfall Traveler' })];
+    const sources = (): MatchContext => ctx(fake({ 火斬りの剣: [EMBER], 'Starfall Traveler': [entry('anilist:400', { english: 'Starfall Traveler' }, { episodes: 12 })] }), null);
+    const without = await matchDiscs(library, sources());
+    const withDvds = await matchDiscs([...library, dvd(special), dvd(`${counted}/CCC`), dvd('mediaA/Anime/[BDMV] Starfall Traveler/VIDEO_DISC')], sources());
+    const blurays = (ms: readonly DiscMatch[]): string => JSON.stringify(ms.filter((m) => !m.discId.includes('VIDEO_DISC') && !m.discId.endsWith('/CCC')));
+    expect(blurays(withDvds.matches)).toBe(blurays(without.matches));
+    expect(byDisc(withDvds.matches, bd1)).toMatchObject({ disc: 1 });
+    expect(byDisc(withDvds.matches, bd2)).toMatchObject({ disc: 2 });
+  });
+
+  it('files the DVD the same way in a full run, a run of its folder alone, and in any order', async () => {
+    const others = [ev('mediaA/Anime/[BDMV] Starfall Traveler/Starfall Traveler Vol.1', { eng: 'Starfall Traveler' })];
+    const sources = (): MatchContext => ctx(fake({ 火斬りの剣: [EMBER], 'Starfall Traveler': [entry('anilist:400', { english: 'Starfall Traveler' }, { episodes: 12 })] }), null);
+    const runs = [
+      [...others, ...set(), dvd(special)],
+      [dvd(special), ...set().reverse(), ...others],
+      [...set(), dvd(special)],
+    ];
+    const results = await Promise.all(runs.map(async (r) => byDisc((await matchDiscs(r, sources())).matches, special)));
+    for (const r of results) expect(r).toEqual(results[0]);
+    expect(results[0]).toMatchObject({ status: 'filed', entryId: 'anilist:100', bonus: true, disc: null });
+  });
+
+  it('never takes a root or a category folder for a set, nor a folder whose Blu-rays are in subfolders', async () => {
+    const film = entry('tmdb-movie:600', { english: 'Lantern Road' }, { year: 2020 });
+    const sources = (): MatchContext => ctx(fake({ 火斬りの剣: [EMBER] }), fake({ 'Lantern Road': [film] }));
+    const inCategory = 'mediaA/Movies/VIDEO_DISC';
+    const inRoot = 'mediaA/VIDEO_DISC';
+    const above = `${box}/Extras/VIDEO_DISC`;
+    const { matches } = await matchDiscs(
+      [ev('mediaA/Movies/Lantern Road (2020)'), ev('mediaA/Lantern Road (2020)'), ...set(), dvd(inCategory), dvd(inRoot), dvd(above)],
+      sources(),
+    );
+    expect(byDisc(matches, 'mediaA/Movies/Lantern Road (2020)')).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600' });
+    expect(byDisc(matches, inCategory).status).toBe('unsorted');
+    expect(byDisc(matches, inRoot).status).toBe('unsorted');
+    expect(byDisc(matches, above).status).toBe('unsorted');
+  });
+
+  const films = (): MatchContext =>
+    ctx(fake({}), fake({
+      'Lantern Road': [entry('tmdb-movie:600', { english: 'Lantern Road' }, { year: 2020 })],
+      Brasswick: [entry('tmdb-movie:601', { english: 'Brasswick' }, { year: 2019 })],
+    }));
+  const shelf = 'mediaA/Movies/Shelf';
+
+  it('leaves a DVD Unsorted beside Blu-rays filed under different titles, or beside one that matches nothing', async () => {
+    const lone = 'mediaA/Movies/Odds';
+    const { matches } = await matchDiscs(
+      [ev(`${shelf}/Lantern Road (2020)`), ev(`${shelf}/Brasswick (2019)`), dvd(`${shelf}/VIDEO_DISC`), ev(`${lone}/DISC1`), dvd(`${lone}/VIDEO_DISC`)],
+      films(),
+    );
+    expect(byDisc(matches, `${shelf}/Lantern Road (2020)`)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600' });
+    expect(byDisc(matches, `${shelf}/Brasswick (2019)`)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:601' });
+    expect(byDisc(matches, `${shelf}/VIDEO_DISC`).status).toBe('unsorted');
+    expect(byDisc(matches, `${lone}/DISC1`).status).toBe('unsorted');
+    expect(byDisc(matches, `${lone}/VIDEO_DISC`).status).toBe('unsorted');
+  });
+
+  it('never moves a Blu-ray, nor a DVD the matcher filed itself', async () => {
+    const blu = `${shelf}/Brasswick (2019)`;
+    const own = `${shelf}/Lantern Road (2020)`;
+    const { matches } = await matchDiscs([ev(blu), dvd(own)], films());
+    // the DVD is filed under its own film, not as the Blu-ray's extras; the Blu-ray keeps its film
+    expect(byDisc(matches, own)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600', bonus: false });
+    expect(byDisc(matches, blu)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:601', bonus: false });
+    // and with the DVD gone, the Blu-ray's match is the same
+    expect(byDisc((await matchDiscs([ev(blu)], films())).matches, blu)).toEqual(byDisc(matches, blu));
+  });
+});

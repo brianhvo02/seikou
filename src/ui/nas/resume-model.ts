@@ -2,7 +2,7 @@ import type { ContinueItem, DiscManifest, DiscPlaces, PlaceSettings, PlaybackPla
 import { isShortPlace } from '@seikou/nas/place-rules';
 import type { StartPoint } from '@seikou/engine/protocol';
 import { resumeStart } from '../place-model';
-import { playlistOf } from './library-model';
+import { manifestPlaylistIds, playlistOf } from './library-model';
 
 /**
  * Whether and how a NAS disc resumes, pure: `resumeOffer` decides from the disc's places and its playlists what the
@@ -30,15 +30,13 @@ export function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise
   });
 }
 
-/** The disc's playlists from its manifest (every MPLS file), with the length of each one inlined there. */
+/** The disc's playlists from its manifest (every MPLS file, or a DVD's titles), with the length of each one inlined there. */
 export function playlistsOf(manifest: DiscManifest): { readonly id: string; readonly durationUs?: number }[] {
   const out: { id: string; durationUs?: number }[] = [];
-  for (const { path } of manifest.files) {
-    const m = /^BDMV\/PLAYLIST\/(\d{5})\.MPLS$/.exec(path);
-    if (!m) continue;
-    const mpls = playlistOf(manifest, m[1]!);
+  for (const id of manifestPlaylistIds(manifest)) {
+    const mpls = playlistOf(manifest, id);
     const ticks = mpls?.playItems.reduce((sum, p) => sum + Math.max(0, p.outTime - p.inTime), 0);
-    out.push(ticks !== undefined && ticks > 0 ? { id: m[1]!, durationUs: Math.round((ticks / 45_000) * 1e6) } : { id: m[1]! });
+    out.push(ticks !== undefined && ticks > 0 ? { id, durationUs: Math.round((ticks / 45_000) * 1e6) } : { id });
   }
   return out;
 }

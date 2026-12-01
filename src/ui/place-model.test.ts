@@ -160,6 +160,13 @@ describe('resumeStart', () => {
       expect(r).toEqual({ playlistId: '00001', timeUs: 754 * S, hdmv: null, playback: { psr1: 2, psr2: settings.psr2, psr3: 1 } });
     }
   });
+  it('dvd under its program resumes the title with the VM registers, and plays directly without them', () => {
+    const dvdLists = [{ id: 'T01', durationUs: 1440 * S }];
+    const r = resumeStart(place({ playlistId: 'T01', mode: 'dvd', title: 1, psrs: [], gprs: { 3: 7, 36: 1 } }), dvdLists);
+    expect(r).toEqual({ playlistId: 'T01', timeUs: 754 * S, hdmv: null, playback: { psr1: 2, psr2: settings.psr2, psr3: 1 }, dvd: { title: 1, registers: { 3: 7, 36: 1 } } });
+    const direct = resumeStart(place({ playlistId: 'T01', mode: 'dvd', title: null, psrs: [], gprs: null }), dvdLists);
+    expect(direct).not.toHaveProperty('dvd');
+  });
   it('checks nothing when the list is unknown', () => {
     expect(resumeStart(place(), null)).toMatchObject({ playlistId: '00001' });
   });

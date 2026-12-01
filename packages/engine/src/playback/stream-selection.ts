@@ -1,7 +1,8 @@
 import type { PlayItem, StnTable, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
+import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 
-/** Audio coding types this build can decode (TrueHD through its AC-3 core, DTS-HD through its DTS core). */
+/** Audio coding types this build can decode (TrueHD through its AC-3 core, DTS-HD through its DTS core; DVD LPCM). */
 export const PLAYABLE_AUDIO: ReadonlySet<number> = new Set([
   CodingType.LPCM,
   CodingType.AC3,
@@ -10,6 +11,7 @@ export const PLAYABLE_AUDIO: ReadonlySet<number> = new Set([
   CodingType.EAC3,
   CodingType.DTSHD,
   CodingType.DTSHD_MASTER,
+  CODING_DVD_LPCM,
 ]);
 
 /** The streams chosen from a play item's STN table when no menu or user has chosen. */

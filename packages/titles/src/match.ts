@@ -274,6 +274,9 @@ const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') +
  * @example ../examples/match-discs.ts
  */
 export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchContext): Promise<MatchResult> {
+  // DVDs are matched and placed apart from the Blu-rays, so they never count among a Blu-ray's siblings or numbers
+  const blurayEvidence = evidence.filter((e) => e.format !== 'dvd');
+  const dvdEvidence = evidence.filter((e) => e.format === 'dvd');
   const groups = new Map<string, DiscEvidence[]>();
   for (const e of evidence) {
     const key = groupKey(e);
@@ -282,6 +285,8 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
   const byDisc = new Map<string, DiscMatch>();
   const entries = new Map<string, Entry>();
   const pending: Pending[] = [];
+  const dvdPending: Pending[] = [];
+  const place = (placed: Map<string, Entry>): DiscMatch[] => [...placeDiscs(pending, placed, familyMatched), ...placeDiscs(dvdPending, placed, familyMatched)];
   /** Groups matched in this run; one that failed or wasn't reached isn't. */
   const matched = new Set<string>();
   // a disc of box 2 and up is numbered only once every group of its box family is matched, so a checkpoint (or a run
@@ -295,7 +300,8 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
   const progress = (): { matches: DiscMatch[]; entries: Map<string, Entry> } => {
     const placed = new Map(entries);
     const out = new Map(byDisc);
-    for (const m of placeDiscs(pending, placed, familyMatched)) out.set(m.discId, m);
+    for (const m of place(placed)) out.set(m.discId, m);
+    fileSetDvds(evidence, out);
     return { matches: [...out.values()], entries: placed };
   };
   let failures = 0;
@@ -313,9 +319,18 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
     }
     if (lookup.length > 0) {
       try {
-        const r = await matchGroup(key, lookup, ctx, entries, evidence);
-        for (const m of r.done) byDisc.set(m.discId, m);
-        pending.push(...r.pending);
+        const bluray = lookup.filter((e) => e.format !== 'dvd');
+        const dvd = lookup.filter((e) => e.format === 'dvd');
+        if (bluray.length > 0) {
+          const r = await matchGroup(key, bluray, ctx, entries, blurayEvidence);
+          for (const m of r.done) byDisc.set(m.discId, m);
+          pending.push(...r.pending);
+        }
+        if (dvd.length > 0) {
+          const r = await matchGroup(key, dvd, ctx, entries, dvdEvidence);
+          for (const m of r.done) byDisc.set(m.discId, m);
+          dvdPending.push(...r.pending);
+        }
         matched.add(key);
         failures = 0;
       } catch (err) {
@@ -328,8 +343,35 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
     }
     await ctx.onGroupDone?.(progress);
   }
-  for (const m of placeDiscs(pending, entries, familyMatched)) byDisc.set(m.discId, m);
+  for (const m of place(entries)) byDisc.set(m.discId, m);
+  fileSetDvds(evidence, byDisc);
   return { matches: evidence.map((e) => byDisc.get(e.discId)!), entries, aborted };
+}
+
+/** A Blu-ray set's folder lies at least this many segments deep (the root, a category folder, then the set). */
+const SET_DEPTH = 3;
+
+/**
+ * A DVD the matcher left Unsorted (for any reason but an unreachable source) is filed as a Blu-ray title's extras when
+ * its parent folder is at least two levels below the library root (`mediaA/Anime/<set>`; never a root or a category
+ * folder right under one), holds at least one Blu-ray disc folder of its own, and every such Blu-ray is filed under
+ * the same entry. Nothing else qualifies, and no Blu-ray moves. The Blu-rays beside a DVD share its group folder, so
+ * they are always matched in the same run as it, or a run that matches only the DVD applies this again over the stored
+ * matches. Changes `byDisc` in place.
+ * @internal
+ */
+export function fileSetDvds(evidence: readonly DiscEvidence[], byDisc: Map<string, DiscMatch>): void {
+  for (const e of evidence) {
+    const own = byDisc.get(e.discId);
+    if (e.format !== 'dvd' || own?.status !== 'unsorted' || own.reason === 'source-unreachable') continue;
+    const folder = groupKey(e);
+    if (folder.split('/').length < SET_DEPTH) continue;
+    const siblings = evidence.filter((b) => b.format !== 'dvd' && groupKey(b) === folder).map((b) => byDisc.get(b.discId));
+    if (siblings.length === 0) continue;
+    const titles = new Set(siblings.map((m) => (m?.status === 'filed' ? m.entryId : null)));
+    const [entryId] = [...titles];
+    if (titles.size === 1 && entryId) byDisc.set(e.discId, { discId: e.discId, status: 'filed', entryId, season: null, disc: null, bonus: true, via: ['folder'] });
+  }
 }
 
 /**

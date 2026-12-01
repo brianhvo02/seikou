@@ -2,7 +2,7 @@
 # Decides which CI jobs a change needs (ci.yml's `changes` job). Usage: ci-changes.sh <base commit or empty> [head]
 # Prints key=true|false lines for $GITHUB_OUTPUT: unit, e2e, ass (the test jobs) and site, worker, image (the deploys).
 # With no base, or a base this clone doesn't have (a force push), everything is true. The groups are coarse on purpose:
-# the server bundles packages/engine/src/{decode,disc,util} and the ASS page packages/ass and memory-profile.ts
+# the server bundles packages/engine/src/{decode,disc,util} (with packages/dvd, which they import) and the ASS page packages/ass and memory-profile.ts
 # (checked with esbuild's metafile); a dependency that slips past them is caught by the weekly full run.
 set -euo pipefail
 base="${1:-}"

@@ -433,7 +433,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   const pickIso = async (): Promise<void> => {
     let handle: FileSystemFileHandle | undefined;
     try {
-      [handle] = (await window.showOpenFilePicker?.({ id: 'bluray-iso', types: [{ description: 'Blu-ray image', accept: { 'application/x-iso9660-image': ['.iso'] } }] })) ?? [];
+      [handle] = (await window.showOpenFilePicker?.({ id: 'bluray-iso', types: [{ description: 'Blu-ray or DVD image', accept: { 'application/x-iso9660-image': ['.iso'] } }] })) ?? [];
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       throw err;
@@ -472,7 +472,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
     run(
       dropPending.then(async (dropped) => {
         if (!dropped) {
-          setLocalError('Drop the disc folder itself (the folder that contains BDMV), or one .iso image.');
+          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image.');
           return;
         }
         if (dropped.kind === 'entries') await openLocal(dropped.entries);
@@ -590,7 +590,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {!browsing && <div className="drop-disc" aria-hidden="true" />}
           <div className="drop-text">
             {!browsing && <h2 className="drop-title">Play a disc</h2>}
-            {!browsing && <p>Drop a decrypted Blu-ray folder here (the disc folder, or the BDMV folder inside it), or an .iso image.</p>}
+            {!browsing && <p>Drop a decrypted Blu-ray or DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), or an .iso image.</p>}
             {!browsing && capabilities.core.ok && !capabilities.bdj.ok && (
               <p className="hint" data-testid="bdj-capability-hint">
                 BD-J (Java) menus can't run in this browser: it lacks {capabilities.bdj.missing.join(', ')}. Discs with them open to their playlists.

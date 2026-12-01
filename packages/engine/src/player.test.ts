@@ -7,6 +7,7 @@ import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-build
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
 import type { RemoteDiscSpec } from './disc/disc-spec';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
+import { loadNodeAudioWasm } from '../../../tests/helpers/audio-wasm';
 import { loadFreeType } from './fonts/freetype';
 import { MemoryDirectory } from '../../../tests/helpers/memory-fs';
 import { CACHE_DIR, safeName } from './disc/read-ahead-cache';
@@ -21,6 +22,7 @@ import { createAudioDecoderFactory, type AudioDecoderFactory } from './decode/au
 import type { VideoCodecApi, VideoDecoderLike } from './decode/video-decoder';
 import { OverlayPlane } from '@seikou/pg';
 import { RegisterFile } from './hdmv/registers';
+import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 import { strToUint32 } from './disc/player-settings';
 import { Navigator } from './nav/navigator';
 import { DEFAULT_CHUNK_PACKETS } from '@seikou/bdmv/demux/m2ts-reader';
@@ -422,6 +424,154 @@ describe('Player', () => {
     await player.handle({ type: 'open', disc: { kind: 'files', entries: [['Stuff/readme.txt', new Blob(['hi'])]] } });
     expect(events).toContainEqual(expect.objectContaining({ type: 'error', code: 'not-bdmv' }));
     expect(events.at(-1)).toEqual({ type: 'state', state: 'error' });
+  });
+
+  it('plays a DVD title picked from its titles: AC-3 sound on the audio clock, chapters, and a seek', async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    const titles = h.events.find((e) => e.type === 'titles');
+    expect(titles?.type === 'titles' && titles.playlists.map((p) => p.id)).toEqual(['T01', 'T02']);
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(h.events.some((e) => e.type === 'unsupported' && e.codec === 'DVD-Video')).toBe(false);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    const chapters = h.events.find((e) => e.type === 'chapters' && e.playlistId === 'T01');
+    expect(chapters?.type === 'chapters' && chapters.chapters.length).toBe(3);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+    await h.player.handle({ type: 'seek', timeUs: 5_000_000 });
+    await untilPlaying(h);
+    await h.play(500);
+    const time = h.events.flatMap((e) => (e.type === 'time' ? [e.timeUs] : [])).at(-1)!;
+    expect(time).toBeGreaterThan(5_000_000);
+    expect(time).toBeLessThan(6_500_000);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('opens a DVD to its menu: buttons highlighted, a click plays title 1 under the program, Top Menu calls the menu back', async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    expect(h.events.find((e) => e.type === 'indexTitles')).toEqual({ type: 'indexTitles', titles: [], hasTopMenu: true });
+    await untilPlaying(h);
+    await h.play(600);
+    const playlists = (): string[] => h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : []));
+    expect(playlists()).toEqual(['Men-1']);
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: true });
+    expect(lastTelemetry(h)?.dvdSubpicture).toMatchObject({ substream: 0x20, shown: true });
+    // button 1 lies at x 160-559, y 140-209 of the 720x480 16:9 picture: (1000, 400) of the 1920x1080 menu space
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(playlists().at(-1)).toBe('T01');
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: false });
+    await h.player.handle({ type: 'readPlace' });
+    expect(h.events.filter((e) => e.type === 'placeState').at(-1)).toMatchObject({ mode: 'dvd', title: 1 });
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(playlists().at(-1)).toBe('Men-1');
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: true });
+    expect(h.events.some((e) => e.type === 'error' || (e.type === 'notice' && e.code === 'dvd-menu'))).toBe(false);
+  }, 30_000);
+
+  it("plays the DVD program's audio choice: a SetSTN mid-title switches it, and the title keeps it after the menu", async () => {
+    const real = createAudioDecoderFactory(loadNodeAudioWasm);
+    const asked: number[] = [];
+    const factory: AudioDecoderFactory = (codingType, options) => {
+      asked.push(codingType);
+      return real(codingType, options);
+    };
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: factory });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    await untilPlaying(h);
+    await h.play(600);
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await untilPlaying(h);
+    await h.play(300);
+    const selected = (): number | null | undefined => h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1);
+    expect(selected()).toBe(1);
+    // a cell command's SetSTN writes PSR1 on the navigator's registers, as the navigator does after any command
+    const regs = (h.player as unknown as { pgRegs: RegisterFile }).pgRegs;
+    asked.length = 0;
+    regs.psrWrite(1, 2);
+    await h.play(600);
+    expect(selected()).toBe(2);
+    expect(asked).toContain(CODING_DVD_LPCM);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    // the menu and back: the title opens with the stream the program chose, and PSR1 keeps it
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await untilPlaying(h);
+    await h.play(300);
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : [])).at(-1)).toBe('T01');
+    expect(selected()).toBe(2);
+    expect(regs.psrRead(1) & 0xfff).toBe(2);
+  }, 30_000);
+
+  it("never shows a DVD menu's subpicture over the title the menu opens", async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    await untilPlaying(h);
+    await h.play(600);
+    expect(lastTelemetry(h)?.dvdSubpicture).toMatchObject({ substream: 0x20, shown: true });
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    const p = h.player as unknown as { pgRegs: RegisterFile; dvdSpu: { showing: boolean }; clock: { nowUs(): number }; session: { playlistId: string } | null };
+    // the viewer turns title 1's subpictures on: its first unit shows from 1 s to 3 s, and nothing before it
+    const before: boolean[] = [];
+    let during = false;
+    for (let i = 0; i < 50 && !during; i++) {
+      await h.play(50);
+      if (p.session?.playlistId !== 'T01') continue;
+      if ((p.pgRegs.psrRead(2) >>> 31) === 0) p.pgRegs.psrWrite(2, 0x80000001);
+      const at = p.clock.nowUs();
+      if (at < 900_000) before.push(p.dvdSpu.showing);
+      else if (at > 1_100_000 && at < 2_900_000) during = p.dvdSpu.showing;
+    }
+    expect(before.length).toBeGreaterThan(3);
+    expect(before.filter(Boolean)).toEqual([]);
+    expect(during).toBe(true);
+  }, 30_000);
+
+  it('keeps a playlist opening when a subtitle register change lands while its audio decoder loads', async () => {
+    // the DVD menu's button opens title 1 outside the command queue, and its subtitle register changes at once: the
+    // restart PG asks for meanwhile must not open the title paused
+    const real = createAudioDecoderFactory(loadNodeAudioWasm);
+    let release: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const factory: AudioDecoderFactory = async (codingType, options) => {
+      if (gate) await gate;
+      return real(codingType, options);
+    };
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: factory });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    await untilPlaying(h);
+    await h.play(600);
+    gate = new Promise((resolve) => (release = resolve));
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await h.play(200); // ticks while the decoder loads: PG applies the register change and asks for a restart
+    expect(lastState(h)).toBe('buffering');
+    release();
+    await untilPlaying(h);
+    await h.play(300);
+    expect(lastState(h)).toBe('playing');
+    expect(h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : [])).at(-1)).toBe('T01');
+  }, 30_000);
+
+  it('plays a DVD title whose only audio is LPCM, with sound on the audio clock', async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T02' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(h.events.filter((e) => e.type === 'error' || (e.type === 'unsupported' && e.kind === 'audio'))).toEqual([]);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    await h.player.handle({ type: 'readPlace' });
+    const place = h.events.filter((e) => e.type === 'placeState').at(-1);
+    expect(place).toMatchObject({ type: 'placeState', mode: 'dvd', title: null, gprs: null });
   });
 
   it('re-enables audio on the next seek once a stalled output is running again', async () => {
@@ -1968,6 +2118,37 @@ describe('Player PG subtitles', () => {
     return h;
   }
 
+  it("keeps a disc program's next playlist opening when a subtitle stream is picked while its audio decoder loads", async () => {
+    let release: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const factory: AudioDecoderFactory = async (codingType, options) => {
+      if (gate) await gate;
+      return noWasmFactory(codingType, options);
+    };
+    const idle = { cmds: [] };
+    const h = await harness(CodingType.LPCM, {
+      pgStreams,
+      createAudioDecoder: factory,
+      playlists: [{ id: '00000', clipIds: ['00001'] }, { id: '00001', clipIds: ['00001'] }],
+      movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] }, idle, idle]),
+    });
+    await untilPlaying(h);
+    gate = new Promise((resolve) => (release = resolve));
+    const opened = (): string | undefined => h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : [])).at(-1);
+    for (let i = 0; i < 120 && opened() !== '00001'; i++) await h.play(100);
+    expect(opened()).toBe('00001');
+    await h.play(100);
+    expect(lastState(h)).toBe('buffering');
+    // the program's PG stream changes while the decoder loads: PG asks for a re-read at the new PID
+    const regs = (h.player as unknown as { navRegs: RegisterFile }).navRegs;
+    regs.psrWrite(2, (0x80000000 | ((regs.psrRead(2) & 0xfff) === 2 ? 1 : 2)) >>> 0);
+    await h.play(200);
+    gate = null;
+    release();
+    await h.play(600);
+    expect(lastState(h)).toBe('playing');
+  });
+
   it('shows a picked stream at its time on a disc without a navigator, and lists the tracks', async () => {
     const h = await raw();
     expect(subtitleEvents(h).at(-1)).toEqual({ type: 'subtitles', pg: [{ index: 1, language: 'eng' }, { index: 2, language: 'jpn' }], text: null, selected: 'off', scale: 1 });
@@ -3369,6 +3550,19 @@ describe('Player opening at a place (resume)', () => {
     expect(times(h)[0]).toBeGreaterThanOrEqual(0.9e6);
     expect(await readPlace(h)).toMatchObject({ mode: 'none', title: null, gprs: null }); // no navigator: the playlist plays on its own
     expect(startFailures(h)).toEqual([]);
+  });
+
+  it("opens a DVD straight into a title at a time, with the DVD's registers", async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: fixture('disc-dvd') }, start: { playlistId: 'T01', timeUs: 2e6, hdmv: null, playback: { psr1: 2, psr2: 0, psr3: 1 } } });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(startFailures(h)).toEqual([]);
+    expect(chapterIds(h)).toEqual(['T01']);
+    expect(times(h)[0]).toBeGreaterThanOrEqual(1.9e6);
+    expect(await readPlace(h)).toMatchObject({ mode: 'dvd', title: null, gprs: null });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: fixture('disc-dvd') }, start: { playlistId: '00000', timeUs: 0, hdmv: null, playback: null } });
+    expect(startFailures(h)).toEqual(['no-playlist']);
   });
 
   it('reports a start playlist the disc lacks, and a time past the end', async () => {
@@ -4858,6 +5052,22 @@ describe('Player with MPEG-2 and VC-1 video through the WASM decoder', () => {
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
     expect(wasm.created()).toBe(1);
   });
+
+  it("a DVD title's MPEG-2 video goes through the WASM decoder to the deinterlacer", async () => {
+    const fake = recordingDeinterlace();
+    const wasm = fakeVideoWasm(realPictures);
+    const h = await openFixture('disc-dvd', { videoWasm: wasm.deps, createDeinterlaceBackend: fake.factory });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(1000);
+    expect(fake.made.at(-1)).toEqual([720, 480]);
+    expect(fake.uploads.length).toBeGreaterThan(15);
+    expect(h.drawnPictures.length).toBeGreaterThan(15);
+    expect(noPicture(h)).toEqual([]);
+    expect(troubles(h)).toEqual([]);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    expect(wasm.created()).toBe(1);
+  }, 30_000);
 
   it("an interlaced MPEG-2 playlist's pictures go to the deinterlacer", async () => {
     for (const [disc, codec] of [['disc-mpeg2-interlaced', 'MPEG-2'], ['disc-vc1', 'VC-1']] as const) {

@@ -1,4 +1,4 @@
-import { contentHash } from './content-hash';
+import { contentHash, md5Hex } from './content-hash';
 
 const STREAM = /^BDMV\/STREAM\/([^/]+\.M2TS)$/;
 
@@ -16,12 +16,43 @@ export function streamsOf(files: readonly { path: string; size: number }[]): { n
   });
 }
 
+const DVD_FILE = /^VIDEO_TS\/([^/]+\.(?:VOB|IFO))$/;
+/** Marks a DVD fingerprint's bytes, so one never equals a Blu-ray's ContentHash of the same sizes. */
+const DVD_MARK = 'DVD-Video\0';
+
 /**
- * The key a disc's link carries: `f.<content fingerprint>`, or `d.<disc id>` when it has no streams to hash.
+ * A DVD's content fingerprint: the MD5, as uppercase hex, of a marker and each `VIDEO_TS/*.VOB` and `*.IFO` file's
+ * upper-cased name (ASCII, NUL-terminated) and size (int64 little-endian), in name order; the `.BUP` backups don't
+ * count. Null when there are no such files. Throws a RangeError for a size that isn't a safe non-negative integer.
+ * @internal
+ */
+export function dvdContentHash(files: readonly { path: string; size: number }[]): string | null {
+  const dvd = files.flatMap((f) => {
+    const m = DVD_FILE.exec(f.path.toUpperCase());
+    return m ? [{ name: m[1]!, size: f.size }] : [];
+  });
+  if (dvd.length === 0) return null;
+  dvd.sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+  const bytes: number[] = [...DVD_MARK].map((c) => c.charCodeAt(0));
+  for (const { name, size } of dvd) {
+    if (!Number.isSafeInteger(size) || size < 0) throw new RangeError(`bad size ${size} for ${name}`);
+    for (const c of name) bytes.push(c.charCodeAt(0) & 0x7f);
+    bytes.push(0);
+    const low = size % 2 ** 32;
+    const high = Math.floor(size / 2 ** 32);
+    for (let i = 0; i < 4; i++) bytes.push((low >>> (8 * i)) & 0xff);
+    for (let i = 0; i < 4; i++) bytes.push((high >>> (8 * i)) & 0xff);
+  }
+  return md5Hex(Uint8Array.from(bytes));
+}
+
+/**
+ * The key a disc's link carries: `f.<content fingerprint>` (a Blu-ray's streams, else a DVD's `dvdContentHash`), or
+ * `d.<disc id>` when it has nothing to hash.
  * @example ../examples/disc-key-of.ts
  */
 export function discKeyOf(discId: string, files: readonly { path: string; size: number }[]): string {
-  const hash = contentHash(streamsOf(files));
+  const hash = contentHash(streamsOf(files)) ?? dvdContentHash(files);
   return hash === null ? `d.${discId}` : `f.${hash}`;
 }
 

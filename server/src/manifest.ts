@@ -6,10 +6,12 @@ import type { UdfFile } from '@seikou/bdmv/udf';
 import { discId } from './disc-id';
 import { readIsoFiles } from './iso';
 
-/** The top-level folders of a disc that the manifest lists and the files route serves. */
-const DISC_FOLDERS = new Set(['BDMV', 'CERTIFICATE']);
-/** What the engine reads whole while opening a disc (`readWhole`). */
-const INLINED = /^(BDMV\/(INDEX\.BDMV|MOVIEOBJECT\.BDMV|PLAYLIST\/[^/]+\.MPLS|CLIPINF\/[^/]+\.CLPI|AUXDATA\/SOUND\.BDMV|BDJO\/[^/]+\.BDJO)|CERTIFICATE\/ID\.BDMV)$/;
+/** A disc's format: a Blu-ray (`bdmv`) or a DVD-Video disc (`dvd`). */
+export type DiscFormat = 'bdmv' | 'dvd';
+/** The top-level folders of a disc that the manifest lists and the files route serves, by the disc's format. */
+const DISC_FOLDERS: Readonly<Record<DiscFormat, ReadonlySet<string>>> = { bdmv: new Set(['BDMV', 'CERTIFICATE']), dvd: new Set(['VIDEO_TS']) };
+/** What the engine reads whole while opening a disc (`readWhole`): a Blu-ray's metadata, a DVD's IFOs and their backups. */
+const INLINED = /^(BDMV\/(INDEX\.BDMV|MOVIEOBJECT\.BDMV|PLAYLIST\/[^/]+\.MPLS|CLIPINF\/[^/]+\.CLPI|AUXDATA\/SOUND\.BDMV|BDJO\/[^/]+\.BDJO)|CERTIFICATE\/ID\.BDMV|VIDEO_TS\/[^/]+\.(IFO|BUP))$/;
 const MAX_INLINE_BYTES = 1024 * 1024;
 /** All a manifest inlines; files past it are listed without bytes, and the client reads them through the files route. */
 const INLINE_BUDGET_BYTES = 8 * 1024 * 1024;
@@ -58,42 +60,56 @@ async function child(dir: string, name: string, want: 'dir' | 'file'): Promise<s
 }
 
 /**
- * Whether the folder disc `entry` at `dir` is still the one the library scanned: its index.bdmv exists and has the
- * size and mtime its id was made from.
+ * The file a folder DVD's id is made from, under its `VIDEO_TS` folder: `VIDEO_TS.IFO`, or its backup when the IFO is
+ * missing. Null when neither is there.
+ */
+export async function dvdIdFile(videoTs: string): Promise<string | null> {
+  return (await child(videoTs, 'VIDEO_TS.IFO', 'file')) ?? (await child(videoTs, 'VIDEO_TS.BUP', 'file'));
+}
+
+/**
+ * Whether the folder disc `entry` at `dir` is still the one the library scanned: its index.bdmv (a DVD's
+ * `VIDEO_TS.IFO`, as `dvdIdFile` finds it) exists and has the size and mtime its id was made from.
  */
 export async function discUnchanged(entry: DiscEntry, dir: string): Promise<boolean> {
-  const bdmv = await child(dir, 'BDMV', 'dir');
-  const index = bdmv && (await child(bdmv, 'INDEX.BDMV', 'file'));
-  if (!index) return false;
+  let file: string | null;
+  if (entry.format === 'dvd') {
+    const videoTs = await child(dir, 'VIDEO_TS', 'dir');
+    file = videoTs && (await dvdIdFile(videoTs));
+  } else {
+    const bdmv = await child(dir, 'BDMV', 'dir');
+    file = bdmv && (await child(bdmv, 'INDEX.BDMV', 'file'));
+  }
+  if (!file) return false;
   try {
-    const st = await stat(index);
+    const st = await stat(file);
     return discId(entry.path, st.size, st.mtimeMs) === entry.id;
   } catch {
     return false;
   }
 }
 
-/** The segments of a disc-relative path under BDMV or CERTIFICATE, or null for any other or an odd path. */
-function discSegments(path: string): string[] | null {
+/** The segments of a disc-relative path under the format's folders (BDMV or CERTIFICATE, or VIDEO_TS), or null for any other or an odd path. */
+function discSegments(path: string, format: DiscFormat): string[] | null {
   const segments = path.split('/');
-  if (!DISC_FOLDERS.has(segments[0]!.toUpperCase())) return null;
+  if (!DISC_FOLDERS[format].has(segments[0]!.toUpperCase())) return null;
   if (segments.some((s) => s === '' || s === '.' || s === '..' || s.includes('\\') || s.includes('\0'))) return null;
   return segments;
 }
 
-/** The file of an ISO disc's tree for a disc-relative path in any case, under BDMV or CERTIFICATE only. */
-export function resolveIsoFile(tree: ReadonlyMap<string, UdfFile>, path: string): UdfFile | null {
-  const segments = discSegments(path);
+/** The file of an ISO disc's tree for a disc-relative path in any case, under BDMV or CERTIFICATE only (VIDEO_TS only for a DVD). */
+export function resolveIsoFile(tree: ReadonlyMap<string, UdfFile>, path: string, format: DiscFormat = 'bdmv'): UdfFile | null {
+  const segments = discSegments(path, format);
   return segments ? (tree.get(segments.join('/').toUpperCase()) ?? null) : null;
 }
 
 /**
  * The real file under the disc folder `dir` for a disc-relative path in any case ('BDMV/STREAM/00001.M2TS'), found by
  * listing each directory, so the path never reaches the filesystem as given. Null unless it names a regular file
- * under BDMV or CERTIFICATE.
+ * under BDMV or CERTIFICATE (under VIDEO_TS for a DVD).
  */
-export async function resolveDiscFile(dir: string, path: string): Promise<string | null> {
-  const segments = discSegments(path);
+export async function resolveDiscFile(dir: string, path: string, format: DiscFormat = 'bdmv'): Promise<string | null> {
+  const segments = discSegments(path, format);
   if (!segments) return null;
   let current: string | null = dir;
   for (const [i, segment] of segments.entries()) {
@@ -110,17 +126,17 @@ export type ListDir = (abs: string) => Promise<readonly { name: string; isDir: b
 export const listDir: ListDir = async (abs) => (await entries(abs)).map((e) => ({ name: e.name, isDir: e.isDirectory(), isFile: e.isFile() }));
 
 /**
- * Every regular file under the disc folder's BDMV and CERTIFICATE, upper-cased; on a case clash the first name wins.
- * `list` reads each directory (a caller can pace the reads through it).
+ * Every regular file under the disc folder's BDMV and CERTIFICATE (a DVD's VIDEO_TS), upper-cased; on a case clash the
+ * first name wins. `list` reads each directory (a caller can pace the reads through it).
  */
-export async function listFiles(dir: string, list: ListDir = listDir): Promise<{ path: string; abs: string }[]> {
+export async function listFiles(dir: string, list: ListDir = listDir, format: DiscFormat = 'bdmv'): Promise<{ path: string; abs: string }[]> {
   const out = new Map<string, string>();
   const walk = async (abs: string, rel: string): Promise<void> => {
     const sorted = [...((await list(abs)) ?? [])].sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const e of sorted) {
       if (e.name.startsWith('.')) continue;
       const path = rel === '' ? e.name.toUpperCase() : `${rel}/${e.name.toUpperCase()}`;
-      if (rel === '' && !DISC_FOLDERS.has(path)) continue;
+      if (rel === '' && !DISC_FOLDERS[format].has(path)) continue;
       if (e.isDir) await walk(join(abs, e.name), path);
       else if (e.isFile && rel !== '' && !out.has(path)) out.set(path, join(abs, e.name));
     }
@@ -129,9 +145,9 @@ export async function listFiles(dir: string, list: ListDir = listDir): Promise<{
   return [...out].map(([path, abs]) => ({ path, abs })).sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
-/** The manifest of the folder disc at `dir`. */
-export async function buildManifest(dir: string, disc: { id: string; name: string }): Promise<DiscManifest> {
-  const stated = await mapLimit(await listFiles(dir), MANIFEST_CONCURRENCY, async ({ path, abs }) => {
+/** The manifest of the folder disc at `dir` (a Blu-ray, or a DVD when `disc.format` says so). */
+export async function buildManifest(dir: string, disc: { id: string; name: string; format?: DiscFormat }): Promise<DiscManifest> {
+  const stated = await mapLimit(await listFiles(dir, listDir, disc.format ?? 'bdmv'), MANIFEST_CONCURRENCY, async ({ path, abs }) => {
     try {
       return { path, abs, size: (await stat(abs)).size };
     } catch {
@@ -151,10 +167,10 @@ export async function buildManifest(dir: string, disc: { id: string; name: strin
 }
 
 /** The manifest of the ISO disc at `abs` whose UDF tree is `tree`: the same shape as a folder disc's. */
-export async function buildIsoManifest(abs: string, tree: ReadonlyMap<string, UdfFile>, disc: { id: string; name: string }): Promise<DiscManifest> {
-  // As for a folder disc: files under BDMV and CERTIFICATE, none hidden.
+export async function buildIsoManifest(abs: string, tree: ReadonlyMap<string, UdfFile>, disc: { id: string; name: string; format?: DiscFormat }): Promise<DiscManifest> {
+  // As for a folder disc: files under BDMV and CERTIFICATE (a DVD's VIDEO_TS), none hidden.
   const listed = [...tree.values()]
-    .filter((f) => resolveIsoFile(tree, f.path) === f && !f.path.split('/').some((s) => s.startsWith('.')))
+    .filter((f) => resolveIsoFile(tree, f.path, disc.format ?? 'bdmv') === f && !f.path.split('/').some((s) => s.startsWith('.')))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
   const bytes = await readIsoFiles(abs, inlineCandidates(listed));
   const inline: Record<string, string> = {};
@@ -162,21 +178,23 @@ export async function buildIsoManifest(abs: string, tree: ReadonlyMap<string, Ud
   return { discId: disc.id, name: disc.name, files: listed.map(({ path, size }) => ({ path, size })), inline };
 }
 
-/** The largest `.M2TS` in an ISO disc's BDMV/STREAM. */
-export function largestIsoClip(tree: ReadonlyMap<string, UdfFile>): UdfFile | null {
+/** The largest `.M2TS` in an ISO disc's BDMV/STREAM (a DVD's largest `.VOB`). */
+export function largestIsoClip(tree: ReadonlyMap<string, UdfFile>, format: DiscFormat = 'bdmv'): UdfFile | null {
+  const clip = format === 'dvd' ? /^VIDEO_TS\/[^/]+\.VOB$/ : /^BDMV\/STREAM\/[^/]+\.M2TS$/;
   let best: UdfFile | null = null;
-  for (const f of tree.values()) if (/^BDMV\/STREAM\/[^/]+\.M2TS$/.test(f.path) && (!best || f.size > best.size)) best = f;
+  for (const f of tree.values()) if (clip.test(f.path) && (!best || f.size > best.size)) best = f;
   return best;
 }
 
-/** The largest `.M2TS` under the disc folder's BDMV/STREAM, with its size. */
-export async function largestClip(dir: string): Promise<{ abs: string; size: number } | null> {
-  const bdmv = await child(dir, 'BDMV', 'dir');
-  const stream = bdmv && (await child(bdmv, 'STREAM', 'dir'));
+/** The largest `.M2TS` under the disc folder's BDMV/STREAM (a DVD's largest `.VOB` in VIDEO_TS), with its size. */
+export async function largestClip(dir: string, format: DiscFormat = 'bdmv'): Promise<{ abs: string; size: number } | null> {
+  const bdmv = format === 'dvd' ? null : await child(dir, 'BDMV', 'dir');
+  const stream = format === 'dvd' ? await child(dir, 'VIDEO_TS', 'dir') : bdmv && (await child(bdmv, 'STREAM', 'dir'));
   if (!stream) return null;
+  const ext = format === 'dvd' ? '.VOB' : '.M2TS';
   let best: { abs: string; size: number } | null = null;
   for (const e of await entries(stream)) {
-    if (!e.isFile() || !e.name.toUpperCase().endsWith('.M2TS')) continue;
+    if (!e.isFile() || !e.name.toUpperCase().endsWith(ext)) continue;
     try {
       const abs = join(stream, e.name);
       const { size } = await stat(abs);

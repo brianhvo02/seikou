@@ -1,8 +1,11 @@
 import { OUTPUT_SAMPLE_RATE } from '../audio/ring';
 import { CodingType, codingName } from '@seikou/bdmv/stream-types';
+import { CODING_DVD_LPCM } from '@seikou/dvd/model';
+import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import { layoutName, type ChannelLayout, type OutputChannels } from '../audio/channel-map';
 import { AudioFramer, type AudioFrame, type FramerKind } from './audio-frames';
 import { UnsupportedCodecError } from './decoder';
+import { dvdLpcmDecoder } from './dvd-lpcm';
 import { decodeLpcm, type PcmChunk } from './lpcm';
 import { AC3_CORE_EXTENSION, TrueHdCoreFilter } from './truehd-core';
 import { AudioFrameError, WasmCodec, WasmFrameDecoder, type AudioWasm, type DecodedFrame, type WasmCodecId } from './wasm-audio';
@@ -17,6 +20,8 @@ export interface AudioUnit {
   readonly streamIdExtension?: number;
   /** A Matroska block's DiscardPadding in microseconds: samples at the end of its output to drop. */
   readonly discardPaddingUs?: number;
+  /** A DVD LPCM unit's packet header (sample size, rate, channels and where its first frame starts). */
+  readonly dvdLpcm?: DvdLpcmHeader;
 }
 
 /** What one decode() call produced. */
@@ -93,7 +98,7 @@ export interface AudioDecoderOptions {
 }
 
 /**
- * Makes a decoder for a Blu-ray coding type (`CodingType`); rejects with UnsupportedCodecError for one with no decoder,
+ * Makes a decoder for a Blu-ray coding type (`CodingType`) or DVD LPCM (`CODING_DVD_LPCM`); rejects with UnsupportedCodecError for one with no decoder,
  * or when the audio WASM cannot be loaded.
  */
 export type AudioDecoderFactory = (codingType: number, options?: AudioDecoderOptions) => Promise<AudioDecoder>;
@@ -349,6 +354,7 @@ export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): A
   };
   return async (codingType, options = {}) => {
     if (codingType === CodingType.LPCM) return lpcmDecoder();
+    if (codingType === CODING_DVD_LPCM) return dvdLpcmDecoder();
     const kind = WASM_KINDS.get(codingType);
     if (!kind) throw new UnsupportedCodecError(codingType, `${codingName(codingType)} audio is not supported.`);
     const module = await getWasm();

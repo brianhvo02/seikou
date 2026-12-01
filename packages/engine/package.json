@@ -17,6 +17,7 @@
   "dependencies": {
     "@seikou/ass": "*",
     "@seikou/bdmv": "*",
+    "@seikou/dvd": "*",
     "@seikou/matroska": "*",
     "@seikou/nas": "*",
     "@seikou/pg": "*"
