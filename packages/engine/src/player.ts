@@ -689,6 +689,8 @@ export class Player {
   private pg: PgStreamControl | null = null;
   /** A DVD's subpictures, which PG hands the units of a selected subpicture stream; null on a Blu-ray. */
   private dvdSpu: DvdSpuControl | null = null;
+  /** The playlist whose subpicture units `dvdSpu` holds. */
+  private dvdSpuPlaylist: string | null = null;
   /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
   private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
   private pgRegs: RegisterFile | null = null;
@@ -1677,9 +1679,12 @@ export class Player {
     if (disc.usesBdj) this.loadClassLibrary();
     this.bdjDiscId = disc.usesBdj ? ((await readBdid(source))?.discId ?? null) : null;
     if (hold?.abandoned) return this.dropUnopened();
-    this.pgRegs = new RegisterFile();
-    this.initRegs(this.pgRegs, disc.index);
-    this.bindPg(this.pgRegs);
+    const pgRegs = new RegisterFile();
+    this.pgRegs = pgRegs;
+    this.initRegs(pgRegs, disc.index);
+    // a DVD's navigator plays on these registers: its PSR1 then picks the audio as a program's does (onPsrEvent)
+    pgRegs.onPsrEvent((e) => this.onPsrEvent(e, pgRegs));
+    this.bindPg(pgRegs);
     this.resetTextSubtitles();
     this.emitSubtitles();
     this.deps.emit({ type: 'titles', playlists: disc.summaries, usesBdj: disc.usesBdj, bdjSupported: this.bdjSupported, bdjMissing: this.bdjMissing, warnings: disc.warnings });
@@ -2518,6 +2523,11 @@ export class Player {
     return this.navRegs ?? this.bdj?.regs ?? null;
   }
 
+  /** The registers a DVD's navigator plays on (the private ones), while one runs; else null. */
+  private get dvdNavRegs(): RegisterFile | null {
+    return this.navigator instanceof DvdNavigator ? this.pgRegs : null;
+  }
+
   /**
    * Enters BD-J (_play_title → _play_bdj → _start_bdj): a new worker boots, then title `title` starts. `regs`: the
    * navigator's registers when an HDMV title hands over (libbluray has one register file), else new ones.
@@ -2772,6 +2782,7 @@ export class Player {
       },
       nowMs: () => this.deps.nowMs(),
       hidden: () => this.pageHidden,
+      waiting: () => this.state === 'loading' || this.state === 'buffering' || this.nasWaiting,
       spu: () => this.dvdSpu,
       settings: { menuLanguage: dvdLanguage(prefs.menuLanguage), audioLanguage: dvdLanguage(prefs.audioLanguage), subpictureLanguage: dvdLanguage(prefs.pgLanguage), country: prefs.country?.toUpperCase() },
     });
@@ -3215,7 +3226,7 @@ export class Player {
 
   /** PSR1 (primary audio stream) selects the audio: the registers are the single source of the selection. */
   private onPsrEvent(e: PsrEvent, regs: RegisterFile): void {
-    if (e.type !== 'change' || e.psr !== PSR.PRIMARY_AUDIO_ID || regs !== this.programRegs) return;
+    if (e.type !== 'change' || e.psr !== PSR.PRIMARY_AUDIO_ID || regs !== (this.programRegs ?? this.dvdNavRegs)) return;
     const index = regs.psrRead(PSR.PRIMARY_AUDIO_ID) & 0xfff;
     this.enqueue(() => this.applyAudio(index));
   }
@@ -3426,6 +3437,10 @@ export class Player {
       // the subpicture plane is the title set's picture size: 720×576 for PAL, 720×480 for NTSC
       const attributes = dvdTitleCells(dvd, playlistId)?.attributes ?? dvd.titleSets[0]?.attributes;
       if (attributes) this.dvdSpu.resize(720, attributes.video.system === 'pal' ? 576 : 480);
+      // units are kept by playlist time: another playlist's (a menu's forced buttons, the last title's subtitles) must
+      // never show on this one's clock. The same playlist opened again (a reopen at the same time) keeps them.
+      if (this.dvdSpuPlaylist !== playlistId) this.dvdSpu.reset();
+      this.dvdSpuPlaylist = playlistId;
     }
 
     const choice = chooseStreams(mpls.playItems[0].stn);
@@ -3462,7 +3477,11 @@ export class Player {
         if (later.unsupportedAudio.length > 0) break;
       }
     }
-    const wanted = (audio ?? this.programRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? this.preferredAudio(mpls.playItems[startItem]!) ?? 0) & 0xfff;
+    // a DVD's program chooses through PSR1 too (a menu's SetSTN, the title's choice restored after a menu), when it
+    // names a stream of the playlist; until then the viewer's language decides
+    const dvdAudio = (this.dvdNavRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? 0) & 0xfff;
+    const dvdWanted = dvdAudio > 0 && audioEntryFor(mpls.playItems[startItem], dvdAudio) ? dvdAudio : null;
+    const wanted = (audio ?? this.programRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? dvdWanted ?? this.preferredAudio(mpls.playItems[startItem]!) ?? 0) & 0xfff;
     // At a level the program's PSR1 counts the original's streams, and the level's one stream is its 1: the stream the
     // level carries plays whatever PSR1 says, and another wanted one asks the page to switch the level's audio.
     const carried = levelAudioOf(this.discSpec);
@@ -3616,6 +3635,7 @@ export class Player {
         { width: 720, height: dvd.titleSets[0]?.attributes.video.system === 'pal' ? 576 : 480 },
       )
       : null;
+    this.dvdSpuPlaylist = null;
     this.pg = new PgStreamControl({
       regs,
       isMasked: (op) => this.navigator?.isMasked(op) ?? false,

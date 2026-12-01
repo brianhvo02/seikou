@@ -47,6 +47,11 @@ export interface DvdNavigatorDeps {
   /** Whether the page is hidden: hidden time doesn't count toward the start-up deadline. */
   hidden?(): boolean;
   /**
+   * Whether the player is opening a playlist or waiting for its bytes (loading, buffering, a NAS drive waking): that
+   * time doesn't count toward the start-up deadline either; the hop limit still stops a program that loops.
+   */
+  waiting?(): boolean;
+  /**
    * How long, in wall time while the page is visible, the disc may go from `start` with nothing played (the clock never
    * moved and no still held) before the picker takes over; 10 s. Once anything plays the deadline is met.
    */
@@ -392,7 +397,7 @@ export class DvdNavigator implements DiscNavigator {
       }
       this.lastClockUs = clockUs;
       if (this.lastTickMs !== null && now > this.lastTickMs) {
-        if (!this.played && !this.deps.hidden?.()) this.waitedMs += Math.min(MAX_TICK_MS, now - this.lastTickMs);
+        if (!this.played && !this.deps.hidden?.() && !this.deps.waiting?.()) this.waitedMs += Math.min(MAX_TICK_MS, now - this.lastTickMs);
         const result = this.vm.tick((now - this.lastTickMs) / 1000);
         this.lastTickMs = now;
         if (result) this.act(result);
@@ -479,8 +484,16 @@ export class DvdNavigator implements DiscNavigator {
     return this.maskValue.has(op);
   }
 
-  /** The disc closed or a title was picked from the picker: the program stops and its highlight goes. */
+  /**
+   * The disc closed or a title was picked from the picker: the program stops and its highlight goes. Stopped outside
+   * a title (a menu showing), the title's audio and subpicture choice comes back, so what plays next doesn't take the
+   * menu's subpicture stream.
+   */
   stop(): void {
+    if (this.cur && this.cur.domain !== 'tt') {
+      this.deps.regs.psrWrite(PSR.PRIMARY_AUDIO_ID, this.titleStreams.psr1);
+      this.deps.regs.psrWrite(PSR.PG_STREAM, this.titleStreams.psr2);
+    }
     this.generation++;
     this.dead = true;
     this.still = null;

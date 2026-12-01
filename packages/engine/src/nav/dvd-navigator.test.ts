@@ -50,6 +50,7 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd; highlight?: () => void 
   let now = 0;
   let stopped = 0;
   let hidden = false;
+  let waiting = false;
   let nav: DvdNavigator;
   const create = (): DvdNavigator =>
     new DvdNavigator({
@@ -73,6 +74,7 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd; highlight?: () => void 
       emit: (e) => events.push(e),
       nowMs: () => now,
       hidden: () => hidden,
+      waiting: () => waiting,
       spu: () => ({
         highlight: (rect, colors = [], contrast = []) => {
           options.highlight?.();
@@ -101,6 +103,9 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd; highlight?: () => void 
     },
     hide(on: boolean) {
       hidden = on;
+    },
+    wait(on: boolean) {
+      waiting = on;
     },
     get stopped() {
       return stopped;
@@ -235,6 +240,21 @@ describe('DvdNavigator on the synthetic DVD', () => {
     expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
   });
 
+  it('time the player spends opening or buffering a playlist does not count toward the start-up deadline', async () => {
+    const t = await setup();
+    t.nav.start();
+    t.nav.tick(0);
+    // a NAS disc whose drive spins up: the first playlist takes 25 s to open
+    t.wait(true);
+    wait(t, 25);
+    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
+    t.wait(false);
+    wait(t, 9);
+    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
+    wait(t, 1);
+    expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
+  });
+
   it('a logo that plays longer than 10 s before the menu does not fall back', async () => {
     const t = await setup();
     t.nav.start();
@@ -285,6 +305,27 @@ describe('DvdNavigator on the synthetic DVD', () => {
     t.nav.userInput(BdVk.ENTER);
     expect(t.plays.at(-1)?.id).toBe('T01');
     expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(2);
+    expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
+  });
+
+  it('stopping the program while a menu shows gives the title streams back (a pick from the picker)', async () => {
+    const t = await setup();
+    const psr1 = t.regs.psrRead(PSR.PRIMARY_AUDIO_ID);
+    const psr2 = t.regs.psrRead(PSR.PG_STREAM);
+    await atMenu(t);
+    expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
+    t.nav.stop();
+    expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(psr1);
+    expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(psr2);
+  });
+
+  it('stopping the program in a title keeps the streams the title plays by', async () => {
+    const t = await setup();
+    await atMenu(t);
+    t.nav.userInput(BdVk.ENTER);
+    expect(t.plays.at(-1)?.id).toBe('T01');
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000001); // the viewer turned the subtitles on
+    t.nav.stop();
     expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
   });
 
