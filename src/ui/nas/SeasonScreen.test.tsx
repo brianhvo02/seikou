@@ -6,6 +6,7 @@ import type { NasClient } from './nas-client';
 import { SeasonScreen } from './SeasonScreen';
 import { seasonLabel } from './title-model';
 import { languageTag } from './subtitle-model';
+import { EditionReloadError } from './edition-model';
 
 afterEach(cleanup);
 
@@ -230,6 +231,26 @@ describe('editions', () => {
     });
     render(<SeasonScreen nas={nas} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={withEpisodes} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => {}} />);
     await waitFor(() => expect(screen.getAllByTestId('episode-subtitle-tag').map((t) => t.textContent)).toEqual([languageTag('en')]));
+  });
+
+  it('says the title did not reload when the pick saved but the reload failed', async () => {
+    render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={japan} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => Promise.reject(new EditionReloadError(new Error('The NAS is offline.')))} />);
+    fireEvent.click((await screen.findAllByTestId('edition-option'))[1]!);
+    const error = await screen.findByTestId('edition-error');
+    expect(error.textContent).toBe('Your edition is saved, but the title couldn’t reload. The NAS is offline.');
+    expect(error.textContent).not.toContain('couldn’t be changed');
+  });
+
+  it('reads an AniList title’s editions with Japanese as the original, whatever the stream order', async () => {
+    const swapped = { ...japan, editions: [JP, { ...US, languages: { audio: ['eng', 'jpn'], subtitles: ['eng'] } }] };
+    render(<SeasonScreen nas={fakeNas()} titleId="anilist:900" seriesName="Paper Kite" heading="Season 1" season={swapped} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => {}} />);
+    expect((await screen.findAllByTestId('edition-languages')).map((l) => l.textContent)).toEqual(['Japanese only', 'English dub, English subs']);
+  });
+
+  it('a season with one edition listed shows no switch', async () => {
+    render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={{ ...japan, editions: [JP] }} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => {}} />);
+    await screen.findByTestId('season-screen');
+    expect(screen.queryByTestId('edition-switch')).toBeNull();
   });
 
   it('says why a pick failed', async () => {

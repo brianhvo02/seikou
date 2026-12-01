@@ -32,6 +32,12 @@ function fakeAdmin(editions: EditionSummary[] = [JP, US]) {
 }
 
 it('a title whose seasons hold one edition each shows no editions section and asks nothing', async () => {
+  const one = fakeAdmin([JP]);
+  const { container: c1 } = render(<EditionsSection nas={{ admin: one }} detail={detail([JP])} onChanged={() => {}} />);
+  await Promise.resolve();
+  expect(c1.innerHTML).toBe('');
+  expect(one.editions).not.toHaveBeenCalled();
+  cleanup();
   const admin = fakeAdmin([]);
   const { container } = render(<EditionsSection nas={{ admin }} detail={detail([])} onChanged={() => {}} />);
   await Promise.resolve();
@@ -65,13 +71,18 @@ it('owners can rename, move and set preferred', async () => {
   expect(discs.map((d) => d.textContent)).toEqual([expect.stringContaining('Disc 1'), expect.stringContaining('Disc 2')]);
   fireEvent.change(within(discs[1]!).getByTestId('edition-move'), { target: { value: 'set:us' } });
   await waitFor(() => expect(admin.moveDiscEdition).toHaveBeenCalledWith('jp2', 'set:us'));
+  expect(screen.getByTestId('edition-move-note').textContent).toBe('To move discs of another edition, pick it on the season first.');
+  const back = within(screen.getAllByTestId('edition-disc')[0]!).getByTestId('edition-move') as HTMLSelectElement;
+  const automatic = [...back.options].find((o) => o.textContent === 'Back to automatic')!;
+  fireEvent.change(back, { target: { value: automatic.value } });
+  await waitFor(() => expect(admin.moveDiscEdition).toHaveBeenLastCalledWith('jp1', null));
 
   // set the preferred edition, and give it back to the automatic rule
   fireEvent.click(within(screen.getAllByTestId('edition-row')[1]!).getByTestId('edition-prefer'));
   await waitFor(() => expect(admin.setPreferredEdition).toHaveBeenCalledWith('anilist:900', 'set:us'));
   fireEvent.click(screen.getByTestId('edition-prefer-auto'));
   await waitFor(() => expect(admin.setPreferredEdition).toHaveBeenLastCalledWith('anilist:900', null));
-  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(5));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(6));
 });
 
 it('merges an edition into another and says plainly when that would go in a circle', async () => {

@@ -1,18 +1,36 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { editionError, editionLanguages, languageName, pickKey } from './edition-model';
+import type { EditionSummary } from '@seikou/nas/nas-api';
+import { EditionReloadError, editionError, editionLanguages, hasEditions, languageName, originalLanguage, pickKey } from './edition-model';
 import { NasHttpError } from './nas-client';
 
 describe('editionLanguages', () => {
-  it('reads the codes as plain words', () => {
-    expect(editionLanguages({ audio: ['jpn'], subtitles: [] })).toBe('Japanese only');
-    expect(editionLanguages({ audio: ['jpn'], subtitles: ['jpn'] })).toBe('Japanese only');
-    expect(editionLanguages({ audio: ['jpn', 'eng'], subtitles: ['eng'] })).toBe('English dub, English subs');
-    expect(editionLanguages({ audio: ['jpn', 'eng', 'fra'], subtitles: ['eng', 'fra'] })).toBe('English and French dubs, English and French subs');
-    expect(editionLanguages({ audio: ['jpn'], subtitles: ['eng', 'und'] })).toBe('Japanese audio, English subs');
-    expect(editionLanguages({ audio: ['jpn', 'xho'], subtitles: [] })).toBe('xho dub');
-    expect(editionLanguages({ audio: [], subtitles: [] })).toBe('');
-    expect(editionLanguages({ audio: ['und'], subtitles: ['eng'] })).toBe('English subs');
+  it('reads the codes as plain words, whatever order the discs list them in', () => {
+    // an AniList title's original is Japanese
+    const anime = originalLanguage('anilist:900', []);
+    expect(anime).toBe('jpn');
+    expect(editionLanguages({ audio: ['eng', 'jpn'], subtitles: ['eng'] }, anime)).toBe('English dub, English subs');
+    expect(editionLanguages({ audio: ['jpn', 'eng'], subtitles: ['eng'] }, anime)).toBe('English dub, English subs');
+    expect(editionLanguages({ audio: ['jpn'], subtitles: [] }, anime)).toBe('Japanese only');
+    expect(editionLanguages({ audio: ['jpn'], subtitles: ['jpn'] }, anime)).toBe('Japanese only');
+    expect(editionLanguages({ audio: ['jpn', 'eng', 'fra'], subtitles: ['eng', 'fra'] }, anime)).toBe('English and French dubs, English and French subs');
+    expect(editionLanguages({ audio: ['jpn'], subtitles: ['eng', 'und'] }, anime)).toBe('Japanese audio, English subs');
+    expect(editionLanguages({ audio: ['eng'], subtitles: ['eng'] }, anime)).toBe('English only');
+    expect(editionLanguages({ audio: ['eng', 'fra'], subtitles: [] }, anime)).toBe('English and French audio');
+    expect(editionLanguages({ audio: [], subtitles: [] }, anime)).toBe('');
+    expect(editionLanguages({ audio: ['und'], subtitles: ['eng'] }, anime)).toBe('English subs');
+  });
+
+  it("takes another title's original from the preferred edition's first audio", () => {
+    const ed = (audio: string[], preferred: boolean): EditionSummary => ({
+      key: audio.join(), label: '', region: null, publisher: null, catalogueNumbers: [], languages: { audio, subtitles: [] }, discCount: 1, preferred, shown: false,
+    });
+    const original = originalLanguage('tmdb-tv:5', [ed(['fra', 'eng'], false), ed(['und', 'eng', 'fra'], true)]);
+    expect(original).toBe('eng');
+    expect(editionLanguages({ audio: ['fra', 'eng'], subtitles: ['fra'] }, original)).toBe('French dub, French subs');
+    expect(originalLanguage('own:x', [])).toBeNull();
+    // unknown original: the edition's first audio
+    expect(editionLanguages({ audio: ['jpn', 'xho'], subtitles: [] }, null)).toBe('xho dub');
   });
 
   it('names common codes and keeps the rest', () => {
@@ -30,5 +48,15 @@ describe('pickKey and editionError', () => {
   it('says a merge cycle plainly', () => {
     expect(editionError(new NasHttpError(409, 'merge-cycle'), { from: 'US', into: 'Japan' })).toBe('That merge would go in a circle: Japan is already merged into US. Undo that merge first.');
     expect(editionError(new Error('offline'))).toBe('offline');
+  });
+});
+
+describe('hasEditions and EditionReloadError', () => {
+  it('counts two or more editions', () => {
+    const season = (n: number) => ({ editions: Array.from({ length: n }, () => ({})) }) as never;
+    expect([0, 1, 2, 3].map((n) => hasEditions(season(n)))).toEqual([false, false, true, true]);
+  });
+  it('says the title did not reload', () => {
+    expect(new EditionReloadError(new Error('offline')).message).toBe('Your edition is saved, but the title couldn’t reload. offline');
   });
 });

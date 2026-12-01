@@ -228,7 +228,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
       ) : (
         detail.seasons.map((s) => (
           <Fragment key={s.id}>
-            {onPickEdition && <EditionSwitch season={s} onPick={onPickEdition} />}
+            {onPickEdition && <EditionSwitch titleId={title.id} season={s} onPick={onPickEdition} />}
             <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} />
           </Fragment>
         ))

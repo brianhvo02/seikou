@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useCallback, useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import type { EditionSummary, TitleDetail, TitleEditions } from '@seikou/nas/nas-api';
-import { editionError, editionLanguages } from './edition-model';
+import { editionError, editionLanguages, hasEditions, originalLanguage } from './edition-model';
 import { NasHttpError, type NasClient } from './nas-client';
 import { seasonLabel } from './title-model';
 import { nameLang } from '../name-lang';
@@ -17,17 +17,20 @@ interface EditionsSectionProps {
   readonly onChanged: () => void;
 }
 
+/** The Move select's value that gives a disc back to the NAS's own sort; an edition key is printable ASCII, so never this. */
+const AUTOMATIC = '…automatic';
+
 /** A two-letter country code, as the NAS takes a region. */
 const REGION = /^[A-Z]{2}$/;
 
 /**
  * An owner's Editions section on a title whose seasons hold two or more editions: each season's editions with their
  * languages, Rename (name and region), Merge into another edition and Make preferred, Automatic to give the preferred
- * edition back to the NAS's rule, and the shown edition's discs, each movable to another edition. Nothing on a title
- * of one edition per season, or on a NAS without the editions routes (404).
+ * edition back to the NAS's rule, and the shown edition's discs, each movable to another edition or back to the NAS's
+ * sort. Nothing on a title of one edition per season, or on a NAS without the editions routes (404).
  */
 export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps): ReactElement | null {
-  const hasEditions = detail.seasons.some((s) => s.editions.length > 0);
+  const anyEditions = detail.seasons.some(hasEditions);
   const titleId = detail.title.id;
   const [list, setList] = useState<TitleEditions | null>(null);
   const [failed, setFailed] = useState(false);
@@ -39,7 +42,7 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
   const [renaming, setRenaming] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!hasEditions) return;
+    if (!anyEditions) return;
     let live = true;
     nas.admin.editions(titleId).then(
       (l) => {
@@ -56,7 +59,7 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
     return () => {
       live = false;
     };
-  }, [nas, titleId, hasEditions]);
+  }, [nas, titleId, anyEditions]);
 
   /** Runs one change, then reads the list again and has the title fetched again; a refusal is shown in words. */
   const run = useCallback(
@@ -87,8 +90,8 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
     [nas, titleId, onChanged],
   );
 
-  if (!hasEditions || unsupported || (list === null && !failed)) return null;
-  const seasons = (list?.seasons ?? []).filter((s) => s.editions.length > 0);
+  if (!anyEditions || unsupported || (list === null && !failed)) return null;
+  const seasons = (list?.seasons ?? []).filter(hasEditions);
   return (
     <section className="editions-section" data-testid="nas-editions" aria-labelledby="editions-head">
       <div className="editions-head">
@@ -106,6 +109,7 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
           const season = detail.seasons.find((x) => x.id === s.seasonId);
           const shown = s.editions.find((e) => e.shown);
           const others = (key: string): readonly EditionSummary[] => s.editions.filter((e) => e.key !== key);
+          const original = originalLanguage(titleId, s.editions);
           return (
             <div key={s.seasonId} className="editions-season" data-testid="editions-season">
               {detail.title.kind === 'series' && season && <h4 className="editions-season-name">{seasonLabel(season)}</h4>}
@@ -119,9 +123,9 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
                           Preferred
                         </span>
                       )}
-                      {editionLanguages(e.languages) !== '' && (
+                      {editionLanguages(e.languages, original) !== '' && (
                         <span className="title-muted" data-testid="edition-languages">
-                          {editionLanguages(e.languages)}
+                          {editionLanguages(e.languages, original)}
                         </span>
                       )}
                       <span className="title-muted">{e.discCount === 1 ? '1 disc' : `${e.discCount} discs`}</span>
@@ -174,7 +178,8 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
                             value=""
                             onChange={(ev) => {
                               const key = ev.target.value;
-                              if (key) run(() => nas.admin.moveDiscEdition(discId, key));
+                              if (key === AUTOMATIC) run(() => nas.admin.moveDiscEdition(discId, null));
+                              else if (key) run(() => nas.admin.moveDiscEdition(discId, key));
                             }}
                           >
                             <option value="">Move to…</option>
@@ -183,11 +188,15 @@ export function EditionsSection({ nas, detail, onChanged }: EditionsSectionProps
                                 {o.label}
                               </option>
                             ))}
+                            <option value={AUTOMATIC}>Back to automatic</option>
                           </select>
                         </li>
                       );
                     })}
                   </ul>
+                  <p className="title-muted" data-testid="edition-move-note">
+                    To move discs of another edition, pick it on the season first.
+                  </p>
                 </>
               )}
             </div>

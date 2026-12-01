@@ -1,7 +1,7 @@
 import { seasonBefore } from './release-model';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { EditionSummary, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
-import { pickKey as editionPickKey } from './edition-model';
+import { EditionReloadError, pickKey as editionPickKey } from './edition-model';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { AdminScreen } from './AdminScreen';
@@ -446,14 +446,20 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   };
   /**
    * Saves this person's edition of the open title and shows the title again with it, in place (the screen stays, with
-   * its tab); a failure rejects, for the switch to say.
+   * its tab); a failure rejects, for the switch to say (`EditionReloadError` when the pick saved but the title didn't
+   * load again).
    */
   const pickEdition = async (edition: EditionSummary): Promise<void> => {
     if (loaded === null || loaded.id !== openId) return;
     const id = loaded.id;
     await nas.setEditionPick(loaded.detail.title.id, editionPickKey(edition));
     cacheOf(nas).details.delete(id);
-    const d = await loadTitle(nas, id);
+    let d: TitleDetail;
+    try {
+      d = await loadTitle(nas, id);
+    } catch (err) {
+      throw new EditionReloadError(err);
+    }
     setLoaded((l) => (l !== null && l.id === id ? { id, detail: d } : l));
   };
   const openArtist = (id: string): void => history.push({ kind: 'artist', artistId: id });

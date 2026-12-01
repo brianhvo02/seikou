@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type R
 import type { DiscRef, DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
 import { EditionSwitch } from './EditionSwitch';
+import { hasEditions } from './edition-model';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
 import { FansubLine } from './FansubLine';
 import { episodeMark, trackChip } from './fansub-model';
@@ -167,7 +168,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   const { subs, error: subsError, reload } = useStoredSubtitles(nas, titleId, episodes !== null || owner !== undefined);
   // attachments name the season's own raw series, which in a joined title may not be the title's
   const target = useMemo(() => seasonSubtitleTarget(titleId, season), [titleId, season]);
-  const editions = season.editions.length > 0;
+  const editions = hasEditions(season);
   // the shown edition's disc keys tell its episode uploads from another edition's, so everyone reads its manifests
   const manifestOf = useManifests(owner?.nas ?? (editions ? nas : null));
   const discKeys = useDiscKeys(
@@ -250,7 +251,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
         </div>
       )}
       {owner && episodes && <FansubLine nas={owner.nas} titleId={titleId} seasonId={season.id} onChanged={reload} onState={setFansub} />}
-      {onPickEdition && <EditionSwitch season={season} onPick={onPickEdition} />}
+      {onPickEdition && <EditionSwitch titleId={titleId} season={season} onPick={onPickEdition} />}
       {episodes && (
         <div className="segmented" role="tablist" aria-label="Season view">
           {TABS.map((t) => (

@@ -68,7 +68,7 @@ describe('sortEditions', () => {
     expect(ed!.publisher).toBe('TC Entertainment');
     expect(ed!.catalogueNumbers).toEqual(['TCBD-9901', 'TCBD-9902', 'TCBD-9903', 'TCBD-9904', 'TCBD-9905', 'TCBD-9906']);
     expect(ed!.languages).toEqual({ audio: ['jpn'], subtitles: ['jpn'] });
-    expect(ed!.label).toBe('Japan · 6 discs · Japanese');
+    expect(ed!.label).toBe('Japan · 6 discs');
     expect(ed!.firstSeen).toBe(0);
   });
 
@@ -77,7 +77,7 @@ describe('sortEditions', () => {
     const out = sort(discs);
     expect(out).toHaveLength(1);
     expect(out[0]!.discs).toHaveLength(7);
-    expect(out[0]!.label).toBe('Japan · 6 discs · Japanese');
+    expect(out[0]!.label).toBe('Japan · 6 discs');
   });
 
   it('a copy seen first does not split its set', () => {
@@ -119,7 +119,7 @@ describe('sortEditions', () => {
     expect(out.map((x) => x.key)).toEqual(['set:us1', 'set:jp1']);
     expect(ids(out[0]!.discs)).toEqual(ids(us));
     expect(ids(out[1]!.discs)).toEqual(ids(jp));
-    expect(out[0]!.label).toBe('US · 2 discs · English, Japanese');
+    expect(out[0]!.label).toBe('US · 2 discs');
     expect(out[0]!.region).toBe('US');
   });
 
@@ -321,7 +321,7 @@ describe('sortEditions', () => {
 
   it('labels are built from the facts', () => {
     const fr = [1, 2].map((n) => d(`m/Kiln Road FR/Disc ${n}`, { fp: `fr${n}`, disc: n, audio: ['fra', 'jpn'], subtitles: ['fra', 'eng'] }));
-    expect(sort(fr)[0]!.label).toBe('2 discs · French, Japanese · English subs');
+    expect(sort(fr)[0]!.label).toBe('2 discs');
     expect(sort([d('m/Kiln Road', { fp: 'x' })])[0]!.label).toBe('1 disc');
   });
 });

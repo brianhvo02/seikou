@@ -954,9 +954,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const discCount = slots(of(s.discs, ed.key)).length;
       slotCount += discCount + slots(of(s.extras, ed.key)).length;
       // a built label counts the discs of this season, as discCount does; a name the owner or a tag gave stays
-      const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map((x) => x.e.fingerprint ?? `id:${x.e.discId}`)).size, ed.languages);
+      const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map((x) => x.e.fingerprint ?? `id:${x.e.discId}`)).size);
       return {
-        key: ed.key, label: built ? builtLabel(ed.region, discCount, ed.languages) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
+        key: ed.key, label: built ? builtLabel(ed.region, discCount) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
         discCount, preferred: ed.key === preferred, shown: ed.key === shown,
       };
     });

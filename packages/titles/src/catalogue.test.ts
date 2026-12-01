@@ -1397,8 +1397,8 @@ describe('editions', () => {
     const season = kite().detail('anilist:990')!.seasons[0]!;
     expect(shownOf(season)).toEqual([[usKey, 2, false, false], [jpKey, 6, true, true]]);
     expect(season.editions.map((e) => [e.region, e.languages, e.label])).toEqual([
-      ['US', { audio: ['eng', 'jpn'], subtitles: ['eng'] }, 'US · 2 discs · English, Japanese'],
-      ['JP', { audio: ['jpn'], subtitles: ['jpn'] }, 'Japan · 6 discs · Japanese'],
+      ['US', { audio: ['eng', 'jpn'], subtitles: ['eng'] }, 'US · 2 discs'],
+      ['JP', { audio: ['jpn'], subtitles: ['jpn'] }, 'Japan · 6 discs'],
     ]);
     expect(ranges(season)).toEqual([1, 2, 3, 4, 5, 6].map((n) => [`Disc ${n}`, 2 * n - 1, 2 * n]));
     expect(season.discs.flatMap((d) => d.copies.map((c) => c.discId))).toEqual(jp.map((d) => d.discId));

@@ -41,13 +41,6 @@ const REGION_NAMES: Readonly<Record<string, string>> = {
   JP: 'Japan', US: 'US', GB: 'UK', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand', FR: 'France', DE: 'Germany',
   IT: 'Italy', ES: 'Spain', KR: 'Korea', TW: 'Taiwan', HK: 'Hong Kong', CN: 'China',
 };
-/** Language names for the built label (ISO 639-2, both forms); any other code shows as itself. */
-const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
-  jpn: 'Japanese', eng: 'English', fra: 'French', fre: 'French', deu: 'German', ger: 'German', spa: 'Spanish',
-  ita: 'Italian', kor: 'Korean', zho: 'Chinese', chi: 'Chinese', por: 'Portuguese', rus: 'Russian',
-};
-/** Codes that name no language. */
-const NO_LANGUAGE = new Set(['und', 'zxx', 'mis', 'mul']);
 
 /** The identity of a disc: its fingerprint, or its id when it has none. Copies share it. */
 const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
@@ -219,20 +212,15 @@ const setKey = (discs: readonly EditionDisc[]): string => {
   return `set:${low.e.fingerprint ?? low.e.discId}`;
 };
 
-const nameOf = (code: string): string => LANGUAGE_NAMES[code] ?? code;
-
 /**
- * The label built from an edition's details: region, disc count, audio languages and other subtitle languages.
+ * The label built from an edition's details: its region and disc count ("Japan · 6 discs", "2 discs"). Its languages
+ * are left to the app, which shows them beside the label.
  * @internal
  */
-export function builtLabel(region: string | null, count: number, languages: { audio: readonly string[]; subtitles: readonly string[] }): string {
+export function builtLabel(region: string | null, count: number): string {
   const parts: string[] = [];
   if (region !== null) parts.push(REGION_NAMES[region] ?? region);
   parts.push(count === 1 ? '1 disc' : `${count} discs`);
-  const audio = languages.audio.filter((l) => !NO_LANGUAGE.has(l));
-  if (audio.length > 0) parts.push(audio.map(nameOf).join(', '));
-  const subs = languages.subtitles.filter((l) => !NO_LANGUAGE.has(l) && !audio.includes(l));
-  if (subs.length > 0) parts.push(`${subs.map(nameOf).join(', ')} subs`);
   return parts.join(' · ');
 }
 
@@ -370,7 +358,7 @@ export function sortEditions(
     const region = name?.region ?? tags.find((t) => t.region !== undefined)?.region ?? regionOf(evidence);
     const catalogueNumbers = [...new Set(evidence.flatMap((e) => e.catalogueNumbers))];
     const languages = languagesOf(evidence);
-    const label = name?.label ?? tags.find((t) => t.label !== undefined)?.label ?? builtLabel(region, new Set(sorted.map(same)).size, languages);
+    const label = name?.label ?? tags.find((t) => t.label !== undefined)?.label ?? builtLabel(region, new Set(sorted.map(same)).size);
     out.push({
       key, discs: sorted, region, publisher: publisherOf(catalogueNumbers), catalogueNumbers, languages, label,
       firstSeen: Math.min(...sorted.map(seen)),

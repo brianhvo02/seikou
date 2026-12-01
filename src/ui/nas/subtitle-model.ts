@@ -5,6 +5,7 @@ import { mainPlaylistId, playlistOf } from './library-model';
 import { NasHttpError, type NasClient } from './nas-client';
 import { releaseGroup, releaseLanguage, type ReleaseRow } from './release-model';
 import { discHeading } from './title-model';
+import { hasEditions } from './edition-model';
 
 /**
  * Stored subtitles, pure: the checks an upload must pass before it is sent, which stored subtitles belong to a
@@ -331,7 +332,7 @@ export function subtitleTarget(titleId: string, seriesId: string, seasons: reado
  */
 export function seasonSubtitleTarget(titleId: string, season: SeasonDetail): SubtitleTarget {
   const target = subtitleTarget(titleId, season.seriesId, [season], { episodes: true });
-  const shown = season.editions.find((e) => e.shown);
+  const shown = hasEditions(season) ? season.editions.find((e) => e.shown) : undefined;
   return shown ? { ...target, edition: shown.key } : target;
 }
 
@@ -350,7 +351,7 @@ export function episodeAttachment(target: SubtitleTarget, seasonId: string, epis
  * one. Everything else (other seasons, chapters, uploads not attached) passes; a season of one edition keeps the list.
  */
 export function shownEditionSubs(subs: readonly StoredSubtitle[], season: SeasonDetail, discKeys: ReadonlySet<string> | null): readonly StoredSubtitle[] {
-  if (season.editions.length === 0) return subs;
+  if (!hasEditions(season)) return subs;
   return subs.filter((s) => s.attached === false || s.attachment.kind !== 'episode' || s.attachment.seasonId !== season.id || (discKeys !== null && discKeys.has(s.attachment.discKey)));
 }
 
