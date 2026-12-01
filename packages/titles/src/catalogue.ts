@@ -681,6 +681,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const raw = seriesOf.get(seriesId);
       return raw ? readSeasons(`raw:${raw.id}`, raw, plain) : [];
     },
+    shifts: (seriesId) => {
+      const raw = seriesOf.get(seriesId);
+      const parts = raw ? partsOf(raw) : [];
+      if (parts.length !== 1) return false;
+      const join = joined.get(parts[0]!.id);
+      return !join || join.parts.find((x) => x.part.id === parts[0]!.id)?.key === null;
+    },
     plainTitle: (seriesId) => {
       const raw = seriesOf.get(seriesId);
       return raw ? showing(partsOf(raw)[0]!) : null;

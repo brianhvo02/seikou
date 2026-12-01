@@ -94,6 +94,11 @@ export interface RereadModel {
   titleSeasons(title: string, plain: boolean): readonly ReadSeason[];
   /** A raw series' seasons in its own numbering, before any join. */
   seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
+  /**
+   * Whether rule 2 may shift a raw series' own season numbers to the show's by the mapping list: false for a series
+   * joined as a later end (its title numbers it already) or split into spin-off titles.
+   */
+  shifts(seriesId: string): boolean;
   /** The title a raw series' plain seasons are shown in, and whether it is joined; null for an unknown series. */
   plainTitle(seriesId: string): { readonly title: string; readonly joined: boolean } | null;
 }
@@ -247,25 +252,38 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
 
   /**
    * Rule 2; true when it found the shape. Place p is read as the show's Season p: the raw series' own labels, shifted
-   * by `seasonOffset` for a series that begins after the show's Season 1. A choice at the first part of the season p
-   * names is the box case, left to rule 3; one at a later part of it (only possible with an offset) is read here.
+   * by `seasonOffset` for a series that begins after the show's Season 1 (one the model lets shift: not joined as a
+   * later end, not split). A choice at the first part of the season p names is the box case, left to rule 3; one at a
+   * later part of it (only possible with an offset) is read here. A shifted reading leans on the mapping list as well
+   * as the labels, so it is only ever suggested, and only when the counts are known and place p's own season can't
+   * take the discs (they fit place p, or rule 3 splits them across its parts).
    */
   function partsChanged(seriesId: string, p: number, slots: readonly (readonly ReadDisc[])[]): boolean {
     const own = model.seriesSeasons(seriesId, plainSeries.has(seriesId));
-    const offset = seasonOffset(own);
+    const offset = model.shifts(seriesId) ? seasonOffset(own) : 0;
     const at = own.find((s) => s.place === p);
+    // with no offset a label season is at most its place, and equals it only while every earlier member starts a
+    // season of its own, so a member labelled {p, k} at place p has k = 1: only an offset reaches a later part here
     if (!at || at.label.part === null || (at.label.season + offset === p && at.label.part === 1)) return false;
     const cands = own.filter((s) => s.label.season + offset === p).sort((a, b) => (a.label.part ?? 0) - (b.label.part ?? 0));
     if (cands.length === 0) return false;
-    const meant = shownSeason(cands[0]!);
-    // the other places p could mean; place p itself is one of them when it is a later part of that season
-    const others = cands.filter((s) => !samePlace(s, at));
     const c = counts(slots, cands[0]!.runtimeMin ?? at.runtimeMin);
     const total = c === null ? null : sum(c);
     const fitsHere = total !== null && at.episodes === total;
+    const shifted = offset > 0;
+    if (shifted) {
+      if (total === null || fitsHere) return false;
+      const home = own.filter((s) => s.label.season === at.label.season).sort((a, b) => a.label.part! - b.label.part!);
+      if (partsFor(slots, home, at.runtimeMin) !== null) return false;
+    }
+    const meant = shownSeason(cands[0]!);
+    // the other places p could mean; place p itself is one of them when it is a later part of that season
+    const others = cands.filter((s) => !samePlace(s, at));
     // with place p's count unknown, "doesn't fit place p" can't be decided: a fit is only suggested
-    const sure = at.episodes !== null;
+    const sure = !shifted && at.episodes !== null;
     const all = (target: RawPlace | null, automatic: boolean): void => {
+      // a season with no one part to name, when it is the season the disc is shown in already, says nothing
+      if (target === null && meant === shownSeason(at)) return;
       for (const s of slots) for (const d of s) add(d, target, 'parts-changed', automatic, meant);
     };
     if (cands.length === 1) {

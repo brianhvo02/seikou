@@ -8,6 +8,7 @@ import type { OwnerSnapshot } from './owner-store';
 import { splitParts } from './rereading';
 import type { TmdbSeasonIndex } from './season-labels';
 import { joinKey } from './series-join';
+import { linkKey } from './series-split';
 import type { Entry, EntryNames } from './sources';
 
 // Every title and path here is made up.
@@ -42,11 +43,11 @@ function owner(choices: Record<string, OwnerChoice> = {}, keep: readonly string[
 }
 const title = (titleId: string, season: number, disc: number | null = null): OwnerChoice => ({ kind: 'title', titleId, season, disc });
 
-function build(input: { entries: Entry[]; evidence: DiscEvidence[]; matches?: DiscMatch[]; owner?: OwnerSnapshot; tmdb?: TmdbSeasonIndex; joins?: string[] }): Catalogue {
+function build(input: { entries: Entry[]; evidence: DiscEvidence[]; matches?: DiscMatch[]; owner?: OwnerSnapshot; tmdb?: TmdbSeasonIndex; joins?: string[]; splits?: string[] }): Catalogue {
   return buildCatalogue({
     matches: input.matches ?? [], entries: new Map(input.entries.map((en) => [en.id, en])), evidence: input.evidence, owner: input.owner ?? owner(),
     discdb: { lookup: () => null }, addedAt: new Map(), downloadRoots: new Set(), music: new Map(), folderCovers: new Map(),
-    tmdbSeasons: input.tmdb ?? null, splitLinks: new Set(), joinLinks: new Set(input.joins ?? []),
+    tmdbSeasons: input.tmdb ?? null, splitLinks: new Set(input.splits ?? []), joinLinks: new Set(input.joins ?? []),
   });
 }
 
@@ -196,24 +197,58 @@ describe('re-reading discs', () => {
     expect(where(b, discs[0]!.discId)).toEqual([[R1, `${R2}#season`, 1, null]]);
   });
 
-  it('parts-changed reads a later series in the show\'s numbers', () => {
+  it('parts-changed reads a later series in the show\'s numbers, only as a suggestion', () => {
     // the title numbers Y's seasons from 1 (its row reads Season 1 · Part 2 beside the entry's own name), as the
     // re-reading's labels do
     const unsure = harborVols([UNSURE, UNSURE]);
     const a = build({ entries: harbor(), evidence: unsure.discs, owner: unsure.owner, tmdb: harborIndex });
     expect(a.detail(Y1)!.seasons.map((s) => [s.id, s.seasonNumber, s.part, s.label])).toEqual([[`${Y2}#season`, 1, 2, 'Harbor Light Season 2 Part 2']]);
-    // the owner's Season 2 is the show's Season 2, Y's own Season 1, never Y3: with no episodes, it names the season
-    expect(a.rereadings).toEqual(unsure.discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: null, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: 1 })));
-    // volumes that hold Part 1's 13 episodes and not Part 2's 12 move to Part 1
+    // the owner's Season 2 is the show's Season 2, Y's own Season 1, never Y3; with no episodes no part can be
+    // named, and the disc is in that season already: nothing to say
+    expect(a.rereadings).toEqual([]);
+    // a Part 2 filing whose volumes hold Part 1's 13 episodes and not Part 2's 12: suggested, never moved
     const part1 = harborVols([episodes(7), episodes(6)]);
     const b = build({ entries: harbor(), evidence: part1.discs, owner: part1.owner, tmdb: harborIndex });
     expect(b.rereadings).toEqual(part1.discs.map((d) => (
-      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: { seriesId: Y1, place: 1 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: true, suggestedSeason: null })));
-    expect(where(b, part1.discs[0]!.discId)).toEqual([[Y1, `${Y1}#season`, 1, 'Filed as Season 2 before seasons had parts']]);
+      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: { seriesId: Y1, place: 1 }, reason: 'parts-changed', reasonText: 'Filed as Season 2 before seasons had parts', automatic: false, suggestedSeason: null })));
+    expect(where(b, part1.discs[0]!.discId)).toEqual([[Y1, `${Y2}#season`, 1, null]]);
     // volumes that hold Part 2's 12 are where they belong, though Season 3 has 12 too
     const part2 = harborVols([episodes(6), episodes(6)]);
     expect(build({ entries: harbor(), evidence: part2.discs, owner: part2.owner, tmdb: harborIndex }).rereadings).toEqual([]);
+  });
+
+  it('a box a later series\' own numbers read rightly is split by rule 3, not shifted', () => {
+    // Y1 is the show's Season 2 in one entry; Y2 and Y3 its Season 3 in two parts. The Season 3 box filed as
+    // Season 2 means Y's own place 2, and 24 episodes fitting Y1 must not move it there
+    const entries = harbor().map((en) => {
+      if (en.id === Y1) return { ...en, episodes: 24 };
+      if (en.id === Y2) return { ...en, names: { ...en.names, english: 'Harbor Light Season 3' } };
+      if (en.id === Y3) return { ...en, names: { ...en.names, english: 'Harbor Light Season 3 Part 2' } };
+      return en;
+    });
+    const index: TmdbSeasonIndex = { get: (x) => (x === Y2 || x === Y3 ? { tv: 60, season: 3 } : harborIndex.get(x)) };
+    const discs = [1, 2, 3, 4].map((n) => ev(`media5/Harbor/S3 Box Vol.${n}`, episodes(6)));
+    const cat = build({ entries, evidence: discs, owner: owner(Object.fromEntries(discs.map((d, i) => [d.discId, title(Y1, 2, i + 1)]))), tmdb: index });
+    expect(cat.rereadings).toEqual(discs.slice(2).map((d) => (
+      { discId: d.discId, filed: { seriesId: Y1, place: 2 }, target: { seriesId: Y1, place: 3 }, reason: 'box-spans-parts', reasonText: 'Box spans both parts', automatic: true, suggestedSeason: null })));
+    expect(discs.map((d) => where(cat, d.discId))).toEqual(discs.map((_, i) =>
+      [i < 2 ? [Y1, `${Y2}#season`, i + 1, null] : [Y1, `${Y3}#season`, i + 1, 'Box spans both parts']]));
+  });
+
+  it('a later series joined or split is never shifted', () => {
+    const part1 = harborVols([episodes(7), episodes(6)]);
+    // joined to the show: its title numbers it already
+    const joined = build({ entries: harbor(), evidence: part1.discs, owner: part1.owner, tmdb: harborIndex, joins: [joinKey(H1, Y1)] });
+    expect(joined.rereadings).toEqual([]);
+    // a spin-off after Y3, split off into its own title, which TMDB files as Season 2 of its parent
+    const SPIN = 'anilist:705';
+    const spun = [
+      ...harbor().map((en) => (en.id === Y3 ? { ...en, relations: [...en.relations, rel('SEQUEL', SPIN)] } : en)),
+      entry(SPIN, { english: 'Harbor Light Side Stories' }, { year: 2022, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', Y3)] }),
+    ];
+    const index: TmdbSeasonIndex = { get: (x) => (x === SPIN ? { tv: 60, season: 2 } : harborIndex.get(x)) };
+    const split = build({ entries: spun, evidence: part1.discs, owner: part1.owner, tmdb: index, splits: [linkKey(Y3, SPIN)] });
+    expect(split.rereadings).toEqual([]);
   });
 
   it('box spans parts', () => {
