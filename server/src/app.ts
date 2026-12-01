@@ -94,6 +94,9 @@ export function appHandlers(opts: AppOptions): Handler[] {
   const { auth } = opts;
   // a release upload's landed file is lined up with the disc by the fansub service's queue
   const fansubService = opts.fansubs?.service;
+  // each person's edition picks, from their player settings
+  const settings = opts.playerSettingsStore;
+  const pickedEditions = settings ? (personId: string) => settings.get(personId).editions ?? {} : undefined;
   return [
     pairRoutes(auth, { now: opts.now ?? Date.now, trustProxy: opts.trustProxy ?? (() => false), registrar: opts.registrar, issueTicket: opts.issueTicket }),
     requireToken(auth),
@@ -107,7 +110,7 @@ export function appHandlers(opts: AppOptions): Handler[] {
       titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs,
     }),
     libraryRoute(opts.library),
-    ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket)] : []),
+    ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions)] : []),
     encodeRoutes(opts.auth, opts.encodes, opts.titles, opts.encodesWaitMs, opts.encodeUploads),
     discRoutes(opts.library, opts.levels && { service: opts.levels, auth }, opts.isoTrees, opts.activity),
   ];

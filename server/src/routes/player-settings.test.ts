@@ -55,20 +55,20 @@ describe('player settings route', () => {
     const mika = await tokenFor('Mika');
     const sora = await tokenFor('Sora');
     expect((await call('GET', null)).status).toBe(401);
-    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null });
+    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null, editions: {} });
     const put = await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: true }));
-    expect([put.status, await put.json()]).toEqual([200, { nextEpisodeCountdown: true, discPreferences: null }]);
-    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: true, discPreferences: null });
-    expect(await (await call('GET', sora)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null });
+    expect([put.status, await put.json()]).toEqual([200, { nextEpisodeCountdown: true, discPreferences: null, editions: {} }]);
+    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: true, discPreferences: null, editions: {} });
+    expect(await (await call('GET', sora)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null, editions: {} });
   });
 
   it('stores disc preferences, and a body from an older app keeps them', async () => {
     const mika = await tokenFor('Mika');
     const prefs = { audioLanguage: 'jpn', subtitleLanguage: 'eng', menuLanguage: 'auto', country: 'us', region: 'A' };
-    const put = await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: false, discPreferences: prefs }));
-    expect([put.status, await put.json()]).toEqual([200, { nextEpisodeCountdown: false, discPreferences: prefs }]);
+    const put = await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: false, discPreferences: prefs, editions: {} }));
+    expect([put.status, await put.json()]).toEqual([200, { nextEpisodeCountdown: false, discPreferences: prefs, editions: {} }]);
     const old = await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: true }));
-    expect([old.status, await old.json()]).toEqual([200, { nextEpisodeCountdown: true, discPreferences: prefs }]);
+    expect([old.status, await old.json()]).toEqual([200, { nextEpisodeCountdown: true, discPreferences: prefs, editions: {} }]);
   });
 
   it('answers 400 for any other body, 413 over the limit and 405 for other methods', async () => {
@@ -77,6 +77,14 @@ describe('player settings route', () => {
     expect((await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: true, pad: 'x'.repeat(8192) }))).status).toBe(413);
     expect((await call('POST', mika, '{}')).status).toBe(405);
     expect((await call('PUT', mika, JSON.stringify({ nextEpisodeCountdown: true, discPreferences: { audioLanguage: 'english' } }))).status).toBe(400);
-    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null });
+    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null, editions: {} });
+  });
+  it("stores a person's edition picks, null clearing one, and refuses a bad key", async () => {
+    const mika = await tokenFor('Mika');
+    const put = await call('PUT', mika, JSON.stringify({ editions: { 'anilist:990': 'us-box', 'tmdb-tv:5': 'k' } }));
+    expect([put.status, await put.json()]).toEqual([200, { nextEpisodeCountdown: false, discPreferences: null, editions: { 'anilist:990': 'us-box', 'tmdb-tv:5': 'k' } }]);
+    expect((await (await call('PUT', mika, JSON.stringify({ editions: { 'tmdb-tv:5': null } }))).json())).toMatchObject({ editions: { 'anilist:990': 'us-box' } });
+    expect((await call('PUT', mika, JSON.stringify({ editions: { 'anilist:990': 'a b' } }))).status).toBe(400);
+    expect(await (await call('GET', mika)).json()).toEqual({ nextEpisodeCountdown: false, discPreferences: null, editions: { 'anilist:990': 'us-box' } });
   });
 });

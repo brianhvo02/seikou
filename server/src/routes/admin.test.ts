@@ -1015,3 +1015,164 @@ describe('admin series joins', () => {
     });
   });
 });
+
+describe('admin editions', () => {
+  // Paper Kite: one AniList season of 12 episodes; a set the matcher-style choices file with no tag, and a set tagged by
+  // its grab's key
+  const KITE: Entry = {
+    source: 'anilist', id: 'anilist:990', kind: 'series', format: 'TV', names: { english: 'Paper Kite', romaji: null, native: null, synonyms: [] }, animation: true,
+    year: 2020, episodes: 12, runtimeMin: 24, seasons: [], poster: null, banner: null, relations: [],
+  };
+  const eps = (n: number): DiscEvidence['playlists'] =>
+    Array.from({ length: n }, (_, i) => ({ id: String(i + 1).padStart(5, '0'), durationS: 24 * 60, chapters: 6, clips: [String(i + 1).padStart(5, '0')] }));
+  const disc = (path: string, n: number, fp: string): DiscEvidence => ({
+    discId: `id:${path}`, path, fingerprint: fp, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists: eps(n), dynamicRange: null, languages: null,
+  });
+  const SET_A = [1, 2].map((n) => disc(`media1/Anime/PaperKiteA/Disc${n}`, 6, `FA${n}`));
+  // a grab of three volumes, each in a folder of its own on another drive
+  const GRAB = [1, 2, 3].map((n) => disc(`media${n + 1}/Downloads/PaperKiteVol${n}`, 4, `FG${n}`));
+  // the sort's key for the untagged set: `set:` and its first disc's fingerprint
+  const AUTO = 'set:FA1';
+  const HASH = '0123456789abcdef0123456789abcdef01234567';
+
+  let service: TitleService;
+  let owner: OwnerStore;
+  let at = '';
+  let stop: () => void = () => {};
+  beforeEach(async () => {
+    const data = join(tmp, 'data');
+    const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
+    vi.spyOn(library, 'evidence').mockImplementation(() => [...SET_A, ...GRAB]);
+    const anilist: MetadataSource = { search: async () => [], entry: async (id) => (id === KITE.id ? KITE : null) };
+    owner = new OwnerStore(data);
+    service = new TitleService({
+      library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
+      folderCover: async () => null, locateRelease: () => null, art: new ArtCache(join(data, 'art'), vi.fn()),
+      now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => null,
+    });
+    SET_A.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1 }));
+    await service.runNow();
+    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner } }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    stop = () => {
+      server.close();
+      server.closeAllConnections();
+      service.close();
+    };
+  });
+  afterEach(() => stop());
+
+  const call = (method: string, path: string, token: string, body?: unknown): Promise<Response> =>
+    fetch(`${at}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  const fileGrab = async (t: string): Promise<void> => {
+    for (const [i, d] of GRAB.entries()) {
+      const res = await call('PUT', `/admin/discs/${encodeURIComponent(d.discId)}/choice`, t, {
+        choice: { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: HASH, region: 'JP', label: 'Paper Kite JP' } },
+      });
+      expect(res.status).toBe(204);
+    }
+  };
+  type Listed = { seasons: { seasonId: string; editions: { key: string; label: string; region: string | null; discCount: number; preferred: boolean; shown: boolean }[] }[] };
+  const listed = async (t: string): Promise<Listed> => {
+    const res = await call('GET', '/admin/editions/anilist%3A990', t);
+    expect(res.status).toBe(200);
+    return res.json() as Promise<Listed>;
+  };
+  const summary = async (t: string): Promise<[string, number, boolean][]> =>
+    (await listed(t)).seasons[0]!.editions.map((e) => [e.key, e.discCount, e.preferred]);
+
+  it("a choice's edition groups a grab: three discs with one key form one edition", async () => {
+    const t = await ownerToken();
+    expect(await listed(t)).toEqual({ seasons: [{ seasonId: 'anilist:990#season', editions: [] }] });
+    await fileGrab(t);
+    const { seasons } = await listed(t);
+    expect(seasons[0]!.editions.map((e) => [e.key, e.label, e.region, e.discCount, e.preferred])).toEqual([
+      [HASH, 'Paper Kite JP', 'JP', 3, true],
+      [AUTO, '2 discs', null, 2, false],
+    ]);
+  });
+
+  it('lists a title, 404 for an unknown one', async () => {
+    const t = await ownerToken();
+    expect((await call('GET', '/admin/editions/anilist%3A404', t)).status).toBe(404);
+  });
+
+  it('PUT editions/<key> names an edition, sets its region, merges and clears, with a key holding :', async () => {
+    const t = await ownerToken();
+    await fileGrab(t);
+    const key = `/admin/editions/${encodeURIComponent(AUTO)}`;
+    expect((await call('PUT', key, t, { label: 'US set', region: 'JP' })).status).toBe(204);
+    expect(owner.snapshot().editions.names.get(AUTO)).toEqual({ label: 'US set', region: 'JP' });
+    let eds = (await listed(t)).seasons[0]!.editions;
+    expect(eds.find((e) => e.key === AUTO)).toMatchObject({ label: 'US set', region: 'JP' });
+    // a field left out keeps its value; null clears it
+    expect((await call('PUT', key, t, { region: null })).status).toBe(204);
+    expect(owner.snapshot().editions.names.get(AUTO)).toEqual({ label: 'US set', region: null });
+    expect((await call('PUT', key, t, { label: null })).status).toBe(204);
+    expect(owner.snapshot().editions.names.has(AUTO)).toBe(false);
+    // merging the grab into the set makes one edition again
+    expect((await call('PUT', `/admin/editions/${HASH}`, t, { mergeInto: AUTO })).status).toBe(204);
+    eds = (await listed(t)).seasons[0]!.editions;
+    expect(eds).toEqual([]);
+    expect((await call('PUT', key, t, { mergeInto: HASH })).status).toBe(409);
+    expect((await call('PUT', `/admin/editions/${HASH}`, t, { mergeInto: null })).status).toBe(204);
+    expect(await summary(t)).toEqual([[HASH, 3, true], [AUTO, 2, false]]);
+  });
+
+  it('PUT editions/discs/<id> moves a disc to another edition and back', async () => {
+    const t = await ownerToken();
+    await fileGrab(t);
+    const path = `/admin/editions/discs/${encodeURIComponent(GRAB[2]!.discId)}`;
+    expect((await call('PUT', path, t, { key: AUTO })).status).toBe(204);
+    expect(owner.snapshot().editions.moves.get(GRAB[2]!.discId)).toBe(AUTO);
+    expect(await summary(t)).toEqual([[HASH, 2, true], [AUTO, 3, false]]);
+    expect((await call('PUT', path, t, { key: null })).status).toBe(204);
+    expect(await summary(t)).toEqual([[HASH, 3, true], [AUTO, 2, false]]);
+    expect((await call('PUT', '/admin/editions/discs/id%3Anowhere', t, { key: AUTO })).status).toBe(404);
+  });
+
+  it("PUT editions/preferred/<titleId> sets the title's preferred edition and clears it", async () => {
+    const t = await ownerToken();
+    await fileGrab(t);
+    const path = '/admin/editions/preferred/anilist%3A990';
+    expect((await call('PUT', path, t, { key: AUTO })).status).toBe(204);
+    expect(owner.snapshot().editions.preferred.get('anilist:990')).toBe(AUTO);
+    expect(await summary(t)).toEqual([[HASH, 3, false], [AUTO, 2, true]]);
+    expect((await call('PUT', path, t, { key: null })).status).toBe(204);
+    expect(await summary(t)).toEqual([[HASH, 3, true], [AUTO, 2, false]]);
+    expect((await call('PUT', '/admin/editions/preferred/anilist%3A404', t, { key: AUTO })).status).toBe(404);
+  });
+
+  it('answers 400 to a bad body or key', async () => {
+    const t = await ownerToken();
+    await fileGrab(t);
+    const named = `/admin/editions/${HASH}`;
+    for (const body of ['{', {}, [], null, { label: '' }, { label: 'x'.repeat(201) }, { label: 3 }, { region: 'jp' }, { region: 'JPN' }, { mergeInto: 'a b' }, { mergeInto: 4 }, { other: 1 }]) {
+      expect((await call('PUT', named, t, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await call('PUT', '/admin/editions/a%20b', t, { label: 'x' })).status).toBe(400);
+    expect((await call('PUT', `/admin/editions/${'k'.repeat(129)}`, t, { label: 'x' })).status).toBe(400);
+    expect((await call('PUT', '/admin/editions/%E0%A4%A', t, { label: 'x' })).status).toBe(400);
+    const moved = `/admin/editions/discs/${encodeURIComponent(GRAB[0]!.discId)}`;
+    for (const body of [{}, { key: '' }, { key: 'a b' }, { key: 3 }, { key: 'k', more: 1 }]) expect((await call('PUT', moved, t, body)).status, JSON.stringify(body)).toBe(400);
+    const preferred = '/admin/editions/preferred/anilist%3A990';
+    for (const body of [{}, { key: '' }, { key: 'a b' }, { key: null, more: 1 }]) expect((await call('PUT', preferred, t, body)).status, JSON.stringify(body)).toBe(400);
+    expect(owner.snapshot().editions).toEqual({ moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() });
+  });
+
+  it('answers 403 to a guest on every edition route', async () => {
+    const guest = await paired({ newPerson: { name: 'Guest', owner: false } }, 'Phone');
+    for (const [method, path, body] of [
+      ['GET', '/admin/editions/anilist%3A990', undefined],
+      ['PUT', `/admin/editions/${HASH}`, { label: 'x' }],
+      ['PUT', `/admin/editions/discs/${encodeURIComponent(GRAB[0]!.discId)}`, { key: HASH }],
+      ['PUT', '/admin/editions/preferred/anilist%3A990', { key: HASH }],
+    ] as const) expect((await call(method, path, guest, body)).status, path).toBe(403);
+    expect(owner.snapshot().editions).toEqual({ moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() });
+  });
+});

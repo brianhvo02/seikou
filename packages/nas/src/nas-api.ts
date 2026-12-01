@@ -1209,7 +1209,7 @@ export function isDiscPreferences(v: unknown): v is DiscPreferences {
 
 /**
  * `GET`/`PUT me/player-settings`: one person's player settings, the same on each of their devices. A server from
- * before disc preferences answers without `discPreferences`.
+ * before disc preferences answers without `discPreferences`, and one from before editions without `editions`.
  * @internal
  */
 export interface PlayerSettings {
@@ -1217,11 +1217,16 @@ export interface PlayerSettings {
   readonly nextEpisodeCountdown: boolean;
   /** The person's disc preferences; null while they have never saved any. */
   readonly discPreferences: DiscPreferences | null;
+  /**
+   * The edition the person picked per title, by title id to edition key: a season holding it shows it in place of the
+   * preferred one. A server from before editions answers without it; the app reads that as none.
+   */
+  readonly editions?: Readonly<Record<string, string>>;
 }
 
 /**
- * The body of `PUT me/player-settings`: one setting or both; the one left out keeps its stored value, so the
- * countdown and the disc preferences are saved each on its own.
+ * The body of `PUT me/player-settings`: one setting or more; one left out keeps its stored value, so the countdown,
+ * the disc preferences and the edition picks are saved each on its own.
  * @internal
  */
 export interface PlayerSettingsBody {
@@ -1229,4 +1234,8 @@ export interface PlayerSettingsBody {
   readonly nextEpisodeCountdown?: boolean;
   /** The person's disc preferences. */
   readonly discPreferences?: DiscPreferences;
+  /**
+   * Edition picks to change, by title id: a key picks that edition, null clears the pick. Titles left out keep theirs.
+   */
+  readonly editions?: Readonly<Record<string, string | null>>;
 }

@@ -174,8 +174,9 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
  *   titles, names, music, season links, series links, series joins (`GET series-joins`, `PUT series-joins/<key>
  *   {as}`: 400 `bad key` or `bad join`), re-readings (`GET rereadings`, `PUT rereadings/<discId> {keepAsFiled}`: 400
- *   `bad keep`, 404 `unknown disc`), the Unsorted and Hidden lists, `PUT settings/title-library` and
- *   `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
+ *   `bad keep`, 404 `unknown disc`), editions (`GET editions/<titleId>`, `PUT editions/<key>`,
+ *   `PUT editions/discs/<discId>`, `PUT editions/preferred/<titleId>`: `editionRoute`, `editionTargetRoute`), the
+ *   Unsorted and Hidden lists, `PUT settings/title-library` and `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
  * - `GET` and `PUT relay` with the relay, `GET encoding` with the quality levels.
  */
 export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
@@ -192,6 +193,9 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
     if (rest.length > 0) {
       // the three-segment routes
       if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'choice') return choiceRoute(req.method, decode(id!), req, opts.library, opts.titles);
+      if (opts.titles && req.method === 'PUT' && collection === 'editions' && rest.length === 1 && (id === 'discs' || id === 'preferred')) {
+        return editionTargetRoute(id, decode(rest[0]!), req, opts.library, opts.titles);
+      }
       if (req.method === 'POST' && collection === 'drives' && rest.length === 1 && rest[0] === 'forget') {
         const outcome = await opts.library.forget(decode(id!));
         if (outcome === 'unknown') return json(404, { error: 'unknown-drive' });
@@ -739,6 +743,10 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
       rebuildAfter(titles, library);
       return { status: 204 };
     }
+    // a title's editions season by season, and an edition's name, region and merge, by its key
+    case 'GET editions/:id':
+    case 'PUT editions/:id':
+      return editionRoute(route, id!, req, library, titles);
     // owner choices shown elsewhere than filed, or suggested, and the disc's "Keep as filed"
     case 'GET rereadings':
       return json(200, service.rereadings());
@@ -755,4 +763,80 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
     default:
       return null;
   }
+}
+
+/** `v` when it is an edition key (`parseEditionTag`'s rule), else a 400 `bad key`. */
+function editionKey(v: unknown): string {
+  if (typeof v !== 'string' || parseEditionTag({ key: v }) === null) throw new HttpError(400, 'bad key');
+  return v;
+}
+
+/** The `{key}` body of a disc move or a preferred edition: an edition key, or null to clear; else 400 `bad edition`. */
+async function editionKeyBody(req: Parameters<Handler>[0]): Promise<string | null> {
+  const body = await readJson(req);
+  if (!isObject(body) || !hasKeys(body, ['key'])) throw new HttpError(400, 'bad edition');
+  if (body.key === null) return null;
+  if (typeof body.key !== 'string' || parseEditionTag({ key: body.key }) === null) throw new HttpError(400, 'bad edition');
+  return body.key;
+}
+
+/**
+ * `GET admin/editions/<titleId>` answers `{seasons: [{seasonId, editions}]}`, each season's editions as the shared
+ * catalogue shows them (empty for a season of one; 404 `unknown title`). `PUT admin/editions/<key> {label?, region?,
+ * mergeInto?}` sets the owner's label and region of an edition (a field left out keeps its value, null clears it) and
+ * merges it into another edition (null undoes the merge), then rebuilds (204). The key is percent-decoded and must be an
+ * edition key (400 `bad key`); a bad body is 400 `bad edition`, and a merge that would make a cycle 409 `merge-cycle`.
+ */
+async function editionRoute(route: string, rawKey: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary): Promise<Response> {
+  const { service, owner } = titles;
+  if (route === 'GET editions/:id') {
+    const detail = service.catalogue().detail(rawKey);
+    if (!detail) return json(404, { error: 'unknown title' });
+    return json(200, { seasons: detail.seasons.map((x) => ({ seasonId: x.id, editions: x.editions })) });
+  }
+  const key = editionKey(rawKey);
+  const body = await readJson(req);
+  if (!isObject(body) || Object.keys(body).length === 0 || !hasKeys(body, [], ['label', 'region', 'mergeInto'])) throw new HttpError(400, 'bad edition');
+  const label = body.label === undefined || body.label === null ? body.label : name(body.label);
+  if (label === undefined && body.label !== undefined) throw new HttpError(400, 'bad edition');
+  const region = body.region;
+  if (region !== undefined && region !== null && (typeof region !== 'string' || parseEditionTag({ key, region }) === null)) throw new HttpError(400, 'bad edition');
+  const mergeInto = body.mergeInto;
+  if (mergeInto !== undefined && mergeInto !== null && (typeof mergeInto !== 'string' || parseEditionTag({ key: mergeInto }) === null)) throw new HttpError(400, 'bad edition');
+  if (mergeInto !== undefined) {
+    try {
+      owner.setEditionMerge(key, mergeInto as string | null);
+    } catch {
+      return json(409, { error: 'merge-cycle' });
+    }
+  }
+  if (label !== undefined || region !== undefined) {
+    const had = owner.snapshot().editions.names.get(key) ?? { label: null, region: null };
+    const next = { label: label !== undefined ? label : had.label, region: region !== undefined ? (region as string | null) : had.region };
+    owner.setEditionName(key, next.label === null && next.region === null ? null : next);
+  }
+  rebuildAfter(titles, library);
+  return { status: 204 };
+}
+
+/**
+ * `PUT admin/editions/discs/<discId> {key}` moves a disc (and its copies, by fingerprint) to the edition with that key,
+ * null to undo the move (404 `unknown disc`); `PUT admin/editions/preferred/<titleId> {key}` sets the title's preferred
+ * edition, null to clear it (404 `unknown title`; a joined-in title's id names the joined title). Both rebuild (204) and
+ * answer 400 `bad edition` to a bad body.
+ */
+async function editionTargetRoute(target: 'discs' | 'preferred', id: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary): Promise<Response> {
+  const { service, owner } = titles;
+  const key = await editionKeyBody(req);
+  if (target === 'discs') {
+    const disc = library.evidence().find((e) => e.discId === id);
+    if (!disc) return json(404, { error: 'unknown disc' });
+    owner.setEditionMove(disc.discId, key, disc.fingerprint);
+  } else {
+    const detail = service.catalogue().detail(id);
+    if (!detail) return json(404, { error: 'unknown title' });
+    owner.setPreferredEdition(detail.title.id, key);
+  }
+  rebuildAfter(titles, library);
+  return { status: 204 };
 }
