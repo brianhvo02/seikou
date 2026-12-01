@@ -100,7 +100,7 @@ const summary = (id: string): TitleSummary => ({
   id, kind: 'series', names: { english: 'Starfall Wanderer', romaji: null, native: null, synonyms: [], display: 'Starfall Wanderer' },
   poster: null, year: 2020, seasons: 1, discs: 1, addedAt: 0, own: false,
 });
-const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null };
+const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null, episodes: null };
 const episodes: EpisodeRef[] = [
   { number: 1, name: null, runtimeMin: null, discId: 'speech', playlistId: '00000' },
   { number: 2, name: null, runtimeMin: null, discId: 'speech', playlistId: '00001' },
@@ -109,10 +109,10 @@ const episodes: EpisodeRef[] = [
 let currentEpisodes: EpisodeRef[] = episodes;
 const detail = (id: string): TitleDetail => ({
   title: summary(id), banner: null, related: [], extras: [], seriesId: id, splitFrom: null, joinedWith: null,
-  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [] }],
+  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [], editions: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
-  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
+  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
 });
 
 let root: string;
@@ -730,7 +730,7 @@ describe('split series', () => {
   const SPLIT = 'anilist:900001~split';
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
-    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
     detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON, seriesId })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);

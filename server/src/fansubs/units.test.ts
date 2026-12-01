@@ -11,7 +11,7 @@ const summary: TitleSummary = {
   poster: null, year: 2016, seasons: 3, discs: 3, addedAt: 0, own: false,
 };
 const season = (member: number, seriesId: string, number: number, episodes: number): SeasonDetail => ({
-  id: `anilist:${member}#season`, label: `Season ${number}`, number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId, discs: [], extras: [],
+  id: `anilist:${member}#season`, label: `Season ${number}`, number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId, discs: [], extras: [], editions: [],
   episodes: Array.from({ length: episodes }, (_, i) => ({ number: i + 1, name: null, runtimeMin: null, discId: `d${member}`, playlistId: String(i).padStart(5, '0') })),
 });
 const catalogueOf = (seasons: SeasonDetail[]): Catalogue => {

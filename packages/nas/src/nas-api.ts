@@ -232,6 +232,11 @@ export interface DiscSlot {
    * as "Filed as Season 2 before seasons had parts"; else null. An older NAS doesn't send it; the app reads that as null.
    */
   readonly rereadReason: string | null;
+  /**
+   * The first and last episode numbers the disc holds, from the season's episode list; null when the list is unknown
+   * or holds none of the disc's playlists, and for extras. An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly episodes: { readonly first: number; readonly last: number } | null;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -277,6 +282,30 @@ export interface SeasonDetail {
   readonly episodes: readonly EpisodeRef[] | null;
   /** Discs filed as extras of this season. */
   readonly extras: readonly DiscSlot[];
+  /**
+   * The season's editions when it holds two or more (empty for one): `discs`, `episodes` and `extras` are the shown
+   * edition's, which is the preferred one unless the viewer picked another. An older NAS doesn't send it; the app
+   * reads that as empty.
+   */
+  readonly editions: readonly EditionSummary[];
+}
+/**
+ * One edition of a season as the app lists it: its key, the name it shows under, its details, how many disc slots it
+ * has in the season, and whether it is the preferred one and the one shown.
+ * @internal
+ */
+export interface EditionSummary {
+  readonly key: string;
+  readonly label: string;
+  /** A country code (`JP`, `US`), else null. */
+  readonly region: string | null;
+  readonly publisher: string | null;
+  readonly catalogueNumbers: readonly string[];
+  /** Audio and subtitle language codes over its discs' main playlists. */
+  readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] };
+  readonly discCount: number;
+  readonly preferred: boolean;
+  readonly shown: boolean;
 }
 /** `poster` and `banner` are art ids for `GET art/<id>`, never source URLs. */
 export interface TitleDetail {

@@ -9,7 +9,7 @@ import { seasonLabel } from './title-model';
 afterEach(cleanup);
 
 const SEASON: SeasonDetail = {
-  id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 'a:1', discs: [], extras: [],
+  id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 'a:1', discs: [], extras: [], editions: [],
   episodes: [
     { number: 1, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00001' },
     { number: 2, name: null, runtimeMin: 24, discId: 'd1', playlistId: '00002' },
@@ -141,7 +141,7 @@ describe('fansubs on the season screen', () => {
 
 describe('re-filed discs', () => {
   const copy = { discId: 'd1', root: 'Anime', folder: 'Willow Gate S2 Disc 1', displayName: null };
-  const reread = { ...SEASON, discs: [{ number: 1, label: 'Disc 1', copies: [copy], rereadReason: 'Filed as Season 2 of Willow Gate Season 2' }] };
+  const reread = { ...SEASON, discs: [{ number: 1, label: 'Disc 1', copies: [copy], rereadReason: 'Filed as Season 2 of Willow Gate Season 2', episodes: null }] };
   const render1 = (owner: boolean): void => {
     const nas = fakeNas();
     render(

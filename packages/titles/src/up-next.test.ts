@@ -10,8 +10,8 @@ const summary = (id: string, kind: TitleKind, display: string): TitleSummary => 
   id, kind, names: { english: null, romaji: null, native: null, synonyms: [], display }, poster: `art-${id}`, year: null, seasons: 1, discs: 1, addedAt: 0, own: false,
 });
 const ep = (number: number, discId: string, playlistId: string): EpisodeRef => ({ number, name: null, runtimeMin: 24, discId, playlistId });
-const slot = (discId: string, ...copies: string[]): DiscSlot => ({ number: 1, label: 'Disc 1', copies: [discId, ...copies].map((d) => ({ discId: d, root: 'r', folder: d, displayName: null })), rereadReason: null });
-const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId: id, discs, episodes, extras: [] });
+const slot = (discId: string, ...copies: string[]): DiscSlot => ({ number: 1, label: 'Disc 1', copies: [discId, ...copies].map((d) => ({ discId: d, root: 'r', folder: d, displayName: null })), rereadReason: null, episodes: null });
+const season = (id: string, number: number | null, discs: DiscSlot[], episodes: EpisodeRef[] | null): SeasonDetail => ({ id, label: '', number, seasonNumber: number, part: null, joins: null, prequelId: null, seriesId: id, discs, episodes, extras: [], editions: [] });
 
 const star = summary('star', 'series', 'Starfall Wanderer');
 const starDetail: TitleDetail = {
@@ -32,7 +32,7 @@ const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras
 const catalogue: Catalogue = {
   titles: [star, unknown, film],
   detail: (id) => ({ star: starDetail, unk: unknownDetail, film: filmDetail })[id] ?? null,
-  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
+  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
 };
 
 const settings = { pgLanguage: null, textFiles: [], audioLanguage: null, psr1: 1, psr2: 2, psr3: 3, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };

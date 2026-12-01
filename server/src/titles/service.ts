@@ -1437,6 +1437,7 @@ export class TitleService {
       owner: this.opts.owner.snapshot(),
       discdb: this.opts.discdb,
       addedAt: this.firstSeen,
+      firstSeen: (discId) => this.firstSeen.get(discId) ?? 0,
       downloadRoots: this.opts.downloadRoots ?? new Set(),
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
