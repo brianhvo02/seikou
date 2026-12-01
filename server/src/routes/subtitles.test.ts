@@ -551,7 +551,7 @@ describe('editions', () => {
     };
     return {
       titles: [summary], detail: (id: string) => (id === 'star' ? { ...detail, extras: [], seasons: [season] } : null), unsorted: [], hidden: [], art: () => null, provisional: [],
-      aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => (k === 'us-grab' ? 'us' : k),
+      aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => (k === 'us-grab' ? 'us' : k),
       seasonEdition: (titleId: string, seasonId: string, key: string) => (titleId === 'star' && seasonId === 's1' ? parts[key] ?? null : null),
     } as unknown as Catalogue;
   };
@@ -571,6 +571,30 @@ describe('editions', () => {
     for (const edition of ['', 'has space', 'x'.repeat(129), 7]) {
       expect((await call('POST', '/api/subtitles', owner, meta({ for: { ...episodeFor, edition } }))).status).toBe(400);
     }
+  });
+
+  it('an edition key resolves within the season the upload names', async () => {
+    // the grab key `t` joined the US set in season 1 but is an edition of its own in season 2
+    const T_DISC = '1111222233334444';
+    discs = [...discs, ...[US_DISC, T_DISC].map((discId) => ({ discId, fingerprint: null, playlists: [playlist('00001'), playlist('00002')] } as unknown as DiscEvidence))];
+    const tSlot = { number: 1, label: 'Disc 1', copies: [{ discId: T_DISC, root: 'r', folder: 't', displayName: null }] };
+    const tEpisodes = [1, 2].map((n) => ({ number: n, name: null, runtimeMin: 24, discId: T_DISC, playlistId: `0000${n}` }));
+    const s1 = { ...detail.seasons[0]!, editions: [edition('jp', true), edition('us', false)] };
+    const s2 = { ...detail.seasons[0]!, id: 's2', number: 2, editions: [edition('jp', true), edition('t', false)] };
+    const parts: Record<string, unknown> = {
+      's1\nus': { discs: [usSlot], episodes: usEpisodes, extras: [] },
+      's2\nt': { discs: [tSlot], episodes: tEpisodes, extras: [] },
+    };
+    catalogue = {
+      titles: [summary], detail: (id: string) => (id === 'star' ? { ...detail, extras: [], seasons: [s1, s2] } : null), unsorted: [], hidden: [], art: () => null, provisional: [],
+      aliasOf: () => null, rereadings: [], editionOf: () => null,
+      editionKey: (titleId: string, seasonId: string, k: string) => (titleId === 'star' && seasonId === 's1' && k === 't' ? 'us' : k),
+      seasonEdition: (titleId: string, seasonId: string, key: string) => (titleId === 'star' ? parts[`${seasonId}\n${key}`] ?? null : null),
+    } as unknown as Catalogue;
+    const owner = await tokenFor('Hana', true);
+    expect((await createSub(owner, { for: { ...episodeFor, seasonId: 's2', edition: 't' } })).attachment)
+      .toMatchObject({ discKey: `d.${T_DISC}`, playlistId: '00002', seasonId: 's2' });
+    expect((await createSub(owner, { for: { ...episodeFor, edition: 't' } })).attachment).toMatchObject({ discKey: US_KEY, playlistId: '00002', seasonId: 's1' });
   });
 
   it('places and subtitles on the other edition', async () => {

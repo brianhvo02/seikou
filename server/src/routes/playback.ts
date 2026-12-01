@@ -16,7 +16,7 @@ import { encodeCatalogueOf, encodeShow, FIRST_SCAN_WAIT_MS } from './encodes';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
 
-const EMPTY: Catalogue = { titles: [], detail: () => null, unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null };
+const EMPTY: Catalogue = { titles: [], detail: () => null, unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => k, seasonEdition: () => null };
 const NO_ENCODES = buildEncodeCatalogue([], new Map());
 const LIST = '/api/me/playback';
 const PREFIX = `${LIST}/`;
