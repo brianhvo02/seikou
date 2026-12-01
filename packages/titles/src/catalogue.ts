@@ -672,7 +672,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return { title, joined: join !== undefined };
   };
   const readSeasons = (key: string, series: Series, plain: boolean, shift: boolean): readonly ReadSeason[] => {
-    const cached = readCache.get(`${key}:${plain}`);
+    const cached = readCache.get(`${key}:${plain}:${shift}`);
     if (cached) return cached;
     const labels = seasonLabels(series, input.tmdbSeasons, owner.seasonLinks, plain, shift);
     const out = series.members.flatMap((m): ReadSeason[] => {
@@ -682,13 +682,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       if (!raw || !label || place === null) return [];
       return [{ seriesId: raw.id, place, ...showing(partHolding(raw, m.id)), label, episodes: m.episodes, runtimeMin: m.runtimeMin }];
     });
-    readCache.set(`${key}:${plain}`, out);
+    readCache.set(`${key}:${plain}:${shift}`, out);
     return out;
   };
   const rereadModel: RereadModel = {
-    titleSeasons: (title, plain) => {
+    titleSeasons: (title, plain, shifted) => {
       const series = titleSeries.get(title);
-      return series ? readSeasons(`title:${title}`, series, plain, shiftable(series, input.splitLinks, separate)) : [];
+      return series ? readSeasons(`title:${title}`, series, plain, shifted && shiftable(series, input.splitLinks, separate)) : [];
     },
     seriesSeasons: (seriesId, plain) => {
       const raw = seriesOf.get(seriesId);

@@ -573,6 +573,21 @@ export class TitleService {
       seen.add(raw.id);
       return displayTitles(raw, this.split, entries).map((p) => p.series);
     });
+    // a title the series leads by join links shifts only when every part joined after it may, as the catalogue decides
+    const held = this.heldAnilistEntries();
+    const heldSeries = anilistSeries(held);
+    const groupShifts = (series: Series, seen: Set<string>): boolean => {
+      if (!shiftable(series, this.split, this.separate)) return false;
+      for (const key of this.joins) {
+        const at = key.indexOf('~>');
+        const later = key.slice(at + 2);
+        if (!series.members.some((m) => m.id === key.slice(0, at)) || seen.has(later)) continue;
+        seen.add(later);
+        const raw = heldSeries.get(later);
+        if (raw && !groupShifts(partHolding(displayTitles(raw, this.split, held), later).series, seen)) return false;
+      }
+      return true;
+    };
     for (const series of shown) {
       const title = filed.get(series.id);
       if (!title) continue;
@@ -580,7 +595,7 @@ export class TitleService {
       if (!labelledChain(series, plain)) continue;
       // the later end of a join is numbered on in its joined title, never shifted on its own
       const laterEnd = [...this.joins].some((key) => key.endsWith(`~>${series.id}`));
-      const labels = seasonLabels(series, mapping, set, plain, !laterEnd && shiftable(series, this.split, this.separate));
+      const labels = seasonLabels(series, mapping, set, plain, !laterEnd && groupShifts(series, new Set()));
       const byId = new Map(series.members.map((m) => [m.id, m]));
       const side = (id: string): SeasonLinkItem['entry'] | null => {
         const en = byId.get(id)!;

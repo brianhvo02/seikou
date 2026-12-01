@@ -138,6 +138,23 @@ describe('re-reading discs', () => {
     expect(where(apart, disc.discId)).toEqual([[B, `${B}#s2`, 1, null]]);
   });
 
+  it('a plain season across a join is read in the numbering counted from 1, even when the joined title is shifted', () => {
+    // TMDB puts A on Season 2 and B on Season 3, so the joined title shows them as Season 2 and 3
+    const shifted: TmdbSeasonIndex = { get: (x) => ({ [A]: { tv: 40, season: 2 }, [B]: { tv: 40, season: 3 } } as Record<string, { tv: number; season: number }>)[x] ?? null };
+    const disc = ev('media5/Willow/S Disc 1', episodes(3));
+    const filedAs = (n: number) => build({ entries: [WA, WM, WB], evidence: [disc], owner: owner({ [disc.discId]: title(B, n, 1) }), tmdb: shifted, joins: [JOIN] });
+    // Season 2, filed before any shift, is B: moved there as without the shift
+    const two = filedAs(2);
+    expect(two.rereadings).toEqual([
+      { discId: disc.discId, filed: { seriesId: B, place: 2 }, target: { seriesId: B, place: 1 }, reason: 'plain-season', reasonText: 'Filed as Season 2 of Willow Gate Season 2', automatic: true, suggestedSeason: null },
+    ]);
+    expect(two.detail(A)!.seasons.map((x) => [x.id, x.number, x.seasonNumber])).toEqual([[`${B}#season`, 1, 3]]);
+    // Season 3 names no season in that numbering: it stays a plain season
+    const three = filedAs(3);
+    expect(three.rereadings).toEqual([]);
+    expect(three.detail(A)!.seasons.map((x) => x.id)).toEqual([`${B}#s3`]);
+  });
+
   it('a number that collides is suggested, not moved', () => {
     const disc = ev('media5/Willow/S2 Box', episodes(3));
     const cat = build({ entries: [WA, WM, WB_MORE, WB3], evidence: [disc], owner: owner({ [disc.discId]: title(B, 2, 1) }), tmdb: willowIndex, joins: [JOIN] });

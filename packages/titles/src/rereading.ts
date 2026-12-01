@@ -88,8 +88,12 @@ export interface ReadDisc {
  * @internal
  */
 export interface RereadModel {
-  /** A title's seasons in its own numbering (joined titles numbered through). */
-  titleSeasons(title: string, plain: boolean): readonly ReadSeason[];
+  /**
+   * A title's seasons in its own numbering (joined titles numbered through): as shown (`shifted`, counted from the
+   * show's season its first one is where `seasonLabels` shifts it), or counted from 1, the numbering the owner's plain
+   * season numbers were filed in before any shift existed.
+   */
+  titleSeasons(title: string, plain: boolean, shifted: boolean): readonly ReadSeason[];
   /**
    * A raw series' seasons in its own numbering, before any join: counted from the show's season its first one is
    * (`seasonLabels`' shift) when the series is neither split nor a join's later end, as its title counts them.
@@ -199,7 +203,8 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const { seriesId, place: n } = group[0]!.choice!;
     const home = model.plainTitle(seriesId);
     if (!home?.joined) continue;
-    const cands = model.titleSeasons(home.title, false).filter((s) => s.label.season === n);
+    // a plain number was filed against the numbering counted from 1, never the shifted one
+    const cands = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
     if (cands.length === 1 && cands[0]!.label.part === null) {
       for (const d of plain) add(d, cands[0]!, 'plain-season', true);
     } else if (cands.length > 1 && cands.every((s) => s.label.part !== null)) {
@@ -232,7 +237,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
 
   /** A season's number as the title that shows it numbers its seasons. */
   function shownSeason(s: ReadSeason): number {
-    return model.titleSeasons(s.title, plainTitles.has(s.title)).find((x) => samePlace(x, s))?.label.season ?? s.label.season;
+    return model.titleSeasons(s.title, plainTitles.has(s.title), true).find((x) => samePlace(x, s))?.label.season ?? s.label.season;
   }
 
   /**
@@ -303,7 +308,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
   function collision(seriesId: string, n: number, slots: readonly (readonly ReadDisc[])[]): void {
     const stored = model.seriesSeasons(seriesId, false).find((s) => s.place === n);
     if (!stored?.joined) return;
-    const cands = model.titleSeasons(stored.title, plainTitles.has(stored.title)).filter((s) => s.label.season === n);
+    const cands = model.titleSeasons(stored.title, plainTitles.has(stored.title), false).filter((s) => s.label.season === n);
     if (cands.length !== 1 || cands[0]!.label.part !== null || samePlace(cands[0]!, stored)) return;
     const target = cands[0]!;
     const c = counts(slots, target.runtimeMin);
@@ -320,7 +325,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const at = shown[0]!.shownAt!;
     const home = model.seriesSeasons(at.seriesId, false).find((s) => s.place === at.place);
     if (!home) continue;
-    const numbering = model.titleSeasons(home.title, plainTitles.has(home.title));
+    const numbering = model.titleSeasons(home.title, plainTitles.has(home.title), true);
     const here = numbering.find((s) => samePlace(s, at));
     if (!here || here.label.part === null) continue;
     const parts = numbering.filter((s) => s.label.season === here.label.season).sort((a, b) => a.label.part! - b.label.part!);

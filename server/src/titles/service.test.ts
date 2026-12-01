@@ -1720,3 +1720,44 @@ describe('TitleService season numbers as the show numbers them', () => {
     expect(s.seasonLinks().decided.map((x) => [x.prequel.label, x.entry.label])).toEqual([[{ season: 2, part: 1 }, { season: 2, part: 2 }]]);
   });
 });
+
+describe('TitleService Season parts list and a joined title', () => {
+  const rel = (type: string, id: string, format: string, startDate: number) => ({ type, id, format, startDate });
+  // Moss Lantern Season 2 in two cours (TMDB Season 2), its film, Moss Lantern Season 3 (TMDB Season 3), joined across
+  // the film; Season 3 is followed by Copper Kettle Club, a spin-off TMDB lists as another show, split off
+  const MOSS = [
+    entry('anilist:950', { english: 'Moss Lantern Season 2' }, { year: 2015, episodes: 12, relations: [rel('SEQUEL', 'anilist:951', 'TV', 20150701)] }),
+    entry('anilist:951', { english: 'Moss Lantern Season 2 Part 2' }, {
+      year: 2015, episodes: 12, relations: [rel('PREQUEL', 'anilist:950', 'TV', 20150101), rel('SEQUEL', 'anilist:952', 'MOVIE', 20170101)],
+    }),
+    entry('anilist:952', { english: 'Moss Lantern: The Movie' }, {
+      format: 'MOVIE', kind: 'movie', year: 2017, relations: [rel('PREQUEL', 'anilist:951', 'TV', 20150701), rel('SEQUEL', 'anilist:953', 'TV', 20190101)],
+    }),
+    entry('anilist:953', { english: 'Moss Lantern Season 3' }, {
+      year: 2019, episodes: 12, relations: [rel('PREQUEL', 'anilist:952', 'MOVIE', 20170101), rel('SEQUEL', 'anilist:954', 'TV', 20210101)],
+    }),
+    entry('anilist:954', { english: 'Copper Kettle Club' }, { year: 2021, episodes: 12, relations: [rel('PREQUEL', 'anilist:953', 'TV', 20190101)] }),
+  ];
+  const rows: Record<string, TmdbSeason> = {
+    'anilist:950': { tv: 9500, season: 2 }, 'anilist:951': { tv: 9500, season: 2 }, 'anilist:953': { tv: 9500, season: 3 }, 'anilist:954': { tv: 9540, season: 1 },
+  };
+  const MAPPING: TmdbSeasonIndex = { get: (id) => rows[id] ?? null };
+
+  it('labels a joined title\'s first series unshifted, as the title does, when a later part has a spin-off split off', async () => {
+    const owner = new OwnerStore(dir);
+    const discs = [ev('media1/Anime/Moss Lantern/[BDMV] Moss Lantern S2 Vol.1', { eng: 'Moss Lantern' }), ev('media1/Anime/Moss Lantern/[BDMV] Moss Lantern S3 Vol.1', { eng: 'Moss Lantern' })];
+    const s = service({ evidence: () => discs, anilist: fake({}, MOSS), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(950);
+    await s.anilistPlace(953);
+    owner.setChoice(discs[0]!.discId, null, { kind: 'title', titleId: 'anilist:950', season: 1, disc: null });
+    owner.setChoice(discs[1]!.discId, null, { kind: 'title', titleId: 'anilist:953', season: 1, disc: null });
+    owner.setSeasonLink('anilist:951', 'part');
+    s.rebuild();
+    expect([...s.joinLinksNow()]).toEqual(['anilist:951~>anilist:953']);
+    expect([...s.splitLinksNow()]).toEqual(['anilist:953>anilist:954']);
+    expect(s.catalogue().detail('anilist:950')!.seasons.map((x) => [x.id, x.seasonNumber, x.part])).toEqual([
+      ['anilist:950#season', 1, 1], ['anilist:953#season', 2, null],
+    ]);
+    expect(s.seasonLinks().decided.map((x) => [x.prequel.label, x.entry.label])).toEqual([[{ season: 1, part: 1 }, { season: 1, part: 2 }]]);
+  });
+});

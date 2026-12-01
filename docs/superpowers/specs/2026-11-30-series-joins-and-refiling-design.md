@@ -232,9 +232,12 @@ series, the join still applies to the part of B that holds B's root.
      follows a film or special) is numbered as the show numbers it, everywhere: `seasonLabels` counts its seasons from
      the TMDB season the mapping list puts its first season on, with the parts grouped exactly as before. This
      applies only when the series isn't split by a spin-off link, isn't the later end of a join (a joined title is
-     shifted from its first member, the earlier show's), and isn't a show kept apart: no shift when the owner marked
-     its join link "separate" or the link's signals don't make it a candidate (names unrelated, TMDB or dates against
-     it). It is shifted when it has no join link at all or the link is undecided. Rule 2 reads place p against these
+     shifted from its first member, the earlier show's), and isn't a show kept apart (`separateShows`): no shift when
+     the owner marked its join link "separate", or when the link isn't one the owner would be asked about
+     (`listedJoin` false: names unrelated or unknown, TMDB lists different shows, or the dates are reversed). It is
+     shifted when it has no join link at all or the link is undecided (names related, nothing known against it).
+     Rule 1 and the collision suggestion read joined titles unshifted: the owner's plain numbers were filed before
+     any shift existed. Rule 2 reads place p against these
      labels, so Season p is the show's Season p. In a shifted series place p can be a later part of the very season
      p names, and rule 2 then weighs that season's other parts. A reading in a shifted series is only ever a
      suggestion, and only with known counts. When place p's own season also takes the discs (they fit place p, or
