@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Pgc } from './ifo/pgc';
 import type { Vmg } from './ifo/vmg';
 import type { Vts } from './ifo/vts';
-import { CODING_DVD_LPCM, CODING_DVD_SUBPICTURE, dvdPlaylists, type Dvd, type DvdStreamEntry } from './model';
+import { CODING_DVD_LPCM, CODING_DVD_SUBPICTURE, dvdPlaylists, dvdTitleCells, type Dvd, type DvdStreamEntry } from './model';
 import { openDvd } from './open-dvd';
 
 const dir = resolve(__dirname, '../../../fixtures/synthetic/disc-dvd');
@@ -26,6 +26,18 @@ describe('dvdPlaylists on the synthetic DVD', async () => {
     expect(t1.playItems.every((p) => p.inTime === 0 && p.stillMode === 0 && p.angleCount === 1)).toBe(true);
     const cells = dvd.titleSets[0]!.pgcs[0]!.pgc.cells;
     expect(t1.playItems.map((p) => p.outTime)).toEqual(cells.map((c) => Math.round((c.playbackTimeUs * 9) / 200)));
+  });
+
+  it("gives each title's cells in play item order, with their place in the PGC", () => {
+    const t1 = dvdTitleCells(dvd, 'T01')!;
+    const cells = dvd.titleSets[0]!.pgcs[0]!.pgc.cells;
+    expect(t1.vtsNumber).toBe(1);
+    expect(t1.cells.map((c) => [c.pgcn, c.cellIndex])).toEqual([[1, 0], [1, 1], [1, 2], [1, 3]]);
+    expect(t1.cells.map((c) => c.cell.firstSector)).toEqual([0, 441, 677, 984]);
+    expect(t1.cells[2]!.pgcStartUs).toBe(cells[0]!.playbackTimeUs + cells[1]!.playbackTimeUs);
+    expect(dvdTitleCells(dvd, 'T02')!.vtsNumber).toBe(2);
+    expect(dvdTitleCells(dvd, 'T03')).toBeNull();
+    expect(dvdTitleCells(dvd, '00001')).toBeNull();
   });
 
   it('marks one chapter per PTT at its program entry cell', () => {

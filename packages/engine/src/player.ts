@@ -77,7 +77,9 @@ import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
-import { PlaybackPipeline, type PipelineAudioUnit, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
+import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
+import { DvdPipeline } from './playback/dvd-pipeline';
+import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
 import { audioTracks } from './playback/tracks';
@@ -3274,11 +3276,6 @@ export class Player {
       if (viaNavigator) return false;
       throw new DiscError('missing-file', `Playlist ${playlistId} is not available.`, [playlistPath(playlistId)]);
     }
-    if (this.disc?.format === 'dvd') {
-      // a DVD's titles are listed but don't play yet: say so, and leave the player as it was (nothing started)
-      this.deps.emit({ type: 'unsupported', kind: 'video', codec: 'DVD-Video', message: "DVD titles can't be played yet." });
-      return false;
-    }
     const generation = ++this.openGeneration;
     this.teardownSession();
     const timeline = new Timeline(mpls.playItems, mpls.marks);
@@ -3300,7 +3297,13 @@ export class Player {
     const clipIds = [...new Set(mpls.playItems.map((p) => p.clipId))];
     let clips: Awaited<ReturnType<typeof loadClips>>;
     let version = this.levelVersion;
+    // a DVD's titles have no clip information: its pipeline reads the IFO files' cells and NAV packs instead
+    const dvd = this.disc?.format === 'dvd' ? (this.disc.dvd ?? null) : null;
     for (;;) {
+      if (dvd) {
+        clips = new Map();
+        break;
+      }
       let loaded: typeof clips | null = null;
       let failure: unknown = null;
       try {
@@ -3382,41 +3385,43 @@ export class Player {
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
     };
-    const pipeline = new PlaybackPipeline(
-      { source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream: audioActive ? audioIndex : null, igStream: this.igStreamNumber() },
-      {
-        video: (u) => {
-          if (ref.current && u.inRange && u.ptsUs > ref.current.videoReadUs) ref.current.videoReadUs = u.ptsUs;
-          if (ref.current) this.onVideoUnit(ref.current, u);
-        },
-        audio: (u) => {
-          delivered(u.ptsUs);
-          if (ref.current && u.ptsUs > ref.current.audioReadUs) ref.current.audioReadUs = u.ptsUs;
-          if (ref.current) this.onAudioUnit(ref.current, u);
-        },
-        ig: (u) => {
-          delivered(u.ptsUs);
-          // units of a superseded session or a torn-down navigator are dropped
-          if (ref.current && ref.current === this.session) this.navigator?.pushIg(u);
-        },
-        pg: (u) => {
-          delivered(u.ptsUs);
-          // outside the play item's IN/OUT time PG is filtered out, as libbluray's m2ts_filter does
-          if (ref.current && ref.current === this.session && u.inRange) this.pg?.push(u);
-        },
-        itemStarted: (index, startUs) => {
-          if (ref.current) this.audioItemStarted(ref.current, index);
-          if (ref.current) this.pgItemStarted(ref.current, index, startUs);
-        },
-        isFull: () => ref.current !== null && this.isFull(ref.current),
-        ended: () => {
-          if (ref.current) this.onPipelineEnded(ref.current);
-        },
-        failed: (err) => {
-          if (ref.current && ref.current === this.session) this.fail(err);
-        },
+    const sinks: PipelineSinks = {
+      video: (u) => {
+        if (ref.current && u.inRange && u.ptsUs > ref.current.videoReadUs) ref.current.videoReadUs = u.ptsUs;
+        if (ref.current) this.onVideoUnit(ref.current, u);
       },
-    );
+      audio: (u) => {
+        delivered(u.ptsUs);
+        if (ref.current && u.ptsUs > ref.current.audioReadUs) ref.current.audioReadUs = u.ptsUs;
+        if (ref.current) this.onAudioUnit(ref.current, u);
+      },
+      ig: (u) => {
+        delivered(u.ptsUs);
+        // units of a superseded session or a torn-down navigator are dropped
+        if (ref.current && ref.current === this.session) this.navigator?.pushIg(u);
+      },
+      pg: (u) => {
+        delivered(u.ptsUs);
+        // outside the play item's IN/OUT time PG is filtered out, as libbluray's m2ts_filter does; a DVD's subpictures
+        // are not PG segments, and never reach the PG decoder
+        if (ref.current && ref.current === this.session && u.inRange && !this.pgIsDvdSubpicture(ref.current)) this.pg?.push(u);
+      },
+      itemStarted: (index, startUs) => {
+        if (ref.current) this.audioItemStarted(ref.current, index);
+        if (ref.current) this.pgItemStarted(ref.current, index, startUs);
+      },
+      isFull: () => ref.current !== null && this.isFull(ref.current),
+      ended: () => {
+        if (ref.current) this.onPipelineEnded(ref.current);
+      },
+      failed: (err) => {
+        if (ref.current && ref.current === this.session) this.fail(err);
+      },
+    };
+    const audioStream = audioActive ? audioIndex : null;
+    const pipeline: SessionPipeline = dvd
+      ? new DvdPipeline({ dvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
+      : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber() }, sinks);
     const session: Session = {
       playlistId,
       owner: caller,
@@ -3493,6 +3498,13 @@ export class Player {
     if (restart) await this.startAt(startUs, restart.autoplay, 'keep');
     else await this.startAt(startUs, caller !== 'bdj', openPkt);
     return true;
+  }
+
+  /** Whether the PG stream chosen is a DVD subpicture stream, whose units the PG decoder can't read. */
+  private pgIsDvdSubpicture(s: Session): boolean {
+    const pid = this.pg?.pid ?? null;
+    if (pid === null) return false;
+    return s.playItems.some((item) => item.stn.pg.some((e) => e.pid === pid && e.codingType === CODING_DVD_SUBPICTURE));
   }
 
   /** PG follows PSR2 of `regs`: the navigator's, or the disc's private registers when there is no navigator. */

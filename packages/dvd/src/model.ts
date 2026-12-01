@@ -4,7 +4,7 @@
 import type { Mpls, PlayItem, PlayListMark, StnTable, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { DvdAudioAttributes, DvdDomainAttributes } from './ifo/attributes';
 import type { DvdCell, Pgc } from './ifo/pgc';
-import type { DvdTitle } from './ifo/tables';
+import type { DvdPtt, DvdTitle } from './ifo/tables';
 import type { Vts } from './ifo/vts';
 import { streamLanguage } from './language';
 import type { DvdInfo } from './open-dvd';
@@ -126,39 +126,72 @@ function stillOf(cell: DvdCell): { stillMode: number; stillTime: number } {
 /** Plays the first angle only: a cell of an angle block counts when it is the block's first. */
 const firstAngle = (cell: DvdCell): boolean => cell.blockType !== 1 || cell.blockMode === 1;
 
-/** One title as a playlist, or null when its title set, chapters or cells don't resolve. */
-function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
+/** One cell a title plays, in play item order. @internal */
+export interface DvdTitleCell {
+  /** The PGC (1-based, in the title set's PGCIT) the cell belongs to. */
+  readonly pgcn: number;
+  /** The cell's index (0-based) in its PGC. */
+  readonly cellIndex: number;
+  /** The cell's playback information: its sectors and its playing time. */
+  readonly cell: DvdCell;
+  /** The playing time of the PGC's cells before it (first angle only), in microseconds: where the cell starts in the PGC's time map. */
+  readonly pgcStartUs: number;
+}
+
+/** The cells one title plays, as `dvdTitleCells` gives them. @internal */
+export interface DvdTitleCells {
+  /** The title set (1-based) whose VOB files hold the cells. */
+  readonly vtsNumber: number;
+  /** The cells, one per play item of the title's playlist, in order. */
+  readonly cells: readonly DvdTitleCell[];
+}
+
+/** The cells of one title's PGCs, first angle only, in the order its chapters name the PGCs; null when they don't resolve. */
+function titleCells(title: DvdTitle, dvd: Dvd): { vts: Vts; ptts: readonly DvdPtt[]; cells: DvdTitleCell[] } | null {
   const vts = dvd.titleSets[title.vtsNumber - 1];
   const ptts = vts?.titles[title.vtsTitleNumber - 1];
   if (!vts || !ptts || ptts.length === 0) return null;
   // the title's PGCs in the order its chapters name them
   const chain = [...new Set(ptts.map((p) => p.pgcn))];
-  const playItems: PlayItem[] = [];
-  const itemAt = new Map<string, number>(); // `pgcn:cell` (0-based cell) to its play item
+  const cells: DvdTitleCell[] = [];
   for (const pgcn of chain) {
     const pgc = vts.pgcs[pgcn - 1]?.pgc;
     if (!pgc) continue;
-    const stn = stnOf(pgc, vts.attributes);
-    pgc.cells.forEach((cell, c) => {
+    let pgcStartUs = 0;
+    pgc.cells.forEach((cell, cellIndex) => {
       if (!firstAngle(cell)) return;
-      itemAt.set(`${pgcn}:${c}`, playItems.length);
-      playItems.push({
-        clipId: clipIdOf(title.vtsNumber, vts, pgc, c),
-        codecId: 'VOB ',
-        connectionCondition: cell.seamless ? 5 : 1,
-        stcId: 0,
-        inTime: 0,
-        outTime: Math.max(1, usToTicks45(cell.playbackTimeUs)),
-        uoMask: new Uint8Array(8),
-        ...stillOf(cell),
-        isMultiAngle: false,
-        angleCount: 1,
-        angleClipIds: [],
-        stn,
-      });
+      cells.push({ pgcn, cellIndex, cell, pgcStartUs });
+      pgcStartUs += cell.playbackTimeUs;
     });
   }
-  if (playItems.length === 0) return null;
+  return { vts, ptts, cells };
+}
+
+/** One title as a playlist, or null when its title set, chapters or cells don't resolve. */
+function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
+  const found = titleCells(title, dvd);
+  if (!found || found.cells.length === 0) return null;
+  const { vts, ptts, cells } = found;
+  const playItems: PlayItem[] = [];
+  const itemAt = new Map<string, number>(); // `pgcn:cell` (0-based cell) to its play item
+  for (const { pgcn, cellIndex, cell } of cells) {
+    const pgc = vts.pgcs[pgcn - 1]!.pgc;
+    itemAt.set(`${pgcn}:${cellIndex}`, playItems.length);
+    playItems.push({
+      clipId: clipIdOf(title.vtsNumber, vts, pgc, cellIndex),
+      codecId: 'VOB ',
+      connectionCondition: cell.seamless ? 5 : 1,
+      stcId: 0,
+      inTime: 0,
+      outTime: Math.max(1, usToTicks45(cell.playbackTimeUs)),
+      uoMask: new Uint8Array(8),
+      ...stillOf(cell),
+      isMultiAngle: false,
+      angleCount: 1,
+      angleClipIds: [],
+      stn: stnOf(pgc, vts.attributes),
+    });
+  }
   const marks: PlayListMark[] = [];
   for (const { pgcn, pgn } of ptts) {
     const pgc = vts.pgcs[pgcn - 1]!.pgc;
@@ -168,6 +201,19 @@ function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
     if (item !== undefined) marks.push({ type: 1, playItemRef: item, time: 0, entryEsPid: VIDEO_STREAM_ID, duration: 0 });
   }
   return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks };
+}
+
+/**
+ * The cells a title playlist (`T01` on, as `dvdPlaylists` names them) plays, one per play item and in the same order,
+ * with the title set that holds them; null for an id that names no title or a title that doesn't resolve.
+ * @internal
+ */
+export function dvdTitleCells(dvd: Dvd, playlistId: string): DvdTitleCells | null {
+  const m = /^T(\d{2,})$/.exec(playlistId);
+  const title = m ? dvd.vmg.titles[Number(m[1]) - 1] : undefined;
+  if (!title) return null;
+  const found = titleCells(title, dvd);
+  return found && found.cells.length > 0 ? { vtsNumber: title.vtsNumber, cells: found.cells } : null;
 }
 
 /**
