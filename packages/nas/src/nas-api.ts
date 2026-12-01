@@ -15,8 +15,10 @@ export interface DiscEntry {
   readonly path: string;
   /** A BDMV folder, or a `.iso` file read through the UDF reader. */
   readonly kind: 'folder' | 'iso';
-  /** For a folder, the sum of its stream files' sizes; for an ISO, the file's size. In bytes. */
+  /** For a folder, the sum of its stream files' sizes (a DVD's VOBs); for an ISO, the file's size. In bytes. */
   readonly sizeBytes: number;
+  /** `dvd` for a DVD-Video disc (a `VIDEO_TS` folder or a DVD image); absent (from servers before DVDs too) for a Blu-ray. */
+  readonly format?: 'bdmv' | 'dvd';
 }
 
 /**

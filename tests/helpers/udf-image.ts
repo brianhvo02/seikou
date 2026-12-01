@@ -84,7 +84,7 @@ type Fid = [name: string, lba: number, dir: boolean, deleted?: boolean];
  * File identifiers (parent first) of a directory, with `lIu` bytes of implementation use, and names in 16-bit CS0
  * when `cs16`.
  */
-function fids(entries: Fid[], opts: { lIu?: number; cs16?: boolean } = {}): Uint8Array {
+function fids(entries: Fid[], opts: { lIu?: number; cs16?: boolean; partition?: number } = {}): Uint8Array {
   const lIu = opts.lIu ?? 0;
   const parts: Uint8Array[] = [];
   for (const [name, lba, dir, deleted] of [['', 0, true] as Fid, ...entries]) {
@@ -93,7 +93,7 @@ function fids(entries: Fid[], opts: { lIu?: number; cs16?: boolean } = {}): Uint
     const fid = new Uint8Array(4 * Math.ceil((38 + lIu + lFi) / 4));
     fid[18] = (dir ? 0x02 : 0) | (deleted ? 0x04 : 0) | (parent ? 0x08 : 0);
     fid[19] = lFi;
-    longAd(fid, 20, BLOCK, lba, 1);
+    longAd(fid, 20, BLOCK, lba, opts.partition ?? 1);
     le(fid, 36, lIu, 2);
     fid.fill(0xee, 38, 38 + lIu);
     const at = 38 + lIu;
@@ -273,4 +273,95 @@ export function patchMetadata(image: SparseImage, partitionStart: number, n: num
     edit(b);
     tag(b, b[0]! + b[1]! * 256);
   }
+}
+
+/**
+ * A plain UDF 1.02 image (one type 1 partition, no metadata partition, as DVD-Video images are) holding `files`, by
+ * disc-relative path (`VIDEO_TS/VIDEO_TS.IFO`); directories are made as the paths need them. Returns the whole image.
+ */
+export function buildUdfImage(files: readonly { readonly path: string; readonly bytes: Uint8Array }[]): Uint8Array {
+  const PARTITION = 300;
+  interface Dir {
+    readonly dirs: Map<string, Dir>;
+    readonly files: Map<string, Uint8Array>;
+    block: number;
+  }
+  const newDir = (): Dir => ({ dirs: new Map(), files: new Map(), block: 0 });
+  const root = newDir();
+  for (const { path, bytes } of files) {
+    const parts = path.split('/');
+    let dir = root;
+    for (const part of parts.slice(0, -1)) {
+      if (!dir.dirs.has(part)) dir.dirs.set(part, newDir());
+      dir = dir.dirs.get(part)!;
+    }
+    dir.files.set(parts[parts.length - 1]!, bytes);
+  }
+  // partition blocks: 0 the File Set Descriptor, then a file entry per directory and file, then the files' data
+  let next = 1;
+  const fileBlocks = new Map<Uint8Array, number>();
+  const number = (dir: Dir): void => {
+    dir.block = next++;
+    for (const bytes of dir.files.values()) fileBlocks.set(bytes, next++);
+    for (const d of dir.dirs.values()) number(d);
+  };
+  number(root);
+  const dataAt = new Map<Uint8Array, number>();
+  for (const bytes of fileBlocks.keys()) {
+    dataAt.set(bytes, next);
+    next += Math.max(1, Math.ceil(bytes.length / BLOCK));
+  }
+  const image = new Uint8Array((PARTITION + next) * BLOCK);
+  const block = (lba: number): Uint8Array => image.subarray(lba * BLOCK, (lba + 1) * BLOCK);
+  const part = (n: number): Uint8Array => block(PARTITION + n);
+  ['BEA01', 'NSR02', 'TEA01'].forEach((id, i) => {
+    const b = block(16 + i);
+    text(b, 1, id);
+    b[6] = 1;
+  });
+  const anchor = block(256);
+  le(anchor, 16, 16 * BLOCK, 4);
+  le(anchor, 20, 32, 4);
+  le(anchor, 24, 16 * BLOCK, 4);
+  le(anchor, 28, 32, 4);
+  tag(anchor, 2);
+  tag(block(32), 1);
+  const pd = block(33);
+  le(pd, 22, 0, 2);
+  le(pd, 188, PARTITION, 4);
+  le(pd, 192, next, 4);
+  tag(pd, 5);
+  const lvd = block(34);
+  le(lvd, 212, BLOCK, 4);
+  text(lvd, 217, '*OSTA UDF Compliant');
+  le(lvd, 240, 0x0102, 2);
+  longAd(lvd, 248, BLOCK, 0, 0);
+  le(lvd, 264, 6, 4);
+  le(lvd, 268, 1, 4);
+  lvd[440] = 1;
+  lvd[441] = 6;
+  le(lvd, 444, 0, 2);
+  tag(lvd, 6);
+  tag(block(35), 8);
+  longAd(part(0), 400, BLOCK, root.block, 0);
+  tag(part(0), 256);
+  const write = (dir: Dir): void => {
+    const ids = fids(
+      [...[...dir.dirs].map(([name, d]): Fid => [name, d.block, true]), ...[...dir.files].map(([name, bytes]): Fid => [name, fileBlocks.get(bytes)!, false])],
+      { partition: 0 },
+    );
+    const b = part(dir.block);
+    if (ids.length > BLOCK - 176) throw new Error('directory too large for an embedded file entry');
+    b.set(ids, fileEntry(b, { ext: false, fileType: 4, kind: 3, length: ids.length, lAd: ids.length }));
+    tag(b, 261);
+    for (const [, bytes] of dir.files) {
+      const fe = part(fileBlocks.get(bytes)!);
+      shortAd(fe, fileEntry(fe, { ext: false, fileType: 5, kind: 0, length: bytes.length, lAd: 8 }), bytes.length, dataAt.get(bytes)!);
+      tag(fe, 261);
+      image.set(bytes, (PARTITION + dataAt.get(bytes)!) * BLOCK);
+    }
+    for (const d of dir.dirs.values()) write(d);
+  };
+  write(root);
+  return image;
 }

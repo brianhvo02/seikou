@@ -1340,3 +1340,62 @@ describe('matchDiscs', () => {
     });
   });
 });
+
+describe('DVDs in a Blu-ray set', () => {
+  const dvd = (path: string): DiscEvidence => ({
+    ...ev(path),
+    format: 'dvd',
+    playlists: [{ id: 'T01', durationS: 1500, chapters: 6, clips: ['V101'] }],
+  });
+  const box = 'Anime/[BDMV][220629][火斬りの剣] BD-BOX';
+  const bd1 = `${box}/DISC1`;
+  const bd2 = `${box}/DISC2`;
+
+  it('files a DVD that matches nothing as extras of the title its Blu-ray set is filed under', async () => {
+    const anilist = fake({ 火斬りの剣: [EMBER] });
+    const special = `${box}/VIDEO_DISC`;
+    const { matches } = await matchDiscs([ev(bd1, { jpn: '火斬りの剣' }), ev(bd2, { jpn: '火斬りの剣' }), dvd(special)], ctx(anilist, null));
+    expect(byDisc(matches, bd1)).toMatchObject({ status: 'filed', entryId: 'anilist:100', disc: 1, bonus: false });
+    expect(byDisc(matches, bd2)).toMatchObject({ status: 'filed', entryId: 'anilist:100', disc: 2, bonus: false });
+    expect(byDisc(matches, special)).toEqual({ discId: `id:${special}`, status: 'filed', entryId: 'anilist:100', season: null, disc: null, bonus: true, via: ['folder'] });
+  });
+
+  it('files one in a subfolder of the set the same way', async () => {
+    const anilist = fake({ 火斬りの剣: [EMBER] });
+    const special = `${box}/Extras/VIDEO_DISC`;
+    const { matches } = await matchDiscs([ev(bd1, { jpn: '火斬りの剣' }), dvd(special)], ctx(anilist, null));
+    expect(byDisc(matches, special)).toMatchObject({ status: 'filed', entryId: 'anilist:100', season: null, disc: null, bonus: true });
+  });
+
+  it('leaves alone a DVD with no Blu-ray beside it, one beside Blu-rays filed under different titles, and a Blu-ray that matches nothing', async () => {
+    const anilist = fake({ 火斬りの剣: [EMBER], 'Starfall Traveler': [entry('anilist:400', { english: 'Starfall Traveler' }, { episodes: 12 })] });
+    const alone = 'DVDs/VIDEO_DISC';
+    const mixed = 'Mixed/Shelf';
+    const lost = 'Mixed/Shelf/VIDEO_DISC';
+    const nothing = 'Other/NOTHING_KNOWN/DISC1';
+    const nothingDvd = 'Other/NOTHING_KNOWN/VIDEO_DISC';
+    const { matches } = await matchDiscs(
+      [
+        dvd(alone),
+        ev(`${mixed}/A`, { jpn: '火斬りの剣' }),
+        ev(`${mixed}/B`, { eng: 'Starfall Traveler' }),
+        dvd(lost),
+        ev(nothing),
+        dvd(nothingDvd),
+      ],
+      ctx(anilist, null),
+    );
+    expect(byDisc(matches, alone).status).toBe('unsorted');
+    expect(byDisc(matches, lost).status).toBe('unsorted');
+    expect(byDisc(matches, nothingDvd).status).toBe('unsorted');
+  });
+
+  it('never moves a Blu-ray, nor a DVD the matcher filed itself', async () => {
+    const anilist = fake({ 火斬りの剣: [EMBER] });
+    const nothing = 'Other/NOTHING_KNOWN/VIDEO_DISC';
+    const blu = 'Other/NOTHING_KNOWN/DISC1';
+    const { matches } = await matchDiscs([{ ...ev(blu, { jpn: '火斬りの剣' }) }, ev(nothing)], ctx(anilist, null));
+    // a Blu-ray that matches nothing stays Unsorted beside a filed one
+    expect(byDisc(matches, nothing).status).toBe('unsorted');
+  });
+});

@@ -801,6 +801,42 @@ test('plays disc1.iso from the NAS', async ({ page, browserName }) => {
   await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 15_000 });
 });
 
+test('a DVD lists with its label, opens from the NAS and plays', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'one browser is enough for the NAS route; DVD playback runs in every browser in dvd.spec.ts');
+  test.setTimeout(90_000);
+  // ?wasmfast=1: the speed probe answers fast, so a slow runner still offers the DVD's Original (it has no other level)
+  await openLibrary(page, browserName, '&wasmfast=1&videopath=canvas');
+  const levels: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/levels')) levels.push(r.url());
+  });
+  await expect(discRow(page, 'disc-dvd')).toContainText('DVD');
+  await discRow(page, 'disc-dvd').click();
+  await expect(page.getByTestId('nas-preflight')).toBeVisible();
+  // the NAS offers a DVD at Original only, so the pre-flight lists no levels
+  await expect(page.getByTestId('nas-play')).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByTestId('level-list')).toHaveCount(0);
+  expect(levels.some((u) => u.includes('mpeg2=1'))).toBe(true);
+  await page.getByTestId('nas-play').click();
+  // the disc's First Play runs its menu (a still with two buttons) or, without one, the title picker opens
+  const picked = page.getByTestId('playlist-T01');
+  const menu = page.locator('[data-testid="player"][data-menu-active="true"]');
+  await expect(picked.or(menu)).toBeVisible({ timeout: 20_000 });
+  if (await picked.isVisible()) await picked.click();
+  else await page.keyboard.press('Enter'); // the menu's first button plays title 1
+  await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 30_000 });
+  // title 1 is about 8 s long and then calls the menu again (a still): its clock and pictures are checked together
+  await expect
+    .poll(
+      async () => {
+        const t = await telemetry(page);
+        return (t?.clockUs ?? 0) > 1_000_000 && (t?.framesPresented ?? 0) > 10;
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe(true);
+});
+
 test('a disc deleted after its folder was listed says so', async ({ page, browserName }, testInfo) => {
   const project = testInfo.project.name;
   const dir = restoreChangedDisc(project); // listed by the server's scan at start

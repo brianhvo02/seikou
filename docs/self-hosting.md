@@ -20,7 +20,7 @@ You get the hosted player at `https://bluray.pages.dev/` for free: a pairing lin
 
 The server scans the folders you name up to six levels deep, slowly, and again nightly. It reads:
 
-- decrypted disc folders (`<disc>/BDMV/...`) and `.iso` files (read through a built-in UDF reader);
+- decrypted Blu-ray folders (`<disc>/BDMV/...`), unencrypted DVD folders (`<disc>/VIDEO_TS/...`, offered at Original only) and `.iso` files of either (read through a built-in UDF reader); a DVD with no match of its own inside a Blu-ray set's folder is filed as that set's title's extras;
 - nothing it doesn't recognize; a disc whose files changed within the last hour is treated as still downloading and left out.
 
 Library mounts are read-only. The server writes only its data volume and, if you set one up, the encodes folder (see Configure). Roots look like `name=dir`, optionally `name=dir@Group` (roots sharing a group show as one top-level folder). Paths are inside the container, under `/library`. Unmatched discs go to Unsorted, where the owner can file them by hand; matching uses AniList, TheDiscDB (bundled) and, with a key, TMDB.

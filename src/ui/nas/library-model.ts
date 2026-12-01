@@ -7,6 +7,9 @@ import type { DiscEntry, DiscManifest, FolderEntry } from '@seikou/nas/nas-api';
 import type { MainTitleCandidate } from '@seikou/engine/disc/main-title';
 import { playableMainTitle } from '@seikou/engine/disc/playable-main-title';
 import { clipInfoPath } from '@seikou/engine/disc/open-disc';
+import { dvdPlaylists } from '@seikou/dvd/model';
+import { parseVmg } from '@seikou/dvd/ifo/vmg';
+import { parseVts, type Vts } from '@seikou/dvd/ifo/vts';
 
 /**
  * The folder browser and the pre-flight's disc facts, pure: breadcrumbs and row order from a folder listing, and from
@@ -42,10 +45,14 @@ export function sortRows(listing: { readonly folders: readonly FolderEntry[]; re
   ];
 }
 
-/** `ISO` for disc images; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or HDR main title (undefined: not known yet). */
-export function discBadges(disc: Pick<DiscEntry, 'kind'>, facts: Pick<DiscFacts, 'uhd' | 'dynamicRange'> | undefined): string[] {
+/**
+ * `ISO` for disc images, `DVD` for a DVD; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or
+ * HDR main title (undefined: not known yet).
+ */
+export function discBadges(disc: Pick<DiscEntry, 'kind' | 'format'>, facts: Pick<DiscFacts, 'uhd' | 'dynamicRange'> | undefined): string[] {
   const badges: string[] = [];
   if (disc.kind === 'iso') badges.push('ISO');
+  if (disc.format === 'dvd') badges.push('DVD');
   if (facts?.uhd) badges.push('UHD');
   const range = dynamicRangeBadge(facts?.dynamicRange);
   if (range) badges.push(range);
@@ -106,7 +113,65 @@ export function mainPlaylistId(manifest: DiscManifest): string | null {
   return mainTitle(manifest)?.id ?? null;
 }
 
+/** A DVD title's synthetic playlist id (`T01` on). */
+const DVD_TITLE = /^T\d{2,}$/;
+/** Each DVD manifest's titles, parsed once. */
+const dvdTitlesOf = new WeakMap<DiscManifest, ReadonlyMap<string, Mpls> | null>();
+
+/**
+ * A DVD's titles (`T01` on) as playlists, from the IFOs its manifest inlines (each read from its `.BUP` when the
+ * `.IFO` is missing or damaged); null for a Blu-ray's manifest, or a DVD whose IFOs can't be read.
+ */
+function dvdTitles(manifest: DiscManifest): ReadonlyMap<string, Mpls> | null {
+  if (dvdTitlesOf.has(manifest)) return dvdTitlesOf.get(manifest)!;
+  let titles: Map<string, Mpls> | null = null;
+  if (!manifest.files.some((f) => f.path.startsWith('BDMV/')) && manifest.files.some((f) => f.path.startsWith('VIDEO_TS/'))) {
+    const ifo = <T>(name: string, parse: (bytes: Uint8Array) => T): T => {
+      for (const ext of ['IFO', 'BUP']) {
+        const bytes = inlined(manifest, `VIDEO_TS/${name}.${ext}`);
+        if (!bytes) continue;
+        try {
+          return parse(bytes);
+        } catch {
+          // the backup next
+        }
+      }
+      throw new Error(`${name} can't be read`);
+    };
+    try {
+      const vmg = ifo('VIDEO_TS', parseVmg);
+      const titleSets: Vts[] = [];
+      for (let n = 1; n <= vmg.titleSetCount; n++) titleSets.push(ifo(`VTS_${String(n).padStart(2, '0')}_0`, parseVts));
+      titles = new Map([...dvdPlaylists({ vmg, titleSets }).playlists].filter(([id]) => DVD_TITLE.test(id)));
+    } catch {
+      titles = null;
+    }
+  }
+  dvdTitlesOf.set(manifest, titles);
+  return titles;
+}
+
+/** The ids of a disc's playlists: a Blu-ray's five-digit MPLS names in file order, or a DVD's titles in number order. */
+export function manifestPlaylistIds(manifest: DiscManifest): string[] {
+  const dvd = dvdTitles(manifest);
+  if (dvd) return [...dvd.keys()].sort();
+  return manifest.files.flatMap(({ path }) => {
+    const m = /^BDMV\/PLAYLIST\/(\d{5})\.MPLS$/.exec(path);
+    return m ? [m[1]!] : [];
+  });
+}
+
+/** The playlist's length in 45 kHz ticks: its play items'. */
+const ticksOf = (mpls: Mpls): number => mpls.playItems.reduce((sum, p) => sum + Math.max(0, p.outTime - p.inTime), 0);
+
 function mainTitle(manifest: DiscManifest): MainTitleCandidate | null {
+  const dvd = dvdTitles(manifest);
+  if (dvd) {
+    // a DVD's main title is its longest title (the lowest number of those as long)
+    let best: MainTitleCandidate | null = null;
+    for (const [id, mpls] of [...dvd].sort(([a], [b]) => a.localeCompare(b))) if (!best || ticksOf(mpls) > ticksOf(best.mpls)) best = { id, mpls };
+    return best;
+  }
   try {
     const files = new Set(manifest.files.map((f) => f.path));
     const playlists: MainTitleCandidate[] = [];
@@ -126,8 +191,10 @@ function mainTitle(manifest: DiscManifest): MainTitleCandidate | null {
   }
 }
 
-/** Playlist `id` (an episode's), from the manifest's inlined playlists; null when it isn't there or can't be read. */
+/** Playlist `id` (an episode's), from the manifest's inlined playlists (a DVD's titles); null when it isn't there or can't be read. */
 export function playlistOf(manifest: DiscManifest, id: string): Mpls | null {
+  const dvd = dvdTitles(manifest);
+  if (dvd) return dvd.get(id) ?? null;
   const bytes = inlined(manifest, `BDMV/PLAYLIST/${id}.MPLS`);
   if (!bytes) return null;
   try {

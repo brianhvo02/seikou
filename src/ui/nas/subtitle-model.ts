@@ -1,7 +1,7 @@
 import type { DiscManifest, DiscSlot, EncodeDetail, EpisodeRef, SeasonDetail, StoredSubtitle, SubtitleCreate, SubtitleFor, SubtitlePatch } from '@seikou/nas/nas-api';
 import { mkvTrackFileName } from '@seikou/engine/subs/mkv-extract';
 import { Timeline, type Chapter } from '@seikou/engine/nav/timeline';
-import { mainPlaylistId, playlistOf } from './library-model';
+import { mainPlaylistId, manifestPlaylistIds, playlistOf } from './library-model';
 import { NasHttpError, type NasClient } from './nas-client';
 import { releaseGroup, releaseLanguage, type ReleaseRow } from './release-model';
 import { discHeading } from './title-model';
@@ -171,18 +171,17 @@ export interface PlaylistChoice {
 }
 
 /**
- * The playlists a subtitle can be attached to, from a disc's manifest: those of a minute or more, the main title first,
+ * The playlists a subtitle can be attached to, from a disc's manifest (a DVD's titles): those of a minute or more, the main title first,
  * then by id, each with its chapters; `keep` (the playlist an upload is attached to) is offered whatever its length.
  */
 export function playlistChoices(manifest: DiscManifest, keep?: string): PlaylistChoice[] {
   const choices: PlaylistChoice[] = [];
-  for (const { path } of manifest.files) {
-    const m = /^BDMV\/PLAYLIST\/(\d{5})\.MPLS$/.exec(path);
-    const mpls = m ? playlistOf(manifest, m[1]!) : null;
-    if (!m || !mpls || mpls.playItems.length === 0) continue;
+  for (const id of manifestPlaylistIds(manifest)) {
+    const mpls = playlistOf(manifest, id);
+    if (!mpls || mpls.playItems.length === 0) continue;
     const timeline = new Timeline(mpls.playItems, mpls.marks);
-    if (timeline.durationUs < MIN_PLAYLIST_US && m[1] !== keep) continue;
-    choices.push({ id: m[1]!, durationUs: timeline.durationUs, chapters: timeline.chapters(mpls.marks) });
+    if (timeline.durationUs < MIN_PLAYLIST_US && id !== keep) continue;
+    choices.push({ id, durationUs: timeline.durationUs, chapters: timeline.chapters(mpls.marks) });
   }
   const main = mainPlaylistId(manifest);
   return choices.sort((a, b) => Number(b.id === main) - Number(a.id === main) || a.id.localeCompare(b.id));

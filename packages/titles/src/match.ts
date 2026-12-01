@@ -96,7 +96,7 @@ const TOP_LEVEL_DEPTH = 0;
  * service then re-matches every disc on its next run, from its lookup cache, so the library follows the new rules.
  * @internal
  */
-export const MATCH_RULES_VERSION = 4;
+export const MATCH_RULES_VERSION = 5;
 /**
  * Groups failing in a row (SourceUnavailable) before a run stops, leaving the rest for the next run.
  * @internal
@@ -296,6 +296,7 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
     const placed = new Map(entries);
     const out = new Map(byDisc);
     for (const m of placeDiscs(pending, placed, familyMatched)) out.set(m.discId, m);
+    fileSetDvds(evidence, out);
     return { matches: [...out.values()], entries: placed };
   };
   let failures = 0;
@@ -329,7 +330,35 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
     await ctx.onGroupDone?.(progress);
   }
   for (const m of placeDiscs(pending, entries, familyMatched)) byDisc.set(m.discId, m);
+  fileSetDvds(evidence, byDisc);
   return { matches: evidence.map((e) => byDisc.get(e.discId)!), entries, aborted };
+}
+
+/** Folders above a DVD's own that `fileSetDvds` looks in for its Blu-ray set: its group folder and that folder's parent. */
+const SET_LEVELS = 2;
+
+/**
+ * A DVD the matcher left Unsorted (for any reason but an unreachable source) that sits in a Blu-ray set's folder is
+ * filed as that set's title's extras: the nearest of its group folder and that folder's parent that holds filed
+ * Blu-rays decides, when they are all filed under one entry (a folder of one segment, a library root, is never a set).
+ * Blu-rays and the DVDs the matcher filed itself are never moved. Changes `byDisc` in place.
+ */
+function fileSetDvds(evidence: readonly DiscEvidence[], byDisc: Map<string, DiscMatch>): void {
+  for (const e of evidence) {
+    const own = byDisc.get(e.discId);
+    if (e.format !== 'dvd' || own?.status !== 'unsorted' || own.reason === 'source-unreachable') continue;
+    let folder = groupKey(e);
+    for (let level = 0; level < SET_LEVELS && folder.includes('/'); level++, folder = folder.slice(0, folder.lastIndexOf('/'))) {
+      const set = new Set<string>();
+      for (const b of evidence) {
+        const m = byDisc.get(b.discId);
+        if (b.format !== 'dvd' && b.path.startsWith(`${folder}/`) && m?.status === 'filed') set.add(m.entryId);
+      }
+      if (set.size === 0) continue;
+      if (set.size === 1) byDisc.set(e.discId, { discId: e.discId, status: 'filed', entryId: [...set][0]!, season: null, disc: null, bonus: true, via: ['folder'] });
+      break;
+    }
+  }
 }
 
 /**
