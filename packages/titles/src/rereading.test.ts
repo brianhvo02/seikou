@@ -31,7 +31,7 @@ const UNSURE = [pl('00001', 16, ['00001'])];
 
 const id = (path: string): string => `id:${path}`;
 const ev = (path: string, playlists: Playlist[] = []): DiscEvidence =>
-  ({ discId: id(path), path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists, dynamicRange: null });
+  ({ discId: id(path), path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists, dynamicRange: null, languages: null });
 const filed = (path: string, entryId: string, season: number | null, disc: number | null): DiscMatch =>
   ({ discId: id(path), status: 'filed', entryId, season, disc, bonus: false, via: ['folder'] });
 

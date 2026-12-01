@@ -471,7 +471,7 @@ describe('admin season links', () => {
   const MAPPING: TmdbSeasonIndex = { get: (id) => ROWS[id] ?? null };
   const DISC: DiscEvidence = {
     discId: 'id:media1/Anime/Kiln Road/Vol.2', path: 'media1/Anime/Kiln Road/Vol.2', fingerprint: null, discTitles: [],
-    segments: ['Anime', 'Kiln Road', 'Vol.2'], catalogueNumbers: [], playlists: [], dynamicRange: null,
+    segments: ['Anime', 'Kiln Road', 'Vol.2'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null,
   };
 
   let service: TitleService;
@@ -590,7 +590,7 @@ describe('admin series links', () => {
   const MAPPING: TmdbSeasonIndex = { get: (id) => ROWS[id] ?? null };
   const DISC: DiscEvidence = {
     discId: 'id:media1/Anime/Tide Bell Academy/Vol.1', path: 'media1/Anime/Tide Bell Academy/Vol.1', fingerprint: null, discTitles: [],
-    segments: ['Anime', 'Tide Bell Academy', 'Vol.1'], catalogueNumbers: [], playlists: [], dynamicRange: null,
+    segments: ['Anime', 'Tide Bell Academy', 'Vol.1'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null,
   };
   const KEY = 'anilist:501>anilist:600';
 
@@ -759,7 +759,7 @@ describe('admin series joins', () => {
   const MAPPING: TmdbSeasonIndex = { get: (id) => ROWS[id] ?? null };
   const disc = (name: string): DiscEvidence => ({
     discId: `id:media1/Anime/${name}`, path: `media1/Anime/${name}`, fingerprint: null, discTitles: [],
-    segments: ['Anime', ...name.split('/')], catalogueNumbers: [], playlists: [], dynamicRange: null,
+    segments: ['Anime', ...name.split('/')], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null,
   });
   const D1 = disc('Willow Gate/Vol.1');
   const D2 = disc('Willow Gate Season 2/Vol.1');

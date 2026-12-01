@@ -94,8 +94,8 @@ export class Library {
           const { evidence: ev, ...disc } = e as DiscEntry & { evidence?: unknown };
           discs.push(disc);
           if (validEvidence(ev, disc)) evidence.set(disc.id, ev);
-          else if (isRecord(ev) && !('dynamicRange' in ev) && validEvidence({ ...ev, dynamicRange: null }, disc)) {
-            evidence.set(disc.id, { ...(ev as Omit<DiscEvidence, 'dynamicRange'>), dynamicRange: null });
+          else if (isRecord(ev) && !('dynamicRange' in ev && 'languages' in ev) && validEvidence({ dynamicRange: null, languages: null, ...ev }, disc)) {
+            evidence.set(disc.id, { dynamicRange: null, languages: null, ...(ev as Partial<DiscEvidence>) } as DiscEvidence);
             this.unreadRange.add(disc.id);
           }
         }
@@ -476,10 +476,10 @@ export class Library {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
-/** A disc's evidence as library.json keeps it: without the dynamic range while that is only the SDR stand-in. */
+/** A disc's evidence as library.json keeps it: without the dynamic range and languages while those are only stand-ins. */
 function savedEvidence(ev: DiscEvidence | undefined, unread: boolean): unknown {
   if (!ev || !unread) return ev;
-  const { dynamicRange: _, ...rest } = ev;
+  const { dynamicRange: _, languages: __, ...rest } = ev;
   return rest;
 }
 
@@ -499,7 +499,9 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
       (p) => isRecord(p) && typeof p.id === 'string' && Number.isFinite(p.durationS) && Number.isInteger(p.chapters) && isStrings(p.clips),
     ) &&
     // evidence cached before dynamic ranges were recorded lacks the field, and is read again
-    (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10')
+    (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10') &&
+    // evidence cached before languages were recorded lacks the field, and is read again
+    (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles)))
   );
 }
 

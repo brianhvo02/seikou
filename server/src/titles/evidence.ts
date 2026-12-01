@@ -118,7 +118,24 @@ async function evidenceOf<F extends { path: string; size: number }>(
   const segments = entry.path.split('/').slice(1);
   const catalogue = new Set([...segments, ...discTitles.map((t) => t.name)].flatMap(catalogueNumbers));
   const dynamicRange = await mainTitleDynamicRange(parsed, files, read);
-  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: [...catalogue], playlists, dynamicRange };
+  const languages = longestPlaylistLanguages(playlists, parsed);
+  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: [...catalogue], playlists, dynamicRange, languages };
+}
+
+/** The distinct language codes of `streams`, in stream order, with the unnamed ones left out. */
+function codesOf(streams: readonly { readonly lang: string }[]): string[] {
+  return [...new Set(streams.map((s) => s.lang.toLowerCase()).filter((l) => l !== ''))];
+}
+
+/**
+ * The audio and subtitle language codes of the longest playlist's first play item (the shortest id when two tie), or
+ * null when no playlist was read.
+ */
+function longestPlaylistLanguages(playlists: readonly DiscEvidence['playlists'][number][], parsed: readonly MainTitleCandidate[]): DiscEvidence['languages'] {
+  let best: DiscEvidence['playlists'][number] | null = null;
+  for (const p of playlists) if (best === null || p.durationS > best.durationS) best = p;
+  const stn = parsed.find((c) => c.id === best?.id)?.mpls.playItems[0]?.stn;
+  return stn ? { audio: codesOf(stn.audio), subtitles: codesOf(stn.pg) } : null;
 }
 
 /**

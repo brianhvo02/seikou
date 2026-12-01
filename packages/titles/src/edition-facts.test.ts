@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { describe, expect, it } from 'vitest';
+import type { DiscEvidence } from './disc-evidence';
+import { languagesOf, publisherOf, regionOf, setOf } from './edition-facts';
+
+const ev = (path: string, more: Partial<DiscEvidence> = {}): DiscEvidence => ({
+  discId: path,
+  path,
+  fingerprint: null,
+  discTitles: [],
+  segments: path.split('/').slice(1),
+  catalogueNumbers: [],
+  playlists: [],
+  dynamicRange: null,
+  languages: null,
+  ...more,
+});
+
+describe('setOf', () => {
+  const cases: [string, string, string][] = [
+    ['a volume inside a volume range folder', 'media1/Paper Kite/Paper Kite Vol.1-6/Paper Kite Vol.3', 'Paper Kite/Paper Kite Vol.1-6'],
+    ['a numbered disc under a season folder', 'media1/Paper Kite S2/Disc 3', 'Paper Kite S2'],
+    ['a flat volume', 'media1/Paper Kite Vol.4', 'Paper Kite Vol.4'],
+    ['a box of boxes', 'media1/KILN BOX/KILN BOX 2/KILN_LABEL_1', 'KILN BOX'],
+    ['a volume folder under the show', 'media1/Paper Kite/Paper Kite Vol.2', 'Paper Kite'],
+    ['a volume label folder under the show', 'media1/Paper Kite/PAPER_KITE_VOL_2', 'Paper Kite'],
+    ['a disc folder under the show', 'media1/Paper Kite/Disc 2', 'Paper Kite'],
+    ['a sub-folder under a volume', 'media1/Paper Kite/Vol.2/Main Disc', 'Paper Kite'],
+    ['a BDROM under a volume in a range folder', 'media1/Paper Kite Vol.1-6/Paper Kite Vol.2/BDROM', 'Paper Kite Vol.1-6'],
+    ['a volume in a range folder', 'media1/Paper Kite Vol.1-6/Paper Kite Vol.2', 'Paper Kite Vol.1-6'],
+    ['a catalogue-named disc in a range folder', 'media1/Paper Kite Vol.1-6/ABCD-1234', 'Paper Kite Vol.1-6'],
+    ['a box folder with labelled discs', 'media1/KILN BOX 1/KILN_LABEL_2', 'KILN BOX 1'],
+    ['a box folder with labelled discs under the show', 'media1/Paper Kite/KILN BOX 1/KILN_LABEL_2', 'Paper Kite'],
+    ['a disc folder under a volume folder', 'media1/Vol.2/Disc 1', 'Vol.2'],
+    ['a flat disc with no number', 'media1/Lantern Road/BDROM', 'Lantern Road/BDROM'],
+    ['an ISO under the show', 'media1/Paper Kite/Paper Kite Vol.3.iso', 'Paper Kite'],
+    ['an ISO at the top', 'media1/Paper Kite Vol.3.iso', 'Paper Kite Vol.3.iso'],
+  ];
+  for (const [name, path, expected] of cases) it(`${name}: ${path}`, () => expect(setOf(ev(path))).toBe(expected));
+
+  it('gives sibling volumes one set and top-level volumes one each', () => {
+    expect(setOf(ev('m/Paper Kite/Paper Kite Vol.1'))).toBe(setOf(ev('m/Paper Kite/Paper Kite Vol.2')));
+    expect(setOf(ev('m/Paper Kite Vol.1'))).not.toBe(setOf(ev('m/Paper Kite Vol.2')));
+  });
+});
+
+describe('regionOf', () => {
+  it('is Japan for a known Japanese prefix', () => {
+    expect(regionOf([ev('m/a', { catalogueNumbers: ['TCBD-0567'], discTitles: [{ lang: 'eng', name: 'x' }] })])).toBe('JP');
+  });
+  it('is Japan when the only title language is jpn', () => {
+    expect(regionOf([ev('m/a', { discTitles: [{ lang: 'jpn', name: 'x' }] })])).toBe('JP');
+  });
+  it('is US for eng-only titles with no Japanese prefix', () => {
+    expect(regionOf([ev('m/a', { discTitles: [{ lang: 'eng', name: 'x' }] }), ev('m/b', { discTitles: [{ lang: 'eng', name: 'y' }] })])).toBe('US');
+  });
+  it('is null for mixed languages, an unknown prefix or no evidence', () => {
+    expect(regionOf([ev('m/a', { discTitles: [{ lang: 'eng', name: 'x' }, { lang: 'jpn', name: 'y' }] })])).toBeNull();
+    expect(regionOf([ev('m/a', { catalogueNumbers: ['ZZZZ-1234'], discTitles: [{ lang: 'eng', name: 'x' }, { lang: 'fra', name: 'y' }] })])).toBeNull();
+    expect(regionOf([])).toBeNull();
+    expect(regionOf([ev('m/a')])).toBeNull();
+  });
+});
+
+describe('publisherOf', () => {
+  it('names the publisher of the first known prefix', () => {
+    expect(publisherOf(['ZZZZ-1', 'KAXA-1234'])).toBe('Kadokawa');
+    expect(publisherOf(['TBR-12345'])).toBe('Toho');
+  });
+  it('is null for none or unknown ones', () => {
+    expect(publisherOf([])).toBeNull();
+    expect(publisherOf(['ZZZZ-1234', 'toString-1'])).toBeNull();
+  });
+});
+
+describe('languagesOf', () => {
+  it('is the union in first-seen order, skipping discs with none read', () => {
+    const a = ev('m/a', { languages: { audio: ['jpn', 'eng'], subtitles: ['eng'] } });
+    const b = ev('m/b', { languages: { audio: ['eng', 'fra'], subtitles: ['jpn', 'eng'] } });
+    expect(languagesOf([a, ev('m/c'), b])).toEqual({ audio: ['jpn', 'eng', 'fra'], subtitles: ['eng', 'jpn'] });
+  });
+});

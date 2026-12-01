@@ -336,8 +336,9 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
  * The folder a disc's box family shares: the parent of the deepest folder on its path that names a box (`Brasswick BOX
  * 2`), or for a volume numbered like a box, of the deepest folder above the disc folder that names a volume; or ''
  * (the whole run) when no folder does.
+ * @internal
  */
-function boxFamily(path: string, volumeBox: boolean): string {
+export function boxFamily(path: string, volumeBox: boolean): string {
   const parts = path.split('/');
   for (let j = parts.length - (volumeBox ? 2 : 1); j > 0; j--) {
     const parse = parseName(parts[j]!);

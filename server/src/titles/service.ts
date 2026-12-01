@@ -269,11 +269,11 @@ interface MusicCoverRecord {
 }
 
 /**
- * A disc's evidence key: a hash of what matching reads. The dynamic range is left out, so a disc scanned before it was
- * recorded keeps its key and is not matched again.
+ * A disc's evidence key: a hash of what matching reads. The dynamic range and the languages are left out, so a disc
+ * scanned before they were recorded keeps its key and is not matched again.
  */
 export function evidenceKey(e: DiscEvidence): string {
-  const { dynamicRange: _, ...matched } = e;
+  const { dynamicRange: _, languages: __, ...matched } = e;
   return createHash('sha256').update(JSON.stringify(matched)).digest('hex').slice(0, 32);
 }
 const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));

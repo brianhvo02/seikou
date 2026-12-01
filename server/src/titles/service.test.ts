@@ -83,7 +83,7 @@ function ev(path: string, titles: Record<string, string> = {}, fingerprint: stri
     segments: path.split('/').slice(1),
     catalogueNumbers: [],
     playlists: [],
-    dynamicRange: null,
+    dynamicRange: null, languages: null,
   };
 }
 
@@ -1023,7 +1023,7 @@ describe('TitleService final review', () => {
 
 describe('evidenceKey', () => {
   it('leaves the dynamic range out, so adding it re-matches nothing', () => {
-    const ev: DiscEvidence = { discId: 'd1', path: 'm/A', fingerprint: null, discTitles: [], segments: ['A'], catalogueNumbers: [], playlists: [], dynamicRange: 'dv' };
+    const ev: DiscEvidence = { discId: 'd1', path: 'm/A', fingerprint: null, discTitles: [], segments: ['A'], catalogueNumbers: [], playlists: [], dynamicRange: 'dv', languages: null };
     const { dynamicRange: _, ...before } = ev;
     expect(evidenceKey(ev)).toBe(evidenceKey(before as DiscEvidence));
     expect(evidenceKey(ev)).not.toBe(evidenceKey({ ...ev, segments: ['B'] }));

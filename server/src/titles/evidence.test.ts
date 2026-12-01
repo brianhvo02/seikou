@@ -95,7 +95,7 @@ describe('readFolderEvidence', () => {
   it('copes with a disc that has no playlists, streams or metadata', async () => {
     put(join(tmp, 'Bare/BDMV/index.bdmv'), 'x');
     const ev = await readFolderEvidence({ ...entry, path: 'media0/Bare' }, join(tmp, 'Bare'));
-    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null });
+    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null });
   });
 });
 
@@ -152,6 +152,32 @@ describe('the dynamic range of the main title', () => {
 
   it('is null for an H.264 disc', async () => {
     expect((await readFolderEvidence(entry, join(FIXTURES, 'disc1'))).dynamicRange).toBeNull();
+  });
+});
+
+describe('stream languages', () => {
+  it('reads the audio of disc1', async () => {
+    const ev = await readFolderEvidence({ id: 'd', name: 'disc1', path: 'media0/disc1', kind: 'folder', sizeBytes: 0 }, join(FIXTURES, 'disc1'));
+    expect(ev.languages?.audio).toEqual(['eng']);
+  });
+
+  it('reads the PG languages of disc-subs', async () => {
+    const ev = await readFolderEvidence({ id: 'd', name: 'disc-subs', path: 'media0/disc-subs', kind: 'folder', sizeBytes: 0 }, join(FIXTURES, 'disc-subs'));
+    expect(ev.languages?.audio.length).toBeGreaterThan(0);
+    expect(ev.languages?.subtitles.length).toBeGreaterThan(0);
+  });
+
+  it("takes the longest playlist's streams, in stream order, once each", async () => {
+    const bdmv = join(tmp, 'L/BDMV');
+    const item = (clipId: string, outTime: number, audio: string[], pg: string[]) => ({
+      clipId, inTime: 0, outTime,
+      audio: audio.map((lang) => ({ pid: 0x1100, codingType: CodingType.AC3, lang })),
+      pg: pg.map((lang) => ({ pid: 0x1200, codingType: CodingType.PG, lang })),
+    });
+    put(join(bdmv, 'PLAYLIST/00001.mpls'), buildMpls({ playItems: [item('00001', 45_000 * 10, ['eng'], ['eng'])] }));
+    put(join(bdmv, 'PLAYLIST/00002.mpls'), buildMpls({ playItems: [item('00002', 45_000 * 600, ['jpn', 'eng', 'jpn'], ['eng', 'fra'])] }));
+    const ev = await readFolderEvidence({ id: 'd', name: 'L', path: 'media0/L', kind: 'folder', sizeBytes: 0 }, join(tmp, 'L'));
+    expect(ev.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['eng', 'fra'] });
   });
 });
 

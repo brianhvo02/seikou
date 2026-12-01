@@ -344,6 +344,19 @@ describe('Library evidence', () => {
     expect(title()).toBe('Changed');
   });
 
+  it('reads again cached evidence that has a dynamic range but no languages', async () => {
+    const file = join(tmp, 'library.json');
+    await new Library(roots(), file, FAST).scan();
+    const cached = JSON.parse(readFileSync(file, 'utf8')) as { path: string; evidence: Record<string, unknown> }[];
+    for (const d of cached) delete d.evidence.languages;
+    writeFileSync(file, JSON.stringify(cached));
+    const lib = new Library(roots(), file, FAST);
+    expect(lib.evidence()).toHaveLength(cached.length);
+    expect(lib.evidence().every((e) => e.languages === null)).toBe(true);
+    await lib.scan();
+    expect(lib.evidence().every((e) => e.languages !== undefined)).toBe(true);
+  });
+
   it("keeps an old disc's evidence, still marked for a read, through a scan its drive is away for", async () => {
     const file = join(tmp, 'library.json');
     await writeLegacyCache(file);
