@@ -37,7 +37,7 @@ interface Highlighted {
  * A fake player on the fixture: it records the playlists the navigator opens and tells the navigator of the start at
  * once, as the player does; the test drives presentation (item ends, playlist ends, NAV packs) by hand.
  */
-async function setup(options: { dvd?: (dvd: Dvd) => Dvd } = {}) {
+async function setup(options: { dvd?: (dvd: Dvd) => Dvd; highlight?: () => void } = {}) {
   const opened = await openDvd(async (p) => file(p));
   const dvd = options.dvd ? options.dvd(opened) : opened;
   const { playlists, summaries } = dvdPlaylists(dvd);
@@ -49,6 +49,7 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd } = {}) {
   const holds: boolean[] = [];
   let now = 0;
   let stopped = 0;
+  let hidden = false;
   let nav: DvdNavigator;
   const create = (): DvdNavigator =>
     new DvdNavigator({
@@ -71,7 +72,13 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd } = {}) {
       },
       emit: (e) => events.push(e),
       nowMs: () => now,
-      spu: () => ({ highlight: (rect, colors = [], contrast = []) => highlights.push({ rect, colors: [...colors], contrast: [...contrast] }) }),
+      hidden: () => hidden,
+      spu: () => ({
+        highlight: (rect, colors = [], contrast = []) => {
+          options.highlight?.();
+          highlights.push({ rect, colors: [...colors], contrast: [...contrast] });
+        },
+      }),
     });
   nav = create();
   return {
@@ -91,6 +98,9 @@ async function setup(options: { dvd?: (dvd: Dvd) => Dvd } = {}) {
     },
     advance(ms: number) {
       now += ms;
+    },
+    hide(on: boolean) {
+      hidden = on;
     },
     get stopped() {
       return stopped;
@@ -194,24 +204,108 @@ describe('DvdNavigator on the synthetic DVD', () => {
     expect(t.plays.map((p) => p.id)).toEqual(['Men-1']);
   });
 
-  it('no menu within 10 s of opening falls back to the picker', async () => {
-    // the menu's NAV packs never arrive: no buttons show
+  /** Ticks once a second for `seconds` at playlist time `clockUs`. */
+  const wait = (t: Awaited<ReturnType<typeof setup>>, seconds: number, clockUs = 0): void => {
+    for (let i = 0; i < seconds; i++) {
+      t.advance(1000);
+      t.nav.tick(clockUs);
+    }
+  };
+
+  it('nothing played within 10 s of visible wall time falls back to the picker (a stalled menu read)', async () => {
     const t = await setup();
     t.nav.start();
     t.nav.tick(0);
-    // a slow read: the clock doesn't move, so the wait doesn't count
-    t.advance(30_000);
-    t.nav.tick(0);
+    wait(t, 9);
     expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
-    t.advance(1_000);
-    t.nav.tick(1_000_000);
-    t.nav.playItemEnded(0); // the still, held: it counts
-    t.advance(8_000);
-    t.nav.tick(2_000_000);
-    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
-    t.advance(1_500);
-    t.nav.tick(2_000_000);
+    wait(t, 1);
     expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
+    expect(t.events.at(-1)).toMatchObject({ type: 'fallback', message: expect.stringContaining('nothing played') });
+  });
+
+  it('hidden time does not count toward the start-up deadline', async () => {
+    const t = await setup();
+    t.nav.start();
+    t.nav.tick(0);
+    t.hide(true);
+    wait(t, 30);
+    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
+    t.hide(false);
+    wait(t, 10);
+    expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
+  });
+
+  it('a logo that plays longer than 10 s before the menu does not fall back', async () => {
+    const t = await setup();
+    t.nav.start();
+    t.nav.tick(0);
+    wait(t, 1, 500_000); // the clock moved: something played
+    wait(t, 30, 500_000);
+    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
+  });
+
+  it('cell-less PGCs linking each other fall back to the picker instead of looping', async () => {
+    const link = (pgc: number): Uint8Array => Uint8Array.of(0x20, 0x04, 0, 0, 0, 0, 0, pgc);
+    const t = await setup({
+      dvd: (dvd) => {
+        const unit = dvd.vmg.menuUnits[0]!;
+        const empty = (to: number) => ({ ...unit.pgcs[0]!.pgc, cells: [], cellPositions: [], programs: [], preCommands: [link(to)] });
+        const pgcs = [{ ...unit.pgcs[0]!, pgc: empty(2) }, { ...unit.pgcs[0]!, entry: false, menuType: null, pgc: empty(1) }];
+        return { ...dvd, vmg: { ...dvd.vmg, menuUnits: [{ ...unit, pgcs }] } };
+      },
+    });
+    expect(() => t.nav.start()).not.toThrow();
+    expect(t.events.filter((e) => e.type === 'fallback')).toEqual([{ type: 'fallback', message: expect.stringContaining('64 program chains') }]);
+    expect(t.plays).toEqual([]);
+  });
+
+  it('anything an entry point throws falls back to the picker', async () => {
+    const t = await setup({
+      highlight: () => {
+        throw new Error('the plane is gone');
+      },
+    });
+    t.nav.start();
+    t.nav.pushNav(await menuPci(), 0);
+    expect(() => t.nav.tick(0)).not.toThrow();
+    expect(t.events.at(-1)).toMatchObject({ type: 'fallback', message: expect.stringContaining('the plane is gone') });
+  });
+
+  it("a title's pre command SetSTN reaches the player's audio and subtitle registers", async () => {
+    // audio stream 1 (LPCM, the table's second entry) and subpicture 0 shown
+    const setStn = Uint8Array.of(0x51, 0, 0, 0x81, 0xc0, 0, 0, 0);
+    const t = await setup({
+      dvd: (dvd) => {
+        const vts = dvd.titleSets[0]!;
+        const entry = vts.pgcs[0]!;
+        return { ...dvd, titleSets: [{ ...vts, pgcs: [{ ...entry, pgc: { ...entry.pgc, preCommands: [setStn, ...entry.pgc.preCommands] } }] }, dvd.titleSets[1]!] };
+      },
+    });
+    await atMenu(t);
+    t.nav.userInput(BdVk.ENTER);
+    expect(t.plays.at(-1)?.id).toBe('T01');
+    expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(2);
+    expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
+  });
+
+  it("a menu's SetSTN carries into the title it jumps to", async () => {
+    // the menu's own pre commands choose LPCM and the subtitles shown, as an audio and subtitle setup menu does
+    const setStn = Uint8Array.of(0x51, 0, 0, 0x81, 0xc0, 0, 0, 0);
+    const t = await setup({
+      dvd: (dvd) => {
+        const unit = dvd.vmg.menuUnits[0]!;
+        const first = unit.pgcs[0]!;
+        const pgcs = [{ ...first, pgc: { ...first.pgc, preCommands: [setStn, ...first.pgc.preCommands] } }];
+        return { ...dvd, vmg: { ...dvd.vmg, menuUnits: [{ ...unit, pgcs }] } };
+      },
+    });
+    const before = t.regs.psrRead(PSR.PRIMARY_AUDIO_ID);
+    await atMenu(t);
+    expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(before); // in the menu the title's choice waits
+    t.nav.userInput(BdVk.ENTER);
+    expect(t.plays.at(-1)?.id).toBe('T01');
+    expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(2);
+    expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
   });
 
   it('a place saved in title 1 at 4 s resumes there with the VM registers', async () => {

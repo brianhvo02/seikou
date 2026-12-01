@@ -475,6 +475,31 @@ describe('Player', () => {
     expect(h.events.some((e) => e.type === 'error' || (e.type === 'notice' && e.code === 'dvd-menu'))).toBe(false);
   }, 30_000);
 
+  it('keeps a playlist opening when a subtitle register change lands while its audio decoder loads', async () => {
+    // the DVD menu's button opens title 1 outside the command queue, and its subtitle register changes at once: the
+    // restart PG asks for meanwhile must not open the title paused
+    const real = createAudioDecoderFactory(loadNodeAudioWasm);
+    let release: () => void = () => undefined;
+    let gate: Promise<void> | null = null;
+    const factory: AudioDecoderFactory = async (codingType, options) => {
+      if (gate) await gate;
+      return real(codingType, options);
+    };
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: factory });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    await untilPlaying(h);
+    await h.play(600);
+    gate = new Promise((resolve) => (release = resolve));
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await h.play(200); // ticks while the decoder loads: PG applies the register change and asks for a restart
+    expect(lastState(h)).toBe('buffering');
+    release();
+    await untilPlaying(h);
+    await h.play(300);
+    expect(lastState(h)).toBe('playing');
+    expect(h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : [])).at(-1)).toBe('T01');
+  }, 30_000);
+
   it('plays a DVD title whose only audio is LPCM, with sound on the audio clock', async () => {
     const h = await harness(undefined, { noOpen: true });
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });

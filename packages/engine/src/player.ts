@@ -2771,6 +2771,7 @@ export class Player {
         if (nav && this.navigator === nav) this.onDvdNavigatorEvent(e);
       },
       nowMs: () => this.deps.nowMs(),
+      hidden: () => this.pageHidden,
       spu: () => this.dvdSpu,
       settings: { menuLanguage: dvdLanguage(prefs.menuLanguage), audioLanguage: dvdLanguage(prefs.audioLanguage), subpictureLanguage: dvdLanguage(prefs.pgLanguage), country: prefs.country?.toUpperCase() },
     });

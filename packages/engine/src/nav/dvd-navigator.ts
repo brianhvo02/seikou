@@ -44,9 +44,11 @@ export interface DvdNavigatorDeps {
   spu(): DvdHighlighter | null;
   /** The player settings the VM's system registers start from. */
   readonly settings?: DvdPlayerSettings;
+  /** Whether the page is hidden: hidden time doesn't count toward the start-up deadline. */
+  hidden?(): boolean;
   /**
-   * How much playback after `start` (the clock moving, or a still held) may pass without a menu (a NAV pack with
-   * buttons) or a title before the picker takes over; 10 s.
+   * How long, in wall time while the page is visible, the disc may go from `start` with nothing played (the clock never
+   * moved and no still held) before the picker takes over; 10 s. Once anything plays the deadline is met.
    */
   readonly menuTimeoutMs?: number;
 }
@@ -120,6 +122,10 @@ const STILL_FOREVER = 255;
 /** CallSS commands the Menu and Title keys run: the title set's root menu and the VMG title menu, resuming at the call. */
 const CALL_ROOT_MENU = Uint8Array.of(0x30, 0x08, 0, 0, 0, 0x83, 0, 0);
 const CALL_TITLE_MENU = Uint8Array.of(0x30, 0x08, 0, 0, 0, 0x42, 0, 0);
+/** The PGC starts allowed with nothing played in between before the program counts as looping. */
+const HOP_LIMIT = 64;
+/** The most wall time one tick may count toward the start-up deadline (a late tick, a machine that slept). */
+const MAX_TICK_MS = 1000;
 /** PSR2's display flag. */
 const PG_DISPLAY = 0x80000000;
 
@@ -166,8 +172,9 @@ export function dvdHasMenu(dvd: Dvd): boolean {
  * playback port. The NAV packs' PCI (`pushNav`, applied when the clock reaches it) give the menu buttons: the selected
  * one is highlighted through the menu's subpicture, the arrow keys, OK, a pointer and a tap move and activate them, and
  * an auto-action button fires on selection. The Menu key calls the title set's root menu (else the VMG title menu) and
- * the Title key the title menu, keeping where the title was for a resume. A command the VM refuses, or no menu nor
- * title within 10 s of playback from the start, sends `fallback`. Runs on the engine worker.
+ * the Title key the title menu, keeping where the title was for a resume. A command the VM refuses, a program that
+ * goes through 64 program chains without playing anything, anything an entry point throws, or nothing played in 10 s
+ * of visible wall time from the start sends `fallback`. Runs on the engine worker.
  */
 export class DvdNavigator implements DiscNavigator {
   private readonly vm: DvdVm;
@@ -186,14 +193,19 @@ export class DvdNavigator implements DiscNavigator {
   private maskValue: UoMask = EMPTY_UO_MASK;
   private pciOps = 0;
   private startedAt: number | null = null;
-  /** Milliseconds of playback (the clock moving, or a still held) since the start, toward the menu deadline. */
-  private playedMs = 0;
+  /** Visible wall time since the start with nothing played yet, toward the start-up deadline. */
+  private waitedMs = 0;
   private lastClockUs: number | null = null;
-  private menuOrTitleSeen = false;
+  /** Something has played (the clock moved or a still was held) since the start: the start-up deadline is met. */
+  private played = false;
+  /** PGC starts since playback last moved: a program going round chains that play nothing is stopped at HOP_LIMIT. */
+  private hops = 0;
   private dead = false;
   private lastTickMs: number | null = null;
   /** The title's audio and subpicture choice (PSR1, PSR2), kept while a menu plays. */
   private titleStreams: { readonly psr1: number; readonly psr2: number };
+  /** SPRM 1 and 2 when a title was last left (or at the start): a menu that changes them chose the title's streams. */
+  private titleSprms: { readonly a: number; readonly s: number };
   /** Where a title was when a call left it, for a resume to the same time. */
   private resumeAt: { readonly playlistId: string; readonly at: PlayAt } | null = null;
 
@@ -203,6 +215,17 @@ export class DvdNavigator implements DiscNavigator {
     this.dvd = dvd;
     this.vm = new DvdVm(deps.settings ?? {});
     this.titleStreams = { psr1: deps.regs.psrRead(PSR.PRIMARY_AUDIO_ID), psr2: deps.regs.psrRead(PSR.PG_STREAM) };
+    this.titleSprms = { a: this.vm.sprm(1), s: this.vm.sprm(2) };
+  }
+
+  /** Runs an entry point; anything it throws stops the program with a fallback to the picker, never an internal error. */
+  private guard<T>(otherwise: T, fn: () => T): T {
+    try {
+      return fn();
+    } catch (e) {
+      this.fail(`it failed: ${e instanceof Error ? e.message : String(e)}`);
+      return otherwise;
+    }
   }
 
   /** A DVD's highlight draws through its subpicture: no plane of its own. */
@@ -235,24 +258,28 @@ export class DvdNavigator implements DiscNavigator {
 
   /** Starts the disc at its first-play PGC (or title 1 when the disc has none, or it falls through). */
   start(): void {
-    this.startedAt = this.deps.nowMs();
-    this.lastTickMs = this.startedAt;
-    this.emitPopup();
-    const fp = this.dvd.vmg.firstPlayPgc;
-    if (!fp) {
-      this.jump({ kind: 'title', title: 1 });
-      return;
-    }
-    this.startPgc('fp', 0, 0, fp, {});
+    this.guard(undefined, () => {
+      this.startedAt = this.deps.nowMs();
+      this.lastTickMs = this.startedAt;
+      this.emitPopup();
+      const fp = this.dvd.vmg.firstPlayPgc;
+      if (!fp) {
+        this.jump({ kind: 'title', title: 1 });
+        return;
+      }
+      this.startPgc('fp', 0, 0, fp, {});
+    });
   }
 
   /** Title `title` from its first chapter (JumpTT); 0 is the Menu key. False when the disc has no such title. */
   playTitle(title: number): boolean {
-    if (this.dead) return false;
-    if (title === 0) return this.menuCall();
-    if (!this.dvd.vmg.titles[title - 1]) return false;
-    this.jump({ kind: 'title', title });
-    return !this.dead;
+    return this.guard(false, () => {
+      if (this.dead) return false;
+      if (title === 0) return this.menuCall();
+      if (!this.dvd.vmg.titles[title - 1]) return false;
+      this.jump({ kind: 'title', title });
+      return !this.dead;
+    });
   }
 
   /**
@@ -260,109 +287,131 @@ export class DvdNavigator implements DiscNavigator {
    * the title set has none. False when neither exists.
    */
   menuCall(): boolean {
-    const vts = this.cur?.vts || this.vm.location.vts;
-    if (vts > 0 && this.findMenu(vts, 'root') !== null) return this.runCall(CALL_ROOT_MENU);
-    if (this.findMenu(0, 'title') !== null) return this.runCall(CALL_TITLE_MENU);
-    return false;
+    return this.guard(false, () => {
+      const vts = this.cur?.vts || this.vm.location.vts;
+      if (vts > 0 && this.findMenu(vts, 'root') !== null) return this.runCall(CALL_ROOT_MENU);
+      if (this.findMenu(0, 'title') !== null) return this.runCall(CALL_TITLE_MENU);
+      return false;
+    });
   }
 
   /** The Title key: a call of the VMG title menu, or the title set's root menu when the disc has no title menu. */
   titleMenu(): boolean {
-    if (this.findMenu(0, 'title') !== null) return this.runCall(CALL_TITLE_MENU);
-    return this.menuCall();
+    return this.guard(false, () => {
+      if (this.findMenu(0, 'title') !== null) return this.runCall(CALL_TITLE_MENU);
+      return this.menuCall();
+    });
   }
 
   /** A remote key: the arrows move the selection, OK and the mouse activate, digits pick a button, Menu and Pop-up call menus. */
   userInput(key: number): number {
-    if (this.dead) return -1;
-    if (key === BdVk.ROOT_MENU) return this.titleMenu() ? 0 : -1;
-    if (key === BdVk.POPUP) return this.menuCall() ? 0 : -1;
-    const menu = this.menu;
-    if (!menu) return -1;
-    const button = menu.buttons[this.selected - 1];
-    switch (key) {
-      case BdVk.UP:
-      case BdVk.DOWN:
-      case BdVk.LEFT:
-      case BdVk.RIGHT: {
-        if (!button) return 0;
-        const to = key === BdVk.UP ? button.up : key === BdVk.DOWN ? button.down : key === BdVk.LEFT ? button.left : button.right;
-        if (to < 1 || to > menu.buttons.length || to === this.selected) return 0;
-        this.select(to);
-        if (menu.buttons[to - 1]!.autoAction) this.activate(to);
-        return 1;
-      }
-      case BdVk.ENTER:
-        if (!button) return 0;
-        this.activate(this.selected);
-        return 1;
-      case BdVk.MOUSE_ACTIVATE:
-        if (this.pointerButton === null) return 0;
-        this.activate(this.pointerButton);
-        return 1;
-      default:
-        if (key >= BdVk.D1 && key <= BdVk.D9 && key <= menu.buttons.length) {
-          this.activate(key);
+    return this.guard(-1, () => {
+      if (this.dead) return -1;
+      if (key === BdVk.ROOT_MENU) return this.titleMenu() ? 0 : -1;
+      if (key === BdVk.POPUP) return this.menuCall() ? 0 : -1;
+      const menu = this.menu;
+      if (!menu) return -1;
+      const button = menu.buttons[this.selected - 1];
+      switch (key) {
+        case BdVk.UP:
+        case BdVk.DOWN:
+        case BdVk.LEFT:
+        case BdVk.RIGHT: {
+          if (!button) return 0;
+          const to = key === BdVk.UP ? button.up : key === BdVk.DOWN ? button.down : key === BdVk.LEFT ? button.left : button.right;
+          if (to < 1 || to > menu.buttons.length || to === this.selected) return 0;
+          this.select(to);
+          if (menu.buttons[to - 1]!.autoAction) this.activate(to);
           return 1;
         }
-        return 0;
-    }
+        case BdVk.ENTER:
+          if (!button) return 0;
+          this.activate(this.selected);
+          return 1;
+        case BdVk.MOUSE_ACTIVATE:
+          if (this.pointerButton === null) return 0;
+          this.activate(this.pointerButton);
+          return 1;
+        default:
+          if (key >= BdVk.D1 && key <= BdVk.D9 && key <= menu.buttons.length) {
+            this.activate(key);
+            return 1;
+          }
+          return 0;
+      }
+    });
   }
 
   /** Selects the button under (x, y) of the 1920×1080 menu space: -1 without a menu, 0 outside every button, 1 inside one. */
   mouseSelect(x: number, y: number): number {
-    if (!this.menu || this.dead) return -1;
-    const hit = this.hitTest(x, y);
-    this.pointerButton = hit;
-    if (hit === null) return 0;
-    if (hit !== this.selected) this.select(hit);
-    return 1;
+    return this.guard(-1, () => {
+      if (!this.menu || this.dead) return -1;
+      const hit = this.hitTest(x, y);
+      this.pointerButton = hit;
+      if (hit === null) return 0;
+      if (hit !== this.selected) this.select(hit);
+      return 1;
+    });
   }
 
   /** The button under (x, y) of the 1920×1080 menu space, or null. */
   hitTest(x: number, y: number): number | null {
-    const menu = this.menu;
-    if (!menu) return null;
-    const p = this.toPicture(x, y);
-    if (!p) return null;
-    const i = menu.buttons.findIndex((b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1);
-    return i >= 0 ? i + 1 : null;
+    return this.guard(null, () => {
+      const menu = this.menu;
+      if (!menu) return null;
+      const p = this.toPicture(x, y);
+      if (!p) return null;
+      const i = menu.buttons.findIndex((b) => p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1);
+      return i >= 0 ? i + 1 : null;
+    });
   }
 
   /** A NAV pack's PCI, read at playlist time `atUs`; it applies when the clock reaches it. */
   pushNav(pci: Pci, atUs: number): void {
-    if (!this.cur || this.dead) return;
-    this.navQueue.push({ pci, atUs });
+    this.guard(undefined, () => {
+      if (!this.cur || this.dead) return;
+      this.navQueue.push({ pci, atUs });
+    });
   }
 
-  /** Applies the NAV packs the clock reached, ends a timed still, counts time for the VM and watches the menu deadline. */
+  /**
+   * Applies the NAV packs the clock reached, ends a timed still, counts time for the VM and watches the start-up
+   * deadline: 10 s of visible wall time from the start with nothing played falls back to the picker.
+   */
   tick(clockUs: number): void {
-    if (this.dead) return;
-    while (this.navQueue.length > 0 && this.navQueue[0]!.atUs <= clockUs) this.applyPci(this.navQueue.shift()!.pci);
-    const now = this.deps.nowMs();
-    const still = this.still;
-    if (still && still.until !== null && now >= still.until) this.endStill();
-    // only playback counts toward the deadline (the clock moving, or a still held), not a slow read of the menu's VOB
-    const playing = this.held || (this.lastClockUs !== null && clockUs !== this.lastClockUs);
-    this.lastClockUs = clockUs;
-    if (this.lastTickMs !== null && now > this.lastTickMs) {
-      if (playing) this.playedMs += now - this.lastTickMs;
-      const result = this.vm.tick((now - this.lastTickMs) / 1000);
-      this.lastTickMs = now;
-      if (result) this.act(result);
-    } else this.lastTickMs = now;
-    const timeout = this.deps.menuTimeoutMs ?? 10_000;
-    if (!this.dead && !this.menuOrTitleSeen && this.startedAt !== null && this.playedMs >= timeout) {
-      this.fail(`no menu showed within ${Math.round(timeout / 1000)} seconds`);
-    }
+    this.guard(undefined, () => {
+      if (this.dead) return;
+      while (this.navQueue.length > 0 && this.navQueue[0]!.atUs <= clockUs) this.applyPci(this.navQueue.shift()!.pci);
+      const now = this.deps.nowMs();
+      const still = this.still;
+      if (still && still.until !== null && now >= still.until) this.endStill();
+      // playback moved: the deadline is met, and the program's hops start counting afresh
+      if (this.held || (this.lastClockUs !== null && clockUs !== this.lastClockUs)) {
+        this.played = true;
+        this.hops = 0;
+      }
+      this.lastClockUs = clockUs;
+      if (this.lastTickMs !== null && now > this.lastTickMs) {
+        if (!this.played && !this.deps.hidden?.()) this.waitedMs += Math.min(MAX_TICK_MS, now - this.lastTickMs);
+        const result = this.vm.tick((now - this.lastTickMs) / 1000);
+        this.lastTickMs = now;
+        if (result) this.act(result);
+      } else this.lastTickMs = now;
+      const timeout = this.deps.menuTimeoutMs ?? 10_000;
+      if (!this.dead && !this.played && this.startedAt !== null && this.waitedMs >= timeout) {
+        this.fail(`nothing played within ${Math.round(timeout / 1000)} seconds`);
+      }
+    });
   }
 
   /** The player opened the playlist of the PGC starting: the play item it starts at is presented. */
   playlistStarted(playlistId: string, item: number): void {
-    const cur = this.cur;
-    if (!cur || cur.playlistId !== playlistId) return;
-    cur.item = item;
-    this.locate(item);
+    this.guard(undefined, () => {
+      const cur = this.cur;
+      if (!cur || cur.playlistId !== playlistId) return;
+      cur.item = item;
+      this.locate(item);
+    });
   }
 
   /**
@@ -370,48 +419,58 @@ export class DvdNavigator implements DiscNavigator {
    * the PGC's last cell into the next PGC of a title playlist ends the PGC.
    */
   playItemChanged(item: number): void {
-    const cur = this.cur;
-    if (!cur || cur.ended || this.dead) return;
-    const prev = cur.item;
-    cur.item = item;
-    if (item === prev) return;
-    if (item === prev + 1 && this.cellEnded(prev) === 'moved') return;
-    if (item > cur.lastItem) {
-      this.pgcCellsEnded();
-      return;
-    }
-    this.locate(item);
+    this.guard(undefined, () => {
+      const cur = this.cur;
+      if (!cur || cur.ended || this.dead) return;
+      const prev = cur.item;
+      cur.item = item;
+      if (item === prev) return;
+      if (item === prev + 1 && this.cellEnded(prev) === 'moved') return;
+      if (item > cur.lastItem) {
+        this.pgcCellsEnded();
+        return;
+      }
+      this.locate(item);
+    });
   }
 
   /** Presentation passed a mark: the chapter registers follow the play item. */
   markReached(item: number, _clipPkt: number): void {
-    if (this.cur && !this.cur.ended) this.locate(item);
+    this.guard(undefined, () => {
+      if (this.cur && !this.cur.ended) this.locate(item);
+    });
   }
 
   /** A user seek landed in play item `item`. */
   seeked(item: number, _clipTime45: number): void {
-    const cur = this.cur;
-    if (!cur || cur.ended) return;
-    cur.item = item;
-    this.locate(item);
+    this.guard(undefined, () => {
+      const cur = this.cur;
+      if (!cur || cur.ended) return;
+      cur.item = item;
+      this.locate(item);
+    });
   }
 
   /** The playlist ended: the last cell's command, the PGC's still and its post commands. */
   playlistEnded(): void {
-    const cur = this.cur;
-    if (!cur || cur.ended || this.dead) return;
-    if (this.cellEnded(cur.item) === 'moved') return;
-    if (this.cur === cur && !cur.ended && !this.still) this.pgcCellsEnded();
+    this.guard(undefined, () => {
+      const cur = this.cur;
+      if (!cur || cur.ended || this.dead) return;
+      if (this.cellEnded(cur.item) === 'moved') return;
+      if (this.cur === cur && !cur.ended && !this.still) this.pgcCellsEnded();
+    });
   }
 
   /** A still cell reached its end: held for its still time (forever for 255), then its cell command runs. */
   playItemEnded(item: number): void {
-    const cur = this.cur;
-    if (!cur || cur.ended || this.dead || cur.cellsDone.has(item) || this.still) return;
-    const cell = cur.cells?.cells[item]?.cell;
-    if (!cell || cell.stillTime === 0) return;
-    this.holdStill(cell.stillTime, () => {
-      if (this.cur === cur) this.cellEnded(item);
+    this.guard(undefined, () => {
+      const cur = this.cur;
+      if (!cur || cur.ended || this.dead || cur.cellsDone.has(item) || this.still) return;
+      const cell = cur.cells?.cells[item]?.cell;
+      if (!cell || cell.stillTime === 0) return;
+      this.holdStill(cell.stillTime, () => {
+        if (this.cur === cur) this.cellEnded(item);
+      });
     });
   }
 
@@ -427,8 +486,8 @@ export class DvdNavigator implements DiscNavigator {
     this.still = null;
     this.held = false;
     this.navQueue = [];
-    this.clearMenu();
     this.cur = null;
+    this.clearMenu();
   }
 
   /** A DVD has no quality levels: nothing changes. */
@@ -445,21 +504,23 @@ export class DvdNavigator implements DiscNavigator {
    * pre commands, and at its end the program goes on. False, changing nothing, when the title or the item doesn't resolve.
    */
   resumeTitle(title: number, at: PlayAt, registers: Readonly<Record<number, number>>): boolean {
-    const t = this.dvd.vmg.titles[title - 1];
-    const playlistId = dvdTitleId(title);
-    const cells = dvdTitleCells(this.dvd, playlistId);
-    const vts = t ? this.dvd.titleSets[t.vtsNumber - 1] : undefined;
-    const cell = cells?.cells[at.item ?? 0];
-    if (!t || !vts || !cells || !cell) return false;
-    const pgc = vts.pgcs[cell.pgcn - 1]?.pgc;
-    if (!pgc) return false;
-    const snap = this.vm.snapshot();
-    this.vm.load({ ...snap, registers: dvdRegistersFromRecord(registers) });
-    this.startedAt = this.deps.nowMs();
-    this.lastTickMs = this.startedAt;
-    this.emitPopup();
-    this.startPgc('tt', t.vtsNumber, cell.pgcn, pgc, { title, vtsTitle: t.vtsTitleNumber, at, runPre: false });
-    return true;
+    return this.guard(false, () => {
+      const t = this.dvd.vmg.titles[title - 1];
+      const playlistId = dvdTitleId(title);
+      const cells = dvdTitleCells(this.dvd, playlistId);
+      const vts = t ? this.dvd.titleSets[t.vtsNumber - 1] : undefined;
+      const cell = cells?.cells[at.item ?? 0];
+      if (!t || !vts || !cells || !cell) return false;
+      const pgc = vts.pgcs[cell.pgcn - 1]?.pgc;
+      if (!pgc) return false;
+      const snap = this.vm.snapshot();
+      this.vm.load({ ...snap, registers: dvdRegistersFromRecord(registers) });
+      this.startedAt = this.deps.nowMs();
+      this.lastTickMs = this.startedAt;
+      this.emitPopup();
+      this.startPgc('tt', t.vtsNumber, cell.pgcn, pgc, { title, vtsTitle: t.vtsTitleNumber, at, runPre: false });
+      return true;
+    });
   }
 
   // ---- program chains ----
@@ -476,6 +537,10 @@ export class DvdNavigator implements DiscNavigator {
     opts: { readonly cell?: number; readonly at?: PlayAt; readonly runPre?: boolean; readonly title?: number; readonly vtsTitle?: number; readonly language?: string },
   ): void {
     if (this.dead) return;
+    if (++this.hops > HOP_LIMIT) {
+      this.fail(`it went through ${HOP_LIMIT} program chains without playing anything`);
+      return;
+    }
     const gen = ++this.generation;
     const prevDomain = this.cur?.domain ?? null;
     this.releaseStill();
@@ -493,7 +558,6 @@ export class DvdNavigator implements DiscNavigator {
     }
     const cur: Playing = { domain, vts, pgcn, pgc, title, vtsTitle, playlistId: lastItem >= 0 ? playlistId : null, cells: lastItem >= 0 ? cells : null, firstItem, lastItem, item: firstItem, cellsDone: new Set(), ended: false };
     this.cur = cur;
-    this.streamsFor(prevDomain, cur);
     this.pciOps = 0;
     this.updateMask();
     let item = firstItem;
@@ -503,9 +567,9 @@ export class DvdNavigator implements DiscNavigator {
     }
     cur.item = opts.at?.item ?? item;
     this.locate(cur.item);
-    if (domain === 'tt') this.menuOrTitleSeen = true;
+    this.streamsFor(prevDomain, cur);
     if (opts.runPre !== false) {
-      const result = this.vm.run(pgc.preCommands, 0);
+      const result = this.runCommands(pgc.preCommands, 0);
       if (this.cur !== cur || this.dead) return;
       if (result.kind !== 'next') {
         this.act(result);
@@ -535,19 +599,22 @@ export class DvdNavigator implements DiscNavigator {
   }
 
   /**
-   * The streams the player plays by for the domain: a menu shows its subpicture stream 1 (its buttons); leaving a title
-   * keeps the title's audio and subpicture choice, and coming back to a title restores it, or takes the VM's choice
-   * when a command set one.
+   * The streams the player plays by for the domain: a menu shows its subpicture stream 1 (its buttons). Leaving a title
+   * keeps the title's audio and subpicture choice (PSR1, PSR2) and the VM's SPRM 1 and 2; coming back to a title
+   * restores the choice, then takes the VM's where a command changed SPRM 1 or 2 meanwhile (a disc's audio or
+   * subtitle setup menu).
    */
   private streamsFor(prev: DvdDomain | null, cur: Playing): void {
     const regs = this.deps.regs;
     if (prev === 'tt' && cur.domain !== 'tt') {
       this.titleStreams = { psr1: regs.psrRead(PSR.PRIMARY_AUDIO_ID), psr2: regs.psrRead(PSR.PG_STREAM) };
+      this.titleSprms = { a: this.vm.sprm(1), s: this.vm.sprm(2) };
     }
     if (cur.domain === 'tt') {
       if (prev !== 'tt') {
         regs.psrWrite(PSR.PRIMARY_AUDIO_ID, this.titleStreams.psr1);
         regs.psrWrite(PSR.PG_STREAM, this.titleStreams.psr2);
+        this.syncStreamsFromVm(this.titleSprms);
       }
       return;
     }
@@ -848,7 +915,11 @@ export class DvdNavigator implements DiscNavigator {
   /** The menus can't go on: nothing more runs, and the player is told to fall back to the picker. */
   private fail(why: string): void {
     if (this.dead) return;
-    this.stop();
+    try {
+      this.stop();
+    } catch {
+      // what failed may fail again as the highlight goes: the program is stopped all the same
+    }
     this.deps.emit({ type: 'fallback', message: `This DVD's menus couldn't run (${why}). Choose a title to play.` });
   }
 
@@ -898,7 +969,6 @@ export class DvdNavigator implements DiscNavigator {
     let selected = this.vm.sprm(8) >> 10;
     if (hl.forcedSelect >= 1 && hl.forcedSelect <= menu.buttons.length) selected = hl.forcedSelect;
     if (selected < 1 || selected > menu.buttons.length) selected = 1;
-    this.menuOrTitleSeen = true;
     if (!this.menuShown) {
       this.menuShown = true;
       this.deps.emit({ type: 'menu', active: true });
