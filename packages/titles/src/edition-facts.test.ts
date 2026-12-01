@@ -38,6 +38,10 @@ describe('setOf', () => {
   ];
   for (const [name, path, expected] of cases) it(`${name}: ${path}`, () => expect(setOf(ev(path))).toBe(expected));
 
+  it('puts two releases side by side under one show folder in one set (the editions sorter splits them by disc collision or episode overlap)', () => {
+    expect(setOf(ev('m/Paper Kite/Paper Kite US Disc 1'))).toBe(setOf(ev('m/Paper Kite/Paper Kite JP Vol.1')));
+  });
+
   it('gives sibling volumes one set and top-level volumes one each', () => {
     expect(setOf(ev('m/Paper Kite/Paper Kite Vol.1'))).toBe(setOf(ev('m/Paper Kite/Paper Kite Vol.2')));
     expect(setOf(ev('m/Paper Kite Vol.1'))).not.toBe(setOf(ev('m/Paper Kite Vol.2')));
@@ -64,12 +68,16 @@ describe('regionOf', () => {
 
 describe('publisherOf', () => {
   it('names the publisher of the first known prefix', () => {
-    expect(publisherOf(['ZZZZ-1', 'KAXA-1234'])).toBe('Kadokawa');
+    expect(publisherOf(['ZZZZ-1', 'KAXA-1', 'PCXE-1234'])).toBe('Pony Canyon');
     expect(publisherOf(['TBR-12345'])).toBe('Toho');
+  });
+  it('is null for a known prefix with no verified publisher, and region is still Japan', () => {
+    expect(publisherOf(['KAXA-1234'])).toBeNull();
+    expect(regionOf([ev('m/a', { catalogueNumbers: ['KAXA-1234'] })])).toBe('JP');
   });
   it('is null for none or unknown ones', () => {
     expect(publisherOf([])).toBeNull();
-    expect(publisherOf(['ZZZZ-1234', 'toString-1'])).toBeNull();
+    expect(publisherOf(['ZZZZ-1234', 'toString-1', 'ZZZ'])).toBeNull();
   });
 });
 

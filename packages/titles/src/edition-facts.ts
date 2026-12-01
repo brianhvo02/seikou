@@ -9,7 +9,11 @@ const RANGE = /(?:vol(?:ume)?s?\.?|第|box)\s*\d+\s*(?:-|~|～|〜|–)\s*\d+/i;
 /** A folder name that ends in a number (`LABEL_2`, `BD 3`). */
 const TRAILING_NUMBER = /(?:^|[\s_.-])\d{1,3}$/;
 
-const prefixOf = (catalogueNumber: string): string => catalogueNumber.slice(0, catalogueNumber.indexOf('-'));
+const prefixOf = (catalogueNumber: string): string => {
+  const dash = catalogueNumber.indexOf('-');
+  return dash < 0 ? catalogueNumber : catalogueNumber.slice(0, dash);
+};
+const knownPrefix = (catalogueNumber: string): boolean => Object.hasOwn(CATALOGUE_PUBLISHERS, prefixOf(catalogueNumber));
 
 /** Whether a folder or file name numbers a disc or volume of its own. */
 function numbered(name: string): boolean {
@@ -50,8 +54,8 @@ export function setOf(e: DiscEvidence): string {
 /** The publisher named by the first of `catalogueNumbers` whose prefix is known, or null. */
 export function publisherOf(catalogueNumbers: readonly string[]): string | null {
   for (const n of catalogueNumbers) {
-    const name = Object.hasOwn(CATALOGUE_PUBLISHERS, prefixOf(n)) ? CATALOGUE_PUBLISHERS[prefixOf(n)] : undefined;
-    if (name !== undefined) return name;
+    const name = knownPrefix(n) ? CATALOGUE_PUBLISHERS[prefixOf(n)] : null;
+    if (name) return name;
   }
   return null;
 }
@@ -61,7 +65,7 @@ export function publisherOf(catalogueNumbers: readonly string[]): string | null 
  * language is `jpn`, `US` when their title languages are `eng` alone, else null.
  */
 export function regionOf(evidence: readonly DiscEvidence[]): string | null {
-  if (evidence.some((e) => publisherOf(e.catalogueNumbers) !== null)) return 'JP';
+  if (evidence.some((e) => e.catalogueNumbers.some(knownPrefix))) return 'JP';
   const langs = new Set(evidence.flatMap((e) => e.discTitles.map((t) => t.lang)));
   if (langs.size !== 1) return null;
   const only = [...langs][0];
