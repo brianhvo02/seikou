@@ -6,6 +6,7 @@ import type { EditionTag } from '@seikou/nas/nas-api';
 import type { DiscEvidence } from './disc-evidence';
 import { languagesOf, publisherOf, regionOf, setOf } from './edition-facts';
 import type { OwnerSnapshot } from './owner-store';
+import { parseName } from './parse-name';
 
 /**
  * One placed disc of a season as the edition sort sees it: its evidence, its disc number, the edition tag its owner
@@ -84,21 +85,53 @@ function clash(a: EditionDisc, b: EditionDisc): 'strong' | 'weak' | null {
 
 /**
  * Whether `discs` can join a group holding `held`: none of them covers an episode a disc of another identity covers,
- * and fewer than two of them share a number with one. A single disc sharing a number (a bonus disc, a volume of
- * unknown episodes) is not reason enough to split.
+ * and none shares a number with one unless either of the two looks like a bonus disc (`bonus`, by identity).
  */
-function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[]): boolean {
-  const weak = new Set<string>();
+function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[], bonus: ReadonlySet<string>): boolean {
   for (const x of discs) {
     if (held.has(same(x))) continue;
     for (const [id, y] of held) {
       if (id === same(x)) continue;
       const c = clash(x, y);
       if (c === 'strong') return false;
-      if (c === 'weak') weak.add(same(x));
+      if (c === 'weak' && !bonus.has(id) && !bonus.has(same(x))) return false;
     }
   }
-  return weak.size < 2;
+  return true;
+}
+
+/** Words that mark a bonus or extras disc in a folder or disc name. */
+const BONUS_MARK = /映像特典|特典|おまけ|\b(?:bonus|extras?|specials?|omake)\b/i;
+/** A playlist this long or longer may be an episode. */
+const EPISODE_LENGTH_S = 15 * 60;
+
+/**
+ * The identities of the discs that look like bonus discs: a bonus or extras word in the disc's folder name or a disc
+ * title, a disc whose playlists (when read) are all shorter than an episode, or a disc after the first in a volume
+ * folder that holds several.
+ */
+function bonusDiscs(discs: readonly EditionDisc[]): Set<string> {
+  const out = new Set<string>();
+  const marked = (name: string): boolean => BONUS_MARK.test(name.normalize('NFKC').replace(/[_.\-]+/g, ' '));
+  const inVolume = new Map<string, EditionDisc[]>();
+  for (const x of discs) {
+    const segs = x.e.segments;
+    const own = segs[segs.length - 1] ?? '';
+    const playlists = x.e.playlists;
+    if (marked(own) || x.e.discTitles.some((t) => marked(t.name)) || (playlists.length > 0 && playlists.every((p) => p.durationS < EPISODE_LENGTH_S))) {
+      out.add(same(x));
+    }
+    const parent = segs.length >= 2 ? segs[segs.length - 2]! : null;
+    if (parent !== null && parseName(parent).volume !== null) {
+      const key = segs.slice(0, -1).join('/');
+      inVolume.set(key, [...(inVolume.get(key) ?? []), x]);
+    }
+  }
+  for (const xs of inVolume.values()) {
+    const names = [...new Set(xs.map((x) => x.e.segments[x.e.segments.length - 1]!))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    for (const x of xs) if (x.e.segments[x.e.segments.length - 1] !== names[0]) out.add(same(x));
+  }
+  return out;
 }
 
 const hold = (held: Map<string, EditionDisc>, discs: readonly EditionDisc[]): void => {
@@ -114,7 +147,7 @@ function stem(name: string): string {
  * The runs of discs inside one set folder: discs whose folders below it share a stem stay together, and a run that
  * collides with the runs before it (two releases side by side under one show folder) is split off.
  */
-function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionDisc) => number): EditionDisc[][] {
+function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionDisc) => number, bonus: ReadonlySet<string>): EditionDisc[][] {
   const depth = set === '' ? 0 : set.split('/').length;
   const byStem = new Map<string, EditionDisc[]>();
   for (const x of discs) {
@@ -126,7 +159,7 @@ function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionD
     .sort((a, b) => a.first - b.first || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
   const parts: { discs: EditionDisc[]; held: Map<string, EditionDisc> }[] = [];
   for (const run of runs) {
-    const part = parts.find((p) => fits(p.held, run.xs));
+    const part = parts.find((p) => fits(p.held, run.xs, bonus));
     if (part) {
       part.discs.push(...run.xs);
       hold(part.held, run.xs);
@@ -138,6 +171,9 @@ function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionD
   }
   return parts.map((p) => p.discs);
 }
+
+/** The stem of a disc's top-level folder (`paper kite vol` for `Paper Kite Vol.3`). */
+const topStem = (x: EditionDisc): string => stem(x.e.segments[0] ?? '');
 
 /** Disc number order (no number last), then identity, so the order never depends on a folder. */
 const byNumber = (a: EditionDisc, b: EditionDisc): number =>
@@ -168,10 +204,11 @@ function builtLabel(region: string | null, count: number, languages: { audio: re
  * 1. a disc the owner moved goes to that edition key;
  * 2. discs whose choices carry a tag are one edition per tag key;
  * 3. the other discs group by their release folder (`setOf`), split where two releases sit side by side;
- * 4. those groups, taken in `firstSeen` order, join the first edition where no episode is covered twice and at most
- *    one of their discs shares a number with a different disc (numbers don't count where both discs' episodes are
- *    known), else start an edition keyed `set:` and the fingerprint (else the disc id) of the group's lowest-numbered
- *    disc; an edition founded by spare copies alone takes the key of the set they are copies of;
+ * 4. those groups, taken in `firstSeen` order, join an edition where no episode is covered twice and no disc shares a
+ *    number with a different disc unless one of the two looks like a bonus disc (numbers don't count where both
+ *    discs' episodes are known): the first such edition whose discs share their top-level folder's name stem, else
+ *    the first such edition, else they start an edition keyed `set:` and the fingerprint (else the disc id) of the
+ *    group's lowest-numbered disc; an edition founded by spare copies alone takes the key of the set they are copies of;
  * 5. the owner's merges apply last (a cycle back to an edition leaves it as it is).
  *
  * Copies (the same fingerprint) share an edition and count once. A moved disc still counts where it would have been
@@ -184,6 +221,7 @@ export function sortEditions(
   firstSeen: (e: DiscEvidence) => number,
 ): Edition[] {
   const seen = (x: EditionDisc): number => firstSeen(x.e);
+  const bonus = bonusDiscs(discs);
   const units: Unit[] = [];
   const tagged = new Map<string, EditionDisc[]>();
   const sets = new Map<string, EditionDisc[]>();
@@ -196,7 +234,7 @@ export function sortEditions(
   }
   for (const [key, xs] of tagged) units.push({ discs: xs, firstSeen: Math.min(...xs.map(seen)), tagKey: key });
   for (const [set, xs] of sets) {
-    for (const part of splitSet(set, xs, seen)) units.push({ discs: part, firstSeen: Math.min(...part.map(seen)), tagKey: null });
+    for (const part of splitSet(set, xs, seen, bonus)) units.push({ discs: part, firstSeen: Math.min(...part.map(seen)), tagKey: null });
   }
   units.sort((a, b) => a.firstSeen - b.firstSeen || (a.tagKey === null ? 1 : 0) - (b.tagKey === null ? 1 : 0) || setKey(a.discs).localeCompare(setKey(b.discs)));
 
@@ -232,7 +270,10 @@ export function sortEditions(
       } else rest.push(x);
     }
     if (rest.length > 0) {
-      const join = editions.find((ed) => fits(ed.held, rest));
+      // a set continuing a run of top-level folders (`<show> Vol.3` after `<show> Vol.1`) joins that run's edition first
+      const fitting = editions.filter((ed) => fits(ed.held, rest, bonus));
+      const stems = new Set(rest.map(topStem));
+      const join = fitting.find((ed) => ed.discs.some((y) => stems.has(topStem(y)))) ?? fitting[0];
       if (join) {
         add(join, rest);
         into.add(join);

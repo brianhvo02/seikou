@@ -16,6 +16,7 @@ interface Opts {
   readonly subtitles?: readonly string[];
   readonly titleLang?: string;
   readonly catalogue?: readonly string[];
+  readonly playlists?: DiscEvidence['playlists'];
 }
 
 const d = (path: string, o: Opts = {}): EditionDisc => {
@@ -26,7 +27,7 @@ const d = (path: string, o: Opts = {}): EditionDisc => {
     discTitles: o.titleLang ? [{ lang: o.titleLang, name: 'Paper Kite' }] : [],
     segments: path.split('/').slice(1),
     catalogueNumbers: o.catalogue ?? [],
-    playlists: [],
+    playlists: o.playlists ?? [{ id: '00001', durationS: 24 * 60, chapters: 6, clips: ['00001'] }],
     dynamicRange: null,
     languages: o.audio || o.subtitles ? { audio: o.audio ?? [], subtitles: o.subtitles ?? [] } : null,
   };
@@ -190,6 +191,47 @@ describe('sortEditions', () => {
     const jp = jpVolumes('m/Paper Kite Vol.1-6');
     const out = sort([...us, ...jp], owner({ merged: new Map([['set:us1', 'set:jp1'], ['set:jp1', 'set:us1']]) }));
     expect(out.map((x) => [x.key, ids(x.discs)])).toEqual([['set:us1', ids(us)], ['set:jp1', ids(jp)]]);
+  });
+
+  it('flat volumes of unknown episodes after a colliding set split', () => {
+    const us = usDiscs('m/Paper Kite US');
+    const jp = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Paper Kite Vol.${n}`, { fp: `jp${n}`, disc: n }));
+    const out = sort([...us, ...jp]);
+    expect(out.map((x) => ids(x.discs))).toEqual([ids(us), ids(jp)]);
+  });
+
+  it('flat volumes of unknown episodes before a colliding set split', () => {
+    const jp = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Paper Kite Vol.${n}`, { fp: `jp${n}`, disc: n }));
+    const us = usDiscs('m/Paper Kite US');
+    const out = sort([...jp, ...us]);
+    expect(out.map((x) => ids(x.discs))).toEqual([ids(jp), ids(us)]);
+  });
+
+  it('a plainly named bonus disc of short playlists stays', () => {
+    const short = [{ id: '00002', durationS: 600, chapters: 2, clips: ['00002'] }];
+    const inSet = [1, 2, 3].map((n) => d(`m/Kiln Road Vol.1-3/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n }));
+    const plainInSet = d('m/Kiln Road Vol.1-3/ZZZZ-0007', { fp: 'kb', disc: 1, playlists: short });
+    expect(sort([...inSet, plainInSet])).toHaveLength(1);
+    const flat = [1, 2, 3].map((n) => d(`m/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n }));
+    const plainFlat = d('m/ZZZZ-0007', { fp: 'kb', disc: 1, playlists: short });
+    expect(sort([...flat, plainFlat])).toHaveLength(1);
+    expect(sort([plainFlat, ...flat])).toHaveLength(1);
+  });
+
+  it('a second disc in a volume folder counts as a bonus disc', () => {
+    const discs = [
+      d('m/Kiln Road Vol.1/Disc_1', { fp: 'k1', disc: 1 }),
+      d('m/Kiln Road Vol.2/Disc_1', { fp: 'k2', disc: 2 }),
+      d('m/Kiln Road Vol.2/Disc_2', { fp: 'k2b', disc: 1 }),
+    ];
+    expect(sort(discs)).toHaveLength(1);
+  });
+
+  it('a plain single volume clashing with a disc splits', () => {
+    const set = [1, 2, 3].map((n) => d(`m/Kiln Road/Disc ${n}`, { fp: `d${n}`, disc: n }));
+    const single = d('m/Kiln Road Vol.3', { fp: 'v3', disc: 3 });
+    const out = sort([...set, single]);
+    expect(out.map((x) => ids(x.discs))).toEqual([ids(set), [single.e.discId]]);
   });
 
   it('a tag groups discs across folders', () => {
