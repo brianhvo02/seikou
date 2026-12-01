@@ -446,7 +446,7 @@ export class TitleService {
 
   /**
    * The owner's search when filing a disc differently: AniList or TMDB through their paced sources, ahead of background
-   * matching, or the own titles by name. A title the catalogue lists comes back as listed. Other results' posters are
+   * matching, or the own titles by name. An AniList hit comes back as the library title that holds its entry (a split-off part's own, or the joined title), under the hit's `anilist:<n>` id; an own title or a TMDB title the catalogue lists as listed. Other results' posters are
    * registered for `lookupArtUrls`, so the art route can serve them. No TMDB key: no results. A source that is down throws `SourceUnavailable`; aborting
    * `signal` rejects with its reason.
    */
@@ -466,10 +466,13 @@ export class TitleService {
     if (!src) return [];
     const found = await src.search(query, { urgent: true, signal });
     return found.map((en) => {
-      // a library title with the hit's id stands in for it only when it shows that entry: after a spin-off split the
-      // series' id belongs to whichever part aired first, which may be another show
-      const known = listed.get(en.id);
-      if (known && this.titleShowsEntry(known.id, en.id)) return known;
+      // the library title that shows the entry stands in for it, with the hit's own id (clients take the AniList id from
+      // it; a split-off part's `~split` id is the library's, not AniList's)
+      const shown = source === 'anilist' ? this.titleHoldingEntry(en.id) : null;
+      const known = shown === null ? undefined : listed.get(shown);
+      if (known) return { ...known, id: en.id };
+      const same = source === 'anilist' ? undefined : listed.get(en.id);
+      if (same) return same;
       return {
         id: en.id, kind: en.kind, names: { ...en.names, display: null }, poster: en.poster === null ? null : this.registerArt(en.poster),
         year: en.year, seasons: en.seasons.length, discs: 0, addedAt: 0, own: false,
@@ -477,11 +480,18 @@ export class TitleService {
     });
   }
 
-  /** Whether library title `titleId` shows AniList entry `entryId`: a title with no seasons (a film), or one with a season of that member. */
-  private titleShowsEntry(titleId: string, entryId: string): boolean {
-    const detail = this.built.detail(titleId);
-    if (!detail || detail.seasons.length === 0) return true;
-    return detail.seasons.some((s) => s.id.startsWith(`${entryId}#`));
+  /**
+   * The id of the library's display title that holds AniList entry `entryId`: its series' display titles over the entries
+   * held (split by `splitLinksNow`, named over the filed entries as the catalogue names them), then the joined title
+   * (`aliasOf`). Null for an entry no held series holds. Uses only what is held: no network access.
+   */
+  private titleHoldingEntry(entryId: string): string | null {
+    const raw = anilistSeries(this.heldAnilistEntries()).get(entryId);
+    if (!raw) return null;
+    const names = this.filedEntries();
+    for (const m of raw.members) if (!names.has(m.id)) names.set(m.id, m);
+    const part = partHolding(displayTitles(raw, this.split, names), entryId);
+    return this.built.aliasOf(part.id) ?? part.id;
   }
 
   /**

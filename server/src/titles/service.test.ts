@@ -1403,9 +1403,24 @@ describe('TitleService spin-offs', () => {
     s.rebuild();
     expect(s.catalogue().titles.map((t) => [t.id, t.names.english]).sort()).toEqual([['anilist:700', 'Lantern Academy'], ['anilist:700~split', 'Glass Harbor']]);
     const glass = await s.lookup('Glass Harbor', 'anilist');
-    expect(glass.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:700', 'Glass Harbor', 0]]);
+    // the split-off part's own title, under the hit's AniList id (the library's `~split` id is no AniList id)
+    expect(glass.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:700', 'Glass Harbor', 1]]);
     const lantern = await s.lookup('Lantern Academy', 'anilist');
-    expect(lantern.map((t) => [t.id, t.names.english])).toEqual([['anilist:800', 'Lantern Academy']]);
+    expect(lantern.map((t) => [t.id, t.names.english, t.discs])).toEqual([['anilist:800', 'Lantern Academy', 1]]);
+  });
+
+  it('a lookup hit of a title with only title-level extras is that title, not another show\'s', async () => {
+    const owner = new OwnerStore(dir);
+    const src = fake({ 'Glass Harbor': [ENCODED[0]!], 'Lantern Academy': [ENCODED[1]!] }, [...SPIN, ...ENCODED]);
+    const s = service({ evidence: () => [A, B], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(800);
+    // Lantern Academy keeps the id `anilist:700` and holds a season; Glass Harbor (split off) holds only extras
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:700', season: 2, disc: null });
+    owner.setChoice(B.discId, null, { kind: 'extras', titleId: 'anilist:700~split', season: null });
+    s.rebuild();
+    const glass = await s.lookup('Glass Harbor', 'anilist');
+    expect(glass.map((t) => [t.id, t.names.english])).toEqual([['anilist:700', 'Glass Harbor']]);
+    expect(glass[0]!.names.english).not.toBe('Lantern Academy');
   });
 
   it('a lookup hit that is a library title of its own still answers that title', async () => {
@@ -1519,6 +1534,20 @@ describe('TitleService series joins', () => {
       }],
       decided: [],
     });
+  });
+
+  it('a lookup hit of a joined title carries the joined title\'s details under the hit\'s id', async () => {
+    const owner = new OwnerStore(dir);
+    const hit = WILLOW[2]!;
+    const src = fake({ 'Willow Gate Season 2': [hit] }, WILLOW);
+    const s = service({ evidence: () => [D1, D2], anilist: src, owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(820);
+    await s.anilistPlace(822);
+    owner.setChoice(D1.discId, null, { kind: 'title', titleId: 'anilist:820', season: 1, disc: null });
+    owner.setChoice(D2.discId, null, { kind: 'title', titleId: 'anilist:822', season: 1, disc: null });
+    s.rebuild();
+    const found = await s.lookup('Willow Gate Season 2', 'anilist');
+    expect(found.map((t) => [t.id, t.names.english, t.discs, t.seasons])).toEqual([['anilist:822', 'Willow Gate', 2, 2]]);
   });
 
   it('anilist-place keeps raw on a joined title', async () => {
