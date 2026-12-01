@@ -1,4 +1,4 @@
-import type { EditionTag, OwnerChoice, TitleKind } from '@seikou/nas/nas-api';
+import type { OwnerChoice, TitleKind } from '@seikou/nas/nas-api';
 import { AuthConflict, AuthNotFound } from '../auth';
 import type { Auth, Device, Person, PersonRef } from '../auth';
 import type { BdjStore } from '../bdj-store';
@@ -13,6 +13,7 @@ import type { LevelService } from '../levels/level-service';
 import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
+import { parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { TitleLibrary } from './titles';
@@ -453,15 +454,6 @@ function name(v: unknown): string | undefined {
   return t.length >= 1 && t.length <= MAX_NAME ? t : undefined;
 }
 
-/** An edition tag from a request body (a key of 1 to 128 printable ASCII characters, an optional two-letter uppercase region and a label of at most 200 characters), or null. */
-function parseEdition(v: unknown): EditionTag | null {
-  if (!isObject(v) || !hasKeys(v, ['key'], ['region', 'label'])) return null;
-  if (typeof v.key !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(v.key)) return null;
-  if (v.region !== undefined && (typeof v.region !== 'string' || !/^[A-Z]{2}$/.test(v.region))) return null;
-  if (v.label !== undefined && (typeof v.label !== 'string' || v.label.length > 200)) return null;
-  return { key: v.key, ...(v.region !== undefined ? { region: v.region } : {}), ...(v.label !== undefined ? { label: v.label } : {}) };
-}
-
 /** An owner choice from a request body, or null unless it has exactly the fields of one of the four kinds. */
 function parseChoice(v: unknown): OwnerChoice | null {
   if (!isObject(v)) return null;
@@ -469,7 +461,7 @@ function parseChoice(v: unknown): OwnerChoice | null {
     case 'title':
       if (!hasKeys(v, ['kind', 'titleId', 'season', 'disc'], ['edition']) || typeof v.titleId !== 'string' || !TITLE_ID.test(v.titleId) || !isCount(v.season) || !isCount(v.disc)) return null;
       if (v.edition === undefined) return { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc };
-      const edition = parseEdition(v.edition);
+      const edition = parseEditionTag(v.edition);
       return edition === null ? null : { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc, edition };
     case 'extras':
       return hasKeys(v, ['kind', 'titleId', 'season']) && typeof v.titleId === 'string' && TITLE_ID.test(v.titleId) && isCount(v.season)

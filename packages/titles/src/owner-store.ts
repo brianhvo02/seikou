@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
+import type { EditionTag, OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
 import { isCode, lockFile, replaceAtomically } from './atomic-json';
 import type { SeasonLinkAs } from './season-labels';
 import type { SeriesJoinAs } from './series-join';
@@ -69,17 +69,19 @@ const EDITION_KEY = /^[\x21-\x7e]{1,128}$/;
 const EDITION_REGION = /^[A-Z]{2}$/;
 const EDITION_LABEL_MAX = 200;
 
-/** True when `e` is a well-formed edition tag. */
-function validEdition(e: unknown): boolean {
-  if (typeof e !== 'object' || e === null || Array.isArray(e)) return false;
+/**
+ * The edition tag in `e` (a key of 1 to 128 printable ASCII characters, an optional two-letter uppercase region and an
+ * optional label of at most 200 characters, and nothing else), or null when it is not one.
+ * @internal
+ */
+export function parseEditionTag(e: unknown): EditionTag | null {
+  if (typeof e !== 'object' || e === null || Array.isArray(e)) return null;
   const o = e as Record<string, unknown>;
-  if (Object.keys(o).some((k) => k !== 'key' && k !== 'region' && k !== 'label')) return false;
-  return (
-    typeof o.key === 'string' &&
-    EDITION_KEY.test(o.key) &&
-    (o.region === undefined || (typeof o.region === 'string' && EDITION_REGION.test(o.region))) &&
-    (o.label === undefined || (typeof o.label === 'string' && o.label.length <= EDITION_LABEL_MAX))
-  );
+  if (Object.keys(o).some((k) => k !== 'key' && k !== 'region' && k !== 'label')) return null;
+  if (typeof o.key !== 'string' || !EDITION_KEY.test(o.key)) return null;
+  if (o.region !== undefined && (typeof o.region !== 'string' || !EDITION_REGION.test(o.region))) return null;
+  if (o.label !== undefined && (typeof o.label !== 'string' || o.label.length > EDITION_LABEL_MAX)) return null;
+  return { key: o.key, ...(o.region !== undefined ? { region: o.region } : {}), ...(o.label !== undefined ? { label: o.label } : {}) };
 }
 
 /** Drops empty edition sections so an untouched file keeps its bytes. */
@@ -90,15 +92,14 @@ function pruneEditions(d: OwnerData): void {
   if (Object.keys(e).length === 0) delete d.editions;
 }
 
-/** Follows a merge chain from `key` to where it ends; stops at a cycle. */
-function mergeEnd(merged: Record<string, string>, key: string): string {
+/** True when following merges from `start` reaches `target` (or `start` is `target`). */
+function mergeReaches(merged: Record<string, string>, start: string, target: string): boolean {
   const seen = new Set<string>();
-  let k = key;
-  while (merged[k] !== undefined && !seen.has(k)) {
+  for (let k: string | undefined = start; k !== undefined && !seen.has(k); k = merged[k]) {
+    if (k === target) return true;
     seen.add(k);
-    k = merged[k]!;
   }
-  return k;
+  return false;
 }
 
 const JOIN_KEY = /^anilist:[1-9][0-9]*~>anilist:[1-9][0-9]*$/;
@@ -179,6 +180,7 @@ export class OwnerStore {
    * @example ../examples/owner-store.ts#setChoice
    */
   setChoice(discId: string, fingerprint: string | null, choice: OwnerChoice, origin: ChoiceOrigin = 'direct'): void {
+    if (choice.kind === 'title' && choice.edition !== undefined && parseEditionTag(choice.edition) === null) throw new Error('Bad edition tag');
     this.update((d) => {
       d.choices[discId] = { choice, fingerprint, setAt: Date.now(), propagated: false, origin };
       dropKeep(d, discId, fingerprint); // a new choice ends "Keep as filed", for the disc and its copies
@@ -394,7 +396,7 @@ export class OwnerStore {
       const merged = { ...d.editions?.merged };
       if (into === null) delete merged[from];
       else {
-        if (mergeEnd(merged, into) === from) throw new Error(`Merging ${from} into ${into} would make a cycle`);
+        if (mergeReaches(merged, into, from)) throw new Error(`Merging ${from} into ${into} would make a cycle`);
         merged[from] = into;
       }
       d.editions = { ...d.editions, merged };
@@ -475,7 +477,7 @@ export class OwnerStore {
           if (own && disc.fingerprint !== null && own.fingerprint !== disc.fingerprint) own.fingerprint = disc.fingerprint;
         }
         const best = new Map<string, { key: string; setAt: number }>();
-        for (const m of Object.values(moves)) if (m.fingerprint !== null && !(best.get(m.fingerprint)!?.setAt >= m.setAt)) best.set(m.fingerprint, { key: m.key, setAt: m.setAt });
+        for (const m of Object.values(moves)) if (m.fingerprint !== null && (best.get(m.fingerprint) === undefined || best.get(m.fingerprint)!.setAt < m.setAt)) best.set(m.fingerprint, { key: m.key, setAt: m.setAt });
         for (const disc of discs) {
           if (disc.fingerprint === null || moves[disc.id] !== undefined) continue;
           const from = best.get(disc.fingerprint);
@@ -535,7 +537,7 @@ export class OwnerStore {
       const c = entry!.choice as Record<string, unknown> | null;
       const ok =
         isObj(c) &&
-        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc) && (c!.edition === undefined || validEdition(c!.edition))) ||
+        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc) && (c!.edition === undefined || parseEditionTag(c!.edition) !== null)) ||
           (c!.kind === 'music' && (c!.name === null || str(c!.name)) && (c!.artist === undefined || c!.artist === null || str(c!.artist)) && (c!.rejectMatch === undefined || typeof c!.rejectMatch === 'boolean')) ||
           (c!.kind === 'extras' && str(c!.titleId) && num(c!.season)) ||
           c!.kind === 'hidden');

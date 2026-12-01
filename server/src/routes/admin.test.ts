@@ -476,12 +476,14 @@ describe('admin season links', () => {
 
   let service: TitleService;
   let owner: OwnerStore;
+  let discs: DiscEvidence[] = [];
   let at = '';
   let stop: () => void = () => {};
   beforeEach(async () => {
+    discs = [DISC];
     const data = join(tmp, 'data');
     const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
-    vi.spyOn(library, 'evidence').mockImplementation(() => [DISC]);
+    vi.spyOn(library, 'evidence').mockImplementation(() => discs);
     const byId = new Map(ENTRIES.map((en) => [en.id, en]));
     const anilist: MetadataSource = { search: async () => [], entry: async (id) => byId.get(id) ?? null };
     owner = new OwnerStore(data);
@@ -596,12 +598,14 @@ describe('admin series links', () => {
 
   let service: TitleService;
   let owner: OwnerStore;
+  let discs: DiscEvidence[] = [];
   let at = '';
   let stop: () => void = () => {};
   beforeEach(async () => {
+    discs = [DISC];
     const data = join(tmp, 'data');
     const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
-    vi.spyOn(library, 'evidence').mockImplementation(() => [DISC]);
+    vi.spyOn(library, 'evidence').mockImplementation(() => discs);
     const byId = new Map(ENTRIES.map((en) => [en.id, en]));
     const anilist: MetadataSource = { search: async () => [], entry: async (id) => byId.get(id) ?? null };
     owner = new OwnerStore(data);
@@ -682,6 +686,27 @@ describe('admin series links', () => {
     const joined = (await (await call('GET', '/titles/anilist%3A500', t)).json()) as TitleDetail;
     expect(joined.seasons.map((s) => [s.id, s.number, s.seasonNumber])).toEqual([['anilist:600#season', 3, 3]]);
     expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
+  });
+
+  it('a title choice may carry an edition, and a malformed one is refused', async () => {
+    const t = await ownerToken();
+    const put = (edition: unknown) => call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:601', season: 1, disc: 1, edition } });
+    const tag = { key: 'abc123def', region: 'JP', label: 'Paper Kite box' };
+    expect((await put(tag)).status).toBe(204);
+    expect(owner.snapshot().choices.get(DISC.discId)).toMatchObject({ kind: 'title', edition: tag });
+    for (const bad of [{ key: '' }, { key: 'a b' }, { key: 'k', region: 'jp' }, { key: 'k', label: 'x'.repeat(201) }, { key: 'k', other: 1 }, 'k', null]) {
+      expect((await put(bad)).status).toBe(400);
+    }
+  });
+
+  it('applying a choice to the group copies its edition to the other discs', async () => {
+    const t = await ownerToken();
+    const other: DiscEvidence = { ...DISC, discId: DISC.discId.replace('Vol.1', 'Vol.2'), path: DISC.path.replace('Vol.1', 'Vol.2'), segments: DISC.segments.map((x) => x.replace('Vol.1', 'Vol.2')) };
+    discs = [DISC, other];
+    const tag = { key: 'paper-kite-box', region: 'US' };
+    const res = await call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:990320', season: 1, disc: 1, edition: tag }, applyToGroup: true });
+    expect(await res.json()).toEqual({ skipped: [] });
+    expect(owner.snapshot().choices.get(other.discId)).toMatchObject({ kind: 'title', disc: 2, edition: tag });
   });
 
   it('a display id is stored as the raw series, even with no title behind it', async () => {

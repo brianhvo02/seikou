@@ -311,6 +311,86 @@ describe('OwnerStore', () => {
       expect(() => new OwnerStore(dir).setSeriesLink('anilist:1', 'spin-off')).toThrow();
     });
   });
+  describe('editions', () => {
+    const EMPTY = '{"choices":{},"ownTitles":[],"displayNames":{},"gate":null';
+    const tag = { key: 'abc123', region: 'US', label: 'Paper Kite box' };
+    const titleChoice = (edition: unknown) => ({ kind: 'title', titleId: 'anilist:1', season: 1, disc: 2, edition }) as never;
+    const BAD = [{ key: '' }, { key: 'has space' }, { key: 'k'.repeat(129) }, { key: 'k', region: 'us' }, { key: 'k', region: 'USA' }, { key: 'k', label: 'x'.repeat(201) }, { key: 'k', extra: 1 }];
+
+    it('round-trips a choice with an edition', () => {
+      new OwnerStore(dir).setChoice('d1', 'FP', titleChoice(tag));
+      expect(new OwnerStore(dir).snapshot().choices.get('d1')).toEqual(titleChoice(tag));
+    });
+
+    it('rejects a malformed edition through setChoice and on load', () => {
+      for (const edition of BAD) {
+        expect(() => new OwnerStore(dir).setChoice('d1', null, titleChoice(edition))).toThrow(/Bad edition/);
+        const c = JSON.stringify({ d1: { choice: titleChoice(edition), fingerprint: null, setAt: 1, propagated: false, origin: 'direct' } });
+        writeFileSync(join(dir, 'owner.json'), `{"choices":${c},"ownTitles":[],"displayNames":{},"gate":null}`);
+        expect(() => new OwnerStore(dir).snapshot()).toThrow(/owner\.json is corrupt/);
+      }
+    });
+
+    it('loads a file without editions', () => {
+      writeFileSync(join(dir, 'owner.json'), `${EMPTY}}`);
+      const e = new OwnerStore(dir).snapshot().editions;
+      expect([e.moves.size, e.names.size, e.merged.size, e.preferred.size]).toEqual([0, 0, 0, 0]);
+    });
+
+    it('sets and clears each setting, through the file', () => {
+      const s = new OwnerStore(dir);
+      s.setEditionMove('d1', 'key1', 'FP1');
+      s.setEditionName('key1', { label: 'Kiln Road US', region: 'US' });
+      s.setEditionMerge('key2', 'key1');
+      s.setPreferredEdition('anilist:1', 'key1');
+      const e = new OwnerStore(dir).snapshot().editions;
+      expect(e.moves).toEqual(new Map([['d1', 'key1']]));
+      expect(e.names).toEqual(new Map([['key1', { label: 'Kiln Road US', region: 'US' }]]));
+      expect(e.merged).toEqual(new Map([['key2', 'key1']]));
+      expect(e.preferred).toEqual(new Map([['anilist:1', 'key1']]));
+      s.setEditionMove('d1', null, 'FP1');
+      s.setEditionName('key1', null);
+      s.setEditionMerge('key2', null);
+      s.setPreferredEdition('anilist:1', null);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('editions');
+    });
+
+    it('rejects bad keys, regions and labels in the setters', () => {
+      const s = new OwnerStore(dir);
+      expect(() => s.setEditionMove('d1', 'bad key', null)).toThrow();
+      expect(() => s.setEditionName('k', { label: null, region: 'usa' })).toThrow();
+      expect(() => s.setEditionName('k', { label: 'x'.repeat(201), region: null })).toThrow();
+      expect(() => s.setPreferredEdition('t', '')).toThrow();
+    });
+
+    it('a move follows a copy by fingerprint, and clearing it clears the copy', () => {
+      const s = new OwnerStore(dir);
+      s.setEditionMove('d1', 'key1', 'FP1');
+      s.reattach([{ id: 'd1', fingerprint: 'FP1' }, { id: 'd1-copy', fingerprint: 'FP1' }]);
+      expect(s.snapshot().editions.moves).toEqual(new Map([['d1', 'key1'], ['d1-copy', 'key1']]));
+      s.setEditionMove('d1', null, 'FP1');
+      expect(s.snapshot().editions.moves.size).toBe(0);
+    });
+
+    it('refuses a merge cycle', () => {
+      const s = new OwnerStore(dir);
+      s.setEditionMerge('a', 'b');
+      s.setEditionMerge('b', 'c');
+      expect(() => s.setEditionMerge('c', 'a')).toThrow(/cycle/);
+      expect(() => s.setEditionMerge('a', 'a')).toThrow(/cycle/);
+      expect(new OwnerStore(dir).snapshot().editions.merged.size).toBe(2);
+    });
+
+    it('keeps the bytes of a file that never used them', () => {
+      const s = new OwnerStore(dir);
+      s.setGate('everyone');
+      const before = readFileSync(join(dir, 'owner.json'), 'utf8');
+      s.setEditionMove('d1', null, null);
+      s.setEditionMerge('a', null);
+      s.reattach([{ id: 'd1', fingerprint: 'FP1' }]);
+      expect(readFileSync(join(dir, 'owner.json'), 'utf8')).toBe(before);
+    });
+  });
   describe('series joins and keep as filed', () => {
     const EMPTY = '{"choices":{},"ownTitles":[],"displayNames":{},"gate":null';
     const choice = { kind: 'hidden' } as const;
