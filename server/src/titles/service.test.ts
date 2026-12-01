@@ -1444,6 +1444,16 @@ describe('TitleService spin-offs', () => {
     expect((await s.lookup('Lantern Academy', 'anilist')).map((t) => [t.id, t.names.english])).toEqual([['anilist:800', 'Lantern Academy']]);
   });
 
+  it('a lookup hit that is a film filed on its own carries its disc', async () => {
+    const owner = new OwnerStore(dir);
+    const film = entry('anilist:950', { english: 'Ember Tide: The Film' }, { format: 'MOVIE', kind: 'movie', year: 2020 });
+    const s = service({ evidence: () => [A], anilist: fake({ 'Ember Tide': [film] }, [film]), owner, tmdbSeasons: () => MAPPING });
+    await s.anilistPlace(950);
+    owner.setChoice(A.discId, null, { kind: 'title', titleId: 'anilist:950', season: null, disc: null });
+    s.rebuild();
+    expect((await s.lookup('Ember Tide', 'anilist')).map((t) => [t.id, t.kind, t.discs])).toEqual([['anilist:950', 'movie', 1]]);
+  });
+
   it('a lookup hit that is a library title of its own still answers that title', async () => {
     const owner = new OwnerStore(dir);
     const s = service({ evidence: () => [A], anilist: fake({ 'Kiln Road': [SPIN[0]!] }, [...SPIN, ...ENCODED]), owner, tmdbSeasons: () => MAPPING });

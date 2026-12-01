@@ -471,7 +471,8 @@ export class TitleService {
       const shown = source === 'anilist' ? this.titleHoldingEntry(en.id) : null;
       const known = shown === null ? undefined : listed.get(shown);
       if (known) return { ...known, id: en.id };
-      const same = source === 'anilist' ? undefined : listed.get(en.id);
+      // a film or other non-TV entry is a title of its own (no series holds it), and a TMDB hit is the title with its id
+      const same = source === 'anilist' && en.kind === 'series' ? undefined : listed.get(en.id);
       if (same) return same;
       return {
         id: en.id, kind: en.kind, names: { ...en.names, display: null }, poster: en.poster === null ? null : this.registerArt(en.poster),
