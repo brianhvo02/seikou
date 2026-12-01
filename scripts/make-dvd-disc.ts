@@ -145,7 +145,8 @@ try {
   run('dvdauthor', ['-x', w('dvd.xml')], { VIDEO_FORMAT: 'NTSC' });
 
   const dest = fixtureDir(outDir);
-  rmSync(dest, { recursive: true, force: true });
+  // Only VIDEO_TS is replaced; the README beside it is kept.
+  rmSync(join(dest, 'VIDEO_TS'), { recursive: true, force: true });
   mkdirSync(dest, { recursive: true });
   cpSync(join(work, 'out', 'VIDEO_TS'), join(dest, 'VIDEO_TS'), { recursive: true });
   // dvdauthor makes an empty AUDIO_TS beside VIDEO_TS; only VIDEO_TS is kept.
