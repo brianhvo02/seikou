@@ -85,16 +85,17 @@ function clash(a: EditionDisc, b: EditionDisc): 'strong' | 'weak' | null {
 
 /**
  * Whether `discs` can join a group holding `held`: none of them covers an episode a disc of another identity covers,
- * and none shares a number with one unless either of the two looks like a bonus disc (`bonus`, by identity).
+ * and none shares a number with one unless either of the two looks like a bonus disc (`bonus`, by identity) or
+ * `weakOk` excuses every shared number.
  */
-function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[], bonus: ReadonlySet<string>): boolean {
+function fits(held: ReadonlyMap<string, EditionDisc>, discs: readonly EditionDisc[], bonus: ReadonlySet<string>, weakOk = false): boolean {
   for (const x of discs) {
     if (held.has(same(x))) continue;
     for (const [id, y] of held) {
       if (id === same(x)) continue;
       const c = clash(x, y);
       if (c === 'strong') return false;
-      if (c === 'weak' && !bonus.has(id) && !bonus.has(same(x))) return false;
+      if (c === 'weak' && !weakOk && !bonus.has(id) && !bonus.has(same(x))) return false;
     }
   }
   return true;
@@ -106,19 +107,39 @@ const BONUS_MARK = /映像特典|特典|おまけ|\b(?:bonus|extras?|specials?|o
 const EPISODE_LENGTH_S = 15 * 60;
 
 /**
- * The identities of the discs that look like bonus discs: a bonus or extras word in the disc's folder name or a disc
- * title, a disc whose playlists (when read) are all shorter than an episode, or a disc after the first in a volume
- * folder that holds several.
+ * The part of `name`'s stem after the longest stem it begins with in common with one of `others` (cut back to a whole
+ * Latin word): `特典` for `Special Kiln 特典` beside `Special Kiln Vol.1`, nothing for `Special Kiln Vol.3`.
+ */
+function ownPart(name: string, others: readonly string[]): string {
+  const mine = stem(name);
+  let common = 0;
+  for (const other of others) {
+    const theirs = stem(other);
+    let i = 0;
+    while (i < mine.length && i < theirs.length && mine[i] === theirs[i]) i++;
+    while (i > 0 && i < mine.length && /[a-z]/.test(mine[i - 1]!) && /[a-z]/.test(mine[i]!)) i--;
+    common = Math.max(common, i);
+  }
+  return mine.slice(common).trim();
+}
+
+/**
+ * The identities of the discs that look like bonus discs: a bonus or extras word in the part of the disc's folder name
+ * or a disc title it doesn't share with the other discs (so a show named with such a word marks none of its volumes),
+ * a disc whose playlists (when read) are all shorter than an episode, or a disc after the first in a volume folder
+ * that holds several.
  */
 function bonusDiscs(discs: readonly EditionDisc[]): Set<string> {
   const out = new Set<string>();
-  const marked = (name: string): boolean => BONUS_MARK.test(name.normalize('NFKC').replace(/[_.\-]+/g, ' '));
+  const ownName = (x: EditionDisc): string => x.e.segments[x.e.segments.length - 1] ?? '';
+  const marked = (name: string, others: readonly string[]): boolean => BONUS_MARK.test(ownPart(name, others));
   const inVolume = new Map<string, EditionDisc[]>();
   for (const x of discs) {
     const segs = x.e.segments;
-    const own = segs[segs.length - 1] ?? '';
+    const others = discs.filter((y) => same(y) !== same(x));
     const playlists = x.e.playlists;
-    if (marked(own) || x.e.discTitles.some((t) => marked(t.name)) || (playlists.length > 0 && playlists.every((p) => p.durationS < EPISODE_LENGTH_S))) {
+    const titleMarked = x.e.discTitles.some((t) => marked(t.name, others.flatMap((y) => y.e.discTitles.map((u) => u.name))));
+    if (marked(ownName(x), others.map(ownName)) || titleMarked || (playlists.length > 0 && playlists.every((p) => p.durationS < EPISODE_LENGTH_S))) {
       out.add(same(x));
     }
     const parent = segs.length >= 2 ? segs[segs.length - 2]! : null;
@@ -144,8 +165,10 @@ function stem(name: string): string {
 }
 
 /**
- * The runs of discs inside one set folder: discs whose folders below it share a stem stay together, and a run that
- * collides with the runs before it (two releases side by side under one show folder) is split off.
+ * The runs of discs inside one set folder: discs whose folders below it share a stem stay together, and a run of two
+ * or more discs that collides with the runs before it (two releases side by side under one show folder) is split off.
+ * A run of one disc never splits off over a shared number: it joins the first part it fits, else the first part
+ * where it covers no episode twice.
  */
 function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionDisc) => number, bonus: ReadonlySet<string>): EditionDisc[][] {
   const depth = set === '' ? 0 : set.split('/').length;
@@ -158,8 +181,10 @@ function splitSet(set: string, discs: readonly EditionDisc[], seen: (x: EditionD
     .map(([s, xs]) => ({ s, xs, first: Math.min(...xs.map(seen)) }))
     .sort((a, b) => a.first - b.first || (a.s < b.s ? -1 : a.s > b.s ? 1 : 0));
   const parts: { discs: EditionDisc[]; held: Map<string, EditionDisc> }[] = [];
-  for (const run of runs) {
-    const part = parts.find((p) => fits(p.held, run.xs, bonus));
+  const many = runs.filter((r) => r.xs.length > 1);
+  const ones = runs.filter((r) => r.xs.length === 1);
+  for (const run of [...(many.length > 0 ? many : ones.slice(0, 1)), ...(many.length > 0 ? ones : ones.slice(1))]) {
+    const part = parts.find((p) => fits(p.held, run.xs, bonus)) ?? (run.xs.length === 1 ? parts.find((p) => fits(p.held, run.xs, bonus, true)) : undefined);
     if (part) {
       part.discs.push(...run.xs);
       hold(part.held, run.xs);

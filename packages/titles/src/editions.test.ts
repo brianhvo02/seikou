@@ -234,6 +234,29 @@ describe('sortEditions', () => {
     expect(out.map((x) => ids(x.discs))).toEqual([ids(set), [single.e.discId]]);
   });
 
+  it('a marker in the show name marks no volume', () => {
+    const us = [1, 2].map((n) => d(`m/Special Kiln US/Disc ${n}`, { fp: `us${n}`, disc: n }));
+    const jp = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Special Kiln Vol.${n}`, { fp: `jp${n}`, disc: n }));
+    expect(sort([...us, ...jp]).map((x) => ids(x.discs))).toEqual([ids(us), ids(jp)]);
+    expect(sort([...jp, ...us]).map((x) => ids(x.discs))).toEqual([ids(jp), ids(us)]);
+  });
+
+  it('a marker beyond the show name still marks a bonus disc', () => {
+    const jp = [1, 2, 3].map((n) => d(`m/Special Kiln Vol.${n}`, { fp: `jp${n}`, disc: n }));
+    const bonus = d('m/Special Kiln 特典', { fp: 'jpb', disc: 1 });
+    expect(sort([...jp, bonus])).toHaveLength(1);
+    expect(sort([bonus, ...jp])).toHaveLength(1);
+  });
+
+  it('a single disc of another name in a set folder stays', () => {
+    const vols = [1, 2, 3, 4, 5, 6].map((n) => d(`m/Kiln Road Vol.1-6/Kiln Road Vol.${n}`, { fp: `k${n}`, disc: n }));
+    const sp = d('m/Kiln Road Vol.1-6/KILN_SP', { fp: 'ksp', disc: 1, playlists: [{ id: '00009', durationS: 40 * 60, chapters: 4, clips: ['00009'] }] });
+    const out = sort([...vols, sp]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.discs).toHaveLength(7);
+    expect(sort([sp, ...vols])).toHaveLength(1);
+  });
+
   it('a tag groups discs across folders', () => {
     const tag = { key: 'a1b2c3', region: 'JP', label: 'Paper Kite JP BD' };
     const discs = [d('m/Paper Kite/Disc 1', { fp: 'a', disc: 1, tag }), d('n/Elsewhere/Disc 2', { fp: 'b', disc: 2, tag: { key: 'a1b2c3' } })];
