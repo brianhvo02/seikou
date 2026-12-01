@@ -6,6 +6,7 @@ import { CODING_DVD_SUBPICTURE, dvdPlaylists } from '@seikou/dvd/model';
 import { openDvd } from '@seikou/dvd/open-dvd';
 import { parsePci } from '@seikou/dvd/ps/nav';
 import { PsReader } from '@seikou/dvd/ps/ps-reader';
+import { ycrcbToRgba } from '@seikou/pg/palette';
 import { PSR, RegisterFile } from '../hdmv/registers';
 import { DvdSpuControl } from './dvd-spu-control';
 import { PgStreamControl } from './subtitles';
@@ -151,6 +152,52 @@ describe('DvdSpuControl', () => {
     // a transparent pixel of the display inside the rectangle (outside its box) takes the highlight too
     spu.highlight(null);
     expect([...spu.plane.rgba({ x: 360, y: 400, w: 1, h: 1 })]).toEqual([...before]);
+  });
+});
+
+describe('DvdSpuControl highlight on run boundaries', () => {
+  // a 20×2 unit at (0, 0): each line 10 pixels of index 1 then 10 of index 2, all four indices opaque, colours 0-3
+  const image = [0x29, 0x2a, 0x29, 0x2a];
+  const cmdPos = 4 + image.length;
+  const seq = [0, 0, cmdPos >> 8, cmdPos & 0xff, 0x01, 0x03, 0x32, 0x10, 0x04, 0xff, 0xff,
+    0x05, 0x00, 0x00, 0x13, 0x00, 0x00, 0x01, 0x06, 0x00, 0x04, 0x00, 0x06, 0xff];
+  const size = cmdPos + seq.length;
+  const unit = new Uint8Array([size >> 8, size & 0xff, cmdPos >> 8, cmdPos & 0xff, ...image, ...seq]);
+  // greys a step apart, so every CLUT entry has its own colour
+  const greys = Array.from({ length: 16 }, (_, i) => ({ y: 16 + i * 12, cr: 128, cb: 128 }));
+  const grey = (i: number): number => ycrcbToRgba({ ...greys[i]!, t: 255 }, 'bt601');
+
+  function shown(): DvdSpuControl {
+    const spu = new DvdSpuControl({ displayFlag: () => true, clutAt: () => greys }, { width: 720, height: 480 });
+    spu.setStream(0x20);
+    spu.push({ data: unit, ptsUs: 0 });
+    spu.tick(10_000);
+    return spu;
+  }
+  const row = (spu: DvdSpuControl, y: number): number[] => [...new Uint32Array(spu.plane.rgba({ x: 0, y, w: 20, h: 1 }).buffer)];
+
+  it('draws the unit as decoded', () => {
+    const spu = shown();
+    for (const y of [0, 1]) expect(row(spu, y)).toEqual([...Array(10).fill(grey(1)), ...Array(10).fill(grey(2))]);
+  });
+
+  it('recolours a rectangle whose left edge is a run boundary, on every line', () => {
+    const spu = shown();
+    spu.highlight({ x: 10, y: 0, w: 10, h: 2 }, [5, 6, 7, 8], [15, 15, 15, 15]);
+    for (const y of [0, 1]) expect(row(spu, y)).toEqual([...Array(10).fill(grey(1)), ...Array(10).fill(grey(7))]);
+  });
+
+  it('recolours a rectangle whose right edge is a run boundary, on every line', () => {
+    const spu = shown();
+    spu.highlight({ x: 0, y: 0, w: 10, h: 2 }, [5, 6, 7, 8], [15, 15, 15, 15]);
+    for (const y of [0, 1]) expect(row(spu, y)).toEqual([...Array(10).fill(grey(6)), ...Array(10).fill(grey(2))]);
+  });
+
+  it('recolours a rectangle across the boundary, on the second line only', () => {
+    const spu = shown();
+    spu.highlight({ x: 5, y: 1, w: 10, h: 1 }, [5, 6, 7, 8], [15, 15, 15, 15]);
+    expect(row(spu, 0)).toEqual([...Array(10).fill(grey(1)), ...Array(10).fill(grey(2))]);
+    expect(row(spu, 1)).toEqual([...Array(5).fill(grey(1)), ...Array(5).fill(grey(6)), ...Array(5).fill(grey(7)), ...Array(5).fill(grey(2))]);
   });
 });
 

@@ -3,7 +3,7 @@
 // Original code.
 import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
 import { decodeSpu, type SpuDisplay } from '@seikou/dvd/spu/spu-decoder';
-import { OverlayPlane, type Rect } from '@seikou/pg';
+import { OverlayPlane, type Rect, type RleElem } from '@seikou/pg';
 import { cropRle } from '@seikou/pg/rle';
 
 /** What `DvdSpuControl` needs from its host. */
@@ -199,7 +199,26 @@ export class DvdSpuControl {
       const e = s.clut[hl.colors[i] ?? d.colors[i]!];
       return { y: e?.y ?? 16, cr: e?.cr ?? 128, cb: e?.cb ?? 128, t: (hl.contrast[i] ?? d.contrast[i]!) * 17 };
     });
-    const img = cropRle(d.img, d.width, x0 - d.x, y0 - d.y, x1 - x0, y1 - y0);
+    const img = rowEndsOnly(cropRle(d.img, d.width, x0 - d.x, y0 - d.y, x1 - x0, y1 - y0), x1 - x0);
     plane.apply({ cmd: 'draw', pts: -1, x: x0, y: y0, w: x1 - x0, h: y1 - y0, palette, img });
   }
+}
+
+/**
+ * A cropped image with zero-length runs only at the ends of its `width`-pixel rows: `cropRle` also emits one where a
+ * run ends exactly on the crop's left edge, which a reader taking every zero-length run as a row end would misplace.
+ */
+function rowEndsOnly(img: readonly RleElem[], width: number): RleElem[] {
+  const out: RleElem[] = [];
+  let col = 0;
+  for (const e of img) {
+    if (e.len > 0) {
+      out.push(e);
+      col += e.len;
+    } else if (col >= width) {
+      out.push(e);
+      col = 0;
+    }
+  }
+  return out;
 }
