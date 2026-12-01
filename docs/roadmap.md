@@ -2,7 +2,7 @@
 
 What comes next for Seikou, in rough order. It is drawn from [known-issues.md](known-issues.md) (the source of truth for each limitation, with the reasoning behind it), the specs and plans in `docs/superpowers/`, and the status notes from each milestone. Sizes are rough: **S** is a day or less, **M** a few days, **L** a milestone of its own. Items marked *needs a disc*, *needs a device* or *owner's call* can't start until that is to hand.
 
-Everything listed in [CLAUDE.md](../CLAUDE.md) under "What this is" is done: milestones 1 to 5e, cross-browser and mobile, the NAS server and title library, people and WebRTC, quality levels, the music shelf, fansubs, resume and the subtitle store, self-hosting and the docs, the packages and the developer site, the encoder and the Encodes library, HDR video through the video element with HDR labels and subtitles and menus over it at graphics white, disc preferences, deinterlacing, MPEG-2 and VC-1 decoding, and lossless and multichannel audio (TrueHD and DTS-HD decoded whole, 5.1 and 7.1 output; waiting for the owner's check by ear on a surround system).
+Everything listed in [CLAUDE.md](../CLAUDE.md) under "What this is" is done: milestones 1 to 5e, cross-browser and mobile, the NAS server and title library, people and WebRTC, quality levels, the music shelf, fansubs, resume and the subtitle store, self-hosting and the docs, the packages and the developer site, the encoder and the Encodes library, HDR video through the video element with HDR labels and subtitles and menus over it at graphics white, disc preferences, deinterlacing, MPEG-2 and VC-1 decoding, and lossless and multichannel audio (TrueHD and DTS-HD decoded whole, 5.1 and 7.1 output; waiting for the owner's check by ear on a surround system), and DVD-Video (folders and images, locally and from the NAS, with menus, subpictures and resume; waiting for a check on the owner's real DVDs).
 
 ## Now: housekeeping
 
@@ -22,6 +22,7 @@ Short tasks that unblock or protect what is already deployed.
 | **Device coverage:** iPad over the NAS, real Android Chrome (HEVC, USB OTG), the iPhone row of the probe table, Blob slicing over 4 GiB on iOS, long press on real hardware, and the alphabet bar on a later iOS build. | M | needs a device |
 | **A friend abroad over WebRTC.** The route has only been measured through a VPN. Record a real friend's throughput and start-up time. | S | needs a person |
 | **One numbering kind per set, not per season:** within an entry and season, the matcher's rule that every disc uses one numbering kind (`kinds` in `packages/titles/src/match.ts`) should apply per set (`setOf`), not across sets, so a `Disc N` set beside a `Vol.N` set files instead of going to Unsorted. | S | |
+| **DVDs on real discs:** play the owner's DVD series and a few bonus DVDs from the NAS, menus included, and check the VM's type 5 and 6 compares and the menu fallback on them (known issues). | S–M | needs the owner's discs |
 | **The BD-J library's open cases:** 8 discs that fail in native libbluray too (a check by hand on the device) and 5 unconfirmed discs (3 that likely need their 3.5 GB menu clip copied, 1 too large to copy, 1 with a long opening video before the menu). | M | |
 
 ## Later: bigger pieces
@@ -39,11 +40,14 @@ Short tasks that unblock or protect what is already deployed.
 | **Picture in Picture, next steps** (first slice built 2026-11-24, spec `2026-11-24-iphone-fullscreen-pip-design.md`): PG subtitles and ASS signs in Picture in Picture (text files already show as plain text); a canvas capture for MPEG-2, VC-1 and encodes; whether Auto should take the element path on phones so the first tap always enters; the 10 s media offset shown on the system player's clock. | M | owner's call |
 | **A slimmer server image.** It is about 730 MB unpacked, most of it libraries Debian's `ffmpeg` pulls in that the levels never use. A build of our own with only the QSV and x264 parts would cut it. | M | |
 | **JVM gaps,** each taken up when a disc needs it: JPEG decoding in Java, JSSE, annotation reflection, weak and soft references, finalizers, `SecureRandom` entropy, the verifier and access checks. Also libbluray deviations: one JVM per BD-J entry, and the HDMV navigator dropped rather than suspended. | S–M each | needs a disc |
+| **DVD in the encoder:** read a DVD title's cells (the engine's DVD pipeline already reads them) so `seikou-encode` cuts DVD series into episodes for the Encodes library. | M–L | |
+| **Fansubs and Anime Tosho search for DVD titles:** the fansub routes and service take Blu-ray playlist ids only; give them DVD titles (`T<nn>`) and the IFOs' audio. | M | |
+| **DVD angles, button groups and highlight times:** play a multi-angle title's other angles, pick the button group for the picture's display mode, and follow a button's highlight start and end. None is in the owner's library yet. | M | needs a disc |
 | **Faithful HDMV resume:** the VM's program counter and the IG page. Resume is an approximation today. | L | |
 
 ## Not planned
 
-- **AACS and BD+ decryption.** Seikou plays decrypted folders only; this would need legal review first.
-- **3D (MVC), multi-angle and picture-in-picture secondary video.** These were non-goals for every milestone so far. HDR tone mapping on SDR screens is in the same group, beyond the `h264-1080-sdr` level.
+- **AACS, BD+ and CSS decryption.** Seikou plays decrypted folders only; this would need legal review first.
+- **3D (MVC), Blu-ray multi-angle and picture-in-picture secondary video.** These were non-goals for every milestone so far. HDR tone mapping on SDR screens is in the same group, beyond the `h264-1080-sdr` level.
 - **Background audio on iOS.**
 - **FreeType's auto-hinter for ASS.** About 1 px across a short title, in fonts without TrueType hinting only, for a port of FreeType's `autofit` run on outlines the browser never hands over (known issues).

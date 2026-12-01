@@ -1,6 +1,6 @@
 # Getting started
 
-Seikou opens a decrypted Blu-ray folder in your browser. Nothing is uploaded: the disc is read on your device.
+Seikou opens a decrypted Blu-ray or DVD (a folder or an `.iso` image) in your browser. Nothing is uploaded: the disc is read on your device.
 
 The player's address is now `bluray.pages.dev`; it used to be `bluray-web.pages.dev`, which is gone. What a browser keeps (NAS pairings, recent discs, the places of local discs, imported shaders, disc saves from a local folder) stayed with the old address, so pair again at the new one. Places and disc saves kept on a NAS belong to your person there and come back once this device is paired as you again; ask the NAS owner for a code for your person if you can't make one yourself.
 
@@ -53,7 +53,7 @@ The player installs as an app (a "progressive web app"):
 
 After the first visit the player works with no network: the app is cached, and a disc folder is read from your own drive. When a new version is downloaded, a bar says "A new version is ready." with a **Reload** button. It waits until nothing is playing.
 
-A few things need a network: a NAS, the first use of a built-in video shader, and the first disc with MPEG-2 or VC-1 video, whose decoder is downloaded when it first plays (see [Playing discs](playing-discs.md)). After that, each is kept for offline use.
+A few things need a network: a NAS, the first use of a built-in video shader, and the first disc with MPEG-2 or VC-1 video (DVDs included), whose decoder is downloaded when it first plays (see [Playing discs](playing-discs.md)). After that, each is kept for offline use.
 
 ## Next
 

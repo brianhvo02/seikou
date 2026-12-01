@@ -965,6 +965,64 @@ Fill in from `probe.html` on each device.
 - **Series joins: the next season is fetched only when something already reaches it.** The server walks up to three PREQUEL hops back from every held series root (a filed disc's, a match's, an encode's) to find the film or special between seasons, and, for a series the owner filed a plain season of (a number none of its members has), up to three SEQUEL hops forward from its last season to the next TV entry, fetching nothing past the hops when they reach more than one. A later season that no disc, match, encode or plain-season choice reaches is never fetched, so a join to it isn't found or listed; and the season fetched for a plain season isn't followed further, so its own sequels wait until something else holds them. *Revisit if* a real show is missed this way.
 - **Series joins: after "Separate shows", the owner's fansub edits made while joined stay with the earlier show.** Fansub state (marks, edited season lines, deleted tracks) is kept per title id, and while two shows are joined the joined title has the earlier show's id. Once the owner sets **Separate shows**, what was saved there for the later show's seasons doesn't show on the later show's screen, and Undelete there misses tracks deleted while joined. Viewers keep their subtitles, since attachments name raw seasons and episodes. *Revisit if* owners separate joined shows after editing their fansubs.
 
+## DVD-Video
+
+- **No CSS: only decrypted rips play.** The player reads `VIDEO_TS` folders and DVD images as they are and never
+  removes Content Scramble System protection, as it never removes AACS from a Blu-ray. An encrypted disc's VOBs read
+  as garbage. *Revisit if* never; it would need legal review first, as AACS would.
+- **DVDs play at Original only on the NAS.** MPEG-2 at DVD sizes decodes in every supported browser through the WASM
+  decoder, so the NAS offers no re-encoded levels for a DVD (`levels` lists `original` alone, available with
+  `mpeg2=1`, else `unplayable`), and a device whose decoder is too slow has no lower level to fall back to.
+  *Revisit if* a device that matters can't keep up with a DVD.
+- **The encoder doesn't take DVDs.** `seikou-encode` reads Blu-ray playlists only; a DVD can't be cut into episodes
+  or sent to the Encodes library. *Revisit if* the owner wants the DVD series encoded (the roadmap's next DVD item).
+- **Only the first angle plays.** A multi-angle title plays its first angle's cells; the angle UO and SPRM 3 don't
+  switch anything. The owner's library has no multi-angle DVD. *Revisit if* one turns up.
+- **MP2 (MPEG audio) tracks don't play.** They are listed in the Audio menu, greyed out with their codec named; the
+  audio WASM has no MPEG audio decoder, and the owner's library has none. *Revisit if* a disc needs one: add FFmpeg's
+  `mp2` decoder to `audio.wasm`.
+- **Parental checks, button groups after the first, and button highlight times aren't handled.** The VM keeps
+  the parental level (SPRM 13) off, its default, and grants every temporary level a disc asks for, so no title is
+  blocked; a PCI's buttons are taken from its first button group only (a disc with groups for widescreen, letterbox
+  and pan-scan shows the first one's buttons whatever the picture); a button's highlight start and end times are
+  ignored, so a highlight shows for the whole VOBU. *Revisit if* a disc's menu looks wrong for one of these.
+- **The VM's compare forms in command types 5 and 6 are checked against the public command table only.** Their
+  compare reads CR1 against CR2 as the table's columns and steps say (not the set register, as the mnemonic text
+  could be read); there is no oracle for them, unlike the other command groups, which were checked against
+  dvdauthor-compiled commands. A disc that uses them could branch wrongly. *Revisit if* a real disc misbehaves in its
+  menus: check those commands on it.
+- **The menu fallback watches only the start.** A DVD falls back to its title list when its program fails, when
+  nothing has played (the clock never moved and no still was held) within 10 s of visible wall time from the start,
+  or when it goes through 64 program chains in a row without playing anything. Once anything plays, the deadline is
+  met for good: a disc that plays trailers or a title first counts as working, and a menu that stops working later
+  (a still that never ends with no buttons) is not caught. Time while the page is hidden doesn't count, so a slow NAS
+  read with the page in the background doesn't trip it. *Revisit if* a disc gets stuck after it has started playing.
+- **A PGC's end is noticed when the next PGC starts.** In a title playlist that holds several PGCs, post commands run
+  when presentation moves into the next PGC's cell, and a cell command when the next cell starts, not before. This is
+  right for the fixture and typical discs, not cell-exact. *Revisit if* a disc's cell or post commands act late in a
+  visible way.
+- **After a seek forward, a subpicture never read waits for the next one.** Decoded subpictures are kept by playlist
+  time (up to 64) and shown again after a seek, but one that started before the VOBU a seek lands in and was never
+  read stays off until the next unit, as Blu-ray PG behaves. Reading from the cell start instead could mean minutes
+  of data. *Revisit if* viewers miss lines after seeking.
+- **The DVD title search holds at most 99 titles.** The format's title table has 99 entries, so a disc lists at most
+  99 titles; a survey count of "181 titles" on one disc counted programs, not titles. *Revisit if* a disc shows
+  fewer titles than it should.
+- **Fansubs and Anime Tosho search don't work for DVD titles yet.** The fansub routes and service take Blu-ray
+  playlist ids (five digits) and read BDMV playlists, so a DVD has no playlists for them. *Revisit if* the owner wants
+  fansubs on the DVD series (on the roadmap).
+- **The DVD label shows only in the folder browser and the pre-flight.** The title screens' disc rows carry no format,
+  so a DVD there looks like any disc. *Revisit if* owners need to tell them apart on title screens: add the format to
+  `DiscRef`.
+- **An older NAS refuses DVD places.** A place saved with mode `dvd` answers 400 from a NAS from before DVD support,
+  and the app drops it. This only happens with a new app on an old NAS, which serves no DVDs anyway (a local DVD's
+  place stays on the device). *Revisit if* never; updating the NAS fixes it.
+- **A bonus DVD files as an extra only beside a Blu-ray set of one title.** A DVD the matcher can't file by itself is
+  filed as a title's extras only when its folder, at least two levels below a root, directly holds Blu-ray disc
+  folders that are all filed under that one title; any other bonus DVD goes to Unsorted for the owner to file. The
+  rule is narrow on purpose, so a category folder or a shelf of different films never pulls a DVD under the wrong
+  title. *Revisit if* the owner's Unsorted fills with bonus DVDs that sit one level deeper than their box.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built
