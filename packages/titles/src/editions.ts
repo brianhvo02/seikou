@@ -124,14 +124,13 @@ function ownPart(name: string, others: readonly string[]): string {
 }
 
 /**
- * The identities of the discs that look like bonus discs: a bonus or extras word in the part of the disc's folder name
- * or a disc title it doesn't share with the other discs (so a show named with such a word marks none of its volumes),
- * a disc whose playlists (when read) are all shorter than an episode, or a disc after the first in a volume folder
- * that holds several.
+ * The identities of the discs that look like bonus discs: a bonus or extras word in the part of one of the disc's
+ * folder names (`Paper Kite 特典/BD`'s `特典`), or of a disc title, that it doesn't share with the other discs' names at
+ * the same depth (so a show named with such a word marks none of its volumes), a disc whose playlists (when read) are
+ * all shorter than an episode, or a disc after the first in a volume folder that holds several.
  */
 function bonusDiscs(discs: readonly EditionDisc[]): Set<string> {
   const out = new Set<string>();
-  const ownName = (x: EditionDisc): string => x.e.segments[x.e.segments.length - 1] ?? '';
   const marked = (name: string, others: readonly string[]): boolean => BONUS_MARK.test(ownPart(name, others));
   const inVolume = new Map<string, EditionDisc[]>();
   for (const x of discs) {
@@ -139,7 +138,8 @@ function bonusDiscs(discs: readonly EditionDisc[]): Set<string> {
     const others = discs.filter((y) => same(y) !== same(x));
     const playlists = x.e.playlists;
     const titleMarked = x.e.discTitles.some((t) => marked(t.name, others.flatMap((y) => y.e.discTitles.map((u) => u.name))));
-    if (marked(ownName(x), others.map(ownName)) || titleMarked || (playlists.length > 0 && playlists.every((p) => p.durationS < EPISODE_LENGTH_S))) {
+    const folderMarked = segs.some((seg, i) => marked(seg, others.map((y) => y.e.segments[i] ?? '')));
+    if (folderMarked || titleMarked || (playlists.length > 0 && playlists.every((p) => p.durationS < EPISODE_LENGTH_S))) {
       out.add(same(x));
     }
     const parent = segs.length >= 2 ? segs[segs.length - 2]! : null;
@@ -153,6 +153,15 @@ function bonusDiscs(discs: readonly EditionDisc[]): Set<string> {
     for (const x of xs) if (x.e.segments[x.e.segments.length - 1] !== names[0]) out.add(same(x));
   }
   return out;
+}
+
+/**
+ * The disc ids of the discs among `discs` that look like bonus discs, by the edition sort's own test.
+ * @internal
+ */
+export function bonusDiscIds(discs: readonly EditionDisc[]): Set<string> {
+  const bonus = bonusDiscs(discs);
+  return new Set(discs.filter((x) => bonus.has(same(x))).map((x) => x.e.discId));
 }
 
 const hold = (held: Map<string, EditionDisc>, discs: readonly EditionDisc[]): void => {
@@ -212,8 +221,11 @@ const setKey = (discs: readonly EditionDisc[]): string => {
 
 const nameOf = (code: string): string => LANGUAGE_NAMES[code] ?? code;
 
-/** The label built from an edition's details: region, disc count, audio languages and other subtitle languages. */
-function builtLabel(region: string | null, count: number, languages: { audio: readonly string[]; subtitles: readonly string[] }): string {
+/**
+ * The label built from an edition's details: region, disc count, audio languages and other subtitle languages.
+ * @internal
+ */
+export function builtLabel(region: string | null, count: number, languages: { audio: readonly string[]; subtitles: readonly string[] }): string {
   const parts: string[] = [];
   if (region !== null) parts.push(REGION_NAMES[region] ?? region);
   parts.push(count === 1 ? '1 disc' : `${count} discs`);

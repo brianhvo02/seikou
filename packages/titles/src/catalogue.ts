@@ -13,7 +13,7 @@ import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, guessEpisodes } from './episodes';
 import type { DiscEvidence } from './disc-evidence';
 import { setOf } from './edition-facts';
-import { sortEditions } from './editions';
+import { bonusDiscIds, builtLabel, sortEditions } from './editions';
 import type { Edition, EditionDisc } from './editions';
 import { groupKey, musicRelease } from './match';
 import type { DiscMatch } from './match';
@@ -687,11 +687,12 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     }
     for (const { title: b, season: s, discs } of groups.values()) {
       const info = s !== null ? s.info : b.row !== null && b.row.format !== 'MOVIE' ? { episodes: b.row.episodes, runtimeMin: b.row.runtimeMin } : null;
-      const known = knownEpisodes(discs.filter((f) => !f.extras), info, s?.discDbSeason ?? null);
-      let sorted: EditionDisc[] = discs.map((f) => ({
-        e: f.e, disc: f.disc, tag: f.choice?.edition ?? null, episodes: f.extras ? [] : known.get(f.e.discId) ?? null,
-      }));
-      if (isFilm(b)) sorted = filmSets(sorted, input.firstSeen);
+      const plain: EditionDisc[] = discs.map((f) => ({ e: f.e, disc: f.disc, tag: f.choice?.edition ?? null, episodes: f.extras ? [] : null }));
+      // a disc the sort takes for a bonus disc keeps unknown episodes, so its own excuse for a shared number stands
+      const bonus = bonusDiscIds(plain);
+      const known = knownEpisodes(discs.filter((f) => !f.extras && !bonus.has(f.e.discId)), info, s?.discDbSeason ?? null);
+      let sorted: EditionDisc[] = plain.map((x) => (x.episodes === null ? { ...x, episodes: known.get(x.e.discId) ?? null } : x));
+      if (isFilm(b)) sorted = filmSets(sorted, input.firstSeen, bonus);
       for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId))) {
         for (const x of ed.discs) editionOfDisc.set(x.e.discId, ed.key);
         const seen = editionByKey.get(ed.key);
@@ -702,9 +703,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   /**
    * The episode numbers each disc holds where that is known before editions are: its TheDiscDB hit's, when every one
-   * is in the season, else from the playlists, for a set (the discs of one release folder, or of one edition tag) whose
-   * discs are numbered 1 to n and whose every disc's episode count is known, numbered on through the set from 1 and
-   * at most the season's count. A disc the guess can't reach is left out (unknown).
+   * is in the season, else from the playlists, for a set (the discs of one release folder, or of one edition tag) of
+   * two or more discs numbered 1 to n whose every disc's episode count is known, numbered on through the set from 1
+   * and at most the season's count. A disc on its own is never guessed (a lone volume or bonus disc can't say where it
+   * starts). A disc the guess can't reach is left out (unknown).
    */
   function knownEpisodes(discs: readonly Filed[], info: SeasonBuild['info'], discDbSeason: number | null): Map<string, readonly number[]> {
     const out = new Map<string, readonly number[]>();
@@ -735,7 +737,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         } else byDisc.set(same, { disc: f.disc, playlists: f.e.playlists, ids: [f.e.discId] });
       }
       const ordered = [...byDisc.values()].sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity));
-      if (mixed || ordered.some((d, i) => d.disc !== i + 1)) continue;
+      if (mixed || ordered.length < 2 || ordered.some((d, i) => d.disc !== i + 1)) continue;
       const counts = ordered.map((d) => discEpisodeCount(d.playlists, runtime));
       if (counts.some((n) => n === null)) continue;
       const total = counts.reduce<number>((a, n) => a + n!, 0);
@@ -935,8 +937,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const editions = eds.map((ed): EditionSummary => {
       const discCount = slots(of(s.discs, ed.key)).length;
       slotCount += discCount + slots(of(s.extras, ed.key)).length;
+      // a built label counts the discs of this season, as discCount does; a name the owner or a tag gave stays
+      const built = ed.label === builtLabel(ed.region, new Set(ed.discs.map((x) => x.e.fingerprint ?? `id:${x.e.discId}`)).size, ed.languages);
       return {
-        key: ed.key, label: ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
+        key: ed.key, label: built ? builtLabel(ed.region, discCount, ed.languages) : ed.label, region: ed.region, publisher: ed.publisher, catalogueNumbers: ed.catalogueNumbers, languages: ed.languages,
         discCount, preferred: ed.key === preferred, shown: ed.key === shown,
       };
     });
@@ -1160,11 +1164,13 @@ function isFilm(b: TitleBuild): boolean {
 
 /**
  * A film's discs with an edition tag for each release: every set (release folder) is its own edition, since a second
- * release of a film is one whatever its numbers, unless it holds a disc an earlier set holds (a copy), or its discs and
- * those of an earlier set are all numbered with no number shared (the rest of one release in another folder). A disc
- * the owner tagged keeps its tag. A set's key is the one the sort would give it: `set:` and its lowest-numbered disc.
+ * release of a film is one whatever its numbers, unless it holds a disc an earlier set holds (a copy), its discs and
+ * those of an earlier set are all numbered with no number shared (the rest of one release in another folder), it
+ * shares its parent folder with an earlier set (`Feature` and `Special Features` under one film folder), or every disc
+ * of it looks like a bonus disc (`bonus`, by disc id), which joins the first release. A disc the owner tagged keeps
+ * its tag. A set's key is the one the sort would give it: `set:` and its lowest-numbered disc.
  */
-function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => number): EditionDisc[] {
+function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => number, bonus: ReadonlySet<string>): EditionDisc[] {
   const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
   const sets = new Map<string, EditionDisc[]>();
   for (const x of discs) if (x.tag === null) sets.set(setOf(x.e), [...(sets.get(setOf(x.e)) ?? []), x]);
@@ -1172,11 +1178,19 @@ function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => 
     (setOf(a[0]!.e) < setOf(b[0]!.e) ? -1 : 1));
   const releases: EditionDisc[][] = [];
   const numbered = (xs: readonly EditionDisc[]): boolean => xs.every((x) => x.disc !== null);
+  /** The folder holding a disc's set, or '' at the top of a root, where no two sets count as sharing it. */
+  const parentOf = (x: EditionDisc): string => {
+    const set = setOf(x.e);
+    return set.includes('/') ? set.slice(0, set.lastIndexOf('/')) : '';
+  };
   for (const set of ordered) {
     const ids = new Set(set.map(same));
     const numbers = new Set(set.map((x) => x.disc));
+    const parent = parentOf(set[0]!);
     const into = releases.find((r) => r.some((x) => ids.has(same(x)))) ??
-      releases.find((r) => numbered(r) && numbered(set) && r.every((x) => !numbers.has(x.disc)));
+      releases.find((r) => numbered(r) && numbered(set) && r.every((x) => !numbers.has(x.disc))) ??
+      (parent !== '' ? releases.find((r) => r.some((x) => parentOf(x) === parent)) : undefined) ??
+      (set.every((x) => bonus.has(x.e.discId)) ? releases[0] : undefined);
     if (into) into.push(...set);
     else releases.push([...set]);
   }

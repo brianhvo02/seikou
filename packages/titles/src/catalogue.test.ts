@@ -1300,6 +1300,27 @@ describe('editions', () => {
   const shownOf = (s: { editions: readonly { key: string; preferred: boolean; shown: boolean; discCount: number }[] }) =>
     s.editions.map((e) => [e.key, e.discCount, e.preferred, e.shown]);
 
+  /** Paper Kite Vol.1-3 in folders of their own, and its 特典 disc in its own folder, filed by the matcher as disc 1. */
+  const flatVolumes = (): Parameters<typeof build>[0] => {
+    const vols = [1, 2, 3].map((n) => ev(`media3/Paper Kite Vol.${n}/BD`, { fingerprint: `FV${n}`, playlists: eps(2, 2 * n - 1) }));
+    const bonus = ev('media3/Paper Kite 特典/BD', { fingerprint: 'FVB', playlists: [pl('00001', 24, ['00001'])] });
+    return {
+      entries: [{ ...KITE, episodes: 6 }], evidence: [...vols, bonus],
+      matches: [...vols.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), filed(bonus.path, 'anilist:990', 1, 1)],
+      firstSeen: Object.fromEntries([...vols.map((d, i) => [d.discId, i]), [bonus.discId, 9]]),
+    };
+  };
+  /** Lantern Night: an unnumbered feature disc and a Special Features disc beside it, both matched as discs. */
+  const filmWithSpecials = (): Parameters<typeof build>[0] => {
+    const feature = ev('media4/Lantern Night/Feature', { fingerprint: 'FLF', playlists: [pl('00001', 110, ['00001'])] });
+    const specials = ev('media4/Lantern Night/Special Features', { fingerprint: 'FLS', playlists: [pl('00001', 12, ['00001']), pl('00002', 9, ['00002'])] });
+    return {
+      entries: [entry('tmdb-movie:77', { english: 'Lantern Night' })], evidence: [feature, specials],
+      matches: [filed(feature.path, 'tmdb-movie:77', null, null), filed(specials.path, 'tmdb-movie:77', null, null)],
+      firstSeen: { [feature.discId]: 1, [specials.discId]: 2 },
+    };
+  };
+
   /** The whole catalogue a client can read: every title, detail, Unsorted, Hidden, provisional series and re-readings. */
   const whole = (cat: Catalogue) => ({
     titles: cat.titles, details: cat.titles.map((t) => cat.detail(t.id)), unsorted: cat.unsorted, hidden: cat.hidden,
@@ -1351,11 +1372,15 @@ describe('editions', () => {
       },
       // the Japanese set of Paper Kite alone, volumes arriving one by one
       { entries: [KITE], evidence: jp, matches: jp.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), firstSeen: Object.fromEntries(jp.map((d, i) => [d.discId, i])) },
+      // flat volumes, one per top-level folder, and a bonus disc in its own folder the matcher numbered as Vol.1
+      flatVolumes(),
+      // an unnumbered film with a Special Features folder beside its feature
+      filmWithSpecials(),
     ];
     for (const input of inputs) {
       const on = build(input);
       const off = build({ ...input, editions: false });
-      expect(whole(on)).toEqual(whole(off));
+      expect(whole(on)).toStrictEqual(whole(off));
       for (const t of on.titles) for (const s of on.detail(t.id)!.seasons) expect(s.editions).toEqual([]);
     }
     // the one visible change: each disc row's episode range
@@ -1497,5 +1522,60 @@ describe('editions', () => {
     const d2 = ev('media4/Lantern Night [Disc 2]/BD', { fingerprint: 'FD2' });
     const two = build({ entries: [film], evidence: [d1, d2], matches: [filed(d1.path, 'tmdb-movie:77', null, 1), filed(d2.path, 'tmdb-movie:77', null, 2)] });
     expect(two.detail('tmdb-movie:77')!.seasons[0]!.editions).toEqual([]);
+  });
+});
+
+describe('editions: one set beside its bonus discs', () => {
+  const KITE = entry('anilist:990', { english: 'Paper Kite' }, { year: 2020, episodes: 6, runtimeMin: 24 });
+  const eps = (n: number, from: number): Playlist[] => Array.from({ length: n }, (_, i) => pl(String(from + i).padStart(5, '0'), 24, [String(from + i).padStart(5, '0')]));
+
+  it('a bonus disc at a volume\'s number stays a copy in that slot', () => {
+    const vols = [1, 2, 3].map((n) => ev(`media3/Paper Kite Vol.${n}/BD`, { fingerprint: `FV${n}`, playlists: eps(2, 2 * n - 1) }));
+    const bonus = ev('media3/Paper Kite 特典/BD', { fingerprint: 'FVB', playlists: [pl('00001', 24, ['00001'])] });
+    const cat = build({
+      entries: [KITE], evidence: [...vols, bonus],
+      matches: [...vols.map((d, i) => filed(d.path, 'anilist:990', 1, i + 1)), filed(bonus.path, 'anilist:990', 1, 1)],
+      firstSeen: Object.fromEntries([...vols.map((d, i) => [d.discId, i]), [bonus.discId, 9]]),
+    });
+    const season = cat.detail('anilist:990')!.seasons[0]!;
+    expect(season.editions).toEqual([]);
+    expect(season.discs.map((d) => [d.label, d.copies.map((c) => c.discId)])).toEqual([
+      ['Disc 1', [vols[0]!.discId, bonus.discId]], ['Disc 2', [vols[1]!.discId]], ['Disc 3', [vols[2]!.discId]],
+    ]);
+    expect(new Set([...vols, bonus].map((d) => cat.editionOf(d.discId))).size).toBe(1);
+  });
+
+  it('a film\'s Special Features folder is no second release, a remaster in its own folder is', () => {
+    const film = entry('tmdb-movie:77', { english: 'Lantern Night' });
+    const feature = ev('media4/Lantern Night/Feature', { fingerprint: 'FLF', playlists: [pl('00001', 110, ['00001'])] });
+    const specials = ev('media4/Lantern Night/Special Features', { fingerprint: 'FLS', playlists: [pl('00001', 12, ['00001']), pl('00002', 9, ['00002'])] });
+    const remaster = ev('media4/Lantern Night Remaster/BD', { fingerprint: 'FLR', playlists: [pl('00001', 110, ['00001'])] });
+    const all = [feature, specials, remaster];
+    const cat = build({
+      entries: [film], evidence: all, matches: all.map((d) => filed(d.path, 'tmdb-movie:77', null, null)),
+      firstSeen: { [feature.discId]: 1, [specials.discId]: 2, [remaster.discId]: 3 },
+    });
+    expect(all.map((d) => cat.editionOf(d.discId))).toEqual(['set:FLF', 'set:FLF', 'set:FLR']);
+    const season = cat.detail('tmdb-movie:77')!.seasons[0]!;
+    expect(season.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['set:FLF', 2, true], ['set:FLR', 1, false]]);
+    expect(season.discs.map((d) => d.copies[0]!.discId)).toEqual([feature.discId, specials.discId]);
+  });
+
+  it('an edition\'s built label counts the discs of the season shown', () => {
+    const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
+    const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
+    const index: TmdbSeasonIndex = {
+      get: (x) => ({ 'anilist:900': { tv: 50, season: 1 }, 'anilist:901': { tv: 50, season: 1 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
+    };
+    const box = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, { playlists: eps(2, 1) }));
+    const part1 = [1, 2].map((n) => ev(`media6/Kiln Road JP/Vol.${n}`, { playlists: eps(3, 1) }));
+    const cat = build({
+      entries: [r1, r2], evidence: [...box, ...part1], tmdbSeasons: index,
+      matches: part1.map((d, i) => filed(d.path, 'anilist:900', 1, i + 1)),
+      owner: owner(Object.fromEntries(box.map((d, i) => [d.discId, { kind: 'title', titleId: 'anilist:900', season: 1, disc: i + 1 } as OwnerChoice]))),
+      firstSeen: Object.fromEntries([...box.map((d) => [d.discId, 1]), ...part1.map((d) => [d.discId, 2])]),
+    });
+    const first = cat.detail('anilist:900')!.seasons[0]!;
+    expect(first.editions.map((e) => [e.discCount, e.label])).toEqual([[3, '3 discs'], [2, '2 discs']]);
   });
 });
