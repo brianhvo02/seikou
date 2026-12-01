@@ -356,9 +356,11 @@ const SET_DEPTH = 3;
  * its parent folder is at least two levels below the library root (`mediaA/Anime/<set>`; never a root or a category
  * folder right under one), holds at least one Blu-ray disc folder of its own, and every such Blu-ray is filed under
  * the same entry. Nothing else qualifies, and no Blu-ray moves. The Blu-rays beside a DVD share its group folder, so
- * they are always matched in the same run as it, whichever groups a run re-matches. Changes `byDisc` in place.
+ * they are always matched in the same run as it, or a run that matches only the DVD applies this again over the stored
+ * matches. Changes `byDisc` in place.
+ * @internal
  */
-function fileSetDvds(evidence: readonly DiscEvidence[], byDisc: Map<string, DiscMatch>): void {
+export function fileSetDvds(evidence: readonly DiscEvidence[], byDisc: Map<string, DiscMatch>): void {
   for (const e of evidence) {
     const own = byDisc.get(e.discId);
     if (e.format !== 'dvd' || own?.status !== 'unsorted' || own.reason === 'source-unreachable') continue;

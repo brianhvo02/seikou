@@ -30,7 +30,7 @@ import type { JoinedTitle } from '@seikou/titles/series-join';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
 import type { DiscEvidence } from './evidence';
-import { CIRCUIT_BREAKER, groupKey, MATCH_RULES_VERSION, matchDiscs } from '@seikou/titles/match';
+import { CIRCUIT_BREAKER, fileSetDvds, groupKey, MATCH_RULES_VERSION, matchDiscs } from '@seikou/titles/match';
 import type { DiscMatch, MatchResult } from '@seikou/titles/match';
 import type { MusicRelease, MusicSource } from '@seikou/titles/music-sources';
 import type { OwnerStore } from '@seikou/titles/owner-store';
@@ -1530,16 +1530,24 @@ export class TitleService {
     const keys = new Map(evidence.map((e) => [e.discId, { key: evidenceKey(e), group: groupKey(e) }]));
     const rulesChanged = this.rulesVersion !== MATCH_RULES_VERSION;
     const dirty = new Set<string>();
+    // an unchanged DVD that is only due another try is looked up alone: the Blu-rays of its folder keep their matches
+    const dvdRetry = new Set<string>();
+    const isDvd = new Set(evidence.flatMap((e) => (e.format === 'dvd' ? [e.discId] : [])));
     for (const [id, d] of keys) {
       const before = this.discs.get(id);
       const m = this.matches.get(id);
-      if (rulesChanged || !before || before.key !== d.key || !m || (m.status === 'unsorted' && (m.reason === 'source-unreachable' || retryDue))) dirty.add(d.group);
+      if (rulesChanged || !before || before.key !== d.key || !m) dirty.add(d.group);
+      else if (m.status === 'unsorted' && (m.reason === 'source-unreachable' || retryDue)) {
+        if (isDvd.has(id)) dvdRetry.add(id);
+        else dirty.add(d.group);
+      }
     }
     for (const [id, d] of this.discs) if (!keys.has(id)) dirty.add(d.group);
     // a box family is matched whole, so the discs of a box set are numbered across all its boxes, not per box folder
     const families = new Set([...dirty].map(boxFamily).filter((f): f is string => f !== null));
     if (families.size > 0) for (const d of keys.values()) if (families.has(boxFamily(d.group) ?? '\0')) dirty.add(d.group);
-    const toMatch = evidence.filter((e) => dirty.has(groupKey(e)));
+    const dvdOnly = new Set([...dvdRetry].filter((id) => !dirty.has(keys.get(id)!.group)));
+    const toMatch = evidence.filter((e) => dirty.has(groupKey(e)) || dvdOnly.has(e.discId));
 
     // the rules may read entries' start dates, which entries cached before entries carried one lack: those the discs name
     // are fetched again first, so the re-match from the cache sees them
@@ -1588,6 +1596,8 @@ export class TitleService {
       if (m) matches.set(e.discId, m);
     }
     let failed = this.merge(result.matches, matches, discs, null);
+    // a DVD matched without its folder's Blu-rays is filed as their set's extras from their stored matches
+    if (dvdOnly.size > 0) fileSetDvds(evidence, matches);
 
     const entries = new Map(this.entries);
     this.addEntries(entries, result.entries, now);

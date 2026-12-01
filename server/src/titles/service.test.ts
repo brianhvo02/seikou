@@ -518,6 +518,26 @@ describe('TitleService', () => {
     expect(anilist.calls).toContain(`search:${normalizeTitle('Nothing Like It')}`);
   });
 
+  it('retries an Unsorted DVD weekly without matching the Blu-rays of its folder again', async () => {
+    const bluray = ev('media1/Anime/[BDMV] Starfall Traveler Vol.1', { eng: 'Starfall Traveler', jpn: '星降りの旅人' });
+    const dvd: DiscEvidence = { ...ev('media1/Anime/[DVD] Nothing Like It', { eng: 'Nothing Like It' }), format: 'dvd', playlists: [{ id: 'T01', durationS: 1500, chapters: 6, clips: ['V010001'] }] };
+    const anilist = fake({ 'Starfall Traveler': [STARFALL] });
+    const s = service({ evidence: () => [bluray, dvd], anilist });
+    await s.runNow();
+    expect(discsOf(s, 'anilist:400')).toBe(1);
+    expect(reasonOf(s, dvd)).toBe('no-title');
+    const blurayQueries = anilist.calls.filter((c) => !c.includes(normalizeTitle('Nothing Like It')));
+    expect(blurayQueries.length).toBeGreaterThan(0);
+    anilist.calls.length = 0;
+    clock += 8 * DAY;
+    await s.runNow();
+    expect(anilist.calls).toContain(`search:${normalizeTitle('Nothing Like It')}`);
+    // the Blu-ray's lookups that found nothing would be asked again if its folder were matched again
+    expect(anilist.calls.filter((c) => !c.includes(normalizeTitle('Nothing Like It')))).toEqual([]);
+    expect(discsOf(s, 'anilist:400')).toBe(1);
+    expect(reasonOf(s, dvd)).toBe('no-title');
+  });
+
   it('runs on its timer when the weekly retry is due', async () => {
     const anilist = fake({});
     const s = service({ evidence: () => [UNKNOWN], anilist });
