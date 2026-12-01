@@ -283,19 +283,25 @@ describe('FansubService', () => {
     expect(svc.stale(again!)).toBe(false);
   }, 60_000);
 
-  it('a fansub attachment on a non-preferred disc is not stale', () => {
-    // the season shows the preferred edition (speech); the owner's fansub was lined up on the other edition's disc
+  /**
+   * The season with two editions: the preferred one shown (speech) and another on the disc `other`, whose episode 1 is
+   * playlist 00007.
+   */
+  const twoEditions = (): Catalogue => {
     const shown = detail(TITLE);
     const other: DiscSlot = { ...slot, copies: [{ ...slot.copies[0]!, discId: 'other' }] };
     const otherEpisodes: EpisodeRef[] = episodes.map((e) => ({ ...e, discId: 'other', playlistId: e.number === 1 ? '00007' : '00008' }));
     const edition = (key: string, shownHere: boolean) => ({ key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: shownHere, shown: shownHere });
     const withEditions: TitleDetail = { ...shown, seasons: [{ ...shown.seasons[0]!, editions: [edition('pref', true), edition('other', false)] }] };
     const parts = { pref: { discs: [slot], episodes: currentEpisodes, extras: [] }, other: { discs: [other], episodes: otherEpisodes, extras: [] } };
-    const cat: Catalogue = {
+    return {
       ...catalogue([TITLE]), detail: (id) => (id === TITLE ? withEditions : null),
       seasonEdition: (titleId, seasonId, key) => (titleId === TITLE && seasonId === SEASON ? parts[key as keyof typeof parts] ?? null : null),
     };
-    const { svc } = setup({ catalogue: cat });
+  };
+
+  it('a fansub attachment on a non-preferred disc is not stale', () => {
+    const { svc } = setup({ catalogue: twoEditions() });
     const fansub = (discKey: string, playlistId: string, linedUpOn = { discKey, playlistId }): StoredSubtitle => ({
       id: 'f1', name: 'GroupA · Full', language: 'en', offsetMs: 0, fileName: 'a.ass', fileSize: 1, fonts: [], uploadedAt: 0,
       attachment: { kind: 'episode', discKey, playlistId, titleId: TITLE, seasonId: SEASON, episode: 1 },
@@ -305,6 +311,27 @@ describe('FansubService', () => {
     expect(svc.stale(fansub('d.speech', '00000'))).toBe(false);
     // the other edition's episode 1 moved to another playlist: stale against that edition, not the shown one
     expect(svc.stale(fansub('d.other', '00009'))).toBe(true);
+  });
+
+  it('lines up again on the non-preferred disc it is attached to', async () => {
+    const { svc, store } = setup({ catalogue: twoEditions() });
+    const srt = '1\n00:00:01,000 --> 00:00:02,000\nHello\n';
+    const fansubOn = (playlistId: string): StoredSubtitle => store.createFansub(
+      {
+        name: 'GroupA · Full', language: 'en', offsetMs: 0,
+        attachment: { kind: 'episode', discKey: 'd.other', playlistId, titleId: TITLE, seasonId: SEASON, episode: 1 },
+        source: { kind: 'fansub', group: 'GroupA', tracker: 'Nyaa', rank: 'best', toshoFileId: 101, track: 0, trackName: 'Full', alignment: { kind: 'original' }, linedUpOn: { discKey: 'd.other', playlistId } },
+      },
+      { name: '101-0.srt', data: Buffer.from(srt), original: Buffer.from(srt) }, [],
+    );
+    // on its episode's playlist: it stays there
+    const kept = await svc.realign(fansubOn('00007').id);
+    expect(kept?.attachment).toMatchObject({ discKey: 'd.other', playlistId: '00007' });
+    expect(kept?.source).toMatchObject({ linedUpOn: { discKey: 'd.other', playlistId: '00007' } });
+    // lined up on a playlist the episode left: back to that edition's episode, never the shown edition's disc
+    const moved = await svc.realign(fansubOn('00009').id);
+    expect(moved?.attachment).toMatchObject({ discKey: 'd.other', playlistId: '00007' });
+    expect(moved?.source).toMatchObject({ linedUpOn: { discKey: 'd.other', playlistId: '00007' } });
   });
 
   it("keeps the owner's own upload alongside", async () => {

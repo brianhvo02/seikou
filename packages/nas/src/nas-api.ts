@@ -761,7 +761,14 @@ export type SubtitleAttachment =
  * @internal
  */
 export type SubtitleFor =
-  | { readonly kind: 'episode'; readonly titleId: string; readonly seasonId: string; readonly episode: number }
+  | {
+    readonly kind: 'episode'; readonly titleId: string; readonly seasonId: string; readonly episode: number;
+    /**
+     * The key of the edition the app shows for the season, so the upload lands on that edition's disc. Left out, or a
+     * key the season doesn't hold, it lands on the edition the NAS shows (the preferred one).
+     */
+    readonly edition?: string;
+  }
   | { readonly kind: 'chapter'; readonly discId: string; readonly playlistId: string; readonly chapter: number; readonly titleId?: string };
 /**
  * The body of `POST /api/subtitles`.

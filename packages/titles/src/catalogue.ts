@@ -1117,24 +1117,25 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
   const aliases = new Map<string, string>();
   for (const join of new Set(joined.values())) for (const p of join.parts.slice(1)) aliases.set(p.part.id, join.id);
-  const editionParts = new Map<string, SeasonEdition | null>();
-  /** One edition's discs, extras and episodes in a season, as the season would show them with it shown. */
+  const editionParts = new Map<string, SeasonEdition>();
+  /**
+   * One edition's discs, extras and episodes in a season, as the season would show them with it shown. Kept only for
+   * an edition the season holds, so keys a client sends never grow the memo.
+   */
   const seasonEdition = (titleId: string, seasonId: string, key: string): SeasonEdition | null => {
     const id = builds.has(titleId) ? titleId : aliases.get(titleId) ?? titleId;
-    const memo = `${id}\n${seasonId}\n${key}`;
-    if (editionParts.has(memo)) return editionParts.get(memo)!;
     const b = builds.get(id);
     const s = b?.seasons.get(seasonId);
-    let part: SeasonEdition | null = null;
-    if (b && s) {
-      const placed = of(s.discs, key);
-      const extras = of(s.extras, key);
-      if (placed.length > 0 || extras.length > 0) {
-        const discs = slots(placed);
-        const list = b.own ? null : episodes(s, discs);
-        part = { discs: withRanges(discs, list), episodes: list, extras: slots(extras) };
-      }
-    }
+    if (!b || !s) return null;
+    const memo = `${id}\n${seasonId}\n${key}`;
+    const known = editionParts.get(memo);
+    if (known) return known;
+    const placed = of(s.discs, key);
+    const extras = of(s.extras, key);
+    if (placed.length === 0 && extras.length === 0) return null;
+    const discs = slots(placed);
+    const list = b.own ? null : episodes(s, discs);
+    const part: SeasonEdition = { discs: withRanges(discs, list), episodes: list, extras: slots(extras) };
     editionParts.set(memo, part);
     return part;
   };

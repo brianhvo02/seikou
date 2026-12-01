@@ -556,6 +556,21 @@ describe('editions', () => {
     } as unknown as Catalogue;
   };
 
+  it('an episode upload lands on the edition the app shows', async () => {
+    discs = [...discs, { discId: US_DISC, fingerprint: null, playlists: [playlist('00001'), playlist('00002')] } as unknown as DiscEvidence];
+    const owner = await tokenFor('Hana', true);
+    catalogue = showing('jp');
+    const us = await createSub(owner, { for: { ...episodeFor, edition: 'us' } });
+    expect(us.attachment).toMatchObject({ kind: 'episode', discKey: US_KEY, playlistId: '00002', titleId: 'star', seasonId: 's1', episode: 2 });
+    // no edition, or one the season doesn't hold: the shown edition's disc, as before
+    expect((await createSub(owner)).attachment).toMatchObject({ discKey: KEY, playlistId: '00002' });
+    expect((await createSub(owner, { for: { ...episodeFor, edition: 'nowhere' } })).attachment).toMatchObject({ discKey: KEY, playlistId: '00002' });
+    // a malformed key is refused
+    for (const edition of ['', 'has space', 'x'.repeat(129), 7]) {
+      expect((await call('POST', '/api/subtitles', owner, meta({ for: { ...episodeFor, edition } }))).status).toBe(400);
+    }
+  });
+
   it('places and subtitles on the other edition', async () => {
     discs = [...discs, { discId: US_DISC, fingerprint: null, playlists: [playlist('00001'), playlist('00002')] } as unknown as DiscEvidence];
     const owner = await tokenFor('Hana', true);
