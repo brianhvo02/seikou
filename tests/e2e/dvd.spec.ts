@@ -129,7 +129,7 @@ test('title 1 plays in sync across its cells and the timestamp restart, with its
   const t = (await sample(page))!;
   expect(t.videoDecoder).toMatchObject({ kind: 'wasm' });
   expect(t.decoderErrors ?? 0).toBe(0);
-  expect(t.audioCodec).toBe('Dolby Digital (AC-3)');
+  if (!skipsSync(browserName)) expect(t.audioCodec).toBe('Dolby Digital (AC-3)');
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'ended', { timeout: 10_000 });
 });
 
@@ -163,7 +163,9 @@ test('switching title 1 to its LPCM track keeps playing with sound', async ({ pa
   await expect(page.getByTestId('audio-track-2')).toHaveText(/LPCM \(stereo\)/);
   await expect(page.getByTestId('audio-track-2')).toBeEnabled();
   await page.getByTestId('audio-track-2').click();
-  await expect.poll(async () => (await sample(page))?.audioCodec, { timeout: 5_000 }).toBe('LPCM');
+  // with no audio output nothing is decoded, so no codec is named: there only the switch and playing on are checked
+  if (skipsSync(browserName)) test.info().annotations.push({ type: 'skipped check', description: NO_FIREFOX_AUDIO });
+  else await expect.poll(async () => (await sample(page))?.audioCodec, { timeout: 5_000 }).toBe('LPCM');
   const at = (await sample(page))!.clockUs;
   await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 5_000 }).toBeGreaterThan(at + 1_000_000);
   const t = (await sample(page))!;
