@@ -95,8 +95,9 @@ export interface RereadModel {
    */
   titleSeasons(title: string, plain: boolean, shifted: boolean): readonly ReadSeason[];
   /**
-   * A raw series' seasons in its own numbering, before any join: counted from the show's season its first one is
-   * (`seasonLabels`' shift) when the series is neither split nor a join's later end, as its title counts them.
+   * A raw series' seasons in its own numbering: counted from the show's season its first one is (`seasonLabels`'
+   * shift) when the series is neither split nor a join's later end, as its title counts them; for a join's later end,
+   * as its joined title numbers them (the frame the title shows).
    */
   seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
   /** The title a raw series' plain seasons are shown in, and whether it is joined; null for an unknown series. */
@@ -174,7 +175,7 @@ function partsFor(slots: readonly (readonly ReadDisc[])[], parts: readonly ReadS
 
 /**
  * Where each owner choice is shown, by the three rules: a plain season across a join is read in the joined
- * numbering; a place number whose meaning season parts changed is read as the season it was meant to be when the
+ * numbering (by place where the parts leave no season of that number); a place number whose meaning season parts changed is read as the season it was meant to be when the
  * discs filed there fit it and not the place; a box filed under one part of a split season is split across the parts
  * at the one point the episode counts allow. A disc moves (`automatic`) only when its rule leaves exactly one target;
  * a choice whose shape is found but whose evidence can't decide is a suggestion. Only `title` choices not kept as
@@ -203,8 +204,10 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     const { seriesId, place: n } = group[0]!.choice!;
     const home = model.plainTitle(seriesId);
     if (!home?.joined) continue;
-    // a plain number was filed against the numbering counted from 1, never the shifted one
-    const cands = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
+    // a plain number was filed against the numbering counted from 1, never the shifted one; where the parts leave no
+    // season n, it was filed by place (before parts, or while the plain season kept the title labelled by place)
+    const inParts = model.titleSeasons(home.title, false, false).filter((s) => s.label.season === n);
+    const cands = inParts.length > 0 ? inParts : model.titleSeasons(home.title, true, false).filter((s) => s.label.season === n);
     if (cands.length === 1 && cands[0]!.label.part === null) {
       for (const d of plain) add(d, cands[0]!, 'plain-season', true);
     } else if (cands.length > 1 && cands.every((s) => s.label.part !== null)) {
