@@ -1,6 +1,6 @@
 # @seikou/dvd
 
-The DVD-Video format read without a player: `openDvd` reads a disc's `VIDEO_TS.IFO` and every `VTS_nn_0.IFO` through a read function the host gives it, falling back to each file's `.BUP` backup, and `parseVmg` and `parseVts` parse one IFO each into its titles, chapters, program chains (programs, cells, commands, palette, stream control), menu language units, stream attributes, time maps and address tables. `dvdPlaylists` turns the titles into Blu-ray-shaped playlists (`Mpls` from `@seikou/bdmv`: a play item per cell, a chapter mark per PTT, a stream table from the title set's attributes and the PGC's stream control) with summaries for a title picker. It is pure TypeScript with no DOM, for Node, browsers and workers alike, and original code written from public descriptions of the IFO tables.
+The DVD-Video format read without a player: `openDvd` reads a disc's `VIDEO_TS.IFO` and every `VTS_nn_0.IFO` through a read function the host gives it, falling back to each file's `.BUP` backup, and `parseVmg` and `parseVts` parse one IFO each into its titles, chapters, program chains (programs, cells, commands, palette, stream control), menu language units, stream attributes, time maps and address tables. `dvdPlaylists` turns the titles into Blu-ray-shaped playlists (`Mpls` from `@seikou/bdmv`: a play item per cell, a chapter mark per PTT, a stream table from the title set's attributes and the PGC's stream control) with summaries for a title picker. It is pure TypeScript with no DOM, for Node, browsers and workers alike, and original code written from public descriptions of the IFO tables, except the subpicture decoder, which is ported from FFmpeg (LGPL-2.1-or-later, see `NOTICE`).
 
 The reference, with an example for every function, is at [/developers/dvd](https://bluray.pages.dev/developers/dvd).
 
@@ -19,6 +19,7 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `ifo/tables.ts` | Internal: TT_SRPT, VTS_PTT_SRPT, VTS_TMAPT, C_ADT and VOBU_ADMAP. |
 | `ifo/attributes.ts` | Internal: video, audio and subpicture attributes. |
 | `ifo/time.ts` | Internal: BCD playback times (25 and 29.97 fps) in microseconds. |
+| `spu/spu-decoder.ts` | Internal: the subpicture decoder (2-bit run lengths and display control commands), ported from FFmpeg's `dvdsubdec.c`. |
 | `ifo/reader.ts` (`DvdParseError`) | Bounds-checked big-endian reads; every short or malformed table throws `DvdParseError`. |
 
 ## Usage

@@ -97,6 +97,51 @@ describe('Compositor.drawPg', () => {
   });
 });
 
+describe('Compositor.drawPg with a DVD subpicture plane', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function fake(width: number, height: number) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const ctx = (name: string) => new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([`${name}.${prop}`, ...args]) });
+    const pgCanvas = { getContext: () => ctx('pg') } as unknown as OffscreenCanvas;
+    const main = { width, height, getContext: () => ctx('main') } as unknown as OffscreenCanvas;
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    return { calls, compositor: new Compositor(main, () => pgCanvas), pgCanvas };
+  }
+  const opaque = { cmd: 'draw' as const, pts: -1, x: 0, y: 0, w: 2, h: 1, palette: [{ y: 235, cr: 128, cb: 128, t: 255 }], img: [{ color: 0, len: 2 }] };
+
+  it('stretches a 720×480 plane over 16:9 video to fill the video rectangle', () => {
+    const { calls, compositor, pgCanvas } = fake(1920, 1080);
+    // 720×480 coded, shown 16:9
+    compositor.drawVideo({ displayWidth: 864, displayHeight: 486, codedWidth: 720, codedHeight: 480 } as unknown as VideoFrame);
+    const plane = new OverlayPlane(720, 480, { matrix: 'bt601', fitVideo: true });
+    plane.apply(opaque);
+    calls.length = 0;
+    compositor.drawPg(plane);
+    expect(calls.filter(([n]) => n === 'main.drawImage')).toEqual([['main.drawImage', pgCanvas, 0, 0, 1920, 1080]]);
+  });
+
+  it('stretches it over 4:3 video pillarboxed in a 16:9 canvas', () => {
+    const { calls, compositor, pgCanvas } = fake(1920, 1080);
+    compositor.drawVideo({ displayWidth: 640, displayHeight: 480, codedWidth: 720, codedHeight: 480 } as unknown as VideoFrame);
+    const plane = new OverlayPlane(720, 480, { fitVideo: true });
+    plane.apply(opaque);
+    calls.length = 0;
+    compositor.drawPg(plane);
+    expect(calls.filter(([n]) => n === 'main.drawImage')).toEqual([['main.drawImage', pgCanvas, 240, 0, 1440, 1080]]);
+  });
+
+  it('keeps a plane without the flag fitted to its own shape', () => {
+    const { calls, compositor, pgCanvas } = fake(1920, 1080);
+    compositor.drawVideo({ displayWidth: 864, displayHeight: 486, codedWidth: 720, codedHeight: 480 } as unknown as VideoFrame);
+    const plane = new OverlayPlane(720, 480);
+    plane.apply(opaque);
+    calls.length = 0;
+    compositor.drawPg(plane);
+    expect(calls.filter(([n]) => n === 'main.drawImage')).toEqual([['main.drawImage', pgCanvas, 150, 0, 1620, 1080]]);
+  });
+});
+
 describe('Compositor.drawText', () => {
   afterEach(() => vi.unstubAllGlobals());
 

@@ -9,25 +9,33 @@
 
 import type { PgPaletteEntry } from './segments';
 
-const KY = 255 / 219;
-const KRV = (255 / 224) * 2 * (1 - 0.2126);
-const KBU = (255 / 224) * 2 * (1 - 0.0722);
-const KGU = (KBU * 0.0722) / 0.7152;
-const KGV = (KRV * 0.2126) / 0.7152;
+/** The YCrCb to RGB matrix of a palette: BT.709 for Blu-ray PG and IG, BT.601 for DVD subpictures. */
+export type YcrcbMatrix = 'bt709' | 'bt601';
+
+/** Limited-range conversion factors of a matrix with luma weights `kr` and `kb`. */
+function factors(kr: number, kb: number) {
+  const kg = 1 - kr - kb;
+  const krv = (255 / 224) * 2 * (1 - kr);
+  const kbu = (255 / 224) * 2 * (1 - kb);
+  return { ky: 255 / 219, krv, kbu, kgu: (kbu * kb) / kg, kgv: (krv * kr) / kg };
+}
+
+const MATRICES = { bt709: factors(0.2126, 0.0722), bt601: factors(0.299, 0.114) } as const;
 
 function clamp8(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
 }
 
-/** One entry, BT.709 limited range, packed 0xAABBGGRR; alpha is T (not premultiplied). */
-export function ycrcbToRgba(e: PgPaletteEntry | undefined): number {
+/** One entry, limited range in the given matrix (BT.709 by default), packed 0xAABBGGRR; alpha is T (not premultiplied). */
+export function ycrcbToRgba(e: PgPaletteEntry | undefined, matrix: YcrcbMatrix = 'bt709'): number {
   if (!e) return 0;
-  const y = KY * (e.y - 16);
+  const k = MATRICES[matrix];
+  const y = k.ky * (e.y - 16);
   const cr = e.cr - 128;
   const cb = e.cb - 128;
-  const r = clamp8(y + KRV * cr);
-  const g = clamp8(y - KGU * cb - KGV * cr);
-  const b = clamp8(y + KBU * cb);
+  const r = clamp8(y + k.krv * cr);
+  const g = clamp8(y - k.kgu * cb - k.kgv * cr);
+  const b = clamp8(y + k.kbu * cb);
   return (((e.t & 0xff) << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 

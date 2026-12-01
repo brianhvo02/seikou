@@ -79,7 +79,9 @@ import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
 import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { DvdPipeline } from './playback/dvd-pipeline';
-import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
+import { dvdTitleCells, type DvdTitleCells } from '@seikou/dvd/model';
+import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
+import { DvdSpuControl } from './nav/dvd-spu-control';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
@@ -679,6 +681,10 @@ export class Player {
   private bdjListener: BdjPlaybackListener | null = null;
   /** PG subtitles of the open disc, on the navigator's registers or, without a navigator, on pgRegs. */
   private pg: PgStreamControl | null = null;
+  /** A DVD's subpictures, which PG hands the units of a selected subpicture stream; null on a Blu-ray. */
+  private dvdSpu: DvdSpuControl | null = null;
+  /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
+  private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
   private pgRegs: RegisterFile | null = null;
   /** The disc ID BD-J's host will need (id.bdmv). */
   private bdjDiscId: string | null = null;
@@ -3328,6 +3334,11 @@ export class Player {
       version = this.levelVersion;
     }
     if (generation !== this.openGeneration) return true; // superseded while loading
+    if (dvd && this.dvdSpu) {
+      // the subpicture plane is the title set's picture size: 720×576 for PAL, 720×480 for NTSC
+      const vts = dvd.titleSets[(dvdTitleCells(dvd, playlistId)?.vtsNumber ?? 1) - 1];
+      if (vts) this.dvdSpu.resize(720, vts.attributes.video.system === 'pal' ? 576 : 480);
+    }
 
     const choice = chooseStreams(mpls.playItems[0].stn);
     if (!choice.video) {
@@ -3384,8 +3395,6 @@ export class Player {
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
     };
-    // a DVD's subpicture streams (by substream id), whose units the PG decoder can't read; none on a Blu-ray
-    const dvdSubpictures = dvd ? new Set(mpls.playItems.flatMap((item) => item.stn.pg.filter((e) => e.codingType === CODING_DVD_SUBPICTURE).map((e) => e.pid))) : null;
     const sinks: PipelineSinks = {
       video: (u) => {
         if (ref.current && u.inRange && u.ptsUs > ref.current.videoReadUs) ref.current.videoReadUs = u.ptsUs;
@@ -3403,9 +3412,9 @@ export class Player {
       },
       pg: (u) => {
         delivered(u.ptsUs);
-        // outside the play item's IN/OUT time PG is filtered out, as libbluray's m2ts_filter does; a DVD's subpictures
-        // are not PG segments, and never reach the PG decoder
-        if (ref.current && ref.current === this.session && u.inRange && !dvdSubpictures?.has(this.pg?.pid ?? -1)) this.pg?.push(u);
+        // outside the play item's IN/OUT time PG is filtered out, as libbluray's m2ts_filter does; a DVD's subpicture
+        // units go to its subpicture control through the same PSR2 selection
+        if (ref.current && ref.current === this.session && u.inRange) this.pg?.push(u);
       },
       itemStarted: (index, startUs) => {
         if (ref.current) this.audioItemStarted(ref.current, index);
@@ -3504,10 +3513,18 @@ export class Player {
   /** PG follows PSR2 of `regs`: the navigator's, or the disc's private registers when there is no navigator. */
   private bindPg(regs: RegisterFile): void {
     this.stopPg();
+    const dvd = this.disc?.format === 'dvd' ? (this.disc.dvd ?? null) : null;
+    this.dvdSpu = dvd
+      ? new DvdSpuControl(
+        { displayFlag: () => (regs.psrRead(PSR.PG_STREAM) >>> 31) === 1, clutAt: (ptsUs) => this.dvdClutAt(ptsUs) },
+        { width: 720, height: dvd.titleSets[0]?.attributes.video.system === 'pal' ? 576 : 480 },
+      )
+      : null;
     this.pg = new PgStreamControl({
       regs,
       isMasked: (op) => this.navigator?.isMasked(op) ?? false,
       textSt: this.textStHost(),
+      ...(this.dvdSpu ? { dvdSpu: this.dvdSpu } : {}),
       pidChanged: () => {
         // like an audio switch: re-read from now with the new PID, so the current subtitle shows without waiting for the next
         const s = this.session;
@@ -3533,6 +3550,20 @@ export class Player {
     this.unsubscribePg = null;
     this.pg?.stop();
     this.pg = null;
+    this.dvdSpu = null;
+    this.dvdCells = null;
+  }
+
+  /** The CLUT of the PGC whose cell plays at `ptsUs` of the DVD title playing; null off a DVD title. */
+  private dvdClutAt(ptsUs: number): readonly DvdClutEntry[] | null {
+    const s = this.session;
+    const dvd = this.disc?.format === 'dvd' ? this.disc.dvd : undefined;
+    if (!s || !dvd) return null;
+    if (this.dvdCells?.playlistId !== s.playlistId) this.dvdCells = { playlistId: s.playlistId, cells: dvdTitleCells(dvd, s.playlistId) };
+    const title = this.dvdCells.cells;
+    if (!title) return null;
+    const cell = title.cells[s.timeline.locate(Math.max(0, ptsUs)).item.index] ?? title.cells[0];
+    return (cell && dvd.titleSets[title.vtsNumber - 1]?.pgcs[cell.pgcn - 1]?.pgc.clut) ?? null;
   }
 
   /** The reader opened a play item: _init_pg_stream, the PID for this item, and the track list when it changed. */
@@ -5152,6 +5183,7 @@ export class Player {
         pgErrors: this.pg?.errors ?? this.encodeSubs?.pgs?.control.errors ?? 0,
         textst: this.pg?.textSt ?? null,
         pgSubPath: this.pg?.subPathPg ?? null,
+        dvdSubpicture: this.pg?.dvdSubpicture ?? null,
         textCue: this.textCueVisible(),
         textFile: this.textOn ? this.textTrack?.renderer.fileAt(this.clock.nowUs())?.file ?? null : null,
         ass: this.assStats(),

@@ -136,3 +136,42 @@ test('a DVD title remembers its place on this device and resumes there', async (
   });
   expect(mode).toContain('"mode":"dvd"');
 });
+
+test('turning title 1’s subtitles on shows its subpicture at its time, and not after it', async ({ page, browserName }) => {
+  test.skip(isLinuxWebKit(browserName), LINUX_WEBKIT_REALTIME);
+  await openDvd(page);
+  await playTitle(page, 'T01');
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await page.getByTestId('player').hover();
+  await page.getByTestId('subtitle-menu').click();
+  await page.getByTestId('subtitle-pg-1').click();
+  await page.getByTestId('subtitle-menu').click();
+  await expect(page.getByTestId('subtitle-pg-1')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('subtitle-menu').click();
+  // from the start, so the subpicture unit at about 1 s is read with the stream on
+  await page.getByTestId('seek').evaluate((el) => {
+    const input = el as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '0');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(async () => (await sample(page))?.clockUs ?? -1, { timeout: 5_000 }).toBeLessThan(500_000);
+  await page.getByTestId('player').hover();
+  await page.getByTestId('play-toggle').click();
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing');
+  type Spu = { substream: number; decoded: number; shown: boolean } | null;
+  const spu = async (): Promise<{ clockUs: number; spu: Spu }> => {
+    const t = (await telemetry(page)) as (Sample & { dvdSubpicture: Spu }) | null;
+    return { clockUs: t?.clockUs ?? 0, spu: t?.dvdSubpicture ?? null };
+  };
+  // shown from about 1 s to about 3 s: a sample inside shows it
+  await expect.poll(async () => {
+    const { clockUs, spu: s } = await spu();
+    return clockUs > 1_200_000 && clockUs < 2_800_000 && s?.shown === true;
+  }, { timeout: 10_000, intervals: [50] }).toBe(true);
+  expect((await spu()).spu).toMatchObject({ substream: 0x20 });
+  await expect.poll(async () => {
+    const { clockUs, spu: s } = await spu();
+    return clockUs > 3_200_000 && clockUs < 4_800_000 && s?.shown === false;
+  }, { timeout: 10_000, intervals: [50] }).toBe(true);
+});

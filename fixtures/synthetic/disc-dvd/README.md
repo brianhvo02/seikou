@@ -30,7 +30,8 @@ audio attributes differ.
   system timestamps restart there (ffprobe reads PTS jumping back to about 0.5 s), so a demuxer must treat it as a discontinuity.
 - Audio 0: AC-3 stereo, 48 kHz, 96 kb/s, language `en`, a 440 Hz tone. Audio 1: LPCM stereo, 48 kHz, 16-bit, language `en`, a 1 kHz tone.
 - Subpicture stream 0 (`en`): two timed subtitles drawn as white boxes (no text): 1-3 s (a 320x40 box at x 200, y 380) and 5-7 s (a
-  400x40 box at x 160, y 380 above a 200x30 box at x 160, y 330).
+  400x40 box at x 160, y 380 above a 200x30 box at x 160, y 330). Each unit's display area is its boxes' bounding rectangle, colour index 1 opaque white (CLUT entry 0, Y 235) and the rest
+  transparent; both units' PTS is 1 s into their own VOB's timestamps.
 
 ## Title 2 (titleset 2)
 

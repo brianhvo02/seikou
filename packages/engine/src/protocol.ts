@@ -227,6 +227,11 @@ export interface Telemetry {
    * nothing); null when PSR2 selects no such stream.
    */
   readonly pgSubPath: 'reading' | 'ready' | 'too-large' | 'failed' | null;
+  /**
+   * The DVD subpicture stream PSR2 selects (its substream id, 0x20 + n), the units of it decoded and whether one is
+   * drawn now; null when none is.
+   */
+  readonly dvdSubpicture: { readonly substream: number; readonly decoded: number; readonly shown: boolean } | null;
   /** A text subtitle cue is on screen. */
   readonly textCue: boolean;
   /** Index (name order) of the subtitle set's file showing now, or null. */

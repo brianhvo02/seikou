@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { ycrcbToRgba } from './palette';
+import { ycrcbToRgba, type YcrcbMatrix } from './palette';
 import type { PgPaletteEntry, RleElem } from './segments';
 
 /**
@@ -64,6 +64,10 @@ export interface Rect { readonly x: number; readonly y: number; readonly w: numb
  * close and clear reset both buffers at once. hash(), rgba(), dirty() and hasContent read the visible
  * buffer.
  *
+ * The plane's `matrix` converts its entries to RGB (BT.709 unless the constructor says BT.601, as a DVD subpicture
+ * plane does), and `fitVideo` asks the compositor to stretch it over the video's display rectangle rather than fit it
+ * by its own pixel shape (a DVD's 720×480 or 720×576 plane over 4:3 or 16:9 video).
+ *
  * hash(): FNV-1a 64-bit (offset basis 0xcbf29ce484222325, prime 0x100000001b3) over the
  * bytes Y, Cr, Cb, T of every pixel in row-major order, printed as 16 lowercase hex digits.
  * @example ../examples/overlay-plane.ts#construct
@@ -73,6 +77,10 @@ export class OverlayPlane {
   readonly width: number;
   /** The plane's height in pixels, fixed at construction (1080 by default). */
   readonly height: number;
+  /** The YCrCb matrix `rgba()` converts with: BT.709 unless constructed otherwise. */
+  readonly matrix: YcrcbMatrix;
+  /** Drawn stretched over the video's display rectangle (a DVD subpicture plane), not fitted by its own shape. */
+  readonly fitVideo: boolean;
   private readonly px: Uint8Array;
   /** Where draw and wipe write: the back buffer when buffered, else px. */
   private readonly buf: Uint8Array;
@@ -88,10 +96,12 @@ export class OverlayPlane {
   private readonly rgbaCache = new Map<number, number>();
   private dirtyRect: Rect | null = null;
 
-  constructor(width = 1920, height = 1080, opts: { readonly buffered?: boolean } = {}) {
+  constructor(width = 1920, height = 1080, opts: { readonly buffered?: boolean; readonly matrix?: YcrcbMatrix; readonly fitVideo?: boolean } = {}) {
     this.width = width;
     this.height = height;
     this.buffered = opts.buffered ?? false;
+    this.matrix = opts.matrix ?? 'bt709';
+    this.fitVideo = opts.fitVideo ?? false;
     this.px = new Uint8Array(width * height * 4);
     this.buf = this.buffered ? new Uint8Array(width * height * 4) : this.px;
     this.words = new Uint32Array(this.px.buffer);
@@ -179,7 +189,7 @@ export class OverlayPlane {
           let rgba = cache.get(word);
           if (rgba === undefined) {
             const p = i * 4;
-            rgba = ycrcbToRgba({ y: this.px[p]!, cr: this.px[p + 1]!, cb: this.px[p + 2]!, t: this.px[p + 3]! });
+            rgba = ycrcbToRgba({ y: this.px[p]!, cr: this.px[p + 1]!, cb: this.px[p + 2]!, t: this.px[p + 3]! }, this.matrix);
             cache.set(word, rgba);
           }
           lastWord = word;

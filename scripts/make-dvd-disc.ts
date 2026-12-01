@@ -59,7 +59,7 @@ function makeVob(out: string, seconds: number, audio: Array<'ac3' | 'lpcm'>, fro
 
 /** A 720x480 transparent PNG with white boxes drawn on it. */
 function makePng(out: string, boxes: Array<[number, number, number, number]>, color: string): void {
-  const draw = boxes.map(([x, y, bw, bh]) => `drawbox=x=${x}:y=${y}:w=${bw}:h=${bh}:color=${color}:t=fill`).join(',');
+  const draw = boxes.map(([x, y, bw, bh]) => `drawbox=x=${x}:y=${y}:w=${bw}:h=${bh}:color=${color}:t=fill:replace=1`).join(',');
   run(FFMPEG, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black@0.0:s=720x480:d=1,format=rgba', '-vf', draw, '-frames:v', '1', out]);
 }
 

@@ -80,7 +80,10 @@ export interface CompositorLike {
    * rectangle of the 1920×1080 menu rectangle. The caller owns the image and closes it after replacing it here.
    */
   setBackground?(still: ShownStill | null): void;
-  /** Draws the PG plane over the video just drawn: call it after every drawVideo, before drawIg. */
+  /**
+   * Draws the PG plane over the video just drawn: call it after every drawVideo, before drawIg. A plane marked
+   * `fitVideo` (a DVD subpicture plane) is stretched over the video's display rectangle.
+   */
   drawPg?(plane: OverlayPlane): void;
   /** Draws text subtitles inside the video rectangle, after drawPg and before drawIg. */
   drawText?(renderer: TextRendererLike, timeUs: number, opts: TextRenderOptions): void;
@@ -422,7 +425,9 @@ export class Compositor implements CompositorLike {
       if (w > 0 && h > 0) pc.ctx.putImageData(new ImageData(plane.rgba({ x, y, w, h }), w, h), x, y);
     }
     const { width, height } = this.canvas;
-    const r = fitRect(plane.width, plane.height, width, height);
+    // a DVD subpicture plane (non-square pixels) covers the video's display rectangle; any other keeps its own shape
+    const shape = plane.fitVideo && this.frameSize ? this.frameSize : plane;
+    const r = fitRect(shape.width, shape.height, width, height);
     this.ctx.drawImage(pc.canvas, r.x, r.y, r.width, r.height);
     return pc;
   }
