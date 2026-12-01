@@ -39,7 +39,6 @@ async function readIfo<T>(read: DvdReadFile, name: string, parse: (bytes: Uint8A
  */
 export async function openDvd(read: DvdReadFile): Promise<DvdInfo> {
   const vmg = await readIfo(read, 'VIDEO_TS', parseVmg);
-  if (vmg.titleSetCount < 1 || vmg.titleSetCount > 99) throw new DvdParseError(`the VMG counts ${vmg.titleSetCount} title sets`);
   const titleSets: Vts[] = [];
   for (let n = 1; n <= vmg.titleSetCount; n++) {
     titleSets.push(await readIfo(read, `VTS_${String(n).padStart(2, '0')}_0`, parseVts));

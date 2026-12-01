@@ -52,7 +52,26 @@ describe('normalizeDiscPaths', () => {
     expect(keys(['BDMV/index.bdmv', 'BDMV/index.bdmv'])).toEqual(['BDMV/INDEX.BDMV']);
   });
 
-  it('rejects a selection without a BDMV folder', () => {
+  it('rejects a selection without a BDMV or VIDEO_TS folder', () => {
     expect(() => keys(['Photos/a.jpg'])).toThrow(DiscError);
+    expect(() => keys(['Photos/a.jpg'])).toThrow(/No BDMV folder \(a Blu-ray\) or VIDEO_TS folder \(a DVD\)/);
+  });
+
+  it('accepts a DVD folder, its VIDEO_TS folder itself, and a lower-case video_ts', () => {
+    expect(keys(['MyDvd/VIDEO_TS/VIDEO_TS.IFO', 'MyDvd/VIDEO_TS/VTS_01_1.VOB', 'MyDvd/AUDIO_TS/x'])).toEqual([
+      'AUDIO_TS/X',
+      'VIDEO_TS/VIDEO_TS.IFO',
+      'VIDEO_TS/VTS_01_1.VOB',
+    ]);
+    expect(keys(['VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
+    expect(keys(['Discs/dvd/video_ts/video_ts.ifo', 'Discs/notes.txt'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
+  });
+
+  it('roots a disc holding both BDMV and VIDEO_TS at their shared folder', () => {
+    expect(keys(['Hybrid/BDMV/index.bdmv', 'Hybrid/VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['BDMV/INDEX.BDMV', 'VIDEO_TS/VIDEO_TS.IFO']);
+  });
+
+  it('counts a Blu-ray and a DVD in sibling folders as two discs', () => {
+    expect(() => keys(['Box/Disc1/BDMV/index.bdmv', 'Box/Bonus/VIDEO_TS/VIDEO_TS.IFO'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
   });
 });

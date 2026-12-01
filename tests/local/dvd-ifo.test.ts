@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { openDvd } from '@seikou/dvd';
+import { dvdPlaylists, openDvd } from '@seikou/dvd';
 
 const ROOT = fileURLToPath(new URL('../../fixtures/local/dvd-ifo', import.meta.url));
 const README = join(ROOT, 'README.json');
@@ -41,6 +41,15 @@ describe.skipIf(!existsSync(README))('local DVD IFO samples', () => {
       expect(Math.max(...dvd.vmg.titles.map((t) => t.chapterCount))).toBe(facts.max_chapters);
       expect(dvd.vmg.menuUnits.length > 0).toBe(facts.vmg_menu);
       expect(dvd.titleSets).toHaveLength(facts.nvts);
+      // Every title is a playlist with a chapter per PTT, the longest listed first.
+      const { playlists, summaries } = dvdPlaylists(dvd);
+      expect(playlists.size, 'playlists').toBe(facts.titles);
+      expect(summaries.every((s) => s.playable && s.durationUs > 0)).toBe(true);
+      dvd.vmg.titles.forEach((title, t) => {
+        const id = `T${String(t + 1).padStart(2, '0')}`;
+        expect(playlists.get(id)?.marks.length, `${id} chapters`).toBe(dvd.titleSets[title.vtsNumber - 1]!.titles[title.vtsTitleNumber - 1]!.length);
+      });
+      expect(summaries.map((s) => s.durationUs)).toEqual(summaries.map((s) => s.durationUs).sort((a, b) => b - a));
       dvd.titleSets.forEach((vts, i) => {
         const want = facts.vts[i]!;
         const video = vts.attributes.video;

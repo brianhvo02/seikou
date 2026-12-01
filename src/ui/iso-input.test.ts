@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { entriesFromIso, isIsoFile, IsoError } from './iso-input';
+import { entriesFromIso, isIsoFile, isoDiscKind, IsoError } from './iso-input';
 
 const ISO = 'fixtures/synthetic/disc1.iso';
 const FOLDER = 'fixtures/synthetic/disc1';
@@ -45,4 +45,13 @@ describe('entriesFromIso', () => {
 it('tells an image by its name', () => {
   expect(isIsoFile({ name: 'Disc.ISO' })).toBe(true);
   expect(isIsoFile({ name: 'disc.iso.part' })).toBe(false);
+});
+
+it('tells a Blu-ray image from a DVD image by the file that marks its root', async () => {
+  const holding = (...paths: string[]) => async (path: string): Promise<object | null> => (paths.includes(path) ? {} : null);
+  expect(await isoDiscKind(holding('BDMV/INDEX.BDMV'))).toBe('bdmv');
+  expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.IFO', 'VIDEO_TS/VTS_01_0.IFO'))).toBe('dvd');
+  expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.BUP'))).toBe('dvd');
+  expect(await isoDiscKind(holding('BDMV/INDEX.BDMV', 'VIDEO_TS/VIDEO_TS.IFO'))).toBe('bdmv');
+  expect(await isoDiscKind(holding('AUDIO_TS/x'))).toBeNull();
 });

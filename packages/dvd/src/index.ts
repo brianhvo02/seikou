@@ -3,6 +3,8 @@
 
 // Opening a disc's IFO files, with the .BUP fallback.
 export { openDvd, type DvdReadFile, type DvdInfo } from './open-dvd';
+// A DVD's titles as Blu-ray-shaped playlists.
+export { dvdPlaylists, type Dvd, type DvdStreamEntry, type DvdPlaylistSummary } from './model';
 // The two IFO parsers and the error they throw.
 export { parseVmg, type Vmg } from './ifo/vmg';
 export { parseVts, type Vts } from './ifo/vts';

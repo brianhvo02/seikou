@@ -168,4 +168,58 @@ describe('robustness', () => {
   it('fails with DvdParseError when both copies fail', async () => {
     await expect(openDvd(async () => new Uint8Array(10))).rejects.toThrow(DvdParseError);
   });
+
+  it('refuses a VMG that counts no title sets, or more than 99, and reads the .BUP instead', async () => {
+    for (const count of [0, 100]) {
+      const bad = file('VIDEO_TS.IFO').slice();
+      bad[0x3e] = count >> 8;
+      bad[0x3f] = count & 0xff;
+      expect(() => parseVmg(bad), `${count} title sets`).toThrow(DvdParseError);
+      const reads: string[] = [];
+      const dvd = await openDvd(async (path) => {
+        reads.push(path);
+        return path === 'VIDEO_TS/VIDEO_TS.IFO' ? bad : file(path.replace(/^VIDEO_TS\//, ''));
+      });
+      expect(dvd.titleSets).toHaveLength(2);
+      expect(reads).toContain('VIDEO_TS/VIDEO_TS.BUP');
+    }
+  });
+});
+
+describe('chapters that point outside their title set', () => {
+  /** A copy of VTS_01_0.IFO and the byte offset of its PTT search table. */
+  const vtsWithPtt = (): { bytes: Uint8Array; ptt: number } => {
+    const bytes = file('VTS_01_0.IFO').slice();
+    const view = new DataView(bytes.buffer);
+    return { bytes, ptt: view.getUint32(0xc8) * 2048 };
+  };
+
+  it('truncates a title at the first chapter whose program does not exist', () => {
+    const { bytes, ptt } = vtsWithPtt();
+    const view = new DataView(bytes.buffer);
+    const entries = ptt + view.getUint32(ptt + 8);
+    view.setUint16(entries + 4 + 2, 9); // the second chapter enters program 9 of 3
+    expect(parseVts(bytes).titles[0]).toEqual([{ pgcn: 1, pgn: 1 }]);
+    view.setUint16(entries + 2, 9); // now the first one does too
+    expect(parseVts(bytes).titles[0]).toEqual([]);
+  });
+
+  it('truncates a title at the first chapter whose PGC does not exist', () => {
+    const { bytes, ptt } = vtsWithPtt();
+    const view = new DataView(bytes.buffer);
+    const entries = ptt + view.getUint32(ptt + 8);
+    view.setUint16(entries + 8, 5); // the third chapter names PGC 5 of 1
+    expect(parseVts(bytes).titles[0]).toEqual([
+      { pgcn: 1, pgn: 1 },
+      { pgcn: 1, pgn: 2 },
+    ]);
+  });
+
+  it('keeps a title whose chapter list lies outside the table, with no chapters, instead of failing the IFO', () => {
+    const { bytes, ptt } = vtsWithPtt();
+    new DataView(bytes.buffer).setUint32(ptt + 8, 0xfff0);
+    const vts = parseVts(bytes);
+    expect(vts.titles).toEqual([[]]);
+    expect(vts.pgcs).toHaveLength(1);
+  });
 });

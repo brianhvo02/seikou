@@ -18,7 +18,7 @@ export interface Vmg {
   readonly lastSector: number;
   /** The IFO's last sector. */
   readonly ifoLastSector: number;
-  /** The number of title sets on the disc. */
+  /** The number of title sets on the disc, 1 to 99 (any other count fails the parse). */
   readonly titleSetCount: number;
   /** The first-play PGC, null when the disc has none. */
   readonly firstPlayPgc: Pgc | null;
@@ -67,7 +67,8 @@ export function checkIfo(ifo: IfoBytes, id: string): void {
 }
 
 /**
- * Parses `VIDEO_TS.IFO` (or its `.BUP`).
+ * Parses `VIDEO_TS.IFO` (or its `.BUP`). A count of title sets outside 1 to 99 throws `DvdParseError`, as any other
+ * malformed field does, so `openDvd` falls back to the `.BUP` for it.
  * @example ../../examples/parse-vmg.ts
  */
 export function parseVmg(bytes: Uint8Array): Vmg {
@@ -75,6 +76,8 @@ export function parseVmg(bytes: Uint8Array): Vmg {
   checkIfo(ifo, 'DVDVIDEO-VMG');
   const fpAt = ifo.u32(0x84, 'first-play PGC pointer');
   if (fpAt !== 0 && (fpAt < 0x400 || fpAt >= ifo.length)) throw new DvdParseError(`the first-play PGC at byte ${fpAt} lies outside the IFO`);
+  const titleSetCount = ifo.u16(0x3e, 'title set count');
+  if (titleSetCount < 1 || titleSetCount > 99) throw new DvdParseError(`the VMG counts ${titleSetCount} title sets`);
   const titleSearch = tableAt(ifo, 0xc4, 'TT_SRPT', true)!;
   const menuUnitsAt = tableAt(ifo, 0xc8, 'VMGM_PGCI_UT', false);
   const menuCellsAt = tableAt(ifo, 0xd8, 'VMGM_C_ADT', false);
@@ -85,7 +88,7 @@ export function parseVmg(bytes: Uint8Array): Vmg {
     providerId: ifo.ascii(0x40, 32, 'provider id').replace(/[\0 ]+$/, ''),
     lastSector: ifo.u32(0x0c, 'VMG last sector'),
     ifoLastSector: ifo.u32(0x1c, 'IFO last sector'),
-    titleSetCount: ifo.u16(0x3e, 'title set count'),
+    titleSetCount,
     firstPlayPgc: fpAt === 0 ? null : parsePgc(ifo, fpAt),
     titles: parseTitleSearch(ifo, titleSearch),
     menuUnits: menuUnitsAt === null ? [] : parseMenuUnits(ifo, menuUnitsAt),

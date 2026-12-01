@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSoundBdmv, type IndexSpec } from '../../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm } from '../../../tests/helpers/hdmv-builders';
@@ -422,6 +422,24 @@ describe('Player', () => {
     await player.handle({ type: 'open', disc: { kind: 'files', entries: [['Stuff/readme.txt', new Blob(['hi'])]] } });
     expect(events).toContainEqual(expect.objectContaining({ type: 'error', code: 'not-bdmv' }));
     expect(events.at(-1)).toEqual({ type: 'state', state: 'error' });
+  });
+
+  it('opens a DVD to its titles, and refuses to play one with a notice until DVD playback exists', async () => {
+    const dir = 'fixtures/synthetic/disc-dvd/VIDEO_TS';
+    const entries = readdirSync(dir)
+      .filter((n) => /\.(IFO|BUP)$/.test(n))
+      .map((n) => [`Dvd/VIDEO_TS/${n}`, new Blob([readFileSync(`${dir}/${n}`)])] as [string, Blob]);
+    const events: EngineEvent[] = [];
+    const player = new Player({ emit: (e) => events.push(e), videoCodecApi: fakeApi, nowMs: () => 0, requestFrame: () => undefined, createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined }), createAudioDecoder: noWasmFactory });
+    await player.handle({ type: 'open', disc: { kind: 'files', entries } });
+    const titles = events.find((e) => e.type === 'titles');
+    expect(titles?.type === 'titles' && titles.playlists.map((p) => p.id)).toEqual(['T01', 'T02']);
+    expect(events.at(-1)).toEqual({ type: 'state', state: 'idle' });
+    events.length = 0;
+    await player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'unsupported', kind: 'video', codec: 'DVD-Video' }));
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.some((e) => e.type === 'state' && e.state !== 'idle')).toBe(false);
   });
 
   it('re-enables audio on the next seek once a stalled output is running again', async () => {

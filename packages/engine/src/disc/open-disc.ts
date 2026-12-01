@@ -9,10 +9,13 @@ import { ParseError } from '@seikou/bdmv/byte-reader';
 import { ticks45ToUs } from '../util/time';
 import { DiscError, readWhole, type ByteSource } from '@seikou/bdmv/byte-source';
 import { chooseMainTitle, hasRepeatedSegments } from './main-title';
+import { DvdParseError, dvdPlaylists, openDvd, type Dvd } from '@seikou/dvd';
 
 const INDEX_PATH = 'BDMV/INDEX.BDMV';
 const MOVIE_OBJECT_PATH = 'BDMV/MOVIEOBJECT.BDMV';
 const SOUND_PATH = 'BDMV/AUXDATA/SOUND.BDMV';
+/** A DVD's video manager, and its backup. */
+const DVD_VMG_PATHS = ['VIDEO_TS/VIDEO_TS.IFO', 'VIDEO_TS/VIDEO_TS.BUP'];
 /** bdid_get: id.bdmv, then its backup. */
 const BDID_PATHS = ['CERTIFICATE/ID.BDMV', 'CERTIFICATE/BACKUP/ID.BDMV'];
 
@@ -41,15 +44,23 @@ export interface PlaylistSummary {
   readonly looped: boolean;
 }
 
-/** Everything the engine reads from a disc's metadata files when it opens it. */
+/**
+ * Everything the engine reads from a disc's metadata files when it opens it. A DVD is modelled as a Blu-ray: its
+ * titles are synthetic playlists (`T01` on, from `@seikou/dvd`'s `dvdPlaylists`), its index a stub with no titles, and
+ * it has no clips, movie objects or sounds.
+ */
 export interface DiscModel {
-  /** The parsed `index.bdmv`: the titles and their objects. */
+  /** The disc's format: a Blu-ray (`BDMV`) or a DVD (`VIDEO_TS`). */
+  readonly format: 'bdmv' | 'dvd';
+  /** A DVD's parsed IFO files; absent for a Blu-ray. */
+  readonly dvd?: Dvd;
+  /** The parsed `index.bdmv`: the titles and their objects (for a DVD, a stub with no titles). */
   readonly index: IndexBdmv;
   /** The index names a BD-J object (`indexUsesBdj`). */
   readonly usesBdj: boolean;
   /** Every playlist that parsed, by id (MPLS file name without extension). */
   readonly playlists: ReadonlyMap<string, Mpls>;
-  /** The main feature first (libbluray's choice among playable playlists), then the rest longest first, loops last. */
+  /** The main feature first (libbluray's choice among playable playlists; a DVD's longest title), then the rest longest first, loops last. */
   readonly summaries: readonly PlaylistSummary[];
   /** CLPI of every clip the playlists use, for the HDMV navigator's packet positions; empty for discs without MovieObject.bdmv. */
   readonly clips: ReadonlyMap<string, Clpi>;
@@ -62,8 +73,10 @@ export interface DiscModel {
 }
 
 /**
- * Reads a disc's metadata: `index.bdmv`, every playlist, `MovieObject.bdmv` (with the CLPI files its navigator needs),
- * the menu sounds and the disc id, then checks that the main playlist's first clip is readable. Reads are issued
+ * Reads a disc's metadata. A disc with `BDMV/index.bdmv` is a Blu-ray; one without it but with
+ * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`) is a DVD, whose IFO files are read (`openDvd`) and its titles made playlists,
+ * and a DVD whose IFOs don't parse throws `DiscError` `not-bdmv`. For a Blu-ray it reads `index.bdmv`, every playlist,
+ * `MovieObject.bdmv` (with the CLPI files its navigator needs), the menu sounds and the disc id, then checks that the main playlist's first clip is readable. Reads are issued
  * together. It throws `DiscError` with code `not-bdmv` (no index or no playlists, or a damaged index), `encrypted` or
  * `unreadable-stream` (the main clip's packets are not clear MPEG-TS), and passes on a failed read of the source. A
  * damaged playlist or `MovieObject.bdmv` becomes a warning; damaged menu sounds or clip info are skipped silently.
@@ -71,11 +84,12 @@ export interface DiscModel {
  * @example ../../examples/open-disc.ts
  */
 export async function openDisc(source: ByteSource): Promise<DiscModel> {
+  if (!source.exists(INDEX_PATH) && DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
   const playlistFiles = source.list('BDMV/PLAYLIST').filter((name) => name.endsWith('.MPLS'));
   const missing: string[] = [];
   if (!source.exists(INDEX_PATH)) missing.push(INDEX_PATH);
   if (playlistFiles.length === 0) missing.push('BDMV/PLAYLIST/*.MPLS');
-  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV) backup.', missing);
+  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV) or DVD (VIDEO_TS) backup.', missing);
 
   let index: IndexBdmv;
   try {
@@ -139,7 +153,29 @@ export async function openDisc(source: ByteSource): Promise<DiscModel> {
   const summaries = all.sort((a, b) => rank(a) - rank(b) || b.durationUs - a.durationUs || a.id.localeCompare(b.id));
   const main = summaries.find((s) => s.playable);
   if (main) await checkStreamReadable(source, main.clipIds[0]);
-  return { index, usesBdj, playlists, summaries, clips, movieObjects, sounds, warnings };
+  return { format: 'bdmv', index, usesBdj, playlists, summaries, clips, movieObjects, sounds, warnings };
+}
+
+/** The index of a disc without one (a DVD): no titles, and First Play and Top Menu that run nothing. */
+const EMPTY_INDEX: IndexBdmv = {
+  version: '0000',
+  appInfo: { initialOutputModePreference: 0, contentExistFlag: false },
+  firstPlay: { kind: 'unknown', objectType: 0 },
+  topMenu: { kind: 'unknown', objectType: 0 },
+  titles: [],
+};
+
+/** Opens a DVD: its IFO files (with the `.BUP` fallback) and its titles as playlists, the longest title first. */
+async function openDvdDisc(source: ByteSource): Promise<DiscModel> {
+  let dvd: Dvd;
+  try {
+    dvd = await openDvd((path) => readWhole(source, path));
+  } catch (err) {
+    if (err instanceof DvdParseError) throw new DiscError('not-bdmv', `This DVD's IFO files are damaged: ${err.message}`, [DVD_VMG_PATHS[0]!]);
+    throw err;
+  }
+  const { playlists, summaries } = dvdPlaylists(dvd);
+  return { format: 'dvd', dvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [] };
 }
 
 /**

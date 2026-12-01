@@ -3274,6 +3274,11 @@ export class Player {
       if (viaNavigator) return false;
       throw new DiscError('missing-file', `Playlist ${playlistId} is not available.`, [playlistPath(playlistId)]);
     }
+    if (this.disc?.format === 'dvd') {
+      // a DVD's titles are listed but don't play yet: say so, and leave the player as it was
+      this.deps.emit({ type: 'unsupported', kind: 'video', codec: 'DVD-Video', message: "DVD titles can't be played yet." });
+      return !viaNavigator;
+    }
     const generation = ++this.openGeneration;
     this.teardownSession();
     const timeline = new Timeline(mpls.playItems, mpls.marks);

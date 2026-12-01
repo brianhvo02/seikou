@@ -21,7 +21,10 @@ export interface Vts {
   readonly menuVobsSector: number;
   /** The start sector of the title VOBS (VTS_nn_1.VOB onward) within the title set. */
   readonly titleVobsSector: number;
-  /** Each VTS title's chapters (VTS_PTT_SRPT), indexed by VTS title number minus one. */
+  /**
+   * Each VTS title's chapters (VTS_PTT_SRPT), indexed by VTS title number minus one. A title's list stops before the
+   * first chapter naming a PGC or program the title set lacks, and is empty when none resolves.
+   */
   readonly titles: readonly (readonly DvdPtt[])[];
   /** The title PGCs (VTS_PGCIT), numbered from 1 in this order. */
   readonly pgcs: readonly DvdTitlePgc[];
@@ -43,6 +46,12 @@ export interface Vts {
   readonly menuVobuAddresses: Uint32Array;
 }
 
+/** A title's chapters up to the first one naming a PGC or program the title set doesn't have. */
+function resolvableChapters(ptts: readonly DvdPtt[], pgcs: readonly DvdTitlePgc[]): DvdPtt[] {
+  const bad = ptts.findIndex(({ pgcn, pgn }) => pgn < 1 || pgn > (pgcs[pgcn - 1]?.pgc.programs.length ?? 0));
+  return ptts.slice(0, bad < 0 ? ptts.length : bad);
+}
+
 /**
  * Parses a `VTS_nn_0.IFO` (or its `.BUP`).
  * @example ../../examples/parse-vts.ts
@@ -58,6 +67,7 @@ export function parseVts(bytes: Uint8Array): Vts {
   const menuVobusAt = tableAt(ifo, 0xdc, 'VTSM_VOBU_ADMAP', false);
   const cellsAt = tableAt(ifo, 0xe0, 'VTS_C_ADT', true)!;
   const vobusAt = tableAt(ifo, 0xe4, 'VTS_VOBU_ADMAP', true)!;
+  const pgcs = parseTitlePgcit(ifo, pgcitAt);
   return {
     version: ifo.u16(0x20, 'version'),
     category: ifo.u32(0x22, 'category'),
@@ -65,8 +75,8 @@ export function parseVts(bytes: Uint8Array): Vts {
     ifoLastSector: ifo.u32(0x1c, 'IFO last sector'),
     menuVobsSector: ifo.u32(0xc0, 'menu VOBS sector'),
     titleVobsSector: ifo.u32(0xc4, 'title VOBS sector'),
-    titles: parsePttSearch(ifo, pttAt),
-    pgcs: parseTitlePgcit(ifo, pgcitAt),
+    titles: parsePttSearch(ifo, pttAt).map((ptts) => resolvableChapters(ptts, pgcs)),
+    pgcs,
     menuUnits: menuUnitsAt === null ? [] : parseMenuUnits(ifo, menuUnitsAt),
     attributes: parseDomainAttributes(ifo, 0x200, 32),
     menuAttributes: parseDomainAttributes(ifo, 0x100, 1),

@@ -1,19 +1,22 @@
 import { DiscError } from '@seikou/bdmv/byte-source';
 
+/** The folders that mark a disc's root: a Blu-ray's BDMV and a DVD's VIDEO_TS. */
+const DISC_FOLDERS = new Set(['BDMV', 'VIDEO_TS']);
+
 /**
  * Maps picked files (relative paths as reported by the picker) to disc-relative upper-case paths,
- * rooted at the folder that contains BDMV. Accepts the disc root, the BDMV folder itself, or a
- * parent folder containing exactly one disc. `T` is what each path carries: a Blob for picked files, a manifest entry
- * for a disc served over HTTP.
+ * rooted at the folder that contains BDMV (a Blu-ray) or VIDEO_TS (a DVD). Accepts the disc root, the BDMV or VIDEO_TS
+ * folder itself, or a parent folder containing exactly one disc; a selection with neither throws `not-bdmv`. `T` is
+ * what each path carries: a Blob for picked files, a manifest entry for a disc served over HTTP.
  */
 export function normalizeDiscPaths<T = Blob>(entries: ReadonlyArray<readonly [string, T]>): Map<string, T> {
   const roots = new Set<string>();
   for (const [path] of entries) {
     const segments = path.split('/').filter(Boolean);
-    const bdmvAt = segments.findIndex((s) => s.toUpperCase() === 'BDMV');
-    if (bdmvAt >= 0) roots.add(segments.slice(0, bdmvAt).join('/'));
+    const markerAt = segments.findIndex((s) => DISC_FOLDERS.has(s.toUpperCase()));
+    if (markerAt >= 0) roots.add(segments.slice(0, markerAt).join('/'));
   }
-  if (roots.size === 0) throw new DiscError('not-bdmv', 'No BDMV folder was found in the selected folder.');
+  if (roots.size === 0) throw new DiscError('not-bdmv', 'No BDMV folder (a Blu-ray) or VIDEO_TS folder (a DVD) was found in the selected folder.');
   if (roots.size > 1) {
     throw new DiscError('multiple-discs', 'The selected folder contains more than one disc. Pick a single disc folder.', [...roots].sort());
   }
