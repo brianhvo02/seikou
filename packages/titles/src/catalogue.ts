@@ -692,7 +692,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       const bonus = bonusDiscIds(plain);
       const known = knownEpisodes(discs.filter((f) => !f.extras && !bonus.has(f.e.discId)), info, s?.discDbSeason ?? null);
       let sorted: EditionDisc[] = plain.map((x) => (x.episodes === null ? { ...x, episodes: known.get(x.e.discId) ?? null } : x));
-      if (isFilm(b)) sorted = filmSets(sorted, input.firstSeen, bonus);
+      if (isFilm(b)) sorted = filmSets(sorted, input.firstSeen, bonus, entries.get(b.id)?.runtimeMin ?? b.row?.runtimeMin ?? null);
       for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId))) {
         for (const x of ed.discs) editionOfDisc.set(x.e.discId, ed.key);
         const seen = editionByKey.get(ed.key);
@@ -1166,30 +1166,47 @@ function isFilm(b: TitleBuild): boolean {
  * A film's discs with an edition tag for each release: every set (release folder) is its own edition, since a second
  * release of a film is one whatever its numbers, unless it holds a disc an earlier set holds (a copy), its discs and
  * those of an earlier set are all numbered with no number shared (the rest of one release in another folder), or every
- * disc of it looks like a bonus disc (`bonus`, by disc id: a `Special Features` folder), which joins the first
- * release. Sharing a folder joins nothing: two feature releases side by side are two editions. A disc the owner tagged
- * keeps its tag. A set's key is the one the sort would give it: `set:` and its lowest-numbered disc.
+ * disc of it looks like a bonus disc (`bonus`, by disc id: a `Special Features` folder) and none holds a feature-length
+ * playlist (half the film's `runtimeMin`, else an hour), which joins the release whose set shares its parent folder,
+ * else the first. A feature release is never folded for a bonus word in its name (`Special Edition`), and sharing a
+ * folder alone joins nothing: two feature releases side by side are two editions. A disc the owner tagged keeps its
+ * tag. A release's key is the one the sort would give the set that founded it: `set:` and its lowest-numbered disc.
  */
-function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => number, bonus: ReadonlySet<string>): EditionDisc[] {
+function filmSets(discs: readonly EditionDisc[], firstSeen: (discId: string) => number, bonus: ReadonlySet<string>, runtimeMin: number | null): EditionDisc[] {
   const same = (x: EditionDisc): string => x.e.fingerprint ?? `id:${x.e.discId}`;
   const sets = new Map<string, EditionDisc[]>();
   for (const x of discs) if (x.tag === null) sets.set(setOf(x.e), [...(sets.get(setOf(x.e)) ?? []), x]);
   const ordered = [...sets.values()].sort((a, b) => Math.min(...a.map((x) => firstSeen(x.e.discId))) - Math.min(...b.map((x) => firstSeen(x.e.discId))) ||
     (setOf(a[0]!.e) < setOf(b[0]!.e) ? -1 : 1));
   const releases: EditionDisc[][] = [];
+  /** How many of a release's first discs are the set that founded it. */
+  const founders = new Map<EditionDisc[], number>();
   const numbered = (xs: readonly EditionDisc[]): boolean => xs.every((x) => x.disc !== null);
+  const featureS = runtimeMin !== null && runtimeMin > 0 ? (runtimeMin * 60) / 2 : 3600;
+  const hasFeature = (x: EditionDisc): boolean => x.e.playlists.some((p) => p.durationS >= featureS);
+  /** The folder holding a disc's set, or '' at the top of a root. */
+  const parentOf = (x: EditionDisc): string => {
+    const set = setOf(x.e);
+    return set.includes('/') ? set.slice(0, set.lastIndexOf('/')) : '';
+  };
   for (const set of ordered) {
     const ids = new Set(set.map(same));
     const numbers = new Set(set.map((x) => x.disc));
+    const extrasOnly = set.every((x) => bonus.has(x.e.discId) && !hasFeature(x));
+    const parent = parentOf(set[0]!);
     const into = releases.find((r) => r.some((x) => ids.has(same(x)))) ??
       releases.find((r) => numbered(r) && numbered(set) && r.every((x) => !numbers.has(x.disc))) ??
-      (set.every((x) => bonus.has(x.e.discId)) ? releases[0] : undefined);
+      (extrasOnly ? (parent !== '' ? releases.find((r) => r.some((x) => parentOf(x) === parent)) : undefined) ?? releases[0] : undefined);
     if (into) into.push(...set);
-    else releases.push([...set]);
+    else {
+      releases.push([...set]);
+      founders.set(releases[releases.length - 1]!, set.length);
+    }
   }
   const key = new Map<EditionDisc, string>();
   for (const r of releases) {
-    const low = [...r].sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity) || (same(a) < same(b) ? -1 : same(a) > same(b) ? 1 : 0))[0]!;
+    // the set that founded the release names it, so a bonus folder joining it never renames it
+    const low = r.slice(0, founders.get(r)).sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity) || (same(a) < same(b) ? -1 : same(a) > same(b) ? 1 : 0))[0]!;
     for (const x of r) key.set(x, `set:${low.e.fingerprint ?? low.e.discId}`);
   }
   return discs.map((x) => (x.tag === null ? { ...x, tag: { key: key.get(x)! } } : x));

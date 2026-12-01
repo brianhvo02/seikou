@@ -1573,6 +1573,38 @@ describe('editions: one set beside its bonus discs', () => {
     expect(cat.detail('tmdb-movie:77')!.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['set:FMA', 1, true], ['set:FMB', 1, false]]);
   });
 
+  it('a feature release whose folder holds a bonus word is still its own edition', () => {
+    const film = entry('tmdb-movie:77', { english: 'Lantern Night' }, { runtimeMin: 110 });
+    const feature = (path: string, fp: string) => ev(path, { fingerprint: fp, playlists: [pl('00001', 110, ['00001'])] });
+    for (const second of [feature('media4/Lantern Night (Special Edition)/BD', 'FSE'), feature('media4/Lantern Night Remaster + Bonus/BD', 'FSE')]) {
+      const first = feature('media4/Lantern Night (2012)/BD', 'F12');
+      const cat = build({
+        entries: [film], evidence: [first, second], matches: [first, second].map((d) => filed(d.path, 'tmdb-movie:77', null, null)),
+        firstSeen: { [first.discId]: 1, [second.discId]: 2 },
+      });
+      expect([first, second].map((d) => cat.editionOf(d.discId))).toEqual(['set:F12', 'set:FSE']);
+    }
+    // with no runtime known, an hour counts as a feature
+    const unknown = entry('tmdb-movie:78', { english: 'Lantern Night' });
+    const first = ev('media4/Lantern Night (2012)/BD', { fingerprint: 'F12', playlists: [pl('00001', 61, ['00001'])] });
+    const second = ev('media4/Lantern Night (Special Edition)/BD', { fingerprint: 'FSE', playlists: [pl('00001', 61, ['00001'])] });
+    const cat = build({ entries: [unknown], evidence: [first, second], matches: [first, second].map((d) => filed(d.path, 'tmdb-movie:78', null, null)), firstSeen: { [first.discId]: 1, [second.discId]: 2 } });
+    expect([first, second].map((d) => cat.editionOf(d.discId))).toEqual(['set:F12', 'set:FSE']);
+  });
+
+  it('a film\'s bonus folder joins the release in the same folder', () => {
+    const film = entry('tmdb-movie:77', { english: 'Lantern Night' }, { runtimeMin: 110 });
+    const original = ev('media4/Lantern Night/Feature', { fingerprint: 'FLF', playlists: [pl('00001', 110, ['00001'])] });
+    const remaster = ev('media4/Lantern Night Remaster/Feature', { fingerprint: 'FLR', playlists: [pl('00001', 110, ['00001'])] });
+    const bonus = ev('media4/Lantern Night Remaster/Bonus', { fingerprint: 'FLB', playlists: [pl('00001', 20, ['00001'])] });
+    const all = [original, remaster, bonus];
+    const cat = build({
+      entries: [film], evidence: all, matches: all.map((d) => filed(d.path, 'tmdb-movie:77', null, null)),
+      firstSeen: { [original.discId]: 1, [remaster.discId]: 2, [bonus.discId]: 3 },
+    });
+    expect(all.map((d) => cat.editionOf(d.discId))).toEqual(['set:FLF', 'set:FLR', 'set:FLR']);
+  });
+
   it('an edition\'s built label counts the discs of the season shown', () => {
     const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
     const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
