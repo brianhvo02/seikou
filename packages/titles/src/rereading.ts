@@ -215,6 +215,15 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
       const slots = slotsOf(plain);
       const split = partsFor(slots, parts, parts[0]!.runtimeMin);
       if (split) slots.forEach((s, i) => s.forEach((d) => add(d, split[i]!, 'plain-season', true)));
+      else {
+        // no one split: discs that could all be Part 1's (a box missing its later volumes) suggest Part 1, else the
+        // season, as the title shows it; a plain row is never "already in" that season, so it is always listed
+        const c = counts(slots, parts[0]!.runtimeMin);
+        const first = parts[0]!;
+        const fitsFirst = c !== null && first.episodes !== null && sum(c) <= first.episodes;
+        const meant = model.titleSeasons(home.title, false, true).find((x) => samePlace(x, first))?.label.season ?? n;
+        for (const d of plain) add(d, fitsFirst ? first : null, 'plain-season', false, meant);
+      }
     }
   }
 

@@ -318,6 +318,45 @@ describe('re-reading discs', () => {
     ]);
   });
 
+  it('a plain season whose number is split into parts, with no unique split, is suggested', () => {
+    // Fern Hill Seasons 1-3, a special, then Fern Hill Season 4 in two cours (B1 13 episodes, B2 12), joined. Volumes
+    // 2-6 of the first cour (Vol.1 missing, a bonus disc beside Vol.3) were filed as the plain Season 4 of B
+    const [F1, F2, F3, SP, B1, B2] = ['anilist:970', 'anilist:971', 'anilist:972', 'anilist:973', 'anilist:974', 'anilist:975'];
+    const fern = [
+      entry(F1, { english: 'Fern Hill' }, { year: 2010, episodes: 12, runtimeMin: 24, relations: [rel('SEQUEL', F2)] }),
+      entry(F2, { english: 'Fern Hill Season 2' }, { year: 2012, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', F1), rel('SEQUEL', F3)] }),
+      entry(F3, { english: 'Fern Hill Season 3' }, { year: 2014, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', F2), { type: 'SEQUEL', id: SP, format: 'SPECIAL', startDate: 20160101 }] }),
+      entry(SP, { english: 'Fern Hill Special' }, { kind: 'movie', format: 'SPECIAL', year: 2016, relations: [rel('PREQUEL', F3), { type: 'SEQUEL', id: B1, format: 'TV', startDate: 20180101 }] }),
+      entry(B1, { english: 'Fern Hill Season 4' }, { year: 2018, episodes: 13, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: SP, format: 'SPECIAL', startDate: 20160101 }, rel('SEQUEL', B2)] }),
+      entry(B2, { english: 'Fern Hill Season 4 Part 2' }, { year: 2019, episodes: 12, runtimeMin: 24, relations: [rel('PREQUEL', B1)] }),
+    ];
+    const index: TmdbSeasonIndex = {
+      get: (x) => ({ [F1]: { tv: 80, season: 1 }, [F2]: { tv: 80, season: 2 }, [F3]: { tv: 80, season: 3 }, [B1]: { tv: 80, season: 4 }, [B2]: { tv: 80, season: 4 } } as Record<string, { tv: number; season: number }>)[x] ?? null,
+    };
+    const early = [1, 2, 3].map((n) => ev(`media5/Fern/S${n}`, episodes(12)));
+    const fernBuild = (perVol: Playlist[][]) => {
+      const vols = perVol.map((p, i) => ev(`media5/Fern/S4 Vol.${i + 2}`, p));
+      const bonus = ev('media5/Fern/S4 Vol.3 Bonus', UNSURE);
+      const choices = Object.fromEntries([...vols.map((d, i) => [d.discId, title(B1, 4, i + 2)]), [bonus.discId, title(B1, 4, 3)]]);
+      const cat = build({
+        entries: fern, evidence: [...early, ...vols, bonus], matches: early.map((d, i) => filed(d.path, [F1, F2, F3][i]!, i + 1, 1)),
+        owner: owner(choices), tmdb: index, joins: [joinKey(F3, B1)],
+      });
+      return { cat, discs: [...vols, bonus] };
+    };
+    const item = (discId: string, target: { seriesId: string; place: number } | null, suggestedSeason: number | null) =>
+      ({ discId, filed: { seriesId: B1, place: 4 }, target, reason: 'plain-season', reasonText: 'Filed as Season 4 of Fern Hill Season 4', automatic: false, suggestedSeason });
+    // 11 episodes, at most Part 1's 13: Part 1 is suggested, nothing moves
+    const known = fernBuild([episodes(2), episodes(2), episodes(2), episodes(2), episodes(3)]);
+    expect(known.cat.rereadings).toEqual(known.discs.map((d) => item(d.discId, { seriesId: B1, place: 1 }, null)));
+    expect(known.cat.detail(F1)!.seasons.map((s) => [s.id, s.seasonNumber, s.discs.length])).toEqual([
+      [`${F1}#season`, 1, 1], [`${F2}#season`, 2, 1], [`${F3}#season`, 3, 1], [`${B1}#s4`, 4, 5],
+    ]);
+    // a volume with unknown episodes: no part to name, Season 4 suggested, still listed from the plain row
+    const unsure = fernBuild([episodes(2), UNSURE, episodes(2), episodes(2), episodes(3)]);
+    expect(unsure.cat.rereadings).toEqual(unsure.discs.map((d) => item(d.discId, null, 4)));
+  });
+
   it('box spans parts', () => {
     const discs = [1, 2, 3, 4, 5, 6, 7].map((n) => ev(`media5/Kiln/S1 Vol ${n}`, episodes(2)));
     // Part 1 has 6 episodes and Part 2 8, so the box splits after its third disc
