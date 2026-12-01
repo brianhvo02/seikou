@@ -17,7 +17,7 @@ function library(): ReturnType<typeof buildCatalogue> {
   };
   return buildCatalogue({
     matches: [{ discId: 'disc-a', status: 'filed', entryId: show.id, season: 1, disc: 1, bonus: false, via: ['folder'] }],
-    entries: new Map([[show.id, show]]), evidence: [evidence], owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set() },
+    entries: new Map([[show.id, show]]), evidence: [evidence], owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set(), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() } },
     discdb: { lookup: () => null }, addedAt: new Map(), downloadRoots: new Set(), music: new Map(), folderCovers: new Map(), tmdbSeasons: null, splitLinks: new Set(), joinLinks: new Set(),
   });
 }

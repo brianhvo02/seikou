@@ -21,7 +21,7 @@ export default async function example(): Promise<void> {
     matches,
     entries: new Map([[show.id, show]]),
     evidence: [evidence, { ...evidence, discId: 'disc-b', path: 'Mystery/Disc', segments: ['Mystery', 'Disc'], playlists: [] }],
-    owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set() },
+    owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set(), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() } },
     discdb: { lookup: () => null },
     addedAt: new Map(),
     downloadRoots: new Set(),

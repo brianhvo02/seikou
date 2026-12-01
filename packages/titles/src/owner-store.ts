@@ -24,6 +24,28 @@ export interface OwnerSnapshot {
   readonly seriesJoins: ReadonlyMap<string, SeriesJoinAs>;
   /** The discs the owner marked "Keep as filed", by disc id, with the copies of them `reattach` found by fingerprint. */
   readonly keepAsFiled: ReadonlySet<string>;
+  /** The owner's edition settings. */
+  readonly editions: OwnerEditions;
+}
+
+/**
+ * The owner's edition settings: `moves` (disc id to edition key; a move follows the disc's fingerprint), `names` (edition
+ * key to the owner's label and region), `merged` (edition key to the key it is merged into) and `preferred` (title id to
+ * edition key).
+ * @internal
+ */
+export interface OwnerEditions {
+  readonly moves: ReadonlyMap<string, string>;
+  readonly names: ReadonlyMap<string, { label: string | null; region: string | null }>;
+  readonly merged: ReadonlyMap<string, string>;
+  readonly preferred: ReadonlyMap<string, string>;
+}
+
+interface EditionsData {
+  moves?: Record<string, { key: string; fingerprint: string | null; setAt: number }>;
+  names?: Record<string, { label: string | null; region: string | null }>;
+  merged?: Record<string, string>;
+  preferred?: Record<string, string>;
 }
 
 /** `direct`: the owner chose for this disc; `group`: filed with "apply to the group" from another disc. */
@@ -38,10 +60,47 @@ interface OwnerData {
   seriesLinks?: Record<string, { as: SeriesLinkAs; setAt: number }>;
   seriesJoins?: Record<string, { as: SeriesJoinAs; setAt: number }>;
   keepAsFiled?: Record<string, { fingerprint: string | null; setAt: number }>;
+  editions?: EditionsData;
 }
 
 const ANILIST_KEY = /^anilist:[1-9][0-9]*$/;
 const LINK_KEY = /^anilist:[1-9][0-9]*>anilist:[1-9][0-9]*$/;
+const EDITION_KEY = /^[\x21-\x7e]{1,128}$/;
+const EDITION_REGION = /^[A-Z]{2}$/;
+const EDITION_LABEL_MAX = 200;
+
+/** True when `e` is a well-formed edition tag. */
+function validEdition(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null || Array.isArray(e)) return false;
+  const o = e as Record<string, unknown>;
+  if (Object.keys(o).some((k) => k !== 'key' && k !== 'region' && k !== 'label')) return false;
+  return (
+    typeof o.key === 'string' &&
+    EDITION_KEY.test(o.key) &&
+    (o.region === undefined || (typeof o.region === 'string' && EDITION_REGION.test(o.region))) &&
+    (o.label === undefined || (typeof o.label === 'string' && o.label.length <= EDITION_LABEL_MAX))
+  );
+}
+
+/** Drops empty edition sections so an untouched file keeps its bytes. */
+function pruneEditions(d: OwnerData): void {
+  const e = d.editions;
+  if (!e) return;
+  for (const k of ['moves', 'names', 'merged', 'preferred'] as const) if (e[k] && Object.keys(e[k]!).length === 0) delete e[k];
+  if (Object.keys(e).length === 0) delete d.editions;
+}
+
+/** Follows a merge chain from `key` to where it ends; stops at a cycle. */
+function mergeEnd(merged: Record<string, string>, key: string): string {
+  const seen = new Set<string>();
+  let k = key;
+  while (merged[k] !== undefined && !seen.has(k)) {
+    seen.add(k);
+    k = merged[k]!;
+  }
+  return k;
+}
+
 const JOIN_KEY = /^anilist:[1-9][0-9]*~>anilist:[1-9][0-9]*$/;
 
 /** Removes a disc's "Keep as filed" mark and its copies' (the marks sharing a fingerprint). */
@@ -90,6 +149,12 @@ export class OwnerStore {
       seriesLinks: new Map(Object.entries(data.seriesLinks ?? {}).map(([id, l]) => [id, l.as])),
       seriesJoins: new Map(Object.entries(data.seriesJoins ?? {}).map(([id, l]) => [id, l.as])),
       keepAsFiled: new Set(Object.keys(data.keepAsFiled ?? {})),
+      editions: {
+        moves: new Map(Object.entries(data.editions?.moves ?? {}).map(([id, m]) => [id, m.key])),
+        names: new Map(Object.entries(data.editions?.names ?? {}).map(([k, n]) => [k, { label: n.label, region: n.region }])),
+        merged: new Map(Object.entries(data.editions?.merged ?? {})),
+        preferred: new Map(Object.entries(data.editions?.preferred ?? {})),
+      },
     };
   }
 
@@ -283,6 +348,77 @@ export class OwnerStore {
   }
 
   /**
+   * Moves a disc to the edition with this key, or clears the move. The fingerprint lets the move reach copies of the
+   * disc at the next `reattach`; clearing it clears the copies' too. Throws when `key` is not a valid edition key.
+   * @internal
+   * @example ../examples/owner-store.ts#setEditionMove
+   */
+  setEditionMove(discId: string, key: string | null, fingerprint: string | null): void {
+    if (key !== null && !EDITION_KEY.test(key)) throw new Error(`Not an edition key: ${key}`);
+    this.update((d) => {
+      const moves = { ...d.editions?.moves };
+      const fp = fingerprint ?? moves[discId]?.fingerprint ?? null;
+      delete moves[discId];
+      if (fp !== null) for (const [id, m] of Object.entries(moves)) if (m.fingerprint === fp) delete moves[id];
+      if (key !== null) moves[discId] = { key, fingerprint, setAt: Date.now() };
+      d.editions = { ...d.editions, moves };
+      pruneEditions(d);
+    });
+  }
+
+  /**
+   * Sets the owner's label and region for an edition key, or clears them with null. Throws on a bad key, region or label.
+   * @internal
+   * @example ../examples/owner-store.ts#setEditionName
+   */
+  setEditionName(key: string, name: { label: string | null; region: string | null } | null): void {
+    if (!EDITION_KEY.test(key)) throw new Error(`Not an edition key: ${key}`);
+    if (name !== null && ((name.region !== null && !EDITION_REGION.test(name.region)) || (name.label !== null && name.label.length > EDITION_LABEL_MAX))) throw new Error('Bad edition name');
+    this.update((d) => {
+      const names = { ...d.editions?.names };
+      if (name === null) delete names[key];
+      else names[key] = { label: name.label, region: name.region };
+      d.editions = { ...d.editions, names };
+      pruneEditions(d);
+    });
+  }
+
+  /**
+   * Merges the edition `from` into `into`, or clears the merge with null. Throws on a bad key or when the merge would make a cycle.
+   * @internal
+   * @example ../examples/owner-store.ts#setEditionMerge
+   */
+  setEditionMerge(from: string, into: string | null): void {
+    if (!EDITION_KEY.test(from) || (into !== null && !EDITION_KEY.test(into))) throw new Error('Not an edition key');
+    this.update((d) => {
+      const merged = { ...d.editions?.merged };
+      if (into === null) delete merged[from];
+      else {
+        if (mergeEnd(merged, into) === from) throw new Error(`Merging ${from} into ${into} would make a cycle`);
+        merged[from] = into;
+      }
+      d.editions = { ...d.editions, merged };
+      pruneEditions(d);
+    });
+  }
+
+  /**
+   * Sets the owner's preferred edition of a title (a title id), or clears it with null. Throws on a bad key.
+   * @internal
+   * @example ../examples/owner-store.ts#setPreferredEdition
+   */
+  setPreferredEdition(titleId: string, key: string | null): void {
+    if (key !== null && !EDITION_KEY.test(key)) throw new Error(`Not an edition key: ${key}`);
+    this.update((d) => {
+      const preferred = { ...d.editions?.preferred };
+      if (key === null) delete preferred[titleId];
+      else preferred[titleId] = key;
+      d.editions = { ...d.editions, preferred };
+      pruneEditions(d);
+    });
+  }
+
+  /**
    * Applies choices to discs by content fingerprint (copies and moved discs are the same disc), after each scan:
    * - A present disc whose fingerprint is known or changed gets it stored.
    * - Every present disc with a non-null fingerprint and no choice of its own takes the choice stored under that
@@ -332,6 +468,20 @@ export class OwnerStore {
           if (setAt !== undefined) keep[disc.id] = { fingerprint: disc.fingerprint, setAt };
         }
       }
+      const moves = d.editions?.moves;
+      if (moves) {
+        for (const disc of discs) {
+          const own = moves[disc.id];
+          if (own && disc.fingerprint !== null && own.fingerprint !== disc.fingerprint) own.fingerprint = disc.fingerprint;
+        }
+        const best = new Map<string, { key: string; setAt: number }>();
+        for (const m of Object.values(moves)) if (m.fingerprint !== null && !(best.get(m.fingerprint)!?.setAt >= m.setAt)) best.set(m.fingerprint, { key: m.key, setAt: m.setAt });
+        for (const disc of discs) {
+          if (disc.fingerprint === null || moves[disc.id] !== undefined) continue;
+          const from = best.get(disc.fingerprint);
+          if (from) moves[disc.id] = { key: from.key, fingerprint: disc.fingerprint, setAt: from.setAt };
+        }
+      }
       for (const disc of discs) {
         if (disc.fingerprint === null || d.choices[disc.id] !== undefined) continue;
         const from = source.get(disc.fingerprint);
@@ -369,7 +519,7 @@ export class OwnerStore {
       fail(this.file, 'not valid JSON');
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail(this.file, 'not a JSON object');
-    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks, seriesJoins, keepAsFiled } = parsed as Record<string, unknown>;
+    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks, seriesJoins, keepAsFiled, editions } = parsed as Record<string, unknown>;
     const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
     if (!isObj(choices)) fail(this.file, '"choices" is not an object');
     if (!Array.isArray(ownTitles)) fail(this.file, '"ownTitles" is not an array');
@@ -385,7 +535,7 @@ export class OwnerStore {
       const c = entry!.choice as Record<string, unknown> | null;
       const ok =
         isObj(c) &&
-        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc)) ||
+        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc) && (c!.edition === undefined || validEdition(c!.edition))) ||
           (c!.kind === 'music' && (c!.name === null || str(c!.name)) && (c!.artist === undefined || c!.artist === null || str(c!.artist)) && (c!.rejectMatch === undefined || typeof c!.rejectMatch === 'boolean')) ||
           (c!.kind === 'extras' && str(c!.titleId) && num(c!.season)) ||
           c!.kind === 'hidden');
@@ -422,6 +572,21 @@ export class OwnerStore {
       for (const [id, k] of Object.entries(keepAsFiled as Record<string, unknown>)) {
         const o = k as Record<string, unknown> | null;
         if (!isObj(o) || !(o!.fingerprint === null || str(o!.fingerprint)) || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`keepAsFiled.${id}`);
+      }
+    }
+    if (editions !== undefined) {
+      if (!isObj(editions)) fail(this.file, '"editions" is not an object');
+      const e = editions as Record<string, unknown>;
+      for (const [id, m] of Object.entries((e.moves ?? {}) as Record<string, unknown>)) {
+        const o = m as Record<string, unknown> | null;
+        if (!isObj(o) || typeof o!.key !== 'string' || !EDITION_KEY.test(o!.key) || !(o!.fingerprint === null || str(o!.fingerprint)) || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`editions.moves.${id}`);
+      }
+      for (const [k, n] of Object.entries((e.names ?? {}) as Record<string, unknown>)) {
+        const o = n as Record<string, unknown> | null;
+        if (!EDITION_KEY.test(k) || !isObj(o) || !(o!.label === null || (str(o!.label) && (o!.label as string).length <= EDITION_LABEL_MAX)) || !(o!.region === null || (str(o!.region) && EDITION_REGION.test(o!.region as string)))) bad(`editions.names.${k}`);
+      }
+      for (const field of ['merged', 'preferred'] as const) {
+        for (const [k, v] of Object.entries((e[field] ?? {}) as Record<string, unknown>)) if (!str(v) || !EDITION_KEY.test(v as string)) bad(`editions.${field}.${k}`);
       }
     }
     return parsed as OwnerData;

@@ -38,7 +38,7 @@ const filed = (path: string, entryId: string, season: number | null, disc: numbe
 function owner(choices: Record<string, OwnerChoice> = {}, keep: readonly string[] = []): OwnerSnapshot {
   return {
     choices: new Map(Object.entries(choices)), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(),
-    seriesJoins: new Map(), keepAsFiled: new Set(keep),
+    seriesJoins: new Map(), keepAsFiled: new Set(keep), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() },
   };
 }
 const title = (titleId: string, season: number, disc: number | null = null): OwnerChoice => ({ kind: 'title', titleId, season, disc });

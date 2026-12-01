@@ -306,10 +306,21 @@ export interface TitleDetail {
   readonly joinedWith: { readonly titleName: string; readonly key: string } | null;
 }
 
+/**
+ * The edition a title choice names: discs whose choices carry the same key are one set. A key is 1 to 128 printable
+ * ASCII characters, a region two uppercase letters, a label at most 200 characters.
+ * @internal
+ */
+export interface EditionTag {
+  readonly key: string;
+  readonly region?: string;
+  readonly label?: string;
+}
+
 /** What the owner decided for one disc. */
 export type OwnerChoice =
-  /** File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to the matcher). */
-  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null }
+  /** File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to the matcher), optionally in a named edition. */
+  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null; readonly edition?: EditionTag }
   /** File the disc as music; `name` is a display name, `artist` the artist's name, `rejectMatch` drops the lookup's release. */
   | { readonly kind: 'music'; readonly name: string | null; readonly artist?: string | null; readonly rejectMatch?: boolean }
   /** File the disc as an extra of a title, or of one season of it. */
