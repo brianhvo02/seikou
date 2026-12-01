@@ -7,7 +7,7 @@ import { dvdPlaylists, openDvd, type Dvd } from '@seikou/dvd';
 import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import { Timeline } from '../nav/timeline';
-import { DvdPipeline } from './dvd-pipeline';
+import { DvdPipeline, ptsDelta } from './dvd-pipeline';
 import type { PipelineAudioUnit, PipelineSinks, PipelineUnit } from './pipeline';
 
 const dir = resolve(__dirname, '../../../../fixtures/synthetic/disc-dvd/VIDEO_TS');
@@ -188,5 +188,68 @@ describe('DvdPipeline on the synthetic DVD', () => {
     expect(rec.video.length + rec.audio.length).toBe(delivered);
     expect(rec.ended).toBe(0);
     expect(rec.failed).toEqual([]);
+  });
+
+  it("a read that fails at a cell's first NAV pack is a read error, and the next start still finds the VOBU", async () => {
+    let failOnce = true;
+    const base = fixtureSource();
+    const source: ByteSource = {
+      ...base,
+      read: async (p, offset, length, signal) => {
+        if (failOnce && p === 'VIDEO_TS/VTS_01_1.VOB' && offset === 677 * 2048) {
+          failOnce = false;
+          throw new Error('the NAS did not answer');
+        }
+        return base.read(p, offset, length, signal);
+      },
+    };
+    const first = sinks();
+    const second = sinks();
+    let current = first;
+    // one pipeline over both starts, its sinks switched to the second recorder in between
+    const forward = new Proxy({} as PipelineSinks, { get: (_t, key) => current.sinks[key as keyof PipelineSinks] });
+    const p = pipeline('T01', forward, 1, source);
+    p.start(5_000_000);
+    await first.rec.done;
+    expect(first.rec.failed).toEqual([new Error('the NAS did not answer')]);
+    expect(first.rec.video).toEqual([]);
+    current = second;
+    p.start(5_000_000);
+    await second.rec.done;
+    expect(second.rec.failed).toEqual([]);
+    expect(second.rec.nav[0]!.atUs).toBeGreaterThan(4_500_000);
+    expect(second.rec.nav[0]!.atUs).toBeLessThanOrEqual(5_000_000);
+  });
+
+  it('a VOB that ends early ends delivery with ended(), done as far as it was read', async () => {
+    const base = fixtureSource();
+    const cut = 800 * 2048;
+    const source: ByteSource = {
+      ...base,
+      read: async (p, offset, length, signal) => {
+        const bytes = await base.read(p, offset, length, signal);
+        return p === 'VIDEO_TS/VTS_01_1.VOB' ? bytes.subarray(0, Math.max(0, Math.min(bytes.length, cut - offset))) : bytes;
+      },
+    };
+    const { sinks: s, rec } = sinks();
+    const p = pipeline('T01', s, 1, source);
+    p.start(0);
+    await rec.done;
+    expect(rec.failed).toEqual([]);
+    expect(rec.ended).toBe(1);
+    expect(p.doneUs).toBe(p.readUs);
+    expect(p.doneUs).toBeGreaterThan(4_000_000);
+    expect(p.doneUs).toBeLessThan(5_000_000);
+    expect(Math.max(...rec.video.map((u) => u.ptsUs))).toBeLessThan(5_500_000);
+  });
+});
+
+describe('ptsDelta', () => {
+  it('counts across the 33-bit wrap, and a time stamp just before the base as negative', () => {
+    const wrap = 2 ** 33;
+    expect(ptsDelta(1000, 500)).toBe(500);
+    expect(ptsDelta(100, wrap - 900)).toBe(1000);
+    expect(ptsDelta(wrap - 900, 100)).toBe(-1000);
+    expect(ptsDelta(400, 500)).toBe(-100);
   });
 });

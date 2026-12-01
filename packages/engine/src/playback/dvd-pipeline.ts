@@ -5,6 +5,7 @@ import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import type { DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
 import type { Mpls } from '@seikou/bdmv/mpls-parser';
 import { dvdTitleCells, type Dvd, type DvdTitleCell, type DvdTitleCells } from '@seikou/dvd/model';
+import { DvdParseError } from '@seikou/dvd/ifo/reader';
 import { parseDsi, parsePci, type Dsi, type Pci } from '@seikou/dvd/ps/nav';
 import { PsReader, PsShortReadError, type DvdLpcmHeader, type PsUnit } from '@seikou/dvd/ps/ps-reader';
 import { vobFileOf, type VobFile } from '@seikou/dvd/ps/vob-files';
@@ -36,8 +37,11 @@ const NO_STATS: DemuxStats = { corruptPackets: 0, continuityErrors: 0 };
 const PTS_WRAP = 2 ** 33;
 const SECTOR = 2048;
 
-/** 90 kHz ticks from `base` to `pts` across the 33-bit wrap: negative when `pts` lies up to half the range before it. */
-function ptsDelta(pts: number, base: number): number {
+/**
+ * 90 kHz ticks from `base` to `pts` across the 33-bit wrap: negative when `pts` lies up to half the range before it.
+ * @internal
+ */
+export function ptsDelta(pts: number, base: number): number {
   const d = (((pts - base) % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
   return d >= PTS_WRAP / 2 ? d - PTS_WRAP : d;
 }
@@ -74,8 +78,8 @@ export class DvdPipeline implements SessionPipeline {
   private readonly title: DvdTitleCells | null;
   private readonly files: VobFile[];
   private readonly reader: PsReader;
-  /** Each play item's first VOBU start PTM, once read (null: the cell's first sector is no NAV pack). */
-  private readonly bases = new Map<number, number | null>();
+  /** Each play item's first VOBU start PTM, once found. */
+  private readonly bases = new Map<number, number>();
 
   constructor(
     private readonly config: DvdPipelineConfig,
@@ -279,23 +283,28 @@ export class DvdPipeline implements SessionPipeline {
     return { pci, dsi };
   }
 
-  /** The VOBU start PTM of the NAV pack at `sector`, or null when the sector holds none. */
+  /**
+   * The VOBU start PTM of the NAV pack at `sector`, or null when the sector holds none: no pack there, a PCI that
+   * doesn't parse, or a VOB that ends before it. A failed read (the source's error) is thrown, as any read's is.
+   */
   private async vobuStartPtm(sector: number, signal: AbortSignal): Promise<number | null> {
     try {
       for await (const u of this.reader.units(sector, sector, signal)) {
         if (u.kind === 'nav' && u.substream === 0) return parsePci(u.data).vobuStartPtm;
       }
     } catch (err) {
-      if (signal.aborted) throw err;
+      if (!(err instanceof PsShortReadError || err instanceof DvdParseError) || signal.aborted) throw err;
     }
     return null;
   }
 
-  /** Play item `index`'s first VOBU start PTM, read once from the NAV pack at the cell's first sector. */
+  /** Play item `index`'s first VOBU start PTM from the NAV pack at the cell's first sector, kept once found. */
   private async baseOf(index: number, firstSector: number, signal: AbortSignal): Promise<number | null> {
-    if (this.bases.has(index)) return this.bases.get(index)!;
+    const known = this.bases.get(index);
+    if (known !== undefined) return known;
     const base = await this.vobuStartPtm(firstSector, signal);
-    this.bases.set(index, base);
+    // only a time found is kept: a cell whose first sector gave none is read again at the next start
+    if (base !== null) this.bases.set(index, base);
     return base;
   }
 

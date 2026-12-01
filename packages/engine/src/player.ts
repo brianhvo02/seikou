@@ -3385,6 +3385,8 @@ export class Player {
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
     };
+    // a DVD's subpicture streams (by substream id), whose units the PG decoder can't read; none on a Blu-ray
+    const dvdSubpictures = dvd ? new Set(mpls.playItems.flatMap((item) => item.stn.pg.filter((e) => e.codingType === CODING_DVD_SUBPICTURE).map((e) => e.pid))) : null;
     const sinks: PipelineSinks = {
       video: (u) => {
         if (ref.current && u.inRange && u.ptsUs > ref.current.videoReadUs) ref.current.videoReadUs = u.ptsUs;
@@ -3404,7 +3406,7 @@ export class Player {
         delivered(u.ptsUs);
         // outside the play item's IN/OUT time PG is filtered out, as libbluray's m2ts_filter does; a DVD's subpictures
         // are not PG segments, and never reach the PG decoder
-        if (ref.current && ref.current === this.session && u.inRange && !this.pgIsDvdSubpicture(ref.current)) this.pg?.push(u);
+        if (ref.current && ref.current === this.session && u.inRange && !dvdSubpictures?.has(this.pg?.pid ?? -1)) this.pg?.push(u);
       },
       itemStarted: (index, startUs) => {
         if (ref.current) this.audioItemStarted(ref.current, index);
@@ -3498,13 +3500,6 @@ export class Player {
     if (restart) await this.startAt(startUs, restart.autoplay, 'keep');
     else await this.startAt(startUs, caller !== 'bdj', openPkt);
     return true;
-  }
-
-  /** Whether the PG stream chosen is a DVD subpicture stream, whose units the PG decoder can't read. */
-  private pgIsDvdSubpicture(s: Session): boolean {
-    const pid = this.pg?.pid ?? null;
-    if (pid === null) return false;
-    return s.playItems.some((item) => item.stn.pg.some((e) => e.pid === pid && e.codingType === CODING_DVD_SUBPICTURE));
   }
 
   /** PG follows PSR2 of `regs`: the navigator's, or the disc's private registers when there is no navigator. */
