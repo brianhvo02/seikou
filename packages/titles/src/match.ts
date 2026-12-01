@@ -7,6 +7,7 @@ import type { UnsortedReason } from '@seikou/nas/nas-api';
 import { normalizeStrict, normalizeTitle } from '@seikou/nas/title-text';
 import type { DiscDbHit } from './discdb';
 import type { DiscEvidence } from './disc-evidence';
+import { setOf } from './edition-facts';
 import { isTagWord, parseName } from './parse-name';
 import type { ParsedName } from './parse-name';
 import { SourceUnavailable } from './sources';
@@ -797,18 +798,33 @@ function placeDiscs(pending: readonly Pending[], entries: Map<string, Entry>, fa
   const origin = (p: Pending): string => (p.box !== null ? `${kind(p)}@${p.family}` : kind(p));
   const slotKey = (p: Pending): string => `${p.entry.id}\u0000${p.season}`;
   const numbered = out.flatMap((m) => (m.status === 'filed' && m.disc !== null && !m.bonus ? [{ m, p: byId.get(m.discId)! }] : []));
+  // The numbering rules below hold per set (the release folder editions sort by) when every set in a season holds two
+  // numbered discs or more and no set's folder holds another's: two whole releases numbered each their own way (a
+  // `Disc N` set beside a `Vol.N` set) are two editions, not a clash. A lone disc beside them could be either release's,
+  // and a set folder inside another (`Volume 1`, `Volume 2` and `BD/Disc 1-3` in one title folder) may be one release
+  // kept two ways, so then the season is one scope, as before.
+  const setsOf = new Map<string, Map<string, number>>();
+  for (const { p } of numbered) {
+    const sets = setsOf.get(slotKey(p)) ?? new Map<string, number>();
+    sets.set(setOf(p.e), (sets.get(setOf(p.e)) ?? 0) + 1);
+    setsOf.set(slotKey(p), sets);
+  }
+  const nested = (sets: readonly string[]): boolean => sets.some((a) => sets.some((b) => a !== b && (a === '' || b.startsWith(`${a}/`))));
+  const bySet = new Set([...setsOf].flatMap(([slot, sets]) =>
+    (sets.size > 1 && [...sets.values()].every((n) => n >= 2) && !nested([...sets.keys()]) ? [slot] : [])));
+  const scopeKey = (p: Pending): string => (bySet.has(slotKey(p)) ? `${slotKey(p)}\u0000${setOf(p.e)}` : slotKey(p));
   const clashing = new Set<string>();
   for (const a of numbered) {
     for (const b of numbered) {
-      if (a === b || a.m.entryId !== b.m.entryId || a.m.season !== b.m.season || a.m.disc !== b.m.disc || scheme(a.p) === scheme(b.p)) continue;
+      if (a === b || scopeKey(a.p) !== scopeKey(b.p) || a.m.disc !== b.m.disc || scheme(a.p) === scheme(b.p)) continue;
       if (a.p.e.fingerprint !== null && a.p.e.fingerprint === b.p.e.fingerprint) continue;
-      clashing.add(`${slotKey(a.p)}\u0000${origin(a.p)}`);
+      clashing.add(`${scopeKey(a.p)}\u0000${origin(a.p)}`);
     }
   }
-  // and one numbering kind per entry and season, whatever the slots: `Volume 1/Disc 1` and a bare `Volume 2` can't both
-  // be right, since `Disc 1` says Volume 1 has more discs
+  // and one numbering kind per entry and season (or set, above), whatever the slots: `Volume 1/Disc 1` and a bare
+  // `Volume 2` can't both be right, since `Disc 1` says Volume 1 has more discs
   const kinds = new Map<string, Set<string>>();
-  for (const { p } of numbered) kinds.set(slotKey(p), (kinds.get(slotKey(p)) ?? new Set()).add(kind(p)));
+  for (const { p } of numbered) kinds.set(scopeKey(p), (kinds.get(scopeKey(p)) ?? new Set()).add(kind(p)));
   // a generic disc folder takes its release folder's volume only as that release's single disc: once any of those
   // folders holds another disc, whatever it matched, no disc numbered so keeps its number
   const shared = new Set<string>();
@@ -816,7 +832,7 @@ function placeDiscs(pending: readonly Pending[], entries: Map<string, Entry>, fa
   return out.map((m) => {
     if (m.status !== 'filed' || m.disc === null || m.bonus) return m;
     const p = byId.get(m.discId)!;
-    const mixed = clashing.has(`${slotKey(p)}\u0000${origin(p)}`) || kinds.get(slotKey(p))!.size > 1;
+    const mixed = clashing.has(`${scopeKey(p)}\u0000${origin(p)}`) || kinds.get(scopeKey(p))!.size > 1;
     return mixed || (p.fromParent && shared.has(slotKey(p))) ? unnumbered(p) : m;
   });
 }
