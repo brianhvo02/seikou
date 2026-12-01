@@ -70,7 +70,8 @@ import { BdVk } from './graphics/graphics-controller';
 import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
-import { Navigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
+import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
+import { dvdHasMenu, DvdNavigator, type DvdNavigatorEvent } from './nav/dvd-navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
 import { PgStreamControl, type TextStHost } from './nav/subtitles';
 import { SubPathTooLargeError } from './nav/subpath-pg';
@@ -80,6 +81,8 @@ import { Timeline, type Chapter } from './nav/timeline';
 import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { DvdPipeline } from './playback/dvd-pipeline';
 import { dvdTitleCells, type DvdTitleCells } from '@seikou/dvd/model';
+import { dvdLanguage } from '@seikou/dvd/language';
+import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
 import { DvdSpuControl } from './nav/dvd-spu-control';
 import { bufferRanges } from './playback/buffer-ranges';
@@ -652,8 +655,11 @@ export class Player {
   /** The telemetry's `audioDecoding`. */
   private audioDescription: string | null = null;
   private queue: Promise<void> = Promise.resolve();
-  /** HDMV navigation (First Play, titles, menus); null for discs without MovieObject.bdmv, BD-J First Play, or after a raw pick. */
-  private navigator: Navigator | null = null;
+  /**
+   * The disc's menu program: HDMV navigation (First Play, titles, menus) or a DVD's; null for discs without
+   * MovieObject.bdmv, BD-J First Play, or after a raw pick.
+   */
+  private navigator: DiscNavigator | null = null;
   private navRegs: RegisterFile | null = null;
   private navItem = 0;
   /** libbluray's next_mark: index of the first play mark after the presentation position, -1 when none is left. */
@@ -1678,6 +1684,8 @@ export class Player {
     this.emitSubtitles();
     this.deps.emit({ type: 'titles', playlists: disc.summaries, usesBdj: disc.usesBdj, bdjSupported: this.bdjSupported, bdjMissing: this.bdjMissing, warnings: disc.warnings });
     if (disc.movieObjects) this.emitIndexTitles(disc);
+    // a DVD's menus: the Top Menu and Pop-up keys call its title and root menus; its titles stay in the playlist list
+    else if (disc.format === 'dvd' && disc.dvd) this.deps.emit({ type: 'indexTitles', titles: [], hasTopMenu: dvdHasMenu(disc.dvd) });
     if (disc.sounds) this.deps.emit({ type: 'soundEffects', clips: disc.sounds.clips.map((c) => ({ channels: c.channels, samples: c.samples })) });
     if (disc.usesBdj && !this.bdjSupported) this.notice('bdj', this.bdjUnsupported('disc'));
     if (start) {
@@ -1692,6 +1700,11 @@ export class Player {
     if (!bdjFirstPlay && disc.movieObjects && disc.index.firstPlay.kind === 'hdmv') {
       this.navigator = this.createNavigator(disc);
       this.navigator.start();
+    } else if (disc.format === 'dvd' && disc.dvd) {
+      // a DVD starts at its first-play PGC, which usually goes to its menu
+      const nav = this.createDvdNavigator(disc);
+      this.navigator = nav;
+      nav.start();
     }
   }
 
@@ -2002,14 +2015,30 @@ export class Player {
     const { item, clipTime45 } = timeline.locate(timeUs);
     const at: PlayAt = { item: item.index, clipTime45 };
     const { hdmv } = start;
+    const dvd = start.dvd;
+    if (dvd && disc.format === 'dvd' && disc.dvd) {
+      // the title resumes under its program, on the saved registers, so its post commands still lead on
+      this.setState('idle');
+      if (start.playback && this.pgRegs) {
+        this.pgRegs.psrWrite(PSR.PRIMARY_AUDIO_ID, start.playback.psr1 >>> 0);
+        this.pgRegs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0);
+        this.pgRegs.psrWrite(PSR.ANGLE_NUMBER, start.playback.psr3 >>> 0);
+      }
+      const nav = this.createDvdNavigator(disc);
+      this.navigator = nav;
+      if (nav.resumeTitle(dvd.title, at, dvd.registers)) return;
+      this.stopNavigator();
+      this.deps.log?.(`DVD title ${dvd.title} doesn't play ${start.playlistId}: playing the playlist directly`);
+    }
     if (hdmv && disc.movieObjects) {
       // loaded before the navigator and PG subscribe, so no listener sees half-loaded registers
       // idle first, as before First Play: a program that ends without a playlist leaves the picker, not 'loading'
       this.setState('idle');
       const regs = this.newProgramRegs(disc.index, disc.usesBdj);
       regs.load({ psrs: hdmv.psrs, gprs: hdmv.gprs }, SETTING_PSRS);
-      this.navigator = this.createNavigator(disc, regs);
-      if (this.navigator.resumeTitle(hdmv.title, Number(start.playlistId), at)) return;
+      const nav = this.createNavigator(disc, regs);
+      this.navigator = nav;
+      if (nav.resumeTitle(hdmv.title, Number(start.playlistId), at)) return;
       this.stopNavigator();
       this.deps.log?.(`Title ${hdmv.title} never plays playlist ${start.playlistId}: playing the playlist directly`);
     }
@@ -2029,7 +2058,13 @@ export class Player {
       return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs };
     }
     if (this.bdj) return { mode: 'bdj', title: null, psrs: this.bdj.regs.snapshot().psrs, gprs: null };
-    return { mode: this.disc?.format === 'dvd' ? 'dvd' : 'none', title: null, psrs: this.pgRegs?.snapshot().psrs ?? [], gprs: null };
+    const psrs = this.pgRegs?.snapshot().psrs ?? [];
+    if (this.navigator instanceof DvdNavigator) {
+      // a DVD title under its program: the title and the VM's registers, which a resume hands back
+      const { title, registers } = this.navigator.placeState();
+      return { mode: 'dvd', title, psrs, gprs: title === null ? null : registers };
+    }
+    return { mode: this.disc?.format === 'dvd' ? 'dvd' : 'none', title: null, psrs, gprs: null };
   }
 
   /** A close or another open came while the disc opened (read its metadata, or filled): it is dropped unopened. */
@@ -2717,6 +2752,43 @@ export class Player {
     this.deps.emit({ type: 'levelAudioWanted', stream });
   }
 
+  /**
+   * A DVD's navigator: it plays by the private registers PG already follows (PSR1, PSR2), so a title's streams and its
+   * place work as they do without it, and draws its buttons' highlight through the subpicture control.
+   */
+  private createDvdNavigator(disc: DiscModel): DvdNavigator {
+    this.menuActive = false;
+    this.popupAvailable = false;
+    this.igDraws = 0;
+    const regs = this.pgRegs ?? new RegisterFile();
+    const prefs = this.playerSettings;
+    let nav: DvdNavigator | null = null;
+    nav = new DvdNavigator({
+      disc,
+      regs,
+      port: this.navigationPort(),
+      emit: (e) => {
+        if (nav && this.navigator === nav) this.onDvdNavigatorEvent(e);
+      },
+      nowMs: () => this.deps.nowMs(),
+      spu: () => this.dvdSpu,
+      settings: { menuLanguage: dvdLanguage(prefs.menuLanguage), audioLanguage: dvdLanguage(prefs.audioLanguage), subpictureLanguage: dvdLanguage(prefs.pgLanguage), country: prefs.country?.toUpperCase() },
+    });
+    return nav;
+  }
+
+  /** A DVD navigator's events: the HDMV ones, and a fallback to the picker with a notice. */
+  private onDvdNavigatorEvent(e: DvdNavigatorEvent): void {
+    if (e.type !== 'fallback') {
+      this.onNavigatorEvent(e);
+      return;
+    }
+    this.stopNavigator();
+    this.teardownSession();
+    this.setState('idle');
+    this.notice('dvd-menu', e.message);
+  }
+
   private createNavigator(disc: DiscModel, regs = this.newProgramRegs(disc.index, disc.usesBdj)): Navigator {
     this.navRegs = regs;
     this.bindPg(regs);
@@ -2851,14 +2923,22 @@ export class Player {
     }
     const disc = this.disc;
     if (!disc) return;
+    if (disc.format === 'dvd' && disc.dvd) {
+      // after a title picked from the picker stopped the program, a fresh one goes to the menu or the title
+      const dvd = this.createDvdNavigator(disc);
+      this.navigator = dvd;
+      if (!(title === 0 ? dvd.titleMenu() : dvd.playTitle(title))) this.stopNavigator();
+      return;
+    }
     const object = title === 0 ? disc.index.topMenu : disc.index.titles[title - 1]?.object;
     if (object?.kind === 'bdj' && this.bdjSupported) {
       this.enterBdj(title, null);
       return;
     }
     if (!disc.movieObjects || (disc.index.firstPlay.kind !== 'hdmv' && !this.bdjSupported)) return;
-    this.navigator = this.createNavigator(disc);
-    if (!this.navigator.startTitle(title)) this.stopNavigator();
+    const hdmv = this.createNavigator(disc);
+    this.navigator = hdmv;
+    if (!hdmv.startTitle(title)) this.stopNavigator();
   }
 
   private menuKey(key: MenuKey, repeat = false): void {
@@ -2870,6 +2950,13 @@ export class Player {
     if (!nav) return;
     const op = MENU_KEY_UO[key] ?? (key === 'popup' ? (this.menuActive && this.popupAvailable ? 'popupOff' : 'popupOn') : undefined);
     if (op && this.refused(op)) return;
+    if (nav instanceof DvdNavigator) {
+      // a DVD's Top Menu key is its Title key, Pop-up its Menu key (the title set's root menu)
+      if (key === 'topMenu') nav.titleMenu();
+      else if (key === 'popup') nav.menuCall();
+      else nav.userInput(MENU_KEY_VK[key]);
+      return;
+    }
     if (key === 'topMenu') this.playTitle(0);
     else nav.userInput(MENU_KEY_VK[key]);
   }
@@ -3336,8 +3423,8 @@ export class Player {
     if (generation !== this.openGeneration) return true; // superseded while loading
     if (dvd && this.dvdSpu) {
       // the subpicture plane is the title set's picture size: 720×576 for PAL, 720×480 for NTSC
-      const vts = dvd.titleSets[(dvdTitleCells(dvd, playlistId)?.vtsNumber ?? 1) - 1];
-      if (vts) this.dvdSpu.resize(720, vts.attributes.video.system === 'pal' ? 576 : 480);
+      const attributes = dvdTitleCells(dvd, playlistId)?.attributes ?? dvd.titleSets[0]?.attributes;
+      if (attributes) this.dvdSpu.resize(720, attributes.video.system === 'pal' ? 576 : 480);
     }
 
     const choice = chooseStreams(mpls.playItems[0].stn);
@@ -3416,6 +3503,14 @@ export class Player {
         // units go to its subpicture control through the same PSR2 selection
         if (ref.current && ref.current === this.session && u.inRange) this.pg?.push(u);
       },
+      ...(dvd
+        ? {
+          nav: (pci: Pci, _dsi: Dsi, atUs: number) => {
+            const nav = this.navigator;
+            if (ref.current && ref.current === this.session && nav instanceof DvdNavigator) nav.pushNav(pci, atUs);
+          },
+        }
+        : {}),
       itemStarted: (index, startUs) => {
         if (ref.current) this.audioItemStarted(ref.current, index);
         if (ref.current) this.pgItemStarted(ref.current, index, startUs);
@@ -3529,7 +3624,8 @@ export class Player {
         // like an audio switch: re-read from now with the new PID, so the current subtitle shows without waiting for the next
         const s = this.session;
         if (s) this.enqueue(async () => {
-          if (this.session === s) await this.startAt(this.clock.nowUs(), this.wantPlaying, 'keep');
+          // a playlist still opening (buffering while its audio decoder loads) is about to play, though wantPlaying waits
+          if (this.session === s) await this.startAt(this.clock.nowUs(), this.wantPlaying || this.state === 'buffering', 'keep');
         });
       },
     });
@@ -3554,7 +3650,7 @@ export class Player {
     this.dvdCells = null;
   }
 
-  /** The CLUT of the PGC whose cell plays at `ptsUs` of the DVD title playing; null off a DVD title. */
+  /** The CLUT of the PGC whose cell plays at `ptsUs` of the DVD playlist playing (a title or a menu); null off a DVD. */
   private dvdClutAt(ptsUs: number): readonly DvdClutEntry[] | null {
     const s = this.session;
     const dvd = this.disc?.format === 'dvd' ? this.disc.dvd : undefined;
@@ -3563,7 +3659,7 @@ export class Player {
     const title = this.dvdCells.cells;
     if (!title) return null;
     const cell = title.cells[s.timeline.locate(Math.max(0, ptsUs)).item.index] ?? title.cells[0];
-    return (cell && dvd.titleSets[title.vtsNumber - 1]?.pgcs[cell.pgcn - 1]?.pgc.clut) ?? null;
+    return cell?.pgc.clut ?? null;
   }
 
   /** The reader opened a play item: _init_pg_stream, the PID for this item, and the track list when it changed. */

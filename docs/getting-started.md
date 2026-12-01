@@ -27,7 +27,7 @@ You need a Blu-ray or DVD disc as a folder or an `.iso` image, already decrypted
 
 1. Open the player and choose **Open disc folder** (or **Open .iso** for an image), or drag the folder or the image onto the page.
 2. Pick the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF` on a Blu-ray. If files are missing the player lists them.
-3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD opens to the list of its titles for now: the player doesn't run DVD menus yet.
+3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way.
 
 Notes:
 

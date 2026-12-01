@@ -230,7 +230,7 @@ describe('openDisc on a DVD', () => {
   const dvdFiles = (): Record<string, Uint8Array<ArrayBuffer>> =>
     Object.fromEntries(readdirSync(DVD).filter((n) => /\.(IFO|BUP)$/.test(n)).map((n) => [`My Dvd/VIDEO_TS/${n}`, new Uint8Array(readFileSync(join(DVD, n)))]));
 
-  it('opens VIDEO_TS as a DVD model: the titles as playlists, no index titles, clips or movie objects', async () => {
+  it('opens VIDEO_TS as a DVD model: the titles and menus as playlists, no index titles, clips or movie objects', async () => {
     const model = await openDisc(disc(dvdFiles()));
     expect(model.format).toBe('dvd');
     expect(model.dvd?.vmg.titles).toHaveLength(2);
@@ -238,7 +238,8 @@ describe('openDisc on a DVD', () => {
       ['T01', 3, true],
       ['T02', 1, true],
     ]);
-    expect([...model.playlists.keys()]).toEqual(['T01', 'T02']);
+    // the VMG menu's PGC plays as a playlist too, for the menus; the picker lists titles only
+    expect([...model.playlists.keys()]).toEqual(['T01', 'T02', 'Men-1']);
     expect(model.index.titles).toEqual([]);
     expect(model.usesBdj).toBe(false);
     expect(model.clips.size).toBe(0);

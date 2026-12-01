@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Pgc } from './ifo/pgc';
 import type { Vmg } from './ifo/vmg';
 import type { Vts } from './ifo/vts';
-import { CODING_DVD_LPCM, CODING_DVD_SUBPICTURE, dvdPlaylists, dvdTitleCells, type Dvd, type DvdStreamEntry } from './model';
+import { CODING_DVD_LPCM, CODING_DVD_SUBPICTURE, dvdMenuId, dvdPlaylists, dvdPlaylistTarget, dvdTitleCells, type Dvd, type DvdStreamEntry } from './model';
 import { openDvd } from './open-dvd';
 
 const dir = resolve(__dirname, '../../../fixtures/synthetic/disc-dvd');
@@ -15,8 +15,33 @@ describe('dvdPlaylists on the synthetic DVD', async () => {
   const dvd = await openDvd(read);
   const { playlists, summaries } = dvdPlaylists(dvd);
 
-  it('makes one playlist per title, T01 and T02', () => {
-    expect([...playlists.keys()]).toEqual(['T01', 'T02']);
+  it('makes one playlist per title, T01 and T02, and one per menu PGC with cells', () => {
+    expect([...playlists.keys()]).toEqual(['T01', 'T02', 'Men-1']);
+  });
+
+  it('makes the VMG menu PGC a playlist of its one still cell, its subpicture in the stream table', () => {
+    const menu = playlists.get('Men-1')!;
+    expect(menu.playItems.map((p) => [p.clipId, p.stillMode])).toEqual([['M000001', 2]]);
+    expect(menu.marks).toHaveLength(1);
+    expect(menu.playItems[0]!.stn.pg.map((p) => p.pid)).toEqual([0x20]);
+    const cells = dvdTitleCells(dvd, 'Men-1')!;
+    expect(cells.domain).toBe('vmgm');
+    expect(cells.vtsNumber).toBe(0);
+    expect(cells.cells.map((c) => [c.pgcn, c.cellIndex, c.cell.stillTime])).toEqual([[1, 0, 255]]);
+    expect(cells.cells[0]!.pgc).toBe(dvd.vmg.menuUnits[0]!.pgcs[0]!.pgc);
+    // the first-play PGC has no cells: it only jumps to the menu
+    expect(dvdTitleCells(dvd, 'FP')).toBeNull();
+    expect(dvdTitleCells(dvd, 'Mfr-1')).toBeNull();
+  });
+
+  it('names menu playlists by domain, language and PGC', () => {
+    expect(dvdMenuId(0, 'en', 1)).toBe('Men-1');
+    expect(dvdMenuId(3, 'ja', 12)).toBe('V03Mja-12');
+    expect(dvdPlaylistTarget('V03Mja-12')).toEqual({ kind: 'vtsm', vts: 3, language: 'ja', pgcn: 12 });
+    expect(dvdPlaylistTarget('Men-1')).toEqual({ kind: 'vmgm', language: 'en', pgcn: 1 });
+    expect(dvdPlaylistTarget('FP')).toEqual({ kind: 'fp' });
+    expect(dvdPlaylistTarget('T07')).toEqual({ kind: 'title', title: 7 });
+    expect(dvdPlaylistTarget('00001')).toBeNull();
   });
 
   it('gives title 1 a play item per cell, with seamless cells joined by condition 5', () => {
@@ -83,12 +108,12 @@ describe('titles that do not resolve', async () => {
   it('drops a title whose chapters are gone and keeps the rest', () => {
     const vts1 = dvd.titleSets[0]!;
     const broken: Dvd = { ...dvd, titleSets: [{ ...vts1, titles: [[]] }, dvd.titleSets[1]!] };
-    expect([...dvdPlaylists(broken).playlists.keys()]).toEqual(['T02']);
+    expect([...dvdPlaylists(broken).playlists.keys()].filter((k) => k.startsWith('T'))).toEqual(['T02']);
   });
 
   it('drops a title naming a title set the disc lacks', () => {
     const vmg: Vmg = { ...dvd.vmg, titles: [dvd.vmg.titles[0]!, { ...dvd.vmg.titles[1]!, vtsNumber: 7 }] };
-    expect([...dvdPlaylists({ ...dvd, vmg }).playlists.keys()]).toEqual(['T01']);
+    expect([...dvdPlaylists({ ...dvd, vmg }).playlists.keys()].filter((k) => k.startsWith('T'))).toEqual(['T01']);
   });
 });
 
@@ -107,7 +132,8 @@ describe('many titles', () => {
       titleSetCount: 1,
       titles: Array.from({ length: 20 }, (_, i) => ({ ...dvd.vmg.titles[1]!, vtsNumber: 1, vtsTitleNumber: i + 1 })),
     };
-    const { playlists, summaries } = dvdPlaylists({ vmg, titleSets: [titleSet] });
+    const { playlists: all, summaries } = dvdPlaylists({ vmg, titleSets: [titleSet] });
+    const playlists = new Map([...all].filter(([k]) => k.startsWith('T')));
     expect(playlists.size).toBe(20);
     expect([...playlists.keys()][19]).toBe('T20');
     expect(summaries).toHaveLength(20);

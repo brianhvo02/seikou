@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// A DVD title's reads: its cells' sectors of the title set's VOBs, demultiplexed and put on the playlist's time line.
+// A DVD playlist's reads: its cells' sectors of the domain's VOBs, demultiplexed and put on the playlist's time line.
 // Original code.
 import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import type { DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
@@ -17,7 +17,7 @@ import { audioEntryFor } from './stream-selection';
 export interface DvdPipelineConfig {
   /** The disc's parsed IFO files. */
   readonly dvd: Dvd;
-  /** The title's synthetic playlist id (`T01`). */
+  /** The playlist's synthetic id: a title's (`T01`), a menu PGC's (`Men-1`, `V01Men-1`) or the first-play PGC's (`FP`). */
   readonly playlistId: string;
   /** The title's synthetic playlist: a play item per cell, each with its stream table. */
   readonly playlist: Mpls;
@@ -57,10 +57,11 @@ interface PendingAudio {
 }
 
 /**
- * Reads a DVD title's cells in order from a start time and feeds the sinks the M2TS pipeline feeds: video PES payloads
- * (joined PTS to PTS, for a decoder that finds the pictures itself), the chosen audio stream's units with the stream
- * table's coding type (PES without a time stamp joined to the one before, so a unit's time is its first frame's), the
- * chosen subpicture stream's units to `pg`, and each NAV pack's PCI and DSI to `nav`. Each cell's times are put on the
+ * Reads a DVD playlist's cells (a title's, or a menu PGC's in the menu VOBs) in order from a start time and feeds the
+ * sinks the M2TS pipeline feeds: video PES payloads (joined PTS to PTS, for a decoder that finds the pictures itself),
+ * the chosen audio stream's units with the stream table's coding type (PES without a time stamp joined to the one
+ * before, so a unit's time is its first frame's), the chosen subpicture stream's units to `pg`, and each NAV pack's PCI
+ * and DSI to `nav`. Each cell's times are put on the
  * playlist's time line from the start time of its first VOBU (`cell start + (PTS - first VOBU start PTM)`, across the
  * 33-bit wrap), so a cell whose time stamps restart (a new VOB) carries on where the last one ended; only the cell's own
  * sectors are read. A start inside a cell begins at the VOBU at or before it: the title set's time map narrows the
@@ -89,13 +90,9 @@ export class DvdPipeline implements SessionPipeline {
     this.audioStream = config.audioStream;
     this.title = dvdTitleCells(config.dvd, config.playlistId);
     this.files = [];
-    if (this.title) {
-      const vts = String(this.title.vtsNumber).padStart(2, '0');
-      for (let k = 1; k <= 9; k++) {
-        const path = `VIDEO_TS/VTS_${vts}_${k}.VOB`;
-        if (!config.source.exists(path)) break;
-        this.files.push({ path, size: config.source.size(path) });
-      }
+    for (const path of this.title ? vobPaths(this.title) : []) {
+      if (!config.source.exists(path)) break;
+      this.files.push({ path, size: config.source.size(path) });
     }
     const { source } = config;
     this.reader = new PsReader((path, offset, length, signal) => source.read(path, offset, length, signal), this.files, config.chunkSectors ? { chunkSectors: config.chunkSectors } : {});
@@ -161,7 +158,8 @@ export class DvdPipeline implements SessionPipeline {
     const { timeline, playlist } = this.config;
     const title = this.title;
     if (!title || this.files.length === 0) {
-      throw new DiscError('missing-file', `The VOB files of DVD title ${this.config.playlistId} are missing.`, [`VIDEO_TS/VTS_${String(title?.vtsNumber ?? 0).padStart(2, '0')}_1.VOB`]);
+      const what = title && title.domain !== 'title' ? 'menu' : 'title';
+      throw new DiscError('missing-file', `The VOB files of DVD ${what} ${this.config.playlistId} are missing.`, [title ? vobPaths(title)[0]! : 'VIDEO_TS/VTS_01_1.VOB']);
     }
     const readVideo = this.config.readVideo ?? true;
     const audioStream = this.audioStream;
@@ -315,12 +313,15 @@ export class DvdPipeline implements SessionPipeline {
    */
   private async vobuAt(tc: DvdTitleCell, offsetUs: number, base: number, signal: AbortSignal): Promise<number> {
     const { cell } = tc;
-    const vts = this.config.dvd.titleSets[this.title!.vtsNumber - 1];
-    if (!vts) return cell.firstSector;
+    const title = this.title!;
+    const { dvd } = this.config;
+    const domain = title.vtsNumber === 0 ? dvd.vmg : dvd.titleSets[title.vtsNumber - 1];
+    if (!domain) return cell.firstSector;
     const target = Math.round((offsetUs * 90) / 1000);
     let lo = cell.firstSector;
     let hi = cell.lastSector;
-    const map = vts.timeMaps[tc.pgcn - 1];
+    // only a title's PGCs have time maps; a menu's VOBUs are searched by their address map alone
+    const map = title.domain === 'title' ? dvd.titleSets[title.vtsNumber - 1]?.timeMaps[tc.pgcn - 1] : undefined;
     if (map && map.timeUnitSeconds > 0) {
       // entry k is the VOBU at (k + 1) time units into the PGC
       const k = Math.floor((tc.pgcStartUs + offsetUs) / 1e6 / map.timeUnitSeconds);
@@ -329,7 +330,7 @@ export class DvdPipeline implements SessionPipeline {
       if (before !== undefined && before > lo && before <= hi) lo = before;
       if (after !== undefined && after >= lo && after < hi) hi = after;
     }
-    const addresses = vts.vobuAddresses;
+    const addresses = title.domain === 'title' && 'vobuAddresses' in domain ? domain.vobuAddresses : domain.menuVobuAddresses;
     const inRange = (from: number, to: number): number[] => {
       const out = Array.from(addresses.subarray(lowerBound(addresses, from), lowerBound(addresses, to + 1)));
       if (from === cell.firstSector && out[0] !== from) out.unshift(from);
@@ -356,6 +357,14 @@ export class DvdPipeline implements SessionPipeline {
     if (lo > cell.firstSector) return (await search(inRange(cell.firstSector, lo))) ?? cell.firstSector;
     return cell.firstSector;
   }
+}
+
+/** The VOB files a playlist's cells lie in, in order: a title set's title VOBs, `VIDEO_TS.VOB`, or `VTS_nn_0.VOB`. */
+function vobPaths(cells: DvdTitleCells): string[] {
+  const vts = String(cells.vtsNumber).padStart(2, '0');
+  if (cells.domain === 'vmgm' || cells.domain === 'fp') return ['VIDEO_TS/VIDEO_TS.VOB'];
+  if (cells.domain === 'vtsm') return [`VIDEO_TS/VTS_${vts}_0.VOB`];
+  return Array.from({ length: 9 }, (_, k) => `VIDEO_TS/VTS_${vts}_${k + 1}.VOB`);
 }
 
 /** The index of the first entry of the ascending `values` at or above `v`. */

@@ -128,7 +128,8 @@ export function settingsForUpNext(prev: PlaceSettings, tracks: readonly AudioTra
 
 /**
  * Where to open for a resume. `hdmv` carries the whole register file (the engine skips the player-setting PSRs); direct
- * playback gets only PSR 1–3. `playlists` null means the disc's list isn't known yet: no check is made.
+ * playback gets only PSR 1–3, and a DVD title saved under its program also its VM's registers (`dvd`). `playlists`
+ * null means the disc's list isn't known yet: no check is made.
  */
 export function resumeStart(
   place: PlaybackPlace,
@@ -145,7 +146,9 @@ export function resumeStart(
     return { playlistId: place.playlistId, timeUs: place.timeUs, hdmv: { title: place.title, psrs: place.psrs, gprs: place.gprs ?? {} }, playback: null };
   }
   const { psr1, psr2, psr3 } = place.settings;
-  return { playlistId: place.playlistId, timeUs: place.timeUs, hdmv: null, playback: { psr1, psr2, psr3 } };
+  // a DVD title saved under its program resumes under it, on the VM's registers
+  const dvd = place.mode === 'dvd' && place.title !== null && place.gprs ? { title: place.title, registers: place.gprs } : null;
+  return { playlistId: place.playlistId, timeUs: place.timeUs, hdmv: null, playback: { psr1, psr2, psr3 }, ...(dvd ? { dvd } : {}) };
 }
 
 function when(updatedAt: number, nowMs: number): string {

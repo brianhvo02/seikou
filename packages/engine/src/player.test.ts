@@ -425,7 +425,7 @@ describe('Player', () => {
     expect(events.at(-1)).toEqual({ type: 'state', state: 'error' });
   });
 
-  it('opens a DVD to its titles and plays one: AC-3 sound on the audio clock, chapters, and a seek', async () => {
+  it('plays a DVD title picked from its titles: AC-3 sound on the audio clock, chapters, and a seek', async () => {
     const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
     const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
@@ -436,7 +436,7 @@ describe('Player', () => {
     await h.play(1500);
     expect(h.events.some((e) => e.type === 'unsupported' && e.codec === 'DVD-Video')).toBe(false);
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
-    const chapters = h.events.find((e) => e.type === 'chapters');
+    const chapters = h.events.find((e) => e.type === 'chapters' && e.playlistId === 'T01');
     expect(chapters?.type === 'chapters' && chapters.chapters.length).toBe(3);
     expect(lastTelemetry(h)?.clockMode).toBe('audio');
     expect(h.audibleFrames.length).toBeGreaterThan(0);
@@ -447,6 +447,32 @@ describe('Player', () => {
     expect(time).toBeGreaterThan(5_000_000);
     expect(time).toBeLessThan(6_500_000);
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('opens a DVD to its menu: buttons highlighted, a click plays title 1 under the program, Top Menu calls the menu back', async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-dvd')) } });
+    expect(h.events.find((e) => e.type === 'indexTitles')).toEqual({ type: 'indexTitles', titles: [], hasTopMenu: true });
+    await untilPlaying(h);
+    await h.play(600);
+    const playlists = (): string[] => h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : []));
+    expect(playlists()).toEqual(['Men-1']);
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: true });
+    expect(lastTelemetry(h)?.dvdSubpicture).toMatchObject({ substream: 0x20, shown: true });
+    // button 1 lies at x 160-559, y 140-209 of the 720x480 16:9 picture: (1000, 400) of the 1920x1080 menu space
+    await h.player.handle({ type: 'pointer', kind: 'click', x: 1000, y: 400 });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(playlists().at(-1)).toBe('T01');
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: false });
+    await h.player.handle({ type: 'readPlace' });
+    expect(h.events.filter((e) => e.type === 'placeState').at(-1)).toMatchObject({ mode: 'dvd', title: 1 });
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(playlists().at(-1)).toBe('Men-1');
+    expect(h.events.filter((e) => e.type === 'menuActive').at(-1)).toMatchObject({ active: true });
+    expect(h.events.some((e) => e.type === 'error' || (e.type === 'notice' && e.code === 'dvd-menu'))).toBe(false);
   }, 30_000);
 
   it('plays a DVD title whose only audio is LPCM, with sound on the audio clock', async () => {

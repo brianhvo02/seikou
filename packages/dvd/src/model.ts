@@ -4,7 +4,8 @@
 import type { Mpls, PlayItem, PlayListMark, StnTable, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { DvdAudioAttributes, DvdDomainAttributes } from './ifo/attributes';
 import type { DvdCell, Pgc } from './ifo/pgc';
-import type { DvdPtt, DvdTitle } from './ifo/tables';
+import type { DvdCellAddress, DvdPtt, DvdTitle } from './ifo/tables';
+import type { Vmg } from './ifo/vmg';
 import type { Vts } from './ifo/vts';
 import { streamLanguage } from './language';
 import type { DvdInfo } from './open-dvd';
@@ -109,11 +110,19 @@ function stnOf(pgc: Pgc, attributes: DvdDomainAttributes): StnTable {
 
 /** A cell's clip id: `V`, the title set number in two digits and the cell's entry in the cell address table in four. */
 function clipIdOf(vtsNumber: number, vts: Vts, pgc: Pgc, cell: number): string {
+  return clipIdIn('V', vtsNumber, vts.cellAddresses, pgc, cell);
+}
+
+/**
+ * A cell's clip id from `prefix`, the domain's title set number in two digits (00 for the video manager) and the
+ * cell's entry in the domain's cell address table in four.
+ */
+function clipIdIn(prefix: string, vtsNumber: number, addresses: readonly DvdCellAddress[], pgc: Pgc, cell: number): string {
   const position = pgc.cellPositions[cell];
-  const address = vts.cellAddresses.findIndex((a) => a.vobId === position?.vobId && a.cellId === position.cellId);
+  const address = addresses.findIndex((a) => a.vobId === position?.vobId && a.cellId === position.cellId);
   // a cell the address table doesn't list still gets an id of its own, from its VOB and cell ids
   const number = address >= 0 ? String(address + 1).padStart(4, '0') : `-${position?.vobId ?? 0}-${position?.cellId ?? 0}`;
-  return `V${String(vtsNumber).padStart(2, '0')}${number}`;
+  return `${prefix}${String(vtsNumber).padStart(2, '0')}${number}`;
 }
 
 /** Blu-ray's still mode for a cell's still time: 0 none, 1 for that many seconds, 2 until the user acts (255). */
@@ -126,9 +135,9 @@ function stillOf(cell: DvdCell): { stillMode: number; stillTime: number } {
 /** Plays the first angle only: a cell of an angle block counts when it is the block's first. */
 const firstAngle = (cell: DvdCell): boolean => cell.blockType !== 1 || cell.blockMode === 1;
 
-/** One cell a title plays, in play item order. @internal */
+/** One cell a playlist plays, in play item order. @internal */
 export interface DvdTitleCell {
-  /** The PGC (1-based, in the title set's PGCIT) the cell belongs to. */
+  /** The PGC (1-based, in the domain's PGC table: the title set's PGCIT or the menu language unit) the cell belongs to. */
   readonly pgcn: number;
   /** The cell's index (0-based) in its PGC. */
   readonly cellIndex: number;
@@ -136,14 +145,74 @@ export interface DvdTitleCell {
   readonly cell: DvdCell;
   /** The playing time of the PGC's cells before it (first angle only), in microseconds: where the cell starts in the PGC's time map. */
   readonly pgcStartUs: number;
+  /** The PGC itself (its CLUT, commands and stream control). */
+  readonly pgc: Pgc;
 }
 
-/** The cells one title plays, as `dvdTitleCells` gives them. @internal */
+/**
+ * Where a DVD playlist's cells lie: a title's in its title set's title VOBs (`VTS_nn_1.VOB` on), a VMG menu's and the
+ * first-play PGC's in `VIDEO_TS.VOB`, a title set menu's in `VTS_nn_0.VOB`.
+ * @internal
+ */
+export type DvdPlaylistDomain = 'title' | 'vmgm' | 'vtsm' | 'fp';
+
+/** The cells one playlist plays, as `dvdTitleCells` gives them. @internal */
 export interface DvdTitleCells {
-  /** The title set (1-based) whose VOB files hold the cells. */
+  /** The domain whose VOB files hold the cells. */
+  readonly domain: DvdPlaylistDomain;
+  /** The title set (1-based) whose VOB files hold the cells; 0 for the video manager's. */
   readonly vtsNumber: number;
-  /** The cells, one per play item of the title's playlist, in order. */
+  /** The cells, one per play item of the playlist, in order. */
   readonly cells: readonly DvdTitleCell[];
+  /** The domain's video, audio and subpicture attributes. */
+  readonly attributes: DvdDomainAttributes;
+}
+
+/** What a DVD playlist id names. @internal */
+export type DvdPlaylistTarget =
+  | { readonly kind: 'title'; readonly title: number }
+  | { readonly kind: 'vmgm'; readonly language: string; readonly pgcn: number }
+  | { readonly kind: 'vtsm'; readonly vts: number; readonly language: string; readonly pgcn: number }
+  | { readonly kind: 'fp' };
+
+/**
+ * The playlist id of a menu PGC: `M<lang>-<n>` for the VMG menus (`vts` 0), `V<vts>M<lang>-<n>` for a title set's
+ * (title set number in two digits), with the menu language unit's two-letter code and the PGC's number in the unit.
+ * @internal
+ */
+export function dvdMenuId(vts: number, language: string, pgcn: number): string {
+  return vts === 0 ? `M${language}-${pgcn}` : `V${String(vts).padStart(2, '0')}M${language}-${pgcn}`;
+}
+
+/** The playlist id of the first-play PGC. @internal */
+export const DVD_FIRST_PLAY_ID = 'FP';
+
+/**
+ * What a DVD playlist id names: a title (`T01`), a VMG menu PGC (`Men-1`), a title set menu PGC (`V01Men-1`) or the
+ * first-play PGC (`FP`); null for anything else.
+ * @internal
+ */
+export function dvdPlaylistTarget(id: string): DvdPlaylistTarget | null {
+  if (id === DVD_FIRST_PLAY_ID) return { kind: 'fp' };
+  let m = /^T(\d{2,})$/.exec(id);
+  if (m) return { kind: 'title', title: Number(m[1]) };
+  m = /^M(.{2})-(\d+)$/.exec(id);
+  if (m) return { kind: 'vmgm', language: m[1]!, pgcn: Number(m[2]) };
+  m = /^V(\d{2})M(.{2})-(\d+)$/.exec(id);
+  if (m) return { kind: 'vtsm', vts: Number(m[1]), language: m[2]!, pgcn: Number(m[3]) };
+  return null;
+}
+
+/** The cells of one PGC, first angle only. */
+function pgcCells(pgc: Pgc, pgcn: number): DvdTitleCell[] {
+  const cells: DvdTitleCell[] = [];
+  let pgcStartUs = 0;
+  pgc.cells.forEach((cell, cellIndex) => {
+    if (!firstAngle(cell)) return;
+    cells.push({ pgcn, cellIndex, cell, pgcStartUs, pgc });
+    pgcStartUs += cell.playbackTimeUs;
+  });
+  return cells;
 }
 
 /** The cells of one title's PGCs, first angle only, in the order its chapters name the PGCs; null when they don't resolve. */
@@ -156,15 +225,27 @@ function titleCells(title: DvdTitle, dvd: Dvd): { vts: Vts; ptts: readonly DvdPt
   const cells: DvdTitleCell[] = [];
   for (const pgcn of chain) {
     const pgc = vts.pgcs[pgcn - 1]?.pgc;
-    if (!pgc) continue;
-    let pgcStartUs = 0;
-    pgc.cells.forEach((cell, cellIndex) => {
-      if (!firstAngle(cell)) return;
-      cells.push({ pgcn, cellIndex, cell, pgcStartUs });
-      pgcStartUs += cell.playbackTimeUs;
-    });
+    if (pgc) cells.push(...pgcCells(pgc, pgcn));
   }
   return { vts, ptts, cells };
+}
+
+/** A play item for one cell. */
+function playItemOf(clipId: string, cell: DvdCell, stn: StnTable): PlayItem {
+  return {
+    clipId,
+    codecId: 'VOB ',
+    connectionCondition: cell.seamless ? 5 : 1,
+    stcId: 0,
+    inTime: 0,
+    outTime: Math.max(1, usToTicks45(cell.playbackTimeUs)),
+    uoMask: new Uint8Array(8),
+    ...stillOf(cell),
+    isMultiAngle: false,
+    angleCount: 1,
+    angleClipIds: [],
+    stn,
+  };
 }
 
 /** One title as a playlist, or null when its title set, chapters or cells don't resolve. */
@@ -174,23 +255,9 @@ function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
   const { vts, ptts, cells } = found;
   const playItems: PlayItem[] = [];
   const itemAt = new Map<string, number>(); // `pgcn:cell` (0-based cell) to its play item
-  for (const { pgcn, cellIndex, cell } of cells) {
-    const pgc = vts.pgcs[pgcn - 1]!.pgc;
+  for (const { pgcn, cellIndex, cell, pgc } of cells) {
     itemAt.set(`${pgcn}:${cellIndex}`, playItems.length);
-    playItems.push({
-      clipId: clipIdOf(title.vtsNumber, vts, pgc, cellIndex),
-      codecId: 'VOB ',
-      connectionCondition: cell.seamless ? 5 : 1,
-      stcId: 0,
-      inTime: 0,
-      outTime: Math.max(1, usToTicks45(cell.playbackTimeUs)),
-      uoMask: new Uint8Array(8),
-      ...stillOf(cell),
-      isMultiAngle: false,
-      angleCount: 1,
-      angleClipIds: [],
-      stn: stnOf(pgc, vts.attributes),
-    });
+    playItems.push(playItemOf(clipIdOf(title.vtsNumber, vts, pgc, cellIndex), cell, stnOf(pgc, vts.attributes)));
   }
   const marks: PlayListMark[] = [];
   for (const { pgcn, pgn } of ptts) {
@@ -203,26 +270,62 @@ function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
   return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks };
 }
 
-/**
- * The cells a title playlist (`T01` on, as `dvdPlaylists` names them) plays, one per play item and in the same order,
- * with the title set that holds them; null for an id that names no title or a title that doesn't resolve.
- * @internal
- */
-export function dvdTitleCells(dvd: Dvd, playlistId: string): DvdTitleCells | null {
-  const m = /^T(\d{2,})$/.exec(playlistId);
-  const title = m ? dvd.vmg.titles[Number(m[1]) - 1] : undefined;
-  if (!title) return null;
-  const found = titleCells(title, dvd);
-  return found && found.cells.length > 0 ? { vtsNumber: title.vtsNumber, cells: found.cells } : null;
+/** A menu or first-play PGC as a playlist: a play item per cell (first angle only) and an entry mark per program; null without cells. */
+function pgcMpls(pgc: Pgc, cells: readonly DvdTitleCell[], clipId: (cell: number) => string, attributes: DvdDomainAttributes): Mpls | null {
+  if (cells.length === 0) return null;
+  const stn = stnOf(pgc, attributes);
+  const playItems = cells.map(({ cellIndex, cell }) => playItemOf(clipId(cellIndex), cell, stn));
+  const marks: PlayListMark[] = [];
+  for (const entry of pgc.programs) {
+    const item = cells.findIndex((c) => c.cellIndex >= entry - 1);
+    if (item >= 0 && !marks.some((m) => m.playItemRef === item)) marks.push({ type: 1, playItemRef: item, time: 0, entryEsPid: VIDEO_STREAM_ID, duration: 0 });
+  }
+  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks };
+}
+
+/** The menu PGC a VMG or title set menu playlist names, with its domain's attributes and cell addresses. */
+function menuPgcOf(dvd: Dvd, vtsNumber: number, language: string, pgcn: number): { pgc: Pgc; attributes: DvdDomainAttributes; addresses: readonly DvdCellAddress[] } | null {
+  const domain = vtsNumber === 0 ? dvd.vmg : dvd.titleSets[vtsNumber - 1];
+  if (!domain) return null;
+  const pgc = domain.menuUnits.find((u) => u.language === language)?.pgcs[pgcn - 1]?.pgc;
+  return pgc ? { pgc, attributes: domain.menuAttributes, addresses: domain.menuCellAddresses } : null;
 }
 
 /**
- * The disc's titles as synthetic playlists, one per title the disc's TT_SRPT lists (ids `T01` on, by title number):
- * a play item per cell of the title's PGCs (first angle only), each 0 to the cell's playing time in 45 kHz ticks, its
- * clip id `V<title set><cell address entry>`, condition 5 after a seamless cell, the cell's still, and the PGC's
- * stream table (`DvdStreamEntry`, with DVD LPCM and subpictures under `CODING_DVD_LPCM` and `CODING_DVD_SUBPICTURE`,
- * AC-3 as 0x81 and DTS as 0x82); an entry mark per chapter. A title whose title set, chapters or cells don't resolve
- * is left out. The summaries list the longest title first, then by length and id.
+ * The cells a playlist plays (a title `T01` on, a menu PGC `Men-1` or `V01Men-1`, or the first-play PGC `FP`, as
+ * `dvdPlaylists` names them), one per play item and in the same order, with the domain and title set that hold them and
+ * the domain's attributes; null for an id that names nothing or a PGC that doesn't resolve or has no cells.
+ * @internal
+ */
+export function dvdTitleCells(dvd: Dvd, playlistId: string): DvdTitleCells | null {
+  const target = dvdPlaylistTarget(playlistId);
+  if (!target) return null;
+  if (target.kind === 'title') {
+    const title = dvd.vmg.titles[target.title - 1];
+    if (!title) return null;
+    const found = titleCells(title, dvd);
+    return found && found.cells.length > 0 ? { domain: 'title', vtsNumber: title.vtsNumber, cells: found.cells, attributes: found.vts.attributes } : null;
+  }
+  if (target.kind === 'fp') {
+    const pgc = dvd.vmg.firstPlayPgc;
+    const cells = pgc ? pgcCells(pgc, 0) : [];
+    return cells.length > 0 ? { domain: 'fp', vtsNumber: 0, cells, attributes: dvd.vmg.menuAttributes } : null;
+  }
+  const vtsNumber = target.kind === 'vmgm' ? 0 : target.vts;
+  const menu = menuPgcOf(dvd, vtsNumber, target.language, target.pgcn);
+  const cells = menu ? pgcCells(menu.pgc, target.pgcn) : [];
+  return menu && cells.length > 0 ? { domain: target.kind, vtsNumber, cells, attributes: menu.attributes } : null;
+}
+
+/**
+ * The disc's titles as synthetic playlists, one per title the disc's TT_SRPT lists (ids `T01` on, by title number), and
+ * its menu PGCs (`M<lang>-<n>` for the VMG menus, `V<vts>M<lang>-<n>` for each title set's, by menu language unit and PGC
+ * number) and first-play PGC (`FP`) when they have cells: a play item per cell of the title's PGCs (first angle only),
+ * each 0 to the cell's playing time in 45 kHz ticks, its clip id `V<title set><cell address entry>` (`M` for a menu's),
+ * condition 5 after a seamless cell, the cell's still, and the PGC's stream table (`DvdStreamEntry`, with DVD LPCM and
+ * subpictures under `CODING_DVD_LPCM` and `CODING_DVD_SUBPICTURE`, AC-3 as 0x81 and DTS as 0x82); an entry mark per
+ * chapter (per program for a menu). A title whose title set, chapters or cells don't resolve is left out. The summaries
+ * list the titles only, the longest first, then by length and id.
  * @example ../examples/dvd-playlists.ts
  */
 export function dvdPlaylists(dvd: Dvd): { playlists: Map<string, Mpls>; summaries: DvdPlaylistSummary[] } {
@@ -244,5 +347,20 @@ export function dvdPlaylists(dvd: Dvd): { playlists: Map<string, Mpls>; summarie
     });
   });
   summaries.sort((a, b) => b.durationUs - a.durationUs || a.id.localeCompare(b.id));
+  // the menu and first-play PGCs play too, as the menus drive them, but the picker lists titles only
+  const fp = dvd.vmg.firstPlayPgc;
+  const fpMpls = fp ? pgcMpls(fp, pgcCells(fp, 0), (c) => clipIdIn('M', 0, dvd.vmg.menuCellAddresses, fp, c), dvd.vmg.menuAttributes) : null;
+  if (fpMpls) playlists.set(DVD_FIRST_PLAY_ID, fpMpls);
+  const domains = [{ vtsNumber: 0, domain: dvd.vmg as Vmg | Vts }, ...dvd.titleSets.map((domain, i) => ({ vtsNumber: i + 1, domain }))];
+  for (const { vtsNumber, domain } of domains) {
+    for (const unit of domain.menuUnits) {
+      unit.pgcs.forEach(({ pgc }, i) => {
+        const id = dvdMenuId(vtsNumber, unit.language, i + 1);
+        if (playlists.has(id)) return; // a language code given twice: the first unit counts
+        const mpls = pgcMpls(pgc, pgcCells(pgc, i + 1), (c) => clipIdIn('M', vtsNumber, domain.menuCellAddresses, pgc, c), domain.menuAttributes);
+        if (mpls) playlists.set(id, mpls);
+      });
+    }
+  }
   return { playlists, summaries };
 }

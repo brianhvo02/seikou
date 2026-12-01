@@ -24,3 +24,23 @@ export function streamLanguage(code: string | null): string {
   if (code === null) return '';
   return ISO_639_1_TO_2B[code] ?? code;
 }
+
+/** ISO 639-2 terminology (/T) forms that differ from the bibliographic ones, with their ISO 639-1 codes. */
+const ISO_639_2T_TO_1: Readonly<Record<string, string>> = {
+  ces: 'cs', cym: 'cy', deu: 'de', ell: 'el', eus: 'eu', fas: 'fa', fra: 'fr', hye: 'hy', isl: 'is', kat: 'ka',
+  mkd: 'mk', msa: 'ms', mya: 'my', nld: 'nl', ron: 'ro', slk: 'sk', sqi: 'sq', zho: 'zh',
+};
+
+const ISO_639_2B_TO_1: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(ISO_639_1_TO_2B).map(([one, two]) => [two, one]));
+
+/**
+ * A player language setting (ISO 639-2, either form, or already two letters) as a DVD's registers hold it: its ISO 639-1
+ * code, or undefined when it has none.
+ * @internal
+ */
+export function dvdLanguage(code: string | undefined): string | undefined {
+  if (!code) return undefined;
+  const c = code.toLowerCase();
+  if (/^[a-z]{2}$/.test(c)) return c;
+  return ISO_639_2B_TO_1[c] ?? ISO_639_2T_TO_1[c];
+}
