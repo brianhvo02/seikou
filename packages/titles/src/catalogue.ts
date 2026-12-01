@@ -54,6 +54,22 @@ export interface Catalogue {
   readonly rereadings: readonly CatalogueRereading[];
   /** The key of the edition a disc filed in a season belongs to; null for a disc in no season (music, extras of a whole title, Unsorted, Hidden). */
   editionOf(discId: string): string | null;
+  /**
+   * A season's discs, extras and episodes as it shows them with edition `key` shown, whichever edition is shown: so a
+   * place or an attachment on another edition's disc finds its episode. Null for an unknown title or season, or a
+   * season holding no disc of that edition. Built on first ask and kept with the catalogue.
+   */
+  seasonEdition(titleId: string, seasonId: string, key: string): SeasonEdition | null;
+}
+
+/**
+ * One edition's part of a season (`Catalogue.seasonEdition`): its discs with their episode ranges, its extras and its episodes.
+ * @internal
+ */
+export interface SeasonEdition {
+  readonly discs: readonly DiscSlot[];
+  readonly episodes: readonly EpisodeRef[] | null;
+  readonly extras: readonly DiscSlot[];
 }
 
 /**
@@ -920,6 +936,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return numbers.length === 0 ? d : { ...d, episodes: { first: Math.min(...numbers), last: Math.max(...numbers) } };
   });
 
+  const of = (list: readonly Placed[], key: string): Placed[] => list.filter((p) => p.edition === key);
   /**
    * What a season shows: with two or more editions, the shown edition's discs and extras (the viewer's pick where the
    * season holds it, else the preferred edition) and every edition summed up; else all of them and no editions.
@@ -932,7 +949,6 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const preferred = preferredEdition(sourceOf(b), eds, owner.editions.preferred.get(b.id) ?? null);
     const pick = input.editionPick?.(b.id) ?? null;
     const shown = pick !== null && keys.includes(pick) ? pick : preferred;
-    const of = (list: readonly Placed[], key: string): Placed[] => list.filter((p) => p.edition === key);
     let slotCount = 0;
     const editions = eds.map((ed): EditionSummary => {
       const discCount = slots(of(s.discs, ed.key)).length;
@@ -1101,6 +1117,27 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
   const aliases = new Map<string, string>();
   for (const join of new Set(joined.values())) for (const p of join.parts.slice(1)) aliases.set(p.part.id, join.id);
+  const editionParts = new Map<string, SeasonEdition | null>();
+  /** One edition's discs, extras and episodes in a season, as the season would show them with it shown. */
+  const seasonEdition = (titleId: string, seasonId: string, key: string): SeasonEdition | null => {
+    const id = builds.has(titleId) ? titleId : aliases.get(titleId) ?? titleId;
+    const memo = `${id}\n${seasonId}\n${key}`;
+    if (editionParts.has(memo)) return editionParts.get(memo)!;
+    const b = builds.get(id);
+    const s = b?.seasons.get(seasonId);
+    let part: SeasonEdition | null = null;
+    if (b && s) {
+      const placed = of(s.discs, key);
+      const extras = of(s.extras, key);
+      if (placed.length > 0 || extras.length > 0) {
+        const discs = slots(placed);
+        const list = b.own ? null : episodes(s, discs);
+        part = { discs: withRanges(discs, list), episodes: list, extras: slots(extras) };
+      }
+    }
+    editionParts.set(memo, part);
+    return part;
+  };
   return {
     titles,
     detail(asked) {
@@ -1120,6 +1157,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     provisional: [...new Set([...seriesOf.values()].filter((x) => x.provisional && builds.has(x.id)).map((x) => x.id))],
     rereadings: reread,
     editionOf: (discId) => editionOfDisc.get(discId) ?? null,
+    seasonEdition,
   };
 }
 

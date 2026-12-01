@@ -112,7 +112,7 @@ const detail = (id: string): TitleDetail => ({
   seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [], editions: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
-  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
+  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, seasonEdition: () => null,
 });
 
 let root: string;
@@ -282,6 +282,30 @@ describe('FansubService', () => {
     if (a?.kind === 'offset') expect(Math.abs(a.offsetMs + 800)).toBeLessThanOrEqual(20);
     expect(svc.stale(again!)).toBe(false);
   }, 60_000);
+
+  it('a fansub attachment on a non-preferred disc is not stale', () => {
+    // the season shows the preferred edition (speech); the owner's fansub was lined up on the other edition's disc
+    const shown = detail(TITLE);
+    const other: DiscSlot = { ...slot, copies: [{ ...slot.copies[0]!, discId: 'other' }] };
+    const otherEpisodes: EpisodeRef[] = episodes.map((e) => ({ ...e, discId: 'other', playlistId: e.number === 1 ? '00007' : '00008' }));
+    const edition = (key: string, shownHere: boolean) => ({ key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: shownHere, shown: shownHere });
+    const withEditions: TitleDetail = { ...shown, seasons: [{ ...shown.seasons[0]!, editions: [edition('pref', true), edition('other', false)] }] };
+    const parts = { pref: { discs: [slot], episodes: currentEpisodes, extras: [] }, other: { discs: [other], episodes: otherEpisodes, extras: [] } };
+    const cat: Catalogue = {
+      ...catalogue([TITLE]), detail: (id) => (id === TITLE ? withEditions : null),
+      seasonEdition: (titleId, seasonId, key) => (titleId === TITLE && seasonId === SEASON ? parts[key as keyof typeof parts] ?? null : null),
+    };
+    const { svc } = setup({ catalogue: cat });
+    const fansub = (discKey: string, playlistId: string, linedUpOn = { discKey, playlistId }): StoredSubtitle => ({
+      id: 'f1', name: 'GroupA · Full', language: 'en', offsetMs: 0, fileName: 'a.ass', fileSize: 1, fonts: [], uploadedAt: 0,
+      attachment: { kind: 'episode', discKey, playlistId, titleId: TITLE, seasonId: SEASON, episode: 1 },
+      source: { kind: 'fansub', group: 'GroupA', rank: 'best', tracker: 'Nyaa', toshoFileId: 101, track: 0, alignment: null, linedUpOn },
+    }) as unknown as StoredSubtitle;
+    expect(svc.stale(fansub('d.other', '00007'))).toBe(false);
+    expect(svc.stale(fansub('d.speech', '00000'))).toBe(false);
+    // the other edition's episode 1 moved to another playlist: stale against that edition, not the shown one
+    expect(svc.stale(fansub('d.other', '00009'))).toBe(true);
+  });
 
   it("keeps the owner's own upload alongside", async () => {
     const { svc, store } = setup();
@@ -730,7 +754,7 @@ describe('split series', () => {
   const SPLIT = 'anilist:900001~split';
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
-    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, seasonEdition: () => null,
     detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON, seriesId })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);

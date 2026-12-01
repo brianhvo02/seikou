@@ -4,7 +4,7 @@
  * stored under the raw series id (as subtitle attachments are) lives in another display title (`anilist:<n>~split`),
  * and one stored under a display id from before an undo lives back in the series. Original code.
  */
-import type { SeasonDetail } from '@seikou/nas/nas-api';
+import type { EpisodeRef, SeasonDetail } from '@seikou/nas/nas-api';
 import type { Catalogue } from '@seikou/titles/catalogue';
 
 const SPLIT = '~split';
@@ -51,4 +51,26 @@ export function seasonInSeries(
     if (season) return { titleId: t.id, season };
   }
   return null;
+}
+
+/**
+ * Episode `number` of a season, in the edition whose discs hold `discKey` (an attachment's own disc) when the season
+ * shows another edition, else in the one it shows: an attachment on a disc of an edition the season doesn't show stays
+ * on that edition, whichever edition is preferred. `keyOf` gives a disc id's key.
+ */
+export function episodeOnEdition(
+  catalogue: Pick<Catalogue, 'seasonEdition'>, titleId: string, season: SeasonDetail, number: number, discKey: string, keyOf: (discId: string) => string | null,
+): EpisodeRef | undefined {
+  for (const ed of season.editions) {
+    if (ed.shown) continue;
+    const part = catalogue.seasonEdition(titleId, season.id, ed.key);
+    if (part?.discs.some((d) => d.copies.some((c) => keyOf(c.discId) === discKey))) return part.episodes?.find((e) => e.number === number);
+  }
+  return season.episodes?.find((e) => e.number === number);
+}
+
+/** The disc ids of every edition of a season: the shown edition's discs (and extras, unless `extras` is false), then the others'. */
+export function seasonDiscIds(catalogue: Pick<Catalogue, 'seasonEdition'>, titleId: string, season: SeasonDetail, extras = true): string[] {
+  const parts = [season, ...season.editions.filter((ed) => !ed.shown).map((ed) => catalogue.seasonEdition(titleId, season.id, ed.key))];
+  return parts.flatMap((p) => (p ? [...p.discs, ...(extras ? p.extras : [])].flatMap((d) => d.copies.map((c) => c.discId)) : []));
 }

@@ -187,7 +187,7 @@ describe('Continue watching routes', () => {
   const ep = (number: number, playlistId: string) => ({ number, name: null, runtimeMin: 24, discId: 'disc1', playlistId });
   const detail = {
     title: summary, banner: null, related: [], extras: [],
-    seasons: [{ id: 's1', label: '', number: 1, discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }], episodes: [ep(1, '00001'), ep(2, '00002')], extras: [] }],
+    seasons: [{ id: 's1', label: '', number: 1, discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }], episodes: [ep(1, '00001'), ep(2, '00002')], extras: [], editions: [] }],
   };
   const catalogue = { titles: [summary], detail: (id: string) => (id === 'star' ? detail : null), unsorted: [], hidden: [], art: () => null, provisional: [] } as unknown as Catalogue;
   let gate: 'owners' | 'everyone' = 'everyone';

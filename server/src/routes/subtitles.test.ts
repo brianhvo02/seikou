@@ -31,7 +31,7 @@ const detail = {
   seasons: [{
     id: 's1', label: '', number: 1,
     discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }],
-    episodes: [1, 2].map((n) => ({ number: n, name: null, runtimeMin: 24, discId: 'disc1', playlistId: `0000${n}` })), extras: [],
+    episodes: [1, 2].map((n) => ({ number: n, name: null, runtimeMin: 24, discId: 'disc1', playlistId: `0000${n}` })), extras: [], editions: [],
   }],
 };
 // the ids the title's discs are filed under: a rematch can give them another
@@ -457,7 +457,7 @@ describe('split series', () => {
   // the made-up series anilist:500 whose later season (anilist:600) the library shows as its own title, anilist:600~split
   const season = (id: string, playlistId: string) => ({
     id, label: '', number: 1, seriesId: 'anilist:500', discs: [{ number: 1, label: 'Disc 1', copies: [{ discId: 'disc1', root: 'r', folder: 'f', displayName: null }] }],
-    episodes: [{ number: 1, name: null, runtimeMin: 24, discId: 'disc1', playlistId }], extras: [],
+    episodes: [{ number: 1, name: null, runtimeMin: 24, discId: 'disc1', playlistId }], extras: [], editions: [],
   });
   const details: Record<string, unknown> = {
     'anilist:500': { ...detail, title: { ...summary, id: 'anilist:500' }, extras: [], seriesId: 'anilist:500', seasons: [season('anilist:501#season', '00001')] },
@@ -528,5 +528,48 @@ describe('split series', () => {
     expect(await listed('anilist:822')).toEqual([made.id]);
     const all = (await (await call('GET', '/api/subtitles?all=1', owner)).json()) as StoredSubtitle[];
     expect(all.map((x) => x.displayTitleId)).toEqual(['anilist:820']);
+  });
+});
+
+describe('editions', () => {
+  // the made-up Starfall Wanderer's season 1 as a Japanese set (disc1, shown, the preferred) and a US set (US_DISC)
+  const US_DISC = 'fedcba9876543210';
+  const US_KEY = `d.${US_DISC}`;
+  const usSlot = { number: 1, label: 'Disc 1', copies: [{ discId: US_DISC, root: 'r', folder: 'us', displayName: null }] };
+  const usEpisodes = [1, 2].map((n) => ({ number: n, name: null, runtimeMin: 24, discId: US_DISC, playlistId: `0000${n}` }));
+  const jpSlot = detail.seasons[0]!.discs[0]!;
+  const edition = (key: string, shown: boolean) => ({ key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: key === 'jp', shown });
+  /** The catalogue with `shown` the edition the season shows. */
+  const showing = (shown: 'us' | 'jp'): Catalogue => {
+    const season = {
+      ...detail.seasons[0]!, discs: shown === 'us' ? [usSlot] : [jpSlot], episodes: shown === 'us' ? usEpisodes : detail.seasons[0]!.episodes,
+      editions: [edition('us', shown === 'us'), edition('jp', shown === 'jp')],
+    };
+    const parts: Record<string, unknown> = {
+      us: { discs: [usSlot], episodes: usEpisodes, extras: [] },
+      jp: { discs: [jpSlot], episodes: detail.seasons[0]!.episodes, extras: [] },
+    };
+    return {
+      titles: [summary], detail: (id: string) => (id === 'star' ? { ...detail, extras: [], seasons: [season] } : null), unsorted: [], hidden: [], art: () => null, provisional: [],
+      aliasOf: () => null, rereadings: [], editionOf: () => null,
+      seasonEdition: (titleId: string, seasonId: string, key: string) => (titleId === 'star' && seasonId === 's1' ? parts[key] ?? null : null),
+    } as unknown as Catalogue;
+  };
+
+  it('places and subtitles on the other edition', async () => {
+    discs = [...discs, { discId: US_DISC, fingerprint: null, playlists: [playlist('00001'), playlist('00002')] } as unknown as DiscEvidence];
+    const owner = await tokenFor('Hana', true);
+    const guest = await tokenFor('Kai', false);
+    // uploaded while the US edition was shown: an episode upload, and a chapter upload naming no title
+    catalogue = showing('us');
+    const ep = await createWithFile(owner);
+    expect(ep.attachment).toMatchObject({ kind: 'episode', discKey: US_KEY, playlistId: '00002' });
+    const ch = await createWithFile(owner, { for: { kind: 'chapter', discId: US_DISC, playlistId: '00001', chapter: 1 } });
+    // the Japanese edition is shown now: both stay on the US disc, attached and listed for the title
+    catalogue = showing('jp');
+    for (const token of [owner, guest]) {
+      const listed = (await (await call('GET', '/api/subtitles?titleId=star', token)).json()) as StoredSubtitle[];
+      expect(listed.map((x) => [x.id, x.attached, x.attachment.discKey]).sort()).toEqual([[ep.id, true, US_KEY], [ch.id, true, US_KEY]].sort());
+    }
   });
 });

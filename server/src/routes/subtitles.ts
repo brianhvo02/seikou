@@ -14,7 +14,7 @@ import { BadFontError, BadNameError, EmptyBodyError, NotFoundError, FONTS_LIMIT_
 import type { SubtitleMeta } from '../subtitle-store';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
-import { sameSeries, seasonInSeries } from '../titles/season-lookup';
+import { sameSeries, seasonDiscIds, seasonInSeries } from '../titles/season-lookup';
 
 const LIST = '/api/subtitles';
 const PREFIX = `${LIST}/`;
@@ -135,16 +135,16 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode } : null;
   };
 
-  /** The disc keys of every copy of a title's discs, in its seasons and extras. */
+  /** The disc keys of every copy of a title's discs, in its extras and in every edition of its seasons. */
   const titleKeys = (titleId: string): Set<string> => {
-    const detail = titles?.service.catalogue().detail(titleId);
+    const cat = titles?.service.catalogue();
+    const detail = cat?.detail(titleId);
     const keys = new Set<string>();
-    if (!detail) return keys;
-    for (const slot of [...detail.extras, ...detail.seasons.flatMap((s) => [...s.discs, ...s.extras])]) {
-      for (const copy of slot.copies) {
-        const key = keyOf(copy.discId);
-        if (key !== null) keys.add(key);
-      }
+    if (!cat || !detail) return keys;
+    const ids = [...detail.extras.flatMap((d) => d.copies.map((c) => c.discId)), ...detail.seasons.flatMap((s) => seasonDiscIds(cat, detail.title.id, s))];
+    for (const id of ids) {
+      const key = keyOf(id);
+      if (key !== null) keys.add(key);
     }
     return keys;
   };

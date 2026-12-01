@@ -16,7 +16,7 @@ import { encodeCatalogueOf, encodeShow, FIRST_SCAN_WAIT_MS } from './encodes';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
 
-const EMPTY: Catalogue = { titles: [], detail: () => null, unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null };
+const EMPTY: Catalogue = { titles: [], detail: () => null, unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, seasonEdition: () => null };
 const NO_ENCODES = buildEncodeCatalogue([], new Map());
 const LIST = '/api/me/playback';
 const PREFIX = `${LIST}/`;
@@ -117,8 +117,10 @@ export function playbackRoutes(auth: Auth, store: PlaybackStore, catalogue: Play
     }
     if (isTitle) {
       const segments = url.pathname.slice(TITLE_PREFIX.length).split('/');
-      const detail = open && segments.length === 1 ? titles.service.catalogue().detail(decodeSegment(segments[0]!)) : null;
-      return detail ? json(200, titleProgress(store.all(person, 'disc'), detail, discsOf), { 'Cache-Control': 'no-store' }) : json(404, { error: 'not found' });
+      const built = open ? titles.service.catalogue() : null;
+      const detail = built && segments.length === 1 ? built.detail(decodeSegment(segments[0]!)) : null;
+      // every edition's discs: a place stays on its own disc whichever edition the viewer is shown
+      return built && detail ? json(200, titleProgress(store.all(person, 'disc'), detail, discsOf, built), { 'Cache-Control': 'no-store' }) : json(404, { error: 'not found' });
     }
     const [discKey, playlistId, ...rest] = url.pathname.slice(PREFIX.length).split('/');
     const parsed = parsePlaceKey(discKey!);

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, EpisodeRef, PlaybackPlace, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
+import { buildCatalogue } from './catalogue';
 import type { Catalogue } from './catalogue';
+import type { DiscEvidence } from './disc-evidence';
+import type { DiscMatch } from './match';
+import type { Entry } from './sources';
 import type { EncodeCatalogue, EncodeEpisode, EncodeShow } from './encode-catalogue';
 import { continueWatching, continueWatchingEncodes, encodeShowProgress, titleProgress } from './up-next';
 
@@ -32,7 +36,7 @@ const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras
 const catalogue: Catalogue = {
   titles: [star, unknown, film],
   detail: (id) => ({ star: starDetail, unk: unknownDetail, film: filmDetail })[id] ?? null,
-  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null,
+  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, seasonEdition: () => null,
 };
 
 const settings = { pgLanguage: null, textFiles: [], audioLanguage: null, psr1: 1, psr2: 2, psr3: 3, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
@@ -131,6 +135,86 @@ describe('titleProgress', () => {
       dA2: { '00001': { timeUs: 7, durationUs: 9, finished: false } },
       dB: { '00001': { timeUs: 5_000_000, durationUs: 60_000_000, finished: true } },
     });
+  });
+});
+
+describe('editions', () => {
+  // Paper Kite, a made-up TMDB series: season 1 as a US 2-disc set and a Japanese 6-volume set, season 2 as a Japanese
+  // 2-volume set only. The owner prefers the Japanese release.
+  const show: Entry = {
+    source: 'tmdb', id: 'tmdb-tv:991', kind: 'series', format: null, names: { english: 'Paper Kite', romaji: null, native: null, synonyms: [] },
+    animation: true, year: 2020, episodes: null, runtimeMin: null, seasons: [{ number: 1, episodes: 12, runtimeMin: 24 }, { number: 2, episodes: 4, runtimeMin: 24 }],
+    relations: [], poster: null, banner: null,
+  };
+  const pl = (n: number): DiscEvidence['playlists'][number] => ({ id: String(n).padStart(5, '0'), durationS: 24 * 60, chapters: 6, clips: [String(n).padStart(5, '0')] });
+  const disc = (path: string, episodes: number, audio: string[]): DiscEvidence => ({
+    discId: `id:${path}`, path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [],
+    playlists: Array.from({ length: episodes }, (_, i) => pl(i + 1)), dynamicRange: null, languages: { audio, subtitles: [] },
+  });
+  const us = [1, 2].map((n) => disc(`media1/Paper Kite US/Disc ${n}`, 6, ['eng', 'jpn']));
+  const jp = [1, 2, 3, 4, 5, 6].map((n) => disc(`media2/Paper Kite Vol.1-6/Vol.${n}`, 2, ['jpn']));
+  const jp2 = [1, 2].map((n) => disc(`media2/Paper Kite S2 Vol.1-2/Vol.${n}`, 2, ['jpn']));
+  const filed = (d: DiscEvidence, season: number, n: number): DiscMatch => ({ discId: d.discId, status: 'filed', entryId: show.id, season, disc: n, bonus: false, via: ['folder'] });
+  const jpKey = `set:${jp[0]!.discId}`;
+  const usKey = `set:${us[0]!.discId}`;
+  const firstSeen = new Map([...us.map((d) => [d.discId, 1000] as const), ...jp.map((d) => [d.discId, 2000] as const), ...jp2.map((d) => [d.discId, 3000] as const)]);
+  const kite = buildCatalogue({
+    matches: [...us.map((d, i) => filed(d, 1, i + 1)), ...jp.map((d, i) => filed(d, 1, i + 1)), ...jp2.map((d, i) => filed(d, 2, i + 1))],
+    entries: new Map([[show.id, show]]), evidence: [...us, ...jp, ...jp2],
+    owner: {
+      choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set(),
+      editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map([[show.id, jpKey]]) },
+    },
+    discdb: { lookup: () => null }, addedAt: new Map(), firstSeen: (id) => firstSeen.get(id) ?? 0, downloadRoots: new Set(), music: new Map(), folderCovers: new Map(),
+    tmdbSeasons: null, splitLinks: new Set(), joinLinks: new Set(),
+  });
+  const kitePlace = (d: DiscEvidence, playlist: number, over: Partial<PlaybackPlace> = {}): PlaybackPlace =>
+    place(d.discId, String(playlist).padStart(5, '0'), { discKey: `d.${d.discId}`, ...over });
+  const watch = (places: PlaybackPlace[]) => continueWatching(places, kite, () => [], (id) => `d.${id}`);
+
+  it('the catalogue shows the Japanese edition, and the US one is there to ask for', () => {
+    const s1 = kite.detail(show.id)!.seasons[0]!;
+    expect(s1.editions.map((e) => [e.key, e.shown])).toEqual([[usKey, false], [jpKey, true]]);
+    expect(s1.episodes!.every((e) => jp.some((d) => d.discId === e.discId))).toBe(true);
+    const part = kite.seasonEdition(show.id, s1.id, usKey)!;
+    expect(part.episodes!.map((e) => [e.number, e.discId, e.playlistId])).toEqual(
+      [...[1, 2, 3, 4, 5, 6].map((n) => [n, us[0]!.discId, pl(n).id]), ...[1, 2, 3, 4, 5, 6].map((n) => [n + 6, us[1]!.discId, pl(n).id])],
+    );
+    expect(part.discs.map((d) => [d.label, d.episodes])).toEqual([['Disc 1', { first: 1, last: 6 }], ['Disc 2', { first: 7, last: 12 }]]);
+    expect(kite.seasonEdition(show.id, s1.id, 'set:nowhere')).toBeNull();
+    expect(kite.seasonEdition(show.id, 'nowhere', usKey)).toBeNull();
+  });
+
+  it('places and subtitles on the other edition', () => {
+    const s1 = kite.detail(show.id)!.seasons[0]!;
+    const [item] = watch([kitePlace(us[1]!, 2)]);
+    expect(item).toMatchObject({ kind: 'resume', discId: us[1]!.discId, titleId: show.id, titleName: 'Paper Kite', seasonId: s1.id, seasonNumber: 1, episode: 8 });
+    const progress = titleProgress([kitePlace(us[1]!, 2), kitePlace(jp[0]!, 1, { finished: true })], kite.detail(show.id)!, () => [], kite);
+    expect(progress[us[1]!.discId]).toEqual({ '00002': { timeUs: 5_000_000, durationUs: 60_000_000, finished: false } });
+    expect(progress[jp[0]!.discId]).toEqual({ '00001': { timeUs: 5_000_000, durationUs: 60_000_000, finished: true } });
+    // without the catalogue only the shown edition's discs count, as before editions
+    expect(titleProgress([kitePlace(us[1]!, 2)], kite.detail(show.id)!, () => [])).toEqual({});
+  });
+
+  it('up next stays in the edition being watched', () => {
+    const [next] = watch([kitePlace(us[0]!, 3, { finished: true })]);
+    expect(next).toMatchObject({ kind: 'up-next', discId: us[0]!.discId, playlistId: '00004', discKey: `d.${us[0]!.discId}`, seasonNumber: 1, episode: 4 });
+    // across the set's discs
+    const [later] = watch([kitePlace(us[0]!, 6, { finished: true })]);
+    expect(later).toMatchObject({ kind: 'up-next', discId: us[1]!.discId, playlistId: '00001', episode: 7 });
+    // the Japanese edition's next episode leads on in the Japanese edition
+    const [jpNext] = watch([kitePlace(jp[1]!, 2, { finished: true })]);
+    expect(jpNext).toMatchObject({ kind: 'up-next', discId: jp[2]!.discId, playlistId: '00001', episode: 5 });
+    // a place of its own on the next US episode holds the card back, and it resumes there instead
+    const items = watch([kitePlace(us[0]!, 3, { finished: true, updatedAt: 1000 }), kitePlace(us[0]!, 4, { updatedAt: 500 })]);
+    expect(items.map((i) => [i.kind, i.discId, i.episode])).toEqual([['resume', us[0]!.discId, 4]]);
+  });
+
+  it('up next falls back to the preferred edition in the next season', () => {
+    const s2 = kite.detail(show.id)!.seasons[1]!;
+    expect(s2.editions).toEqual([]);
+    const [next] = watch([kitePlace(us[1]!, 6, { finished: true })]);
+    expect(next).toMatchObject({ kind: 'up-next', discId: jp2[0]!.discId, playlistId: '00001', seasonId: s2.id, seasonNumber: 2, episode: 1 });
   });
 });
 

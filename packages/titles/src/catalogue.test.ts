@@ -1457,6 +1457,23 @@ describe('editions', () => {
     expect(shownOf(kite({ editionPick: () => 'set:nowhere' }).detail('anilist:990')!.seasons[0]!)).toEqual([[usKey, 2, false, false], [jpKey, 6, true, true]]);
   });
 
+  it("any edition's part of a season, whichever is shown", () => {
+    const cat = kite();
+    const season = cat.detail('anilist:990')!.seasons[0]!;
+    const usPart = cat.seasonEdition('anilist:990', season.id, usKey)!;
+    expect(usPart.discs.flatMap((d) => d.copies.map((c) => c.discId))).toEqual(us.map((d) => d.discId));
+    expect(usPart.episodes!.map((e) => e.discId)).toEqual([...Array<string>(6).fill(us[0]!.discId), ...Array<string>(6).fill(us[1]!.discId)]);
+    expect(ranges(usPart as Parameters<typeof ranges>[0])).toEqual([['Disc 1', 1, 6], ['Disc 2', 7, 12]]);
+    // the shown edition's part is what the season shows; the same answer twice
+    expect(cat.seasonEdition('anilist:990', season.id, jpKey)!.episodes).toEqual(season.episodes);
+    expect(cat.seasonEdition('anilist:990', season.id, usKey)).toBe(usPart);
+    // the viewer's pick shows the US part as it is asked for here
+    const picked = kite({ editionPick: () => usKey }).detail('anilist:990')!.seasons[0]!;
+    expect(picked.episodes).toEqual(usPart.episodes);
+    expect(cat.seasonEdition('anilist:990', season.id, 'set:nowhere')).toBeNull();
+    expect(cat.seasonEdition('anilist:nowhere', season.id, usKey)).toBeNull();
+  });
+
   it('a box re-read across parts stays one edition', () => {
     const r1 = entry('anilist:900', { english: 'Kiln Road' }, { year: 2010, episodes: 6, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: 'anilist:901', format: 'TV', startDate: null }] });
     const r2 = entry('anilist:901', { english: 'Kiln Road Part 2' }, { year: 2011, episodes: 8, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: 'anilist:900', format: 'TV', startDate: null }] });
