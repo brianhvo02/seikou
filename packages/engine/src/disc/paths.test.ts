@@ -71,7 +71,13 @@ describe('normalizeDiscPaths', () => {
     expect(keys(['Hybrid/BDMV/index.bdmv', 'Hybrid/VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['BDMV/INDEX.BDMV', 'VIDEO_TS/VIDEO_TS.IFO']);
   });
 
-  it('counts a Blu-ray and a DVD in sibling folders as two discs', () => {
-    expect(() => keys(['Box/Disc1/BDMV/index.bdmv', 'Box/Bonus/VIDEO_TS/VIDEO_TS.IFO'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
+  it('opens the Blu-ray of a selection that also holds a DVD folder, in either order', () => {
+    expect(keys(['Box/Disc1/BDMV/index.bdmv', 'Box/Bonus/VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['BDMV/INDEX.BDMV']);
+    expect(keys(['Box/Bonus/VIDEO_TS/VIDEO_TS.IFO', 'Box/Disc1/BDMV/index.bdmv'])).toEqual(['BDMV/INDEX.BDMV']);
+    expect(keys(['Movie/Extras/VIDEO_TS/VIDEO_TS.IFO', 'Movie/BDMV/index.bdmv'])).toEqual(['BDMV/INDEX.BDMV', 'EXTRAS/VIDEO_TS/VIDEO_TS.IFO']);
+  });
+
+  it('still counts two DVDs as two discs', () => {
+    expect(() => keys(['Box/A/VIDEO_TS/VIDEO_TS.IFO', 'Box/B/VIDEO_TS/VIDEO_TS.IFO'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
   });
 });

@@ -66,6 +66,7 @@ function header(ifo: IfoBytes, at: number, what: string): { count: number; end: 
 export function parseTitleSearch(ifo: IfoBytes, at: number): DvdTitle[] {
   const what = 'TT_SRPT';
   const { count, end } = header(ifo, at, what);
+  // the DVD-Video format allows at most 99 titles on a disc, so a larger count is a damaged table
   if (count < 1 || count > 99 || 8 + count * 12 > end + 1) throw new DvdParseError(`${what}: ${count} titles do not fit in ${end + 1} bytes`);
   return Array.from({ length: count }, (_, i): DvdTitle => {
     const e = at + 8 + i * 12;
@@ -84,9 +85,10 @@ export function parseTitleSearch(ifo: IfoBytes, at: number): DvdTitle[] {
 
 /**
  * Reads a title set's PTT search pointer table (VTS_PTT_SRPT) at byte `at`: each VTS title's chapters in order. A
- * title's chapters run from its offset to the next title's (or the table's end); a title whose offset lies outside the
- * table gets no chapters, and a list that runs past the end of the file is cut there, so one bad title doesn't cost the
- * others theirs. Only a header that can't hold its own offsets throws.
+ * title's chapters run from its offset to the next higher offset any title has (or the table's end), so titles listed
+ * out of order never take each other's chapters; a title whose offset lies outside the table gets no chapters, and the
+ * table is cut at the end of the file, so one bad title doesn't cost the others theirs. Only a header that can't hold
+ * its own offsets throws.
  * @internal
  */
 export function parsePttSearch(ifo: IfoBytes, at: number): DvdPtt[][] {
@@ -96,10 +98,10 @@ export function parsePttSearch(ifo: IfoBytes, at: number): DvdPtt[][] {
   const offsets = Array.from({ length: count }, (_, i) => ifo.u32(at + 8 + i * 4, what));
   const first = 8 + count * 4;
   const tableEnd = Math.min(end + 1, ifo.length - at);
-  return offsets.map((offset, i) => {
+  const starts = offsets.filter((o) => o >= first && o < tableEnd).sort((a, b) => a - b);
+  return offsets.map((offset) => {
     if (offset < first || offset >= tableEnd) return [];
-    const next = offsets[i + 1];
-    const stop = next !== undefined && next > offset && next <= tableEnd ? next : tableEnd;
+    const stop = starts.find((o) => o > offset) ?? tableEnd;
     return Array.from({ length: Math.floor((stop - offset) / 4) }, (_, j): DvdPtt => {
       const p = at + offset + j * 4;
       return { pgcn: ifo.u16(p, what), pgn: ifo.u16(p + 2, what) };

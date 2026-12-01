@@ -2,7 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DvdParseError } from './reader';
+import { DvdParseError, IfoBytes } from './reader';
+import { parsePttSearch } from './tables';
 import { bcdTimeUs } from './time';
 import { parseVmg } from './vmg';
 import { parseVts } from './vts';
@@ -222,4 +223,30 @@ describe('chapters that point outside their title set', () => {
     expect(vts.titles).toEqual([[]]);
     expect(vts.pgcs).toHaveLength(1);
   });
+
+  /** A PTT search table: the title offsets given, then the five chapters (PGC 1, programs 1 to 5) from byte 20. */
+  const pttTable = (offsets: number[]): IfoBytes => {
+    const bytes = new Uint8Array(40);
+    const view = new DataView(bytes.buffer);
+    view.setUint16(0, offsets.length);
+    view.setUint32(4, 39);
+    offsets.forEach((o, i) => view.setUint32(8 + i * 4, o));
+    for (let p = 0; p < 5; p++) {
+      view.setUint16(20 + p * 4, 1);
+      view.setUint16(22 + p * 4, p + 1);
+    }
+    return new IfoBytes(bytes);
+  };
+  const programs = (ptts: { pgn: number }[]): number[] => ptts.map((p) => p.pgn);
+
+  it('bounds each title at the next higher offset when the offsets are out of order', () => {
+    // title 1's chapters start at 28 (programs 3), title 2's at 20 (programs 1 and 2), title 3's at 32 (programs 4, 5)
+    expect(parsePttSearch(pttTable([28, 20, 32]), 0).map(programs)).toEqual([[3], [1, 2], [4, 5]]);
+  });
+
+  it('gives no chapters to a title whose range is invalid, keeping the others', () => {
+    // 4 lies inside the header; 38 leaves room for no whole chapter before the table's end
+    expect(parsePttSearch(pttTable([20, 4, 38]), 0).map(programs)).toEqual([[1, 2, 3, 4], [], []]);
+  });
 });
+

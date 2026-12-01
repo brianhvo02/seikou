@@ -260,6 +260,13 @@ describe('openDisc on a DVD', () => {
     await expect(openDisc(disc(files))).rejects.toMatchObject({ code: 'not-bdmv', paths: ['VIDEO_TS/VIDEO_TS.IFO'] });
   });
 
+  it('opens a disc holding VIDEO_TS but no BDMV/INDEX.BDMV as a DVD, even beside other BDMV files', async () => {
+    const bdmvLeftovers = Object.fromEntries(Object.entries(baseFiles()).filter(([p]) => !p.endsWith('index.bdmv')).map(([p, b]) => [p.replace('Movie/', 'My Dvd/'), b]));
+    const model = await openDisc(disc({ ...dvdFiles(), ...bdmvLeftovers }));
+    expect(model.format).toBe('dvd');
+    expect(model.summaries.map((s) => s.id)).toEqual(['T01', 'T02']);
+  });
+
   it('keeps a Blu-ray a Blu-ray when the disc also holds VIDEO_TS', async () => {
     const model = await openDisc(disc({ ...baseFiles(), ...Object.fromEntries(Object.entries(dvdFiles()).map(([p, b]) => [p.replace('My Dvd/', 'Movie/'), b])) }));
     expect(model.format).toBe('bdmv');
