@@ -1,6 +1,7 @@
 import { seasonBefore } from './release-model';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import type { SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
+import type { EditionSummary, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
+import { EditionReloadError, pickKey as editionPickKey } from './edition-model';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { AdminScreen } from './AdminScreen';
@@ -138,7 +139,7 @@ const isGateClosed = (err: unknown): boolean => err instanceof NasHttpError && e
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Pseudo-season holding a title's own extras, shown like a season without episodes. */
-const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: d.seriesId, discs: d.extras, episodes: null, extras: [] });
+const extrasSeason = (d: TitleDetail): SeasonDetail => ({ id: `${d.title.id}#extras`, label: 'Extras', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: d.seriesId, discs: d.extras, episodes: null, extras: [], editions: [] });
 
 /** A title card's or row's title and what it opens. */
 interface TitleCardProps {
@@ -443,6 +444,24 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const title = loaded !== null && loaded.id === openId ? { id: loaded.id, name: displayName(loaded.detail.title) } : undefined;
     setSelected({ disc, ...(playlistId === undefined ? {} : { playlistId }), ...(title ? { title } : {}) });
   };
+  /**
+   * Saves this person's edition of the open title and shows the title again with it, in place (the screen stays, with
+   * its tab); a failure rejects, for the switch to say (`EditionReloadError` when the pick saved but the title didn't
+   * load again).
+   */
+  const pickEdition = async (edition: EditionSummary): Promise<void> => {
+    if (loaded === null || loaded.id !== openId) return;
+    const id = loaded.id;
+    await nas.setEditionPick(loaded.detail.title.id, editionPickKey(edition));
+    cacheOf(nas).details.delete(id);
+    let d: TitleDetail;
+    try {
+      d = await loadTitle(nas, id);
+    } catch (err) {
+      throw new EditionReloadError(err);
+    }
+    setLoaded((l) => (l !== null && l.id === id ? { id, detail: d } : l));
+  };
   const openArtist = (id: string): void => history.push({ kind: 'artist', artistId: id });
   const artistGone = useCallback(() => history.back(MUSIC_SHELF), [history]);
   /**
@@ -558,10 +577,10 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     const season = seasonKey === 'extras' ? extrasSeason(detail) : detail.seasons.find((s) => seasonKey !== null && openId !== null && s.id === seasonIdOf(openId, seasonKey));
     if (season) {
       return (
-        <SeasonScreen nas={nas} titleId={detail.title.id} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} />
+        <SeasonScreen nas={nas} titleId={detail.title.id} seriesName={displayName(detail.title)} heading={seasonLabel(season)} season={season} seasonIds={seasonIdsOf(detail)} seasonsBefore={seasonBefore(detail.seasons, season.id)} onBack={closeSeason} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} />
       );
     }
-    return <SeriesScreen nas={nas} detail={detail} onBack={back} onSeason={openSeason} onExtras={() => openSeason('extras')} onTitle={openTitle} onOpen={openDisc} owner={filing} />;
+    return <SeriesScreen nas={nas} detail={detail} onBack={back} onSeason={openSeason} onExtras={() => openSeason('extras')} onTitle={openTitle} onOpen={openDisc} owner={filing} onPickEdition={pickEdition} />;
   }
 
   const counts: Record<Shelf, number | null> = {

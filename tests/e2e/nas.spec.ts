@@ -1006,7 +1006,7 @@ test('an owner browses the NAS by title: shelves, search, a series and its seaso
 async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await openTitles(page, browserName);
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
-  await expect(shelf('series')).toHaveText(/^Series\s*5$/);
+  await expect(shelf('series')).toHaveText(/^Series\s*6$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
   await expect(shelf('music')).toHaveText(/^Music\s*1$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
@@ -1085,7 +1085,7 @@ test('a show split by a film is one title', async ({ page, browserName }) => {
       expect((await join('same-show')).status).toBe(204);
       await openTitles(page, browserName);
       const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
-      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*4$/);
+      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*5$/);
       await expect(card('Willow Gate')).toHaveCount(1);
       await expect(card('Willow Gate Dawn')).toHaveCount(0);
 
@@ -1103,6 +1103,41 @@ test('a show split by a film is one title', async ({ page, browserName }) => {
       await expect(page.locator('[data-testid="season-row"]')).toHaveCount(2);
     } finally {
       await join(null);
+    }
+  });
+});
+
+test('a season with two editions shows the Japanese release first and the other on a pick', async ({ page, browserName }) => {
+  // Paper Kite's two sets both start at Disc 1 (a US set and a Japanese one, named by its TCBD catalogue number), so the
+  // library holds one title with one season of two editions. An AniList title prefers Japan.
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    await expect(page.locator('[data-testid="title-card"][data-name="Paper Kite"]')).toHaveCount(1);
+    await page.locator('[data-testid="title-card"][data-name="Paper Kite"]').click();
+    await expect(page.getByTestId('series-name')).toHaveText('Paper Kite');
+    await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+    await expect(page.getByTestId('season-screen')).toBeVisible();
+    // the episode guess doesn't know these discs' episodes, so the season shows its discs alone, with no tabs
+    const options = page.getByTestId('edition-option');
+    await expect(options).toHaveCount(2);
+    const japan = options.filter({ hasText: 'Japan' });
+    const other = options.filter({ hasNotText: 'Japan' });
+    await expect(japan).toHaveCount(1);
+    await expect(japan).toHaveAttribute('aria-checked', 'true');
+    await expect(other).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByTestId('disc-card')).toHaveCount(2);
+    await expect(page.getByTestId('disc-copy').first()).toContainText('[TCBD-9001]/Paper Kite Vol.1');
+
+    try {
+      await other.click();
+      await expect(other).toHaveAttribute('aria-checked', 'true');
+      await expect(page.getByTestId('disc-card')).toHaveCount(2);
+      await expect(page.getByTestId('disc-copy').first()).toContainText('Paper Kite US/Paper Kite Vol.1');
+      await expect(page.getByTestId('disc-copy').first()).not.toContainText('TCBD');
+    } finally {
+      // put this person's pick back, so a rerun starts on the preferred edition
+      if ((await japan.getAttribute('aria-checked')) !== 'true') await japan.click();
+      await expect(japan).toHaveAttribute('aria-checked', 'true');
     }
   });
 });
@@ -2636,7 +2671,10 @@ test('a stored subtitle and my offset come back when I resume', async ({ page, b
     await openEpisode1(page);
     await page.getByTestId('nas-play').click();
     await waitForPlaying(page);
-    await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(3_300_000);
+    // Pause inside [3 s, 3.8 s) of the 4 s episode: a place past 95% is finished and offers no resume. A pause that lands
+    // 0.5 s late (a slow click on a busy machine) would cross that line from 3.3 s, so the wait ends as soon as 'Resume at 0:03'
+    // is possible.
+    await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(3_050_000);
     await page.getByTestId('video-canvas').click();
     await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
     await page.getByTestId('subtitle-menu').click();

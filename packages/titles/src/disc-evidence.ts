@@ -11,4 +11,9 @@ export interface DiscEvidence {
   readonly playlists: readonly { readonly id: string; readonly durationS: number; readonly chapters: number; readonly clips: readonly string[] }[];
   /** The main title's HDR format from its clips' CLPI (`dv`, `hdr10plus`, `hdr10`), null for SDR or when unread. */
   readonly dynamicRange: DynamicRange | null;
+  /**
+   * The ISO 639-2 codes of the longest playlist's audio and subtitle (PG and text) streams, in stream order; null when
+   * unread, so cached evidence without it is read again.
+   */
+  readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] } | null;
 }

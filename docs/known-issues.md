@@ -980,6 +980,18 @@ Fill in from `probe.html` on each device.
   rather than a dependency (the two would otherwise depend on each other). *Revisit if* the packages are published:
   the BD-J interface would then need a declared surface in the engine's root.
 
+## Editions
+
+- **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
+- **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.
+- **The first view of a picked edition rebuilds the library once.** After a library refresh, a viewer's first look at an edition other than the preferred one builds the catalogue for that pick, about 0.1 to 0.3 s.
+- **A film extras disc with any playlist of 15 minutes or more that isn't marked as extras shows as its own edition.** Such a disc in a film's extras folder (a feature-length documentary, say) looks like a second release; the owner merges it.
+- **The first deploy reads every disc again once.** Evidence from before editions has no languages, so each disc's evidence is read again once after the first deploy. Until an edition of unknown region has its languages, it can't count as Japanese or US for the preferred rule, so the preferred edition can change when they arrive.
+- **Grabs of two releases that fit can merge.** A Shūkō grab whose key the season doesn't hold yet joins an edition it fits (one grab per volume is one release), so a grab of another release that clashes with nothing there (different disc numbers, episodes unknown) joins it too; the owner splits it by moving its discs.
+- **A lone later volume joins the first edition.** A volume whose folder name matches neither set (a flat "Vol.7" after both sets) joins the first edition; the owner moves it.
+- **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
+- **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
+
 ## Resolved (for reference)
 
 - **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikou's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).

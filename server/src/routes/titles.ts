@@ -50,6 +50,8 @@ export function decodeSegment(segment: string): string {
  * and the NAS's rendezvous id (`nasId`, null without a rendezvous), so a pairing made before the WebRTC route learns it,
  * whether the NAS offers quality levels (`levels`: false when `LEVELS_BACKEND` is off or the GPU self-test failed),
  * and the device's signalling ticket from `issueTicket` (`signalTicket`, null without a rendezvous or an issuer).
+ * `GET titles/<id>` shows the requesting person's edition picks (`editionPicks`, from their player settings; none
+ * without it), so each person sees the edition they picked and no one else's.
  */
 export function titleRoutes(
   auth: Auth,
@@ -58,6 +60,7 @@ export function titleRoutes(
   nasId: string | null = null,
   levels = false,
   issueTicket?: (deviceId: string) => Promise<string | null>,
+  editionPicks?: (personId: string) => Readonly<Record<string, string>>,
 ): Handler {
   const { service } = library;
   return async (req, url) => {
@@ -83,7 +86,7 @@ export function titleRoutes(
     if (isTitles) {
       if (segments.length === 0) return json(200, { titles: catalogue.titles });
       // a joined-in title's id (`aliasOf`) answers the joined title
-      const detail = catalogue.detail(decodeSegment(segments[0]!));
+      const detail = service.titleDetail(decodeSegment(segments[0]!), editionPicks?.(device.personId) ?? {});
       return detail ? json(200, device.owner ? detail : withoutRereadReasons(detail)) : notFound();
     }
 

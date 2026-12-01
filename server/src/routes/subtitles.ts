@@ -4,6 +4,7 @@ import { isFansub, isRelease } from '@seikou/nas/nas-api';
 import type { ReleaseSource, StoredSubtitle, SubtitleAttachment } from '@seikou/nas/nas-api';
 import { parseDiscKey } from '@seikou/nas/disc-key';
 import { LockHeldError } from '@seikou/titles/atomic-json';
+import { parseEditionTag } from '@seikou/titles/owner-store';
 import type { Auth } from '../auth';
 import { BodyTooLargeError, bodyStream, json, readJson } from '../http';
 import type { Handler, Response } from '../http';
@@ -14,7 +15,7 @@ import { BadFontError, BadNameError, EmptyBodyError, NotFoundError, FONTS_LIMIT_
 import type { SubtitleMeta } from '../subtitle-store';
 import { decodeSegment, requestDevice } from './titles';
 import type { TitleLibrary } from './titles';
-import { sameSeries, seasonInSeries } from '../titles/season-lookup';
+import { sameSeries, seasonDiscIds, seasonInSeries } from '../titles/season-lookup';
 
 const LIST = '/api/subtitles';
 const PREFIX = `${LIST}/`;
@@ -40,15 +41,19 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const isString = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 200;
 const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1_000_000;
 
+/** An edition key by the owner store's rule. */
+const isEditionKey = (v: unknown): v is string => typeof v === 'string' && parseEditionTag({ key: v }) !== null;
+
 type For =
-  | { kind: 'episode'; titleId: string; seasonId: string; episode: number }
+  | { kind: 'episode'; titleId: string; seasonId: string; episode: number; edition?: string }
   | { kind: 'chapter'; discId: string; playlistId: string; chapter: number; titleId?: string };
 
 function parseFor(v: unknown): For | null {
   if (!isObject(v)) return null;
   const keys = Object.keys(v).sort().join();
-  if (v.kind === 'episode' && keys === 'episode,kind,seasonId,titleId' && isString(v.titleId) && isString(v.seasonId) && isIndex(v.episode)) {
-    return { kind: 'episode', titleId: v.titleId, seasonId: v.seasonId, episode: v.episode };
+  if (v.kind === 'episode' && (keys === 'episode,kind,seasonId,titleId' || (keys === 'edition,episode,kind,seasonId,titleId' && isEditionKey(v.edition)))
+    && isString(v.titleId) && isString(v.seasonId) && isIndex(v.episode)) {
+    return { kind: 'episode', titleId: v.titleId, seasonId: v.seasonId, episode: v.episode, ...(typeof v.edition === 'string' ? { edition: v.edition } : {}) };
   }
   if (v.kind === 'chapter' && (keys === 'chapter,discId,kind,playlistId' || (keys === 'chapter,discId,kind,playlistId,titleId' && isString(v.titleId)))
     && isString(v.discId) && isString(v.playlistId) && isIndex(v.chapter)) {
@@ -88,7 +93,7 @@ const validOffset = (v: unknown): v is number => typeof v === 'number' && Number
  * (404 to a guest while the title gate is `owners`, as the title routes answer; a guest never sees one that isn't
  * attached); only owners create, upload, edit and delete. Behind `requireToken` (401 `unauthorized`).
  * - `GET /api/subtitles?discKey=` or `?titleId=` lists (owners only: `?all=1`, 403 otherwise; anything else 400).
- * - `POST /api/subtitles {name, language, offsetMs?, for, release?, fonts?, fontsMissing?}` (owner, 201; `release` and the fonts it brings, by name, SHA-256 and size, make a release upload and the answer adds `needFonts`; new fonts past 50 MB are left out and the upload marked `fontsMissing`, as `fontsMissing: true` marks one whose fonts the client dropped; guests don't list it until it is lined up) where `for` is an episode (title, season, number; the title by any id of its series, as a split-off title's season is stored under the raw series id)
+ * - `POST /api/subtitles {name, language, offsetMs?, for, release?, fonts?, fontsMissing?}` (owner, 201; `release` and the fonts it brings, by name, SHA-256 and size, make a release upload and the answer adds `needFonts`; new fonts past 50 MB are left out and the upload marked `fontsMissing`, as `fontsMissing: true` marks one whose fonts the client dropped; guests don't list it until it is lined up) where `for` is an episode (title, season, number; the title by any id of its series, as a split-off title's season is stored under the raw series id; an optional `edition` key, which lands it on that edition's disc where the season holds it, else on the shown edition's; a malformed key is 400)
  *   or a chapter of a disc's playlist; 400 `bad-request`, or `not-found` when the attachment does not resolve.
  * - `PATCH /api/subtitles/<id>` (owner) changes name, language, offset or attachment; 404 for an unknown id.
  * - `PUT /api/subtitles/<id>/file/<name>` and `PUT <id>/fonts/<name>` (owner) take the bytes: 400 `empty`, `bad-name` or `bad-font`,
@@ -128,23 +133,27 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     // whichever id the client sent, so a split or an undone split never moves it
     const cat = titles?.service.catalogue();
     const found = cat ? seasonInSeries(cat, f.titleId, f.seasonId) : null;
-    const ep = found?.season.episodes?.find((e) => e.number === f.episode);
+    // the edition the app shows (by any of its keys), where the season holds it; else the one the NAS shows
+    const edition = cat && f.edition !== undefined ? cat.editionKey(f.edition) : null;
+    const picked = found && cat && edition !== null && found.season.editions.some((ed) => ed.key === edition)
+      ? cat.seasonEdition(found.titleId, found.season.id, edition) : null;
+    const ep = (picked ? picked.episodes : found?.season.episodes)?.find((e) => e.number === f.episode);
     const discKey = ep ? keyOf(ep.discId) : null;
     // the season's own raw series: in a joined title, the later series' for its seasons
     const raw = found?.season.seriesId ?? f.titleId;
     return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode } : null;
   };
 
-  /** The disc keys of every copy of a title's discs, in its seasons and extras. */
+  /** The disc keys of every copy of a title's discs, in its extras and in every edition of its seasons. */
   const titleKeys = (titleId: string): Set<string> => {
-    const detail = titles?.service.catalogue().detail(titleId);
+    const cat = titles?.service.catalogue();
+    const detail = cat?.detail(titleId);
     const keys = new Set<string>();
-    if (!detail) return keys;
-    for (const slot of [...detail.extras, ...detail.seasons.flatMap((s) => [...s.discs, ...s.extras])]) {
-      for (const copy of slot.copies) {
-        const key = keyOf(copy.discId);
-        if (key !== null) keys.add(key);
-      }
+    if (!cat || !detail) return keys;
+    const ids = [...detail.extras.flatMap((d) => d.copies.map((c) => c.discId)), ...detail.seasons.flatMap((s) => seasonDiscIds(cat, detail.title.id, s))];
+    for (const id of ids) {
+      const key = keyOf(id);
+      if (key !== null) keys.add(key);
     }
     return keys;
   };

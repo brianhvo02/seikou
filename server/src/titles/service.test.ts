@@ -83,7 +83,7 @@ function ev(path: string, titles: Record<string, string> = {}, fingerprint: stri
     segments: path.split('/').slice(1),
     catalogueNumbers: [],
     playlists: [],
-    dynamicRange: null,
+    dynamicRange: null, languages: null,
   };
 }
 
@@ -1023,7 +1023,7 @@ describe('TitleService final review', () => {
 
 describe('evidenceKey', () => {
   it('leaves the dynamic range out, so adding it re-matches nothing', () => {
-    const ev: DiscEvidence = { discId: 'd1', path: 'm/A', fingerprint: null, discTitles: [], segments: ['A'], catalogueNumbers: [], playlists: [], dynamicRange: 'dv' };
+    const ev: DiscEvidence = { discId: 'd1', path: 'm/A', fingerprint: null, discTitles: [], segments: ['A'], catalogueNumbers: [], playlists: [], dynamicRange: 'dv', languages: null };
     const { dynamicRange: _, ...before } = ev;
     expect(evidenceKey(ev)).toBe(evidenceKey(before as DiscEvidence));
     expect(evidenceKey(ev)).not.toBe(evidenceKey({ ...ev, segments: ['B'] }));
@@ -1847,5 +1847,121 @@ describe('TitleService Season parts list and a joined title', () => {
       ['anilist:950#season', 1, 1], ['anilist:953#season', 2, null],
     ]);
     expect(s.seasonLinks().decided.map((x) => [x.prequel.label, x.entry.label])).toEqual([[{ season: 1, part: 1 }, { season: 1, part: 2 }]]);
+  });
+});
+
+describe('TitleService editions', () => {
+  // Paper Kite: one AniList season of 12 episodes on two sets the owner tagged, with no region and no languages, so the
+  // set seen first is the preferred one
+  const KITE = entry('anilist:990', { english: 'Paper Kite' }, { year: 2020, episodes: 12, runtimeMin: 24 });
+  const eps = (n: number): DiscEvidence['playlists'] =>
+    Array.from({ length: n }, (_, i) => ({ id: String(i + 1).padStart(5, '0'), durationS: 24 * 60, chapters: 6, clips: [String(i + 1).padStart(5, '0')] }));
+  const disc = (path: string, n: number, fp: string): DiscEvidence => ({ ...ev(path, {}, fp), playlists: eps(n) });
+  const SET_A = [1, 2].map((n) => disc(`media1/Anime/PaperKiteA/Disc${n}`, 6, `FA${n}`));
+  const SET_B = [1, 2, 3].map((n) => disc(`media2/Anime/PaperKiteB/Vol${n}`, 4, `FB${n}`));
+  const file = (owner: OwnerStore, discs: readonly DiscEvidence[], key: string): void =>
+    discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key } }));
+  const editionsOf = (s: TitleService): [string, number, boolean, boolean][] =>
+    s.catalogue().detail('anilist:990')!.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.preferred, e.shown]);
+
+  it('firstSeen survives a restart, so the set seen first stays preferred', async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    file(owner, SET_B, 'kite-b');
+    let evidence: DiscEvidence[] = [...SET_B];
+    const anilist = fake({}, [KITE]);
+    clock = 5_000;
+    const s = service({ evidence: () => evidence, anilist, owner });
+    await s.runNow();
+    evidence = [...SET_A, ...SET_B];
+    clock = 9_000;
+    await s.runNow();
+    // kite-b was seen first, though kite-a sorts first by key
+    expect(editionsOf(s)).toEqual([['kite-b', 3, true, true], ['kite-a', 2, false, false]]);
+    s.close();
+    const again = service({ evidence: () => evidence, anilist, owner });
+    expect(editionsOf(again)).toEqual([['kite-b', 3, true, true], ['kite-a', 2, false, false]]);
+    again.close();
+  });
+
+  it('sets seen in one scan break the tie by key, the same way after a restart', async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-z');
+    file(owner, SET_B, 'kite-y');
+    const evidence = [...SET_A, ...SET_B];
+    const anilist = fake({}, [KITE]);
+    const s = service({ evidence: () => evidence, anilist, owner });
+    await s.runNow();
+    expect(editionsOf(s)).toEqual([['kite-y', 3, true, true], ['kite-z', 2, false, false]]);
+    s.close();
+    clock = 99_000;
+    const again = service({ evidence: () => evidence, anilist, owner });
+    expect(editionsOf(again)).toEqual([['kite-y', 3, true, true], ['kite-z', 2, false, false]]);
+    await again.runNow();
+    expect(editionsOf(again)).toEqual([['kite-y', 3, true, true], ['kite-z', 2, false, false]]);
+    again.close();
+  });
+
+  it('a disc moved to another folder keeps its first-seen time through its fingerprint', async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    file(owner, SET_B, 'kite-b');
+    let evidence: DiscEvidence[] = [...SET_B];
+    const anilist = fake({}, [KITE]);
+    clock = 5_000;
+    const s = service({ evidence: () => evidence, anilist, owner });
+    await s.runNow();
+    evidence = [...SET_A, ...SET_B];
+    clock = 9_000;
+    await s.runNow();
+    // kite-b moves to another drive: new disc ids, the same fingerprints
+    evidence = [...SET_A, ...SET_B.map((d) => disc(d.path.replace('media2', 'media3'), 4, d.fingerprint!))];
+    clock = 13_000;
+    await s.runNow();
+    expect(editionsOf(s)).toEqual([['kite-b', 3, true, true], ['kite-a', 2, false, false]]);
+    s.close();
+  });
+
+  it('titleDetail takes a pick by any key of an edition', async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    // the second set's Vol.2 came as a grab of its own: its key joins the set's edition
+    SET_B.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key: i === 1 ? 'kite-b2' : 'kite-b' } }));
+    const s = service({ evidence: () => [...SET_A, ...SET_B], anilist: fake({}, [KITE]), owner });
+    await s.runNow();
+    expect(s.catalogue().editionKey('kite-b2')).toBe('kite-b');
+    const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b2' })!;
+    expect(picked.seasons[0]!.editions.map((e) => [e.key, e.discCount, e.shown])).toEqual([['kite-a', 2, false], ['kite-b', 3, true]]);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
+    s.close();
+  });
+
+  it("titleDetail shows a viewer's picked edition, leaves the shared catalogue alone, and is built once per pick", async () => {
+    const owner = new OwnerStore(dir);
+    file(owner, SET_A, 'kite-a');
+    file(owner, SET_B, 'kite-b');
+    const evidence = [...SET_A, ...SET_B];
+    const s = service({ evidence: () => evidence, anilist: fake({}, [KITE]), owner });
+    await s.runNow();
+    const preferred = s.catalogue().detail('anilist:990')!;
+    expect(preferred.seasons[0]!.discs).toHaveLength(2);
+    const picked = s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })!;
+    const season = picked.seasons[0]!;
+    expect(season.discs).toHaveLength(3);
+    expect(season.editions.map((e) => [e.key, e.preferred, e.shown])).toEqual([['kite-a', true, false], ['kite-b', false, true]]);
+    expect(new Set(season.episodes!.map((e) => e.discId))).toEqual(new Set(SET_B.map((d) => d.discId)));
+    // the shared catalogue still shows the preferred edition, and the same pick is answered from the cache
+    expect(s.catalogue().detail('anilist:990')).toEqual(preferred);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toBe(picked);
+    // no pick, a pick of the preferred edition and a key the title doesn't hold answer the shared detail
+    expect(s.titleDetail('anilist:990', {})).toEqual(preferred);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-a' })).toEqual(preferred);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'nowhere' })).toEqual(preferred);
+    expect(s.titleDetail('anilist:404', { 'anilist:990': 'kite-b' })).toBeNull();
+    // a rebuild drops the cached builds
+    s.rebuild();
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).not.toBe(picked);
+    expect(s.titleDetail('anilist:990', { 'anilist:990': 'kite-b' })).toEqual(picked);
+    s.close();
   });
 });

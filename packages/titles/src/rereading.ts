@@ -80,6 +80,8 @@ export interface ReadDisc {
   readonly shownAt: RawPlace | null;
   /** The plain season (one no member has) it is shown in today, as a disc or an extra, else null. */
   readonly plainAt: RawPlace | null;
+  /** The edition it belongs to: discs are grouped, counted and split only with discs of the same edition. */
+  readonly edition?: string;
 }
 
 /**
@@ -179,7 +181,8 @@ function partsFor(slots: readonly (readonly ReadDisc[])[], parts: readonly ReadS
  * discs filed there fit it and not the place; a box filed under one part of a split season is split across the parts
  * at the one point the episode counts allow. A disc moves (`automatic`) only when its rule leaves exactly one target;
  * a choice whose shape is found but whose evidence can't decide is a suggestion. Only `title` choices not kept as
- * filed are re-read; kept discs and matched ones count in the sums but stay.
+ * filed are re-read; kept discs and matched ones count in the sums but stay. Discs of different editions are grouped,
+ * counted and split apart, each edition on its own.
  * @internal
  */
 export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rereading[] {
@@ -193,9 +196,11 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
     });
   };
 
+  /** A raw place's key within a disc's edition, so the rules read each edition's discs on their own. */
+  const inEdition = (d: ReadDisc, p: RawPlace): string => `${placeKey(p)}\n${d.edition ?? ''}`;
   // groups of choices by the raw place they name
   const groups = new Map<string, ReadDisc[]>();
-  for (const d of discs) if (d.choice !== null) groups.set(placeKey(d.choice), [...(groups.get(placeKey(d.choice)) ?? []), d]);
+  for (const d of discs) if (d.choice !== null) groups.set(inEdition(d, d.choice), [...(groups.get(inEdition(d, d.choice)) ?? []), d]);
 
   // rule 1: a plain season of a joined title, read in the joined numbering
   for (const group of groups.values()) {
@@ -332,7 +337,7 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
 
   // rule 3: a box filed under one part of a split season
   const byShown = new Map<string, ReadDisc[]>();
-  for (const d of discs) if (d.shownAt !== null && !out.has(d.discId)) byShown.set(placeKey(d.shownAt), [...(byShown.get(placeKey(d.shownAt)) ?? []), d]);
+  for (const d of discs) if (d.shownAt !== null && !out.has(d.discId)) byShown.set(inEdition(d, d.shownAt), [...(byShown.get(inEdition(d, d.shownAt)) ?? []), d]);
   for (const shown of byShown.values()) {
     if (!shown.some(movable)) continue;
     const at = shown[0]!.shownAt!;

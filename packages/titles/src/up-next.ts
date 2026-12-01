@@ -30,22 +30,31 @@ function nameOf(t: TitleSummary): string | null {
   return display ?? english ?? romaji ?? native;
 }
 
-/** Where an episode sits: its title, its season's index in the title and its own index in the season. */
-interface EpisodeSlot { readonly detail: TitleDetail; readonly seasonIndex: number; readonly index: number }
+/**
+ * Where an episode sits: its title, its season's index in the title, the episode list holding it (the shown edition's,
+ * or another edition's of the season) and its index in that list.
+ */
+interface EpisodeSlot { readonly detail: TitleDetail; readonly seasonIndex: number; readonly episodes: readonly EpisodeRef[]; readonly index: number }
 
 const slotKey = (discId: string, playlistId: string): string => `${discId}\n${playlistId}`;
 
-/** Every episode of the catalogue by (disc, playlist). The first title to hold a pair keeps it. */
+/**
+ * Every episode of the catalogue by (disc, playlist), in every edition of a season: a place stays on its own disc
+ * whichever edition the season shows. The first title to hold a pair keeps it.
+ */
 function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot> {
   const index = new Map<string, EpisodeSlot>();
   for (const summary of catalogue.titles) {
     const detail = catalogue.detail(summary.id);
     if (!detail) continue;
     detail.seasons.forEach((season, seasonIndex) => {
-      season.episodes?.forEach((ep, i) => {
-        const key = slotKey(ep.discId, ep.playlistId);
-        if (!index.has(key)) index.set(key, { detail, seasonIndex, index: i });
-      });
+      const lists = [season.episodes, ...season.editions.filter((ed) => !ed.shown).map((ed) => catalogue.seasonEdition(detail.title.id, season.id, ed.key)?.episodes)];
+      for (const episodes of lists) {
+        episodes?.forEach((ep, i) => {
+          const key = slotKey(ep.discId, ep.playlistId);
+          if (!index.has(key)) index.set(key, { detail, seasonIndex, episodes, index: i });
+        });
+      }
     });
   }
   return index;
@@ -62,15 +71,22 @@ function slotOf(place: PlaybackPlace, index: ReadonlyMap<string, EpisodeSlot>, d
 }
 
 function episodeAt(slot: EpisodeSlot): EpisodeRef {
-  return slot.detail.seasons[slot.seasonIndex]!.episodes![slot.index]!;
+  return slot.episodes[slot.index]!;
 }
 
-/** The episode after `slot`: the season's next one, else the next season's first; null when unknown or none. */
-function nextEpisode(slot: EpisodeSlot): EpisodeSlot | null {
-  const { seasons } = slot.detail;
-  if (slot.index + 1 < seasons[slot.seasonIndex]!.episodes!.length) return { ...slot, index: slot.index + 1 };
-  const next = seasons[slot.seasonIndex + 1];
-  return next?.episodes && next.episodes.length > 0 ? { detail: slot.detail, seasonIndex: slot.seasonIndex + 1, index: 0 } : null;
+/**
+ * The episode after `slot`: the next one in its edition's list, else the next season's first, in the same edition
+ * where that season holds it, else in the one it shows (the preferred); null when unknown or none.
+ */
+function nextEpisode(slot: EpisodeSlot, catalogue: Catalogue): EpisodeSlot | null {
+  if (slot.index + 1 < slot.episodes.length) return { ...slot, index: slot.index + 1 };
+  const { detail } = slot;
+  const next = detail.seasons[slot.seasonIndex + 1];
+  if (!next) return null;
+  const edition = catalogue.editionOf(episodeAt(slot).discId);
+  const own = edition !== null && next.editions.some((ed) => ed.key === edition && !ed.shown) ? catalogue.seasonEdition(detail.title.id, next.id, edition)?.episodes : null;
+  const episodes = own && own.length > 0 ? own : next.episodes;
+  return episodes && episodes.length > 0 ? { detail, seasonIndex: slot.seasonIndex + 1, episodes, index: 0 } : null;
 }
 
 function catalogueFields(slot: EpisodeSlot): Pick<ContinueItem, 'titleId' | 'titleName' | 'poster' | 'seasonId' | 'seasonNumber' | 'seasonPart' | 'episode' | 'kindOfTitle'> {
@@ -85,8 +101,9 @@ function catalogueFields(slot: EpisodeSlot): Pick<ContinueItem, 'titleId' | 'tit
 /**
  * The Continue watching row: an unfinished place (past its first moments, isShortPlace) is a `resume` card; a finished series episode is an `up-next` card
  * for the following episode (on whichever disc), unless the series has a newer place or the next episode has one of
- * its own; movies, music and a series' last episode drop off. Newest first, at most 50. `discKeyOf` names the disc an
- * Up next episode is on (default `d.<id>`).
+ * its own. A place on any edition's disc finds its episode, and Up next stays in that edition (`nextEpisode`);
+ * movies, music and a series' last episode drop off. Newest first, at most 50. `discKeyOf` names the disc an Up next
+ * episode is on (default `d.<id>`).
  * @example ../examples/continue-watching.ts
  */
 export function continueWatching(
@@ -115,12 +132,14 @@ export function continueWatching(
     upNextDone.add(slot.detail.title.id); // only the series' newest finished episode can lead on
     const titleId = slot.detail.title.id;
     const newer = places.some((q) => q !== place && q.updatedAt > place.updatedAt && slots.get(q)?.detail.title.id === titleId);
-    const next = newer ? null : nextEpisode(slot);
+    const next = newer ? null : nextEpisode(slot, catalogue);
     if (!next) continue;
     const ep = episodeAt(next);
     const hasPlace = places.some((q) => {
       const s = slots.get(q);
-      return s !== null && s !== undefined && s.detail.title.id === titleId && s.seasonIndex === next.seasonIndex && s.index === next.index;
+      if (s === null || s === undefined || s.detail.title.id !== titleId) return false;
+      const at = episodeAt(s);
+      return at.discId === ep.discId && at.playlistId === ep.playlistId;
     });
     if (hasPlace) continue;
     items.push({
@@ -132,10 +151,13 @@ export function continueWatching(
 }
 
 /**
- * Where the person is in each playlist of a title's discs, by disc id (every copy of a disc) and playlist id.
+ * Where the person is in each playlist of a title's discs, by disc id (every copy of a disc) and playlist id. With
+ * `catalogue` (the one `detail` came from), the discs of every edition of its seasons count, not only those shown.
  * @example ../examples/title-progress.ts
  */
-export function titleProgress(places: readonly PlaybackPlace[], detail: TitleDetail, discsOf: DiscsOf): Record<string, Record<string, PlaylistProgress>> {
+export function titleProgress(
+  places: readonly PlaybackPlace[], detail: TitleDetail, discsOf: DiscsOf, catalogue?: Pick<Catalogue, 'seasonEdition'>,
+): Record<string, Record<string, PlaylistProgress>> {
   const ids = new Set<string>();
   const slots = (list: readonly { readonly copies: readonly { readonly discId: string }[] }[]): void => {
     for (const slot of list) for (const copy of slot.copies) ids.add(copy.discId);
@@ -145,6 +167,13 @@ export function titleProgress(places: readonly PlaybackPlace[], detail: TitleDet
     slots(season.discs);
     slots(season.extras);
     for (const ep of season.episodes ?? []) ids.add(ep.discId);
+    for (const ed of season.editions) {
+      const part = ed.shown ? null : catalogue?.seasonEdition(detail.title.id, season.id, ed.key);
+      if (!part) continue;
+      slots(part.discs);
+      slots(part.extras);
+      for (const ep of part.episodes ?? []) ids.add(ep.discId);
+    }
   }
   const out: Record<string, Record<string, PlaylistProgress>> = {};
   for (const place of places) {

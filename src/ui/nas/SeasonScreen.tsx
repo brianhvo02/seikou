@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
-import type { DiscRef, DiscSlot, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { DiscRef, DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { EditionSwitch } from './EditionSwitch';
+import { hasEditions } from './edition-model';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
 import { FansubLine } from './FansubLine';
 import { episodeMark, trackChip } from './fansub-model';
@@ -9,7 +11,7 @@ import type { NasClient } from './nas-client';
 import { episodeProgress } from './resume-model';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
-import { languageTag, ownerListing, seasonSubtitleTarget, tagsByEpisode } from './subtitle-model';
+import { languageTag, ownerListing, seasonSubtitleTarget, shownEditionSubs, tagsByEpisode } from './subtitle-model';
 import type { PreflightDisc } from './Preflight';
 import { copiesLabel, discHeading, episodeMeta } from './title-model';
 import { nameLang } from '../name-lang';
@@ -118,8 +120,11 @@ export function EpisodeRow({ number, name, meta, percent, onClick, data = {}, ch
 }
 
 interface SeasonScreenProps {
-  /** For this person's progress through the title's episodes, and the languages stored for them. */
-  readonly nas: Pick<NasClient, 'titleProgress' | 'subtitlesForTitle'>;
+  /**
+   * For this person's progress through the title's episodes, the languages stored for them, and on a season of two or
+   * more editions the manifests of the shown edition's discs (which of the stored subtitles are on them).
+   */
+  readonly nas: Pick<NasClient, 'titleProgress' | 'subtitlesForTitle' | 'manifest'>;
   readonly titleId: string;
   readonly seriesName: string;
   /** 'Season 2', 'Extras', … */
@@ -133,13 +138,18 @@ interface SeasonScreenProps {
   readonly onOpen: OpenDisc;
   /** For owners: "File differently…" on the discs, and uploading and managing subtitles. */
   readonly owner?: OwnerFiling;
+  /** On a season of two or more editions: saves this person's pick and shows the title again with it. */
+  readonly onPickEdition?: (edition: EditionSummary) => Promise<void>;
 }
 
 type Tab = 'episodes' | 'discs';
 const TABS: readonly Tab[] = ['episodes', 'discs'];
 
-/** A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known. */
-export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner }: SeasonScreenProps): ReactElement {
+/**
+ * A season: Episodes and Discs tabs, or the discs alone when its episodes aren't known; on a season of two or more
+ * editions, the edition switch above them, and only the shown edition's discs, episodes and stored subtitles.
+ */
+export function SeasonScreen({ nas, titleId, seriesName, heading, season, seasonIds, seasonsBefore, onBack, onOpen, owner, onPickEdition }: SeasonScreenProps): ReactElement {
   const episodes = season.episodes;
   /** Places by disc id and playlist id; null until known (or when the NAS has none to give). */
   const [progress, setProgress] = useState<Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null>(null);
@@ -156,24 +166,31 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   }, [nas, titleId, episodes]);
   // Stored subtitles: language tags on the episodes for everyone; the upload sheet and the list for owners.
   const { subs, error: subsError, reload } = useStoredSubtitles(nas, titleId, episodes !== null || owner !== undefined);
-  const tags = useMemo(() => tagsByEpisode((subs ?? []).filter((s) => s.attached !== false), season.id), [subs, season.id]);
   // attachments name the season's own raw series, which in a joined title may not be the title's
   const target = useMemo(() => seasonSubtitleTarget(titleId, season), [titleId, season]);
-  const manifestOf = useManifests(owner?.nas ?? null);
-  const discKeys = useDiscKeys(manifestOf, target, owner !== undefined && (subs ?? []).some((s) => s.attachment.kind === 'chapter'));
-  const listing = useMemo(() => (subs ? ownerListing(subs, { id: season.id, discKeys: new Set(discKeys.keys.keys()) }, new Set(seasonIds)) : null), [subs, season.id, discKeys, seasonIds]);
+  const editions = hasEditions(season);
+  // the shown edition's disc keys tell its episode uploads from another edition's, so everyone reads its manifests
+  const manifestOf = useManifests(owner?.nas ?? (editions ? nas : null));
+  const discKeys = useDiscKeys(
+    manifestOf,
+    target,
+    (owner !== undefined && (subs ?? []).some((s) => s.attachment.kind === 'chapter')) || (editions && (subs ?? []).some((s) => s.attachment.kind === 'episode' && s.attachment.seasonId === season.id)),
+  );
+  const shown = useMemo(() => (subs ? shownEditionSubs(subs, season, discKeys.loaded ? new Set(discKeys.keys.keys()) : null) : null), [subs, season, discKeys]);
+  const tags = useMemo(() => tagsByEpisode((shown ?? []).filter((s) => s.attached !== false), season.id), [shown, season.id]);
+  const listing = useMemo(() => (shown ? ownerListing(shown, { id: season.id, discKeys: new Set(discKeys.keys.keys()) }, new Set(seasonIds)) : null), [shown, season.id, discKeys, seasonIds]);
   // Fansubs, for owners: the run's state (the line reports it), the fansub tracks of each episode and the open panel.
   const [fansub, setFansub] = useState<FansubTitleState | null>(null);
   const [panelFor, setPanelFor] = useState<number | null>(null);
   const fansubsByEpisode = useMemo(() => {
     const byEpisode = new Map<number, StoredSubtitle[]>();
     if (!owner) return byEpisode;
-    for (const s of subs ?? []) {
+    for (const s of shown ?? []) {
       if (s.source === undefined || s.attached === false || s.attachment.kind !== 'episode' || s.attachment.seasonId !== season.id) continue;
       byEpisode.set(s.attachment.episode, [...(byEpisode.get(s.attachment.episode) ?? []), s]);
     }
     return byEpisode;
-  }, [subs, season.id, owner]);
+  }, [shown, season.id, owner]);
   const [adding, setAdding] = useState(false);
   const [uploading, setUploading] = useState(false);
   const uploadPanel = useId();
@@ -234,6 +251,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
         </div>
       )}
       {owner && episodes && <FansubLine nas={owner.nas} titleId={titleId} seasonId={season.id} onChanged={reload} onState={setFansub} />}
+      {onPickEdition && <EditionSwitch titleId={titleId} season={season} onPick={onPickEdition} />}
       {episodes && (
         <div className="segmented" role="tablist" aria-label="Season view">
           {TABS.map((t) => (

@@ -31,14 +31,14 @@ const UNSURE = [pl('00001', 16, ['00001'])];
 
 const id = (path: string): string => `id:${path}`;
 const ev = (path: string, playlists: Playlist[] = []): DiscEvidence =>
-  ({ discId: id(path), path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists, dynamicRange: null });
+  ({ discId: id(path), path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists, dynamicRange: null, languages: null });
 const filed = (path: string, entryId: string, season: number | null, disc: number | null): DiscMatch =>
   ({ discId: id(path), status: 'filed', entryId, season, disc, bonus: false, via: ['folder'] });
 
 function owner(choices: Record<string, OwnerChoice> = {}, keep: readonly string[] = []): OwnerSnapshot {
   return {
     choices: new Map(Object.entries(choices)), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(),
-    seriesJoins: new Map(), keepAsFiled: new Set(keep),
+    seriesJoins: new Map(), keepAsFiled: new Set(keep), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() },
   };
 }
 const title = (titleId: string, season: number, disc: number | null = null): OwnerChoice => ({ kind: 'title', titleId, season, disc });
@@ -46,7 +46,7 @@ const title = (titleId: string, season: number, disc: number | null = null): Own
 function build(input: { entries: Entry[]; evidence: DiscEvidence[]; matches?: DiscMatch[]; owner?: OwnerSnapshot; tmdb?: TmdbSeasonIndex; joins?: string[]; splits?: string[]; separate?: string[] }): Catalogue {
   return buildCatalogue({
     matches: input.matches ?? [], entries: new Map(input.entries.map((en) => [en.id, en])), evidence: input.evidence, owner: input.owner ?? owner(),
-    discdb: { lookup: () => null }, addedAt: new Map(), downloadRoots: new Set(), music: new Map(), folderCovers: new Map(),
+    discdb: { lookup: () => null }, addedAt: new Map(), firstSeen: () => 0, downloadRoots: new Set(), music: new Map(), folderCovers: new Map(),
     tmdbSeasons: input.tmdb ?? null, splitLinks: new Set(input.splits ?? []), joinLinks: new Set(input.joins ?? []), separateShows: new Set(input.separate ?? []),
   });
 }

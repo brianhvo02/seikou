@@ -95,7 +95,7 @@ describe('names', () => {
   });
 });
 
-const slot = (number: number, ...discIds: string[]): DiscSlot => ({ number, label: `Disc ${number}`, copies: discIds.map((discId) => ({ discId, root: 'media1', folder: `Anime/${discId}`, displayName: null })), rereadReason: null });
+const slot = (number: number, ...discIds: string[]): DiscSlot => ({ number, label: `Disc ${number}`, copies: discIds.map((discId) => ({ discId, root: 'media1', folder: `Anime/${discId}`, displayName: null })), rereadReason: null, episodes: null });
 const SEASON: SeasonDetail = {
   id: 'a:1#s1',
   label: 'Starfall Wanderer',
@@ -112,6 +112,7 @@ const SEASON: SeasonDetail = {
     { number: 3, name: null, runtimeMin: 0, discId: 'd2', playlistId: '00001' },
   ],
   extras: [],
+  editions: [],
 };
 
 describe('labels', () => {

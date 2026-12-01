@@ -100,7 +100,7 @@ const summary = (id: string): TitleSummary => ({
   id, kind: 'series', names: { english: 'Starfall Wanderer', romaji: null, native: null, synonyms: [], display: 'Starfall Wanderer' },
   poster: null, year: 2020, seasons: 1, discs: 1, addedAt: 0, own: false,
 });
-const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null };
+const slot: DiscSlot = { number: 1, label: 'Disc 1', copies: [{ discId: 'speech', root: 'r', folder: 'Starfall Wanderer', displayName: null }], rereadReason: null, episodes: null };
 const episodes: EpisodeRef[] = [
   { number: 1, name: null, runtimeMin: null, discId: 'speech', playlistId: '00000' },
   { number: 2, name: null, runtimeMin: null, discId: 'speech', playlistId: '00001' },
@@ -109,10 +109,10 @@ const episodes: EpisodeRef[] = [
 let currentEpisodes: EpisodeRef[] = episodes;
 const detail = (id: string): TitleDetail => ({
   title: summary(id), banner: null, related: [], extras: [], seriesId: id, splitFrom: null, joinedWith: null,
-  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [] }],
+  seasons: [{ id: `${id}#season`, label: 'Starfall Wanderer', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: id, discs: [slot], episodes: currentEpisodes, extras: [], editions: [] }],
 });
 const catalogue = (ids: readonly string[]): Catalogue => ({
-  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
+  titles: ids.map(summary), detail: (id) => (ids.includes(id) ? detail(id) : null), unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null,
 });
 
 let root: string;
@@ -282,6 +282,57 @@ describe('FansubService', () => {
     if (a?.kind === 'offset') expect(Math.abs(a.offsetMs + 800)).toBeLessThanOrEqual(20);
     expect(svc.stale(again!)).toBe(false);
   }, 60_000);
+
+  /**
+   * The season with two editions: the preferred one shown (speech) and another on the disc `other`, whose episode 1 is
+   * playlist 00007.
+   */
+  const twoEditions = (): Catalogue => {
+    const shown = detail(TITLE);
+    const other: DiscSlot = { ...slot, copies: [{ ...slot.copies[0]!, discId: 'other' }] };
+    const otherEpisodes: EpisodeRef[] = episodes.map((e) => ({ ...e, discId: 'other', playlistId: e.number === 1 ? '00007' : '00008' }));
+    const edition = (key: string, shownHere: boolean) => ({ key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: shownHere, shown: shownHere });
+    const withEditions: TitleDetail = { ...shown, seasons: [{ ...shown.seasons[0]!, editions: [edition('pref', true), edition('other', false)] }] };
+    const parts = { pref: { discs: [slot], episodes: currentEpisodes, extras: [] }, other: { discs: [other], episodes: otherEpisodes, extras: [] } };
+    return {
+      ...catalogue([TITLE]), detail: (id) => (id === TITLE ? withEditions : null),
+      seasonEdition: (titleId, seasonId, key) => (titleId === TITLE && seasonId === SEASON ? parts[key as keyof typeof parts] ?? null : null),
+    };
+  };
+
+  it('a fansub attachment on a non-preferred disc is not stale', () => {
+    const { svc } = setup({ catalogue: twoEditions() });
+    const fansub = (discKey: string, playlistId: string, linedUpOn = { discKey, playlistId }): StoredSubtitle => ({
+      id: 'f1', name: 'GroupA · Full', language: 'en', offsetMs: 0, fileName: 'a.ass', fileSize: 1, fonts: [], uploadedAt: 0,
+      attachment: { kind: 'episode', discKey, playlistId, titleId: TITLE, seasonId: SEASON, episode: 1 },
+      source: { kind: 'fansub', group: 'GroupA', rank: 'best', tracker: 'Nyaa', toshoFileId: 101, track: 0, alignment: null, linedUpOn },
+    }) as unknown as StoredSubtitle;
+    expect(svc.stale(fansub('d.other', '00007'))).toBe(false);
+    expect(svc.stale(fansub('d.speech', '00000'))).toBe(false);
+    // the other edition's episode 1 moved to another playlist: stale against that edition, not the shown one
+    expect(svc.stale(fansub('d.other', '00009'))).toBe(true);
+  });
+
+  it('lines up again on the non-preferred disc it is attached to', async () => {
+    const { svc, store } = setup({ catalogue: twoEditions() });
+    const srt = '1\n00:00:01,000 --> 00:00:02,000\nHello\n';
+    const fansubOn = (playlistId: string): StoredSubtitle => store.createFansub(
+      {
+        name: 'GroupA · Full', language: 'en', offsetMs: 0,
+        attachment: { kind: 'episode', discKey: 'd.other', playlistId, titleId: TITLE, seasonId: SEASON, episode: 1 },
+        source: { kind: 'fansub', group: 'GroupA', tracker: 'Nyaa', rank: 'best', toshoFileId: 101, track: 0, trackName: 'Full', alignment: { kind: 'original' }, linedUpOn: { discKey: 'd.other', playlistId } },
+      },
+      { name: '101-0.srt', data: Buffer.from(srt), original: Buffer.from(srt) }, [],
+    );
+    // on its episode's playlist: it stays there
+    const kept = await svc.realign(fansubOn('00007').id);
+    expect(kept?.attachment).toMatchObject({ discKey: 'd.other', playlistId: '00007' });
+    expect(kept?.source).toMatchObject({ linedUpOn: { discKey: 'd.other', playlistId: '00007' } });
+    // lined up on a playlist the episode left: back to that edition's episode, never the shown edition's disc
+    const moved = await svc.realign(fansubOn('00009').id);
+    expect(moved?.attachment).toMatchObject({ discKey: 'd.other', playlistId: '00007' });
+    expect(moved?.source).toMatchObject({ linedUpOn: { discKey: 'd.other', playlistId: '00007' } });
+  });
 
   it("keeps the owner's own upload alongside", async () => {
     const { svc, store } = setup();
@@ -730,7 +781,7 @@ describe('split series', () => {
   const SPLIT = 'anilist:900001~split';
   /** A catalogue with one title `id` (raw series `seriesId`) showing Starfall Wanderer's season. */
   const shown = (id: string, seriesId: string): Catalogue => ({
-    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [],
+    titles: [summary(id)], unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (k: string) => k, seasonEdition: () => null,
     detail: (x) => (x === id ? { ...detail(id), seriesId, seasons: detail(id).seasons.map((s) => ({ ...s, id: SEASON, seriesId })) } : null),
   });
   const titleIds = (store: SubtitleStore, episode: number): (string | undefined)[] => fansubsOf(store, episode).map((s) => s.attachment.titleId);

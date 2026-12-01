@@ -23,6 +23,25 @@ describe('titleDetailFromWire', () => {
     expect(filled.extras[0]!.rereadReason).toBeNull();
   });
 
+  it('wire-compat fills editions and episode ranges', () => {
+    const slot = { number: 1, label: 'Disc 1', copies: [], rereadReason: null };
+    const old = {
+      title: { id: 'anilist:700', kind: 'series' }, banner: null, related: [], extras: [slot], seriesId: 'anilist:700', splitFrom: null, joinedWith: null,
+      seasons: [{ id: 'anilist:700#season', label: 'Paper Kite', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 'anilist:700', discs: [slot], episodes: null, extras: [slot] }],
+    } as unknown as TitleDetail;
+    const filled = titleDetailFromWire(old);
+    expect(filled.seasons[0]!.editions).toEqual([]);
+    expect(filled.seasons[0]!.discs[0]!.episodes).toBeNull();
+    expect(filled.seasons[0]!.extras[0]!.episodes).toBeNull();
+    expect(filled.extras[0]!.episodes).toBeNull();
+    // what a new NAS sends stays
+    const edition = { key: 'set:A', label: 'Japan · 6 discs', region: 'JP', publisher: null, catalogueNumbers: [], languages: { audio: ['jpn'], subtitles: [] }, discCount: 6, preferred: true, shown: true };
+    const sent = { ...old, seasons: [{ ...old.seasons[0]!, discs: [{ ...slot, episodes: { first: 7, last: 12 } }], editions: [edition, { ...edition, key: 'set:B', preferred: false, shown: false }] }] } as unknown as TitleDetail;
+    const kept = titleDetailFromWire(sent);
+    expect(kept.seasons[0]!.discs[0]!.episodes).toEqual({ first: 7, last: 12 });
+    expect(kept.seasons[0]!.editions.map((e) => e.key)).toEqual(['set:A', 'set:B']);
+  });
+
   it('keeps what a new NAS sends', () => {
     const slot = { number: 1, label: 'Disc 1', copies: [], rereadReason: 'Box spans both parts' };
     const sent = {

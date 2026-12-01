@@ -106,7 +106,7 @@ season has at least one edition; a season with one edition shows none of this (a
 
 - A season with two or more editions shows the preferred edition's discs and episodes, and an edition switch
   (the other editions by name, with their languages) on the season screen. Picking one shows that edition's discs and
-  episodes. The pick is remembered per person per season (a viewer setting, not a place).
+  episodes. The pick is remembered per person per title (a viewer setting, not a place), so it covers every season of the title the viewer sees.
 - Each disc row shows its episode range ("Disc 2 · Episodes 7–12") in every season, editions or not, where the episode
   list is known. This is the one visible change for a season with one set (the owner asked for episode ranges).
 - **Scope:** an edition is a release, so it can span the parts or seasons its discs are shown in (a US box re-read

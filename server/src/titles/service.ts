@@ -9,7 +9,7 @@ import { mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type {
   AnilistPlace, AnilistSeasons, RereadingItem, RereadingPlace, Rereadings, SeasonLinkItem, SeasonLinks, SeriesJoinItem, SeriesJoins, SeriesLinkItem, SeriesLinks,
-  TitleSummary,
+  TitleDetail, TitleSummary,
 } from '@seikou/nas/nas-api';
 import { nasTitleId } from '@seikou/nas/encode-title';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
@@ -20,7 +20,7 @@ import type { LibraryRoot } from '../config';
 import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
 import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
-import type { Catalogue, FolderCover, Series } from '@seikou/titles/catalogue';
+import type { Catalogue, CatalogueInput, FolderCover, Series } from '@seikou/titles/catalogue';
 import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks, shiftable } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/series-split';
@@ -57,6 +57,8 @@ const REFRESH_MS = 30 * DAY_MS;
 const SEARCH_CACHE_MS = 30 * DAY_MS;
 /** How often the timer checks whether a retry or refresh is due. */
 const TICK_MS = DAY_MS;
+/** The most title details built with a viewer's edition pick kept between rebuilds (`TitleService.titleDetail`). */
+const MAX_PICK_BUILDS = 16;
 /** Entries loaded per PREQUEL/SEQUEL chain, at most, so a long franchise can't make one disc fetch without end; it is also the place a TMDB entry takes in the encodes' walk order (the last). */
 const MAX_CHAIN_ENTRIES = 30;
 const TV_FORMATS = new Set(['TV', 'TV_SHORT']);
@@ -249,6 +251,11 @@ interface MetadataFile {
   readonly discs: Record<string, { readonly key: string; readonly group: string }>;
   /** Each disc id's first-seen time. */
   readonly firstSeen: Record<string, number>;
+  /**
+   * Each content fingerprint's first-seen time, so a disc moved to another folder (a new disc id) keeps its time.
+   * Optional: a file from before it is filled from `firstSeen` at the next run.
+   */
+  readonly fingerprintSeen?: Record<string, number>;
   readonly lastRunAt: number | null;
   readonly lastRetryAt: number | null;
   readonly lastRefreshAt: number | null;
@@ -269,11 +276,11 @@ interface MusicCoverRecord {
 }
 
 /**
- * A disc's evidence key: a hash of what matching reads. The dynamic range is left out, so a disc scanned before it was
- * recorded keeps its key and is not matched again.
+ * A disc's evidence key: a hash of what matching reads. The dynamic range and the languages are left out, so a disc
+ * scanned before they were recorded keeps its key and is not matched again.
  */
 export function evidenceKey(e: DiscEvidence): string {
-  const { dynamicRange: _, ...matched } = e;
+  const { dynamicRange: _, languages: __, ...matched } = e;
   return createHash('sha256').update(JSON.stringify(matched)).digest('hex').slice(0, 32);
 }
 const parentOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')));
@@ -344,6 +351,11 @@ export class TitleService {
   private cache = new Map<string, Dated<Entry[]>>();
   private discs = new Map<string, { key: string; group: string }>();
   private readonly firstSeen = new Map<string, number>();
+  private readonly fingerprintSeen = new Map<string, number>();
+  /** What the last build read, without a viewer's pick, for the builds `titleDetail` makes with one. */
+  private input: CatalogueInput | null = null;
+  /** Title details built with one viewer's edition pick, by `<title id>\n<key>`, oldest first; emptied at each rebuild. */
+  private readonly pickBuilds = new Map<string, TitleDetail | null>();
   private lastRunAt: number | null = null;
   private lastRetryAt: number | null = null;
   private lastRefreshAt: number | null = null;
@@ -1426,17 +1438,47 @@ export class TitleService {
     while (this.encodeFetching) await this.encodeFetching;
   }
 
+  /**
+   * A title's detail as one viewer sees it: with `picks` (title id to edition key, the person's player settings) naming
+   * an edition one of its seasons holds and doesn't already show, the seasons holding it show it; else the shared
+   * detail. Such a detail comes from a build with that one pick, made on first use and kept until the next rebuild (at
+   * most `MAX_PICK_BUILDS`), so the shared catalogue, other viewers and the fansub units never see a pick.
+   */
+  titleDetail(titleId: string, picks: Readonly<Record<string, string>>): TitleDetail | null {
+    const shared = this.built.detail(titleId);
+    if (!shared || !this.input) return shared;
+    const id = shared.title.id;
+    // a pick by any key of an edition (an edition tag that joined it) names it
+    const pick = Object.hasOwn(picks, id) ? this.built.editionKey(picks[id]!) : null;
+    if (pick === null || !shared.seasons.some((s) => s.editions.some((e) => e.key === pick && !e.shown))) return shared;
+    const cacheKey = `${id}\n${pick}`;
+    if (this.pickBuilds.has(cacheKey)) return this.pickBuilds.get(cacheKey)!;
+    const detail = buildCatalogue({ ...this.input, editionPick: (t) => (t === id ? pick : null) }).detail(id);
+    this.pickBuilds.set(cacheKey, detail);
+    while (this.pickBuilds.size > MAX_PICK_BUILDS) this.pickBuilds.delete(this.pickBuilds.keys().next().value!);
+    return detail;
+  }
+
   /** Builds the catalogue again from what is known, with no network access: after an owner change. */
   rebuild(): void {
     this.split = this.decideSplit();
     ({ joins: this.joins, separate: this.separate } = this.decideJoinsAndSeparate(this.split));
-    this.built = buildCatalogue({
+    const evidence = this.opts.library.evidence();
+    const fingerprints = new Map(evidence.map((e) => [e.discId, e.fingerprint]));
+    // a disc no run has seen yet counts as the newest; one moved since keeps its fingerprint's time
+    const firstSeen = (discId: string): number => {
+      const fp = fingerprints.get(discId);
+      return this.firstSeen.get(discId) ?? (fp != null ? this.fingerprintSeen.get(fp) : undefined) ?? Number.MAX_SAFE_INTEGER;
+    };
+    this.pickBuilds.clear();
+    this.input = {
       matches: [...this.matches.values()],
       entries: this.catalogueEntries(),
-      evidence: this.opts.library.evidence(),
+      evidence,
       owner: this.opts.owner.snapshot(),
       discdb: this.opts.discdb,
       addedAt: this.firstSeen,
+      firstSeen,
       downloadRoots: this.opts.downloadRoots ?? new Set(),
       music: new Map([...this.music].map(([k, d]) => [k, d.value])),
       folderCovers: new Map([...this.folderCovers].map(([g, r]) => [g, r.cover])),
@@ -1444,7 +1486,8 @@ export class TitleService {
       splitLinks: this.split,
       joinLinks: this.joins,
       separateShows: this.separate,
-    });
+    };
+    this.built = buildCatalogue(this.input);
   }
 
   /** Stops the schedule and the background fetch of encode entries (a lookup under way finishes; nothing follows it). */
@@ -1470,7 +1513,14 @@ export class TitleService {
     const now = this.now();
     const evidence = this.opts.library.evidence();
     owner.reattach(evidence.map((e) => ({ id: e.discId, fingerprint: e.fingerprint })));
-    for (const e of evidence) if (!this.firstSeen.has(e.discId)) this.firstSeen.set(e.discId, now);
+    // a new disc id takes its fingerprint's time (a disc moved to another folder), else this run's; a fingerprint keeps
+    // the earliest time of its discs, so a file from before fingerprints were dated fills them from the disc ids
+    for (const e of evidence) {
+      const known = e.fingerprint !== null ? this.fingerprintSeen.get(e.fingerprint) : undefined;
+      if (!this.firstSeen.has(e.discId)) this.firstSeen.set(e.discId, known ?? now);
+      const at = this.firstSeen.get(e.discId)!;
+      if (e.fingerprint !== null && (known === undefined || at < known)) this.fingerprintSeen.set(e.fingerprint, at);
+    }
     const retryDue = this.due(this.lastRetryAt, RETRY_UNSORTED_MS);
 
     // groups to match: those with a new or changed disc, a disc that left, a source failure, or Unsorted on retry day;
@@ -1897,6 +1947,7 @@ export class TitleService {
     this.cache = new Map(Object.entries(data.cache).map(([k, d]) => [k, { at: d.at, value: d.value.map((id) => withSharperPoster(data.pool[id]!)) }]));
     this.discs = new Map(Object.entries(data.discs));
     for (const [id, at] of Object.entries(data.firstSeen)) this.firstSeen.set(id, at);
+    for (const [fp, at] of Object.entries(data.fingerprintSeen ?? {})) this.fingerprintSeen.set(fp, at);
     this.lastRunAt = data.lastRunAt;
     this.lastRetryAt = data.lastRetryAt;
     this.lastRefreshAt = data.lastRefreshAt;
@@ -1936,6 +1987,7 @@ export class TitleService {
       pool,
       discs: Object.fromEntries(this.discs),
       firstSeen: Object.fromEntries(this.firstSeen),
+      ...(this.fingerprintSeen.size > 0 ? { fingerprintSeen: Object.fromEntries(this.fingerprintSeen) } : {}),
       lastRunAt: this.lastRunAt,
       lastRetryAt: this.lastRetryAt,
       lastRefreshAt: this.lastRefreshAt,
@@ -1980,6 +2032,7 @@ function validMetadata(data: unknown): data is MetadataFile {
     values(data.cache, (d) => isDated(d, (x) => Array.isArray(x) && x.every((id) => isString(id) && Object.hasOwn(data.pool as object, id)))) &&
     values(data.discs, (d) => isObject(d) && isString(d.key) && isString(d.group)) &&
     values(data.firstSeen, isTime) &&
+    (data.fingerprintSeen === undefined || values(data.fingerprintSeen, isTime)) &&
     [data.lastRunAt, data.lastRetryAt, data.lastRefreshAt].every((t) => t === null || isTime(t)) &&
     (data.rulesVersion === undefined || Number.isSafeInteger(data.rulesVersion)) &&
     (data.music === undefined || values(data.music, (d) => isDated(d, isMusicRelease))) &&

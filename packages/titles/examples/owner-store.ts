@@ -87,6 +87,30 @@ export default async function example(): Promise<void> {
     store.setKeepAsFiled('disc-9', false, 'FINGERPRINT-K');
     // #endregion
 
+    // #region setEditionMove
+    store.setEditionMove('disc-9', 'paper-kite-box', 'FINGERPRINT-K'); // the disc goes in this edition, as its copies do
+    console.log(store.snapshot().editions.moves.get('disc-9'));
+    store.setEditionMove('disc-9', null, 'FINGERPRINT-K');
+    // #endregion
+
+    // #region setEditionName
+    store.setEditionName('paper-kite-box', { label: 'Paper Kite box', region: 'US' });
+    console.log(store.snapshot().editions.names.get('paper-kite-box'));
+    store.setEditionName('paper-kite-box', null);
+    // #endregion
+
+    // #region setEditionMerge
+    store.setEditionMerge('kiln-road-a', 'kiln-road-b'); // edition a is shown as part of b
+    console.log(store.snapshot().editions.merged.get('kiln-road-a'));
+    store.setEditionMerge('kiln-road-a', null);
+    // #endregion
+
+    // #region setPreferredEdition
+    store.setPreferredEdition('anilist:990001', 'kiln-road-b'); // the edition shown first for the title
+    console.log(store.snapshot().editions.preferred.get('anilist:990001'));
+    store.setPreferredEdition('anilist:990001', null);
+    // #endregion
+
     // #region deleteTitle
     store.setChoice('disc-2', null, { kind: 'title', titleId: title.id, season: 1, disc: 2 });
     store.deleteTitle(title.id); // discs filed under it return to Unsorted

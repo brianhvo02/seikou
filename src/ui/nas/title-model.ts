@@ -123,14 +123,16 @@ export function episodeMeta(s: SeasonDetail, e: EpisodeRef): string {
   return parts.join(' · ');
 }
 
-/** A disc card's title: 'Disc 1 · Episodes 1–3', 'Disc 4 · Episode 10', or the label alone. */
+/**
+ * A disc card's title: 'Disc 1 · Episodes 1–3', 'Disc 4 · Episode 10', or the label alone; the range is the NAS's
+ * (`DiscSlot.episodes`), else read from the season's episode list.
+ */
 export function discHeading(s: SeasonDetail, d: DiscSlot): string {
   const ids = new Set(d.copies.map((c) => c.discId));
   const numbers = (s.episodes ?? []).filter((e) => ids.has(e.discId)).map((e) => e.number);
-  if (numbers.length === 0) return d.label;
-  const lo = Math.min(...numbers);
-  const hi = Math.max(...numbers);
-  return `${d.label} · ${lo === hi ? `Episode ${lo}` : `Episodes ${lo}–${hi}`}`;
+  const range = d.episodes ?? (numbers.length > 0 ? { first: Math.min(...numbers), last: Math.max(...numbers) } : null);
+  if (range === null) return d.label;
+  return `${d.label} · ${range.first === range.last ? `Episode ${range.first}` : `Episodes ${range.first}–${range.last}`}`;
 }
 
 /** A disc's copies: '2 copies', or null for one. */

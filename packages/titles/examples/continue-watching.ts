@@ -13,12 +13,12 @@ function library(): ReturnType<typeof buildCatalogue> {
   const pl = (id: string, minutes: number, clips: string[]): DiscEvidence['playlists'][number] => ({ id, durationS: minutes * 60, chapters: 6, clips });
   const evidence: DiscEvidence = {
     discId: 'disc-a', path: 'Starfall Wanderer/Disc 1', fingerprint: null, discTitles: [], segments: ['Starfall Wanderer', 'Disc 1'], catalogueNumbers: [],
-    playlists: [pl('00001', 24, ['00001']), pl('00002', 24, ['00002']), pl('00003', 24, ['00003']), pl('00004', 72, ['00001', '00002', '00003'])], dynamicRange: null,
+    playlists: [pl('00001', 24, ['00001']), pl('00002', 24, ['00002']), pl('00003', 24, ['00003']), pl('00004', 72, ['00001', '00002', '00003'])], dynamicRange: null, languages: null,
   };
   return buildCatalogue({
     matches: [{ discId: 'disc-a', status: 'filed', entryId: show.id, season: 1, disc: 1, bonus: false, via: ['folder'] }],
-    entries: new Map([[show.id, show]]), evidence: [evidence], owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set() },
-    discdb: { lookup: () => null }, addedAt: new Map(), downloadRoots: new Set(), music: new Map(), folderCovers: new Map(), tmdbSeasons: null, splitLinks: new Set(), joinLinks: new Set(),
+    entries: new Map([[show.id, show]]), evidence: [evidence], owner: { choices: new Map(), ownTitles: [], displayNames: new Map(), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set(), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() } },
+    discdb: { lookup: () => null }, addedAt: new Map(), firstSeen: () => 0, downloadRoots: new Set(), music: new Map(), folderCovers: new Map(), tmdbSeasons: null, splitLinks: new Set(), joinLinks: new Set(),
   });
 }
 

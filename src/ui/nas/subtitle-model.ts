@@ -5,6 +5,7 @@ import { mainPlaylistId, playlistOf } from './library-model';
 import { NasHttpError, type NasClient } from './nas-client';
 import { releaseGroup, releaseLanguage, type ReleaseRow } from './release-model';
 import { discHeading } from './title-model';
+import { hasEditions } from './edition-model';
 
 /**
  * Stored subtitles, pure: the checks an upload must pass before it is sent, which stored subtitles belong to a
@@ -297,6 +298,8 @@ export interface SubtitleTarget {
   readonly seriesId: string;
   readonly season: { readonly id: string; readonly episodes: readonly EpisodeRef[] } | null;
   readonly discs: readonly SubtitleDisc[];
+  /** The key of the edition the screen shows, on a season of two or more; an episode upload lands on its disc. */
+  readonly edition?: string;
 }
 
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
@@ -328,12 +331,28 @@ export function subtitleTarget(titleId: string, seriesId: string, seasons: reado
  * title joined from two series may differ from the title's.
  */
 export function seasonSubtitleTarget(titleId: string, season: SeasonDetail): SubtitleTarget {
-  return subtitleTarget(titleId, season.seriesId, [season], { episodes: true });
+  const target = subtitleTarget(titleId, season.seriesId, [season], { episodes: true });
+  const shown = hasEditions(season) ? season.editions.find((e) => e.shown) : undefined;
+  return shown ? { ...target, edition: shown.key } : target;
 }
 
-/** What an episode's subtitles attach to: the target's season and the raw series id, never the title as shown. */
+/**
+ * What an episode's subtitles attach to: the target's season and the raw series id, never the title as shown, and on a
+ * season of two or more editions the shown one, so the upload lands on the disc the owner sees.
+ */
 export function episodeAttachment(target: SubtitleTarget, seasonId: string, episode: number): SubtitleFor {
-  return { kind: 'episode', titleId: target.seriesId, seasonId, episode };
+  return { kind: 'episode', titleId: target.seriesId, seasonId, episode, ...(target.edition !== undefined ? { edition: target.edition } : {}) };
+}
+
+/**
+ * A title's uploads as a season screen showing one of two or more editions lists them: an attached episode upload of
+ * the season counts only on the shown edition's discs (`discKeys`, the disc keys of its copies; null while they are
+ * read, when those uploads wait), so one on another edition's disc shows when that edition does and never under this
+ * one. Everything else (other seasons, chapters, uploads not attached) passes; a season of one edition keeps the list.
+ */
+export function shownEditionSubs(subs: readonly StoredSubtitle[], season: SeasonDetail, discKeys: ReadonlySet<string> | null): readonly StoredSubtitle[] {
+  if (!hasEditions(season)) return subs;
+  return subs.filter((s) => s.attached === false || s.attachment.kind !== 'episode' || s.attachment.seasonId !== season.id || (discKeys !== null && discKeys.has(s.attachment.discKey)));
 }
 
 /** What a chapter's subtitles attach to: the disc, playlist and chapter, with the raw series id of the title they came from. */

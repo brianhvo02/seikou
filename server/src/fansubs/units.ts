@@ -23,7 +23,8 @@ export interface Unit {
  * A title's units: each AniList season with episodes (`before` counts the episodes of the seasons ahead of it in the
  * same raw series, for absolute numbers, so a title joined from two series counts each from its own start), and a
  * movie's first disc copy, its playlist left empty for the caller to find. A joined-in title's id answers the joined
- * title's units, as `detail` does.
+ * title's units, as `detail` does. Pass the shared catalogue, built with no viewer's pick: a season of several
+ * editions then holds its preferred edition's discs and episodes, which are what fansubs are lined up against.
  */
 export function titleUnits(catalogue: Catalogue, titleId: string): Unit[] {
   const detail = catalogue.detail(titleId);

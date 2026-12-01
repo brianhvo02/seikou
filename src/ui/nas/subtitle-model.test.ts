@@ -8,7 +8,7 @@ import { NasHttpError } from './nas-client';
 import { releaseRow, type ReleaseRow } from './release-model';
 import {
   FONTS_LIMIT_BYTES, LANGUAGES, chapterAttachment, editPatch, episodeAttachment, encodePickStartUs, episodeFirstChapter, offsetFrom, storedForEncode, ownerListing, SUBTITLE_LIMIT_BYTES, forPlaylist, forSeason, formatOffset, languageTag, parseOffset, playlistChoices, sameLanguage, startFor,
-  subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
+  shownEditionSubs, subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
 } from './subtitle-model';
 
 const file = (name: string, size = 10): File => new File([new Uint8Array(size)], name);
@@ -261,9 +261,10 @@ describe('subtitleTarget', () => {
   const copy = (discId: string, folder: string, displayName: string | null = null) => ({ discId, root: 'r', folder, displayName });
   const season: SeasonDetail = {
     id: 's1', label: 'Season 1', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 't',
-    discs: [{ number: 1, label: 'Disc 1', copies: [copy('a', 'X/Vol.1'), copy('b', 'Y/Vol.1 copy', 'Vol.1 (copy)')], rereadReason: null }, { number: 2, label: 'Disc 2', copies: [copy('c', 'X/Vol.2')], rereadReason: null }],
+    discs: [{ number: 1, label: 'Disc 1', copies: [copy('a', 'X/Vol.1'), copy('b', 'Y/Vol.1 copy', 'Vol.1 (copy)')], rereadReason: null, episodes: null }, { number: 2, label: 'Disc 2', copies: [copy('c', 'X/Vol.2')], rereadReason: null, episodes: null }],
     episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }],
-    extras: [{ number: null, label: 'Bonus', copies: [copy('d', 'X/Bonus')], rereadReason: null }],
+    extras: [{ number: null, label: 'Bonus', copies: [copy('d', 'X/Bonus')], rereadReason: null, episodes: null }],
+    editions: [],
   };
   it("labels each copy with its disc and name, and takes the season's episodes", () => {
     expect(subtitleTarget('t', 't', [season], { episodes: true })).toEqual({
@@ -285,8 +286,8 @@ describe('subtitleTarget', () => {
     expect(chapterAttachment(target, 'a', '00001', 0)).toEqual({ kind: 'chapter', discId: 'a', playlistId: '00001', chapter: 0, titleId: 'anilist:500' });
   });
   it("takes no episodes on a movie's screen, and the title's own extras", () => {
-    const movie: SeasonDetail = { id: 'm', label: '', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: 't', discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')], rereadReason: null }], episodes: null, extras: [] };
-    const target = subtitleTarget('t', 't', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')], rereadReason: null }] });
+    const movie: SeasonDetail = { id: 'm', label: '', number: null, seasonNumber: null, part: null, joins: null, prequelId: null, seriesId: 't', discs: [{ number: null, label: '', copies: [copy('m1', 'Movies/Harbor')], rereadReason: null, episodes: null }], episodes: null, extras: [], editions: [] };
+    const target = subtitleTarget('t', 't', [movie], { episodes: false, extras: [{ number: null, label: 'Extras', copies: [copy('x', 'Movies/Harbor Extras')], rereadReason: null, episodes: null }] });
     expect(target.season).toBeNull();
     expect(target.discs).toEqual([{ discId: 'm1', label: 'Harbor' }, { discId: 'x', label: 'Extras · Harbor Extras' }]);
   });
@@ -296,13 +297,48 @@ describe('seasonSubtitleTarget', () => {
   it("writes from a joined title use the season's seriesId", () => {
     const later: SeasonDetail = {
       id: 'anilist:702#season', label: 'Willow Gate Season 2', number: 1, seasonNumber: 2, part: null, joins: null, prequelId: null, seriesId: 'anilist:702',
-      discs: [], episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }], extras: [],
+      discs: [], episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'a', playlistId: '00001' }], extras: [], editions: [],
     };
     // the joined title keeps the earlier series' id; the season belongs to the later series
     const target = seasonSubtitleTarget('anilist:700', later);
     expect(target.titleId).toBe('anilist:700');
     expect(episodeAttachment(target, later.id, 1)).toEqual({ kind: 'episode', titleId: 'anilist:702', seasonId: 'anilist:702#season', episode: 1 });
     expect(chapterAttachment(target, 'a', '00001', 0).titleId).toBe('anilist:702');
+  });
+});
+
+describe('editions', () => {
+  const ed = (key: string, shown: boolean) => ({
+    key, label: key, region: null, publisher: null, catalogueNumbers: [], languages: { audio: [], subtitles: [] }, discCount: 1, preferred: !shown, shown,
+  });
+  const base: SeasonDetail = {
+    id: 's1', label: 'Paper Kite', number: 1, seasonNumber: 1, part: null, joins: null, prequelId: null, seriesId: 't',
+    discs: [], episodes: [{ number: 1, name: null, runtimeMin: null, discId: 'us1', playlistId: '00001' }], extras: [], editions: [],
+  };
+
+  it("an episode upload on a season with editions names the shown edition, and one with one edition names none", () => {
+    const two = { ...base, editions: [ed('set:jp', false), ed('set:us', true)] };
+    expect(episodeAttachment(seasonSubtitleTarget('t', two), 's1', 1)).toEqual({ kind: 'episode', titleId: 't', seasonId: 's1', episode: 1, edition: 'set:us' });
+    expect(episodeAttachment(seasonSubtitleTarget('t', base), 's1', 1)).toEqual({ kind: 'episode', titleId: 't', seasonId: 's1', episode: 1 });
+  });
+
+  it("lists a season's episode uploads on the shown edition's discs only, and keeps the rest for the other edition", () => {
+    const two = { ...base, editions: [ed('set:jp', false), ed('set:us', true)] };
+    const onUs = sub('us', 'en', { ...ep(1, 's1'), discKey: 'f.US' });
+    const onJp = sub('jp', 'en', { ...ep(1, 's1'), discKey: 'f.JP' });
+    const onJpOff = { ...sub('jp-off', 'en', { ...ep(2, 's1'), discKey: 'f.JP' }), attached: false };
+    const otherSeason = sub('s2', 'en', { ...ep(1, 's2'), discKey: 'f.JP' });
+    const chapter = sub('c', 'en', ch(0, '00001', 'f.JP'));
+    const all = [onUs, onJp, onJpOff, otherSeason, chapter];
+    // the shown edition's disc keys known: only its uploads, while one not attached is never hidden
+    expect(shownEditionSubs(all, two, new Set(['f.US'])).map((s) => s.id)).toEqual(['us', 'jp-off', 's2', 'c']);
+    // switched to the other edition, its upload comes back
+    const jpShown = { ...two, editions: [ed('set:jp', true), ed('set:us', false)] };
+    expect(shownEditionSubs(all, jpShown, new Set(['f.JP'])).map((s) => s.id)).toEqual(['jp', 'jp-off', 's2', 'c']);
+    // keys not known yet: the season's episode uploads wait rather than show under the wrong edition
+    expect(shownEditionSubs(all, two, null).map((s) => s.id)).toEqual(['jp-off', 's2', 'c']);
+    // a season with one edition lists everything, keys or not
+    expect(shownEditionSubs(all, base, null)).toBe(all);
   });
 });
 

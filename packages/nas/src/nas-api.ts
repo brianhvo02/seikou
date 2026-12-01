@@ -232,6 +232,11 @@ export interface DiscSlot {
    * as "Filed as Season 2 before seasons had parts"; else null. An older NAS doesn't send it; the app reads that as null.
    */
   readonly rereadReason: string | null;
+  /**
+   * The first and last episode numbers the disc holds, from the season's episode list; null when the list is unknown
+   * or holds none of the disc's playlists, and for extras. An older NAS doesn't send it; the app reads that as null.
+   */
+  readonly episodes: { readonly first: number; readonly last: number } | null;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -277,6 +282,38 @@ export interface SeasonDetail {
   readonly episodes: readonly EpisodeRef[] | null;
   /** Discs filed as extras of this season. */
   readonly extras: readonly DiscSlot[];
+  /**
+   * The season's editions when it holds two or more (empty for one): `discs`, `episodes` and `extras` are the shown
+   * edition's, which is the preferred one unless the viewer picked another. An older NAS doesn't send it; the app
+   * reads that as empty.
+   */
+  readonly editions: readonly EditionSummary[];
+}
+/**
+ * One edition of a season as the app lists it: its key, the name it shows under, its details, how many disc slots it
+ * has in the season, and whether it is the preferred one and the one shown.
+ * @internal
+ */
+export interface EditionSummary {
+  readonly key: string;
+  readonly label: string;
+  /** A country code (`JP`, `US`), else null. */
+  readonly region: string | null;
+  readonly publisher: string | null;
+  readonly catalogueNumbers: readonly string[];
+  /** Audio and subtitle language codes over its discs' main playlists. */
+  readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] };
+  readonly discCount: number;
+  readonly preferred: boolean;
+  readonly shown: boolean;
+}
+/**
+ * `GET admin/editions/<titleId>`: a title's editions season by season, each season's as `SeasonDetail.editions` lists
+ * them (empty for a season of one).
+ * @internal
+ */
+export interface TitleEditions {
+  readonly seasons: readonly { readonly seasonId: string; readonly editions: readonly EditionSummary[] }[];
 }
 /** `poster` and `banner` are art ids for `GET art/<id>`, never source URLs. */
 export interface TitleDetail {
@@ -306,10 +343,21 @@ export interface TitleDetail {
   readonly joinedWith: { readonly titleName: string; readonly key: string } | null;
 }
 
+/**
+ * The edition a title choice names: discs whose choices carry the same key are one set. A key is 1 to 128 printable
+ * ASCII characters, a region two uppercase letters, a label at most 200 characters.
+ * @internal
+ */
+export interface EditionTag {
+  readonly key: string;
+  readonly region?: string;
+  readonly label?: string;
+}
+
 /** What the owner decided for one disc. */
 export type OwnerChoice =
-  /** File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to the matcher). */
-  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null }
+  /** File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to the matcher), optionally in a named edition. */
+  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null; readonly edition?: EditionTag }
   /** File the disc as music; `name` is a display name, `artist` the artist's name, `rejectMatch` drops the lookup's release. */
   | { readonly kind: 'music'; readonly name: string | null; readonly artist?: string | null; readonly rejectMatch?: boolean }
   /** File the disc as an extra of a title, or of one season of it. */
@@ -721,7 +769,14 @@ export type SubtitleAttachment =
  * @internal
  */
 export type SubtitleFor =
-  | { readonly kind: 'episode'; readonly titleId: string; readonly seasonId: string; readonly episode: number }
+  | {
+    readonly kind: 'episode'; readonly titleId: string; readonly seasonId: string; readonly episode: number;
+    /**
+     * The key of the edition the app shows for the season, so the upload lands on that edition's disc. Left out, or a
+     * key the season doesn't hold, it lands on the edition the NAS shows (the preferred one).
+     */
+    readonly edition?: string;
+  }
   | { readonly kind: 'chapter'; readonly discId: string; readonly playlistId: string; readonly chapter: number; readonly titleId?: string };
 /**
  * The body of `POST /api/subtitles`.
@@ -1169,7 +1224,7 @@ export function isDiscPreferences(v: unknown): v is DiscPreferences {
 
 /**
  * `GET`/`PUT me/player-settings`: one person's player settings, the same on each of their devices. A server from
- * before disc preferences answers without `discPreferences`.
+ * before disc preferences answers without `discPreferences`, and one from before editions without `editions`.
  * @internal
  */
 export interface PlayerSettings {
@@ -1177,11 +1232,16 @@ export interface PlayerSettings {
   readonly nextEpisodeCountdown: boolean;
   /** The person's disc preferences; null while they have never saved any. */
   readonly discPreferences: DiscPreferences | null;
+  /**
+   * The edition the person picked per title, by title id to edition key: a season holding it shows it in place of the
+   * preferred one. A server from before editions answers without it; the app reads that as none.
+   */
+  readonly editions?: Readonly<Record<string, string>>;
 }
 
 /**
- * The body of `PUT me/player-settings`: one setting or both; the one left out keeps its stored value, so the
- * countdown and the disc preferences are saved each on its own.
+ * The body of `PUT me/player-settings`: one setting or more; one left out keeps its stored value, so the countdown,
+ * the disc preferences and the edition picks are saved each on its own.
  * @internal
  */
 export interface PlayerSettingsBody {
@@ -1189,4 +1249,8 @@ export interface PlayerSettingsBody {
   readonly nextEpisodeCountdown?: boolean;
   /** The person's disc preferences. */
   readonly discPreferences?: DiscPreferences;
+  /**
+   * Edition picks to change, by title id: a key picks that edition, null clears the pick. Titles left out keep theirs.
+   */
+  readonly editions?: Readonly<Record<string, string | null>>;
 }

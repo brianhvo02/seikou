@@ -12,7 +12,7 @@ const TITLE: TitleSummary = {
   poster: null, year: 2020, seasons: 2, discs: 3, addedAt: 1, own: false,
 };
 const season = (id: string, number: number, seasonNumber: number | null, part: number | null, label = 'Ember Blade', joins: number | null = null): SeasonDetail => ({
-  id, label, number, seasonNumber, part, joins: joins === null ? null : { season: joins }, prequelId: null, seriesId: 'anilist:11', discs: [], episodes: null, extras: [],
+  id, label, number, seasonNumber, part, joins: joins === null ? null : { season: joins }, prequelId: null, seriesId: 'anilist:11', discs: [], episodes: null, extras: [], editions: [],
 });
 const DETAIL: TitleDetail = {
   title: TITLE, banner: null, related: [], extras: [], seriesId: TITLE.id, splitFrom: null, joinedWith: null,

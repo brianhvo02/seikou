@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type {
-  FansubAlignment, FansubEpisodeMark, FansubSeasonLine, FansubSource, FansubTitleState, StoredSubtitle, SubtitleAttachment,
+  EpisodeRef, FansubAlignment, FansubEpisodeMark, FansubSeasonLine, FansubSource, FansubTitleState, StoredSubtitle, SubtitleAttachment,
 } from '@seikou/nas/nas-api';
 import { isFansub, isRelease } from '@seikou/nas/nas-api';
 import type { DiscActivity } from '../disc-activity';
@@ -32,7 +32,7 @@ import type { Tosho, ToshoFile, ToshoRelease, ToshoTrack } from '@seikou/fansubs
 import { fetchTrack, languageName, mostDialogue } from '@seikou/fansubs/tracks';
 import { titleUnits } from './units';
 import type { Unit, UnitEpisode } from './units';
-import { sameSeries, seasonInSeries } from '../titles/season-lookup';
+import { episodeOnEdition, sameSeries, seasonDiscIds, seasonInSeries } from '../titles/season-lookup';
 
 const IDLE_STEP_MS = 30_000;
 /** The nightly pass starts no earlier than 18:00 local time. */
@@ -231,14 +231,26 @@ export class FansubService {
     const catalogue = this.opts.titles.catalogue();
     const detail = a.titleId !== undefined ? catalogue.detail(a.titleId) : null;
     if (a.kind === 'episode') {
-      const ep = seasonInSeries(catalogue, a.titleId, a.seasonId)?.season.episodes?.find((e) => e.number === a.episode);
+      const ep = this.episodeOf(a);
       const key = ep ? this.opts.discKey(ep.discId) : null;
       if (ep && key !== null) return { discId: ep.discId, discKey: key, playlistId: ep.playlistId };
     }
-    for (const copy of (detail?.seasons ?? []).flatMap((x) => x.discs.flatMap((d) => d.copies))) {
-      if (this.opts.discKey(copy.discId) === a.discKey) return { discId: copy.discId, discKey: a.discKey, playlistId: a.playlistId };
+    // the season discs of every edition: an attachment stays on its own disc whichever edition is shown
+    const ids = detail ? detail.seasons.flatMap((x) => seasonDiscIds(catalogue, detail.title.id, x, false)) : [];
+    for (const id of ids) {
+      if (this.opts.discKey(id) === a.discKey) return { discId: id, discKey: a.discKey, playlistId: a.playlistId };
     }
     return null;
+  }
+
+  /**
+   * An episode attachment's episode now: in its season, in the edition of the attachment's own disc (so a preferred
+   * edition that changes never moves it), else in the edition the season shows.
+   */
+  private episodeOf(a: Extract<SubtitleAttachment, { kind: 'episode' }>): EpisodeRef | undefined {
+    const catalogue = this.opts.titles.catalogue();
+    const at = seasonInSeries(catalogue, a.titleId, a.seasonId);
+    return at ? episodeOnEdition(catalogue, at.titleId, at.season, a.episode, a.discKey, (id) => this.opts.discKey(id)) : undefined;
   }
 
   /** Lined up on a disc or playlist its episode no longer resolves to. */
@@ -246,9 +258,7 @@ export class FansubService {
     const on = subtitle.source?.linedUpOn;
     if (!on) return false;
     const a = subtitle.attachment;
-    const ep = a.kind === 'episode' && a.titleId !== undefined
-      ? seasonInSeries(this.opts.titles.catalogue(), a.titleId, a.seasonId)?.season.episodes?.find((e) => e.number === a.episode)
-      : undefined;
+    const ep = a.kind === 'episode' ? this.episodeOf(a) : undefined;
     const key = ep ? this.opts.discKey(ep.discId) : null;
     const now = ep && key !== null ? { discKey: key, playlistId: ep.playlistId } : { discKey: a.discKey, playlistId: a.playlistId };
     return on.discKey !== now.discKey || on.playlistId !== now.playlistId;

@@ -17,6 +17,7 @@ import { artIdOf } from '@seikou/titles/catalogue';
 import type { FolderCover } from '@seikou/titles/catalogue';
 import type { DiscEvidence } from '../titles/evidence';
 import { OwnerStore } from '@seikou/titles/owner-store';
+import { PlayerSettingsStore } from '../player-settings-store';
 import { TitleService } from '../titles/service';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import type { Entry, EntryNames, MetadataSource } from '@seikou/titles/sources';
@@ -37,7 +38,7 @@ function entry(id: string, names: Partial<EntryNames>, more: Partial<Entry> = {}
 function ev(path: string, titles: Record<string, string> = {}, fingerprint: string | null = null): DiscEvidence {
   return {
     discId: `id:${path}`, path, fingerprint, discTitles: Object.entries(titles).map(([lang, name]) => ({ lang, name })),
-    segments: path.split('/').slice(1), catalogueNumbers: [], playlists: [], dynamicRange: null,
+    segments: path.split('/').slice(1), catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null,
   };
 }
 
@@ -81,6 +82,12 @@ const SPIN_ROWS: Record<string, TmdbSeason> = {
   'anilist:500': { tv: 5000, season: 1 }, 'anilist:501': { tv: 5000, season: 2 },
   'anilist:600': { tv: 6000, season: 1 }, 'anilist:601': { tv: 6000, season: 2 },
 };
+// Paper Kite: one AniList season of 12 episodes on two sets the owner tagged
+const KITE = entry('anilist:990', { english: 'Paper Kite' }, { year: 2020, episodes: 12, runtimeMin: 24 });
+const kiteEps = (n: number): DiscEvidence['playlists'] =>
+  Array.from({ length: n }, (_, i) => ({ id: String(i + 1).padStart(5, '0'), durationS: 24 * 60, chapters: 6, clips: [String(i + 1).padStart(5, '0')] }));
+const KITE_A = [1, 2].map((n) => ({ ...ev(`media1/Anime/PaperKiteA/Disc${n}`, {}, `FKA${n}`), playlists: kiteEps(6) }));
+const KITE_B = [1, 2, 3].map((n) => ({ ...ev(`media2/Anime/PaperKiteB/Vol${n}`, {}, `FKB${n}`), playlists: kiteEps(4) }));
 const KILN_MAPPING: TmdbSeasonIndex = { get: (id) => KILN_ROWS[id] ?? SPIN_ROWS[id] ?? null };
 
 type SearchOpts = Parameters<MetadataSource['search']>[1];
@@ -145,7 +152,7 @@ async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: num
   evidence = [A, ...BOX, COPY, ...(opts.more ?? [])];
   vi.spyOn(library, 'evidence').mockImplementation(() => evidence);
   owner = new OwnerStore(data);
-  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B], 'Kiln Road': KILN, Spin: SPIN });
+  anilist = fakeSource({ 火斬りの剣: [EMBER], 'Ember Blade': [EMBER], 'Tide Bell': [TIDE_1, TIDE_2, TIDE_FILM, LONE, ORPHAN, FORK, FORK_A, FORK_B], 'Kiln Road': KILN, Spin: SPIN, 'Paper Kite': [KITE] });
   artFetch = vi.fn(async () => new Response(Buffer.from('PNGDATA'), { headers: { 'Content-Type': 'image/png' } }));
   service = new TitleService({
     library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
@@ -154,7 +161,7 @@ async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: num
     now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => KILN_MAPPING,
   });
   await service.runNow();
-  const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner }, relay, lookupTimeoutMs: opts.lookupTimeoutMs, nasId: opts.nasId, issueTicket: opts.issueTicket }));
+  const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner }, playerSettingsStore: new PlayerSettingsStore(data), relay, lookupTimeoutMs: opts.lookupTimeoutMs, nasId: opts.nasId, issueTicket: opts.issueTicket }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   close = () => {
@@ -987,5 +994,36 @@ describe('GET admin/anilist-seasons', () => {
     const over = await seasons(t, 990321);
     expect(over.status).toBe(429);
     expect(await over.json()).toEqual({ error: 'too-many-lookups' });
+  });
+});
+
+describe('editions in the title routes', () => {
+  const fileKite = async (): Promise<void> => {
+    for (const [discs, key] of [[KITE_A, 'kite-a'], [KITE_B, 'kite-b']] as const) {
+      discs.forEach((d, i) => owner.setChoice(d.discId, d.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: i + 1, edition: { key } }));
+    }
+    await service.runNow();
+  };
+  const shown = async (t: string): Promise<[string, number]> => {
+    const detail = (await (await get('/api/titles/anilist%3A990', t)).json()) as TitleDetail;
+    const season = detail.seasons[0]!;
+    return [season.editions.find((e) => e.shown)!.key, season.discs.length];
+  };
+
+  it("a viewer's pick shows their edition and not another person's", async () => {
+    await start({ gate: 'everyone', more: [...KITE_A, ...KITE_B] });
+    await fileKite();
+    const mika = await token(false);
+    const sora = await token(false);
+    expect(await shown(mika)).toEqual(['kite-a', 2]);
+    const put = await send('PUT', '/api/me/player-settings', mika, { editions: { 'anilist:990': 'kite-b' } });
+    expect(put.status).toBe(200);
+    expect(await shown(mika)).toEqual(['kite-b', 3]);
+    expect(await shown(sora)).toEqual(['kite-a', 2]);
+    // the list and the shared catalogue are untouched
+    expect(service.catalogue().detail('anilist:990')!.seasons[0]!.discs).toHaveLength(2);
+    // clearing the pick shows the preferred edition again
+    await send('PUT', '/api/me/player-settings', mika, { editions: { 'anilist:990': null } });
+    expect(await shown(mika)).toEqual(['kite-a', 2]);
   });
 });

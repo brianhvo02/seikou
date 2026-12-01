@@ -209,5 +209,46 @@
       "poster": null,
       "banner": null
     }
+  ],
+  "Paper Kite": [
+    {
+      "source": "anilist",
+      "id": "anilist:900401",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Paper Kite", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2018,
+      "startDate": 20180401,
+      "episodes": 4,
+      "runtimeMin": 24,
+      "seasons": [],
+      "relations": [],
+      "poster": null,
+      "banner": null
+    }
+  ],
+  "Paper Kite US": [
+    {
+      "source": "anilist",
+      "id": "anilist:900401",
+      "kind": "series",
+      "format": "TV",
+      "names": {
+        "english": "Paper Kite",
+        "romaji": null,
+        "native": null,
+        "synonyms": []
+      },
+      "animation": true,
+      "year": 2018,
+      "startDate": 20180401,
+      "episodes": 4,
+      "runtimeMin": 24,
+      "seasons": [],
+      "relations": [],
+      "poster": null,
+      "banner": null
+    }
   ]
 }
