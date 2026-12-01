@@ -1,0 +1,6 @@
+@seikou/dvd
+Copyright (C) 2026  Seikou contributors
+Licensed under LGPL-3.0-or-later; see LICENSE and COPYING (the GNU GPL, which the LGPL supplements).
+
+All files in this package are original Seikou code, written from public descriptions of the DVD-Video
+structures (the IFO tables). Nothing is taken from libdvdread or libdvdnav.

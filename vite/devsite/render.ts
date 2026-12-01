@@ -30,7 +30,7 @@ const PACKAGE_GROUPS: readonly {
   {
     title: 'Reading and playing media',
     id: 'media',
-    packages: ['bdmv', 'pg', 'ass', 'engine', 'matroska'],
+    packages: ['bdmv', 'dvd', 'pg', 'ass', 'engine', 'matroska'],
   },
   {
     title: 'Running BD-J menus',
@@ -1098,7 +1098,7 @@ export function render404(assets: PageAssets = DEFAULT_ASSETS): string {
   const main = `      <div class="not-found">
         <h1 class="page-title">No page at this address</h1>
         <p>It may name an export that was renamed or is no longer public. Search for it, or start from the packages.</p>
-        <a class="guide-link" href="/developers"><span class="guide-link-name">All packages</span><span class="guide-link-text">The ten packages and the integration guide.</span></a>
+        <a class="guide-link" href="/developers"><span class="guide-link-name">All packages</span><span class="guide-link-text">The eleven packages and the integration guide.</span></a>
       </div>`;
   return page({
     title: `Not found · ${SITE_NAME}`,

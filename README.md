@@ -30,6 +30,7 @@ Supported browsers: Safari 26 (macOS, iOS, iPadOS), Chrome and Firefox on deskto
 | Player app ([`src/`](src)) | The web app at bluray.pages.dev: screens, the NAS client, help pages, the service worker, and the BD-J runtime (a JVM in TypeScript that runs a disc's Java menus). | [src/README.md](src/README.md) |
 | [`@seikou/bdmv`](packages/bdmv) | Reads the Blu-ray format: index, playlists, clip info, movie and BD-J objects, ISO images (UDF), and the M2TS demuxer. | [README](packages/bdmv/README.md) |
 | [`@seikou/engine`](packages/engine) | The player engine: navigation, HDMV menus, decoding with WebCodecs and, for MPEG-2 and VC-1, FFmpeg in WASM, deinterlacing, HDR through the page's video element, audio, subtitles and shaders, in a worker. | [README](packages/engine/README.md) |
+| [`@seikou/dvd`](packages/dvd) | Reads the DVD-Video format: the IFO files' titles, chapters, program chains, menus and stream attributes. | [README](packages/dvd/README.md) |
 | [`@seikou/pg`](packages/pg) | Blu-ray PG (bitmap) subtitles: decoding and drawing. | [README](packages/pg/README.md) |
 | [`@seikou/ass`](packages/ass) | An ASS/SSA subtitle renderer ported from libass. | [README](packages/ass/README.md) |
 | [`@seikou/matroska`](packages/matroska) | Writes and reads Matroska and WebM files. | [README](packages/matroska/README.md) |

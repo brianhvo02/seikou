@@ -1,0 +1,33 @@
+# @seikou/dvd
+
+The DVD-Video format read without a player: `openDvd` reads a disc's `VIDEO_TS.IFO` and every `VTS_nn_0.IFO` through a read function the host gives it, falling back to each file's `.BUP` backup, and `parseVmg` and `parseVts` parse one IFO each into its titles, chapters, program chains (programs, cells, commands, palette, stream control), menu language units, stream attributes, time maps and address tables. It is pure TypeScript with no DOM, for Node, browsers and workers alike, and original code written from public descriptions of the IFO tables.
+
+The reference, with an example for every function, is at [/developers/dvd](https://bluray.pages.dev/developers/dvd).
+
+## Modules
+
+All of it lives in `src/`. The package root exports the names listed in `public-api.txt`; every module can also be imported by path (`@seikou/dvd/<module>`), and what the root leaves out is internal and can change without notice.
+
+| Module | What it does |
+| --- | --- |
+| `open-dvd.ts` (`openDvd`) | Reads and parses the VMG and every title set's IFO, with the `.BUP` fallback. |
+| `ifo/vmg.ts` (`parseVmg`) | `VIDEO_TS.IFO`: the titles (TT_SRPT), the first-play PGC, the VMG menu language units and attributes. |
+| `ifo/vts.ts` (`parseVts`) | `VTS_nn_0.IFO`: chapters (PTT search), title PGCs, menu units, attributes, time maps, cell and VOBU address tables. |
+| `ifo/pgc.ts` | Internal: program chains, the PGC information table and the menu language units. |
+| `ifo/tables.ts` | Internal: TT_SRPT, VTS_PTT_SRPT, VTS_TMAPT, C_ADT and VOBU_ADMAP. |
+| `ifo/attributes.ts` | Internal: video, audio and subpicture attributes. |
+| `ifo/time.ts` | Internal: BCD playback times (25 and 29.97 fps) in microseconds. |
+| `ifo/reader.ts` (`DvdParseError`) | Bounds-checked big-endian reads; every short or malformed table throws `DvdParseError`. |
+
+## Usage
+
+```ts
+import { readFile } from 'node:fs/promises';
+import { openDvd } from '@seikou/dvd';
+
+const dvd = await openDvd(async (path) => new Uint8Array(await readFile(`/discs/my-dvd/${path}`)));
+for (const title of dvd.vmg.titles) {
+  const vts = dvd.titleSets[title.vtsNumber - 1];
+  console.log(title.chapterCount, vts?.attributes.audio.map((a) => a.coding));
+}
+```
