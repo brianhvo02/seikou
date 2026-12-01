@@ -58,8 +58,6 @@ export interface ReadSeason extends RawPlace {
   readonly label: SeasonLabel;
   readonly episodes: number | null;
   readonly runtimeMin: number | null;
-  /** The season the mapping list puts its entry on at TMDB, or null when the list has none. */
-  readonly tmdbSeason: number | null;
 }
 
 /**
@@ -92,13 +90,11 @@ export interface ReadDisc {
 export interface RereadModel {
   /** A title's seasons in its own numbering (joined titles numbered through). */
   titleSeasons(title: string, plain: boolean): readonly ReadSeason[];
-  /** A raw series' seasons in its own numbering, before any join. */
-  seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
   /**
-   * Whether rule 2 may shift a raw series' own season numbers to the show's by the mapping list: false for a series
-   * joined as a later end (its title numbers it already) or split into spin-off titles.
+   * A raw series' seasons in its own numbering, before any join: counted from the show's season its first one is
+   * (`seasonLabels`' shift) when the series is neither split nor a join's later end, as its title counts them.
    */
-  shifts(seriesId: string): boolean;
+  seriesSeasons(seriesId: string, plain: boolean): readonly ReadSeason[];
   /** The title a raw series' plain seasons are shown in, and whether it is joined; null for an unknown series. */
   plainTitle(seriesId: string): { readonly title: string; readonly joined: boolean } | null;
 }
@@ -150,17 +146,6 @@ function counts(slots: readonly (readonly ReadDisc[])[], runtimeMin: number | nu
     out.push(n);
   }
   return out;
-}
-
-/**
- * How far a raw series' own season numbers sit below the show's: one less than the TMDB season the mapping list
- * puts its first season on, else 0. A series that begins at the show's Season 2 (its first entry follows a film)
- * counts its own seasons from 1, while its owner filed by the show's numbers.
- */
-function seasonOffset(own: readonly ReadSeason[]): number {
-  const first = own.filter((s) => s.label.season === 1).sort((a, b) => a.place - b.place)[0];
-  const tmdb = first?.tmdbSeason ?? null;
-  return tmdb !== null && tmdb > 1 ? tmdb - 1 : 0;
 }
 
 const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
@@ -251,26 +236,26 @@ export function rereadDiscs(discs: readonly ReadDisc[], model: RereadModel): Rer
   }
 
   /**
-   * Rule 2; true when it found the shape. Place p is read as the show's Season p: the raw series' own labels, shifted
-   * by `seasonOffset` for a series that begins after the show's Season 1 (one the model lets shift: not joined as a
-   * later end, not split). A choice at the first part of the season p names is the box case, left to rule 3; one at a
-   * later part of it (only possible with an offset) is read here. A shifted reading leans on the mapping list as well
-   * as the labels, so it is only ever suggested, and only when the counts are known and place p's own season can't
-   * take the discs (they fit place p, or rule 3 splits them across its parts).
+   * Rule 2; true when it found the shape. Place p is read as the show's Season p in the raw series' own labels, which
+   * a series that begins after the show's Season 1 counts from the show's season (a shifted series). A choice at the
+   * first part of the season p names is the box case, left to rule 3; one at a later part of it (only possible in a
+   * shifted series) is read here. A reading in a shifted series leans on the mapping list as well as the labels, so it
+   * is only ever suggested, and only when the counts are known and place p's own season can't take the discs (they
+   * fit place p, or rule 3 splits them across its parts).
    */
   function partsChanged(seriesId: string, p: number, slots: readonly (readonly ReadDisc[])[]): boolean {
     const own = model.seriesSeasons(seriesId, plainSeries.has(seriesId));
-    const offset = model.shifts(seriesId) ? seasonOffset(own) : 0;
     const at = own.find((s) => s.place === p);
-    // with no offset a label season is at most its place, and equals it only while every earlier member starts a
-    // season of its own, so a member labelled {p, k} at place p has k = 1: only an offset reaches a later part here
-    if (!at || at.label.part === null || (at.label.season + offset === p && at.label.part === 1)) return false;
-    const cands = own.filter((s) => s.label.season + offset === p).sort((a, b) => (a.label.part ?? 0) - (b.label.part ?? 0));
+    // unshifted, a label season is at most its place, and equals it only while every earlier member starts a season
+    // of its own, so a member labelled {p, k} at place p has k = 1: only a shifted series reaches a later part here
+    if (!at || at.label.part === null || (at.label.season === p && at.label.part === 1)) return false;
+    const cands = own.filter((s) => s.label.season === p).sort((a, b) => (a.label.part ?? 0) - (b.label.part ?? 0));
     if (cands.length === 0) return false;
     const c = counts(slots, cands[0]!.runtimeMin ?? at.runtimeMin);
     const total = c === null ? null : sum(c);
     const fitsHere = total !== null && at.episodes === total;
-    const shifted = offset > 0;
+    // a labelled chain (and only one has parts) starts at Season 1 unless it is shifted
+    const shifted = Math.min(...own.map((s) => s.label.season)) > 1;
     if (shifted) {
       if (total === null || fitsHere) return false;
       const home = own.filter((s) => s.label.season === at.label.season).sort((a, b) => a.label.part! - b.label.part!);

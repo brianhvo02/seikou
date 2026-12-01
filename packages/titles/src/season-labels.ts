@@ -165,15 +165,37 @@ export function labelledChain(series: Series, plain: boolean): boolean {
 }
 
 /**
+ * Whether a display title's season numbers may follow the show's (`seasonLabels`' `shift`): none of its members is
+ * an end of a split link in `split` (`linkKey`s), so it is neither split off from a series nor a series that had a
+ * spin-off split from it, and none is the later end of a join link that stays apart as separate shows (`separate`,
+ * from `separateShows`), so a show Seikou or the owner treats as separate starts at Season 1. A joined title passes
+ * when none of its parts is split or separate.
+ * @internal
+ */
+export function shiftable(series: Series, split: ReadonlySet<string>, separate: ReadonlySet<string> = new Set()): boolean {
+  if (series.members.some((m) => separate.has(m.id))) return false;
+  if (split.size === 0) return true;
+  const ids = new Set(series.members.map((m) => m.id));
+  for (const key of split) {
+    const at = key.indexOf('>');
+    if (ids.has(key.slice(0, at)) || ids.has(key.slice(at + 1))) return false;
+  }
+  return true;
+}
+
+/**
  * Each member's season and part, by member id. A member joins its prequel's season as the next part when the owner
  * says `part`, or, with no owner setting, when the mapping list puts both on the same TMDB season and one of its
  * names carries a part marker; otherwise it starts the next season (an owner `season` always does). Only a series
  * that `labelledChain` accepts (`plain`: it holds a plain `#s<n>` season) is grouped: any other is labelled by place,
- * with no parts, for the members that have one.
+ * with no parts, for the members that have one. With `shift` (the caller's `shiftable` and whatever else keeps the
+ * series from showing the show's numbers), a grouped series whose first season the mapping list puts on TMDB season
+ * s > 1 counts its seasons from s: a series AniList starts after the show's Season 1 (its first entry follows a film)
+ * is numbered as the show numbers it. The grouping never changes, only the numbers shown.
  * @internal
  */
 export function seasonLabels(
-  series: Series, mapping: TmdbSeasonIndex | null, links: ReadonlyMap<string, SeasonLinkAs>, plain = false,
+  series: Series, mapping: TmdbSeasonIndex | null, links: ReadonlyMap<string, SeasonLinkAs>, plain = false, shift = false,
 ): ReadonlyMap<string, SeasonLabel> {
   const out = new Map<string, SeasonLabel>();
   const placed = series.members.filter((m) => series.number.has(m.id))
@@ -192,8 +214,10 @@ export function seasonLabels(
     if (joins) groups[groups.length - 1]!.push(m);
     else groups.push([m]);
   }
+  const first = shift && groups.length > 0 ? mapping?.get(groups[0]![0]!.id)?.season ?? null : null;
+  const offset = first !== null && first > 1 ? first - 1 : 0;
   groups.forEach((group, i) => {
-    group.forEach((m, j) => out.set(m.id, { season: i + 1, part: group.length > 1 ? j + 1 : null }));
+    group.forEach((m, j) => out.set(m.id, { season: offset + i + 1, part: group.length > 1 ? j + 1 : null }));
   });
   return out;
 }

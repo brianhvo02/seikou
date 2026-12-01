@@ -229,13 +229,17 @@ series, the join still applies to the part of B that holds B's root.
    - Rule 2 reads place p against the season-parts labels of its own raw series (the numbering before any join),
      because that's the change it corrects.
    - *(Settled after the real-library check.)* A raw series that begins after the show's Season 1 (its first entry
-     follows a film or special) counts its labels from 1, while its owner filed by the show's numbers. Unless the
-     series is joined as a later end or split into spin-off titles, rule 2 also reads p shifted by one less than the
-     TMDB season the mapping list puts the series' first season on, so Season p is the show's Season p. With the
-     shift, place p can be a later part of the very season p names; rule 2 then weighs that season's other parts.
-     A shifted reading is only ever a suggestion, and only with known counts: when place p's own season also takes
-     the discs (they fit place p, or rule 3 splits them across its parts), it isn't listed and rule 3 runs as before.
-     A choice at the first part of the season it names stays rule 3's.
+     follows a film or special) is numbered as the show numbers it, everywhere: `seasonLabels` counts its seasons from
+     the TMDB season the mapping list puts its first season on, with the parts grouped exactly as before. This
+     applies only when the series isn't split by a spin-off link, isn't the later end of a join (a joined title is
+     shifted from its first member, the earlier show's), and isn't a show kept apart: no shift when the owner marked
+     its join link "separate" or the link's signals don't make it a candidate (names unrelated, TMDB or dates against
+     it). It is shifted when it has no join link at all or the link is undecided. Rule 2 reads place p against these
+     labels, so Season p is the show's Season p. In a shifted series place p can be a later part of the very season
+     p names, and rule 2 then weighs that season's other parts. A reading in a shifted series is only ever a
+     suggestion, and only with known counts. When place p's own season also takes the discs (they fit place p, or
+     rule 3 splits them across its parts), it isn't listed and rule 3 runs as before. A choice at the first part of
+     the season it names stays rule 3's.
    - A suggestion with no one target carries the season it means (`suggestedSeason`), numbered as the title shows
      its seasons, so the owner sees "Suggested: Season 2" beside where it was filed. It isn't listed when that is the season
      the disc is shown in already.

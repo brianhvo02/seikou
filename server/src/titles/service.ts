@@ -21,11 +21,11 @@ import type { Library } from '../library';
 import type { ArtCache } from '@seikou/titles/art';
 import { anilistSeries, artIdOf, buildCatalogue, byDiscPath, isAnilistTv, musicGroupOf } from '@seikou/titles/catalogue';
 import type { Catalogue, FolderCover, Series } from '@seikou/titles/catalogue';
-import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks } from '@seikou/titles/season-labels';
+import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLinks, shiftable } from '@seikou/titles/season-labels';
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/series-split';
 import type { DisplayTitle, SplitSignals } from '@seikou/titles/series-split';
-import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin } from '@seikou/titles/series-join';
+import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin, separateShows } from '@seikou/titles/series-join';
 import type { JoinedTitle } from '@seikou/titles/series-join';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
@@ -40,6 +40,15 @@ import type { Entry, MetadataSource } from '@seikou/titles/sources';
 
 /** The ending of a spin-off's display id, `<root member id>~split`. */
 const SPLIT_SUFFIX = '~split';
+
+/**
+ * What decides whether a title's season numbers follow the show's: the links split (`linkKey`s) and the later ends
+ * of the join links that stay apart (`separateShows`).
+ */
+interface LabelShift {
+  readonly split: ReadonlySet<string>;
+  readonly separate: ReadonlySet<string>;
+}
 
 const DAY_MS = 86_400_000;
 const RETRY_UNSORTED_MS = 7 * DAY_MS;
@@ -349,6 +358,8 @@ export class TitleService {
   private split: ReadonlySet<string> = new Set();
   /** The join links the last build used; see `joinLinksNow`. */
   private joins: ReadonlySet<string> = new Set();
+  /** The later ends of join links that stay apart (`separateShows`), decided with `joins`. */
+  private separate: ReadonlySet<string> = new Set();
   private running: Promise<void> | null = null;
   private again = false;
   private groupsDone = 0;
@@ -504,7 +515,7 @@ export class TitleService {
     // the label and title the library shows: within the display title holding the entry, split as the entries walked say
     const part = partHolding(this.walkedParts(series, entries, filed), start.id);
     const shown = this.joinedOver(entries, filed).get(part.id) ?? part;
-    const label = this.seasonLabelsOf(shown.series).get(start.id) ?? { season: shown.series.number.get(start.id) ?? season, part: null };
+    const label = this.seasonLabelsOf(shown.series, this.walkShift(entries)).get(start.id) ?? { season: shown.series.number.get(start.id) ?? season, part: null };
     return { titleId: series.id, season, name: entryName(start) ?? `Season ${season}`, label, displayTitleId: shown.id };
   }
 
@@ -524,7 +535,8 @@ export class TitleService {
     if (series === null || !completeChain(series)) return 'no-season';
     const joined = this.joinedOver(entries, filed);
     const parts = this.walkedParts(series, entries, filed).map((p) => joined.get(p.id) ?? p);
-    const labels = new Map(parts.map((p) => [p.id, this.seasonLabelsOf(p.series)]));
+    const shift = this.walkShift(entries);
+    const labels = new Map(parts.map((p) => [p.id, this.seasonLabelsOf(p.series, shift)]));
     const seasons = series.members
       .map((m) => ({ m, place: series.number.get(m.id)! }))
       .sort((a, b) => a.place - b.place)
@@ -566,7 +578,9 @@ export class TitleService {
       if (!title) continue;
       const plain = this.plainSeries(series.id);
       if (!labelledChain(series, plain)) continue;
-      const labels = seasonLabels(series, mapping, set, plain);
+      // the later end of a join is numbered on in its joined title, never shifted on its own
+      const laterEnd = [...this.joins].some((key) => key.endsWith(`~>${series.id}`));
+      const labels = seasonLabels(series, mapping, set, plain, !laterEnd && shiftable(series, this.split, this.separate));
       const byId = new Map(series.members.map((m) => [m.id, m]));
       const side = (id: string): SeasonLinkItem['entry'] | null => {
         const en = byId.get(id)!;
@@ -705,7 +719,7 @@ export class TitleService {
    */
   private joinedOver(entries: ReadonlyMap<string, Entry>, filed: ReadonlyMap<string, Entry>): ReadonlyMap<string, JoinedTitle> {
     const snap = this.opts.owner.snapshot();
-    const split = new Set([...this.split, ...splitLinks(this.signalsOf(entries), snap.seriesLinks)]);
+    const split = this.walkSplit(entries);
     const seriesOf = anilistSeries(entries);
     const joins = joinedLinks(joinLinks(seriesOf, entries, this.opts.tmdbSeasons(), split), snap.seriesJoins);
     const parts = new Map<string, readonly DisplayTitle[]>();
@@ -715,6 +729,22 @@ export class TitleService {
       return found;
     };
     return joinDisplayTitles(seriesOf, partsOf, joins, entries);
+  }
+
+  /**
+   * The links split over a walk's entries: the last build's (`splitLinksNow`) and those the signals over `entries` and
+   * the owner's settings split, which `walkedParts` and `joinedOver` split by.
+   */
+  private walkSplit(entries: ReadonlyMap<string, Entry>): ReadonlySet<string> {
+    return new Set([...this.split, ...splitLinks(this.signalsOf(entries), this.opts.owner.snapshot().seriesLinks)]);
+  }
+
+  /** What a walk's labels shift by: its split links (`walkSplit`) and the later ends of its links that stay apart. */
+  private walkShift(entries: ReadonlyMap<string, Entry>): LabelShift {
+    const split = this.walkSplit(entries);
+    const owner = this.opts.owner.snapshot().seriesJoins;
+    const signals = joinLinks(anilistSeries(entries), entries, this.opts.tmdbSeasons(), split);
+    return { split, separate: new Set([...this.separate, ...separateShows(signals, joinedLinks(signals, owner), owner)]) };
   }
 
   /** A display title's name: the catalogue's (with the owner's display name) when it lists it, else its first member's. */
@@ -749,10 +779,16 @@ export class TitleService {
     return this.joins;
   }
 
-  /** The join links over every entry held after `split`, as `joinLinksNow` describes; every map is made fresh. */
-  private decideJoins(split: ReadonlySet<string>): ReadonlySet<string> {
+  /**
+   * The join links over every entry held after `split`, as `joinLinksNow` describes, and the later ends of the links
+   * that stay apart (`separateShows`); every map is made fresh.
+   */
+  private decideJoinsAndSeparate(split: ReadonlySet<string>): { joins: ReadonlySet<string>; separate: ReadonlySet<string> } {
     const held = this.heldAnilistEntries();
-    return joinedLinks(joinLinks(anilistSeries(held), held, this.opts.tmdbSeasons(), split), this.opts.owner.snapshot().seriesJoins);
+    const owner = this.opts.owner.snapshot().seriesJoins;
+    const signals = joinLinks(anilistSeries(held), held, this.opts.tmdbSeasons(), split);
+    const joins = joinedLinks(signals, owner);
+    return { joins, separate: separateShows(signals, joins, owner) };
   }
 
   /**
@@ -871,9 +907,9 @@ export class TitleService {
    */
   private refreshSplit(): void {
     const next = this.decideSplit();
-    const joins = this.decideJoins(next);
+    const { joins, separate } = this.decideJoinsAndSeparate(next);
     const differ = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size !== b.size || [...a].some((k) => !b.has(k));
-    if (differ(next, this.split) || differ(joins, this.joins)) this.rebuild();
+    if (differ(next, this.split) || differ(joins, this.joins) || differ(separate, this.separate)) this.rebuild();
   }
 
   /**
@@ -1020,10 +1056,12 @@ export class TitleService {
    * are now, by member id: by place, with no parts, for a series whose chain is incomplete or that the catalogue holds
    * a plain `#s<n>` season of. `series` is a display title's series (`displayTitles` under `splitLinksNow`, its `id` the
    * display title's; the raw series itself when none of its links is split), so a spin-off is labelled from its own
-   * places. The Encodes library and the admin routes label seasons through it.
+   * places. The Encodes library and the admin routes label seasons through it. A title that `shiftable` allows under
+   * `shift` (the links split now and the shows kept apart now, unless a walk found more) is numbered as the show
+   * numbers it.
    */
-  seasonLabelsOf(series: Series): ReadonlyMap<string, SeasonLabel> {
-    return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks, this.plainSeries(series.id));
+  seasonLabelsOf(series: Series, shift: LabelShift = { split: this.split, separate: this.separate }): ReadonlyMap<string, SeasonLabel> {
+    return seasonLabels(series, this.opts.tmdbSeasons(), this.opts.owner.snapshot().seasonLinks, this.plainSeries(series.id), shiftable(series, shift.split, shift.separate));
   }
 
   /** Whether the built catalogue holds a plain `#s<n>` season (from an owner's choice) in series `seriesId`. */
@@ -1354,7 +1392,7 @@ export class TitleService {
   /** Builds the catalogue again from what is known, with no network access: after an owner change. */
   rebuild(): void {
     this.split = this.decideSplit();
-    this.joins = this.decideJoins(this.split);
+    ({ joins: this.joins, separate: this.separate } = this.decideJoinsAndSeparate(this.split));
     this.built = buildCatalogue({
       matches: [...this.matches.values()],
       entries: this.catalogueEntries(),
@@ -1368,6 +1406,7 @@ export class TitleService {
       tmdbSeasons: this.opts.tmdbSeasons(),
       splitLinks: this.split,
       joinLinks: this.joins,
+      separateShows: this.separate,
     });
   }
 

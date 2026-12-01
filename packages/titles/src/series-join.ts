@@ -181,6 +181,25 @@ export function joinedLinks(signals: readonly JoinSignals[], owner: ReadonlyMap<
 }
 
 /**
+ * The later ends of the links that stay apart as separate shows: not joined, and either the owner said `separate` or
+ * the signals don't make it a candidate (`listedJoin`: the names are unrelated, or TMDB or the dates say otherwise).
+ * Such a series starts at Season 1; one whose link is undecided (related names, TMDB or dates unknown) or that has no
+ * link may be numbered as the show numbers it.
+ * @internal
+ */
+export function separateShows(
+  signals: readonly JoinSignals[], joined: ReadonlySet<string>, owner: ReadonlyMap<string, SeriesJoinAs>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const s of signals) {
+    const key = joinKey(s.earlierId, s.laterId);
+    if (joined.has(key)) continue;
+    if (owner.get(key) === 'separate' || !listedJoin(s)) out.add(s.laterId);
+  }
+  return out;
+}
+
+/**
  * One display title of a join group, with the raw series it is part of.
  * @internal
  */
