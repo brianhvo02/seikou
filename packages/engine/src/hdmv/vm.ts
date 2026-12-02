@@ -12,6 +12,7 @@ import {
   type MobjCmd, type MovieObject, type MovieObjects,
 } from '@seikou/bdmv/mobj-parser';
 import { PSR, type RegisterFile } from './registers';
+import type { ProgramPosition } from '../protocol';
 
 /**
  * What the VM asks its host to do, as libbluray's `hdmv_event_e`: END (the program ended), IG_END (a button command list
@@ -69,6 +70,43 @@ function addU32(a: number, b: number): number {
 function mulU32(a: number, b: number): number {
   const r = BigInt(a) * BigInt(b);
   return r < 0xffffffffn ? Number(r) : 0xffffffff;
+}
+
+/** Whether `cmd` is a PLAY_PL, PLAY_PL_PI or PLAY_PL_PM. */
+function isPlayPl(cmd: MobjCmd | undefined): boolean {
+  const insn = cmd?.insn;
+  if (!insn) return false;
+  return insn.grp === InsnGroup.BRANCH && insn.subGrp === BranchSub.PLAY &&
+    (insn.branchOpt === PlayOpt.PLAY_PL || insn.branchOpt === PlayOpt.PLAY_PL_PI || insn.branchOpt === PlayOpt.PLAY_PL_PM);
+}
+
+/** The longest navigation timer SET_NV_TIMER takes, in seconds. */
+const NV_TIMER_MAX_S = 300;
+
+/**
+ * Not in libbluray: whether a saved position can be restored on these movie objects. Both objects exist, each pc is a
+ * command of its object, the playing command is a PLAY_PL*, the random state is a 64-bit number in decimal, and a timer
+ * names an existing object with 0 to 300 seconds left. False for anything else, whatever its shape (a position comes
+ * from storage).
+ */
+export function positionFits(movieObjects: MovieObjects, p: ProgramPosition): boolean {
+  const at = (v: unknown): MobjCmd | undefined => {
+    if (typeof v !== 'object' || v === null) return undefined;
+    const { object, pc } = v as { object?: unknown; pc?: unknown };
+    if (!Number.isInteger(object) || !Number.isInteger(pc)) return undefined;
+    return movieObjects.objects[object as number]?.cmds[pc as number];
+  };
+  if (typeof p !== 'object' || p === null) return false;
+  if (!isPlayPl(at(p.playing))) return false;
+  if (p.suspended !== null && !at(p.suspended)) return false;
+  if (typeof p.rand !== 'string' || !/^\d{1,20}$/.test(p.rand) || BigInt(p.rand) > U64) return false;
+  if (p.nvTimer !== null) {
+    if (typeof p.nvTimer !== 'object') return false;
+    const { object, remainingS } = p.nvTimer as { object?: unknown; remainingS?: unknown };
+    if (!Number.isInteger(object) || !movieObjects.objects[object as number]) return false;
+    if (!Number.isInteger(remainingS) || (remainingS as number) < 0 || (remainingS as number) > NV_TIMER_MAX_S) return false;
+  }
+  return true;
 }
 
 /**
@@ -225,10 +263,7 @@ export class HdmvVm {
   private suspendedAtPlayPl(): boolean {
     const o = this.suspendedObject;
     if (!o) return false;
-    const insn = o.cmds[this.suspendedPc]?.insn;
-    if (!insn) return false;
-    return insn.grp === InsnGroup.BRANCH && insn.subGrp === BranchSub.PLAY &&
-      (insn.branchOpt === PlayOpt.PLAY_PL || insn.branchOpt === PlayOpt.PLAY_PL_PI || insn.branchOpt === PlayOpt.PLAY_PL_PM);
+    return isPlayPl(o.cmds[this.suspendedPc]);
   }
 
   /** `_suspend_for_play_pl`: parks the running object as the playing object while its playlist plays; -1 when one is parked already. */
@@ -618,6 +653,42 @@ export class HdmvVm {
     this.object = null;
     this.playingObject = target;
     this.playingPc = pc;
+  }
+
+  /**
+   * Not in libbluray: where the program is parked while its playlist plays, for a saved place. Null unless the VM is
+   * parked on a playlist: an object or a button's command list is running, or no program started the playlist.
+   */
+  position(): ProgramPosition | null {
+    if (this.object || this.igObject || !this.playingObject) return null;
+    const index = (o: MovieObject): number => this.movieObjects.objects.indexOf(o);
+    const left = this.nvTimer.time - Math.floor(Date.now() / 1000);
+    return {
+      playing: { object: index(this.playingObject), pc: this.playingPc },
+      suspended: this.suspendedObject ? { object: index(this.suspendedObject), pc: this.suspendedPc } : null,
+      rand: this.rand.toString(),
+      nvTimer: this.nvTimer.time === 0 ? null : { object: this.nvTimer.mobjId, remainingS: Math.min(NV_TIMER_MAX_S, Math.max(0, left)) },
+    };
+  }
+
+  /**
+   * Not in libbluray: parks the VM at a saved position (see `position`), with no object running, so that the end of the
+   * playlist continues after the playing command and a RESUME goes back to the suspended one. The registers are not
+   * touched (a place restores them separately). False, changing nothing, when the position does not fit the disc
+   * (`positionFits`).
+   */
+  restore(p: ProgramPosition): boolean {
+    if (!positionFits(this.movieObjects, p)) return false;
+    this.freeIgObject();
+    this.object = null;
+    this.playingObject = this.movieObjects.objects[p.playing.object]!;
+    this.playingPc = p.playing.pc;
+    this.suspendedObject = p.suspended ? this.movieObjects.objects[p.suspended.object]! : null;
+    this.suspendedPc = p.suspended?.pc ?? 0;
+    this.rand = BigInt(p.rand);
+    this.nvTimer.time = p.nvTimer ? Math.floor(Date.now() / 1000) + p.nvTimer.remainingS : 0;
+    this.nvTimer.mobjId = p.nvTimer?.object ?? 0;
+    return true;
   }
 
   /**

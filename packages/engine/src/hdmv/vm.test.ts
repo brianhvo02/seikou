@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { asm, buildMovieObjects, imm, psr, reg } from '../../../../tests/helpers/hdmv-builders';
 import { parseMovieObjects } from '@seikou/bdmv/mobj-parser';
 import { RegisterFile } from './registers';
-import { HdmvEventType, HdmvVm, type HdmvEvent } from './vm';
+import type { ProgramPosition } from '../protocol';
+import { HdmvEventType, HdmvVm, positionFits, type HdmvEvent } from './vm';
 
 function vm(objects: Array<{ cmds: Uint8Array[]; resumeIntention?: boolean; menuCallMask?: boolean; titleSearchMask?: boolean }>, opts = { numTitles: 3, firstPlay: true, topMenu: true, seed: 1 }) {
   const regs = new RegisterFile();
@@ -194,5 +195,121 @@ describe('HdmvVm branching and playback', () => {
     start(drop.m); drop.m.run();
     expect(drop.m.suspendPlaylist()).toBe(0);
     expect(drop.m.resume()).toBe(-1);
+  });
+});
+
+describe('HdmvVm position and restore', () => {
+  /** Runs object 0 until it parks on its playlist. */
+  const park = (m: HdmvVm): void => { m.selectObject(0); runAll(m); };
+  const position = (over: Partial<ProgramPosition> = {}): ProgramPosition => ({ playing: { object: 1, pc: 1 }, suspended: null, rand: '1', nvTimer: null, ...over });
+  /** Object 1 plays playlist 1 at pc 1, then playlist 2. */
+  const twoPlaylists = [{ cmds: [] }, { cmds: [asm.nop(), asm.playPl(imm(1)), asm.playPl(imm(2))], resumeIntention: true }];
+
+  it('position is null while a program runs and set once parked on a playlist', () => {
+    const { m } = vm([{ cmds: [asm.playPl(imm(5)), asm.nop()] }]);
+    expect(m.position()).toBeNull();
+    m.selectObject(0);
+    expect(m.position()).toBeNull(); // running
+    runAll(m);
+    expect(m.position()).toEqual({ playing: { object: 0, pc: 0 }, suspended: null, rand: expect.stringMatching(/^\d+$/), nvTimer: null });
+  });
+
+  it("position is null while a button's command list runs", () => {
+    const { m } = vm([{ cmds: [asm.playPl(imm(1))] }]);
+    park(m);
+    const cmds = [asm.nop(), asm.nop()].map((b) => parseMovieObjects(buildMovieObjects([{ cmds: [b] }])).objects[0]!.cmds[0]!);
+    expect(m.setObject(cmds)).toBe(0);
+    expect(m.position()).toBeNull();
+    runAll(m);
+    expect(m.position()?.playing).toEqual({ object: 0, pc: 0 });
+  });
+
+  it('restore continues after the PLAY_PL when the playlist ends', () => {
+    const { m } = vm(twoPlaylists);
+    expect(m.restore(position())).toBe(true);
+    expect(m.running()).toBe(false);
+    expect(m.resume()).toBe(0);
+    expect(m.run()).toMatchObject({ type: HdmvEventType.PLAY_PL, param: 2 });
+  });
+
+  it('a RESUME after restore goes back to the suspended object', () => {
+    const { m } = vm([{ cmds: [asm.playPl(imm(7)), asm.resume()] }, twoPlaylists[1]!]);
+    expect(m.restore(position({ playing: { object: 0, pc: 0 }, suspended: { object: 1, pc: 1 } }))).toBe(true);
+    expect(m.position()?.suspended).toEqual({ object: 1, pc: 1 });
+    expect(m.resume()).toBe(0); // playlist 7 ends: object 0 goes on to its RESUME
+    runAll(m);
+    expect(m.position()).toMatchObject({ playing: { object: 1, pc: 1 }, suspended: null });
+  });
+
+  it('RND after restore continues the original sequence', () => {
+    const objects = [{ cmds: [asm.set('rnd', reg(1), imm(1000)), asm.set('rnd', reg(1), imm(1000)), asm.playPl(imm(1)), asm.set('rnd', reg(2), imm(1000000))] }];
+    const a = vm(objects);
+    park(a.m);
+    const saved = a.m.position()!;
+    a.m.resume(); runAll(a.m);
+    const b = vm(objects, { numTitles: 3, firstPlay: true, topMenu: true, seed: 99 });
+    expect(b.m.restore(saved)).toBe(true);
+    b.m.resume(); runAll(b.m);
+    expect(b.regs.gprRead(2)).toBe(a.regs.gprRead(2));
+    expect(a.regs.gprRead(2)).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['an object the disc lacks', position({ playing: { object: 99, pc: 0 } })],
+    ['a pc past the object', position({ playing: { object: 1, pc: 3 } })],
+    ['a negative pc', position({ playing: { object: 1, pc: -1 } })],
+    ['a fractional pc', position({ playing: { object: 1, pc: 1.5 } })],
+    ['a command that is no PLAY_PL', position({ playing: { object: 1, pc: 0 } })],
+    ['a suspended object the disc lacks', position({ suspended: { object: 99, pc: 0 } })],
+    ['a suspended pc past the object', position({ suspended: { object: 1, pc: 9 } })],
+    ['a random state that is not digits', position({ rand: 'abc' })],
+    ['a negative random state', position({ rand: '-1' })],
+    ['a fractional random state', position({ rand: '1.5' })],
+    ['a random state of 21 digits', position({ rand: '1'.repeat(21) })],
+    ['a random state of 2^64', position({ rand: '18446744073709551616' })],
+    ['a timer of 301 s', position({ nvTimer: { object: 0, remainingS: 301 } })],
+    ['a negative timer', position({ nvTimer: { object: 0, remainingS: -1 } })],
+    ['a fractional timer', position({ nvTimer: { object: 0, remainingS: 1.5 } })],
+    ["a timer for an object the disc lacks", position({ nvTimer: { object: 99, remainingS: 5 } })],
+    ['no playing object', { ...position(), playing: null } as unknown as ProgramPosition],
+    ['a numeric random state', { ...position(), rand: 5 } as unknown as ProgramPosition],
+    ['a number', 5 as unknown as ProgramPosition],
+    ['null', null as unknown as ProgramPosition],
+  ])('refuses %s, changing nothing', (_name, bad) => {
+    const { m } = vm(twoPlaylists);
+    const movieObjects = parseMovieObjects(buildMovieObjects(twoPlaylists));
+    expect(m.restore(position())).toBe(true);
+    const before = m.position();
+    expect(positionFits(movieObjects, bad)).toBe(false);
+    expect(m.restore(bad)).toBe(false);
+    expect(m.position()).toEqual(before);
+  });
+
+  it('takes the largest random state and timer', () => {
+    const { m } = vm(twoPlaylists);
+    const p = position({ rand: '18446744073709551615', nvTimer: { object: 0, remainingS: 300 }, suspended: { object: 1, pc: 2 } });
+    expect(m.restore(p)).toBe(true);
+    expect(m.position()).toEqual(p);
+  });
+
+  it('the navigation timer comes back with its seconds left', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000_000);
+      const objects = [{ cmds: [asm.setNvTimer(imm(0), imm(100)), asm.playPl(imm(1))] }];
+      const { m } = vm(objects);
+      park(m);
+      vi.advanceTimersByTime(40_000);
+      const saved = m.position()!;
+      expect(saved.nvTimer).toEqual({ object: 0, remainingS: 60 });
+      const b = vm(objects);
+      expect(b.m.restore(saved)).toBe(true);
+      vi.advanceTimersByTime(10_000);
+      expect(b.m.position()?.nvTimer).toEqual({ object: 0, remainingS: 50 });
+      vi.advanceTimersByTime(100_000);
+      expect(b.m.position()?.nvTimer).toEqual({ object: 0, remainingS: 0 }); // run out, still set
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

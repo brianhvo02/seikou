@@ -414,6 +414,22 @@ export interface StartPoint {
 }
 
 /**
+ * Where an HDMV program was parked while its playlist played: what a saved place needs, beside the registers, to put the
+ * program back exactly (`PlaceState.program`, handed back in `StartPoint.hdmv`). Objects are indexes into the disc's
+ * movie objects, a pc a command's index in its object.
+ */
+export interface ProgramPosition {
+  /** The object and command (a PLAY_PL, PLAY_PL_PI or PLAY_PL_PM) that started the playlist; its end continues after it. */
+  readonly playing: { readonly object: number; readonly pc: number };
+  /** The object and command a RESUME goes back to (a menu call's or CALL_OBJECT's caller), or null. */
+  readonly suspended: { readonly object: number; readonly pc: number } | null;
+  /** The state of the program's random numbers (RND), a 64-bit number in decimal. */
+  readonly rand: string;
+  /** The navigation timer: its movie object and the seconds left (0 to 300) when the place was read, or null when unset. */
+  readonly nvTimer: { readonly object: number; readonly remainingS: number } | null;
+}
+
+/**
  * The registers a saved place needs: the program's (HDMV or BD-J), or the private PG registers with no program. Sent in
  * `placeState`; its `psrs` and `gprs` are what `StartPoint.hdmv` hands back to resume a title.
  */
