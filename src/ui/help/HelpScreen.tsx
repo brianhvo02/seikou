@@ -3,8 +3,7 @@ import pages from 'virtual:help-pages';
 import type { NasHistory } from '../nas/nas-history';
 import type { ThemeController } from '../theme';
 import { ThemeSwitch } from '../ThemeSwitch';
-import { formatBuild } from '@seikou/nas/build-info';
-import { SITE_BUILD } from '../build';
+import { SITE_VERSION } from '../build';
 import { HELP_PAGES, helpPath } from './help-pages';
 import { AppLink, isPlainClick } from './HelpLink';
 
@@ -105,7 +104,7 @@ export function HelpScreen({ history, theme, slug, hash }: HelpScreenProps): Rea
             <section className="help-about" data-testid="help-about" aria-labelledby="help-about-head">
               <h2 id="help-about-head">About</h2>
               <p>
-                Seikou {formatBuild(SITE_BUILD)}.{' '}
+                Seikou {SITE_VERSION}.{' '}
                 <AppLink history={history} to={helpPath('changelog')}>
                   What&rsquo;s changed
                 </AppLink>
