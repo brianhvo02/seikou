@@ -163,12 +163,14 @@ export const SERVER_OWN_SOURCES: readonly string[] = ['server/src', 'packages', 
  * The package roots of the modules an esbuild metafile lists as inputs. esbuild reports them relative to its working
  * directory, so `baseDir` must be that directory (the build passes the same one as `absWorkingDir`). An input that
  * is in a `node_modules` package is collected; one that is a TypeScript or JavaScript file under `ownDirs` (absolute, or relative to `baseDir`) is our own
- * source; anything else is an error, never skipped.
+ * source, as is esbuild's `<define:NAME>` input for a define; anything else is an error, never skipped.
  */
 export function rootsFromMetafile(inputs: Record<string, unknown>, baseDir: string, ownDirs: readonly string[] = []): Set<string> {
   const roots = new Set<string>();
   const own = ownDirs.map((d) => resolve(baseDir, d) + '/');
   for (const key of Object.keys(inputs)) {
+    // a `define` whose value is an object (the build's version) is an input of its own, made by the build
+    if (/^<define:[\w$]+>$/.test(key)) continue;
     const path = resolve(baseDir, key);
     const root = packageRootOf(path);
     if (root) roots.add(root);

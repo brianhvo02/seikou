@@ -101,10 +101,15 @@ if [ -n "$(git status --porcelain)" ]; then TAG="$TAG-dirty"; fi
 
 echo "==> Bundling the server"
 npm run server:build
+# the build it ships, as the server will log it and tell paired devices (a dev build: the owner's own, from this tree)
+BUILD_JSON="$(node -e "import('./scripts/build-info.ts').then(m => console.log(JSON.stringify(m.readBuildInfo())))")"
+SEIKOU_VERSION="$(node -e 'console.log(JSON.parse(process.argv[1]).version)' "$BUILD_JSON")"
+echo "==> Build: $BUILD_JSON"
 
 echo "==> Building bluray-server:$TAG for linux/amd64"
 docker buildx build --platform linux/amd64 --load \
   -t "bluray-server:$TAG" -t bluray-server:latest \
+  --build-arg "SEIKOU_VERSION=$SEIKOU_VERSION" --build-arg "SEIKOU_COMMIT=$TAG" \
   -f server/Dockerfile server
 
 echo "==> Shipping the image to $HOST"

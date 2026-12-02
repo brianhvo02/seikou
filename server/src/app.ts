@@ -1,3 +1,5 @@
+import type { BuildInfo } from '@seikou/nas/build-info';
+import { SERVER_BUILD } from './build';
 import type { Auth } from './auth';
 import type { BdjStore } from './bdj-store';
 import type { PlaybackStore } from './playback-store';
@@ -63,6 +65,8 @@ export interface AppOptions {
   nasId?: string | null;
   /** Issues a paired device's signalling ticket, given out by `me` and `pair/redeem`; absent (no ticket, `null`) without a rendezvous. */
   issueTicket?: (deviceId: string) => Promise<string | null>;
+  /** This server's build, which `GET me` tells paired devices; `SERVER_BUILD` by default. */
+  build?: BuildInfo;
   /** How long an owner's lookup may take. Default 10 s. */
   lookupTimeoutMs?: number;
   /** The quality levels; without them (`LEVELS_BACKEND=off` or a failed GPU self-test) only the original is served. */
@@ -110,7 +114,7 @@ export function appHandlers(opts: AppOptions): Handler[] {
       titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs,
     }),
     libraryRoute(opts.library),
-    ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions)] : []),
+    ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions, opts.build ?? SERVER_BUILD)] : []),
     encodeRoutes(opts.auth, opts.encodes, opts.titles, opts.encodesWaitMs, opts.encodeUploads),
     discRoutes(opts.library, opts.levels && { service: opts.levels, auth }, opts.isoTrees, opts.activity),
   ];

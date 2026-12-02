@@ -1,3 +1,4 @@
+import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
 import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
@@ -123,6 +124,8 @@ export interface NasMe {
   readonly nasId?: string | null;
   /** This device's signalling ticket, null when the NAS gives none (no rendezvous); older servers leave it out. */
   readonly signalTicket?: string | null;
+  /** The NAS's build; older servers leave it out, and one that isn't a build is dropped. */
+  readonly server?: BuildInfo;
 }
 
 /** `GET admin/metadata/status`: the title matcher's progress and counts. */
@@ -622,7 +625,9 @@ export class NasClient {
     const asking = await this.pairing();
     // this answer carries the ticket, so the session it may start doesn't ask again
     if (asking) this.ticketsAsked.add(pairingKey(asking));
-    const me = (await this.json('me')) as NasMe;
+    const answer = (await this.json('me')) as NasMe;
+    const { server, ...rest } = answer;
+    const me: NasMe = isBuildInfo(server) ? answer : rest;
     const pairing = this.current;
     if (!pairing || generation !== this.generation) return me;
     const personName = typeof me.personName === 'string' ? me.personName : pairing.personName;
