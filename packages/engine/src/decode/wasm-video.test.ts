@@ -227,6 +227,26 @@ describe('video.wasm', () => {
     packed.forEach(([pts], i) => expect(Math.abs(pts - whole[i]![0]), `#${i}`).toBeLessThanOrEqual(1));
   });
 
+  it('a still ended by a sequence end code comes out without a flush (a DVD menu with one picture)', async () => {
+    const es = read('fixtures/mpeg2-1080p.m2v');
+    // the first picture alone: from the start to the second picture start code, then sequence_end_code
+    const starts: number[] = [];
+    for (let i = 0; i + 3 < es.length && starts.length < 2; i++) if (es[i] === 0 && es[i + 1] === 0 && es[i + 2] === 1 && es[i + 3] === 0) starts.push(i);
+    const still = new Uint8Array([...es.subarray(0, starts[1]!), 0, 0, 1, 0xb7]);
+    const decoder = new WasmPictureDecoder(await wasm(), WasmVideoCodec.MPEG2);
+    decoder.push(still, 100_000);
+    const out = decoder.drain();
+    expect(out).toHaveLength(1);
+    expect(out[0]!.ptsUs).toBe(100_000);
+    expect(out[0]!.endsSequence).toBe(true);
+    // the stream goes on after it: a new sequence decodes as before
+    decoder.push(es.subarray(0, starts[1]!), 200_000);
+    const next = decoder.flush();
+    expect(next.map((p) => p.ptsUs)).toEqual([200_000]);
+    expect(next[0]!.endsSequence).toBeUndefined();
+    decoder.close();
+  });
+
   it('reset drops queued pictures and the next output starts at an I picture', async () => {
     const name = 'mpeg2-1080p';
     const expected = expectedOf(name);

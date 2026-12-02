@@ -1450,7 +1450,12 @@ export class Player {
       d.video.flush().catch(() => undefined);
     }
     d.item = item;
-    if (!d.video.push(input)) this.deinterlaceFailed(s);
+    if (!d.video.push(input)) {
+      this.deinterlaceFailed(s);
+      return;
+    }
+    // a still ended by a sequence end (a DVD menu's one picture under its sound): no frame follows to finish its fields
+    if (input.endsSequence) d.video.flush().catch(() => undefined);
   }
 
   /** A decoded interlaced frame of a session that makes its fields whole on the CPU: its pictures go to the presenter. */
