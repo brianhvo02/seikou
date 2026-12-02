@@ -3,8 +3,10 @@
  * Cuts a release (docs/superpowers/specs/2026-12-02-versioning-and-beta-design.md):
  *
  *   npm run release -- <x.y.z> [--dry-run] [--yes]   cut it: notes, versions, commit, push, wait for CI, tag
- *   npm run release -- <x.y.z> --finish [--yes]      finish one whose release commit is pushed but not tagged (CI
- *                                                    failed or was interrupted): re-run CI's failed jobs, wait, tag
+ *   npm run release -- <x.y.z> --finish [--yes]      finish one that stopped after its release commit was pushed: CI
+ *                                                    failed (flaky: re-runs the failed jobs; real: after the fix is
+ *                                                    pushed), was cancelled by a later push, or a patch's way back to
+ *                                                    main failed. Tags the branch's tip once its CI passes.
  *
  * From `main`, or from `release/<x.y>` for a patch to the newest release (which is then brought back to `main`).
  * The tag is pushed only once the release commit's own CI run has passed; release.yml deploys stable from it.
@@ -14,7 +16,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { backMergeChangelog, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes, versionFiles } from './release-lib';
+import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes, versionFiles } from './release-lib';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CHANGELOG = join(ROOT, 'CHANGELOG.md');
@@ -119,6 +121,10 @@ function backToMain(branch: string, releaseChangelog: string): void {
   const section = `${heading}\n\n${sectionOf(releaseChangelog, version)}\n`;
   act('git', ['checkout', 'main']);
   act('git', ['pull', '--ff-only', 'origin', 'main']);
+  if (!dryRun && heading && readFileSync(CHANGELOG, 'utf8').split('\n').includes(heading)) {
+    console.log(`main already has ${version}'s section.`);
+    return;
+  }
   if (!dryRun) {
     write(CHANGELOG, backMergeChangelog(readFileSync(CHANGELOG, 'utf8'), section));
     setVersions(version);
@@ -161,7 +167,7 @@ async function cut(): Promise<void> {
   const run = await ciRunOf(read('git', ['rev-parse', 'HEAD']));
   if (!watch(run)) {
     throw new ReleaseError(
-      `CI failed on the release commit (run ${run.databaseId}). Fix it, or if it was a flaky test, run\n  npm run release -- ${version} --finish\nwhich re-runs the failed jobs and tags once they pass.`,
+      `CI failed on the release commit (run ${run.databaseId}). If it was a flaky test, run\n  npm run release -- ${version} --finish\nwhich re-runs the failed jobs and tags once they pass. If it needs a fix, push the fix to ${branch} and run the same.`,
     );
   }
   tag(released);
@@ -171,21 +177,29 @@ async function cut(): Promise<void> {
 
 async function finishRelease(): Promise<void> {
   const branch = checkBranch();
-  if (read('git', ['log', '-1', '--format=%s']) !== `release: ${version}`) throw new ReleaseError(`HEAD is not the commit "release: ${version}"`);
+  if (read('git', ['status', '--porcelain'])) throw new ReleaseError('the working tree has uncommitted changes');
   act('git', ['fetch', 'origin', '--tags']);
-  if (read('git', ['tag', '--list', `v${version}`])) throw new ReleaseError(`v${version} is already tagged`);
+  const changelog = readFileSync(CHANGELOG, 'utf8');
+  if (read('git', ['tag', '--list', `v${version}`])) {
+    // tagged already: only a patch's way back to main can be left to do
+    if (branch === 'main') throw new ReleaseError(`v${version} is already released`);
+    backToMain(branch, changelog);
+    return;
+  }
   const sha = read('git', ['rev-parse', 'HEAD']);
-  if (sha !== read('git', ['rev-parse', `origin/${branch}`])) throw new ReleaseError(`the release commit is not on origin/${branch}`);
+  if (sha !== read('git', ['rev-parse', `origin/${branch}`])) throw new ReleaseError(`HEAD is not origin/${branch}: pull (or push the fix) first`);
+  checkFinishable(changelog, (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }).version, version);
+  const last = newest();
+  if (last !== null && compareVersions(version, last) <= 0) throw new ReleaseError(`${version} is not newer than ${last}`);
   let run = await ciRunOf(sha);
   if (run.status === 'completed' && run.conclusion !== 'success') {
-    if (!(await confirm(`CI run ${run.databaseId} ${run.conclusion}. Re-run its failed jobs?`))) throw new ReleaseError('not finished');
+    if (!(await confirm(`CI run ${run.databaseId} on ${sha.slice(0, 7)} ${run.conclusion}. Re-run its failed jobs?`))) throw new ReleaseError('not finished');
     act('gh', ['run', 'rerun', String(run.databaseId), '--failed']);
     if (dryRun) return;
     await new Promise((r) => setTimeout(r, 10_000));
     run = { ...run, status: 'in_progress' };
   }
-  if (!dryRun && !watch(run)) throw new ReleaseError(`CI failed again on the release commit (run ${run.databaseId}); fix it before releasing`);
-  const changelog = readFileSync(CHANGELOG, 'utf8');
+  if (!dryRun && !watch(run)) throw new ReleaseError(`CI failed on ${sha.slice(0, 7)} (run ${run.databaseId}); push a fix to ${branch} and run --finish again`);
   tag(changelog);
   backToMain(branch, changelog);
   console.log(`\nReleased ${version}: release.yml deploys stable from v${version}.`);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { backMergeChangelog, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes } from '../scripts/release-lib';
+import { backMergeChangelog, checkFinishable, compareVersions, cutChangelog, newestVersion, ReleaseError, sectionOf, setVersion, unreleasedNotes } from '../scripts/release-lib';
 
 const HEAD = '# Changelog\n\nIntro.\n\n';
 const OLD = '## 1.0.0 — 2026-12-02\n\n### Added\n\n- Everything.\n';
@@ -68,5 +68,22 @@ describe('newestVersion', () => {
   it('picks the highest v<x.y.z> tag, numerically, ignoring others', () => {
     expect(newestVersion(['v1.0.0', 'v1.10.0', 'v1.9.0', 'foo', 'v2'])).toBe('1.10.0');
     expect(newestVersion([])).toBeNull();
+  });
+});
+
+describe('checkFinishable', () => {
+  const released = '# Changelog\n\n## Unreleased\n\n## 1.0.0 — 2026-12-02\n\n### Added\n\n- Thing.\n';
+
+  it('accepts a tree whose changelog has the section and whose package.json has the version, even after later commits', () => {
+    expect(() => checkFinishable(released, '1.0.0', '1.0.0')).not.toThrow();
+  });
+
+  it('refuses when the changelog has no section for the version (the release was never cut)', () => {
+    expect(() => checkFinishable(released, '1.0.0', '1.1.0')).toThrow(ReleaseError);
+    expect(() => checkFinishable(released, '1.0.0', '1.1.0')).toThrow('1.1.0 is not in the changelog');
+  });
+
+  it('refuses when package.json carries another version', () => {
+    expect(() => checkFinishable(released, '0.1.0', '1.0.0')).toThrow("package.json's version is 0.1.0, not 1.0.0");
   });
 });

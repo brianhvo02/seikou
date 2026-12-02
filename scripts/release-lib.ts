@@ -151,3 +151,13 @@ export function versionFiles(root: string): string[] {
       .sort(),
   ];
 }
+
+/**
+ * Whether a tree can finish releasing `version` (`npm run release -- <version> --finish`): its changelog already has the
+ * version's section and its `package.json` the version. True of the release commit and of any commit after it on the
+ * same line (a fix for a failed CI run, other pushes that cancelled it), so any of them can be tagged once its CI passes.
+ */
+export function checkFinishable(changelog: string, packageVersion: string, version: string): void {
+  sectionOf(changelog, version);
+  if (packageVersion !== version) throw new ReleaseError(`package.json's version is ${packageVersion}, not ${version}`);
+}
