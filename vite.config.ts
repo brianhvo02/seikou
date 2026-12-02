@@ -7,6 +7,7 @@ import { defineConfig } from 'vitest/config';
 import { developerSite } from './vite/devsite/plugin.ts';
 import { collectBundledPackages, thirdPartyLicenses } from './vite/licenses-plugin.ts';
 import { helpPages } from './vite/markdown.ts';
+import { readBuildInfo } from './scripts/build-info.ts';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 
@@ -39,6 +40,8 @@ const isolateEveryResponse: Plugin = {
 };
 
 export default defineConfig({
+  // the build's version, channel and commit (src/ui/build.ts); SEIKOU_CHANNEL names the channel in CI
+  define: { __SEIKOU_BUILD__: JSON.stringify(readBuildInfo({ cwd: root })) },
   plugins: [
     isolateEveryResponse,
     helpPages(root),

@@ -20,8 +20,8 @@ const isAbsolute = (href: string): boolean => /^[a-z][a-z0-9+.-]*:/i.test(href) 
 const anchorsOf = (file: string): Set<string> => new Set(headingIds(read(file)));
 
 describe('help pages', () => {
-  it('lists the six pages, each titled by its own heading', () => {
-    expect(HELP_PAGES.map((p) => p.slug)).toEqual(['getting-started', 'playing-discs', 'nas', 'troubleshooting', 'self-hosting', 'credits']);
+  it('lists the seven pages, each titled by its own heading', () => {
+    expect(HELP_PAGES.map((p) => p.slug)).toEqual(['getting-started', 'playing-discs', 'nas', 'troubleshooting', 'self-hosting', 'credits', 'changelog']);
     for (const page of HELP_PAGES) {
       expect(read(page.file).split('\n')[0]).toBe(`# ${page.title}`);
     }
