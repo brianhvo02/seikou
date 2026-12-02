@@ -13,6 +13,7 @@ import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, guessEpisodes } from './episodes';
 import type { DiscEvidence } from './disc-evidence';
 import { setOf } from './edition-facts';
+import { discVolume, type DiscVolume } from './volume';
 import { bonusDiscIds, builtLabel, sortEditions } from './editions';
 import type { Edition, EditionDisc } from './editions';
 import { groupKey, musicRelease } from './match';
@@ -216,6 +217,8 @@ export interface Series {
 interface Placed {
   readonly e: DiscEvidence;
   readonly disc: number | null;
+  /** The volume and disc the slot is labelled with, when known (see `filedDiscs`). */
+  readonly vol?: DiscVolume | null;
   readonly reread?: string;
   readonly edition?: string;
 }
@@ -642,8 +645,12 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   };
 
   const hidden: DiscRef[] = [];
-  /** Discs with a place in a title, before re-reading, with the owner's `title` choice that put them there. */
-  const filedDiscs: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null }[] = [];
+  /**
+   * Discs with a place in a title, before re-reading, with the owner's `title` choice that put them there, and `vol`, the
+   * volume and disc the disc is labelled with: its choice's volume, else (for a disc the matcher filed) what its names
+   * give; never for a choice without a volume, whose number is the owner's own.
+   */
+  const filedDiscs: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; vol: DiscVolume | null }[] = [];
   /** `seasons`: the matcher's season for a suggestion, by entry id, where it worked one out. */
   const unsortedDiscs: { e: DiscEvidence; reason: UnsortedReason; suggestions: readonly string[]; seasons: Readonly<Record<string, number>> }[] = [];
   for (const e of input.evidence) {
@@ -670,7 +677,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         unsortedDiscs.push({ e, reason: target, suggestions, seasons: matchSeasons(match) });
         continue;
       }
-      filedDiscs.push({ e, target, disc, extras, choice: choice.kind === 'title' ? choice : null });
+      const vol = choice.kind === 'title' && choice.volume !== undefined ? { volume: choice.volume, disc: choice.disc } : null;
+      filedDiscs.push({ e, target, disc, extras, choice: choice.kind === 'title' ? choice : null, vol });
       continue;
     } else if (!match) {
       continue; // not matched yet
@@ -689,8 +697,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         continue;
       }
     }
-    filedDiscs.push({ e, target, disc, extras, choice: null });
+    filedDiscs.push({ e, target, disc, extras, choice: null, vol: extras ? null : discVolume(e.path) });
   }
+  numberByVolume(filedDiscs);
 
   // editions: each season's discs sorted into the releases they come from, before re-reading, which then reads each
   // edition's discs on their own; a disc keeps its edition wherever a re-reading shows it
@@ -888,7 +897,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const r = moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
     const edition = editionOfDisc.get(f.e.discId);
-    const placed: Placed = { e: f.e, disc: f.disc, ...(edition !== undefined ? { edition } : {}) };
+    const placed: Placed = { e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}) };
     if (r && shown !== null && typeof shown !== 'string') put(shown, { ...placed, reread: r.reasonText }, false);
     else put(f.target, placed, f.extras);
   }
@@ -925,8 +934,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       .map((ps) => {
         const copies = ps.map((p) => discRef(p.e)).sort(copyOrder);
         const number = ps[0]!.disc;
+        const vol = ps.find((p) => p.vol)?.vol ?? null;
+        const label = vol ? volumeLabel(vol) : number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder));
         return {
-          number, label: number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder)), copies,
+          number, label, copies,
           rereadReason: ps.find((p) => p.reread !== undefined)?.reread ?? null, episodes: null,
         };
       })
@@ -1377,4 +1388,33 @@ export function artIdOf(art: { readonly small: string; readonly large: string })
 /** A banner has one size. */
 function bannerArt(url: string | null): { small: string; large: string } | null {
   return url === null ? null : { small: url, large: url };
+}
+
+/** A slot's label from its volume: `Vol.2 · Disc 1`, or `Vol.3` for a volume of one disc. */
+function volumeLabel(vol: DiscVolume): string {
+  return vol.disc !== null ? `Vol.${vol.volume} · Disc ${vol.disc}` : `Vol.${vol.volume}`;
+}
+
+/**
+ * In each season where an owner's choice names a volume, the discs with a known volume take running numbers by their
+ * (volume, disc) pairs in order from 1, equal pairs sharing one (copies, or two editions' discs that editions tells
+ * apart); discs without one keep theirs. A season with no volume choice is left as it is.
+ */
+function numberByVolume(filed: { target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; vol: DiscVolume | null }[]): void {
+  const seasons = new Map<string, typeof filed>();
+  for (const f of filed) {
+    if (f.extras) continue;
+    const key = `${f.target.title.id}\u0000${f.target.season?.id ?? ''}`;
+    seasons.set(key, [...(seasons.get(key) ?? []), f]);
+  }
+  for (const discs of seasons.values()) {
+    if (!discs.some((f) => f.choice?.volume !== undefined)) continue;
+    const pair = (v: DiscVolume): string => `${v.volume}:${v.disc ?? 1}`;
+    const order = [...new Set(discs.flatMap((f) => (f.vol ? [pair(f.vol)] : [])))].sort((a, b) => {
+      const [av, ad] = a.split(':').map(Number) as [number, number];
+      const [bv, bd] = b.split(':').map(Number) as [number, number];
+      return av - bv || ad - bd;
+    });
+    for (const f of discs) if (f.vol) f.disc = order.indexOf(pair(f.vol)) + 1;
+  }
 }

@@ -162,6 +162,44 @@ describe('buildCatalogue', () => {
     expect(cat.detail('anilist:300')!.related.find((t) => t.id === 'anilist:500')?.dynamicRange ?? null).toBeNull();
   });
 
+  describe('volume labels', () => {
+    const slotsOf = (cat: ReturnType<typeof build>) => cat.detail('anilist:300')!.seasons[0]!.discs.map((d) => [d.number, d.label]);
+
+    it('labels discs the matcher filed by the volume and disc their names give, numbers unchanged', () => {
+      const v = 'media5/Ember Blade';
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [ev(`${v}/Volume 1/Disc 1`), ev(`${v}/Volume 1/Disc 2`), ev(`${v}/Ember Blade Vol.2`)],
+        matches: [filed(`${v}/Volume 1/Disc 1`, 'anilist:300', 1, 1), filed(`${v}/Volume 1/Disc 2`, 'anilist:300', 1, 2), filed(`${v}/Ember Blade Vol.2`, 'anilist:300', 1, 3)],
+      });
+      expect(slotsOf(cat)).toEqual([[1, 'Vol.1 · Disc 1'], [2, 'Vol.1 · Disc 2'], [3, 'Vol.2']]);
+    });
+
+    it("numbers the owner's volume choices by volume and disc, and labels them as typed", () => {
+      const v = 'media5/Ember Blade';
+      const paths = [`${v}/A`, `${v}/B`, `${v}/C`, `${v}/D`];
+      const choice = (volume: number, disc: number | null): OwnerChoice => ({ kind: 'title', titleId: 'anilist:300', season: 1, disc, volume });
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: paths.map((p) => ev(p)),
+        matches: [],
+        owner: owner({ [id(paths[0]!)]: choice(2, 1), [id(paths[1]!)]: choice(1, 2), [id(paths[2]!)]: choice(1, 1), [id(paths[3]!)]: choice(3, null) }),
+      });
+      expect(slotsOf(cat)).toEqual([[1, 'Vol.1 · Disc 1'], [2, 'Vol.1 · Disc 2'], [3, 'Vol.2 · Disc 1'], [4, 'Vol.3']]);
+    });
+
+    it("keeps an owner's plain disc number and its label, whatever the names say", () => {
+      const p = 'media5/Ember Blade/Ember Blade Vol.2 Disc 1';
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [ev(p)],
+        matches: [],
+        owner: owner({ [id(p)]: { kind: 'title', titleId: 'anilist:300', season: 1, disc: 5 } }),
+      });
+      expect(slotsOf(cat)).toEqual([[5, 'Disc 5']]);
+    });
+  });
+
   it('marks a DVD copy with its format, and leaves a Blu-ray copy without one', () => {
     const cat = build({
       entries: [S3, FILM, S1, S2],
@@ -1411,7 +1449,8 @@ describe('editions', () => {
       ['JP', { audio: ['jpn'], subtitles: ['jpn'] }, 'Japan · 6 discs'],
       ['US', { audio: ['eng', 'jpn'], subtitles: ['eng'] }, 'US · 2 discs'],
     ]);
-    expect(ranges(season)).toEqual([1, 2, 3, 4, 5, 6].map((n) => [`Disc ${n}`, 2 * n - 1, 2 * n]));
+    // the Japanese set's discs are named by volume, so their rows read like the box
+    expect(ranges(season)).toEqual([1, 2, 3, 4, 5, 6].map((n) => [`Vol.${n}`, 2 * n - 1, 2 * n]));
     expect(season.discs.flatMap((d) => d.copies.map((c) => c.discId))).toEqual(jp.map((d) => d.discId));
     expect(season.episodes!.map((e) => [e.number, e.discId])).toEqual(jp.flatMap((d) => [1, 2].map(() => d.discId)).map((discId, i) => [i + 1, discId]));
     const cat = kite();

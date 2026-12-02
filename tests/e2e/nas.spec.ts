@@ -1082,7 +1082,8 @@ async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await expect(page.getByTestId('episode-row')).toHaveCount(1);
   await expect(page.getByTestId('episode-row')).toContainText('Episode 1');
   await page.locator('[data-testid="season-tab"][data-tab="discs"]').click();
-  await expect(page.getByTestId('disc-card')).toHaveText([/^Disc 1 · Episode 1/, /^Disc 2/]);
+  // the discs are named by volume, so their rows read like the box
+  await expect(page.getByTestId('disc-card')).toHaveText([/^Vol.1 · Episode 1/, /^Vol.2/]);
   await expect(page.getByTestId('disc-copy').first()).toContainText('Anime/Starfall Wanderer (星降りの旅人)/Starfall Wanderer Vol.1');
 }
 

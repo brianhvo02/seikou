@@ -1,3 +1,4 @@
+import { discVolume } from '@seikou/titles/volume';
 import type { AnilistSeasons, OwnerChoice, TitleSummary, UnsortedReason, UnsortedSuggestion } from '@seikou/nas/nas-api';
 import { NasHttpError, type SkippedDisc } from './nas-client';
 
@@ -60,8 +61,16 @@ export function parseNumber(text: string): number | null | undefined {
  * Filing a disc under `title`: the season counts for a series only. `seriesId`, the raw series of a season picked from
  * the chain's options, is the title the choice names in place of the picked entry.
  */
-export function titleChoice(title: TitleSummary, season: number | null, disc: number | null, seriesId?: string): OwnerChoice {
-  return { kind: 'title', titleId: seriesId ?? title.id, season: title.kind === 'series' ? season : null, disc };
+export function titleChoice(title: TitleSummary, season: number | null, disc: number | null, seriesId?: string, volume?: number | null): OwnerChoice {
+  const base = { kind: 'title', titleId: seriesId ?? title.id, season: title.kind === 'series' ? season : null, disc } as const;
+  // with a volume, `disc` is the disc within it; the NAS numbers the season's discs by volume and disc
+  return volume !== undefined && volume !== null ? { ...base, volume } : base;
+}
+
+/** The Volume and Disc fields' first values: what the disc's own names give, when they name a volume; else blank. */
+export function volumeFields(path: string): { readonly volume: string; readonly disc: string } {
+  const v = discVolume(path);
+  return v ? { volume: String(v.volume), disc: v.disc !== null ? String(v.disc) : '' } : { volume: '', disc: '' };
 }
 
 /** Filing a bonus disc with `title`'s extras: a series' season's when one is given, else the title's own; `seriesId` as for `titleChoice`. */

@@ -16,6 +16,7 @@ import { groupKey } from '@seikou/titles/match';
 import { MergeCycleError, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
+import { discVolume } from '@seikou/titles/volume';
 import type { TitleLibrary } from './titles';
 
 /** What `adminRoutes` needs; each optional piece left out makes its routes answer 404. */
@@ -463,10 +464,12 @@ function parseChoice(v: unknown): OwnerChoice | null {
   if (!isObject(v)) return null;
   switch (v.kind) {
     case 'title':
-      if (!hasKeys(v, ['kind', 'titleId', 'season', 'disc'], ['edition']) || typeof v.titleId !== 'string' || !TITLE_ID.test(v.titleId) || !isCount(v.season) || !isCount(v.disc)) return null;
-      if (v.edition === undefined) return { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc };
+      if (!hasKeys(v, ['kind', 'titleId', 'season', 'disc'], ['edition', 'volume']) || typeof v.titleId !== 'string' || !TITLE_ID.test(v.titleId) || !isCount(v.season) || !isCount(v.disc)) return null;
+      if (v.volume !== undefined && (v.volume === null || !isCount(v.volume))) return null;
+      const volume = v.volume === undefined ? {} : { volume: v.volume as number };
+      if (v.edition === undefined) return { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc, ...volume };
       const edition = parseEditionTag(v.edition);
-      return edition === null ? null : { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc, edition };
+      return edition === null ? null : { kind: 'title', titleId: v.titleId, season: v.season, disc: v.disc, ...volume, edition };
     case 'extras':
       return hasKeys(v, ['kind', 'titleId', 'season']) && typeof v.titleId === 'string' && TITLE_ID.test(v.titleId) && isCount(v.season)
         ? { kind: 'extras', titleId: v.titleId, season: v.season }
@@ -542,7 +545,7 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
   const applyToGroup = isObject(body) ? (body.applyToGroup ?? false) : false;
   if (choice === null || typeof applyToGroup !== 'boolean') throw new HttpError(400, 'bad choice');
   // the other discs are numbered from this one's number, so it needs one
-  if (applyToGroup && choice.kind === 'title' && choice.disc === null) throw new HttpError(400, 'disc-required');
+  if (applyToGroup && choice.kind === 'title' && choice.disc === null && choice.volume === undefined) throw new HttpError(400, 'disc-required');
   const evidence = library.evidence();
   const disc = evidence.find((e) => e.discId === discId);
   if (!disc) return json(404, { error: 'unknown disc' });
@@ -573,7 +576,15 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
         continue;
       }
       let c: OwnerChoice = choice;
-      if (choice.kind === 'title' && choice.disc !== null) {
+      if (choice.kind === 'title' && choice.volume !== undefined) {
+        // a volume set: each disc takes the volume and disc its own names give
+        const theirs = discVolume(e.path);
+        if (theirs === null) {
+          skipped.push({ discId: e.discId, reason: 'no-number' });
+          continue;
+        }
+        c = { ...choice, volume: theirs.volume, disc: theirs.disc };
+      } else if (choice.kind === 'title' && choice.disc !== null) {
         const theirs = parsedNumber(e);
         const n = theirs !== null ? (own !== null ? theirs - own + choice.disc : theirs) : anyNumber ? null : choice.disc + i - at;
         if (own === null && theirs !== null && theirs === choice.disc) {

@@ -145,8 +145,9 @@ describe('the NAS catalogue routes', () => {
     const season = r.body.seasons[0];
     expect(season.title).toEqual({ source: 'anilist', anilistId: 990001 });
     expect(season.discs.map((d: { label: string; available: boolean; checked: boolean }) => [d.label, d.available, d.checked])).toEqual([
-      ['Disc 1', true, false],
-      ['Disc 2', true, false],
+      // the stand-in's discs are named by volume, so the NAS labels them like the box
+      ['Vol.1', true, false],
+      ['Vol.2', true, false],
     ]);
     expect(season.discs[0].key).toMatch(/^[df]\./);
     expect(season.discs[0].playlists).toEqual([{ id: '00001', episodes: [{ number: 1, name: null, encoded: true }] }]);
@@ -206,7 +207,7 @@ describe('the NAS catalogue routes', () => {
     failManifest = vmDiscId;
     await pair();
     const disc = (await show('anilist:990001')).body.seasons[0].discs[1];
-    expect(disc).toEqual({ key: null, discId: vmDiscId, label: 'Disc 2', available: false, playlists: [{ id: '00001', episodes: [{ number: 2, name: null, encoded: false }] }], checked: false, checkedPlaylists: [] });
+    expect(disc).toEqual({ key: null, discId: vmDiscId, label: 'Vol.2', available: false, playlists: [{ id: '00001', episodes: [{ number: 2, name: null, encoded: false }] }], checked: false, checkedPlaylists: [] });
   });
 
   describe('checked', () => {

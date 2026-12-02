@@ -141,11 +141,11 @@ test('pair with the NAS, find a show in the Library by show, and file a disc und
   await lantern.click();
   await expect(page.getByRole('heading', { name: 'Lantern Road', level: 1 })).toBeVisible();
   await page.locator('.season-list a').first().click();
-  const second = discBlock(page, 'Disc 2');
+  const second = discBlock(page, 'Vol.2');
   await expect(second).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('button', { name: /^Queue/ })).toBeDisabled();
 
-  // Disc 2 (the copy of disc-vm): its episode is checked under Paper Boats, a TMDB series, in place of Lantern Road
+  // Vol.2 (the copy of disc-vm): its episode is checked under Paper Boats, a TMDB series, in place of Lantern Road
   await second.getByRole('link', { name: 'Check episodes' }).click();
   await openEpisodes(page, '00001');
   // prefilled from the NAS's match: Lantern Road, episode 2
@@ -178,7 +178,7 @@ test('pair with the NAS, find a show in the Library by show, and file a disc und
   await page.getByRole('link', { name: 'Back to the season' }).first().click();
   await expect(page.locator('main.season-page')).toBeVisible();
   await expect(page.locator('section.season-disc')).toHaveCount(1, { timeout: 30_000 });
-  await expect(page.locator('section.season-disc').first()).toContainText('Disc 1');
+  await expect(page.locator('section.season-disc').first()).toContainText('Vol.1');
   expect(problems).toEqual([]);
 });
 
@@ -191,13 +191,13 @@ test('check the disc of Starfall Wanderer as two episodes, queue the season to t
   await page.getByRole('link', { name: 'Library', exact: true }).first().click();
   await page.getByRole('list', { name: 'Shows' }).getByRole('link', { name: /Starfall Wanderer/ }).click();
   await page.locator('.season-list a').first().click();
-  const first = discBlock(page, 'Disc 1');
+  const first = discBlock(page, 'Vol.1');
   await expect(first).toBeVisible({ timeout: 30_000 });
   // The NAS lists no episodes for this show, so Check episodes has nothing to prefill
   await expect(first).toContainText('no episode list on the NAS');
   await expect(page.getByRole('button', { name: /^Queue/ })).toBeDisabled();
 
-  // Disc 1 is split after chapter 3 into two episodes, chapter 1 named Opening, and checked as Starfall Wanderer (AniList
+  // Vol.1 is split after chapter 3 into two episodes, chapter 1 named Opening, and checked as Starfall Wanderer (AniList
   // 990010) episodes 1 and 2, the title picked through the NAS's lookup
   await first.getByRole('link', { name: 'Check episodes' }).click();
   await openEpisodes(page, '00000');
@@ -222,8 +222,8 @@ test('check the disc of Starfall Wanderer as two episodes, queue the season to t
   await expect(page.locator('#check-result')).toHaveText('Checked.', { timeout: 30_000 });
   await page.getByRole('link', { name: 'Back to the season' }).first().click();
   await expect(page.locator('main.season-page')).toBeVisible();
-  await expect(discBlock(page, 'Disc 1').locator('.disc-state-checked')).toHaveText('Checked', { timeout: 30_000 });
-  await expect(discBlock(page, 'Disc 1').locator('.season-ep-state')).toHaveText(['To encode', 'To encode']);
+  await expect(discBlock(page, 'Vol.1').locator('.disc-state-checked')).toHaveText('Checked', { timeout: 30_000 });
+  await expect(discBlock(page, 'Vol.1').locator('.season-ep-state')).toHaveText(['To encode', 'To encode']);
 
   test.skip(!(await toolsReady(request, key)), NO_TOOLS);
 
@@ -276,7 +276,7 @@ test('check the disc of Starfall Wanderer as two episodes, queue the season to t
   await expect(lantern).toContainText('All 2 encoded', { timeout: 60_000 });
   await lantern.click();
   await page.locator('.season-list a').first().click();
-  await expect(discBlock(page, 'Disc 1').locator('.season-ep-state')).toHaveText(['Encoded', 'Encoded'], { timeout: 30_000 });
+  await expect(discBlock(page, 'Vol.1').locator('.season-ep-state')).toHaveText(['Encoded', 'Encoded'], { timeout: 30_000 });
   await expect(page.getByRole('button', { name: /^Queue/ })).toBeDisabled();
 
   // Nothing is left here: no MKV waiting for the NAS, and the mirror holds no whole clip

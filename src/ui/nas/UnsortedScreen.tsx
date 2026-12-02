@@ -3,7 +3,7 @@ import type { AnilistSeasons, OwnerChoice, TitleKind, TitleSummary, UnsortedItem
 import type { NasClient, SkippedDisc } from './nas-client';
 import { Poster } from './Poster';
 import { displayName } from './title-model';
-import { anilistEntryNumber, applyNumber, blurayComSearchUrl, discPlace, extrasChoice, lookupFailure, mergeResults, parseNumber, reasonText, seasonOnPick, seasonOptions, skippedText, suggestionLine, titleChoice } from './unsorted-model';
+import { anilistEntryNumber, applyNumber, blurayComSearchUrl, discPlace, extrasChoice, lookupFailure, mergeResults, parseNumber, reasonText, seasonOnPick, seasonOptions, skippedText, suggestionLine, titleChoice, volumeFields } from './unsorted-model';
 import { nameLang } from '../name-lang';
 
 const PAGE = 50;
@@ -150,7 +150,9 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
   const [season, setSeason] = useState('');
   /** Whether Season holds a suggestion's hint rather than the owner's typing. */
   const [hinted, setHinted] = useState(false);
-  const [discNo, setDiscNo] = useState('');
+  const [discNo, setDiscNo] = useState(() => volumeFields(disc.path).disc);
+  /** With a volume, Disc is the disc within it (as printed on the box); the NAS works out the running number. */
+  const [volumeNo, setVolumeNo] = useState(() => volumeFields(disc.path).volume);
   /** Whether the disc goes with the title's or season's extras rather than its discs. */
   const [asExtras, setAsExtras] = useState(false);
   const [query, setQuery] = useState('');
@@ -254,11 +256,16 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
       setError('Season is a number from 1 to 1000.');
       return;
     }
-    if (d === undefined) {
-      setError('Disc / volume is a number from 1 to 1000, or blank.');
+    const v = parseNumber(volumeNo);
+    if (v === undefined) {
+      setError('Volume is a number from 1 to 1000, or blank.');
       return;
     }
-    choose(titleChoice(title, s ?? null, d, seriesId), `Filed under ${displayName(title)}.`);
+    if (d === undefined) {
+      setError('Disc is a number from 1 to 1000, or blank.');
+      return;
+    }
+    choose(titleChoice(title, s ?? null, d, seriesId, v), `Filed under ${displayName(title)}.`);
   };
 
   /** Search runs on submit: own titles, then AniList, then TMDB, one source at a time as the NAS allows. */
@@ -370,7 +377,11 @@ export function DiscCard({ nas, disc, tmdb, onFiled, onCreated, onSkip }: DiscCa
           )}
         </label>
         <label className="owner-field">
-          <span>Disc / volume</span>
+          <span>Volume</span>
+          <input type="text" inputMode="numeric" data-testid="unsorted-volume" value={volumeNo} disabled={asExtras} onChange={(e) => setVolumeNo(e.target.value)} />
+        </label>
+        <label className="owner-field">
+          <span>Disc</span>
           <input type="text" inputMode="numeric" data-testid="unsorted-disc" value={discNo} disabled={asExtras} onChange={(e) => setDiscNo(e.target.value)} />
         </label>
       </div>
@@ -512,9 +523,10 @@ export function UnsortedScreen({ nas, tmdb, onBack, onHidden, onChanged }: Unsor
     void load(items?.length ?? PAGE);
   };
 
-  const applyToGroup = (apply: NonNullable<Notice['apply']>, disc: number): void => {
+  const applyToGroup = (apply: NonNullable<Notice['apply']>, disc: number | null): void => {
     setApplying(true);
-    const choice = apply.choice.kind === 'title' ? { ...apply.choice, disc } : apply.choice;
+    // with a volume each disc takes its own volume and disc from its name, so the choice goes as filed
+    const choice = apply.choice.kind === 'title' && apply.choice.volume === undefined && disc !== null ? { ...apply.choice, disc } : apply.choice;
     nas.admin.setChoice(apply.disc.discId, choice, true).then(
       (left) => {
         setApplying(false);
@@ -550,7 +562,17 @@ export function UnsortedScreen({ nas, tmdb, onBack, onHidden, onChanged }: Unsor
       {notice && (
         <div className="owner-notice" role="status" data-testid="unsorted-notice" ref={noticeRef} tabIndex={-1}>
           <p>{notice.text}</p>
-          {notice.apply && (
+          {notice.apply && notice.apply.choice.kind === 'title' && notice.apply.choice.volume !== undefined && (
+            <div className="owner-buttons">
+              <button type="button" className="owner-primary" data-testid="unsorted-apply" disabled={applying} onClick={() => applyToGroup(notice.apply!, null)}>
+                Apply to the other {plural(notice.apply.others, 'disc')} in this folder, by the volume and disc in their names
+              </button>
+              <button type="button" onClick={() => setNotice(null)}>
+                No thanks
+              </button>
+            </div>
+          )}
+          {notice.apply && !(notice.apply.choice.kind === 'title' && notice.apply.choice.volume !== undefined) && (
             <>
               <label className="owner-field owner-number">
                 <span>Disc / volume of {discPlace(notice.apply.disc.path).name}</span>

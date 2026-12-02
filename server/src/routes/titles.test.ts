@@ -357,6 +357,31 @@ describe('owner title routes', () => {
     expect(hidden.discs.map((d) => d.discId)).toEqual([d3.discId]);
   });
 
+  it('saves a volume choice, and files the rest of a volume set by the volume and disc each name gives', async () => {
+    const vols = ['Vol.1 Disc 1', 'Vol.1 Disc 2', 'Vol.2 Disc 1', 'Extras'].map((n, i) => ev(`media1/Misc/Reed Lantern/Reed Lantern ${n}`, {}, `FV${i}`));
+    await start({ more: vols });
+    const t = await token(true);
+    const title = (await (await send('POST', '/api/admin/titles', t, { kind: 'series', name: 'Reed Lantern', seasons: 1 })).json()) as OwnTitle;
+    const [v1d1, v1d2, v2d1, extras] = vols as [DiscEvidence, DiscEvidence, DiscEvidence, DiscEvidence];
+    const choice = { kind: 'title', titleId: title.id, season: 1, disc: 2, volume: 1 };
+    // a volume outside 1 to 1000 is refused
+    expect((await send('PUT', `/api/admin/discs/${encodeURIComponent(v1d2.discId)}/choice`, t, { choice: { ...choice, volume: 0 } })).status).toBe(400);
+    const res = await send('PUT', `/api/admin/discs/${encodeURIComponent(v1d2.discId)}/choice`, t, { choice, applyToGroup: true });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ skipped: [{ discId: extras.discId, reason: 'no-number' }] });
+    const { choices } = owner.snapshot();
+    expect(choices.get(v1d2.discId)).toEqual(choice);
+    expect(choices.get(v1d1.discId)).toEqual({ ...choice, volume: 1, disc: 1 });
+    expect(choices.get(v2d1.discId)).toEqual({ ...choice, volume: 2, disc: 1 });
+    // the season reads like the box, numbered by volume and disc
+    const detail = (await (await get(`/api/titles/${encodeURIComponent(title.id)}`, t)).json()) as TitleDetail;
+    expect(detail.seasons[0]!.discs.map((d) => [d.number, d.label])).toEqual([[1, 'Vol.1 · Disc 1'], [2, 'Vol.1 · Disc 2'], [3, 'Vol.2 · Disc 1']]);
+    // and a volume of one disc needs no disc number, even with applyToGroup
+    const single = { kind: 'title', titleId: title.id, season: 1, disc: null, volume: 3 };
+    expect((await send('PUT', `/api/admin/discs/${encodeURIComponent(extras.discId)}/choice`, t, { choice: single, applyToGroup: false })).status).toBe(204);
+    expect(owner.snapshot().choices.get(extras.discId)).toEqual(single);
+  });
+
   it('starts a run when a choice names an entry that is not loaded, without waiting for it', async () => {
     await start();
     const t = await token(true);
