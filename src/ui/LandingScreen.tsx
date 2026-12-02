@@ -633,7 +633,6 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
         <ResumePrompt
           place={pending.offer.place}
           changed={pending.offer.kind === 'changed'}
-          resumeOnly={false}
           disabled={false}
           nowMs={Date.now()}
           onResume={() => answerPending(true)}

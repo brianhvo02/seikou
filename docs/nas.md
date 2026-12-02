@@ -119,7 +119,7 @@ DVDs are offered at **Original** only: their MPEG-2 video is small enough to pla
 
 ## Continue watching and Up next
 
-Places are saved per person on the NAS, so each paired person has their own. **Continue watching** at the top of the library shows each unfinished disc and an **Up next** card for the episode after the last one you finished. Episodes show how far you are. Opening a disc offers Resume as described in [Playing discs](playing-discs.md).
+Places are saved per person on the NAS, so each paired person has their own. **Continue watching** at the top of the library shows each unfinished disc and an **Up next** card for the episode after the last one you finished. Episodes show how far you are. A card, like opening the disc or episode itself, offers **Resume at m:ss** or **Start from beginning**, as described in [Playing discs](playing-discs.md).
 
 ## Music
 

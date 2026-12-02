@@ -28,7 +28,7 @@ interface EncodePreflightProps {
   readonly encodeId: string;
   /** A play link's time: the episode starts there without asking (unless `resume`). */
   readonly startTimeS: number | null;
-  /** From a Continue watching card or an episode's Resume: Resume is the one way on. */
+  /** From a Continue watching card or an episode's Resume: the prompt shows even with `startTimeS` given. */
   readonly resume: boolean;
   /** For tests: whether this device decodes the encode's AV1 (av1Playable by default). */
   readonly checkAv1?: (codec?: string) => Promise<boolean>;
@@ -188,7 +188,6 @@ export function EncodePreflight({ nas, controller, places, history, playingRoute
         <ResumePrompt
           place={offer.place}
           changed={false}
-          resumeOnly={resume}
           disabled={!ready}
           nowMs={Date.now()}
           onResume={() => go(offer.place.timeUs, placeSettings(offer))}

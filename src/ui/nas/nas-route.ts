@@ -12,7 +12,7 @@ export type NasRoute =
   | { kind: 'settings' }
   /** An artist's page on the Music shelf, by the artist's grouping id. */
   | { kind: 'artist'; artistId: string }
-  /** `resume`: from a Continue watching card, which resumes the place without asking (`&resume=1`). */
+  /** `resume`: from a Continue watching card, whose pre-flight offers Resume or Start from beginning for the place (`&resume=1`). */
   | { kind: 'play'; discKey: string; playlistId: string | null; timeS: number | null; resume: boolean }
   /** The Encodes tab: the encoded episodes' shows, filtered by `q`. */
   | { kind: 'encodes'; q: string }

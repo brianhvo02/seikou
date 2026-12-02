@@ -66,4 +66,39 @@ describe('the NAS pre-flight', () => {
     await waitFor(() => expect(screen.queryByTestId('nas-device-check')).toBeNull());
     await waitFor(() => expect((screen.getByTestId('nas-play') as HTMLButtonElement).disabled).toBe(false));
   });
+
+  it('offers Start from beginning beside Resume when opened from a Continue watching card', async () => {
+    const manifest = fakeNas(discFiles('disc1')).spec.manifest;
+    const settings = { audioLanguage: null, pgLanguage: null, textFiles: [], psr1: 1, psr2: 0, psr3: 1, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };
+    const place = {
+      discKey: 'f.x', discId: 'd1', playlistId: '00001', timeUs: 3_000_000, durationUs: 4_000_000, finished: false,
+      mode: 'none', title: null, psrs: [], gprs: null, settings, updatedAt: Date.now() - 60_000, deviceName: 'iPad',
+    };
+    const nas = {
+      manifest: vi.fn(async () => manifest),
+      probe: vi.fn(async () => ({ mbps: 500 })),
+      playbackPlaces: vi.fn(async () => ({ defaults: settings, places: { '00001': place } })),
+      continueWatching: vi.fn(async () => []),
+      levels: vi.fn(async () => ORIGINAL_ONLY),
+    } as unknown as NasClient;
+    const controller = { subscribe: () => () => undefined, getSnapshot: () => INITIAL_SNAPSHOT } as unknown as PlayerController;
+    const history = new NasHistory(window);
+    render(
+      <Preflight
+        nas={nas}
+        controller={controller}
+        disc={{ id: 'd1', name: 'A made-up disc', kind: 'folder', sizeBytes: null }}
+        playlistId="00001"
+        startTimeS={3}
+        resume
+        history={history}
+        playingRoute={new PlayingRoute(history, () => 0)}
+        places={{ begin: vi.fn() } as unknown as PlaceSaver}
+        onFacts={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+    expect((await screen.findByTestId('resume-at')).textContent).toBe('Resume at 0:03');
+    expect(screen.getByTestId('resume-start-over').textContent).toBe('Start from beginning');
+  });
 });
