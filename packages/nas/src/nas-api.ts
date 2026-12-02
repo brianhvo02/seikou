@@ -699,6 +699,22 @@ export interface PlaceSettings {
   /** Volume from 0 to 1, and whether the player was muted. */
   readonly volume: number; readonly muted: boolean;
 }
+/**
+ * Where an HDMV program was parked while its playlist played: what a place needs, beside the registers, to put the
+ * program back exactly. The player's engine reads and restores it; the NAS only keeps it. Objects are indexes into the
+ * disc's movie objects, a pc a command's index in its object.
+ */
+export interface ProgramPosition {
+  /** The object and command that started the playlist; its end continues after it. */
+  readonly playing: { readonly object: number; readonly pc: number };
+  /** The object and command a RESUME goes back to, or null. */
+  readonly suspended: { readonly object: number; readonly pc: number } | null;
+  /** The state of the program's random numbers, a 64-bit number in decimal. */
+  readonly rand: string;
+  /** The navigation timer: its movie object and the seconds left (0 to 300) at the save, or null when unset. */
+  readonly nvTimer: { readonly object: number; readonly remainingS: number } | null;
+}
+
 /** Where one person stopped in one playlist of a disc (see `docs/superpowers/specs/2026-10-20-permalinks-resume-design.md`). `finished` places stay for Up next, and go first when the store is full. */
 export interface PlaybackPlace {
   /** The disc's key (`disc-key.ts`), and the id of the copy the place was saved on. */
@@ -720,6 +736,11 @@ export interface PlaybackPlace {
   readonly psrs: readonly number[];
   /** The general purpose registers that are not zero, by number; null when none was saved. */
   readonly gprs: Readonly<Record<number, number>> | null;
+  /**
+   * Where an HDMV title's program was parked while the playlist played, so a resume continues it exactly; absent or
+   * null when none was saved (another mode, no program running, or a place from before positions were saved).
+   */
+  readonly program?: ProgramPosition | null;
   readonly settings: PlaceSettings;
   /** Epoch ms of the save; the server clamps one more than five minutes ahead of its clock. */
   readonly updatedAt: number;

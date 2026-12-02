@@ -46,6 +46,19 @@ function isSettings(v: unknown): v is PlaceSettings {
     && num(v.textScale) && strOrNull(v.shaderSet) && num(v.volume) && typeof v.muted === 'boolean';
 }
 
+/** A count or an index: an integer from 0 to `max`. */
+const count = (v: unknown, max = Number.MAX_SAFE_INTEGER): boolean => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
+/** A movie object and a command in it. */
+const isProgramSpot = (v: unknown): boolean => isObject(v) && count(v.object) && count(v.pc);
+
+/**
+ * Whether `v` has the shape of a place's `ProgramPosition`: only the shape, since the NAS never reads it (the player
+ * checks it against the disc before using it).
+ */
+const isProgramPosition = (v: unknown): boolean => isObject(v) && isProgramSpot(v.playing) && (v.suspended === null || isProgramSpot(v.suspended))
+  && typeof v.rand === 'string' && /^\d{1,20}$/.test(v.rand)
+  && (v.nvTimer === null || (isObject(v.nvTimer) && count(v.nvTimer.object) && count(v.nvTimer.remainingS, 300)));
+
 /** Whether `v` has the shape of a `PlaybackPlace`; the keys are checked by the caller against the path. */
 export function isPlaybackPlace(v: unknown): v is PlaybackPlace {
   if (!isObject(v)) return false;
@@ -55,6 +68,7 @@ export function isPlaybackPlace(v: unknown): v is PlaybackPlace {
   if (v.title !== null && !num(v.title)) return false;
   if (!Array.isArray(v.psrs) || !v.psrs.every(num)) return false;
   if (v.gprs !== null && !(isObject(v.gprs) && Object.values(v.gprs).every(num))) return false;
+  if (v.program !== undefined && v.program !== null && !isProgramPosition(v.program)) return false;
   return isSettings(v.settings);
 }
 

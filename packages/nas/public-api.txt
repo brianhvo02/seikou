@@ -21,6 +21,7 @@ OwnerChoice
 OwnTitle
 # nas-api: places and progress (continueWatching, titleProgress)
 PlaybackPlace
+ProgramPosition
 PlaceSettings
 PlaceTextFile
 PlaceFansub

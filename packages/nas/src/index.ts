@@ -21,6 +21,7 @@ export type {
   OwnerChoice,
   OwnTitle,
   PlaybackPlace,
+  ProgramPosition,
   PlaceSettings,
   PlaceTextFile,
   PlaceFansub,

@@ -24,6 +24,18 @@ beforeEach(() => {
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe('PlaybackStore', () => {
+  it("keeps a place's program position as it was sent", () => {
+    const store = new PlaybackStore(tmp);
+    const program = { playing: { object: 3, pc: 1 }, suspended: null, rand: '42', nvTimer: null };
+    expect(store.put('p1', place({ mode: 'hdmv', title: 1, program }))).toBe('stored');
+    expect(store.get('p1', KEY)?.places['00001']?.program).toEqual(program);
+  });
+  it('keeps a field of a place it does not know (what an older NAS does with a newer one)', () => {
+    const store = new PlaybackStore(tmp);
+    const sent = { ...place(), fromLater: { a: 1 } } as PlaybackPlace;
+    expect(store.put('p1', sent)).toBe('stored');
+    expect(store.get('p1', KEY)?.places['00001']).toMatchObject({ fromLater: { a: 1 } });
+  });
   it('round-trips a place and answers null for an unknown disc', () => {
     const store = new PlaybackStore(tmp);
     expect(store.get('mika', KEY)).toBeNull();
@@ -96,6 +108,31 @@ describe('PlaybackStore', () => {
 });
 
 describe('isPlaybackPlace', () => {
+  const PROGRAM = { playing: { object: 3, pc: 1 }, suspended: { object: 2, pc: 0 }, rand: '18446744073709551615', nvTimer: { object: 0, remainingS: 300 } };
+  it("takes an HDMV place with no program position, a null one and a well-formed one", () => {
+    const hdmv = place({ mode: 'hdmv', title: 1 });
+    expect(isPlaybackPlace(hdmv)).toBe(true);
+    expect(isPlaybackPlace({ ...hdmv, program: null })).toBe(true);
+    expect(isPlaybackPlace({ ...hdmv, program: PROGRAM })).toBe(true);
+    expect(isPlaybackPlace({ ...hdmv, program: { ...PROGRAM, suspended: null, nvTimer: null, rand: '0' } })).toBe(true);
+  });
+  it.each([
+    ['a number', 5],
+    ['an array', []],
+    ['no playing object', { ...PROGRAM, playing: undefined }],
+    ['a negative pc', { ...PROGRAM, playing: { object: 3, pc: -1 } }],
+    ['a fractional object', { ...PROGRAM, playing: { object: 1.5, pc: 0 } }],
+    ['a suspended object that is a number', { ...PROGRAM, suspended: 7 }],
+    ['a missing suspended object', { ...PROGRAM, suspended: undefined }],
+    ['a random state that is not digits', { ...PROGRAM, rand: 'x' }],
+    ['a random state of 21 digits', { ...PROGRAM, rand: '1'.repeat(21) }],
+    ['a numeric random state', { ...PROGRAM, rand: 5 }],
+    ['a timer of 301 s', { ...PROGRAM, nvTimer: { object: 0, remainingS: 301 } }],
+    ['a timer with no object', { ...PROGRAM, nvTimer: { remainingS: 5 } }],
+    ['a missing timer', { ...PROGRAM, nvTimer: undefined }],
+  ])('refuses a program position that is %s', (_name, program) => {
+    expect(isPlaybackPlace({ ...place({ mode: 'hdmv', title: 1 }), program })).toBe(false);
+  });
   const withFile = (file: Record<string, unknown>): unknown => {
     const p = place();
     return { ...p, settings: { ...p.settings, textFiles: [{ name: 'ep1.ass', size: 10, startUs: 0, offsetMs: 900, ...file }] } };

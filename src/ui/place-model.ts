@@ -89,6 +89,7 @@ export function buildPlace(input: {
     discKey: input.discKey, discId: input.discId, playlistId: s.currentPlaylistId ?? '',
     timeUs: s.timeUs, durationUs: s.durationUs, finished: isFinished(s),
     mode: place.mode, title: place.title, psrs: place.psrs, gprs: place.gprs,
+    ...(place.program ? { program: place.program } : {}),
     settings, updatedAt: input.nowMs, deviceName: input.deviceName,
   };
 }
@@ -127,7 +128,8 @@ export function settingsForUpNext(prev: PlaceSettings, tracks: readonly AudioTra
 }
 
 /**
- * Where to open for a resume. `hdmv` carries the whole register file (the engine skips the player-setting PSRs); direct
+ * Where to open for a resume. `hdmv` carries the whole register file (the engine skips the player-setting PSRs) and the
+ * program's position when the place has one; direct
  * playback gets only PSR 1–3, and a DVD title saved under its program also its VM's registers (`dvd`). `playlists`
  * null means the disc's list isn't known yet: no check is made.
  */
@@ -143,7 +145,8 @@ export function resumeStart(
   }
   if (durationUs > 0 && place.timeUs >= durationUs) return { problem: 'past-end' };
   if (place.mode === 'hdmv' && place.title !== null) {
-    return { playlistId: place.playlistId, timeUs: place.timeUs, hdmv: { title: place.title, psrs: place.psrs, gprs: place.gprs ?? {} }, playback: null };
+    const hdmv = { title: place.title, psrs: place.psrs, gprs: place.gprs ?? {}, ...(place.program ? { program: place.program } : {}) };
+    return { playlistId: place.playlistId, timeUs: place.timeUs, hdmv, playback: null };
   }
   const { psr1, psr2, psr3 } = place.settings;
   // a DVD title saved under its program resumes under it, on the VM's registers

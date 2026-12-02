@@ -71,6 +71,13 @@ describe('buildPlace', () => {
     audioTracks: [track(1, 'eng'), track(2, 'jpn')], selectedAudio: 2, volume: 0.5, muted: true,
     subtitles: { pg: [{ index: 3, language: 'eng' }], text: { files: [{ name: 'ep03.en.ass', format: 'ass', cues: 9, startUs: 0, offsetMs: 400 }], missingFonts: [], episodeStarts: [] }, selected: 'text', scale: 1.5 },
   } as unknown as PlayerSnapshot;
+  it("takes the program's position from the place state, and leaves the key out without one", () => {
+    const program = { playing: { object: 3, pc: 1 }, suspended: { object: 2, pc: 0 }, rand: '42', nvTimer: { object: 0, remainingS: 9 } };
+    const base = { discKey: 'k', discId: 'd', snapshot, shaderSet: null, deviceName: 'x', nowMs: 1 };
+    expect(buildPlace({ ...base, place: { mode: 'hdmv', title: 4, psrs: [], gprs: {}, program } }).program).toEqual(program);
+    expect('program' in buildPlace({ ...base, place: { mode: 'hdmv', title: 4, psrs: [], gprs: {}, program: null } })).toBe(false);
+    expect('program' in buildPlace({ ...base, place: { mode: 'none', title: null, psrs: [], gprs: null } })).toBe(false);
+  });
   it('takes the registers from the place state and the rest from the snapshot', () => {
     const psrs = new Array<number>(128).fill(0);
     psrs[1] = 2; psrs[2] = 0x80000001; psrs[3] = 1;
@@ -149,6 +156,15 @@ describe('resumeStart', () => {
   });
   it('uses the disc list duration over the saved one', () => {
     expect(resumeStart(place({ timeUs: 700 * S }), [{ id: '00001', durationUs: 600 * S }])).toEqual({ problem: 'past-end' });
+  });
+  it("hands an HDMV place's program position back, and leaves the key out without one", () => {
+    const program = { playing: { object: 3, pc: 1 }, suspended: null, rand: '42', nvTimer: null };
+    const withIt = resumeStart(place({ mode: 'hdmv', title: 3, psrs: [1, 2], gprs: null, program }), lists);
+    expect(withIt).toMatchObject({ hdmv: { title: 3, program } });
+    for (const p of [place({ mode: 'hdmv', title: 3 }), place({ mode: 'hdmv', title: 3, program: null })]) {
+      const r = resumeStart(p, lists);
+      expect('hdmv' in r && r.hdmv && 'program' in r.hdmv).toBe(false);
+    }
   });
   it('hdmv from the place, with registers', () => {
     const r = resumeStart(place({ mode: 'hdmv', title: 3, psrs: [1, 2], gprs: { 1: 5 } }), lists);
