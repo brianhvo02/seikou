@@ -549,7 +549,7 @@ export class OwnerStore {
       const c = entry!.choice as Record<string, unknown> | null;
       const ok =
         isObj(c) &&
-        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc) && (c!.edition === undefined || parseEditionTag(c!.edition) !== null)) ||
+        ((c!.kind === 'title' && str(c!.titleId) && num(c!.season) && num(c!.disc) && (c!.volume === undefined || typeof c!.volume === 'number') && (c!.edition === undefined || parseEditionTag(c!.edition) !== null)) ||
           (c!.kind === 'music' && (c!.name === null || str(c!.name)) && (c!.artist === undefined || c!.artist === null || str(c!.artist)) && (c!.rejectMatch === undefined || typeof c!.rejectMatch === 'boolean')) ||
           (c!.kind === 'extras' && str(c!.titleId) && num(c!.season)) ||
           c!.kind === 'hidden');

@@ -360,8 +360,13 @@ export interface EditionTag {
 
 /** What the owner decided for one disc. */
 export type OwnerChoice =
-  /** File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to the matcher), optionally in a named edition. */
-  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null; readonly edition?: EditionTag }
+  /**
+   * File the disc under a title, in a season (null when the title has none) and as a disc number (null to leave it to
+   * the matcher), optionally in a named edition. With `volume` (1 to 1000; absent before volumes, and refused by a NAS
+   * from before them), `disc` is the disc within that volume (null for a volume of one disc) and the NAS numbers the
+   * season's discs by volume and disc.
+   */
+  | { readonly kind: 'title'; readonly titleId: string; readonly season: number | null; readonly disc: number | null; readonly volume?: number; readonly edition?: EditionTag }
   /** File the disc as music; `name` is a display name, `artist` the artist's name, `rejectMatch` drops the lookup's release. */
   | { readonly kind: 'music'; readonly name: string | null; readonly artist?: string | null; readonly rejectMatch?: boolean }
   /** File the disc as an extra of a title, or of one season of it. */

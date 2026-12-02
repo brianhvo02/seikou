@@ -19,16 +19,40 @@ const chain: AnilistSeasons = {
   ],
 };
 
-function disc(suggestions: UnsortedSuggestion[]): FilingDisc {
-  return { discId: 'd1', path: 'shelf/Starfall Wanderer D1', discTitles: [], reason: 'no-season', suggestions, catalogueNumber: null, groupSize: 1 };
+function disc(suggestions: UnsortedSuggestion[], path = 'shelf/Starfall Wanderer D1'): FilingDisc {
+  return { discId: 'd1', path, discTitles: [], reason: 'no-season', suggestions, catalogueNumber: null, groupSize: 1 };
 }
 
-function setup(seasons: NasClient['admin']['anilistSeasons'], suggestions: UnsortedSuggestion[]) {
+function setup(seasons: NasClient['admin']['anilistSeasons'], suggestions: UnsortedSuggestion[], path?: string) {
   const setChoice = vi.fn(async () => []);
   const nas = { admin: { anilistSeasons: seasons, setChoice, lookup: vi.fn(async () => []) } } as unknown as NasClient;
-  render(<DiscCard nas={nas} disc={disc(suggestions)} tmdb={false} onFiled={() => {}} onCreated={() => {}} />);
+  render(<DiscCard nas={nas} disc={disc(suggestions, path)} tmdb={false} onFiled={() => {}} onCreated={() => {}} />);
   return { setChoice };
 }
+
+it('prefills Volume and Disc from a volume name and sends them as typed', async () => {
+  const { setChoice } = setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 1 }], 'shelf/Starfall Wanderer Vol.2 Disc 1');
+  expect((screen.getByTestId('unsorted-volume') as HTMLInputElement).value).toBe('2');
+  expect((screen.getByTestId('unsorted-disc') as HTMLInputElement).value).toBe('1');
+  fireEvent.click(screen.getByTestId('title-option'));
+  await screen.findByRole('combobox');
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  await waitFor(() => expect(setChoice).toHaveBeenCalled());
+  expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:10', season: 1, disc: 1, volume: 2 });
+});
+
+it('takes a volume with a blank disc (a volume of one disc), and refuses a volume out of range', async () => {
+  const { setChoice } = setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 1 }]);
+  fireEvent.click(screen.getByTestId('title-option'));
+  await screen.findByRole('combobox');
+  fireEvent.change(screen.getByTestId('unsorted-volume'), { target: { value: '0' } });
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  expect((await screen.findByTestId('unsorted-error')).textContent).toBe('Volume is a number from 1 to 1000, or blank.');
+  fireEvent.change(screen.getByTestId('unsorted-volume'), { target: { value: '3' } });
+  fireEvent.click(screen.getByTestId('unsorted-file'));
+  await waitFor(() => expect(setChoice).toHaveBeenCalled());
+  expect(setChoice).toHaveBeenCalledWith('d1', { kind: 'title', titleId: 'anilist:10', season: 1, disc: null, volume: 3 });
+});
 
 it('AniList pick shows a picker preselected from seasonHint', async () => {
   setup(async () => chain, [{ ...summary('anilist:10'), seasonHint: 4 }]);
