@@ -22,6 +22,16 @@ import { RecordStore } from '../src/subs/record';
 import { writeEpisodeMkv } from './package/episode-mkv';
 import { fx } from './paths';
 
+it('--version prints the build and exits 0', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await main(['--version'])).toBe(0);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/^seikou-encode \d+\.\d+\.\d+/));
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it('plan prints the chapter table of disc1', () => {
   const text = execFileSync('npx', ['tsx', fx('src/cli.ts'), 'plan', fx('fixtures/disc1'), '--playlist', '00000']).toString();
   expect(text).toContain('1  00:00.000  00001');

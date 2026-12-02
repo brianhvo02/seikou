@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { buildRoutes } from './build-routes';
 import { timingSafeEqual } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -28,7 +29,7 @@ export type { SessionStore } from './sessions';
 // 127.0.0.1 (DNS rebinding) from reading the answers.
 
 /** The app's routes, matched on the whole path, in match order. */
-const APP_ROUTES: RouteTable = [...sessionStoreRoutes, ...discRoutes, ...libraryRoutes, ...episodeInfoRoutes, ...profileRoutes, ...jobRoutes, ...aniListRoutes, ...nasRoutes, ...nasTitleRoutes];
+const APP_ROUTES: RouteTable = [...buildRoutes, ...sessionStoreRoutes, ...discRoutes, ...libraryRoutes, ...episodeInfoRoutes, ...profileRoutes, ...jobRoutes, ...aniListRoutes, ...nasRoutes, ...nasTitleRoutes];
 
 /** A helper session's routes, matched on what follows `/api/sessions/<id>`, in match order. */
 const SESSION_ROUTES: RouteTable = [...discSessionRoutes, ...titleRoutes, ...fansubRoutes, ...alignRoutes, ...recordRoutes];

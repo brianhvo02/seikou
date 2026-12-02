@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { formatBuild, type BuildInfo } from '@seikou/nas/build-info';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError } from '../api';
 import type { EncodeSettings, Profile } from '../api-types';
@@ -342,6 +343,11 @@ export function SettingsPage({ api }: SettingsPageProps) {
     void load();
   }, [load]);
 
+  const [build, setBuild] = useState<BuildInfo | null>(null);
+  useEffect(() => {
+    api.build().then(setBuild, () => {});
+  }, [api]);
+
   return (
     <main className="content wide">
       <div className="page-head">
@@ -401,6 +407,11 @@ export function SettingsPage({ api }: SettingsPageProps) {
         </section>
       )}
       <NasPairing api={api} />
+      {build && (
+        <p className="muted" data-testid="encoder-version">
+          Seikou encoder {formatBuild(build)}
+        </p>
+      )}
     </main>
   );
 }

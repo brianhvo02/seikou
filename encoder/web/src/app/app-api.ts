@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import type { BuildInfo } from '@seikou/nas/build-info';
 import { ApiError, episodeInfoCalls, errorOf, type FetchLike } from '../api';
 import type { RemoteDiscSpec } from '@seikou/engine';
 import type { DiscManifest, OwnTitle, TitleSummary } from '@seikou/nas/nas-api';
@@ -70,6 +71,8 @@ export interface AppApi {
   aniListEntry(id: number): Promise<AniListEntry>;
   /** AniList's episode titles for a show, keyed by episode number; empty when it has none. */
   aniListEpisodes(id: number): Promise<Record<number, string>>;
+  /** `GET /api/build`: the encoder's version, channel and commit. */
+  build(): Promise<BuildInfo>;
   /** Whether the encoder is paired with a NAS, and whether that NAS answers now (it waits up to 5 s for it). */
   nas(): Promise<NasStatus>;
   /**
@@ -197,6 +200,7 @@ export function createAppApi(base: string, token: string, fetchImpl: FetchLike =
     async aniListEpisodes(id) {
       return (await request<{ titles: Record<number, string> }>('GET', `/api/anilist/${id}/episodes`)).titles;
     },
+    build: () => request('GET', '/api/build'),
     nas: () => request('GET', '/api/nas'),
     pairNas: (body) => request('POST', '/api/nas/pair', body),
     async lookupTitles(q, source, signal) {
