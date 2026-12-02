@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSoundBdmv, type IndexSpec } from '../../../tests/helpers/bdmv-builders';
-import { asm, buildMovieObjects, imm } from '../../../tests/helpers/hdmv-builders';
+import { asm, buildMovieObjects, imm, reg } from '../../../tests/helpers/hdmv-builders';
 import { simpleMenuSegments } from '../../../tests/helpers/ig-builders';
 import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-builders';
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
@@ -3548,8 +3548,64 @@ describe('Player opening at a place (resume)', () => {
     await untilPlaying(h);
     expect(chapterIds(h)).toEqual(['00001']);
     expect(times(h)[0]).toBeGreaterThanOrEqual(0.9e6);
-    expect(await readPlace(h)).toMatchObject({ mode: 'none', title: null, gprs: null }); // no navigator: the playlist plays on its own
+    // no navigator: the playlist plays on its own, and the place keeps the registers it was resumed with
+    expect(await readPlace(h)).toMatchObject({ mode: 'hdmv', title: 3, gprs: { 100: 42 } });
     expect(startFailures(h)).toEqual([]);
+  });
+
+  /**
+   * Title 1's object jumps to object 3, which plays 00001: the title's own object never names the playlist, so a resume
+   * plays it directly. The top menu (object 1) copies GPR 100 into GPR 200 and plays 00000.
+   */
+  const indirectTitle = (): Promise<Harness> =>
+    harness(CodingType.LPCM, {
+      playlists: [{ id: '00000', clipIds: ['00001'], chapterEverySeconds: 1 }, { id: '00001', clipIds: ['00002'], chapterEverySeconds: 1 }],
+      movieObjects: buildMovieObjects([
+        { cmds: [] },
+        { cmds: [asm.set('move', reg(200), reg(100)), asm.playPl(imm(0))] },
+        { cmds: [asm.jumpObject(imm(3))] },
+        { cmds: [asm.playPl(imm(1))] },
+      ]),
+      noOpen: true,
+    });
+
+  it("keeps an HDMV place's registers when its title is resumed by playing the playlist directly", async () => {
+    const h = await indirectTitle();
+    const psrs = new RegisterFile().snapshot().psrs;
+    psrs[4] = 1;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs, gprs: { 100: 42 } }, playback: null } });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001']);
+    const place = await readPlace(h);
+    expect(place).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 } }); // the next save keeps the disc's registers
+  });
+
+  it('the Top Menu key after a direct resume starts the top menu on the place’s registers', async () => {
+    const h = await indirectTitle();
+    const psrs = new RegisterFile().snapshot().psrs;
+    psrs[4] = 1;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs, gprs: { 100: 42 } }, playback: null } });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await vi.waitFor(async () => {
+      await h.play(20);
+      expect(chapterIds(h)).toEqual(['00001', '00000']);
+    }, { timeout: 5000 });
+    const place = await readPlace(h);
+    expect(place.mode).toBe('hdmv');
+    expect(place.gprs).toMatchObject({ 100: 42, 200: 42 }); // the top menu's program saw the saved GPR 100
+  });
+
+  it('the Top Menu key after a direct resume with no saved program starts the top menu', async () => {
+    const h = await indirectTitle();
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: null, playback: { psr1: 1, psr2: 0, psr3: 1 } } });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await vi.waitFor(async () => {
+      await h.play(20);
+      expect(chapterIds(h)).toEqual(['00001', '00000']);
+    }, { timeout: 5000 });
+    expect((await readPlace(h)).mode).toBe('hdmv');
   });
 
   it("opens a DVD straight into a title at a time, with the DVD's registers", async () => {

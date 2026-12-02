@@ -661,6 +661,11 @@ export class Player {
    */
   private navigator: DiscNavigator | null = null;
   private navRegs: RegisterFile | null = null;
+  /**
+   * An HDMV place's registers while its playlist plays directly (its title never names the playlist): saved places keep
+   * them, and the program they belong to runs on them when the menu or a title is called. Only for `disc`.
+   */
+  private heldRegs: { readonly disc: DiscModel; readonly regs: RegisterFile } | null = null;
   private navItem = 0;
   /** libbluray's next_mark: index of the first play mark after the presentation position, -1 when none is left. */
   private navNextMark = -1;
@@ -2050,6 +2055,8 @@ export class Player {
       this.navigator = nav;
       if (nav.resumeTitle(hdmv.title, Number(start.playlistId), at)) return;
       this.stopNavigator();
+      regs.psrWrite(PSR.TITLE_NUMBER, hdmv.title); // the title the place belongs to, as resumeTitle would set it
+      this.heldRegs = { disc, regs };
       this.deps.log?.(`Title ${hdmv.title} never plays playlist ${start.playlistId}: playing the playlist directly`);
     }
     const playback = start.playback ?? (hdmv ? { psr1: hdmv.psrs[PSR.PRIMARY_AUDIO_ID] ?? 0, psr2: hdmv.psrs[PSR.PG_STREAM] ?? 0, psr3: hdmv.psrs[PSR.ANGLE_NUMBER] ?? 1 } : null);
@@ -2068,6 +2075,11 @@ export class Player {
       return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs };
     }
     if (this.bdj) return { mode: 'bdj', title: null, psrs: this.bdj.regs.snapshot().psrs, gprs: null };
+    const held = this.currentHeldRegs();
+    if (held && !this.navigator) {
+      const { psrs, gprs } = held.snapshot();
+      return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs };
+    }
     const psrs = this.pgRegs?.snapshot().psrs ?? [];
     if (this.navigator instanceof DvdNavigator) {
       // a DVD title under its program: the title and the VM's registers, which a resume hands back
@@ -2948,14 +2960,38 @@ export class Player {
       return;
     }
     const object = title === 0 ? disc.index.topMenu : disc.index.titles[title - 1]?.object;
+    const held = this.takeHeldRegs();
     if (object?.kind === 'bdj' && this.bdjSupported) {
-      this.enterBdj(title, null);
+      this.enterBdj(title, held);
       return;
     }
     if (!disc.movieObjects || (disc.index.firstPlay.kind !== 'hdmv' && !this.bdjSupported)) return;
-    const hdmv = this.createNavigator(disc);
+    const hdmv = this.createNavigator(disc, held ?? undefined);
     this.navigator = hdmv;
     if (!hdmv.startTitle(title)) this.stopNavigator();
+  }
+
+  /**
+   * The held registers of the open disc, with the playback PSRs (audio, PG, angle) the viewer has since chosen on the
+   * private registers; null when none are held for it.
+   */
+  private currentHeldRegs(): RegisterFile | null {
+    const held = this.heldRegs;
+    if (!held || held.disc !== this.disc) return null;
+    if (this.pgRegs) {
+      for (const r of [PSR.PRIMARY_AUDIO_ID, PSR.PG_STREAM, PSR.ANGLE_NUMBER]) {
+        const v = this.pgRegs.psrRead(r);
+        if (held.regs.psrRead(r) !== v) held.regs.psrWrite(r, v);
+      }
+    }
+    return held.regs;
+  }
+
+  /** currentHeldRegs, handed to the program that now runs on them (they are no longer held). */
+  private takeHeldRegs(): RegisterFile | null {
+    const regs = this.currentHeldRegs();
+    this.heldRegs = null;
+    return regs;
   }
 
   private menuKey(key: MenuKey, repeat = false): void {
@@ -2964,7 +3000,11 @@ export class Player {
       return;
     }
     const nav = this.navigator;
-    if (!nav) return;
+    if (!nav) {
+      // no program runs (a resume or a pick played the playlist directly): Top Menu starts the disc's menu again
+      if (key === 'topMenu' && !this.refused('menuCall')) this.playTitle(0);
+      return;
+    }
     const op = MENU_KEY_UO[key] ?? (key === 'popup' ? (this.menuActive && this.popupAvailable ? 'popupOff' : 'popupOn') : undefined);
     if (op && this.refused(op)) return;
     if (nav instanceof DvdNavigator) {

@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- **Resume:** Top Menu works again after a disc resumes straight into its video, and a Blu-ray menu disc that resumes that way keeps what it remembered (its registers), so its menus pick up where they were and the next saved place keeps it too.
+
 ## 1.0.0 — 2026-12-02
 
 The first numbered version. Everything Seikou does at 1.0.0, by area:
