@@ -162,6 +162,17 @@ describe('buildCatalogue', () => {
     expect(cat.detail('anilist:300')!.related.find((t) => t.id === 'anilist:500')?.dynamicRange ?? null).toBeNull();
   });
 
+  it('marks a DVD copy with its format, and leaves a Blu-ray copy without one', () => {
+    const cat = build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1', { fingerprint: 'FPD1', format: 'dvd' }), ev('media5/Ember Blade/S1D1 BD', { fingerprint: 'FPD1' })],
+      matches: [filed('media5/Ember Blade/S1D1', 'anilist:300', 1, 1), filed('media5/Ember Blade/S1D1 BD', 'anilist:300', 1, 1)],
+    });
+    const copies = cat.detail('anilist:300')!.seasons[0]!.discs[0]!.copies;
+    expect(Object.fromEntries(copies.map((c) => [c.folder, c.format ?? null]))).toEqual({ 'Ember Blade/S1D1': 'dvd', 'Ember Blade/S1D1 BD': null });
+    expect(copies.find((c) => c.folder === 'Ember Blade/S1D1 BD')).not.toHaveProperty('format');
+  });
+
   it('carries the dynamic range on a hidden disc', () => {
     const cat = build({
       evidence: [ev('media5/Loose/UHD', { dynamicRange: 'dv' })],

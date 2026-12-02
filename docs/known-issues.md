@@ -998,7 +998,8 @@ Fill in from `probe.html` on each device.
   or when it goes through 64 program chains in a row without playing anything. Once anything plays, the deadline is
   met for good: a disc that plays trailers or a title first counts as working, and a menu that stops working later
   (a still that never ends with no buttons) is not caught. Time while the page is hidden doesn't count, so a slow NAS
-  read with the page in the background doesn't trip it. *Revisit if* a disc gets stuck after it has started playing.
+  read with the page in the background doesn't trip it, and neither does time the player waits for the disc's bytes, up to
+  60 s of visible time (a NAS read that never answers then falls back too). *Revisit if* a disc gets stuck after it has started playing.
 - **A PGC's end is noticed when the next PGC starts.** In a title playlist that holds several PGCs, post commands run
   when presentation moves into the next PGC's cell, and a cell command when the next cell starts, not before. This is
   right for the fixture and typical discs, not cell-exact. *Revisit if* a disc's cell or post commands act late in a
@@ -1013,12 +1014,12 @@ Fill in from `probe.html` on each device.
 - **Fansubs and Anime Tosho search don't work for DVD titles yet.** The fansub routes and service take Blu-ray
   playlist ids (five digits) and read BDMV playlists, so a DVD has no playlists for them. *Revisit if* the owner wants
   fansubs on the DVD series (on the roadmap).
-- **The DVD label shows only in the folder browser and the pre-flight.** The title screens' disc rows carry no format,
-  so a DVD there looks like any disc. *Revisit if* owners need to tell them apart on title screens: add the format to
-  `DiscRef`.
 - **An older NAS refuses DVD places.** A place saved with mode `dvd` answers 400 from a NAS from before DVD support,
   and the app drops it. This only happens with a new app on an old NAS, which serves no DVDs anyway (a local DVD's
   place stays on the device). *Revisit if* never; updating the NAS fixes it.
+- **A `VIDEO_TS` directly in a folder that also holds other discs lists that folder twice.** The scan keeps walking past
+  a `VIDEO_TS` so Blu-rays beside it aren't lost, so the folder shows as a DVD and as a folder, and the DVD can't count
+  as a box's bonus disc there. None of the owner's DVDs is laid out so (checked 2026-12-01). *Revisit if* one is.
 - **A bonus DVD files as an extra only beside a Blu-ray set of one title.** A DVD the matcher can't file by itself is
   filed as a title's extras only when its folder, at least two levels below a root, directly holds Blu-ray disc
   folders that are all filed under that one title; any other bonus DVD goes to Unsorted for the owner to file. The
@@ -1055,6 +1056,9 @@ Fill in from `probe.html` on each device.
 
 ## Resolved (for reference)
 
+- **Resolved: a DVD menu of one still picture stayed black with the loading spinner (2026-12-01).** Such a menu is a single I picture ended by a sequence_end_code under minutes of sound. FFmpeg's parser holds a picture until the next one starts, and the deinterlacer holds a frame for the field after it, so neither ever gave it up and the player waited for a first picture for good. The decoder now ends its stream at a sequence_end_code (`WasmPictureDecoder.push`), marks that picture `endsSequence`, and the player flushes the deinterlacer after it.
+- **Resolved: DVD track picks never reached the disc's program, and a resume could undo them (2026-12-01).** A pick in the Audio or Subtitles menu changed only the player's PSR1 and PSR2, so a DVD's own setup menu read stale SPRM 1 and 2, and a resume compared the saved SPRMs with the VM's start values and could put back a track a disc command had set. The navigator now writes the viewer's choice into SPRM 1 and 2 before commands run, before another program chain starts and before a place is read (`syncVmFromStreams`), and a resume takes the saved SPRMs as its baseline, so the place's tracks win.
+- **Resolved: a DVD's label showed only in the folder browser and the pre-flight (2026-12-01).** `DiscRef.format` carries `dvd`, and a title's disc rows show the **DVD** label.
 - **Resolved: HDMV TextST streams and PG on sub-paths were not decoded (2026-11-30).** Both play now (the Subtitles menu lists them), TextST by a port of libbluray's decoder and renderer that matches its pixels and timing in every comparison (the vm-trace TextST goldens, with Seikou's additions off). What goes beyond libbluray, all unverifiable against it and pinned by `tests/textst/golden/additions.json` instead: outlined text, italic, character codes other than UTF-8, continuous dialogs, palette updates, forced dialogs shown with subtitles off, viewer text styles, and PG on a sub-path, which libbluray never shows. Text direction stays open (above).
 - **Resolved: the read-ahead cache was one per origin, not per tab (2026-11-20).** A second tab could clear the first tab's cache folder, and two tabs on the same disc competed for the same files until one fill gave up. Each disc folder now has a Web Lock, held while a tab has it open: a second tab on the same disc takes a folder of its own (`<disc>.1`, up to eight), and clearing (another disc, a disc not on the NAS, the 24-hour expiry) removes only folders whose lock is free (`read-ahead-cache.ts`).
 - **Resolved: a disc program's own audio choice at a level was ignored (2026-11-20).** A level's playlists list only the stream it carries, as stream 1, so the program's PSR1 was clamped to 1 at every play item. The program now reads the level's playlists with the original's audio streams (`withOriginalAudio`, `disc/level-program.ts`), so PSR1 keeps the disc's numbering; the level's stream plays whatever PSR1 says, and when the program (or a pick) wants a stream the level doesn't carry the engine sends `levelAudioWanted` once and the player reopens the level with that audio, as the stream would change at the original. A level switch sets PSR1 to the stream it carries, and a disc opened at a level starts with PSR1 there, so the program's language default doesn't restart the level at once; only a stream the program sets itself does.

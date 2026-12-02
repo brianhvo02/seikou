@@ -74,6 +74,8 @@ export interface DecodedPicture {
   /** The colour matrix the stream names, or null when it names none this engine knows. */
   readonly matrix: PlaneMatrix | null;
   readonly flags: FieldFlags;
+  /** The last picture before a sequence_end_code: nothing follows it in its stream (a still such as a DVD menu's). */
+  readonly endsSequence?: true;
 }
 
 /** Instantiates video.wasm (the package's wasm/video/) without emscripten's JS glue. */
@@ -101,6 +103,14 @@ function fieldFlags(flags: number): FieldFlags {
   return { fieldOrder, progressive: !interlaced, repeatFirstField: flags >> REPEAT_SHIFT > 0 };
 }
 
+/** Where the first MPEG sequence_end_code (00 00 01 B7) in `bytes` starts; -1 when there is none. */
+function sequenceEnd(bytes: Uint8Array): number {
+  for (let i = bytes.indexOf(0xb7, 3); i >= 3; i = bytes.indexOf(0xb7, i + 1)) {
+    if (bytes[i - 1] === 1 && bytes[i - 2] === 0 && bytes[i - 3] === 0) return i - 3;
+  }
+  return -1;
+}
+
 /**
  * One FFmpeg MPEG-1, MPEG-2 or VC-1 decoder inside the shared module. Synchronous: bytes go in with `push` in any
  * slices, and decoded pictures come out of `drain` and `flush` in presentation order, each a copy safe to keep.
@@ -114,10 +124,16 @@ export class WasmPictureDecoder {
   private lastSpanUs = 0;
   private closed = false;
 
+  /** MPEG-1 or MPEG-2: a sequence_end_code in the bytes ends the stream there (see `push`). */
+  private readonly mpeg: boolean;
+  /** Pictures a sequence end released during `push`, for the next `drain`. */
+  private held: DecodedPicture[] = [];
+
   constructor(
     private readonly wasm: VideoWasm,
     codec: WasmVideoCodecId,
   ) {
+    this.mpeg = codec === WasmVideoCodec.MPEG1 || codec === WasmVideoCodec.MPEG2;
     this.handle = wasm.video_open(codec);
     if (this.handle === 0) throw new Error(`video decoder ${codec} could not be opened`);
   }
@@ -127,6 +143,24 @@ export class WasmPictureDecoder {
    * picture that starts in them; NaN when the bytes carry none.
    */
   push(bytes: Uint8Array, ptsUs: number): void {
+    // A sequence_end_code ends the stream: the parser would hold the last picture until the next picture starts, which
+    // for a still (a DVD menu of one picture under minutes of sound) is never. The bytes up to it are pushed and the
+    // stream ended, so `drain` gives that picture; what follows starts a new sequence, from its key picture.
+    const end = this.mpeg ? sequenceEnd(bytes) : -1;
+    if (end >= 0) {
+      this.pushBytes(bytes.subarray(0, end + 4), ptsUs);
+      if (this.wasm.video_flush(this.handle) < 0) throw new Error('video decoder is out of memory');
+      // taken now, before the next sequence's bytes can add pictures, so the last of them is the sequence's last
+      const ended = this.receive();
+      if (ended.length > 0) ended[ended.length - 1] = { ...ended[ended.length - 1]!, endsSequence: true };
+      this.held.push(...ended);
+      this.push(bytes.subarray(end + 4), NaN);
+      return;
+    }
+    this.pushBytes(bytes, ptsUs);
+  }
+
+  private pushBytes(bytes: Uint8Array, ptsUs: number): void {
     if (bytes.length === 0) return;
     if (bytes.length > this.inCap) {
       if (this.inPtr !== 0) this.wasm.free(this.inPtr);
@@ -147,6 +181,13 @@ export class WasmPictureDecoder {
 
   /** The pictures decoded so far, in presentation order. */
   drain(): DecodedPicture[] {
+    const held = this.held;
+    this.held = [];
+    return held.length > 0 ? [...held, ...this.receive()] : this.receive();
+  }
+
+  /** The pictures the decoder has ready. */
+  private receive(): DecodedPicture[] {
     const out: DecodedPicture[] = [];
     for (;;) {
       const r = this.wasm.video_receive(this.handle);
@@ -167,6 +208,7 @@ export class WasmPictureDecoder {
   /** Drops every picture held, decoded or not (a seek); the next picture out is a key picture. */
   reset(): void {
     this.wasm.video_reset(this.handle);
+    this.held = [];
     this.lastPtsUs = null;
     this.lastSpanUs = 0;
   }

@@ -415,6 +415,7 @@ function fieldInputOf(picture: DecodedPicture, afterSkip: boolean): FieldInput {
     displayWidth: picture.displayWidth,
     displayHeight: picture.displayHeight,
     ...(afterSkip ? { afterSkip: true } : {}),
+    ...(picture.endsSequence ? { endsSequence: true } : {}),
   };
 }
 

@@ -47,6 +47,8 @@ export interface FieldInput {
    * cadence breaks here, so the detector starts its cycle again, as at a cut.
    */
   readonly afterSkip?: boolean;
+  /** The last frame of its stream before a sequence end (a still): the frames held for it become pictures now. */
+  readonly endsSequence?: boolean;
 }
 
 /** Whether a CLPI or STN video `format` code is interlaced: 1 (480i), 2 (576i) or 4 (1080i). */

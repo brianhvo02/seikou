@@ -131,6 +131,8 @@ const CALL_TITLE_MENU = Uint8Array.of(0x30, 0x08, 0, 0, 0, 0x42, 0, 0);
 const HOP_LIMIT = 64;
 /** The most wall time one tick may count toward the start-up deadline (a late tick, a machine that slept). */
 const MAX_TICK_MS = 1000;
+/** Visible time spent waiting for the disc's bytes before anything played, past which the program gives up. */
+const WAIT_CEILING_MS = 60_000;
 /** PSR2's display flag. */
 const PG_DISPLAY = 0x80000000;
 
@@ -200,6 +202,8 @@ export class DvdNavigator implements DiscNavigator {
   private startedAt: number | null = null;
   /** Visible wall time since the start with nothing played yet, toward the start-up deadline. */
   private waitedMs = 0;
+  /** Visible wall time the player spent waiting for the disc (loading, buffering) with nothing played yet. */
+  private loadingMs = 0;
   private lastClockUs: number | null = null;
   /** Something has played (the clock moved or a still was held) since the start: the start-up deadline is met. */
   private played = false;
@@ -397,7 +401,12 @@ export class DvdNavigator implements DiscNavigator {
       }
       this.lastClockUs = clockUs;
       if (this.lastTickMs !== null && now > this.lastTickMs) {
-        if (!this.played && !this.deps.hidden?.() && !this.deps.waiting?.()) this.waitedMs += Math.min(MAX_TICK_MS, now - this.lastTickMs);
+        if (!this.played && !this.deps.hidden?.()) {
+          const step = Math.min(MAX_TICK_MS, now - this.lastTickMs);
+          // waiting for bytes doesn't use up the start-up deadline, but a wait that never ends has a ceiling of its own
+          if (this.deps.waiting?.()) this.loadingMs += step;
+          else this.waitedMs += step;
+        }
         const result = this.vm.tick((now - this.lastTickMs) / 1000);
         this.lastTickMs = now;
         if (result) this.act(result);
@@ -405,6 +414,8 @@ export class DvdNavigator implements DiscNavigator {
       const timeout = this.deps.menuTimeoutMs ?? 10_000;
       if (!this.dead && !this.played && this.startedAt !== null && this.waitedMs >= timeout) {
         this.fail(`nothing played within ${Math.round(timeout / 1000)} seconds`);
+      } else if (!this.dead && !this.played && this.startedAt !== null && this.loadingMs >= WAIT_CEILING_MS) {
+        this.fail(`the disc's files didn't arrive within ${WAIT_CEILING_MS / 1000} seconds`);
       }
     });
   }
@@ -508,6 +519,7 @@ export class DvdNavigator implements DiscNavigator {
 
   /** What a place stores: the title while one plays, and the VM's registers. */
   placeState(): DvdPlaceState {
+    this.syncVmFromStreams();
     const inTitle = this.cur?.domain === 'tt';
     return { title: inTitle ? this.vm.sprm(4) : null, registers: dvdRegistersToRecord(this.vm.snapshot().registers) };
   }
@@ -528,6 +540,8 @@ export class DvdNavigator implements DiscNavigator {
       if (!pgc) return false;
       const snap = this.vm.snapshot();
       this.vm.load({ ...snap, registers: dvdRegistersFromRecord(registers) });
+      // the place's tracks (PSR1, PSR2) win over the SPRM 1 and 2 it saved: they are the same choice, or older
+      this.titleSprms = { a: this.vm.sprm(1), s: this.vm.sprm(2) };
       this.startedAt = this.deps.nowMs();
       this.lastTickMs = this.startedAt;
       this.emitPopup();
@@ -556,6 +570,8 @@ export class DvdNavigator implements DiscNavigator {
     }
     const gen = ++this.generation;
     const prevDomain = this.cur?.domain ?? null;
+    // the title's own choice into SPRM 1 and 2 before another chain (a menu) can read or change them
+    this.syncVmFromStreams();
     this.releaseStill();
     this.navQueue = [];
     this.clearMenu();
@@ -655,6 +671,26 @@ export class DvdNavigator implements DiscNavigator {
     }
   }
 
+  /**
+   * The viewer's audio and subpicture choice (PSR1, PSR2) into the VM's SPRM 1 and 2, by the stream table's DVD stream
+   * numbers, while a title plays: before commands run (a disc's setup menu reads them) and before a place is read. A
+   * choice the table doesn't hold leaves the register as it was; the subpicture's display flag is SPRM 2's bit 6.
+   */
+  private syncVmFromStreams(): void {
+    const cur = this.cur;
+    if (!cur || cur.domain !== 'tt' || !cur.playlistId) return;
+    const stn = this.deps.disc.playlists.get(cur.playlistId)?.playItems[cur.item]?.stn;
+    if (!stn) return;
+    const regs = this.deps.regs;
+    const audio = stn.audio[regs.psrRead(PSR.PRIMARY_AUDIO_ID) - 1] as DvdStreamEntry | undefined;
+    if (audio?.dvdStream !== undefined) this.vm.setSprm(1, audio.dvdStream);
+    const psr2 = regs.psrRead(PSR.PG_STREAM);
+    const shown = (psr2 & PG_DISPLAY) !== 0 ? 0x40 : 0;
+    const pg = stn.pg[(psr2 & 0xfff) - 1] as DvdStreamEntry | undefined;
+    const stream = pg?.dvdStream !== undefined ? pg.dvdStream : this.vm.sprm(2) & 0x3f;
+    this.vm.setSprm(2, stream | shown);
+  }
+
   /** Tells the VM where play item `item` of the PGC playing is. */
   private locate(item: number): void {
     const cur = this.cur;
@@ -723,6 +759,7 @@ export class DvdNavigator implements DiscNavigator {
 
   /** Runs `count` commands of `list` from `start` (all to the end when absent), keeping the streams in step. */
   private runCommands(list: readonly Uint8Array[], start: number, count?: number): VmResult {
+    this.syncVmFromStreams();
     const before = { a: this.vm.sprm(1), s: this.vm.sprm(2) };
     const result = this.vm.run(count === undefined ? list : list.slice(start, start + count), count === undefined ? start : 0);
     this.syncStreamsFromVm(before);

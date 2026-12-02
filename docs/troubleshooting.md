@@ -87,7 +87,7 @@ The disc blocks that action at this moment (for example skipping a warning). Wai
 A BD-J disc saves things such as scores or settings. This device could not keep them (no room, or the NAS refused). It shows once per disc. Free some space on the device and open the disc again.
 
 **"This DVD's menus couldn't run (…). Choose a title to play."**
-The disc's menu program did something the player can't follow, nothing played within 10 seconds of opening it, or it went round its program chains without playing anything. The list of the disc's titles opens; pick one. **Titles** in the control bar opens the list again later.
+The disc's menu program did something the player can't follow, nothing played within 10 seconds of opening it (time spent waiting for a slow NAS doesn't count, up to a minute), or it went round its program chains without playing anything. The list of the disc's titles opens; pick one. **Titles** in the control bar opens the list again later.
 
 ## Subtitles
 

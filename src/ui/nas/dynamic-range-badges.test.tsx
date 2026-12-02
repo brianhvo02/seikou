@@ -37,4 +37,10 @@ describe('dynamic range badges', () => {
     render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
     expect(badges()).toEqual(['HDR10']);
   });
+
+  it('labels a DVD copy, and no other', () => {
+    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('dvd', { format: 'dvd' }), copy('bd')], rereadReason: null, episodes: null }];
+    render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
+    expect(screen.getAllByTestId('dvd-badge').map((b) => b.textContent)).toEqual(['DVD']);
+  });
 });

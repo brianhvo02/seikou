@@ -255,6 +255,22 @@ describe('DvdNavigator on the synthetic DVD', () => {
     expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
   });
 
+  it('a wait for the disc that never ends falls back after 60 s of visible time, hidden time not counted', async () => {
+    const t = await setup();
+    t.nav.start();
+    t.nav.tick(0);
+    // a NAS read that never answers: the player waits for good
+    t.wait(true);
+    t.hide(true);
+    wait(t, 120);
+    t.hide(false);
+    wait(t, 59);
+    expect(t.events.some((e) => e.type === 'fallback')).toBe(false);
+    wait(t, 1);
+    expect(t.events.filter((e) => e.type === 'fallback')).toHaveLength(1);
+    expect(t.events.at(-1)).toMatchObject({ type: 'fallback', message: expect.stringContaining('60 seconds') });
+  });
+
   it('a logo that plays longer than 10 s before the menu does not fall back', async () => {
     const t = await setup();
     t.nav.start();
@@ -347,6 +363,37 @@ describe('DvdNavigator on the synthetic DVD', () => {
     expect(t.plays.at(-1)?.id).toBe('T01');
     expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(2);
     expect(t.regs.psrRead(PSR.PG_STREAM)).toBe(0x80000001);
+  });
+
+  it("the viewer's track picks reach the VM's SPRM 1 and 2, so the program and a saved place see them", async () => {
+    const t = await setup();
+    await atMenu(t);
+    t.nav.userInput(BdVk.ENTER);
+    expect(t.plays.at(-1)?.id).toBe('T01');
+    const stn = t.playlists.get('T01')!.playItems[0]!.stn;
+    const lpcm = (stn.audio[1] as unknown as { dvdStream: number }).dvdStream;
+    const sub = (stn.pg[0] as unknown as { dvdStream: number }).dvdStream;
+    t.regs.psrWrite(PSR.PRIMARY_AUDIO_ID, 2);
+    t.regs.psrWrite(PSR.PG_STREAM, 0x80000001);
+    const place = t.nav.placeState();
+    expect(place.registers[33] ?? 0).toBe(lpcm); // SPRM 1 at 32 + 1
+    expect(place.registers[34] ?? 0).toBe(0x40 | sub); // SPRM 2, shown
+  });
+
+  it("a resume keeps the place's tracks when the saved SPRM 1 and 2 differ from the VM's start", async () => {
+    const t = await setup();
+    await atMenu(t);
+    t.nav.userInput(BdVk.ENTER);
+    const stn = t.playlists.get('T01')!.playItems[0]!.stn;
+    const ac3 = (stn.audio[0] as unknown as { dvdStream: number }).dvdStream;
+    // a disc command once set AC-3 (SPRM 1), and the place's own choice is the LPCM track (PSR1 2)
+    const registers = { ...t.nav.placeState().registers, 33: ac3 };
+    const mpls = t.playlists.get('T01')!;
+    const { item, clipTime45 } = new Timeline(mpls.playItems, mpls.marks).locate(1_000_000);
+    t.regs.psrWrite(PSR.PRIMARY_AUDIO_ID, 2);
+    const nav = t.renew();
+    expect(nav.resumeTitle(1, { item: item.index, clipTime45 }, registers)).toBe(true);
+    expect(t.regs.psrRead(PSR.PRIMARY_AUDIO_ID)).toBe(2);
   });
 
   it('a place saved in title 1 at 4 s resumes there with the VM registers', async () => {

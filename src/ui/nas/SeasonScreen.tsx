@@ -63,6 +63,11 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
                   <span className="disc-copy-folder" lang={nameLang(c.folder)}>
                     {c.folder}
                   </span>
+                  {c.format === 'dvd' && (
+                    <span className="badge" data-testid="dvd-badge">
+                      DVD
+                    </span>
+                  )}
                   <DynamicRangeBadge range={c.dynamicRange} />
                 </button>
               );
