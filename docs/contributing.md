@@ -35,9 +35,16 @@ The app is in `src/`: the React UI in `src/ui/` and the engine worker's entry in
 
 ## CI
 
-`.github/workflows/ci.yml` runs typecheck and unit tests, then the Playwright suite on `ubuntu-latest`, one runner per browser project (`chromium`, `firefox`, `webkit`, `mobile-chromium`). `scripts/ci-audio.sh` gives the runner a PulseAudio null sink, because the sync tests need a running audio output. CI uses `SYNC_TOLERANCE_SCALE=1.5`; local runs keep the default bounds.
+`.github/workflows/ci.yml` runs on pushes to `main` and `release/**` and on pull requests: typecheck and unit tests, then the Playwright suite on `ubuntu-latest`, one runner per browser project (`chromium`, `firefox`, `webkit`, `mobile-chromium`). `scripts/ci-audio.sh` gives the runner a PulseAudio null sink, because the sync tests need a running audio output. CI uses `SYNC_TOLERANCE_SCALE=1.5`; local runs keep the default bounds.
 
 To try the Linux setup locally in Docker, install Chrome from `dl.google.com/linux/direct/google-chrome-stable_current_<arch>.deb`. Google ships arm64 builds, but `npx playwright install chrome` (Playwright 1.64) still refuses to run on Linux arm64.
+
+## Releases and channels
+
+- A change people will notice adds its line under `## Unreleased` in `CHANGELOG.md`, in the same commit, in the right group (**Added**, **Changed**, **Fixed**, **Removed**, **For self-hosters**), written for people who use Seikou. Refactors, tests and CI get none.
+- Every push to `main` that passes CI reaches the beta channel: `https://beta.bluray.pages.dev` and the server image's `beta` tag.
+- The owner releases when Unreleased is big enough: `npm run release -- <x.y.z>` on a clean `main` that CI passed. It shows the notes and asks, moves them into the version's section, sets every `package.json` version, commits `release: <x.y.z>`, pushes, waits for that commit's CI run, then tags `v<x.y.z>`. The tag runs `.github/workflows/release.yml`, which deploys `bluray.pages.dev`, the stable image tags and the rendezvous Worker, and creates the GitHub Release. `--dry-run` shows what it would do. If CI fails on the release commit from a flaky test, `npm run release -- <x.y.z> --finish` re-runs the failed jobs and tags once they pass.
+- A fix stable needs before the next release: land it on `main` first, then branch `release/<x.y>` from the last tag, cherry-pick the fix and its changelog line, push, and run `npm run release -- <x.y.z+1>` there. Only the newest release line gets patches; the command brings the patch's section and version back to `main` afterwards.
 
 ## Deployment
 

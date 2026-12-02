@@ -91,6 +91,7 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 - `tools/devices/` (README there): WebDriver device automation (`run.ts`, `probe.ts`, `gate.ts` the BD-J device gate, `live-check.ts` against the live NAS). Targets `sim:<name>`, `ios:<udid>`, `safari`, `chrome` (`--touch`), `firefox`.
 - `probe.html` (`src/probe/`): device go/no-go page (codecs, decode rates, isolation, WebGL, fullscreen and more); excluded from the service worker. `tools/tizen/make-wgt.sh` wraps a page as a Samsung TV app (`tools/tizen/README.md`).
 - Preview deploys: `gh workflow run preview.yml --ref <branch>`.
+- `npm run release -- <x.y.z> [--dry-run] [--finish] [--yes]` cuts a release (`scripts/release.ts`, `docs/contributing.md`): from a clean `main` CI passed, or `release/<x.y>` for a patch; pushes, waits for the release commit's CI, then tags `v<x.y.z>`. Only when the owner asks.
 
 ### Encoder (`encoder/`, see `encoder/README.md`)
 
@@ -102,7 +103,9 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 
 ### CI
 
-`.github/workflows/ci.yml`, Node 24, npm ≥ 11.19 (`allowScripts`). ffmpeg comes from a pinned static build (`.github/actions/setup-ffmpeg`), browsers through `.github/actions/setup-playwright`; `scripts/ci-audio.sh` sets up a PulseAudio null sink. The `changes` job (`scripts/ci-changes.sh`) runs only the jobs a change needs; change its path groups when a test starts reading files outside its group (`tools/devsite/` counts as site and E2E input). A push to `beta` deploys only the site, to `https://beta.bluray.pages.dev`; the Worker and server image deploy from main. `gh workflow run ci.yml` runs everything.
+`.github/workflows/ci.yml`, Node 24, npm ≥ 11.19 (`allowScripts`). ffmpeg comes from a pinned static build (`.github/actions/setup-ffmpeg`), browsers through `.github/actions/setup-playwright`; `scripts/ci-audio.sh` sets up a PulseAudio null sink. The `changes` job (`scripts/ci-changes.sh`) runs only the jobs a change needs; change its path groups when a test starts reading files outside its group (`tools/devsite/` counts as site and E2E input). A passing push to `main` deploys the beta channel only (`https://beta.bluray.pages.dev`, image tags `beta` and `beta-<sha>`); `release/**` is tested, never deployed. A `v*` tag runs `release.yml`: `bluray.pages.dev`, the image's `latest`/`stable`/version tags and the rendezvous Worker, which deploys only there. `gh workflow run ci.yml` runs everything.
+
+**Channels and the changelog.** A user-facing change adds its line under `## Unreleased` in `CHANGELOG.md` in the same commit (people's terms; no refactors, tests or CI). Pushing `main` reaches only the beta site, which is its own origin with its own pairing, device settings and local places; stable changes only on a release, so a fix people need now needs a release (a patch is fine). Builds know their version from `git describe` (`scripts/build-info.ts`, `SEIKOU_CHANNEL`).
 
 ## Architecture
 
