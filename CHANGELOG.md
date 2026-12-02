@@ -8,7 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
-- **Resume:** Top Menu works again after a disc resumes straight into its video, and a Blu-ray menu disc that resumes that way keeps what it remembered (its registers), so its menus pick up where they were and the next saved place keeps it too.
+- **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.
 
 ## 1.0.0 — 2026-12-02
 

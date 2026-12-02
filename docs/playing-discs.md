@@ -144,6 +144,6 @@ A disc remembers where you stopped, per playlist (on a DVD, per title). The next
 - A place in the first 30 seconds (or first 5% of a short playlist) asks nothing and plays from the start. So does a place near the end: a finished playlist starts over.
 - If the disc is not the same as when you stopped, only **Start from beginning** is offered ("This disc has changed since you stopped.").
 
-The place is saved every 10 seconds while playing and when you pause, seek or close. It includes the audio and subtitle choice and the volume (not the shader set, which belongs to the device). A folder you open from your own drive keeps its place on that device. A NAS keeps places per person (see [NAS](nas.md)).
+The place is saved every 10 seconds while playing and when you pause, seek or close. It includes the audio and subtitle choice and the volume (not the shader set, which belongs to the device). On a Blu-ray played through its menus it also includes where the disc's own program was, so after a resume the disc carries on as it would have: what follows the episode, and what its menus remember, are the same. The pop-up menu comes back closed. A folder you open from your own drive keeps its place on that device. A NAS keeps places per person (see [NAS](nas.md)).
 
 A playlist makes a place when you launched it yourself (an episode or a link), when it is the disc's main title, or when it lasts five minutes or more. Menu loops never do.
