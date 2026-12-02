@@ -74,6 +74,18 @@ describe('the encode pre-flight', () => {
     expect(f.playingRoute.encodeId).toBe('100-3');
   });
 
+  it('offers Start from beginning from a Continue watching card too, and it opens the episode at its start', async () => {
+    const f = fakes({ defaults: settings, places: { mkv: place() } });
+    render(<EncodePreflight nas={f.nas} controller={f.controller} places={f.saver} history={f.history} playingRoute={f.playingRoute} encodeId="100-3" startTimeS={600} resume checkAv1={async () => true} />);
+    expect((await screen.findByTestId('resume-at')).textContent).toBe('Resume at 10:00');
+    const startOver = await screen.findByTestId('resume-start-over');
+    await waitFor(() => expect((startOver as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(startOver);
+    await waitFor(() => expect(f.controller.openEncode).toHaveBeenCalled());
+    expect(vi.mocked(f.controller.openEncode).mock.calls[0]![2]).toBeUndefined();
+    expect(f.saver.begin).toHaveBeenCalledWith(expect.anything(), { settings, byLanguage: false });
+  });
+
   it('plays from the start with the Up next settings carried by language', async () => {
     const upNext = { kind: 'up-next', encodeId: '100-3', settings } as unknown as ContinueItem;
     const f = fakes(null, { continueWatching: vi.fn(async () => [upNext]) });

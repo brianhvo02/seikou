@@ -65,7 +65,8 @@ function ContinueCard({ nas, item, onOpen }: { readonly nas: NasClient; readonly
 
 /**
  * Continue watching: this person's unfinished places, newest first, and the
- * episode after a finished one. A place resumes without asking; an Up next episode starts from its beginning.
+ * episode after a finished one. A place opens its pre-flight with Resume and Start from beginning; an Up next episode
+ * starts from its beginning.
  */
 export function ContinueRow({ nas, history, library }: ContinueRowProps): ReactElement | null {
   const [items, setItems] = useState<readonly ContinueItem[]>([]);

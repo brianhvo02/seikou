@@ -34,7 +34,7 @@ interface PreflightProps {
   readonly title?: { readonly id: string; readonly name: string };
   /** A play link's time in the playlist, where it starts (from the beginning past its end, ignored without a playlist). */
   readonly startTimeS?: number;
-  /** From a Continue watching card: the place resumes without the question (Resume is the one way on). */
+  /** From a Continue watching card: the place is offered (Resume or Start from beginning) even with `startTimeS` given. */
   readonly resume?: boolean;
   /** Play goes into the address bar as the disc's play route, which `playingRoute` then keeps current. */
   readonly history: NasHistory;
@@ -513,7 +513,6 @@ export function Preflight({ nas, controller, disc, playlistId, title, startTimeS
             <ResumePrompt
               place={offer.place}
               changed={offer.kind === 'changed'}
-              resumeOnly={resume}
               disabled={!manifest || opening !== 'idle' || estimating || !levelsKnown}
               nowMs={Date.now()}
               onResume={() => go(resumeLaunch())}

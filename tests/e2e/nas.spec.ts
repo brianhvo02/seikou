@@ -1587,7 +1587,7 @@ test('reopening a NAS episode offers to resume it', async ({ page, browserName }
   expect(await clockUs(page)).toBeLessThan(1_000_000);
 });
 
-test('Continue watching shows the episode and resumes it without asking', async ({ page, browserName }) => {
+test('Continue watching shows the episode and offers Resume or Start from beginning', async ({ page, browserName }) => {
   const api = await openTitlesAsResumePerson(page, browserName);
   await skipWithoutH264(page);
   await putPlace(api, disc1Key(), '00001', 3_000_000, 4_000_000);
@@ -1600,12 +1600,24 @@ test('Continue watching shows the episode and resumes it without asking', async 
   await expect(card).toContainText('S1 · Episode 1');
   await card.click();
   await expect(page.getByTestId('resume-at')).toHaveText('Resume at 0:03', { timeout: 15_000 });
-  // no question: the one way on is Resume (and Back)
-  await expect(page.getByTestId('resume-start-over')).toHaveCount(0);
+  await expect(page.getByTestId('resume-start-over')).toBeVisible();
   await expect(page.getByTestId('nas-play')).toHaveCount(0);
   await page.getByTestId('resume-at').click();
   await expect(playerState(page)).toHaveAttribute('data-playlist', '00001', { timeout: 15_000 });
   await expect.poll(() => clockUs(page), { timeout: 1_000, intervals: [50] }).toBeGreaterThanOrEqual(3_000_000);
+});
+
+test("Start from beginning on a Continue watching card plays the card's episode from its start", async ({ page, browserName }) => {
+  const api = await openTitlesAsResumePerson(page, browserName);
+  await skipWithoutH264(page);
+  await putPlace(api, disc1Key(), '00001', 3_000_000, 4_000_000);
+  await page.goto('/nas?telemetry=1&placemin=1');
+  const card = page.locator('[data-testid="continue-card"][data-playlist="00001"]');
+  await expect(card).toHaveCount(1, { timeout: 15_000 });
+  await card.click();
+  await page.getByTestId('resume-start-over').click({ timeout: 15_000 });
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00001', { timeout: 15_000 });
+  expect(await clockUs(page)).toBeLessThan(1_000_000);
 });
 
 test('a finished episode leaves Continue watching', async ({ page, browserName }) => {

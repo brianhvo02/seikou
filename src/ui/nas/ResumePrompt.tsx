@@ -7,8 +7,6 @@ interface ResumePromptProps {
   readonly place: PlaybackPlace;
   /** The place no longer fits the disc: only Start from beginning, with the reason. */
   readonly changed: boolean;
-  /** From a Continue watching card: Resume is the one way on, without the question. */
-  readonly resumeOnly: boolean;
   readonly disabled: boolean;
   readonly nowMs: number;
   readonly onResume: () => void;
@@ -16,7 +14,7 @@ interface ResumePromptProps {
 }
 
 /** The Resume prompt: where the place stopped, on which device and when, with what, then Resume or Start from beginning. */
-export function ResumePrompt({ place, changed, resumeOnly, disabled, nowMs, onResume, onStartOver }: ResumePromptProps): ReactElement {
+export function ResumePrompt({ place, changed, disabled, nowMs, onResume, onStartOver }: ResumePromptProps): ReactElement {
   const lines = promptLines(place, nowMs);
   return (
     <div className="resume-prompt" data-testid="resume-prompt" role="group" aria-label={lines.heading}>
@@ -26,7 +24,7 @@ export function ResumePrompt({ place, changed, resumeOnly, disabled, nowMs, onRe
         </p>
       ) : (
         <>
-          {!resumeOnly && <h4 className="resume-heading">{lines.heading}</h4>}
+          <h4 className="resume-heading">{lines.heading}</h4>
           <p className="resume-line">{lines.line}</p>
           {lines.details && <p className="resume-details title-muted">{lines.details}</p>}
         </>
@@ -37,11 +35,9 @@ export function ResumePrompt({ place, changed, resumeOnly, disabled, nowMs, onRe
             {lines.resumeLabel}
           </button>
         )}
-        {(changed || !resumeOnly) && (
-          <button type="button" data-testid="resume-start-over" disabled={disabled} onClick={onStartOver}>
-            Start from beginning
-          </button>
-        )}
+        <button type="button" data-testid="resume-start-over" disabled={disabled} onClick={onStartOver}>
+          Start from beginning
+        </button>
       </div>
     </div>
   );
