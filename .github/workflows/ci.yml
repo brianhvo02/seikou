@@ -2,12 +2,13 @@ name: CI
 
 on:
   push:
-    # beta deploys the site to https://beta.bluray.pages.dev (the Pages project's `beta` branch alias); the Worker and the
-    # server image come from main only
-    branches: [main, beta]
+    # main is the beta channel: a push that passes deploys https://beta.bluray.pages.dev (the Pages project's `beta` branch
+    # alias) and the server image's `beta` tags. Stable (bluray.pages.dev, the image's `latest`, the rendezvous Worker)
+    # comes only from a release tag, through release.yml. release/<x.y> (a patch to stable) is tested, never deployed.
+    branches: [main, 'release/**']
   pull_request:
   # Every job, weekly and by hand, for whatever the path groups in scripts/ci-changes.sh miss. A manual run on main
-  # deploys too.
+  # deploys beta too.
   schedule:
     - cron: '0 9 * * 1'
   workflow_dispatch:
@@ -32,7 +33,6 @@ jobs:
       e2e: ${{ steps.groups.outputs.e2e }}
       ass: ${{ steps.groups.outputs.ass }}
       site: ${{ steps.groups.outputs.site }}
-      worker: ${{ steps.groups.outputs.worker }}
       image: ${{ steps.groups.outputs.image }}
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +59,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the tags and history, for the build's version (scripts/build-info.ts runs git describe)
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -98,6 +102,10 @@ jobs:
           - { project: mobile-chromium, browser: chrome }
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the tags and history, for the build's version (scripts/build-info.ts runs git describe)
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -157,53 +165,26 @@ jobs:
             playwright-report/
           retention-days: 7
 
-  # The pairing-code rendezvous Worker (rendezvous/wrangler.toml). Its own job, so a failure here never blocks the Pages deploy.
-  deploy-rendezvous:
-    name: Deploy the rendezvous Worker
+  deploy:
+    name: Deploy the beta site
     needs: [changes, check, e2e, ass]
     # a skipped test job (nothing of its own changed) doesn't hold a deploy back; a failed or cancelled one does
     if: >-
       !cancelled() && !failure() && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.worker == 'true'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: deploy-rendezvous
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm install -g npm@11.19.0
-      - run: npm ci
-      - uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          # wrangler 4 (Node >= 22) deploys SQLite-backed Durable Objects (`new_sqlite_classes`); pinned, not the action's 3.x default
-          wranglerVersion: '4.148.0'
-          workingDirectory: rendezvous
-          command: deploy
-
-  deploy:
-    name: Deploy to Cloudflare Pages
-    needs: [changes, check, e2e, ass]
-    # a skipped test job (nothing of its own changed) doesn't hold a deploy back; a failed or cancelled one does
-    if: >-
-      !cancelled() && !failure() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-latest
     # a newer push to the branch must not cancel an upload halfway; deploys queue instead
     concurrency:
-      group: deploy-pages-${{ github.ref_name }}
+      group: deploy-pages-beta
       cancel-in-progress: false
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the tags and history, for the build's version (scripts/build-info.ts runs git describe)
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -214,6 +195,7 @@ jobs:
       - run: npm run devsite:install
       - run: npm run build
         env:
+          SEIKOU_CHANNEL: beta
           # the Worker's workers.dev URL, a repository variable set after its first deploy; unset, pairing by code reports the service unavailable
           VITE_RENDEZVOUS_URL: ${{ vars.RENDEZVOUS_URL }}
       # dist/_headers carries COOP/COEP; without them SharedArrayBuffer is unavailable
@@ -224,13 +206,14 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # wrangler-action's default (3.90.0) conflicts with @cloudflare/workers-types 5 in package.json
           wranglerVersion: '4.148.0'
-          # main is the production site, bluray.pages.dev; beta is the branch alias beta.bluray.pages.dev
-          command: pages deploy dist --project-name=bluray --branch=${{ github.ref_name }}
+          # the branch alias beta.bluray.pages.dev; the production site, bluray.pages.dev, is deployed by release.yml
+          command: pages deploy dist --project-name=bluray --branch=beta
 
-  # The NAS server image, for people who self-host it (docs/self-hosting.md). The package is made public once in GitHub's
-  # package settings. Its own job, so a failure here never blocks the site deploys.
+  # The NAS server image's beta tags, for self-hosters on the beta channel (docs/self-hosting.md); the stable tags come
+  # from release.yml. The package is made public once in GitHub's package settings. Its own job, so a failure here never
+  # blocks the site deploy.
   publish-server-image:
-    name: Publish the server image
+    name: Publish the beta server image
     needs: [changes, check, e2e, ass]
     # a skipped test job (nothing of its own changed) doesn't hold a deploy back; a failed or cancelled one does
     if: >-
@@ -238,13 +221,17 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     concurrency:
-      group: publish-server-image
+      group: publish-server-image-beta
       cancel-in-progress: false
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the tags and history, for the build's version (scripts/build-info.ts runs git describe)
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -252,8 +239,12 @@ jobs:
       - run: npm install -g npm@11.19.0
       - run: npm ci
       - run: npm run server:build
-      - id: sha
-        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        env:
+          SEIKOU_CHANNEL: beta
+      - id: build
+        run: |
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -e "import('./scripts/build-info.ts').then(m => console.log(m.readBuildInfo().version))")" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -265,9 +256,12 @@ jobs:
           file: server/Dockerfile
           platforms: linux/amd64
           push: true
+          build-args: |
+            SEIKOU_VERSION=${{ steps.build.outputs.version }}
+            SEIKOU_COMMIT=${{ steps.build.outputs.short }}
           tags: |
-            ghcr.io/brianhvo02/bluray-server:latest
-            ghcr.io/brianhvo02/bluray-server:${{ steps.sha.outputs.short }}
+            ghcr.io/brianhvo02/bluray-server:beta
+            ghcr.io/brianhvo02/bluray-server:beta-${{ steps.build.outputs.short }}
           # Links the package to this repository on GitHub (its page, README and source).
           labels: |
             org.opencontainers.image.source=https://github.com/brianhvo02/seikou
