@@ -19,6 +19,7 @@
     "encoder:web:build": "vite build --config encoder/web/vite.config.ts",
     "encoder:web:dev": "vite --config encoder/web/vite.config.ts",
     "licence-check": "bash scripts/licence-check.sh",
+    "release": "tsx scripts/release.ts",
     "package-smoke": "bash scripts/package-smoke.sh",
     "test:e2e": "playwright test",
     "test:ass": "playwright test -c playwright.ass.config.ts",
