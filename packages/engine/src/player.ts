@@ -2008,8 +2008,9 @@ export class Player {
 
   /**
    * Opens the disc at a saved place instead of its First Play. With an HDMV title and the disc's movie objects, the
-   * title resumes on its saved registers at the playlist (Navigator.resumeTitle); when the title never plays that
-   * playlist, or without them (BD-J discs too, with BD-J off), the playlist plays directly with PSRs 1–3 on the private
+   * title resumes on its saved registers at the playlist, its program where the place says it was parked or, without
+   * that, where a search of the title's objects finds the playlist (Navigator.resumeTitle); when neither finds it, the
+   * playlist plays directly and the registers are held (heldRegs); without a title or movie objects (BD-J discs too, with BD-J off), the playlist plays directly with PSRs 1–3 on the private
    * registers. A playlist the disc lacks plays nothing; a time at or past its end plays from the beginning.
    */
   private async openAt(disc: DiscModel, start: StartPoint): Promise<void> {
@@ -2053,7 +2054,11 @@ export class Player {
       regs.load({ psrs: hdmv.psrs, gprs: hdmv.gprs }, SETTING_PSRS);
       const nav = this.createNavigator(disc, regs);
       this.navigator = nav;
-      if (nav.resumeTitle(hdmv.title, Number(start.playlistId), at)) return;
+      const resumed = nav.resumeTitle(hdmv.title, Number(start.playlistId), at, hdmv.program);
+      if (resumed) {
+        this.deps.log?.(resumed === 'position' ? `Title ${hdmv.title} resumed at its saved position` : `Title ${hdmv.title} resumed by search`);
+        return;
+      }
       this.stopNavigator();
       regs.psrWrite(PSR.TITLE_NUMBER, hdmv.title); // the title the place belongs to, as resumeTitle would set it
       this.heldRegs = { disc, regs };
@@ -2072,7 +2077,8 @@ export class Player {
   private readPlace(): PlaceState {
     if (this.navRegs) {
       const { psrs, gprs } = this.navRegs.snapshot();
-      return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs };
+      const program = this.navigator instanceof Navigator ? this.navigator.programPosition() : null;
+      return { mode: 'hdmv', title: psrs[PSR.TITLE_NUMBER]!, psrs, gprs, program };
     }
     if (this.bdj) return { mode: 'bdj', title: null, psrs: this.bdj.regs.snapshot().psrs, gprs: null };
     const held = this.currentHeldRegs();

@@ -3554,37 +3554,85 @@ describe('Player opening at a place (resume)', () => {
   });
 
   /**
-   * Title 1's object jumps to object 3, which plays 00001: the title's own object never names the playlist, so a resume
-   * plays it directly. The top menu (object 1) copies GPR 100 into GPR 200 and plays 00000.
+   * First Play jumps to title 1. `reachable`: title 1's object jumps to object 3, which plays 00001 and then 00000, so
+   * the title's own object never names the playlist but a search across its jumps finds it. Otherwise title 1 plays only
+   * 00000, and a resume of 00001 under it plays the playlist directly. The top menu (object 1) copies GPR 100 into
+   * GPR 200 and plays 00000.
    */
-  const indirectTitle = (): Promise<Harness> =>
+  const indirectTitle = (reachable: boolean, log?: PlayerDeps['log']): Promise<Harness> =>
     harness(CodingType.LPCM, {
       playlists: [{ id: '00000', clipIds: ['00001'], chapterEverySeconds: 1 }, { id: '00001', clipIds: ['00002'], chapterEverySeconds: 1 }],
       movieObjects: buildMovieObjects([
-        { cmds: [] },
+        { cmds: [asm.jumpTitle(imm(1))] },
         { cmds: [asm.set('move', reg(200), reg(100)), asm.playPl(imm(0))] },
-        { cmds: [asm.jumpObject(imm(3))] },
-        { cmds: [asm.playPl(imm(1))] },
+        { cmds: reachable ? [asm.jumpObject(imm(3))] : [asm.playPl(imm(0))] },
+        { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))] },
       ]),
       noOpen: true,
+      log,
     });
-
-  it("keeps an HDMV place's registers when its title is resumed by playing the playlist directly", async () => {
-    const h = await indirectTitle();
+  const savedPsrs = (): number[] => {
     const psrs = new RegisterFile().snapshot().psrs;
     psrs[4] = 1;
-    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs, gprs: { 100: 42 } }, playback: null } });
+    return psrs;
+  };
+  const PARKED = { playing: { object: 3, pc: 0 }, suspended: null, rand: '987654321', nvTimer: null };
+
+  it("a place read mid-playlist carries the program's position", async () => {
+    const h = await indirectTitle(true);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries } });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001']);
+    const place = await readPlace(h);
+    expect(place).toMatchObject({ mode: 'hdmv', title: 1 });
+    expect(place.program).toEqual({ playing: { object: 3, pc: 0 }, suspended: null, rand: expect.stringMatching(/^\d+$/), nvTimer: null });
+  });
+
+  it('resumes exactly with a saved position, reads the same position back, and the program goes on after the playlist', async () => {
+    const logs: string[] = [];
+    const h = await indirectTitle(true, (m) => logs.push(m));
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 3e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 }, program: PARKED }, playback: null } });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001']);
+    expect(times(h).at(-1)).toBeGreaterThanOrEqual(2.9e6);
+    const place = await readPlace(h);
+    expect(place).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 } });
+    expect(place.program).toEqual(PARKED); // a second resume gets what the first was given
+    expect(logs).toContain('Title 1 resumed at its saved position');
+    await vi.waitFor(async () => {
+      await h.play(50);
+      expect(chapterIds(h)).toEqual(['00001', '00000']); // object 3's command after its PLAY_PL
+    }, { timeout: 10_000 });
+    expect((await readPlace(h)).program?.playing).toEqual({ object: 3, pc: 1 });
+  });
+
+  it('resumes by a search across the title’s jumps when the place has no position', async () => {
+    const logs: string[] = [];
+    const h = await indirectTitle(true, (m) => logs.push(m));
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 } }, playback: null } });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001']);
+    const place = await readPlace(h);
+    expect(place).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 } });
+    expect(place.program?.playing).toEqual({ object: 3, pc: 0 });
+    expect(logs).toContain('Title 1 resumed by search');
+  });
+
+  it("keeps an HDMV place's registers when its title is resumed by playing the playlist directly", async () => {
+    const logs: string[] = [];
+    const h = await indirectTitle(false, (m) => logs.push(m));
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 }, program: { ...PARKED, playing: { object: 9, pc: 0 } } }, playback: null } });
     await untilPlaying(h);
     expect(chapterIds(h)).toEqual(['00001']);
     const place = await readPlace(h);
     expect(place).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 } }); // the next save keeps the disc's registers
+    expect('program' in place).toBe(false); // no program runs: nothing to say where it is
+    expect(logs).toContain('Title 1 never plays playlist 00001: playing the playlist directly');
   });
 
   it('the Top Menu key after a direct resume starts the top menu on the place’s registers', async () => {
-    const h = await indirectTitle();
-    const psrs = new RegisterFile().snapshot().psrs;
-    psrs[4] = 1;
-    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs, gprs: { 100: 42 } }, playback: null } });
+    const h = await indirectTitle(false);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 } }, playback: null } });
     await untilPlaying(h);
     await h.player.handle({ type: 'menuKey', key: 'topMenu' });
     await vi.waitFor(async () => {
@@ -3597,7 +3645,7 @@ describe('Player opening at a place (resume)', () => {
   });
 
   it('the Top Menu key after a direct resume with no saved program starts the top menu', async () => {
-    const h = await indirectTitle();
+    const h = await indirectTitle(false);
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: null, playback: { psr1: 1, psr2: 0, psr3: 1 } } });
     await untilPlaying(h);
     await h.player.handle({ type: 'menuKey', key: 'topMenu' });

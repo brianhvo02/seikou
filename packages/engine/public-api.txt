@@ -33,6 +33,7 @@ BdjStartup
 BdjMemoryTelemetry
 StartPoint
 PlaceState
+ProgramPosition
 BufferRequest
 EncodeSpec
 FileData

@@ -402,8 +402,17 @@ export interface StartPoint {
   readonly playlistId: string;
   /** Where in the playlist to start, in microseconds. */
   readonly timeUs: number;
-  /** Resume an HDMV title with its registers; null plays the playlist directly. */
-  readonly hdmv: { readonly title: number; readonly psrs: readonly number[]; readonly gprs: Readonly<Record<number, number>> } | null;
+  /**
+   * Resume an HDMV title with its registers; null plays the playlist directly. `program` (a place's
+   * `PlaceState.program`) puts the title's program back exactly where it was parked; without one, or when it doesn't
+   * fit the disc, the program's place is searched for in the title's movie objects.
+   */
+  readonly hdmv: {
+    readonly title: number;
+    readonly psrs: readonly number[];
+    readonly gprs: Readonly<Record<number, number>>;
+    readonly program?: ProgramPosition | null;
+  } | null;
   /** PSRs 1–3 (audio, PG, angle) for direct playback; ignored when hdmv is set. */
   readonly playback: { readonly psr1: number; readonly psr2: number; readonly psr3: number } | null;
   /**
@@ -448,6 +457,11 @@ export interface PlaceState {
    * 16 + n, SPRM n at 32 + n, zeros left out), which `StartPoint.dvd` hands back.
    */
   readonly gprs: Record<number, number> | null;
+  /**
+   * Under an HDMV title whose program runs: where it is parked while the playlist plays, or null when it is not parked
+   * on one. Left out of every other place (no program runs, or it is not an HDMV one).
+   */
+  readonly program?: ProgramPosition | null;
 }
 
 /**

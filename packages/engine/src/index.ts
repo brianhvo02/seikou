@@ -38,6 +38,7 @@ export type {
   BdjMemoryTelemetry,
   StartPoint,
   PlaceState,
+  ProgramPosition,
   BufferRequest,
   EncodeSpec,
   FileData,
