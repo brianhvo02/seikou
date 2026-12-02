@@ -79,6 +79,10 @@ describe('vendored works, metafile roots and formatting', () => {
     expect(() => rootsFromMetafile({ 'node_modules/@scope': {} }, '/repo')).toThrow(/neither our own/);
   });
 
+  it("passes over esbuild's inputs for a define, which are our own build's values", () => {
+    expect([...rootsFromMetafile({ '<define:__SEIKOU_BUILD__>': {}, 'src/main.ts': {} }, '/repo/server', ['/repo/server/src'])]).toEqual([]);
+  });
+
   it('fails for a package root with no package.json', () => {
     expect(() => readPackageLicenses(['/nonexistent/node_modules/ghost'])).toThrow(MissingLicenseError);
   });

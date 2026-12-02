@@ -1,0 +1,183 @@
+name: Release
+
+# The stable channel (docs/superpowers/specs/2026-12-02-versioning-and-beta-design.md): a `v<x.y.z>` tag, pushed by
+# `npm run release` once the release commit's own CI run passed, deploys bluray.pages.dev, the server image's stable tags
+# and the rendezvous Worker, and creates the GitHub Release. No tests run here: the commit's CI run already did.
+on:
+  push:
+    tags: ['v*']
+
+# one release at a time, never cancelled halfway
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          pkg="$(node -p 'require("./package.json").version')"
+          if [ "$version" != "$pkg" ]; then echo "::error::$tag does not match package.json's version $pkg"; exit 1; fi
+          newest="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          # stable never moves backwards
+          if [ "$tag" != "$newest" ]; then echo "::error::$tag is not the newest release tag ($newest)"; exit 1; fi
+          passed="$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.total_count')"
+          if [ "$passed" = 0 ]; then echo "::error::CI has not passed on ${GITHUB_SHA::7}"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  site:
+    name: Deploy the stable site
+    needs: gate
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-pages-stable
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the tags and history, for the build's version (scripts/build-info.ts runs git describe)
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install -g npm@11.19.0 # allowScripts in package.json needs npm 11.19
+      - run: npm ci
+      # the developer site's TypeDoc model (tools/devsite has its own lockfile); `npm run build` reads it
+      - run: npm run devsite:install
+      - run: npm run build
+        env:
+          SEIKOU_CHANNEL: stable
+          # the Worker's workers.dev URL, a repository variable; unset, pairing by code reports the service unavailable
+          VITE_RENDEZVOUS_URL: ${{ vars.RENDEZVOUS_URL }}
+      # dist/_headers carries COOP/COEP; without them SharedArrayBuffer is unavailable
+      - run: test -f dist/_headers
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # wrangler-action's default (3.90.0) conflicts with @cloudflare/workers-types 5 in package.json
+          wranglerVersion: '4.148.0'
+          # the production site, bluray.pages.dev
+          command: pages deploy dist --project-name=bluray --branch=main
+
+  # The NAS server image's stable tags, for self-hosters (docs/self-hosting.md).
+  image:
+    name: Publish the stable server image
+    needs: gate
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-server-image-stable
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install -g npm@11.19.0
+      - run: npm ci
+      - run: npm run server:build
+        env:
+          SEIKOU_CHANNEL: stable
+      - id: tags
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+        run: |
+          image=ghcr.io/brianhvo02/bluray-server
+          {
+            echo "short=${GITHUB_SHA::7}"
+            echo 'list<<EOF'
+            printf '%s\n' "$image:latest" "$image:stable" "$image:$VERSION" "$image:${VERSION%.*}" "$image:${VERSION%%.*}"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: server
+          file: server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            SEIKOU_VERSION=${{ needs.gate.outputs.version }}
+            SEIKOU_COMMIT=${{ steps.tags.outputs.short }}
+          tags: ${{ steps.tags.outputs.list }}
+          # Links the package to this repository on GitHub (its page, README and source).
+          labels: |
+            org.opencontainers.image.source=https://github.com/brianhvo02/seikou
+
+  # The pairing-code rendezvous Worker (rendezvous/wrangler.toml), shared by both channels, so it deploys only with a
+  # release. Its own job, so a failure here never blocks the other deploys.
+  worker:
+    name: Deploy the rendezvous Worker
+    needs: gate
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-rendezvous
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm install -g npm@11.19.0
+      - run: npm ci
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # wrangler 4 (Node >= 22) deploys SQLite-backed Durable Objects (`new_sqlite_classes`); pinned, not the action's 3.x default
+          wranglerVersion: '4.148.0'
+          workingDirectory: rendezvous
+          command: deploy
+
+  github-release:
+    name: Create the GitHub Release
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # the release's section of CHANGELOG.md (scripts/release-lib.ts; Node 24 runs the TypeScript as it is)
+      - run: node -e "import('./scripts/release-lib.ts').then(m => process.stdout.write(m.sectionOf(require('fs').readFileSync('CHANGELOG.md', 'utf8'), process.argv[1])))" "$VERSION" > notes.md
+        env:
+          VERSION: ${{ needs.gate.outputs.version }}
+      - run: gh release create "$GITHUB_REF_NAME" --title "$VERSION" --notes-file notes.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.gate.outputs.version }}

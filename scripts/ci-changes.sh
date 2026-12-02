@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Decides which CI jobs a change needs (ci.yml's `changes` job). Usage: ci-changes.sh <base commit or empty> [head]
-# Prints key=true|false lines for $GITHUB_OUTPUT: unit, e2e, ass (the test jobs) and site, worker, image (the deploys).
+# Prints key=true|false lines for $GITHUB_OUTPUT: unit, e2e, ass (the test jobs) and site, image (the beta deploys).
 # With no base, or a base this clone doesn't have (a force push), everything is true. The groups are coarse on purpose:
 # the server bundles packages/engine/src/{decode,disc,util} (with packages/dvd, which they import) and the ASS page packages/ass and memory-profile.ts
 # (checked with esbuild's metafile); a dependency that slips past them is caught by the weekly full run.
@@ -8,7 +8,7 @@ set -euo pipefail
 base="${1:-}"
 head="${2:-HEAD}"
 
-keys=(unit e2e ass site worker image)
+keys=(unit e2e ass site image)
 all() { for k in "${keys[@]}"; do echo "$k=true"; done; }
 
 if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -21,16 +21,17 @@ files="$(git diff --name-only "$base" "$head")"
 echo "Changed since ${base:0:7}:" >&2
 printf '%s\n' "$files" | sed 's/^/  /' >&2
 
-# Shared ground: dependencies, compiler settings, test helpers and this CI itself run every test job.
-FORCE='^(package\.json|packages/[^/]+/package\.json|package-lock\.json|tsconfig[^/]*\.json|tests/helpers/|\.github/workflows/ci\.yml|\.github/actions/|scripts/ci-)'
+# Shared ground: dependencies, compiler settings, test helpers, this CI, the release workflow and command, and the build
+# info every build reads run every test job.
+FORCE='^(package\.json|packages/[^/]+/package\.json|package-lock\.json|tsconfig[^/]*\.json|tests/helpers/|\.github/workflows/(ci|release)\.yml|\.github/actions/|scripts/ci-|scripts/release|scripts/build-info\.ts)'
 PKG='package\.json|package-lock\.json'
-# Everything but Markdown (except docs/*.md, the /help pages), the owner's deploy files and the other workflows.
+# Everything but Markdown (except docs/*.md and CHANGELOG.md, the /help pages), the owner's deploy files and the other
+# workflows.
 UNIT_SKIP='(\.md$|^server/deploy/|^\.github/workflows/)'
-UNIT_KEEP='^docs/[^/]+\.md$'
-E2E='^(src/|tools/devsite/|server/|rendezvous/|fixtures/synthetic/|fixtures/shaders/|fixtures/encodes/|encoder/fixtures/disc-speech/|tests/e2e/|tests/ass-trace/png\.ts|public/|vite/|vite\.config\.ts|playwright\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|packages/)'
+UNIT_KEEP='^(docs/[^/]+\.md|CHANGELOG\.md)$'
+E2E='^(src/|tools/devsite/|server/|rendezvous/|fixtures/synthetic/|fixtures/shaders/|fixtures/encodes/|encoder/fixtures/disc-speech/|tests/e2e/|tests/ass-trace/png\.ts|public/|vite/|vite\.config\.ts|playwright\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|CHANGELOG\.md$|packages/)'
 ASS='^(packages/ass/|packages/engine/src/subs/|packages/engine/src/memory-profile\.ts|fixtures/ass/|tests/ass-trace/|playwright\.ass\.config\.ts|vite/|vite\.config\.ts)'
-SITE="^(src/|tools/devsite/|public/|vite/|vite\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|tsconfig[^/]*\.json|$PKG|packages/)"
-WORKER="^(rendezvous/|packages/nas/|tsconfig\.rendezvous\.json|$PKG)"
+SITE="^(src/|tools/devsite/|public/|vite/|vite\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|CHANGELOG\.md$|tsconfig[^/]*\.json|$PKG|packages/)"
 IMAGE="^(server/|tsconfig\.server\.json|$PKG|packages/)"
 # BD-J (packages/bdj, packages/bdj-classlib) runs only in the browser: the server bundle never holds it.
 NOT_IMAGE='^packages/bdj(-classlib)?/'
@@ -45,7 +46,6 @@ if $force || printf '%s\n' "$files" | grep -Ev "$UNIT_SKIP" | grep -q . || has "
 e2e=false; { $force || has "$E2E"; } && e2e=true
 ass=false; { $force || has "$ASS"; } && ass=true
 site=false; has "$SITE" && site=true
-worker=false; has "$WORKER" && worker=true
 image=false; printf '%s\n' "$files" | grep -Ev "$NOT_IMAGE" | grep -Eq "$IMAGE" && image=true
 
 for k in "${keys[@]}"; do echo "$k=${!k}"; done

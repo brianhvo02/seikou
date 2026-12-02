@@ -217,12 +217,13 @@ describe('NasClient', () => {
         }
       }
       asked.push(`${route} ${new Headers(init?.headers).get('Authorization')?.slice(0, 7) ?? ''}`);
-      if (route === 'me') return Response.json({ owner: false, titleLibrary: true });
+      if (route === 'me') return Response.json({ owner: false, titleLibrary: true, server: { version: 1 } });
       if (route === 'titles') return Response.json({ titles: [{ id: 'anilist:1' }] });
       if (route === 'titles/anilist%3A1') return Response.json({ title: { id: 'anilist:1' } });
       return Response.json({ error: 'not found' }, { status: 404 });
     };
     server.nas = answer;
+    // a malformed server build is dropped, as an older NAS that sends none
     expect(await nas.me()).toEqual({ owner: false, titleLibrary: true });
     expect(await nas.titles()).toEqual([{ id: 'anilist:1' }]);
     expect(await nas.title('anilist:1')).toEqual({ title: { id: 'anilist:1' }, seriesId: 'anilist:1', splitFrom: null, joinedWith: null });

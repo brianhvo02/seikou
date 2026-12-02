@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { formatBuild } from '@seikou/nas/build-info';
+import { encoderBuild } from './build';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
@@ -88,7 +90,8 @@ const USAGE = `Usage:
   seikou-encode nas unpair
   seikou-encode package <episode.mkv> --out DIR
   seikou-encode serve <disc> --playlist ID --episodes SPEC [--port N] [--no-open]
-  seikou-encode app [--root DIR]... [--port N] [--no-open]`;
+  seikou-encode app [--root DIR]... [--port N] [--no-open]
+  seikou-encode --version`;
 
 const pad = (n: number, w: number): string => String(n).padStart(w, '0');
 
@@ -567,6 +570,10 @@ export function printEncodeEvent(e: EncodeEvent): void {
  * is thrown.
  */
 export async function main(argv: string[]): Promise<number> {
+  if (argv.length === 1 && (argv[0] === '--version' || argv[0] === 'version')) {
+    console.log(`seikou-encode ${formatBuild(encoderBuild())}`);
+    return 0;
+  }
   try {
     await run(argv);
     return 0;

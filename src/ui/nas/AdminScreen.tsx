@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { SITE_BUILD } from '../build';
+import { NasVersions } from './NasVersions';
 import type { TitleSummary } from '@seikou/nas/nas-api';
 import { TMDB_ATTRIBUTION, codeListed, codePollEnd, countdown, countdownTickMs, deleteTitleQuestion, gateSwitchOn, matchingStatus, newCode, ownTitleKind, ownTitles, withGate } from './admin-model';
 import { NasHttpError, type NasClient, type NasPerson, type NasTitleStatus } from './nas-client';
@@ -468,6 +470,7 @@ export function AdminScreen({ nas, thisDeviceId, onClose, onAccessLost, now = Da
           Back
         </button>
       </div>
+      <NasVersions nas={nas} site={SITE_BUILD} />
       <form className="admin-new-code" onSubmit={onNewCode}>
         <label>
           For{' '}

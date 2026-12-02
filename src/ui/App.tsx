@@ -1,3 +1,5 @@
+import type { BuildInfo } from '@seikou/nas/build-info';
+import { SITE_BUILD } from './build';
 import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { createController } from '@seikou/engine/controller/create-controller';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
@@ -62,6 +64,8 @@ function createAppController(): PlayerController {
     // Test-only (E2E): ?elementfail=1 makes every append to the video element fail, so the element path falls back
     failElementAppends: params.has('elementfail'),
   });
+  // with ?telemetry=1 the page names its build too, so a report from a device says which one it ran
+  if (params.has('telemetry')) (window as unknown as { __seikouBuild?: BuildInfo }).__seikouBuild = SITE_BUILD;
   // the app has a video element: HDR streams take it (auto), or ?videopath= picks; set before the first open
   controller.setVideoPath(initialVideoPath());
   controller.setDeinterlace(deinterlaceSetting().get());

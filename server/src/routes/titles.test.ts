@@ -1,3 +1,4 @@
+import type { BuildInfo } from '@seikou/nas/build-info';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -144,7 +145,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: number; nasId?: string | null; issueTicket?: (deviceId: string) => Promise<string | null>; more?: DiscEvidence[]; folderCover?: (dir: string) => Promise<FolderCover | null> } = {}): Promise<void> {
+async function start(opts: { build?: BuildInfo; gate?: 'owners' | 'everyone'; lookupTimeoutMs?: number; nasId?: string | null; issueTicket?: (deviceId: string) => Promise<string | null>; more?: DiscEvidence[]; folderCover?: (dir: string) => Promise<FolderCover | null> } = {}): Promise<void> {
   const data = join(tmp, 'data');
   auth = new Auth(new Store(data), () => clock);
   relay = new RelayState(data, () => clock);
@@ -161,7 +162,7 @@ async function start(opts: { gate?: 'owners' | 'everyone'; lookupTimeoutMs?: num
     now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => KILN_MAPPING,
   });
   await service.runNow();
-  const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner }, playerSettingsStore: new PlayerSettingsStore(data), relay, lookupTimeoutMs: opts.lookupTimeoutMs, nasId: opts.nasId, issueTicket: opts.issueTicket }));
+  const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner }, playerSettingsStore: new PlayerSettingsStore(data), relay, lookupTimeoutMs: opts.lookupTimeoutMs, nasId: opts.nasId, issueTicket: opts.issueTicket, ...(opts.build ? { build: opts.build } : {}) }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   close = () => {
@@ -265,11 +266,21 @@ describe('title routes', () => {
   it('reports both flags and the person on GET /api/me', async () => {
     await start();
     const person = expect.any(String);
-    expect(await (await get('/api/me', await token(false))).json()).toEqual({ owner: false, titleLibrary: false, personId: person, personName: 'Guest', relay: null, nasId: null, levels: false, signalTicket: null });
-    expect(await (await get('/api/me', await token(true))).json()).toEqual({ owner: true, titleLibrary: true, personId: auth.firstOwnerPerson().id, personName: 'Owner', relay: null, nasId: null, levels: false, signalTicket: null });
+    expect(await (await get('/api/me', await token(false))).json()).toEqual({ owner: false, titleLibrary: false, personId: person, personName: 'Guest', relay: null, nasId: null, levels: false, signalTicket: null, server: expect.any(Object) });
+    expect(await (await get('/api/me', await token(true))).json()).toEqual({ owner: true, titleLibrary: true, personId: auth.firstOwnerPerson().id, personName: 'Owner', relay: null, nasId: null, levels: false, signalTicket: null, server: expect.any(Object) });
     owner.setGate('everyone');
-    expect(await (await get('/api/me', await token(false))).json()).toEqual({ owner: false, titleLibrary: true, personId: person, personName: 'Guest', relay: null, nasId: null, levels: false, signalTicket: null });
+    expect(await (await get('/api/me', await token(false))).json()).toEqual({ owner: false, titleLibrary: true, personId: person, personName: 'Guest', relay: null, nasId: null, levels: false, signalTicket: null, server: expect.any(Object) });
     expect((await fetch(`${base}/api/me`)).status).toBe(401);
+  });
+
+  it("tells a paired device the server's build in GET /api/me, and the open health check nothing of it", async () => {
+    const build: BuildInfo = { version: '1.2.3', channel: 'beta', commit: 'abc1234', commitsSince: 4 };
+    await start({ build });
+    const me = (await (await get('/api/me', await token(false))).json()) as { server: unknown };
+    expect(me.server).toEqual(build);
+    const health = await (await fetch(`${base}/api/health`)).text();
+    expect(health).not.toContain('1.2.3');
+    expect(health).not.toContain('abc1234');
   });
 
   it("gives the NAS's rendezvous id in GET /api/me, so a pairing made before WebRTC can learn it", async () => {

@@ -1,0 +1,27 @@
+# Changelog
+
+What changes in Seikou from one version to the next. The newest version is on top.
+
+There are two channels. **Stable** is <https://bluray.pages.dev> and the server image `ghcr.io/brianhvo02/bluray-server:latest`; it changes only when a version is released. **Beta** is <https://beta.bluray.pages.dev> and the image tag `beta`; it gets every change first, listed under **Unreleased** until the next version. The beta site is a separate site to your browser, so it is paired with your NAS on its own, and keeps its own settings. To run your own server on either channel, see [Run your own server](docs/self-hosting.md).
+
+## Unreleased
+
+The first numbered version. Everything Seikou does at 1.0.0, by area:
+
+### Added
+
+- **Blu-ray and DVD in the browser:** decrypted discs, as folders or `.iso` images, played on your device with nothing uploaded. Safari, Chrome and Firefox on computers, iPhone, iPad and Android; installable, and it works offline.
+- **Video:** H.264, HEVC, MPEG-2 and VC-1, deinterlaced where needed; HDR10, HDR10+ and Dolby Vision shown in HDR on screens that can; mpv video shaders and Anime4K; Picture in Picture and fullscreen.
+- **Sound:** LPCM, Dolby Digital and Digital Plus, DTS, and Dolby TrueHD and DTS-HD Master Audio lossless on computers; stereo, 5.1 and 7.1.
+- **Menus:** Blu-ray HDMV and BD-J (Java) menus, and DVD menus, with keys, mouse, touch and an on-screen remote.
+- **Subtitles:** the disc's own (including forced and text subtitles), your SRT and ASS files with their fonts, subtitle sets for a whole season, and fansubs found for you.
+- **Disc preferences:** the audio, subtitle and menu languages, country and region discs start with.
+- **Your NAS:** pair devices to a Seikou server and play its discs from anywhere, through a direct WebRTC route when the network allows; people and invites, each with their own places and disc saves.
+- **The library:** discs filed by title with art and episode names, season parts, spin-offs, editions and volumes, music, and Continue watching and Up next.
+- **Quality levels:** smaller re-encodes made on the NAS's GPU for slow connections and phones.
+- **Encodes:** AV1 episodes from the Seikou encoder, uploaded to the NAS and played like discs.
+- **Run your own server:** a published Docker image and compose files (see [Run your own server](docs/self-hosting.md)).
+- Version numbers. Help shows which version of the site you are on, and NAS settings shows the site's and the NAS's.
+- This changelog, under Help.
+- A beta channel: <https://beta.bluray.pages.dev> and the server image tag `beta` get changes before everyone else.
+- **Start from beginning** on a Continue watching card, beside **Resume**.

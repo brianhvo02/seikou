@@ -57,7 +57,7 @@ Edit `.env`. Empty values mean unset.
 | `SEADEX_URL`, `TOSHO_FEED_URL`, `TOSHO_URL` | Where SeaDex and Anime Tosho are reached; `https` only (defaults `https://seadex.moe`, `https://feed.animetosho.net`, `https://animetosho.net`). |
 | `ENCODES_MOUNT` | Host folder for encoded episodes, bound writable at `/encodes` by `compose.encodes.yaml` (which also sets `ENCODES_DIR=/encodes`). Empty: no Encodes library. Put `.mkv` files from the Seikou encoder in `<anilist id>/<episode>.mkv` there; the server reads their tags at start, reads the folder again every 10 minutes, and keeps an index in its data volume. Reading the folder never moves or deletes anything; an owner's Delete on an episode removes that episode's file, and if another copy of the same episode is left in the folder, that copy is listed next. Uploads are refused while the folder is missing. With `deploy.sh`, `compose.encodes.yaml` is added when this is set. By hand, name it: `docker compose -f compose.yaml -f compose.encodes.yaml up -d`. |
 | `RENDER_GID` | Group id of the render node on the host, for `compose.gpu.yaml` (`stat -c %g /dev/dri/renderD128`, default 993). |
-| `BLURAY_IMAGE` | Image, default `ghcr.io/brianhvo02/bluray-server:latest`. Pin a tag (a short commit hash) for a fixed version. |
+| `BLURAY_IMAGE` | Image, default `ghcr.io/brianhvo02/bluray-server:latest` (stable). See [Stable or beta](#stable-or-beta). |
 
 The fansub search makes outbound requests to `seadex.moe` and `animetosho.net`: its `feed.` host for the listings and `storage.animetosho.net` for the subtitle track and font pack downloads, one request every 2.5 seconds to each service. Nothing else leaves the NAS for it.
 
@@ -181,6 +181,19 @@ Restore into the same volume with the service stopped: `docker run --rm -v <proj
 
 Losing the volume unpairs every device and loses resume points and saved data (the library is read-only and untouched, and so are the encoded episodes).
 
+## Stable or beta
+
+The server image comes in two channels:
+
+| | Image | Changes |
+| --- | --- | --- |
+| Stable | `ghcr.io/brianhvo02/bluray-server:latest` (also `:stable`) | when a version is released |
+| Beta | `ghcr.io/brianhvo02/bluray-server:beta` | with every change that passes the tests, before it is released |
+
+Choose with `BLURAY_IMAGE` in `.env`. To stay on one version, pin it: `:1.0.0` for exactly that release, `:1.0` for its patches, `:1` for everything before 2.0.0. A beta NAS should also set `APP_URL=https://beta.bluray.pages.dev/`, so its pairing links open the beta player, which has the same changes. The beta player is a separate site to the browser, with its own pairings and settings.
+
+NAS settings in the player shows the server's version and channel beside the player's own, and says when they differ in channel or the server is on an older major version. [The changelog](../CHANGELOG.md) lists what each version changes; anything a self-hoster has to do (a new setting, a migration) is under **For self-hosters**.
+
 ## Update
 
 ```sh
@@ -189,7 +202,7 @@ docker compose pull && docker compose up -d      # add -f compose.gpu.yaml where
 
 If you run your own rendezvous Worker, update it first (`npx wrangler@4.148.0 deploy` from `rendezvous/` of an up-to-date clone), then the server. A newer server answers WebRTC only to devices that prove they are paired or hold a live code, and a newer Worker understands the proofs and tickets that go with that; an older Worker still works with a newer server, but gives paired devices no allowance of their own.
 
-CI publishes `ghcr.io/brianhvo02/bluray-server` for linux/amd64 on every passing push to main, tagged `latest` and the short commit hash. To build it yourself: `npm ci && npm run server:build && docker build -f server/Dockerfile server`.
+The images are linux/amd64. CI publishes the beta tags (`beta`, and `beta-<short commit>`) on every passing push to main, and the stable ones (`latest`, `stable`, `<x.y.z>`, `<x.y>`, `<x>`) when a version is released. To build it yourself: `npm ci && npm run server:build && docker build -f server/Dockerfile server`.
 
 ## Licences
 

@@ -83,8 +83,9 @@ export const UNUSED_ANILIST_API: Pick<AppApi, 'searchAniList' | 'aniListEntry' |
   aniListEpisodes: unused,
 };
 
-/** The NAS calls, for fakes of pages that never pair. */
-export const UNUSED_NAS_API: Pick<AppApi, 'nas' | 'pairNas' | 'unpairNas' | 'lookupTitles' | 'createOwnTitle' | 'nasShows' | 'nasShow' | 'nasPrefill' | 'checkPlaylist'> = {
+/** The NAS calls (and the build, which only Settings asks), for fakes of pages that never pair. */
+export const UNUSED_NAS_API: Pick<AppApi, 'build' | 'nas' | 'pairNas' | 'unpairNas' | 'lookupTitles' | 'createOwnTitle' | 'nasShows' | 'nasShow' | 'nasPrefill' | 'checkPlaylist'> = {
+  build: unused,
   nas: unused,
   pairNas: unused,
   unpairNas: unused,

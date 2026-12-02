@@ -22,11 +22,17 @@ function fakeApi(profiles: Profile[] = [standard, small], overrides: Partial<App
     nas: vi.fn(async () => ({ paired: false })),
     pairNas: vi.fn(async () => ({ paired: true, host: '127.0.0.1', personName: 'Mika Owner', reachable: true, encodes: 'ready' })),
     unpairNas: vi.fn(async () => undefined),
+    build: vi.fn(async () => ({ version: '1.0.0', channel: 'dev', commit: 'abc1234', commitsSince: 0 })),
     ...overrides,
   } as unknown as AppApi;
 }
 
 describe('SettingsPage', () => {
+  it("shows the encoder's version", async () => {
+    render(<SettingsPage api={fakeApi()} />);
+    expect((await screen.findByTestId('encoder-version')).textContent).toBe('Seikou encoder 1.0.0 dev · abc1234');
+  });
+
   it('lists the default first, with Duplicate instead of Edit', async () => {
     render(<SettingsPage api={fakeApi()} />);
     const items = await screen.findAllByRole('listitem');

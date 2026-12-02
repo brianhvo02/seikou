@@ -55,6 +55,10 @@ After the first visit the player works with no network: the app is cached, and a
 
 A few things need a network: a NAS, the first use of a built-in video shader, and the first disc with MPEG-2 or VC-1 video (DVDs included), whose decoder is downloaded when it first plays (see [Playing discs](playing-discs.md)). After that, each is kept for offline use.
 
+## Versions and the beta site
+
+The help pages' About section says which version of Seikou this site runs, and [What's changed](../CHANGELOG.md) lists what each version brought. `beta.bluray.pages.dev` gets changes before they are released here. Your browser treats it as a separate site, so it has its own NAS pairings, settings and recent discs: pair it with your NAS again to use it.
+
 ## Next
 
 - [Playing discs](playing-discs.md): menus, tracks, subtitles, disc preferences, shaders, HDR video, deinterlacing, controls.

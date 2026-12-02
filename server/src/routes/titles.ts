@@ -1,3 +1,5 @@
+import type { BuildInfo } from '@seikou/nas/build-info';
+import { SERVER_BUILD } from '../build';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import type { Auth, Device } from '../auth';
@@ -49,7 +51,8 @@ export function decodeSegment(segment: string): string {
  * revealed; `me` answers every paired device, with the relay's usage while the relay is on (else null)
  * and the NAS's rendezvous id (`nasId`, null without a rendezvous), so a pairing made before the WebRTC route learns it,
  * whether the NAS offers quality levels (`levels`: false when `LEVELS_BACKEND` is off or the GPU self-test failed),
- * and the device's signalling ticket from `issueTicket` (`signalTicket`, null without a rendezvous or an issuer).
+ * the device's signalling ticket from `issueTicket` (`signalTicket`, null without a rendezvous or an issuer), and the
+ * server's build (`server`; only to paired devices, never in the open health check).
  * `GET titles/<id>` shows the requesting person's edition picks (`editionPicks`, from their player settings; none
  * without it), so each person sees the edition they picked and no one else's.
  */
@@ -61,6 +64,7 @@ export function titleRoutes(
   levels = false,
   issueTicket?: (deviceId: string) => Promise<string | null>,
   editionPicks?: (personId: string) => Readonly<Record<string, string>>,
+  build: BuildInfo = SERVER_BUILD,
 ): Handler {
   const { service } = library;
   return async (req, url) => {
@@ -76,7 +80,7 @@ export function titleRoutes(
     if (isMe) {
       const usage = relay?.settings().enabled ? relay.usage() : null;
       const signalTicket = await signalTicketFor(issueTicket, device.id);
-      return json(200, { owner: device.owner, titleLibrary: open, personId: device.personId, personName: device.personName, relay: usage, nasId, levels, signalTicket });
+      return json(200, { owner: device.owner, titleLibrary: open, personId: device.personId, personName: device.personName, relay: usage, nasId, levels, signalTicket, server: build });
     }
     if (!open) return notFound();
 

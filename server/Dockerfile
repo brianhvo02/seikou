@@ -19,6 +19,12 @@ ENV NODE_ENV=production \
     FFPROBE_PATH=/usr/bin/ffprobe \
     LIBVA_DRIVER_NAME=iHD
 
+# The build's version and commit (CI and deploy/deploy.sh pass them; the server itself reads its own from the bundle).
+ARG SEIKOU_VERSION=0.0.0
+ARG SEIKOU_COMMIT=unknown
+LABEL org.opencontainers.image.version=$SEIKOU_VERSION \
+      org.opencontainers.image.revision=$SEIKOU_COMMIT
+
 WORKDIR /app
 COPY dist/server.mjs ./server.mjs
 # 7-Zip's WASM build (LGPL + unRAR restriction, see NOTICE), read by the fansub archive code from next to the bundle.

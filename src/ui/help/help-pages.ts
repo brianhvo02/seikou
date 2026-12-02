@@ -20,6 +20,7 @@ export const HELP_PAGES: readonly HelpPage[] = [
   { slug: 'troubleshooting', file: 'docs/troubleshooting.md', title: 'Troubleshooting' },
   { slug: 'self-hosting', file: 'docs/self-hosting.md', title: 'Run your own server' },
   { slug: 'credits', file: 'docs/credits.md', title: 'Credits' },
+  { slug: 'changelog', file: 'CHANGELOG.md', title: 'Changelog' },
 ];
 
 const GITHUB_BLOB = 'https://github.com/brianhvo02/seikou/blob/main/';
