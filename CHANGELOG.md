@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.0.0 — 2026-12-02
+
 The first numbered version. Everything Seikou does at 1.0.0, by area:
 
 ### Added
