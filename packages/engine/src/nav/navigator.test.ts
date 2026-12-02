@@ -204,6 +204,23 @@ describe('Navigator resumeTitle with a saved position, and across jumps', () => 
     expect(nav.programPosition()?.playing).toEqual({ object: 3, pc: 1 }); // the first PLAY_PL of 00001
   });
 
+  it('a position at a PLAY_PL that names another playlist outright falls to the search', async () => {
+    const { nav, port } = setup({ objects: jumping });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    expect(nav.resumeTitle(1, 1, at, position(3, 0))).toBe('search'); // object 3 pc 0 plays 00000: another copy's program
+    await flush();
+    expect(nav.programPosition()?.playing).toEqual({ object: 3, pc: 1 });
+  });
+
+  it('a position at a PLAY_PL that reads a register is taken whatever the register holds now', async () => {
+    const { nav, port, regs } = setup({ objects: [idle, idle, { cmds: [asm.playPl(reg(5)), asm.playPl(imm(0))] }, idle] });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    regs.gprWrite(5, 0); // a button command changed it since the playlist started
+    expect(nav.resumeTitle(1, 1, at, position(2, 0))).toBe('position');
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+  });
+
   it('with no position, null or absent, it searches', () => {
     expect(setup({ objects: jumping }).nav.resumeTitle(1, 1, at)).toBe('search');
     expect(setup({ objects: jumping }).nav.resumeTitle(1, 1, at, null)).toBe('search');

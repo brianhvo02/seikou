@@ -379,9 +379,9 @@ export class Navigator implements DiscNavigator {
    * running its movie object from the start, parks the VM as if it had just executed the command that started
    * `playlist`, and opens the playlist at `at`; at its end the program continues after that command. Where that is:
    *
-   * - `'position'`: the place's saved position (`program`), when it fits the disc (positionFits): the VM is exactly
-   *   where it was, suspended object, random state and timer included. Its PLAY_PL's operand is not compared with
-   *   `playlist`: a button command may have changed the register it reads since.
+   * - `'position'`: the place's saved position (`program`), when it fits the disc (positionFits) and its PLAY_PL can
+   *   have started `playlist` (mayPlay): the VM is exactly where it was, suspended object, random state and timer
+   *   included.
    * - `'search'`: with no position, or one that doesn't fit, the first PLAY_PL, PLAY_PL_PI or PLAY_PL_PM that plays
    *   `playlist` (an immediate operand, or a register that holds it now) in the title's object or, failing that, in
    *   the objects its JUMP_OBJECT and CALL_OBJECT commands lead to (findPlayPlFrom).
@@ -393,7 +393,7 @@ export class Navigator implements DiscNavigator {
     const { movieObjects } = this.deps.disc;
     const object = indexObjectOf(this.deps.disc, title);
     if (!movieObjects || object?.kind !== 'hdmv') return false;
-    const saved = program && positionFits(movieObjects, program) ? program : null;
+    const saved = program && positionFits(movieObjects, program) && this.mayPlay(movieObjects, program, playlist) ? program : null;
     const found = saved ? null : this.findPlayPlFrom(movieObjects, object.movieObjectId, playlist);
     if (!saved && !found) return false;
 
@@ -424,6 +424,16 @@ export class Navigator implements DiscNavigator {
    */
   programPosition(): ProgramPosition | null {
     return this.titleType === 'hdmv' ? (this.vm?.position() ?? null) : null;
+  }
+
+  /**
+   * Whether the PLAY_PL* a fitting position is parked at can have started `playlist`: an immediate operand must name
+   * it (another copy of the disc, with other movie objects, can hold a PLAY_PL of another playlist there); a register
+   * operand is not compared, since a button command may have changed the register since.
+   */
+  private mayPlay(movieObjects: MovieObjects, program: ProgramPosition, playlist: number): boolean {
+    const cmd = movieObjects.objects[program.playing.object]!.cmds[program.playing.pc]!;
+    return !cmd.insn.immOp1 || cmd.dst >>> 0 === playlist;
   }
 
   /** The value of a command operand now: an immediate, or the PSR or GPR it names (_read_reg; 0 for an invalid one). */

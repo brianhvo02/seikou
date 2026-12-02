@@ -3630,6 +3630,16 @@ describe('Player opening at a place (resume)', () => {
     expect(logs).toContain('Title 1 never plays playlist 00001: playing the playlist directly');
   });
 
+  it('a playlist picked after a direct resume is not saved under the resumed title', async () => {
+    const h = await indirectTitle(false);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 } }, playback: null } });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001', '00000']);
+    expect(await readPlace(h)).toMatchObject({ mode: 'none', title: null, gprs: null }); // a raw pick, as any other
+  });
+
   it('the Top Menu key after a direct resume starts the top menu on the place’s registers', async () => {
     const h = await indirectTitle(false);
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 } }, playback: null } });

@@ -1020,6 +1020,7 @@ export class Player {
         case 'playPlaylist':
           this.stopBdj();
           this.stopNavigator();
+          this.heldRegs = null; // a raw pick runs under no title: a resumed title's registers are not its place's
           await this.playPlaylist(cmd.playlistId);
           break;
         case 'playTitle':
