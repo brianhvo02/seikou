@@ -7,6 +7,7 @@ import { parseIndex } from '@seikou/bdmv/index-parser';
 import { parseMovieObjects } from '@seikou/bdmv/mobj-parser';
 import { parseMpls, type Mpls } from '@seikou/bdmv/mpls-parser';
 import type { DiscModel } from '../disc/open-disc';
+import type { ProgramPosition } from '../protocol';
 import { PSR, RegisterFile } from '../hdmv/registers';
 import { BdVk } from '../graphics/graphics-controller';
 import { HdmvEventType } from '../hdmv/vm';
@@ -160,6 +161,98 @@ describe('Navigator startTitle (after a raw playlist pick stopped it)', () => {
   });
 });
 
+describe('Navigator resumeTitle with a saved position, and across jumps', () => {
+  const at: PlayAt = { item: 0, clipTime45: 45000 };
+  const position = (object: number, pc: number, over: Partial<ProgramPosition> = {}): ProgramPosition => ({ playing: { object, pc }, suspended: null, rand: '1', nvTimer: null, ...over });
+  /** Title 1 (object 2) jumps to object 3, which plays 00000, 00001, 00001, then 00000. */
+  const jumping: ObjectSpec[] = [idle, idle, { cmds: [asm.jumpObject(imm(3))] }, { cmds: [asm.playPl(imm(0)), asm.playPl(imm(1)), asm.playPl(imm(1)), asm.playPl(imm(0))] }];
+
+  it('resumes at a saved position in an object the title jumps to', async () => {
+    const { nav, port, regs, events } = setup({ objects: jumping });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    const saved = position(3, 2);
+    expect(nav.resumeTitle(1, 1, at, saved)).toBe('position');
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+    expect(port.lastAt).toEqual(at);
+    expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(1);
+    expect(events).toContainEqual({ type: 'title', title: 1 });
+    expect(nav.programPosition()).toEqual(saved);
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'play 00000 - -']); // the command after pc 2, not the one after pc 1
+  });
+
+  it('keeps the suspended object of a saved position', async () => {
+    const { nav, port } = setup({ objects: jumping });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    const saved = position(3, 1, { suspended: { object: 2, pc: 0 }, rand: '12345', nvTimer: null });
+    expect(nav.resumeTitle(1, 1, at, saved)).toBe('position');
+    await flush();
+    expect(nav.programPosition()).toEqual(saved);
+  });
+
+  it.each([
+    ['names an object the disc lacks', position(9, 0)],
+    ['is not at a PLAY_PL', position(2, 0)],
+    ['is malformed', { playing: null } as unknown as ProgramPosition],
+  ])('a position that %s falls to the search', async (_name, bad) => {
+    const { nav, port } = setup({ objects: jumping });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    expect(nav.resumeTitle(1, 1, at, bad)).toBe('search');
+    await flush();
+    expect(nav.programPosition()?.playing).toEqual({ object: 3, pc: 1 }); // the first PLAY_PL of 00001
+  });
+
+  it('with no position, null or absent, it searches', () => {
+    expect(setup({ objects: jumping }).nav.resumeTitle(1, 1, at)).toBe('search');
+    expect(setup({ objects: jumping }).nav.resumeTitle(1, 1, at, null)).toBe('search');
+  });
+
+  it('the search follows JUMP_OBJECT and CALL_OBJECT, reading register operands', async () => {
+    const { nav, port, regs } = setup({
+      objects: [idle, idle, { cmds: [asm.playPl(imm(0)), asm.callObject(imm(3))] }, { cmds: [asm.jumpObject(reg(7))] }, { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))] }],
+    });
+    port.onOpen = (id, a) => nav.playlistStarted(id, a.item ?? 0);
+    regs.gprWrite(7, 4);
+    expect(nav.resumeTitle(1, 1, at)).toBe('search');
+    await flush();
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 4, pc: 0 }, suspended: null });
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'play 00000 - -']);
+  });
+
+  it('the search takes the nearest object first', () => {
+    const { nav } = setup({
+      objects: [idle, idle, { cmds: [asm.jumpObject(imm(3)), asm.jumpObject(imm(4))] }, { cmds: [asm.jumpObject(imm(5))] }, { cmds: [asm.playPl(imm(1))] }, { cmds: [asm.playPl(imm(1))] }],
+    });
+    expect(nav.resumeTitle(1, 1, at)).toBe('search');
+    expect(nav.programPosition()?.playing).toEqual({ object: 4, pc: 0 }); // one jump away, before object 5 at two
+  });
+
+  it('the search ends on a loop and skips a jump to no object', async () => {
+    const { nav, port, events } = setup({
+      objects: [idle, idle, { cmds: [asm.jumpObject(imm(3)), asm.jumpObject(imm(99)), asm.jumpObject(reg(8))] }, { cmds: [asm.jumpObject(imm(2)), asm.jumpObject(imm(3))] }],
+    });
+    expect(nav.resumeTitle(1, 1, at)).toBe(false);
+    await flush();
+    expect(port.calls).toEqual([]);
+    expect(events).toEqual([]);
+    expect(nav.programPosition()).toBeNull();
+  });
+
+  it('the search does not follow a jump or a call to another title', () => {
+    const { nav } = setup({ objects: [idle, idle, { cmds: [asm.jumpTitle(imm(2)), asm.callTitle(imm(2))] }, { cmds: [asm.playPl(imm(1))] }] });
+    expect(nav.resumeTitle(1, 1, at)).toBe(false);
+  });
+
+  it('refuses a title that is not HDMV whatever the position', () => {
+    const { nav } = setup({ objects: jumping, titles: [{ kind: 'bdj', name: '00000' }] });
+    expect(nav.resumeTitle(1, 1, at, position(3, 1))).toBe(false);
+  });
+});
+
 describe('Navigator resumeTitle', () => {
   it('resumes a title at a playlist and time, continuing its program after it', async () => {
     const { nav, port, regs, events } = setup({
@@ -172,7 +265,7 @@ describe('Navigator resumeTitle', () => {
     });
     port.onOpen = (id, at) => nav.playlistStarted(id, at.item ?? 0);
     regs.gprWrite(3, 1);
-    expect(nav.resumeTitle(1, 1, { item: 1, clipTime45: 45000 })).toBe(true);
+    expect(nav.resumeTitle(1, 1, { item: 1, clipTime45: 45000 })).toBe('search');
     await flush();
     expect(port.calls).toEqual(['play 00001 1 -']);
     expect(port.lastAt).toEqual({ item: 1, clipTime45: 45000 });

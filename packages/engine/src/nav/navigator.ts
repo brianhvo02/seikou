@@ -10,7 +10,7 @@
  */
 
 import type { IndexObject } from '@seikou/bdmv/index-parser';
-import { BranchSub, InsnGroup, PlayOpt, type MovieObject } from '@seikou/bdmv/mobj-parser';
+import { BranchSub, InsnGroup, JumpOpt, PlayOpt, type MovieObject, type MovieObjects } from '@seikou/bdmv/mobj-parser';
 import type { Mpls, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { DiscModel } from '../disc/open-disc';
 import { BdVk, GraphicsController, GcStatus, type GcCtrl as GraphicsCtrl } from '../graphics/graphics-controller';
@@ -18,7 +18,8 @@ import { IgSegmentDecoder, type IgDisplaySet } from '../graphics/ig-decoder';
 import { OverlayPlane, type OverlayOp } from '@seikou/pg';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import { combineUoMasks, EMPTY_UO_MASK, parseUoMaskTable, type UoMask, type UoOp } from '../hdmv/uo-mask';
-import { HdmvEventType, HdmvVm, type HdmvEvent } from '../hdmv/vm';
+import { HdmvEventType, HdmvVm, positionFits, type HdmvEvent } from '../hdmv/vm';
+import type { ProgramPosition } from '../protocol';
 import { itemPackets, type ItemPackets } from './packets';
 import {
   clipTimeSearch, indexObjectOf, markTitlePkt, titlePkt, updateChapterPsrAtPkt, updateClipPsrs, updatePlaylistPsrs, updateTimePsr,
@@ -375,26 +376,34 @@ export class Navigator implements DiscNavigator {
 
   /**
    * Not in libbluray: resume an HDMV title at a saved place. Sets the title up as startTitle() does, but instead of
-   * running its movie object from the start, finds the object's first PLAY_PL, PLAY_PL_PI or PLAY_PL_PM that plays
-   * `playlist` (an immediate operand, or a register that holds it now), leaves the VM as if it had just executed that
-   * command and opens the playlist at `at`; at its end the program continues after that command. A missing playlist
-   * resumes the program at once, as a PLAY_PL of a missing playlist does. Returns false, changing nothing, when the title
-   * is not an HDMV title or its object never plays `playlist`.
+   * running its movie object from the start, parks the VM as if it had just executed the command that started
+   * `playlist`, and opens the playlist at `at`; at its end the program continues after that command. Where that is:
+   *
+   * - `'position'`: the place's saved position (`program`), when it fits the disc (positionFits): the VM is exactly
+   *   where it was, suspended object, random state and timer included. Its PLAY_PL's operand is not compared with
+   *   `playlist`: a button command may have changed the register it reads since.
+   * - `'search'`: with no position, or one that doesn't fit, the first PLAY_PL, PLAY_PL_PI or PLAY_PL_PM that plays
+   *   `playlist` (an immediate operand, or a register that holds it now) in the title's object or, failing that, in
+   *   the objects its JUMP_OBJECT and CALL_OBJECT commands lead to (findPlayPlFrom).
+   *
+   * A missing playlist resumes the program at once, as a PLAY_PL of a missing playlist does. Returns false, changing
+   * nothing, when the title is not an HDMV title or neither way finds a command.
    */
-  resumeTitle(title: number, playlist: number, at: PlayAt): boolean {
+  resumeTitle(title: number, playlist: number, at: PlayAt, program?: ProgramPosition | null): 'position' | 'search' | false {
     const { movieObjects } = this.deps.disc;
     const object = indexObjectOf(this.deps.disc, title);
     if (!movieObjects || object?.kind !== 'hdmv') return false;
-    const mobj = movieObjects.objects[object.movieObjectId];
-    const pc = mobj ? this.findPlayPl(mobj, playlist) : -1;
-    if (pc < 0) return false;
+    const saved = program && positionFits(movieObjects, program) ? program : null;
+    const found = saved ? null : this.findPlayPlFrom(movieObjects, object.movieObjectId, playlist);
+    if (!saved && !found) return false;
 
     this.dropVm();
     this.titleType = 'hdmv';
     this.deps.regs.psrWrite(PSR.TITLE_NUMBER, title); // 5.2.3.3, as _play_title
     this.deps.emit({ type: 'title', title });
     const vm = this.createVm();
-    vm.resumeInto(object.movieObjectId, pc);
+    if (saved) vm.restore(saved);
+    else vm.resumeInto(found!.object, found!.pc);
     this.hdmvSuspended = true;
     this.updateHdmvUoMask();
     this.openPlaylist(playlist, at, (ok) => {
@@ -406,22 +415,60 @@ export class Navigator implements DiscNavigator {
       }
       this.initMenu();
     });
-    return true;
+    return saved ? 'position' : 'search';
+  }
+
+  /**
+   * Not in libbluray: where an HDMV title's program is parked while its playlist plays, for a saved place
+   * (HdmvVm.position); null when no HDMV title runs or its program is not parked on a playlist.
+   */
+  programPosition(): ProgramPosition | null {
+    return this.titleType === 'hdmv' ? (this.vm?.position() ?? null) : null;
+  }
+
+  /** The value of a command operand now: an immediate, or the PSR or GPR it names (_read_reg; 0 for an invalid one). */
+  private operandNow(imm: boolean, operand: number): number {
+    const regs = this.deps.regs;
+    if (imm) return operand >>> 0;
+    if (operand & PSR_REG_FLAG) return (operand & ~0x8000007f) === 0 ? regs.psrRead(operand & 0x7f) : 0;
+    return (operand & ~0xfff) === 0 ? regs.gprRead(operand) : 0;
   }
 
   /** The pc of the first PLAY_PL* in `mobj` whose playlist operand is `playlist` now, or -1. */
   private findPlayPl(mobj: MovieObject, playlist: number): number {
-    const regs = this.deps.regs;
     return mobj.cmds.findIndex(({ insn, dst }) => {
       if (insn.grp !== InsnGroup.BRANCH || insn.subGrp !== BranchSub.PLAY) return false;
       if (insn.branchOpt !== PlayOpt.PLAY_PL && insn.branchOpt !== PlayOpt.PLAY_PL_PI && insn.branchOpt !== PlayOpt.PLAY_PL_PM) return false;
       if (insn.opCnt < 1) return false;
-      let value: number;
-      if (insn.immOp1) value = dst >>> 0;
-      else if (dst & PSR_REG_FLAG) value = (dst & ~0x8000007f) === 0 ? regs.psrRead(dst & 0x7f) : 0; // _read_reg
-      else value = (dst & ~0xfff) === 0 ? regs.gprRead(dst) : 0;
-      return value === playlist;
+      return this.operandNow(insn.immOp1, dst) === playlist;
     });
+  }
+
+  /**
+   * findPlayPl in object `start` or, when it has none, in the objects its JUMP_OBJECT and CALL_OBJECT commands name
+   * (operands as they read now), nearest first and in command order, each object once. A guess at the path the program
+   * took: conditions are not evaluated, and jumps to other titles are not followed (their programs are not this title's).
+   */
+  private findPlayPlFrom(movieObjects: MovieObjects, start: number, playlist: number): { object: number; pc: number } | null {
+    const seen = new Set([start]);
+    const queue = [start];
+    for (let head = 0; head < queue.length; head++) {
+      const id = queue[head]!;
+      const mobj = movieObjects.objects[id];
+      if (!mobj) continue;
+      const pc = this.findPlayPl(mobj, playlist);
+      if (pc >= 0) return { object: id, pc };
+      for (const { insn, dst } of mobj.cmds) {
+        if (insn.grp !== InsnGroup.BRANCH || insn.subGrp !== BranchSub.JUMP) continue;
+        if (insn.branchOpt !== JumpOpt.JUMP_OBJECT && insn.branchOpt !== JumpOpt.CALL_OBJECT) continue;
+        if (insn.opCnt < 1) continue;
+        const target = this.operandNow(insn.immOp1, dst);
+        if (seen.has(target) || !movieObjects.objects[target]) continue;
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+    return null;
   }
 
   /** Calls the Top Menu as `bd_menu_call` does (`_try_menu_call`). False before any title runs or while the UO mask forbids menu call. */
