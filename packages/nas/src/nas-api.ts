@@ -220,6 +220,8 @@ export interface DiscRef {
   readonly displayName: string | null;
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
+  /** `dvd` for a DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
+  readonly format?: 'dvd';
 }
 /** One disc of a season: the copies of it the library holds. */
 export interface DiscSlot {
