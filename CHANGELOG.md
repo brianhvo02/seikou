@@ -19,6 +19,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **ASS subtitles, edge blur on moving signs:** `\be` on text that rotates or changes size now looks the same on every frame as in other players. Before, it was softer on the frames where the text was turning.
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.
 - **Blu-ray subtitles after a seek:** a subtitle is no longer drawn from a partial update when playback starts in the middle of one (after a seek or a change of subtitle track); it appears from its next complete picture, as on a player. Pixels a disc marks with the reserved transparent colour stay transparent.
 - **Blu-ray subtitles across a join:** a subtitle that continues from one part of the disc into the next (at a seamless join, where the disc marks it as continuing) now stays on screen. Before, it was cut off at the join.

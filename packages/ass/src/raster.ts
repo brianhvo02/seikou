@@ -555,8 +555,8 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
   const ry = Math.hypot(jxy * by26, jyy * by26) / 64;
   const r2x = blurVariance(first.blur, s.blurScaleX);
   const r2y = blurVariance(first.blur, s.blurScaleY);
-  // the masks take \blur's Gaussian, then \be's box passes (ass_synth_blur); the padding and the direct GPU path
-  // count \be as a Gaussian of variance 0.5 px² per pass (the [1 2 1] kernel's variance); the keys hold \be apart
+  // the masks take \blur's Gaussian, then \be's box passes (ass_synth_blur); the padding counts \be as a Gaussian
+  // of variance 0.5 px² per pass (the [1 2 1] kernel's variance); the keys hold \be apart
   const sigmaX = Math.sqrt(r2x);
   const sigmaY = Math.sqrt(r2y);
   const sigma = Math.sqrt((r2x + r2y) / 2 + 0.5 * first.be);
@@ -596,15 +596,16 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
   let reshaped = false;
   if (ev.animated && rc.lastShapes) {
     // no position and no canvas size (both follow the sub-pixel position of a run that only moves)
-    // nor the fill-in flags, which follow the alpha (a fade), nor \be: a run whose only change is \be keeps its
-    // box passes on the masks rather than flipping to the GPU's Gaussian on the frames \be steps
+    // nor the fill-in flags, which follow the alpha (a fade), nor \be: a run whose only change is \be is not
+    // reshaped
     const shapeFlags = flags & ~(FILTER_FILL_IN_BORDER | FILTER_FILL_IN_SHADOW);
     const shapeKey = maskKey(glyphs, mats.map((m) => [m[0], m[1], 0, m[3], m[4], 0, m[6], m[7], m[8]] as Mat3), 0, 0, 0, 0, shapeFlags, bx26, by26, blurSigma, 0, s, ss);
     const id = `${ev.index}:${runIndex}`;
     reshaped = rc.lastShapes.get(id) !== undefined && rc.lastShapes.get(id) !== shapeKey;
     rc.lastShapes.set(id, shapeKey);
   }
-  const direct = reshaped && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
+  // \be keeps the masks: its box passes (ass_synth_blur) have no canvas filter
+  const direct = reshaped && first.be === 0 && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
     && (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_FILL_IN_BORDER) !== 0)
     && (!(flags & FILTER_NONZERO_SHADOW) || (flags & FILTER_FILL_IN_SHADOW) !== 0);
   if (direct && (rc.canvasFilter || sigma < 0.03) && !rc.masks?.get(key)) return directLayers();

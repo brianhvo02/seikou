@@ -1,0 +1,19 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,72,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,0,7,40,40,50,1
+Style: Sign,DejaVu Serif,90,&H0030C0F0,&H000000FF,&H00402000,&H80000000,1,0,0,0,100,100,0,0,1,0,0,7,40,40,50,1
+Style: Box,DejaVu Sans,64,&H00FFFFFF,&H000000FF,&H00804000,&H80000000,0,0,0,0,100,100,0,0,3,4,2,7,40,40,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\an5\pos(480,300)\be2\t(\frz360)}be2 turning
+Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\an5\pos(1440,300)\be6\t(\fscx180\fscy60)}be6 scaling
+Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\an5\pos(480,780)\be0\t(0,1000,\be4)\t(\frz-90)}be rising, turning
+Dialogue: 0,0:00:01.00,0:00:03.00,Sign,,0,0,0,,{\an5\pos(1440,780)\be3\1a&H40&\t(\frx50\fry30)}be3 tilting
