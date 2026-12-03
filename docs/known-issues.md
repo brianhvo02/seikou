@@ -210,11 +210,16 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   again in that session. Discs show such stills in menus without video, where no frame ever comes, so they look as on
   the canvas path; a disc that shows a still beside a playing video smaller than the screen loses the still's visible
   part once the video starts. *Revisit if* a disc needs that.
-- **HDR on the canvas path stays flat.** The canvas path (Video output Always the canvas, a shader set on, a browser
-  whose video element can't play the stream, or the fallback after the element failed) draws HDR video through
-  WebCodecs into an SDR 2D canvas, so PQ and HLG pictures lose their HDR and look dim or washed out, however the
-  browser converts the frame. *Revisit if* a canvas gains an HDR mode, or tone mapping on the canvas is wanted (the
-  roadmap's HDR-on-SDR item).
+- **HDR on the canvas path is converted to SDR, by a fixed curve.** The canvas path (Video output Always the canvas,
+  a shader set on, a browser whose video element can't play the stream, or the fallback after the element failed)
+  has no HDR. PQ video is converted there by the player (`render/tone-map.ts`, spec
+  `2026-12-03-hdr-to-sdr-design.md`, audit [E8](real-player-audit.md#e-playlists-clips-and-audio)): SDR white stands for 203 cd/m², highlights are eased up to the stream's content light
+  level (1000 cd/m² when it gives none), BT.2020 goes to BT.709. Before 2026-12-03 the picture was the browser's own
+  conversion (dim, 203 cd/m² at half of white) or, with a shader set on, raw PQ values (washed out). Open: there is
+  no brightness setting like a player's; the frame reaches WebGL2 with 8 bits a channel, so gradients are dithered
+  into a fine grain; HLG is still left to the browser; where WebGL2 is missing the browser's conversion is drawn; and
+  the result has not been watched on a real disc. *Revisit if* a disc looks too dark or too bright this way (add the
+  adjustment), or a canvas gains an HDR mode.
 - **A Dolby Vision disc plays its HDR10 base layer.** The engine reads the main video PID only; a UHD disc's Dolby
   Vision enhancement layer (its second video stream, which carries the Dolby Vision metadata) is never read, and the
   element is given the base layer as HDR10 (Auto takes it as HDR from the CLPI's dynamic range type). *Revisit if* a

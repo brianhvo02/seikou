@@ -121,6 +121,7 @@ import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, NO_PICTURE_MESSAG
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
+import { streamMaxCll } from './render/tone-map';
 import { ShaderStage } from './shaders/stage';
 import { UNAVAILABLE, type ShaderBackend } from './shaders/webgl-backend';
 import { decodeText, parseSrt } from './subs/srt';
@@ -4761,6 +4762,8 @@ export class Player {
    * A WASM decoder that can't start leaves the playlist without a picture (videoWasmFallback).
    */
   private configureDecoder(s: Session, decoder: CanvasVideoDecoder, u: PipelineUnit): void {
+    // the canvas path converts PQ video to SDR for the peak the stream's first access unit gives
+    this.compositor?.setHdrPeak?.(s.videoCodingType === CodingType.HEVC ? streamMaxCll(u.data) : null);
     decoder.configure({ codingType: s.videoCodingType, firstUnit: u.data, interlaced: s.interlaced, ...(u.key !== undefined ? { key: u.key } : {}), ...(s.videoCodecPrivate ? { codecPrivate: s.videoCodecPrivate } : {}) }).then(
       () => {
         if (this.session !== s) {

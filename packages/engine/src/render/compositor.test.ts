@@ -213,6 +213,63 @@ describe('Compositor.drawVideo with a shader stage', () => {
   });
 });
 
+describe('Compositor.drawVideo with a tone mapper', () => {
+  function fake() {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const mainCtx = new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([`main.${prop}`, ...args]) });
+    const main = { width: 1000, height: 1000, getContext: () => mainCtx } as unknown as OffscreenCanvas;
+    const sdr = { sdr: true } as unknown as OffscreenCanvas;
+    const asked: unknown[][] = [];
+    const mapper = { result: sdr as OffscreenCanvas | null, process: (...args: unknown[]) => { asked.push(args); return mapper.result; }, dispose: () => undefined };
+    const drawn = (): unknown[] => calls.filter(([n]) => n === 'main.drawImage').map((c) => c[1]);
+    return { calls, asked, sdr, mapper, drawn, compositor: new Compositor(main, () => ({}) as OffscreenCanvas, { toneMapper: mapper }) };
+  }
+  const size = { displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080 };
+  const pq = { ...size, colorSpace: { transfer: 'pq', primaries: 'bt2020' } } as unknown as VideoFrame;
+  const sdrFrame = { ...size, colorSpace: { transfer: 'bt709', primaries: 'bt709' } } as unknown as VideoFrame;
+
+  it('draws a PQ frame converted, for the peak of 1000 cd/m² until the stream gives one', () => {
+    const t = fake();
+    t.compositor.drawVideo(pq);
+    expect(t.asked).toEqual([[pq, 1000]]);
+    expect(t.calls.filter(([n]) => n === 'main.drawImage')).toEqual([['main.drawImage', t.sdr, 0, 218, 1000, 563]]);
+    t.compositor.setHdrPeak(650);
+    t.compositor.drawVideo(pq);
+    expect(t.asked[1]).toEqual([pq, 650]);
+    t.compositor.setHdrPeak(null);
+    t.compositor.drawVideo(pq);
+    expect(t.asked[2]).toEqual([pq, 1000]);
+  });
+
+  it('leaves SDR frames, HLG frames and frames that say nothing of their colours alone', () => {
+    const t = fake();
+    const hlg = { ...size, colorSpace: { transfer: 'hlg' } } as unknown as VideoFrame;
+    const bare = { ...size } as unknown as VideoFrame;
+    for (const frame of [sdrFrame, hlg, bare]) t.compositor.drawVideo(frame);
+    expect(t.asked).toEqual([]);
+    expect(t.drawn()).toEqual([sdrFrame, hlg, bare]);
+  });
+
+  it('draws the frame as it is when the tone mapper has no image', () => {
+    const t = fake();
+    t.mapper.result = null;
+    t.compositor.drawVideo(pq);
+    expect(t.drawn()).toEqual([pq]);
+  });
+
+  it('hands the converted picture to the shader stage, named by its frame', () => {
+    const t = fake();
+    const shaded = { shaded: true } as unknown as OffscreenCanvas;
+    const staged: unknown[][] = [];
+    t.compositor.setShaderStage({ process: (...args: unknown[]) => { staged.push(args); return shaded; } } as unknown as ShaderStage);
+    t.compositor.drawVideo(pq);
+    expect(staged).toEqual([[t.sdr, { width: 1000, height: 563 }, pq]]);
+    expect(t.drawn()).toEqual([shaded]);
+    t.compositor.drawVideo(sdrFrame);
+    expect(staged[1]).toEqual([sdrFrame, { width: 1000, height: 563 }]);
+  });
+});
+
 describe('Compositor.drawVideo with a deinterlaced picture', () => {
   function fake() {
     const calls: Array<[string, ...unknown[]]> = [];

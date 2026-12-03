@@ -61,7 +61,7 @@ The Shaders menu shows a warning. Try a Fast mode, or turn shaders off.
 The browser does not give the player WebGL2 render targets. Shaders cannot run on this device.
 
 **HDR video looks dim or flat, or shows no HDR badge**
-The badge shows only while HDR video plays on a display that can show HDR. Turn HDR on in the display's or the system's settings (on Windows, **Use HDR** in the display settings), and keep the window on that display. Firefox doesn't show HDR video; use Chrome or Safari. HDR also goes when a video shader set is on or **Video output** is **Always the canvas**, since the player's canvas has no HDR; see [HDR video](playing-discs.md#hdr-video).
+The badge shows only while HDR video plays on a display that can show HDR. Turn HDR on in the display's or the system's settings (on Windows, **Use HDR** in the display settings), and keep the window on that display. Firefox doesn't show HDR video; use Chrome or Safari. HDR also goes when a video shader set is on or **Video output** is **Always the canvas**, since the player's canvas has no HDR: the player converts the picture to normal brightness and colour there. See [HDR video](playing-discs.md#hdr-video).
 
 **Subtitles or menus look grey, or too bright, beside HDR video**
 Over HDR video on a display that shows HDR, the player draws subtitles and disc menus brighter, where the browser has WebGPU; without it they stay at the page's white and can look grey beside bright highlights (on Windows, the **SDR content brightness** slider in the display's HDR settings sets that white). Their brightness over HDR video hasn't been checked by eye on an HDR display yet; see [HDR video](playing-discs.md#hdr-video).

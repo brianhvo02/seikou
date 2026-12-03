@@ -83,6 +83,7 @@ HDR10 and HLG discs play through the browser's own video player, which shows HDR
   - **Always the canvas**: nothing does, and HDR video shows without its HDR.
 
   A change applies from the next playlist, not the one playing, and stays on this device until you change it again. Encoded episodes don't have it, since they always play on the canvas.
+- On the canvas, HDR video is converted to normal (SDR) brightness and colour by the player: ordinary whites stay bright and only the highlights are toned down. There is no setting for it.
 - A video shader set that can run here sends the video to the canvas, whatever Video output says. Video the canvas can't play here still goes to the browser's video player, without the shaders.
 - Over HDR video on a display that shows HDR, subtitles and disc menus are drawn brighter than the rest of the page, at the brightness HDR video uses for white text, so they don't look grey beside the picture. This needs WebGPU in the browser (it has been seen working in Safari on an iPhone and in Chrome on a Mac); where it's missing they stay at the page's white. How bright they come out depends on the browser and the display, and it hasn't been checked by eye on an HDR display yet.
 - If the browser's video player can't play a disc's HDR video, the player says "HDR video couldn't play in this browser, so it shows without HDR and its colours may look flat" and plays the rest of the disc on the canvas.

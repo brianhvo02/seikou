@@ -2,6 +2,8 @@ import { PLANE_HEIGHT, PLANE_WIDTH } from '../bdj-provider';
 import type { GraphicsPlaneReaderLike, ShownStill } from '../bdj-types';
 import type { OverlayPlane } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
+import { toneMapPeak } from './tone-map';
+import type { ToneMapper } from './tone-mapper';
 import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
 import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
@@ -113,6 +115,11 @@ export interface CompositorLike {
   /** Shades every video frame drawn from now on with the stage's set (null: draw frames as they are). */
   setShaderStage?(stage: ShaderStage | null): void;
   /**
+   * The maximum content light level of the HDR stream now decoded, in cd/m² (null: it gives none): what the HDR to
+   * SDR conversion of the canvas path takes as the stream's peak.
+   */
+  setHdrPeak?(maxCll: number | null): void;
+  /**
    * The presenter of overlays over HDR video (null: none), with how it is used (`opts`). While the compositor is in
    * element mode for an HDR stream (startPlaylist's `hdr`) and has one, it draws its overlays on a layer of its own
    * covering only the overlay rectangle (the 1920×1080 menu rectangle and the picture's), the visible canvas keeps only
@@ -199,6 +206,9 @@ export class Compositor implements CompositorLike {
   /** Storage (coded, visible) size of the last frame: ASS layout follows it for anamorphic video. */
   private storageSize: { readonly width: number; readonly height: number } | null = null;
   private stage: ShaderStage | null = null;
+  /** Converts PQ frames to SDR before they are shaded and drawn; null leaves them to the browser. */
+  private readonly toneMapper: ToneMapper | null;
+  private hdrPeak: number | null = null;
   private background: ShownStill | null = null;
   /** The page's video element shows the picture (startPlaylist with `element`): clear to transparent, draw no video. */
   private element = false;
@@ -208,7 +218,9 @@ export class Compositor implements CompositorLike {
   constructor(
     private readonly canvas: OffscreenCanvas,
     private readonly createCanvas: (width: number, height: number) => OffscreenCanvas = (w, h) => new OffscreenCanvas(w, h),
+    options: { readonly toneMapper?: ToneMapper | null } = {},
   ) {
+    this.toneMapper = options.toneMapper ?? null;
     // with alpha, so the element path can clear to transparent; the canvas path fills opaque black under every frame
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) throw new Error('2D canvas context is unavailable');
@@ -303,6 +315,20 @@ export class Compositor implements CompositorLike {
     this.stage = stage;
   }
 
+  setHdrPeak(maxCll: number | null): void {
+    this.hdrPeak = maxCll;
+  }
+
+  /**
+   * A PQ frame as an SDR picture (the HDR to SDR conversion of the canvas path), or null for any other frame and
+   * where there is no tone mapper or it has no image: the frame is then drawn as the browser converts it.
+   */
+  private toSdr(frame: VideoFrame): OffscreenCanvas | null {
+    // 'pq' is what browsers report for SMPTE ST 2084, though TypeScript's list of transfers doesn't have it yet
+    if (!this.toneMapper || (frame.colorSpace?.transfer as string | null | undefined) !== 'pq') return null;
+    return this.toneMapper.process(frame, toneMapPeak(this.hdrPeak));
+  }
+
   setBackground(still: ShownStill | null): void {
     this.background = still;
   }
@@ -335,8 +361,10 @@ export class Compositor implements CompositorLike {
       return;
     }
     this.storageSize = { width: frame.visibleRect?.width ?? frame.codedWidth, height: frame.visibleRect?.height ?? frame.codedHeight };
-    const image = output ? this.stage?.process(frame, output) : null;
-    this.ctx.drawImage(image ?? frame, r.x, r.y, r.width, r.height);
+    const sdr = this.toSdr(frame);
+    // the converted picture is on the tone mapper's one canvas: the frame names what it holds
+    const image = output ? (sdr ? this.stage?.process(sdr, output, frame) : this.stage?.process(frame, output)) : null;
+    this.ctx.drawImage(image ?? sdr ?? frame, r.x, r.y, r.width, r.height);
   }
 
   elementFrameShown(): void {

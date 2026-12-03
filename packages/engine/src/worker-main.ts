@@ -25,6 +25,7 @@ import { Player } from './player';
 import type { EngineCommand, EngineEvent } from './protocol';
 import { createWebGpuHdrPresenter, type HdrCanvasLike } from './render/hdr-presenter';
 import { Compositor } from './render/compositor';
+import { createWebGlToneMapper } from './render/tone-mapper';
 import { createWebGlBackend } from './shaders/webgl-backend';
 
 /** The part of a worker's global scope the engine's messaging and frame pacing use; tests pass a stand-in. */
@@ -120,7 +121,8 @@ export function startEngineWorker(options: EngineWorkerOptions): Player {
       if (scope.requestAnimationFrame) scope.requestAnimationFrame(() => callback());
       else setTimeout(callback, 16);
     },
-    createCompositor: (canvas) => new Compositor(canvas),
+    // PQ video drawn on the canvas is converted to SDR on WebGL2, on a canvas of its own made at the first HDR frame
+    createCompositor: (canvas) => new Compositor(canvas, undefined, { toneMapper: createWebGlToneMapper((w, h) => new OffscreenCanvas(w, h)) }),
     // overlays over HDR video at graphics white: WebGPU in extended range on the page's HDR overlay canvas
     createHdrPresenter: (canvas, onLost) => createWebGpuHdrPresenter(canvas as unknown as HdrCanvasLike, (navigator as Navigator & { gpu?: GPU }).gpu, onLost),
     // WebGL2 on its own OffscreenCanvas, created when the first shader set is chosen
