@@ -270,6 +270,103 @@ describe('Navigator resumeTitle with a saved position, and across jumps', () => 
   });
 });
 
+describe('Navigator launchPlaylist', () => {
+  const at: PlayAt = { item: 0, clipTime45: 45000 };
+  const plays1: ObjectSpec = { cmds: [asm.playPl(imm(1))] };
+  /** Title 1 plays 00000; title 2 plays 00001 at its second command, then 00000. */
+  const twoTitles: ObjectSpec[] = [idle, idle, { cmds: [asm.playPl(imm(0))] }, { cmds: [asm.nop(), asm.playPl(imm(1)), asm.playPl(imm(0))] }];
+  function launched(opts: Parameters<typeof setup>[0]) {
+    const t = setup(opts);
+    t.port.onOpen = (id, a) => t.nav.playlistStarted(id, a.item ?? 0);
+    return t;
+  }
+
+  it('parks under the title whose object plays the playlist, and opens it', async () => {
+    const { nav, port, regs, events } = launched({ objects: twoTitles });
+    expect(nav.launchPlaylist(1, at)).toBe(2);
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+    expect(port.lastAt).toEqual(at);
+    expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(2);
+    expect(events).toContainEqual({ type: 'title', title: 2 });
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 1 }, suspended: null, launched: true });
+  });
+
+  it('follows the title’s jumps', async () => {
+    const { nav } = launched({ objects: [idle, idle, { cmds: [asm.jumpObject(imm(4))] }, idle, plays1] });
+    expect(nav.launchPlaylist(1, at)).toBe(1);
+    await flush();
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 4, pc: 0 }, launched: true });
+  });
+
+  it('takes the first title in index order', () => {
+    const { nav } = launched({ objects: [idle, idle, plays1, plays1] });
+    expect(nav.launchPlaylist(1, at)).toBe(1);
+  });
+
+  it('takes First Play only after the titles', () => {
+    const both = launched({ objects: [plays1, idle, idle, plays1] });
+    expect(both.nav.launchPlaylist(1, at)).toBe(2);
+    const only = launched({ objects: [plays1, idle, idle, idle] });
+    expect(only.nav.launchPlaylist(1, at)).toBe(0xffff);
+    expect(only.regs.psrRead(PSR.TITLE_NUMBER)).toBe(0xffff);
+    expect(only.nav.programPosition()).toMatchObject({ playing: { object: 0, pc: 0 }, launched: true });
+  });
+
+  it('never uses the Top Menu, and changes nothing when no title plays it', async () => {
+    const { nav, port, regs, events } = launched({ objects: [idle, plays1, idle, idle] });
+    const title = regs.psrRead(PSR.TITLE_NUMBER);
+    expect(nav.launchPlaylist(1, at)).toBe(false);
+    await flush();
+    expect(port.calls).toEqual([]);
+    expect(events).toEqual([]);
+    expect(nav.programPosition()).toBeNull();
+    expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(title);
+  });
+
+  it('skips BD-J titles', () => {
+    const { nav } = launched({ objects: [idle, idle, plays1, plays1], titles: [{ kind: 'bdj', name: '00000' }, { kind: 'hdmv', movieObjectId: 3 }] });
+    expect(nav.launchPlaylist(1, at)).toBe(2);
+  });
+
+  it('the end of the launched playlist leaves the program parked', async () => {
+    const { nav, port } = launched({ objects: twoTitles });
+    nav.launchPlaylist(1, at);
+    await flush();
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 1 }, launched: true });
+    nav.playlistEnded(); // a replay ends the same way
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+  });
+
+  it('reports no UO mask while it holds', async () => {
+    const { nav, events } = launched({
+      objects: [idle, idle, { cmds: [asm.playPl(imm(1))], menuCallMask: true, titleSearchMask: true }, idle],
+      playlists: { '00000': { items: [item()] }, '00001': { items: [item()], uoMask: [0x10, 0, 0, 0, 0, 0, 0, 0] } },
+    });
+    expect(nav.launchPlaylist(1, at)).toBe(1);
+    await flush();
+    expect(nav.isMasked('menuCall')).toBe(false);
+    expect(nav.isMasked('titleSearch')).toBe(false);
+    expect(nav.isMasked('timeSearch')).toBe(false);
+    expect(nav.uoMask.size).toBe(0);
+    expect(events.filter((e) => e.type === 'uoMask' && e.mask.size > 0)).toEqual([]);
+  });
+
+  it('a missing playlist ends the launch and resumes the program', async () => {
+    const { nav, port } = launched({ objects: [idle, idle, idle, { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))] }] });
+    port.missing.add('00001');
+    expect(nav.launchPlaylist(1, at)).toBe(2);
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'play 00000 - -']);
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 1 } });
+    expect(nav.programPosition()?.launched).toBeUndefined();
+  });
+});
+
 describe('Navigator resumeTitle', () => {
   it('resumes a title at a playlist and time, continuing its program after it', async () => {
     const { nav, port, regs, events } = setup({

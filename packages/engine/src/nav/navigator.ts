@@ -268,6 +268,13 @@ export class Navigator implements DiscNavigator {
   private geometry: readonly ItemPackets[] = [];
   /** What the playlist being opened was asked to start at, for the seeks that follow its open. */
   private startAt: PlayAt | null = null;
+  /**
+   * Not in libbluray: a playlist opened directly with the program parked behind it (launchPlaylist), and the command it
+   * is parked at. `holding`: that playlist plays and its end and the user operations are the player's. `menu`: the
+   * viewer called the Top Menu from there, and the menu's RESUME goes back to holding. Null when no playlist was
+   * launched, or the disc has taken over (a title or playlist chosen in a menu or by the viewer).
+   */
+  private launch: { readonly playlist: number; readonly object: number; readonly pc: number; state: 'holding' | 'menu' } | null = null;
 
   constructor(private deps: NavigatorDeps) {
     deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
@@ -397,17 +404,54 @@ export class Navigator implements DiscNavigator {
     const found = saved ? null : this.findPlayPlFrom(movieObjects, object.movieObjectId, playlist);
     if (!saved && !found) return false;
 
+    this.parkAt(title, playlist, at, saved ?? found!, false);
+    return saved ? 'position' : 'search';
+  }
+
+  /**
+   * Not in libbluray: plays `playlist` at `at` with the disc's program parked behind it, for a playlist opened directly
+   * (from a library, a link or a place saved with no program). Looks for the first title, in index order and then First
+   * Play, never the Top Menu and only among HDMV titles, whose object or the objects it jumps to and calls play the
+   * playlist (findPlayPlFrom, against the registers as they are), parks the VM there as resumeTitle does for a search
+   * hit, and marks the playlist launched: until the viewer chooses something in a menu, its end leaves the program
+   * parked (the player ends the playlist itself) and no user operation is masked, while a menu call and the pop-up
+   * menu work as under the title. Returns the title's number (0xFFFF for First Play), or false, changing nothing, when
+   * no title's program plays the playlist.
+   */
+  launchPlaylist(playlist: number, at: PlayAt): number | false {
+    const { index, movieObjects } = this.deps.disc;
+    if (!movieObjects) return false;
+    for (const title of [...index.titles.map((_, i) => i + 1), TITLE_FIRST_PLAY]) {
+      const object = indexObjectOf(this.deps.disc, title);
+      if (object?.kind !== 'hdmv') continue;
+      const found = this.findPlayPlFrom(movieObjects, object.movieObjectId, playlist);
+      if (!found) continue;
+      this.parkAt(title, playlist, at, found, true);
+      return title;
+    }
+    return false;
+  }
+
+  /**
+   * Sets `title` up as startTitle() does, parks the VM at `spot` (a saved position, or the object and pc of a PLAY_PL*)
+   * and opens `playlist` at `at`; `launched` marks the playlist as opened directly (see `launch`). A playlist that
+   * fails to open resumes the program at once, as a PLAY_PL of a missing playlist does.
+   */
+  private parkAt(title: number, playlist: number, at: PlayAt, spot: ProgramPosition | { readonly object: number; readonly pc: number }, launched: boolean): void {
     this.dropVm();
     this.titleType = 'hdmv';
     this.deps.regs.psrWrite(PSR.TITLE_NUMBER, title); // 5.2.3.3, as _play_title
     this.deps.emit({ type: 'title', title });
     const vm = this.createVm();
-    if (saved) vm.restore(saved);
-    else vm.resumeInto(found!.object, found!.pc);
+    const parked = 'playing' in spot ? spot.playing : spot;
+    if ('playing' in spot) vm.restore(spot);
+    else vm.resumeInto(spot.object, spot.pc);
+    this.launch = launched ? { playlist, object: parked.object, pc: parked.pc, state: 'holding' } : null;
     this.hdmvSuspended = true;
     this.updateHdmvUoMask();
     this.openPlaylist(playlist, at, (ok) => {
       if (!ok && this.vm) {
+        this.endLaunch();
         this.vm.resume();
         this.hdmvSuspended = !this.vm.running();
         this.runVm();
@@ -415,15 +459,30 @@ export class Navigator implements DiscNavigator {
       }
       this.initMenu();
     });
-    return saved ? 'position' : 'search';
+  }
+
+  /** The disc takes over from a launched playlist: its end and its masks are the program's from here on. */
+  private endLaunch(): void {
+    if (!this.launch) return;
+    this.launch = null;
+    this.updateUoMask();
+  }
+
+  /** Whether a launched playlist plays with the program still parked at the command it was launched at. */
+  private launchHolds(): boolean {
+    const launch = this.launch;
+    const playing = this.vm?.position()?.playing;
+    return launch?.state === 'holding' && playing?.object === launch.object && playing.pc === launch.pc;
   }
 
   /**
    * Not in libbluray: where an HDMV title's program is parked while its playlist plays, for a saved place
-   * (HdmvVm.position); null when no HDMV title runs or its program is not parked on a playlist.
+   * (HdmvVm.position); null when no HDMV title runs or its program is not parked on a playlist. `launched` is set while
+   * a playlist opened directly still plays with the program parked behind it (launchPlaylist).
    */
   programPosition(): ProgramPosition | null {
-    return this.titleType === 'hdmv' ? (this.vm?.position() ?? null) : null;
+    const position = this.titleType === 'hdmv' ? (this.vm?.position() ?? null) : null;
+    return position && this.launchHolds() ? { ...position, launched: true } : position;
   }
 
   /**
@@ -712,6 +771,7 @@ export class Navigator implements DiscNavigator {
   }
 
   private dropVm(): void {
+    this.launch = null;
     this.vm = null;
     this.hdmvSuspended = true;
     this.hdmvNumInvalidPl = 0;
@@ -1057,6 +1117,11 @@ export class Navigator implements DiscNavigator {
 
   /** End of title: resume the HDMV program that started the playlist. */
   private finishPlaylist(): void {
+    // not in libbluray: a launched playlist's end is the player's while the program is still parked where it was launched
+    if (this.launch?.state === 'holding') {
+      if (this.launchHolds()) return;
+      this.endLaunch();
+    }
     this.ended = true;
     if (this.titleType === 'hdmv' && this.vm) {
       this.vm.resume();
@@ -1147,7 +1212,8 @@ export class Navigator implements DiscNavigator {
 
   /** _update_uo_mask */
   private updateUoMask(): void {
-    const next = combineUoMasks(this.gcUoMask, combineUoMasks(this.titleUoMask, this.st0UoMask));
+    // not in libbluray: a launched playlist masks nothing while it holds
+    const next = this.launch?.state === 'holding' ? EMPTY_UO_MASK : combineUoMasks(this.gcUoMask, combineUoMasks(this.titleUoMask, this.st0UoMask));
     const changed = !sameMask(this.uoMaskValue, next);
     this.uoMaskValue = next;
     if (changed) this.deps.emit({ type: 'uoMask', mask: next });
