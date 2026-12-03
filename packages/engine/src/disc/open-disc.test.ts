@@ -4,7 +4,7 @@ import { asm, buildMovieObjects } from '../../../../tests/helpers/hdmv-builders'
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
-import { checkStreamReadable, loadClips, openDisc, readBdid } from './open-disc';
+import { checkStreamReadable, loadClips, openDisc, peekIndex, readBdid } from './open-disc';
 import { normalizeDiscPaths } from './paths';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -154,6 +154,88 @@ describe('openDisc', () => {
     await expect(loadClips(failingReads(disc(baseFiles()), failing), ['00001', '00002'])).rejects.toThrow('unreadable BDMV/CLIPINF/00001.CLPI');
     const files = { ...baseFiles(), 'Movie/BDMV/MovieObject.bdmv': buildMovieObjects([{ cmds: [asm.nop()] }]) };
     await expect(openDisc(failingReads(disc(files), failing))).rejects.toThrow('unreadable BDMV/CLIPINF/00001.CLPI');
+  });
+
+  describe('BDMV/BACKUP', () => {
+    const DAMAGED = new Uint8Array([0x4d, 0x50]);
+    /** The base disc with a MovieObject.bdmv and a full BACKUP folder. */
+    function withBackup(): Record<string, Uint8Array<ArrayBuffer>> {
+      const files: Record<string, Uint8Array<ArrayBuffer>> = { ...baseFiles(), 'Movie/BDMV/MovieObject.bdmv': buildMovieObjects([{ cmds: [asm.nop()] }]) };
+      for (const [path, bytes] of Object.entries(files)) {
+        if (!path.includes('/STREAM/')) files[path.replace('Movie/BDMV/', 'Movie/BDMV/BACKUP/')] = bytes;
+      }
+      return files;
+    }
+
+    it('reads nothing from the backup when the files are good', async () => {
+      const source = disc(withBackup());
+      const read: string[] = [];
+      const inner = source.read.bind(source);
+      source.read = (path, offset, length, signal) => {
+        read.push(path);
+        return inner(path, offset, length, signal);
+      };
+      const model = await openDisc(source);
+      expect(read.filter((p) => p.includes('/BACKUP/'))).toEqual([]);
+      expect(model.warnings).toEqual([]);
+      expect(model.summaries.map((s) => s.id)).toEqual(['00000', '00001']); // the backup's playlists are not listed twice
+    });
+
+    it('opens from the backup copies of a damaged index, MovieObject, playlist and clip info, with a warning each', async () => {
+      const files = withBackup();
+      for (const name of ['index.bdmv', 'MovieObject.bdmv', 'PLAYLIST/00001.mpls', 'CLIPINF/00002.clpi']) files[`Movie/BDMV/${name}`] = DAMAGED;
+      const model = await openDisc(disc(files));
+      expect(model.index.firstPlay).toMatchObject({ kind: 'hdmv', movieObjectId: 0 });
+      expect(model.movieObjects?.objects).toHaveLength(1);
+      expect(model.summaries.map((s) => [s.id, s.playable])).toEqual([['00000', true], ['00001', true]]);
+      expect([...model.clips.keys()]).toEqual(['00001', '00002']);
+      expect(model.warnings).toEqual([
+        'index.bdmv was read from BDMV/BACKUP.',
+        'Playlist 00001 was read from BDMV/BACKUP.',
+        'MovieObject.bdmv was read from BDMV/BACKUP.',
+        'Clip info 00002 was read from BDMV/BACKUP.',
+      ]);
+    });
+
+    it('opens from the backup copies of files that are missing', async () => {
+      const files = withBackup();
+      for (const name of ['index.bdmv', 'MovieObject.bdmv', 'PLAYLIST/00001.mpls', 'CLIPINF/00002.clpi']) delete files[`Movie/BDMV/${name}`];
+      const model = await openDisc(disc(files));
+      expect(model.movieObjects).not.toBeNull();
+      expect(model.summaries.map((s) => [s.id, s.playable, s.missingPaths])).toEqual([['00000', true, []], ['00001', true, []]]);
+      expect([...model.clips.keys()]).toEqual(['00001', '00002']);
+    });
+
+    it('falls back when a read rejects, and reports the first failure when the backup fails too', async () => {
+      const source = failingReads(disc(withBackup()), ['BDMV/PLAYLIST/00000.MPLS']);
+      const model = await openDisc(source);
+      expect(model.summaries.map((s) => s.id)).toEqual(['00000', '00001']);
+      const both = failingReads(disc(withBackup()), ['BDMV/PLAYLIST/00000.MPLS', 'BDMV/BACKUP/PLAYLIST/00000.MPLS']);
+      await expect(openDisc(both)).rejects.toThrow('unreadable BDMV/PLAYLIST/00000.MPLS');
+    });
+
+    it('reports the damage of the file itself when its backup is damaged too', async () => {
+      const files = withBackup();
+      files['Movie/BDMV/index.bdmv'] = DAMAGED;
+      files['Movie/BDMV/BACKUP/index.bdmv'] = DAMAGED;
+      await expect(openDisc(disc(files))).rejects.toMatchObject({ code: 'not-bdmv', paths: ['BDMV/INDEX.BDMV'] });
+      files['Movie/BDMV/index.bdmv'] = baseFiles()['Movie/BDMV/index.bdmv']!;
+      files['Movie/BDMV/PLAYLIST/00001.mpls'] = DAMAGED;
+      files['Movie/BDMV/BACKUP/PLAYLIST/00001.mpls'] = DAMAGED;
+      const model = await openDisc(disc(files));
+      expect(model.summaries.map((s) => s.id)).toEqual(['00000']);
+      expect(model.warnings).toEqual([expect.stringMatching(/^Skipped playlist 00001/)]);
+    });
+
+    it('loadClips and peekIndex take the backup copy too', async () => {
+      const files = withBackup();
+      files['Movie/BDMV/CLIPINF/00001.clpi'] = DAMAGED;
+      delete files['Movie/BDMV/CLIPINF/00002.clpi'];
+      files['Movie/BDMV/index.bdmv'] = DAMAGED;
+      const clips = await loadClips(disc(files), ['00001', '00002']);
+      expect([...clips.keys()]).toEqual(['00001', '00002']);
+      expect((await peekIndex(disc(files)))?.topMenu).toMatchObject({ kind: 'hdmv', movieObjectId: 1 });
+    });
   });
 
   it('loads movie objects and sounds', async () => {

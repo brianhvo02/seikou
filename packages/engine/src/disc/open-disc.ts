@@ -19,6 +19,41 @@ const DVD_VMG_PATHS = ['VIDEO_TS/VIDEO_TS.IFO', 'VIDEO_TS/VIDEO_TS.BUP'];
 /** bdid_get: id.bdmv, then its backup. */
 const BDID_PATHS = ['CERTIFICATE/ID.BDMV', 'CERTIFICATE/BACKUP/ID.BDMV'];
 
+/**
+ * The copy of a `BDMV` file in `BDMV/BACKUP`. A disc carries copies of `index.bdmv`, `MovieObject.bdmv`, the playlists
+ * and the clip information there, for a player to read when the file itself can't be.
+ */
+const backupPath = (path: string): string => `BDMV/BACKUP/${path.slice('BDMV/'.length)}`;
+/** The file or its backup copy is on the disc. */
+const onDisc = (source: ByteSource, path: string): boolean => source.exists(path) || source.exists(backupPath(path));
+
+/**
+ * Reads and parses a `BDMV` file, and its copy in `BDMV/BACKUP` when the file is missing, can't be read or doesn't
+ * parse. `backup` says the copy was used. When both fail, the error is the file's own.
+ */
+async function readWithBackup<T>(source: ByteSource, path: string, parse: (bytes: Uint8Array) => T): Promise<{ readonly value: T; readonly backup: boolean }> {
+  const copy = backupPath(path);
+  if (!source.exists(path) && source.exists(copy)) return { value: parse(await readWhole(source, copy)), backup: true };
+  try {
+    return { value: parse(await readWhole(source, path)), backup: false };
+  } catch (err) {
+    if (!source.exists(copy)) throw err;
+    try {
+      return { value: parse(await readWhole(source, copy)), backup: true };
+    } catch {
+      throw err;
+    }
+  }
+}
+
+/** `readWithBackup` over several files at once; a failure is an `Error` in the file's place. */
+async function readAllWithBackup<T>(source: ByteSource, paths: readonly string[], parse: (bytes: Uint8Array) => T): Promise<Array<{ readonly value: T; readonly backup: boolean } | Error>> {
+  const results = await Promise.allSettled(paths.map((path) => readWithBackup(source, path, parse)));
+  return results.map((r) => (r.status === 'fulfilled' ? r.value : r.reason instanceof Error ? r.reason : new Error(String(r.reason))));
+}
+
+const FROM_BACKUP = 'was read from BDMV/BACKUP.';
+
 /** The disc path of playlist `id` (its file name without extension, such as `00001`). Paths are upper case, as `FileSource` keys them. */
 export const playlistPath = (id: string): string => `BDMV/PLAYLIST/${id}.MPLS`;
 /** The disc path of clip `clipId`'s CLPI file (clip information: stream attributes and the EP map). */
@@ -77,46 +112,56 @@ export interface DiscModel {
  * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`) is a DVD, whose IFO files are read (`openDvd`) and its titles made playlists,
  * and a DVD whose IFOs don't parse throws `DiscError` `not-bdmv`. For a Blu-ray it reads `index.bdmv`, every playlist,
  * `MovieObject.bdmv` (with the CLPI files its navigator needs), the menu sounds and the disc id, then checks that the main playlist's first clip is readable. Reads are issued
- * together. It throws `DiscError` with code `not-bdmv` (no index or no playlists, or a damaged index), `encrypted` or
+ * together. A file that is missing, can't be read or is damaged is read from its copy in `BDMV/BACKUP` (index,
+ * `MovieObject.bdmv`, playlists and clip info), with a warning. It throws `DiscError` with code `not-bdmv` (no index or no playlists, or a damaged index), `encrypted` or
  * `unreadable-stream` (the main clip's packets are not clear MPEG-TS), and passes on a failed read of the source. A
  * damaged playlist or `MovieObject.bdmv` becomes a warning; damaged menu sounds or clip info are skipped silently.
  * Runs on the engine worker.
  * @example ../../examples/open-disc.ts
  */
 export async function openDisc(source: ByteSource): Promise<DiscModel> {
-  if (!source.exists(INDEX_PATH) && DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
-  const playlistFiles = source.list('BDMV/PLAYLIST').filter((name) => name.endsWith('.MPLS'));
+  if (!onDisc(source, INDEX_PATH) && DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
+  const playlistFiles = [...new Set([...source.list('BDMV/PLAYLIST'), ...source.list(backupPath('BDMV/PLAYLIST'))])]
+    .filter((name) => name.endsWith('.MPLS'))
+    .sort();
   const missing: string[] = [];
-  if (!source.exists(INDEX_PATH)) missing.push(INDEX_PATH);
+  if (!onDisc(source, INDEX_PATH)) missing.push(INDEX_PATH);
   if (playlistFiles.length === 0) missing.push('BDMV/PLAYLIST/*.MPLS');
   if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV) or DVD (VIDEO_TS) backup.', missing);
 
+  const warnings: string[] = [];
   let index: IndexBdmv;
   try {
-    index = parseIndex(await readWhole(source, INDEX_PATH));
+    const read = await readWithBackup(source, INDEX_PATH, parseIndex);
+    index = read.value;
+    if (read.backup) warnings.push(`index.bdmv ${FROM_BACKUP}`);
   } catch (err) {
     if (err instanceof ParseError) throw new DiscError('not-bdmv', `index.bdmv is damaged: ${err.message}`, [INDEX_PATH]);
     throw err;
   }
 
   const playlists = new Map<string, Mpls>();
-  const warnings: string[] = [];
-  // all reads go out at once (a disc can have hundreds of small files); parsing stays in name order
+  // all reads go out at once (a disc can have hundreds of small files); the results are taken in name order
   const ids = playlistFiles.map((name) => name.slice(0, -'.MPLS'.length));
-  const playlistBytes = await readAllInOrder(source, ids.map(playlistPath));
+  const playlistReads = await readAllWithBackup(source, ids.map(playlistPath), parseMpls);
   for (const [i, id] of ids.entries()) {
-    try {
-      playlists.set(id, parseMpls(playlistBytes[i]!));
-    } catch (err) {
-      if (!(err instanceof ParseError)) throw err;
-      warnings.push(`Skipped playlist ${id}: ${err.message}`);
+    const read = playlistReads[i]!;
+    if (read instanceof ParseError) {
+      warnings.push(`Skipped playlist ${id}: ${read.message}`);
+    } else if (read instanceof Error) {
+      throw read;
+    } else {
+      playlists.set(id, read.value);
+      if (read.backup) warnings.push(`Playlist ${id} ${FROM_BACKUP}`);
     }
   }
 
   let movieObjects: MovieObjects | null = null;
-  if (source.exists(MOVIE_OBJECT_PATH)) {
+  if (onDisc(source, MOVIE_OBJECT_PATH)) {
     try {
-      movieObjects = parseMovieObjects(await readWhole(source, MOVIE_OBJECT_PATH));
+      const read = await readWithBackup(source, MOVIE_OBJECT_PATH, parseMovieObjects);
+      movieObjects = read.value;
+      if (read.backup) warnings.push(`MovieObject.bdmv ${FROM_BACKUP}`);
     } catch (err) {
       if (!(err instanceof ParseError)) throw err;
       warnings.push(`MovieObject.bdmv is damaged and was ignored: ${err.message}`);
@@ -136,14 +181,14 @@ export async function openDisc(source: ByteSource): Promise<DiscModel> {
 
   const clips = new Map<string, Clpi>();
   if (movieObjects) {
-    const clipIds = [...new Set([...playlists.values()].flatMap((p) => p.playItems.map((i) => i.clipId)))].filter((id) => source.exists(clipInfoPath(id)));
-    const clipBytes = await readAllInOrder(source, clipIds.map(clipInfoPath));
+    const clipIds = [...new Set([...playlists.values()].flatMap((p) => p.playItems.map((i) => i.clipId)))].filter((id) => onDisc(source, clipInfoPath(id)));
+    const clipReads = await readAllWithBackup(source, clipIds.map(clipInfoPath), parseClpi);
     for (const [i, clipId] of clipIds.entries()) {
-      try {
-        clips.set(clipId, parseClpi(clipBytes[i]!));
-      } catch (err) {
-        if (!(err instanceof ParseError)) throw err;
-      }
+      const read = clipReads[i]!;
+      if (read instanceof ParseError) continue;
+      if (read instanceof Error) throw read;
+      clips.set(clipId, read.value);
+      if (read.backup) warnings.push(`Clip info ${clipId} ${FROM_BACKUP}`);
     }
   }
 
@@ -179,12 +224,12 @@ async function openDvdDisc(source: ByteSource): Promise<DiscModel> {
 }
 
 /**
- * index.bdmv read ahead of openDisc, so BD-J can start loading meanwhile; null when it is missing or damaged (openDisc
- * reports that).
+ * index.bdmv (or its backup copy) read ahead of openDisc, so BD-J can start loading meanwhile; null when it is missing
+ * or damaged (openDisc reports that).
  */
 export async function peekIndex(source: ByteSource): Promise<IndexBdmv | null> {
   try {
-    return source.exists(INDEX_PATH) ? parseIndex(await readWhole(source, INDEX_PATH)) : null;
+    return onDisc(source, INDEX_PATH) ? (await readWithBackup(source, INDEX_PATH, parseIndex)).value : null;
   } catch {
     return null;
   }
@@ -205,7 +250,7 @@ export async function readBdid(source: ByteSource): Promise<BdidData | null> {
 
 function summarize(source: ByteSource, id: string, mpls: Mpls): PlaylistSummary {
   const clipIds = [...new Set(mpls.playItems.map((p) => p.clipId))];
-  const missingPaths = clipIds.flatMap((c) => [clipInfoPath(c), streamPath(c)]).filter((p) => !source.exists(p));
+  const missingPaths = clipIds.flatMap((c) => [...(onDisc(source, clipInfoPath(c)) ? [] : [clipInfoPath(c)]), ...(source.exists(streamPath(c)) ? [] : [streamPath(c)])]);
   const duration45 = mpls.playItems.reduce((sum, p) => sum + Math.max(0, p.outTime - p.inTime), 0);
   const hasVideo = mpls.playItems.length > 0 && mpls.playItems[0].stn.video.some((v) => !v.subPath);
   return {
@@ -220,28 +265,21 @@ function summarize(source: ByteSource, id: string, mpls: Mpls): PlaylistSummary 
 }
 
 /**
- * Reads the files at once; when reads fail, the error is the first failure in the given order (as reading them one by
- * one would report), whichever settled first.
- */
-async function readAllInOrder(source: ByteSource, paths: readonly string[]): Promise<Uint8Array[]> {
-  const results = await Promise.allSettled(paths.map((path) => readWhole(source, path)));
-  return results.map((r) => {
-    if (r.status === 'rejected') throw r.reason;
-    return r.value;
-  });
-}
-
-/**
- * Parses the CLPI files of `clipIds`. Throws `DiscError` `missing-file` when one is not on the disc, and the parser's
- * `ParseError` when one is damaged (unlike `openDisc`, which skips those).
+ * Parses the CLPI files of `clipIds`, each from its copy in `BDMV/BACKUP` when the file is missing, can't be read or is
+ * damaged. Throws `DiscError` `missing-file` when one is not on the disc at all, and otherwise the first failure in
+ * the given order: the parser's `ParseError` for a damaged one (unlike `openDisc`, which skips those).
  */
 export async function loadClips(source: ByteSource, clipIds: readonly string[]): Promise<Map<string, Clpi>> {
   for (const clipId of clipIds) {
     const path = clipInfoPath(clipId);
-    if (!source.exists(path)) throw new DiscError('missing-file', `Missing clip info ${path}`, [path]);
+    if (!onDisc(source, path)) throw new DiscError('missing-file', `Missing clip info ${path}`, [path]);
   }
-  const bytes = await readAllInOrder(source, clipIds.map(clipInfoPath));
-  return new Map(clipIds.map((id, i) => [id, parseClpi(bytes[i]!)]));
+  const reads = await readAllWithBackup(source, clipIds.map(clipInfoPath), parseClpi);
+  return new Map(clipIds.map((id, i) => {
+    const read = reads[i]!;
+    if (read instanceof Error) throw read;
+    return [id, read.value];
+  }));
 }
 
 /**

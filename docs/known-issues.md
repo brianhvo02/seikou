@@ -164,9 +164,14 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   resets the video and audio decoders; a real player feeds its subtitle decoder by PID beside the others and never
   interrupts them (audit [D1](real-player-audit.md#d-subtitles-pg-and-textst)). In an item showing one picture a second, the re-read shows the next picture early.
   *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
-- **No `BDMV/BACKUP` fallback.** An unreadable `index.bdmv`, `MovieObject.bdmv`, playlist or clip information file fails
-  where it is read; only BDJO files and the disc id are tried in their backup folders. A disc carries copies of all of
-  them in `BDMV/BACKUP` for this, and libbluray retries each from there (audit [E2](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Resolved: no `BDMV/BACKUP` fallback (2026-12-03).** Audit [E2](real-player-audit.md#e-playlists-clips-and-audio): `index.bdmv`, `MovieObject.bdmv`, a playlist or a clip
+  information file that is missing, can't be read or doesn't parse is now read from its copy in `BDMV/BACKUP`, with a
+  warning naming it (`readWithBackup` in `disc/open-disc.ts`); a playlist that exists only in the backup folder is
+  listed. Left open: the NAS's own readers (the library's evidence and main-title choice, quality levels, the inlined
+  manifest) and the encoder still read only the files themselves, so a disc that needs its backup opens and plays
+  but may be filed or levelled without that file; BD-J's extra clip information load skips a clip whose file is
+  missing even when the backup has it. Checked by unit tests; no disc here needs its backup. *Revisit if* a disc
+  with a damaged file is filed wrongly on the NAS.
 - **Video attributes are fixed from a playlist's first play item.** Codec, size, frame rate and interlacing are taken
   once; the audio decoder already follows a change. Each play item has its own stream table, and a player takes them
   per item (audit [E3](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
