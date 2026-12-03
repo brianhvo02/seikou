@@ -94,7 +94,7 @@ TrueHD (FFmpeg). A subtitle has only the sub-id byte.
 
 - Sub-id 0x04 (257 bytes): 3, u32, the unit's start time (equals the unit's first video timestamp).
 - Sub-id 0x01 (755 bytes): 1, u32, the pack's clock; 5, u32, this pack's number in the file; 9, u32, the unit's last
-  pack relative to this one (its size minus one); 44, u32, the clip's first start time; 48, u32, the clip's end time.
+  pack relative to this one (its size minus one); 45, u32, the clip's first start time; 49, u32, the clip's end time.
 - Sub-id 0x00 (977 bytes): zeros.
 
 ## Subtitles (`8bitRLC`)
