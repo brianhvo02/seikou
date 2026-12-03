@@ -86,7 +86,7 @@ const NV_TIMER_MAX_S = 300;
 /**
  * Not in libbluray: whether a saved position can be restored on these movie objects. Both objects exist, each pc is a
  * command of its object, the playing command is a PLAY_PL*, the random state is a 64-bit number in decimal, and a timer
- * names an existing object with 0 to 300 seconds left. False for anything else, whatever its shape (a position comes
+ * names an existing object with 0 to 300 seconds left; a `launched` mark, when present, is a boolean. False for anything else, whatever its shape (a position comes
  * from storage).
  */
 export function positionFits(movieObjects: MovieObjects, p: ProgramPosition): boolean {
@@ -106,6 +106,8 @@ export function positionFits(movieObjects: MovieObjects, p: ProgramPosition): bo
     if (!Number.isInteger(object) || !movieObjects.objects[object as number]) return false;
     if (!Number.isInteger(remainingS) || (remainingS as number) < 0 || (remainingS as number) > NV_TIMER_MAX_S) return false;
   }
+  const { launched } = p as { launched?: unknown };
+  if (launched !== undefined && typeof launched !== 'boolean') return false;
   return true;
 }
 

@@ -115,6 +115,8 @@ describe('isPlaybackPlace', () => {
     expect(isPlaybackPlace({ ...hdmv, program: null })).toBe(true);
     expect(isPlaybackPlace({ ...hdmv, program: PROGRAM })).toBe(true);
     expect(isPlaybackPlace({ ...hdmv, program: { ...PROGRAM, suspended: null, nvTimer: null, rand: '0' } })).toBe(true);
+    expect(isPlaybackPlace({ ...hdmv, program: { ...PROGRAM, launched: true } })).toBe(true);
+    expect(isPlaybackPlace({ ...hdmv, program: { ...PROGRAM, launched: false } })).toBe(true);
   });
   it.each([
     ['a number', 5],
@@ -130,6 +132,9 @@ describe('isPlaybackPlace', () => {
     ['a timer of 301 s', { ...PROGRAM, nvTimer: { object: 0, remainingS: 301 } }],
     ['a timer with no object', { ...PROGRAM, nvTimer: { remainingS: 5 } }],
     ['a missing timer', { ...PROGRAM, nvTimer: undefined }],
+    ['marked launched with a string', { ...PROGRAM, launched: 'yes' }],
+    ['marked launched with a number', { ...PROGRAM, launched: 1 }],
+    ['marked launched with null', { ...PROGRAM, launched: null }],
   ])('refuses a program position that is %s', (_name, program) => {
     expect(isPlaybackPlace({ ...place({ mode: 'hdmv', title: 1 }), program })).toBe(false);
   });

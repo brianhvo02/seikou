@@ -273,6 +273,9 @@ describe('HdmvVm position and restore', () => {
     ["a timer for an object the disc lacks", position({ nvTimer: { object: 99, remainingS: 5 } })],
     ['no playing object', { ...position(), playing: null } as unknown as ProgramPosition],
     ['a numeric random state', { ...position(), rand: 5 } as unknown as ProgramPosition],
+    ['a launched mark that is a string', { ...position(), launched: 'yes' } as unknown as ProgramPosition],
+    ['a launched mark that is a number', { ...position(), launched: 1 } as unknown as ProgramPosition],
+    ['a launched mark that is null', { ...position(), launched: null } as unknown as ProgramPosition],
     ['a number', 5 as unknown as ProgramPosition],
     ['null', null as unknown as ProgramPosition],
   ])('refuses %s, changing nothing', (_name, bad) => {
@@ -283,6 +286,11 @@ describe('HdmvVm position and restore', () => {
     expect(positionFits(movieObjects, bad)).toBe(false);
     expect(m.restore(bad)).toBe(false);
     expect(m.position()).toEqual(before);
+  });
+
+  it.each([true, false])('takes a launched mark of %s', (launched) => {
+    const movieObjects = parseMovieObjects(buildMovieObjects(twoPlaylists));
+    expect(positionFits(movieObjects, position({ launched }))).toBe(true);
   });
 
   it('takes the largest random state and timer', () => {

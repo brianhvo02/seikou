@@ -57,7 +57,8 @@ const isProgramSpot = (v: unknown): boolean => isObject(v) && count(v.object) &&
  */
 const isProgramPosition = (v: unknown): boolean => isObject(v) && isProgramSpot(v.playing) && (v.suspended === null || isProgramSpot(v.suspended))
   && typeof v.rand === 'string' && /^\d{1,20}$/.test(v.rand)
-  && (v.nvTimer === null || (isObject(v.nvTimer) && count(v.nvTimer.object) && count(v.nvTimer.remainingS, 300)));
+  && (v.nvTimer === null || (isObject(v.nvTimer) && count(v.nvTimer.object) && count(v.nvTimer.remainingS, 300)))
+  && (v.launched === undefined || typeof v.launched === 'boolean');
 
 /** Whether `v` has the shape of a `PlaybackPlace`; the keys are checked by the caller against the path. */
 export function isPlaybackPlace(v: unknown): v is PlaybackPlace {

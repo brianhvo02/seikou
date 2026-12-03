@@ -713,6 +713,11 @@ export interface ProgramPosition {
   readonly rand: string;
   /** The navigation timer: its movie object and the seconds left (0 to 300) at the save, or null when unset. */
   readonly nvTimer: { readonly object: number; readonly remainingS: number } | null;
+  /**
+   * True when the playlist was opened directly and the program was parked behind it: its end is the player's
+   * (`ended`), not the program's. Left out otherwise.
+   */
+  readonly launched?: boolean;
 }
 
 /** Where one person stopped in one playlist of a disc (see `docs/superpowers/specs/2026-10-20-permalinks-resume-design.md`). `finished` places stay for Up next, and go first when the store is full. */

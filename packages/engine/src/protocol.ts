@@ -436,6 +436,11 @@ export interface ProgramPosition {
   readonly rand: string;
   /** The navigation timer: its movie object and the seconds left (0 to 300) when the place was read, or null when unset. */
   readonly nvTimer: { readonly object: number; readonly remainingS: number } | null;
+  /**
+   * True when the playlist was opened directly and the program was parked behind it: its end is the player's
+   * (`ended`), not the program's. Left out otherwise.
+   */
+  readonly launched?: boolean;
 }
 
 /**
