@@ -344,6 +344,15 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   operation only, never the equivalent navigation command, and menu keys do nothing while it is paused; the `pauseOff`
   and `chapterSearch` bits are not tested here today (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)). Under a BD-J title no mask is applied at all (BD-J
   below, audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Resolved: menu button animation ran at the wrong speed (2026-12-03).** Audit [C3](real-player-audit.md#c-menus-interactive-graphics): the frame intervals were
+  libbluray's (2136 ticks for a 23.976 fps frame of 3753.75, the 50 and 59.94 fps entries one code early, times the
+  animation frame rate code plus one). The player now steps a button's animation at the video frame rate divided by
+  the page's code, with exact frame lengths, and with code 0 shows only the first object of each button state and
+  animates nothing. libbluray's timing is kept behind `GraphicsControllerDeps.libbluray` (`NavigatorDeps.igAsLibbluray`)
+  for the vm-trace comparison, so no golden changed. Left open: the synthetic menu disc's animated button has code 0,
+  so it no longer animates in the player and its animation is exercised only by the libbluray comparison; page
+  effects keep their own durations, unchanged. Checked by unit tests, not on a real disc. *Revisit if* a disc's
+  buttons animate too fast or too slowly, or a button that should move stands still.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
   - **The navigation timer never runs** (audit [B1](real-player-audit.md#b-navigation-and-the-hdmv-program)). `SetNVTimer` stores the expiry and PSR9 and nothing counts it down,
@@ -362,11 +371,6 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     player's exact behaviour was not found.
   - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
     calls it the largest gap a viewer would notice.
-  - **Button animation runs at the wrong speed** (audit [C3](real-player-audit.md#c-menus-interactive-graphics)). The frame interval table is libbluray's: 23.976 fps video
-    gets 2136 ticks a frame where a frame is 3753.75, the 50 and 59.94 fps entries sit one index early, and the
-    interval is multiplied by the animation frame rate code plus one. A player's animation rate is the video frame rate
-    divided by the code, and code 0 means no animation. The fix changes the vm-trace goldens for animated pages on
-    purpose.
   - **A seek keeps a multiplexed menu on screen** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). A player discards it and waits for an epoch start or
     acquisition point; a preloaded menu is kept.
   - **Every complete IG display set re-initialises the menu**, selecting page 0 again (audit [C5](real-player-audit.md#c-menus-interactive-graphics)). A player ignores an

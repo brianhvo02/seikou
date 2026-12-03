@@ -62,6 +62,13 @@ export interface GraphicsControllerDeps {
   onOverlay(op: OverlayOp): void;
   /** `bd_get_scr()`: a monotonic clock in 90 kHz ticks, for effect, animation and user timeout timing. */
   nowScr(): number;
+  /**
+   * Time button animations as libbluray does where a Blu-ray player differs, for comparisons with libbluray's output:
+   * its table of frame intervals (2136 ticks for a 23.976 fps frame of 3753.75, the 50 and 59.94 fps entries one code
+   * early) multiplied by the page's animation frame rate code plus one, so code 0 animates at every frame. Off by
+   * default.
+   */
+  readonly libbluray?: boolean;
 }
 
 const MAX_NUM_BOGS = 256;
@@ -114,6 +121,12 @@ const FRAME_INTERVAL = [
   0,
 ];
 
+/**
+ * The length of a video frame in 90 kHz ticks by the composition's frame rate code (23.976, 24, 25, 29.97, 50 and
+ * 59.94 fps); 0 for a reserved code.
+ */
+const FRAME_TICKS = [0, 3753.75, 3750, 3600, 3003, 0, 1800, 1501.5];
+
 /** _areas_overlap */
 function areasOverlap(a: BogData, b: BogData): boolean {
   return !(a.x + a.w <= b.x || a.x >= b.x + b.w || a.y + a.h <= b.y || a.y >= b.y + b.h);
@@ -148,6 +161,8 @@ export class GraphicsController {
   private userTimeout = 0;
 
   private frameInterval = 0;
+  /** The shown page's animation frame rate code is 0: each button shows its state's first object and nothing animates. */
+  private stillButtons = false;
   private buttonEffectRunning = 0;
   private buttonAnimationRunning = 0;
 
@@ -228,7 +243,9 @@ export class GraphicsController {
 
     if (bog) {
       bog.effectRunning = 0;
-      if (bog.animateIndx >= 0) {
+      if (this.stillButtons) {
+        bog.animateIndx = -1; // objectId stays the state's first object
+      } else if (bog.animateIndx >= 0) {
         const range = objectIdEnd - objectId;
 
         if (range > 0 && objectId < 0xffff && objectIdEnd < 0xffff) {
@@ -353,7 +370,13 @@ export class GraphicsController {
     }
 
     // animation frame rate
-    this.frameInterval = (FRAME_INTERVAL[c.frameRate] ?? 0) * (page.animationFrameRateCode + 1);
+    if (this.deps.libbluray) {
+      this.frameInterval = (FRAME_INTERVAL[c.frameRate] ?? 0) * (page.animationFrameRateCode + 1);
+    } else {
+      // a player's animation rate is the video frame rate divided by the code, and code 0 means no animation
+      this.frameInterval = (FRAME_TICKS[c.frameRate] ?? 0) * page.animationFrameRateCode;
+      this.stillButtons = page.animationFrameRateCode === 0;
+    }
 
     // effects
     this.effectIdx = 0;

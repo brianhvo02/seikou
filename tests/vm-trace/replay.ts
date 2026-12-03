@@ -445,6 +445,7 @@ export async function replay(discDir: URL, scriptText: string, opts: ReplayOptio
     }
   };
   const navigator = new Navigator({ disc, regs, port, emit, nowScr: () => scr, seed: 1,
+    igAsLibbluray: true, // the goldens are libbluray's: its button animation intervals
     preloadSubPathIg: (clipId) => {
       const load = preloadSubPathIg(source, clipId).then((units) => {
         opts.dumpPages?.(`clip ${clipId} (sub-path):\n${dumpIgPages(units)}`);

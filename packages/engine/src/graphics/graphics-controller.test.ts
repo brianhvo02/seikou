@@ -66,11 +66,12 @@ function displaySet(spec: IcsSpec): IgDisplaySet {
   return set!;
 }
 
-function setup(spec: IcsSpec = menuSpec()) {
+/** `libbluray` picks libbluray's animation timing, which most tests here were written against; false is the player's. */
+function setup(spec: IcsSpec = menuSpec(), libbluray = true) {
   const regs = new RegisterFile();
   const ops: OverlayOp[] = [];
   const clock = { now: 0 };
-  const gc = new GraphicsController({ regs, onOverlay: (op) => ops.push(op), nowScr: () => clock.now });
+  const gc = new GraphicsController({ regs, onOverlay: (op) => ops.push(op), nowScr: () => clock.now, libbluray });
   expect(gc.decodeDisplaySet(displaySet(spec))).toBe(true);
   return { gc, regs, ops, clock, take: () => ops.splice(0) };
 }
@@ -297,6 +298,66 @@ describe('GraphicsController', () => {
     gc.run('nop');
     expect(draws(take())).toEqual([[100, 100, 41]]); // repeat
     expect(gc.run('nop').cmds.status & GcStatus.ANIMATE).toBeTruthy();
+  });
+
+  describe('animation timing as on a player', () => {
+    const animated = (animationFrameRateCode: number, frameRateCode = 1, b1: Partial<ButtonSpec> = { selected: [41, 43], selectedRepeat: true }): IcsSpec => {
+      const spec = menuSpec({ frameRateCode }, b1);
+      spec.pages[0]!.animationFrameRateCode = animationFrameRateCode;
+      return spec;
+    };
+    /** The clock times (90 kHz) of the next `count` animation steps, stepping the clock one tick at a time. */
+    const stepTimes = (t: ReturnType<typeof setup>, count: number, limit = 40_000): number[] => {
+      const times: number[] = [];
+      while (times.length < count && t.clock.now < limit) {
+        t.clock.now++;
+        t.gc.run('nop');
+        if (draws(t.take()).length > 0) times.push(t.clock.now);
+      }
+      return times;
+    };
+
+    it('code 1 at 23.976 fps steps every video frame, 3753.75 ticks', () => {
+      const t = setup(animated(1), false);
+      t.gc.run('initMenu');
+      t.take();
+      expect(stepTimes(t, 4)).toEqual([3754, 7508, 11262, 15015]);
+    });
+
+    it('divides the video frame rate by the code', () => {
+      const t = setup(animated(3), false);
+      t.gc.run('initMenu');
+      t.take();
+      expect(stepTimes(t, 2)).toEqual([11262, 22523]); // every third frame
+    });
+
+    it('takes 50 and 59.94 fps from their own codes', () => {
+      for (const [code, ticks] of [[2, 3750], [3, 3600], [4, 3003], [6, 1800], [7, 1502]] as const) {
+        const t = setup(animated(1, code), false);
+        t.gc.run('initMenu');
+        t.take();
+        expect(stepTimes(t, 1)).toEqual([ticks]);
+      }
+    });
+
+    it('code 0 shows the first object of each state and never animates', () => {
+      const t = setup(animated(0), false);
+      const init = t.gc.run('initMenu');
+      expect(draws(t.take())[0]).toEqual([100, 100, 41]);
+      expect(init.cmds.status & GcStatus.ANIMATE).toBe(0);
+      expect(stepTimes(t, 1)).toEqual([]);
+      t.gc.run('vkKey', BdVk.DOWN);
+      t.gc.run('vkKey', BdVk.UP);
+      expect(draws(t.take()).filter(([, y]) => y === 100).at(-1)).toEqual([100, 100, 41]); // selected again: still its first object
+    });
+
+    it('code 0 does not hold input or an auto action for a single-loop animation', () => {
+      const t = setup(animated(0, 1, { selected: [41, 43] }), false);
+      t.gc.run('initMenu');
+      expect(t.gc.run('vkKey', BdVk.DOWN).result).toBe(1);
+      const auto = setup(animated(0, 1, { autoAction: true, activated: [60, 62] }), false);
+      expect(auto.gc.run('initMenu').cmds.navCmds).not.toBeNull(); // at once, with no animation to wait for
+    });
   });
 
   it('plays a single-loop animation to its last object and blocks input meanwhile', () => {

@@ -151,6 +151,11 @@ export interface NavigatorDeps {
    */
   readonly keepAngle?: boolean;
   /**
+   * Time menu button animations as libbluray does (`GraphicsControllerDeps.libbluray`). Off in the player, on in
+   * every libbluray comparison.
+   */
+  readonly igAsLibbluray?: boolean;
+  /**
    * _preload_m2ts for an IG sub-path: reads the whole sub-path clip and returns the PES units of all its IG PIDs (each
    * unit carries its `pid`) in stream order; the navigator filters by the PID PSR0 names at each init. Rejects when the
    * clip cannot be read (no menu, counted as an IG error); the read stops when `signal` aborts. Without it, IG streams carried in sub-paths show no menu.
@@ -283,7 +288,7 @@ export class Navigator implements DiscNavigator {
 
   constructor(private deps: NavigatorDeps) {
     deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
-    this.gc = new GraphicsController({ regs: deps.regs, onOverlay: (op) => this.onOverlay(op), nowScr: deps.nowScr });
+    this.gc = new GraphicsController({ regs: deps.regs, onOverlay: (op) => this.onOverlay(op), nowScr: deps.nowScr, libbluray: deps.igAsLibbluray ?? false });
   }
 
   /**
