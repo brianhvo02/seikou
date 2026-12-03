@@ -473,9 +473,12 @@ export class Navigator implements DiscNavigator {
 
   /** Whether a launched playlist plays with the program still parked at the command it was launched at. */
   private launchHolds(): boolean {
-    const launch = this.launch;
-    const playing = this.vm?.position()?.playing;
-    return launch?.state === 'holding' && playing?.object === launch.object && playing.pc === launch.pc;
+    return this.launch?.state === 'holding' && this.atLaunch(this.vm?.position()?.playing);
+  }
+
+  /** Whether `spot` is the command the launched playlist was parked at. */
+  private atLaunch(spot: { readonly object: number; readonly pc: number } | null | undefined): boolean {
+    return !!spot && !!this.launch && spot.object === this.launch.object && spot.pc === this.launch.pc;
   }
 
   /**
@@ -551,7 +554,9 @@ export class Navigator implements DiscNavigator {
     if (this.titleType === 'hdmv') this.vm?.suspendPlaylist(); // failure only means no location to store
     const ok = this.playTitleInternal(TITLE_TOP_MENU);
     // not in libbluray: the menu of a launched playlist runs as the disc's; its RESUME goes back to the launch (onPsrEvent)
-    if (ok && this.launch) {
+    // a second call, with the menu's program already running, leaves the disc in charge for good
+    if (ok && this.launch?.state === 'menu') this.endLaunch();
+    else if (ok && this.launch) {
       this.launch.state = 'menu';
       this.updateUoMask();
     }
@@ -663,6 +668,8 @@ export class Navigator implements DiscNavigator {
    */
   playItemEnded(item: number): void {
     if (!this.playing || this.ended || this.itemStill) return;
+    // not in libbluray: a launched playlist's end is the player's, a still on its last item included
+    if (this.isLastItem(item) && this.launchHolds()) return;
     const pi = this.playlist?.playItems[item];
     if (pi?.stillMode === STILL_INFINITE) {
       this.itemStill = { item, until: null };
@@ -828,7 +835,14 @@ export class Navigator implements DiscNavigator {
   private processHdmvVmEvent(ev: HdmvEvent): void {
     switch (ev.type) {
       case HdmvEventType.TITLE:
-        this.endLaunch(); // not in libbluray: a title the program jumps to is the disc's to run
+        // not in libbluray: a title the program jumps to is the disc's to run, except a button's CALL_TITLE to the Top
+        // Menu from a launched playlist, which is a menu call (its RESUME goes back to the launch)
+        if (ev.param === TITLE_TOP_MENU && this.launch?.state === 'holding' && this.atLaunch(this.vm?.suspendedSpot())) {
+          this.launch.state = 'menu';
+          this.updateUoMask();
+        } else {
+          this.endLaunch();
+        }
         this.closePlaylist(true);
         this.playTitleInternal(ev.param);
         break;
@@ -837,7 +851,9 @@ export class Navigator implements DiscNavigator {
       case HdmvEventType.PLAY_PL_PI:
       case HdmvEventType.PLAY_PL_PM: {
         const at = ev.type === HdmvEventType.PLAY_PL_PM ? { mark: ev.param2 } : ev.type === HdmvEventType.PLAY_PL_PI ? { item: ev.param2 } : {};
-        if (this.launch?.state === 'holding') this.endLaunch(); // not in libbluray: the program plays something else (a menu's own playlists leave `menu` alone)
+        // not in libbluray: the program plays something else, or the menu's program plays the launched playlist itself
+        // (a menu's other playlists leave `menu` alone)
+        if (this.launch && (this.launch.state === 'holding' || ev.param === this.launch.playlist)) this.endLaunch();
         this.openPlaylist(ev.param, at, (ok) => {
           if (!ok) {
             // Missing playlist: some discs probe for one, so resume the program (ignored after 10 in a row)
@@ -1184,8 +1200,7 @@ export class Navigator implements DiscNavigator {
         this.restorePlaylist = NO_PLAYLIST;
         // not in libbluray: the menu's RESUME back to the launched playlist, with the program parked where it was launched
         if (this.launch?.state === 'menu') {
-          const playing = this.vm?.position()?.playing;
-          if (playlist === this.launch.playlist && playing?.object === this.launch.object && playing.pc === this.launch.pc) this.launch.state = 'holding';
+          if (playlist === this.launch.playlist && this.atLaunch(this.vm?.position()?.playing)) this.launch.state = 'holding';
           else this.endLaunch();
         }
         if (playlist <= 99999) {

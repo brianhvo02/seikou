@@ -3738,7 +3738,7 @@ describe('Player opening at a place (resume)', () => {
   };
   const selectedAudio = (h: Harness) => h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : []));
 
-  it('a launched open carries the start point’s audio, subtitle and angle into the program’s registers', async () => {
+  it('a launched open carries the start point’s audio and subtitle into the program’s registers', async () => {
     const h = await harness(undefined, twoTracks);
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00000', timeUs: 1e6, hdmv: null, playback: { psr1: 2, psr2: 0x80000002, psr3: 1 } } });
     await untilPlaying(h);

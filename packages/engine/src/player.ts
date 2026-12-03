@@ -2013,7 +2013,7 @@ export class Player {
    * that, where a search of the title's objects finds the playlist (Navigator.resumeTitle); when neither finds it, the
    * playlist plays directly and the registers are held (heldRegs). Without a title, on a disc with movie objects, the
    * playlist plays with the program of the first title that plays it parked behind it, on fresh registers that take the
-   * start point's PSRs 1–3 (Navigator.launchPlaylist): its menus work, and its end is the player's. Where no title's
+   * start point's PSRs 1 and 2 (Navigator.launchPlaylist): its menus work, and its end is the player's. Where no title's
    * program plays it, or there are no movie objects, the playlist plays directly with PSRs 1–3 on the private
    * registers. A playlist the disc lacks plays nothing; a time at or past its end plays from the beginning.
    */
@@ -2077,8 +2077,7 @@ export class Player {
       const audio = start.playback ? start.playback.psr1 >>> 0 : this.preferredAudio(mpls.playItems[item.index]!, regs);
       if (audio !== null && !atLevel) regs.psrWrite(PSR.PRIMARY_AUDIO_ID, audio);
       if (start.playback) {
-        regs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0);
-        regs.psrWrite(PSR.ANGLE_NUMBER, start.playback.psr3 >>> 0);
+        regs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0); // the angle starts at 1, as for any playlist a program opens
       }
       const nav = this.createNavigator(disc, regs);
       this.navigator = nav;

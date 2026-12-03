@@ -1,6 +1,6 @@
 # The disc's program behind a playlist opened directly
 
-Status: design, 2026-12-02. Direction chosen by the owner in conversation; this document awaits their approval.
+Status: built, 2026-12-02 (approved by the owner). Differences found while building: the start point's PSR 1 and 2 are carried, not the angle (a playlist's open resets PSR3); with no start PSRs the audio stream is the preferred language's; at a quality level PSR1 stays the level's stream; a second menu call while the menu runs, or the menu's program playing the launched playlist itself, ends the launch; a pop-up button's CALL_TITLE 0 is a menu call; a still on the last play item is skipped while launched. `docs/known-issues.md` has the current behaviour.
 
 ## Why
 

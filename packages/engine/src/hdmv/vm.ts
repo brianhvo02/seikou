@@ -673,6 +673,11 @@ export class HdmvVm {
     };
   }
 
+  /** Not in libbluray: the object and command a RESUME would go back to (as `position().suspended`, whatever runs now), or null. */
+  suspendedSpot(): { readonly object: number; readonly pc: number } | null {
+    return this.suspendedObject ? { object: this.movieObjects.objects.indexOf(this.suspendedObject), pc: this.suspendedPc } : null;
+  }
+
   /**
    * Not in libbluray: parks the VM at a saved position (see `position`), with no object running, so that the end of the
    * playlist continues after the playing command and a RESUME goes back to the suspended one. The registers are not
