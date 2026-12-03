@@ -248,7 +248,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Change: fast forward and reverse from the EP map's I-pictures, slow and frame step, gated by the `forwardPlay` and
   `backwardPlay` masks. The largest gap a viewer would notice against any hardware player.
 
-**B11. A viewer's change to a stream that can't be played.** *Confirmed.*
+**B11. A viewer's change to a stream that can't be played.** *Confirmed. Built 2026-12-03: the Audio and Subtitles menus' picks are refused and the register kept.*
 - Real player: "the audio stream number requested by the user is invalid, so that the value of PSR 1 is maintained
   with the user-designated value X being ignored" (P-570); the patent suggests the key step on until the register
   changes.
@@ -374,7 +374,7 @@ reading, not a quote.*
 - Change: at a seamless join keep the plane and decoder when the next set is Epoch Continue with the same composition
   number; otherwise treat it as an epoch start.
 
-**D4. Stream selection is libbluray's shortcut.** *Confirmed.*
+**D4. Stream selection is libbluray's shortcut.** *Confirmed. Built 2026-12-03 (`nav/stream-procedures.ts`; unit tests, no real disc).*
 - Code: `packages/engine/src/nav/stream-psrs.ts:29-36` matches the language only and rewrites the display flag.
 - Real player, audio: "Condition (a) is that the playback apparatus has a capability of playing audio stream i",
   (b) the language "matches PSR 16", "(c) is that a channel attribute of audio stream i is surround and the playback
@@ -388,6 +388,11 @@ reading, not a quote.*
 - Change: run the two procedures as specified for the stream number; apply the display rule once at a playlist's
   start as the viewer's setting, never per play item.
 - Decided 2026-12-03: build the display rule as a subtitle setting with an Auto choice, as the players have.
+- Built: both procedures at a playlist's start and at each play item, and the **Show subtitles** preference (Auto,
+  or as the disc sets). One departure: with no audio language set, surround does not rank streams. *Lead:* the same
+  patent runs "Procedure when change is requested" for a button's command, ignoring a stream number the playing item
+  lacks; Seikou writes a program's request as libbluray does. Check on a player what `SetStream` does for a stream
+  the playing (menu) playlist lacks.
 
 **D5. Sub-path streams ignore the SubPlayItem.** *Confirmed.*
 - Code: `mpls-parser.ts:128-131, 253-255` parses the sync fields and drops multi-clip entries; PL:2951 and NAV:1037
@@ -468,7 +473,10 @@ stream was to hand, so the alignment rests on tsMuxeR's.*
 
 **E7. `BDMV/META` is not read.** Cosmetic: the disc's own name and thumbnails.
 
-**E8. HDR video is not converted for an SDR screen.** *Confirmed.*
+**E8. HDR video was not converted for an SDR screen.** *Confirmed. Built 2026-12-03 for PQ video on the canvas path: a
+WebGL2 pass before the shader stage (BT.2020 to BT.709, a BT.2390 roll-off with SDR white at 203 cd/m², peak from the
+stream's MaxCLL or 1000 cd/m²), a fixed curve with no setting; HLG, the D6 palettes and a brightness adjustment are
+not built, and it has not been watched on a real disc.*
 - Code: on the canvas path HDR stays flat (known issues, "HDR on the canvas path stays flat"), and the canvas path is
   what a shader set, a `<video>` failure or an SDR-only route takes. Measured 2026-12-03 (macOS, Chrome 158 and
   Playwright's WebKit; a PQ BT.2020 test picture): WebGL2's `texImage2D` of the frame gives R'G'B' still PQ-coded in
