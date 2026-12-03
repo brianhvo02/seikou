@@ -1,5 +1,6 @@
 import type { PcmChunk } from '../decode/lpcm';
 import { applyMix, mixMatrix, outputLayout, sameLayout, type ChannelLayout, type OutputChannels } from './channel-map';
+import { NIGHT_CENTRE_DB, NIGHT_LFE_DB, NightMode } from './night-mode';
 import type { RingWriter } from './ring';
 
 /** How far reading must be past a primary chunk (0.5 s of frames at 48 kHz) before it stops waiting for secondary audio. */
@@ -15,6 +16,9 @@ const MAX_SECONDARY_CHUNKS = 256;
  * Secondary audio (a Blu-ray's second stream, mixed into the first) is added here, before the ring: the ring only
  * takes what comes after what it has. While secondary audio is on, a primary chunk is held until the secondary PCM
  * that belongs over it has come, or until reading has gone far enough past it that none will.
+ *
+ * Night mode (`setNightMode`) raises the centre and lowers the low-frequency channels as a chunk is mixed, and runs
+ * each chunk through `NightMode` once, in order, as it is written, after the secondary audio is in it.
  */
 export class AudioWriter {
   private baseUs = 0;
@@ -37,7 +41,11 @@ export class AudioWriter {
   private silenceUntilUs = -Infinity;
   private readonly layout: ChannelLayout;
   /** The last source layout and its matrix into `layout`. */
-  private mix: { source: ChannelLayout; matrix: Float64Array } | null = null;
+  private mix: { source: ChannelLayout; night: boolean; matrix: Float64Array } | null = null;
+  private night = false;
+  private readonly nightMode = new NightMode();
+  /** Queued chunks that have been through `nightMode` and wait only for room in the ring. */
+  private readonly processed = new WeakSet<PcmChunk>();
 
   constructor(private readonly ring: RingWriter) {
     this.layout = outputLayout(ring.channels as OutputChannels);
@@ -73,6 +81,17 @@ export class AudioWriter {
     this.secondaryEnd = null;
     this.nextFrame = null;
     this.silenceUntilUs = -Infinity;
+    this.nightMode.reset();
+  }
+
+  /**
+   * Night mode is on or off from the next chunk mixed (the centre lift) and the next chunk written (the compressor):
+   * louder speech and quieter effects for low volume. Off leaves every sample as it was decoded and mixed.
+   */
+  setNightMode(on: boolean): void {
+    if (on === this.night) return;
+    this.night = on;
+    this.nightMode.reset();
   }
 
   /**
@@ -176,8 +195,20 @@ export class AudioWriter {
 
   /** The chunk mixed to the ring's channels (the same chunk when it already has them). */
   mixToOutput(chunk: PcmChunk): PcmChunk {
-    if (sameLayout(chunk.channels, this.layout)) return chunk;
-    if (!this.mix || !sameLayout(this.mix.source, chunk.channels)) this.mix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout) };
+    const same = sameLayout(chunk.channels, this.layout);
+    const lifted = this.night && chunk.channels.some((s) => s === 'FC' || s === 'LFE' || s === 'LFE2');
+    if (same && !lifted) return chunk;
+    if (!this.mix || this.mix.night !== lifted || !sameLayout(this.mix.source, chunk.channels)) {
+      const matrix = mixMatrix(chunk.channels, this.layout);
+      if (lifted) {
+        // night mode: the centre up and the low-frequency channels down, in every output they feed
+        chunk.channels.forEach((speaker, column) => {
+          const db = speaker === 'FC' ? NIGHT_CENTRE_DB : speaker === 'LFE' || speaker === 'LFE2' ? NIGHT_LFE_DB : 0;
+          if (db !== 0) for (let row = 0; row < this.layout.length; row++) matrix[row * chunk.channels.length + column]! *= 10 ** (db / 20);
+        });
+      }
+      this.mix = { source: chunk.channels, night: lifted, matrix };
+    }
     const samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.mix.matrix, this.layout.length);
     return { ...chunk, channels: this.layout, samples };
   }
@@ -196,7 +227,12 @@ export class AudioWriter {
   /** Writes queued chunks in order until one does not fit; once the queue is empty it pads any requested silence. Call again as the ring frees. */
   drain(): void {
     while (this.queue.length > 0) {
-      const chunk = this.queue[0];
+      let chunk = this.queue[0]!;
+      if (this.night && !this.processed.has(chunk)) {
+        chunk = { ...chunk, samples: this.nightMode.process(chunk.samples, chunk.frames, this.layout, chunk.sampleRate) };
+        this.processed.add(chunk);
+        this.queue[0] = chunk;
+      }
       let at = this.frameAt(chunk.ptsUs);
       if (this.nextFrame !== null && Math.abs(at - this.nextFrame) <= 1) at = this.nextFrame; // rounding, not a real gap
       if (!this.ring.writeAt(at, chunk.samples.subarray(0, chunk.frames * this.layout.length))) return;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PcmChunk } from '../decode/lpcm';
 import { AudioWriter } from './audio-writer';
+import { NightMode } from './night-mode';
 import { Control, RingWriter, createRing, renderQuantum, ringViews } from './ring';
 
 function chunk(ptsUs: number, frames: number, value: number, sampleRate = 48_000): PcmChunk {
@@ -191,5 +192,107 @@ describe('AudioWriter stop', () => {
     writer.start(500_000);
     writer.enqueue(chunk(500_000, 480, 0.25));
     expect(ring.writtenFrames()).toBe(ring.readFrames() + 480);
+  });
+});
+
+describe('AudioWriter night mode', () => {
+  const up = (db: number): number => 10 ** (db / 20);
+  const five = (fl: number, fc: number, lfe: number, frames = 1): PcmChunk => {
+    const samples = new Float32Array(frames * 6);
+    for (let f = 0; f < frames; f++) samples.set([fl, 0, fc, lfe, 0, 0], f * 6);
+    return { ptsUs: 0, sampleRate: 48_000, frames, channels: ['FL', 'FR', 'FC', 'LFE', 'SL', 'SR'], samples };
+  };
+
+  it('writes the same samples as before when night mode is off', () => {
+    const plain = setup();
+    const off = setup();
+    off.writer.setNightMode(true);
+    off.writer.setNightMode(false);
+    for (const s of [plain, off]) {
+      s.writer.start(0);
+      s.writer.enqueue(five(0.3, 0.2, 0.1, 480));
+      s.writer.enqueue(chunk(10_000, 480, 0.4));
+    }
+    expect(off.views.data.subarray(0, 1920)).toEqual(plain.views.data.subarray(0, 1920));
+    const same = chunk(0, 4, 0.5);
+    expect(off.writer.mixToOutput(same)).toBe(same);
+  });
+
+  it('lifts the centre into a stereo downmix', () => {
+    const { writer, views } = setup();
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.enqueue(five(0, 0.01, 0));
+    const norm = 1 / (1 + 2 * Math.SQRT1_2);
+    expect(views.data[0]).toBeCloseTo(0.01 * Math.SQRT1_2 * norm * up(4) * up(8), 5);
+  });
+
+  it('lifts the centre and lowers the LFE when the layout already matches', () => {
+    const views = ringViews(createRing(48_000, 1, 6));
+    const writer = new AudioWriter(new RingWriter(views));
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.enqueue(five(0.01, 0.01, 0.01));
+    expect(views.data[0]).toBeCloseTo(0.01 * up(8), 5);
+    expect(views.data[2]).toBeCloseTo(0.01 * up(4) * up(8), 5);
+    expect(views.data[3]).toBeCloseTo(0.01 * up(-6) * up(8), 5);
+  });
+
+  it('gives a source with no centre no lift', () => {
+    const { writer, views } = setup();
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.enqueue(chunk(0, 4, 0.01));
+    expect(views.data[0]).toBeCloseTo(0.01 * up(8), 5);
+    expect(views.data[7]).toBeCloseTo(0.01 * up(8), 5);
+  });
+
+  it('compresses the secondary audio with the film', () => {
+    const { writer, views } = setup(2);
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.setSecondary(true);
+    writer.enqueue(chunk(0, 480, 0.01));
+    writer.enqueueSecondary({ ptsUs: 5000, sampleRate: 48_000, frames: 240, channels: ['FC'], samples: new Float32Array(240).fill(0.9) });
+    const sum = new Float32Array(960).fill(0.01);
+    sum.fill(0.91, 480);
+    const expected = new NightMode().process(sum, 480, ['FL', 'FR'], 48_000);
+    for (const i of [0, 479, 480, 600, 959]) expect(views.data[i]).toBeCloseTo(expected[i]!, 6);
+    expect(Math.max(...views.data.subarray(0, 960))).toBeLessThanOrEqual(up(-1) + 1e-6);
+  });
+
+  it('processes each chunk once, in order, when switched while chunks are queued', () => {
+    const { writer, ring, views } = setup(0.01); // 480 frames
+    const capacity = views.data.length / 2;
+    writer.start(0);
+    writer.enqueue(chunk(0, 480, 0.01));
+    writer.enqueue(chunk(10_000, 240, 0.01));
+    writer.enqueue(chunk(15_000, 240, 0.01));
+    expect(writer.queuedChunks).toBe(2);
+    writer.setNightMode(true);
+    ring.setPlaying(true);
+    for (let i = 0; i < 4; i++) {
+      renderQuantum(views, new Float32Array(128), new Float32Array(128));
+      writer.drain();
+    }
+    expect(writer.queuedChunks).toBe(0);
+    expect(ring.writtenFrames()).toBe(960);
+    expect(views.data[(480 % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
+    expect(views.data[(959 % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
+  });
+
+  it('resets the level at start()', () => {
+    const { writer, ring, views } = setup();
+    const capacity = views.data.length / 2;
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.enqueue(chunk(0, 4800, 0.9));
+    ring.setPlaying(true);
+    for (let i = 0; i < 40; i++) renderQuantum(views, new Float32Array(128), new Float32Array(128));
+    writer.stop();
+    writer.start(1_000_000);
+    const at = ring.readFrames();
+    writer.enqueue(chunk(1_000_000, 4, 0.01));
+    expect(views.data[(at % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
   });
 });
