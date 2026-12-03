@@ -134,14 +134,17 @@ J/ libbluray's `src/libbluray/bdj/java`.
   (`setDisplayHdr`), using bit meanings taken from libbluray and Kodi and labelled as such; never claim Dolby Vision
   or HDR10+.
 
-**A3. Seikou claims secondary video and profile 2, and plays none.** *Confirmed.*
+**A3. Seikou claimed secondary video and profile 2, and played none.** *Confirmed. Built 2026-12-03 (unit and browser tests; no real disc yet).*
 - Code: REG:140-142 (`PSR29 = 0x01 | 0x02`, PSR31 profile 2); `packages/engine/src/playback/pipeline.ts:357-361` reads
   the primary streams only; PSR14 has no reader; J/ `PiPControlImpl` is unimplemented.
 - Real player: profile 1.1 "required support for Picture-in-Picture (PiP)" (ORA); PSR31 profile values (IGE, P-264).
   An authoring professional on a PiP-based technique: "it simply does not work at all in Profile 1.0 machines" (D9
   t-172435).
-- Change: build secondary video and audio. The picture was built on 2026-12-03; its audio is not yet.
-- Decided 2026-12-03: Seikou keeps reporting profile 2 and secondary video while the audio is unbuilt.
+- Change: build secondary video and audio. Both were built on 2026-12-03 (spec
+  `superpowers/specs/2026-12-03-secondary-video-design.md`): PSR14 is read every tick for the window and the mix.
+  Left open: asynchronous windows (sub-path type 6), PiP subtitles, `PiPControl`'s position and size calls, and the
+  "secondary audio" setting of C10 (known issues, "Picture-in-picture" under Video).
+- Decided 2026-12-03: Seikou keeps reporting profile 2 and secondary video.
 
 **A4. PSR15 claims surround for every codec on every device.** *Confirmed that it matters.*
 - Code: REG:136, never rewritten.
@@ -328,7 +331,8 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
 - Real player: sounds "are mixed with the underlying audio" (WP11). They are heard only when secondary-audio mixing
   is on: "Off (default) – ...you cannot hear the secondary audio or menu sounds" (OPPO p.56); "including the button
   click sound" (PANA p.31).
-- Nothing to change now; a setting belongs with secondary audio (A3).
+- Nothing to change now. Secondary audio is built (A3) and follows PSR14 alone; whether Seikou gets the players'
+  setting, which would also gate these sounds, is the owner's call.
 
 **C11. Smaller points.**
 - `selected_complete_flag`: the selected animation plays to its end before the state changes; an object reference of

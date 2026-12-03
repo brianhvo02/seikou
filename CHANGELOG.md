@@ -21,6 +21,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Blu-ray subtitles after a seek:** a subtitle is no longer drawn from a partial update when playback starts in the middle of one (after a seek or a change of subtitle track); it appears from its next complete picture, as on a player. Pixels a disc marks with the reserved transparent colour stay transparent.
 - **Blu-ray subtitles across a join:** a subtitle that continues from one part of the disc into the next (at a seamless join, where the disc marks it as continuing) now stays on screen. Before, it was cut off at the join.
 - **Menu button animation:** animated buttons in Blu-ray menus now move at the speed the disc asks for. Before, most ran too fast, and buttons a disc marks as not animated cycled through their pictures.
+- **Sound after a seek:** a seek could play a brief moment of sound from the place it left before the new place's sound began. It no longer does.
 - **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder.
 - **20-bit LPCM sound:** a Blu-ray whose uncompressed (LPCM) track is 20-bit now plays it. Before, it played without sound, with a notice.
 - **Dolby Digital sound:** the quietest detail of Dolby Digital and Dolby Digital Plus tracks (AC-3 and E-AC-3) is now decoded exactly. Before, a faint hiss was added under very quiet passages and silence; it is now about 17 dB lower.
