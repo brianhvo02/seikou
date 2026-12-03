@@ -635,6 +635,42 @@ describe('audio tracks', () => {
     expect(c.getSnapshot()).toMatchObject({ angleCount: 1, angle: 1 });
   });
 
+  it('follows the picture-in-picture window and turns it on and off only while there is one', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    expect(c.getSnapshot()).toMatchObject({ secondaryVideoAvailable: false, secondaryVideoShown: false });
+    c.setSecondaryVideo(true);
+    c.toggleSecondaryVideo();
+    worker.emit({ type: 'secondaryVideo', available: true, shown: false });
+    worker.posted.length = 0;
+    c.setSecondaryVideo(false); // it is off already
+    c.toggleSecondaryVideo();
+    expect(worker.posted).toEqual([{ type: 'setSecondaryVideo', on: true }]);
+    // the snapshot follows the engine's answer: a disc may refuse the change
+    expect(c.getSnapshot().secondaryVideoShown).toBe(false);
+    worker.emit({ type: 'secondaryVideo', available: true, shown: true });
+    c.toggleSecondaryVideo();
+    expect(worker.posted.at(-1)).toEqual({ type: 'setSecondaryVideo', on: false });
+    worker.emit({ type: 'playlistCleared' });
+    expect(c.getSnapshot()).toMatchObject({ secondaryVideoAvailable: false, secondaryVideoShown: false });
+  });
+
+  it('turns secondary audio on and off only while the playlist has it', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    c.toggleSecondaryAudio();
+    worker.emit({ type: 'secondaryAudio', available: true, on: false });
+    worker.posted.length = 0;
+    c.setSecondaryAudio(false); // it is off already
+    c.toggleSecondaryAudio();
+    expect(worker.posted).toEqual([{ type: 'setSecondaryAudio', on: true }]);
+    worker.emit({ type: 'secondaryAudio', available: true, on: true });
+    c.toggleSecondaryAudio();
+    expect(worker.posted.at(-1)).toEqual({ type: 'setSecondaryAudio', on: false });
+    worker.emit({ type: 'playlistCleared' });
+    expect(c.getSnapshot()).toMatchObject({ secondaryAudioAvailable: false, secondaryAudioOn: false });
+  });
+
   it('cycles through playable tracks and wraps around', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

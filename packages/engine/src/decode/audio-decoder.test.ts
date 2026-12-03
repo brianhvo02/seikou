@@ -62,8 +62,10 @@ describe('createAudioDecoderFactory', () => {
     await expect(factory(CodingType.AC3)).resolves.toBeDefined();
   });
 
-  it('rejects secondary audio as unsupported', async () => {
-    await expect(createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.EAC3_SECONDARY)).rejects.toBeInstanceOf(UnsupportedCodecError);
+  it('makes decoders for the secondary audio codecs, and rejects a coding type it does not know', async () => {
+    const factory = createAudioDecoderFactory(loadNodeAudioWasm);
+    for (const type of [CodingType.EAC3_SECONDARY, CodingType.DTSHD_SECONDARY]) (await factory(type)).close();
+    await expect(factory(0x99)).rejects.toBeInstanceOf(UnsupportedCodecError);
   });
 });
 

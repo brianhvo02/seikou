@@ -6,12 +6,14 @@ import { PlayerController, createController, createEngineWorker, type AudioOutpu
 const DISC1 = '/developers/_examples/fixtures/disc1/';
 const DISC3 = '/developers/_examples/fixtures/disc3/'; // four audio tracks
 const DISC_ANGLE = '/developers/_examples/fixtures/disc-angle/'; // a two-angle part
+const DISC_PIP = '/developers/_examples/fixtures/disc-pip/'; // a picture-in-picture window from 2 s to 6 s
 const DISC_SUBS = '/developers/_examples/fixtures/disc-subs/'; // two PG streams
 const DISC_MENU = '/developers/_examples/fixtures/disc-menu/'; // an HDMV menu
 const FONT = '/developers/_examples/fixtures/disc-bdj-menu/BDMV/AUXDATA/00000.otf'; // Source Sans 3
 const EPISODE = '/developers/_examples/fixtures/encodes/990001/1.mkv'; // an encoded episode: AV1, Opus, ASS and PGS
 
 const DISC1_FILES = ['BDMV/index.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/CLIPINF/00002.clpi', 'BDMV/STREAM/00001.m2ts', 'BDMV/STREAM/00002.m2ts'];
+const DISC_PIP_FILES = ['BDMV/index.bdmv', 'BDMV/MovieObject.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/STREAM/00001.m2ts'];
 const DISC_ANGLE_FILES = ['BDMV/index.bdmv', 'BDMV/MovieObject.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', ...['00001', '00002', '00003', '00004'].flatMap((c) => [`BDMV/CLIPINF/${c}.clpi`, `BDMV/STREAM/${c}.m2ts`])];
 const DISC3_FILES = ['BDMV/index.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/STREAM/00001.m2ts'];
 const DISC_SUBS_FILES = ['BDMV/index.bdmv', 'BDMV/MovieObject.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/STREAM/00001.m2ts'];
@@ -245,6 +247,7 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
 
   await audioTracks(controller);
   await angles(controller);
+  await pictureInPicture(controller);
   await pgSubtitles(controller);
   await menus(controller);
   await remote(controller, sent);
@@ -360,6 +363,36 @@ async function angles(controller: PlayerController): Promise<void> {
   controller.cycleAngle(); // the G key: the next angle, wrapping around
   // #endregion
   await until(controller, (s) => s.angle === 1, 'angle 1');
+}
+
+async function pictureInPicture(controller: PlayerController): Promise<void> {
+  // disc-pip's First Play plays its feature with the window off; the window is there from 2 s to 6 s
+  controller.open(await discFiles(DISC_PIP, DISC_PIP_FILES));
+  await until(controller, (s) => s.engineState === 'playing', 'disc-pip playing');
+  controller.seek(2_500_000);
+  await until(controller, (s) => s.secondaryVideoAvailable, 'a picture-in-picture window');
+
+  // #region setSecondaryVideo
+  controller.setSecondaryVideo(true); // only while snapshot.secondaryVideoAvailable
+  // #endregion
+  await until(controller, (s) => s.secondaryVideoShown, 'the window shown');
+
+  // #region toggleSecondaryVideo
+  controller.toggleSecondaryVideo(); // the I key: the window on or off
+  // #endregion
+  await until(controller, (s) => !s.secondaryVideoShown, 'the window hidden');
+
+  // the window's commentary is a secondary audio stream, mixed into the feature's sound
+  await until(controller, (s) => s.secondaryAudioAvailable, 'secondary audio');
+  // #region setSecondaryAudio
+  controller.setSecondaryAudio(true); // only while snapshot.secondaryAudioAvailable
+  // #endregion
+  await until(controller, (s) => s.secondaryAudioOn, 'secondary audio on');
+
+  // #region toggleSecondaryAudio
+  controller.toggleSecondaryAudio(); // the O key: secondary audio on or off
+  // #endregion
+  await until(controller, (s) => !s.secondaryAudioOn, 'secondary audio off');
 }
 
 async function pgSubtitles(controller: PlayerController): Promise<void> {

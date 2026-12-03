@@ -135,3 +135,29 @@ describe.skipIf(!ffmpeg || FATE_FILES.length === 0)('DTS-HD Master Audio, decode
     expect(md5(d.s32)).toBe(ffmpegMd5(FATE + file, 'stereo'));
   });
 });
+
+// A stretch of a disc's secondary audio (DTS Express: extension substream frames with no core), kept out of the repo
+const EXPRESS = 'fixtures/local/dts-express/sample.dts';
+
+describe.skipIf(!ffmpeg || !existsSync(EXPRESS))('DTS Express (a secondary audio stream in fixtures/local/dts-express)', () => {
+  it('decodes as ffmpeg does, at 48 kHz', async () => {
+    const d = await decodeStream(new Uint8Array(readFileSync(EXPRESS)), 'dtsexpress', WasmCodec.DTS_FULL, 2);
+    expect(d.failed).toBe(0);
+    expect(d.rate).toBe(48_000);
+    expect(d.frames).toBeGreaterThan(48_000);
+    // a float codec: the two builds agree to within rounding, not bit for bit (the sample's last frame is cut short, which ffmpeg reports)
+    const pcm = execFileSync('ffmpeg', ['-v', 'fatal', '-i', EXPRESS, '-f', 's32le', '-'], { maxBuffer: 1 << 30 });
+    const ref = new Int32Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 2);
+    const n = Math.min(ref.length, d.s32.length);
+    expect(Math.abs(ref.length - d.s32.length)).toBeLessThanOrEqual(2 * 4096);
+    let worst = 0;
+    let peak = 0;
+    for (let i = 0; i < n; i++) {
+      worst = Math.max(worst, Math.abs(ref[i]! - d.s32[i]!));
+      peak = Math.max(peak, Math.abs(ref[i]!));
+    }
+    console.log(`DTS Express: ${d.channels.join(' ')}, ${d.frames} frames, peak ${peak}, worst difference ${worst}`);
+    expect(peak).toBeGreaterThan(2 ** 24); // it is sound, not silence
+    expect(worst).toBeLessThan(2 ** 16); // under one 16-bit step
+  });
+});

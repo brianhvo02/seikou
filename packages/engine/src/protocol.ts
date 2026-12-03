@@ -647,6 +647,10 @@ export type EngineCommand =
   | { readonly type: 'seek'; readonly timeUs: number }
   /** Plays angle `angle` (1-based) of the multi-angle play item on screen; ignored for an angle it lacks, with no such item on screen, or where the disc masks the change. */
   | { readonly type: 'selectAngle'; readonly angle: number }
+  /** Shows or hides the picture-in-picture window (the disc's secondary video); ignored while the playlist has no window open, or where the disc masks the change. */
+  | { readonly type: 'setSecondaryVideo'; readonly on: boolean }
+  /** Mixes the disc's secondary audio (such as a picture-in-picture commentary) into the sound, or stops; ignored while the playlist has none, or where the disc masks the change. */
+  | { readonly type: 'setSecondaryAudio'; readonly on: boolean }
   /** An AudioTrack's index: a disc's STN stream, or an encoded episode's audio track; playback goes on at the same time. */
   | { readonly type: 'selectAudio'; readonly index: number }
   /**
@@ -751,6 +755,16 @@ export type EngineEvent =
    * playlist starts, when the play item on screen has another count, and when the selection changes.
    */
   | { readonly type: 'angles'; readonly count: number; readonly selected: number }
+  /**
+   * Picture-in-picture: whether the playlist has a window (secondary video) open at the picture on screen (`available`)
+   * and whether it shows (`shown`); sent when either changes. A playlist without secondary video sends none.
+   */
+  | { readonly type: 'secondaryVideo'; readonly available: boolean; readonly shown: boolean }
+  /**
+   * Secondary audio: whether the playlist has a secondary audio stream the player can mix in (`available`) and whether
+   * it is mixed in (`on`); sent when either changes. A playlist without secondary audio sends none.
+   */
+  | { readonly type: 'secondaryAudio'; readonly available: boolean; readonly on: boolean }
   /** Files of a load are not UTF-8 and no encoding was given: ask the user, then send addTextSubtitles again with one. */
   | { readonly type: 'subtitleEncodingNeeded'; readonly names: readonly string[] }
   /**

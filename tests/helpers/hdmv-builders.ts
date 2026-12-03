@@ -76,6 +76,7 @@ export const asm = {
   set: (op: keyof typeof SET, dst: Operand, src: Operand): Uint8Array =>
     encodeCmd({ grp: InsnGroup.SET, subGrp: SetSub.SET, opCnt: 2, setOpt: SET[op], dst, src }),
   setStream: (dst: Operand, src: Operand): Uint8Array => setSystem(SetSystemOpt.SET_STREAM, dst, src),
+  setSecStream: (dst: Operand, src: Operand): Uint8Array => setSystem(SetSystemOpt.SET_SEC_STREAM, dst, src),
   setButtonPage: (dst: Operand, src: Operand): Uint8Array => setSystem(SetSystemOpt.SET_BUTTON_PAGE, dst, src),
   enableButton: (b: Operand): Uint8Array => setSystem(SetSystemOpt.ENABLE_BUTTON, b),
   disableButton: (b: Operand): Uint8Array => setSystem(SetSystemOpt.DISABLE_BUTTON, b),

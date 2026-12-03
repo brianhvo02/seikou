@@ -200,7 +200,14 @@ export class WebCodecsVideoDecoder implements CanvasVideoDecoder {
   private generation = 0;
   private fieldsPending = 0;
 
-  constructor(private readonly api: VideoCodecApi = browserVideoCodecApi) {}
+  /**
+   * `opts.preferSoftware` asks for the software decoder where the browser has one for the stream (its frames' planes
+   * can always be read, which a picture-in-picture window's luma key needs), and takes the usual one otherwise.
+   */
+  constructor(
+    private readonly api: VideoCodecApi = browserVideoCodecApi,
+    private readonly opts: { readonly preferSoftware?: boolean } = {},
+  ) {}
 
   /** Chunks waiting in the underlying decoder; 0 before configure(). */
   get queueSize(): number {
@@ -247,14 +254,18 @@ export class WebCodecsVideoDecoder implements CanvasVideoDecoder {
 
   /** The first candidate decoder configuration for the stream's parameter set that the browser supports (software decoding for an interlaced stream), or null. */
   private async supportedConfig(ops: CodecOps, params: Uint8Array): Promise<VideoDecoderConfig | null> {
-    const software = ops.needsSoftware?.(params) === true;
-    for (const codec of ops.codecStrings(params)) {
-      const candidate: VideoDecoderConfig = { codec };
-      if (software) candidate.hardwareAcceleration = 'prefer-software';
-      // a rejection (e.g. a codec string the browser can't parse) counts as unsupported
-      const support = await this.api.isConfigSupported(candidate).catch(() => ({ supported: false }));
-      if (this.closed) return null;
-      if (support.supported) return candidate;
+    const needed = ops.needsSoftware?.(params) === true;
+    // software only where the stream needs it; software first, then any, where it is only preferred
+    const tries = needed ? [true] : this.opts.preferSoftware ? [true, false] : [false];
+    for (const software of tries) {
+      for (const codec of ops.codecStrings(params)) {
+        const candidate: VideoDecoderConfig = { codec };
+        if (software) candidate.hardwareAcceleration = 'prefer-software';
+        // a rejection (e.g. a codec string the browser can't parse) counts as unsupported
+        const support = await this.api.isConfigSupported(candidate).catch(() => ({ supported: false }));
+        if (this.closed) return null;
+        if (support.supported) return candidate;
+      }
     }
     return null;
   }

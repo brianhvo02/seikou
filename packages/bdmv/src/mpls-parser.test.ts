@@ -205,6 +205,24 @@ describe('parseMpls', () => {
     ]);
   });
 
+  it("reads the picture-in-picture metadata of the extension data, and none from a playlist without it or with a broken one", () => {
+    const spec = {
+      playItems: [{ clipId: '00001', inTime: 0, outTime: 90_000, streams: [] }],
+      pipMetadata: [
+        { clipRef: 0, lumaKey: 7, trickPlay: true, positions: [{ time: 45_000, x: 1125, y: 525 }] },
+        { clipRef: 0, secondaryVideoRef: 1, timelineType: 3, positions: [{ time: 0, x: 0, y: 0, scale: 5 }, { time: 90_000, x: 960, y: 540, scale: 2 }] },
+      ],
+    };
+    const bytes = buildMpls(spec);
+    const mpls = parseMpls(bytes);
+    expect(mpls.pipMetadata).toEqual([
+      { clipRef: 0, secondaryVideoRef: 0, timelineType: 1, lumaKey: true, trickPlay: true, upperLimitLumaKey: 7, positions: [{ time: 45_000, x: 1125, y: 525, scale: 1 }] },
+      { clipRef: 0, secondaryVideoRef: 1, timelineType: 3, lumaKey: false, trickPlay: false, upperLimitLumaKey: 0, positions: [{ time: 0, x: 0, y: 0, scale: 5 }, { time: 90_000, x: 960, y: 540, scale: 2 }] },
+    ]);
+    expect(parseMpls(buildMpls({ playItems: spec.playItems })).pipMetadata).toEqual([]);
+    expect(parseMpls(bytes.slice(0, bytes.length - 6)).pipMetadata).toEqual([]);
+  });
+
   it('parses sub-paths and sub play items, and the sub-path reference of STN entries', () => {
     const mpls = parseMpls(
       buildMpls({

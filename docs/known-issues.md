@@ -270,6 +270,23 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   clips, where libbluray recomputes them (`nav_set_angle`); chapters are found by time and are right at every angle.
   The owner's one multi-angle disc is a BD-J disc and was not played yet. *Revisit if* a disc's angle choice is lost
   or wrong at a playlist start, or a BD-J disc's position goes wrong after an angle change.
+- **Picture-in-picture: Firefox can't key an H.264 window, and secondary audio changes with a brief refill** (spec
+  `docs/superpowers/specs/2026-12-03-secondary-video-design.md`). Secondary audio (DTS Express on the owner's discs,
+  or Dolby Digital Plus) is added to the primary audio before the output's buffer, which only takes what comes after
+  what it holds, so turning it on or off re-reads at the current time as an audio track switch does, where a player
+  changes at once. It is added at its own level with the primary unchanged (the streams' mixing gain metadata is not
+  read), follows PSR14 alone (players also have a "secondary audio" setting that must be on; Seikou has none), is
+  not checked against the primary streams the disc says it may be mixed with, and has not been heard on a real disc
+  yet: DTS Express decoding was compared with FFmpeg's on one of the owner's streams, and the fixture's stream is
+  Dolby Digital Plus because nothing free encodes DTS Express. Secondary audio on a sub-path of its own is not
+  read. A window's luma key reads the decoded Y plane; Firefox hands WebCodecs frames over as RGB, where luma under
+  black is gone, so there an H.264 window is drawn whole, its keyed-out area black (Chrome and Safari key it, and a
+  VC-1 window is keyed everywhere). Only windows carried in the main clip and timed on the main path are shown
+  (every one in the owner's library); an asynchronous window from a clip of its own (sub-path type 6) and PiP
+  subtitles are not. A NAS quality level drops the secondary streams, so there is no picture-in-picture below
+  Original, and no secondary audio. PSR14's size field is ignored for the metadata's scale, and BD-J's `PiPControl` cannot move or resize
+  the window (unimplemented in libbluray's Java). *Revisit if* a disc's window sits or scales wrong, a disc
+  needs the size field, or a commentary is too loud or too quiet against the film.
 
 ## Deinterlacing
 
@@ -337,7 +354,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   Ultra HD disc changes them as libbluray does (`disc/disc-profile.ts`): a 3D disc is told the player and the display
   are 3D, an Ultra HD disc gets every UHD and HDR bit whatever the screen, and PSR15 claims surround for every codec on
   every device. A real player reports what it and its display can do, and libbluray's values are placeholders
-  (audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player):
+  (audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)); profile 2 also claims secondary video and audio, which are built (A3; "Picture-in-picture" under Video). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player):
   one capability set for the player, with libbluray's defaults kept for the golden comparisons.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
   navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user

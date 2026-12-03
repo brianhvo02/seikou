@@ -333,6 +333,8 @@ const WASM_KINDS: ReadonlyMap<number, FramerKind> = new Map([
   [CodingType.DTS, 'dts'],
   [CodingType.DTSHD, 'dts'],
   [CodingType.DTSHD_MASTER, 'dts'],
+  [CodingType.DTSHD_SECONDARY, 'dtsexpress'],
+  [CodingType.EAC3_SECONDARY, 'eac3'],
 ]);
 
 /**
@@ -365,6 +367,8 @@ export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): A
       codingType === CodingType.TRUEHD
         ? framed('ac3', WasmCodec.AC3, new TrueHdCoreFilter(), LOSSY_RATES, 'core')
         : framed('dts', WasmCodec.DTS, null, LOSSY_RATES, hasCore ? 'core' : 'plain');
+    // DTS Express has no core: the whole decoder takes its extension substream frames
+    if (kind === 'dtsexpress') return framed(kind, WasmCodec.DTS_FULL, null, LOSSY_RATES, 'plain');
     if (!hasCore) return framed(kind, kind === 'dts' ? WasmCodec.DTS : WasmCodec.AC3, null, LOSSY_RATES, 'plain');
     if (!options.lossless) return core();
     const whole =

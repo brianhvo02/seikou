@@ -147,6 +147,20 @@ describe('AudioFramer', () => {
     expect(out.map((f) => [f.data[10], f.ptsUs])).toEqual([[5, 9_000_000]]);
   });
 
+  it('cuts DTS Express into its extension substream frames, each a packet of 4096 samples, and skips anything else', () => {
+    const framer = new AudioFramer('dtsexpress');
+    // each PES holds one frame; the second starts with stray bytes, and a third frame arrives split across two pushes
+    const first = framer.push(exss(2048), 1_000_000);
+    const second = framer.push(cat(new Uint8Array([1, 2, 3]), exss(2048), exss(2048).subarray(0, 1000)), 1_085_333);
+    const third = framer.push(exss(2048).subarray(1000), 1_256_000);
+    expect(first.map((f) => [f.data.length, f.ptsUs, f.samples])).toEqual([[2048, 1_000_000, 4096]]);
+    expect(second.map((f) => [f.data.length, f.ptsUs, f.samples])).toEqual([[2048, 1_085_333, 4096]]);
+    expect(third).toHaveLength(1);
+    expect(third[0]!.data.length).toBe(2048);
+    expect(Math.round(third[0]!.ptsUs)).toBe(1_170_666); // the frame after the second's
+    expect(new AudioFramer('dtsexpress').push(dtsFrame(1006, 1), 0)).toEqual([]); // a core frame is no frame of it
+  });
+
   it('splits DTS core frames (512 samples) and drops DTS-HD extension substreams', () => {
     const framer = new AudioFramer('dts');
     const frames = framer.push(cat(dtsFrame(1006, 1), exss(300), dtsFrame(1006, 2), exss(300)), 2_000_000);

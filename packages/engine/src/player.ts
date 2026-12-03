@@ -71,6 +71,8 @@ import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
 import { angleClip } from '@seikou/bdmv/mpls-parser';
+import { pipAt, pipRect, pipWindows, videoFormatSize, type PipWindow } from './pip/pip-window';
+import { SecondaryVideo } from './pip/secondary-video';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
 import { dvdHasMenu, DvdNavigator, type DvdNavigatorEvent } from './nav/dvd-navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
@@ -79,7 +81,7 @@ import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
-import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
+import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSecondaryUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { DvdPipeline } from './playback/dvd-pipeline';
 import { dvdTitleCells, type DvdTitleCells } from '@seikou/dvd/model';
 import { dvdLanguage } from '@seikou/dvd/language';
@@ -89,6 +91,9 @@ import { DvdSpuControl } from './nav/dvd-spu-control';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
+
+/** The secondary audio codecs: DTS Express and Dolby Digital Plus. */
+const SECONDARY_AUDIO: ReadonlySet<number> = new Set([CodingType.DTSHD_SECONDARY, CodingType.EAC3_SECONDARY]);
 import { audioTracks } from './playback/tracks';
 import type { FontFile } from '@seikou/ass/font-tables';
 import { AssFonts, type FontLoader } from '@seikou/ass/fonts';
@@ -534,6 +539,30 @@ interface Session {
   angle: number;
   /** The angle count the page was last told (the play item on screen's), so it is told only of changes. */
   angleCountSent: number;
+  /** The playlist's picture-in-picture: its windows and the secondary video they show. Null when it has none the player can show. */
+  pip: {
+    readonly windows: readonly PipWindow[];
+    readonly video: SecondaryVideo;
+    /** What the page was last told, as `available:shown`. */
+    sent: string;
+  } | null;
+  /**
+   * The playlist's secondary audio (a second stream mixed into the first, such as a picture-in-picture commentary).
+   * Null when it has none the player can decode.
+   */
+  secondaryAudio: {
+    /** The coding type of each secondary audio stream (1-based number) carried in the playlist's own clips. */
+    readonly streams: ReadonlyMap<number, number>;
+    /** The stream the current read mixes in, or null. */
+    mixed: number | null;
+    decoder: AudioDecoder | null;
+    /** The coding type `decoder` was made for. */
+    decoderType: number;
+    /** The stream could not be decoded: it stays off for this playlist. */
+    failed: boolean;
+    /** What the page was last told, as `available:on`. */
+    sent: string;
+  } | null;
   readonly owner: PlaylistCaller;
   readonly timeline: Timeline;
   readonly chapters: readonly Chapter[];
@@ -708,6 +737,10 @@ export class Player {
   /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
   private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
   private pgRegs: RegisterFile | null = null;
+  /** The picture-in-picture frame and place the next paint draws; null while no window shows. */
+  private pipShown: { readonly at: NonNullable<ReturnType<typeof pipAt>>; readonly frame: VideoFrame } | null = null;
+  /** The picture-in-picture window changed (another frame, another place, shown or hidden): the next paint redraws. */
+  private pipDirty = false;
   /** The angle (0-based) a saved place asked for its playlist, until that playlist opens. */
   private resumeAngle: { readonly playlistId: string; readonly angle: number } | null = null;
   /** The disc ID BD-J's host will need (id.bdmv). */
@@ -1104,6 +1137,12 @@ export class Player {
         case 'selectAngle':
           await this.selectAngle(cmd.angle);
           break;
+        case 'setSecondaryVideo':
+          this.setSecondaryVideo(cmd.on);
+          break;
+        case 'setSecondaryAudio':
+          this.setSecondaryAudio(cmd.on);
+          break;
         case 'selectAudio':
           await this.selectAudio(cmd.index);
           break;
@@ -1182,6 +1221,8 @@ export class Player {
     this.syncAngles(s);
     const now = this.clock.nowUs();
     const showUs = this.presentUs();
+    this.syncPip(s, showUs);
+    this.syncSecondaryAudio(s);
     const frame = this.presenter.select(showUs, this.presentClock.running);
     // the offset is measured against the audio clock itself, not the time the picture was picked by
     if (frame && this.state === 'playing') this.offsets.push(now - frame.timestamp);
@@ -1260,6 +1301,7 @@ export class Player {
   /** Redraws the current picture at once: the video and every plane over it. */
   private repaint(): void {
     this.compositor?.drawVideo(this.drawable(this.presenter.current));
+    this.drawPip();
     const pg = this.pgPlane();
     if (pg) this.compositor?.drawPg?.(pg);
     const text = this.activeText();
@@ -1309,13 +1351,15 @@ export class Player {
     const textChanged = this.subtitlesDirty || (text !== null && text.changed(subtitlesUs, textOpts));
     this.subtitlesDirty = false;
     const current = this.presenter.current;
-    const changed = pgChanged || igChanged || textChanged || bdjChanged || this.shadersDirty || this.backgroundDirty || this.elementDirty;
+    const changed = pgChanged || igChanged || textChanged || bdjChanged || this.shadersDirty || this.backgroundDirty || this.elementDirty || this.pipDirty || this.compositor?.secondaryDirty?.() === true;
+    this.pipDirty = false;
     this.shadersDirty = false;
     this.backgroundDirty = false;
     this.elementDirty = false;
     if (frame) this.compositor?.drawVideo(this.drawable(frame));
     else if (changed) this.compositor?.drawVideo(this.drawable(current));
     if (!(frame || changed)) return;
+    this.drawPip();
     // an empty plane needs no per-frame draw
     if (pg && (pg.hasContent || pgChanged)) {
       if (this.compositor?.drawPg) this.compositor.drawPg(pg);
@@ -1877,6 +1921,8 @@ export class Player {
       playlistId: ENCODE_PLAYLIST_ID,
       angle: 0,
       angleCountSent: 0,
+      pip: null,
+      secondaryAudio: null,
       owner: 'user',
       timeline,
       chapters: encodeChapters(file),
@@ -3618,6 +3664,30 @@ export class Player {
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
     };
+    // picture-in-picture: the windows the playlist lays out for secondary video carried in the main clip
+    const windows = dvd || !picture ? [] : pipWindows(mpls, timeline);
+    const pip: Session['pip'] =
+      windows.length > 0
+        ? {
+            windows,
+            video: new SecondaryVideo({
+              // in software where the browser can: a window's luma key reads the frames' planes
+              createDecoder: (codingType) => this.createVideoDecoder(codingType, { preferSoftware: true }),
+              failed: (message) => this.deps.log?.(`The picture-in-picture video can't be decoded: ${message}`),
+            }),
+            sent: '',
+          }
+        : null;
+    // secondary audio: the streams the play items carry in their own clips, in a codec the player decodes
+    const secondaryStreams = new Map<number, number>();
+    if (!dvd) {
+      for (const item of mpls.playItems) {
+        item.stn.secondaryAudio.forEach((e, n) => {
+          if ((e.streamType === 1 || e.streamType === 3) && SECONDARY_AUDIO.has(e.codingType) && !secondaryStreams.has(n + 1)) secondaryStreams.set(n + 1, e.codingType);
+        });
+      }
+    }
+    const secondaryAudio: Session['secondaryAudio'] = secondaryStreams.size > 0 ? { streams: secondaryStreams, mixed: null, decoder: null, decoderType: -1, failed: false, sent: '' } : null;
     const sinks: PipelineSinks = {
       video: (u) => {
         if (ref.current && u.inRange && u.ptsUs > ref.current.videoReadUs) ref.current.videoReadUs = u.ptsUs;
@@ -3651,8 +3721,23 @@ export class Player {
         if (ref.current) this.audioItemStarted(ref.current, index);
         if (ref.current) this.pgItemStarted(ref.current, index, startUs);
       },
+      ...(pip
+        ? {
+            secondaryVideo: (u: PipelineSecondaryUnit) => {
+              if (ref.current) pip.video.push(u);
+            },
+          }
+        : {}),
+      ...(secondaryAudio
+        ? {
+            secondaryAudio: (u: PipelineSecondaryUnit) => {
+              if (ref.current) this.onSecondaryAudioUnit(ref.current, u);
+            },
+          }
+        : {}),
       isFull: () => ref.current !== null && this.isFull(ref.current),
       ended: () => {
+        pip?.video.end();
         if (ref.current) this.onPipelineEnded(ref.current);
       },
       failed: (err) => {
@@ -3668,6 +3753,8 @@ export class Player {
       playlistId,
       angle,
       angleCountSent: 0,
+      pip,
+      secondaryAudio,
       owner: caller,
       timeline,
       chapters,
@@ -4110,6 +4197,8 @@ export class Player {
     this.pg?.seek();
     this.encodeSubs?.pgs?.control.seek();
     s.decoder?.close();
+    s.pip?.video.close();
+    s.secondaryAudio?.decoder?.close();
     s.deinterlace?.video.reset();
     if (s.element) {
       // the page releases the element, and the canvas is opaque again until the next playlist says otherwise
@@ -4178,6 +4267,165 @@ export class Player {
       this.enqueue(() => this.applyAngle(0));
     }
     this.emitAngles(s, count);
+  }
+
+  /**
+   * Picture-in-picture follows PSR14, as audio follows PSR1: its display flag (bit 31) and its secondary video stream
+   * number (bits 8 to 15), whoever wrote them (SET_SEC_STREAM, BD-J's PiPControl, the viewer). The window shows while
+   * the flag is set and the playlist has a window open for that stream at the picture's time. The register is read
+   * every tick, so a change shows at the next picture; what was read of the stream is kept from its last random
+   * access point, so no re-read is needed.
+   */
+  private syncPip(s: Session, showUs: number): void {
+    const pip = s.pip;
+    if (!pip) return;
+    const psr14 = this.playbackRegs?.psrRead(PSR.SECONDARY_AUDIO_VIDEO) ?? 0;
+    const display = psr14 >>> 31 === 1;
+    const stream = (psr14 >>> 8) & 0xff;
+    // while nothing is selected the first stream with a window now is the one the viewer's control would turn on
+    const open = pipAt(pip.windows, stream, showUs) ?? pip.windows.map((w) => pipAt(pip.windows, w.stream, showUs)).find((at) => at !== null && !display) ?? null;
+    const at = display ? pipAt(pip.windows, stream, showUs) : null;
+    pip.video.select(at?.window.stream ?? open?.window.stream ?? pip.video.selected);
+    pip.video.show(at !== null, showUs);
+    const { frame, changed } = pip.video.tick(showUs, this.presentClock.running);
+    const place = at && frame ? { at, frame } : null;
+    if (changed || (place === null) !== (this.pipShown === null) || place?.at.place !== this.pipShown?.at.place) this.pipDirty = true;
+    this.pipShown = place;
+    const sent = `${open !== null}:${at !== null}`;
+    if (sent !== pip.sent) {
+      pip.sent = sent;
+      this.deps.emit({ type: 'secondaryVideo', available: open !== null, shown: at !== null });
+    }
+  }
+
+  /** The secondary audio stream PSR14 asks for (its flag, bit 30, and stream number, bits 0 to 7), if the playlist has it and it decodes. */
+  private wantedSecondaryAudio(s: Session): number | null {
+    const sa = s.secondaryAudio;
+    if (!sa || sa.failed || !s.audioActive) return null;
+    const psr14 = this.playbackRegs?.psrRead(PSR.SECONDARY_AUDIO_VIDEO) ?? 0;
+    const stream = psr14 & 0xff;
+    return ((psr14 >>> 30) & 1) === 1 && sa.streams.has(stream) ? stream : null;
+  }
+
+  /**
+   * Before a read starts: the secondary audio stream it will mix in, with its decoder loaded and reset. A decoder that
+   * can't be had turns secondary audio off for the playlist.
+   */
+  private async prepareSecondaryAudio(s: Session): Promise<number | null> {
+    const sa = s.secondaryAudio;
+    if (!sa) return null;
+    const stream = this.wantedSecondaryAudio(s);
+    sa.mixed = stream;
+    if (stream === null) return null;
+    const type = sa.streams.get(stream)!;
+    if (sa.decoder && sa.decoderType === type) {
+      sa.decoder.reset();
+      return stream;
+    }
+    sa.decoder?.close();
+    sa.decoder = null;
+    try {
+      const decoder = await this.deps.createAudioDecoder(type, { outputChannels: (this.ring?.channels ?? 2) as OutputChannels, lossless: false, nowMs: this.deps.nowMs, log: this.deps.log });
+      if (this.session !== s || sa.decoder) {
+        decoder.close();
+        return sa.mixed;
+      }
+      sa.decoder = decoder;
+      sa.decoderType = type;
+    } catch (err) {
+      sa.failed = true;
+      sa.mixed = null;
+      this.deps.log?.(`The secondary audio can't be decoded: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+    return stream;
+  }
+
+  /**
+   * Secondary audio follows PSR14 as the picture-in-picture window does, whoever wrote it (SET_SEC_STREAM, BD-J's
+   * SecondaryAudioControl, the viewer). It is mixed into the primary audio before the output's buffer, so a change is
+   * a re-read at the current time, as a primary audio switch is.
+   */
+  private syncSecondaryAudio(s: Session): void {
+    const sa = s.secondaryAudio;
+    if (!sa) return;
+    const wanted = this.wantedSecondaryAudio(s);
+    const sent = `${!sa.failed && s.audioActive}:${wanted !== null}`;
+    if (sent !== sa.sent) {
+      sa.sent = sent;
+      this.deps.emit({ type: 'secondaryAudio', available: !sa.failed && s.audioActive, on: wanted !== null });
+    }
+    if (wanted === sa.mixed || this.state === 'loading' || this.state === 'ended' || this.state === 'error') return;
+    sa.mixed = wanted; // the re-read below takes it; set now so the next ticks don't queue another
+    this.enqueue(async () => {
+      if (this.session !== s || this.state === 'ended' || this.state === 'error') return;
+      await this.startAt(this.clock.nowUs(), this.wantPlaying, 'keep');
+    });
+  }
+
+  /** A unit of a secondary audio stream: the mixed one's is decoded and handed to the writer to add over the primary. */
+  private onSecondaryAudioUnit(s: Session, u: PipelineSecondaryUnit): void {
+    const sa = s.secondaryAudio;
+    const writer = this.audioWriter;
+    if (!sa || !writer || !s.audioActive || sa.mixed !== u.stream || !sa.decoder || sa.decoderType !== u.codingType) return;
+    try {
+      for (const chunk of sa.decoder.decode(u).chunks) writer.enqueueSecondary(chunk);
+    } catch (err) {
+      // the stream is left out from here: what primary audio waits for it is written as it is
+      sa.failed = true;
+      writer.setSecondary(false);
+      this.deps.log?.(`The secondary audio can't be decoded: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * The viewer's secondary audio key: turns the mix on or off through PSR14, where the disc allows it (the secondary
+   * audio enable/disable user operation). Turning it on while the register names no stream the playlist has selects
+   * its first.
+   */
+  private setSecondaryAudio(on: boolean): void {
+    const s = this.session;
+    const regs = this.playbackRegs;
+    const sa = s?.secondaryAudio;
+    if (!s || !sa || sa.failed || !regs) return;
+    let psr14 = regs.psrRead(PSR.SECONDARY_AUDIO_VIDEO) >>> 0;
+    let stream = psr14 & 0xff;
+    if (!sa.streams.has(stream)) stream = Math.min(...sa.streams.keys());
+    if (this.programRegs && this.refused('secondaryAudioEnableDisable')) return;
+    psr14 = ((psr14 & 0xbfffff00) | stream | (on ? 0x40000000 : 0)) >>> 0;
+    regs.psrWrite(PSR.SECONDARY_AUDIO_VIDEO, psr14);
+  }
+
+  /** Draws the picture-in-picture window over the video just drawn. */
+  private drawPip(): void {
+    const shown = this.session?.pip ? this.pipShown : null;
+    if (!shown || !this.compositor?.drawSecondaryVideo) return;
+    const { frame, at } = shown;
+    const size = { width: frame.visibleRect?.width ?? frame.codedWidth, height: frame.visibleRect?.height ?? frame.codedHeight };
+    const main = this.session?.playItems[at.window.item]?.stn.video[0];
+    this.compositor.drawSecondaryVideo(frame, pipRect(at.place, size, videoFormatSize(main?.format)), at.window.lumaKey);
+  }
+
+  /**
+   * The viewer's picture-in-picture key: turns the window on or off through PSR14, where the disc allows it
+   * (the secondary video enable/disable user operation). Turning it on while the register names no stream with a
+   * window now selects the first that has one.
+   */
+  private setSecondaryVideo(on: boolean): void {
+    const s = this.session;
+    const regs = this.playbackRegs;
+    if (!s?.pip || !regs) return;
+    const now = this.presentUs();
+    let psr14 = regs.psrRead(PSR.SECONDARY_AUDIO_VIDEO) >>> 0;
+    let stream = (psr14 >>> 8) & 0xff;
+    if (on && !pipAt(s.pip.windows, stream, now)) {
+      const first = s.pip.windows.find((w) => now >= w.startUs && now < w.endUs);
+      if (!first) return;
+      stream = first.stream;
+    }
+    if (this.programRegs && this.refused('secondaryVideoEnableDisable')) return;
+    psr14 = ((psr14 & 0x7fff00ff) | (stream << 8) | (on ? 0x80000000 : 0)) >>> 0;
+    regs.psrWrite(PSR.SECONDARY_AUDIO_VIDEO, psr14);
   }
 
   /**
@@ -4334,7 +4582,11 @@ export class Player {
       }
       if (gen !== this.seekGeneration) return;
     }
+    const secondary = await this.prepareSecondaryAudio(s);
+    if (gen !== this.seekGeneration) return;
     s.dropBeforeUs = t - SEEK_TOLERANCE_US;
+    s.pip?.video.restart();
+    this.pipDirty = true;
     this.presenter.clear();
     this.offsets = [];
     this.wantPlaying = autoplay;
@@ -4344,10 +4596,12 @@ export class Player {
     if (s.audioActive && ring && this.audioWriter) {
       ring.setPlaying(false);
       this.clock.useWall(t, false); // the target meanwhile, not the ring's old position (as above)
+      this.audioWriter.stop(); // what is queued is the old position's
       await ring.requestDiscard();
       if (gen !== this.seekGeneration) return;
       this.clock.useAudio(ring, t);
       this.audioWriter.start(t);
+      this.audioWriter.setSecondary(secondary !== null);
     } else {
       this.clock.useWall(t, false);
     }
@@ -5171,6 +5425,15 @@ export class Player {
       }
       this.writeAudio(s, result, codingType, true);
     }
+    const sa = s.secondaryAudio;
+    if (sa?.decoder?.end && sa.mixed !== null && s.audioActive) {
+      try {
+        for (const chunk of sa.decoder.end().chunks) this.audioWriter?.enqueueSecondary(chunk);
+      } catch {
+        // its last packet is left out
+      }
+    }
+    this.audioWriter?.flushHeld(); // no secondary audio will come for what waits on it
     // without a picture the video read counts as delivered too: up to the last item's OUT time when its data was all
     // there (an IG-only menu loop plays to its end), else as far as the reader knows
     if (!this.hasPicture(s)) s.readEndUs = s.pipeline.doneUs ?? -Infinity;
@@ -5243,9 +5506,9 @@ export class Player {
   }
 
   /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
-  private createVideoDecoder(codingType: number): CanvasVideoDecoder {
+  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean } = {}): CanvasVideoDecoder {
     const wasm = this.deps.videoWasm;
-    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi);
+    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts);
     return new WasmVideoDecoder({
       createWorker: () => wasm.createWorker(),
       wasmUrl: wasm.wasmUrl,

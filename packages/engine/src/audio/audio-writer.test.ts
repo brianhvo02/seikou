@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PcmChunk } from '../decode/lpcm';
 import { AudioWriter } from './audio-writer';
-import { RingWriter, createRing, renderQuantum, ringViews } from './ring';
+import { Control, RingWriter, createRing, renderQuantum, ringViews } from './ring';
 
 function chunk(ptsUs: number, frames: number, value: number, sampleRate = 48_000): PcmChunk {
   return { ptsUs, sampleRate, frames, channels: ['FL', 'FR'], samples: new Float32Array(frames * 2).fill(value) };
@@ -119,5 +119,77 @@ describe('AudioWriter', () => {
     Atomics.store(views.control, 0, 1);
     renderQuantum(views, ...outs);
     expect(outs.map((o) => o[0])).toEqual([0.5, 0.5, 0, 0, 0, 0, 0, 0]);
+  });
+});
+
+describe('AudioWriter secondary audio', () => {
+  const ms = (n: number): number => n * 1000;
+
+  it('adds secondary PCM over the primary at its time, whichever came first, and writes nothing early', () => {
+    const { writer, ring, views } = setup(2);
+    writer.start(0);
+    writer.setSecondary(true);
+    writer.enqueue(chunk(0, 480, 0.25)); // 0 to 10 ms
+    writer.enqueue(chunk(ms(10), 480, 0.25)); // 10 to 20 ms
+    expect(ring.writtenFrames()).toBe(0); // waiting for the secondary audio over them
+    expect(writer.queuedChunks).toBe(0); // and reading does not wait on that
+    // mono secondary from 5 ms to 15 ms
+    writer.enqueueSecondary({ ptsUs: ms(5), sampleRate: 48_000, frames: 480, channels: ['FC'], samples: new Float32Array(480).fill(0.5) });
+    expect(ring.writtenFrames()).toBe(480); // the first chunk is covered to its end
+    writer.enqueueSecondary({ ptsUs: ms(15), sampleRate: 48_000, frames: 480, channels: ['FC'], samples: new Float32Array(480).fill(0.5) });
+    expect(ring.writtenFrames()).toBe(960);
+    const centre = 0.5; // mono goes to both speakers at its own level
+    expect(views.data[0]).toBeCloseTo(0.25, 5);
+    expect(views.data[239 * 2]).toBeCloseTo(0.25, 5);
+    expect(views.data[240 * 2]).toBeCloseTo(0.25 + centre, 5);
+    expect(views.data[959 * 2 + 1]).toBeCloseTo(0.25 + centre, 5);
+  });
+
+  it('stops waiting once reading is half a second past a chunk, and at the end of reading', () => {
+    const { writer, ring } = setup(2);
+    writer.start(0);
+    writer.setSecondary(true);
+    for (let i = 0; i < 50; i++) writer.enqueue(chunk(ms(10 * i), 480, 0.1));
+    expect(ring.writtenFrames()).toBe(0);
+    writer.enqueue(chunk(ms(500), 480, 0.1)); // reading is now 0.5 s past the first chunk's end
+    expect(ring.writtenFrames()).toBe(480);
+    writer.flushHeld();
+    expect(ring.writtenFrames()).toBe(480 * 51);
+  });
+
+  it('writes at once while secondary audio is off, and drops secondary PCM then', () => {
+    const { writer, ring, views } = setup(2);
+    writer.start(0);
+    writer.enqueueSecondary({ ptsUs: 0, sampleRate: 48_000, frames: 480, channels: ['FL', 'FR'], samples: new Float32Array(960).fill(0.5) });
+    writer.enqueue(chunk(0, 480, 0.25));
+    expect(ring.writtenFrames()).toBe(480);
+    expect(views.data[0]).toBeCloseTo(0.25, 5);
+    // turned off with chunks waiting: they are written as they are
+    writer.setSecondary(true);
+    writer.enqueue(chunk(ms(10), 480, 0.25));
+    writer.setSecondary(false);
+    expect(ring.writtenFrames()).toBe(960);
+  });
+});
+
+describe('AudioWriter stop', () => {
+  it('drops what is queued and writes nothing until the next start', () => {
+    const { writer, ring, views } = setup(0.1); // room for 4800 frames
+    writer.start(0);
+    for (let i = 0; i < 20; i++) writer.enqueue(chunk(i * 10_000, 480, 0.25));
+    expect(ring.writtenFrames()).toBe(4800);
+    expect(writer.queuedChunks).toBe(10);
+    writer.stop();
+    expect(writer.queuedChunks).toBe(0);
+    // the output's side of a seek: the ring is empty again
+    Atomics.store(views.control, Control.DiscardRequest, 1);
+    renderQuantum(views, new Float32Array(128), new Float32Array(128));
+    writer.drain();
+    writer.enqueue(chunk(200_000, 480, 0.25));
+    writer.fillSilenceTo(1_000_000);
+    expect(ring.writtenFrames()).toBe(ring.readFrames());
+    writer.start(500_000);
+    writer.enqueue(chunk(500_000, 480, 0.25));
+    expect(ring.writtenFrames()).toBe(ring.readFrames() + 480);
   });
 });

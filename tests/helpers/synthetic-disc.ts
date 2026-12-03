@@ -58,6 +58,8 @@ export interface SyntheticClipSpec {
   videoStreamIdExtension?: number;
   /** Secondary video streams (AVC, one access unit per frame like the primary): multiplexed on their own PIDs and listed in the CLPI and every play item's STN. */
   secondaryVideo?: Array<{ pid: number; videoAus: Uint8Array[] }>;
+  /** Secondary audio streams, each on its own PID (0x1A00 up), listed in the CLPI and every play item's STN, to mix with the first audio stream. */
+  secondaryAudio?: SyntheticAudioStream[];
   /** Audio coding type: LPCM gets a real 440 Hz tone, other types get dummy payloads. Omit for no audio. */
   audio?: number;
   /** Index of one LPCM PES whose header gets a reserved sample-rate code (a corrupt unit). */
@@ -96,6 +98,12 @@ export interface SyntheticPlaylistSpec {
   inSeconds?: Record<number, number>;
   /** Play item index → the clips of its angles 2 and up; `seamless` sets `is_seamless_angle`. */
   angles?: Record<number, { clipIds: string[]; seamless?: boolean }>;
+  /**
+   * Play item index → a picture-in-picture window for the clip's secondary video: the entries become in-mux sub-path
+   * streams of a type 7 sub-path, with a sub play item from `fromSeconds` (default 0) for `seconds` (default: to the
+   * item's end) and metadata placing the window at `x`, `y` (`scale` default 1, `lumaKey` the key's upper limit).
+   */
+  pip?: Record<number, { x: number; y: number; scale?: number; lumaKey?: number; fromSeconds?: number; seconds?: number }>;
 }
 
 /** An IG stream carried in a sub-path clip (an m2ts of its own with only the IG PID); every playlist references it from its first sub-path. */
@@ -169,7 +177,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   files.set('BDMV/index.bdmv', buildIndex(spec.index ?? { firstPlay: { kind: 'hdmv', movieObjectId: 0 }, topMenu: { kind: 'hdmv', movieObjectId: 1 }, titles: [{ kind: 'hdmv', movieObjectId: 2 }] }));
   if (spec.movieObjects) files.set('BDMV/MovieObject.bdmv', spec.movieObjects);
-  const clips = new Map<string, { video: StreamSpec; secondaryVideo: StreamSpec[]; inTime: number; outTime: number; audio: StreamSpec[]; ig: StreamSpec[]; pg: StreamSpec[] }>();
+  const clips = new Map<string, { video: StreamSpec; secondaryVideo: StreamSpec[]; secondaryAudio: StreamSpec[]; inTime: number; outTime: number; audio: StreamSpec[]; ig: StreamSpec[]; pg: StreamSpec[] }>();
 
   for (const clip of spec.clips) {
     const frameTicks = clip.frameTicks ?? FRAME_TICKS_90K;
@@ -187,7 +195,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       sv.videoAus.forEach((payload, i) => units.push({ pid: sv.pid, streamId: 0xe1, pts: clip.startPts + i * frameTicks, payload }));
     }
     const audioStreams: SyntheticAudioStream[] = clip.audioStreams ?? (clip.audio !== undefined ? [legacyAudioStream(clip, endPts)] : []);
-    for (const stream of audioStreams) {
+    for (const stream of [...audioStreams, ...(clip.secondaryAudio ?? [])]) {
       for (const u of stream.units) {
         units.push({ pid: stream.pid, streamId: u.streamIdExtension === undefined ? 0xbd : 0xfd, streamIdExtension: u.streamIdExtension, pts: u.pts, payload: u.payload });
       }
@@ -206,12 +214,14 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       u.videoIndex !== undefined && keySet.has(u.videoIndex) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i], angleChange: clip.angleChangePoints }] : [],
     );
     const audioSpecs = audioStreams.map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
+    const secondaryAudio = (clip.secondaryAudio ?? []).map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
     const videoCodingType = clip.videoCodingType ?? CodingType.AVC;
     const secondaryVideo = (clip.secondaryVideo ?? []).map(({ pid }) => ({ pid, codingType: CodingType.AVC, format: clip.videoFormat, rate: clip.videoRate }));
     const streams: Array<{ pid: number; codingType: number; format?: number; rate?: number; dynamicRange?: number; colorSpace?: number }> = [
       { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: clip.videoDynamicRange, colorSpace: clip.videoColorSpace },
       ...secondaryVideo,
       ...audioSpecs.map(({ pid, codingType }) => ({ pid, codingType })),
+      ...secondaryAudio.map(({ pid, codingType }) => ({ pid, codingType })),
       ...igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })),
       ...pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG })),
     ];
@@ -220,7 +230,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       `BDMV/CLIPINF/${clip.clipId}.clpi`,
       buildClpi({ numSourcePackets: bytes.length / 192, streams, presentationStart: clip.startPts / 2, presentationEnd: endPts / 2, epMaps: [{ pid: VIDEO_PID, entries }] }),
     );
-    clips.set(clip.clipId, { video: { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate }, secondaryVideo, inTime: clip.startPts / 2, outTime: endPts / 2, audio: audioSpecs, ig: igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })), pg: pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG, lang: g.lang })) });
+    clips.set(clip.clipId, { video: { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate }, secondaryVideo, secondaryAudio, inTime: clip.startPts / 2, outTime: endPts / 2, audio: audioSpecs, ig: igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })), pg: pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG, lang: g.lang })) });
   }
 
   const subIg = spec.subPathIg;
@@ -252,13 +262,32 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
         stillMode: playlist.stills?.[index]?.mode,
         stillTime: playlist.stills?.[index]?.time,
         video: [{ ...clip.video, codingType: playlist.videoCodingType ?? clip.video.codingType }],
-        secondaryVideo: clip.secondaryVideo.map((stream) => ({ stream, secondaryAudioRefs: [], pipPgRefs: [] })),
+        secondaryVideo: clip.secondaryVideo.map((stream) => ({ stream: playlist.pip?.[index] ? { ...stream, streamType: 3, subPathId: subIg ? 1 : 0 } : stream, secondaryAudioRefs: clip.secondaryAudio.map((_, n) => n), pipPgRefs: [] })),
+        secondaryAudio: clip.secondaryAudio.map((stream) => ({ stream, primaryAudioRefs: clip.audio.length > 0 ? [0] : [] })),
         audio: clip.audio,
         pg: clip.pg,
         ig: subIg ? [{ pid: subIgPid, codingType: CodingType.IG, streamType: 2, subPathId: 0, subClipId: 0 }] : clip.ig,
       };
     });
-    files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subIg ? [{ type: 3, items: [{ clipId: subIg.clipId, inTime: 0, outTime: 45_000 }] }] : undefined }));
+    const pip = Object.entries(playlist.pip ?? {}).map(([index, w]) => ({ index: Number(index), w, item: playItems[Number(index)]! }));
+    const pipStart = (p: (typeof pip)[number]): number => p.item.inTime + Math.round((p.w.fromSeconds ?? 0) * 45_000);
+    const subPaths = [
+      ...(subIg ? [{ type: 3, items: [{ clipId: subIg.clipId, inTime: 0, outTime: 45_000 }] }] : []),
+      ...(pip.length > 0
+        ? [{
+            type: 7,
+            items: pip.map((p) => ({
+              clipId: p.item.clipId,
+              inTime: pipStart(p),
+              outTime: p.w.seconds === undefined ? p.item.outTime : pipStart(p) + Math.round(p.w.seconds * 45_000),
+              syncPlayItemId: p.index,
+              syncPts: pipStart(p),
+            })),
+          }]
+        : []),
+    ];
+    const pipMetadata = pip.map((p) => ({ clipRef: p.index, lumaKey: p.w.lumaKey, positions: [{ time: pipStart(p), x: p.w.x, y: p.w.y, scale: p.w.scale }] }));
+    files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subPaths.length > 0 ? subPaths : undefined, pipMetadata: pipMetadata.length > 0 ? pipMetadata : undefined }));
   }
   return files;
 }

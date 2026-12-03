@@ -15,7 +15,7 @@ import { PACKETS_PER_ALIGNED_UNIT, SOURCE_PACKET_SIZE, TS_PACKET_SIZE } from '@s
 import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import { clipInfoPath, streamPath } from '../disc/open-disc';
 import { DEFAULT_CHUNK_PACKETS, M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
-import { angleClip, type PlayItem } from '@seikou/bdmv/mpls-parser';
+import { angleClip, type PlayItem, type StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import type { Timeline } from '../nav/timeline';
@@ -70,6 +70,16 @@ export interface PipelineAudioUnit extends PipelineUnit {
   readonly dvdLpcm?: DvdLpcmHeader;
 }
 
+/** A unit of a secondary (picture-in-picture) video or audio stream carried in the main clip. */
+export interface PipelineSecondaryUnit extends PipelineUnit {
+  /** The stream's number in its play item's STN table, from 1 (what PSR14 holds). */
+  readonly stream: number;
+  /** Coding type of the stream. */
+  readonly codingType: number;
+  /** The PES header's extension stream id; absent when the PES has none. */
+  readonly streamIdExtension?: number;
+}
+
 /** Where a pipeline delivers what it reads; implemented by the session on the engine worker. */
 export interface PipelineSinks {
   /** A video unit. */
@@ -80,6 +90,13 @@ export interface PipelineSinks {
   ig?(unit: PipelineUnit): void;
   /** Units of the PG PID set with setPgStream (main path); without this sink no PG PID is read. */
   pg?(unit: PipelineUnit): void;
+  /**
+   * Units of every secondary video stream the play item carries in its own clip (an in-mux picture-in-picture);
+   * without this sink none is read. The session keeps the stream PSR14 selects.
+   */
+  secondaryVideo?(unit: PipelineSecondaryUnit): void;
+  /** Units of every secondary audio stream the play item carries in its own clip; without this sink none is read. */
+  secondaryAudio?(unit: PipelineSecondaryUnit): void;
   /**
    * A play item is about to be read, from `startUs` (playlist time: its start, or the seek target). Called before its
    * PIDs are chosen, so a setPgStream made here applies to this item.
@@ -359,6 +376,15 @@ export class PlaybackPipeline implements SessionPipeline {
         const igEntry = igEntryFor(playItems[i], igStream);
         if (igEntry) pids.add(igEntry.pid);
         if (pgPid !== null) pids.add(pgPid);
+        const secondary = new Map<number, { readonly video: boolean; readonly stream: number; readonly codingType: number }>();
+        const inMux = (list: readonly StreamEntry[], video: boolean): void => list.forEach((e, n) => {
+          if ((e.streamType === 1 || e.streamType === 3) && !pids.has(e.pid)) {
+            pids.add(e.pid);
+            secondary.set(e.pid, { video, stream: n + 1, codingType: e.codingType });
+          }
+        });
+        if (this.sinks.secondaryVideo && readVideo) inMux(playItems[i].stn.secondaryVideo, true);
+        if (this.sinks.secondaryAudio) inMux(playItems[i].stn.secondaryAudio, false);
         const ep = clip.epMaps.find((m) => m.pid === videoPid) ?? clip.epMaps[0];
         const target = joinAt ?? (i === startPos.item.index ? startPos.clipTime45 : item.inTime);
         // PTS can restart inside a clip; only this item's STC sequence is meaningful (libbluray clpi_lookup_spn).
@@ -437,6 +463,13 @@ export class PlaybackPipeline implements SessionPipeline {
             else if (pgPid !== null && pes.pid === pgPid) this.sinks.pg?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
             else if (audioEntry && pes.pid === audioEntry.pid) {
               this.sinks.audio({ data: pes.payload, ptsUs: us, inRange, codingType: audioEntry.codingType, streamIdExtension: pes.streamIdExtension });
+            } else {
+              const sec = secondary.get(pes.pid);
+              if (sec) {
+                const unit: PipelineSecondaryUnit = { data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange, stream: sec.stream, codingType: sec.codingType, streamIdExtension: pes.streamIdExtension };
+                if (sec.video) this.sinks.secondaryVideo?.(unit);
+                else this.sinks.secondaryAudio?.(unit);
+              }
             }
           }
         }

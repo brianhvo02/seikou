@@ -117,10 +117,24 @@ export interface MarkSpec {
   type?: number;
 }
 
+export interface PipMetadataSpec {
+  clipRef: number;
+  secondaryVideoRef?: number;
+  /** Default 1 (synchronous, main path time). */
+  timelineType?: number;
+  /** The upper luma limit of the key; no luma key when absent. */
+  lumaKey?: number;
+  trickPlay?: boolean;
+  /** `time` is 45 kHz. */
+  positions: Array<{ time: number; x: number; y: number; scale?: number }>;
+}
+
 export interface MplsSpec {
   playItems: PlayItemSpec[];
   marks?: MarkSpec[];
   subPaths?: SubPathSpec[];
+  /** Picture-in-picture metadata, written as the extension data's entry 1.1. */
+  pipMetadata?: PipMetadataSpec[];
   /** 8-byte UO mask table of the playlist. */
   uoMask?: ArrayLike<number>;
 }
@@ -244,6 +258,31 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
   w.patchU32(listPosAt + 4, w.position);
   w.u32(2 + 14 * marks.length).u16(marks.length);
   for (const m of marks) w.u8(0).u8(m.type ?? 1).u16(m.playItemRef).u32(m.time).u16(0xffff).u32(0);
+  const pip = spec.pipMetadata ?? [];
+  if (pip.length > 0) {
+    const ext = w.position;
+    w.patchU32(listPosAt + 8, ext);
+    w.u32(0).u32(24).zeros(3).u8(1); // length, data block start, padding, one entry
+    w.u16(1).u16(1).u32(24).u32(0); // ID1 1, ID2 1, start, length
+    const block = w.position;
+    w.u32(0).u16(pip.length);
+    const addressAt: number[] = [];
+    for (const m of pip) {
+      w.u16(m.clipRef).u8(m.secondaryVideoRef ?? 0).u8(0);
+      w.u16(((m.timelineType ?? 1) << 12) | (m.lumaKey !== undefined ? 0x800 : 0) | (m.trickPlay ? 0x400 : 0));
+      w.u8(0).u8(m.lumaKey ?? 0).u16(0);
+      addressAt.push(w.position);
+      w.u32(0);
+    }
+    pip.forEach((m, i) => {
+      w.patchU32(addressAt[i]!, w.position - block);
+      w.u16(m.positions.length);
+      for (const p of m.positions) w.u32(p.time).u32((((p.x & 0xfff) << 20) | ((p.y & 0xfff) << 8) | (((p.scale ?? 1) & 0xf) << 4)) >>> 0);
+    });
+    w.patchU32(block, w.position - block - 4);
+    w.patchU32(ext + 20, w.position - block);
+    w.patchU32(ext, w.position - ext - 4);
+  }
   return w.toBytes();
 }
 

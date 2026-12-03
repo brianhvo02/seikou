@@ -11,6 +11,7 @@ import { loadNodeAudioWasm } from '../../../tests/helpers/audio-wasm';
 import { loadFreeType } from './fonts/freetype';
 import { MemoryDirectory } from '../../../tests/helpers/memory-fs';
 import { CACHE_DIR, safeName } from './disc/read-ahead-cache';
+import { avcAu } from '../../../tests/helpers/h264-units';
 import { CLIP_START_PTS, buildSyntheticDisc, discEntries, dummyAudioStream, lpcmStream, syntheticClip, type SyntheticAudioStream, type SyntheticClipSpec, type SyntheticDiscSpec, type SyntheticPgStream, type SyntheticPlaylistSpec, type SyntheticSubPathIg } from '../../../tests/helpers/synthetic-disc';
 import { readFontFile } from '@seikou/ass/font-tables';
 import { createFixedMeasurer } from '@seikou/ass/measure';
@@ -100,6 +101,8 @@ interface Harness {
   igDraws: OverlayPlane[];
   /** The PG planes handed to drawPg, one entry per call. */
   pgDraws: OverlayPlane[];
+  /** The picture-in-picture windows handed to drawSecondaryVideo, one entry per call. */
+  pipDraws: Array<{ timestamp: number; x: number; y: number; lumaKey: number | null }>;
   /** Callbacks the engine registered with requestFrame. */
   frames: Array<() => void>;
   /** Compositor draw calls in order: `video:<timestamp|null>`, `pg`, `ig`. */
@@ -108,6 +111,8 @@ interface Harness {
   shaderStages: Array<ShaderStage | null>;
   /** The disc's files, to open it again. */
   entries: ReturnType<typeof discEntries>;
+  /** While `on`, the left channel as the output played it. */
+  heard: { on: boolean; left: number[] };
   /** Whether the engine has the ring in its playing state. */
   ringPlaying(): boolean;
   /** Ring frame index of the first non-silent sample of every audible quantum the fake worklet rendered. */
@@ -178,6 +183,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
   const drawnPictures: DrawnPicture[] = [];
   const igDraws: OverlayPlane[] = [];
   const pgDraws: OverlayPlane[] = [];
+  const pipDraws: Harness['pipDraws'] = [];
   const frames: Array<() => void> = [];
   const order: string[] = [];
   const shaderStages: Array<ShaderStage | null> = [];
@@ -224,6 +230,10 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
         if (f) stage?.process(f, { width: 320, height: 180 });
         if (f) drawn.push(f.timestamp);
       },
+      drawSecondaryVideo: (frame, rect, lumaKey) => {
+        order.push('pip');
+        pipDraws.push({ timestamp: frame.timestamp, x: rect.x, y: rect.y, lumaKey });
+      },
       drawIg: (plane) => {
         order.push('ig');
         igDraws.push(plane);
@@ -241,6 +251,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
       ...(opts.recordText ? { drawText: (_text: unknown, atUs: number) => void textDraws.push({ atUs, pictureUs: shownUs() }) } : {}),
     }),
   });
+  const heard: Harness['heard'] = { on: false, left: [] };
   const ring = createRing(48_000, 2);
   const views: RingViews = ringViews(ring);
   if (memory) await player.handle({ type: 'setMemoryProfile', profile: memory });
@@ -259,12 +270,14 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     drawnPictures,
     igDraws,
     pgDraws,
+    pipDraws,
     frames,
     order,
     shaderStages,
     entries,
     ringPlaying: () => Atomics.load(views.control, Control.Playing) === 1,
     audibleFrames,
+    heard,
     underruns: () => Atomics.load(views.control, Control.Underruns),
     async play(ms, opts = {}) {
       for (let elapsed = 0; elapsed < ms; elapsed += STEP_MS) {
@@ -276,6 +289,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
             renderQuantum(views, left, right);
             const i = left.findIndex((v) => v !== 0);
             if (i >= 0 && playing) audibleFrames.push(read + i);
+            if (heard.on && playing) heard.left.push(...left);
           }
         }
         if (opts.render !== false) player.tick();
@@ -6050,5 +6064,175 @@ describe('Player angles', () => {
     expect(h.events.some((e) => e.type === 'notice' && e.code === 'uo-masked')).toBe(true);
     expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 1 });
     expect(angleRuns(0)).toEqual([1]);
+  }, 30_000);
+});
+
+describe('Player picture-in-picture', () => {
+  // one 6 s clip with a secondary video (units of 2 kB, the main video's are 300 bytes); its window is open from 1 s to 5 s
+  const pipDisc = (opts: { uoMask?: number[]; movieObjects?: Uint8Array<ArrayBuffer> } = {}) => (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+    files.clear();
+    const clip = syntheticClip('00001', 6, { audio: CodingType.LPCM });
+    const built = buildSyntheticDisc({
+      clips: [{ ...clip, secondaryVideo: [{ pid: 0x1b00, videoAus: clip.videoAus.map((_, i) => avcAu({ idr: i % 24 === 0, fill: 2000 })) }] }],
+      playlists: [{ id: '00000', clipIds: ['00001'], uoMask: opts.uoMask, pip: { 0: { x: 1125, y: 525, lumaKey: 2, fromSeconds: 1, seconds: 4 } } }],
+      movieObjects: opts.movieObjects,
+      index: opts.movieObjects ? { firstPlay: { kind: 'hdmv', movieObjectId: 0 }, topMenu: { kind: 'hdmv', movieObjectId: 0 }, titles: [{ kind: 'hdmv', movieObjectId: 0 }] } : undefined,
+    });
+    for (const [path, bytes] of built) files.set(path, bytes);
+  };
+  const pipEvents = (h: Harness) => h.events.flatMap((e) => (e.type === 'secondaryVideo' ? [{ available: e.available, shown: e.shown }] : []));
+  const secondaryDecoded = (from = 0): number[] => decodedChunks.slice(from).filter((c) => c.bytes > 1000).map((c) => c.timestamp);
+
+  it('shows the window when the viewer turns it on, from the picture on screen, and only while the playlist has one open', async () => {
+    const h = await harness(undefined, { mutateFiles: pipDisc() });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(pipEvents(h)).toEqual([{ available: false, shown: false }]);
+    await h.player.handle({ type: 'setSecondaryVideo', on: true }); // no window yet
+    await h.play(1000);
+    expect(pipEvents(h).at(-1)).toEqual({ available: true, shown: false });
+    expect(secondaryDecoded()).toEqual([]); // nothing is decoded while it is off
+    expect(h.pipDraws).toEqual([]);
+    await h.player.handle({ type: 'setSecondaryVideo', on: true });
+    await h.play(1000);
+    expect(pipEvents(h).at(-1)).toEqual({ available: true, shown: true });
+    // decoded from the random access point before, drawn from the picture on screen on, at the metadata's place
+    expect(Math.min(...secondaryDecoded())).toBe(1_000_000);
+    expect(h.pipDraws.length).toBeGreaterThan(10);
+    expect(Math.min(...h.pipDraws.map((d) => d.timestamp))).toBeGreaterThan(1_400_000);
+    expect(h.pipDraws[0]).toMatchObject({ x: 1125, y: 525, lumaKey: 2 });
+    expect(h.order).toContain('pip');
+    await h.player.handle({ type: 'setSecondaryVideo', on: false });
+    await h.play(100);
+    const drawn = h.pipDraws.length;
+    await h.play(500);
+    expect(h.pipDraws.length).toBe(drawn);
+    expect(pipEvents(h).at(-1)).toEqual({ available: true, shown: false });
+    await h.player.handle({ type: 'setSecondaryVideo', on: true });
+    await h.play(2500);
+    // the window closed at 5 s
+    expect(Math.max(...h.pipDraws.map((d) => d.timestamp))).toBeLessThan(5_000_000);
+    expect(pipEvents(h).at(-1)).toEqual({ available: false, shown: false });
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it("follows the disc program's SET_SEC_STREAM, and comes back after a seek", async () => {
+    // secondary video stream 1 with its display flag
+    const h = await harness(undefined, { mutateFiles: pipDisc({ movieObjects: buildMovieObjects([{ cmds: [asm.setSecStream(imm(0xc0000001), imm(0)), asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(2000);
+    expect(pipEvents(h).at(-1)).toEqual({ available: true, shown: true });
+    expect(h.pipDraws.length).toBeGreaterThan(5);
+    const drawn = h.pipDraws.length;
+    await h.player.handle({ type: 'seek', timeUs: 3_000_000 });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(h.pipDraws.length).toBeGreaterThan(drawn);
+    expect(Math.min(...h.pipDraws.slice(drawn).map((d) => d.timestamp))).toBeGreaterThan(2_900_000);
+  }, 30_000);
+
+  it("refuses the viewer's change where the disc masks it", async () => {
+    // user operation 28, secondary video enable/disable
+    const h = await harness(undefined, { mutateFiles: pipDisc({ uoMask: [0, 0, 0, 0x08, 0, 0, 0, 0], movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(1500);
+    await h.player.handle({ type: 'setSecondaryVideo', on: true });
+    await h.play(500);
+    expect(h.events.some((e) => e.type === 'notice' && e.code === 'uo-masked')).toBe(true);
+    expect(pipEvents(h).at(-1)).toEqual({ available: true, shown: false });
+    expect(h.pipDraws).toEqual([]);
+  }, 30_000);
+});
+
+describe('Player secondary audio', () => {
+  /** The level of a tone of `hz` in the samples (Goertzel), as its amplitude. */
+  const tone = (samples: readonly number[], hz: number): number => {
+    const w = (2 * Math.PI * hz) / 48_000;
+    let re = 0;
+    let im = 0;
+    samples.forEach((v, i) => {
+      re += v * Math.cos(w * i);
+      im += v * Math.sin(w * i);
+    });
+    return (2 * Math.hypot(re, im)) / Math.max(1, samples.length);
+  };
+  const audioEvents = (h: Harness) => h.events.flatMap((e) => (e.type === 'secondaryAudio' ? [{ available: e.available, on: e.on }] : []));
+  const listen = async (h: Harness, ms: number): Promise<number[]> => {
+    h.heard.left.length = 0;
+    h.heard.on = true;
+    await h.play(ms);
+    h.heard.on = false;
+    return [...h.heard.left];
+  };
+
+  // disc-pip: LPCM at 440 Hz with a Dolby Digital Plus secondary stream at 880 Hz, off as the disc starts
+  it('mixes the secondary stream into the sound when the viewer turns it on, and stops when turned off', async () => {
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: createAudioDecoderFactory(loadNodeAudioWasm) });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-pip')) } });
+    await untilPlaying(h);
+    const before = await listen(h, 800);
+    expect(audioEvents(h)).toEqual([{ available: true, on: false }]);
+    expect(tone(before, 440)).toBeGreaterThan(0.1);
+    expect(tone(before, 880)).toBeLessThan(0.01);
+
+    await h.player.handle({ type: 'setSecondaryAudio', on: true });
+    await h.play(100);
+    await untilPlaying(h);
+    expect(audioEvents(h).at(-1)).toEqual({ available: true, on: true });
+    await h.play(300);
+    const mixed = await listen(h, 800);
+    expect(tone(mixed, 880)).toBeGreaterThan(0.05); // the tone is at 1/16
+    expect(tone(mixed, 440)).toBeGreaterThan(0.1);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+
+    await h.player.handle({ type: 'setSecondaryAudio', on: false });
+    await h.play(100);
+    await untilPlaying(h);
+    await h.play(300);
+    const after = await listen(h, 800);
+    expect(audioEvents(h).at(-1)).toEqual({ available: true, on: false });
+    expect(tone(after, 880)).toBeLessThan(0.01);
+    expect(tone(after, 440)).toBeGreaterThan(0.1);
+    expect(h.underruns()).toBe(0);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it("follows the disc program's SET_SEC_STREAM and refuses the viewer where the disc masks the change", async () => {
+    const disc = (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+      files.clear();
+      const clip = syntheticClip('00001', 4, { audio: CodingType.LPCM });
+      const built = buildSyntheticDisc({
+        clips: [{ ...clip, secondaryAudio: [dummyAudioStream(0x1a00, CodingType.DTSHD_SECONDARY, 4)] }],
+        // user operation 30, secondary audio enable/disable
+        playlists: [{ id: '00000', clipIds: ['00001'], uoMask: [0, 0, 0, 0x02, 0, 0, 0, 0] }],
+        // secondary audio stream 1 with its flag
+        movieObjects: buildMovieObjects([{ cmds: [asm.setSecStream(imm(0), imm(0xc0010000)), asm.playPl(imm(0))] }]),
+        index: { firstPlay: { kind: 'hdmv', movieObjectId: 0 }, topMenu: { kind: 'hdmv', movieObjectId: 0 }, titles: [{ kind: 'hdmv', movieObjectId: 0 }] },
+      });
+      for (const [path, bytes] of built) files.set(path, bytes);
+    };
+    const decoded: number[] = [];
+    const factory: AudioDecoderFactory = async (codingType, options) => {
+      if (codingType !== CodingType.DTSHD_SECONDARY) return noWasmFactory(codingType, options);
+      return {
+        decode: (u) => {
+          decoded.push(u.ptsUs);
+          return { chunks: [{ ptsUs: u.ptsUs, sampleRate: 48_000, frames: 240, channels: ['FL', 'FR'], samples: new Float32Array(480).fill(0.5) }], failedFrames: 0 };
+        },
+        reset: () => undefined,
+        close: () => undefined,
+      };
+    };
+    const h = await harness(undefined, { mutateFiles: disc, createAudioDecoder: factory });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(audioEvents(h)).toEqual([{ available: true, on: true }]);
+    expect(decoded.length).toBeGreaterThan(50);
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+    await h.player.handle({ type: 'setSecondaryAudio', on: false });
+    await h.play(300);
+    expect(h.events.some((e) => e.type === 'notice' && e.code === 'uo-masked')).toBe(true);
+    expect(audioEvents(h).at(-1)).toEqual({ available: true, on: true });
   }, 30_000);
 });

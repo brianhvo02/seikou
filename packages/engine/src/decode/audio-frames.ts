@@ -1,9 +1,10 @@
 /**
  * The frame syntax a framer cuts: AC-3 (also a TrueHD core), E-AC-3 (access units made of substreams), DTS (core
- * frames; extension substreams are dropped), DTS-HD (a core frame and the extension substream after it, as one packet)
- * or TrueHD (MLP access units, from the first major sync).
+ * frames; extension substreams are dropped), DTS-HD (a core frame and the extension substream after it, as one packet),
+ * DTS Express (extension substream frames with no core, each a packet: a Blu-ray's secondary audio) or TrueHD (MLP
+ * access units, from the first major sync).
  */
-export type FramerKind = 'ac3' | 'eac3' | 'dts' | 'dtshd' | 'truehd';
+export type FramerKind = 'ac3' | 'eac3' | 'dts' | 'dtshd' | 'dtsexpress' | 'truehd';
 
 /** One frame (E-AC-3: one access unit) ready for the decoder. */
 export interface AudioFrame {
@@ -32,6 +33,8 @@ const AC3_WORDS_48K = [
 const EAC3_BLOCKS = [1, 2, 3, 6];
 const DTS_SYNC = 0x7ffe8001;
 const EXSS_SYNC = 0x64582025;
+/** A DTS Express (LBR) frame at 48 kHz lasts 4096 sample frames. */
+const DTS_EXPRESS_SAMPLES = 4096;
 /** TrueHD's major sync word, at byte 4 of an access unit that carries one. */
 const TRUEHD_MAJOR_SYNC = 0xf8726fba;
 /** One MLP access unit lasts 1/1200 s: 40 sample frames at 48 kHz (80 at 96, 160 at 192). */
@@ -69,7 +72,7 @@ export class AudioFramer {
     let ptsPending = true;
     let at = 0;
     while (at < buf.length) {
-      const parsed = this.kind === 'dts' || this.kind === 'dtshd' ? this.parseDts(buf, at) : this.kind === 'truehd' ? this.parseTrueHd(buf, at) : this.parseAc3(buf, at);
+      const parsed = this.kind === 'dts' || this.kind === 'dtshd' || this.kind === 'dtsexpress' ? this.parseDts(buf, at) : this.kind === 'truehd' ? this.parseTrueHd(buf, at) : this.parseAc3(buf, at);
       if (parsed === 'resync') {
         at++;
         continue;
@@ -184,6 +187,7 @@ export class AudioFramer {
     if (b.length - at < 4) return null;
     const sync = ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
     if (sync === DTS_SYNC) {
+      if (this.kind === 'dtsexpress') return 'resync'; // no core in such a stream: not a frame of it
       if (b.length - at < 8) return null;
       const nblks = ((b[at + 4] & 0x01) << 6) | (b[at + 5] >> 2);
       const fsize = (((b[at + 5] & 0x03) << 12) | (b[at + 6] << 4) | (b[at + 7] >> 4)) + 1;
@@ -195,6 +199,7 @@ export class AudioFramer {
       const base = at * 8 + 32 + 8 + 2; // after sync, UserDefinedBits(8), nExtSSIndex(2)
       const wide = readBits(b, base, 1) === 1;
       const fsize = readBits(b, base + 1 + (wide ? 12 : 8), wide ? 20 : 16) + 1;
+      if (this.kind === 'dtsexpress') return { size: fsize, samples: DTS_EXPRESS_SAMPLES, startsUnit: true };
       return { size: fsize, samples: 0, startsUnit: false, drop: this.kind === 'dts' };
     }
     return 'resync';

@@ -16,6 +16,10 @@ describe('keyToAction', () => {
   it('goes to the next angle with G', () => {
     expect(keyToAction('g')).toEqual({ type: 'cycleAngle' });
     expect(keyToAction('G')).toEqual({ type: 'cycleAngle' });
+    expect(keyToAction('i')).toEqual({ type: 'togglePip' });
+    expect(keyToAction('I')).toEqual({ type: 'togglePip' });
+    expect(keyToAction('o')).toEqual({ type: 'toggleSecondaryAudio' });
+    expect(keyToAction('O')).toEqual({ type: 'toggleSecondaryAudio' });
   });
 
   it('cycles audio tracks with A', () => {
@@ -75,6 +79,8 @@ describe('keyActionUo', () => {
     expect(keyActionUo({ type: 'seekBy', deltaUs: 1 }, ctx)).toBe('timeSearch');
     expect(keyActionUo({ type: 'cycleAudio' }, ctx)).toBe('primaryAudioChange');
     expect(keyActionUo({ type: 'cycleAngle' }, ctx)).toBe('angleChange');
+    expect(keyActionUo({ type: 'togglePip' }, ctx)).toBe('secondaryVideoEnableDisable');
+    expect(keyActionUo({ type: 'toggleSecondaryAudio' }, ctx)).toBe('secondaryAudioEnableDisable');
     expect(keyActionUo({ type: 'menuKey', key: 'down' }, ctx)).toBe('moveDown');
     expect(keyActionUo({ type: 'menuKey', key: 'ok' }, ctx)).toBe('activate');
     expect(keyActionUo({ type: 'menuKey', key: 'topMenu' }, ctx)).toBe('menuCall');

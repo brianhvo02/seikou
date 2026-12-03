@@ -2,10 +2,19 @@ import type { PcmChunk } from '../decode/lpcm';
 import { applyMix, mixMatrix, outputLayout, sameLayout, type ChannelLayout, type OutputChannels } from './channel-map';
 import type { RingWriter } from './ring';
 
+/** How far reading must be past a primary chunk (0.5 s of frames at 48 kHz) before it stops waiting for secondary audio. */
+const SECONDARY_WAIT_FRAMES = 24_000;
+/** Secondary chunks kept for primary audio still to come. */
+const MAX_SECONDARY_CHUNKS = 256;
+
 /**
  * Places decoded PCM into the ring at the frame position implied by its PTS, mixed to the ring's channels
  * (`outputLayout` of its count; `channel-map.ts` has the rules). It runs on the engine worker; the audio thread plays
  * what it writes. Chunks that cannot fit yet wait in a queue and are written by `drain`.
+ *
+ * Secondary audio (a Blu-ray's second stream, mixed into the first) is added here, before the ring: the ring only
+ * takes what comes after what it has. While secondary audio is on, a primary chunk is held until the secondary PCM
+ * that belongs over it has come, or until reading has gone far enough past it that none will.
  */
 export class AudioWriter {
   private baseUs = 0;
@@ -13,6 +22,17 @@ export class AudioWriter {
   /** Frame just after the last chunk written; chunks landing within one frame of it are butted against it. */
   private nextFrame: number | null = null;
   private readonly queue: PcmChunk[] = [];
+  /** Primary chunks waiting for their secondary audio, in order (mixed to the output's channels). */
+  private readonly held: PcmChunk[] = [];
+  /** Secondary PCM not yet mixed in, in order, each at its ring frame. */
+  private secondary: Array<{ at: number; readonly frames: number; readonly samples: Float32Array }> = [];
+  private secondaryOn = false;
+  /** Between `stop` and `start`: chunks and silence are dropped. */
+  private stopped = false;
+  /** Ring frame just after the last secondary chunk taken. */
+  private secondaryEnd: number | null = null;
+  /** The last secondary source layout and its matrix into `layout`. */
+  private secondaryMix: { source: ChannelLayout; matrix: Float64Array } | null = null;
   /** Media time up to which no audio will come: silence is written there once the queue is empty (fillSilenceTo). */
   private silenceUntilUs = -Infinity;
   private readonly layout: ChannelLayout;
@@ -28,13 +48,105 @@ export class AudioWriter {
     return this.layout;
   }
 
+  /**
+   * Call before asking the ring to discard (a seek): what is queued or waiting belongs to the old position and is
+   * dropped, and nothing is written until `start`. Without this, a `drain` while the discard is awaited would put the
+   * old position's audio into the emptied ring.
+   */
+  stop(): void {
+    this.stopped = true;
+    this.queue.length = 0;
+    this.held.length = 0;
+    this.secondary = [];
+    this.secondaryEnd = null;
+    this.silenceUntilUs = -Infinity;
+  }
+
   /** Call after a discard: media time `baseUs` maps to the current read head. */
   start(baseUs: number): void {
+    this.stopped = false;
     this.baseUs = baseUs;
     this.baseFrame = this.ring.readFrames();
     this.queue.length = 0;
+    this.held.length = 0;
+    this.secondary = [];
+    this.secondaryEnd = null;
     this.nextFrame = null;
     this.silenceUntilUs = -Infinity;
+  }
+
+  /**
+   * Secondary audio is on or off from here: while on, primary chunks wait for the secondary PCM over them
+   * (`enqueueSecondary`). Turning it off writes what was waiting as it is.
+   */
+  setSecondary(on: boolean): void {
+    if (on === this.secondaryOn) return;
+    this.secondaryOn = on;
+    if (!on) {
+      this.secondary = [];
+      this.secondaryEnd = null;
+    }
+    this.release(true);
+    this.drain();
+  }
+
+  /** Secondary PCM (48 kHz) to mix over the primary audio at its time; ignored while secondary audio is off. */
+  enqueueSecondary(chunk: PcmChunk): void {
+    if (this.stopped || !this.secondaryOn || chunk.sampleRate !== this.ring.sampleRate) return;
+    let samples = chunk.samples;
+    if (!sameLayout(chunk.channels, this.layout)) {
+      if (!this.secondaryMix || !sameLayout(this.secondaryMix.source, chunk.channels)) this.secondaryMix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout) };
+      samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.secondaryMix.matrix, this.layout.length);
+    }
+    let at = this.frameAt(chunk.ptsUs);
+    if (this.secondaryEnd !== null && Math.abs(at - this.secondaryEnd) <= 1) at = this.secondaryEnd;
+    this.secondary.push({ at, frames: chunk.frames, samples });
+    if (this.secondary.length > MAX_SECONDARY_CHUNKS) this.secondary.shift(); // no primary audio came to take them
+    this.secondaryEnd = at + chunk.frames;
+    this.release(false);
+    this.drain();
+  }
+
+  /** No more audio will be read for now (the playlist's end): what waits for secondary audio is written as it is. */
+  flushHeld(): void {
+    this.release(true);
+    this.drain();
+  }
+
+  /**
+   * Moves held primary chunks to the write queue, with the secondary PCM over them added: those the secondary audio
+   * has reached the end of, those reading has gone `SECONDARY_WAIT_FRAMES` past (no secondary audio lies over them:
+   * the streams are multiplexed close together), or all of them with `all`.
+   */
+  private release(all: boolean): void {
+    const newest = this.held.at(-1);
+    const readTo = newest ? this.frameAt(newest.ptsUs) + newest.frames : 0;
+    while (this.held.length > 0) {
+      const chunk = this.held[0]!;
+      const start = this.frameAt(chunk.ptsUs);
+      const end = start + chunk.frames;
+      const covered = this.secondaryEnd !== null && this.secondaryEnd >= end;
+      if (!all && !covered && readTo < end + SECONDARY_WAIT_FRAMES) return;
+      this.held.shift();
+      this.queue.push(this.withSecondary(chunk, start, end));
+    }
+  }
+
+  /** The chunk with the secondary PCM over its frames added; secondary PCM wholly before its end is dropped. */
+  private withSecondary(chunk: PcmChunk, start: number, end: number): PcmChunk {
+    const n = this.layout.length;
+    let samples: Float32Array | null = null;
+    for (const s of this.secondary) {
+      const from = Math.max(start, s.at);
+      const to = Math.min(end, s.at + s.frames);
+      if (to <= from) continue;
+      samples ??= chunk.samples.slice(0, chunk.frames * n);
+      const src = (from - s.at) * n;
+      const dst = (from - start) * n;
+      for (let i = 0; i < (to - from) * n; i++) samples[dst + i] = samples[dst + i]! + s.samples[src + i]!;
+    }
+    this.secondary = this.secondary.filter((s) => s.at + s.frames > end);
+    return samples ? { ...chunk, samples } : chunk;
   }
 
   /** Chunks accepted but not yet written because the ring has no room. */
@@ -52,7 +164,13 @@ export class AudioWriter {
     if (chunk.sampleRate !== this.ring.sampleRate) {
       throw new Error(`chunk sample rate ${chunk.sampleRate} does not match output ${this.ring.sampleRate}`);
     }
-    this.queue.push(this.mixToOutput(chunk));
+    if (this.stopped) return;
+    if (this.secondaryOn) {
+      this.held.push(this.mixToOutput(chunk));
+      this.release(false);
+    } else {
+      this.queue.push(this.mixToOutput(chunk));
+    }
     this.drain();
   }
 
@@ -70,6 +188,7 @@ export class AudioWriter {
    * audio. Written as the ring has room, after any queued chunks; it never counts as queued (reading never waits on it).
    */
   fillSilenceTo(us: number): void {
+    if (this.stopped) return;
     if (us > this.silenceUntilUs) this.silenceUntilUs = us;
     this.drain();
   }
@@ -84,6 +203,6 @@ export class AudioWriter {
       this.nextFrame = at + chunk.frames;
       this.queue.shift();
     }
-    if (this.silenceUntilUs > -Infinity) this.ring.padTo(this.frameAt(this.silenceUntilUs));
+    if (this.held.length === 0 && this.silenceUntilUs > -Infinity) this.ring.padTo(this.frameAt(this.silenceUntilUs));
   }
 }

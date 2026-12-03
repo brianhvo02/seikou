@@ -543,3 +543,60 @@ describe('Compositor HDR overlays', () => {
     expect(presented.at(-1)).toEqual(['present', expect.anything(), 2.5]);
   });
 });
+
+describe('Compositor.drawSecondaryVideo', () => {
+  function fake() {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const data = new Uint8ClampedArray(4 * 2 * 4).fill(255);
+    const keyCtx = {
+      drawImage: (...a: unknown[]) => calls.push(['key.drawImage', ...a]),
+      getImageData: () => ({ data }),
+      putImageData: (...a: unknown[]) => calls.push(['key.putImageData', ...a]),
+    };
+    const mainCtx = new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([`main.${prop}`, ...args]) });
+    const keyCanvas = { getContext: () => keyCtx } as unknown as OffscreenCanvas;
+    const main = { width: 960, height: 540, getContext: () => mainCtx } as unknown as OffscreenCanvas;
+    const compositor = new Compositor(main, () => keyCanvas);
+    // a 1920×1080 main picture on a 960×540 canvas
+    compositor.drawVideo({ timestamp: 0, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080 } as unknown as VideoFrame);
+    calls.length = 0;
+    return { calls, compositor, keyCanvas, data };
+  }
+  const frame = (format: string | null) => ({ timestamp: 1, codedWidth: 4, codedHeight: 2, format }) as unknown as VideoFrame;
+  const rect = { x: 1125, y: 525, width: 720, height: 480 };
+
+  it('draws a window without a key at once, at its place in the main picture scaled to the canvas', () => {
+    const { calls, compositor } = fake();
+    const f = frame('I420');
+    compositor.drawSecondaryVideo(f, rect, null);
+    expect(calls).toEqual([['main.drawImage', f, 562.5, 262.5, 360, 240]]);
+    expect(compositor.secondaryDirty()).toBe(false);
+  });
+
+  it("reads the frame's luma for a keyed window, then draws its keyed copy", async () => {
+    const { calls, compositor, keyCanvas, data } = fake();
+    compositor.readLuma = async () => ({ luma: new Uint8Array([0, 200, 1, 200, 200, 200, 200, 3]), stride: 4, width: 4, height: 2 });
+    const f = frame('I420');
+    compositor.drawSecondaryVideo(f, rect, 2);
+    expect(calls.filter(([n]) => n === 'main.drawImage')).toEqual([]); // nothing keyed yet
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(compositor.secondaryDirty()).toBe(true);
+    expect([data[3], data[7], data[11], data[15], data[31]]).toEqual([0, 255, 0, 255, 255]);
+    compositor.drawSecondaryVideo(f, rect, 2);
+    expect(calls.at(-1)).toEqual(['main.drawImage', keyCanvas, 562.5, 262.5, 360, 240]);
+    expect(compositor.secondaryDirty()).toBe(false);
+  });
+
+  it('draws windows whole once a frame has no planes to read', async () => {
+    const { calls, compositor } = fake();
+    compositor.readLuma = async () => null;
+    const first = frame('BGRX');
+    compositor.drawSecondaryVideo(first, rect, 2);
+    await Promise.resolve();
+    await Promise.resolve();
+    const next = frame('BGRX');
+    compositor.drawSecondaryVideo(next, rect, 2);
+    expect(calls.at(-1)).toEqual(['main.drawImage', next, 562.5, 262.5, 360, 240]);
+  });
+});

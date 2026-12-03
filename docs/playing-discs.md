@@ -26,6 +26,8 @@ A disc may block something at a given moment. The player then says "The disc doe
 - **Audio** menu: pick a track. Supported: LPCM, AC-3, E-AC-3, DTS, Dolby TrueHD and DTS-HD. On a computer TrueHD and DTS-HD Master Audio play lossless, and the playing track is marked **lossless**; on a phone or tablet they play through their Dolby Digital or DTS core, marked **core**. A track the player cannot play is greyed out with its codec named. Press `A` to go to the next track.
 - **Surround sound:** where the sound device has six or eight channels (a receiver over HDMI, a surround interface), the player plays 5.1 and 7.1 as they are; elsewhere it mixes to stereo. Atmos and DTS:X play as their 7.1 base, since a web page can't pass a stream on to a receiver. If voices go missing on a device that claims more channels than it has speakers, set **Video output → Sound** to **Always stereo** and reload the page.
 - **Angle** button: some Blu-rays hold a scene from more than one camera angle, or in more than one version. While such a part plays, an **Angle** button shows the angle and how many there are; click it, or press `G`, for the next one. The disc's own menu may choose the angle too. On most discs the picture changes within a few seconds with no break; on others, and with HDR video, playback pauses briefly as it does for an audio track. DVD angles are not played yet.
+- **PiP** button: some Blu-rays carry a second, small video, such as a picture commentary, shown in a window over the film. While the disc has one for the scene, a **PiP** button turns it on and off; so does `I`, and often the disc's own menu. It is only there at Original quality.
+- **2nd audio** button: the sound that goes with such a window (or a commentary on its own), which the disc keeps as a secondary audio track. Turning it on mixes it into the film's sound; `O` does the same, and the disc's own menu often turns it on together with the window. The sound pauses for a moment as it changes. It is only there at Original quality.
 - **Subtitles** menu: Off, each subtitle track on the disc, and any file you add. Press `S` to cycle. Forced captions show even with subtitles off. Some discs carry text subtitles (drawn by the player in a font stored on the disc) and subtitles kept apart from the main video; both are listed with the other tracks. A DVD's subtitles are listed the same way, and its forced subtitles show with subtitles off too. After a jump forward, a DVD subtitle that started before the jump shows only if it was already read; otherwise the next one is the first to show. When a text subtitle track offers several styles, the menu also has a **Text style** group: As the disc sets it, or a larger, smaller, higher or lower version. Text that reads right to left or top to bottom is shown left to right.
 
 ### Disc preferences
@@ -115,6 +117,8 @@ Many older discs, and most live concerts and TV shows, are interlaced (480i, 576
 | `F` | Fullscreen |
 | `A` | Next audio track |
 | `G` | Next camera angle |
+| `I` | Picture-in-picture video on or off |
+| `O` | Secondary audio (a picture-in-picture commentary's sound) on or off |
 | `S` | Next subtitle choice |
 | `V` | Next video shader set |
 | `[`, `]` | Subtitle file earlier or later by 100 ms |

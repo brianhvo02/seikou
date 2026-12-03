@@ -95,6 +95,14 @@ export interface PlayerSnapshot {
   readonly angleCount: number;
   /** The angle playing, from 1 to `angleCount`. */
   readonly angle: number;
+  /** The Blu-ray has a picture-in-picture window (secondary video) for the picture on screen. */
+  readonly secondaryVideoAvailable: boolean;
+  /** The picture-in-picture window shows. */
+  readonly secondaryVideoShown: boolean;
+  /** The Blu-ray's playlist has secondary audio (a second stream mixed into the sound) the player can mix in. */
+  readonly secondaryAudioAvailable: boolean;
+  /** Secondary audio is mixed into the sound. */
+  readonly secondaryAudioOn: boolean;
   /** A disc menu is shown (arrows, Enter, digits and the pointer go to it). */
   readonly menuActive: boolean;
   /** The disc has a pop-up menu that the user can open. */
@@ -206,6 +214,10 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   selectedAudio: null,
   angleCount: 1,
   angle: 1,
+  secondaryVideoAvailable: false,
+  secondaryVideoShown: false,
+  secondaryAudioAvailable: false,
+  secondaryAudioOn: false,
   menuActive: false,
   popupAvailable: false,
   pointerButton: null,
@@ -235,7 +247,7 @@ function withNotice(s: PlayerSnapshot, notice: Notice): PlayerSnapshot {
 export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
   switch (e.type) {
     case 'titles':
-      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, indexTitles: null, subtitles: null, encodingPrompt: null };
+      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
     case 'chapters':
       // Notices are not cleared here: the engine emits a playlist's own notices before this event.
       return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, timeUs: 0, error: null };
@@ -243,6 +255,10 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, audioTracks: e.audio, selectedAudio: e.selectedAudio };
     case 'angles':
       return { ...s, angleCount: e.count, angle: e.selected };
+    case 'secondaryVideo':
+      return { ...s, secondaryVideoAvailable: e.available, secondaryVideoShown: e.shown };
+    case 'secondaryAudio':
+      return { ...s, secondaryAudioAvailable: e.available, secondaryAudioOn: e.on };
     case 'state':
       return { ...s, engineState: e.state };
     case 'time':
@@ -294,7 +310,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'indexTitles':
       return { ...s, indexTitles: { titles: e.titles, hasTopMenu: e.hasTopMenu } };
     case 'playlistCleared':
-      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1 };
+      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
     case 'bufferProgress':
       return { ...s, buffer: { bytes: e.bytes, targetBytes: e.targetBytes, mbps: e.mbps, ...(e.stopped ? { stopped: e.stopped } : {}) } };
     case 'readAheadCache':
@@ -1119,6 +1135,44 @@ export class PlayerController {
     if (!Number.isInteger(angle) || angle < 1 || angle > angleCount || angle === this.snapshot.angle) return;
     this.post({ type: 'selectAngle', angle });
     this.update(withNotice({ ...this.snapshot, angle }, { code: 'angle', message: `Angle ${angle} of ${angleCount}` }));
+  }
+
+  /**
+   * Shows or hides the Blu-ray's picture-in-picture window (its secondary video, such as a picture commentary), as a
+   * player's PiP key does. Nothing happens while the snapshot's `secondaryVideoAvailable` is false; where the disc
+   * forbids the change the engine answers with the `uo-masked` notice.
+   * @example ../../examples/player-controller.browser.ts#setSecondaryVideo
+   */
+  setSecondaryVideo(on: boolean): void {
+    if (!this.snapshot.secondaryVideoAvailable || on === this.snapshot.secondaryVideoShown) return;
+    this.post({ type: 'setSecondaryVideo', on });
+  }
+
+  /**
+   * The I key: the picture-in-picture window on or off.
+   * @example ../../examples/player-controller.browser.ts#toggleSecondaryVideo
+   */
+  toggleSecondaryVideo(): void {
+    this.setSecondaryVideo(!this.snapshot.secondaryVideoShown);
+  }
+
+  /**
+   * Mixes the Blu-ray's secondary audio (such as the sound of a picture-in-picture commentary) into the sound, or
+   * stops, as a player's secondary audio key does. Nothing happens while the snapshot's `secondaryAudioAvailable` is
+   * false; where the disc forbids the change the engine answers with the `uo-masked` notice.
+   * @example ../../examples/player-controller.browser.ts#setSecondaryAudio
+   */
+  setSecondaryAudio(on: boolean): void {
+    if (!this.snapshot.secondaryAudioAvailable || on === this.snapshot.secondaryAudioOn) return;
+    this.post({ type: 'setSecondaryAudio', on });
+  }
+
+  /**
+   * The O key: secondary audio on or off.
+   * @example ../../examples/player-controller.browser.ts#toggleSecondaryAudio
+   */
+  toggleSecondaryAudio(): void {
+    this.setSecondaryAudio(!this.snapshot.secondaryAudioOn);
   }
 
   /**

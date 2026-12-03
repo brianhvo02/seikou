@@ -675,6 +675,12 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         case 'cycleAngle':
           controller.cycleAngle();
           break;
+        case 'togglePip':
+          controller.toggleSecondaryVideo();
+          break;
+        case 'toggleSecondaryAudio':
+          controller.toggleSecondaryAudio();
+          break;
         case 'cycleAudio':
           controller.cycleAudio();
           break;

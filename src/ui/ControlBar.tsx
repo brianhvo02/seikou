@@ -234,6 +234,34 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
             Angle {snapshot.angle}/{snapshot.angleCount}
           </button>
         )}
+        {snapshot.secondaryVideoAvailable && (
+          <button
+            type="button"
+            className="angle-button"
+            data-role="pip"
+            aria-pressed={snapshot.secondaryVideoShown}
+            aria-label={snapshot.secondaryVideoShown ? 'Hide the picture-in-picture video' : 'Show the picture-in-picture video'}
+            disabled={masked('secondaryVideoEnableDisable')}
+            title={tip('secondaryVideoEnableDisable') ?? 'Picture-in-picture video (I)'}
+            onClick={() => controller.toggleSecondaryVideo()}
+          >
+            PiP {snapshot.secondaryVideoShown ? 'on' : 'off'}
+          </button>
+        )}
+        {snapshot.secondaryAudioAvailable && (
+          <button
+            type="button"
+            className="angle-button"
+            data-role="secondary-audio"
+            aria-pressed={snapshot.secondaryAudioOn}
+            aria-label={snapshot.secondaryAudioOn ? 'Turn the secondary audio off' : 'Turn the secondary audio on'}
+            disabled={masked('secondaryAudioEnableDisable')}
+            title={tip('secondaryAudioEnableDisable') ?? 'Secondary audio, mixed into the sound (O)'}
+            onClick={() => controller.toggleSecondaryAudio()}
+          >
+            2nd audio {snapshot.secondaryAudioOn ? 'on' : 'off'}
+          </button>
+        )}
         {quality && <QualityMenu state={quality.state} onPick={quality.onPick} onOpenChange={onMenuOpenChange} />}
         <SubtitleMenu
           subtitles={snapshot.currentPlaylistId !== null ? snapshot.subtitles : null}

@@ -4,6 +4,8 @@ import type { OverlayPlane } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
 import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
+import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
+import type { PipRect } from '../pip/pip-window';
 
 /**
  * The picture's sizes on the element path, from its init segment: the size it shows at (`width`, `height`, where
@@ -85,6 +87,15 @@ export interface CompositorLike {
    * `fitVideo` (a DVD subpicture plane) is stretched over the video's display rectangle.
    */
   drawPg?(plane: OverlayPlane): void;
+  /**
+   * Draws a picture-in-picture window over the video just drawn, under PG: `frame` in `rect`, which is in pixels of
+   * the main picture. With `lumaKey`, the frame's pixels whose luma is no higher are transparent; the key is read from
+   * the frame's planes, which takes a moment, so a new frame shows at the draw after it was first handed in
+   * (secondaryDirty says when). A frame whose planes can't be read is drawn whole.
+   */
+  drawSecondaryVideo?(frame: VideoFrame, rect: PipRect, lumaKey: number | null): void;
+  /** A keyed picture-in-picture frame became ready since the last drawSecondaryVideo: a repaint shows it. */
+  secondaryDirty?(): boolean;
   /** Draws text subtitles inside the video rectangle, after drawPg and before drawIg. */
   drawText?(renderer: TextRendererLike, timeUs: number, opts: TextRenderOptions): void;
   /** Draws the IG plane over the video (and PG) just drawn: call it after every drawVideo. */
@@ -174,6 +185,15 @@ export class Compositor implements CompositorLike {
   private bdj: BdjCanvas | null = null;
   /** Display size of the last frame drawn: text is laid out in its fitted rectangle. */
   private frameSize: { readonly width: number; readonly height: number } | null = null;
+  /** The picture-in-picture frame last keyed, on its own canvas. */
+  private keyed: { readonly frame: VideoFrame; readonly canvas: OffscreenCanvas } | null = null;
+  /** The frame whose key is being read. */
+  private keying: VideoFrame | null = null;
+  private keyedReady = false;
+  /** This browser's decoded frames have no readable planes: windows are drawn without their key. */
+  private keyUnreadable = false;
+  /** Reads a frame's luma plane (a test replaces it). */
+  readLuma: typeof readLuma = readLuma;
   /** The playlist has no picture (startPlaylist(false)): text goes over the 1920×1080 screen. */
   private noPicture = false;
   /** Storage (coded, visible) size of the last frame: ASS layout follows it for anamorphic video. */
@@ -338,6 +358,57 @@ export class Compositor implements CompositorLike {
     // on the visible canvas: in HDR overlay mode the still stays SDR, as a picture (it shows under the overlays)
     this.mainCtx.drawImage(bg.image, x, y, w, h);
     if (this.layer) this.stillOnMain = true;
+  }
+
+  drawSecondaryVideo(frame: VideoFrame, rect: PipRect, lumaKey: number | null): void {
+    const main = this.frameSize ?? { width: PLANE_WIDTH, height: PLANE_HEIGHT };
+    const r = fitRect(main.width, main.height, this.canvas.width, this.canvas.height);
+    if (r.width <= 0 || main.width <= 0) return;
+    const scale = r.width / main.width;
+    const draw = (image: CanvasImageSource): void => this.ctx.drawImage(image, r.x + rect.x * scale, r.y + rect.y * scale, rect.width * scale, rect.height * scale);
+    this.keyedReady = false;
+    if (lumaKey === null || this.keyUnreadable) {
+      draw(frame);
+      return;
+    }
+    const k = this.keyed;
+    if (k?.frame !== frame && this.keying !== frame) this.keyFrame(frame, lumaKey);
+    // until this frame's key is read the last keyed picture stays (a window never flashes its keyed-out pixels)
+    if (this.keyed) draw(this.keyed.canvas);
+  }
+
+  secondaryDirty(): boolean {
+    return this.keyedReady;
+  }
+
+  /** Reads the frame's luma and draws it, keyed, on a canvas of its own. */
+  private keyFrame(frame: VideoFrame, lumaKey: number): void {
+    this.keying = frame;
+    const width = frame.visibleRect?.width ?? frame.codedWidth;
+    const height = frame.visibleRect?.height ?? frame.codedHeight;
+    // the pixels are taken now: the frame may be closed before its planes are read
+    const canvas = this.createCanvas(width, height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      this.keyUnreadable = true;
+      return;
+    }
+    ctx.drawImage(frame, 0, 0, width, height);
+    void this.readLuma(frame).then((y) => {
+      if (this.keying !== frame) return;
+      this.keying = null;
+      if (!y) {
+        // no readable planes (or the frame went away first): windows are drawn whole from now on
+        if (!lumaReadable(frame.format)) this.keyUnreadable = true;
+        this.keyed = { frame, canvas };
+        this.keyedReady = true;
+        return;
+      }
+      const image = ctx.getImageData(0, 0, width, height);
+      if (y.width === width && y.height === height && applyLumaKey(image.data, y.luma, y.stride, width, height, lumaKey) > 0) ctx.putImageData(image, 0, 0);
+      this.keyed = { frame, canvas };
+      this.keyedReady = true;
+    });
   }
 
   drawPg(plane: OverlayPlane): void {

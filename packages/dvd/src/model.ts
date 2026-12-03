@@ -270,7 +270,7 @@ function titleMpls(title: DvdTitle, dvd: Dvd): Mpls | null {
     for (let c = pgc.programs[pgn - 1]! - 1; item === undefined && c < pgc.cells.length; c++) item = itemAt.get(`${pgcn}:${c}`);
     if (item !== undefined) marks.push({ type: 1, playItemRef: item, time: 0, entryEsPid: VIDEO_STREAM_ID, duration: 0 });
   }
-  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks };
+  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks, pipMetadata: [] };
 }
 
 /** A menu or first-play PGC as a playlist: a play item per cell (first angle only) and an entry mark per program; null without cells. */
@@ -283,7 +283,7 @@ function pgcMpls(pgc: Pgc, cells: readonly DvdTitleCell[], clipId: (cell: number
     const item = cells.findIndex((c) => c.cellIndex >= entry - 1);
     if (item >= 0 && !marks.some((m) => m.playItemRef === item)) marks.push({ type: 1, playItemRef: item, time: 0, entryEsPid: VIDEO_STREAM_ID, duration: 0 });
   }
-  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks };
+  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems, subPaths: [], marks, pipMetadata: [] };
 }
 
 /** The menu PGC a VMG or title set menu playlist names, with its domain's attributes and cell addresses. */

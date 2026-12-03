@@ -165,7 +165,43 @@ export interface PlayListMark {
   readonly duration: number;
 }
 
-/** A parsed `BDMV/PLAYLIST/*.mpls` playlist, libbluray `MPLS_PL` (`mpls_data.h`). Its extension data is not read. */
+/** One position of a picture-in-picture window, libbluray `MPLS_PIP_DATA` (`mpls_data.h`). */
+export interface PipPosition {
+  /** `time`: the 45 kHz time from which the position holds, on the timeline `PipMetadata.timelineType` names. */
+  readonly time: number;
+  /** `xpos`: the left edge of the window, in pixels of the main video. */
+  readonly x: number;
+  /** `ypos`: the top edge of the window, in pixels of the main video. */
+  readonly y: number;
+  /** `scale_factor` (`mpls_pip_scaling`): 1 unscaled, 2 half, 3 a quarter, 4 one and a half, 5 the main video's size. */
+  readonly scale: number;
+}
+
+/**
+ * Where and how one secondary video stream of one play item (or sub play item) is shown: libbluray
+ * `MPLS_PIP_METADATA`, read by `_parse_pip_metadata_block` in `mpls_parse.c`.
+ */
+export interface PipMetadata {
+  /** `clip_ref`: the index of the play item, or for an asynchronous window the sub play item, the block is for. */
+  readonly clipRef: number;
+  /** `secondary_video_ref`: the index of the secondary video stream in that item's STN table. */
+  readonly secondaryVideoRef: number;
+  /** `timeline_type` (`mpls_pip_timeline`): 1 synchronous on the main path's time, 2 asynchronous on the sub-path's, 3 asynchronous on the main path's. */
+  readonly timelineType: number;
+  /** `luma_key_flag`: pixels of the secondary video no brighter than `upperLimitLumaKey` are transparent. */
+  readonly lumaKey: boolean;
+  /** `trick_play_flag`: the window stays in step with the main video during trick play. */
+  readonly trickPlay: boolean;
+  /** `upper_limit_luma_key`: the highest luma value that is transparent; 0 when `lumaKey` is off. */
+  readonly upperLimitLumaKey: number;
+  /** `data`: the window's positions in time order. */
+  readonly positions: readonly PipPosition[];
+}
+
+/**
+ * A parsed `BDMV/PLAYLIST/*.mpls` playlist, libbluray `MPLS_PL` (`mpls_data.h`). Of its extension data only the
+ * picture-in-picture metadata is read.
+ */
 export interface Mpls {
   /** The four version characters after the `MPLS` signature, such as `0200`. */
   readonly version: string;
@@ -179,6 +215,8 @@ export interface Mpls {
   readonly subPaths: readonly SubPath[];
   /** `play_mark`: the marks in file order; empty when the file has no mark section. */
   readonly marks: readonly PlayListMark[];
+  /** `ext_pip_data`: the picture-in-picture metadata of the extension data; empty when the file has none or it can't be read. */
+  readonly pipMetadata: readonly PipMetadata[];
 }
 
 /** `PlayListMark.type` values, libbluray `BD_MARK_ENTRY` and `BD_MARK_LINK`. */
@@ -199,7 +237,7 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   checkVersion('mpls', version);
   const listPos = r.u32();
   const markPos = r.u32();
-  r.u32(); // extension data position
+  const extPos = r.u32();
 
   r.seek(40);
   const appInfoLength = r.u32();
@@ -220,7 +258,69 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   const subPaths: SubPath[] = [];
   for (let i = 0; i < subPathCount; i++) subPaths.push(readSubPath(r));
 
-  return { version, playbackType, uoMask, playItems, subPaths, marks: readMarks(r, markPos) };
+  return { version, playbackType, uoMask, playItems, subPaths, marks: readMarks(r, markPos), pipMetadata: readPipMetadata(bytes, extPos) };
+}
+
+/**
+ * `bdmv_parse_extension_data` (`extdata_parse.c`) with `_parse_pip_metadata_extension`: the extension entry with ID1 1
+ * and ID2 1. As in libbluray a broken extension is not an error of the playlist: it reads as no metadata.
+ */
+function readPipMetadata(bytes: Uint8Array, extPos: number): PipMetadata[] {
+  if (extPos < 1 || extPos + 12 > bytes.length) return [];
+  try {
+    const r = new ByteReader(bytes);
+    r.seek(extPos);
+    if (r.u32() < 1) return [];
+    r.skip(7); // relative start address, padding
+    const count = r.u8();
+    for (let i = 0; i < count; i++) {
+      const id1 = r.u16();
+      const id2 = r.u16();
+      const start = r.u32();
+      const length = r.u32();
+      if (extPos + start + length > bytes.length) return [];
+      if (id1 === 1 && id2 === 1) return readPipBlocks(r, extPos + start);
+    }
+  } catch {
+    // a read past the end: no metadata
+  }
+  return [];
+}
+
+function readPipBlocks(r: ByteReader, start: number): PipMetadata[] {
+  r.seek(start);
+  const length = r.u32();
+  const count = r.u16();
+  if (length < 1) return [];
+  const out: PipMetadata[] = [];
+  for (let i = 0; i < count; i++) {
+    const clipRef = r.u16();
+    const secondaryVideoRef = r.u8();
+    r.skip(1);
+    const timelineType = r.bits(4);
+    const lumaKey = r.flag();
+    const trickPlay = r.flag();
+    r.skipBits(10);
+    r.skip(1);
+    const limit = r.u8();
+    r.skip(2);
+    const dataAddress = r.u32();
+    const next = r.position;
+    r.seek(start + dataAddress);
+    const positions: PipPosition[] = [];
+    const entries = r.u16();
+    for (let k = 0; k < entries; k++) {
+      const time = r.u32();
+      const x = r.bits(12);
+      const y = r.bits(12);
+      const scale = r.bits(4);
+      r.skipBits(4);
+      positions.push({ time, x, y, scale });
+    }
+    r.seek(next);
+    out.push({ clipRef, secondaryVideoRef, timelineType, lumaKey, trickPlay, upperLimitLumaKey: lumaKey ? limit : 0, positions });
+  }
+  return out;
 }
 
 function readSubPath(r: ByteReader): SubPath {
