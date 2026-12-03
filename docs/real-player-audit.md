@@ -269,7 +269,9 @@ Seikou reports marks at presentation time already; check play item changes and t
   removed with its out-effect. libbluray: "IG composition_timeout_pts not implemented".
 - Change: close the menu and drop its page mask at the timeout.
 
-**C3. Button animation runs at the wrong speed.** *Self-evident table; confirmed rate.*
+**C3. Button animation ran at the wrong speed.** *Self-evident table; confirmed rate. Built 2026-12-03: animation steps
+at the video frame rate divided by the page's code with exact frame lengths, and code 0 shows only the first object;
+libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace comparison.*
 - Code: GC:105-114 copies libbluray's table: 23.976 fps gives 2136 ticks where a frame is 3753.75, the 50 and 59.94
   entries sit one index early (code 7 gives 0); GC:356 multiplies by `animationFrameRateCode + 1`.
 - Real player: "An animation frame rate is obtained by dividing the video frame rate by a value in this field. If the
@@ -357,7 +359,9 @@ starts only.*
 - Change: drop Normal Case sets until an epoch start or acquisition point; let the sub-path feed
   (`nav/subpath-pg.ts:17, 115`) start at acquisition points too.
 
-**D3. Epoch Continue is not implemented.** *Confirmed.*
+**D3. Epoch Continue was not implemented.** *Confirmed. Built 2026-12-03 for PG streams in the main clip (unit tests
+only, no real disc); sub-path PG still resets at each play item, and treating connection condition 6 like 5 is a
+reading, not a quote.*
 - Code: `pg-decoder.ts:217` handles state 2 only; `nav/subtitles.ts:128-141, 496-499` clears at every play item.
 - Real player: it "is handled as Acquisition Point when three predetermined conditions are satisfied. It is handled
   as Epoch Start when any of the three conditions is not satisfied" (P-744), at a seamless connection (P-460).
@@ -421,7 +425,9 @@ LBD 2015-June/002105). Nothing in Seikou enforces it.
 - Change: end at the timeline's duration with the last picture held; confirm on a real player with a single-picture
   item at a playlist's end.
 
-**E2. No `BDMV/BACKUP` fallback.** *Confirmed purpose; libbluray only for the fallback.*
+**E2. No `BDMV/BACKUP` fallback.** *Confirmed purpose; libbluray only for the fallback. Built 2026-12-03 in the player:
+index, MovieObject, playlists and clip info are read from `BDMV/BACKUP` when the file is missing, unreadable or
+damaged, with a warning; the NAS's own readers and the encoder don't fall back yet.*
 - Code: `packages/engine/src/disc/open-disc.ts:96-147`; only BDJO files and the disc id (`CERTIFICATE/BACKUP/ID.BDMV`)
   have one.
 - Real player: "The BACKUP directory contains copies of the "index.bdmv" file, the "MovieObject.bdmv" file, all the
