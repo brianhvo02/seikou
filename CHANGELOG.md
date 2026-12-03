@@ -13,6 +13,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **What discs are told about the player:** a disc can ask the player what it and the screen can do, and choose what to play from the answer. Seikou used to answer yes to everything. It now says what is true: no 3D, HDR10 only on a screen that shows HDR, never Dolby Vision or HDR10+, and stereo sound on a stereo output. A few Ultra HD or 3D discs may show a warning or a different version where they used to start; adding `?capabilities=all` to the address answers as before.
 - **Disc menus behind an episode:** an episode opened from the library, a play link or a resume now has the Blu-ray's own menus behind it (on discs with classic HDMV menus). Top Menu and the pop-up menu work and know the audio and subtitles in use, and the menu's own resume returns to the episode. The episode still ends with Up next; once you choose something in the disc's menu, the disc decides what follows.
 
 ### Fixed

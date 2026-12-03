@@ -98,9 +98,13 @@ test('the 2nd audio button and O mix the secondary audio in and out, and playbac
   await setFolder(page.getByTestId('folder-input'), 'fixtures/synthetic/disc-pip');
   const player = page.getByTestId('player');
   await expect(player).toHaveAttribute('data-state', 'playing', { timeout: 15_000 });
+  const clockUs = async (): Promise<number> => (await telemetry(page))?.clockUs ?? 0;
+  // secondary audio is offered only where the sound plays: without an audio output (the clock then runs on wall time,
+  // as in CI's Firefox) there is nothing to mix into
+  await expect.poll(clockUs, { timeout: 5_000 }).toBeGreaterThan(300_000);
+  test.skip((await telemetry(page))?.clockMode !== 'audio', 'no audio output in this browser');
   const second = page.locator('[data-role="secondary-audio"]');
   await expect(second).toHaveText('2nd audio off', { timeout: 10_000 });
-  const clockUs = async (): Promise<number> => (await telemetry(page))?.clockUs ?? 0;
 
   await player.hover();
   await second.click();

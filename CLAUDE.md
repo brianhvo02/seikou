@@ -37,6 +37,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Picture in Picture, video fullscreen | `2026-11-24-iphone-fullscreen-pip-design.md` |
 | Season parts, spin-offs, series joins and re-filing, editions, volume labels | `2026-11-30-season-parts-design.md`, `2026-11-29-spin-off-titles-design.md`, `2026-11-30-series-joins-and-refiling-design.md`, `2026-11-30-editions-design.md`, `2026-12-02-volume-labels-design.md` |
 | DVD-Video (own VM, never libdvdread/libdvdnav) | `2026-12-01-dvd-video-design.md` |
+| Capability registers (what a disc is told the player can do) | `2026-12-03-honest-capabilities-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
 
@@ -148,6 +149,7 @@ Testability: `Player` takes side effects through `PlayerDeps` (`emit`, `videoCod
 - `disc/`: `ByteSource` (`FileSource` is a `path → Blob` map; `RemoteSource` reads NAS ranges with read-ahead, `peek` reads with none). `open-disc.ts` loads the disc and maps failures to `DiscError` codes; a `VIDEO_TS` with no `BDMV` opens as `format: 'dvd'`.
 - `nav/timeline.ts`: play items onto one playlist time (33-bit PTS wrap, discontinuities); seeks go EP map → SPN → aligned byte offset.
 - Picture-in-picture (`pip/`): the playlist's windows (`pipWindows`, from the type 7 sub-path and `Mpls.pipMetadata`), `SecondaryVideo` (a second decoder that keeps the stream's units and decodes only while the window is on), the luma key; PSR14 switches it and `Compositor.drawSecondaryVideo` draws it. Secondary audio (DTS Express, Dolby Digital Plus) is decoded beside the primary and added to it in `AudioWriter` before the ring, also under PSR14; a change re-reads at the current time.
+- Capabilities: `disc/capabilities.ts` sets the registers a disc reads the player's abilities from (PSR15, PSR25 to PSR27, no 3D) to what the output, the display and the decoders really do, and again when they change; `disc/disc-profile.ts` keeps libbluray's answers for the comparisons.
 - Angles: a multi-angle play item is read from the selected angle's clip (`angleClip`); PSR3 selects, and `PlaybackPipeline.setAngle` changes seamlessly at an angle change point or asks the player for a re-read.
 - `playback/pipeline.ts`: read-ahead, backpressure, cancelling abandoned reads on seek. `dvd-pipeline.ts` and the encode pipeline (`encode/`) implement the same `SessionPipeline`.
 - `decode/`: `WebCodecsVideoDecoder` (codec string from the SPS); audio goes PES → `AudioFramer` → `WasmFrameDecoder` (FFmpeg in `audio.wasm`, or LPCM) → `PcmChunk` → `AudioWriter`, which mixes to the ring's channels (`audio/channel-map.ts`). Lossless decoding falls back to the core on trouble (`LosslessDecoder`); the constrained profile decodes cores only. MPEG-1/2 and VC-1 go through `WasmVideoDecoder`; a playlist the player can't decode plays without a picture, with the `no-picture` notice.
@@ -178,7 +180,7 @@ URL flags (read in `src/ui/App.tsx`, `src/engine-worker.ts`, `src/ui/video-caps.
 - `?rtcrelayed=1` shows the Relayed badge; `?bufferask=1` the pre-flight always asks before buffering; `?touchlog=1` on-page touch event log.
 - `?jit=1` / `?jitthreshold=<n>` BD-J JIT on; `?placemin=<s>` shorter minimum for saving a place; `?audiochannels=2|6|8`; `?fullscreen=video`; `?memory=desktop|constrained`.
 
-Not saved, for the page's life: `?videopath=element|canvas|auto`, `?hdrgain=<n>` (white gain of overlays on HDR, 1 to 10, default 2.03; help pages leave it out).
+Not saved, for the page's life: `?capabilities=all` (discs are told the player and display can do everything, as libbluray tells them; `PlayerDeps.capabilities`), `?videopath=element|canvas|auto`, `?hdrgain=<n>` (white gain of overlays on HDR, 1 to 10, default 2.03; help pages leave it out).
 
 ### NAS server (`server/`)
 

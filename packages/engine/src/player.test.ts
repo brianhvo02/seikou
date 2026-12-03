@@ -160,7 +160,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
@@ -202,6 +202,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     // no WebGL2 in Node: unless a test passes a fake, interlaced video is drawn woven
     createDeinterlaceBackend: opts.createDeinterlaceBackend ?? (() => null),
     ...(opts.playerSettings ? { playerSettings: opts.playerSettings } : {}),
+    ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     ...(remote ? { fetch: remote.fetch } : {}),
     ...(opts.remoteLimits ? { remoteLimits: opts.remoteLimits } : {}),
@@ -1690,25 +1691,37 @@ describe('Player with HDMV navigation', () => {
       expect(regsOf(h, 'navRegs').psrRead(20)).toBe(2);
     });
 
-    it('applies the UHD profile to a 0300 index, with and without a navigator', async () => {
-      const expected = new RegisterFile();
-      expected.psrInitUhd(true);
+    it('gives a 0300 index the UHD profile and what this player does with it, with and without a navigator', async () => {
+      const uhd = new RegisterFile();
+      uhd.psrInitUhd(true);
       const index = { ...hdmvIndex, version: '0300' };
       const plain = await harness(undefined, { index });
       const nav = await harness(undefined, { movieObjects, index });
-      expect(profile(regsOf(plain, 'pgRegs'))).toEqual(profile(expected));
-      expect(profile(regsOf(nav, 'navRegs'))).toEqual(profile(expected));
-      expect(regsOf(nav, 'navRegs').psrRead(31)).not.toBe(profile(new RegisterFile())[2]);
+      for (const r of [regsOf(plain, 'pgRegs'), regsOf(nav, 'navRegs')]) {
+        expect(r.psrRead(31)).toBe(uhd.psrRead(31));
+        expect([25, 26, 27].map((i) => r.psrRead(i))).toEqual([0x01, 0x01, 0x01]); // no HDR display reported, no Dolby Vision
+      }
+      await nav.player.handle({ type: 'setDisplayHdr', displayHdr: true });
+      expect(regsOf(nav, 'navRegs').psrRead(26)).toBe(0x03);
     });
 
-    it('applies the 3D profile to a 0200 index with content', async () => {
-      const expected = new RegisterFile();
-      expected.psrInit3D(1, false);
+    it('leaves a 3D disc with a 2D player', async () => {
       const index = { ...hdmvIndex, appInfo: { initialOutputModePreference: 1, contentExistFlag: true } };
       const plain = await harness(undefined, { index });
       const nav = await harness(undefined, { movieObjects, index });
-      expect(profile(regsOf(plain, 'pgRegs'))).toEqual(profile(expected));
-      expect(profile(regsOf(nav, 'navRegs'))).toEqual(profile(expected));
+      expect(profile(regsOf(plain, 'pgRegs'))).toEqual(profile(new RegisterFile()));
+      expect(profile(regsOf(nav, 'navRegs'))).toEqual(profile(new RegisterFile()));
+    });
+
+    it("gives libbluray's profiles when asked to (`capabilities: 'libbluray'`)", async () => {
+      const uhd = new RegisterFile();
+      uhd.psrInitUhd(true);
+      const threeD = new RegisterFile();
+      threeD.psrInit3D(1, false);
+      const a = await harness(undefined, { movieObjects, index: { ...hdmvIndex, version: '0300' }, capabilities: 'libbluray' });
+      const b = await harness(undefined, { movieObjects, index: { ...hdmvIndex, appInfo: { initialOutputModePreference: 1, contentExistFlag: true } }, capabilities: 'libbluray' });
+      expect(profile(regsOf(a, 'navRegs'))).toEqual(profile(uhd));
+      expect(profile(regsOf(b, 'navRegs'))).toEqual(profile(threeD));
     });
 
     it('keeps the disc ID only for BD-J discs', async () => {
@@ -6235,4 +6248,19 @@ describe('Player secondary audio', () => {
     expect(h.events.some((e) => e.type === 'notice' && e.code === 'uo-masked')).toBe(true);
     expect(audioEvents(h).at(-1)).toEqual({ available: true, on: true });
   }, 30_000);
+});
+
+describe('Player capability registers', () => {
+  const psr15 = (h: Harness): number => (h.player as unknown as { pgRegs: RegisterFile }).pgRegs.psrRead(15);
+
+  it("say what the output and the decoders do, and follow a change while the disc is open", async () => {
+    const h = await harness(CodingType.LPCM);
+    // the harness's output is stereo and the desktop profile decodes TrueHD and DTS-HD whole
+    expect(psr15(h)).toBe(0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100 | 0x0400 | 0x1000 | 0x4000);
+    await h.player.handle({ type: 'setMemoryProfile', profile: 'constrained' }); // cores only
+    expect(psr15(h)).toBe(0x0001 | 0x0004 | 0x0010 | 0x0040 | 0x0100 | 0x1000);
+    await h.player.handle({ type: 'attachAudio', ring: createRing(48_000, 2, 6) });
+    expect(psr15(h)).toBe(0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0200 | 0x2000);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  });
 });

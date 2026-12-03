@@ -1480,6 +1480,12 @@ export class PlayerController {
   }
 
   private post(cmd: EngineCommand, transfer: Transferable[] = []): void {
+    // a disc's first program may ask what the display can do (an Ultra HD disc's HDR check): the engine is told
+    // before it opens one, since the HDR overlay canvas, which also says, may be attached only after
+    if (cmd.type === 'open' && !this.displayHdrOff) {
+      const match = this.options.matchMedia ?? (typeof matchMedia === 'function' ? (q: string) => matchMedia(q) : null);
+      if (match) this.worker.postMessage({ type: 'setDisplayHdr', displayHdr: match('(dynamic-range: high)').matches } satisfies EngineCommand, []);
+    }
     this.worker.postMessage(cmd, transfer);
   }
 

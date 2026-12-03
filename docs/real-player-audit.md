@@ -112,7 +112,7 @@ J/ libbluray's `src/libbluray/bdj/java`.
 
 ## A. What Seikou tells the disc about itself
 
-**A1. A 3D disc is told the player and the display are 3D.** *Confirmed.*
+**A1. A 3D disc is told the player and the display are 3D.** *Confirmed. Built 2026-12-03 (`disc/capabilities.ts`; unit tests, no real disc).*
 - Code: `packages/engine/src/disc/disc-profile.ts:22` calls `psrInit3D` for a version 02xx index with the
   content-exist flag; REG:235-241 then sets PSR21 to prefer 3D, PSR23 to every 3D display capability, PSR24 to all
   ones and PSR31 to profile 5. BD-J gets `bluray.profile.5` and stereoscopic configurations whose classes are stubs.
@@ -123,7 +123,7 @@ J/ libbluray's `src/libbluray/bdj/java`.
 - Change: don't apply `psrInit3D` while Seikou has no stereoscopic output; PSR21 to 24 stay 0 and PSR31 stays at the
   2D profile.
 
-**A2. A UHD disc gets every UHD and HDR bit set, whatever the screen.** *libbluray only for the layout; secondary for the effect.*
+**A2. A UHD disc gets every UHD and HDR bit set, whatever the screen.** *libbluray only for the layout; secondary for the effect. Built 2026-12-03 with Kodi's bit meanings (spec `superpowers/specs/2026-12-03-honest-capabilities-design.md`); PSR26's Ultra HD bit is always set.*
 - Code: REG:248-251 (`psrInitUhd`) writes PSR25, 26 and 27 as `0xffffffff`.
 - Real player: libbluray names the registers (UHD capability, UHD display capability, HDR preference, SDR conversion
   preference) and marks its own values `/* TODO */` (LB `register.c:598-607`). A Kodi developer reports that recent
@@ -146,7 +146,7 @@ J/ libbluray's `src/libbluray/bdj/java`.
   "secondary audio" setting of C10 (known issues, "Picture-in-picture" under Video).
 - Decided 2026-12-03: Seikou keeps reporting profile 2 and secondary video.
 
-**A4. PSR15 claims surround for every codec on every device.** *Confirmed that it matters.*
+**A4. PSR15 claims surround for every codec on every device.** *Confirmed that it matters. Built 2026-12-03 (`disc/capabilities.ts`; unit tests, no real disc).*
 - Code: REG:136, never rewritten.
 - Real player: the audio selection procedure tests it, see D6 (P-570).
 - Change: set PSR15 from the memory profile (cores only on phones) and the output's channel count.
@@ -167,6 +167,8 @@ J/ libbluray's `src/libbluray/bdj/java`.
 **A7. One capability set.** [known-issues.md](known-issues.md) records that the initial PSRs are libbluray's defaults
 "so traces match libbluray". libbluray's defaults are placeholders (languages `0xffffff`, 3D and UHD "TODO"). Define
 the player's real capability set once, and keep libbluray's defaults for the golden comparisons only.
+Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's answers stay behind
+`PlayerDeps.capabilities` and `?capabilities=all`). The language defaults were already the person's disc preferences.
 
 ## B. Navigation and the HDMV program
 

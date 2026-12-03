@@ -53,6 +53,7 @@ import { MkvReadError, NotMatroskaError, type MatroskaFile, type MkvTrack } from
 import { SOURCE_PACKET_SIZE, TS_PACKET_SIZE } from '@seikou/bdmv/demux/constants';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import { DiscError } from '@seikou/bdmv/byte-source';
+import { applyCapabilities, type PlayerCapabilities } from './disc/capabilities';
 import { applyDiscProfile } from './disc/disc-profile';
 import { applyPlayerSettings, type PlayerSettings } from './disc/player-settings';
 import { createByteSource, type DiscSpec, type RemoteDiscSpec } from './disc/disc-spec';
@@ -210,6 +211,13 @@ export interface PlayerDeps {
    * command replaces them; none by default (libbluray's defaults).
    */
   readonly playerSettings?: PlayerSettings;
+  /**
+   * `'libbluray'`: every disc is told what libbluray tells it (a 3D player and display for a 3D disc, every Ultra HD
+   * and HDR ability, surround for every codec), as before Seikou answered for itself. For comparisons with libbluray,
+   * and for a disc that refuses to play on the real answers. By default the registers say what the player can do
+   * (`disc/capabilities.ts`).
+   */
+  readonly capabilities?: 'libbluray';
   /**
    * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
    * failed load is remembered for the player's life. Without it TextST streams draw nothing.
@@ -737,6 +745,8 @@ export class Player {
   /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
   private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
   private pgRegs: RegisterFile | null = null;
+  /** The display reports HDR (the page's last word, with the HDR overlay canvas or after); kept across discs. */
+  private displayHdr = false;
   /** The picture-in-picture frame and place the next paint draws; null while no window shows. */
   private pipShown: { readonly at: NonNullable<ReturnType<typeof pipAt>>; readonly frame: VideoFrame } | null = null;
   /** The picture-in-picture window changed (another frame, another place, shown or hidden): the next paint redraws. */
@@ -1056,6 +1066,7 @@ export class Player {
         case 'attachAudio':
           this.ring = new RingWriter(ringViews(cmd.ring));
           this.audioWriter = new AudioWriter(this.ring);
+          this.syncCapabilities();
           break;
         case 'resize':
           this.compositor?.resize(cmd.width, cmd.height);
@@ -1097,6 +1108,7 @@ export class Player {
         case 'setMemoryProfile':
           this.memory = MEMORY_PROFILES[cmd.profile];
           this.memoryName = cmd.profile;
+          this.syncCapabilities();
           this.hdrSync(); // the largest HDR overlay layer follows the profile
           break;
         case 'setVideoPath':
@@ -2546,8 +2558,27 @@ export class Player {
    * bd_set_player_setting(_str) (the person's disc preferences), as libbluray has them from bd_open for every disc.
    */
   private initRegs(regs: RegisterFile, index: IndexBdmv): void {
-    applyDiscProfile(regs, index);
+    if (this.deps.capabilities === 'libbluray') applyDiscProfile(regs, index);
+    else applyCapabilities(regs, index, this.capabilities());
     applyPlayerSettings(regs, this.playerSettings);
+  }
+
+  /** What the player can do right now, for the registers a disc asks (disc/capabilities.ts). */
+  private capabilities(): PlayerCapabilities {
+    return { displayHdr: this.displayHdr, outputChannels: this.ring?.channels ?? 0, losslessAudio: this.memory.losslessAudio };
+  }
+
+  /**
+   * The display, the audio output or the memory profile changed: the capability registers of the open disc follow,
+   * as a player's do when another television is connected.
+   */
+  private syncCapabilities(): void {
+    const index = this.disc?.index;
+    if (!index || this.deps.capabilities === 'libbluray') return;
+    const caps = this.capabilities();
+    for (const regs of new Set([this.navRegs, this.bdj?.regs ?? null, this.pgRegs, this.heldRegs?.regs ?? null])) {
+      if (regs) applyCapabilities(regs, index, caps);
+    }
   }
 
   /** The registers of the disc's program (HDMV or BD-J), shared with a BD-J worker when the disc can run BD-J. */
@@ -4948,6 +4979,10 @@ export class Player {
 
   /** The page's HDR overlay canvas, or a change of its display: handled at once. */
   private hdrCommand(cmd: Extract<EngineCommand, { type: 'attachHdrCanvas' | 'setDisplayHdr' }>): void {
+    if (cmd.displayHdr !== this.displayHdr) {
+      this.displayHdr = cmd.displayHdr;
+      this.syncCapabilities();
+    }
     if (cmd.type === 'setDisplayHdr') {
       if (!this.hdrOverlay || this.hdrOverlay.displayHdr === cmd.displayHdr) return;
       this.hdrOverlay.displayHdr = cmd.displayHdr;

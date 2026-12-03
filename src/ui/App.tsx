@@ -47,6 +47,9 @@ function createAppController(): PlayerController {
   // BD-J's memory in telemetry.
   // `?telemetry=1` also makes the controller copy telemetry to `window.__blurayTelemetry`, which the E2E tests read.
   const flags = ['bdjfail', 'nonestedworkers', 'nodecoder', 'novideowasm', 'jit', 'telemetry'].filter((f) => params.has(f));
+  // Not test-only: ?capabilities=all tells discs the player and display can do everything (3D, every HDR format,
+  // surround), as before the registers said what Seikou can do; for a disc that refuses to play on the real answers.
+  if (params.get('capabilities') === 'all') flags.push('allcaps');
   // Test-only: ?jitthreshold=<n> turns the JIT on with that heat for compiling a method (for measuring).
   const jitThreshold = Number(params.get('jitthreshold'));
   if (Number.isInteger(jitThreshold) && jitThreshold > 0) flags.push(`jitthreshold=${jitThreshold}`);

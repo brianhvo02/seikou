@@ -1436,6 +1436,17 @@ describe('element video output', () => {
   });
 });
 
+describe('PlayerController display state', () => {
+  it('tells the engine whether the display is HDR before it opens a disc, when no HDR canvas has said', () => {
+    const worker = new FakeWorker();
+    const query = { matches: true, addEventListener: () => undefined, removeEventListener: () => undefined };
+    const controller = new PlayerController(worker, new FakeAudio(), { matchMedia: () => query });
+    controller.open([]);
+    expect(worker.posted.map((c) => (c as { type: string }).type)).toEqual(['setDisplayHdr', 'open']);
+    expect(worker.posted[0]).toEqual({ type: 'setDisplayHdr', displayHdr: true });
+  });
+});
+
 describe('PlayerController.attachHdrCanvas', () => {
   function query(matches: boolean) {
     const listeners = new Set<() => void>();

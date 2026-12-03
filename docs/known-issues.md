@@ -349,13 +349,18 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **`composition_timeout_pts` and `selection_timeout_pts` are parsed and never acted on** (libbluray only logs them).
   On a real player the selection timeout activates the default activated button and the composition timeout ends the
   menu, and discs rely on both (audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics)). The user timeout is implemented. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
-- **Initial PSRs are libbluray's `bd_psr_init` defaults**, including profile 2, so traces match libbluray; the
-  region (PSR20) and the languages and country (PSR16-19) come from the person's disc preferences (below). A 3D or
-  Ultra HD disc changes them as libbluray does (`disc/disc-profile.ts`): a 3D disc is told the player and the display
-  are 3D, an Ultra HD disc gets every UHD and HDR bit whatever the screen, and PSR15 claims surround for every codec on
-  every device. A real player reports what it and its display can do, and libbluray's values are placeholders
-  (audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)); profile 2 also claims secondary video and audio, which are built (A3; "Picture-in-picture" under Video). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player):
-  one capability set for the player, with libbluray's defaults kept for the golden comparisons.
+- **The capability registers say what Seikou can do, from one public source for the Ultra HD bits** (spec
+  `docs/superpowers/specs/2026-12-03-honest-capabilities-design.md`; audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)).
+  The other initial PSRs are libbluray's `bd_psr_init` defaults, including profile 2 with secondary video and audio
+  (A3; "Picture-in-picture" under Video); the region (PSR20) and the languages and country (PSR16-19) come from the
+  person's disc preferences (below). A 3D disc is told nothing more, so it sees a 2D player; an Ultra HD disc is told
+  the player plays Ultra HD and the display takes it (always, since the picture is scaled to the window), HDR10 only
+  while the display reports HDR, and never Dolby Vision, HLG or HDR10+; PSR15 says stereo only on a stereo output and
+  leaves out TrueHD and the DTS-HD extension where only cores are decoded. The Ultra HD bit meanings are Kodi's, found
+  on discs by its developers; no specification text is public. Not seen on a real disc yet: a disc that insists on an
+  HDR or 3D display may now show its warning or another playlist where it used to start, and `?capabilities=all`
+  (for the page's life) answers as libbluray does, as before. *Revisit if* an Ultra HD or 3D disc of the owner's
+  shows a warning or the wrong version, or picks a worse audio track on a stereo output.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
   navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user
   operation only, never the equivalent navigation command, and menu keys do nothing while it is paused; the `pauseOff`

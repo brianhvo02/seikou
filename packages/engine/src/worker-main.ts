@@ -50,6 +50,8 @@ export interface WorkerScope {
  * - novideowasm (?novideowasm=1): the engine has no MPEG-1, MPEG-2 and VC-1 decoder (PlayerDeps.videoWasm), so those
  *   discs play without a picture, with the no-picture notice, as where no worker can be started (nonestedworkers, which
  *   leaves it out too);
+ * - allcaps (?capabilities=all, not test-only): discs are told the player and display can do everything, as libbluray
+ *   tells them (PlayerDeps.capabilities), for a disc that refuses to play on the real answers;
  * - telemetry (?telemetry=1): telemetry carries the BD-J plane's settled hash (PlayerDeps.planeHashTelemetry) and BD-J's
  *   memory (PlayerDeps.memoryTelemetry), and the captureVideo command is answered (PlayerDeps.videoCapture).
  */
@@ -126,6 +128,7 @@ export function startEngineWorker(options: EngineWorkerOptions): Player {
     // Commands run one at a time, so a stalled download would block every later one: give up and report it instead.
     createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(fetch(audioWasmUrl, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) }))),
     ...(freetypeWasmUrl ? { loadFreeType: () => loadFreeType(fetch(freetypeWasmUrl, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) })) } : {}),
+    ...(testFlags.has('allcaps') ? { capabilities: 'libbluray' as const } : {}),
     planeHashTelemetry: testFlags.has('telemetry'),
     memoryTelemetry: testFlags.has('telemetry'),
     videoCapture: testFlags.has('telemetry'),

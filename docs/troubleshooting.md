@@ -22,6 +22,9 @@ A file in the image has a long unrecorded stretch the player won't fill in. Extr
 **"Waiting for the files…" on iPhone or iPad**
 Safari copies the whole folder before the player can read it. A full disc from a USB drive can take an hour or more. The player needs the whole disc folder, so copy it to faster storage first, or use a [NAS](nas.md).
 
+**An Ultra HD or 3D disc shows a warning, or plays a different version than you expect**
+Discs ask the player what it and the screen can do, and Seikou tells them the truth: it is not a 3D player, the screen has HDR only when the browser reports it, and it has no Dolby Vision or HDR10+. Some discs answer with a warning or pick another version. To have Seikou say yes to everything instead, add `?capabilities=all` to the address and open the disc again; it lasts until the page is closed.
+
 **"Permission to read … was not granted."**
 For a disc in Recent discs, the browser asked for permission and it was refused. Choose the folder again.
 
