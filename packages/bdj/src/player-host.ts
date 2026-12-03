@@ -222,7 +222,7 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
   }
 
   private get psrs(): PlaybackPsrContext {
-    return { regs: this.deps.regs, disc: this.deps.disc, playlist: this.playlist, geometry: this.geometry, titleType: this.titleType };
+    return { regs: this.deps.regs, disc: this.deps.disc, playlist: this.playlist, geometry: this.geometry, titleType: this.titleType, ...(this.deps.streamRules ? { rules: this.deps.streamRules } : {}) };
   }
 
   private readonly listener: BdjPlaybackListener = {

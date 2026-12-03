@@ -14,6 +14,7 @@ import { MarkType, type Mpls } from '@seikou/bdmv/mpls-parser';
 import type { DiscModel } from '../disc/open-disc';
 import { PSR, type RegisterFile } from '../hdmv/registers';
 import { lookupSpn, type ItemPackets } from './packets';
+import { selectAudioStream, selectSubtitleStream, type StreamRules } from './stream-procedures';
 import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
 
 /** What runs the current title: nothing (`undef`, a raw playlist pick), an HDMV movie object, or a BD-J application. libbluray's `title_type`. */
@@ -31,6 +32,11 @@ export interface PlaybackPsrContext {
   readonly geometry: readonly ItemPackets[];
   /** What runs the title; stream selection and the chapter register depend on it. */
   readonly titleType: TitleType;
+  /**
+   * When given, the audio and subtitle stream registers are set by a player's procedures (`stream-procedures.ts`)
+   * and not by libbluray's language match.
+   */
+  readonly rules?: StreamRules;
 }
 
 const TITLE_FIRST_PLAY = 0xffff;
@@ -53,7 +59,12 @@ export function updatePlaylistPsrs(ctx: PlaybackPsrContext, playlistId: string, 
   regs.psrWrite(PSR.CHAPTER, 0xffff);
 
   const pi = ctx.playlist?.playItems[item];
-  if (pi && ctx.titleType === 'undef') {
+  if (pi && ctx.rules) {
+    // a player's procedures as the playlist starts, for every kind of title; the display setting applies here only
+    if (ctx.titleType === 'undef') regs.psrWrite(PSR.PLAYITEM, item);
+    selectAudioStream(regs, pi.stn.audio, ctx.rules);
+    selectSubtitleStream(regs, pi.stn.pg, pi.stn.audio, ctx.rules, true);
+  } else if (pi && ctx.titleType === 'undef') {
     // Without menus, pick audio and subtitles from the language settings
     regs.psrWrite(PSR.PLAYITEM, item);
     let audioLang = 0;
@@ -76,7 +87,10 @@ export function updateClipPsrs(ctx: PlaybackPsrContext, pl: Mpls, item: number):
   regs.psrWrite(PSR.PLAYITEM, item);
   regs.psrWrite(PSR.TIME, pi.inTime);
 
-  if (stn.audio.length > 0) {
+  if (ctx.rules) {
+    selectAudioStream(regs, stn.audio, ctx.rules);
+    selectSubtitleStream(regs, stn.pg, stn.audio, ctx.rules, false);
+  } else if (stn.audio.length > 0) {
     const v = regs.psrRead(PSR.PRIMARY_AUDIO_ID);
     if (v === 0 || v > stn.audio.length) {
       audioLang = updateStreamPsrByLang(regs, PSR.AUDIO_LANG, PSR.PRIMARY_AUDIO_ID, 0, stn.audio, 0);
@@ -84,7 +98,7 @@ export function updateClipPsrs(ctx: PlaybackPsrContext, pl: Mpls, item: number):
       audioLang = langToUint32(stn.audio[v - 1]!.lang);
     }
   }
-  if (stn.pg.length > 0) {
+  if (!ctx.rules && stn.pg.length > 0) {
     const v = regs.psrRead(PSR.PG_STREAM) & 0xfff;
     if (v === 0 || v > stn.pg.length) {
       updateStreamPsrByLang(regs, PSR.PG_AND_SUB_LANG, PSR.PG_STREAM, 0x80000000, stn.pg, audioLang);

@@ -55,6 +55,7 @@ export function resolveDiscPreferences(p: DiscPreferences, locale: string | unde
     ...(menuLanguage !== undefined ? { menuLanguage } : {}),
     ...(country !== undefined ? { country } : {}),
     region: p.region === 'auto' ? regionForCountry(country) : REGION_CODE[p.region],
+    ...(p.subtitleDisplay === 'disc' ? { subtitleDisplay: 'disc' as const } : {}),
   };
 }
 

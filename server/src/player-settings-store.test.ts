@@ -36,6 +36,18 @@ describe('PlayerSettingsStore', () => {
   const pinned = { audioLanguage: 'jpn', subtitleLanguage: 'eng', menuLanguage: 'auto', country: 'us', region: 'A' } as const;
   const auto = { audioLanguage: 'auto', subtitleLanguage: 'auto', menuLanguage: 'auto', country: 'auto', region: 'auto' } as const;
 
+  it('keeps a subtitle display left to the disc, and takes no other value for it', () => {
+    const store = new PlayerSettingsStore(tmp);
+    const left = { ...pinned, subtitleDisplay: 'disc' } as const;
+    expect(isPlayerSettingsBody({ discPreferences: left })).toBe(true);
+    expect(isPlayerSettingsBody({ discPreferences: { ...pinned, subtitleDisplay: 'auto' } })).toBe(false);
+    expect(isPlayerSettingsBody({ discPreferences: { ...pinned, later: 1 } })).toBe(false);
+    store.put('mika', { discPreferences: left });
+    expect(store.get('mika').discPreferences).toEqual(left);
+    store.put('mika', { discPreferences: pinned });
+    expect(store.get('mika').discPreferences).toEqual(pinned);
+  });
+
   it('keeps disc preferences, and a body with only the countdown keeps the stored ones', () => {
     const store = new PlayerSettingsStore(tmp);
     store.put('mika', { nextEpisodeCountdown: true, discPreferences: pinned, editions: {} });

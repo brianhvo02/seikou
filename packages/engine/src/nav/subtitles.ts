@@ -12,13 +12,14 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import type { PlayItem } from '@seikou/bdmv/mpls-parser';
+import type { PlayItem, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import { OverlayPlane, PgRenderer, PgSegmentDecoder, type OverlayOp, type PgDisplaySet } from '@seikou/pg';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
 import type { DvdSpuControl } from './dvd-spu-control';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import type { UoOp } from '../hdmv/uo-mask';
+import { selectAudioStream, selectSubtitleStream, type StreamRules } from './stream-procedures';
 import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
 import { TextStControl, type TextStHost, type TextStSelection, type TextStTelemetry } from './textst-control';
 import { pts90ToUs } from '../util/time';
@@ -39,6 +40,11 @@ export interface PgStreamControlDeps {
   pidChanged(pid: number | null): void;
   /** TextST (text subtitle streams on sub-paths); without it they are not listed and draw nothing. */
   readonly textSt?: TextStHost;
+  /**
+   * Sets the stream registers of a disc without a program by a player's procedures, and refuses a viewer's pick of
+   * a stream the player can't show; absent, libbluray's language match.
+   */
+  readonly rules?: StreamRules;
   /**
    * A DVD's subpictures: while PSR2 selects a DVD subpicture stream its units go here instead of the PG decoder, and
    * its plane is the one that shows. Absent on a Blu-ray.
@@ -66,6 +72,14 @@ interface SubPathPgLoad {
   readonly abort: AbortController;
 }
 const DISPLAY_FLAG = 0x80000000;
+
+/**
+ * Whether the player shows a PG or text subtitle stream of a play item: one in the item's own clip, and, with a host
+ * to read sub-paths (`subPaths`), a text subtitle stream or PG on a sub-path.
+ */
+export function subtitlePlayable(entry: StreamEntry, subPaths: boolean): boolean {
+  return entry.streamType !== 2 || (subPaths && (entry.codingType === CodingType.TEXT_SUBTITLE || entry.codingType === CodingType.PG));
+}
 
 /**
  * PG stream selection and presentation (the engine worker's side of subtitles on a disc). libbluray decodes PG as it reads (stc -1, no DTS gating) and the
@@ -142,9 +156,9 @@ export class PgStreamControl {
    * composition number of the last one, the epoch and the subtitle on screen go on over the change. Any other set
    * resets at the change, and so does presentation reaching the change before a set has been read.
    */
-  playItemStarted(item: PlayItem, ownPsrs: boolean, startUs?: number): void {
+  playItemStarted(item: PlayItem, ownPsrs: boolean, startUs?: number, playlistStart = false): void {
     this.item = item;
-    if (ownPsrs) this.updateClipPsrs(item);
+    if (ownPsrs) this.updateClipPsrs(item, playlistStart);
     this.psrChanged = false;
     if (startUs !== undefined && this.subActive && this.sameSubPath()) {
       // sub-path PG resets itself when presentation reaches the new item (feedSubPath)
@@ -277,6 +291,8 @@ export class PgStreamControl {
     const streamId = choice === 'off' ? initial & 0xfff : choice.pg;
     const enable = choice !== 'off';
     if (choice !== 'off' && !(choice.pg >= 1 && choice.pg <= (this.item?.stn.pg.length ?? 0))) return false;
+    // as on a player, a request for a stream it can't show is ignored and the register keeps its value
+    if (choice !== 'off' && this.deps.rules && !this.deps.rules.playableSubtitle(this.item!.stn.pg[choice.pg - 1]!)) return false;
 
     // Unlike libbluray, which applies the unmasked half, a user's pick is refused whole when any part of it is masked
     let value = 0;
@@ -303,8 +319,7 @@ export class PgStreamControl {
   tracks(): Array<{ readonly index: number; readonly language: string }> {
     const pg = this.item?.stn.pg ?? [];
     return pg.flatMap((s, i) => {
-      const listed = s.streamType !== 2 || (this.textst !== null && (s.codingType === CodingType.TEXT_SUBTITLE || s.codingType === CodingType.PG));
-      return listed ? [{ index: i + 1, language: s.lang }] : [];
+      return subtitlePlayable(s, this.textst !== null) ? [{ index: i + 1, language: s.lang }] : [];
     });
   }
 
@@ -544,10 +559,15 @@ export class PgStreamControl {
   }
 
   /** The audio and PG parts of _update_clip_psrs, for discs without a navigator. */
-  private updateClipPsrs(item: PlayItem): void {
+  private updateClipPsrs(item: PlayItem, playlistStart: boolean): void {
     const regs = this.deps.regs;
     const stn = item.stn;
     let audioLang = 0;
+    if (this.deps.rules) {
+      selectAudioStream(regs, stn.audio, this.deps.rules);
+      selectSubtitleStream(regs, stn.pg, stn.audio, this.deps.rules, playlistStart);
+      return;
+    }
     if (stn.audio.length > 0) {
       const v = regs.psrRead(PSR.PRIMARY_AUDIO_ID);
       if (v === 0 || v > stn.audio.length) {

@@ -69,6 +69,7 @@ import { ReadAheadCache, SEGMENT_BYTES, type LocksLike } from './disc/read-ahead
 import { RemoteSource } from './disc/remote-source';
 import { BdVk } from './graphics/graphics-controller';
 import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers';
+import { chooseAudioStream, type StreamRules } from './nav/stream-procedures';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
 import { angleClip } from '@seikou/bdmv/mpls-parser';
@@ -77,7 +78,7 @@ import { SecondaryVideo } from './pip/secondary-video';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
 import { dvdHasMenu, DvdNavigator, type DvdNavigatorEvent } from './nav/dvd-navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
-import { PgStreamControl, type TextStHost } from './nav/subtitles';
+import { PgStreamControl, subtitlePlayable, type TextStHost } from './nav/subtitles';
 import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
@@ -219,6 +220,12 @@ export interface PlayerDeps {
    * (`disc/capabilities.ts`).
    */
   readonly capabilities?: 'libbluray';
+  /**
+   * `'libbluray'`: the audio and subtitle streams a playlist starts with are chosen as libbluray chooses them (the
+   * first in the preferred language), for comparisons with libbluray. By default a player's procedures choose
+   * (`nav/stream-procedures.ts`): by what can be played, the language and surround.
+   */
+  readonly streamSelection?: 'libbluray';
   /**
    * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
    * failed load is remembered for the player's life. Without it TextST streams draw nothing.
@@ -861,6 +868,10 @@ export class Player {
   private videoPath: VideoPath = 'canvas';
   /** The player settings every disc's registers start with (setDiscPreferences): `deps.playerSettings` until the page sends its own. */
   private playerSettings: PlayerSettings;
+  /** A player's stream selection (`nav/stream-procedures.ts`); null with `deps.streamSelection` `'libbluray'`. */
+  private readonly streamRules: StreamRules | null;
+  /** Sessions whose first play item has started its subtitles: only that start is a playlist's start. */
+  private readonly pgStartedSessions = new WeakSet<Session>();
   /** The clock block of the page's video element (attachVideoElement), written every tick; null with no element. */
   private clockWriter: ClockBlockWriter | null = null;
   /** Smooths the stepped audio clock into the line the clock block publishes. */
@@ -906,6 +917,14 @@ export class Player {
 
   constructor(private readonly deps: PlayerDeps) {
     this.playerSettings = deps.playerSettings ?? {};
+    const settings = (): PlayerSettings => this.playerSettings;
+    this.streamRules = deps.streamSelection === 'libbluray' ? null : {
+      playableAudio: (entry) => !entry.subPath && PLAYABLE_AUDIO.has(entry.codingType),
+      playableSubtitle: (entry) => subtitlePlayable(entry, true),
+      get subtitleDisplay() {
+        return settings().subtitleDisplay ?? 'auto';
+      },
+    };
     this.clock = new MasterClock(deps.nowMs);
     this.elementQueries = new ElementCodecQueries((event) => deps.emit(event), (ms, fn) => (deps.setTimer ?? defaultSetTimer)(ms, fn));
     const bdj = deps.bdj;
@@ -2710,6 +2729,7 @@ export class Player {
       port: this.bdjPort(live),
       regs: programRegs,
       disc: this.programDisc(disc),
+      ...(this.streamRules ? { streamRules: this.streamRules } : {}),
       events,
       psrEvents: sink,
       startTitle: (t) => {
@@ -2966,6 +2986,7 @@ export class Player {
       regs,
       port: this.navigationPort(),
       keepAngle: true,
+      ...(this.streamRules ? { streamRules: this.streamRules } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,
       preloadSubPathIg: (clipId, signal) => this.preloadSubPathIg(clipId, signal).catch((err: unknown) => {
@@ -3528,6 +3549,7 @@ export class Player {
    * null for no preference or none in it (the first playable stream then plays).
    */
   private preferredAudio(item: PlayItem, regs: RegisterFile | null = this.pgRegs): number | null {
+    if (regs && this.streamRules && this.disc?.format !== 'dvd') return chooseAudioStream(regs, item.stn.audio, this.streamRules);
     const lang = regs?.psrRead(PSR.AUDIO_LANG) ?? 0xffffff;
     if (lang === 0xffffff) return null;
     const i = item.stn.audio.findIndex((a) => PLAYABLE_AUDIO.has(a.codingType) && langToUint32(a.lang) === lang);
@@ -3885,6 +3907,7 @@ export class Player {
       regs,
       isMasked: (op) => this.navigator?.isMasked(op) ?? false,
       textSt: this.textStHost(),
+      ...(this.streamRules && !dvd ? { rules: this.streamRules } : {}), // a DVD's streams are its navigator's to choose
       ...(this.dvdSpu ? { dvdSpu: this.dvdSpu } : {}),
       pidChanged: () => {
         // like an audio switch: re-read from now with the new PID, so the current subtitle shows without waiting for the next
@@ -3933,7 +3956,9 @@ export class Player {
     const pg = this.pg;
     const item = s.playItems[index];
     if (!pg || !item || this.session !== s) return;
-    pg.playItemStarted(item, this.programRegs === null, startUs);
+    const playlistStart = !this.pgStartedSessions.has(s);
+    this.pgStartedSessions.add(s);
+    pg.playItemStarted(item, this.programRegs === null, startUs, playlistStart);
     s.pipeline.setPgStream(pg.pid);
     if (JSON.stringify(pg.tracks()) !== this.sentPgTracks) this.emitSubtitles();
   }

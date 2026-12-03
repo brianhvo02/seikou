@@ -33,9 +33,10 @@ A disc may block something at a given moment. The player then says "The disc doe
 
 ### Disc preferences
 
-**Disc preferences** (on the start screen, and in the player's **Settings** menu) sets what discs start with: audio language, subtitle language, menu language, country and region. Each is **Auto** until you choose:
+**Disc preferences** (on the start screen, and in the player's **Settings** menu) sets what discs start with: audio language, subtitle language, whether subtitles show, menu language, country and region. Each is **Auto** until you choose:
 
-- **Audio** and **subtitles** on Auto leave it to the disc, which usually starts in its original language. Choose a language to have discs start in it where they have it, for example Japanese audio with English subtitles.
+- **Audio** and **subtitles** on Auto leave it to the disc, which usually starts in its original language. Choose a language to have discs start in it where they have it, for example Japanese audio with English subtitles. With a language chosen, a disc starts on the track in it that suits your speakers (a surround track on a surround system) and never on one Seikou can't play.
+- **Show subtitles** on Auto turns subtitles on when they are in your subtitle language and the sound is in another, as a player's Auto setting does. **As the disc sets** leaves them off until the disc or you turn them on.
 - **Menu language** and **country** on Auto follow your browser's language.
 - **Region** (A, B or C) on Auto follows the country. A disc locked to another region may refuse to play or show a region screen; set the region it was made for.
 

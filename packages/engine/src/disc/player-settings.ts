@@ -14,6 +14,12 @@ export interface PlayerSettings {
   readonly country?: string;
   /** Blu-ray region, 1 (A), 2 (B) or 4 (C), as BLURAY_PLAYER_SETTING_REGION_CODE takes it; written to PSR20. */
   readonly region?: 1 | 2 | 4;
+  /**
+   * When subtitles a disc did not choose are shown (no register holds it): `auto`, the default, shows a playlist's
+   * subtitles when they are in the preferred subtitle language and the sound is not; `disc` leaves showing them to
+   * the disc and the viewer.
+   */
+  readonly subtitleDisplay?: 'auto' | 'disc';
 }
 
 /** str_to_uint32: the first `n` bytes big-endian, padded with zero bytes past the end; all ones for an empty string. */

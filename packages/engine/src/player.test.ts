@@ -162,7 +162,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; streamSelection?: PlayerDeps['streamSelection']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
@@ -205,6 +205,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     createDeinterlaceBackend: opts.createDeinterlaceBackend ?? (() => null),
     ...(opts.playerSettings ? { playerSettings: opts.playerSettings } : {}),
     ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
+    ...(opts.streamSelection ? { streamSelection: opts.streamSelection } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     ...(remote ? { fetch: remote.fetch } : {}),
     ...(opts.remoteLimits ? { remoteLimits: opts.remoteLimits } : {}),
@@ -1972,6 +1973,27 @@ describe('Player with HDMV navigation', () => {
     expect(selected(eng)).toBe(2);
   });
 
+  it('a playlist starts on a surround stream in the preferred language only where the output has surround, as a player chooses', async () => {
+    const selected = (h: Harness) => h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1);
+    const audioStreams = [lpcmStream(0x1100, 4, { lang: 'eng' }), dummyAudioStream(0x1101, CodingType.AC3, 4, { lang: 'eng', format: 6 })];
+    const opts = { audioStreams, playlists: [{ id: '00000', clipIds: ['00001'] }], createAudioDecoder: fakeAudioFactory() };
+    const english = { ...opts, playerSettings: { audioLanguage: 'eng' } };
+    const stereo = await harness(undefined, english);
+    await stereo.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(stereo);
+    expect(selected(stereo)).toBe(1);
+    // nothing plays a ring attached here out: the choice is made as the playlist starts
+    const startOnSurroundOutput = async (o: Parameters<typeof harness>[1]): Promise<number | null | undefined> => {
+      const h = await harness(undefined, o);
+      await h.player.handle({ type: 'attachAudio', ring: createRing(48_000, 2, 6) });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      return selected(h);
+    };
+    expect(await startOnSurroundOutput(english)).toBe(2);
+    expect(await startOnSurroundOutput(opts)).toBe(1); // no preferred language: the disc's first stream, surround or not
+    expect(await startOnSurroundOutput({ ...english, streamSelection: 'libbluray' })).toBe(1); // libbluray: the first in the language
+  });
+
   it('routes a user audio change through PSR1', async () => {
     const h = await nav([{ cmds: [asm.playPl(imm(0))] }, idle, idle], { audioStreams: twoLanguages });
     await untilPlaying(h);
@@ -2144,6 +2166,23 @@ describe('Player PG subtitles', () => {
     ] },
     { pid: 0x1201, lang: 'jpn', units: [...at(1.1, subtitleSegments({ x: 500 })), ...at(3.9, clearSegments(1))] },
   ];
+  it("shows a playlist's subtitles by the Auto setting: in the preferred language, unless the sound is in it", async () => {
+    const start = async (opts: Parameters<typeof harness>[1]): Promise<{ selected: unknown; psr2: number }> => {
+      const h = await harness(CodingType.LPCM, { pgStreams, ...opts });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      const selected = h.events.flatMap((e) => (e.type === 'subtitles' ? [e.selected] : [])).at(-1);
+      return { selected, psr2: (h.player as unknown as { pgRegs: RegisterFile }).pgRegs.psrRead(2) };
+    };
+    expect((await start({ playerSettings: { pgLanguage: 'jpn' } })).selected).toEqual({ pg: 2 });
+    // left to the disc: the stream is the one in the language, but nothing turns it on
+    expect(await start({ playerSettings: { pgLanguage: 'jpn', subtitleDisplay: 'disc' } })).toEqual({ selected: 'off', psr2: 0x0fff0002 });
+    // Japanese sound: no Japanese subtitles over it
+    const sound = { audioStreams: [lpcmStream(0x1100, 4, { lang: 'jpn' })] };
+    expect((await start({ ...sound, playerSettings: { pgLanguage: 'jpn' } })).selected).toBe('off');
+    expect((await start({})).selected).toBe('off'); // no preference
+  });
+
   async function raw(): Promise<Harness> {
     const h = await harness(CodingType.LPCM, { pgStreams });
     await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });

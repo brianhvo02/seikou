@@ -436,12 +436,15 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   a chapter or branch point blinks or disappears there.
 - **Differences from a real player the audit found in PG and TextST decoding (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player). Two
   more are under Video: a PG switch re-reads the playlist (D1), and Ultra HD palettes (D6, with the overlay gain).
-  - **Stream selection is libbluray's shortcut** (audit [D4](real-player-audit.md#d-subtitles-pg-and-textst)). At a play item the audio and subtitle streams are matched
-    by language alone, and the subtitle display flag is rewritten: off when no stream has the preferred language or
-    when its language is the audio's. A player's procedures also ask whether it can decode the stream and, for audio,
-    whether stream and output are surround, keep a choice that is still valid, and never touch the display flag. Hiding
-    subtitles in the audio's language is a real setting on some players (a Panasonic's "Auto"), applied as the
-    viewer's preference, not per play item.
+  - **Stream selection: a disc program's own request is not checked** (audit [D4](real-player-audit.md#d-subtitles-pg-and-textst), built 2026-12-03, spec
+    `2026-12-03-stream-selection-design.md`). The audio and subtitle streams a playlist starts with are now chosen
+    by a player's procedures (what can be played, the language, surround on a surround output), and the viewer's pick
+    of a stream that can't be played is ignored. What is left: a `SetStream` command or a BD-J selection still writes
+    the register unchecked, as in libbluray, and is corrected at the next play item; a player may refuse it at once,
+    which needs checking on one, since discs set a feature's stream while a menu's playlist plays. With no audio
+    language chosen the first playable stream plays whatever the output (a player would prefer a surround one):
+    deliberate, so that a disc never starts on a surround dub over a stereo original. A NAS server older than the
+    **Show subtitles** preference keeps "As the disc sets" on the device only.
   - **Sub-path streams ignore the SubPlayItem's timing and its other clips** (audit [D5](real-player-audit.md#d-subtitles-pg-and-textst)). A sub-path clip is looked up
     by index, the sync fields are parsed and unused (the TextST spec records them as ignored "as libbluray ignores
     it"), and multi-clip entries are dropped. A player places the SubPlayItem on the play item's time axis and picks

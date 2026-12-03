@@ -41,6 +41,7 @@ describe('DiscPreferencesDialog', () => {
     render(<DiscPreferencesDialog source={source()} kind="encode" locale="en-US" onClose={() => undefined} />);
     expect(screen.queryByTestId('pref-menu')).toBeNull();
     expect(screen.queryByTestId('pref-region')).toBeNull();
+    expect(screen.queryByTestId('pref-subtitle-display')).toBeNull();
     expect(screen.getByText('Applies from the next episode you open.')).toBeTruthy();
   });
 
@@ -51,6 +52,16 @@ describe('DiscPreferencesDialog', () => {
     expect(s.set).toHaveBeenCalledWith({ ...AUTO_DISC_PREFERENCES, audioLanguage: 'jpn' });
     fireEvent.change(screen.getByTestId('pref-region'), { target: { value: 'C' } });
     expect(s.set).toHaveBeenLastCalledWith({ ...AUTO_DISC_PREFERENCES, region: 'C' });
+  });
+
+  it('saves Show subtitles as a field only when it is left to the disc', () => {
+    const s = source();
+    render(<DiscPreferencesDialog source={s} kind="disc" locale="en-US" onClose={() => undefined} />);
+    expect((screen.getByTestId('pref-subtitle-display') as HTMLSelectElement).value).toBe('auto');
+    fireEvent.change(screen.getByTestId('pref-subtitle-display'), { target: { value: 'disc' } });
+    expect(s.set).toHaveBeenLastCalledWith({ ...AUTO_DISC_PREFERENCES, subtitleDisplay: 'disc' });
+    fireEvent.change(screen.getByTestId('pref-subtitle-display'), { target: { value: 'auto' } });
+    expect(s.set).toHaveBeenLastCalledWith(AUTO_DISC_PREFERENCES);
   });
 
   it('says when the NAS is too old to keep them', () => {

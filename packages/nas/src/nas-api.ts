@@ -1215,6 +1215,12 @@ export interface DiscPreferences {
   readonly country: CountryPref;
   /** Blu-ray region (PSR20). */
   readonly region: RegionPref;
+  /**
+   * When a playlist's subtitles are shown if the disc did not choose: absent is Auto (in the preferred subtitle
+   * language, unless the sound is in it), `disc` leaves it to the disc and the viewer. Only ever stored as `disc`, so
+   * that a server from before the setting, which refuses a field it does not know, still takes every other save.
+   */
+  readonly subtitleDisplay?: 'disc';
 }
 
 /**
@@ -1243,18 +1249,21 @@ export function parseDiscPreferences(v: unknown): DiscPreferences | null {
     menuLanguage: isLanguagePref(o.menuLanguage) ? o.menuLanguage : 'auto',
     country: isCountryPref(o.country) ? o.country : 'auto',
     region: isRegionPref(o.region) ? o.region : 'auto',
+    ...(o.subtitleDisplay === 'disc' ? { subtitleDisplay: 'disc' as const } : {}),
   };
 }
 
 /**
- * Whether `v` is exactly a `DiscPreferences`: every field present and valid, and no other field.
+ * Whether `v` is exactly a `DiscPreferences`: every field present and valid (`subtitleDisplay` may be absent), and
+ * no other field.
  * @internal
  */
 export function isDiscPreferences(v: unknown): v is DiscPreferences {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
   return (
-    Object.keys(o).length === DISC_PREFERENCE_KEYS.length &&
+    Object.keys(o).length === DISC_PREFERENCE_KEYS.length + ('subtitleDisplay' in o ? 1 : 0) &&
+    (!('subtitleDisplay' in o) || o.subtitleDisplay === 'disc') &&
     isLanguagePref(o.audioLanguage) && isLanguagePref(o.subtitleLanguage) && isLanguagePref(o.menuLanguage) &&
     isCountryPref(o.country) && isRegionPref(o.region)
   );

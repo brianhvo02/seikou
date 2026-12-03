@@ -38,6 +38,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Season parts, spin-offs, series joins and re-filing, editions, volume labels | `2026-11-30-season-parts-design.md`, `2026-11-29-spin-off-titles-design.md`, `2026-11-30-series-joins-and-refiling-design.md`, `2026-11-30-editions-design.md`, `2026-12-02-volume-labels-design.md` |
 | DVD-Video (own VM, never libdvdread/libdvdnav) | `2026-12-01-dvd-video-design.md` |
 | Capability registers (what a disc is told the player can do) | `2026-12-03-honest-capabilities-design.md` |
+| Stream selection (the audio and subtitle streams a playlist starts with) | `2026-12-03-stream-selection-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
 | Night mode | `2026-12-03-night-mode-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
@@ -151,6 +152,7 @@ Testability: `Player` takes side effects through `PlayerDeps` (`emit`, `videoCod
 - `nav/timeline.ts`: play items onto one playlist time (33-bit PTS wrap, discontinuities); seeks go EP map → SPN → aligned byte offset.
 - Picture-in-picture (`pip/`): the playlist's windows (`pipWindows`, from the type 7 sub-path and `Mpls.pipMetadata`), `SecondaryVideo` (a second decoder that keeps the stream's units and decodes only while the window is on), the luma key; PSR14 switches it and `Compositor.drawSecondaryVideo` draws it. Secondary audio (DTS Express, Dolby Digital Plus) is decoded beside the primary and added to it in `AudioWriter` before the ring, also under PSR14; a change re-reads at the current time.
 - Capabilities: `disc/capabilities.ts` sets the registers a disc reads the player's abilities from (PSR15, PSR25 to PSR27, no 3D) to what the output, the display and the decoders really do, and again when they change; `disc/disc-profile.ts` keeps libbluray's answers for the comparisons.
+- Stream selection: `nav/stream-procedures.ts` sets PSR1 and PSR2 as a player does (playable, language, surround) at a playlist's start and each play item, through `StreamRules`; without rules (`PlayerDeps.streamSelection: 'libbluray'`, every libbluray comparison) the port's language match runs.
 - Angles: a multi-angle play item is read from the selected angle's clip (`angleClip`); PSR3 selects, and `PlaybackPipeline.setAngle` changes seamlessly at an angle change point or asks the player for a re-read.
 - `playback/pipeline.ts`: read-ahead, backpressure, cancelling abandoned reads on seek. `dvd-pipeline.ts` and the encode pipeline (`encode/`) implement the same `SessionPipeline`.
 - `decode/`: `WebCodecsVideoDecoder` (codec string from the SPS); audio goes PES → `AudioFramer` → `WasmFrameDecoder` (FFmpeg in `audio.wasm`, or LPCM) → `PcmChunk` → `AudioWriter`, which mixes to the ring's channels (`audio/channel-map.ts`). Lossless decoding falls back to the core on trouble (`LosslessDecoder`); the constrained profile decodes cores only. MPEG-1/2 and VC-1 go through `WasmVideoDecoder`; a playlist the player can't decode plays without a picture, with the `no-picture` notice.

@@ -13,6 +13,7 @@ import type { DiscModel } from './disc/open-disc';
 import type { RegisterFile } from './hdmv/registers';
 import type { UoMask, UoOp } from './hdmv/uo-mask';
 import type { PlayAt } from './nav/navigator';
+import type { StreamRules } from './nav/stream-procedures';
 
 // ---- playback as a BD-J title drives and hears it (player.ts Player.bdjPort) ----
 
@@ -345,6 +346,8 @@ export interface PlayerBdjHostDeps {
   readonly events: BdjPlaybackEvents;
   /** When given, the PSR events of `regs` (bindBdjPsrEvents) go here until dispose(). */
   readonly psrEvents?: BdjEventSink;
+  /** Sets the audio and subtitle stream registers by a player's procedures; absent, libbluray's language match. */
+  readonly streamRules?: StreamRules;
   /** Java selected a BD-J title: the player sends the worker `start` for it (held until the worker has booted). */
   startTitle(title: number): void;
   /** Java selected an HDMV title: BD-J stops and the HDMV navigator runs it on the same registers. Returns false when the disc has no HDMV objects or the title cannot start. */

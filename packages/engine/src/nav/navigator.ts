@@ -21,6 +21,7 @@ import { combineUoMasks, EMPTY_UO_MASK, parseUoMaskTable, type UoMask, type UoOp
 import { HdmvEventType, HdmvVm, positionFits, type HdmvEvent } from '../hdmv/vm';
 import type { ProgramPosition } from '../protocol';
 import { itemPackets, type ItemPackets } from './packets';
+import type { StreamRules } from './stream-procedures';
 import {
   clipTimeSearch, indexObjectOf, markTitlePkt, titlePkt, updateChapterPsrAtPkt, updateClipPsrs, updatePlaylistPsrs, updateTimePsr,
   type PlaybackPsrContext, type TitleType,
@@ -150,6 +151,11 @@ export interface NavigatorDeps {
    * angle 1. On in the player, off in every libbluray comparison.
    */
   readonly keepAngle?: boolean;
+  /**
+   * Sets the audio and subtitle stream registers by a player's procedures (`stream-procedures.ts`) where libbluray
+   * matches the language only. Given in the player, absent in every libbluray comparison.
+   */
+  readonly streamRules?: StreamRules;
   /**
    * Time menu button animations as libbluray does (`GraphicsControllerDeps.libbluray`). Off in the player, on in
    * every libbluray comparison.
@@ -1232,7 +1238,7 @@ export class Navigator implements DiscNavigator {
   // ---- UO masks ----
 
   private get psrs(): PlaybackPsrContext {
-    return { regs: this.deps.regs, disc: this.deps.disc, playlist: this.playlist, geometry: this.geometry, titleType: this.titleType };
+    return { regs: this.deps.regs, disc: this.deps.disc, playlist: this.playlist, geometry: this.geometry, titleType: this.titleType, ...(this.deps.streamRules ? { rules: this.deps.streamRules } : {}) };
   }
 
   /** _update_time_psr from the presentation position. */

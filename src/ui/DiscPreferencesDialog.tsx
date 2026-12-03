@@ -56,6 +56,10 @@ export function DiscPreferencesDialog({ source, kind, locale, onClose }: DiscPre
   }, [onClose]);
 
   const change = (key: keyof DiscPreferences, value: string): void => void source.set({ ...prefs, [key]: value } as DiscPreferences);
+  const changeDisplay = (value: string): void => {
+    const { subtitleDisplay: _, ...rest } = prefs;
+    void source.set(value === 'disc' ? { ...rest, subtitleDisplay: 'disc' } : rest);
+  };
   const language = (key: 'audioLanguage' | 'subtitleLanguage' | 'menuLanguage', label: string, autoLabel: string, testId: string, ref?: typeof firstRef): ReactElement => (
     <label className="pref-row">
       <span>{label}</span>
@@ -78,6 +82,13 @@ export function DiscPreferencesDialog({ source, kind, locale, onClose }: DiscPre
         {language('subtitleLanguage', 'Subtitle language', auto.subtitle, 'pref-subtitle')}
         {kind === 'disc' && (
           <>
+            <label className="pref-row">
+              <span>Show subtitles</span>
+              <select data-testid="pref-subtitle-display" value={prefs.subtitleDisplay ?? 'auto'} onChange={(e) => changeDisplay(e.target.value)}>
+                <option value="auto">Auto (when the sound is in another language)</option>
+                <option value="disc">As the disc sets</option>
+              </select>
+            </label>
             {language('menuLanguage', 'Menu language', auto.menu, 'pref-menu')}
             <label className="pref-row">
               <span>Country</span>

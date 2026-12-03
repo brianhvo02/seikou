@@ -13,6 +13,10 @@ describe('disc preferences', () => {
     expect(resolveDiscPreferences(p, 'fr-FR')).toEqual({ audioLanguage: 'jpn', pgLanguage: 'eng', menuLanguage: 'fre', country: 'jp', region: 1 });
   });
 
+  it('passes on a subtitle display left to the disc, and nothing for Auto', () => {
+    expect(resolveDiscPreferences({ ...AUTO_DISC_PREFERENCES, subtitleDisplay: 'disc' }, 'en-US')).toEqual({ menuLanguage: 'eng', country: 'us', region: 1, subtitleDisplay: 'disc' });
+  });
+
   it('a browser locale without a region gives no country and region B', () => {
     expect(resolveDiscPreferences(AUTO_DISC_PREFERENCES, 'de')).toEqual({ menuLanguage: 'ger', region: 2 });
     expect(resolveDiscPreferences(AUTO_DISC_PREFERENCES, undefined)).toEqual({ region: 2 });

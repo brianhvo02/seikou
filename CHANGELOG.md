@@ -8,12 +8,14 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Show subtitles**, a new disc preference: **Auto** shows a disc's subtitles when they are in your subtitle language and the sound is in another; **As the disc sets** leaves it to the disc. It is in **Disc preferences** with the languages.
 - **Night mode:** louder speech and quieter effects for watching at low volume, on every kind of audio track. Turn it on under **Video output → Night mode** (under **Settings** for an episode from the Encodes library); it applies while playing and is kept for the device.
 - **Picture-in-picture video:** a Blu-ray's secondary video (a picture commentary or storyboard in a small window) now plays. A **PiP** button appears while the disc has one for the scene (the `I` key does the same), and the disc's own menus can turn it on too. Its sound (the disc's secondary audio) is mixed into the film's with the **2nd audio** button or `O`. Both need Original quality.
 - **Camera angles:** a Blu-ray with a multi-angle part now plays the angle you choose. An **Angle** button appears while such a part is on screen (the `G` key does the same), and the disc's own menus can choose the angle too. Where the disc allows it the picture changes without a break; elsewhere there is a brief pause.
 
 ### Changed
 
+- **Starting audio and subtitles:** a disc now starts on tracks chosen as a Blu-ray player chooses them. With an audio language set in **Disc preferences**, a surround track in that language wins on a surround system; a track Seikou can't play is never the starting one; and a disc with several parts keeps your subtitles on or off from one part to the next.
 - **What discs are told about the player:** a disc can ask the player what it and the screen can do, and choose what to play from the answer. Seikou used to answer yes to everything. It now says what is true: no 3D, HDR10 only on a screen that shows HDR, never Dolby Vision or HDR10+, and stereo sound on a stereo output. A few Ultra HD or 3D discs may show a warning or a different version where they used to start; adding `?capabilities=all` to the address answers as before.
 - **Disc menus behind an episode:** an episode opened from the library, a play link or a resume now has the Blu-ray's own menus behind it (on discs with classic HDMV menus). Top Menu and the pop-up menu work and know the audio and subtitles in use, and the menu's own resume returns to the episode. The episode still ends with Up next; once you choose something in the disc's menu, the disc decides what follows.
 

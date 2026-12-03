@@ -257,6 +257,7 @@ export async function replayPlayerBdj(
     nowMs: () => clock.ms,
     requestFrame: () => undefined,
     capabilities: 'libbluray', // the goldens are libbluray's: its capability registers
+    streamSelection: 'libbluray', // and its choice of streams
     createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('no wasm in the replay'))),
     createCompositor: () => opts.compositor ?? { resize: () => undefined, drawVideo: () => undefined },
     // the replay has its own timeout; the first-playlist timer would measure the virtual clock's real-time steps
