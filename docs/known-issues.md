@@ -521,8 +521,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   Gaussian of variance 0.5 px² per pass, the box kernel's spread without its integer rounding (every other run takes
   libass's box passes, but on a canvas padded by 3σ + 3 px: libass pads a run's bitmap by at most 5 px for `\be`
   (`ass_be_padding`) beyond the rasterizer's tile-rounded box, and every pass drops what spreads past that edge, so a
-  large `\be` such as `\be20` keeps a little more of its faint outer halo here; matching it would mean reproducing
-  libass's per-glyph bitmap sizes); `@` fonts get no vertical glyph forms (HarfBuzz's `vert` and `vkna` features: CJK punctuation
+  large `\be` such as `\be20` keeps a little more of its faint outer halo here: measured on the `be-large` fixture
+  (`\be4` to `\be40`), a ring 1 px wide at 1 or 2 levels of 255 on some sides. libass sizes a glyph's bitmap from its
+  outline's points, off-curve control points included, so matching it needs the glyph outlines); `@` fonts get no vertical glyph forms (HarfBuzz's `vert` and `vkna` features: CJK punctuation
   in fonts that carry them), though their glyphs are turned and advanced as libass does. *Revisit if* a real file
   shows the difference.
 - **Verified against one real script so far** (HDMV_DISC_A episode 1, its 18 fonts, 2340 sampled times; local gate
