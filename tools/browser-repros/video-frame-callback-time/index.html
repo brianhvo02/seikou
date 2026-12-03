@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>requestVideoFrameCallback times are not on the page's clock; AudioContext.currentTime starts in one large step</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; padding: 0 1rem; }
+  button { font: inherit; margin: 0 .5rem .5rem 0; padding: .4rem .8rem; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #999; padding: .3rem .6rem; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  video { width: 160px; height: 90px; background: #000; }
+</style>
+<h1>Two clocks a page can't line up</h1>
+<p>Press Start. The page plays a small muted video and starts an AudioContext, then fills in the two tables.</p>
+<p><button id="start">Start</button></p>
+<p><a href="?">a file</a> · <a href="?mse=1">Media Source</a> · now: <b id="mode"></b></p>
+<video id="video" muted loop playsinline></video>
+
+<h2>1. <code>requestVideoFrameCallback</code>: <code>expectedDisplayTime</code> and <code>presentationTime</code></h2>
+<p><b>Expected.</b> Both are <code>DOMHighResTimeStamp</code>s on the same timeline as the callback's <code>now</code>
+and <code>performance.now()</code>: <code>expectedDisplayTime − now</code> is the few milliseconds until the frame
+shows.</p>
+<p><b>Actual (Safari 26.6.2, macOS 26.6.2).</b> Through Media Source both are millions of milliseconds before
+<code>now</code> (−10,587,134 ms in one run), a constant for the page's life: they are on some other clock. From a
+file both are 8 to 39 ms <i>before</i> <code>now</code>, so the "expected display time" is already past when the
+callback runs. In both, <code>presentationTime</code> equals <code>expectedDisplayTime</code>.</p>
+<table>
+  <tr><th>over <span id="frames">0</span> frames</th><th>least</th><th>most</th></tr>
+  <tr id="rowExpected"><td>expectedDisplayTime − now (ms)</td><td></td><td></td></tr>
+  <tr id="rowPresentation"><td>presentationTime − now (ms)</td><td></td><td></td></tr>
+  <tr id="rowNow"><td>now − performance.now() at the callback (ms)</td><td></td><td></td></tr>
+</table>
+
+<h2>2. <code>AudioContext.currentTime</code> at the start</h2>
+<p><b>Expected.</b> Once running, <code>currentTime</code> moves one render quantum at a time (128 frames, 2.67 ms at
+48 kHz), so a page that reads it knows the context's time to within a quantum from the first moment.</p>
+<p><b>Actual (Safari 26.6.2, macOS 26.6.2, built-in output).</b> After the first quantum <code>currentTime</code>
+moves in steps of 8 ms (three quanta); in Playwright's WebKit build the first step seen was about 17 ms.</p>
+<table>
+  <tr><th></th><th>value</th></tr>
+  <tr id="rowFirst"><td>first value above 0 (ms)</td><td></td></tr>
+  <tr id="rowWait"><td>time from resume() resolving to that value (ms)</td><td></td></tr>
+  <tr id="rowSteps"><td>the next steps (ms)</td><td></td></tr>
+  <tr id="rowQuantum"><td>one render quantum (ms)</td><td></td></tr>
+</table>
+<script>
+'use strict';
+const video = document.getElementById('video');
+const ranges = { rowExpected: [Infinity, -Infinity], rowPresentation: [Infinity, -Infinity], rowNow: [Infinity, -Infinity] };
+let frames = 0;
+function note(row, value) {
+  const r = ranges[row];
+  r[0] = Math.min(r[0], value);
+  r[1] = Math.max(r[1], value);
+  const cells = document.getElementById(row).cells;
+  cells[1].textContent = r[0].toFixed(1);
+  cells[2].textContent = r[1].toFixed(1);
+}
+function onFrame(now, meta) {
+  const at = performance.now();
+  frames++;
+  document.getElementById('frames').textContent = frames;
+  note('rowExpected', meta.expectedDisplayTime - now);
+  note('rowPresentation', meta.presentationTime - now);
+  note('rowNow', now - at);
+  video.requestVideoFrameCallback(onFrame);
+}
+
+const useMse = new URLSearchParams(location.search).has('mse');
+document.getElementById('mode').textContent = useMse ? 'Media Source' : 'a file';
+/** Gives the video its clip, as a file or through Media Source (ManagedMediaSource where that is all there is). */
+async function load() {
+  if (!useMse) { video.src = 'clip.mp4'; return; }
+  const Source = window.ManagedMediaSource || window.MediaSource;
+  const source = new Source();
+  video.disableRemotePlayback = true;
+  video.src = URL.createObjectURL(source);
+  await new Promise((r) => source.addEventListener('sourceopen', r, { once: true }));
+  const buffer = source.addSourceBuffer('video/mp4; codecs="avc1.42c00b"');
+  buffer.appendBuffer(await (await fetch('clip-fragmented.mp4')).arrayBuffer());
+  await new Promise((r) => buffer.addEventListener('updateend', r, { once: true }));
+  source.endOfStream();
+}
+
+async function audioStart() {
+  const ctx = new AudioContext({ latencyHint: 'interactive' });
+  // a silent source keeps the context rendering
+  const gain = new GainNode(ctx, { gain: 0 });
+  new ConstantSourceNode(ctx).connect(gain).connect(ctx.destination);
+  await ctx.resume();
+  const resumed = performance.now();
+  const values = [];
+  let last = ctx.currentTime;
+  if (last > 0) values.push([last, 0]);
+  await new Promise((done) => {
+    const timer = setInterval(() => {
+      const t = ctx.currentTime;
+      if (t !== last) { values.push([t, performance.now() - resumed]); last = t; }
+      if (values.length >= 8 || performance.now() - resumed > 3000) { clearInterval(timer); done(); }
+    }, 0);
+  });
+  document.getElementById('rowQuantum').cells[1].textContent = (128000 / ctx.sampleRate).toFixed(2);
+  if (!values.length) return;
+  document.getElementById('rowFirst').cells[1].textContent = (values[0][0] * 1000).toFixed(2);
+  document.getElementById('rowWait').cells[1].textContent = values[0][1].toFixed(1);
+  document.getElementById('rowSteps').cells[1].textContent =
+    values.slice(1).map((v, i) => ((v[0] - values[i][0]) * 1000).toFixed(2)).join(', ');
+}
+
+document.getElementById('start').onclick = async () => {
+  document.getElementById('start').disabled = true;
+  if (!('requestVideoFrameCallback' in video)) document.getElementById('frames').textContent = 'no requestVideoFrameCallback: 0';
+  else video.requestVideoFrameCallback(onFrame);
+  await load();
+  video.play();
+  audioStart();
+};
+</script>
+</html>

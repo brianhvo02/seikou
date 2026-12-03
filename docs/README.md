@@ -51,6 +51,7 @@ The `@seikou/*` packages, each with what it does, its modules, what a consumer p
 - [tools/disc-server](../tools/disc-server/README.md): a development server that speaks the NAS's disc API.
 - [tools/devices](../tools/devices/README.md): device automation over WebDriver.
 - [tools/devsite](../tools/devsite/README.md): builds the model the developer site is rendered from.
+- [tools/browser-repros](../tools/browser-repros/README.md): standalone pages that reproduce browser behaviours the player works around.
 
 ## The project
 

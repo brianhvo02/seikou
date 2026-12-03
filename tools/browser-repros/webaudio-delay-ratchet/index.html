@@ -1,0 +1,201 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LGPL-3.0-or-later -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Audio output delay grows after a stall and is never reported</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 2rem auto; max-width: 46rem; padding: 0 1rem; }
+  button { font: inherit; margin: 0 .5rem .5rem 0; padding: .4rem .8rem; }
+  table { border-collapse: collapse; margin: 1rem 0; }
+  th, td { border: 1px solid #999; padding: .3rem .6rem; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  #flash { width: 6rem; height: 6rem; border: 1px solid #999; }
+  #flash.on { background: #e33; }
+  #log { white-space: pre-wrap; font: 12px/1.4 ui-monospace, monospace; background: #f3f3f3; padding: .6rem; }
+</style>
+<h1>Web Audio output delay grows after a stall and is never reported</h1>
+<p>An AudioContext (A) plays a short tick twice a second on the <b>left</b> channel (1 kHz). Each tick is scheduled,
+from the context's own <code>getOutputTimestamp()</code>, to leave the speakers on a multiple of 500 ms of the wall
+clock, and the square below lights at that same instant. Every fourth tick is longer. A second context (B) does the
+same on the <b>right</b> channel (2.5 kHz).</p>
+<p><b>Steps.</b> 1. Press Start: each tick is heard as the square lights. 2. Press "Stall A's audio thread for 300 ms"
+(it blocks A's rendering thread once, as a busy or descheduled page process does). 3. Watch the square and listen.
+4. Press "… for 700 ms".</p>
+<p><b>Expected.</b> After the glitch the ticks are again heard as the square lights, or <code>outputLatency</code> and
+<code>getOutputTimestamp()</code> change to report the added delay, so a page can keep sound and picture together.</p>
+<p><b>Actual (Safari 26.6.2, macOS 26.6.2).</b> After the 300 ms stall every tick is heard about 300 ms after the
+square lights, for good; after the 700 ms stall, about 700 ms after. The delay is the longest stall so far: a shorter
+or equal stall adds nothing, and nothing takes it away. <code>outputLatency</code> (15.63 ms here) and
+<code>getOutputTimestamp()</code> report what they did before. <code>suspend()</code> and <code>resume()</code> do
+not clear it. Contexts made afterwards in the same page are late by the same amount (B is made new after every
+stall, and "Close A and B, make both new" leaves no old context), and so is the page after a reload. A new tab
+starts on time again. The README beside this page has the recorded numbers and how to record them.</p>
+<p>
+  <button id="start">Start</button>
+  <button id="stall" disabled>Stall A's audio thread for 300 ms</button>
+  <button id="stall700" disabled>… for 700 ms</button>
+  <button id="cycle" disabled>suspend() then resume() A</button>
+  <button id="fresh" disabled>Make B new</button>
+  <button id="both" disabled>Close A and B, make both new</button>
+</p>
+<div id="flash"></div>
+<table>
+  <tr><th></th><th>sampleRate</th><th>baseLatency (ms)</th><th>outputLatency (ms)</th><th>currentTime − output contextTime (ms)</th><th>made</th></tr>
+  <tr id="rowA"><td>A (left, 1 kHz)</td><td></td><td></td><td></td><td></td><td></td></tr>
+  <tr id="rowB"><td>B (right, 2.5 kHz)</td><td></td><td></td><td></td><td></td><td></td></tr>
+</table>
+<div id="log"></div>
+<script>
+'use strict';
+const TICK_EVERY_MS = 500;
+const LOOKAHEAD_MS = 400;
+const logEl = document.getElementById('log');
+const started = performance.now();
+function log(text) {
+  const line = `${((performance.now() - started) / 1000).toFixed(2)} s  ${text}`;
+  logEl.textContent += line + '\n';
+  console.log(line);
+}
+
+// The worklet outputs nothing. On request it blocks its render callback, which is what a busy or descheduled
+// page process does to the audio thread.
+const WORKLET = `
+registerProcessor('staller', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.stallMs = 0;
+    this.port.onmessage = (e) => { this.stallMs = e.data; };
+  }
+  process() {
+    if (this.stallMs > 0) {
+      const until = Date.now() + this.stallMs;
+      this.stallMs = 0;
+      while (Date.now() < until) { /* block the audio thread */ }
+      this.port.postMessage('stalled');
+    }
+    return true;
+  }
+});`;
+
+function tickBuffer(ctx, hz, seconds) {
+  const frames = Math.round(ctx.sampleRate * seconds);
+  const buffer = ctx.createBuffer(1, frames, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < frames; i++) data[i] = Math.sin((2 * Math.PI * hz * i) / ctx.sampleRate) * 0.5 * (1 - i / frames);
+  return buffer;
+}
+
+/** One context playing its tick on one channel, at wall-clock instants it is told. */
+async function makeVoice(name, hz, pan) {
+  const ctx = new AudioContext({ latencyHint: 'interactive' });
+  const panner = new StereoPannerNode(ctx, { pan });
+  panner.connect(ctx.destination);
+  const voice = { name, ctx, panner, buffer: tickBuffer(ctx, hz, 0.005), longBuffer: tickBuffer(ctx, hz, 0.02), made: performance.now(), staller: null, lastTick: 0 };
+  if (name === 'A') {
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
+    voice.staller = new AudioWorkletNode(ctx, 'staller', { numberOfInputs: 0, numberOfOutputs: 1 });
+    voice.staller.connect(ctx.destination);
+    voice.staller.port.onmessage = () => { log('A: the audio thread was blocked; B will be made new'); renewSoon(); };
+  }
+  await ctx.resume(); // stays pending without a recent click, as the autoplay policy asks
+  return voice;
+}
+
+/** The context time at which a sample must start to leave the output at wall-clock time `at` (performance.now). */
+function contextTimeFor(ctx, at) {
+  const ts = ctx.getOutputTimestamp();
+  if (ts.performanceTime > 0) return ts.contextTime + (at - ts.performanceTime) / 1000;
+  return ctx.currentTime + ctx.outputLatency + (at - performance.now()) / 1000; // no output timestamp yet
+}
+
+function schedule(voice) {
+  const now = performance.now();
+  // ticks sit on multiples of 500 ms of the wall clock, so recordings can be compared across a reload
+  const origin = performance.timeOrigin % TICK_EVERY_MS;
+  let next = Math.max(voice.lastTick + TICK_EVERY_MS, Math.ceil((now + 50 + origin) / TICK_EVERY_MS) * TICK_EVERY_MS - origin);
+  for (; next < now + LOOKAHEAD_MS; next += TICK_EVERY_MS) {
+    const when = contextTimeFor(voice.ctx, next);
+    if (when <= voice.ctx.currentTime) { voice.skipped = (voice.skipped || 0) + 1; continue; }
+    // every fourth tick (a multiple of 2 s of the wall clock) is longer, so a recording shows delays up to 2 s
+    const long = Math.round((performance.timeOrigin + next) / TICK_EVERY_MS) % 4 === 0;
+    const src = new AudioBufferSourceNode(voice.ctx, { buffer: long ? voice.longBuffer : voice.buffer });
+    src.connect(voice.panner);
+    src.start(when);
+    voice.lastTick = next;
+    if (voice.name === 'A') flashAt(next);
+  }
+}
+
+const flash = document.getElementById('flash');
+/** Lights the box at the instant the tick is meant to be heard. */
+function flashAt(at) {
+  setTimeout(() => {
+    flash.classList.add('on');
+    setTimeout(() => flash.classList.remove('on'), 80);
+  }, Math.max(0, at - performance.now()));
+}
+
+let a = null;
+let b = null;
+let renewing = false;
+async function renewB() {
+  if (renewing) return;
+  renewing = true;
+  const old = b;
+  b = null;
+  if (old) await old.ctx.close();
+  b = await makeVoice('B', 2500, 1);
+  log(`B: new AudioContext, ${b.ctx.state}`);
+  renewing = false;
+}
+function renewSoon() { setTimeout(renewB, 500); }
+
+function show(row, voice) {
+  const cells = document.getElementById(row).cells;
+  if (!voice) return;
+  const ts = voice.ctx.getOutputTimestamp();
+  cells[1].textContent = voice.ctx.sampleRate;
+  cells[2].textContent = (voice.ctx.baseLatency * 1000).toFixed(2);
+  cells[3].textContent = (voice.ctx.outputLatency * 1000).toFixed(2);
+  cells[4].textContent = ts.performanceTime > 0
+    ? ((voice.ctx.currentTime - ts.contextTime - (performance.now() - ts.performanceTime) / 1000) * 1000).toFixed(2) : '';
+  cells[5].textContent = `${((performance.now() - voice.made) / 1000).toFixed(0)} s ago`;
+}
+
+let lastLoop = 0;
+function loop() {
+  const now = performance.now();
+  // a gap in this timer means the whole process was paused (kill -STOP), which stalls A and B alike
+  if (lastLoop && now - lastLoop > 250) { log(`the page was paused for ${(now - lastLoop).toFixed(0)} ms; B will be made new`); renewSoon(); }
+  lastLoop = now;
+  if (a) schedule(a);
+  if (b && !renewing) schedule(b);
+  show('rowA', a);
+  show('rowB', b);
+}
+
+document.getElementById('start').onclick = async () => {
+  document.getElementById('start').disabled = true;
+  a = await makeVoice('A', 1000, -1);
+  await renewB();
+  for (const id of ['stall', 'stall700', 'cycle', 'fresh', 'both']) document.getElementById(id).disabled = false;
+  setInterval(loop, 50);
+  log(`started: A outputLatency ${(a.ctx.outputLatency * 1000).toFixed(2)} ms, baseLatency ${(a.ctx.baseLatency * 1000).toFixed(2)} ms`);
+};
+function stall(ms) { log(`A: blocking the audio thread for ${ms} ms`); a.staller.port.postMessage(ms); }
+document.getElementById('stall').onclick = () => stall(300);
+document.getElementById('stall700').onclick = () => stall(700);
+document.getElementById('cycle').onclick = async () => { await a.ctx.suspend(); await a.ctx.resume(); log('A: suspend() then resume()'); };
+document.getElementById('fresh').onclick = () => { renewB(); };
+document.getElementById('both').onclick = async () => {
+  const old = a;
+  a = null;
+  await old.ctx.close();
+  if (b) { await b.ctx.close(); b = null; }
+  a = await makeVoice('A', 1000, -1);
+  await renewB();
+  log('A and B: both closed, both new');
+};
+</script>
+</html>
