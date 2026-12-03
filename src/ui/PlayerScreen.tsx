@@ -672,6 +672,9 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         case 'fullscreen':
           toggleAnyFullscreen();
           break;
+        case 'cycleAngle':
+          controller.cycleAngle();
+          break;
         case 'cycleAudio':
           controller.cycleAudio();
           break;
@@ -723,6 +726,13 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
     const timer = window.setTimeout(() => controller.dismissNotice('audio-track'), 3000);
     return () => window.clearTimeout(timer);
   }, [controller, trackNotice]);
+
+  const angleNotice = snapshot.notices.find((n) => n.code === 'angle')?.message;
+  useEffect(() => {
+    if (!angleNotice) return;
+    const timer = window.setTimeout(() => controller.dismissNotice('angle'), 3000);
+    return () => window.clearTimeout(timer);
+  }, [controller, angleNotice]);
 
   const offsetNotice = snapshot.notices.find((n) => n.code === 'subtitle-offset')?.message;
   useEffect(() => {

@@ -98,6 +98,12 @@ export interface PlayItemSpec {
   /** Secondary video entries with their secondary audio and PiP PG references. */
   secondaryVideo?: Array<{ stream: StreamSpec; secondaryAudioRefs: number[]; pipPgRefs: number[] }>;
   angleClipIds?: string[];
+  /** `stc_id` of each clip of `angleClipIds`; default 0. */
+  angleStcIds?: number[];
+  /** `is_seamless_angle` of a multi-angle item. */
+  seamlessAngleChange?: boolean;
+  /** `is_different_audio` of a multi-angle item. */
+  differentAudios?: boolean;
   /** 0 none, 1 time, 2 infinite. */
   stillMode?: number;
   stillTime?: number;
@@ -174,8 +180,8 @@ function writePlayItem(w: ByteWriter, item: PlayItemSpec): void {
   w.u8(0); // random_access_flag + reserved
   w.u8(item.stillMode ?? 0).u16(item.stillTime ?? 0);
   if (angles.length > 0) {
-    w.u8(angles.length + 1).u8(0);
-    for (const clip of angles) w.ascii(clip).ascii('M2TS').u8(0);
+    w.u8(angles.length + 1).bits(6, 0).bits(1, item.differentAudios ? 1 : 0).bits(1, item.seamlessAngleChange ? 1 : 0);
+    angles.forEach((clip, a) => w.ascii(clip).ascii('M2TS').u8(item.angleStcIds?.[a] ?? 0));
   }
   const stnStart = w.position;
   w.u16(0).u16(0);
@@ -249,7 +255,7 @@ export interface ClpiSpec {
   /** 45 kHz. */
   presentationEnd: number;
   /** Entry pts are 45 kHz; encoding truncates the low 8 bits, as real discs do. */
-  epMaps: Array<{ pid: number; entries: Array<{ pts: number; spn: number }> }>;
+  epMaps: Array<{ pid: number; entries: Array<{ pts: number; spn: number; angleChange?: boolean }> }>;
   /** STC sequences (PTS discontinuities) in one ATC sequence. Default: one spanning the clip. */
   stcSequences?: Array<{ spnStcStart: number; presentationStart: number; presentationEnd: number }>;
   /** CLPI `application_type`; default 1 (main TS). Type 6 (text subtitle sub-TS) writes the font info block. */
@@ -260,10 +266,10 @@ export interface ClpiSpec {
 
 interface EpGroups {
   coarse: Array<{ ref: number; pts: number; spn: number }>;
-  fine: Array<{ pts: number; spn: number }>;
+  fine: Array<{ pts: number; spn: number; angleChange: boolean }>;
 }
 
-function groupEpEntries(entries: ReadonlyArray<{ pts: number; spn: number }>): EpGroups {
+function groupEpEntries(entries: ReadonlyArray<{ pts: number; spn: number; angleChange?: boolean }>): EpGroups {
   const groups: EpGroups = { coarse: [], fine: [] };
   let lastKey = '';
   entries.forEach((e, i) => {
@@ -273,7 +279,7 @@ function groupEpEntries(entries: ReadonlyArray<{ pts: number; spn: number }>): E
       groups.coarse.push({ ref: i, pts: Math.floor(pts90 / 2 ** 19) % 0x4000, spn: e.spn });
       lastKey = key;
     }
-    groups.fine.push({ pts: Math.floor(pts90 / 2 ** 9) % 0x800, spn: e.spn % 0x20000 });
+    groups.fine.push({ pts: Math.floor(pts90 / 2 ** 9) % 0x800, spn: e.spn % 0x20000, angleChange: e.angleChange === true });
   });
   return groups;
 }
@@ -328,7 +334,7 @@ export function buildClpi(spec: ClpiSpec): Uint8Array<ArrayBuffer> {
     w.u32(0);
     for (const c of g.coarse) w.bits(18, c.ref).bits(14, c.pts).u32(c.spn);
     w.patchU32(fineStartAt, w.position - streamStart);
-    for (const f of g.fine) w.bits(1, 0).bits(3, 0).bits(11, f.pts).bits(17, f.spn);
+    for (const f of g.fine) w.bits(1, f.angleChange ? 1 : 0).bits(3, 0).bits(11, f.pts).bits(17, f.spn);
   });
   w.patchU32(cpiStart, w.position - cpiStart - 4);
 

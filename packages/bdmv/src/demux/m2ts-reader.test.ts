@@ -55,6 +55,21 @@ describe('M2tsReader', () => {
     expect(out.map((p) => p.pts)).toEqual(units.filter((u) => u.pid === VIDEO).map((u) => u.pts));
   });
 
+  it('endAt moves the end while nothing past it was handed out, prefetch or not', async () => {
+    const { source, unitSpns } = clip(true);
+    const opts = { source, path: PATH, startSpn: 0, pids: new Set([VIDEO, AUDIO]), chunkPackets: 64 };
+    const cut = unitSpns[30]!;
+    const expected = await readAll({ ...opts, endSpn: cut });
+    const reader = new M2tsReader(opts);
+    const out: PesPacket[] = [...((await reader.next()) ?? [])]; // the second chunk is prefetched to its full length
+    expect(reader.endAt(reader.deliveredSpn - 1)).toBe(false);
+    expect(reader.endAt(cut)).toBe(true);
+    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) out.push(...batch);
+    expect(out.map((p) => [p.pid, p.pts])).toEqual(expected.map((p) => [p.pid, p.pts]));
+    expect(reader.deliveredSpn).toBe(cut);
+    expect(reader.endAt(cut)).toBe(false); // done
+  });
+
   it('starts at the aligned unit containing startSpn and skips partial PES', async () => {
     const { source, units, unitSpns } = clip(false);
     const startSpn = unitSpns[20];
@@ -63,6 +78,14 @@ describe('M2tsReader', () => {
     const expected = units.filter((_, i) => unitSpns[i] >= aligned).map((u) => u.pts);
     expect(out.map((p) => p.pts)).toEqual(expected);
     expect(out.some((p) => p.pts === units[20].pts)).toBe(true);
+  });
+
+  it('with an exact start drops the packets before startSpn in its aligned unit', async () => {
+    const { source, units, unitSpns } = clip(true);
+    const startSpn = unitSpns[21]!;
+    expect(startSpn % 32).not.toBe(0);
+    const out = await readAll({ source, path: PATH, startSpn, exactStart: true, pids: new Set([VIDEO, AUDIO]), chunkPackets: 64 });
+    expect(out.map((p) => [p.pid, p.pts])).toEqual(units.slice(21).map((u) => [u.pid, u.pts]));
   });
 
   it('with a lead-in passes only its PIDs before startSpn, and the others exactly as a read from startSpn', async () => {

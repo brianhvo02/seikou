@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Added
+
+- **Camera angles:** a Blu-ray with a multi-angle part now plays the angle you choose. An **Angle** button appears while such a part is on screen (the `G` key does the same), and the disc's own menus can choose the angle too. Where the disc allows it the picture changes without a break; elsewhere there is a brief pause.
+
 ### Changed
 
 - **Disc menus behind an episode:** an episode opened from the library, a play link or a resume now has the Blu-ray's own menus behind it (on discs with classic HDMV menus). Top Menu and the pop-up menu work and know the audio and subtitles in use, and the menu's own resume returns to the episode. The episode still ends with Up next; once you choose something in the disc's menu, the disc decides what follows.

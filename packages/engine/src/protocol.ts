@@ -645,6 +645,8 @@ export type EngineCommand =
   | { readonly type: 'pause' }
   /** Moves to a time in the playing playlist, in microseconds, and keeps playing or staying paused. Under an HDMV program it is refused where the disc masks time search; otherwise never. */
   | { readonly type: 'seek'; readonly timeUs: number }
+  /** Plays angle `angle` (1-based) of the multi-angle play item on screen; ignored for an angle it lacks, with no such item on screen, or where the disc masks the change. */
+  | { readonly type: 'selectAngle'; readonly angle: number }
   /** An AudioTrack's index: a disc's STN stream, or an encoded episode's audio track; playback goes on at the same time. */
   | { readonly type: 'selectAudio'; readonly index: number }
   /**
@@ -744,6 +746,11 @@ export type EngineEvent =
   | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[] }
   /** The playing playlist's audio tracks, and the `AudioTrack.index` playing now (null when none plays); sent when a playlist starts and when the choice changes. */
   | { readonly type: 'tracks'; readonly audio: readonly AudioTrack[]; readonly selectedAudio: number | null }
+  /**
+   * The angles of the play item on screen (`count`, 1 for an item with one) and the angle selected, 1-based; sent when a
+   * playlist starts, when the play item on screen has another count, and when the selection changes.
+   */
+  | { readonly type: 'angles'; readonly count: number; readonly selected: number }
   /** Files of a load are not UTF-8 and no encoding was given: ask the user, then send addTextSubtitles again with one. */
   | { readonly type: 'subtitleEncodingNeeded'; readonly names: readonly string[] }
   /**

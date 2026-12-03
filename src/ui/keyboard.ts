@@ -8,6 +8,7 @@ export type KeyAction =
   | { readonly type: 'volumeBy'; readonly delta: number }
   | { readonly type: 'fullscreen' }
   | { readonly type: 'cycleAudio' }
+  | { readonly type: 'cycleAngle' }
   | { readonly type: 'subtitleOffset'; readonly deltaMs: number }
   | { readonly type: 'cycleSubtitles' }
   | { readonly type: 'cycleShaders' }
@@ -44,6 +45,9 @@ export function keyToAction(key: string, ctx: KeyContext = { menuActive: false }
     case 'a':
     case 'A':
       return { type: 'cycleAudio' };
+    case 'g':
+    case 'G':
+      return { type: 'cycleAngle' };
     case 's':
     case 'S':
       return { type: 'cycleSubtitles' };
@@ -85,6 +89,8 @@ export function keyActionUo(action: KeyAction, ctx: { readonly playing: boolean;
       return 'timeSearch';
     case 'cycleAudio':
       return 'primaryAudioChange';
+    case 'cycleAngle':
+      return 'angleChange';
     // cycleSubtitles: the controller names pgChange or pgEnableDisable once it knows the next choice; the text offset is no disc operation
     case 'menuKey':
       if (action.key === 'popup') return ctx.popupShown ? 'popupOff' : 'popupOn';

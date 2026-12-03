@@ -9,8 +9,13 @@ export interface M2tsReaderOptions {
   readonly source: ByteSource;
   /** The clip's path on the disc, such as `BDMV/STREAM/00001.m2ts`. */
   readonly path: string;
-  /** The source packet number to start at, rounded down to an aligned unit. */
+  /** The source packet number to start at, rounded down to an aligned unit unless `exactStart` is set. */
   readonly startSpn: number;
+  /**
+   * Start at `startSpn` itself: the packets before it in its aligned unit are read but dropped (those of a `lead` still
+   * pass). For a read that joins another clip's at this packet, such as a seamless angle change.
+   */
+  readonly exactStart?: boolean;
   /** The source packet number to stop before (exclusive); defaults to the end of the file. */
   readonly endSpn?: number;
   /** The PIDs whose PES packets are reassembled and returned; packets of other PIDs are dropped. */
@@ -44,6 +49,8 @@ export interface DemuxStats {
  */
 export const DEFAULT_CHUNK_PACKETS = PACKETS_PER_ALIGNED_UNIT * 341;
 
+const NO_PIDS: ReadonlySet<number> = new Set();
+
 /**
  * Reads a clip in aligned chunks, prefetching the next chunk while the current one is demuxed, and hands out the PES
  * packets of the selected PIDs. A PES that started before the first packet read is skipped, and one with a declared
@@ -54,10 +61,10 @@ export const DEFAULT_CHUNK_PACKETS = PACKETS_PER_ALIGNED_UNIT * 341;
 export class M2tsReader {
   private readonly assembler: PesAssembler;
   private readonly out: PesPacket[] = [];
-  private readonly endSpn: number;
+  private endSpn: number;
   private readonly chunkPackets: number;
   private cursor: number;
-  /** Aligned packet where every PID of `pids` passes; before it only the lead's PIDs do. */
+  /** Packet where every PID of `pids` passes (aligned, unless the start is exact); before it only the lead's PIDs do. */
   private readonly mainSpn: number;
   /** Aligned packet where the lead (or the main read) starts. */
   private readonly bodySpn: number;
@@ -74,9 +81,10 @@ export class M2tsReader {
     this.endSpn = Math.min(opts.endSpn ?? total, total);
     const requested = opts.chunkPackets ?? DEFAULT_CHUNK_PACKETS;
     this.chunkPackets = Math.max(1, Math.round(requested / PACKETS_PER_ALIGNED_UNIT)) * PACKETS_PER_ALIGNED_UNIT;
-    this.mainSpn = Math.floor(opts.startSpn / PACKETS_PER_ALIGNED_UNIT) * PACKETS_PER_ALIGNED_UNIT;
+    const alignedStart = Math.floor(opts.startSpn / PACKETS_PER_ALIGNED_UNIT) * PACKETS_PER_ALIGNED_UNIT;
+    this.mainSpn = opts.exactStart ? opts.startSpn : alignedStart;
     const lead = opts.lead;
-    this.bodySpn = lead && lead.fromSpn < this.mainSpn ? Math.floor(lead.fromSpn / PACKETS_PER_ALIGNED_UNIT) * PACKETS_PER_ALIGNED_UNIT : this.mainSpn;
+    this.bodySpn = lead && lead.fromSpn < alignedStart ? Math.floor(lead.fromSpn / PACKETS_PER_ALIGNED_UNIT) * PACKETS_PER_ALIGNED_UNIT : alignedStart;
     this.cursor = this.bodySpn;
     const head = opts.head;
     if (head) {
@@ -110,6 +118,18 @@ export class M2tsReader {
   }
 
   /**
+   * Moves the end of the range to `spn` (exclusive), when nothing at or after it was handed out yet: the reader then
+   * ends there as it would have at `endSpn`. False, with nothing changed, when `spn` is before `deliveredSpn` or past
+   * the range's end.
+   * @example ../../examples/m2ts-reader.ts#endAt
+   */
+  endAt(spn: number): boolean {
+    if (this.done || this.head || spn < this.cursor || spn > this.endSpn) return false;
+    this.endSpn = spn;
+    return true;
+  }
+
+  /**
    * PES packets completed by the next chunk (possibly empty), or null once the range is exhausted.
    * @example ../../examples/m2ts-reader.ts#next
    */
@@ -132,7 +152,8 @@ export class M2tsReader {
     }
     this.prefetch = this.cursor < this.endSpn ? this.readPackets(this.cursor, this.chunkAt(this.cursor)) : null;
 
-    const packets = Math.floor(data.length / SOURCE_PACKET_SIZE);
+    // a prefetch made before endAt moved the end may hold more than the chunk
+    const packets = Math.min(count, Math.floor(data.length / SOURCE_PACKET_SIZE));
     const leadPids = this.opts.lead?.pids;
     for (let k = 0; k < packets; k++) {
       const packet = parseSourcePacket(data, k * SOURCE_PACKET_SIZE);
@@ -140,7 +161,7 @@ export class M2tsReader {
         this.corruptPackets++;
         continue;
       }
-      const pids = head ? head.pids : chunkStart + k < this.mainSpn && leadPids ? leadPids : this.opts.pids;
+      const pids = head ? head.pids : chunkStart + k < this.mainSpn ? (leadPids ?? NO_PIDS) : this.opts.pids;
       if (pids.has(packet.pid)) this.assembler.push(packet);
     }
     // a PES the jump cut off would otherwise join the body's packets; its declared length isn't there, so it is dropped

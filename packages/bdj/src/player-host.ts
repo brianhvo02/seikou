@@ -331,7 +331,8 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
 
   /**
    * bd_select_angle(angle - 1) at RELAXED (no UO check): nav_set_angle, PSR3, then _open_m2ts reopens the clip (its UO
-   * mask and PSRs). The player itself does not switch angle streams.
+   * mask and PSRs). The engine's player follows the PSR3 write and plays the angle's clips; packet positions stay those
+   * of the first angle's clips.
    */
   private selectAngle(angle: number): number {
     if (!this.playlist) return 0;

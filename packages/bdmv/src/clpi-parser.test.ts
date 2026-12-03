@@ -6,7 +6,7 @@ import { CodingType } from './stream-types';
 
 const BASE = 450_048; // multiple of 256
 
-function clipWith(entries: Array<{ pts: number; spn: number }>): Uint8Array {
+function clipWith(entries: Array<{ pts: number; spn: number; angleChange?: boolean }>): Uint8Array {
   return buildClpi({
     numSourcePackets: 500_000,
     streams: [
@@ -62,6 +62,11 @@ describe('parseClpi', () => {
     const [hevc, avc] = clpi.programs[0].streams;
     expect(hevc).toMatchObject({ format: 8, dynamicRange: 1, hdrPlus: true });
     expect(avc).toMatchObject({ dynamicRange: 0, hdrPlus: false });
+  });
+
+  it('reads angle change points', () => {
+    const clpi = parseClpi(clipWith([{ pts: BASE, spn: 0, angleChange: true }, { pts: BASE + 45_000, spn: 320 }, { pts: BASE + 90_000, spn: 640, angleChange: true }]));
+    expect(clpi.epMaps[0]!.entries.map((e) => e.angleChange === true)).toEqual([true, false, true]);
   });
 
   it('reconstructs EP entries from coarse/fine tables, including SPN carries past 0x20000', () => {

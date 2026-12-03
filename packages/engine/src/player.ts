@@ -70,6 +70,7 @@ import { BdVk } from './graphics/graphics-controller';
 import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
+import { angleClip } from '@seikou/bdmv/mpls-parser';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
 import { dvdHasMenu, DvdNavigator, type DvdNavigatorEvent } from './nav/dvd-navigator';
 import { itemPackets, lookupSpn, markTitlePkt, nextPlaymark } from './nav/packets';
@@ -344,6 +345,8 @@ const REMOTE_START_SECONDS = 3;
  * ahead in video to reach the audio that is needed now.
  */
 const MAX_ENCODED_VIDEO_US = 2_000_000;
+/** The highest angle a playlist can be set to, 0-based (nav_set_angle). */
+const MAX_ANGLE = 8;
 const MAX_ENCODED_VIDEO_BYTES = 64 * 1024 * 1024;
 const AUDIO_PREBUFFER_US = 200_000;
 /**
@@ -436,6 +439,8 @@ interface RestartPoint {
   readonly timeUs: number;
   readonly autoplay: boolean;
   readonly audio: number | null;
+  /** The angle that plays, 0-based. */
+  readonly angle: number;
   readonly endReported: number | null;
   /** A BD-J still the playlist was held in: met again at the same item, it keeps its end (null: an infinite still). */
   readonly still: { readonly item: number; readonly untilMs: number | null } | null;
@@ -525,6 +530,10 @@ const INTERLACED_SIZE: Readonly<Record<number, readonly [number, number]>> = { 1
 
 interface Session {
   readonly playlistId: string;
+  /** The selected angle, 0-based (libbluray `NAV_TITLE.angle`): a play item with fewer angles plays its first. */
+  angle: number;
+  /** The angle count the page was last told (the play item on screen's), so it is told only of changes. */
+  angleCountSent: number;
   readonly owner: PlaylistCaller;
   readonly timeline: Timeline;
   readonly chapters: readonly Chapter[];
@@ -699,6 +708,8 @@ export class Player {
   /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
   private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
   private pgRegs: RegisterFile | null = null;
+  /** The angle (0-based) a saved place asked for its playlist, until that playlist opens. */
+  private resumeAngle: { readonly playlistId: string; readonly angle: number } | null = null;
   /** The disc ID BD-J's host will need (id.bdmv). */
   private bdjDiscId: string | null = null;
   /** The class library, loading from the first BD-J disc on. */
@@ -1090,6 +1101,9 @@ export class Player {
           this.session?.deinterlace?.video.returnToFieldRate();
           await this.startAt(cmd.timeUs, this.wantPlaying);
           break;
+        case 'selectAngle':
+          await this.selectAngle(cmd.angle);
+          break;
         case 'selectAudio':
           await this.selectAudio(cmd.index);
           break;
@@ -1165,6 +1179,7 @@ export class Player {
     }
     this.updatePlayback(s);
     this.syncNavigator(s);
+    this.syncAngles(s);
     const now = this.clock.nowUs();
     const showUs = this.presentUs();
     const frame = this.presenter.select(showUs, this.presentClock.running);
@@ -1860,6 +1875,8 @@ export class Player {
     );
     const session: Session = {
       playlistId: ENCODE_PLAYLIST_ID,
+      angle: 0,
+      angleCountSent: 0,
       owner: 'user',
       timeline,
       chapters: encodeChapters(file),
@@ -2036,6 +2053,9 @@ export class Player {
     const at: PlayAt = { item: item.index, clipTime45 };
     const { hdmv } = start;
     const dvd = start.dvd;
+    // the place's angle: a resume starts on new registers, so it is put back as the playlist opens
+    const savedAngle = ((start.playback?.psr3 ?? hdmv?.psrs[PSR.ANGLE_NUMBER] ?? 1) & 0xff) - 1;
+    this.resumeAngle = savedAngle > 0 ? { playlistId: start.playlistId, angle: savedAngle } : null;
     if (dvd && disc.format === 'dvd' && disc.dvd) {
       // the title resumes under its program, on the saved registers, so its post commands still lead on
       this.setState('idle');
@@ -2077,7 +2097,7 @@ export class Player {
       const audio = start.playback ? start.playback.psr1 >>> 0 : this.preferredAudio(mpls.playItems[item.index]!, regs);
       if (audio !== null && !atLevel) regs.psrWrite(PSR.PRIMARY_AUDIO_ID, audio);
       if (start.playback) {
-        regs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0); // the angle starts at 1, as for any playlist a program opens
+        regs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0); // the angle is put back as the playlist opens (resumeAngle)
       }
       const nav = this.createNavigator(disc, regs);
       this.navigator = nav;
@@ -2218,7 +2238,7 @@ export class Player {
     const mpls = playlistId === undefined ? undefined : disc.playlists.get(playlistId);
     if (!mpls) return null;
     let clips = disc.clips;
-    const missing = [...new Set(mpls.playItems.map((p) => p.clipId))].filter((id) => !clips.has(id));
+    const missing = [...new Set(mpls.playItems.flatMap((p) => [p.clipId, ...p.angleClipIds]))].filter((id) => !clips.has(id));
     try {
       if (missing.length > 0) clips = new Map([...clips, ...(await loadClips(remote, missing))]);
     } catch {
@@ -2410,6 +2430,7 @@ export class Player {
       timeUs: Math.min(Math.max(0, this.clock.nowUs()), Math.max(0, s.timeline.durationUs - 1)),
       autoplay: this.wantPlaying,
       audio: audio ?? (this.programRegs ? null : s.audioStream),
+      angle: s.angle,
       endReported: this.bdjStill ? null : this.navEndReported,
       still: this.bdjStill,
     };
@@ -2423,7 +2444,7 @@ export class Player {
     const mpls = disc.playlists.get(point.playlistId);
     if (!mpls || mpls.playItems.length === 0) throw new DiscError('missing-file', `Playlist ${point.playlistId} is not available.`, [playlistPath(point.playlistId)]);
     const { item, clipTime45 } = new Timeline(mpls.playItems, mpls.marks).locate(point.timeUs);
-    return this.playPlaylist(point.playlistId, { item: item.index, clipTime45 }, point.owner, point.audio, { autoplay: point.autoplay, endReported: point.endReported, still: point.still });
+    return this.playPlaylist(point.playlistId, { item: item.index, clipTime45 }, point.owner, point.audio, { autoplay: point.autoplay, endReported: point.endReported, still: point.still, angle: point.angle });
   }
 
   /** How a new BD-J worker reads the disc: on the port route, through a fetch port relayed to the engine's own. */
@@ -2859,6 +2880,7 @@ export class Player {
       disc: this.programDisc(disc),
       regs,
       port: this.navigationPort(),
+      keepAngle: true,
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,
       preloadSubPathIg: (clipId, signal) => this.preloadSubPathIg(clipId, signal).catch((err: unknown) => {
@@ -3300,9 +3322,26 @@ export class Player {
     }
   }
 
-  /** PSR1 (primary audio stream) selects the audio: the registers are the single source of the selection. */
+  /**
+   * PSR1 (primary audio stream) selects the audio and PSR3 the angle: the registers are the single source of both. A
+   * program's write to PSR3 (SET_STREAM, BD-J's selectAngle) changes the angle that plays, as on a player; libbluray
+   * only reports it to the application (BD_EVENT_ANGLE). While a multi-angle play item is on screen, a change to an
+   * angle it does not have is not taken: PSR3 keeps its value (a player's "Procedure when change is requested").
+   */
   private onPsrEvent(e: PsrEvent, regs: RegisterFile): void {
-    if (e.type !== 'change' || e.psr !== PSR.PRIMARY_AUDIO_ID || regs !== (this.programRegs ?? this.dvdNavRegs)) return;
+    if (e.type !== 'change' || regs !== (this.programRegs ?? this.dvdNavRegs)) return;
+    if (e.psr === PSR.ANGLE_NUMBER && regs === this.programRegs) {
+      const count = this.session ? this.angleCountOnScreen(this.session) : 1;
+      if (count > 1 && (e.newValue & 0xff) > count) {
+        const old = e.oldValue & 0xff;
+        regs.psrWrite(PSR.ANGLE_NUMBER, old >= 1 && old <= count ? old : 1);
+        return;
+      }
+      const angle = (regs.psrRead(PSR.ANGLE_NUMBER) & 0xff) - 1;
+      this.enqueue(() => this.applyAngle(angle));
+      return;
+    }
+    if (e.psr !== PSR.PRIMARY_AUDIO_ID) return;
     const index = regs.psrRead(PSR.PRIMARY_AUDIO_ID) & 0xfff;
     this.enqueue(() => this.applyAudio(index));
   }
@@ -3447,7 +3486,7 @@ export class Player {
     at: PlayAt = {},
     caller: PlaylistCaller = 'user',
     audio: number | null = null,
-    restart: Pick<RestartPoint, 'autoplay' | 'endReported' | 'still'> | null = null,
+    restart: Pick<RestartPoint, 'autoplay' | 'endReported' | 'still' | 'angle'> | null = null,
   ): Promise<boolean> {
     const viaNavigator = caller !== 'user';
     let source = this.source;
@@ -3474,7 +3513,8 @@ export class Player {
       if (caller === 'bdj') this.bdjListener?.playlistStarted(playlistId, startItem);
     }
     this.setState('loading');
-    const clipIds = [...new Set(mpls.playItems.map((p) => p.clipId))];
+    // every angle's clip information: an angle change reads another clip of the same item
+    const clipIds = [...new Set(mpls.playItems.flatMap((p) => [p.clipId, ...p.angleClipIds]))];
     let clips: Awaited<ReturnType<typeof loadClips>>;
     let version = this.levelVersion;
     // a DVD's titles have no clip information: its pipeline reads the IFO files' cells and NAV packs instead
@@ -3620,11 +3660,14 @@ export class Player {
       },
     };
     const audioStream = audioActive ? audioIndex : null;
+    const angle = dvd ? 0 : this.openingAngle(playlistId, restart?.angle ?? null);
     const pipeline: SessionPipeline = dvd
       ? new DvdPipeline({ dvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
-      : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber() }, sinks);
+      : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
     const session: Session = {
       playlistId,
+      angle,
+      angleCountSent: 0,
       owner: caller,
       timeline,
       chapters,
@@ -3660,7 +3703,7 @@ export class Player {
       audioRecoveryQueued: false,
       element: null,
       startedAtUs: 0,
-      startClips: [clips.get(mpls.playItems[startItem]!.clipId)].filter((c): c is Clpi => c !== undefined),
+      startClips: [clips.get(angleClip(mpls.playItems[startItem]!, angle).clipId)].filter((c): c is Clpi => c !== undefined),
       videoRate: choice.video.rate,
       elementHdr: false,
       shaderHeldQuery: null,
@@ -4085,6 +4128,85 @@ export class Player {
 
   private emitTracks(s: Session): void {
     this.deps.emit({ type: 'tracks', audio: s.tracks, selectedAudio: s.audioStream });
+  }
+
+  /** The registers a playlist plays on: the program's, or the player's own when no program runs. */
+  private get playbackRegs(): RegisterFile | null {
+    return this.programRegs ?? this.pgRegs;
+  }
+
+  /**
+   * The angle a playlist opens at, 0-based: a reopen's (another version of the disc, another video path), else the one a
+   * saved place asked for this playlist, else what PSR3 holds. A playlist start does not change PSR3, as on a player
+   * (libbluray's _open_playlist sets it to 1): it is checked against each multi-angle play item as that item starts
+   * (`syncAngles`).
+   */
+  private openingAngle(playlistId: string, reopened: number | null): number {
+    const asked = this.resumeAngle?.playlistId === playlistId ? this.resumeAngle.angle : null;
+    this.resumeAngle = null;
+    const regs = this.playbackRegs;
+    const angle = reopened ?? asked ?? ((regs?.psrRead(PSR.ANGLE_NUMBER) ?? 1) & 0xff) - 1;
+    const valid = angle >= 0 && angle <= MAX_ANGLE ? angle : 0;
+    if (regs && (regs.psrRead(PSR.ANGLE_NUMBER) & 0xff) !== valid + 1) regs.psrWrite(PSR.ANGLE_NUMBER, valid + 1);
+    return valid;
+  }
+
+  /** The angle count of the play item on screen and the selected angle, 1-based, for the page; sent when either changes. */
+  private emitAngles(s: Session, count: number): void {
+    s.angleCountSent = count;
+    // an item with fewer angles plays its first (_fill_clip), whatever is selected
+    this.deps.emit({ type: 'angles', count, selected: count > 1 && s.angle < count ? s.angle + 1 : 1 });
+  }
+
+  /** The angle count of the play item on screen: 1 outside a multi-angle item. */
+  private angleCountOnScreen(s: Session): number {
+    return s.playItems[s.timeline.locate(this.clock.nowUs()).item.index]?.angleCount ?? 1;
+  }
+
+  /**
+   * Tells the page when the play item on screen has another number of angles: its angle control is there only for a
+   * multi-angle item. As a multi-angle item starts, PSR3 is checked against it, as on a player ("Procedure when playback
+   * condition is changed"): an angle the item has is kept, any other becomes 1. Outside multi-angle items PSR3 keeps
+   * its value and is not used.
+   */
+  private syncAngles(s: Session): void {
+    if (s.encode || this.disc?.format === 'dvd') return;
+    const count = this.angleCountOnScreen(s);
+    if (count === s.angleCountSent) return;
+    if (count > 1 && s.angle >= count) {
+      this.playbackRegs?.psrWrite(PSR.ANGLE_NUMBER, 1);
+      this.enqueue(() => this.applyAngle(0));
+    }
+    this.emitAngles(s, count);
+  }
+
+  /**
+   * The viewer's angle change (1-based), as a player's Angle key: only while a multi-angle play item is on screen, for
+   * an angle it has, and refused where the disc masks it (bd_select_angle's UO check). The register change selects.
+   */
+  private async selectAngle(angle: number): Promise<void> {
+    const s = this.session;
+    if (!s || s.encode || !Number.isInteger(angle)) return;
+    const count = this.angleCountOnScreen(s);
+    if (count < 2 || angle < 1 || angle > count) return;
+    if (this.programRegs && this.refused('angleChange')) return;
+    this.playbackRegs?.psrWrite(PSR.ANGLE_NUMBER, angle);
+    await this.applyAngle(angle - 1); // a program's register event queued the same change behind this command: it finds nothing to do
+  }
+
+  /**
+   * Plays angle `angle` (0-based; nav_set_angle takes any up to 8, and an item without it plays its first). Inside a
+   * multi-angle item the change is seamless where the pipeline can make it so (at the next angle change point), else a
+   * re-read at the current time, as an audio switch is.
+   */
+  private async applyAngle(angle: number): Promise<void> {
+    const s = this.session;
+    if (!s || this.state === 'error' || !s.pipeline.setAngle) return;
+    if (angle < 0 || angle > MAX_ANGLE || angle === s.angle) return;
+    s.angle = angle;
+    if (s.angleCountSent > 0) this.emitAngles(s, s.angleCountSent); // before the first tick the page knows no count yet
+    const now = this.clock.nowUs();
+    if (s.pipeline.setAngle(angle, now) === 'restart' && this.state !== 'ended' && this.state !== 'loading') await this.startAt(now, this.wantPlaying, 'keep');
   }
 
   /** Switching is a re-seek to the current time with the new stream (a brief video refill). */

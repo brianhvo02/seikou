@@ -35,6 +35,8 @@ export interface SyntheticClipSpec {
   videoAus: Uint8Array[];
   /** Indices of key units (IDR or recovery-point I); they become EP-map entries. */
   keyIndices: number[];
+  /** Every EP-map entry is an angle change point (a clip of a seamless multi-angle item). */
+  angleChangePoints?: boolean;
   /** 90 kHz PTS of the first displayed frame (even). */
   startPts: number;
   /** Per-unit 90 kHz PTS in decode order, for streams with B-frames. Default: startPts + i * frame duration. */
@@ -92,6 +94,8 @@ export interface SyntheticPlaylistSpec {
   stills?: Record<number, { mode: number; time?: number }>;
   /** A play item's IN time in seconds after its clip's start, by play item index (default 0: the clip's start). */
   inSeconds?: Record<number, number>;
+  /** Play item index → the clips of its angles 2 and up; `seamless` sets `is_seamless_angle`. */
+  angles?: Record<number, { clipIds: string[]; seamless?: boolean }>;
 }
 
 /** An IG stream carried in a sub-path clip (an m2ts of its own with only the IG PID); every playlist references it from its first sub-path. */
@@ -147,7 +151,7 @@ export function dummyAudioStream(pid: number, codingType: number, seconds: numbe
 }
 
 /** A clip of fake AVC units (IDR every `keyEvery` frames), optionally with audio. */
-export function syntheticClip(clipId: string, seconds: number, opts: { audio?: number; keyEvery?: number; startPts?: number; corruptAudioPesIndex?: number; audioMuxLag90k?: number; frameBytes?: number; audioStreams?: SyntheticAudioStream[]; igUnits?: SyntheticClipSpec['igUnits']; igStreams?: SyntheticClipSpec['igStreams']; pgStreams?: SyntheticPgStream[] } = {},
+export function syntheticClip(clipId: string, seconds: number, opts: { audio?: number; keyEvery?: number; startPts?: number; corruptAudioPesIndex?: number; audioMuxLag90k?: number; frameBytes?: number; audioStreams?: SyntheticAudioStream[]; igUnits?: SyntheticClipSpec['igUnits']; igStreams?: SyntheticClipSpec['igStreams']; pgStreams?: SyntheticPgStream[]; angleChangePoints?: boolean } = {},
 ): SyntheticClipSpec {
   const keyEvery = opts.keyEvery ?? 24;
   const frames = seconds * 24;
@@ -158,7 +162,7 @@ export function syntheticClip(clipId: string, seconds: number, opts: { audio?: n
     if (idr) keyIndices.push(i);
     videoAus.push(avcAu({ idr, fill: opts.frameBytes ?? 300 }));
   }
-  return { clipId, videoAus, keyIndices, startPts: opts.startPts ?? CLIP_START_PTS, audio: opts.audio, corruptAudioPesIndex: opts.corruptAudioPesIndex, audioMuxLag90k: opts.audioMuxLag90k, audioStreams: opts.audioStreams, igUnits: opts.igUnits, igStreams: opts.igStreams, pgStreams: opts.pgStreams };
+  return { clipId, videoAus, keyIndices, startPts: opts.startPts ?? CLIP_START_PTS, audio: opts.audio, corruptAudioPesIndex: opts.corruptAudioPesIndex, audioMuxLag90k: opts.audioMuxLag90k, audioStreams: opts.audioStreams, igUnits: opts.igUnits, igStreams: opts.igStreams, pgStreams: opts.pgStreams, angleChangePoints: opts.angleChangePoints };
 }
 
 export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Array<ArrayBuffer>> {
@@ -199,7 +203,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const { bytes, unitSpns } = muxM2ts(units);
     const keySet = new Set(clip.keyIndices);
     const entries = units.flatMap((u, i) =>
-      u.videoIndex !== undefined && keySet.has(u.videoIndex) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i] }] : [],
+      u.videoIndex !== undefined && keySet.has(u.videoIndex) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i], angleChange: clip.angleChangePoints }] : [],
     );
     const audioSpecs = audioStreams.map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
     const videoCodingType = clip.videoCodingType ?? CodingType.AVC;
@@ -243,6 +247,8 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
         inTime: clip.inTime + Math.round((playlist.inSeconds?.[index] ?? 0) * 45_000),
         outTime: clip.outTime,
         connectionCondition: index === 0 ? 1 : 5,
+        angleClipIds: playlist.angles?.[index]?.clipIds,
+        seamlessAngleChange: playlist.angles?.[index]?.seamless,
         stillMode: playlist.stills?.[index]?.mode,
         stillTime: playlist.stills?.[index]?.time,
         video: [{ ...clip.video, codingType: playlist.videoCodingType ?? clip.video.codingType }],

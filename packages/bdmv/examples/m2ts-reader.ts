@@ -22,6 +22,13 @@ export default async function example(): Promise<void> {
   console.log(packets.length, 'video PES packets,', reader.stats.corruptPackets, 'corrupt source packets');
   // #endregion
 
+  // #region endAt
+  const short = new M2tsReader({ source, path: 'BDMV/STREAM/00001.m2ts', startSpn: 0, pids: new Set([0x1011]) });
+  await short.next();
+  const moved = short.endAt(short.deliveredSpn); // stop where the first chunk ended: the next call flushes and the one after answers null
+  console.log(moved ? 'ends early' : 'already past it');
+  // #endregion
+
   // #region cancel
   reader.cancel(); // stop early: next() now answers null
   // #endregion

@@ -91,6 +91,10 @@ export interface PlayerSnapshot {
   readonly audioTracks: readonly AudioTrack[];
   /** The `index` of the audio track playing; null when there is none. */
   readonly selectedAudio: number | null;
+  /** How many camera angles the play item on screen has; 1 outside a multi-angle part of a Blu-ray. */
+  readonly angleCount: number;
+  /** The angle playing, from 1 to `angleCount`. */
+  readonly angle: number;
   /** A disc menu is shown (arrows, Enter, digits and the pointer go to it). */
   readonly menuActive: boolean;
   /** The disc has a pop-up menu that the user can open. */
@@ -200,6 +204,8 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   muted: false,
   audioTracks: [],
   selectedAudio: null,
+  angleCount: 1,
+  angle: 1,
   menuActive: false,
   popupAvailable: false,
   pointerButton: null,
@@ -229,12 +235,14 @@ function withNotice(s: PlayerSnapshot, notice: Notice): PlayerSnapshot {
 export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
   switch (e.type) {
     case 'titles':
-      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, indexTitles: null, subtitles: null, encodingPrompt: null };
+      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, indexTitles: null, subtitles: null, encodingPrompt: null };
     case 'chapters':
       // Notices are not cleared here: the engine emits a playlist's own notices before this event.
       return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, timeUs: 0, error: null };
     case 'tracks':
       return { ...s, audioTracks: e.audio, selectedAudio: e.selectedAudio };
+    case 'angles':
+      return { ...s, angleCount: e.count, angle: e.selected };
     case 'state':
       return { ...s, engineState: e.state };
     case 'time':
@@ -286,7 +294,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'indexTitles':
       return { ...s, indexTitles: { titles: e.titles, hasTopMenu: e.hasTopMenu } };
     case 'playlistCleared':
-      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], timeUs: 0, audioTracks: [], selectedAudio: null };
+      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1 };
     case 'bufferProgress':
       return { ...s, buffer: { bytes: e.bytes, targetBytes: e.targetBytes, mbps: e.mbps, ...(e.stopped ? { stopped: e.stopped } : {}) } };
     case 'readAheadCache':
@@ -991,7 +999,7 @@ export class PlayerController {
     // disc) and device-level (audio-output) notices stay; the picked playlist stops a BD-J title, so its ignored-tap
     // notice goes. Opening a disc clears them all.
     const playlistScoped = (code: string): boolean =>
-      code.startsWith('unsupported-') || code === 'audio-disabled' || code === 'decoder-recovered' || code === 'audio-track' || code === 'bdj-tap-ignored';
+      code.startsWith('unsupported-') || code === 'audio-disabled' || code === 'decoder-recovered' || code === 'audio-track' || code === 'angle' || code === 'bdj-tap-ignored';
     this.update({ ...this.snapshot, notices: this.snapshot.notices.filter((n) => !playlistScoped(n.code)) });
     this.post({ type: 'playPlaylist', playlistId });
   }
@@ -1097,6 +1105,29 @@ export class PlayerController {
     // Shown at once so the next A press moves on; the engine's `tracks` event corrects it if the switch is refused.
     const selected = { ...this.snapshot, selectedAudio: index };
     this.update(withNotice(selected, { code: 'audio-track', message: `Audio: ${trackLabel(track)}` }));
+  }
+
+  /**
+   * Plays camera angle `angle` (from 1 to the snapshot's `angleCount`) of the multi-angle part on screen, as a
+   * player's Angle key does. Ignored outside such a part, for an angle it lacks, or for the one playing. The snapshot's
+   * `angle` changes at once and an `angle` notice names it; the engine's `angles` event corrects it if the disc refuses
+   * the change. The picture changes at the disc's next angle change point, or after a brief refill.
+   * @example ../../examples/player-controller.browser.ts#selectAngle
+   */
+  selectAngle(angle: number): void {
+    const { angleCount } = this.snapshot;
+    if (!Number.isInteger(angle) || angle < 1 || angle > angleCount || angle === this.snapshot.angle) return;
+    this.post({ type: 'selectAngle', angle });
+    this.update(withNotice({ ...this.snapshot, angle }, { code: 'angle', message: `Angle ${angle} of ${angleCount}` }));
+  }
+
+  /**
+   * The G key: the next angle of the multi-angle part on screen, wrapping around.
+   * @example ../../examples/player-controller.browser.ts#cycleAngle
+   */
+  cycleAngle(): void {
+    if (this.snapshot.angleCount < 2) return;
+    this.selectAngle((this.snapshot.angle % this.snapshot.angleCount) + 1);
   }
 
   /**

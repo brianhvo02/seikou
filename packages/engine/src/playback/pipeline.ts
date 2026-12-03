@@ -1,5 +1,6 @@
 /*
- * Derived from libbluray src/libbluray/bdnav/navigation.c (_fill_clip: the start packet);
+ * Derived from libbluray src/libbluray/bdnav/navigation.c (_fill_clip: the start packet and the angle's clip) and
+ * src/libbluray/bluray.c (bd_seamless_angle_change, _bd_read: the change at an angle change point);
  * the rest is original.
  * Copyright (C) 2009-2010  John Stebbins
  * Copyright (C) 2010-2017  Petri Hintukainen <phintuka@users.sourceforge.net>
@@ -13,8 +14,8 @@ import { findEpAfter, findEpBefore, stcSpnRange, type Clpi, type EpEntry } from 
 import { PACKETS_PER_ALIGNED_UNIT, SOURCE_PACKET_SIZE, TS_PACKET_SIZE } from '@seikou/bdmv/demux/constants';
 import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import { clipInfoPath, streamPath } from '../disc/open-disc';
-import { M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
-import type { PlayItem } from '@seikou/bdmv/mpls-parser';
+import { DEFAULT_CHUNK_PACKETS, M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
+import { angleClip, type PlayItem } from '@seikou/bdmv/mpls-parser';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import type { Timeline } from '../nav/timeline';
@@ -35,6 +36,13 @@ export const PG_SEEK_LEAD_US = 5_000_000;
  * deep into a film's clip.
  */
 export const MID_CLIP_HEAD_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The longest a seamless angle change may lie ahead of the picture on screen (playlist time). The change is made where
+ * reading is, as libbluray's is, and reading runs ahead of the clock by what the decoder or the video element holds
+ * (2 to 4 s on the canvas path, with the next point up to a GOP further); past this the change is a re-read at the current time instead, so the viewer never waits long for the new angle.
+ */
+export const SEAMLESS_ANGLE_MAX_WAIT_US = 5_000_000;
 
 /** One access unit or PES payload the pipeline hands to a sink. */
 export interface PipelineUnit {
@@ -105,6 +113,13 @@ export interface SessionPipeline {
   setAudioStream(stream: number | null): void;
   /** Takes effect on the next start(). */
   setIgStream(stream: number | null): void;
+  /**
+   * Selects the angle (0-based) while `playheadUs` is on screen. `ok`: nothing more to do (what was read from the
+   * playhead on already plays that angle, or the change is made at the next angle change point, or at the next
+   * multi-angle play item). `restart`: data of another angle lies between the playhead and where reading is, and the
+   * caller must start() again at the playhead to show the angle. Only a Blu-ray playlist's pipeline has angles.
+   */
+  setAngle?(angle: number, playheadUs: number): 'ok' | 'restart';
   /** The file being read and its rate in bytes per second, for the NAS start-up read-ahead; null between reads. */
   readonly reading: { readonly path: string; readonly recordingRate: number } | null;
   /** Playlist time the data delivered so far has surely reached, or null when unknown. */
@@ -135,12 +150,15 @@ export interface PipelineConfig {
   readonly igStream?: number | null;
   /** The head of a clip read before a mid-clip first item's keyframe; default MID_CLIP_HEAD_BYTES (tests make it small). */
   readonly midClipHeadBytes?: number;
+  /** The angle played at first, 0-based (libbluray `NAV_TITLE.angle`); default 0. `clips` must hold every angle's clip. */
+  readonly angle?: number;
 }
 
 /**
  * Reads a playlist's clips in order from a start time and feeds access units to the sinks. It runs on the engine worker:
  * read-ahead through the `ByteSource` and the M2TS demuxer, backpressure from `isFull`, and cancellation of reads that a
- * seek or stop abandons. `start` begins at a playlist time, found through the EP map.
+ * seek or stop abandons. `start` begins at a playlist time, found through the EP map. A multi-angle play item is read from
+ * the clip of the selected angle (`_fill_clip`); the other items play the same at every angle.
  */
 export class PlaybackPipeline implements SessionPipeline {
   private generation = 0;
@@ -151,7 +169,15 @@ export class PlaybackPipeline implements SessionPipeline {
   /** The stream file `current` reads and its clip's TS_recording_rate. */
   private currentClip: { readonly path: string; readonly recordingRate: number } | null = null;
   /** How `current` maps a source packet to playlist time (readUs). */
-  private currentPlace: { readonly item: number; readonly entries: readonly EpEntry[]; readonly startSpn: number; readonly startUs: number; readonly byRate: boolean; readonly recordingRate: number } | null = null;
+  private currentPlace: { readonly item: number; readonly clipId: string; readonly entries: readonly EpEntry[]; readonly startSpn: number; readonly endSpn: number; readonly startUs: number; readonly byRate: boolean; readonly recordingRate: number } | null = null;
+  /** The selected angle, 0-based. */
+  private angle: number;
+  /** Between start() and stop(): what was read may still be waiting to be shown. */
+  private running = false;
+  /** The clip each play item was last read from since start(), by item index. */
+  private readonly readClips = new Map<number, string>();
+  /** A seamless angle change under way: `reader` ends at an angle change point, and the item goes on at `time45` in the selected angle's clip. */
+  private pendingChange: { readonly reader: M2tsReader; readonly time45: number } | null = null;
   /** Playlist time the reads of this start() delivered up to, as of the last play item finished (doneUs). */
   private doneAtUs: number | null = null;
   private audioStream: number | null;
@@ -165,6 +191,46 @@ export class PlaybackPipeline implements SessionPipeline {
   ) {
     this.audioStream = config.audioStream;
     this.igStream = config.igStream ?? null;
+    this.angle = config.angle ?? 0;
+  }
+
+  /**
+   * Selects the angle (SessionPipeline.setAngle). A change inside the multi-angle item being read is seamless when the
+   * item says so (`is_seamless_angle`) and its clip marks an angle change point ahead, no further than
+   * SEAMLESS_ANGLE_MAX_WAIT_US from the playhead: reading ends there and goes on at the same time in the other angle's
+   * clip (bd_seamless_angle_change). With no point left before the item's end, the item ends in the angle it has, when
+   * that end is as near.
+   */
+  setAngle(angle: number, playheadUs: number): 'ok' | 'restart' {
+    if (angle === this.angle) return 'ok';
+    this.angle = angle;
+    if (!this.running) return 'ok';
+    const { timeline, playItems } = this.config;
+    const wanted = (index: number): string => angleClip(playItems[index]!, angle).clipId;
+    const place = this.currentPlace;
+    const reader = this.current;
+    // items read to their end that the playhead has not left: all must have been read at this angle
+    const last = place ? place.item - 1 : timeline.items.length - 1;
+    for (let k = timeline.locate(playheadUs).item.index; k <= last; k++) {
+      const read = this.readClips.get(k);
+      if (read !== undefined && read !== wanted(k)) return 'restart';
+    }
+    if (!place || !reader) return 'ok';
+    if (this.pendingChange?.reader === reader) return 'ok'; // the change point is set: the angle is read when it is reached
+    if (place.clipId === wanted(place.item)) return 'ok';
+    if (!playItems[place.item]!.isSeamlessAngleChange) return 'restart';
+    const item = timeline.items[place.item]!;
+    const points = place.entries.filter((e) => e.angleChange === true);
+    if (points.length === 0) return 'restart';
+    const from = reader.deliveredSpn;
+    const point = points.find((e) => e.spn >= from && e.spn < place.endSpn && e.pts > item.inTime && e.pts < item.outTime);
+    // no point left in what is still to read: the item ends in the angle it has, when that end is near
+    const atUs = point ? timeline.toPlaylistUs(place.item, point.pts * 2).us : timeline.itemStartUs(place.item) + ((item.outTime - item.inTime) * 1000) / 45;
+    if (atUs - playheadUs > SEAMLESS_ANGLE_MAX_WAIT_US) return 'restart';
+    if (!point) return 'ok';
+    if (!reader.endAt(point.spn)) return 'restart';
+    this.pendingChange = { reader, time45: point.pts };
+    return 'ok';
   }
 
   /** Takes effect on the next start(). */
@@ -249,6 +315,9 @@ export class PlaybackPipeline implements SessionPipeline {
   /** Starts reading at `fromUs` (playlist microseconds), abandoning any earlier read; failures reach `sinks.failed`. */
   start(fromUs: number): void {
     const gen = ++this.generation;
+    this.running = true;
+    this.readClips.clear();
+    this.pendingChange = null;
     this.run(gen, fromUs).catch((err: unknown) => {
       if (gen === this.generation) this.sinks.failed(err);
     });
@@ -257,6 +326,7 @@ export class PlaybackPipeline implements SessionPipeline {
   /** Stops reading and cancels the read in flight. */
   stop(): void {
     this.generation++;
+    this.running = false;
     this.current?.cancel(); // don't let a read nobody wants keep the disk (or network share) busy
   }
 
@@ -271,102 +341,130 @@ export class PlaybackPipeline implements SessionPipeline {
     for (let i = startPos.item.index; i < timeline.items.length; i++) {
       const item = timeline.items[i];
       if (item.outTime <= item.inTime) continue;
-      const clip = clips.get(item.clipId);
-      if (!clip) throw new DiscError('missing-file', `Missing clip info for ${item.clipId}`, [clipInfoPath(item.clipId)]);
-      this.sinks.itemStarted?.(i, i === startPos.item.index ? fromUs : timeline.itemStartUs(i));
-      if (gen !== this.generation) return;
-      const pgPid = this.sinks.pg ? this.pgPid : null;
-      const audioEntry = audioEntryFor(playItems[i], audioStream);
-      const pids = new Set<number>(readVideo ? [videoPid] : []);
-      if (audioEntry) pids.add(audioEntry.pid);
-      const igEntry = igEntryFor(playItems[i], igStream);
-      if (igEntry) pids.add(igEntry.pid);
-      if (pgPid !== null) pids.add(pgPid);
-      const ep = clip.epMaps.find((m) => m.pid === videoPid) ?? clip.epMaps[0];
-      const target = i === startPos.item.index ? startPos.clipTime45 : item.inTime;
-      // PTS can restart inside a clip; only this item's STC sequence is meaningful (libbluray clpi_lookup_spn).
-      const range = stcSpnRange(clip, item.stcId);
-      const rangeEnd = Number.isFinite(range.endSpn) ? range.endSpn : undefined;
-      // _fill_clip: the first play item and seamless ones (connection 5, 6) start at packet 0, so data muxed ahead of the
-      // first keyframe (an IG display set at the clip start) is read; a seek inside the item starts at its keyframe.
-      const cc = playItems[i]?.connectionCondition;
-      const fromClipStart = target <= item.inTime && (i === 0 || cc === 5 || cc === 6);
-      const startSpn = fromClipStart || !ep ? range.startSpn : (findEpBefore(ep, target, range)?.spn ?? range.startSpn);
-      const endSpn = ep ? (findEpAfter(ep, item.outTime, range)?.spn ?? rangeEnd) : rangeEnd;
-      // A seek inside the item: PG alone from a few seconds earlier (not before the item's IN time, so never a previous
-      // item's subtitle), so a subtitle shown since before the keyframe comes back; the reader passes the other PIDs from
-      // the keyframe on, as before. The 45 kHz clip time here is unwrapped (IN time plus offset), as for the keyframe.
-      let lead: { fromSpn: number; pids: ReadonlySet<number> } | undefined;
-      let readerStartSpn = startSpn;
-      if (pgPid !== null && ep && i === startPos.item.index && !fromClipStart && target > item.inTime) {
-        const leadTarget = Math.max(item.inTime, target - Math.round((PG_SEEK_LEAD_US * 45) / 1000));
-        const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? range.startSpn;
-        if (fromSpn < startSpn) lead = { fromSpn, pids: new Set([pgPid]) };
-      }
-      // The playlist's first item read from packet 0 with its IN time past the clip's first keyframe: video only from the
-      // keyframe at or before the IN time, where a decode can start, so the clip's earlier pictures are not decoded for
-      // nothing (a software decoder would spend minutes on them before the first picture). Audio and graphics still come
-      // from packet 0. A seamless item (connection 5, 6) is never cut: its first pictures may continue the previous clip.
-      // When that keyframe lies past the clip's head (MID_CLIP_HEAD_BYTES), only the head's graphics are read, then PG
-      // from a few seconds before the IN time as on a seek, then everything from the keyframe: the bytes between are skipped.
-      let head: { fromSpn: number; toSpn: number; pids: ReadonlySet<number> } | undefined;
-      if (fromClipStart && i === 0 && i === startPos.item.index && ep) {
-        const key = findEpBefore(ep, item.inTime, range);
-        const headEnd = startSpn + Math.ceil((this.config.midClipHeadBytes ?? MID_CLIP_HEAD_BYTES) / SOURCE_PACKET_SIZE);
-        if (key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(headEnd)) {
-          readerStartSpn = key.spn;
-          const graphics = new Set([...pids].filter((pid) => pid === pgPid || pid === igEntry?.pid));
-          if (graphics.size > 0) head = { fromSpn: startSpn, toSpn: headEnd, pids: graphics };
-          if (pgPid !== null) {
-            // a subtitle on screen at the IN time may have begun before it, inside the same clip (a read from packet 0 had it)
-            const leadTarget = item.inTime - Math.round((PG_SEEK_LEAD_US * 45) / 1000);
-            const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? key.spn;
-            if (fromSpn < key.spn) lead = { fromSpn, pids: new Set([pgPid]) };
-          }
-        } else if (readVideo && key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(startSpn)) {
-          readerStartSpn = key.spn;
-          lead = { fromSpn: startSpn, pids: new Set([...pids].filter((pid) => pid !== videoPid)) };
-        }
-      }
-      const reader = new M2tsReader({ source, path: streamPath(item.clipId), startSpn: readerStartSpn, endSpn, pids, lead, head });
-      this.current?.cancel();
-      this.retire(this.current); // a stopped earlier read keeps its counts
-      this.current = reader;
-      this.currentClip = { path: streamPath(item.clipId), recordingRate: clip.recordingRate };
-      const entries = ep?.entries.filter((e) => e.spn >= range.startSpn && e.spn < range.endSpn) ?? [];
-      const placeStartUs = i === startPos.item.index ? fromUs : timeline.itemStartUs(i);
-      const byRate = clip.recordingRate > 0 && placeStartUs <= timeline.itemStartUs(i) && inTimeAtStcStart(clip, item.stcId, item.inTime);
-      this.currentPlace = { item: i, entries, startSpn, startUs: placeStartUs, byRate, recordingRate: clip.recordingRate };
-
+      // The item is read once, or once more for each seamless angle change inside it: `joinAt` is the 45 kHz clip time
+      // at which the read goes on in the selected angle's clip (_change_angle, then _clip_seek_time).
+      let joinAt: number | null = null;
       for (;;) {
-        while (this.sinks.isFull()) {
-          await this.wait(5);
+        const { clipId, stcId } = angleClip(playItems[i]!, this.angle);
+        const clip = clips.get(clipId);
+        if (!clip) throw new DiscError('missing-file', `Missing clip info for ${clipId}`, [clipInfoPath(clipId)]);
+        if (joinAt === null) {
+          this.sinks.itemStarted?.(i, i === startPos.item.index ? fromUs : timeline.itemStartUs(i));
           if (gen !== this.generation) return;
         }
-        if (gen !== this.generation) return;
-        const batch = await reader.next();
-        if (gen !== this.generation) return;
-        if (batch === null) break;
-        for (const pes of batch) {
-          if (gen !== this.generation) return;
-          if (pes.pts === undefined) continue;
-          const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
-          if (readVideo && pes.pid === videoPid) this.sinks.video({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
-          else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
-          else if (pgPid !== null && pes.pid === pgPid) this.sinks.pg?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
-          else if (audioEntry && pes.pid === audioEntry.pid) {
-            this.sinks.audio({ data: pes.payload, ptsUs: us, inRange, codingType: audioEntry.codingType, streamIdExtension: pes.streamIdExtension });
+        const pgPid = this.sinks.pg ? this.pgPid : null;
+        const audioEntry = audioEntryFor(playItems[i], audioStream);
+        const pids = new Set<number>(readVideo ? [videoPid] : []);
+        if (audioEntry) pids.add(audioEntry.pid);
+        const igEntry = igEntryFor(playItems[i], igStream);
+        if (igEntry) pids.add(igEntry.pid);
+        if (pgPid !== null) pids.add(pgPid);
+        const ep = clip.epMaps.find((m) => m.pid === videoPid) ?? clip.epMaps[0];
+        const target = joinAt ?? (i === startPos.item.index ? startPos.clipTime45 : item.inTime);
+        // PTS can restart inside a clip; only this item's STC sequence is meaningful (libbluray clpi_lookup_spn).
+        const range = stcSpnRange(clip, stcId);
+        const rangeEnd = Number.isFinite(range.endSpn) ? range.endSpn : undefined;
+        // _fill_clip: the first play item and seamless ones (connection 5, 6) start at packet 0, so data muxed ahead of the
+        // first keyframe (an IG display set at the clip start) is read; a seek inside the item starts at its keyframe.
+        const cc = playItems[i]?.connectionCondition;
+        const fromClipStart = joinAt === null && target <= item.inTime && (i === 0 || cc === 5 || cc === 6);
+        const startSpn = fromClipStart || !ep ? range.startSpn : (findEpBefore(ep, target, range)?.spn ?? range.startSpn);
+        const endSpn = ep ? (findEpAfter(ep, item.outTime, range)?.spn ?? rangeEnd) : rangeEnd;
+        // A seek inside the item: PG alone from a few seconds earlier (not before the item's IN time, so never a previous
+        // item's subtitle), so a subtitle shown since before the keyframe comes back; the reader passes the other PIDs from
+        // the keyframe on, as before. The 45 kHz clip time here is unwrapped (IN time plus offset), as for the keyframe.
+        let lead: { fromSpn: number; pids: ReadonlySet<number> } | undefined;
+        let readerStartSpn = startSpn;
+        if (pgPid !== null && ep && joinAt === null && i === startPos.item.index && !fromClipStart && target > item.inTime) {
+          const leadTarget = Math.max(item.inTime, target - Math.round((PG_SEEK_LEAD_US * 45) / 1000));
+          const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? range.startSpn;
+          if (fromSpn < startSpn) lead = { fromSpn, pids: new Set([pgPid]) };
+        }
+        // The playlist's first item read from packet 0 with its IN time past the clip's first keyframe: video only from the
+        // keyframe at or before the IN time, where a decode can start, so the clip's earlier pictures are not decoded for
+        // nothing (a software decoder would spend minutes on them before the first picture). Audio and graphics still come
+        // from packet 0. A seamless item (connection 5, 6) is never cut: its first pictures may continue the previous clip.
+        // When that keyframe lies past the clip's head (MID_CLIP_HEAD_BYTES), only the head's graphics are read, then PG
+        // from a few seconds before the IN time as on a seek, then everything from the keyframe: the bytes between are skipped.
+        let head: { fromSpn: number; toSpn: number; pids: ReadonlySet<number> } | undefined;
+        if (fromClipStart && i === 0 && i === startPos.item.index && ep) {
+          const key = findEpBefore(ep, item.inTime, range);
+          const headEnd = startSpn + Math.ceil((this.config.midClipHeadBytes ?? MID_CLIP_HEAD_BYTES) / SOURCE_PACKET_SIZE);
+          if (key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(headEnd)) {
+            readerStartSpn = key.spn;
+            const graphics = new Set([...pids].filter((pid) => pid === pgPid || pid === igEntry?.pid));
+            if (graphics.size > 0) head = { fromSpn: startSpn, toSpn: headEnd, pids: graphics };
+            if (pgPid !== null) {
+              // a subtitle on screen at the IN time may have begun before it, inside the same clip (a read from packet 0 had it)
+              const leadTarget = item.inTime - Math.round((PG_SEEK_LEAD_US * 45) / 1000);
+              const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? key.spn;
+              if (fromSpn < key.spn) lead = { fromSpn, pids: new Set([pgPid]) };
+            }
+          } else if (readVideo && key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(startSpn)) {
+            readerStartSpn = key.spn;
+            lead = { fromSpn: startSpn, pids: new Set([...pids].filter((pid) => pid !== videoPid)) };
           }
         }
+        // A seamless multi-angle item is read about a second at a time, however low its bit rate: a whole read is
+        // handed out at once, and a change can only be made at a point no read has passed.
+        const chunkPackets = playItems[i]!.isSeamlessAngleChange && playItems[i]!.angleCount > 1 ? secondOfPackets(clip, item.outTime - item.inTime, range.startSpn, endSpn) : undefined;
+        const reader = new M2tsReader({ source, path: streamPath(clipId), startSpn: readerStartSpn, exactStart: joinAt !== null, endSpn, pids, lead, head, chunkPackets });
+        this.current?.cancel();
+        this.retire(this.current); // a stopped earlier read keeps its counts
+        this.current = reader;
+        this.currentClip = { path: streamPath(clipId), recordingRate: clip.recordingRate };
+        this.readClips.set(i, clipId);
+        const entries = ep?.entries.filter((e) => e.spn >= range.startSpn && e.spn < range.endSpn) ?? [];
+        const placeStartUs = joinAt !== null ? timeline.itemStartUs(i) + ((joinAt - item.inTime) * 1000) / 45 : i === startPos.item.index ? fromUs : timeline.itemStartUs(i);
+        const byRate = clip.recordingRate > 0 && placeStartUs <= timeline.itemStartUs(i) && inTimeAtStcStart(clip, stcId, item.inTime);
+        this.currentPlace = { item: i, clipId, entries, startSpn, endSpn: endSpn ?? clip.numSourcePackets, startUs: placeStartUs, byRate, recordingRate: clip.recordingRate };
+
+        for (;;) {
+          while (this.sinks.isFull()) {
+            await this.wait(5);
+            if (gen !== this.generation) return;
+          }
+          if (gen !== this.generation) return;
+          const batch = await reader.next();
+          if (gen !== this.generation) return;
+          if (batch === null) break;
+          for (const pes of batch) {
+            if (gen !== this.generation) return;
+            if (pes.pts === undefined) continue;
+            const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
+            if (readVideo && pes.pid === videoPid) this.sinks.video({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            else if (pgPid !== null && pes.pid === pgPid) this.sinks.pg?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            else if (audioEntry && pes.pid === audioEntry.pid) {
+              this.sinks.audio({ data: pes.payload, ptsUs: us, inRange, codingType: audioEntry.codingType, streamIdExtension: pes.streamIdExtension });
+            }
+          }
+        }
+        const change = this.pendingChange;
+        if (change?.reader === reader) {
+          // the angle change point was reached: the item goes on there in the clip of the angle now selected
+          this.pendingChange = null;
+          this.retire(reader);
+          joinAt = change.time45;
+          continue;
+        }
+        // read to its end (the file not cut short of the range): delivered up to the item's OUT time; else as far as known
+        const fileEnd = Math.floor(source.size(streamPath(clipId)) / SOURCE_PACKET_SIZE);
+        const complete = fileEnd >= (endSpn ?? clip.numSourcePackets);
+        this.doneAtUs = complete ? timeline.itemStartUs(i) + ((item.outTime - item.inTime) * 1000) / 45 : (this.readUs ?? this.doneAtUs);
+        this.retire(reader);
+        break;
       }
-      // read to its end (the file not cut short of the range): delivered up to the item's OUT time; else as far as known
-      const fileEnd = Math.floor(source.size(streamPath(item.clipId)) / SOURCE_PACKET_SIZE);
-      const complete = fileEnd >= (endSpn ?? clip.numSourcePackets);
-      this.doneAtUs = complete ? timeline.itemStartUs(i) + ((item.outTime - item.inTime) * 1000) / 45 : (this.readUs ?? this.doneAtUs);
-      this.retire(reader);
     }
     if (gen === this.generation) this.sinks.ended();
   }
+}
+
+/** About a second of a play item's packets (its packets over its length in 45 kHz ticks), at most a read's usual size. */
+function secondOfPackets(clip: Clpi, length45: number, startSpn: number, endSpn: number | undefined): number {
+  const packets = (endSpn ?? clip.numSourcePackets) - startSpn;
+  if (length45 <= 0 || packets <= 0) return DEFAULT_CHUNK_PACKETS;
+  return Math.min(DEFAULT_CHUNK_PACKETS, Math.max(PACKETS_PER_ALIGNED_UNIT, Math.ceil((packets * 45_000) / length45)));
 }
 
 /** The first packet of the aligned unit that holds `spn`: where M2tsReader starts a read placed at `spn`. */

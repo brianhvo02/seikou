@@ -95,6 +95,12 @@ export interface PlayItem {
   readonly angleCount: number;
   /** `clip[1..].clip_id`: the clips of angles 2 and up, in order; empty for single-angle items. */
   readonly angleClipIds: readonly string[];
+  /** `clip[1..].stc_id`: the STC sequence of each clip of `angleClipIds`, in the same order. */
+  readonly angleStcIds: readonly number[];
+  /** `is_different_audio`: the angles carry different audio; false for single-angle items. */
+  readonly isDifferentAudios: boolean;
+  /** `is_seamless_angle`: an angle change joins at an angle change point with no break; false for single-angle items. */
+  readonly isSeamlessAngleChange: boolean;
   /** `stn`: the streams selectable while this item plays. */
   readonly stn: StnTable;
 }
@@ -267,13 +273,19 @@ function readPlayItem(r: ByteReader): PlayItem {
   const stillMode = r.u8();
   const stillTimeField = r.u16();
   const angleClipIds: string[] = [];
+  const angleStcIds: number[] = [];
   let angleCount = 1;
+  let isDifferentAudios = false;
+  let isSeamlessAngleChange = false;
   if (isMultiAngle) {
     angleCount = Math.max(1, r.u8());
-    r.skip(1);
+    r.skipBits(6);
+    isDifferentAudios = r.flag();
+    isSeamlessAngleChange = r.flag();
     for (let a = 1; a < angleCount; a++) {
       angleClipIds.push(r.ascii(5));
-      r.skip(4 + 1); // codec id, stc id
+      r.skip(4); // codec id
+      angleStcIds.push(r.u8());
     }
   }
   const stn = readStn(r);
@@ -291,8 +303,22 @@ function readPlayItem(r: ByteReader): PlayItem {
     isMultiAngle,
     angleCount,
     angleClipIds,
+    angleStcIds,
+    isDifferentAudios,
+    isSeamlessAngleChange,
     stn,
   };
+}
+
+/**
+ * The clip a play item plays at an angle (0-based) and its STC sequence, after libbluray `_fill_clip`: the angle's own
+ * clip when the item has that angle, else the item's first clip, so a single-angle item plays the same at every angle.
+ * @internal
+ */
+export function angleClip(item: PlayItem, angle: number): { readonly clipId: string; readonly stcId: number } {
+  if (angle < 1 || angle >= item.angleCount) return { clipId: item.clipId, stcId: item.stcId };
+  const clipId = item.angleClipIds[angle - 1];
+  return clipId === undefined ? { clipId: item.clipId, stcId: item.stcId } : { clipId, stcId: item.angleStcIds[angle - 1] ?? 0 };
 }
 
 function readStn(r: ByteReader): StnTable {

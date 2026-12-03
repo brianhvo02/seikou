@@ -612,6 +612,29 @@ describe('audio tracks', () => {
     expect(c.getSnapshot().notices).toContainEqual({ code: 'audio-track', message: 'Audio: 3. English · Dolby Digital (AC-3) (multichannel)' });
   });
 
+  it('follows the angles of the play item on screen, selects one with a notice and cycles through them', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    expect(c.getSnapshot()).toMatchObject({ angleCount: 1, angle: 1 });
+    c.cycleAngle();
+    c.selectAngle(2);
+    worker.emit({ type: 'angles', count: 3, selected: 1 });
+    worker.posted.length = 0;
+    c.selectAngle(1);
+    c.selectAngle(4);
+    c.selectAngle(3);
+    expect(worker.posted).toEqual([{ type: 'selectAngle', angle: 3 }]);
+    expect(c.getSnapshot()).toMatchObject({ angleCount: 3, angle: 3 });
+    expect(c.getSnapshot().notices).toContainEqual({ code: 'angle', message: 'Angle 3 of 3' });
+    c.cycleAngle();
+    expect(worker.posted.at(-1)).toEqual({ type: 'selectAngle', angle: 1 });
+    // the engine's answer corrects a change the disc refused, and a cleared playlist has one angle again
+    worker.emit({ type: 'angles', count: 3, selected: 3 });
+    expect(c.getSnapshot().angle).toBe(3);
+    worker.emit({ type: 'playlistCleared' });
+    expect(c.getSnapshot()).toMatchObject({ angleCount: 1, angle: 1 });
+  });
+
   it('cycles through playable tracks and wraps around', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

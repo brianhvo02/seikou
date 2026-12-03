@@ -5,12 +5,14 @@ import { PlayerController, createController, createEngineWorker, type AudioOutpu
 
 const DISC1 = '/developers/_examples/fixtures/disc1/';
 const DISC3 = '/developers/_examples/fixtures/disc3/'; // four audio tracks
+const DISC_ANGLE = '/developers/_examples/fixtures/disc-angle/'; // a two-angle part
 const DISC_SUBS = '/developers/_examples/fixtures/disc-subs/'; // two PG streams
 const DISC_MENU = '/developers/_examples/fixtures/disc-menu/'; // an HDMV menu
 const FONT = '/developers/_examples/fixtures/disc-bdj-menu/BDMV/AUXDATA/00000.otf'; // Source Sans 3
 const EPISODE = '/developers/_examples/fixtures/encodes/990001/1.mkv'; // an encoded episode: AV1, Opus, ASS and PGS
 
 const DISC1_FILES = ['BDMV/index.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/CLIPINF/00002.clpi', 'BDMV/STREAM/00001.m2ts', 'BDMV/STREAM/00002.m2ts'];
+const DISC_ANGLE_FILES = ['BDMV/index.bdmv', 'BDMV/MovieObject.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', ...['00001', '00002', '00003', '00004'].flatMap((c) => [`BDMV/CLIPINF/${c}.clpi`, `BDMV/STREAM/${c}.m2ts`])];
 const DISC3_FILES = ['BDMV/index.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/STREAM/00001.m2ts'];
 const DISC_SUBS_FILES = ['BDMV/index.bdmv', 'BDMV/MovieObject.bdmv', 'BDMV/PLAYLIST/00000.mpls', 'BDMV/PLAYLIST/00001.mpls', 'BDMV/CLIPINF/00001.clpi', 'BDMV/STREAM/00001.m2ts'];
 const DISC_MENU_FILES = [...DISC1_FILES.slice(0, 5), 'BDMV/MovieObject.bdmv', 'BDMV/AUXDATA/sound.bdmv', 'BDMV/STREAM/00001.m2ts', 'BDMV/STREAM/00002.m2ts'];
@@ -242,6 +244,7 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   check(states.includes('playing') && states.includes('paused'), `states ${states.join()}`);
 
   await audioTracks(controller);
+  await angles(controller);
   await pgSubtitles(controller);
   await menus(controller);
   await remote(controller, sent);
@@ -339,6 +342,24 @@ async function audioTracks(controller: PlayerController): Promise<void> {
   controller.cycleAudio(); // the A key: the next playable track
   // #endregion
   await until(controller, (s) => s.selectedAudio === 3, 'track 3');
+}
+
+async function angles(controller: PlayerController): Promise<void> {
+  // disc-angle's First Play plays its feature, which has a two-angle part from 2 s to 8 s
+  controller.open(await discFiles(DISC_ANGLE, DISC_ANGLE_FILES));
+  await until(controller, (s) => s.engineState === 'playing', 'disc-angle playing');
+  controller.seek(2_500_000);
+  await until(controller, (s) => s.angleCount === 2, 'the multi-angle part');
+
+  // #region selectAngle
+  controller.selectAngle(2); // from 1 to snapshot.angleCount; a notice names the angle
+  // #endregion
+  await until(controller, (s) => s.angle === 2 && s.notices.some((n) => n.code === 'angle'), 'angle 2');
+
+  // #region cycleAngle
+  controller.cycleAngle(); // the G key: the next angle, wrapping around
+  // #endregion
+  await until(controller, (s) => s.angle === 1, 'angle 1');
 }
 
 async function pgSubtitles(controller: PlayerController): Promise<void> {

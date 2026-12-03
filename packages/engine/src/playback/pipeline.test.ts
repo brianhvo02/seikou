@@ -9,7 +9,7 @@ import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError, readWhole } from '@seikou/bdmv/byte-source';
 import { loadClips } from '../disc/open-disc';
 import { Timeline } from '../nav/timeline';
-import { PlaybackPipeline, type PipelineAudioUnit, type PipelineConfig, type PipelineUnit } from './pipeline';
+import { PlaybackPipeline, SEAMLESS_ANGLE_MAX_WAIT_US, type PipelineAudioUnit, type PipelineConfig, type PipelineUnit } from './pipeline';
 
 async function setup(corruptPacket?: number): Promise<PipelineConfig> {
   const files = buildSyntheticDisc({
@@ -768,5 +768,160 @@ describe('PlaybackPipeline', () => {
     expect(signals.every((s) => s.aborted)).toBe(true);
     await turns(5);
     expect(got.errors).toEqual([]);
+  });
+});
+
+describe('PlaybackPipeline angles', () => {
+  // item 0: one clip; item 1: two angles (frames of 300 and 500 bytes tell them apart); item 2: one clip
+  const A = 300;
+  const B = 500;
+  async function angleSetup(opts: { seamless?: boolean; seconds?: number } = {}): Promise<PipelineConfig> {
+    const seconds = opts.seconds ?? 4;
+    const files = buildSyntheticDisc({
+      clips: [
+        syntheticClip('00001', 2, { audio: CodingType.LPCM }),
+        syntheticClip('00002', seconds, { audio: CodingType.LPCM, frameBytes: A, angleChangePoints: true }),
+        syntheticClip('00003', seconds, { audio: CodingType.LPCM, frameBytes: B, angleChangePoints: true }),
+        syntheticClip('00004', 2, { audio: CodingType.LPCM }),
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001', '00002', '00004'], angles: { 1: { clipIds: ['00003'], seamless: opts.seamless ?? true } } }],
+    });
+    const source = syntheticSource(files);
+    const mpls = parseMpls(await readWhole(source, 'BDMV/PLAYLIST/00000.MPLS'));
+    return { source, timeline: new Timeline(mpls.playItems), clips: await loadClips(source, ['00001', '00002', '00003', '00004']), videoPid: VIDEO_PID, playItems: mpls.playItems, audioStream: 1 };
+  }
+  const ITEM1_US = 2_000_000;
+  /** The frame sizes of the multi-angle item's video, in order, as [size, count] runs. */
+  function runs(video: PipelineUnit[], seconds = 4): Array<[number, number]> {
+    const out: Array<[number, number]> = [];
+    for (const u of video.filter((v) => v.ptsUs >= ITEM1_US - 1 && v.ptsUs < ITEM1_US + seconds * 1e6 - 1)) {
+      const size = u.data.length >= B ? B : A;
+      const last = out[out.length - 1];
+      if (last && last[0] === size) last[1]++;
+      else out.push([size, 1]);
+    }
+    return out;
+  }
+  /** Runs from 0, calling `look` with the pipeline at each back-pressure check (before each chunk is read). */
+  function watch(config: PipelineConfig, look: (p: PlaybackPipeline) => void): { got: Collected; done: Promise<void> } {
+    const got: Collected = { video: [], audio: [], ended: 0, errors: [] };
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    const p: PlaybackPipeline = new PlaybackPipeline(config, {
+      video: (u) => got.video.push(u),
+      audio: (u) => got.audio.push(u),
+      isFull: () => {
+        look(p);
+        return false;
+      },
+      ended: () => {
+        got.ended++;
+        finish();
+      },
+      failed: (err) => {
+        got.errors.push(err);
+        finish();
+      },
+    });
+    p.start(0);
+    return { got, done };
+  }
+  const increasing = (units: PipelineUnit[]): boolean => units.every((u, i) => i === 0 || u.ptsUs > units[i - 1]!.ptsUs);
+
+  it('reads a multi-angle item from the clip of the configured angle, and the other items from their only clip', async () => {
+    const config = await angleSetup();
+    const first = run(config, 0);
+    await first.done;
+    expect(runs(first.got.video)).toEqual([[A, 96]]);
+    const second = run({ ...config, angle: 1 }, 0);
+    await second.done;
+    expect(second.got.errors).toEqual([]);
+    expect(runs(second.got.video)).toEqual([[B, 96]]);
+    expect(second.got.video).toHaveLength(first.got.video.length);
+    expect(increasing(second.got.video) && increasing(second.got.audio)).toBe(true);
+    // an angle no item has plays every item's first clip (_fill_clip)
+    const third = run({ ...config, angle: 5 }, 0);
+    await third.done;
+    expect(runs(third.got.video)).toEqual([[A, 96]]);
+  });
+
+  it('setAngle before start() is read from the start, and after the end asks for a restart only when the playhead has the item ahead', async () => {
+    const config = await angleSetup();
+    const got: PipelineUnit[] = [];
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((r) => (finish = r));
+    const p = new PlaybackPipeline(config, { video: (u) => got.push(u), audio: () => undefined, isFull: () => false, ended: () => finish(), failed: () => finish() });
+    expect(p.setAngle(1, 0)).toBe('ok');
+    p.start(0);
+    await done;
+    expect(runs(got)).toEqual([[B, 96]]);
+    expect(p.setAngle(0, 1_000_000)).toBe('restart'); // the item was read at the other angle and is still to be shown
+    expect(p.setAngle(1, 1_000_000)).toBe('ok');
+    expect(p.setAngle(0, 6_500_000)).toBe('ok'); // the playhead is past it
+  });
+
+  it('changes angle seamlessly at the next angle change point of the item being read', async () => {
+    const config = await angleSetup();
+    let asked: 'ok' | 'restart' | null = null;
+    const { got, done } = watch(config, (pipeline) => {
+      // the first look after item 1's reader exists and before its first chunk: the playhead is just inside the item
+      if (asked === null && pipeline.reading?.path.includes('00002')) asked = pipeline.setAngle(1, ITEM1_US + 100_000);
+    });
+    await done;
+    expect(asked).toBe('ok');
+    expect(got.errors).toEqual([]);
+    // the first second (to the first point after the item's start) in angle 1, the rest in angle 2: nothing lost or doubled
+    expect(runs(got.video)).toEqual([[A, 24], [B, 72]]);
+    expect(increasing(got.video) && increasing(got.audio)).toBe(true);
+    const whole = run(config, 0);
+    await whole.done;
+    expect(got.video).toHaveLength(whole.got.video.length);
+    expect(got.audio).toHaveLength(whole.got.audio.length);
+    expect(got.ended).toBe(1);
+  });
+
+  it('a second change before the point is reached joins the angle selected last, back in the same clip too', async () => {
+    const config = await angleSetup();
+    let asked = false;
+    const answers: string[] = [];
+    const { got, done } = watch(config, (pipeline) => {
+      if (!asked && pipeline.reading?.path.includes('00002')) {
+        asked = true;
+        answers.push(pipeline.setAngle(1, ITEM1_US), pipeline.setAngle(0, ITEM1_US));
+      }
+    });
+    await done;
+    expect(answers).toEqual(['ok', 'ok']);
+    expect(got.errors).toEqual([]);
+    expect(runs(got.video)).toEqual([[A, 96]]);
+    expect(increasing(got.video) && increasing(got.audio)).toBe(true);
+  });
+
+  it('asks for a restart where a seamless change cannot be made', async () => {
+    const ask = async (config: PipelineConfig, playheadUs: number, when: string): Promise<'ok' | 'restart' | null> => {
+      let asked: 'ok' | 'restart' | null = null;
+      let looks = 0;
+      const { done } = watch(config, (pipeline) => {
+        // 'late': the ninth look while item 1 is read, after the last of its eight one-second reads was handed out
+        const now = when === 'late' ? pipeline.reading?.path.includes('00002') === true && ++looks === 9 : pipeline.reading?.path.includes(when) === true;
+        if (asked === null && now) asked = pipeline.setAngle(1, playheadUs);
+      });
+      await done;
+      return asked;
+    };
+    // the item does not say its angle changes are seamless
+    expect(await ask(await angleSetup({ seamless: false }), ITEM1_US, '00002')).toBe('restart');
+    // the change point (1 s into the item; an EP entry's time is rounded down by up to 6 ms) lies too far ahead of the picture on screen
+    expect(await ask(await angleSetup(), ITEM1_US + 1_000_000 - SEAMLESS_ANGLE_MAX_WAIT_US - 10_000, '00002')).toBe('restart');
+    expect(await ask(await angleSetup(), ITEM1_US + 1_000_000 - SEAMLESS_ANGLE_MAX_WAIT_US + 10_000, '00002')).toBe('ok');
+    // the item was read to its end at the other angle and the playhead is still in it
+    expect(await ask(await angleSetup(), ITEM1_US + 500_000, '00004')).toBe('restart');
+    // the playhead has left it: nothing to do
+    expect(await ask(await angleSetup(), 6_100_000, '00004')).toBe('ok');
+    // no change point left in what is unread (the item's last read was handed out), and the item's end is far from the playhead
+    expect(await ask(await angleSetup({ seconds: 8 }), ITEM1_US + 1_000_000, 'late')).toBe('restart');
+    expect(await ask(await angleSetup({ seconds: 8 }), ITEM1_US + 4_000_000, 'late')).toBe('ok');
+    // reading has not reached the item: it is read at the new angle when it comes
+    expect(await ask(await angleSetup(), 0, '00001')).toBe('ok');
   });
 });

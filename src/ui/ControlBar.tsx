@@ -221,6 +221,19 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           onSelect={(i) => controller.selectAudio(i)}
           onOpenChange={onMenuOpenChange}
         />
+        {snapshot.angleCount > 1 && (
+          <button
+            type="button"
+            className="angle-button"
+            data-role="angle"
+            aria-label={`Angle ${snapshot.angle} of ${snapshot.angleCount}: next angle`}
+            disabled={masked('angleChange')}
+            title={tip('angleChange') ?? 'Next angle (G)'}
+            onClick={() => controller.cycleAngle()}
+          >
+            Angle {snapshot.angle}/{snapshot.angleCount}
+          </button>
+        )}
         {quality && <QualityMenu state={quality.state} onPick={quality.onPick} onOpenChange={onMenuOpenChange} />}
         <SubtitleMenu
           subtitles={snapshot.currentPlaylistId !== null ? snapshot.subtitles : null}

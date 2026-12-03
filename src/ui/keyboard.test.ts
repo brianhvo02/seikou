@@ -13,6 +13,11 @@ describe('keyToAction', () => {
     expect(keyToAction('x')).toBeNull();
   });
 
+  it('goes to the next angle with G', () => {
+    expect(keyToAction('g')).toEqual({ type: 'cycleAngle' });
+    expect(keyToAction('G')).toEqual({ type: 'cycleAngle' });
+  });
+
   it('cycles audio tracks with A', () => {
     expect(keyToAction('a')).toEqual({ type: 'cycleAudio' });
     expect(keyToAction('A')).toEqual({ type: 'cycleAudio' });
@@ -69,6 +74,7 @@ describe('keyActionUo', () => {
     expect(keyActionUo({ type: 'togglePlay' }, { ...ctx, playing: false })).toBeNull();
     expect(keyActionUo({ type: 'seekBy', deltaUs: 1 }, ctx)).toBe('timeSearch');
     expect(keyActionUo({ type: 'cycleAudio' }, ctx)).toBe('primaryAudioChange');
+    expect(keyActionUo({ type: 'cycleAngle' }, ctx)).toBe('angleChange');
     expect(keyActionUo({ type: 'menuKey', key: 'down' }, ctx)).toBe('moveDown');
     expect(keyActionUo({ type: 'menuKey', key: 'ok' }, ctx)).toBe('activate');
     expect(keyActionUo({ type: 'menuKey', key: 'topMenu' }, ctx)).toBe('menuCall');

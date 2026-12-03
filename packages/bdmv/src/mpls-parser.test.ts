@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMpls } from '../../../tests/helpers/bdmv-builders';
 import { ParseError } from './byte-reader';
-import { MarkType, parseMpls } from './mpls-parser';
+import { angleClip, MarkType, parseMpls } from './mpls-parser';
 import { CodingType } from './stream-types';
 
 const VIDEO = { pid: 0x1011, codingType: CodingType.AVC, format: 6, rate: 1 };
@@ -88,6 +88,25 @@ describe('parseMpls', () => {
     expect(mpls.playItems[0].angleClipIds).toEqual(['00002', '00003']);
     expect(mpls.playItems[0].angleCount).toBe(3);
     expect(mpls.playItems[0].stn.video).toHaveLength(1);
+    expect(mpls.playItems[0].isSeamlessAngleChange).toBe(false);
+    expect(mpls.playItems[0].isDifferentAudios).toBe(false);
+  });
+
+  it('reads the angle flags and each angle clip with its STC sequence', () => {
+    const [item] = parseMpls(
+      buildMpls({
+        playItems: [
+          { clipId: '00001', stcId: 1, inTime: 0, outTime: 100, angleClipIds: ['00002', '00003'], angleStcIds: [2, 3], seamlessAngleChange: true, differentAudios: true, video: [VIDEO] },
+        ],
+      }),
+    ).playItems;
+    expect(item.isSeamlessAngleChange).toBe(true);
+    expect(item.isDifferentAudios).toBe(true);
+    expect(item.angleStcIds).toEqual([2, 3]);
+    expect(angleClip(item, 0)).toEqual({ clipId: '00001', stcId: 1 });
+    expect(angleClip(item, 2)).toEqual({ clipId: '00003', stcId: 3 });
+    // an angle the item lacks plays its first clip (_fill_clip)
+    expect(angleClip(item, 3)).toEqual({ clipId: '00001', stcId: 1 });
   });
 
   it('consumes PiP PG entries so IG streams are read correctly', () => {

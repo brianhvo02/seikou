@@ -54,6 +54,8 @@ const originalPush = VideoPresenter.prototype.push;
 import { UNAVAILABLE, type CompiledSet, type ShaderBackend } from './shaders/webgl-backend';
 
 const decoders: FakeDecoder[] = [];
+/** Every chunk a fake decoder was given since the last harness(): its timestamp and size in bytes. */
+const decodedChunks: Array<{ timestamp: number; bytes: number }> = [];
 const fakeCodedWidth = { value: 320 };
 
 class FakeDecoder implements VideoDecoderLike {
@@ -66,7 +68,8 @@ class FakeDecoder implements VideoDecoderLike {
     this.state = 'configured';
   }
   decode(chunk: EncodedVideoChunk): void {
-    const { timestamp } = chunk as unknown as EncodedVideoChunkInit;
+    const { timestamp, data } = chunk as unknown as EncodedVideoChunkInit;
+    decodedChunks.push({ timestamp, bytes: data.byteLength });
     this.init.output({ timestamp, codedWidth: fakeCodedWidth.value, displayWidth: 320, displayHeight: 180, close: () => undefined } as unknown as VideoFrame);
   }
   async flush(): Promise<void> {}
@@ -156,6 +159,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
+  decodedChunks.length = 0;
   const files = buildSyntheticDisc({
     clips: [syntheticClip('00001', opts.clipSeconds ?? 4, { audio, corruptAudioPesIndex: opts.corruptAudioPesIndex, frameBytes: opts.frameBytes, audioStreams: opts.audioStreams, igUnits: opts.igUnits, pgStreams: opts.pgStreams }), syntheticClip('00002', 4, { audio, audioMuxLag90k: opts.audioMuxLag90k, frameBytes: opts.frameBytes, audioStreams: opts.secondClipAudioStreams ?? opts.audioStreams })].map((c) =>
       ({ ...c, ...(opts.videoFormat !== undefined ? { videoFormat: opts.videoFormat } : {}), ...opts.clipExtra }),
@@ -5908,4 +5912,143 @@ describe('Player with MPEG-2 and VC-1 video through the WASM decoder', () => {
     expect(h.player.deinterlaceState.woven).toBeNull();
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
   });
+});
+
+describe('Player angles', () => {
+  // item 0: 2 s, one angle; item 1: 6 s, two angles (frames under and over 75 kB tell them apart; at that size a read is about a second, as on a disc); item 2: 2 s
+  const angleDisc = (opts: { seamless?: boolean; uoMask?: number[]; movieObjects?: Uint8Array<ArrayBuffer> } = {}) => (files: Map<string, Uint8Array<ArrayBuffer>>): void => {
+    files.clear();
+    const built = buildSyntheticDisc({
+      clips: [
+        syntheticClip('00001', 2, { audio: CodingType.LPCM }),
+        syntheticClip('00002', 6, { audio: CodingType.LPCM, frameBytes: 60_000, angleChangePoints: true }),
+        syntheticClip('00003', 6, { audio: CodingType.LPCM, frameBytes: 90_000, angleChangePoints: true }),
+        syntheticClip('00004', 2, { audio: CodingType.LPCM }),
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001', '00002', '00004'], uoMask: opts.uoMask, angles: { 1: { clipIds: ['00003'], seamless: opts.seamless ?? true } } }],
+      movieObjects: opts.movieObjects,
+      index: opts.movieObjects ? { firstPlay: { kind: 'hdmv', movieObjectId: 0 }, topMenu: { kind: 'hdmv', movieObjectId: 0 }, titles: [{ kind: 'hdmv', movieObjectId: 0 }] } : undefined,
+    });
+    for (const [path, bytes] of built) files.set(path, bytes);
+  };
+  const angleEvents = (h: Harness) => h.events.flatMap((e) => (e.type === 'angles' ? [{ count: e.count, selected: e.selected }] : []));
+  /** The angle (1 or 2) of each decoded frame of the multi-angle item at or after `fromUs`, in decode order, as runs. */
+  const angleRuns = (fromUs: number, start = 0): number[] => {
+    const out: number[] = [];
+    for (const c of decodedChunks.slice(start)) {
+      if (c.timestamp < Math.max(fromUs, 2_000_000) - 1 || c.timestamp >= 8_000_000 - 1) continue;
+      const angle = c.bytes > 75_000 ? 2 : 1;
+      if (out.at(-1) !== angle) out.push(angle);
+    }
+    return out;
+  };
+  const clockUs = (h: Harness): number => lastTelemetry(h)?.clockUs ?? 0;
+
+  it('tells the page the angles of the play item on screen, and changes angle seamlessly at the next angle change point', async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc() });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(angleEvents(h)).toEqual([{ count: 1, selected: 1 }]);
+    // no angle to change to outside the multi-angle item
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    expect(angleEvents(h)).toHaveLength(1);
+    await h.play(2200);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 1 });
+    const before = h.events.length;
+    await h.player.handle({ type: 'selectAngle', angle: 3 }); // the item has two
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 2 });
+    await h.play(3000);
+    // read on in the other angle's clip from a change point: no refill, and each part of the item decoded once
+    expect(h.events.slice(before).some((e) => e.type === 'state' && e.state !== 'playing')).toBe(false);
+    expect(angleRuns(0)).toEqual([1, 2]);
+    const firstOfTwo = decodedChunks.find((c) => c.bytes > 75_000)!.timestamp;
+    expect(firstOfTwo % 1_000_000).toBeLessThan(10_000); // an angle change point: a whole second into the item
+    await h.play(3500);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 1, selected: 1 }); // the last item has one angle
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('where the item does not allow a seamless change, re-reads at the current time in the new angle', async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ seamless: false }) });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(3500);
+    const at = clockUs(h);
+    const from = decodedChunks.length;
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(angleRuns(0, from)).toEqual([2]);
+    expect(Math.min(...decodedChunks.slice(from).map((c) => c.timestamp))).toBeGreaterThan(at - 1_100_000); // from the keyframe before
+    expect(clockUs(h)).toBeGreaterThan(at);
+  }, 30_000);
+
+  it('an angle selected ahead of the multi-angle item is the one it is read at', async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 1, selected: 1 });
+    await h.play(2200);
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    await h.play(500);
+    // back to the start, with angle 2 still selected: the item's whole length comes from angle 2's clip
+    const from = decodedChunks.length;
+    await h.player.handle({ type: 'seek', timeUs: 0 });
+    await untilPlaying(h);
+    await h.play(2600);
+    expect(angleRuns(0, from)).toEqual([2]);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 2 });
+    expect((h.player as unknown as { navRegs: { psrRead(i: number): number } }).navRegs.psrRead(3)).toBe(2);
+  }, 30_000);
+
+  const psr3 = (h: Harness): number => (h.player as unknown as { navRegs: { psrRead(i: number): number } }).navRegs.psrRead(3);
+
+  it('a playlist starts at the angle its program set before it: a playlist start leaves PSR3 as it is', async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ movieObjects: buildMovieObjects([{ cmds: [asm.setStream(imm(0), imm(0x8002)), asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(psr3(h)).toBe(2);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 1, selected: 1 }); // not used outside a multi-angle item
+    await h.play(3000);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 2 });
+    expect(angleRuns(0)).toEqual([2]);
+    expect(psr3(h)).toBe(2);
+  }, 30_000);
+
+  it('an angle the multi-angle item does not have becomes angle 1 as the item starts, and not before', async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ movieObjects: buildMovieObjects([{ cmds: [asm.setStream(imm(0), imm(0x8003)), asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(psr3(h)).toBe(3);
+    await h.play(3000);
+    expect(psr3(h)).toBe(1);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 1 });
+    expect(angleRuns(0)).toEqual([1]);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it("a program's change to an angle the item on screen does not have is not taken", async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(2500);
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    const regs = (h.player as unknown as { navRegs: { psrWrite(i: number, v: number): number } }).navRegs;
+    regs.psrWrite(3, 5);
+    expect(psr3(h)).toBe(2);
+    await h.play(500);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 2 });
+  }, 30_000);
+
+  it("refuses the viewer's change where the disc masks it", async () => {
+    const h = await harness(undefined, { mutateFiles: angleDisc({ uoMask: [0, 0, 0x01, 0, 0, 0, 0, 0], movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0))] }]) }) });
+    await untilPlaying(h);
+    await h.play(2500);
+    await h.player.handle({ type: 'selectAngle', angle: 2 });
+    await h.play(1500);
+    expect(h.events.some((e) => e.type === 'notice' && e.code === 'uo-masked')).toBe(true);
+    expect(angleEvents(h).at(-1)).toEqual({ count: 2, selected: 1 });
+    expect(angleRuns(0)).toEqual([1]);
+  }, 30_000);
 });

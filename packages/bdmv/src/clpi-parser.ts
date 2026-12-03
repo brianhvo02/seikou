@@ -86,6 +86,8 @@ export interface EpEntry {
   readonly pts: number;
   /** The source packet number, counted from the start of the clip's `.m2ts` file in 192-byte packets. */
   readonly spn: number;
+  /** `is_angle_change_point`: a seamless angle change may leave or join the clip here. Absent when the flag is clear. */
+  readonly angleChange?: true;
 }
 
 /**
@@ -288,12 +290,13 @@ function readCpi(r: ByteReader, start: number): EpMap[] {
       coarse.push({ ref, pts, spn });
     }
     r.seek(h.start + fineStart);
-    const fine: Array<{ pts: number; spn: number }> = [];
+    const fine: Array<{ pts: number; spn: number; angleChange: boolean }> = [];
     for (let i = 0; i < h.fineCount; i++) {
-      r.skipBits(4); // is_angle_change_point, i_end_position_offset
+      const angleChange = r.flag();
+      r.skipBits(3); // i_end_position_offset
       const pts = r.bits(11);
       const spn = r.bits(17);
-      fine.push({ pts, spn });
+      fine.push({ pts, spn, angleChange });
     }
     const entries: EpEntry[] = [];
     coarse.forEach((c, ci) => {
@@ -304,10 +307,9 @@ function readCpi(r: ByteReader, start: number): EpMap[] {
         );
       }
       for (let fi = c.ref; fi < end; fi++) {
-        entries.push({
-          pts: Math.floor(c.pts / 2) * 2 * 2 ** 18 + fine[fi].pts * 2 ** 8,
-          spn: Math.floor(c.spn / 0x20000) * 0x20000 + fine[fi].spn,
-        });
+        const pts = Math.floor(c.pts / 2) * 2 * 2 ** 18 + fine[fi].pts * 2 ** 8;
+        const spn = Math.floor(c.spn / 0x20000) * 0x20000 + fine[fi].spn;
+        entries.push(fine[fi].angleChange ? { pts, spn, angleChange: true } : { pts, spn });
       }
     });
     return { pid: h.pid, epStreamType: h.epStreamType, entries };

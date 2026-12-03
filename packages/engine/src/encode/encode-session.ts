@@ -45,6 +45,9 @@ export function encodePlayItem(durationUs: number): PlayItem {
     isMultiAngle: false,
     angleCount: 1,
     angleClipIds: [],
+    angleStcIds: [],
+    isDifferentAudios: false,
+    isSeamlessAngleChange: false,
     stn: { video: [], audio: [], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] },
   };
 }

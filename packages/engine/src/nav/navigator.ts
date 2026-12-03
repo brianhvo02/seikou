@@ -146,6 +146,11 @@ export interface NavigatorDeps {
   /** Seed of the VM's RND instruction; the wall clock in seconds when absent (tests and traces pin it). */
   readonly seed?: number;
   /**
+   * A playlist opens at the angle PSR3 holds, as on a player, where libbluray's `_open_playlist` opens every playlist at
+   * angle 1. On in the player, off in every libbluray comparison.
+   */
+  readonly keepAngle?: boolean;
+  /**
    * _preload_m2ts for an IG sub-path: reads the whole sub-path clip and returns the PES units of all its IG PIDs (each
    * unit carries its `pid`) in stream order; the navigator filters by the PID PSR0 names at each init. Rejects when the
    * clip cannot be read (no menu, counted as an IG error); the read stops when `signal` aborts. Without it, IG streams carried in sub-paths show no menu.
@@ -620,7 +625,8 @@ export class Navigator implements DiscNavigator {
     this.st0UoMask = EMPTY_UO_MASK;
     this.gcUoMask = EMPTY_UO_MASK;
     // _open_playlist opens the first clip, then bd_seek_playitem / bd_seek_mark moves on
-    updatePlaylistPsrs(this.psrs, playlistId, 0);
+    const held = this.deps.regs.psrRead(PSR.ANGLE_NUMBER) & 0xff;
+    updatePlaylistPsrs(this.psrs, playlistId, 0, this.deps.keepAngle && held >= 1 && held <= 9 ? held - 1 : 0);
     const restoredTime = this.keepTime;
     this.keepTime = null;
     this.openClip(0);

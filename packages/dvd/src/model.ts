@@ -244,6 +244,9 @@ function playItemOf(clipId: string, cell: DvdCell, stn: StnTable): PlayItem {
     isMultiAngle: false,
     angleCount: 1,
     angleClipIds: [],
+    angleStcIds: [],
+    isDifferentAudios: false,
+    isSeamlessAngleChange: false,
     stn,
   };
 }
