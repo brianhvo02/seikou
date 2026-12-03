@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { HdDvdParseError, parsePlaylist } from './playlist';
+import { HdDvdParseError } from './error';
+import { parsePlaylist } from './playlist';
 
 const NS = 'http://www.dvdforum.org/2005/HDDVDVideo/Playlist';
 

@@ -10,7 +10,10 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 
 | Module | What it does |
 | --- | --- |
-| `playlist.ts` (`parsePlaylist`, `HdDvdParseError`) | The playlist: titles, clips, streams, chapters, track navigation; times in microseconds. |
+| `playlist.ts` (`parsePlaylist`) | The playlist: titles, clips, streams, chapters, track navigation; times in microseconds. |
+| `error.ts` (`HdDvdParseError`) | The error every parser throws. |
+| `tmap.ts` | Internal: the time map (`<NAME>.MAP`): each unit's place in the EVO and its time in the clip. |
+| `detect.ts` | Internal: whether a disc is an HD DVD, and the playlist in use. |
 | `xml.ts` | Internal: a parser for the well-formed XML a playlist is. |
 
 ## Usage

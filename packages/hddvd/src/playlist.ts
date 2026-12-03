@@ -1,19 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The HD DVD playlist (ADV_OBJ/VPLST<nnn>.XPL): titles, their clips and tracks, chapters and track navigation.
 // Original code, written from two discs' playlists (FORMAT.md).
+import { HdDvdParseError } from './error';
 import { parseXml, XmlError, type XmlElement } from './xml';
-
-/**
- * A playlist that cannot be read: not XML, not a `Playlist`, no title, a time that is not `HH:MM:SS:FF`, or a
- * time base other than the one measured (`60fps`).
- * @example ../examples/parse-playlist.ts#error
- */
-export class HdDvdParseError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'HdDvdParseError';
-  }
-}
 
 /**
  * A codec as the playlist's media attribute list names it: the known names in Seikou's spelling, any other name as

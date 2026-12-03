@@ -5,7 +5,6 @@
 // The playlist: titles, clips, tracks and chapters.
 export {
   parsePlaylist,
-  HdDvdParseError,
   type HdDvdPlaylist,
   type HdDvdTitle,
   type HdDvdClip,
@@ -13,3 +12,5 @@ export {
   type HdDvdTrackNav,
   type HdDvdCodec,
 } from './playlist';
+// The error the parsers throw.
+export { HdDvdParseError } from './error';
