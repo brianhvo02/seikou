@@ -2011,7 +2011,10 @@ export class Player {
    * Opens the disc at a saved place instead of its First Play. With an HDMV title and the disc's movie objects, the
    * title resumes on its saved registers at the playlist, its program where the place says it was parked or, without
    * that, where a search of the title's objects finds the playlist (Navigator.resumeTitle); when neither finds it, the
-   * playlist plays directly and the registers are held (heldRegs); without a title or movie objects (BD-J discs too, with BD-J off), the playlist plays directly with PSRs 1–3 on the private
+   * playlist plays directly and the registers are held (heldRegs). Without a title, on a disc with movie objects, the
+   * playlist plays with the program of the first title that plays it parked behind it, on fresh registers that take the
+   * start point's PSRs 1–3 (Navigator.launchPlaylist): its menus work, and its end is the player's. Where no title's
+   * program plays it, or there are no movie objects, the playlist plays directly with PSRs 1–3 on the private
    * registers. A playlist the disc lacks plays nothing; a time at or past its end plays from the beginning.
    */
   private async openAt(disc: DiscModel, start: StartPoint): Promise<void> {
@@ -2064,6 +2067,28 @@ export class Player {
       regs.psrWrite(PSR.TITLE_NUMBER, hdmv.title); // the title the place belongs to, as resumeTitle would set it
       this.heldRegs = { disc, regs };
       this.deps.log?.(`Title ${hdmv.title} never plays playlist ${start.playlistId}: playing the playlist directly`);
+    }
+    if (!hdmv && disc.format !== 'dvd' && disc.movieObjects) {
+      // no title to resume: the playlist plays with the program of the first title that plays it parked behind it
+      this.setState('idle');
+      const regs = this.newProgramRegs(disc.index, disc.usesBdj);
+      // at a level PSR1 already names the stream the level carries (newProgramRegs)
+      const atLevel = levelAudioOf(this.discSpec) !== null;
+      const audio = start.playback ? start.playback.psr1 >>> 0 : this.preferredAudio(mpls.playItems[item.index]!, regs);
+      if (audio !== null && !atLevel) regs.psrWrite(PSR.PRIMARY_AUDIO_ID, audio);
+      if (start.playback) {
+        regs.psrWrite(PSR.PG_STREAM, start.playback.psr2 >>> 0);
+        regs.psrWrite(PSR.ANGLE_NUMBER, start.playback.psr3 >>> 0);
+      }
+      const nav = this.createNavigator(disc, regs);
+      this.navigator = nav;
+      const title = nav.launchPlaylist(Number(start.playlistId), at);
+      if (title !== false) {
+        this.deps.log?.(`Playlist ${start.playlistId} plays under ${title === TITLE_FIRST_PLAY ? "First Play's" : `title ${title}'s`} program`);
+        return;
+      }
+      this.stopNavigator();
+      this.deps.log?.(`No title's program plays playlist ${start.playlistId}: playing it directly`);
     }
     const playback = start.playback ?? (hdmv ? { psr1: hdmv.psrs[PSR.PRIMARY_AUDIO_ID] ?? 0, psr2: hdmv.psrs[PSR.PG_STREAM] ?? 0, psr3: hdmv.psrs[PSR.ANGLE_NUMBER] ?? 1 } : null);
     if (playback && this.pgRegs) {
@@ -3379,8 +3404,8 @@ export class Player {
    * private registers, the person's disc preference): the first playable audio stream of `item` in that language, or
    * null for no preference or none in it (the first playable stream then plays).
    */
-  private preferredAudio(item: PlayItem): number | null {
-    const lang = this.pgRegs?.psrRead(PSR.AUDIO_LANG) ?? 0xffffff;
+  private preferredAudio(item: PlayItem, regs: RegisterFile | null = this.pgRegs): number | null {
+    const lang = regs?.psrRead(PSR.AUDIO_LANG) ?? 0xffffff;
     if (lang === 0xffffff) return null;
     const i = item.stn.audio.findIndex((a) => PLAYABLE_AUDIO.has(a.codingType) && langToUint32(a.lang) === lang);
     return i >= 0 ? i + 1 : null;
