@@ -365,6 +365,149 @@ describe('Navigator launchPlaylist', () => {
     expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 1 } });
     expect(nav.programPosition()?.launched).toBeUndefined();
   });
+
+  /** The top menu plays 00000 and then RESUMEs; title 1 plays 00001, then 00000. */
+  const withMenu = (resumeIntention: boolean): ObjectSpec[] => [
+    idle,
+    { cmds: [asm.playPl(imm(0)), asm.resume()], titleSearchMask: true },
+    { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))], resumeIntention },
+    { cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] },
+  ];
+
+  it('a menu call and the menu’s RESUME keep the launch; the mask is the disc’s while the menu runs', async () => {
+    const { nav, port } = launched({ objects: withMenu(true) });
+    expect(nav.launchPlaylist(1, at)).toBe(1);
+    await flush();
+    expect(nav.menuCall()).toBe(true);
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'stop', 'play 00000 - -']);
+    expect(nav.isMasked('titleSearch')).toBe(true);
+    expect(nav.programPosition()?.launched).toBeUndefined();
+    nav.playlistEnded(); // the menu's playlist ends: its program RESUMEs
+    await flush();
+    expect(port.calls.at(-1)).toBe('play 00001 0 -');
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 2, pc: 0 }, launched: true });
+    expect(nav.isMasked('titleSearch')).toBe(false);
+    const before = port.calls.length;
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toHaveLength(before);
+  });
+
+  it('choosing the same episode from the menu hands over to the disc', async () => {
+    const objects = withMenu(true);
+    objects[1] = { cmds: [asm.jumpTitle(imm(1))] };
+    const { nav, port } = launched({ objects });
+    nav.launchPlaylist(1, at);
+    await flush();
+    expect(nav.menuCall()).toBe(true);
+    await flush();
+    expect(port.calls.at(-1)).toBe('play 00001 - -');
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 2, pc: 0 } }); // the same command, by the disc's own path
+    expect(nav.programPosition()?.launched).toBeUndefined();
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls.at(-1)).toBe('play 00000 - -');
+  });
+
+  it('no resume intention: the menu cannot return, and the launch does not come back', async () => {
+    const { nav, port } = launched({ objects: withMenu(false) });
+    nav.launchPlaylist(1, at);
+    await flush();
+    expect(nav.menuCall()).toBe(true);
+    await flush();
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'stop', 'play 00000 - -']);
+    expect(nav.programPosition()?.launched).toBeUndefined();
+  });
+
+  it('a title picked by the viewer ends the launch', async () => {
+    const { nav, port } = launched({ objects: withMenu(true) });
+    nav.launchPlaylist(1, at);
+    await flush();
+    expect(nav.playTitle(2)).toBe(true);
+    await flush();
+    expect(port.calls.at(-1)).toBe('play 00000 - -');
+    expect(nav.programPosition()?.launched).toBeUndefined();
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls.at(-1)).toBe('play 00001 - -');
+  });
+
+  const IG = { pid: 0x1400, codingType: 0x91 };
+  /** Title 1 plays 00001, whose always-on menu's buttons run `cmds`; title 2 (object 3) masks menu call and plays 00000. Button 1 of the launched 00001 is activated. */
+  async function launchedWithButtons(cmds: Uint8Array[]) {
+    const t = launched({
+      objects: [idle, idle, { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))] }, { cmds: [asm.playPl(imm(0))], menuCallMask: true }],
+      playlists: { '00000': { items: [item()] }, '00001': { items: [item({ ig: [IG] })] } },
+    });
+    expect(t.nav.launchPlaylist(1, at)).toBe(1);
+    await flush();
+    for (const data of simpleMenuSegments({ cmds })) t.nav.pushIg({ data, ptsUs: 0 });
+    t.nav.tick(0);
+    t.nav.userInput(BdVk.ENTER);
+    for (let i = 0; i < 3; i++) {
+      t.nav.tick(0);
+      await flush();
+    }
+    return t;
+  }
+
+  it.each([
+    ['jumps to another title', asm.jumpTitle(imm(2))],
+    ['jumps to another object', asm.jumpObject(imm(3))],
+  ])('a button that %s ends the launch: the masks and the end are the disc’s', async (_name, cmd) => {
+    const { nav, port } = await launchedWithButtons([cmd]);
+    expect(port.calls).toContain('play 00000 - -'); // object 3's playlist
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 0 } });
+    expect(nav.programPosition()?.launched).toBeUndefined();
+    expect(nav.isMasked('menuCall')).toBe(true);
+  });
+
+  it('a button that stays in the playlist keeps the launch', async () => {
+    const { nav, port, regs } = await launchedWithButtons([asm.set('move', reg(5), imm(42))]);
+    expect(regs.gprRead(5)).toBe(42);
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 2, pc: 0 }, launched: true });
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+  });
+
+  const position = (object: number, pc: number, over: Partial<ProgramPosition> = {}): ProgramPosition => ({ playing: { object, pc }, suspended: null, rand: '1', nvTimer: null, ...over });
+  /** Title 1 (object 2) jumps to object 3, which plays 00000, 00001, 00001, then 00000. */
+  const jumping: ObjectSpec[] = [idle, idle, { cmds: [asm.jumpObject(imm(3))] }, { cmds: [asm.playPl(imm(0)), asm.playPl(imm(1)), asm.playPl(imm(1)), asm.playPl(imm(0))] }];
+
+  it('resumeTitle with a launched position restores the launch', async () => {
+    const { nav, port } = launched({ objects: jumping });
+    const saved = position(3, 2, { launched: true });
+    expect(nav.resumeTitle(1, 1, at, saved)).toBe('position');
+    await flush();
+    expect(nav.programPosition()).toEqual(saved);
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+  });
+
+  it('a launched position that does not fit resumes by search, still launched', async () => {
+    const { nav, port } = launched({ objects: jumping });
+    expect(nav.resumeTitle(1, 1, at, position(9, 0, { launched: true }))).toBe('search');
+    await flush();
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 1 }, launched: true });
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -']);
+  });
+
+  it.each([undefined, false])('a position marked %s resumes under the program as before', async (mark) => {
+    const { nav, port } = launched({ objects: jumping });
+    expect(nav.resumeTitle(1, 1, at, position(3, 2, mark === undefined ? {} : { launched: mark }))).toBe('position');
+    await flush();
+    expect(nav.programPosition()?.launched).toBeUndefined();
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'play 00000 - -']);
+  });
 });
 
 describe('Navigator resumeTitle', () => {

@@ -359,6 +359,7 @@ export class Navigator implements DiscNavigator {
     // _try_play_title
     if (this.titleType === 'undef' && title !== TITLE_FIRST_PLAY) return false;
     if (this.uoMaskValue.has('titleSearch')) return false;
+    this.endLaunch(); // not in libbluray: a title the viewer picks is the disc's to run
     const ok = this.playTitleInternal(title);
     this.runVm();
     return ok;
@@ -400,11 +401,13 @@ export class Navigator implements DiscNavigator {
     const { movieObjects } = this.deps.disc;
     const object = indexObjectOf(this.deps.disc, title);
     if (!movieObjects || object?.kind !== 'hdmv') return false;
+    // read before the fit check: a place saved under a launched playlist stays launched when its spot is found by search
+    const launched = (program as { launched?: unknown } | null | undefined)?.launched === true;
     const saved = program && positionFits(movieObjects, program) && this.mayPlay(movieObjects, program, playlist) ? program : null;
     const found = saved ? null : this.findPlayPlFrom(movieObjects, object.movieObjectId, playlist);
     if (!saved && !found) return false;
 
-    this.parkAt(title, playlist, at, saved ?? found!, false);
+    this.parkAt(title, playlist, at, saved ?? found!, launched);
     return saved ? 'position' : 'search';
   }
 
@@ -547,6 +550,11 @@ export class Navigator implements DiscNavigator {
     if (this.uoMaskValue.has('menuCall')) return false;
     if (this.titleType === 'hdmv') this.vm?.suspendPlaylist(); // failure only means no location to store
     const ok = this.playTitleInternal(TITLE_TOP_MENU);
+    // not in libbluray: the menu of a launched playlist runs as the disc's; its RESUME goes back to the launch (onPsrEvent)
+    if (ok && this.launch) {
+      this.launch.state = 'menu';
+      this.updateUoMask();
+    }
     this.runVm();
     return ok;
   }
@@ -820,6 +828,7 @@ export class Navigator implements DiscNavigator {
   private processHdmvVmEvent(ev: HdmvEvent): void {
     switch (ev.type) {
       case HdmvEventType.TITLE:
+        this.endLaunch(); // not in libbluray: a title the program jumps to is the disc's to run
         this.closePlaylist(true);
         this.playTitleInternal(ev.param);
         break;
@@ -828,6 +837,7 @@ export class Navigator implements DiscNavigator {
       case HdmvEventType.PLAY_PL_PI:
       case HdmvEventType.PLAY_PL_PM: {
         const at = ev.type === HdmvEventType.PLAY_PL_PM ? { mark: ev.param2 } : ev.type === HdmvEventType.PLAY_PL_PI ? { item: ev.param2 } : {};
+        if (this.launch?.state === 'holding') this.endLaunch(); // not in libbluray: the program plays something else (a menu's own playlists leave `menu` alone)
         this.openPlaylist(ev.param, at, (ok) => {
           if (!ok) {
             // Missing playlist: some discs probe for one, so resume the program (ignored after 10 in a row)
@@ -859,6 +869,7 @@ export class Navigator implements DiscNavigator {
         break;
 
       case HdmvEventType.PLAY_STOP:
+        if (this.launch?.state === 'holding') this.endLaunch(); // not in libbluray: the program left the launched playlist
         this.closePlaylist(true);
         this.hdmvSuspended = !this.vm?.running();
         break;
@@ -1171,6 +1182,12 @@ export class Navigator implements DiscNavigator {
       case PSR.TIME: {
         const playlist = this.restorePlaylist;
         this.restorePlaylist = NO_PLAYLIST;
+        // not in libbluray: the menu's RESUME back to the launched playlist, with the program parked where it was launched
+        if (this.launch?.state === 'menu') {
+          const playing = this.vm?.position()?.playing;
+          if (playlist === this.launch.playlist && playing?.object === this.launch.object && playing.pc === this.launch.pc) this.launch.state = 'holding';
+          else this.endLaunch();
+        }
         if (playlist <= 99999) {
           this.openPlaylist(playlist, { item: this.restoreItem, clipTime45: e.newValue }, (ok) => {
             if (!ok) {
