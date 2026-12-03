@@ -30,6 +30,12 @@ that instant the tick appeared in a recording of Safari's output.
 A context made after the stall is exactly as late as the one that was stalled (0 ms between the left and right
 ticks), so the delay is not kept by the context.
 
+## Upstream
+
+WebKit bug [293296](https://bugs.webkit.org/show_bug.cgi?id=293296), "Underruns in WebContent Process audio thread
+lead to extra latency" (opened 2025-05-20, reopened; a fix landed as 295323@main and the bug was reopened as blocked
+by bug 294045), describes this. As of 2026-12-03 nothing from this page has been added to it.
+
 ## By ear
 
 Serve this folder (`python3 -m http.server 4301 --bind 127.0.0.1`), open
