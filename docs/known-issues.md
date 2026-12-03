@@ -497,11 +497,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   lines missing (a walk would then be the fix, at the cost of reading the whole file).
 - **`Comment`, `Picture`, `Sound`, `Movie` and `Command` events are skipped**, as libass skips them. The legacy
   `Effect` field's `Banner`, `Scroll up` and `Scroll down` are drawn as libass draws them (since 2026-11-24).
-- **Right-to-left text is reordered within each style run**, as libass does by default (FriBidi per run, base
-  direction left to right, runs laid out left to right; Chrome's bidi inside one run stands in for FriBidi). libass
-  reorders across runs only with its whole-text layout, which it turns on by itself for `Encoding: -1` (a libass
-  extension VSFilter can't show); that is not ported, so such a line can order differently. *Revisit if* a real
-  script uses `Encoding: -1`.
+- **Right-to-left text is not reordered or joined.** The port lays glyphs out in logical order, left to right
+  (`reorderText` in `packages/ass/src/layout.ts`), and draws each character on its own, so Hebrew runs come out
+  mirrored and Arabic letters are placed by advances that do not match the isolated forms drawn. Measured against
+  libass on a probe script (Hebrew, Arabic and mixed lines in DejaVu Sans, with `Encoding` 1 and -1): 124 layout
+  differences and 33610 differing pixels in one frame. libass reorders each style run with FriBidi and shapes it with
+  HarfBuzz, and reorders across runs with its whole-text layout, which `Encoding: -1` turns on. The design for
+  closing this is `docs/superpowers/specs/2026-12-03-ass-glyph-source-design.md`.
 - **Lines break at spaces only (and `\N`, `\n`), as libass breaks an ASS script.** libass uses libunibreak only when
   the player turns on `ASS_FEATURE_WRAP_UNICODE`, which is off by default because VSFilter doesn't break that way
   (mpv turns it on for converted subtitles, not ASS scripts), so the harness's libass is built without it and CJK text
