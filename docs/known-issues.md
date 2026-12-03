@@ -373,7 +373,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   animates nothing. libbluray's timing is kept behind `GraphicsControllerDeps.libbluray` (`NavigatorDeps.igAsLibbluray`)
   for the vm-trace comparison, so no golden changed. Left open: the synthetic menu disc's animated button has code 0,
   so it no longer animates in the player and its animation is exercised only by the libbluray comparison; page
-  effects keep their own durations, unchanged. Checked by unit tests, not on a real disc. *Revisit if* a disc's
+  effects keep their own durations, unchanged. A survey of 500 discs of the owner's library (2026-12-03) agrees with
+  the code 0 rule: of 4,595 pages with code 0 none has a button state of more than one object, and every page with
+  animated buttons has code 1 to 4 (2 the most common). Checked by unit tests; the speed is not yet watched on a real disc. *Revisit if* a disc's
   buttons animate too fast or too slowly, or a button that should move stands still.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
