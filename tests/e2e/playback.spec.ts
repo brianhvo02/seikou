@@ -22,6 +22,22 @@ test('lists playlists with the main feature first', async ({ page }) => {
   await expect(page.getByTestId('playlist-00001')).toContainText('0:04');
 });
 
+test('plays in sync with night mode on, and the menu shows it on', async ({ page, browserName, isMobile }) => {
+  test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
+  await page.addInitScript(() => localStorage.setItem('bluray-web:night-mode', 'on'));
+  await openDisc(page);
+  await startPlaylist(page, '00000');
+  const windows = await collectWindows(page, 4_000_000);
+  expect(windows.length).toBeGreaterThan(3);
+  for (const w of windows) expect(w.clockMode).toBe('audio');
+  expectInSync(windows);
+  await page.getByTestId('player').hover();
+  await page.getByTestId('video-output-menu').click();
+  await expect(page.getByTestId('night-mode')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('night-mode').click();
+  expect(await page.evaluate(() => localStorage.getItem('bluray-web:night-mode'))).toBeNull();
+});
+
 test('plays in sync across the play-item boundary to the end', async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
   await openDisc(page);

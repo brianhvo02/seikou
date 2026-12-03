@@ -463,7 +463,8 @@ stream was to hand, so the alignment rests on tsMuxeR's.*
 - Code: `packages/engine/wasm/audio/shim.c:52-54` leaves FFmpeg's defaults.
 - Real player: DRC "Auto (default) – Plays at the dynamic range specified by the disc" (OPPO p.62); "Auto" is
   effective only for Dolby TrueHD (PANA p.31).
-- Change: a DRC setting whose default follows the stream.
+- Change: a DRC setting whose default follows the stream. Night mode (2026-12-03) is Seikou's own compressor on the
+  mixed sound and reads none of this data, so this entry stands.
 
 **E7. `BDMV/META` is not read.** Cosmetic: the disc's own name and thumbnails.
 

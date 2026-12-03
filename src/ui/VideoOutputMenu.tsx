@@ -12,6 +12,8 @@ interface VideoOutputMenuProps {
   onDeinterlace(mode: DeinterlaceMode): void;
   /** The Sound choice in force, and what the output plays now (2, 6 or 8 channels; null before it started). */
   readonly sound?: { readonly value: AudioChannelsSettingValue; readonly playing: number | null; onPick(value: AudioChannelsSettingValue): void };
+  /** Night mode (louder speech, quieter effects) as it is, and the pick of the other state. */
+  readonly night?: { readonly on: boolean; onPick(on: boolean): void };
   /** While open, the player keeps its controls up. */
   onOpenChange(open: boolean): void;
 }
@@ -20,10 +22,11 @@ interface VideoOutputMenuProps {
  * The control bar's Video output button and its radio list: Auto (HDR through the browser's video player), Always the
  * video player, Always the canvas, with `value` checked, then a Deinterlacing group (Auto, Off, `deinterlace` checked,
  * applied at once through `onDeinterlace`), then, with `sound`, a Sound group (Surround where the device has it, Always
- * stereo; it applies after a reload, and a line says what the output plays now). A line under the list says a Video
+ * stereo; it applies after a reload, and a line says what the output plays now), then, with `night`, a Night mode
+ * switch that applies at once. A line under the list says a Video
  * output pick applies from the next playlist. `onPick` takes the choice; `onOpenChange` tells the player to keep its controls up while the list is open.
  */
-export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sound, onOpenChange }: VideoOutputMenuProps): ReactElement {
+export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sound, night, onOpenChange }: VideoOutputMenuProps): ReactElement {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -138,6 +141,27 @@ export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sou
               ))}
               <li role="none" className="audio-menu-hint" data-testid="sound-now">
                 {soundLine(sound.playing)}
+              </li>
+            </>
+          )}
+          {night && (
+            <>
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={night.on}
+                  data-testid="night-mode"
+                  onClick={() => {
+                    close(true);
+                    night.onPick(!night.on);
+                  }}
+                >
+                  Night mode
+                </button>
+              </li>
+              <li role="none" className="audio-menu-hint">
+                Louder speech, quieter effects, for low volume
               </li>
             </>
           )}

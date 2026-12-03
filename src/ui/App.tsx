@@ -6,6 +6,7 @@ import type { PlayerController } from '@seikou/engine/controller/player-controll
 import { PlatformSession } from '@seikou/engine/controller/platform-session';
 import { deinterlaceSetting, initialVideoPath } from './video-output';
 import { audioChannelsSetting } from './audio-channels';
+import { nightModeSetting } from './night-mode';
 import { parseHelpPath } from './help/help-pages';
 import { HelpLoadBoundary } from './help/HelpLoadBoundary';
 import { LandingScreen } from './LandingScreen';
@@ -74,6 +75,7 @@ function createAppController(): PlayerController {
   controller.setDeinterlace(deinterlaceSetting().get());
   // before the first gesture starts the audio output: its channel count is fixed for the page's life
   controller.setAudioChannels(audioChannelsSetting().outputChoice());
+  controller.setNightMode(nightModeSetting().get());
   // The controller lives as long as the page: it is let go when the page is unloaded for good (not kept in the
   // back-forward cache), so a pre-flight still waiting on its decode speed probe gets its answer (none).
   window.addEventListener('pagehide', (e) => {

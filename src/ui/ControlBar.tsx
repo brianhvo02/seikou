@@ -11,6 +11,7 @@ import { ShaderMenu } from './ShaderMenu';
 import { VideoOutputMenu } from './VideoOutputMenu';
 import { deinterlaceSetting, videoOutputSetting } from './video-output';
 import { audioChannelsSetting } from './audio-channels';
+import { nightModeSetting } from './night-mode';
 import type { ShaderModel, ShaderModelState } from './shader-model';
 import type { MkvListedTrack } from './mkv-pick';
 import { SubtitleMenu, type StoredSubtitles } from './SubtitleMenu';
@@ -165,6 +166,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
   const videoOutput = useSyncExternalStore(videoOutputSetting().subscribe, videoOutputSetting().get);
   const deinterlace = useSyncExternalStore(deinterlaceSetting().subscribe, deinterlaceSetting().get);
   const sound = useSyncExternalStore(audioChannelsSetting().subscribe, audioChannelsSetting().get);
+  const night = useSyncExternalStore(nightModeSetting().subscribe, nightModeSetting().get);
   const playing = snapshot.engineState === 'playing' || snapshot.engineState === 'buffering';
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
@@ -305,6 +307,13 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
               controller.setDeinterlace(mode);
             }}
             sound={{ value: sound, playing: controller.audioOutputChannels, onPick: (v) => audioChannelsSetting().choose(v) }}
+            night={{
+              on: night,
+              onPick: (on) => {
+                nightModeSetting().choose(on);
+                controller.setNightMode(on);
+              },
+            }}
             onOpenChange={onMenuOpenChange}
           />
         )}

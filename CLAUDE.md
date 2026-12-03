@@ -39,6 +39,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | DVD-Video (own VM, never libdvdread/libdvdnav) | `2026-12-01-dvd-video-design.md` |
 | Capability registers (what a disc is told the player can do) | `2026-12-03-honest-capabilities-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
+| Night mode | `2026-12-03-night-mode-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
@@ -168,7 +169,7 @@ A JVM in TypeScript running libbluray's Java stack: `jvm/` (class files, zip, lo
 ### App UI (`src/ui/`)
 
 - `capabilities.ts` gates features per browser, with no user-agent sniffing (exceptions in Constraints). `fullscreen.ts`, `touch.ts`, `controller/platform-session.ts` (Wake Lock, Media Session). Service worker `src/sw.ts`: production only, re-adds COOP/COEP to cached responses, excludes `probe.html`.
-- Device settings in `localStorage` (keys keep the `bluray-web:` prefix): video output (`video-output.ts`), deinterlacing, audio channels (`audio-channels.ts`), theme (`theme.ts`; `index.html`'s `#theme-boot` repeats it before first paint, kept in step by `theme-boot.test.ts`). Disc preferences (`disc-preferences-store.ts`) are kept per pairing and on the NAS.
+- Device settings in `localStorage` (keys keep the `bluray-web:` prefix): video output (`video-output.ts`), deinterlacing, audio channels (`audio-channels.ts`), night mode (`night-mode.ts`; `audio/night-mode.ts` in the engine), theme (`theme.ts`; `index.html`'s `#theme-boot` repeats it before first paint, kept in step by `theme-boot.test.ts`). Disc preferences (`disc-preferences-store.ts`) are kept per pairing and on the NAS.
 - Look: `src/ui/styles.css` and `tokens.css` (navy, one accent `--laser`; light values under `:root[data-theme='light']`, contrast checked by `theme-contrast.test.ts`; the page is dark whenever a disc is open). Instrument Sans plus system Japanese fonts; Japanese names tagged `lang="ja"` (`name-lang.ts`). Where the name stands alone it is "Seikou"; 青光 appears only beside it.
 - Places (resume): `place-saver.ts`, `place-store.ts` (IndexedDB), `place-apply.ts`, `local-resume.ts`. A NAS disc's place never goes into the local `places` store (a local copy shares its key and would offer another person's place); it goes through an outbox scoped to its pairing.
 - NAS client: `src/ui/nas/` (`NasClient`, `NasStore`, pairing, pre-flight with quality levels and buffer-first, title screens and their pure model files, owner screens, `rtc/` for the WebRTC route, `wire-compat.ts` for older NAS servers). NAS screens live in the address bar under `/nas/…` (`nas-route.ts`); `NasHistory` is the one place that pushes and listens for popstate.
