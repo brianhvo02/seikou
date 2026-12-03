@@ -64,11 +64,14 @@ Short tasks that unblock or protect what is already deployed.
 | **DVD in the encoder:** read a DVD title's cells (the engine's DVD pipeline already reads them) so `seikou-encode` cuts DVD series into episodes for the Encodes library. | M–L | |
 | **Fansubs and Anime Tosho search for DVD titles:** the fansub routes and service take Blu-ray playlist ids only; give them DVD titles (`T<nn>`) and the IFOs' audio. | M | |
 | **DVD angles, button groups and highlight times:** play a multi-angle title's other angles, pick the button group for the picture's display mode, and follow a button's highlight start and end. None is in the owner's library yet. | M | needs a disc |
+| **Browser reports:** `tools/browser-repros/` holds pages for Safari's Web Audio delay after a stall and its video frame callback times; a third, for the iPhone's GPU-process stalls behind the field-rate drops, is not built. Filing each at bugs.webkit.org is the owner's call. | S | needs a device; owner's call |
+| **Night mode, then headphone surround:** dynamic range compression with a dialogue lift (the audit's E6 covers the streams' own compression data), then a binaural downmix of 5.1 and 7.1 for headphones. Both sit at the mix point in `AudioWriter`. | M each | design first |
+| **3D Blu-ray:** both views decoded (MVC; `edge264-mvc`, BSD-3-Clause, builds to WebAssembly; FFmpeg's MVC decoding is not merged), the playlist's 3D tables and per-frame subtitle offsets, shown side by side for glasses and projectors or in a headset through WebXR. The first step is a decoder speed test at 1080p. | L | needs a disc; speed test first |
+| **Other formats:** SACD images (DSD to PCM), HD DVD (its video and audio codecs are already decoded; the container, playlists and HDi menus are not read) and unencrypted Digital Cinema Packages (JPEG 2000 in MXF; a JPEG 2000 speed test first). | L each | needs samples |
 | **HDMV resume, what is left:** a resume puts back the registers and the program's position (2026-12-02), but the pop-up menu comes back closed and a menu that stays on screen comes back with its buttons in their default state (the IG page and button state are not saved); BD-J discs resume at the playlist with BD-J off (known issues). | M | |
 
 ## Not planned
 
 - **AACS, BD+ and CSS decryption.** Seikou plays decrypted folders only; this would need legal review first.
-- **3D (MVC).** A non-goal for every milestone so far.
 - **Background audio on iOS.**
 - **FreeType's auto-hinter for ASS.** About 1 px across a short title, in fonts without TrueType hinting only, for a port of FreeType's `autofit` run on outlines the browser never hands over (known issues).
