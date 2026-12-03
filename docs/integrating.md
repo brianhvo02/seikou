@@ -6,13 +6,14 @@ Everything named here is exported by a package under `packages/` in the Seikou r
 
 ## 1. The packages
 
-Seikou's reusable code is eleven npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
+Seikou's reusable code is twelve npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
 
 | Package | What it holds | Use it for |
 | --- | --- | --- |
 | `@seikou/engine` | The player engine (its worker) and `PlayerController`, the page-side store that drives it. | A player. |
 | `@seikou/bdmv` | Parsers for `index.bdmv`, playlists, clips, movie objects, BDJO, `sound.bdmv` and `id.bdmv`, the UDF reader for ISO images, the M2TS demuxer and the H.264 and HEVC parameter-set readers. | Reading a disc without playing it, in Node or a browser. |
 | `@seikou/dvd` | Parsers for a DVD-Video disc's IFO files (`VIDEO_TS.IFO` and `VTS_nn_0.IFO`): titles, chapters, program chains, menus, stream attributes and address tables, and its titles as Blu-ray-shaped playlists. The engine plays DVDs with it. | Reading a DVD without playing it. |
+| `@seikou/hddvd` | The parser for an HD DVD's XML playlist (`ADV_OBJ/VPLST<nnn>.XPL`): titles, clips, streams, chapters and tracks. | Reading an HD DVD without playing it. |
 | `@seikou/pg` | The PG subtitle decoder and renderer. | Drawing disc subtitles yourself. |
 | `@seikou/ass` | The ASS renderer, ported from libass, with the DejaVu Sans fallback font. | Drawing ASS subtitles on a canvas. |
 | `@seikou/matroska` | Matroska and WebM writing and reading. | Reading or writing MKV files. |

@@ -1,0 +1,10 @@
+# @seikou/hddvd public API: the playlist parser and its error, with every type its result reaches.
+# playlist
+parsePlaylist
+HdDvdParseError
+HdDvdPlaylist
+HdDvdTitle
+HdDvdClip
+HdDvdStream
+HdDvdTrackNav
+HdDvdCodec

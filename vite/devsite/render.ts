@@ -30,7 +30,7 @@ const PACKAGE_GROUPS: readonly {
   {
     title: 'Reading and playing media',
     id: 'media',
-    packages: ['bdmv', 'dvd', 'pg', 'ass', 'engine', 'matroska'],
+    packages: ['bdmv', 'dvd', 'hddvd', 'pg', 'ass', 'engine', 'matroska'],
   },
   {
     title: 'Running BD-J menus',
