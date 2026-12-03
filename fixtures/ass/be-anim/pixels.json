@@ -1,4 +1,4 @@
 {
-  "//": "Pixels off by more than 2 in a frame, at most. Measured on macOS Chrome: up to 25349 while \\be on a reshaping run was a Gaussian on the GPU canvases; with libass's box passes see the fixture's log. Linux is twice the macOS bar, unmeasured.",
-  "over2": { "darwin": 9000, "linux": 18000 }
+  "//": "Pixels off by more than 2 in a frame, at most. Measured on macOS Chrome: up to 25349 while \\be on a reshaping run was a Gaussian on the GPU canvases, up to 8498 with libass's box passes. No Linux bar until CI has measured one.",
+  "over2": { "darwin": 10200 }
 }

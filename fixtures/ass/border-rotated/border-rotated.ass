@@ -22,3 +22,5 @@ Dialogue: 0,0:00:00.50,0:00:02.00,Wide,,0,0,0,,{\pos(480,880)\frz20\fscx150\fscy
 Dialogue: 0,0:00:00.50,0:00:02.00,Wide,,0,0,0,,{\pos(1440,880)\frz200\xbord7\ybord2\shad6\be1}Shadow be
 Dialogue: 0,0:00:03.00,0:00:05.00,Wide,,0,0,0,,{\pos(960,540)\xbord10\ybord2\t(\frz360)}Turning wide
 Dialogue: 0,0:00:06.00,0:00:07.00,Wide,,0,0,0,,{\pos(960,540)\fs1400\frz10\xbord10\ybord2\1a&HFF&}M
+Dialogue: 0,0:00:08.00,0:00:09.00,Wide,,0,0,0,,{\pos(960,300)\fay0.3\xbord8\ybord1}Slanted upward
+Dialogue: 0,0:00:08.00,0:00:09.00,Wide,,0,0,0,,{\pos(960,760)\fay0.3\frz20\xbord8\ybord1}Slanted turned
