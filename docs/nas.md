@@ -78,6 +78,7 @@ Reading the folder never moves or deletes anything. An owner's **Delete** on an 
 
 Choosing an episode opens a short pre-flight with **Play**, or **Resume at m:ss** and **Start from beginning** if you stopped part-way. In the player:
 
+- **Top Menu** and **Pop-up** open the disc's own menus on a Blu-ray with HDMV menus, though the episode was opened without them (see [Playing discs](playing-discs.md)). If you choose something there, the disc decides what follows the episode instead of **Up next**.
 - **Chapters** in the control bar lists the episode's chapters by name and jumps to one.
 - **Skip opening** shows during a chapter named Opening and jumps to the next chapter. **Skip ending** does the same during an Ending that has more after it.
 - **Next episode** shows during an Ending that nothing follows, or during a Preview after the Ending, and at the end of the episode. It opens the next episode of the show (the next number in the same season or entry, then the next season; never after a film), keeping your audio and subtitle choices by language. There is none after the show's last episode.

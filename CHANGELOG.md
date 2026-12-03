@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Changed
+
+- **Disc menus behind an episode:** an episode opened from the library, a play link or a resume now has the Blu-ray's own menus behind it (on discs with classic HDMV menus). Top Menu and the pop-up menu work and know the audio and subtitles in use, and the menu's own resume returns to the episode. The episode still ends with Up next; once you choose something in the disc's menu, the disc decides what follows.
+
 ### Fixed
 
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.

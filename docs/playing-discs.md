@@ -15,7 +15,7 @@ A DVD (a `VIDEO_TS` folder or a DVD `.iso`) opens to its menu, which the arrow k
 
 The control bar has:
 
-- **Top Menu** and **Pop-up**, when the disc has them.
+- **Top Menu** and **Pop-up**, when the disc has them. They also work on an episode opened straight from a NAS library or a play link, on a Blu-ray with HDMV menus: the disc's menu opens knowing the audio and subtitles in use, and its own resume goes back to the episode. Such an episode ends by itself (with **Up next** on a NAS) until you choose something in the disc's menu; from then on the disc decides what plays next, as when it is played through its menus. The menu starts fresh there, so a disc that marks what you watched earlier shows none of it.
 - **Remote**, an on-screen remote with arrows, OK, number keys, Top Menu and Pop-up. It is useful on a phone.
 - **Titles** (HDMV and DVD) or **Playlists** (BD-J and others): choose what to play from a list. The main feature is marked.
 

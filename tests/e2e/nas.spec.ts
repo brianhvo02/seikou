@@ -1824,6 +1824,28 @@ test('a play link starts at its time even when First Play plays something first'
   await expect(playerState(page)).toHaveAttribute('data-playlist', '00000');
 });
 
+test('an episode opened by a play link has the disc’s menu behind it, and still ends on its own', async ({ page, browserName }) => {
+  await openTitles(page, browserName);
+  await skipWithoutH264(page);
+  // disc-menu: title 1's program plays the feature (00000, 8 s); the top menu is playlist 00001.
+  const link = (t: number): string => `/nas/play/${syntheticDiscKey('disc-menu')}?pl=00000&t=${t}&telemetry=1`;
+  await page.goto(link(0)); // from its start: the pop-up menu's one display set is at the start of the clip
+  await page.getByTestId('nas-play').click({ timeout: 15_000 });
+  await waitForPlaying(page);
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00000');
+  // The disc's program is parked behind the feature: its pop-up menu is there (none without a program), and Top Menu
+  // is a menu call into the disc's menu.
+  await expect(page.getByTestId('popup')).toBeVisible({ timeout: 5_000 });
+  await page.getByTestId('top-menu').click();
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00001', { timeout: 15_000 });
+  // Opened again near its end, the feature ends there: the program's next command (nothing here) and the menu don't run.
+  await page.goto(link(6));
+  await page.getByTestId('nas-play').click({ timeout: 15_000 });
+  await waitForPlaying(page);
+  await expect(playerState(page)).toHaveAttribute('data-state', 'ended', { timeout: 15_000 });
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00000');
+});
+
 test('a play link with a bad time or playlist opens the disc without seeking', async ({ page, browserName }) => {
   await openTitles(page, browserName);
   await skipWithoutH264(page);
