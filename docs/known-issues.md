@@ -391,13 +391,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   - **The navigation timer never runs** (audit [B1](real-player-audit.md#b-navigation-and-the-hdmv-program)). `SetNVTimer` stores the expiry and PSR9 and nothing counts it down,
     as in libbluray. A player counts PSR9 down each second, jumps to the movie object at 0 and cancels the timer on a
     title change.
-  - **Title access types are parsed and unused** (audit [B2](real-player-audit.md#b-navigation-and-the-hdmv-program)). The Titles picker lists every title and a viewer can
-    enter any. A player keeps a type 3 title out of its display and refuses a viewer's jump into types 1 and 3 (known
-    from libbluray only).
   - **A viewer can't release a still** (audit [B3](real-player-audit.md#b-navigation-and-the-hdmv-program)). A still ends by its timer or the disc's program; a player has a
     Still Off operation.
-  - **PSR8 is refreshed only on key presses and menu calls** (audit [B6](real-player-audit.md#b-navigation-and-the-hdmv-program)). A player updates it with every picture shown,
-    so here commands that run without a key (an auto-action button, a timeout) read a stale time.
   - **`random_access_flag` is skipped** (audit [B8](real-player-audit.md#b-navigation-and-the-hdmv-program)). A viewer's seek or skip into a flagged play item lands where asked;
     a player sends it to the item's start.
   - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a

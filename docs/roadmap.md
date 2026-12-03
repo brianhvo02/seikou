@@ -10,7 +10,7 @@ Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simpl
 
 | Item | Size | Notes |
 | --- | --- | --- |
-| **Small confirmed fixes (B2, B6):** hidden and search-prohibited titles, PSR8 kept current. The `BDMV/BACKUP` fallback (E2, in the player; the NAS's readers and the encoder don't fall back yet), 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7) are built. | S each | |
+| **Small fixes already built:** hidden and search-prohibited titles (B2), PSR8 kept current (B6), the `BDMV/BACKUP` fallback (E2, in the player; the NAS's readers and the encoder don't fall back yet), 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7). What is left of them is the `BDMV/BACKUP` fallback in the NAS's readers and the encoder. | S | |
 | **Menu timing (C1, C2, C6, C9):** the selection and composition timeouts, the activated state shown before a button's commands, compositions shown at their PTS. Button animation at the authored rate (C3) is built. | M | changes the vm-trace goldens for animated pages |
 | **Menus across seeks and updates (C4, C5, C7, C8):** a seek clears a multiplexed menu, a repeated display set changes nothing, a move to an invalid button is ignored, SD menus drawn over the video's rectangle in BT.601. | M | |
 | **The navigation timer, Still Off and the masks (B1, B3, B4, B5, B8):** the timer counts down and jumps, a still can be released, masks apply under BD-J, `random_access_flag` redirects a viewer's jump. | M | |

@@ -152,6 +152,12 @@ export interface NavigatorDeps {
    */
   readonly keepAngle?: boolean;
   /**
+   * PSR8 (the presentation time) follows the picture at every tick, as on a player, so commands that run without a
+   * key (an auto-action button, a timeout) read the real time. libbluray refreshes it only at a key press or a menu
+   * call. On in the player, off in every libbluray comparison.
+   */
+  readonly liveTime?: boolean;
+  /**
    * Sets the audio and subtitle stream registers by a player's procedures (`stream-procedures.ts`) where libbluray
    * matches the language only. Given in the player, absent in every libbluray comparison.
    */
@@ -616,6 +622,7 @@ export class Navigator implements DiscNavigator {
    * to the graphics controller only when the clock gets to them.
    */
   tick(clockUs: number): void {
+    if (this.deps.liveTime && this.playing) this.updateTimePsr();
     this.decodeDueIg(clockUs);
     if (this.itemStill && this.itemStill.until !== null && this.deps.nowScr() >= this.itemStill.until) this.skipStill();
     this.runVm();

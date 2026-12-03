@@ -2,8 +2,8 @@ import { CodingType, isAudioCoding, isVideoCoding } from '@seikou/bdmv/stream-ty
 import { ByteWriter } from './byte-writer';
 
 export type IndexObjectSpec =
-  | { kind: 'hdmv'; movieObjectId: number; playbackType?: number }
-  | { kind: 'bdj'; name: string; playbackType?: number };
+  | { kind: 'hdmv'; movieObjectId: number; playbackType?: number; accessType?: number }
+  | { kind: 'bdj'; name: string; playbackType?: number; accessType?: number };
 
 export interface IndexSpec {
   firstPlay: IndexObjectSpec;
@@ -35,7 +35,7 @@ export function buildIndex(spec: IndexSpec): Uint8Array<ArrayBuffer> {
 
 function writeIndexObject(w: ByteWriter, o: IndexObjectSpec, isTitle: boolean): void {
   w.bits(2, o.kind === 'hdmv' ? 1 : 2);
-  if (isTitle) w.bits(2, 0).bits(28, 0);
+  if (isTitle) w.bits(2, o.accessType ?? 0).bits(28, 0); // title access type: 1 no jump by the viewer, 3 hidden too
   else w.bits(30, 0);
   w.bits(2, o.playbackType ?? 0).bits(14, 0);
   if (o.kind === 'hdmv') w.u16(o.movieObjectId).u32(0);

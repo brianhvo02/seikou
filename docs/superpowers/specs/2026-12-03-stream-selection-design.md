@@ -43,7 +43,7 @@ in the same language.
 - **Chosen: the procedures as a separate module with rules injected** (`nav/stream-procedures.ts`, `StreamRules`).
   The libbluray port (`playback-psrs.ts`) runs them when its context carries rules and keeps libbluray's code
   otherwise, as `keepAngle` and the TextST `additions` do. The player passes rules; the vm-trace harness and the BD-J
-  replay don't (`PlayerDeps.streamSelection: 'libbluray'`).
+  replay don't (`PlayerDeps.navigation: 'libbluray'`).
 - Rewriting `updateStreamPsrByLang` in place: rejected, every libbluray comparison would move.
 - Correcting only in the player after libbluray's pick (as before, for unplayable audio): rejected, the program
   reads a register that does not say what plays.

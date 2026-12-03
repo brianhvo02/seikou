@@ -162,7 +162,7 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; streamSelection?: PlayerDeps['streamSelection']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
@@ -205,7 +205,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     createDeinterlaceBackend: opts.createDeinterlaceBackend ?? (() => null),
     ...(opts.playerSettings ? { playerSettings: opts.playerSettings } : {}),
     ...(opts.capabilities ? { capabilities: opts.capabilities } : {}),
-    ...(opts.streamSelection ? { streamSelection: opts.streamSelection } : {}),
+    ...(opts.navigation ? { navigation: opts.navigation } : {}),
     ...(opts.log ? { log: opts.log } : {}),
     ...(remote ? { fetch: remote.fetch } : {}),
     ...(opts.remoteLimits ? { remoteLimits: opts.remoteLimits } : {}),
@@ -1303,6 +1303,41 @@ describe('Player with HDMV navigation', () => {
     expect(types.indexOf('indexTitles')).toBeGreaterThan(types.indexOf('titles'));
   });
 
+  it('keeps titles the index closes to the viewer out of the list and refuses a jump into them, while the disc may', async () => {
+    const index: IndexSpec = {
+      firstPlay: { kind: 'hdmv', movieObjectId: 0 },
+      topMenu: { kind: 'hdmv', movieObjectId: 1 },
+      titles: [{ kind: 'hdmv', movieObjectId: 2 }, { kind: 'hdmv', movieObjectId: 3, accessType: 1 }, { kind: 'hdmv', movieObjectId: 3, accessType: 3 }],
+    };
+    // First Play plays playlist 0; title 1 jumps to title 3 (hidden), whose object plays playlist 1
+    const h = await nav([{ cmds: [asm.playPl(imm(0))] }, idle, { cmds: [asm.jumpTitle(imm(3))] }, { cmds: [asm.playPl(imm(1))] }], { index });
+    await untilPlaying(h);
+    expect(h.events).toContainEqual({ type: 'indexTitles', titles: [{ number: 1, kind: 'hdmv' }], hasTopMenu: true });
+    await h.player.handle({ type: 'playTitle', title: 2 });
+    await h.player.handle({ type: 'playTitle', title: 3 });
+    await h.play(200);
+    expect(chapterIds(h)).toEqual(['00000']); // neither jump was taken
+    await h.player.handle({ type: 'playTitle', title: 1 });
+    await vi.waitFor(async () => {
+      await h.play(20);
+      expect(chapterIds(h).at(-1)).toBe('00001'); // the disc's own Jump Title into the hidden title
+    });
+  });
+
+  it('keeps the time register on the picture while a title plays, with no key pressed', async () => {
+    const h = await nav([{ cmds: [asm.playPl(imm(0))] }, idle, idle]);
+    await untilPlaying(h);
+    const psr8 = (): number => (h.player as unknown as { navRegs: RegisterFile }).navRegs.psrRead(8);
+    const first = psr8();
+    await h.play(1000);
+    expect(psr8() - first).toBeGreaterThan(0.5 * 45_000); // 45 kHz units
+    const libbluray = await nav([{ cmds: [asm.playPl(imm(0))] }, idle, idle], { navigation: 'libbluray' });
+    await untilPlaying(libbluray);
+    const before = (libbluray.player as unknown as { navRegs: RegisterFile }).navRegs.psrRead(8);
+    await libbluray.play(1000);
+    expect((libbluray.player as unknown as { navRegs: RegisterFile }).navRegs.psrRead(8)).toBe(before);
+  });
+
   it('plays a title at a mark', async () => {
     const h = await nav([idle, idle, { cmds: [asm.playPlPm(imm(1), imm(1))] }]);
     expect(chapterIds(h)).toEqual([]);
@@ -1991,7 +2026,7 @@ describe('Player with HDMV navigation', () => {
     };
     expect(await startOnSurroundOutput(english)).toBe(2);
     expect(await startOnSurroundOutput(opts)).toBe(1); // no preferred language: the disc's first stream, surround or not
-    expect(await startOnSurroundOutput({ ...english, streamSelection: 'libbluray' })).toBe(1); // libbluray: the first in the language
+    expect(await startOnSurroundOutput({ ...english, navigation: 'libbluray' })).toBe(1); // libbluray: the first in the language
   });
 
   it('routes a user audio change through PSR1', async () => {

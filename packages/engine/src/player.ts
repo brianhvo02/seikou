@@ -151,6 +151,11 @@ const MENU_KEY_VK: Readonly<Record<Exclude<MenuKey, 'topMenu'>, number>> = {
   '0': BdVk.D0, '1': BdVk.D1, '2': BdVk.D2, '3': BdVk.D3, '4': BdVk.D4, '5': BdVk.D5, '6': BdVk.D6, '7': BdVk.D7, '8': BdVk.D8, '9': BdVk.D9,
 };
 
+/** `index.bdmv` title access type 1: a viewer's jump into the title is prohibited (libbluray's `indx_access_prohibited`). */
+const TITLE_ACCESS_PROHIBITED = 1;
+/** Access type 3: prohibited, and the title's number is not shown (`indx_access_hidden`). */
+const TITLE_ACCESS_HIDDEN = 3;
+
 /**
  * Everything the Player takes from its host, so it runs the same in the engine worker and in tests with fakes. Only the
  * first six members are required; the rest default as each says.
@@ -221,11 +226,12 @@ export interface PlayerDeps {
    */
   readonly capabilities?: 'libbluray';
   /**
-   * `'libbluray'`: the audio and subtitle streams a playlist starts with are chosen as libbluray chooses them (the
-   * first in the preferred language), for comparisons with libbluray. By default a player's procedures choose
-   * (`nav/stream-procedures.ts`): by what can be played, the language and surround.
+   * `'libbluray'`: navigation where Seikou follows a player and libbluray does not is done libbluray's way, for
+   * comparisons with it: the audio and subtitle streams a playlist starts with are the first in the preferred
+   * language (by default a player's procedures choose, `nav/stream-procedures.ts`), and PSR8 is refreshed only at a
+   * key press or a menu call (by default it follows the picture).
    */
-  readonly streamSelection?: 'libbluray';
+  readonly navigation?: 'libbluray';
   /**
    * FreeType (fonts/freetype.ts), for text subtitle (TextST) streams: loaded the first time one is selected, and a
    * failed load is remembered for the player's life. Without it TextST streams draw nothing.
@@ -868,7 +874,7 @@ export class Player {
   private videoPath: VideoPath = 'canvas';
   /** The player settings every disc's registers start with (setDiscPreferences): `deps.playerSettings` until the page sends its own. */
   private playerSettings: PlayerSettings;
-  /** A player's stream selection (`nav/stream-procedures.ts`); null with `deps.streamSelection` `'libbluray'`. */
+  /** A player's stream selection (`nav/stream-procedures.ts`); null with `deps.navigation` `'libbluray'`. */
   private readonly streamRules: StreamRules | null;
   /** Sessions whose first play item has started its subtitles: only that start is a playlist's start. */
   private readonly pgStartedSessions = new WeakSet<Session>();
@@ -918,7 +924,7 @@ export class Player {
   constructor(private readonly deps: PlayerDeps) {
     this.playerSettings = deps.playerSettings ?? {};
     const settings = (): PlayerSettings => this.playerSettings;
-    this.streamRules = deps.streamSelection === 'libbluray' ? null : {
+    this.streamRules = deps.navigation === 'libbluray' ? null : {
       playableAudio: (entry) => !entry.subPath && PLAYABLE_AUDIO.has(entry.codingType),
       playableSubtitle: (entry) => subtitlePlayable(entry, true),
       get subtitleDisplay() {
@@ -1102,6 +1108,7 @@ export class Player {
           await this.playPlaylist(cmd.playlistId);
           break;
         case 'playTitle':
+          if (this.titleEntryProhibited(cmd.title)) break;
           if (this.bdj) this.bdjPlayTitle(this.bdj, cmd.title);
           else if (!this.refused(cmd.title === 0 ? 'menuCall' : 'titleSearch')) this.playTitle(cmd.title);
           break;
@@ -2908,8 +2915,20 @@ export class Player {
     });
   }
 
+  /**
+   * Whether the disc's index forbids the viewer to jump into title `title` (access type 1, and 3, which a player
+   * does not show either). The disc's own Jump Title and Call Title go where they like; the top menu (0) has no type.
+   */
+  private titleEntryProhibited(title: number): boolean {
+    const access = this.disc?.format === 'dvd' ? undefined : this.disc?.index.titles[title - 1]?.accessType;
+    return access === TITLE_ACCESS_PROHIBITED || access === TITLE_ACCESS_HIDDEN;
+  }
+
   private emitIndexTitles(disc: DiscModel): void {
-    const titles = disc.index.titles.flatMap((t, i) => (t.object.kind === 'hdmv' || t.object.kind === 'bdj' ? [{ number: i + 1, kind: t.object.kind }] : []));
+    // the titles a viewer may enter: a player shows no number for a hidden title, and a number nobody can pick is no use in a list
+    const titles = disc.index.titles.flatMap((t, i) => (
+      (t.object.kind === 'hdmv' || t.object.kind === 'bdj') && t.accessType !== TITLE_ACCESS_PROHIBITED && t.accessType !== TITLE_ACCESS_HIDDEN ? [{ number: i + 1, kind: t.object.kind }] : []
+    ));
     const top = disc.index.topMenu;
     const hasTopMenu = top.kind === 'bdj' || (top.kind === 'hdmv' && top.movieObjectId !== INDEX_ID_NONE);
     this.deps.emit({ type: 'indexTitles', titles, hasTopMenu });
@@ -2986,6 +3005,7 @@ export class Player {
       regs,
       port: this.navigationPort(),
       keepAngle: true,
+      liveTime: this.deps.navigation !== 'libbluray',
       ...(this.streamRules ? { streamRules: this.streamRules } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,

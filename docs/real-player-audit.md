@@ -181,7 +181,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Not found: whether it counts while paused or during a still.
 - Change: count PSR9 down once a second in `Navigator.tick`, jump to the object at 0, cancel on a title change.
 
-**B2. Title access types are parsed and unused.** *libbluray only.*
+**B2. Title access types are parsed and unused.** *libbluray only. Built 2026-12-03: types 1 and 3 are left out of the title list and a viewer's jump into them is refused.*
 - Code: `packages/bdmv/src/index-parser.ts:96-98`; PL:2806-2811 lists every title.
 - Real player: 1 is "jump into this title is prohibited. title number may be shown on UI", 3 is "jump into this title
   is prohibited. title number shall not be shown on UI" (LB `bluray.c`, also LBD 2014-March/001318).
@@ -212,7 +212,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Change: check that menu keys do nothing while paused; check `pauseOff` on Play and `chapterSearch` on a chapter
   picked by number (both bits exist, LB `bdnav/uo_mask_table.h`, and neither is tested today).
 
-**B6. PSR8 is refreshed only on key presses and menu calls.** *Confirmed.*
+**B6. PSR8 is refreshed only on key presses and menu calls.** *Confirmed. Built 2026-12-03 for HDMV titles: PSR8 is set at every render tick (`NavigatorDeps.liveTime`).*
 - Code: NAV:551, 577, 587.
 - Real player: "The PSR(8) is updated each time a picture belonging to the AV Clip is displayed" (P-598), in 45 kHz
   units (P-215); "reset to an IN_time value of the PlayItem() at the start of the PlayItem presentation" (IGE).
