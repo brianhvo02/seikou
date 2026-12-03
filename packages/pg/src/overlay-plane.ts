@@ -41,6 +41,16 @@ const MAX_CACHED_COLOURS = 4096;
 export interface Rect { readonly x: number; readonly y: number; readonly w: number; readonly h: number }
 
 /**
+ * How `OverlayPlane.rgba` turns palette entries into RGBA in place of the plane's own matrix: `rgba` gives one
+ * entry packed 0xAABBGGRR (alpha not premultiplied), and `key` names the conversion, so the plane converts its
+ * colours again when a call's key differs from the last one's.
+ */
+export interface PlaneColours {
+  readonly key: string;
+  readonly rgba: (entry: PgPaletteEntry) => number;
+}
+
+/**
  * A fixed-size plane holding one palette entry (Y, Cr, Cb, T) per pixel, row-major,
  * stored as 4 bytes per pixel in exactly that order. All-zero is "empty".
  *
@@ -94,6 +104,8 @@ export class OverlayPlane {
   private readonly words: Uint32Array;
   /** Plane word (Y, Cr, Cb, T) to packed RGBA; menus use a few dozen colours, so this replaces the per-pixel conversion. */
   private readonly rgbaCache = new Map<number, number>();
+  /** The `PlaneColours.key` the cache was filled with; null for the plane's own matrix. */
+  private cacheKey: string | null = null;
   private dirtyRect: Rect | null = null;
 
   constructor(width = 1920, height = 1080, opts: { readonly buffered?: boolean; readonly matrix?: YcrcbMatrix; readonly fitVideo?: boolean } = {}) {
@@ -164,10 +176,11 @@ export class OverlayPlane {
   }
 
   /**
-   * RGBA (non-premultiplied, ImageData order) for the rect clipped to the plane; only touches the rect.
+   * RGBA (non-premultiplied, ImageData order) for the rect clipped to the plane; only touches the rect. `colours`
+   * replaces the plane's matrix for this call (palettes that aren't SDR: see {@link PlaneColours}).
    * @example ../examples/overlay-plane.ts#rgba
    */
-  rgba(rect: Rect): Uint8ClampedArray<ArrayBuffer> {
+  rgba(rect: Rect, colours?: PlaneColours): Uint8ClampedArray<ArrayBuffer> {
     const x0 = Math.max(0, rect.x);
     const y0 = Math.max(0, rect.y);
     const x1 = Math.min(this.width, rect.x + rect.w);
@@ -177,7 +190,9 @@ export class OverlayPlane {
     const out = new Uint8ClampedArray(w * h * 4);
     const out32 = new Uint32Array(out.buffer);
     const cache = this.rgbaCache;
-    if (cache.size > MAX_CACHED_COLOURS) cache.clear();
+    const key = colours?.key ?? null;
+    if (cache.size > MAX_CACHED_COLOURS || key !== this.cacheKey) cache.clear();
+    this.cacheKey = key;
     let o = 0;
     let lastWord = -1; // no word equals it
     let lastRgba = 0;
@@ -189,7 +204,8 @@ export class OverlayPlane {
           let rgba = cache.get(word);
           if (rgba === undefined) {
             const p = i * 4;
-            rgba = ycrcbToRgba({ y: this.px[p]!, cr: this.px[p + 1]!, cb: this.px[p + 2]!, t: this.px[p + 3]! }, this.matrix);
+            const entry = { y: this.px[p]!, cr: this.px[p + 1]!, cb: this.px[p + 2]!, t: this.px[p + 3]! };
+            rgba = colours ? colours.rgba(entry) : ycrcbToRgba(entry, this.matrix);
             cache.set(word, rgba);
           }
           lastWord = word;

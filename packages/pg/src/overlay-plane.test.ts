@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { OverlayPlane, type OverlayOp } from './overlay-plane';
-import { paletteToRgba, ycrcbToRgba } from './palette';
+import { paletteToRgba, ycrcbToRgb, ycrcbToRgba } from './palette';
 import { cropRle } from './rle';
 import type { PgPaletteEntry, RleElem } from './segments';
 
@@ -268,5 +268,55 @@ describe('BT.601 palettes (DVD subpictures)', () => {
     const px = (p: OverlayPlane) => new Uint32Array(p.rgba({ x: 0, y: 0, w: 1, h: 1 }).buffer)[0];
     expect(px(dvd)).toBe(ycrcbToRgba(e, 'bt601'));
     expect(px(bd)).toBe(ycrcbToRgba(e));
+  });
+});
+
+describe('ycrcbToRgb', () => {
+  it('gives the R\'G\'B\' of a limited-range entry as fractions, unclamped', () => {
+    expect(ycrcbToRgb({ y: 235, cr: 128, cb: 128, t: 255 }, 'bt2020')).toEqual([1, 1, 1]);
+    expect(ycrcbToRgb({ y: 16, cr: 128, cb: 128, t: 255 }, 'bt2020')).toEqual([0, 0, 0]);
+    const over = ycrcbToRgb({ y: 255, cr: 128, cb: 128, t: 255 }, 'bt2020');
+    expect(over[0]).toBeCloseTo(239 / 219, 6);
+  });
+
+  it('uses BT.2020\'s luma weights for bt2020', () => {
+    // pure red in BT.2020: Y' = 0.2627, Cr = 0.5, Cb = -0.2627 / (2 × (1 − 0.0593))
+    const red = { y: 16 + 219 * 0.2627, cr: 128 + 224 * 0.5, cb: 128 - (224 * 0.2627) / (2 * (1 - 0.0593)), t: 255 };
+    const [r, g, b] = ycrcbToRgb(red, 'bt2020');
+    expect(r).toBeCloseTo(1, 6);
+    expect(g).toBeCloseTo(0, 6);
+    expect(b).toBeCloseTo(0, 6);
+    // the same entry read as BT.709 is another colour
+    expect(ycrcbToRgb(red, 'bt709')[1]).toBeGreaterThan(0.02);
+  });
+});
+
+describe('OverlayPlane.rgba with colours of the caller', () => {
+  const grey = (y: number): PgPaletteEntry => ({ y, cr: 128, cb: 128, t: 255 });
+  const plane = () => {
+    const p = new OverlayPlane(4, 1);
+    p.apply({ cmd: 'draw', pts: 0, x: 0, y: 0, w: 4, h: 1, palette: [Z, grey(100), grey(200)], img: [{ len: 2, color: 1 }, { len: 2, color: 2 }, E] });
+    return p;
+  };
+  const all = { x: 0, y: 0, w: 4, h: 1 };
+  const words = (p: OverlayPlane, colours?: Parameters<OverlayPlane['rgba']>[1]) => Array.from(new Uint32Array(p.rgba(all, colours).buffer));
+
+  it('converts each entry with the given function, once per colour', () => {
+    const p = plane();
+    const seen: number[] = [];
+    const colours = { key: 'a', rgba: (e: PgPaletteEntry) => { seen.push(e.y); return 0xff000000 | e.y; } };
+    expect(words(p, colours)).toEqual([0xff000064, 0xff000064, 0xff0000c8, 0xff0000c8]);
+    words(p, colours);
+    expect(seen).toEqual([100, 200]);
+  });
+
+  it('converts again when the key changes, and with the plane\'s matrix when none is given', () => {
+    const p = plane();
+    const a = { key: 'a', rgba: () => 0x11111111 };
+    const b = { key: 'b', rgba: () => 0x22222222 };
+    expect(words(p, a)[0]).toBe(0x11111111);
+    expect(words(p, b)[0]).toBe(0x22222222);
+    expect(words(p)[0]).toBe(ycrcbToRgba(grey(100)));
+    expect(words(p, a)[0]).toBe(0x11111111);
   });
 });

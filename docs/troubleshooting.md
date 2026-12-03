@@ -66,7 +66,7 @@ The badge shows only while HDR video plays on a display that can show HDR. Turn 
 **Subtitles or menus look grey, or too bright, beside HDR video**
 Over HDR video on a display that shows HDR, the player draws subtitles and disc menus brighter, where the browser has WebGPU; without it they stay at the page's white and can look grey beside bright highlights (on Windows, the **SDR content brightness** slider in the display's HDR settings sets that white). Their brightness over HDR video hasn't been checked by eye on an HDR display yet; see [HDR video](playing-discs.md#hdr-video).
 
-**"HDR video couldn't play in this browser, so it shows without HDR and its colours may look flat"**
+**"HDR video couldn't play in this browser, so it shows without HDR"**
 The browser's video player failed on this disc's HDR video, so the disc plays on the player's canvas, without HDR, until you open another disc. Update the browser, or try another one.
 
 ## Disc menus

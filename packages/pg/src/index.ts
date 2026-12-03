@@ -17,4 +17,4 @@ export type {
 // Turning display sets into overlay operations at their presentation time.
 export { PgRenderer, type PgRendererDeps } from './pg-renderer';
 // The RGBA surface overlay operations draw on.
-export { OverlayPlane, type OverlayOp, type OverlayCmd, type Rect } from './overlay-plane';
+export { OverlayPlane, type OverlayOp, type OverlayCmd, type Rect, type PlaneColours } from './overlay-plane';

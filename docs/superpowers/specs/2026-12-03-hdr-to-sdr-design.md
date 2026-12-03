@@ -86,6 +86,29 @@ pixel) before the conversion, so a gradient's bands become a fine grain.
 - `worker-main.ts` gives the compositor its tone mapper; a host that builds its own `Compositor` without one keeps
   the old behaviour.
 
+## Subtitle and menu palettes (audit D6)
+
+Over HDR video an Ultra HD disc codes the palettes of its PG and IG streams like the video: BT.2020 primaries and
+matrix, the PQ curve (the format's white paper; white text sits near 203 cd/m², PQ code 0.58, which read as BT.709 is
+a mid grey). The compositor reads them so whenever the video is PQ: on the canvas path while the last frame drawn was
+PQ, on the element path while the stream is HDR.
+
+- `OverlayPlane.rgba(rect, colours)` (`@seikou/pg`) takes the conversion of an entry from the caller (`PlaneColours`,
+  with a key, so the plane's colour cache is refilled when the conversion changes); `ycrcbToRgb` gives an entry's
+  R'G'B' for a matrix, BT.2020 among them.
+- `render/graphics-colour.ts`: `pqPlaneColours(peak)` reads an entry as BT.2020 PQ and puts it through
+  `toneMapPixel`, the video's conversion.
+- Flattened to SDR (the canvas path, and the element path where the HDR overlay isn't taken) the peak is the video's,
+  so graphics and picture go through one curve, as a player converting its mixed output does. On the element path the
+  stream's content light level isn't read, so it is 1000 cd/m² there, and the browser's own conversion of the video
+  is another curve.
+- On the HDR overlay layer the peak is 203 cd/m²: nothing is eased, 203 cd/m² is the layer's white, and the
+  presenter's gain puts white back at 203 cd/m² (`2026-11-24-hdr-overlays-design.md`). Graphics a disc draws brighter
+  than that are held at 203 cd/m², since the layer is an 8-bit sRGB canvas.
+- A plane with a matrix of its own (a DVD subpicture) is left alone, as are the BD-J plane, text subtitles and the
+  viewer's own subtitle files. A change of conversion redraws the whole plane.
+- Not checked on a disc: no fixture has PQ palettes, and the rule is the white paper's, not a measurement.
+
 ## Checks
 
 - `render/tone-map.test.ts`: the curve (identity under the knee, the peak at SDR white, no step, no slope over 1),
@@ -105,5 +128,4 @@ pixel) before the conversion, so a gradient's bands become a fine grain.
 - Measured on macOS only. In CI's WebKit on Linux the frame WebGL2 receives is another picture: the test's orange
   bar came out 236, 232, 19 where macOS gives about 255, 149, 0, so the conversion is wrong there. Linux WebKit is
   not a supported browser; real Safari, iPhone, Windows and Android are not measured.
-- The notice after the video element fails still says the colours "may look flat".
 - The test-only frame capture still reads the browser's conversion, not the tone mapper's.

@@ -4987,7 +4987,7 @@ export class Player {
     this.notice(
       'element-failed',
       hdr
-        ? "HDR video couldn't play in this browser, so it shows without HDR and its colours may look flat"
+        ? "HDR video couldn't play in this browser, so it shows without HDR"
         : `The video couldn’t play through the browser’s video player (${message}), so it plays on the canvas.`,
     );
     await this.startAt(this.clock.nowUs(), this.wantPlaying, 'keep');

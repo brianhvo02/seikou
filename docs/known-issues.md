@@ -245,9 +245,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   system's "SDR content brightness", so the right gain there is 203 over that setting. Copying a PQ `VideoFrame` into an
   extended texture doesn't reveal the browser's mapping (Safari 27.2 passes the code through; headless Chrome tone maps
   to SDR). `?hdrgain=<n>` (1 to 10) tunes it. *Revisit when* the owner has judged it by eye on the iPhone and on Windows
-  with HDR on, or a web API gives the SDR white level. The gain is not the only unknown: on a UHD disc over HDR video
-  the PG and IG palettes are themselves BT.2020 with the PQ curve, where every plane here is read as BT.709 and decoded
-  as sRGB before the gain, on this route and when flattening to SDR (audit [D6](real-player-audit.md#d-subtitles-pg-and-textst)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+  with HDR on, or a web API gives the SDR white level. Since 2026-12-03 the PG and IG palettes over HDR video
+  are read as a UHD disc codes them, BT.2020 with the PQ curve (audit [D6](real-player-audit.md#d-subtitles-pg-and-textst),
+  `render/graphics-colour.ts`): on this route 203 cd/m² becomes the overlay's white, which the gain puts back at
+  203 cd/m², so anything a disc draws brighter than that is held at 203 cd/m²; flattened to SDR they take the video's
+  curve. Before, they were read as BT.709, which made white text a mid grey. No fixture or disc has been looked at
+  with such palettes: the rule is the format's white paper's. The BD-J graphics plane is still read as sRGB.
 - **Where the HDR overlay route isn't taken.** It needs WebGPU in the engine worker with extended tone mapping kept
   (`getConfiguration().toneMapping.mode`). Measured to have it: Safari 27.2 on an iPhone 17 Pro, headless Chrome 158
   and Playwright's WebKit on a Mac; Playwright's Firefox on the Mac has no WebGPU adapter, so its overlays stay SDR.

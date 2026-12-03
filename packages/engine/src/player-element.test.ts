@@ -988,7 +988,7 @@ describe('Player choosing the path', () => {
     await untilState(hdr, 'playing');
     await hdr.player.handle({ type: 'videoElementFailed', message: 'an append failed', generation: hdr.page.generation });
     expect(ofType(hdr, 'notice').filter((n) => n.code === 'element-failed').map((n) => n.message)).toEqual([
-      "HDR video couldn't play in this browser, so it shows without HDR and its colours may look flat",
+      "HDR video couldn't play in this browser, so it shows without HDR",
     ]);
     const sdr = await harness();
     await sdr.player.handle({ type: 'playPlaylist', playlistId: '00000' });

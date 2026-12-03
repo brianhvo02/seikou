@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OverlayPlane } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
 import { Compositor, fitRect, type DrawnPicture } from './compositor';
+import { pqPlaneColours } from './graphics-colour';
+import { pqInverseEotf } from './tone-map';
 
 describe('fitRect', () => {
   it('letterboxes wide video into a square', () => {
@@ -655,5 +657,98 @@ describe('Compositor.drawSecondaryVideo', () => {
     const next = frame('BGRX');
     compositor.drawSecondaryVideo(next, rect, 2);
     expect(calls.at(-1)).toEqual(['main.drawImage', next, 562.5, 262.5, 360, 240]);
+  });
+});
+
+describe('Compositor: PG and IG palettes over HDR video', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function fake() {
+    const puts: Array<{ canvas: string; data: number[]; x: number; y: number }> = [];
+    const ctx = (name: string) => new Proxy({}, {
+      get: (_t, prop: string) => (...args: unknown[]) => {
+        if (prop === 'putImageData') puts.push({ canvas: name, data: Array.from((args[0] as { data: Uint8ClampedArray }).data.slice(0, 4)), x: args[1] as number, y: args[2] as number });
+        return prop === 'getContext' ? null : undefined;
+      },
+    });
+    const main = { width: 1000, height: 1000, getContext: () => ctx('main') } as unknown as OffscreenCanvas;
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    let n = 0;
+    const compositor = new Compositor(main, (w, h) => ({ width: w, height: h, getContext: () => ctx(`c${n++}`) }) as unknown as OffscreenCanvas);
+    return { puts, compositor };
+  }
+  const size = { displayWidth: 3840, displayHeight: 2160, codedWidth: 3840, codedHeight: 2160 };
+  const pq = { ...size, colorSpace: { transfer: 'pq', primaries: 'bt2020' } } as unknown as VideoFrame;
+  const sdr = { ...size, colorSpace: { transfer: 'bt709', primaries: 'bt709' } } as unknown as VideoFrame;
+  /** Graphics white as a UHD disc codes it: 203 cd/m² in PQ, which read as BT.709 is a mid grey. */
+  const white = { y: Math.round(16 + 219 * pqInverseEotf(203)), cr: 128, cb: 128, t: 255 };
+  const plane = (opts?: ConstructorParameters<typeof OverlayPlane>[2]) => {
+    const p = new OverlayPlane(8, 8, opts);
+    p.apply({ cmd: 'draw', pts: -1, x: 0, y: 0, w: 2, h: 1, palette: [{ y: 0, cr: 0, cb: 0, t: 0 }, white], img: [{ color: 1, len: 2 }] });
+    return p;
+  };
+  const as = (peak: number): number[] => { const w = pqPlaneColours(peak).rgba(white); return [w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff, w >>> 24]; };
+  const bt709 = [148, 148, 148, 255];
+
+  it('reads them as BT.709 over SDR video and as BT.2020 PQ over PQ video, with the video\'s curve', () => {
+    const { puts, compositor } = fake();
+    const pg = plane();
+    compositor.drawVideo(sdr);
+    compositor.drawPg(pg);
+    expect(puts.at(-1)!.data).toEqual(bt709);
+    compositor.setHdrPeak(600);
+    compositor.drawVideo(pq);
+    compositor.drawPg(pg);
+    // nothing on the plane changed: the whole plane is converted again
+    expect(puts.at(-1)).toEqual({ canvas: 'c0', data: as(600), x: 0, y: 0 });
+    const count = puts.length;
+    compositor.drawVideo(pq);
+    compositor.drawPg(pg);
+    expect(puts).toHaveLength(count);
+    const ig = plane();
+    compositor.drawIg(ig);
+    expect(puts.at(-1)!.data).toEqual(as(600));
+  });
+
+  it('goes back to BT.709 at the next playlist, until a PQ frame is drawn', () => {
+    const { puts, compositor } = fake();
+    const pg = plane();
+    compositor.drawVideo(pq);
+    compositor.drawPg(pg);
+    expect(puts.at(-1)!.data).toEqual(as(1000));
+    compositor.startPlaylist(true);
+    compositor.drawVideo(sdr);
+    compositor.drawPg(pg);
+    expect(puts.at(-1)!.data).toEqual(bt709);
+  });
+
+  it('leaves a plane with a matrix of its own (a DVD subpicture) alone', () => {
+    const { puts, compositor } = fake();
+    const spu = plane({ matrix: 'bt601' });
+    compositor.drawVideo(pq);
+    compositor.drawPg(spu);
+    expect(puts.at(-1)!.data).toEqual(bt709); // a grey is the same in BT.601
+  });
+
+  it('over an HDR stream in the video element: the default curve without the HDR overlay, graphics white as white with it', () => {
+    const el = { width: 3840, height: 2160, codedWidth: 3840, codedHeight: 2160 };
+    const a = fake();
+    a.compositor.startPlaylist(true, { element: el, hdr: true });
+    a.compositor.drawVideo(null);
+    a.compositor.drawPg(plane());
+    expect(a.puts.at(-1)!.data).toEqual(as(1000));
+    const b = fake();
+    b.compositor.setHdrPresenter({ present: () => undefined, clear: () => undefined, dispose: () => undefined }, { gain: 2.03, maxPixels: Infinity });
+    b.compositor.startPlaylist(true, { element: el, hdr: true });
+    expect(b.compositor.hdrActive()).toBe(true);
+    b.compositor.drawVideo(null);
+    b.compositor.drawPg(plane());
+    expect(b.puts.at(-1)!.data).toEqual(as(203));
+    expect(as(203)[0]).toBeGreaterThan(252);
+    const c = fake();
+    c.compositor.startPlaylist(true, { element: el });
+    c.compositor.drawVideo(null);
+    c.compositor.drawPg(plane());
+    expect(c.puts.at(-1)!.data).toEqual(bt709);
   });
 });

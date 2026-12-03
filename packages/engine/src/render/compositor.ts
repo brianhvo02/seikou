@@ -1,8 +1,9 @@
 import { PLANE_HEIGHT, PLANE_WIDTH } from '../bdj-provider';
 import type { GraphicsPlaneReaderLike, ShownStill } from '../bdj-types';
-import type { OverlayPlane } from '@seikou/pg';
+import type { OverlayPlane, PlaneColours } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
-import { toneMapPeak } from './tone-map';
+import { pqPlaneColours } from './graphics-colour';
+import { SDR_WHITE_NITS, toneMapPeak } from './tone-map';
 import type { ToneMapper } from './tone-mapper';
 import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
@@ -158,7 +159,7 @@ export interface StartPlaylistOptions {
 }
 
 /** A plane's pixels at plane size, updated from its dirty rects. */
-interface PlaneCanvas { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D; readonly plane: OverlayPlane }
+interface PlaneCanvas { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D; readonly plane: OverlayPlane; colours: string | null }
 
 /** The BD-J plane's pixels at plane size: one canvas and one ImageData, reused while BD-J runs. */
 interface BdjCanvas {
@@ -209,6 +210,9 @@ export class Compositor implements CompositorLike {
   /** Converts PQ frames to SDR before they are shaded and drawn; null leaves them to the browser. */
   private readonly toneMapper: ToneMapper | null;
   private hdrPeak: number | null = null;
+  /** The last video frame drawn on the canvas was PQ: PG and IG palettes are then BT.2020 PQ too. */
+  private pqVideo = false;
+  private planeColoursValue: PlaneColours | null = null;
   private background: ShownStill | null = null;
   /** The page's video element shows the picture (startPlaylist with `element`): clear to transparent, draw no video. */
   private element = false;
@@ -324,9 +328,22 @@ export class Compositor implements CompositorLike {
    * where there is no tone mapper or it has no image: the frame is then drawn as the browser converts it.
    */
   private toSdr(frame: VideoFrame): OffscreenCanvas | null {
-    // 'pq' is what browsers report for SMPTE ST 2084, though TypeScript's list of transfers doesn't have it yet
-    if (!this.toneMapper || (frame.colorSpace?.transfer as string | null | undefined) !== 'pq') return null;
+    if (!this.toneMapper || !isPq(frame)) return null;
     return this.toneMapper.process(frame, toneMapPeak(this.hdrPeak));
+  }
+
+  /**
+   * How PG and IG palettes are read now: null as BT.709 (SDR video), else as BT.2020 with the PQ curve, which is how
+   * an Ultra HD disc codes them over HDR video. Over the HDR overlay layer graphics white (203 cd/m²) becomes white,
+   * which the presenter's gain puts back at graphics white; flattened to SDR they take the video's curve.
+   */
+  private planeColours(): PlaneColours | null {
+    const pq = this.element ? this.elementHdr : this.pqVideo;
+    if (!pq) return null;
+    const peak = this.layer ? SDR_WHITE_NITS : toneMapPeak(this.hdrPeak);
+    const key = pqPlaneColours.key(peak);
+    if (this.planeColoursValue?.key !== key) this.planeColoursValue = pqPlaneColours(peak);
+    return this.planeColoursValue;
   }
 
   setBackground(still: ShownStill | null): void {
@@ -361,6 +378,7 @@ export class Compositor implements CompositorLike {
       return;
     }
     this.storageSize = { width: frame.visibleRect?.width ?? frame.codedWidth, height: frame.visibleRect?.height ?? frame.codedHeight };
+    this.pqVideo = isPq(frame);
     const sdr = this.toSdr(frame);
     // the converted picture is on the tone mapper's one canvas: the frame names what it holds
     const image = output ? (sdr ? this.stage?.process(sdr, output, frame) : this.stage?.process(frame, output)) : null;
@@ -483,6 +501,7 @@ export class Compositor implements CompositorLike {
     this.frameSize = null;
     this.storageSize = null;
     this.noPicture = !picture;
+    this.pqVideo = false;
     this.element = opts?.element !== undefined;
     this.elementHdr = this.element && opts?.hdr === true;
     this.elementShown = false;
@@ -507,21 +526,32 @@ export class Compositor implements CompositorLike {
   }
 
   private drawPlane(held: PlaneCanvas | null, plane: OverlayPlane): PlaneCanvas {
+    // a plane with a matrix of its own (a DVD subpicture) is never an Ultra HD disc's
+    const colours = plane.matrix === 'bt709' ? this.planeColours() : null;
+    const key = colours?.key ?? null;
+    const whole = { x: 0, y: 0, w: plane.width, h: plane.height };
     let pc = held;
+    let all = false;
     if (!pc || pc.plane !== plane) {
       const canvas = this.createCanvas(plane.width, plane.height);
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('2D canvas context is unavailable');
-      pc = { canvas, ctx, plane };
-      if (!plane.dirty()) pc.ctx.putImageData(new ImageData(plane.rgba({ x: 0, y: 0, w: plane.width, h: plane.height }), plane.width, plane.height), 0, 0);
+      pc = { canvas, ctx, plane, colours: key };
+      // a plane with nothing dirty was shown before: the new canvas needs all of it
+      all = !plane.dirty();
+    } else if (pc.colours !== key) {
+      // the same pixels in other colours
+      pc.colours = key;
+      all = true;
     }
-    const rect = plane.takeDirty();
+    const dirty = plane.takeDirty();
+    const rect = all ? whole : dirty;
     if (rect) {
       const x = Math.max(0, rect.x);
       const y = Math.max(0, rect.y);
       const w = Math.min(plane.width, rect.x + rect.w) - x;
       const h = Math.min(plane.height, rect.y + rect.h) - y;
-      if (w > 0 && h > 0) pc.ctx.putImageData(new ImageData(plane.rgba({ x, y, w, h }), w, h), x, y);
+      if (w > 0 && h > 0) pc.ctx.putImageData(new ImageData(plane.rgba({ x, y, w, h }, colours ?? undefined), w, h), x, y);
     }
     const { width, height } = this.canvas;
     // a DVD subpicture plane (non-square pixels) covers the video's display rectangle; any other keeps its own shape
@@ -530,4 +560,9 @@ export class Compositor implements CompositorLike {
     this.ctx.drawImage(pc.canvas, r.x, r.y, r.width, r.height);
     return pc;
   }
+}
+
+/** Whether a frame's transfer is SMPTE ST 2084: 'pq' is what browsers report, though TypeScript's list of transfers doesn't have it yet. */
+function isPq(frame: VideoFrame): boolean {
+  return (frame.colorSpace?.transfer as string | null | undefined) === 'pq';
 }

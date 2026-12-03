@@ -376,7 +376,7 @@ test('an HDR disc whose element fails falls back to the canvas once, with the no
   await skipWithoutCanvasHevc(page);
   await startAudioAsOpenFolderDoes(page);
   await setFolder(page.getByTestId('folder-input'), 'fixtures/synthetic/disc-hdr');
-  const notice = page.locator('.notice', { hasText: "HDR video couldn't play in this browser, so it shows without HDR and its colours may look flat" });
+  const notice = page.locator('.notice', { hasText: "HDR video couldn't play in this browser, so it shows without HDR" });
   await expect(notice).toHaveCount(1, { timeout: 10_000 });
   await expect.poll(async () => (await telemetry(page))?.elementFailure ?? null, { timeout: 10_000 }).not.toBeNull();
   expect((await telemetry(page))?.videoPath).toBe('canvas');
