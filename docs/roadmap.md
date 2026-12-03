@@ -4,6 +4,27 @@ What comes next for Seikou, in rough order. It is drawn from [known-issues.md](k
 
 Everything listed in [CLAUDE.md](../CLAUDE.md) under "What this is" is done: milestones 1 to 5e, cross-browser and mobile, the NAS server and title library, people and WebRTC, quality levels, the music shelf, fansubs, resume and the subtitle store, self-hosting and the docs, the packages and the developer site, the encoder and the Encodes library, HDR video through the video element with HDR labels and subtitles and menus over it at graphics white, disc preferences, deinterlacing, MPEG-2 and VC-1 decoding, and lossless and multichannel audio (TrueHD and DTS-HD decoded whole, 5.1 and 7.1 output; waiting for the owner's check by ear on a surround system), DVD-Video (folders and images, locally and from the NAS, with menus, subpictures and resume; waiting for a check on the owner's real DVDs), and Blu-ray multi-angle (waiting for a check on the owner's one multi-angle disc).
 
+## Next up: behave like a real player
+
+Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simplifies much of what a licensed player does. [real-player-audit.md](real-player-audit.md) lists every place found where the two differ, the change needed, and the public sources that justify it (patents, the Blu-ray Disc Association's white papers, the GEM and MHP specifications, player manuals). Entry numbers below are that page's. Entries it marks as leads wait for a real player to show the behaviour. A change that departs from libbluray on purpose needs a switch the golden comparisons leave off, or a golden regenerated with the reason recorded.
+
+| Item | Size | Notes |
+| --- | --- | --- |
+| **Honest capabilities (A1, A2, A4, A7):** no 3D claim on 3D discs, UHD and HDR registers from the real screen, audio capability from the device, one capability set for the player with libbluray's defaults kept for the goldens. | S–M | UHD bit meanings come from libbluray and Kodi only |
+| **Small confirmed fixes (E2, B2, B6):** the `BDMV/BACKUP` fallback, hidden and search-prohibited titles, PSR8 kept current. 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7) are built. | S each | |
+| **Menu timing (C1, C2, C3, C6, C9):** the selection and composition timeouts, button animation at the authored rate, the activated state shown before a button's commands, compositions shown at their PTS. | M | changes the vm-trace goldens for animated pages |
+| **Menus across seeks and updates (C4, C5, C7, C8):** a seek clears a multiplexed menu, a repeated display set changes nothing, a move to an invalid button is ignored, SD menus drawn over the video's rectangle in BT.601. | M | |
+| **The navigation timer, Still Off and the masks (B1, B3, B4, B5, B8):** the timer counts down and jumps, a still can be released, masks apply under BD-J, `random_access_flag` redirects a viewer's jump. | M | |
+| **Subtitle decoding (D1, D3, D6):** a PG switch without restarting playback, Epoch Continue at seamless joins, BT.2020 PQ palettes on UHD discs. Dropping partial display sets after a seek (D2) is built for PG streams in the main clip; the sub-path PG feed still starts at epoch starts only. | M | "Playlist ends" below covers the PG re-read |
+| **Stream selection as specified (D4, B11, A4):** the audio and subtitle procedures with capability, language and surround, and the subtitle display rule as the viewer's setting. | M | the display rule becomes a subtitle setting with an Auto choice, as on a Panasonic player (decided 2026-12-03) |
+| **Sub-paths (D5, E5):** SubPlayItem sync times, multi-clip entries, audio on a sub-path. | M | no disc in the library is known to need it |
+| **BD-J lifecycle and keys (F1, F2, F3, F4, F6):** `destroyXlet` on stop, the key interest table, press and release as separate events, the colour keys, `stop()` then `start()`, the rate really applied. | M–L | F2 needs a class-library patch |
+| **BD-J presentation (F5, F7, F8, F9):** video scaling and positioning, sounds from the JAR, JPEG images, media-time events. | M–L | class-library patches |
+| **Trick play (B10):** fast forward and reverse from the EP map, slow motion and frame step, gated by the masks and reported to BD-J. | L | |
+| **Video attributes per play item (E3)** and **the playlist's end at its OUT time (E1).** | M | E1 is a lead: confirm on a player first |
+| **HDR to SDR conversion on the canvas path (E8):** one tone-mapping pass for HDR video where the video element isn't used (shaders on, a fallback, an SDR screen), which UHD subtitle and menu palettes need too. | M | check first what a browser hands WebGL2 for an HDR frame |
+| **A reference player:** a hardware player with an HDMI capture card and remote control from the Mac, to settle the audit's leads and timings on test discs burned to BD-RE. | M | owner's purchase; HDCP may block capture |
+
 ## Now: housekeeping
 
 Short tasks that unblock or protect what is already deployed.
@@ -48,6 +69,6 @@ Short tasks that unblock or protect what is already deployed.
 ## Not planned
 
 - **AACS, BD+ and CSS decryption.** Seikou plays decrypted folders only; this would need legal review first.
-- **3D (MVC).** A non-goal for every milestone so far. HDR tone mapping on SDR screens is in the same group, beyond the `h264-1080-sdr` level.
+- **3D (MVC).** A non-goal for every milestone so far.
 - **Background audio on iOS.**
 - **FreeType's auto-hinter for ASS.** About 1 px across a short title, in fonts without TrueType hinting only, for a port of FreeType's `autofit` run on outlines the browser never hands over (known issues).

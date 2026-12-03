@@ -57,5 +57,6 @@ The `@seikou/*` packages, each with what it does, its modules, what a consumer p
 - [Contributing](contributing.md): commands, tests and conventions.
 - [Roadmap](roadmap.md): what comes next.
 - [Known issues](known-issues.md): limits left open on purpose, and resolved ones.
+- [Seikou against a real Blu-ray player](real-player-audit.md): where Seikou follows libbluray and a licensed player differs, the changes needed and their sources.
 - Design specs: [docs/superpowers/specs/](superpowers/specs) for the player, server and packages.
 - [CLAUDE.md](../CLAUDE.md): the layout and conventions in depth.
