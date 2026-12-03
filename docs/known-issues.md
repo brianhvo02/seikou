@@ -218,7 +218,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   conversion (dim, 203 cd/m² at half of white) or, with a shader set on, raw PQ values (washed out). Open: there is
   no brightness setting like a player's; the frame reaches WebGL2 with 8 bits a channel, so gradients are dithered
   into a fine grain; HLG is still left to the browser; where WebGL2 is missing the browser's conversion is drawn; and
-  the result has not been watched on a real disc. *Revisit if* a disc looks too dark or too bright this way (add the
+  the result has not been watched on a real disc. It is measured on macOS only (Chrome and Playwright's WebKit):
+  WebKit on Linux hands WebGL2 another picture for an HDR frame, so the conversion is wrong there. *Revisit if* a disc looks too dark or too bright this way (add the
   adjustment), or a canvas gains an HDR mode.
 - **A Dolby Vision disc plays its HDR10 base layer.** The engine reads the main video PID only; a UHD disc's Dolby
   Vision enhancement layer (its second video stream, which carries the Dolby Vision metadata) is never read, and the

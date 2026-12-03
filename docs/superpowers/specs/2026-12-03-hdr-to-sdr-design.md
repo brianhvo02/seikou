@@ -94,6 +94,7 @@ pixel) before the conversion, so a gradient's bands become a fine grain.
 - A probe (not in the repo) ran the real shader on the test picture in Chrome and WebKit: every bar within 5 of the
   reference in 8 bits, the differences being the browsers' own upload rounding; the picture is upright.
 - `tests/e2e/hdr-to-sdr.spec.ts`: disc-hdr on the canvas path shows the player's conversion, not the browser's.
+  Skipped in Firefox (no HEVC in WebCodecs) and in WebKit on Linux (below).
 
 ## Left open
 
@@ -101,5 +102,8 @@ pixel) before the conversion, so a gradient's bands become a fine grain.
   judge. A wrong look is the reason to add the adjustment the players have.
 - An extra WebGL2 pass and a 2D copy of its canvas for every UHD frame; not timed on a phone (HDR normally plays in
   the video element there).
+- Measured on macOS only. In CI's WebKit on Linux the frame WebGL2 receives is another picture: the test's orange
+  bar came out 236, 232, 19 where macOS gives about 255, 149, 0, so the conversion is wrong there. Linux WebKit is
+  not a supported browser; real Safari, iPhone, Windows and Android are not measured.
 - The notice after the video element fails still says the colours "may look flat".
 - The test-only frame capture still reads the browser's conversion, not the tone mapper's.
