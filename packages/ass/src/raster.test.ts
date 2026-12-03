@@ -6,9 +6,10 @@ import { FrameBuilder } from './frame';
 import { createFixedMeasurer } from './measure';
 import { parseAss } from './parse';
 import type { RenderSettings } from './state';
+import type { Mat3 } from './transform';
 import {
   backgroundBox, beBlur, blurVariance, dilate, synthBlur, FILTER_BORDER_STYLE_3, FILTER_FILL_IN_BORDER, FILTER_FILL_IN_SHADOW, FILTER_NONZERO_BORDER,
-  FILTER_NONZERO_SHADOW, fixOutline, gaussianBlur, layerKey, quantizePositions, quantizeShadow, renderEvent, runFlags,
+  FILTER_NONZERO_SHADOW, fixOutline, gaussianBlur, layerKey, needsLayoutBorder, quantizePositions, quantizeShadow, renderEvent, runFlags,
   type RasterContext,
 } from './raster';
 
@@ -314,5 +315,34 @@ ${events}`;
     expect(backgroundBox(moved, { width: 1920, height: 1080 })!.y).toBe(moved.box.top - moved.shiftY);
     const faded = f.events.find((e) => e.index === 0)!;
     expect(backgroundBox(faded, { width: 1920, height: 1080 })!.color & 0xff).toBeGreaterThan(0x40);
+  });
+});
+
+describe('needsLayoutBorder', () => {
+  const B = FILTER_NONZERO_BORDER;
+  const turn = (deg: number): Mat3 => {
+    const r = (deg * Math.PI) / 180;
+    return [Math.cos(r), -Math.sin(r), 0, Math.sin(r), Math.cos(r), 0, 0, 0, 1];
+  };
+  it('is true for an unequal border under rotation or shear', () => {
+    expect(needsLayoutBorder(B, 640, 128, [turn(30)])).toBe(true);
+    expect(needsLayoutBorder(B, 768, 0, [turn(90)])).toBe(true);
+    expect(needsLayoutBorder(B, 512, 64, [[1, 0.5, 0, 0, 1, 0, 0, 0, 1]])).toBe(true);
+  });
+  it('is false when the border is round, absent or a box, or the text is only scaled', () => {
+    expect(needsLayoutBorder(B, 256, 256, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(0, 640, 128, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(B | FILTER_BORDER_STYLE_3, 640, 128, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [[1.5, 0, 0, 0, 0.7, 0, 0, 0, 1]])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [turn(0)])).toBe(false);
+  });
+  it('is false when the glyphs do not share one turn, or the text is in perspective', () => {
+    expect(needsLayoutBorder(B, 640, 128, [turn(30), turn(31)])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [[0.9, -0.5, 0, 0.5, 0.9, 0, 0.0001, 0, 1]])).toBe(false);
+  });
+  it('is true for glyphs that differ only in position', () => {
+    const a = turn(30);
+    const b: Mat3 = [a[0], a[1], 4000, a[3], a[4], -900, 0, 0, 1];
+    expect(needsLayoutBorder(B, 640, 128, [a, b])).toBe(true);
   });
 });

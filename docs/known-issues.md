@@ -516,8 +516,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   glyph cache that snaps the baseline to whole pixels, so masks are supersampled until text reaches that size, at
   most 8×. Text animated in shape every frame (the direct path) is drawn the same way on the GPU but blurred by the
   canvas filter with one deviation for both axes.
-- **Not drawn as libass does:** a rotated border with `\xbord` ≠ `\ybord` is dilated axis-aligned in device space;
-  `\be` takes libass's box passes on every run (one whose shape changes every frame is then drawn through masks, not
+- **Not drawn as libass does:** a border with `\xbord` ≠ `\ybord` on turned or sheared text is widened before the
+  turn, as libass strokes it, except on a run so large that its layout canvas would pass 4096 × 4096 px at its
+  supersampling, where it is widened along the frame's axes; `\be` takes libass's box passes on every run (one whose shape changes every frame is then drawn through masks, not
   straight onto GPU canvases), but on a canvas padded by 3σ + 3 px (libass pads a run's bitmap by at most 5 px for `\be`
   (`ass_be_padding`) beyond the rasterizer's tile-rounded box, and every pass drops what spreads past that edge, so a
   large `\be` such as `\be20` keeps a little more of its faint outer halo here: measured on the `be-large` fixture

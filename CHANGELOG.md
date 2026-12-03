@@ -19,6 +19,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **ASS subtitles, uneven outlines on turned text:** an outline that is wider one way than the other (`\xbord`, `\ybord`) now turns with the text. Before, it stayed wider along the screen's sides however the text was turned.
 - **ASS subtitles, edge blur on moving signs:** `\be` on text that rotates or changes size now looks the same on every frame as in other players. Before, it was softer on the frames where the text was turning.
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.
 - **Blu-ray subtitles after a seek:** a subtitle is no longer drawn from a partial update when playback starts in the middle of one (after a seek or a change of subtitle track); it appears from its next complete picture, as on a player. Pixels a disc marks with the reserved transparent colour stay transparent.
