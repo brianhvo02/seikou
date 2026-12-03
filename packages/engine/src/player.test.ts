@@ -6285,7 +6285,7 @@ describe('Player night mode', () => {
     writerOf(h.player).enqueue(quiet());
     expect(ringViews(second).data[0]).toBeCloseTo(0.01, 6);
     await h.player.handle({ type: 'setNightMode', on: true });
-    writerOf(h.player).enqueue({ ...quiet(), ptsUs: 1000 });
-    expect(ringViews(second).data[48 * 2]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5);
+    writerOf(h.player).enqueue({ ...quiet(), ptsUs: 1000, frames: 4800, samples: new Float32Array(9600).fill(0.01) });
+    expect(ringViews(second).data[(48 + 4799) * 2]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5); // eased in by then
   });
 });

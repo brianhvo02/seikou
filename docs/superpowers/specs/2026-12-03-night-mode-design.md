@@ -13,8 +13,8 @@ Players and receivers answer with a "night" or "dynamic range" setting. Seikou h
 - One switch, **Night mode**, off by default, kept for the device like the Sound choice.
 - It works on every audio the player decodes (Dolby, DTS, LPCM, the lossless formats, DVD audio, encodes), on stereo
   and surround output, with picture-in-picture sound mixed in.
-- Picking it takes effect while playing, within the sound already buffered (well under a second), with no click and
-  no re-read.
+- Picking it takes effect while playing, once the sound already buffered has played (up to about two seconds),
+  easing in or out over 50 ms with no click and no re-read.
 - Sound and picture stay in sync exactly as they are: the processing adds no delay.
 
 ## Not goals

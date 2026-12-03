@@ -125,6 +125,8 @@ interface EncodeSettingsMenuProps {
    * absent on a disc, which has no countdown.
    */
   readonly countdown?: boolean | null;
+  /** Night mode (louder speech, quieter effects) as it is, and the pick of the other state; absent where another menu has it. */
+  readonly night?: { readonly on: boolean; onPick(on: boolean): void };
   onCountdown?(on: boolean): void;
   /** Opens Disc preferences. */
   onPreferences(): void;
@@ -133,9 +135,10 @@ interface EncodeSettingsMenuProps {
 
 /**
  * Settings, on discs and encodes: Disc preferences (opens their dialog), and on an encode the person's Next episode
- * countdown, on or off (both follow the person across devices).
+ * countdown, on or off (both follow the person across devices), and with `night` the device's Night mode switch (on
+ * an encode, which has no Video output menu to hold it).
  */
-export function EncodeSettingsMenu({ countdown, onCountdown, onPreferences, onOpenChange }: EncodeSettingsMenuProps): ReactElement {
+export function EncodeSettingsMenu({ countdown, night, onCountdown, onPreferences, onOpenChange }: EncodeSettingsMenuProps): ReactElement {
   const popup = usePopup(onOpenChange);
   return (
     <MenuShell popup={popup} label="Settings" testId="player-settings-menu">
@@ -166,6 +169,12 @@ export function EncodeSettingsMenu({ countdown, onCountdown, onPreferences, onOp
         >
           <span>Next episode countdown</span>
           <span className="menu-switch-state">{countdown ? 'On' : 'Off'}</span>
+        </button>
+      </li>}
+      {night && <li role="none">
+        <button type="button" role="menuitemcheckbox" className="menu-switch" aria-checked={night.on} data-testid="night-mode" title="Louder speech, quieter effects, for low volume" onClick={() => night.onPick(!night.on)}>
+          <span>Night mode</span>
+          <span className="menu-switch-state">{night.on ? 'On' : 'Off'}</span>
         </button>
       </li>}
     </MenuShell>

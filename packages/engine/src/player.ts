@@ -5384,14 +5384,18 @@ export class Player {
     }
     if (!inRange) return;
     for (let chunk of result.chunks) {
+      let mixed = false;
       if (chunk.sampleRate !== OUTPUT_SAMPLE_RATE) {
         // Both are linear: fold to fewer output channels first, so the filter runs on 2 channels rather than 6 or 8.
-        if (chunk.channels.length > writer.outputLayout.length) chunk = writer.mixToOutput(chunk);
+        if (chunk.channels.length > writer.outputLayout.length) {
+          chunk = writer.mixToOutput(chunk);
+          mixed = true;
+        }
         const factor = chunk.sampleRate / OUTPUT_SAMPLE_RATE;
         if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
         chunk = s.decimator.process(chunk);
       }
-      writer.enqueue(chunk);
+      writer.enqueue(chunk, mixed);
     }
   }
 

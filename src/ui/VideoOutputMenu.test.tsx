@@ -104,8 +104,10 @@ describe('HdrBadge', () => {
     const onPick = vi.fn();
     render(<VideoOutputMenu value="auto" onPick={() => undefined} deinterlace="auto" onDeinterlace={() => undefined} night={{ on: false, onPick }} onOpenChange={() => undefined} />);
     fireEvent.click(screen.getByTestId('video-output-menu'));
-    const item = screen.getByRole('menuitemcheckbox', { name: 'Night mode' });
+    const item = screen.getByTestId('night-mode');
     expect(item.getAttribute('aria-checked')).toBe('false');
+    expect(item.className).toBe('menu-switch');
+    expect(item.textContent).toBe('Night modeOff');
     expect(screen.getByText('Louder speech, quieter effects, for low volume')).toBeTruthy();
     fireEvent.click(item);
     expect(onPick).toHaveBeenCalledWith(true);

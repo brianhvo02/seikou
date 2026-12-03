@@ -22,8 +22,8 @@ interface VideoOutputMenuProps {
  * The control bar's Video output button and its radio list: Auto (HDR through the browser's video player), Always the
  * video player, Always the canvas, with `value` checked, then a Deinterlacing group (Auto, Off, `deinterlace` checked,
  * applied at once through `onDeinterlace`), then, with `sound`, a Sound group (Surround where the device has it, Always
- * stereo; it applies after a reload, and a line says what the output plays now), then, with `night`, a Night mode
- * switch that applies at once. A line under the list says a Video
+ * stereo; it applies after a reload, and a line says what the output plays now); with `night`, a Night mode switch
+ * that applies at once sits before the Sound group. A line under the list says a Video
  * output pick applies from the next playlist. `onPick` takes the choice; `onOpenChange` tells the player to keep its controls up while the list is open.
  */
 export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sound, night, onOpenChange }: VideoOutputMenuProps): ReactElement {
@@ -118,6 +118,32 @@ export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sou
               </button>
             </li>
           ))}
+          {night && (
+            <>
+              <li role="presentation" className="audio-menu-hint">
+                Night mode
+              </li>
+              <li role="none">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  className="menu-switch"
+                  aria-checked={night.on}
+                  data-testid="night-mode"
+                  onClick={() => {
+                    close(true);
+                    night.onPick(!night.on);
+                  }}
+                >
+                  <span>Night mode</span>
+                  <span className="menu-switch-state">{night.on ? 'On' : 'Off'}</span>
+                </button>
+              </li>
+              <li role="none" className="audio-menu-hint">
+                Louder speech, quieter effects, for low volume
+              </li>
+            </>
+          )}
           {sound && (
             <>
               <li role="presentation" className="audio-menu-hint">
@@ -141,27 +167,6 @@ export function VideoOutputMenu({ value, onPick, deinterlace, onDeinterlace, sou
               ))}
               <li role="none" className="audio-menu-hint" data-testid="sound-now">
                 {soundLine(sound.playing)}
-              </li>
-            </>
-          )}
-          {night && (
-            <>
-              <li role="none">
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={night.on}
-                  data-testid="night-mode"
-                  onClick={() => {
-                    close(true);
-                    night.onPick(!night.on);
-                  }}
-                >
-                  Night mode
-                </button>
-              </li>
-              <li role="none" className="audio-menu-hint">
-                Louder speech, quieter effects, for low volume
               </li>
             </>
           )}

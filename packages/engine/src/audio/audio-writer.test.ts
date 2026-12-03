@@ -256,12 +256,15 @@ describe('AudioWriter night mode', () => {
     writer.enqueueSecondary({ ptsUs: 5000, sampleRate: 48_000, frames: 240, channels: ['FC'], samples: new Float32Array(240).fill(0.9) });
     const sum = new Float32Array(960).fill(0.01);
     sum.fill(0.91, 480);
-    const expected = new NightMode().process(sum, 480, ['FL', 'FR'], 48_000);
+    const reference = new NightMode();
+    reference.setOn(true);
+    reference.reset();
+    const expected = reference.process(sum, 480, ['FL', 'FR'], 48_000);
     for (const i of [0, 479, 480, 600, 959]) expect(views.data[i]).toBeCloseTo(expected[i]!, 6);
     expect(Math.max(...views.data.subarray(0, 960))).toBeLessThanOrEqual(up(-1) + 1e-6);
   });
 
-  it('processes each chunk once, in order, when switched while chunks are queued', () => {
+  it('processes each chunk once, in order, when switched while chunks are queued, easing in from the next chunk written', () => {
     const { writer, ring, views } = setup(0.01); // 480 frames
     const capacity = views.data.length / 2;
     writer.start(0);
@@ -277,8 +280,46 @@ describe('AudioWriter night mode', () => {
     }
     expect(writer.queuedChunks).toBe(0);
     expect(ring.writtenFrames()).toBe(960);
-    expect(views.data[(480 % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
-    expect(views.data[(959 % capacity) * 2]).toBeCloseTo(0.01 * up(8), 5);
+    expect(views.data[(480 % capacity) * 2]).toBeCloseTo(0.01, 4); // no step at the switch
+    const tenMsIn = 1 + 0.2 * (up(8) - 1); // a fifth of the way through the 50 ms
+    expect(views.data[(959 % capacity) * 2]).toBeCloseTo(0.01 * tenMsIn, 4);
+  });
+
+  it('eases the centre lift in, and writes the decoded samples again once night mode has eased out', () => {
+    const { writer, views } = setup(2);
+    writer.start(0);
+    const norm = 1 / (1 + 2 * Math.SQRT1_2);
+    const plain = 0.01 * Math.SQRT1_2 * norm;
+    const at = (n: number): PcmChunk => ({ ...five(0, 0.01, 0, 4800), ptsUs: n * 100_000 });
+    writer.enqueue(at(0));
+    writer.setNightMode(true);
+    writer.enqueue(at(1));
+    for (let f = 4800; f < 9599; f++) expect(Math.abs(views.data[(f + 1) * 2]! / views.data[f * 2]! - 1)).toBeLessThan(0.002);
+    expect(views.data[9599 * 2]).toBeCloseTo(plain * up(4) * up(8), 5);
+    writer.setNightMode(false);
+    writer.enqueue(at(2));
+    writer.enqueue(at(3));
+    expect(views.data[(14400 + 100) * 2]).toBe(Math.fround(plain));
+    expect(views.data[19199 * 2]).toBe(Math.fround(plain));
+  });
+
+  it('gives a mono source no lift', () => {
+    const { writer, views } = setup();
+    writer.setNightMode(true);
+    writer.start(0);
+    writer.enqueue({ ptsUs: 0, sampleRate: 48_000, frames: 4, channels: ['FC'], samples: new Float32Array(4).fill(0.01) });
+    expect(views.data[0]).toBeCloseTo(0.01 * up(8), 5);
+  });
+
+  it('does not lift a chunk again that was mixed to the output before it was queued', () => {
+    const views = ringViews(createRing(48_000, 1, 6));
+    const writer = new AudioWriter(new RingWriter(views));
+    writer.setNightMode(true);
+    writer.start(0);
+    const seven: PcmChunk = { ptsUs: 0, sampleRate: 48_000, frames: 1, channels: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'], samples: new Float32Array([0, 0, 0.01, 0.01, 0, 0, 0, 0]) };
+    writer.enqueue(writer.mixToOutput(seven), true);
+    expect(views.data[2]).toBeCloseTo(0.01 * up(4) * up(8), 5);
+    expect(views.data[3]).toBeCloseTo(0.01 * up(-6) * up(8), 5);
   });
 
   it('resets the level at start()', () => {

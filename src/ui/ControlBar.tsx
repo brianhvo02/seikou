@@ -167,6 +167,13 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
   const deinterlace = useSyncExternalStore(deinterlaceSetting().subscribe, deinterlaceSetting().get);
   const sound = useSyncExternalStore(audioChannelsSetting().subscribe, audioChannelsSetting().get);
   const night = useSyncExternalStore(nightModeSetting().subscribe, nightModeSetting().get);
+  const nightSwitch = {
+    on: night,
+    onPick: (on: boolean): void => {
+      nightModeSetting().choose(on);
+      controller.setNightMode(on);
+    },
+  };
   const playing = snapshot.engineState === 'playing' || snapshot.engineState === 'buffering';
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
@@ -307,18 +314,12 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
               controller.setDeinterlace(mode);
             }}
             sound={{ value: sound, playing: controller.audioOutputChannels, onPick: (v) => audioChannelsSetting().choose(v) }}
-            night={{
-              on: night,
-              onPick: (on) => {
-                nightModeSetting().choose(on);
-                controller.setNightMode(on);
-              },
-            }}
+            night={nightSwitch}
             onOpenChange={onMenuOpenChange}
           />
         )}
         {encode ? (
-          <EncodeSettingsMenu countdown={encode.countdown} onCountdown={encode.onCountdown} onPreferences={onPreferences ?? (() => undefined)} onOpenChange={onMenuOpenChange} />
+          <EncodeSettingsMenu countdown={encode.countdown} night={nightSwitch} onCountdown={encode.onCountdown} onPreferences={onPreferences ?? (() => undefined)} onOpenChange={onMenuOpenChange} />
         ) : (
           onPreferences && <EncodeSettingsMenu onPreferences={onPreferences} onOpenChange={onMenuOpenChange} />
         )}

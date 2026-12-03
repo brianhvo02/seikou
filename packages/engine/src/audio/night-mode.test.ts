@@ -26,14 +26,22 @@ function peakDb(samples: Float32Array, channels: number, c: number): number {
   return toDb(peak);
 }
 
+/** A NightMode that is fully on from its first sample. */
+function on(): NightMode {
+  const night = new NightMode();
+  night.setOn(true);
+  night.reset();
+  return night;
+}
+
 describe('NightMode', () => {
   it('lifts a quiet tone by the make-up gain', () => {
-    const out = new NightMode().process(tone([-40, -40], 48000), 48000, STEREO, 48000);
+    const out = on().process(tone([-40, -40], 48000), 48000, STEREO, 48000);
     expect(Math.abs(peakDb(out, 2, 0) - -32)).toBeLessThan(0.5);
   });
 
   it('brings a loud tone down along the 3:1 curve', () => {
-    const out = new NightMode().process(tone([-8, -8], 48000), 48000, STEREO, 48000);
+    const out = on().process(tone([-8, -8], 48000), 48000, STEREO, 48000);
     expect(Math.abs(peakDb(out, 2, 0) - -12)).toBeLessThan(1);
   });
 
@@ -41,7 +49,7 @@ describe('NightMode', () => {
     const frames = 48000;
     const input = new Float32Array(frames * 2);
     for (let f = frames / 2; f < frames; f++) input[f * 2] = input[f * 2 + 1] = f % 48 < 24 ? 1 : -1;
-    const out = new NightMode().process(input, frames, STEREO, 48000);
+    const out = on().process(input, frames, STEREO, 48000);
     let peak = 0;
     for (const v of out) peak = Math.max(peak, Math.abs(v));
     expect(peak).toBeLessThanOrEqual(amp(-1) + 1e-6);
@@ -49,7 +57,7 @@ describe('NightMode', () => {
 
   it('uses one gain for all channels', () => {
     const input = tone([-8, -40], 9600);
-    const out = new NightMode().process(input, 9600, STEREO, 48000);
+    const out = on().process(input, 9600, STEREO, 48000);
     for (let f = 100; f < 9600; f += 37) {
       if (Math.abs(input[f * 2]!) < 1e-4) continue;
       expect(out[f * 2 + 1]! / input[f * 2 + 1]!).toBeCloseTo(out[f * 2]! / input[f * 2]!, 3);
@@ -57,14 +65,14 @@ describe('NightMode', () => {
   });
 
   it('leaves the LFE out of the measurement', () => {
-    const out = new NightMode().process(tone([-40, -40, -40, -12, -40, -40], 48000), 48000, SURROUND_51, 48000);
+    const out = on().process(tone([-40, -40, -40, -12, -40, -40], 48000), 48000, SURROUND_51, 48000);
     expect(Math.abs(peakDb(out, 6, 0) - -32)).toBeLessThan(0.5);
   });
 
   it('gives the same samples however the input is chunked', () => {
     const input = tone([-8, -30], 4800);
-    const whole = new NightMode().process(input, 4800, STEREO, 48000);
-    const parts = new NightMode();
+    const whole = on().process(input, 4800, STEREO, 48000);
+    const parts = on();
     const joined = new Float32Array(4800 * 2);
     let at = 0;
     for (const n of [480, 1000, 3320]) {
@@ -76,7 +84,7 @@ describe('NightMode', () => {
 
   it('keeps attack and release times at another sample rate', () => {
     for (const rate of [48000, 96000]) {
-      const night = new NightMode();
+      const night = on();
       night.process(tone([-40, -40], rate, rate), rate, STEREO, rate);
       const loud = tone([-8, -8], rate, rate);
       const out = night.process(loud, rate, STEREO, rate);
@@ -88,7 +96,7 @@ describe('NightMode', () => {
   });
 
   it('writes non-finite samples as 0 and recovers', () => {
-    const night = new NightMode();
+    const night = on();
     const bad = night.process(new Float32Array([NaN, Infinity, -Infinity, 0.5]), 2, STEREO, 48000);
     expect([...bad].every(Number.isFinite)).toBe(true);
     expect(bad[0]).toBe(0);
@@ -98,7 +106,7 @@ describe('NightMode', () => {
   });
 
   it('forgets its level on reset', () => {
-    const night = new NightMode();
+    const night = on();
     night.process(tone([-3, -3], 48000), 48000, STEREO, 48000);
     night.reset();
     const input = tone([-40, -40], 48, 48000, 5);
@@ -109,7 +117,34 @@ describe('NightMode', () => {
   it('does not write to its input', () => {
     const input = tone([-8, -8], 480);
     const copy = input.slice();
-    new NightMode().process(input, 480, STEREO, 48000);
+    on().process(input, 480, STEREO, 48000);
     expect(input).toEqual(copy);
   });
+
+  it('eases in and out over 50 ms when switched, and is idle again once out', () => {
+    const night = new NightMode();
+    expect(night.active).toBe(false);
+    night.setOn(true);
+    const input = tone([-40, -40], 4800);
+    const on = night.process(input, 4800, STEREO, 48000);
+    const gainAt = (out: Float32Array, f: number): number => out[f * 2]! / input[f * 2]!;
+    expect(gainAt(on, 5)).toBeCloseTo(1, 2); // starts where the unprocessed sound was
+    for (let f = 5; f < 4700; f += 48) expect(Math.abs(toDb(gainAt(on, f + 48) / gainAt(on, f)))).toBeLessThan(0.5);
+    expect(toDb(gainAt(on, 2880 + 5))).toBeCloseTo(8, 1); // 60 ms in: all of it
+    night.setOn(false);
+    expect(night.active).toBe(true);
+    const off = night.process(input, 4800, STEREO, 48000);
+    expect(toDb(gainAt(off, 5))).toBeCloseTo(8, 0);
+    expect(gainAt(off, 2880 + 5)).toBe(1);
+    expect(night.active).toBe(false);
+  });
+
+  it('is fully on at once after a reset', () => {
+    const night = new NightMode();
+    night.setOn(true);
+    night.reset();
+    const input = tone([-40, -40], 48, 48000, 5);
+    expect(toDb(night.process(input, 48, STEREO, 48000)[0]! / input[0]!)).toBeCloseTo(8, 1);
+  });
+
 });

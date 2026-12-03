@@ -7,6 +7,8 @@ import type { RingWriter } from './ring';
 const SECONDARY_WAIT_FRAMES = 24_000;
 /** Secondary chunks kept for primary audio still to come. */
 const MAX_SECONDARY_CHUNKS = 256;
+/** Time over which night mode's centre lift comes in or goes out when switched, in seconds. */
+const LIFT_SWITCH_S = 0.05;
 
 /**
  * Places decoded PCM into the ring at the frame position implied by its PTS, mixed to the ring's channels
@@ -41,8 +43,10 @@ export class AudioWriter {
   private silenceUntilUs = -Infinity;
   private readonly layout: ChannelLayout;
   /** The last source layout and its matrix into `layout`. */
-  private mix: { source: ChannelLayout; night: boolean; matrix: Float64Array } | null = null;
+  private mix: { source: ChannelLayout; matrix: Float64Array; lifted: Float64Array | null } | null = null;
   private night = false;
+  /** How much of night mode's centre lift is applied, from 0 to 1: it eases over 50 ms of the chunks mixed after a switch. */
+  private lift = 0;
   private readonly nightMode = new NightMode();
   /** Queued chunks that have been through `nightMode` and wait only for room in the ring. */
   private readonly processed = new WeakSet<PcmChunk>();
@@ -82,16 +86,18 @@ export class AudioWriter {
     this.nextFrame = null;
     this.silenceUntilUs = -Infinity;
     this.nightMode.reset();
+    this.lift = this.night ? 1 : 0;
   }
 
   /**
    * Night mode is on or off from the next chunk mixed (the centre lift) and the next chunk written (the compressor):
-   * louder speech and quieter effects for low volume. Off leaves every sample as it was decoded and mixed.
+   * louder speech and quieter effects for low volume. Both ease in or out over 50 ms of sound, so a switch while
+   * playing has no step; after `start` they are fully on or off at once. Off, once eased out, leaves every sample as
+   * it was decoded and mixed.
    */
   setNightMode(on: boolean): void {
-    if (on === this.night) return;
     this.night = on;
-    this.nightMode.reset();
+    this.nightMode.setOn(on);
   }
 
   /**
@@ -178,39 +184,59 @@ export class AudioWriter {
     return this.baseFrame + Math.round(((us - this.baseUs) * this.ring.sampleRate) / 1e6);
   }
 
-  /** Queues a chunk and writes what fits. Throws when the chunk's sample rate is not the ring's. */
-  enqueue(chunk: PcmChunk): void {
+  /**
+   * Queues a chunk and writes what fits. Throws when the chunk's sample rate is not the ring's. `mixed` says the
+   * chunk came from `mixToOutput` already (a caller that folds channels before resampling), so it is not mixed again.
+   */
+  enqueue(chunk: PcmChunk, mixed = false): void {
     if (chunk.sampleRate !== this.ring.sampleRate) {
       throw new Error(`chunk sample rate ${chunk.sampleRate} does not match output ${this.ring.sampleRate}`);
     }
     if (this.stopped) return;
+    const out = mixed ? chunk : this.mixToOutput(chunk);
     if (this.secondaryOn) {
-      this.held.push(this.mixToOutput(chunk));
+      this.held.push(out);
       this.release(false);
     } else {
-      this.queue.push(this.mixToOutput(chunk));
+      this.queue.push(out);
     }
     this.drain();
   }
 
-  /** The chunk mixed to the ring's channels (the same chunk when it already has them). */
+  /**
+   * The chunk mixed to the ring's channels (the same chunk when it already has them and night mode doesn't change
+   * it). Night mode raises a centre channel that has others beside it and lowers the low-frequency channels here.
+   */
   mixToOutput(chunk: PcmChunk): PcmChunk {
     const same = sameLayout(chunk.channels, this.layout);
-    const lifted = this.night && chunk.channels.some((s) => s === 'FC' || s === 'LFE' || s === 'LFE2');
-    if (same && !lifted) return chunk;
-    if (!this.mix || this.mix.night !== lifted || !sameLayout(this.mix.source, chunk.channels)) {
-      const matrix = mixMatrix(chunk.channels, this.layout);
-      if (lifted) {
-        // night mode: the centre up and the low-frequency channels down, in every output they feed
-        chunk.channels.forEach((speaker, column) => {
-          const db = speaker === 'FC' ? NIGHT_CENTRE_DB : speaker === 'LFE' || speaker === 'LFE2' ? NIGHT_LFE_DB : 0;
-          if (db !== 0) for (let row = 0; row < this.layout.length; row++) matrix[row * chunk.channels.length + column]! *= 10 ** (db / 20);
-        });
-      }
-      this.mix = { source: chunk.channels, night: lifted, matrix };
+    const speakers = chunk.channels.filter((s) => s !== 'LFE' && s !== 'LFE2').length;
+    const liftable = speakers > 1 && chunk.channels.some((s) => s === 'FC' || s === 'LFE' || s === 'LFE2');
+    const target = this.night ? 1 : 0;
+    if (same && (!liftable || (this.lift === 0 && target === 0))) return chunk;
+    const n = chunk.channels.length;
+    if (!this.mix || !sameLayout(this.mix.source, chunk.channels)) this.mix = { source: chunk.channels, matrix: mixMatrix(chunk.channels, this.layout), lifted: null };
+    const mix = this.mix;
+    const plain = (): Float32Array => (same ? chunk.samples.subarray(0, chunk.frames * n) : applyMix(chunk.samples, chunk.frames, n, mix.matrix, this.layout.length));
+    if (!liftable || (this.lift === 0 && target === 0)) return { ...chunk, channels: this.layout, samples: plain() };
+    if (!mix.lifted) {
+      mix.lifted = mix.matrix.slice();
+      chunk.channels.forEach((speaker, column) => {
+        const db = speaker === 'FC' ? NIGHT_CENTRE_DB : speaker === 'LFE' || speaker === 'LFE2' ? NIGHT_LFE_DB : 0;
+        if (db !== 0) for (let row = 0; row < this.layout.length; row++) mix.lifted![row * n + column]! *= 10 ** (db / 20);
+      });
     }
-    const samples = applyMix(chunk.samples, chunk.frames, chunk.channels.length, this.mix.matrix, this.layout.length);
-    return { ...chunk, channels: this.layout, samples };
+    const lifted = applyMix(chunk.samples, chunk.frames, n, mix.lifted, this.layout.length);
+    if (this.lift !== 1 || target !== 1) {
+      // a switch: cross from one mix to the other over 50 ms
+      const from = plain();
+      const step = 1 / (LIFT_SWITCH_S * chunk.sampleRate);
+      const out = this.layout.length;
+      for (let f = 0; f < chunk.frames; f++) {
+        this.lift = target === 1 ? Math.min(1, this.lift + step) : Math.max(0, this.lift - step);
+        for (let c = 0; c < out; c++) lifted[f * out + c] = from[f * out + c]! + (lifted[f * out + c]! - from[f * out + c]!) * this.lift;
+      }
+    }
+    return { ...chunk, channels: this.layout, samples: lifted };
   }
 
   /**
@@ -228,7 +254,7 @@ export class AudioWriter {
   drain(): void {
     while (this.queue.length > 0) {
       let chunk = this.queue[0]!;
-      if (this.night && !this.processed.has(chunk)) {
+      if (this.nightMode.active && !this.processed.has(chunk)) {
         chunk = { ...chunk, samples: this.nightMode.process(chunk.samples, chunk.frames, this.layout, chunk.sampleRate) };
         this.processed.add(chunk);
         this.queue[0] = chunk;

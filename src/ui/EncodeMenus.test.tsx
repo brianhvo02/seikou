@@ -50,4 +50,16 @@ describe('the encode menus', () => {
     fireEvent.click(screen.getByTestId('player-settings-menu'));
     expect(screen.getByRole('menuitemcheckbox', { name: /Next episode countdown/ })).toBeTruthy();
   });
+
+  it('has the Night mode switch when given one', () => {
+    const onPick = vi.fn();
+    render(<EncodeSettingsMenu countdown={false} night={{ on: true, onPick }} onCountdown={() => {}} onPreferences={() => {}} onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByTestId('player-settings-menu'));
+    const item = screen.getByTestId('night-mode');
+    expect(item.getAttribute('aria-checked')).toBe('true');
+    expect(item.textContent).toBe('Night modeOn');
+    fireEvent.click(item);
+    expect(onPick).toHaveBeenCalledWith(false);
+  });
+
 });
