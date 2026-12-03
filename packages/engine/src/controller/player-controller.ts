@@ -762,6 +762,15 @@ export class PlayerController {
     this.audio.setChannels?.(choice);
   }
 
+  /**
+   * Night mode on or off: speech comes up and loud effects come down, for watching at low volume. It works on every
+   * audio the player decodes and applies while playing, within the sound already buffered.
+   * @example ../../examples/player-controller.browser.ts#setNightMode
+   */
+  setNightMode(on: boolean): void {
+    this.post({ type: 'setNightMode', on });
+  }
+
   /** The channels the audio output plays (2, 6 or 8), or null before it started. */
   get audioOutputChannels(): number | null {
     return this.audio.outputChannels ?? null;

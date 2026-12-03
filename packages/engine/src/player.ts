@@ -668,6 +668,8 @@ export class Player {
   private wantPlaying = false;
   private ring: RingWriter | null = null;
   private audioWriter: AudioWriter | null = null;
+  /** The device's night mode choice, given to every audio writer. */
+  private nightMode = false;
   private compositor: CompositorLike | null = null;
   private readonly presenter = new VideoPresenter<VideoFrame | Picture>();
   /** The presenter's `dropped` count at the last pacing report. */
@@ -1066,6 +1068,7 @@ export class Player {
         case 'attachAudio':
           this.ring = new RingWriter(ringViews(cmd.ring));
           this.audioWriter = new AudioWriter(this.ring);
+          this.audioWriter.setNightMode(this.nightMode);
           this.syncCapabilities();
           break;
         case 'resize':
@@ -1154,6 +1157,10 @@ export class Player {
           break;
         case 'setSecondaryAudio':
           this.setSecondaryAudio(cmd.on);
+          break;
+        case 'setNightMode':
+          this.nightMode = cmd.on;
+          this.audioWriter?.setNightMode(cmd.on);
           break;
         case 'selectAudio':
           await this.selectAudio(cmd.index);

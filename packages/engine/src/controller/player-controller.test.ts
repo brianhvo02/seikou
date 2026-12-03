@@ -655,6 +655,15 @@ describe('audio tracks', () => {
     expect(c.getSnapshot()).toMatchObject({ secondaryVideoAvailable: false, secondaryVideoShown: false });
   });
 
+  it('posts night mode as it is picked', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.posted.length = 0;
+    c.setNightMode(true);
+    c.setNightMode(false);
+    expect(worker.posted).toEqual([{ type: 'setNightMode', on: true }, { type: 'setNightMode', on: false }]);
+  });
+
   it('turns secondary audio on and off only while the playlist has it', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

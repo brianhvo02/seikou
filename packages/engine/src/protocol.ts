@@ -651,6 +651,8 @@ export type EngineCommand =
   | { readonly type: 'setSecondaryVideo'; readonly on: boolean }
   /** Mixes the disc's secondary audio (such as a picture-in-picture commentary) into the sound, or stops; ignored while the playlist has none, or where the disc masks the change. */
   | { readonly type: 'setSecondaryAudio'; readonly on: boolean }
+  /** Night mode on or off: louder speech and quieter effects for low volume, on all audio from the next sound written. A device setting; no disc forbids it. */
+  | { readonly type: 'setNightMode'; readonly on: boolean }
   /** An AudioTrack's index: a disc's STN stream, or an encoded episode's audio track; playback goes on at the same time. */
   | { readonly type: 'selectAudio'; readonly index: number }
   /**

@@ -31,6 +31,8 @@ import { SOURCE_PACKET_SIZE } from '@seikou/bdmv/demux/constants';
 import { serveFetch } from './disc/port-fetch';
 import type { BdjPlaybackListener } from './bdj-types';
 import { Player, type PlayerDeps } from './player';
+import type { AudioWriter } from './audio/audio-writer';
+import type { PcmChunk } from './decode/lpcm';
 import { NO_PICTURE_MESSAGE, type EngineEvent, type PlaybackState, type ShaderSetData, type Telemetry } from './protocol';
 import { ShaderStage } from './shaders/stage';
 import type { DrawnPicture } from './render/compositor';
@@ -6262,5 +6264,28 @@ describe('Player capability registers', () => {
     await h.player.handle({ type: 'attachAudio', ring: createRing(48_000, 2, 6) });
     expect(psr15(h)).toBe(0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0200 | 0x2000);
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  });
+});
+
+describe('Player night mode', () => {
+  it('applies night mode to the writer it has and to one made later', async () => {
+    const quiet = (): PcmChunk => ({ ptsUs: 0, sampleRate: 48_000, frames: 4, channels: ['FL', 'FR'], samples: new Float32Array(8).fill(0.01) });
+    const writerOf = (player: Player): AudioWriter => (player as unknown as { audioWriter: AudioWriter }).audioWriter;
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'setNightMode', on: true });
+    const first = createRing(48_000, 1);
+    await h.player.handle({ type: 'attachAudio', ring: first });
+    writerOf(h.player).start(0);
+    writerOf(h.player).enqueue(quiet());
+    expect(ringViews(first).data[0]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5);
+    await h.player.handle({ type: 'setNightMode', on: false });
+    const second = createRing(48_000, 1);
+    await h.player.handle({ type: 'attachAudio', ring: second });
+    writerOf(h.player).start(0);
+    writerOf(h.player).enqueue(quiet());
+    expect(ringViews(second).data[0]).toBeCloseTo(0.01, 6);
+    await h.player.handle({ type: 'setNightMode', on: true });
+    writerOf(h.player).enqueue({ ...quiet(), ptsUs: 1000 });
+    expect(ringViews(second).data[48 * 2]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5);
   });
 });
