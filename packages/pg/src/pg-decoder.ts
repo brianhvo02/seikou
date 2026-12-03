@@ -9,7 +9,7 @@
 
 import { ByteReader, ParseError } from '@seikou/bdmv/byte-reader';
 import {
-  SegmentJoiner, SegmentType, decodeCompositionDescriptor, decodeCompositionObject, decodeObject, decodePalette,
+  EMPTY_PALETTE_ENTRY, SegmentJoiner, SegmentType, decodeCompositionDescriptor, decodeCompositionObject, decodeObject, decodePalette,
   decodeVideoDescriptor, decodeWindow,
   type PgCompositionDescriptor, type PgCompositionObject, type PgObject, type PgPalette, type PgVideoDescriptor, type PgWindow,
 } from './segments';
@@ -71,18 +71,49 @@ export function decodeWindows(r: ByteReader): PgWindow[] {
   return windows;
 }
 
+/** How a PgSegmentDecoder decodes. */
+export interface PgSegmentDecoderOptions {
+  /**
+   * Decode as libbluray does where a Blu-ray player differs, for comparisons with libbluray's output: a Normal Case
+   * display set is decoded even when no epoch is held, palette entry 0xFF keeps the colour the stream gives it, and
+   * an Epoch Continue display set clears nothing and is never an epoch start. Off by default.
+   */
+  readonly libbluray?: boolean;
+}
+
+/** Composition states of a presentation composition segment: Normal Case, Acquisition Point (1), Epoch Start, Epoch Continue. */
+const STATE_NORMAL = 0;
+const STATE_EPOCH_START = 2;
+const STATE_EPOCH_CONTINUE = 3;
+/** The palette entry that is transparent on every Blu-ray overlay, whatever a palette segment says (libbluray `overlay.h`). */
+const TRANSPARENT_ENTRY = 0xff;
+
 /**
  * The PG half of libbluray's `graphics_processor.c`: the display set state plus `graphics_processor_decode_pes`.
  * Feed one PES payload (one segment) per `push`; an END segment completes the display set. The caller does the
  * decode time gating (the system time clock check in C), pushing each unit when the clock reaches its DTS. It runs
  * in whichever context the caller runs it in and keeps no timers. A corrupt segment is dropped and counted in
  * `errors`; other exceptions propagate.
+ *
+ * Three things follow a Blu-ray player where libbluray does otherwise (`PgSegmentDecoderOptions.libbluray` turns
+ * them off). A decoder that holds no epoch (a new one, or one after `reset`: decoding began in the middle of a stream)
+ * ignores Normal Case display sets, which only change what an earlier set built, until an Epoch Start or an
+ * Acquisition Point gives it a whole one. Palette entry 0xFF is always transparent. And an Epoch Continue display
+ * set, which a disc puts at the start of a clip whose subtitle began in the clip before, goes on with the epoch held
+ * when it is the first set after `seamlessBoundary` and carries the composition number of the set before it (it is
+ * then decoded as an Acquisition Point); anywhere else it is an Epoch Start.
  * @example ../examples/pg-segment-decoder.ts#construct
  */
 export class PgSegmentDecoder {
   /** The number of corrupt segments dropped so far (those that threw `ParseError`). */
   errors = 0;
 
+  private readonly asLibbluray: boolean;
+  /** An Epoch Start or Acquisition Point was decoded since the last reset, so Normal Case sets have something to change. */
+  private epochHeld = false;
+  /** The composition number of the last composition decoded, null with none since the last reset. */
+  private lastNumber: number | null = null;
+  private boundary: 'pending' | 'continued' | 'new-epoch' | null = null;
   private readonly joiner = new SegmentJoiner();
   private pcs: PgComposition | null = null;
   private pcsDts: number | null = null;
@@ -92,6 +123,10 @@ export class PgSegmentDecoder {
   private windows: PgWindow[] = [];
   private palettes = new Map<number, PgPalette>();
   private objects = new Map<number, PgObject>();
+
+  constructor(options: PgSegmentDecoderOptions = {}) {
+    this.asLibbluray = options.libbluray ?? false;
+  }
 
   /**
    * Decodes one segment's payload. `pts` and `dts` are the PES timestamps (90 kHz) and are kept by a composition
@@ -136,10 +171,46 @@ export class PgSegmentDecoder {
    * @example ../examples/pg-segment-decoder.ts#reset
    */
   reset(): void {
+    this.endEpoch();
+    this.boundary = null;
+  }
+
+  /**
+   * The stream goes on in the next clip with no break in playback (a seamless connection, with the same stream
+   * selected). The first display set pushed after this decides what the boundary was: an Epoch Continue set with
+   * the composition number of the last set before the boundary keeps the epoch (palettes, objects and windows stay,
+   * and Normal Case sets go on changing them); any other set ends it, as `reset` does. `boundaryOutcome` tells which.
+   * Decoding as libbluray, this is `reset`. Call `reset` instead where playback breaks: a jump, a change of stream,
+   * a connection that is not seamless.
+   * @example ../examples/pg-segment-decoder.ts#seamlessBoundary
+   */
+  seamlessBoundary(): void {
+    if (this.asLibbluray || !this.epochHeld) {
+      this.endEpoch();
+      this.boundary = this.asLibbluray ? null : 'new-epoch';
+      return;
+    }
+    this.joiner.reset();
+    this.decoding = false;
+    this.boundary = 'pending';
+  }
+
+  /**
+   * What the last `seamlessBoundary` turned out to be: `pending` until a composition arrives after it, then
+   * `continued` (the epoch went on) or `new-epoch` (it ended at the boundary). Null before any boundary, after
+   * `reset`, and when decoding as libbluray.
+   */
+  get boundaryOutcome(): 'pending' | 'continued' | 'new-epoch' | null {
+    return this.boundary;
+  }
+
+  private endEpoch(): void {
     this.joiner.reset();
     this.pcs = null;
     this.pcsDts = null;
     this.decoding = false;
+    this.epochHeld = false;
+    this.lastNumber = null;
     this.epochStart = false;
     this.validPts = 0;
     this.windows = [];
@@ -205,16 +276,39 @@ export class PgSegmentDecoder {
     // entries it does not mention keep their colours. In any other state the segment replaces the palette whole.
     const update = existing !== undefined && this.pcs !== null && this.pcs.compositionDescriptor.state === 0;
     const palette = decodePalette(r, update ? existing : undefined);
-    this.palettes.set(palette.id, palette);
+    if (this.asLibbluray || palette.entries[TRANSPARENT_ENTRY]!.t === 0) {
+      this.palettes.set(palette.id, palette);
+      return;
+    }
+    const entries = palette.entries.slice();
+    entries[TRANSPARENT_ENTRY] = EMPTY_PALETTE_ENTRY;
+    this.palettes.set(palette.id, { ...palette, entries });
   }
 
   /** _decode_pcs + _check_epoch_start */
   private decodePcs(r: ByteReader, pts: number, dts: number | null): void {
     this.pcs = null;
-    this.pcs = decodeComposition(r, pts);
+    this.decoding = false;
+    const pcs = decodeComposition(r, pts);
+    let state = pcs.compositionDescriptor.state;
+    if (!this.asLibbluray) {
+      // Epoch Continue goes on with the epoch only as the first set after a seamless boundary, with the number of the
+      // set before it: then it is handled as an Acquisition Point, and anywhere else as an Epoch Start
+      const continued = this.boundary === 'pending' && state === STATE_EPOCH_CONTINUE && pcs.compositionDescriptor.number === this.lastNumber;
+      if (this.boundary === 'pending') {
+        this.boundary = continued ? 'continued' : 'new-epoch';
+        if (!continued) this.endEpoch();
+      }
+      if (state === STATE_EPOCH_CONTINUE && !continued) state = STATE_EPOCH_START;
+    }
+    // with no epoch held, a Normal Case set has nothing to change: its segments are dropped as orphans are
+    if (state === STATE_NORMAL && !this.epochHeld && !this.asLibbluray) return;
+    if (state !== STATE_NORMAL) this.epochHeld = true;
+    this.pcs = pcs;
+    this.lastNumber = pcs.compositionDescriptor.number;
     this.pcsDts = dts;
     this.validPts = pts;
-    if (this.pcs.compositionDescriptor.state === 2) {
+    if (state === STATE_EPOCH_START) {
       this.windows = [];
       this.palettes = new Map();
       this.objects = new Map();

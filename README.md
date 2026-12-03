@@ -85,7 +85,7 @@ Followed, with no code copied: [libplacebo](https://code.videolan.org/videolan/l
 
 Shipped inside the app, the server image or the Worker.
 
-- [FFmpeg](https://ffmpeg.org) n9.0.2 AC-3, E-AC-3 and DTS decoders, LGPL-2.1-or-later, compiled to `audio.wasm`.
+- [FFmpeg](https://ffmpeg.org) n9.0.2 AC-3, E-AC-3 and DTS decoders, with three later FFmpeg commits to the AC-3 decoder, LGPL-2.1-or-later, compiled to `audio.wasm`.
 - [FFmpeg](https://ffmpeg.org) n9.0.2 MPEG-1, MPEG-2 and VC-1 decoders, LGPL-2.1-or-later, compiled to `video.wasm`.
 - [FreeType](https://freetype.org) 2.13.2, FreeType License, compiled to `freetype.wasm` for BD-J text.
 - The OpenJDK 8 class library (GPLv2 with the Classpath Exception), trimmed for BD-J, with [Apache Xerces](https://xerces.apache.org) (Apache-2.0), the [SAX](http://www.saxproject.org) classes (public domain notice) and ICU4J-derived classes ([ICU](https://icu.unicode.org)), as listed in [packages/bdj-classlib/NOTICE](packages/bdj-classlib/NOTICE).

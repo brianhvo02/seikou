@@ -3,6 +3,11 @@
 Items left open on purpose. Each one says why it was left and
 what would change that decision.
 
+For Blu-ray behaviour, doing as libbluray does settles nothing: the target is a licensed player.
+[real-player-audit.md](real-player-audit.md) (2026-12-03) says what a real player does and gives the sources. Entries
+below that differ from a player name the audit's entry (C1, D2 and so on), say what Seikou does today, and point to
+the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which plans the change. None of those changes is built yet.
+
 ## Performance
 
 - **Rejected: demux PID peek.** Skipping unwanted PIDs before parsing measured
@@ -138,7 +143,10 @@ what would change that decision.
   - **Heat matters.** A run straight after the inspector session, on a warm phone, dropped 197 pictures in 100 s, against about 45 on a cool one.
 
   So moving pictures between canvases is not the whole cost. What remains is WebKit presenting a 1080 canvas 60 times a second in that stretch, while the decoder keeps a core busy; the cause of the difference between stretches is inside WebKit's GPU and compositing side, which a page can't see. The frame-rate step stays the iPhone's answer: a steady 29.97 a second. *Revisit if* a WebKit release changes canvas presentation, or a profile from Safari's own Web Inspector timeline on the device shows where the GPU process spends the time.
-- **A playlist that starts mid-clip skips the clip's middle, unlike libbluray.** libbluray's `_fill_clip` reads the
+- **A playlist that starts mid-clip skips the clip's middle, unlike libbluray.** Entering at the IN point through the
+  EP map is how a real player reads a clip; libbluray's read from the first packet is its own shortcut (audit,
+  [found right](real-player-audit.md#found-right-or-closer-to-a-player-than-libbluray)), so this difference stays.
+  libbluray's `_fill_clip` reads the
   first play item from the clip's first packet (`start_pkt = 0`). Over the network that downloaded every byte before
   the IN point first: a chapter playlist starting 31 minutes into a 480i MPEG-2 clip took 65 s to start over Wi-Fi.
   When the keyframe at or before the IN time lies more than 8 MB into the clip (`MID_CLIP_HEAD_BYTES`), the pipeline
@@ -149,10 +157,22 @@ what would change that decision.
   from the CLPI, not from the bytes. *Revisit if* a disc carries an IG epoch or a subtitle muxed in the skipped middle
   that is still on screen at the IN time.
 - **A playlist ends 100 ms after its last picture.** Even when its last play item lasts longer (a single-picture
-  still at the end), the playlist ends 100 ms after that picture, so such a still can end early. *Revisit if* a disc's
-  program waits on the full item.
-- **Picking a PG stream re-reads the playlist.** In an item showing one picture a second, the re-read shows the next
-  picture early.
+  still at the end), the playlist ends 100 ms after that picture, so such a still can end early. A real player most
+  likely holds the last picture to the item's OUT time (audit [E1](real-player-audit.md#e-playlists-clips-and-audio): a strong lead, with no public sentence that says so;
+  to be confirmed on a player before it is built). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Picking a PG stream re-reads the playlist, interrupting picture and sound.** The switch restarts the pipeline, which
+  resets the video and audio decoders; a real player feeds its subtitle decoder by PID beside the others and never
+  interrupts them (audit [D1](real-player-audit.md#d-subtitles-pg-and-textst)). In an item showing one picture a second, the re-read shows the next picture early.
+  *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **No `BDMV/BACKUP` fallback.** An unreadable `index.bdmv`, `MovieObject.bdmv`, playlist or clip information file fails
+  where it is read; only BDJO files and the disc id are tried in their backup folders. A disc carries copies of all of
+  them in `BDMV/BACKUP` for this, and libbluray retries each from there (audit [E2](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Video attributes are fixed from a playlist's first play item.** Codec, size, frame rate and interlacing are taken
+  once; the audio decoder already follows a change. Each play item has its own stream table, and a player takes them
+  per item (audit [E3](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Audio on a sub-path can't be played.** Only the main path's audio streams are offered; a player reads a second clip
+  for out-of-mux audio, as on a browsable slideshow (audit [E5](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), after the sub-path work under
+  Subtitles (D5).
 - **A picture size change in interlaced video briefly blanks the screen.** When the frame size changes (a 1080i item
   after a 480i one, or a new sequence header), the deinterlacer restarts at the new size and the pictures of the old
   size not yet shown are dropped, a black flash of about 0.1 to 0.3 s. On Blu-ray a clip's video attributes are
@@ -214,7 +234,9 @@ what would change that decision.
   system's "SDR content brightness", so the right gain there is 203 over that setting. Copying a PQ `VideoFrame` into an
   extended texture doesn't reveal the browser's mapping (Safari 27.2 passes the code through; headless Chrome tone maps
   to SDR). `?hdrgain=<n>` (1 to 10) tunes it. *Revisit when* the owner has judged it by eye on the iPhone and on Windows
-  with HDR on, or a web API gives the SDR white level.
+  with HDR on, or a web API gives the SDR white level. The gain is not the only unknown: on a UHD disc over HDR video
+  the PG and IG palettes are themselves BT.2020 with the PQ curve, where every plane here is read as BT.709 and decoded
+  as sRGB before the gain, on this route and when flattening to SDR (audit [D6](real-player-audit.md#d-subtitles-pg-and-textst)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
 - **Where the HDR overlay route isn't taken.** It needs WebGPU in the engine worker with extended tone mapping kept
   (`getConfiguration().toneMapping.mode`). Measured to have it: Safari 27.2 on an iPhone 17 Pro, headless Chrome 158
   and Playwright's WebKit on a Mac; Playwright's Firefox on the Mac has no WebGPU adapter, so its overlays stay SDR.
@@ -302,13 +324,56 @@ what would change that decision.
 
 - **Menu sounds are verified on synthetic data only.** `disc-menu` carries a `sound.bdmv`; none of the local discs
   has one. *Revisit when* a disc with menu sounds is available.
-- **`composition_timeout_pts` and `selection_timeout_pts` are not implemented**, as in libbluray (it only logs them).
-  The user timeout is. *Revisit if* a disc relies on them.
+- **`composition_timeout_pts` and `selection_timeout_pts` are parsed and never acted on** (libbluray only logs them).
+  On a real player the selection timeout activates the default activated button and the composition timeout ends the
+  menu, and discs rely on both (audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics)). The user timeout is implemented. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
 - **Initial PSRs are libbluray's `bd_psr_init` defaults**, including profile 2, so traces match libbluray; the
-  region (PSR20) and the languages and country (PSR16-19) come from the person's disc preferences (below). *Revisit
-  if* a disc's program branches on profile in a way that matters.
+  region (PSR20) and the languages and country (PSR16-19) come from the person's disc preferences (below). A 3D or
+  Ultra HD disc changes them as libbluray does (`disc/disc-profile.ts`): a 3D disc is told the player and the display
+  are 3D, an Ultra HD disc gets every UHD and HDR bit whatever the screen, and PSR15 claims surround for every codec on
+  every device. A real player reports what it and its display can do, and libbluray's values are placeholders
+  (audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player):
+  one capability set for the player, with libbluray's defaults kept for the golden comparisons.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
-  navigator, as in libbluray; the player refuses masked keys and controls one layer up with a notice.
+  navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user
+  operation only, never the equivalent navigation command, and menu keys do nothing while it is paused; the `pauseOff`
+  and `chapterSearch` bits are not tested here today (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)). Under a BD-J title no mask is applied at all (BD-J
+  below, audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
+  the audit marks as leads wait for a real player to show them.
+  - **The navigation timer never runs** (audit [B1](real-player-audit.md#b-navigation-and-the-hdmv-program)). `SetNVTimer` stores the expiry and PSR9 and nothing counts it down,
+    as in libbluray. A player counts PSR9 down each second, jumps to the movie object at 0 and cancels the timer on a
+    title change.
+  - **Title access types are parsed and unused** (audit [B2](real-player-audit.md#b-navigation-and-the-hdmv-program)). The Titles picker lists every title and a viewer can
+    enter any. A player keeps a type 3 title out of its display and refuses a viewer's jump into types 1 and 3 (known
+    from libbluray only).
+  - **A viewer can't release a still** (audit [B3](real-player-audit.md#b-navigation-and-the-hdmv-program)). A still ends by its timer or the disc's program; a player has a
+    Still Off operation.
+  - **PSR8 is refreshed only on key presses and menu calls** (audit [B6](real-player-audit.md#b-navigation-and-the-hdmv-program)). A player updates it with every picture shown,
+    so here commands that run without a key (an auto-action button, a timeout) read a stale time.
+  - **`random_access_flag` is skipped** (audit [B8](real-player-audit.md#b-navigation-and-the-hdmv-program)). A viewer's seek or skip into a flagged play item lands where asked;
+    a player sends it to the item's start.
+  - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a
+    player's exact behaviour was not found.
+  - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
+    calls it the largest gap a viewer would notice.
+  - **Button animation runs at the wrong speed** (audit [C3](real-player-audit.md#c-menus-interactive-graphics)). The frame interval table is libbluray's: 23.976 fps video
+    gets 2136 ticks a frame where a frame is 3753.75, the 50 and 59.94 fps entries sit one index early, and the
+    interval is multiplied by the animation frame rate code plus one. A player's animation rate is the video frame rate
+    divided by the code, and code 0 means no animation. The fix changes the vm-trace goldens for animated pages on
+    purpose.
+  - **A seek keeps a multiplexed menu on screen** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). A player discards it and waits for an epoch start or
+    acquisition point; a preloaded menu is kept.
+  - **Every complete IG display set re-initialises the menu**, selecting page 0 again (audit [C5](real-player-audit.md#c-menus-interactive-graphics)). A player ignores an
+    acquisition point it already holds and takes only pages whose version number rose.
+  - **A button's commands run the moment it is activated** (audit [C6](real-player-audit.md#c-menus-interactive-graphics)). A player shows the activated state first: at
+    least one frame, an animation and its sound to their end.
+  - **A move to a neighbour that is not an enabled button on the page is taken**, which loses the selection
+    (audit [C7](real-player-audit.md#c-menus-interactive-graphics)). A player keeps the button it had.
+  - **SD menus and subtitles are drawn in their own pixel shape, with BT.709** (audit [C8](real-player-audit.md#c-menus-interactive-graphics)). A player's SD plane covers
+    the video's rectangle and uses the video's matrix, BT.601.
+  - **An IG composition is shown when its last segment is decoded** (audit [C9](real-player-audit.md#c-menus-interactive-graphics)). A player shows it at the PTS of its
+    composition segment.
 - **IG in sub-paths is read whole when its playlist opens** (`_preload_ig_subpath`), which reads the whole sub-path
   clip; clips over the preload limit show no menu. *Revisit if* a disc carries a large IG sub-path.
 
@@ -321,6 +386,37 @@ what would change that decision.
   play item's IN time), so the display set on screen at the target is drawn at once; libbluray shows nothing until the
   next one. The lead costs up to about 5 s of extra stream bytes per seek while PG is on. Checked by unit tests, not
   yet on a real disc. *Revisit if* a seek with subtitles on feels slow over a slow NAS link (shorten the lead).
+- **Resolved: a subtitle was cut at every play item change (2026-12-03).** Audit [D3](real-player-audit.md#d-subtitles-pg-and-textst): the plane and the
+  decoder were cleared at every play item, as libbluray does. Now, at a seamless change (connection condition 5 or
+  6) to an item with the same PG stream, the decoder waits for the next clip's first display set: an Epoch Continue
+  with the composition number of the last set before the change goes on with the epoch, and the subtitle stays on
+  screen; any other set, a jump or a change of stream starts over as before (`PgSegmentDecoder.seamlessBoundary`,
+  `PgStreamControl.playItemStarted`). The libbluray comparisons keep libbluray's reset. Left open: when presentation
+  reaches the change before anything of the next clip has been read, the subtitle is cleared and drawn again when the
+  set arrives; PG on a sub-path still resets at every play item; treating connection condition 6 as 5 is a reading of
+  the patents, not a quoted rule. Checked by unit tests, not yet on a real disc. *Revisit if* a subtitle that spans
+  a chapter or branch point blinks or disappears there.
+- **Differences from a real player the audit found in PG and TextST decoding (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player). Two
+  more are under Video: a PG switch re-reads the playlist (D1), and Ultra HD palettes (D6, with the overlay gain).
+  - **Stream selection is libbluray's shortcut** (audit [D4](real-player-audit.md#d-subtitles-pg-and-textst)). At a play item the audio and subtitle streams are matched
+    by language alone, and the subtitle display flag is rewritten: off when no stream has the preferred language or
+    when its language is the audio's. A player's procedures also ask whether it can decode the stream and, for audio,
+    whether stream and output are surround, keep a choice that is still valid, and never touch the display flag. Hiding
+    subtitles in the audio's language is a real setting on some players (a Panasonic's "Auto"), applied as the
+    viewer's preference, not per play item.
+  - **Sub-path streams ignore the SubPlayItem's timing and its other clips** (audit [D5](real-player-audit.md#d-subtitles-pg-and-textst)). A sub-path clip is looked up
+    by index, the sync fields are parsed and unused (the TextST spec records them as ignored "as libbluray ignores
+    it"), and multi-clip entries are dropped. A player places the SubPlayItem on the play item's time axis and picks
+    among its clip entries.
+- **Resolved: the PG decoder accepted a partial display set after a reset, and drew palette entry 0xFF (2026-12-03).**
+  As a player does (audit [D2](real-player-audit.md#d-subtitles-pg-and-textst),
+  [D7](real-player-audit.md#d-subtitles-pg-and-textst)), a decoder that holds no epoch (after a seek, a stream switch or
+  a play item change) now ignores Normal Case sets until an Epoch Start or an Acquisition Point, and palette entry 0xFF
+  of a PG stream is always transparent. The comparisons with libbluray turn both off (`pgAsLibbluray`,
+  `PgSegmentDecoderOptions.libbluray`); the committed goldens pass either way. Left open: a PG stream on a sub-path is
+  still fed from epoch starts only, not from acquisition points, so after a seek its subtitle can come back later than
+  it could; and entry 0xFF is not forced transparent for IG menus or TextST, where the only source is the same
+  libbluray comment. Checked by unit tests, not on a real disc.
 - **A subtitle file dropped on the player before a playlist plays is ignored** (the file belongs to the open disc).
   Files added while a playlist plays are remembered per disc on this device, with their placement and offset, and
   come back on a resume (places, `PlaceStore`).
@@ -513,7 +609,8 @@ what would change that decision.
   it. A change applies from the next disc opened. A NAS from before disc preferences keeps them on each device only.
   The BD-J replay and the library check still pass the libbluray harness's fixed settings (`HARNESS_SETTINGS`).
 - **Open on purpose in 5c.** A new BD-J worker and JVM start for every BD-J entry, where libbluray keeps one JVM
-  across HDMV and BD-J handoffs (deviation 5). The HDMV Navigator is dropped, not suspended, while BD-J runs, so
+  across HDMV and BD-J handoffs (deviation 5). The audit found that this loses nothing a real player keeps; what is
+  lost is the xlets' shutdown, the next entry. The HDMV Navigator is dropped, not suspended, while BD-J runs, so
   libbluray's resume of a suspended object across a BD-J title is lost on mixed discs (deviation 6). The mixed
   HDMV/BD-J synthetic disc has no vm-trace golden, because that harness's libbluray has no JVM (deviation 12).
   SEEK and PSR8 report the requested position, not the EP-map-aligned one, and END_OF_PLAYLIST fires once per
@@ -521,6 +618,15 @@ what would change that decision.
   Node replay's player uses a virtual clock (no effect seen). The intrinsics' loop hooks are pinned by checksum to the
   committed jars: a rebuilt class library fails loudly until the hooks are re-checked. `openDisc` and `loadClips`
   have no read-concurrency cap.
+- **Xlets never get `destroyXlet` when BD-J stops.** On a stop (a title change, closing the disc) Java is halted
+  where it is and the worker ended; `BdjRuntime.stop`, the shutdown libbluray does run, is called by tests only. A real
+  player stops a title's applications through `destroyXlet` and waits for them (audit [F1](real-player-audit.md#f-bd-j)), so a disc that saves a
+  bookmark or its settings there loses them here. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): run the shutdown with a time bound, then take the
+  storage snapshot.
+- **User operation masks are not applied under a BD-J title** (libbluray's RELAXED level): pause, seek, skip, audio,
+  subtitle and angle controls are never refused. On a real player the playlist's and play item's masks apply there too,
+  except to keys the disc took through its key interest table (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program); a tutorial's account and libbluray, not a
+  quoted specification). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
 - **Disc directory listings are sorted (5c).** `listBdFilesN` (and the VFS's other directory listings, `vfs.ts`)
   return names in sorted order, where libbluray returns readdir order. A folder the browser hands over has no
   canonical readdir order, so sorted is the one order that is the same on every run and machine.
@@ -543,6 +649,10 @@ what would change that decision.
   moves) beyond 8 pending, never other events. Pointer moves are not logged, like PTS. Escape/Back is not sent to
   Java: libbluray defines no Back key (`keys.h`) and Java drops unknown codes; Escape stays with the player UI. The
   remote opens by itself once per menu, with the notice; one the user closes stays closed until the next menu.
+  Against a real player (audit [F2](real-player-audit.md#f-bd-j), [F3](real-player-audit.md#f-bd-j)): the BDJO's key interest table is ignored, and playback keys (Play, Pause,
+  Stop, the skips, fast forward and rewind) never reach Java, where a player delivers the ones a title asked for; a key
+  arrives as pressed, typed and released at once, where a player sends the press and the release apart and no typed
+  event for a remote's keys; and the four colour keys can't be sent from the page. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
 - **Touch over a disc menu, HDMV or BD-J (5d, rulings R12-R15).** A tap on the picture goes to the disc; a tap off
   it (any letterbox or pillarbox band), an HDMV tap that hits no button, a BD-J tap Java ignores (remote too), or a
   long press (500 ms, at most 10 px of movement; never sent to the disc) brings up the controls. In a menu, empty
@@ -613,8 +723,22 @@ what would change that decision.
 - **JPEG decoded in Java is unsupported (5d).** The class library has no `JPEGImageDecoder` and there is no libjpeg
   in WASM, so a JPEG image Java loads (an AWT image, or a JPEG `HBackgroundImage` on `load()`) fails to load where
   HotSpot decodes it, even though `displayImage` itself would let the browser decode the same bytes. Neither local disc
-  loads a JPEG (both use PNG). *Revisit if* a disc needs it: build libjpeg through the FreeType WASM pipeline, matching
-  the JRE's libjpeg.
+  loads a JPEG (both use PNG). JPEG is one of the image formats a BD-J player must decode (audit [F8](real-player-audit.md#f-bd-j)), so this is a gap
+  whether or not a disc here needs it. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): decode through the browser in a native (the earlier idea was
+  libjpeg built through the FreeType WASM pipeline, matching the JRE's).
+- **Differences from a real player the audit found in BD-J's media and library classes (2026-12-03).** *Planned:*
+  [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+  - **`Player.stop()` closes the playlist** (audit [F4](real-player-audit.md#f-bd-j)), so a later `start()` has nothing to resume. A JMF player
+    returns to its prefetched state and starts again from the current media time.
+  - **Video scaling and positioning does nothing** (audit [F5](real-player-audit.md#f-bd-j)): the compositor always fits the frame. Players draw the
+    video at full, 1/2 and 1/4 size at the position Java asks for.
+  - **`setRate` reports rates it does not play** (audit [F6](real-player-audit.md#f-bd-j)). A player returns the rate it really set.
+  - **`HSound` and sounds loaded from a JAR are silent** (audit [F7](real-player-audit.md#f-bd-j)). A player plays LPCM clips from the disc or local
+    storage through `HSound`.
+  - **`MediaTimeEventControl.notifyWhen` is unimplemented** (audit [F9](real-player-audit.md#f-bd-j)).
+  - **Fidelity only** (audit [F10](real-player-audit.md#f-bd-j)): no signature or permission checks, the virtual package never updates, the BDJO's
+    required profile and version are not checked, `FrameAccurateAnimation` runs on a 40 ms sleep, `SecureRandom` fails
+    and `javax.crypto` has one class, and some HAVi classes are stubs.
 - **Annotation reflection is unsupported in the class library.** `rt-bdj.jar` has no
   `sun.reflect.annotation.AnnotationParser` (nor `MethodRepository`), so `getAnnotation` and friends throw
   `NoClassDefFoundError`. BD-J targets Java 1.3/1.4, which has no annotations; the JVM itself keeps the attributes,
@@ -750,8 +874,9 @@ what would change that decision.
   - **NAS store (ruling R17).** A NAS disc's write goes to IndexedDB first (100 ms) and to the NAS 2 s later. There
     is no `keepalive` put on pagehide, so another device can miss the last seconds of a session until this device
     opens the disc again; this device loses nothing.
-  - **The stop snapshot is what Java left.** On a stop (title change, close) the scope is saved as Java's files
-    stand when it halted, possibly in the middle of a write.
+  - **The stop snapshot is what Java left.** On a stop (title change, close) Java is halted without `destroyXlet`
+    (audit [F1](real-player-audit.md#f-bd-j), above), and the scope is saved as its files stand at that moment, possibly in the middle of a write and
+    without whatever the disc would have saved while shutting down.
   - **Merges keep the newer file, never a deletion.** A 412, or a pending copy pushed at the next boot, merges per
     file by mtime, so a file one side deleted comes back if the other still has it (inherent to the NAS contract).
     A boot that falls back to this browser's copy (NAS slow or unreachable) can show Java older data, and its later
@@ -858,6 +983,14 @@ what would change that decision.
   A group is emitted when the next one starts; at the end of input the player now asks the decoder for the one it
   held (`AudioDecoder.end`).
 - **AC-3 at 44.1 or 32 kHz is ignored** (treated as no sync). Blu-ray AC-3 is always 48 kHz.
+- **Resolved: 20-bit LPCM was refused (2026-12-03).** A disc may carry 16, 20 or 24 bits (audit
+  [E4](real-player-audit.md#e-playlists-clips-and-audio)); a 20-bit sample is stored in three bytes as a 24-bit one is,
+  and is now decoded that way. Checked by unit tests on made-up payloads, with the sample taken to sit in the top 20
+  bits as tsMuxeR writes it; no disc here has such a track. *Revisit if* a real 20-bit track sounds wrong (noise would
+  mean the four spare bits are not at the bottom).
+- **Dolby dynamic range control is always FFmpeg's default, with no setting.** The decoder is opened without a DRC
+  option, so FFmpeg's default stands, which for AC-3 applies a track's compression in full. Players have a setting whose default follows the disc
+  (audit [E6](real-player-audit.md#e-playlists-clips-and-audio)); whether they apply dialogue normalisation is a lead. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
 - **In Safari on a Mac, real discs look slightly ahead of their sound** (the picture first), on the canvas and element
   paths alike, though the telemetry reads in sync: the sound reaches the ear later than Safari reports (wired
   headphones: 1 ms reported, `getOutputTimestamp` agrees), by an amount no browser API shows. The flash and beep of

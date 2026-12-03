@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { UnsupportedCodecError } from './decoder';
 import { STEREO, applyMix, mixMatrix } from '../audio/channel-map';
 import { decodeLpcm, parseLpcmHeader, type PcmChunk } from './lpcm';
 
@@ -53,8 +52,22 @@ describe('LPCM', () => {
     expect(stereo(chunk)[1]).toBe(0);
   });
 
-  it('rejects 20-bit samples as unsupported', () => {
-    expect(() => decodeLpcm(lpcm(3, 1, 2, []), 0)).toThrow(UnsupportedCodecError);
+  it('reads 20-bit samples from three bytes each, the sample in the top 20 bits', () => {
+    expect(parseLpcmHeader(lpcm(3, 1, 2, []))).toEqual({ channelAssignment: 3, sampleRate: 48_000, bitsPerSample: 20, codedChannels: 2, storedChannels: 2 });
+    // 20-bit values 0x40000 (half scale), -0x40000, the largest and the smallest, each shifted up four bits
+    const chunk = decodeLpcm(lpcm(3, 1, 2, [[0x40000 << 4, -(0x40000 << 4)], [0x7ffff << 4, -(0x80000 << 4)]]), 2_000);
+    expect(chunk).toMatchObject({ ptsUs: 2_000, sampleRate: 48_000, frames: 2 });
+    expect(Array.from(chunk.samples)).toEqual([0.5, -0.5, 0x7ffff / 0x80000, -1]);
+  });
+
+  it('pads 20-bit mono to two stored channels of three bytes', () => {
+    const chunk = decodeLpcm(lpcm(1, 1, 2, [[0x20000 << 4, 0x12345], [-(0x20000 << 4), 0]]), 0);
+    expect(chunk.frames).toBe(2);
+    expect(Array.from(chunk.samples)).toEqual([0.25, -0.25]);
+  });
+
+  it('rejects the reserved sample size code', () => {
+    expect(() => parseLpcmHeader(lpcm(3, 1, 0, []))).toThrow(/sample size/);
   });
 
   it('rejects reserved sample rates', () => {

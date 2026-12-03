@@ -44,6 +44,11 @@ export interface PgStreamControlDeps {
    * its plane is the one that shows. Absent on a Blu-ray.
    */
   readonly dvdSpu?: DvdSpuControl;
+  /**
+   * Decode PG as libbluray does where a Blu-ray player differs (`PgSegmentDecoderOptions.libbluray`); set only by the
+   * comparisons with libbluray's output.
+   */
+  readonly pgAsLibbluray?: boolean;
 }
 
 const MAX_QUEUED_SETS = 64;
@@ -69,7 +74,7 @@ const DISPLAY_FLAG = 0x80000000;
  */
 export class PgStreamControl {
   private planeValue = new OverlayPlane(1920, 1080, { buffered: true });
-  private readonly decoder = new PgSegmentDecoder();
+  private readonly decoder: PgSegmentDecoder;
   private readonly renderer: PgRenderer;
   private readonly unsubscribe: () => void;
   private item: PlayItem | null = null;
@@ -80,6 +85,11 @@ export class PgStreamControl {
   private psrChanged = false;
   /** Playlist times of play item changes still ahead of presentation, ascending: PG resets as the clock gets to each. */
   private resetsAtUs: number[] = [];
+  /**
+   * The playlist time of a seamless play item change whose reset waits for the next clip's first display set: an
+   * Epoch Continue set there goes on with the subtitle on screen, anything else resets as at any item change.
+   */
+  private joinAtUs: number | null = null;
   /** TextST: drives the same plane as PG, only while PSR2 selects a TextST stream (when PG's PID is null). */
   private readonly textst: TextStControl | null;
   /**
@@ -96,6 +106,7 @@ export class PgStreamControl {
   private subItem: number | null = null;
 
   constructor(private readonly deps: PgStreamControlDeps) {
+    this.decoder = new PgSegmentDecoder({ libbluray: deps.pgAsLibbluray ?? false });
     this.renderer = new PgRenderer({ displayFlag: () => (deps.regs.psrRead(PSR.PG_STREAM) >>> 31) === 1, onOverlay: (op) => this.applyOverlay(op) });
     this.textst = deps.textSt ? new TextStControl(deps.textSt, (op) => this.applyOverlay(op)) : null;
     this.unsubscribe = deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
@@ -125,6 +136,11 @@ export class PgStreamControl {
    * shown first, and the reset of the plane waits until presentation reaches it (also with nothing queued while a
    * subtitle is on screen: its clear set may lie past OUT or in the next clip). After a seek the overlay is closed and
    * nothing is queued, so the reset is immediate.
+   *
+   * As on a player (and unlike libbluray, which resets at every item), a seamless change to an item with the same
+   * stream leaves the decoder as it is: when the next clip's first display set is an Epoch Continue with the
+   * composition number of the last one, the epoch and the subtitle on screen go on over the change. Any other set
+   * resets at the change, and so does presentation reaching the change before a set has been read.
    */
   playItemStarted(item: PlayItem, ownPsrs: boolean, startUs?: number): void {
     this.item = item;
@@ -133,9 +149,21 @@ export class PgStreamControl {
     if (startUs !== undefined && this.subActive && this.sameSubPath()) {
       // sub-path PG resets itself when presentation reaches the new item (feedSubPath)
     } else if (startUs !== undefined && (this.sets.length > 0 || this.renderer.open)) {
-      this.decoder.reset();
-      this.resetsAtUs = [...this.resetsAtUs.filter((t) => t < startUs), startUs];
-      this.pidValue = this.findPgStream();
+      const pid = this.findPgStream();
+      const undecided = this.joinAtUs;
+      this.joinAtUs = null;
+      this.resetsAtUs = this.resetsAtUs.filter((t) => t < startUs);
+      if (undecided !== null && undecided < startUs) this.resetsAtUs.push(undecided); // an item with no display set at all
+      const seamless = item.connectionCondition === 5 || item.connectionCondition === 6;
+      if (seamless && undecided === null && pid !== null && pid === this.pidValue && !this.deps.pgAsLibbluray) {
+        this.decoder.seamlessBoundary();
+        this.joinAtUs = startUs;
+        this.settleJoin();
+      } else {
+        this.decoder.reset();
+        this.resetsAtUs.push(startUs);
+      }
+      this.pidValue = pid;
     } else {
       this.initPgStream();
     }
@@ -158,9 +186,19 @@ export class PgStreamControl {
       return;
     }
     const ds = this.decoder.push(unit.data, unit.ptsUs, unit.dtsUs ?? null);
+    this.settleJoin();
     if (!ds) return;
     this.sets.push(ds);
     if (this.sets.length > MAX_QUEUED_SETS) this.sets.shift();
+  }
+
+  /** Once the decoder knows what a seamless item change was: an epoch that ended there resets the plane at the change. */
+  private settleJoin(): void {
+    if (this.joinAtUs === null) return;
+    const outcome = this.decoder.boundaryOutcome;
+    if (outcome === 'pending') return;
+    if (outcome !== 'continued') this.resetsAtUs.push(this.joinAtUs);
+    this.joinAtUs = null;
   }
 
   /** Completed display sets waiting for their PTS. */
@@ -186,6 +224,12 @@ export class PgStreamControl {
       this.shownValue = { objectsShown: drawn, forced: this.renderer.lastForced };
     }
     while (this.resetsAtUs.length > 0 && clockUs >= this.resetsAtUs[0]!) this.itemReset();
+    if (this.joinAtUs !== null && clockUs >= this.joinAtUs) {
+      // nothing of the next clip has been read yet: the subtitle ends with its item, and a set that goes on with the
+      // epoch draws it again when it comes
+      this.joinAtUs = null;
+      this.resetRenderer();
+    }
   }
 
   /**
@@ -485,6 +529,7 @@ export class PgStreamControl {
     this.decoder.reset();
     this.resetRenderer();
     this.resetsAtUs = [];
+    this.joinAtUs = null;
   }
 
   private resetRenderer(): void {

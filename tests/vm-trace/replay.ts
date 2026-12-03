@@ -460,6 +460,7 @@ export async function replay(discDir: URL, scriptText: string, opts: ReplayOptio
   // the pipeline restart a PID change asks for has no counterpart here: the next read already uses the new PID
   const pg = new PgStreamControl({
     regs, isMasked: (op) => navigator.isMasked(op), pidChanged: () => undefined, textSt: textStHost(source, port, preloads),
+    pgAsLibbluray: true, // the goldens are libbluray's: partial display sets after a reset, palette entry 0xFF as coded
   });
   port.pg = pg;
 

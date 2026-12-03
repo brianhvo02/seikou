@@ -31,6 +31,11 @@ export default async function example(): Promise<void> {
   decoder.discardPartial(); // a seek cut a display set in two: drop the half, keep the epoch's objects
   // #endregion
 
+  // #region seamlessBoundary
+  decoder.seamlessBoundary(); // the next clip follows with no break: its first display set may go on with the epoch
+  console.log('at the clip boundary the epoch', decoder.boundaryOutcome === 'continued' ? 'went on' : 'is still to be decided, or ended');
+  // #endregion
+
   // #region reset
   decoder.reset(); // forget the epoch too
   // #endregion

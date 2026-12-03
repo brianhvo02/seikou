@@ -86,9 +86,154 @@ describe('PgSegmentDecoder', () => {
     const epoch = feed(d, subtitleSegments({ objectId: 3 }))[0]!;
     expect([...epoch.objects.keys()]).toEqual([3]);
 
-    const fresh = new PgSegmentDecoder();
-    const normal = feed(fresh, [pcsSegment({ compositionState: 'normal', paletteId: 0, objects: [] }), endSegment()])[0]!;
+    const normal = feed(d, [pcsSegment({ compositionState: 'normal', paletteId: 0, objects: [] }), endSegment()])[0]!;
     expect(normal.epochStart).toBe(false);
+  });
+
+  /** A Normal Case display set that brings its own palette and object, so nothing but the rule keeps it from showing. */
+  const normalSet = (objectId: number): Uint8Array[] => [
+    pcsSegment({ compositionState: 'normal', paletteId: 0, objects: [{ objectId, windowId: 0, x: 0, y: 0 }] }),
+    wdsSegment([[0, 0, 0, 4, 4]]),
+    pdsSegment(0, 0, [[1, 235, 128, 128, 255]]),
+    ...odsSegment(objectId, 0, 4, 4, rows(4, 4)),
+    endSegment(),
+  ];
+
+  it('ignores Normal Case display sets until an epoch start or an acquisition point', () => {
+    const d = new PgSegmentDecoder();
+    expect(feed(d, normalSet(1))).toEqual([]);
+    expect(feed(d, clearSegments(1))).toEqual([]);
+    expect(d.errors).toBe(0);
+
+    const acq = feed(d, subtitleSegments({ objectId: 2, state: 'acquisition' }));
+    expect(acq).toHaveLength(1);
+    expect([...acq[0]!.objects.keys()]).toEqual([2]); // nothing of the ignored sets was kept
+
+    expect(feed(d, normalSet(3))).toHaveLength(1);
+  });
+
+  it('waits again after a reset, and not after discardPartial', () => {
+    const d = new PgSegmentDecoder();
+    feed(d, subtitleSegments({ objectId: 1 }));
+    d.discardPartial();
+    expect(feed(d, normalSet(2))).toHaveLength(1);
+
+    d.reset();
+    expect(feed(d, normalSet(3))).toEqual([]);
+    expect(feed(d, subtitleSegments({ objectId: 4 }))).toHaveLength(1);
+  });
+
+  it('makes palette entry 0xFF transparent whatever the stream gives it', () => {
+    const d = new PgSegmentDecoder();
+    const set = feed(d, [
+      pcsSegment({ compositionState: 'epochStart', paletteId: 0, objects: [] }),
+      pdsSegment(0, 0, [[254, 100, 110, 120, 130], [255, 235, 128, 128, 255]]),
+      endSegment(),
+    ])[0]!;
+    expect(set.palettes.get(0)!.entries[254]).toEqual({ y: 100, cr: 110, cb: 120, t: 130 });
+    expect(set.palettes.get(0)!.entries[255]!.t).toBe(0);
+    // a palette update in a Normal Case set can't bring it back
+    const update = feed(d, [pcsSegment({ compositionState: 'normal', paletteId: 0, objects: [] }), pdsSegment(0, 1, [[255, 235, 128, 128, 255]]), endSegment()])[0]!;
+    expect(update.palettes.get(0)!.entries[255]!.t).toBe(0);
+  });
+
+  it('as libbluray: decodes a Normal Case set with no epoch held and keeps palette entry 0xFF', () => {
+    const d = new PgSegmentDecoder({ libbluray: true });
+    const sets = feed(d, normalSet(1));
+    expect(sets).toHaveLength(1);
+    expect([...sets[0]!.objects.keys()]).toEqual([1]);
+    const set = feed(d, [
+      pcsSegment({ compositionState: 'epochStart', paletteId: 0, objects: [] }),
+      pdsSegment(0, 0, [[255, 235, 128, 128, 255]]),
+      endSegment(),
+    ])[0]!;
+    expect(set.palettes.get(0)!.entries[255]).toEqual({ y: 235, cr: 128, cb: 128, t: 255 });
+  });
+
+  describe('Epoch Continue', () => {
+    /** Epoch Start number 7 with object 1, then a Normal Case set that adds object 2: what the decoder holds at the clip's end. */
+    const held = (d: PgSegmentDecoder): void => {
+      feed(d, subtitleSegments({ objectId: 1, compositionNumber: 7 }));
+      feed(d, [
+        pcsSegment({ compositionNumber: 8, compositionState: 'normal', paletteId: 0, objects: [{ objectId: 2, windowId: 0, x: 0, y: 0 }] }),
+        ...odsSegment(2, 0, 4, 4, rows(4, 4)),
+        endSegment(),
+      ]);
+    };
+    const continueSet = (compositionNumber: number): Uint8Array[] => subtitleSegments({ objectId: 3, state: 'epochContinue', compositionNumber });
+
+    it('after a seamless boundary, with the number of the set before it, is an acquisition point: the epoch goes on', () => {
+      const d = new PgSegmentDecoder();
+      held(d);
+      d.seamlessBoundary();
+      expect(d.boundaryOutcome).toBe('pending');
+      const sets = feed(d, continueSet(8));
+      expect(d.boundaryOutcome).toBe('continued');
+      expect(sets).toHaveLength(1);
+      expect(sets[0]!.epochStart).toBe(false);
+      expect([...sets[0]!.objects.keys()].sort()).toEqual([1, 2, 3]); // the buffers were kept
+      expect(feed(d, normalSet(4))).toHaveLength(1);
+    });
+
+    it('with another composition number is an epoch start', () => {
+      const d = new PgSegmentDecoder();
+      held(d);
+      d.seamlessBoundary();
+      const sets = feed(d, continueSet(9));
+      expect(d.boundaryOutcome).toBe('new-epoch');
+      expect(sets[0]!.epochStart).toBe(true);
+      expect([...sets[0]!.objects.keys()]).toEqual([3]);
+    });
+
+    it('with no boundary before it (a jump into the clip) is an epoch start', () => {
+      const d = new PgSegmentDecoder();
+      held(d);
+      const sets = feed(d, continueSet(8));
+      expect(sets[0]!.epochStart).toBe(true);
+      expect([...sets[0]!.objects.keys()]).toEqual([3]);
+
+      d.reset();
+      expect(d.boundaryOutcome).toBeNull();
+      const again = feed(d, continueSet(8));
+      expect(again[0]!.epochStart).toBe(true);
+    });
+
+    it('only the first display set after the boundary can continue the epoch', () => {
+      const d = new PgSegmentDecoder();
+      held(d);
+      d.seamlessBoundary();
+      feed(d, subtitleSegments({ objectId: 5, state: 'acquisition', compositionNumber: 9 }));
+      expect(d.boundaryOutcome).toBe('new-epoch');
+      const sets = feed(d, continueSet(9));
+      expect(sets[0]!.epochStart).toBe(true);
+    });
+
+    it('a boundary the epoch does not continue over ends the epoch: a Normal Case set after it waits', () => {
+      const d = new PgSegmentDecoder();
+      held(d);
+      d.seamlessBoundary();
+      expect(feed(d, normalSet(4))).toEqual([]);
+      expect(d.boundaryOutcome).toBe('new-epoch');
+      const acq = feed(d, subtitleSegments({ objectId: 5, state: 'acquisition' }));
+      expect([...acq[0]!.objects.keys()]).toEqual([5]);
+    });
+
+    it('a boundary with no epoch held is decided at once', () => {
+      const d = new PgSegmentDecoder();
+      d.seamlessBoundary();
+      expect(d.boundaryOutcome).toBe('new-epoch');
+    });
+
+    it('as libbluray: a boundary is a reset, and Epoch Continue clears nothing', () => {
+      const d = new PgSegmentDecoder({ libbluray: true });
+      held(d);
+      const sets = feed(d, continueSet(1));
+      expect(sets[0]!.epochStart).toBe(false);
+      expect([...sets[0]!.objects.keys()].sort()).toEqual([1, 2, 3]);
+      d.seamlessBoundary();
+      expect(d.boundaryOutcome).toBeNull();
+      expect([...feed(d, continueSet(1))[0]!.objects.keys()]).toEqual([3]);
+    });
   });
 
   it('joins an ODS split over three segments', () => {
@@ -125,7 +270,7 @@ describe('PgSegmentDecoder', () => {
     expect([...next.objects.keys()]).toEqual([1]);
 
     d.reset();
-    const after = feed(d, [pcsSegment({ compositionState: 'normal', paletteId: 0, objects: [] }), endSegment()])[0]!;
-    expect(after.objects.size).toBe(0);
+    const after = feed(d, subtitleSegments({ objectId: 5 }))[0]!;
+    expect([...after.objects.keys()]).toEqual([5]);
   });
 });

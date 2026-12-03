@@ -7,7 +7,7 @@ export { endSegment, odsSegment, pdsSegment };
 
 const PCS = 0x16;
 const WDS = 0x17;
-const STATE = { normal: 0, acquisition: 1, epochStart: 2 } as const;
+const STATE = { normal: 0, acquisition: 1, epochStart: 2, epochContinue: 3 } as const;
 
 function segment(type: number, body: Uint8Array): Uint8Array {
   return new ByteWriter().u8(type).u16(body.length).bytes(body).toBytes();
@@ -18,7 +18,7 @@ export interface PcsSpec {
   height?: number;
   frameRateCode?: number;
   compositionNumber?: number;
-  compositionState: 'epochStart' | 'acquisition' | 'normal';
+  compositionState: 'epochStart' | 'acquisition' | 'normal' | 'epochContinue';
   paletteUpdate?: boolean;
   paletteId: number;
   objects: Array<{ objectId: number; windowId: number; x: number; y: number; forced?: boolean; crop?: { x: number; y: number; w: number; h: number } }>;

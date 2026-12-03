@@ -511,6 +511,10 @@ describe('nominalAudioBps', () => {
     expect(nominalAudioBps(CodingType.LPCM, new Uint8Array([0x0d, 0x80, (9 << 4) | 1, 3 << 6]))).toBe(6 * 48_000 * 24);
   });
 
+  it('counts 20-bit LPCM at the 24 bits it is stored in', () => {
+    expect(nominalAudioBps(CodingType.LPCM, new Uint8Array([0x0d, 0x80, (3 << 4) | 1, 2 << 6]))).toBe(2 * 48_000 * 24);
+  });
+
   it('throws on a frame it cannot read', () => {
     expect(() => nominalAudioBps(CodingType.AC3, new Uint8Array([1, 2, 3, 4, 5, 6]))).toThrow();
   });

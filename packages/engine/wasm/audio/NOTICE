@@ -2,6 +2,10 @@ audio.wasm: FFmpeg libavcodec decoders (ac3, eac3, dca, truehd) with shim.c, for
 LGPL-2.1-or-later.
 
 FFmpeg (https://ffmpeg.org), LGPL-2.1-or-later. Copyright (c) the FFmpeg developers.
-  Source: https://git.ffmpeg.org/ffmpeg.git, tag n9.0.2 (unmodified).
+  Source: https://git.ffmpeg.org/ffmpeg.git, tag n9.0.2, with three later FFmpeg commits to the AC-3 decoder applied
+  as upstream published them, less their changes to FFmpeg's test suite (patches/ in this folder):
+    5ba2a2c841 avcodec/ac3dec_fixed: fix dither at exponent 24
+    564f92cce2 avcodec/ac3dec_fixed: preserve overlap across dependent substreams
+    2312ae4d10 avcodec/ac3dec: avoid coefficient truncation in float decoder
   Configure line and link flags: build.sh in this folder.
   Rebuild: npm run wasm:build (Docker). The output is reproducible; CI checks audio.wasm.sha256.

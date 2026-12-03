@@ -14,10 +14,13 @@ import { SubPathTooLargeError } from './subpath-pg';
 
 const PG_CODING = 0x90;
 
-function item(streams: Array<{ pid: number; lang: string; streamType?: number }> = [{ pid: 0x1200, lang: 'eng' }, { pid: 0x1201, lang: 'jpn' }]): PlayItem {
+function item(
+  streams: Array<{ pid: number; lang: string; streamType?: number }> = [{ pid: 0x1200, lang: 'eng' }, { pid: 0x1201, lang: 'jpn' }],
+  connectionCondition = 1,
+): PlayItem {
   const mpls = parseMpls(buildMpls({
     playItems: [{
-      clipId: '00001', inTime: 0, outTime: 45_000 * 60,
+      clipId: '00001', inTime: 0, outTime: 45_000 * 60, connectionCondition,
       video: [{ pid: 0x1011, codingType: 0x1b }],
       pg: streams.map((s) => ({ pid: s.pid, codingType: PG_CODING, lang: s.lang, streamType: s.streamType, subPathId: 0, subClipId: 0 })),
     }],
@@ -25,12 +28,12 @@ function item(streams: Array<{ pid: number; lang: string; streamType?: number }>
   return mpls.playItems[0]!;
 }
 
-function setup(opts: { masked?: UoOp[]; lang?: string } = {}) {
+function setup(opts: { masked?: UoOp[]; lang?: string; pgAsLibbluray?: boolean } = {}) {
   const regs = new RegisterFile();
   if (opts.lang) regs.psrSettingWrite(PSR.PG_AND_SUB_LANG, ((opts.lang.charCodeAt(0) << 16) | (opts.lang.charCodeAt(1) << 8) | opts.lang.charCodeAt(2)) >>> 0);
   const pids: Array<number | null> = [];
   const masked = new Set(opts.masked ?? []);
-  const pg = new PgStreamControl({ regs, isMasked: (op) => masked.has(op), pidChanged: (pid) => pids.push(pid) });
+  const pg = new PgStreamControl({ regs, isMasked: (op) => masked.has(op), pidChanged: (pid) => pids.push(pid), pgAsLibbluray: opts.pgAsLibbluray });
   return { regs, pg, pids, masked };
 }
 
@@ -235,6 +238,107 @@ describe('PgStreamControl', () => {
     expect(pg.plane.rgba({ x: 10, y: 900, w: 1, h: 1 })[3]).toBe(255);
     pg.tick(2_000_000);
     expect(pg.plane.hasContent).toBe(false);
+  });
+
+  describe('Epoch Continue at a seamless play item change', () => {
+    const seamless = (cc = 5): PlayItem => item(undefined, cc);
+    const lit = (pg: PgStreamControl, x: number): boolean => pg.plane.rgba({ x, y: 900, w: 1, h: 1 })[3] === 255;
+    /** Item A shows a subtitle (composition 4) from 1 s; the reader opens item B at 2 s while it is on screen. */
+    const startB = (pg: PgStreamControl, regs: RegisterFile, b: PlayItem): void => {
+      showStream1(regs);
+      pg.playItemStarted(item(), false, 0);
+      push(pg, subtitleSegments({ x: 10, compositionNumber: 4 }), 1_000_000);
+      pg.tick(1_000_000);
+      pg.playItemStarted(b, false, 2_000_000);
+    };
+
+    it('keeps the subtitle on screen across the change when the next clip continues the epoch', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless());
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_100_000);
+      pg.tick(2_000_000);
+      expect(lit(pg, 10)).toBe(true); // no reset at the item change
+      pg.tick(2_100_000);
+      expect(lit(pg, 10)).toBe(true);
+      push(pg, clearSegments(5), 3_000_000); // a Normal Case set of the same epoch
+      pg.tick(3_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+    });
+
+    it('treats connection condition 6 as 5', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless(6));
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_100_000);
+      pg.tick(2_050_000);
+      expect(lit(pg, 10)).toBe(true);
+    });
+
+    it('resets at the change when the next clip starts another epoch', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless());
+      push(pg, subtitleSegments({ x: 300, compositionNumber: 0 }), 2_500_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      pg.tick(2_500_000);
+      expect(lit(pg, 300)).toBe(true);
+    });
+
+    it('resets at the change when the composition number is another', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless());
+      push(pg, subtitleSegments({ x: 300, state: 'epochContinue', compositionNumber: 9 }), 2_500_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      pg.tick(2_500_000);
+      expect(lit(pg, 300)).toBe(true);
+    });
+
+    it('resets at a change that is not seamless, whatever the next clip says', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, item());
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_500_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      pg.tick(2_500_000);
+      expect(lit(pg, 10)).toBe(true);
+    });
+
+    it('resets when presentation reaches the change before the next clip has said anything', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless());
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_100_000); // read late: still shown
+      pg.tick(2_100_000);
+      expect(lit(pg, 10)).toBe(true);
+    });
+
+    it('resets when the stream is another in the next item', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, item([{ pid: 0x1205, lang: 'eng' }], 5));
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_500_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+    });
+
+    it('after a seek the continued epoch is an epoch start', () => {
+      const { regs, pg } = setup();
+      startB(pg, regs, seamless());
+      pg.seek();
+      pg.playItemStarted(seamless(), false, 2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_100_000);
+      pg.tick(2_100_000);
+      expect(lit(pg, 10)).toBe(true);
+    });
+
+    it('as libbluray, resets at every play item change', () => {
+      const { regs, pg } = setup({ pgAsLibbluray: true });
+      startB(pg, regs, seamless());
+      push(pg, subtitleSegments({ x: 10, state: 'epochContinue', compositionNumber: 4 }), 2_500_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+    });
   });
 
   it('resets at each of two play item boundaries that the reader passes within its read-ahead', () => {

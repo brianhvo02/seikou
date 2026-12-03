@@ -1,6 +1,7 @@
 # @seikou/pg public API: the decoder, the renderer and the overlay plane, with every type their signatures reach.
 # pg-decoder
 PgSegmentDecoder
+PgSegmentDecoderOptions
 PgDisplaySet
 PgComposition
 # segments

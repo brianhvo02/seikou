@@ -111,8 +111,7 @@ function lpcmDecoder(): AudioDecoder {
         const chunk = decodeLpcm(unit.data, unit.ptsUs);
         channels = chunk.channels;
         return { chunks: [chunk], failedFrames: 0 };
-      } catch (err) {
-        if (err instanceof UnsupportedCodecError) throw err;
+      } catch {
         return { chunks: [], failedFrames: 1 };
       }
     },

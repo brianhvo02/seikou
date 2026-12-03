@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds audio.wasm (FFmpeg's eac3, dca and truehd decoders and shim.c) in Docker, reproducibly.
-# Pinned: emscripten/emsdk 6.0.12 by digest, FFmpeg by tag. linux/amd64 everywhere, so CI and
+# Pinned: emscripten/emsdk 6.0.12 by digest, FFmpeg by tag, with the upstream commits in patches/. linux/amd64 everywhere, so CI and
 # Apple-silicon hosts produce the same bytes.
 set -euo pipefail
 
@@ -14,6 +14,12 @@ fi
 
 git clone --quiet --depth 1 --branch "$FFMPEG_TAG" https://git.ffmpeg.org/ffmpeg.git /build/ffmpeg
 cd /build/ffmpeg
+# FFmpeg commits no 9.0 release carries yet, as upstream published them (patches/, applied in name order): the float
+# AC-3 decoder kept only the whole part of each coefficient, which raised the noise floor of quiet passages
+# (2312ae4d10), and the two ac3_fixed commits that one is written on top of (5ba2a2c841, 564f92cce2; they change the
+# fixed-point decoder, which this module does not build). Their hunks under tests/ are FFmpeg's own test suite, left out.
+# Drop a patch here once FFMPEG_TAG includes it; git apply stops the build when one no longer applies.
+for p in /out/patches/*.patch; do git apply --exclude='tests/*' "$p"; done
 emconfigure ./configure \
   --cc=emcc --cxx=em++ --ar=emar --ranlib=emranlib --nm=emnm \
   --target-os=none --arch=x86_32 --enable-cross-compile \

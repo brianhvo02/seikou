@@ -107,11 +107,10 @@ export function nominalAudioBps(codingType: number, firstFrame: Uint8Array): num
   switch (codingType) {
     case CodingType.LPCM: {
       if (firstFrame.length < 4) return fail();
-      const bitsCode = firstFrame[3]! >> 6;
-      if (bitsCode === 0) return fail();
-      // 20-bit samples are stored as 24 bits; the engine's parser refuses them, so read the layout as 24-bit.
-      const header = parseLpcmHeader(Uint8Array.from([0, 0, firstFrame[2]!, (firstFrame[3]! & 0x3f) | 0xc0]));
-      return header.storedChannels * header.sampleRate * (bitsCode === 1 ? 16 : 24);
+      if (firstFrame[3]! >> 6 === 0) return fail();
+      const header = parseLpcmHeader(firstFrame);
+      // 20-bit samples are stored as 24 bits
+      return header.storedChannels * header.sampleRate * (header.bitsPerSample === 16 ? 16 : 24);
     }
     case CodingType.AC3:
     case CodingType.TRUEHD:

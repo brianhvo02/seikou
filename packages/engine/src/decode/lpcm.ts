@@ -7,9 +7,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 
-import { CodingType } from '@seikou/bdmv/stream-types';
 import type { ChannelLayout, Speaker } from '../audio/channel-map';
-import { UnsupportedCodecError } from './decoder';
 
 /** The 4-byte header of a Blu-ray LPCM payload (audio data payload size, channel assignment, sampling frequency, bits per sample). */
 export interface LpcmHeader {
@@ -17,8 +15,8 @@ export interface LpcmHeader {
   readonly channelAssignment: number;
   /** Hz: 48000, 96000 or 192000. */
   readonly sampleRate: number;
-  /** 16 or 24; 20-bit streams are refused. */
-  readonly bitsPerSample: 16 | 24;
+  /** 16, 20 or 24. A 20-bit sample is stored as a 24-bit one is, in three bytes, with its four low bits unused. */
+  readonly bitsPerSample: 16 | 20 | 24;
   /** Channels the assignment codes. */
   readonly codedChannels: number;
   /** Channels actually stored per frame (padded to even). */
@@ -58,7 +56,10 @@ const LAYOUTS: Readonly<Record<number, readonly Speaker[]>> = {
 
 const SAMPLE_RATES: Readonly<Record<number, number>> = { 1: 48_000, 4: 96_000, 5: 192_000 };
 
-/** Reads an LPCM payload's header. Throws UnsupportedCodecError for 20-bit audio and a plain Error for a short payload or a reserved code. */
+/** Sample sizes by the header's two-bit code; 0 is reserved. FFmpeg's pcm-bluray.c refuses 20, which a disc may carry. */
+const BITS_PER_SAMPLE: Readonly<Record<number, 16 | 20 | 24>> = { 1: 16, 2: 20, 3: 24 };
+
+/** Reads an LPCM payload's header. Throws for a short payload or a reserved code. */
 export function parseLpcmHeader(payload: Uint8Array): LpcmHeader {
   if (payload.length < 4) throw new Error('LPCM payload is shorter than its header');
   const channelAssignment = payload[2] >> 4;
@@ -67,13 +68,13 @@ export function parseLpcmHeader(payload: Uint8Array): LpcmHeader {
   const sampleRate = SAMPLE_RATES[payload[2] & 0x0f];
   if (!sampleRate) throw new Error(`reserved LPCM sample rate code ${payload[2] & 0x0f}`);
   const bitsCode = payload[3] >> 6;
-  if (bitsCode === 2) throw new UnsupportedCodecError(CodingType.LPCM, '20-bit LPCM audio is not supported.');
-  if (bitsCode !== 1 && bitsCode !== 3) throw new Error(`reserved LPCM sample size code ${bitsCode}`);
+  const bitsPerSample = BITS_PER_SAMPLE[bitsCode];
+  if (!bitsPerSample) throw new Error(`reserved LPCM sample size code ${bitsCode}`);
   const codedChannels = layout.length;
   return {
     channelAssignment,
     sampleRate,
-    bitsPerSample: bitsCode === 1 ? 16 : 24,
+    bitsPerSample,
     codedChannels,
     storedChannels: codedChannels + (codedChannels % 2),
   };
@@ -84,7 +85,8 @@ export function decodeLpcm(payload: Uint8Array, ptsUs: number): PcmChunk {
   const header = parseLpcmHeader(payload);
   const layout = LAYOUTS[header.channelAssignment];
   const coded = header.codedChannels;
-  const bytesPerSample = header.bitsPerSample / 8;
+  // A 20-bit sample takes three bytes, left-justified, so it reads as a 24-bit one does.
+  const bytesPerSample = header.bitsPerSample === 16 ? 2 : 3;
   const frameBytes = header.storedChannels * bytesPerSample;
   const frames = Math.floor((payload.length - 4) / frameBytes);
   const samples = new Float32Array(frames * coded);

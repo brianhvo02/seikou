@@ -2,7 +2,7 @@
 // @seikou/pg: PG subtitles, decoded and rendered. Everything else is internal, reached through ./*.
 
 // Turning PG PES payloads into display sets.
-export { PgSegmentDecoder, type PgDisplaySet, type PgComposition } from './pg-decoder';
+export { PgSegmentDecoder, type PgSegmentDecoderOptions, type PgDisplaySet, type PgComposition } from './pg-decoder';
 // The segment contents a display set holds.
 export type {
   PgWindow,
