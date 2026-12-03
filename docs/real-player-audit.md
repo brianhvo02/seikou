@@ -470,7 +470,11 @@ stream was to hand, so the alignment rests on tsMuxeR's.*
 
 **E8. HDR video is not converted for an SDR screen.** *Confirmed.*
 - Code: on the canvas path HDR stays flat (known issues, "HDR on the canvas path stays flat"), and the canvas path is
-  what a shader set, a `<video>` failure or an SDR-only route takes. The roadmap listed HDR tone mapping on SDR
+  what a shader set, a `<video>` failure or an SDR-only route takes. Measured 2026-12-03 (macOS, Chrome 158 and
+  Playwright's WebKit; a PQ BT.2020 test picture): WebGL2's `texImage2D` of the frame gives R'G'B' still PQ-coded in
+  BT.2020 primaries, quantised to 8 bits, so "flat" holds only with a shader set on; with none, the 2D canvas draw
+  is the browser's own conversion to sRGB, which puts 203-nit white at about half brightness. Firefox decodes no
+  HEVC in WebCodecs, so HDR never reaches its canvas. Not measured: iPhone, Windows, Android, real Safari. The roadmap listed HDR tone mapping on SDR
   screens under "Not planned" until 2026-12-03.
 - Real player: every manual read converts. "Off – Always outputs video without HDR. HDR content will be converted to
   SDR" (OPPO p.49); Dynamic Range Conversion when the TV lacks HDR, with an adjustment where a smaller value is more
