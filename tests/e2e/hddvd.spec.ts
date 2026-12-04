@@ -171,13 +171,19 @@ test('the caption is drawn on the picture: white where its box is, the picture e
     }, String(seconds * 1e6));
   };
   // read from the start so the caption's unit (at 1 s) is decoded, then stand inside its two seconds
-  await seekTo(0);
-  await page.getByTestId('play-toggle').click();
-  await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 10_000 }).toBeGreaterThan(1_500_000);
-  await page.keyboard.press('Space');
-  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
-  const shown = ((await telemetry(page)) as (TelemetrySample & { dvdSubpicture: Spu }) | null)?.dvdSubpicture;
-  expect(shown).toMatchObject({ shown: true });
+  // (a slow machine can pause after the caption has gone, at 3 s: then go round again)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await seekTo(0);
+    await page.getByTestId('play-toggle').click();
+    await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 10_000, intervals: [50] }).toBeGreaterThan(1_500_000);
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+    if (((await sample(page))?.clockUs ?? 0) < 2_800_000) break;
+  }
+  // the sample read right after the pause can be one from before the caption's time: wait for one that shows it
+  await expect
+    .poll(async () => ((await telemetry(page)) as (TelemetrySample & { dvdSubpicture: Spu }) | null)?.dvdSubpicture?.shown, { timeout: 5_000 })
+    .toBe(true);
   // the caption is a white box with a black edge at x 220 to 419, y 300 to 323 of the 640x360 picture
   const pixel = async (x: number, y: number): Promise<number[]> =>
     page.getByTestId('player').locator('canvas.player-canvas').evaluate(async (el, [px, py]) => {
