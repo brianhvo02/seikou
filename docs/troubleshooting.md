@@ -10,8 +10,14 @@ The browser lacks a feature the player needs (WebCodecs, AudioWorklet, Offscreen
 **"This disc can't be played because these files are missing."**
 You picked a folder without all of the disc. Choose the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF`.
 
-**"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image."**
-You dropped files and no folder. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, or a single `.iso` image.
+**"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files."**
+You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, a single `.iso` image, or a Video CD image's `.cue` and `.bin` files together.
+
+**"… was picked without all of its track files. Pick it together with …" or "A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file."**
+A Video CD image is several files: a small cue sheet (`.cue`) and one `.bin` per track. Select all of them in the file picker (or open the folder that holds them). An image with no cue sheet can't be opened; the program that made the image can write one.
+
+**"This disc image is not a Video CD or Super Video CD that Seikou can play: …"**
+The cue sheet and its files were read, but they hold another kind of disc (an audio CD, a game, a CD-ROM), or an image whose tracks are not raw `MODE2/2352` sectors. Only Video CDs and Super Video CDs open from a `.cue`.
 
 **"… is not a Blu-ray, DVD or HD DVD image" or "… can't be read as a Blu-ray, DVD or HD DVD image"**
 The `.iso` you picked isn't a Blu-ray, DVD or HD DVD disc (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.

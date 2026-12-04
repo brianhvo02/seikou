@@ -2,7 +2,8 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { entriesFromIso, isIsoFile, isoDiscKind, IsoError } from './iso-input';
+import { normalizeDiscPaths } from '@seikou/engine/disc/paths';
+import { entriesFromImageFiles, entriesFromIso, isImageFile, isIsoFile, isoDiscKind, IsoError } from './iso-input';
 
 const ISO = 'fixtures/synthetic/disc1.iso';
 const FOLDER = 'fixtures/synthetic/disc1';
@@ -59,4 +60,54 @@ it('tells a Blu-ray image from a DVD image by the file that marks its root', asy
   expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.IFO'), paths)).toBe('dvd');
   expect(await isoDiscKind(holding(), async () => ['README.TXT'])).toBeNull();
   expect(await isoDiscKind(holding('AUDIO_TS/x'))).toBeNull();
+});
+
+describe('entriesFromImageFiles', () => {
+  const VCD = 'fixtures/synthetic/disc-vcd';
+  const vcdFiles = (): File[] => readdirSync(VCD).filter((name) => /\.(cue|bin)$/.test(name)).map((name) => new File([readFileSync(join(VCD, name))], name));
+
+  it('opens one .iso as entriesFromIso does', async () => {
+    const entries = await entriesFromImageFiles([new File([readFileSync(ISO)], 'disc1.iso')]);
+    expect(entries.some(([path]) => /^disc1\/BDMV\/index\.bdmv$/i.test(path))).toBe(true);
+  });
+
+  it("gives a cue sheet and its track files under the cue sheet's name, which open as a disc", async () => {
+    const entries = await entriesFromImageFiles(vcdFiles());
+    expect(entries.map(([path]) => path).sort()).toEqual([
+      'Starfall Wanderer/Starfall Wanderer (Track 1).bin',
+      'Starfall Wanderer/Starfall Wanderer (Track 2).bin',
+      'Starfall Wanderer/Starfall Wanderer (Track 3).bin',
+      'Starfall Wanderer/Starfall Wanderer.cue',
+    ]);
+    expect([...normalizeDiscPaths(entries).keys()]).toContain('STARFALL WANDERER.CUE');
+  });
+
+  it('leaves out picked files the cue sheet does not name, and finds its files whatever their case', async () => {
+    const files = vcdFiles().map((f) => (f.name.endsWith('.bin') ? new File([f], f.name.toUpperCase()) : f));
+    const entries = await entriesFromImageFiles([...files, new File(['x'], 'notes.txt'), new File(['y'], 'other.bin')]);
+    expect(entries).toHaveLength(4);
+    expect(entries.some(([path]) => /notes|other/.test(path))).toBe(false);
+  });
+
+  it('names the track files a cue sheet was picked without', async () => {
+    const files = vcdFiles().filter((f) => !f.name.includes('Track 2'));
+    await expect(entriesFromImageFiles(files)).rejects.toThrow('"Starfall Wanderer.cue" was picked without all of its track files. Pick it together with "Starfall Wanderer (Track 2).bin".');
+    await expect(entriesFromImageFiles(files.filter((f) => f.name.endsWith('.cue')))).rejects.toBeInstanceOf(IsoError);
+  });
+
+  it('asks for the cue sheet when only .bin files were picked', async () => {
+    await expect(entriesFromImageFiles(vcdFiles().filter((f) => f.name.endsWith('.bin')))).rejects.toThrow('A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file.');
+  });
+
+  it('refuses two cue sheets, two images, other files and a cue sheet that does not parse', async () => {
+    const cue = vcdFiles().find((f) => f.name.endsWith('.cue'))!;
+    await expect(entriesFromImageFiles([cue, new File([cue], 'Second.cue')])).rejects.toThrow('Pick one disc image at a time');
+    await expect(entriesFromImageFiles([new File(['a'], 'a.iso'), new File(['b'], 'b.iso')])).rejects.toThrow('Pick one disc image at a time');
+    await expect(entriesFromImageFiles([new File(['a'], 'a.txt')])).rejects.toThrow('Pick an .iso image, or a .cue file together with its .bin files.');
+    await expect(entriesFromImageFiles([new File(['FILE "a.bin" BINARY\n'], 'bad.cue')])).rejects.toBeInstanceOf(IsoError);
+  });
+
+  it('tells an image file by its name', () => {
+    expect(['a.iso', 'a.CUE', 'a.bin', 'a.mkv'].map((name) => isImageFile({ name }))).toEqual([true, true, true, false]);
+  });
 });

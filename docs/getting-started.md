@@ -1,6 +1,6 @@
 # Getting started
 
-Seikou opens a decrypted Blu-ray, DVD or HD DVD (a folder or an `.iso` image) in your browser. Nothing is uploaded: the disc is read on your device.
+Seikou opens a decrypted Blu-ray, DVD or HD DVD (a folder or an `.iso` image), and a Video CD or Super Video CD (a disc image), in your browser. Nothing is uploaded: the disc is read on your device.
 
 The player's address is now `bluray.pages.dev`; it used to be `bluray-web.pages.dev`, which is gone. What a browser keeps (NAS pairings, recent discs, the places of local discs, imported shaders, disc saves from a local folder) stayed with the old address, so pair again at the new one. Places and disc saves kept on a NAS belong to your person there and come back once this device is paired as you again; ask the NAS owner for a code for your person if you can't make one yourself.
 
@@ -23,17 +23,17 @@ The switch at the top of the page, beside **Help**, sets the look: **Auto** foll
 
 ## Open a disc
 
-You need a Blu-ray, DVD or HD DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray), `VIDEO_TS` (a DVD) or `HVDVD_TS` and `ADV_OBJ` (an HD DVD). The `BDMV` or `VIDEO_TS` folder itself works too; for an HD DVD pick the folder that holds both of its folders.
+You need a Blu-ray, DVD or HD DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray), `VIDEO_TS` (a DVD) or `HVDVD_TS` and `ADV_OBJ` (an HD DVD). The `BDMV` or `VIDEO_TS` folder itself works too; for an HD DVD pick the folder that holds both of its folders. A Video CD or Super Video CD opens from its disc image: a cue sheet (`.cue`) with the `.bin` files it names, picked together or as the folder that holds them. A folder copied from a mounted Video CD (the one with `MPEGAV` in it) opens too.
 
-1. Open the player and choose **Open disc folder** (or **Open .iso** for an image), or drag the folder or the image onto the page.
+1. Open the player and choose **Open disc folder** (or **Open disc image** for an `.iso`, or for a `.cue` with its `.bin` files: select them all), or drag the folder or the image's files onto the page.
 2. Pick the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF` on a Blu-ray. If files are missing the player lists them.
-3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way. An HD DVD always opens to a list of its titles.
+3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way. An HD DVD always opens to a list of its titles, and a Video CD to a list of its tracks.
 
 Notes:
 
-- Dropping a folder needs a browser that supports it. If a drop is refused with "Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image.", drop the folder or one image, not a file inside the folder.
+- Dropping a folder needs a browser that supports it. If a drop is refused with "Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files.", drop the folder or one image, not a file inside the folder.
 - On iPhone and iPad, Safari copies the whole folder before the player can read it. A full disc from a USB drive can take an hour or more, and the page says "Waiting for the files…" meanwhile.
-- An image opens in place: nothing is copied or unpacked. Chrome lists it under Recent discs like a folder. On iPhone and iPad, Safari copies the whole image first, as it does a folder.
+- An image opens in place: nothing is copied or unpacked. Chrome lists an `.iso` under Recent discs like a folder (a `.cue` with its `.bin` files is listed there only when you open the folder that holds them). On iPhone and iPad, Safari copies the whole image first, as it does a folder.
 
 ## Recent discs and resume
 
