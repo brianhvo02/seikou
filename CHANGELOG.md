@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- **Blu-ray menus:** when a disc updates a menu that is on screen, the menu stays on its page and on the button you had selected; it used to start over at its first page.
+
 ## 1.1.0 — 2026-12-04
 
 ### Added

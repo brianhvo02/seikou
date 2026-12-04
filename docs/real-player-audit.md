@@ -296,8 +296,8 @@ whether discs repeat their menus within a clip.*
   Point" (P-711).
 - Change: on a seek with a multiplexed menu shown, clear it and wait for an epoch start or acquisition point.
 
-**C5. Every complete display set re-initialises the menu.** *Confirmed. Built in part 2026-12-03: a repeated acquisition
-point is ignored; a changed one still starts the menu over.*
+**C5. Every complete display set re-initialises the menu.** *Confirmed. Built 2026-12-03: a repeated acquisition
+point is ignored, and an update keeps the page and a valid selection.*
 - Code: NAV:946 runs `INIT_MENU` for each set; GC:1058-1060 selects page 0.
 - Real player: for a repeated acquisition point "only the page information having the increased page_version_number
   field value is transferred to the composition buffer, and page information other than this is ignored"; a Normal

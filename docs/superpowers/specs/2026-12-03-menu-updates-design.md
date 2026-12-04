@@ -16,8 +16,8 @@ Audit items C5, C7 and C8 of `docs/real-player-audit.md`, and why C4 is held bac
 
 1. **Small rules where the state already is** (chosen): the repeat check in the navigator, which hands display sets
    to the controller; the move check in the controller's key handling; the plane's shape where planes are made.
-2. Merging pages inside the controller for C5 (take only changed pages, keep the page and selection). Right in
-   full, and larger: the controller's button state would have to survive a new composition. Left for later.
+2. Merging the new pages into the held composition page by page. The decoder already hands over whole
+   compositions, so the controller only has to keep its page and selection across one: the same result with less.
 
 ## Design
 
@@ -25,6 +25,14 @@ Audit items C5, C7 and C8 of `docs/real-player-audit.md`, and why C4 is held bac
 path that is an acquisition point, not an epoch start, with the same page ids and versions, is dropped when its
 presentation time comes: no `INIT_MENU`, and the timeouts stay. Anything else is taken as before. A reset and the
 composition timeout forget the held composition. Off with `igAsLibbluray`.
+
+**Updates.** Any other set that arrives while a composition is held and is not an epoch start runs the controller's
+`updateMenu` in place of `INIT_MENU`. The page on screen stays. When its `page_version_number` is the same, its
+enabled buttons and selection stay and it is drawn again (its objects may be new). When the version changed, the
+page's buttons go back to their defaults and the selected button is kept if it is still enabled, else the page's
+default is selected; no in-effect plays. When the page is gone the menu starts over at page 0. Resetting a changed
+page's enabled buttons is Seikou's own call: the sources say what PSR10 keeps and nothing about buttons a program
+had enabled.
 
 **Invalid moves.** In `GraphicsController.userInput`, a cursor move whose target is not the enabled button of a
 button group on the page keeps the current button: nothing is drawn and no sound plays. Off with `libbluray`.

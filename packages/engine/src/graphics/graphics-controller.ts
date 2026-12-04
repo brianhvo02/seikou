@@ -30,11 +30,12 @@ export const BdVk = {
  * (`initMenu`), advance animations and timers (`nop`), reset, a key, the mouse (position packed as x in the high 16 bits
  * and y in the low), enable or disable a button, change page, toggle the pop-up, or the end of a button command list.
  * Two are a player's and not libbluray's: the composition's selection timeout ran out (`selectionTimeout`: the page's
- * default activated button is activated) and its composition timeout did (`compositionTimeout`: the menu is removed).
+ * default activated button is activated), its composition timeout did (`compositionTimeout`: the menu is removed), and
+ * a display set updated the composition within its epoch (`updateMenu`: the page and the selection are kept).
  */
 export type GcCtrl =
   | 'initMenu' | 'nop' | 'reset' | 'vkKey' | 'mouseMove' | 'enableButton' | 'disableButton' | 'setButtonPage'
-  | 'popup' | 'igEnd' | 'selectionTimeout' | 'compositionTimeout';
+  | 'popup' | 'igEnd' | 'selectionTimeout' | 'compositionTimeout' | 'updateMenu';
 
 /** Bits of the controller's status (libbluray `GC_STATUS_*`): a pop-up menu exists, a menu is showing, animations or timers run. */
 export const GcStatus = { NONE: 0, POPUP: 1, MENU_OPEN: 2, ANIMATE: 4 } as const;
@@ -174,6 +175,8 @@ export class GraphicsController {
    * animation has played (one frame for a single picture) and its sound has ended (two seconds at most). Never set with `deps.libbluray`.
    */
   private activating: { readonly buttonId: number; readonly navCmds: readonly MobjCmd[]; readonly untilScr: number } | null = null;
+  /** `page_version_number` of the page that was shown in the composition the last display set replaced; -1 for none. */
+  private replacedPageVersion = -1;
   /** The commands of an activated button were just handed over: the page is drawn again after they ran. */
   private redrawAfterCommands = false;
 
@@ -557,6 +560,8 @@ export class GraphicsController {
    * `graphics_processor_decode_ts`. True when the set is complete (the menu then needs an `initMenu` run).
    */
   decodeDisplaySet(ds: IgDisplaySet): boolean {
+    const shown = this.igs?.composition ? this.findPage(this.igs.composition, this.regs.psrRead(PSR.MENU_PAGE_ID)) : null;
+    this.replacedPageVersion = shown ? shown.version : -1;
     this.igs = ds;
     return ds.complete;
   }
@@ -861,6 +866,31 @@ export class GraphicsController {
     cmds.soundId = found.button.activatedSound;
     this.beginActivation(found.button);
     return this.renderPage(id, cmds);
+  }
+
+  /**
+   * A display set updated the composition within its epoch. A player takes the pages whose version rose and keeps
+   * the rest: the page on screen stays, with its enabled buttons and selection when its version is the same, and
+   * with the selection (when that button is still enabled) when it changed. A page that is gone starts the menu over.
+   */
+  private updateMenu(cmds: MutableCmds): number {
+    const page = this.findPage(this.comp, this.regs.psrRead(PSR.MENU_PAGE_ID));
+    if (!page || this.replacedPageVersion < 0) {
+      this.selectPage(0, false);
+      return this.renderPage(0xffff, cmds);
+    }
+    if (page.version === this.replacedPageVersion) {
+      // the same page, perhaps with new objects: draw it again as it stands
+      for (const bog of this.bogData) bog.visibleObjectId = -1;
+      return this.renderPage(0xffff, cmds);
+    }
+    const selected = this.regs.psrRead(PSR.SELECTED_BUTTON_ID);
+    this.activating = null;
+    this.resetPageState();
+    this.selectButton(this.isButtonEnabled(page, selected) ? selected : this.findSelectedButtonId());
+    this.validMousePosition = false;
+    if (this.igOpen) this.clearOsd();
+    return this.renderPage(0xffff, cmds);
   }
 
   /** The composition timeout ran out: the interactive composition is no longer valid, and the menu is removed. */
@@ -1169,6 +1199,10 @@ export class GraphicsController {
       case 'compositionTimeout':
         this.compositionTimedOut();
         return done(1);
+
+      case 'updateMenu':
+        result = this.updateMenu(cmds);
+        break;
 
       case 'initMenu':
         this.selectPage(0, false);

@@ -435,9 +435,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **Resolved: menus across updates (2026-12-03).** Audit [C5, C7 and C8](real-player-audit.md#c-menus-interactive-graphics) ([spec](superpowers/specs/2026-12-03-menu-updates-design.md)). An acquisition
   point that repeats the menu on screen (the same pages at the same versions) changes nothing, a move to a button the
   page lacks or has disabled keeps the selection, and a standard-definition menu or PG subtitle is drawn over the
-  video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. Left open: a changed
-  acquisition point or a Normal Case update still starts the menu over at page 0, where a player takes only the
-  changed pages; TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
+  video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. An update within
+  an epoch (a changed acquisition point, a Normal Case set) keeps the page on screen and, while its button is still
+  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikou's own.
+  Left open: TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
   first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
