@@ -451,7 +451,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   back to normal speed with the sound, by another re-read. A step back is a seek one frame period before the
   picture on screen. Left open: slow motion is refused, with a notice, where the video plays in the page's video
   element (HDR discs: the element keeps its own time); a step back assumes even frame periods, so on pulldown
-  material it can repeat a picture or skip one; smooth 2x with sound is not built; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
+  material it can repeat a picture or skip one; after a step forward the time shown is that of the picture
+  stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
   says paused during a scan); how many pictures a second show depends on the source (a slow NAS route shows fewer);
   checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over
   the NAS, and not on a real disc. *Revisit if* a scan stalls or shows no picture on one of those, or a disc's
