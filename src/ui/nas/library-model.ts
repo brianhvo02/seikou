@@ -8,6 +8,8 @@ import type { MainTitleCandidate } from '@seikou/engine/disc/main-title';
 import { playableMainTitle } from '@seikou/engine/disc/playable-main-title';
 import { clipInfoPath } from '@seikou/engine/disc/open-disc';
 import { dvdPlaylists } from '@seikou/dvd/model';
+import { hddvdPlaylists } from '@seikou/hddvd/model';
+import { parsePlaylist } from '@seikou/hddvd/playlist';
 import { parseVmg } from '@seikou/dvd/ifo/vmg';
 import { parseVts, type Vts } from '@seikou/dvd/ifo/vts';
 
@@ -46,13 +48,14 @@ export function sortRows(listing: { readonly folders: readonly FolderEntry[]; re
 }
 
 /**
- * `ISO` for disc images, `DVD` for a DVD; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or
+ * `ISO` for disc images, `DVD` for a DVD, `HD DVD` for one; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or
  * HDR main title (undefined: not known yet).
  */
 export function discBadges(disc: Pick<DiscEntry, 'kind' | 'format'>, facts: Pick<DiscFacts, 'uhd' | 'dynamicRange'> | undefined): string[] {
   const badges: string[] = [];
   if (disc.kind === 'iso') badges.push('ISO');
   if (disc.format === 'dvd') badges.push('DVD');
+  if (disc.format === 'hddvd') badges.push('HD DVD');
   if (facts?.uhd) badges.push('UHD');
   const range = dynamicRangeBadge(facts?.dynamicRange);
   if (range) badges.push(range);
@@ -113,19 +116,39 @@ export function mainPlaylistId(manifest: DiscManifest): string | null {
   return mainTitle(manifest)?.id ?? null;
 }
 
-/** A DVD title's synthetic playlist id (`T01` on). */
+/** A DVD or HD DVD title's synthetic playlist id (`T01` on). */
 const DVD_TITLE = /^T\d{2,}$/;
-/** Each DVD manifest's titles, parsed once. */
+/** Each DVD or HD DVD manifest's titles, parsed once. */
 const dvdTitlesOf = new WeakMap<DiscManifest, ReadonlyMap<string, Mpls> | null>();
 
 /**
+ * An HD DVD's titles (`T01` on) as playlists, from the playlist in use among those its manifest inlines (the
+ * highest-numbered); empty when it isn't there or can't be read.
+ */
+function hddvdTitles(manifest: DiscManifest): Map<string, Mpls> {
+  const path = Object.keys(manifest.inline).filter((p) => /^ADV_OBJ\/VPLST\d{3}\.XPL$/.test(p)).sort().at(-1);
+  const bytes = path === undefined ? null : inlined(manifest, path);
+  if (!bytes) return new Map();
+  try {
+    const { playlists } = hddvdPlaylists({ playlistPath: path!, playlist: parsePlaylist(bytes), clips: new Map(), warnings: [] });
+    return new Map([...playlists].filter(([id]) => DVD_TITLE.test(id)));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
  * A DVD's titles (`T01` on) as playlists, from the IFOs its manifest inlines (each read from its `.BUP` when the
- * `.IFO` is missing or damaged); null for a Blu-ray's manifest, or a DVD whose IFOs can't be read.
+ * `.IFO` is missing or damaged), or an HD DVD's, from its playlist (`hddvdTitles`); null for a Blu-ray's manifest, or
+ * a DVD whose IFOs can't be read.
  */
 function dvdTitles(manifest: DiscManifest): ReadonlyMap<string, Mpls> | null {
   if (dvdTitlesOf.has(manifest)) return dvdTitlesOf.get(manifest)!;
   let titles: Map<string, Mpls> | null = null;
-  if (!manifest.files.some((f) => f.path.startsWith('BDMV/')) && manifest.files.some((f) => f.path.startsWith('VIDEO_TS/'))) {
+  const has = (folder: string): boolean => manifest.files.some((f) => f.path.startsWith(folder));
+  if (!has('BDMV/') && !has('VIDEO_TS/') && has('HVDVD_TS/')) {
+    titles = hddvdTitles(manifest);
+  } else if (!manifest.files.some((f) => f.path.startsWith('BDMV/')) && manifest.files.some((f) => f.path.startsWith('VIDEO_TS/'))) {
     const ifo = <T>(name: string, parse: (bytes: Uint8Array) => T): T => {
       for (const ext of ['IFO', 'BUP']) {
         const bytes = inlined(manifest, `VIDEO_TS/${name}.${ext}`);

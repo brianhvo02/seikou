@@ -90,6 +90,9 @@ import { dvdLanguage } from '@seikou/dvd/language';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
 import { DvdSpuControl } from './nav/dvd-spu-control';
+import { HdDvdSpuControl } from './nav/hddvd-spu-control';
+import { HdDvdPipeline } from './playback/hddvd-pipeline';
+import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
@@ -118,7 +121,7 @@ import type { ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { ElementCodecQueries, ElementSession } from './element/element-session';
 import type { Mat3 } from '@seikou/ass/transform';
 import type { AssTrack } from '@seikou/ass/types';
-import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, NO_PICTURE_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
+import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
@@ -756,7 +759,9 @@ export class Player {
   private pg: PgStreamControl | null = null;
   /** A DVD's subpictures, which PG hands the units of a selected subpicture stream; null on a Blu-ray. */
   private dvdSpu: DvdSpuControl | null = null;
-  /** The playlist whose subpicture units `dvdSpu` holds. */
+  /** An HD DVD's subtitles, while one is open. */
+  private hddvdSpu: HdDvdSpuControl | null = null;
+  /** The playlist whose subpicture units `dvdSpu` (or `hddvdSpu`) holds. */
   private dvdSpuPlaylist: string | null = null;
   /** The cells of the DVD title last asked for (its playlist id), for the CLUT of the PGC a subpicture plays in. */
   private dvdCells: { readonly playlistId: string; readonly cells: DvdTitleCells | null } | null = null;
@@ -926,7 +931,8 @@ export class Player {
     const settings = (): PlayerSettings => this.playerSettings;
     this.streamRules = deps.navigation === 'libbluray' ? null : {
       playableAudio: (entry) => !entry.subPath && PLAYABLE_AUDIO.has(entry.codingType),
-      playableSubtitle: (entry) => subtitlePlayable(entry, true),
+      // coding type 0 is an HD DVD subtitle stream in a coding the player does not know
+      playableSubtitle: (entry) => entry.codingType !== 0 && subtitlePlayable(entry, true),
       get subtitleDisplay() {
         return settings().subtitleDisplay ?? 'auto';
       },
@@ -1807,6 +1813,9 @@ export class Player {
     if (disc.movieObjects) this.emitIndexTitles(disc);
     // a DVD's menus: the Top Menu and Pop-up keys call its title and root menus; its titles stay in the playlist list
     else if (disc.format === 'dvd' && disc.dvd) this.deps.emit({ type: 'indexTitles', titles: [], hasTopMenu: dvdHasMenu(disc.dvd) });
+    // an HD DVD's menus are programs this player does not run: its titles are picked from the list, which the notice
+    // explains (a disc opened at a saved place plays at once, with no list to explain)
+    else if (disc.format === 'hddvd' && !start) this.notice('hddvd-menu', HDDVD_MENU_MESSAGE);
     if (disc.sounds) this.deps.emit({ type: 'soundEffects', clips: disc.sounds.clips.map((c) => ({ channels: c.channels, samples: c.samples })) });
     if (disc.usesBdj && !this.bdjSupported) this.notice('bdj', this.bdjUnsupported('disc'));
     if (start) {
@@ -2128,8 +2137,8 @@ export class Player {
    */
   private async openAt(disc: DiscModel, start: StartPoint): Promise<void> {
     const mpls = disc.playlists.get(start.playlistId);
-    // a Blu-ray playlist's number, or a DVD title's synthetic id (T01, T02…)
-    const startable = disc.format === 'dvd' ? /^T\d{2,}$/ : /^\d{5}$/;
+    // a Blu-ray playlist's number, or a DVD or HD DVD title's synthetic id (T01, T02…)
+    const startable = disc.format === 'bdmv' ? /^\d{5}$/ : /^T\d{2,}$/;
     if (!mpls || mpls.playItems.length === 0 || !startable.test(start.playlistId)) {
       this.deps.emit({ type: 'startFailed', reason: 'no-playlist' });
       this.setState('idle');
@@ -3646,8 +3655,10 @@ export class Player {
     let version = this.levelVersion;
     // a DVD's titles have no clip information: its pipeline reads the IFO files' cells and NAV packs instead
     const dvd = this.disc?.format === 'dvd' ? (this.disc.dvd ?? null) : null;
+    // nor have an HD DVD's: its pipeline reads each clip's time map, loaded when the disc opened
+    const hddvd = this.disc?.format === 'hddvd' ? (this.disc.hddvd ?? null) : null;
     for (;;) {
-      if (dvd) {
+      if (dvd || hddvd) {
         clips = new Map();
         break;
       }
@@ -3685,6 +3696,12 @@ export class Player {
       if (this.dvdSpuPlaylist !== playlistId) this.dvdSpu.reset();
       this.dvdSpuPlaylist = playlistId;
     }
+    if (this.hddvdSpu) {
+      // as a DVD's: a subtitle of the title played before must never show on this one's clock
+      if (this.dvdSpuPlaylist !== playlistId) this.hddvdSpu.reset();
+      this.dvdSpuPlaylist = playlistId;
+    }
+    const names = hddvd ? hddvdNames(hddvd, playlistId) : null;
 
     const choice = chooseStreams(mpls.playItems[0].stn);
     if (!choice.video) {
@@ -3829,7 +3846,9 @@ export class Player {
     const angle = dvd ? 0 : this.openingAngle(playlistId, restart?.angle ?? null);
     const pipeline: SessionPipeline = dvd
       ? new DvdPipeline({ dvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
-      : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+      : hddvd
+        ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
+        : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -3838,8 +3857,8 @@ export class Player {
       secondaryAudio,
       owner: caller,
       timeline,
-      chapters,
-      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn),
+      chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : chapters,
+      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
       videoCodingType: choice.video.codingType,
       decoder,
       wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(choice.video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
@@ -3922,13 +3941,17 @@ export class Player {
         { width: 720, height: dvd.titleSets[0]?.attributes.video.system === 'pal' ? 576 : 480 },
       )
       : null;
+    const hddvd = this.disc?.format === 'hddvd' ? (this.disc.hddvd ?? null) : null;
+    // an HD DVD's subtitles are placed on the playlist's aperture (the picture's size on the discs seen)
+    this.hddvdSpu = hddvd ? new HdDvdSpuControl({ displayFlag: () => (regs.psrRead(PSR.PG_STREAM) >>> 31) === 1 }, hddvd.playlist.aperture ?? undefined) : null;
     this.dvdSpuPlaylist = null;
+    const subpictures = this.dvdSpu ?? this.hddvdSpu;
     this.pg = new PgStreamControl({
       regs,
       isMasked: (op) => this.navigator?.isMasked(op) ?? false,
       textSt: this.textStHost(),
       ...(this.streamRules && !dvd ? { rules: this.streamRules } : {}), // a DVD's streams are its navigator's to choose
-      ...(this.dvdSpu ? { dvdSpu: this.dvdSpu } : {}),
+      ...(subpictures ? { dvdSpu: subpictures } : {}),
       pidChanged: () => {
         // like an audio switch: re-read from now with the new PID, so the current subtitle shows without waiting for the next
         const s = this.session;
@@ -3956,6 +3979,7 @@ export class Player {
     this.pg?.stop();
     this.pg = null;
     this.dvdSpu = null;
+    this.hddvdSpu = null;
     this.dvdCells = null;
   }
 
@@ -3980,7 +4004,7 @@ export class Player {
     this.pgStartedSessions.add(s);
     pg.playItemStarted(item, this.programRegs === null, startUs, playlistStart);
     s.pipeline.setPgStream(pg.pid);
-    if (JSON.stringify(pg.tracks()) !== this.sentPgTracks) this.emitSubtitles();
+    if (JSON.stringify(this.discPgTracks()) !== this.sentPgTracks) this.emitSubtitles();
   }
 
   /**
@@ -4013,6 +4037,7 @@ export class Player {
       if (pg && !pg.select('off')) this.notice('uo-masked', UO_MASKED_MESSAGE);
       else this.textOn = true;
     } else if (choice.kind === 'pg') {
+      if (this.discPgTracks().find((t) => t.index === choice.stream)?.playable === false) return;
       if (pg?.select({ pg: choice.stream })) this.textOn = false;
       else if (pg?.tracks().some((t) => t.index === choice.stream)) this.notice('uo-masked', UO_MASKED_MESSAGE);
     } else if (!pg || pg.select('off')) {
@@ -4185,12 +4210,25 @@ export class Player {
     this.emitSubtitles();
   }
 
+  /** The disc's subtitle tracks of the play item playing, an HD DVD's with the names its playlist gives them. */
+  private discPgTracks(): PgTrack[] {
+    const tracks = this.pg?.tracks() ?? [];
+    const disc = this.disc;
+    const names = disc?.format === 'hddvd' && disc.hddvd && this.session ? hddvdNames(disc.hddvd, this.session.playlistId) : null;
+    if (!names) return tracks;
+    return tracks.map((t) => {
+      // a stream of a coding the player cannot show is listed, greyed out, under the codec the playlist names
+      const codec = names.subtitleCodecs[t.index - 1];
+      return named(codec === HDDVD_SUBPICTURE_CODEC ? t : { ...t, playable: false as const, ...(codec ? { codec } : {}) }, names.subtitles[t.index - 1]);
+    });
+  }
+
   private emitSubtitles(): void {
     const pg = this.pg;
     const subs = this.encodeSubs;
     const tracks: PgTrack[] = subs
       ? subs.tracks.map((x, i) => ({ index: i + 1, language: x.track.language === 'und' ? '' : x.track.language, ...(x.track.name ? { name: x.track.name } : {}) }))
-      : (pg?.tracks() ?? []);
+      : this.discPgTracks();
     this.sentPgTracks = JSON.stringify(tracks);
     const { stream, display } = subs ? { stream: subs.choice, display: subs.choice > 0 } : (pg?.selection ?? { stream: 0, display: false });
     this.placeTextFiles();
@@ -4343,7 +4381,7 @@ export class Player {
    * its value and is not used.
    */
   private syncAngles(s: Session): void {
-    if (s.encode || this.disc?.format === 'dvd') return;
+    if (s.encode || this.disc?.format !== 'bdmv') return;
     const count = this.angleCountOnScreen(s);
     if (count === s.angleCountSent) return;
     if (count > 1 && s.angle >= count) {
@@ -5947,4 +5985,9 @@ export class Player {
       this.deps.emit({ type: 'error', code: 'internal', message: err instanceof Error ? err.message : String(err), paths: [] });
     }
   }
+}
+
+/** `item` with the name a disc gives it, when it gives one. */
+function named<T extends object>(item: T, name: string | null | undefined): T & { readonly name?: string } {
+  return name ? { ...item, name } : item;
 }

@@ -6,13 +6,14 @@ Everything named here is exported by a package under `packages/` in the Seikou r
 
 ## 1. The packages
 
-Seikou's reusable code is eleven npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
+Seikou's reusable code is twelve npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
 
 | Package | What it holds | Use it for |
 | --- | --- | --- |
 | `@seikou/engine` | The player engine (its worker) and `PlayerController`, the page-side store that drives it. | A player. |
 | `@seikou/bdmv` | Parsers for `index.bdmv`, playlists, clips, movie objects, BDJO, `sound.bdmv` and `id.bdmv`, the UDF reader for ISO images, the M2TS demuxer and the H.264 and HEVC parameter-set readers. | Reading a disc without playing it, in Node or a browser. |
 | `@seikou/dvd` | Parsers for a DVD-Video disc's IFO files (`VIDEO_TS.IFO` and `VTS_nn_0.IFO`): titles, chapters, program chains, menus, stream attributes and address tables, and its titles as Blu-ray-shaped playlists. The engine plays DVDs with it. | Reading a DVD without playing it. |
+| `@seikou/hddvd` | The parser for an HD DVD's XML playlist (`ADV_OBJ/VPLST<nnn>.XPL`): titles, clips, streams, chapters and tracks. | Reading an HD DVD without playing it. |
 | `@seikou/pg` | The PG subtitle decoder and renderer. | Drawing disc subtitles yourself. |
 | `@seikou/ass` | The ASS renderer, ported from libass, with the DejaVu Sans fallback font. | Drawing ASS subtitles on a canvas. |
 | `@seikou/matroska` | Matroska and WebM writing and reading. | Reading or writing MKV files. |
@@ -22,7 +23,7 @@ Seikou's reusable code is eleven npm workspace packages, imported as `@seikou/<n
 | `@seikou/titles` | Library naming and metadata: folder names, AniList, TMDB, MusicBrainz, Discogs, TheDiscDB. | A server that files discs under titles. |
 | `@seikou/fansubs` | Finding fansub releases and lining their subtitles up with a disc's audio. | A server or tool that fetches fansubs. |
 
-A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
+A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/hddvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, `@seikou/hddvd` for an HD DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
 
 ## 2. Hosting
 
@@ -69,7 +70,7 @@ Vite's dev server pre-bundles the dependencies it finds in `node_modules`, and t
 ```ts
 export default defineConfig({
   plugins: [isolateEveryResponse],
-  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/dvd', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
+  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/dvd', '@seikou/hddvd', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
 });
 ```
 
@@ -81,7 +82,7 @@ The packages are not published to npm. Install them from a checkout of the repos
 
 ```sh
 npm install --install-links \
-  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/dvd \
+  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/dvd file:../seikou/packages/hddvd \
   file:../seikou/packages/pg file:../seikou/packages/ass file:../seikou/packages/matroska \
   file:../seikou/packages/nas
 ```

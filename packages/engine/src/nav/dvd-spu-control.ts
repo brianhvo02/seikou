@@ -2,9 +2,11 @@
 // DVD subpictures on an overlay plane: the selected subpicture stream's units decoded and shown at their times.
 // Original code.
 import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
+import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
 import { decodeSpu, type SpuDisplay } from '@seikou/dvd/spu/spu-decoder';
 import { OverlayPlane, type Rect, type RleElem } from '@seikou/pg';
 import { cropRle } from '@seikou/pg/rle';
+import type { SubpictureControl } from './subtitles';
 
 /** What `DvdSpuControl` needs from its host. */
 export interface DvdSpuControlDeps {
@@ -50,7 +52,9 @@ const KEPT = 64;
  * subtitle the clock lands in still shows when it was decoded before; one never decoded (a seek forward into a
  * subtitle not yet read) shows from its next unit. Runs on the engine worker.
  */
-export class DvdSpuControl {
+export class DvdSpuControl implements SubpictureControl {
+  /** The stream table coding type of the streams this control shows. */
+  readonly codingType = CODING_DVD_SUBPICTURE;
   private planeValue: OverlayPlane;
   private streamValue: number | null = null;
   private shown: Shown[] = [];

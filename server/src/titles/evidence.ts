@@ -7,7 +7,11 @@ import { playableMainTitle } from '@seikou/engine/disc/playable-main-title';
 import { openDvd } from '@seikou/dvd/open-dvd';
 import { dvdPlaylists } from '@seikou/dvd/model';
 import { contentHash } from '@seikou/nas/content-hash';
-import { dvdContentHash, streamsOf } from '@seikou/nas/disc-key';
+import { streamLanguage } from '@seikou/dvd/language';
+import { hddvdTitleId } from '@seikou/hddvd/model';
+import { clipIdOf } from '@seikou/hddvd/open-hddvd';
+import { parsePlaylist, type HdDvdTitle } from '@seikou/hddvd/playlist';
+import { dvdContentHash, hddvdContentHash, streamsOf } from '@seikou/nas/disc-key';
 import type { DiscEntry } from '@seikou/nas/nas-api';
 import type { UdfFile } from '@seikou/bdmv/udf';
 import type { DiscEvidence } from '@seikou/titles/disc-evidence';
@@ -25,6 +29,8 @@ const CLIPINF = /^BDMV\/CLIPINF\/([^/]+)\.CLPI$/;
 const MAX_READ_BYTES = 1024 * 1024;
 /** A DVD's IFO and BUP files: its navigation data, which says what its titles are. */
 const DVD_IFO = /^VIDEO_TS\/[^/]+\.(?:IFO|BUP)$/;
+/** An HD DVD's playlist file. */
+const HDDVD_PLAYLIST_PATH = /^ADV_OBJ\/VPLST\d{3}\.XPL$/;
 /** A DVD title's synthetic playlist id. */
 const DVD_TITLE = /^T\d{2,}$/;
 /** Larger IFO files than this are not read (a title set's IFO rarely passes a megabyte). */
@@ -218,22 +224,73 @@ async function dvdEvidenceOf<F extends { path: string; size: number }>(
   };
 }
 
+/** The ISO 639-2 codes of a title's tracks, in track order, without the ones the disc gives no language. */
+const trackLanguages = (tracks: HdDvdTitle['audio']): string[] => tracks.map((t) => streamLanguage(t.language)).filter((code) => code !== '');
+
+/**
+ * The evidence of the HD DVD `entry`, whose `HVDVD_TS` and `ADV_OBJ` files (upper-cased disc-relative paths with
+ * sizes) are `files`: its titles (`T01` on) with their lengths, chapters and clips from the playlist in use, the
+ * longest title's track languages and the HD DVD fingerprint. A disc whose playlist can't be read has no titles.
+ */
+async function hddvdEvidenceOf<F extends { path: string; size: number }>(
+  entry: DiscEntry,
+  files: readonly F[],
+  read: (files: F[]) => Promise<Map<string, Uint8Array>>,
+): Promise<DiscEvidence> {
+  const newest = files.filter((f) => HDDVD_PLAYLIST_PATH.test(f.path) && f.size <= MAX_READ_BYTES).sort((a, b) => (a.path < b.path ? 1 : -1))[0];
+  const playlists: DiscEvidence['playlists'][number][] = [];
+  let languages: DiscEvidence['languages'] = null;
+  try {
+    const bytes = newest && (await read([newest])).get(newest.path);
+    if (bytes) {
+      let longest: HdDvdTitle | null = null;
+      for (const title of parsePlaylist(bytes).titles) {
+        playlists.push({
+          id: hddvdTitleId(title.number),
+          durationS: Math.round(title.durationUs / 1000) / 1000,
+          chapters: title.chapters.length,
+          clips: title.clips.map((clip) => clipIdOf(clip.map)),
+        });
+        if (longest === null || title.durationUs > longest.durationUs) longest = title;
+      }
+      if (longest) languages = { audio: trackLanguages(longest.audio), subtitles: trackLanguages(longest.subtitles) };
+    }
+  } catch {
+    // An unreadable playlist: the disc is matched by its path alone.
+  }
+  playlists.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return {
+    discId: entry.id,
+    path: entry.path,
+    fingerprint: hddvdContentHash(files),
+    discTitles: [],
+    ...pathFacts(entry, []),
+    playlists,
+    dynamicRange: null,
+    languages,
+    format: 'hddvd',
+  };
+}
+
+/** The reader of a disc's evidence, by its format. */
+const evidenceReader = (entry: DiscEntry): typeof evidenceOf => (entry.format === 'hddvd' ? hddvdEvidenceOf : entry.format === 'dvd' ? dvdEvidenceOf : evidenceOf);
+
 /**
  * The evidence of the folder disc `entry` at `dir`. Directories are read through `list` (the library passes its own
  * paced reader), and files are stated one at a time.
  */
 export async function readFolderEvidence(entry: DiscEntry, dir: string, list?: ListDir): Promise<DiscEvidence> {
-  const dvd = entry.format === 'dvd';
+  const bluray = entry.format !== 'dvd' && entry.format !== 'hddvd';
   const files: { path: string; abs: string; size: number }[] = [];
-  for (const f of await listFiles(dir, list, dvd ? 'dvd' : 'bdmv')) {
-    if (!dvd && !STREAM.test(f.path) && !PLAYLIST.test(f.path) && !BDMT.test(f.path) && !CLIPINF.test(f.path)) continue;
+  for (const f of await listFiles(dir, list, entry.format ?? 'bdmv')) {
+    if (bluray && !STREAM.test(f.path) && !PLAYLIST.test(f.path) && !BDMT.test(f.path) && !CLIPINF.test(f.path)) continue;
     try {
       files.push({ ...f, size: (await stat(f.abs)).size });
     } catch {
       // Vanished meanwhile.
     }
   }
-  return (dvd ? dvdEvidenceOf : evidenceOf)(entry, files, async (wanted) => {
+  return evidenceReader(entry)(entry, files, async (wanted) => {
     const out = new Map<string, Uint8Array>();
     for (const f of wanted) {
       try {
@@ -249,5 +306,8 @@ export async function readFolderEvidence(entry: DiscEntry, dir: string, list?: L
 /** The evidence of the ISO disc `entry` at `abs`, whose UDF tree is `tree`. A file the image is too short for is left out. */
 export async function readIsoEvidence(entry: DiscEntry, abs: string, tree: ReadonlyMap<string, UdfFile>): Promise<DiscEvidence> {
   if (entry.format === 'dvd') return dvdEvidenceOf(entry, [...tree.values()].filter((f) => f.path.startsWith('VIDEO_TS/')), (wanted) => readIsoFiles(abs, wanted, true));
+  if (entry.format === 'hddvd') {
+    return hddvdEvidenceOf(entry, [...tree.values()].filter((f) => f.path.startsWith('HVDVD_TS/') || f.path.startsWith('ADV_OBJ/')), (wanted) => readIsoFiles(abs, wanted, true));
+  }
   return evidenceOf(entry, [...tree.values()], (wanted) => readIsoFiles(abs, wanted, true));
 }

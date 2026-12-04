@@ -154,8 +154,10 @@ export interface ElementQueryTelemetry {
  * - `subtitle-memory`: the disc's text subtitles or sub-path PG track need more memory than this device allows.
  * - `nas-waiting`: a NAS disc's read is waiting for the NAS drive (cleared by `noticeCleared`).
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
+ * - `dvd-menu`: a DVD's menus can't run, so its titles are picked from the list.
+ * - `hddvd-menu`: an HD DVD's menus are not run (HDDVD_MENU_MESSAGE); sent once when the disc opens.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -355,8 +357,12 @@ export interface PgTrack {
   readonly index: number;
   /** ISO 639-2 code from the STN (an encode's: the track's Language), or ''. */
   readonly language: string;
-  /** An encoded episode's track Name, when it has one; discs have none. */
+  /** An encoded episode's track Name, or the name an HD DVD's playlist gives the track; other discs have none. */
   readonly name?: string;
+  /** False for a track of a coding the player cannot show (an HD DVD's): listed, never picked. */
+  readonly playable?: false;
+  /** That coding as the disc names it, when it does. */
+  readonly codec?: string;
 }
 
 /** What the viewer picked: a subtitle track by its PgTrack index, the added text files, or no subtitles. */
@@ -931,6 +937,12 @@ export interface VideoDecoderSpeed {
  * @internal
  */
 export const NO_PICTURE_MESSAGE = "This disc's video can't be played here yet, so it will play without a picture.";
+
+/**
+ * The notice an HD DVD opens with (`hddvd-menu`): its menus are programs the player does not run.
+ * @internal
+ */
+export const HDDVD_MENU_MESSAGE = "This HD DVD's own menus can't be shown here yet, so its titles are listed instead.";
 
 /**
  * The message of the notice 'bdj-storage': what a BD-J disc saves won't last. A scope kept in memory only with no copy

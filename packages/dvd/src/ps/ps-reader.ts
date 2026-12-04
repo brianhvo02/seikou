@@ -3,6 +3,7 @@
 // pack and PES layouts and the DVD-Video private stream conventions.
 
 import { SECTOR } from '../ifo/reader';
+import { pesPackets } from './pack';
 import { vobRunOf, type VobFile } from './vob-files';
 
 /**
@@ -161,18 +162,8 @@ export class PsReader {
 
 /** The units one pack completes, in order. */
 function* packUnits(pack: Uint8Array, sector: number, pending: Map<number, Pending>): Generator<PsUnit> {
-  if (pack[0] !== 0 || pack[1] !== 0 || pack[2] !== 1 || pack[3] !== 0xba) return;
-  // An MPEG-2 pack header is 14 bytes plus its stuffing; MPEG-1 packs ('0010' in the top bits) are not DVD-Video.
-  if ((pack[4]! & 0xc0) !== 0x40) return;
-  let p = 14 + (pack[13]! & 7);
-  while (p + 6 <= pack.length) {
-    if (pack[p] !== 0 || pack[p + 1] !== 0 || pack[p + 2] !== 1) return;
-    const id = pack[p + 3]!;
-    if (id === 0xb9) return; // program end code
-    const body = p + 6;
-    const end = body + ((pack[p + 4]! << 8) | pack[p + 5]!);
-    if (end > pack.length) return;
-    p = end;
+  for (const packet of pesPackets(pack)) {
+    const { id, body, end } = packet;
     if (id === 0xbf) {
       if (end <= body) continue;
       // A NAV pack starts a VOBU: the video before it is complete.
@@ -182,12 +173,8 @@ function* packUnits(pack: Uint8Array, sector: number, pending: Map<number, Pendi
       continue;
     }
     if (id !== 0xbd && (id < 0xc0 || id > 0xef)) continue; // system header, padding, others
-    if (body + 3 > end || (pack[body]! & 0xc0) !== 0x80) continue; // not an MPEG-2 PES header
-    const flags = pack[body + 1]!;
-    const payload = body + 3 + pack[body + 2]!;
-    if (payload > end) continue;
-    const pts = flags & 0x80 && body + 8 <= end ? timeStamp(pack, body + 3) : undefined;
-    const dts = (flags & 0xc0) === 0xc0 && body + 13 <= end ? timeStamp(pack, body + 8) : undefined;
+    if (!packet.valid) continue; // not an MPEG-2 PES header
+    const { payload, pts, dts } = packet;
     if (id >= 0xe0) {
       yield* join(pending, { kind: 'video', streamId: id, pts, dts, sector }, pack.subarray(payload, end));
       continue;
@@ -216,13 +203,6 @@ function* packUnits(pack: Uint8Array, sector: number, pending: Map<number, Pendi
       }
     }
   }
-}
-
-/** A 5-byte PES time stamp (33 bits with marker bits) at `at`. */
-function timeStamp(b: Uint8Array, at: number): number {
-  const high = (b[at]! >> 1) & 7;
-  const low = ((b[at + 1]! << 22) | ((b[at + 2]! >> 1) << 15) | (b[at + 3]! << 7) | (b[at + 4]! >> 1)) >>> 0;
-  return high * 0x4000_0000 + low;
 }
 
 /** Adds one PES payload to its stream's pending unit, yielding what it completes. */

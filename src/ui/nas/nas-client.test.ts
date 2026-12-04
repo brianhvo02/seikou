@@ -77,8 +77,12 @@ interface FakeServer {
   readonly listed: string[];
   /** Answer rendezvous lookups with 429. */
   lookupRateLimited: boolean;
-  /** Overrides for NAS requests (not rendezvous). */
+  /**
+   * Overrides for NAS requests (not rendezvous). The `formats` the client adds to its reads is taken off the URL first,
+   * so a test reads the route it is about; `seesFormats` leaves it on.
+   */
   nas?: (url: URL, init?: RequestInit) => Promise<Response>;
+  seesFormats?: boolean;
   /** The same handlers as HTTPS, for a data channel (`serveChannel`); `GET /api/library` waits while `holdLibrary` is set. */
   readonly handlers: readonly Handler[];
   holdLibrary: Promise<void> | null;
@@ -171,7 +175,10 @@ function fakeServer(opts: { issueTicket?: (deviceId: string) => Promise<string |
         return found ? Response.json(found) : Response.json({ error: 'unknown code' }, { status: 404 });
       }
       if (!url.href.startsWith(BASE)) return new Response(null, { status: 404 });
-      if (server.nas) return server.nas(url, init);
+      if (server.nas) {
+        // taken off as text: URLSearchParams would re-encode the rest of the query
+        return server.nas(server.seesFormats ? url : new URL(url.href.replace(/[?&]formats=hddvd$/, '')), init);
+      }
       const route = url.pathname.slice(new URL(BASE).pathname.length);
       hits[route] = (hits[route] ?? 0) + 1;
       return serve(url, init);
@@ -278,6 +285,32 @@ describe('NasClient', () => {
     const line = continueCard(card!, null).line;
     expect(line).toBe('Up next · S2 · Episode 3');
     expect(JSON.stringify([detail.seasons.map(seasonLabel), titleMeta(detail), line])).not.toContain('undefined');
+  });
+
+  it('tells the NAS on every read that it opens HD DVDs, so the NAS lists them to it', async () => {
+    const server = fakeServer();
+    const nas = client(server);
+    await nas.pair(await server.code(), 'iPad');
+    await nas.session();
+    const asked: { route: string; method: string; formats: string | null; rest: string }[] = [];
+    server.seesFormats = true;
+    server.nas = async (url, init) => {
+      const formats = url.searchParams.get('formats');
+      url.searchParams.delete('formats');
+      asked.push({ route: url.pathname.slice(new URL(BASE).pathname.length), method: init?.method ?? 'GET', formats, rest: url.search });
+      return Response.json({ folders: [], discs: [], scanning: false, disc: null, discId: 'x', name: 'x', files: [], inline: {} });
+    };
+    await nas.library('media5/A & B');
+    await nas.resolveDisc('d.0123456789abcdef');
+    await nas.manifest('0123456789abcdef');
+    await nas.releaseViewing('0123456789abcdef', { level: 'h264-1080', audio: 1 });
+    expect(asked).toEqual([
+      { route: 'library', method: 'GET', formats: 'hddvd', rest: '?path=media5%2FA+%26+B' },
+      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd', rest: '' },
+      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd', rest: '' },
+      // a request that reads nothing says nothing
+      { route: 'discs/0123456789abcdef/viewing', method: 'DELETE', formats: null, rest: '?level=h264-1080&audio=1' },
+    ]);
   });
 
   it('resolves a disc key, null when the NAS has none', async () => {

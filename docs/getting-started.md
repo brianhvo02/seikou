@@ -1,6 +1,6 @@
 # Getting started
 
-Seikou opens a decrypted Blu-ray or DVD (a folder or an `.iso` image) in your browser. Nothing is uploaded: the disc is read on your device.
+Seikou opens a decrypted Blu-ray, DVD or HD DVD (a folder or an `.iso` image) in your browser. Nothing is uploaded: the disc is read on your device.
 
 The player's address is now `bluray.pages.dev`; it used to be `bluray-web.pages.dev`, which is gone. What a browser keeps (NAS pairings, recent discs, the places of local discs, imported shaders, disc saves from a local folder) stayed with the old address, so pair again at the new one. Places and disc saves kept on a NAS belong to your person there and come back once this device is paired as you again; ask the NAS owner for a code for your person if you can't make one yourself.
 
@@ -23,11 +23,11 @@ The switch at the top of the page, beside **Help**, sets the look: **Auto** foll
 
 ## Open a disc
 
-You need a Blu-ray or DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray) or `VIDEO_TS` (a DVD). The `BDMV` or `VIDEO_TS` folder itself works too.
+You need a Blu-ray, DVD or HD DVD disc as a folder or an `.iso` image, already decrypted (the player does not remove copy protection). The folder is the one that contains `BDMV` (a Blu-ray), `VIDEO_TS` (a DVD) or `HVDVD_TS` and `ADV_OBJ` (an HD DVD). The `BDMV` or `VIDEO_TS` folder itself works too; for an HD DVD pick the folder that holds both of its folders.
 
 1. Open the player and choose **Open disc folder** (or **Open .iso** for an image), or drag the folder or the image onto the page.
 2. Pick the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF` on a Blu-ray. If files are missing the player lists them.
-3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way.
+3. The disc's own menu appears, as it would on a player. If the disc has no usable menu, you get a list to choose from (see [Playing discs](playing-discs.md)). A DVD shows its menu the same way. An HD DVD always opens to a list of its titles.
 
 Notes:
 

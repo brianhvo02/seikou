@@ -263,6 +263,16 @@ describe('notices across playlists', () => {
     expect(c.getSnapshot().notices.map((n) => n.code)).toEqual(['unsupported-audio', 'audio-disabled']);
   });
 
+  it("drops an HD DVD's notice about its menus when a title is picked from the list it explains", () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.emit({ type: 'notice', code: 'hddvd-menu', message: 'no menus' });
+    worker.emit({ type: 'notice', code: 'bdj-storage', message: 'kept' });
+    expect(c.getSnapshot().notices.map((n) => n.code)).toEqual(['hddvd-menu', 'bdj-storage']);
+    c.playPlaylist('T01');
+    expect(c.getSnapshot().notices.map((n) => n.code)).toEqual(['bdj-storage']);
+  });
+
   it("drops the previous playlist's playlist-specific notices when another is picked, keeping disc and device notices", async () => {
     const worker = new FakeWorker();
     const audio = new FakeAudio();

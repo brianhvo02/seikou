@@ -53,5 +53,10 @@ it('tells a Blu-ray image from a DVD image by the file that marks its root', asy
   expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.IFO', 'VIDEO_TS/VTS_01_0.IFO'))).toBe('dvd');
   expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.BUP'))).toBe('dvd');
   expect(await isoDiscKind(holding('BDMV/INDEX.BDMV', 'VIDEO_TS/VIDEO_TS.IFO'))).toBe('bdmv');
+  // an HD DVD has no file of a fixed name: any file under HVDVD_TS marks it
+  const paths = async (): Promise<string[]> => ['ADV_OBJ/VPLST000.XPL', 'hvdvd_ts/FEATURE_1.EVO'];
+  expect(await isoDiscKind(holding(), paths)).toBe('hddvd');
+  expect(await isoDiscKind(holding('VIDEO_TS/VIDEO_TS.IFO'), paths)).toBe('dvd');
+  expect(await isoDiscKind(holding(), async () => ['README.TXT'])).toBeNull();
   expect(await isoDiscKind(holding('AUDIO_TS/x'))).toBeNull();
 });

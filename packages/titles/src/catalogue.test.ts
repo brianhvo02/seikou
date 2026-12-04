@@ -211,6 +211,15 @@ describe('buildCatalogue', () => {
     expect(copies.find((c) => c.folder === 'Ember Blade/S1D1 BD')).not.toHaveProperty('format');
   });
 
+  it('marks an HD DVD copy with its format', () => {
+    const cat = build({
+      entries: [S3, FILM, S1, S2],
+      evidence: [ev('media5/Ember Blade/S1D1 HD DVD', { fingerprint: 'FPH1', format: 'hddvd' })],
+      matches: [filed('media5/Ember Blade/S1D1 HD DVD', 'anilist:300', 1, 1)],
+    });
+    expect(cat.detail('anilist:300')!.seasons[0]!.discs[0]!.copies.map((c) => c.format)).toEqual(['hddvd']);
+  });
+
   it('carries the dynamic range on a hidden disc', () => {
     const cat = build({
       evidence: [ev('media5/Loose/UHD', { dynamicRange: 'dv' })],

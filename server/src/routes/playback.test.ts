@@ -197,7 +197,7 @@ describe('Continue watching routes', () => {
 
   beforeEach(async () => {
     gate = 'everyone';
-    const library = { evidence: () => [{ discId: 'disc1', fingerprint: 'B'.repeat(32) }] as unknown as DiscEvidence[] } as unknown as Library;
+    const library = { evidence: () => [{ discId: 'disc1', fingerprint: 'B'.repeat(32) }] as unknown as DiscEvidence[], disc: () => null } as unknown as Library;
     const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), playbackStore: new PlaybackStore(data), publicBase: 'https://nas.example/bluray/api/', titles }));
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

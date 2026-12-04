@@ -558,6 +558,150 @@ describe('Player', () => {
     expect(during).toBe(true);
   }, 30_000);
 
+  it("opens an HD DVD to its title list, with the playlist's names and one notice that its menus are not run", async () => {
+    const h = await harness(undefined, { noOpen: true });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-hddvd')) } });
+    const titles = h.events.find((e) => e.type === 'titles');
+    expect(titles?.type === 'titles' && titles.playlists.map((p) => [p.id, p.name, p.playable])).toEqual([
+      ['T01', 'Starfall Wanderer', true],
+      ['T02', 'Lantern Road', true],
+    ]);
+    expect(h.events.filter((e) => e.type === 'notice' && e.code === 'hddvd-menu')).toHaveLength(1);
+    expect(h.events.some((e) => e.type === 'indexTitles' || e.type === 'error')).toBe(false);
+    // nothing plays until a title is picked
+    await h.play(300);
+    expect(h.events.filter((e) => e.type === 'state').at(-1)).toEqual({ type: 'state', state: 'idle' });
+    expect(h.events.some((e) => e.type === 'chapters')).toBe(false);
+  });
+
+  it('plays an HD DVD title: sound on the audio clock, named chapters and tracks, a seek past the join of its clips', async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-hddvd')) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(h.events.some((e) => e.type === 'error' || e.type === 'unsupported')).toBe(false);
+    const chapters = h.events.find((e) => e.type === 'chapters' && e.playlistId === 'T01');
+    expect(chapters?.type === 'chapters' && [chapters.durationUs, chapters.chapters]).toEqual([
+      8_008_000,
+      [
+        { index: 0, startUs: 0, name: 'Departure' },
+        { index: 1, startUs: 2_502_511, name: 'The Long Dark' },
+        { index: 2, startUs: 6_006_000, name: 'Landfall' },
+      ],
+    ]);
+    const tracks = h.events.filter((e) => e.type === 'tracks').at(-1);
+    expect(tracks?.type === 'tracks' && [tracks.selectedAudio, tracks.audio.map((a) => [a.index, a.language, a.playable, a.name])]).toEqual([
+      1,
+      [
+        [1, 'eng', true, 'Stereo'],
+        [2, 'jpn', true, 'Surround'],
+      ],
+    ]);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+    await h.player.handle({ type: 'seek', timeUs: 5_000_000 });
+    await untilPlaying(h);
+    await h.play(500);
+    const time = h.events.flatMap((e) => (e.type === 'time' ? [e.timeUs] : [])).at(-1)!;
+    expect(time).toBeGreaterThan(5_000_000);
+    expect(time).toBeLessThan(6_500_000);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('lists an HD DVD stream of a coding it cannot play under the codec the playlist names, not to be picked, and plays on', async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
+    const files = fixtureDiscFiles('disc-hddvd');
+    const path = [...files.keys()].find((p) => /VPLST000\.XPL$/i.test(p))!;
+    files.set(
+      path,
+      new TextEncoder().encode(
+        new TextDecoder()
+          .decode(files.get(path))
+        .replace('<AudioAttributeItem index="1" codec="DD+"/>', '<AudioAttributeItem index="1" codec="DD+"/><AudioAttributeItem index="2" codec="DTS-HD"/><SubpictureAttributeItem index="2" codec="Lumen"/>')
+        .replaceAll('<Audio track="2" streamNumber="2" mediaAttr="1" description="Surround"/>', '<Audio track="2" streamNumber="2" mediaAttr="2" description="Surround"/><Subtitle track="2" streamNumber="2" mediaAttr="2" description="Signs"/>'),
+      ),
+    );
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(800);
+    const tracks = h.events.filter((e) => e.type === 'tracks').at(-1);
+    expect(tracks?.type === 'tracks' && tracks.audio.map((a) => [a.index, a.codec, a.playable, a.name])).toEqual([
+      [1, 'Dolby Digital Plus (E-AC-3)', true, 'Stereo'],
+      [2, 'DTS-HD', false, 'Surround'],
+    ]);
+    const subtitles = h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>;
+    expect(subtitles.pg).toEqual([
+      { index: 1, language: 'eng', name: 'Captions' },
+      { index: 2, language: '', name: 'Signs', playable: false, codec: 'Lumen' },
+    ]);
+    // picking the one it cannot show changes nothing
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    expect((h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>).selected).not.toEqual({ pg: 2 });
+    await h.play(500);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("shows an HD DVD title's subtitles between their times when picked, under their name, and switches its audio", async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-hddvd')) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    const subtitles = (): Extract<EngineEvent, { type: 'subtitles' }> => h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>;
+    expect(subtitles().pg).toEqual([{ index: 1, language: 'eng', name: 'Captions' }]);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+    expect(subtitles().selected).toEqual({ pg: 1 });
+    const p = h.player as unknown as { clock: { nowUs(): number }; hddvdSpu: { showing: boolean } };
+    const before: boolean[] = [];
+    const during: boolean[] = [];
+    const after: boolean[] = [];
+    for (let i = 0; i < 90 && after.length < 3; i++) {
+      await h.play(50);
+      const at = p.clock.nowUs();
+      if (at < 900_000) before.push(p.hddvdSpu.showing);
+      else if (at > 1_150_000 && at < 2_900_000) during.push(p.hddvdSpu.showing);
+      else if (at > 3_150_000 && at < 4_800_000) after.push(p.hddvdSpu.showing);
+    }
+    expect(before.filter(Boolean)).toEqual([]);
+    expect(during.length).toBeGreaterThan(3);
+    expect(during.every(Boolean)).toBe(true);
+    expect(after).toEqual([false, false, false]);
+    expect(lastTelemetry(h)?.dvdSubpicture).toMatchObject({ substream: 0x20, decoded: 2 });
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1)).toBe(2);
+    expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it("saves an HD DVD title's place as a playlist and a time, and opens the disc there again", async () => {
+    const h = await harness(undefined, { noOpen: true });
+    const entries = discEntries(fixtureDiscFiles('disc-hddvd'));
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(400);
+    await h.player.handle({ type: 'readPlace' });
+    expect(h.events.filter((e) => e.type === 'placeState').at(-1)).toMatchObject({ mode: 'none', title: null });
+    await h.player.handle({ type: 'close' });
+    h.events.length = 0;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries }, start: { playlistId: 'T01', timeUs: 5e6, hdmv: null, playback: { psr1: 2, psr2: 0, psr3: 1 } } });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(h.events.some((e) => e.type === 'startFailed' || e.type === 'error')).toBe(false);
+    expect(h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : []))).toEqual(['T01']);
+    expect(h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1)).toBe(2);
+    const time = h.events.flatMap((e) => (e.type === 'time' ? [e.timeUs] : [])).at(-1)!;
+    expect(time).toBeGreaterThan(5_000_000);
+    expect(time).toBeLessThan(6_000_000);
+  }, 30_000);
+
   it('keeps a playlist opening when a subtitle register change lands while its audio decoder loads', async () => {
     // the DVD menu's button opens title 1 outside the command queue, and its subtitle register changes at once: the
     // restart PG asks for meanwhile must not open the title paused

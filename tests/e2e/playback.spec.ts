@@ -192,7 +192,7 @@ test('an .iso picked through the file picker joins Recent discs and reopens from
 test('says why an .iso that is not a disc image does not open', async ({ page }) => {
   await page.goto('/');
   await page.getByTestId('iso-input').setInputFiles({ name: 'blank.iso', mimeType: 'application/octet-stream', buffer: Buffer.alloc(1 << 20) });
-  await expect(page.getByTestId('landing')).toContainText("\"blank.iso\" can't be read as a Blu-ray image");
+  await expect(page.getByTestId('landing')).toContainText("\"blank.iso\" can't be read as a Blu-ray, DVD or HD DVD image");
 });
 
 test('a local disc remembers its place on this device', async ({ page }) => {

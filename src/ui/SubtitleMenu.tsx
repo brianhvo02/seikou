@@ -3,7 +3,7 @@ import type { StoredSubtitle } from '@seikou/nas/nas-api';
 import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
 import type { SubtitleChoice } from '@seikou/engine/protocol';
-import { languageName } from '@seikou/engine/controller/language';
+import { languageName, subtitleLabel } from '@seikou/engine/controller/language';
 import { formatSubtitleOffset, MAX_SUBTITLE_SCALE, MIN_SUBTITLE_SCALE, type SubtitlesState } from '@seikou/engine/controller/player-controller';
 import { FONT_EXTENSIONS, SUBTITLE_EXTENSIONS } from '@seikou/engine/controller/drop-files';
 import type { MkvListedTrack } from './mkv-pick';
@@ -198,11 +198,11 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 role="menuitemradio"
                 aria-checked={typeof selected === 'object' && selected.pg === t.index}
                 data-testid={`subtitle-pg-${t.index}`}
-                disabled={pgMasked(t.index)}
-                title={pgMasked(t.index) ? MASKED_TOOLTIP : undefined}
+                disabled={pgMasked(t.index) || t.playable === false}
+                title={t.playable === false ? "Seikou can't show this kind of subtitle yet" : pgMasked(t.index) ? MASKED_TOOLTIP : undefined}
                 onClick={() => choose({ kind: 'pg', stream: t.index })}
               >
-                {languageName(t.language) || `Subtitles ${t.index}`}
+                {subtitleLabel(t)}
               </button>
             </li>
           ))}

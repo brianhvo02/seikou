@@ -837,6 +837,42 @@ test('a DVD lists with its label, opens from the NAS and plays', async ({ page, 
     .toBe(true);
 });
 
+test('an HD DVD lists with its label, opens from the NAS at Original and plays', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'one browser is enough for the NAS route; HD DVD playback runs in every browser in hddvd.spec.ts');
+  test.setTimeout(90_000);
+  await openLibrary(page, browserName, '&videopath=canvas');
+  await skipWithoutH264(page, { realtime: false });
+  await expect(discRow(page, 'disc-hddvd')).toContainText('HD DVD');
+  await discRow(page, 'disc-hddvd').click();
+  await expect(page.getByTestId('nas-preflight')).toBeVisible();
+  // the NAS offers an HD DVD at Original only, so the pre-flight lists no levels
+  await expect(page.getByTestId('nas-play')).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByTestId('level-list')).toHaveCount(0);
+  await page.getByTestId('nas-play').click();
+  // an HD DVD opens to the list of its titles, named as the disc names them
+  await expect(page.getByTestId('playlist-T01')).toContainText('Starfall Wanderer', { timeout: 20_000 });
+  await page.getByTestId('playlist-T01').click();
+  await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        const t = await telemetry(page);
+        return (t?.clockUs ?? 0) > 1_000_000 && (t?.framesPresented ?? 0) > 10;
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe(true);
+});
+
+test('a player that does not say it opens HD DVDs is not listed one', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // an older build of the site asks without the formats it opens: take them off every request
+  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&])formats=hddvd(&|$)/, (_m, lead: string, tail: string) => (tail === '&' ? lead : '')) }));
+  await openLibrary(page, browserName);
+  await expect(discRow(page, 'disc-dvd')).toBeVisible();
+  await expect(discRow(page, 'disc-hddvd')).toHaveCount(0);
+});
+
 test('a disc deleted after its folder was listed says so', async ({ page, browserName }, testInfo) => {
   const project = testInfo.project.name;
   const dir = restoreChangedDisc(project); // listed by the server's scan at start
@@ -1025,7 +1061,7 @@ test('the owner invites Mika, who pairs as Mika, then removes Mika, and rescans'
   // people reload is refused, the settings close, and the library no longer offers them.
   const stub = (status: number, json: unknown) => (route: Route) =>
     route.fulfill({ status, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': origin }, body: JSON.stringify(json) });
-  await page.route('**/api/admin/people', stub(403, { error: 'forbidden' }));
+  await page.route(/\/api\/admin\/people(\?.*)?$/, stub(403, { error: 'forbidden' }));
   await page.route('**/api/me', stub(200, { owner: false, titleLibrary: false, personId: ownPersonId, personName: 'Owner' }));
   await page.getByTestId('nas-new-code').click();
   await expect(page.getByTestId('nas-admin')).toHaveCount(0);
@@ -1204,7 +1240,7 @@ test("an episode whose playlist isn't on its disc opens the disc normally, with 
   await openTitles(page, browserName);
   await skipWithoutH264(page, { realtime: false });
   // As if the catalogue named a playlist the disc doesn't have.
-  await page.route('**/api/titles/anilist%3A900001', async (route) => {
+  await page.route(/\/api\/titles\/anilist%3A900001(\?.*)?$/, async (route) => {
     const res = await route.fetch();
     const detail = (await res.json()) as { seasons: { episodes: { playlistId: string }[] | null }[] };
     for (const s of detail.seasons) for (const e of s.episodes ?? []) e.playlistId = '00009';
@@ -2314,7 +2350,7 @@ test('a hidden copy explains what it follows, and "apply to the folder" lists th
     if (!body.applyToGroup) return route.fulfill({ status: 204, headers: cors() });
     return route.fulfill({ status: 200, headers: cors(), json: { skipped: [{ discId: secondId, reason: 'direct' }] } });
   });
-  await page.route('**/api/admin/hidden', (route) =>
+  await page.route(/\/api\/admin\/hidden(\?.*)?$/, (route) =>
     route.fulfill({
       status: 200,
       headers: cors(),

@@ -8,6 +8,7 @@ import type { Auth } from '../auth';
 import type { DiscActivity } from '../disc-activity';
 import { json, requestSignal } from '../http';
 import type { Handler, Response } from '../http';
+import { announcesFormat } from '@seikou/nas/disc-formats';
 import { IsoTrees, isoFileStream, isoUnchanged } from '../iso';
 import { RetryLater } from '../levels/clip-run';
 import { LEVEL_LABELS, viewingIdOf, type EncodedLevel, type LevelService } from '../levels/level-service';
@@ -148,7 +149,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
         return json(404, { error: 'not-found' });
       }
       const disc = resolve(key);
-      return disc ? json(200, { disc }) : json(404, { error: 'not-found' });
+      return disc && !unannounced(disc, url) ? json(200, { disc }) : json(404, { error: 'not-found' });
     }
     const match = ROUTE.exec(url.pathname);
     if (!match) return null;
@@ -168,7 +169,10 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
 
     const disc = library.disc(id);
     if (!disc) return discChanged();
+    // The manifest and the levels are how a client starts on a disc: one that hasn't said it opens HD DVDs gets neither.
+    if ((action === 'manifest' || action === 'levels') && unannounced(disc, url)) return discChanged();
     if (atLevel && disc.format === 'dvd') return dvdLevels(action, url);
+    if (atLevel && disc.format === 'hddvd') return hddvdLevels(action, url);
     if (atLevel) {
       // The disc must be as the scan saw it, as for the original; the level service then checks each clip's identity.
       const abs = library.locate(disc);
@@ -205,6 +209,21 @@ function dvdLevels(action: string, url: URL): Response {
   if (!Number.isInteger(audioParam(url))) return notFound();
   const original = { level: 'original', label: LEVEL_LABELS.original, budgetMbps: 0 };
   return json(200, { levels: [flag(url, 'mpeg2') ? { ...original, available: true } : { ...original, available: false, reason: 'unplayable' }] });
+}
+
+/** Whether `disc` is an HD DVD and the request's client hasn't said it opens them. */
+function unannounced(disc: DiscEntry, url: URL): boolean {
+  return disc.format === 'hddvd' && !announcesFormat(url, 'hddvd');
+}
+
+/**
+ * An HD DVD's level routes: it is offered at Original only, to every client (its video may be H.264, VC-1 or MPEG-2,
+ * which the playlist read here doesn't settle per title); a manifest or file at any other level is 404.
+ */
+function hddvdLevels(action: string, url: URL): Response {
+  if (action !== 'levels') return notFound();
+  if (!Number.isInteger(audioParam(url))) return notFound();
+  return json(200, { levels: [{ level: 'original', label: LEVEL_LABELS.original, budgetMbps: 0, available: true }] });
 }
 
 /** The `audio` query (1-based, as PSR1), 1 when absent; NaN when it isn't a whole number. */

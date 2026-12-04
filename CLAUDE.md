@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-青光 (Seikou, "blue light", a pun on Blu-ray; the repo was `bluray-web` before 2026-10-27) is a client-side Blu-ray (BDMV) and DVD-Video player for desktop and mobile browsers (Safari, Chrome, Firefox; touch, installable, offline): a TypeScript port of libbluray (not WASM), its own M2TS demuxer, and WebCodecs decoding. Nothing is uploaded. Beside the player live a NAS disc server (`server/`), a rendezvous Worker (`rendezvous/`) and an AV1 encoder app (`encoder/`).
+青光 (Seikou, "blue light", a pun on Blu-ray; the repo was `bluray-web` before 2026-10-27) is a client-side Blu-ray (BDMV), DVD-Video and HD DVD player for desktop and mobile browsers (Safari, Chrome, Firefox; touch, installable, offline): a TypeScript port of libbluray (not WASM), its own M2TS demuxer, and WebCodecs decoding. Nothing is uploaded. Beside the player live a NAS disc server (`server/`), a rendezvous Worker (`rendezvous/`) and an AV1 encoder app (`encoder/`).
 
 Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `encoder/docs/superpowers/specs/`); this file says where things are, the spec says how they work and why. Read the spec, and `docs/known-issues.md` (decisions left open on purpose, resolved items), before changing a feature. `docs/roadmap.md` is what comes next. All of these are built:
 
@@ -42,6 +42,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
 | Night mode | `2026-12-03-night-mode-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
+| HD DVD, first stage (the titles play; no HDi menus) | `2026-12-03-hd-dvd-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 
@@ -66,7 +67,7 @@ Documentation: `docs/integrating.md` is for people embedding the packages (not a
 - Optional suites: `npx playwright test shaders.spec` (`SHADERS_GPU=1` adds Anime4K and sync); `LOCAL_DISCS=1 npx playwright test local-discs` and `local-bdj-menus` (the developer's discs in `fixtures/local/`); nightly drift: `npx tsx scripts/make-fixture-disc.ts fixtures/local/long-disc --seconds-per-clip 300`, then `NIGHTLY=1 npx playwright test -g "ten minutes"`.
 - NAS E2E (`tests/e2e/nas.spec.ts`): `tests/e2e/nas-server.ts` starts the Worker stand-in (4191, with `signalling-standin.ts`), the NAS server (4192) over a temp copy of `fixtures/synthetic`, and the WebRTC route (UDP 47990), with made-up AniList/TMDB answers in `tests/e2e/fixtures/nas-metadata.json` and music in `nas-music.json`. The stand-in runs `LEVELS_BACKEND=x264` and `LEVELS_GPU_SCALE=8`; desktop projects set a 1920×1080 `screen` because the auto level rule treats a screen under 600 px on its short side as a phone. A test that needs Original picks it in the level list.
 - Encodes E2E (`tests/e2e/encodes.spec.ts`) uses the same stand-in over `fixtures/encodes`; the upload tests (Chrome only) hold the `encodes-library` lock and write only under `test-results/`. Playing tests skip without WebCodecs AV1.
-- DVD E2E: `tests/e2e/dvd.spec.ts` on `fixtures/synthetic/disc-dvd`. Developer site: `tests/e2e/developers.spec.ts` (every project) and `examples.spec.ts` (Chromium, runs every `*.browser.ts` example).
+- DVD E2E: `tests/e2e/dvd.spec.ts` on `fixtures/synthetic/disc-dvd`. HD DVD E2E: `tests/e2e/hddvd.spec.ts` on `fixtures/synthetic/disc-hddvd` (`scripts/make-hddvd-disc.ts`, muxed by `tests/helpers/ps-muxer.ts`; needs only ffmpeg). Developer site: `tests/e2e/developers.spec.ts` (every project) and `examples.spec.ts` (Chromium, runs every `*.browser.ts` example).
 
 ### Fixtures
 
@@ -116,10 +117,11 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 
 ### Packages and public API
 
-Everything not specific to the app is in eleven npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
+Everything not specific to the app is in twelve npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
 
 - `bdmv`: disc format parsers (index, MPLS, CLPI, movie object, BDJO, sound, id), the UDF reader (from libudfread), the M2TS demuxer (`demux/`), H.264/HEVC parameter sets and HDR SEI (`codecs/`).
 - `dvd`: IFO parsers, synthetic playlists (`dvdPlaylists`), the MPEG-PS reader with NAV packs, the DVD VM (`vm/`), the subpicture decoder (from FFmpeg). Original code otherwise, never libdvdread/libdvdnav (GPL).
+- `hddvd`: the HD DVD format, written from measurements of discs (`packages/hddvd/FORMAT.md` records each structure and how it is known; `scripts/hddvd-probe.ts` measures a disc): the XML playlist, the time map, the EVO pack reader, the `8bitRLC` subtitle decoder (from FFmpeg), titles as synthetic playlists (`hddvdPlaylists`). It never runs a disc's applications.
 - `pg`: PG and TextST decoders and renderers, `OverlayPlane` (from libbluray).
 - `ass`: the ASS renderer (from libass 0.17.5) with the DejaVu fallback font.
 - `engine`: worker, `Player`, navigation, HDMV VM, IG, decode, render, shaders, SRT, element path, deinterlacing, DVD navigation, and the page-side `PlayerController`. Entry points: `openDisc`, `createController({ worker, profile, exposeTelemetry? })`, `createEngineWorker(name)`.
@@ -148,19 +150,19 @@ Testability: `Player` takes side effects through `PlayerDeps` (`emit`, `videoCod
 
 ### Engine data flow (paths under `packages/engine/src/`)
 
-- `disc/`: `ByteSource` (`FileSource` is a `path → Blob` map; `RemoteSource` reads NAS ranges with read-ahead, `peek` reads with none). `open-disc.ts` loads the disc and maps failures to `DiscError` codes; a `VIDEO_TS` with no `BDMV` opens as `format: 'dvd'`.
+- `disc/`: `ByteSource` (`FileSource` is a `path → Blob` map; `RemoteSource` reads NAS ranges with read-ahead, `peek` reads with none). `open-disc.ts` loads the disc and maps failures to `DiscError` codes; a `VIDEO_TS` with no `BDMV` opens as `format: 'dvd'`, an `HVDVD_TS` with neither as `format: 'hddvd'` (its titles listed with the `hddvd-menu` notice; a standard content disc is refused with `hddvd-standard`).
 - `nav/timeline.ts`: play items onto one playlist time (33-bit PTS wrap, discontinuities); seeks go EP map → SPN → aligned byte offset.
 - Picture-in-picture (`pip/`): the playlist's windows (`pipWindows`, from the type 7 sub-path and `Mpls.pipMetadata`), `SecondaryVideo` (a second decoder that keeps the stream's units and decodes only while the window is on), the luma key; PSR14 switches it and `Compositor.drawSecondaryVideo` draws it. Secondary audio (DTS Express, Dolby Digital Plus) is decoded beside the primary and added to it in `AudioWriter` before the ring, also under PSR14; a change re-reads at the current time.
 - Capabilities: `disc/capabilities.ts` sets the registers a disc reads the player's abilities from (PSR15, PSR25 to PSR27, no 3D) to what the output, the display and the decoders really do, and again when they change; `disc/disc-profile.ts` keeps libbluray's answers for the comparisons.
 - Stream selection: `nav/stream-procedures.ts` sets PSR1 and PSR2 as a player does (playable, language, surround) at a playlist's start and each play item, through `StreamRules`; without rules (`PlayerDeps.navigation: 'libbluray'`, every libbluray comparison) the port's language match runs. The same switch turns off PSR8 following the picture (`NavigatorDeps.liveTime`).
 - Angles: a multi-angle play item is read from the selected angle's clip (`angleClip`); PSR3 selects, and `PlaybackPipeline.setAngle` changes seamlessly at an angle change point or asks the player for a re-read.
-- `playback/pipeline.ts`: read-ahead, backpressure, cancelling abandoned reads on seek. `dvd-pipeline.ts` and the encode pipeline (`encode/`) implement the same `SessionPipeline`.
+- `playback/pipeline.ts`: read-ahead, backpressure, cancelling abandoned reads on seek. `dvd-pipeline.ts`, `hddvd-pipeline.ts` (EVO packs through the time map; H.264 access units are timed by `H264Timer` in `@seikou/bdmv`, because an EVO stamps only one picture of each unit) and the encode pipeline (`encode/`) implement the same `SessionPipeline`.
 - `decode/`: `WebCodecsVideoDecoder` (codec string from the SPS); audio goes PES → `AudioFramer` → `WasmFrameDecoder` (FFmpeg in `audio.wasm`, or LPCM) → `PcmChunk` → `AudioWriter`, which mixes to the ring's channels (`audio/channel-map.ts`). Lossless decoding falls back to the core on trouble (`LosslessDecoder`); the constrained profile decodes cores only. MPEG-1/2 and VC-1 go through `WasmVideoDecoder`; a playlist the player can't decode plays without a picture, with the `no-picture` notice.
 - `render/`: `VideoPresenter` picks frames against the clock; `Compositor` draws video, PG, text, then IG or the BD-J plane.
 - `deinterlace/`: cadence detection, WebGL2 field matching and bwdif-style interpolation, step-downs under load, a CPU bob where WebGL is software; `Telemetry.deinterlace`.
 - `element/` and `controller/element-*.ts`: the element path. H.264/HEVC remuxed to fMP4 and played in the page's `<video>` through MSE, kept on the engine clock by `ElementSync`. Taken for HDR streams and for SDR streams WebCodecs can't configure (`choosePath` in `player.ts`); a failure falls back to the canvas with the `element-failed` notice. HDR overlays draw subtitles and menus at HDR white through WebGPU (`render/hdr-presenter.ts`, `hdr-overlay.ts`). PQ video that stays on the canvas is converted to SDR by a WebGL2 pass before shaders (`render/tone-map.ts`, `tone-mapper.ts`). Picture in Picture and video fullscreen present this element (`src/ui/video-presentation.ts`, `preferElement`).
 - `nav/navigator.ts`: owns the HDMV VM (`hdmv/`), the registers and the graphics controller (`graphics/`), ported function by function from libbluray at commit `448f896` (`scripts/fetch-libbluray.sh`). `nav/dvd-navigator.ts` implements the same `DiscNavigator` for DVDs, falling back to the title picker with the `dvd-menu` notice when the menus can't run.
-- Subtitles: `nav/subtitles.ts` (`PgStreamControl`, follows PSR2), `nav/textst-control.ts`, `nav/subpath-pg.ts`, `nav/dvd-spu-control.ts`, `subs/` (SRT), `subs/text-set.ts` (episode subtitle sets). Seikou's TextST behaviour beyond libbluray is behind `additions` (on in the player, off in every libbluray comparison, so the port stays pixel-exact).
+- Subtitles: `nav/subtitles.ts` (`PgStreamControl`, follows PSR2), `nav/textst-control.ts`, `nav/subpath-pg.ts`, `nav/dvd-spu-control.ts`, `nav/hddvd-spu-control.ts`, `subs/` (SRT), `subs/text-set.ts` (episode subtitle sets). Seikou's TextST behaviour beyond libbluray is behind `additions` (on in the player, off in every libbluray comparison, so the port stays pixel-exact).
 - `shaders/`: mpv user shader parser, planner and WebGL2 backend (`ShaderStage`). UI side in `src/ui/shader-*.ts`; Anime4K ships in `src/ui/anime4k/shaders/`, fetched on first use and cached at runtime by `src/sw.ts`.
 - `memory-profile.ts`: desktop or constrained (chosen in `src/ui/memory-profile.ts`), sets cache sizes, lossless audio, preload limits and BD-J limits.
 
@@ -189,7 +191,7 @@ Not saved, for the page's life: `?capabilities=all` (discs are told the player a
 
 A Node server with no native dependencies, bundled by `server/build.mjs`, run in Docker (`server/deploy/`). Settings come from the environment (`config.ts`, listed in `server/deploy/.env.example`); `PUBLIC_BASE` is required. Every route needs the device token except health and pairing.
 
-- `library.ts` scans the read-only roots (`LIBRARY_ROOTS`) slowly and nightly; ISOs through `iso.ts`. Evidence per disc (`titles/evidence.ts`), matching and the catalogue in `@seikou/titles`, cached in `metadata.json` so a restart serves the last catalogue offline. Owner choices in `owner.json` (`packages/titles/src/owner-store.ts`).
+- `library.ts` scans the read-only roots (`LIBRARY_ROOTS`) slowly and nightly; ISOs through `iso.ts`. An HD DVD is listed, and named in any answer, only to a client that says it opens them (`formats=hddvd` on its reads, `packages/nas/src/disc-formats.ts`; `server/src/hidden-formats.ts` filters every other answer), so a site on an older build is never handed one; it is served at Original only. Evidence per disc (`titles/evidence.ts`), matching and the catalogue in `@seikou/titles`, cached in `metadata.json` so a restart serves the last catalogue offline. Owner choices in `owner.json` (`packages/titles/src/owner-store.ts`).
 - `routes/`: pairing, discs (manifests, range reads, levels), library, titles, admin (owner screens), BD-J store, playback (places), subtitles, fansubs, encodes. `TITLE_LIBRARY` gates title routes for guests.
 - People (`auth.json`): every device and pairing code belongs to a person; an action that would leave no owner device answers 409 `last-owner`.
 - WebRTC route: `server/src/rtc/` (werift 0.25.1 pinned, every peer on one UDP port), wire in `packages/nas/src/rtc-wire.ts`, signalling through the Worker (`rendezvous/src/signalling.ts`). The Worker only lets a NAS on its `NAS_IDS` allowlist register when that is set, and mints TURN credentials only for `TURN_NAS_IDS`; secrets go in through `wrangler secret put`, never the repo.

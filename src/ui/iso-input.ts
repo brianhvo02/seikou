@@ -16,19 +16,22 @@ export function isIsoFile(file: { readonly name: string }): boolean {
 
 /**
  * Which disc an image holds, by the file that marks its root: `bdmv` for `BDMV/INDEX.BDMV`, else `dvd` for
- * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`), else null. `find` looks a path up in the image.
+ * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`), else `hddvd` for any file under `HVDVD_TS` (an HD DVD has none of a fixed
+ * name), else null. `find` looks a path up in the image; `paths` lists every file's path, and without it no HD DVD is
+ * recognised.
  */
-export async function isoDiscKind(find: (path: string) => Promise<unknown>): Promise<'bdmv' | 'dvd' | null> {
+export async function isoDiscKind(find: (path: string) => Promise<unknown>, paths?: () => Promise<readonly string[]>): Promise<'bdmv' | 'dvd' | 'hddvd' | null> {
   if (await find('BDMV/INDEX.BDMV')) return 'bdmv';
   if ((await find('VIDEO_TS/VIDEO_TS.IFO')) || (await find('VIDEO_TS/VIDEO_TS.BUP'))) return 'dvd';
+  if (paths && (await paths()).some((path) => /^HVDVD_TS\//i.test(path))) return 'hddvd';
   return null;
 }
 
 /**
- * The files of a Blu-ray or DVD image as `[path, file]` pairs, the paths under a folder named after the image
- * (`Name/BDMV/…` or `Name/VIDEO_TS/…`), so they open as a picked folder does. Each file is a Blob made of slices of the
+ * The files of a Blu-ray, DVD or HD DVD image as `[path, file]` pairs, the paths under a folder named after the image
+ * (`Name/BDMV/…`, `Name/VIDEO_TS/…` or `Name/HVDVD_TS/…`), so they open as a picked folder does. Each file is a Blob made of slices of the
  * image, so nothing is copied or read beyond the UDF descriptors and directories. Throws IsoError when the image isn't
- * UDF, has neither `BDMV/INDEX.BDMV` nor `VIDEO_TS/VIDEO_TS.IFO`, or has a file that runs past its end; a read error of
+ * UDF, has none of `BDMV/INDEX.BDMV`, `VIDEO_TS/VIDEO_TS.IFO` and `HVDVD_TS`, or has a file that runs past its end; a read error of
  * the image propagates as it is.
  */
 export async function entriesFromIso(image: Blob & { readonly name: string }): Promise<DiscEntries> {
@@ -37,10 +40,13 @@ export async function entriesFromIso(image: Blob & { readonly name: string }): P
   let files: UdfFile[];
   try {
     const udf = await UdfImage.open(read);
-    if (!(await isoDiscKind((path) => udf.find(path)))) throw new IsoError(`"${image.name}" is not a Blu-ray or DVD image: it has no BDMV or VIDEO_TS folder.`);
     files = await udf.files();
+    const listed = files;
+    if (!(await isoDiscKind((path) => udf.find(path), async () => listed.map((f) => f.path)))) {
+      throw new IsoError(`"${image.name}" is not a Blu-ray, DVD or HD DVD image: it has no BDMV, VIDEO_TS or HVDVD_TS folder.`);
+    }
   } catch (err) {
-    if (err instanceof UdfError) throw new IsoError(`"${image.name}" can't be read as a Blu-ray image or a DVD image (${err.message}).`);
+    if (err instanceof UdfError) throw new IsoError(`"${image.name}" can't be read as a Blu-ray, DVD or HD DVD image (${err.message}).`);
     throw err;
   }
   const folder = image.name.replace(/\.iso$/i, '') || 'Disc';

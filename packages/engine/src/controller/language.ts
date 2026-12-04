@@ -1,4 +1,4 @@
-import type { AudioTrack } from '../protocol';
+import type { AudioTrack, PgTrack } from '../protocol';
 
 /** ISO 639-2 codes (B and T forms) that differ from the two-letter tags Intl expects. */
 const TWO_LETTER: Readonly<Record<string, string>> = {
@@ -25,8 +25,19 @@ export function languageName(code: string): string {
   }
 }
 
-/** "2. Japanese · AC-3 (5.1)": the audio track's index, language name, codec and, when known, channel layout. */
+/**
+ * "2. Japanese · AC-3 (5.1)": the audio track's index, language name, codec and, when known, channel layout. A track
+ * the disc or the encode names reads "2. Surround · Japanese · AC-3", its language left out when unknown.
+ */
 export function trackLabel(track: AudioTrack): string {
-  const language = languageName(track.language) || 'Unknown language';
-  return `${track.index}. ${language} · ${track.codec}${track.channels ? ` (${track.channels})` : ''}`;
+  const language = languageName(track.language);
+  const who = track.name ? `${track.name}${language ? ` · ${language}` : ''}` : language || 'Unknown language';
+  return `${track.index}. ${who} · ${track.codec}${track.channels ? ` (${track.channels})` : ''}`;
+}
+
+/** A subtitle track's menu label: its name and language ("Captions · English"), else its language, else "Subtitles 3"; one the player cannot show ends with its codec. */
+export function subtitleLabel(track: PgTrack): string {
+  const language = languageName(track.language);
+  const label = track.name ? (language ? `${track.name} · ${language}` : track.name) : language || `Subtitles ${track.index}`;
+  return track.playable === false && track.codec ? `${label} · ${track.codec}` : label;
 }

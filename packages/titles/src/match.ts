@@ -477,7 +477,8 @@ async function matchGroup(group: string, discs: readonly DiscEvidence[], ctx: Ma
     own.push({ kind: 'folder', own: true, far: false, label: DISC_LABEL.test(segment), parse: segParse, found: await lookUp(segParse) });
     const named = [...own, ...ancestors];
 
-    const hit = e.fingerprint ? ctx.discdb.lookup(e.fingerprint) : null;
+    // the index is of Blu-ray content hashes: an HD DVD's fingerprint is never one
+    const hit = e.fingerprint && e.format !== 'hddvd' ? ctx.discdb.lookup(e.fingerprint) : null;
     const pieces = [...named];
     if (hit) {
       // TheDiscDB's title is looked up only when nothing else names an entry: it confirms, or stands unopposed
