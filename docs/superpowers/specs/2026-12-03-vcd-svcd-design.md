@@ -9,8 +9,8 @@ second stage with its own design.
 
 The owner has a Video CD and wants both formats in the same player and library as Blu-rays, DVDs and HD DVDs. A
 film on these discs plays straight through, so it is worth playing before the menus exist, as an HD DVD is. Most of
-what is needed is already here: MPEG-1 and MPEG-2 video decode through the WASM decoder, and the program stream
-reader is shared with DVD. What is missing is the sound (MPEG Layer II, which no Seikou decoder plays yet: the same
+what is needed is already here: MPEG-1 and MPEG-2 video decode through the WASM decoder (MPEG-1 is wired but has no test stream yet: this
+work adds one), and MPEG-2 pack parsing can be shared with DVD (the MPEG-1 system stream needs its own parser). What is missing is the sound (MPEG Layer II, which no Seikou decoder plays yet: the same
 gap as the DVD "MP2 tracks don't play" known issue), a reader for CD images, and the two formats' small tables.
 
 ## What one real disc showed (2026-12-03)
@@ -41,8 +41,9 @@ has to be checked against a real disc before the SVCD half is called done (see "
 
 - A cue sheet with its `.bin` files, or a folder with `MPEGAV` (VCD) or `MPEG2` (SVCD) copied from a mounted disc,
   opens as a disc of format `vcd` or `svcd`.
-- Its MPEG tracks are listed as titles ("Track 2", …; these discs carry no names), the longest first, each with its
-  length; the chapters are the disc's entry points.
+- Its MPEG tracks are listed as titles ("Track 2", …; these discs carry no names) in the disc's order, each with
+  its length; the chapters are the disc's entry points. When a track ends the next one plays, as on a player,
+  so a film or a music disc split over tracks runs through.
 - A title plays with picture and sound in sync, seeks, pauses, resumes at a saved place, and switches between its
   audio streams (a VCD 2.0 or SVCD may carry two).
 - A Super Video CD's interlaced video is deinterlaced, and its subtitles (up to four bitmap streams) can be shown.
@@ -143,7 +144,7 @@ Durations and seeking:
 ### The engine
 
 - `disc/open-disc.ts`: a source with a `.cue`, or with `MPEGAV`/`MPEG2` and neither `BDMV`, `VIDEO_TS` nor
-  `HVDVD_TS`, opens as `format: 'vcd'` or `'svcd'`; the titles are listed (longest first) with the notice
+  `HVDVD_TS`, opens as `format: 'vcd'` or `'svcd'`; the titles are listed (in track order) with the notice
   `vcd-menu` only when the disc has playback control. The engine imports `@seikou/vcd` by module path.
 - `playback/vcd-pipeline.ts` implements `SessionPipeline` over the stream reader, as `hddvd-pipeline.ts` does:
   video goes to the WASM decoder in the chunks the disc stamps, audio to the framer, subtitles to their control.
@@ -189,6 +190,44 @@ Durations and seeking:
   printing only numbers.
 - `packages/vcd/FORMAT.md` records each structure, how it is known (measured on which disc, or from which public
   description), and what is unproven.
+
+## Decisions after the design check
+
+These are this design's calls (the owner left the how to it), made after a fresh reader checked the draft against
+the code.
+
+- **A disc is one cue sheet.** Locally and on the NAS, each `.cue` that proves to be a Video CD is one disc; its id
+  file is the cue. It is named after its folder, or after the cue when the folder holds more than one. A local pick
+  holding two cue sheets answers `multiple-discs`, as two disc folders do. The info table's volume number is not
+  used for numbering: the library's folder names do that, as for other discs.
+- **A cue's `FILE` names are untrusted.** Only the base name is used, looked up in the cue's own folder without
+  regard to case; a name that isn't there falls back to the folder's only `.bin` when there is exactly one, and
+  otherwise the disc is refused with a message naming the missing file. A `.bin` or `.img` with no cue sheet is
+  refused with a message saying a cue is needed (rebuilding one from a bare image is left for later).
+- **On the NAS the server opens the image, the client doesn't re-read it.** The server needs the cue parser, the
+  sector reader and the file system reader anyway to tell a Video CD from a game or CD-i image whose cue looks the
+  same, so `@seikou/vcd` runs there (as `@seikou/hddvd` does for evidence). The manifest inlines the cue sheet and,
+  under made-up paths (`VCD/INFO.VCD` and the like), the small tables the server read from the image, plus each
+  track's sector span; the `.bin` files are listed for range reads. The app's NAS title list is built from those
+  inline bytes alone. The files route serves exactly the files the cue names, in the cue's folder, nothing else.
+- **The nightly scan reads each cue sheet once.** A cue is decoded by its byte order mark (music cue sheets are
+  often UTF-16 or Shift-JIS; only the ASCII keywords matter) and looked into only when its first track is `MODE2`;
+  one that turns out not to be a Video CD is remembered by path, size and time so it is not opened again. The
+  walk does not go on into a cue disc's folder, and the `.bin` files must be settled as other discs' files must.
+- **Buffer-first is off for these discs**, as quality levels are: a title is a byte range of a shared file, which
+  the buffer's file model has no place for. A disc is 700 MB at most and plays at 1.4 Mbit/s.
+- **Recent discs remembers a folder pick**, as today; a cue picked together with its `.bin` files plays and is not
+  remembered (the list holds one handle per disc). The file picker takes several files; a lone `.cue` or a lone
+  `.bin` gets a message saying what else to pick. Local picks on iOS are tried on a device and, if its picker won't
+  give the files, recorded in known issues: the NAS route is the phone's way in.
+- **Announcing formats becomes a list.** `disc-formats.ts`, the server's filter and the disc routes name `hddvd`
+  alone today; they are changed to take any announced format, with `vcd` and `svcd` added.
+- **`ByteSource` gains a way to list a disc's root files**, which finding a `.cue` needs; `FileSource` and
+  `RemoteSource` answer nothing for the root today.
+- **MPEG audio on DVD is tested on a synthetic disc**: the DVD fixture gains an MP2 track, and a track coded as
+  MPEG-2 audio with an extension plays its stereo base.
+- **Wording:** the landing text, the picker's messages, the "not a disc" errors and the help pages name these
+  formats where they name the others.
 
 ## What is not proven
 
