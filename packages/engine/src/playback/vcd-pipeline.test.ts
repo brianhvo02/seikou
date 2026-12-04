@@ -5,7 +5,8 @@ import { vcdPlaylists } from '@seikou/vcd/model';
 import { openVcd, type VcdDisc } from '@seikou/vcd/open-vcd';
 import { VcdStreamReader } from '@seikou/vcd/stream';
 import { fixtureDiscFiles } from '../../../../tests/helpers/fixture-disc';
-import { memorySource } from '../../../../tests/helpers/vcd-builders';
+import { mpeg1Pack, sequenceHeader } from '../../../../tests/helpers/mpeg1-muxer';
+import { buildVcd, memorySource } from '../../../../tests/helpers/vcd-builders';
 import { Timeline } from '../nav/timeline';
 import type { PipelineAudioUnit, PipelineSinks, PipelineUnit } from './pipeline';
 import { VcdPipeline } from './vcd-pipeline';
@@ -170,4 +171,32 @@ describe('VcdPipeline on the synthetic Super Video CD', () => {
     const firstStream = reads.findIndex(([, sector], i) => reads.slice(i + 1).every(([, later]) => later > sector) && i > 0);
     expect(firstStream).toBeLessThanOrEqual(7);
   });
+
+  it('starts at a sequence header that lies inside a packet, as the measured discs have them, and never at one a picture starts before', async () => {
+    // a picture group every 30 packs whose sequence header follows 700 bytes of the picture before, in a stamped
+    // packet; between them a stamped packet in which a picture starts ahead of a sequence header (its stamp is that
+    // picture's, which can't be decoded alone)
+    const header = [...sequenceHeader(352, 240, 4), 0, 0, 1, 0xb8, 0, 0, 0, 0, 0, 0, 1, 0x00, 0, 0x08, 0, 0];
+    const fill = (n: number): number[] => new Array<number>(n).fill(0x10);
+    const packs: Uint8Array[] = [];
+    for (let i = 0; i < 300; i++) {
+      const scr = 36_000 + i * 1200;
+      const stamped = { id: 0xe0, pts: scr + 27_000, dts: scr + 24_000 };
+      if (i === 0) packs.push(mpeg1Pack(scr, [{ id: 0xbb, data: new Uint8Array(12).fill(0x80) }, { ...stamped, data: new Uint8Array([...header, ...fill(2000)]) }]));
+      else if (i % 30 === 5) packs.push(mpeg1Pack(scr, [{ ...stamped, data: new Uint8Array([...fill(700), ...header, ...fill(2200 - 700 - header.length)]) }]));
+      else if (i % 30 === 20) packs.push(mpeg1Pack(scr, [{ ...stamped, data: new Uint8Array([0, 0, 1, 0x00, 0, 0x10, 0, 0, ...fill(400), ...header, ...fill(2200 - 408 - header.length)]) }]));
+      else packs.push(mpeg1Pack(scr, [{ id: 0xe0, data: new Uint8Array(fill(2200)) }]));
+    }
+    const disc = await openVcd(memorySource(buildVcd({ tracks: [{ packs }] }).files));
+    expect(disc.tracks[0]).toMatchObject({ playable: true, sectors: 300, constantRate: true });
+    // 2.5 s is pack 187: the group before it starts in pack 185, the packet of pack 200 is no start
+    for (const [fromUs, pack] of [[2_500_000, 185], [2_700_000, 185], [2_900_000, 215]] as const) {
+      const rec = await run(disc, 'T02', fromUs, null);
+      const first = rec.video[0]!;
+      expect(startsWithSequence(first), `from ${fromUs}`).toBe(true);
+      expect(first.ptsUs, `from ${fromUs}`).toBe(Math.round((pack * 1200 * 1e6) / 90_000));
+      expect(rising(rec.video)).toBe(true);
+    }
+  });
 });
+

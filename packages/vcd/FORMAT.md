@@ -116,6 +116,15 @@ picture (352 / (288 × 0.9157) = 1.33); A's would make 1.22, which no television
 picture whatever the code says, and is shown so. Audio (standard: ISO/IEC 11172-3 frame header, `FF FD B0` then the mode): Layer II,
 44.1 kHz, 224 kbit/s; stereo on A, joint stereo on B. A1's first short track has no audio stream.
 
+Where pictures and sound sit in the packets (measured, A1 and A2 read whole through the player's pipeline):
+
+- A group of pictures' sequence header is not at the start of a packet: it lies somewhere inside a stamped video
+  packet's data, so a reader that wants one looks through each packet, not only at its first bytes.
+- Every entry of the entry table has a sequence header close after it: for all 19 entries of A1 and A2 one is found
+  within three sectors of the entry's address. A seek to an entry therefore starts on a picture that decodes alone.
+- A video packet's stamp is its first picture's; successive stamps are at most 42 ms apart (one picture at 23.976).
+- An audio packet holds up to four frames and carries one stamp: successive stamps are up to 104.5 ms apart.
+
 A sync word alone does not find an audio frame: `FF Fx` turns up inside audio data on every disc measured, so a
 frame counts only when the next frame's header follows it.
 

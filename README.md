@@ -32,7 +32,7 @@ Supported browsers: Safari 26 (macOS, iOS, iPadOS), Chrome and Firefox on deskto
 | [`@seikou/engine`](packages/engine) | The player engine: navigation, HDMV menus, decoding with WebCodecs and, for MPEG-2 and VC-1, FFmpeg in WASM, deinterlacing, HDR through the page's video element, audio, subtitles and shaders, in a worker. | [README](packages/engine/README.md) |
 | [`@seikou/dvd`](packages/dvd) | Reads the DVD-Video format: the IFO files' titles, chapters, program chains, menus and stream attributes, the VOB files' program streams, the DVD virtual machine and subpictures. | [README](packages/dvd/README.md) |
 | [`@seikou/hddvd`](packages/hddvd) | Reads the HD DVD format (advanced content): the XML playlist's titles, clips, streams, chapters and tracks, the time maps, the EVO program stream and the subtitle pictures. Written from measurements of discs; the subtitle decoder derives from FFmpeg. |
-| [`@seikou/vcd`](packages/vcd) | Reads Video CD images: the cue sheet's tracks and the raw sectors of its files. Original code, written from measurements of discs. |
+| [`@seikou/vcd`](packages/vcd) | Reads Video CD and Super Video CD images: the cue sheet, the raw sectors of its files, the file system and tables of the first track, and each track's MPEG stream. Original code, written from measurements of discs. | [README](packages/vcd/README.md) |
 | [`@seikou/pg`](packages/pg) | Blu-ray PG (bitmap) subtitles: decoding and drawing. | [README](packages/pg/README.md) |
 | [`@seikou/ass`](packages/ass) | An ASS/SSA subtitle renderer ported from libass. | [README](packages/ass/README.md) |
 | [`@seikou/matroska`](packages/matroska) | Writes and reads Matroska and WebM files. | [README](packages/matroska/README.md) |

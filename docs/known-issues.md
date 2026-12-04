@@ -1291,6 +1291,45 @@ Fill in from `probe.html` on each device.
 - **Two HD DVDs with the same stream files share a key.** The disc key is the names and sizes of `HVDVD_TS/*.EVO`
   and `*.MAP`; the playlist doesn't count.
 
+## Video CD and Super Video CD (first stage)
+
+- **The disc's menus are not run.** Playback control (`PSD.VCD`, on Video CD 2.0 and Super Video CD) is the disc's
+  own play lists and selection menus. The player lists the tracks instead, with the `vcd-menu` notice when the disc
+  has playback control, and plays one track into the next. No disc with playback control has been seen, so its
+  presence is told from the file being there. *Revisit with* the roadmap's stage two.
+- **A Super Video CD's chapters, search index and subtitles are not read**, and no Super Video CD has been measured:
+  what is read of one is what it shares with a Video CD (the image, the file system, MPEG-2 packs in `MPEG2`
+  tracks), and the test image is built on the assumption that its tracks are not constant rate, so a time is found
+  from the pack clocks. The page says what is missing when one opens. *Revisit when* the owner has one.
+- **Segment play items (still pictures and short clips in `SEGMENT`) and a CD-i disc's own program are not
+  played.** None of the measured discs has segments.
+- **A disc image needs its cue sheet.** A `.bin` alone is refused with a message saying so; the cue is what says
+  where each track lies. Images in other forms (`.img` with `.ccd`, `.nrg`, `.mdf`) are not read. *Revisit if*
+  someone has one.
+- **A copied disc folder (`MPEGAV/AVSEQnn.DAT`) is read from the public layout of its wrapper** and is untried on a
+  real copy.
+- **A Video CD is always shown 4:3.** One measured disc states a pixel shape that would make a 1.22:1 picture, which
+  no television showed; a Super Video CD is shown at the shape its MPEG-2 header states.
+- **A second soundtrack is picked per track.** The next track starts on its own first stream. No measured disc has
+  two.
+- **Sound at 44.1 kHz is resampled to the player's 48 kHz** by the engine's own resampler.
+- **On the NAS: Original only, no buffer-first, no fansubs, not in the encoder.** A Video CD is offered to a device
+  under the same rule as a DVD (it needs the MPEG decoder); the manifest doesn't count a track's bytes, so the
+  pre-flight never offers to buffer first. A cue sheet that is not a Video CD (an audio CD, a game) is read once
+  per server start and then left alone; an image with a file missing or still being copied is listed by a later
+  scan. A site older than the NAS is never listed one, as with HD DVD, and can show an empty title the same way.
+- **An image is listed as its folder when it is the folder's only image**, and by its cue file's name when the
+  folder holds several or the image lies in a library root.
+- **Two Video CDs whose track files have the same sizes share a key.**
+- **What was checked on a real disc** (`tests/local/vcd.test.ts`, 2026-12-03, read over the network): the two
+  images of one NTSC film (Video CD 1.1, 352×240 at 23.976) open with no warnings and every track's length by
+  sectors agrees with its pack clocks; the film tracks (56.1 and 56.9 minutes, 8 and 9 entries) read from their
+  start, middle and last minute with a decoded picture at least every 42 ms and sound stamps at most 105 ms apart
+  (a packet holds up to four frames), the WASM decoders failing no frame; every entry has a sequence header within
+  three sectors; twenty seeks on each start at most 0.95 s before the asked time. **Not checked:** a PAL disc end to
+  end (two were measured for the format notes, tables and the first sectors only, and are no longer on the server),
+  a Video CD 2.0, any Super Video CD, and none has been watched in a browser by the owner.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built
