@@ -4,7 +4,7 @@ import { endSegment, odsSegment, simpleMenuSegments } from '../../../../tests/he
 import { subtitleSegments } from '../../../../tests/helpers/pg-builders';
 import { buildClpi, buildIndex, buildMpls } from '../../../../tests/helpers/bdmv-builders';
 import { parseClpi } from '@seikou/bdmv/clpi-parser';
-import { parseMpls } from '@seikou/bdmv/mpls-parser';
+import { dependentClip as dependentClip3d, parseMpls } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError, readWhole } from '@seikou/bdmv/byte-source';
 import { loadClips } from '../disc/open-disc';
@@ -1068,5 +1068,102 @@ describe('PlaybackPipeline angles', () => {
     expect(await ask(await angleSetup({ seconds: 8 }), ITEM1_US + 4_000_000, 'late')).toBe('ok');
     // reading has not reached the item: it is read at the new angle when it comes
     expect(await ask(await angleSetup(), 0, '00001')).toBe('ok');
+  });
+});
+
+describe('PlaybackPipeline: a 3D playlist', () => {
+  const DEP_PID = 0x1012;
+  /** A dependent clip: one unit a picture, starting with the dependent view's delimiter (NAL type 24), then the picture's number. */
+  const dependentClip = (clipId: string, seconds: number) => ({
+    clipId,
+    videoAus: Array.from({ length: seconds * 24 }, (_, i) => new Uint8Array([0, 0, 0, 1, 0x18, i])),
+    keyIndices: Array.from({ length: seconds }, (_, i) => i * 24),
+    startPts: CLIP_START_PTS,
+    videoPid: DEP_PID,
+    videoCodingType: CodingType.MVC,
+  });
+  async function stereoSetup(opts: { dropDependent?: boolean; cutDependent?: boolean } = {}): Promise<PipelineConfig & { files: Map<string, Uint8Array> }> {
+    const files = buildSyntheticDisc({
+      clips: [syntheticClip('00001', 4, { audio: CodingType.LPCM }), dependentClip('00002', 4), syntheticClip('00003', 2, { audio: CodingType.LPCM }), dependentClip('00004', 2)],
+      playlists: [{ id: '00000', clipIds: ['00001', '00003'], dependentClipIds: ['00002', '00004'] }],
+    });
+    if (opts.cutDependent) {
+      const whole = files.get('BDMV/STREAM/00002.m2ts')!;
+      files.set('BDMV/STREAM/00002.m2ts', whole.slice(0, Math.floor(whole.length / 2 / 192) * 192));
+    }
+    const clips = await loadClips(syntheticSource(files), ['00001', '00002', '00003', '00004']);
+    if (opts.dropDependent) files.delete('BDMV/STREAM/00002.m2ts');
+    const source = syntheticSource(files);
+    const mpls = parseMpls(await readWhole(source, 'BDMV/PLAYLIST/00000.MPLS'));
+    const dependentClips = mpls.playItems.map((_, i) => dependentClip3d(mpls, i));
+    return { source, timeline: new Timeline(mpls.playItems), clips, videoPid: VIDEO_PID, playItems: mpls.playItems, audioStream: 1, dependentClips, files };
+  }
+  async function collect(config: PipelineConfig, fromUs = 0): Promise<{ video: PipelineUnit[]; failures: string[]; errors: unknown[] }> {
+    const video: PipelineUnit[] = [];
+    const failures: string[] = [];
+    const errors: unknown[] = [];
+    await new Promise<void>((resolve) => {
+      const pipeline = new PlaybackPipeline(config, {
+        video: (u) => video.push(u),
+        audio: () => undefined,
+        stereoFailed: (reason) => failures.push(reason),
+        isFull: () => false,
+        ended: resolve,
+        failed: (err) => {
+          errors.push(err);
+          resolve();
+        },
+      });
+      pipeline.start(fromUs);
+    });
+    return { video, failures, errors };
+  }
+
+  it("gives every video unit the dependent view's unit of the same picture, across play items", async () => {
+    const { video, failures, errors } = await collect(await stereoSetup());
+    expect(errors).toEqual([]);
+    expect(failures).toEqual([]);
+    expect(video).toHaveLength(6 * 24);
+    video.forEach((u, i) => {
+      const inItem = i < 96 ? i : i - 96;
+      expect(u.dependent, `unit ${i}`).toEqual(new Uint8Array([0, 0, 0, 1, 0x18, inItem]));
+    });
+    expect(video.map((u) => u.ptsUs)).toEqual([...video.map((u) => u.ptsUs)].sort((a, b) => a - b));
+  });
+
+  it('after a seek pairs each unit with the dependent unit of its own time', async () => {
+    const { video } = await collect(await stereoSetup(), 2_500_000);
+    // the read starts at the key picture at 2 s, picture 48 of the first clip
+    expect(video[0]!.dependent).toEqual(new Uint8Array([0, 0, 0, 1, 0x18, 48]));
+    expect(video.slice(0, 48).map((u) => u.dependent?.[5])).toEqual(Array.from({ length: 48 }, (_, i) => 48 + i));
+  });
+
+  it('reads nothing of the dependent clips when the playlist is played in 2D', async () => {
+    const config = await stereoSetup();
+    const read = new Set<string>();
+    const source = { ...config.source, exists: (p: string) => config.source.exists(p), size: (p: string) => config.source.size(p), list: (d: string) => config.source.list(d), read: (p: string, o: number, l: number, s?: AbortSignal) => (read.add(p.toUpperCase()), config.source.read(p, o, l, s)) };
+    const { video } = await collect({ ...config, source: source as PipelineConfig['source'], dependentClips: undefined });
+    expect(video).toHaveLength(6 * 24);
+    expect(video.every((u) => u.dependent === undefined)).toBe(true);
+    expect([...read].filter((p) => /0000[24]\.M2TS$/.test(p))).toEqual([]);
+  });
+
+  it('goes on with the base view alone, and says so once, when a dependent clip is missing', async () => {
+    const { video, failures, errors } = await collect(await stereoSetup({ dropDependent: true }));
+    expect(errors).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(video).toHaveLength(6 * 24);
+    expect(video.every((u) => u.dependent === null)).toBe(true);
+  });
+
+  it('goes on with the base view alone, and says so once, when the dependent clip ends before the base clip', async () => {
+    const { video, failures, errors } = await collect(await stereoSetup({ cutDependent: true }));
+    expect(errors).toEqual([]);
+    expect(failures).toHaveLength(1);
+    expect(video).toHaveLength(6 * 24);
+    expect(video[0]!.dependent).toEqual(new Uint8Array([0, 0, 0, 1, 0x18, 0]));
+    const firstAlone = video.findIndex((u) => u.dependent === null);
+    expect(firstAlone).toBeGreaterThan(20);
+    expect(video.slice(firstAlone).every((u) => u.dependent === null)).toBe(true);
   });
 });
