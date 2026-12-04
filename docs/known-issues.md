@@ -270,7 +270,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   2026-12-03, on stable and beta; hiding the canvas brought the picture back). `createWebGpuHdrPresenter` now clears
   a small canvas of the same configuration to transparent, draws it on a 2D canvas and reads a pixel: Safari 26.6
   gives alpha 255 and is refused ("the canvas is not transparent"), Chrome 158 and the Safari 27.2 engine give 0.
-  Refused, overlays stay on the visible canvas at SDR white. Not measured on an iPhone or iPad with Safari 26: if the
+  Refused, overlays stay on the visible canvas at SDR white. The refused canvas is still painted black by Safari
+  (the owner's Mac, 2026-12-03: presenter `unavailable`, picture and menus hidden), so the page hides the HDR canvas
+  element whenever the engine presents no overlay on it (`up` in `hdrOverlayPlace`). Not measured on an iPhone or iPad with Safari 26: if the
   check reads opaque there too the overlay is off there as well, whether or not the page showed it right. *Revisit
   if* overlays over HDR in Safari 26 matter enough to present the layer from the page's thread, where the same
   canvas with extended tone mapping looked transparent.

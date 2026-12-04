@@ -496,9 +496,10 @@ describe('Compositor HDR overlays', () => {
       dispose: () => presented.push(['dispose']),
     };
     const places: Array<{ x: number; y: number; width: number; height: number }> = [];
+    const ups: boolean[] = [];
     const pictures: unknown[] = [];
-    const opts = (gain = 2.03, maxPixels = Infinity) => ({ gain, maxPixels, place: (r: { x: number; y: number; width: number; height: number }, picture: unknown) => { places.push(r); pictures.push(picture); } });
-    return { calls, compositor, presenter, presented, made, places, pictures, opts };
+    const opts = (gain = 2.03, maxPixels = Infinity) => ({ gain, maxPixels, place: (r: { x: number; y: number; width: number; height: number }, picture: unknown, up: boolean) => { places.push(r); pictures.push(picture); ups.push(up); } });
+    return { calls, compositor, presenter, presented, made, places, pictures, ups, opts };
   }
   const size = { width: 1920, height: 1080, codedWidth: 1920, codedHeight: 1080 };
   const plane = () => {
@@ -580,12 +581,13 @@ describe('Compositor HDR overlays', () => {
 
   it('tells the page the picture\'s rectangle in whole canvas pixels with the layer\'s, and that there is none when the layer goes', () => {
     // 16:9 in 3456×978: the picture is 1738.67 wide from 858.67, which no screen pixel edge matches
-    const { compositor, presenter, places, pictures, opts } = fake(3456, 978);
+    const { compositor, presenter, places, pictures, ups, opts } = fake(3456, 978);
     compositor.setHdrPresenter(presenter, opts());
     compositor.startPlaylist(true, { element: { width: 3840, height: 2160, codedWidth: 3840, codedHeight: 2160 }, hdr: true });
     const rect = { x: 858 / 3456, y: 0, width: 1739 / 3456, height: 1 };
     expect(places.at(-1)).toEqual(rect);
     expect(pictures.at(-1)).toEqual(rect);
+    expect(ups.at(-1)).toBe(true);
     // a 4:3 picture: the layer still covers the menu rectangle, the picture its own
     compositor.setElementSize({ width: 1440, height: 1080, codedWidth: 1440, codedHeight: 1080 });
     expect(places.at(-1)).toEqual(rect);
@@ -595,6 +597,8 @@ describe('Compositor HDR overlays', () => {
     expect(pictures).toHaveLength(count);
     compositor.startPlaylist(true);
     expect(pictures.at(-1)).toBeNull();
+    // the page hides the HDR canvas with the layer gone
+    expect(ups.at(-1)).toBe(false);
   });
 
   it('clears the HDR canvas and draws on the visible one again when HDR ends or the presenter goes', () => {

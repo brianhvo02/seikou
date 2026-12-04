@@ -176,7 +176,9 @@ capabilities for the element path: an embedder gets the right behaviour from one
 
 Safari 26.6 on a Mac shows a worker's `rgba16float` canvas opaque, which hid the video. The presenter is refused
 there: `floatCanvasKeepsAlpha` clears a canvas of the same configuration to transparent, draws it on a 2D canvas and
-reads the alpha (255 in Safari 26.6; 0 in Chrome 158 and the Safari 27.2 engine). See `docs/known-issues.md`.
+reads the alpha (255 in Safari 26.6; 0 in Chrome 158 and the Safari 27.2 engine). See `docs/known-issues.md`. The page also
+hides the HDR canvas element while no overlay is presented on it (`hdrOverlayPlace.up`), because Safari goes on
+painting the refused canvas black.
 
 ### The video element's place (added 2026-12-03)
 

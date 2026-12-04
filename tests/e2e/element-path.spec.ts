@@ -257,6 +257,8 @@ test('subtitles over HDR video on an HDR display go through the HDR overlay canv
   const shown = (await telemetry(page))?.hdrOverlay;
   expect(shown).toMatchObject(expected);
   await expect(page.getByTestId('hdr-overlay-canvas')).toHaveCSS('pointer-events', 'none');
+  // shown only while an overlay is presented on it: Safari 26 paints a refused HDR canvas black over the video
+  await expect(page.getByTestId('hdr-overlay-canvas')).toHaveCSS('visibility', gpu ? 'visible' : 'hidden');
   if (gpu) {
     // the layer covers the 16:9 overlay rectangle only, and the HDR canvas sits over it
     const box = await page.getByTestId('video-canvas').boundingBox();

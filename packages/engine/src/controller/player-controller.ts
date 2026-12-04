@@ -535,7 +535,7 @@ export class PlayerController {
       }
       if (e.type === 'soundEffects') audio.loadEffects(e.clips);
       if (e.type === 'hdrOverlayPlace') {
-        this.placeHdrCanvas(e.rect);
+        this.placeHdrCanvas(e.rect, e.up);
         this.hdrPicture = e.picture;
         this.placeVideo();
       }
@@ -652,6 +652,8 @@ export class PlayerController {
     this.transferredCanvases.add(canvas);
     const offscreen = canvas.transferControlToOffscreen();
     this.hdrCanvas = canvas;
+    // shown only while the engine presents an overlay on it (hdrOverlayPlace)
+    canvas.style.visibility = 'hidden';
     this.displayHdrOff?.();
     this.displayHdrOff = null;
     const match = this.options.matchMedia ?? (typeof matchMedia === 'function' ? (q: string) => matchMedia(q) : null);
@@ -665,10 +667,15 @@ export class PlayerController {
     }
   }
 
-  /** Puts the HDR overlay canvas over the overlay rectangle, given as fractions of the video canvas's box. */
-  private placeHdrCanvas(rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): void {
+  /**
+   * Puts the HDR overlay canvas over the overlay rectangle, given as fractions of the video canvas's box, and shows
+   * it only while the overlay is `up`: Safari 26 on a Mac paints the canvas black once it has had a WebGPU context,
+   * with nothing presented, which hid the video (seen 2026-12-03).
+   */
+  private placeHdrCanvas(rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }, up: boolean): void {
     const style = this.hdrCanvas?.style;
     if (!style) return;
+    style.visibility = up ? '' : 'hidden';
     const pct = (v: number): string => `${(v * 100).toFixed(4)}%`;
     style.left = pct(rect.x);
     style.top = pct(rect.y);
