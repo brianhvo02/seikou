@@ -205,6 +205,27 @@ async function scanTrack(read: Read, from: number, total: number): Promise<Scann
     }
     end = start;
   }
+  // No pack near the end (a copy that never finished leaves a long empty stretch): the packs end somewhere before
+  // it, and halving finds where, taking the track's packs to be in one run from its first.
+  if (lastSector === firstSector && total - firstSector > TAIL_SECTORS * TAIL_CHUNKS) {
+    const packIn = (sectors: readonly CdSector[]): number => {
+      for (let i = sectors.length - 1; i >= 0; i--) if (sectors[i]!.form === 2 && packClock(sectors[i]!.data) !== null) return i;
+      return -1;
+    };
+    let low = firstSector;
+    let high = total - TAIL_SECTORS * TAIL_CHUNKS;
+    while (high - low > CHUNK) {
+      const middle = low + Math.floor((high - low) / 2);
+      if (packIn(await read(middle, CHUNK)) >= 0) low = middle;
+      else high = middle;
+    }
+    const sectors = await read(low, 2 * CHUNK);
+    const found = packIn(sectors);
+    if (found >= 0) {
+      lastSector = low + found;
+      lastScr = packClock(sectors[found]!.data)!;
+    }
+  }
 
   const sectors = lastSector - firstSector + 1;
   const clockUs = (((lastScr - firstScr + WRAP) % WRAP) * 1e6) / TICKS;

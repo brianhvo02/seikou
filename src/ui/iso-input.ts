@@ -45,6 +45,9 @@ export async function entriesFromImageFiles(files: readonly File[]): Promise<Dis
     throw err;
   }
   const byName = new Map(files.map((f) => [f.name.toUpperCase(), f]));
+  // A cue sheet that names one file, picked with one .bin under another name: a renamed image, and that file is it.
+  const bins = files.filter((f) => /\.bin$/i.test(f.name));
+  if (names.length === 1 && !byName.has(names[0]!.toUpperCase()) && bins.length === 1) names = [bins[0]!.name];
   const missing = names.filter((name) => !byName.has(name.toUpperCase()));
   if (missing.length > 0) {
     throw new IsoError(`"${cue.name}" was picked without all of its track files. Pick it together with ${missing.map((name) => `"${name}"`).join(', ')}.`);

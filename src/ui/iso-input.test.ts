@@ -95,6 +95,14 @@ describe('entriesFromImageFiles', () => {
     await expect(entriesFromImageFiles(files.filter((f) => f.name.endsWith('.cue')))).rejects.toBeInstanceOf(IsoError);
   });
 
+  it('takes the one .bin picked for a cue sheet that names one file under another name (a renamed image)', async () => {
+    const cue = new File(['FILE "old name.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n  TRACK 02 MODE2/2352\n    INDEX 01 00:10:00\n'], 'Lantern Road.cue');
+    const entries = await entriesFromImageFiles([cue, new File(['x'], 'Lantern Road.bin')]);
+    expect(entries.map(([path]) => path).sort()).toEqual(['Lantern Road/Lantern Road.bin', 'Lantern Road/Lantern Road.cue']);
+    // two .bin files leave it unsaid which one is meant
+    await expect(entriesFromImageFiles([cue, new File(['x'], 'a.bin'), new File(['y'], 'b.bin')])).rejects.toThrow('Pick it together with "old name.bin".');
+  });
+
   it('asks for the cue sheet when only .bin files were picked', async () => {
     await expect(entriesFromImageFiles(vcdFiles().filter((f) => f.name.endsWith('.bin')))).rejects.toThrow('A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file.');
   });

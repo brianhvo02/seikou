@@ -97,20 +97,34 @@ describe('Video CDs in the library', () => {
     expect(lib.list('mediaA')!.discs.map((d) => [d.name, d.path]).sort()).toEqual([['Disc 1', 'mediaA/Disc 1'], ['Starfall Wanderer', 'mediaA/Starfall Wanderer.cue']]);
   });
 
-  it('leaves out an image still being copied (a track file changed lately, or not there yet), and lists it once it has settled', async () => {
+  it('leaves out an image still being copied (a track file changed lately, or its first track not there yet), and lists it once it has settled', async () => {
     const bin = join(tmp, 'root/films/Starfall Wanderer/Starfall Wanderer (Track 3).bin');
     const soon = new Date(Date.now() + SETTLE_MS);
     utimesSync(bin, soon, soon);
-    const kept = readFileSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 2).bin'));
-    rmSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 2).bin'));
+    const kept = readFileSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 1).bin'));
+    rmSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 1).bin'));
     const lib = await scanned();
     expect(all(lib).map((d) => d.name).sort()).toEqual(['Disc 1']);
     const old = new Date(Date.now() - 1000);
     utimesSync(bin, old, old);
-    writeFileSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 2).bin'), kept);
-    utimesSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 2).bin'), old, old);
+    writeFileSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 1).bin'), kept);
+    utimesSync(join(tmp, 'root/films/Lantern Road/Lantern Road (Track 1).bin'), old, old);
     await lib.scan();
     expect(all(lib).map((d) => d.name).sort()).toEqual(['Disc 1', 'Lantern Road', 'Starfall Wanderer']);
+  });
+
+  it('lists an image that lacks a later track\'s file once it has settled, and serves the files it has', async () => {
+    rmSync(join(tmp, 'root/films/Starfall Wanderer/Starfall Wanderer (Track 2).bin'));
+    const lib = await scanned();
+    const disc = named(lib, 'Starfall Wanderer');
+    expect(disc).toMatchObject({ kind: 'cue', format: 'vcd' });
+    expect(disc.sizeBytes).toBe(bins(VCD).filter((b) => !b.name.includes('Track 2')).reduce((sum, b) => sum + b.size, 0));
+  });
+
+  it('never lists an image whose first track\'s file is not there', async () => {
+    rmSync(join(tmp, 'root/films/Starfall Wanderer/Starfall Wanderer (Track 1).bin'));
+    const lib = await scanned();
+    expect(all(lib).map((d) => d.name).sort()).toEqual(['Disc 1', 'Lantern Road']);
   });
 
   it('reads the tracks and their lengths as the disc\'s evidence, with the image\'s fingerprint and its folder for a name', async () => {

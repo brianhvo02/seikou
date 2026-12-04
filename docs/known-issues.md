@@ -1316,8 +1316,9 @@ Fill in from `probe.html` on each device.
 - **On the NAS: Original only, no buffer-first, no fansubs, not in the encoder.** A Video CD is offered to a device
   under the same rule as a DVD (it needs the MPEG decoder); the manifest doesn't count a track's bytes, so the
   pre-flight never offers to buffer first. A cue sheet that is not a Video CD (an audio CD, a game) is read once
-  per server start and then left alone; an image with a file missing or still being copied is listed by a later
-  scan. A site older than the NAS is never listed one, as with HD DVD, and can show an empty title the same way.
+  per server start and then left alone; an image still being copied, or with its first track's file
+  missing, is left for a later scan; one that lacks a later track's file is listed, that track unplayable. Copied
+  `MPEGAV` or `MPEG2` folders are not listed by the NAS (they open from your own drive only). A site older than the NAS is never listed one, as with HD DVD, and can show an empty title the same way.
 - **An image is listed as its folder when it is the folder's only image**, and by its cue file's name when the
   folder holds several or the image lies in a library root.
 - **Two Video CDs whose track files have the same sizes share a key.**

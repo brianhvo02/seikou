@@ -31,7 +31,7 @@ export interface CueFolder {
   readonly bytes: Uint8Array;
   /** The files the cue sheet names and every `.bin` beside it, by upper-case name. */
   readonly files: ReadonlyMap<string, CueFile>;
-  /** A file the cue sheet names is not there (and no lone `.bin` stands in for it): the image is not whole yet. */
+  /** The first track's file is not there (and no lone `.bin` stands in for it): the image can't be opened yet. A later track's missing file leaves that track unplayable and the image listed. */
   readonly missing: boolean;
   /** The newest change among the cue sheet and those files, in ms. */
   readonly newestMs: number;
@@ -84,7 +84,7 @@ export async function readCueFolder(cueAbs: string, list: ListDir = listDir): Pr
     if (file) files.set(upper, file);
   }
   const lone = names.length === 1 && [...files.keys()].filter((n) => n.endsWith('.BIN')).length === 1;
-  const missing = !lone && names.some((n) => !files.has(n));
+  const missing = !lone && !files.has(names[0]!);
   const newestMs = Math.max(cue.mtimeMs, ...[...files.values()].map((f) => f.mtimeMs));
   return { cue, bytes, files, missing, newestMs };
 }

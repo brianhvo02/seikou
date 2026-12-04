@@ -84,6 +84,19 @@ describe('openVcd on an image', () => {
     expect(disc.tracks[1]!.entries.map((e) => e.sector)).toEqual([180]);
   });
 
+  it('keeps the length of the packs a track has when a long empty stretch follows them (a copy that never finished)', async () => {
+    const { files } = twoTracks();
+    const path = 'Disc (Track 3).bin';
+    // 400 packs are left of 1500, then 3200 zeroed sectors: more than the look back from the end covers
+    const kept = files.get(path)!.subarray(0, (150 + LEAD_SECTORS + 400) * 2352);
+    const padded = new Uint8Array(kept.length + 3200 * 2352);
+    padded.set(kept);
+    files.set(path, padded);
+    const disc = await openVcd(memorySource(files));
+    expect(disc.tracks[1]).toMatchObject({ playable: true, sectors: 400 });
+    expect(disc.tracks[1]!.durationUs).toBeCloseTo((400 / 75) * 1e6, -1);
+  });
+
   it('marks a track whose file is missing unplayable, with a warning naming the track, and plays the others', async () => {
     const { files } = twoTracks();
     files.delete('Disc (Track 2).bin');
