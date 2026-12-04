@@ -610,6 +610,42 @@ describe('Player', () => {
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
   }, 30_000);
 
+  it('lists an HD DVD stream of a coding it cannot play under the codec the playlist names, not to be picked, and plays on', async () => {
+    const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
+    const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });
+    const files = fixtureDiscFiles('disc-hddvd');
+    const path = [...files.keys()].find((p) => /VPLST000\.XPL$/i.test(p))!;
+    files.set(
+      path,
+      new TextEncoder().encode(
+        new TextDecoder()
+          .decode(files.get(path))
+        .replace('<AudioAttributeItem index="1" codec="DD+"/>', '<AudioAttributeItem index="1" codec="DD+"/><AudioAttributeItem index="2" codec="DTS-HD"/><SubpictureAttributeItem index="2" codec="Lumen"/>')
+        .replaceAll('<Audio track="2" streamNumber="2" mediaAttr="1" description="Surround"/>', '<Audio track="2" streamNumber="2" mediaAttr="2" description="Surround"/><Subtitle track="2" streamNumber="2" mediaAttr="2" description="Signs"/>'),
+      ),
+    );
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: 'T01' });
+    await untilPlaying(h);
+    await h.play(800);
+    const tracks = h.events.filter((e) => e.type === 'tracks').at(-1);
+    expect(tracks?.type === 'tracks' && tracks.audio.map((a) => [a.index, a.codec, a.playable, a.name])).toEqual([
+      [1, 'Dolby Digital Plus (E-AC-3)', true, 'Stereo'],
+      [2, 'DTS-HD', false, 'Surround'],
+    ]);
+    const subtitles = h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>;
+    expect(subtitles.pg).toEqual([
+      { index: 1, language: 'eng', name: 'Captions' },
+      { index: 2, language: '', name: 'Signs', playable: false, codec: 'Lumen' },
+    ]);
+    // picking the one it cannot show changes nothing
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    expect((h.events.filter((e) => e.type === 'subtitles').at(-1) as Extract<EngineEvent, { type: 'subtitles' }>).selected).not.toEqual({ pg: 2 });
+    await h.play(500);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    expect(h.audibleFrames.length).toBeGreaterThan(0);
+  }, 30_000);
+
   it("shows an HD DVD title's subtitles between their times when picked, under their name, and switches its audio", async () => {
     const realAudio = createAudioDecoderFactory(loadNodeAudioWasm);
     const h = await harness(undefined, { noOpen: true, createAudioDecoder: realAudio });

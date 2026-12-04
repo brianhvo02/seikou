@@ -1271,6 +1271,9 @@ Fill in from `probe.html` on each device.
   subtitle tracks all decode (two of B's tracks had none in the three minutes read); twenty seeks on each start at
   the unit holding the asked time, at most 0.54 s before it. Neither disc has been watched in a browser by the
   owner yet.
+- **A playlist whose time base is not `60fps` is refused** as damaged: the time map's units and the title tick were
+  measured on NTSC-rate discs only, so a 50 Hz disc's times would be guesses. A title with a time that can't be read
+  is left out (with a warning in the disc's `warnings`), the others play. *Revisit if* a 50 Hz disc turns up.
 - **Two HD DVDs with the same stream files share a key.** The disc key is the names and sizes of `HVDVD_TS/*.EVO`
   and `*.MAP`; the playlist doesn't count.
 

@@ -357,8 +357,12 @@ export interface PgTrack {
   readonly index: number;
   /** ISO 639-2 code from the STN (an encode's: the track's Language), or ''. */
   readonly language: string;
-  /** An encoded episode's track Name, when it has one; discs have none. */
+  /** An encoded episode's track Name, or the name an HD DVD's playlist gives the track; other discs have none. */
   readonly name?: string;
+  /** False for a track of a coding the player cannot show (an HD DVD's): listed, never picked. */
+  readonly playable?: false;
+  /** That coding as the disc names it, when it does. */
+  readonly codec?: string;
 }
 
 /** What the viewer picked: a subtitle track by its PgTrack index, the added text files, or no subtitles. */

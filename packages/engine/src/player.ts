@@ -92,7 +92,7 @@ import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
 import { DvdSpuControl } from './nav/dvd-spu-control';
 import { HdDvdSpuControl } from './nav/hddvd-spu-control';
 import { HdDvdPipeline } from './playback/hddvd-pipeline';
-import { hddvdNames } from '@seikou/hddvd/model';
+import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
@@ -3838,7 +3838,7 @@ export class Player {
       owner: caller,
       timeline,
       chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : chapters,
-      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn).map((t) => named(t, names?.audio[t.index - 1])),
+      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
       videoCodingType: choice.video.codingType,
       decoder,
       wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(choice.video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
@@ -4017,6 +4017,7 @@ export class Player {
       if (pg && !pg.select('off')) this.notice('uo-masked', UO_MASKED_MESSAGE);
       else this.textOn = true;
     } else if (choice.kind === 'pg') {
+      if (this.discPgTracks().find((t) => t.index === choice.stream)?.playable === false) return;
       if (pg?.select({ pg: choice.stream })) this.textOn = false;
       else if (pg?.tracks().some((t) => t.index === choice.stream)) this.notice('uo-masked', UO_MASKED_MESSAGE);
     } else if (!pg || pg.select('off')) {
@@ -4194,7 +4195,12 @@ export class Player {
     const tracks = this.pg?.tracks() ?? [];
     const disc = this.disc;
     const names = disc?.format === 'hddvd' && disc.hddvd && this.session ? hddvdNames(disc.hddvd, this.session.playlistId) : null;
-    return names ? tracks.map((t) => named(t, names.subtitles[t.index - 1])) : tracks;
+    if (!names) return tracks;
+    return tracks.map((t) => {
+      // a stream of a coding the player cannot show is listed, greyed out, under the codec the playlist names
+      const codec = names.subtitleCodecs[t.index - 1];
+      return named(codec === HDDVD_SUBPICTURE_CODEC ? t : { ...t, playable: false as const, ...(codec ? { codec } : {}) }, names.subtitles[t.index - 1]);
+    });
   }
 
   private emitSubtitles(): void {

@@ -82,7 +82,7 @@ export async function openHdDvd(source: ByteSource): Promise<HdDvd> {
     for (const clip of title.clips) maps.add(clip.map);
   }
   const clips = new Map<string, HdDvdClipInfo>();
-  const warnings: string[] = [];
+  const warnings: string[] = playlist.unreadTitles.map((number) => `Title ${number} of the playlist could not be read.`);
   const opened = await Promise.all(
     [...maps].sort().map(async (map): Promise<HdDvdClipInfo | string> => {
       const id = clipIdOf(map);
@@ -96,7 +96,8 @@ export async function openHdDvd(source: ByteSource): Promise<HdDvd> {
         throw error;
       }
       if (timeMap.units.length === 0) return `Clip ${id} was skipped: its time map is empty.`;
-      if (source.size(evo) !== timeMap.packs * EVO_PACK) return `Clip ${id} was skipped: its stream file is not the length its time map gives (an incomplete copy).`;
+      // a longer file is read only as far as the map goes
+      if (source.size(evo) < timeMap.packs * EVO_PACK) return `Clip ${id} was skipped: its stream file is shorter than its time map gives (an incomplete copy).`;
       const first = await (source.peek ?? source.read).call(source, evo, 0, EVO_PACK);
       const nav = new EvoReader().push(first, 0).find((packet) => packet.kind === 'nav');
       if (!nav || nav.kind !== 'nav') return `Clip ${id} was skipped: its stream file does not start with a navigation pack (damaged or encrypted).`;

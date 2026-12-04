@@ -190,6 +190,15 @@ describe('SubtitleMenu: text subtitles (TextST)', () => {
     expect(onSelect).toHaveBeenCalledWith({ kind: 'pg', stream: 4 });
   });
 
+  it('greys out a track the player cannot show, with its codec named', () => {
+    const { onSelect } = draw({ ...base, pg: [...base.pg, { index: 5, language: 'eng', name: 'Signs', playable: false, codec: 'Lumen' }] });
+    const row = screen.getByTestId('subtitle-pg-5') as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect(row.textContent).toBe('Signs · English · Lumen');
+    fireEvent.click(row);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('has no Text style group without style labels', () => {
     draw(base);
     expect(screen.queryByTestId('textst-style-group')).toBeNull();

@@ -155,6 +155,24 @@ describe('parsePlaylist', () => {
     ).toThrow(HdDvdParseError);
   });
 
+  it('leaves out a title it cannot read and keeps the others', () => {
+    const text = playlist().replace('titleDuration="00:00:30:00"', 'titleDuration="soon"');
+    const parsed = parsePlaylist(bytes(text));
+    expect(parsed.titles.map((t) => t.number)).toEqual([1]);
+    expect(parsed.unreadTitles).toEqual([2]);
+    expect(parsePlaylist(bytes(playlist())).unreadTitles).toEqual([]);
+  });
+
+  it('drops a chapter with no time, and gives no first-play title for one it cannot read', () => {
+    const text = playlist()
+      .replace('<Chapter titleTimeBegin="00:01:05:07"/>', '<Chapter displayName="Lost"/>')
+      .replace('<FirstPlayTitle titleDuration="00:00:10:00"', '<FirstPlayTitle');
+    const parsed = parsePlaylist(bytes(text));
+    expect(parsed.titles.map((t) => t.number)).toEqual([1, 2]);
+    expect(parsed.titles[0]!.chapters.map((c) => c.name)).toEqual(['The Harbour']);
+    expect(parsed.firstPlay).toBeNull();
+  });
+
   it('refuses a time base it has not been measured against', () => {
     expect(() => parsePlaylist(bytes(playlist().replace('timeBase="60fps"', 'timeBase="50fps"')))).toThrow(/time base/);
   });

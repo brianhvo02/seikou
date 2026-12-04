@@ -96,6 +96,24 @@ describe('openHdDvd', () => {
     expect(disc.warnings).toHaveLength(4);
   });
 
+  it('keeps a clip whose stream file is longer than its time map says: reads stop where the map does', async () => {
+    const files = baseFiles();
+    const evo = files['HVDVD_TS/FEATURE_1.EVO']!;
+    const longer = new Uint8Array(evo.length + 2048 * 3);
+    longer.set(evo);
+    files['HVDVD_TS/FEATURE_1.EVO'] = longer;
+    const disc = await openHdDvd(source(files));
+    expect(disc.clips.has('FEATURE_1')).toBe(true);
+    expect(disc.warnings).toEqual(['Clip MISSING is not on the disc.']);
+  });
+
+  it('says which titles of the playlist could not be read', async () => {
+    const files = baseFiles();
+    files['ADV_OBJ/VPLST000.XPL'] = new TextEncoder().encode(PLAYLIST.replace(/(<Title titleNumber="1" titleDuration=")[^"]*"/, '$1soon"'));
+    const disc = await openHdDvd(source(files));
+    expect(disc.warnings).toContain('Title 1 of the playlist could not be read.');
+  });
+
   it('leaves out a clip whose time map does not parse, with a warning, and passes on a failed read', async () => {
     const files = baseFiles();
     files['HVDVD_TS/LOGO.MAP'] = new Uint8Array(4096);
@@ -170,8 +188,10 @@ describe('hddvdNames', () => {
       chapters: ['The Harbour', null],
       audio: ['English 5.1', 'Commentary', null],
       subtitles: ['English'],
+      audioCodecs: ['Dolby Digital Plus', 'DTS-HD', 'Dolby TrueHD'],
+      subtitleCodecs: ['8bitRLC'],
     });
-    expect(hddvdNames(disc, 'FP')).toEqual({ title: null, chapters: [], audio: [], subtitles: [] });
+    expect(hddvdNames(disc, 'FP')).toEqual({ title: null, chapters: [], audio: [], subtitles: [], audioCodecs: [], subtitleCodecs: [] });
     expect(hddvdNames(disc, 'T99')).toBeNull();
   });
 });

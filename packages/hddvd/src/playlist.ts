@@ -78,6 +78,8 @@ export interface HdDvdPlaylist {
   readonly firstPlay: HdDvdTitle | null;
   /** The picture size the disc's graphics are laid out for. */
   readonly aperture: { readonly width: number; readonly height: number } | null;
+  /** The numbers of the titles left out because a time of theirs could not be read. */
+  readonly unreadTitles: readonly number[];
 }
 
 const CODECS: Readonly<Record<string, HdDvdCodec>> = {
@@ -172,6 +174,16 @@ function trackNavigation(title: XmlElement, name: string): HdDvdTrackNav[] {
   return out;
 }
 
+/** What `read` gives, or null when it meets something of the playlist it cannot read. */
+function readable<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof HdDvdParseError) return null;
+    throw error;
+  }
+}
+
 function parseTitle(element: XmlElement, number: number, attributes: Attributes): HdDvdTitle {
   const what = number === 0 ? 'first-play title' : `title ${number}`;
   const clips: HdDvdClip[] = [];
@@ -198,9 +210,11 @@ function parseTitle(element: XmlElement, number: number, attributes: Attributes)
     durationUs: time(attr(element, 'titleDuration'), `${what} duration`),
     onEnd: attr(element, 'onEnd'),
     clips,
-    chapters: childrenNamed(childNamed(element, 'ChapterList') ?? { name: '', attributes: {}, children: [], text: '' }, 'Chapter').map(
-      (chapter) => ({ name: attr(chapter, 'displayName'), startUs: time(attr(chapter, 'titleTimeBegin'), `${what} chapter`) }),
-    ),
+    // a chapter whose time cannot be read is dropped, the title kept
+    chapters: childrenNamed(childNamed(element, 'ChapterList') ?? { name: '', attributes: {}, children: [], text: '' }, 'Chapter').flatMap((chapter) => {
+      const startUs = readable(() => time(attr(chapter, 'titleTimeBegin'), `${what} chapter`));
+      return startUs === null ? [] : [{ name: attr(chapter, 'displayName'), startUs }];
+    }),
     audio: trackNavigation(element, 'AudioTrack'),
     subtitles: trackNavigation(element, 'SubtitleTrack'),
   };
@@ -209,7 +223,8 @@ function parseTitle(element: XmlElement, number: number, attributes: Attributes)
 /**
  * Parses a playlist file's bytes (UTF-8 or UTF-16, with or without a byte order mark). Elements and attributes it
  * does not know are ignored, so another studio's playlist still lists its titles; a clip whose `src` is not on
- * the disc is left out of its title. Throws `HdDvdParseError` for a playlist with no title or one it cannot read.
+ * the disc is left out of its title, a title with a time it cannot read is left out (`unreadTitles`), and so is such
+ * a chapter. Throws `HdDvdParseError` for a playlist with no title it can read, or one that is not a playlist.
  * @example ../examples/parse-playlist.ts#parse
  */
 export function parsePlaylist(bytes: Uint8Array): HdDvdPlaylist {
@@ -227,16 +242,23 @@ export function parsePlaylist(bytes: Uint8Array): HdDvdPlaylist {
   if (timeBase !== '60fps') throw new HdDvdParseError(`playlist: time base ${timeBase} is not supported`);
 
   const attributes = mediaAttributes(root);
-  const titles = childrenNamed(titleSet, 'Title').map((element, index) =>
-    parseTitle(element, integer(attr(element, 'titleNumber')) ?? index + 1, attributes),
-  );
-  if (titles.length === 0) throw new HdDvdParseError('playlist: no title');
+  // a title with a time that cannot be read is left out, so the disc's other titles still play
+  const titles: HdDvdTitle[] = [];
+  const unreadTitles: number[] = [];
+  for (const [index, element] of childrenNamed(titleSet, 'Title').entries()) {
+    const number = integer(attr(element, 'titleNumber')) ?? index + 1;
+    const title = readable(() => parseTitle(element, number, attributes));
+    if (title) titles.push(title);
+    else unreadTitles.push(number);
+  }
+  if (titles.length === 0) throw new HdDvdParseError(unreadTitles.length > 0 ? 'playlist: no title could be read' : 'playlist: no title');
   titles.sort((a, b) => a.number - b.number);
   const first = childNamed(titleSet, 'FirstPlayTitle');
   const size = /^(\d+)x(\d+)$/.exec(attr(childNamed(childNamed(root, 'Configuration') ?? root, 'Aperture') ?? root, 'size') ?? '');
   return {
     titles,
-    firstPlay: first ? parseTitle(first, 0, attributes) : null,
+    firstPlay: first ? readable(() => parseTitle(first, 0, attributes)) : null,
     aperture: size ? { width: Number(size[1]), height: Number(size[2]) } : null,
+    unreadTitles: unreadTitles.sort((a, b) => a - b),
   };
 }

@@ -55,7 +55,25 @@ export interface HdDvdNames {
   readonly chapters: readonly (string | null)[];
   readonly audio: readonly (string | null)[];
   readonly subtitles: readonly (string | null)[];
+  /** Each audio stream's codec as a person would name it, for a stream the player cannot decode; null where the playlist names none. */
+  readonly audioCodecs: readonly (string | null)[];
+  /** Each subtitle stream's codec as the playlist names it (`8bitRLC` is the one the player shows). */
+  readonly subtitleCodecs: readonly (string | null)[];
 }
+
+/** The playlist's name for the subtitle coding the player shows. @internal */
+export const HDDVD_SUBPICTURE_CODEC = '8bitRLC';
+
+const CODEC_LABELS: Partial<Record<HdDvdCodec, string>> = {
+  ddplus: 'Dolby Digital Plus',
+  truehd: 'Dolby TrueHD',
+  dts: 'DTS',
+  dtshd: 'DTS-HD',
+  lpcm: 'LPCM',
+  mpeg1audio: 'MPEG audio',
+};
+/** A codec the playlist does not name in a way this reader knows is shown as the playlist wrote it. */
+const codecLabel = (codec: HdDvdCodec | string | null): string | null => (codec === null ? null : (CODEC_LABELS[codec as HdDvdCodec] ?? codec));
 
 const usToTicks45 = (us: number): number => Math.round((us * 9) / 200);
 const ticks45ToUs = (ticks: number): number => Math.round((ticks * 200) / 9);
@@ -201,5 +219,7 @@ export function hddvdNames(disc: HdDvd, id: string): HdDvdNames | null {
     chapters: chaptersIn(title).map((chapter) => chapter.name),
     audio: first ? byTrack(first.audio).map((stream) => stream.description) : [],
     subtitles: first ? byTrack(first.subtitles).map((stream) => stream.description) : [],
+    audioCodecs: first ? byTrack(first.audio).map((stream) => codecLabel(stream.codec)) : [],
+    subtitleCodecs: first ? byTrack(first.subtitles).map((stream) => codecLabel(stream.codec)) : [],
   };
 }

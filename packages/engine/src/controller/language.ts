@@ -35,9 +35,9 @@ export function trackLabel(track: AudioTrack): string {
   return `${track.index}. ${who} · ${track.codec}${track.channels ? ` (${track.channels})` : ''}`;
 }
 
-/** A subtitle track's menu label: its name and language ("Captions · English"), else its language, else "Subtitles 3". */
+/** A subtitle track's menu label: its name and language ("Captions · English"), else its language, else "Subtitles 3"; one the player cannot show ends with its codec. */
 export function subtitleLabel(track: PgTrack): string {
   const language = languageName(track.language);
-  if (track.name) return language ? `${track.name} · ${language}` : track.name;
-  return language || `Subtitles ${track.index}`;
+  const label = track.name ? (language ? `${track.name} · ${language}` : track.name) : language || `Subtitles ${track.index}`;
+  return track.playable === false && track.codec ? `${label} · ${track.codec}` : label;
 }

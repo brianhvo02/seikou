@@ -198,8 +198,8 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 role="menuitemradio"
                 aria-checked={typeof selected === 'object' && selected.pg === t.index}
                 data-testid={`subtitle-pg-${t.index}`}
-                disabled={pgMasked(t.index)}
-                title={pgMasked(t.index) ? MASKED_TOOLTIP : undefined}
+                disabled={pgMasked(t.index) || t.playable === false}
+                title={t.playable === false ? "Seikou can't show this kind of subtitle yet" : pgMasked(t.index) ? MASKED_TOOLTIP : undefined}
                 onClick={() => choose({ kind: 'pg', stream: t.index })}
               >
                 {subtitleLabel(t)}
