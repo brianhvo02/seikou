@@ -161,8 +161,19 @@ export interface RasterContext {
   mapColor?(c: number): number;
   /** Rendered run masks by everything that shapes them (libass's bitmap and composite caches). */
   readonly masks?: MaskCache;
-  /** Each animated run's last shape (its mask key without position): a run whose shape changes every frame is drawn directly. */
+  /**
+   * Each animated run's last shape (its mask key without position): a run whose shape changes every frame is drawn
+   * directly, unless `exactReshaping` keeps it on the masks.
+   */
   readonly lastShapes?: Map<string, string>;
+  /**
+   * Draw animated text as libass does where the fast drawing cannot: `\be` by its box passes on a run whose shape
+   * changes every frame, and a border with different x and y widths widened before the turn on any animated event.
+   * A reshaping run then costs a mask build per frame. Off, a reshaping run with `\be` goes straight onto canvases
+   * from its second frame on, and an animated event's unequal border is widened along the frame's axes on every
+   * frame; an event that is not animated is exact either way.
+   */
+  readonly exactReshaping?: boolean;
   /** Whether canvases honour `ctx.filter`; without it a blurred run is never drawn directly (the blur runs on the mask in JS). */
   readonly canvasFilter: boolean;
   /** Cap of the per-side text supersampling (default 8). */
@@ -201,6 +212,23 @@ export function quantizePositions(glyphs: readonly GlyphInfo[], mats: readonly M
     if (!offset && inked) offset = [c[0] - q[0], c[1] - q[1]];
     return [m[0], m[1], m[2] + (q[0] - c[0]) * POSITION_GRID, m[3], m[4], m[5] + (q[1] - c[1]) * POSITION_GRID, m[6], m[7], m[8]] as Mat3;
   });
+}
+
+/**
+ * Whether a run's border must be widened in layout space and then transformed, as libass strokes the outline before
+ * the transform (ass_outline_construct): a border with different x and y widths under a rotation or shear, where
+ * widening along the frame's axes would not turn with the text. Only for affine glyphs that share one invertible
+ * linear part (they differ in position), which one warp of the run's layout canvas can draw.
+ */
+export function needsLayoutBorder(flags: number, bx26: number, by26: number, mats: readonly Mat3[]): boolean {
+  if (!(flags & FILTER_NONZERO_BORDER) || flags & FILTER_BORDER_STYLE_3) return false;
+  if (Math.abs(bx26 - by26) <= 1e-6 * Math.max(bx26, by26)) return false;
+  const m0 = mats[0];
+  if (!m0 || !mats.every(isAffine)) return false;
+  if (Math.abs(m0[1]) <= 1e-6 * Math.abs(m0[0]) && Math.abs(m0[3]) <= 1e-6 * Math.abs(m0[4])) return false;
+  const size = Math.max(Math.abs(m0[0]), Math.abs(m0[1]), Math.abs(m0[3]), Math.abs(m0[4]));
+  if (Math.abs(m0[0] * m0[4] - m0[1] * m0[3]) <= 1e-9 * size * size) return false;
+  return mats.every((m) => [0, 1, 3, 4].every((i) => Math.abs(m[i]! - m0[i]!) <= 1e-6 * size));
 }
 
 /** An event composited into one canvas; drawn at (x, y + the event's collision shift). */
@@ -555,8 +583,8 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
   const ry = Math.hypot(jxy * by26, jyy * by26) / 64;
   const r2x = blurVariance(first.blur, s.blurScaleX);
   const r2y = blurVariance(first.blur, s.blurScaleY);
-  // the masks take \blur's Gaussian, then \be's box passes (ass_synth_blur); the padding and the direct GPU path
-  // count \be as a Gaussian of variance 0.5 px² per pass (the [1 2 1] kernel's variance); the keys hold \be apart
+  // the masks take \blur's Gaussian, then \be's box passes (ass_synth_blur); the padding counts \be as a Gaussian
+  // of variance 0.5 px² per pass (the [1 2 1] kernel's variance); the keys hold \be apart
   const sigmaX = Math.sqrt(r2x);
   const sigmaY = Math.sqrt(r2y);
   const sigma = Math.sqrt((r2x + r2y) / 2 + 0.5 * first.be);
@@ -596,15 +624,20 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
   let reshaped = false;
   if (ev.animated && rc.lastShapes) {
     // no position and no canvas size (both follow the sub-pixel position of a run that only moves)
-    // nor the fill-in flags, which follow the alpha (a fade), nor \be: a run whose only change is \be keeps its
-    // box passes on the masks rather than flipping to the GPU's Gaussian on the frames \be steps
+    // nor the fill-in flags, which follow the alpha (a fade), nor \be: a run whose only change is \be is not
+    // reshaped
     const shapeFlags = flags & ~(FILTER_FILL_IN_BORDER | FILTER_FILL_IN_SHADOW);
     const shapeKey = maskKey(glyphs, mats.map((m) => [m[0], m[1], 0, m[3], m[4], 0, m[6], m[7], m[8]] as Mat3), 0, 0, 0, 0, shapeFlags, bx26, by26, blurSigma, 0, s, ss);
     const id = `${ev.index}:${runIndex}`;
     reshaped = rc.lastShapes.get(id) !== undefined && rc.lastShapes.get(id) !== shapeKey;
     rc.lastShapes.set(id, shapeKey);
   }
-  const direct = reshaped && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
+  // without exactReshaping an animated event's border is never built in layout space, not on its first frame either,
+  // so its shape is the same on every frame of a run that turns
+  const layoutBorder = (rc.exactReshaping === true || !ev.animated) && !!rc.warp && needsLayoutBorder(flags, bx26, by26, mats);
+  // with exactReshaping, \be keeps the masks (its box passes, ass_synth_blur, have no canvas filter), and so does a
+  // border built in layout space
+  const direct = reshaped && (first.be === 0 || rc.exactReshaping !== true) && !layoutBorder && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
     && (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_FILL_IN_BORDER) !== 0)
     && (!(flags & FILTER_NONZERO_SHADOW) || (flags & FILTER_FILL_IN_SHADOW) !== 0);
   if (direct && (rc.canvasFilter || sigma < 0.03) && !rc.masks?.get(key)) return directLayers();
@@ -737,9 +770,37 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
     const fctx = fillCanvas.getContext('2d', { willReadFrequently: true })!;
     fctx.fillStyle = '#fff';
     fctx.strokeStyle = '#fff';
-    const affine = mats.every(isAffine) || !rc.warp;
     let fill: Uint8Array;
     let border: Uint8Array | null = null;
+    // the size of the layout canvas the second branch draws on
+    const lrx = bx26 / 64;
+    const lry = by26 / 64;
+    let lx0 = Infinity;
+    let ly0 = Infinity;
+    let lx1 = -Infinity;
+    let ly1 = -Infinity;
+    // each glyph's place on that canvas, in px from the first glyph: where the first glyph's matrix must put it to
+    // land where its own matrix does (affine glyphs sharing a linear part: the matrices hold the position rounding
+    // and \fay's shear), or its layout shift (3D rotation)
+    const det = m0[0] * m0[4] - m0[1] * m0[3];
+    const offsets = glyphs.map((g, k): readonly [number, number] => {
+      if (!layoutBorder) return [(g.shiftX - first.shiftX) / 64, (g.shiftY - first.shiftY) / 64];
+      const tx = mats[k]![2] - m0[2];
+      const ty = mats[k]![5] - m0[5];
+      return [(m0[4] * tx - m0[1] * ty) / det / 64, (m0[0] * ty - m0[3] * tx) / det / 64];
+    });
+    glyphs.forEach((g, k) => {
+      const [dx, dy] = offsets[k]!;
+      lx0 = Math.min(lx0, dx + g.bboxXMin / 64); lx1 = Math.max(lx1, dx + g.bboxXMax / 64);
+      ly0 = Math.min(ly0, dy + g.bboxYMin / 64); ly1 = Math.max(ly1, dy + g.bboxYMax / 64);
+    });
+    const lpad = Math.ceil(Math.max(lrx, lry) + 3);
+    const lox = Math.floor(lx0) - lpad;
+    const loy = Math.floor(ly0) - lpad;
+    const lw = Math.ceil(lx1) + lpad - lox;
+    const lh = Math.ceil(ly1) + lpad - loy;
+    // an unequal border under a turn is built there too, unless its canvas would pass the size limit
+    const affine = !rc.warp || (mats.every(isAffine) && !(layoutBorder && lw * ss * lh * ss <= 4096 * 4096));
     if (affine) {
       fill = supersampled(rc, w, h, ss, (sctx) => {
         glyphs.forEach((g, k) => {
@@ -753,37 +814,19 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
         border = stroked ?? dilate(fill, w, h, rx, ry);
       }
     } else {
-      // 3D rotation: fill and border in layout space around the first glyph (libass strokes before the
-      // transform), then both warped to the frame
-      const lrx = bx26 / 64;
-      const lry = by26 / 64;
-      let lx0 = Infinity;
-      let ly0 = Infinity;
-      let lx1 = -Infinity;
-      let ly1 = -Infinity;
-      for (const g of glyphs) {
-        const dx = (g.shiftX - first.shiftX) / 64;
-        const dy = (g.shiftY - first.shiftY) / 64;
-        lx0 = Math.min(lx0, dx + g.bboxXMin / 64); lx1 = Math.max(lx1, dx + g.bboxXMax / 64);
-        ly0 = Math.min(ly0, dy + g.bboxYMin / 64); ly1 = Math.max(ly1, dy + g.bboxYMax / 64);
-      }
-      const lpad = Math.ceil(Math.max(lrx, lry) + 3);
-      const lox = Math.floor(lx0) - lpad;
-      const loy = Math.floor(ly0) - lpad;
-      const lw = Math.ceil(lx1) + lpad - lox;
-      const lh = Math.ceil(ly1) + lpad - loy;
+      // 3D rotation, or an unequal border under a rotation or shear: fill and border in layout space around the
+      // first glyph (libass strokes before the transform), then both warped to the frame
       // supersampled like the affine path: layout canvas at ss×, warped into an ss× device canvas, filtered down
       const drawLayout = (ctx: OffscreenCanvasRenderingContext2D, borderOf: (g: GlyphInfo) => number): void => {
         ctx.fillStyle = '#fff';
         ctx.strokeStyle = '#fff';
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
-        for (const g of glyphs) {
-          const dx = (g.shiftX - first.shiftX) / 64;
-          const dy = (g.shiftY - first.shiftY) / 64;
+        glyphs.forEach((g, k) => {
+          const [dx, dy] = offsets[k]!;
           ctx.setTransform(ss * g.trScaleX, 0, 0, ss * g.trScaleY, ss * (dx + g.trOffsetX / 64 - lox), ss * (dy + g.trOffsetY / 64 - loy));
           drawGlyph(ctx, g, rc, borderOf(g));
-        }
+        });
       };
       // layout canvas px (u, v) at ss× is layout 26.6 (64(u/ss + lox), 64(v/ss + loy)) relative to the first glyph;
       // the device canvas is ss× too

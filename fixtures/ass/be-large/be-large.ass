@@ -1,0 +1,24 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,DejaVu Sans,72,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,3,0,7,40,40,50,1
+Style: Sign,DejaVu Serif,90,&H0030C0F0,&H000000FF,&H00402000,&H80000000,1,0,0,0,100,100,0,0,1,0,0,7,40,40,50,1
+Style: Box,DejaVu Sans,64,&H00FFFFFF,&H000000FF,&H00804000,&H80000000,0,0,0,0,100,100,0,0,3,4,2,7,40,40,50,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\pos(80,60)\be4\bord2}be four
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\pos(80,220)\be8\bord2}be eight
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\pos(80,380)\be20\bord2}be twenty
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\pos(80,540)\be40\bord4}be forty
+Dialogue: 0,0:00:00.50,0:00:02.00,Sign,,0,0,0,,{\pos(1000,60)\be8}be8 fill only
+Dialogue: 0,0:00:00.50,0:00:02.00,Sign,,0,0,0,,{\pos(1000,240)\be30}be30 fill only
+Dialogue: 0,0:00:00.50,0:00:02.00,Sign,,0,0,0,,{\pos(1000,420)\be20\blur3}be20 blur3
+Dialogue: 0,0:00:00.50,0:00:02.00,Default,,0,0,0,,{\pos(1000,640)\be20\shad6\4c&H202020&}be20 shadow
+Dialogue: 0,0:00:00.50,0:00:02.00,Box,,0,0,0,,{\pos(1000,820)\be12}box be12

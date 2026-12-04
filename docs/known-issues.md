@@ -504,11 +504,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   lines missing (a walk would then be the fix, at the cost of reading the whole file).
 - **`Comment`, `Picture`, `Sound`, `Movie` and `Command` events are skipped**, as libass skips them. The legacy
   `Effect` field's `Banner`, `Scroll up` and `Scroll down` are drawn as libass draws them (since 2026-11-24).
-- **Right-to-left text is reordered within each style run**, as libass does by default (FriBidi per run, base
-  direction left to right, runs laid out left to right; Chrome's bidi inside one run stands in for FriBidi). libass
-  reorders across runs only with its whole-text layout, which it turns on by itself for `Encoding: -1` (a libass
-  extension VSFilter can't show); that is not ported, so such a line can order differently. *Revisit if* a real
-  script uses `Encoding: -1`.
+- **Right-to-left text is not reordered or joined.** The port lays glyphs out in logical order, left to right
+  (`reorderText` in `packages/ass/src/layout.ts`), and draws each character on its own, so Hebrew runs come out
+  mirrored and Arabic letters are placed by advances that do not match the isolated forms drawn. Measured against
+  libass on a probe script (Hebrew, Arabic and mixed lines in DejaVu Sans, with `Encoding` 1 and -1): 124 layout
+  differences and 33610 differing pixels in one frame. libass reorders each style run with FriBidi and shapes it with
+  HarfBuzz, and reorders across runs with its whole-text layout, which `Encoding: -1` turns on. The design for
+  closing this is `docs/superpowers/specs/2026-12-03-ass-glyph-source-design.md`.
 - **Lines break at spaces only (and `\N`, `\n`), as libass breaks an ASS script.** libass uses libunibreak only when
   the player turns on `ASS_FEATURE_WRAP_UNICODE`, which is off by default because VSFilter doesn't break that way
   (mpv turns it on for converted subtitles, not ASS scripts), so the harness's libass is built without it and CJK text
@@ -523,13 +525,20 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   glyph cache that snaps the baseline to whole pixels, so masks are supersampled until text reaches that size, at
   most 8×. Text animated in shape every frame (the direct path) is drawn the same way on the GPU but blurred by the
   canvas filter with one deviation for both axes.
-- **Not drawn as libass does:** a rotated border with `\xbord` ≠ `\ybord` is dilated axis-aligned in device space;
-  `\be` on a run whose shape changes every frame (rotating or scaling, drawn straight onto GPU canvases) is a
-  Gaussian of variance 0.5 px² per pass, the box kernel's spread without its integer rounding (every other run takes
-  libass's box passes, but on a canvas padded by 3σ + 3 px: libass pads a run's bitmap by at most 5 px for `\be`
+- **Not drawn as libass does:** a border with `\xbord` ≠ `\ybord` on turned or sheared text is widened before the
+  turn, as libass strokes it, except on a run so large that its layout canvas would pass 4096 × 4096 px at its
+  supersampling, where it is widened along the frame's axes; in an animated event an unequal border
+  is widened along the frame's axes on every frame, and a run whose shape changes every frame (rotating or scaling)
+  is drawn straight onto GPU canvases from its second frame on, where `\be` is a Gaussian of variance 0.5 px² per
+  pass, unless the host sets
+  `exactReshaping` (`AssRendererDeps`), which draws both as libass does at several milliseconds a frame for a reshaping run (measured
+  in Chrome on a Mac: a turning 90 px sign with `\be2` 0.2 ms the fast way and 9 ms exactly; turning text with an
+  unequal border 17 ms and 42 ms). The player leaves it off; the libass comparison turns it on. Every other run takes
+  libass's box passes for `\be`, but on a canvas padded by 3σ + 3 px (libass pads a run's bitmap by at most 5 px for `\be`
   (`ass_be_padding`) beyond the rasterizer's tile-rounded box, and every pass drops what spreads past that edge, so a
-  large `\be` such as `\be20` keeps a little more of its faint outer halo here; matching it would mean reproducing
-  libass's per-glyph bitmap sizes); `@` fonts get no vertical glyph forms (HarfBuzz's `vert` and `vkna` features: CJK punctuation
+  large `\be` such as `\be20` keeps a little more of its faint outer halo here: measured on the `be-large` fixture
+  (`\be4` to `\be40`), a ring 1 px wide at 1 or 2 levels of 255 on some sides. libass sizes a glyph's bitmap from its
+  outline's points, off-curve control points included, so matching it needs the glyph outlines; `@` fonts get no vertical glyph forms (HarfBuzz's `vert` and `vkna` features: CJK punctuation
   in fonts that carry them), though their glyphs are turned and advanced as libass does. *Revisit if* a real file
   shows the difference.
 - **Verified against one real script so far** (HDMV_DISC_A episode 1, its 18 fonts, 2340 sampled times; local gate

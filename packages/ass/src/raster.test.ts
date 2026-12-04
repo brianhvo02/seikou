@@ -6,9 +6,10 @@ import { FrameBuilder } from './frame';
 import { createFixedMeasurer } from './measure';
 import { parseAss } from './parse';
 import type { RenderSettings } from './state';
+import type { Mat3 } from './transform';
 import {
   backgroundBox, beBlur, blurVariance, dilate, synthBlur, FILTER_BORDER_STYLE_3, FILTER_FILL_IN_BORDER, FILTER_FILL_IN_SHADOW, FILTER_NONZERO_BORDER,
-  FILTER_NONZERO_SHADOW, fixOutline, gaussianBlur, layerKey, quantizePositions, quantizeShadow, renderEvent, runFlags,
+  FILTER_NONZERO_SHADOW, fixOutline, gaussianBlur, layerKey, needsLayoutBorder, quantizePositions, quantizeShadow, renderEvent, runFlags,
   type RasterContext,
 } from './raster';
 
@@ -225,7 +226,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\blur2\\t(0,4000,\\frz90)}blurred
 `;
   const fakeCanvas = (w: number, h: number): OffscreenCanvas => {
-    const ctx = new Proxy({}, { get: (_t, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(w * h * 4) }) : () => undefined) });
+    const ctx = new Proxy({}, { get: (_t, k) => (k === 'getImageData' ? () => ({ data: new Uint8ClampedArray(w * h * 4) }) : k === 'createImageData' ? (cw: number, ch: number) => ({ data: new Uint8ClampedArray(cw * ch * 4) }) : () => undefined) });
     return { width: w, height: h, getContext: () => ctx } as unknown as OffscreenCanvas;
   };
   async function load(): Promise<FrameBuilder> {
@@ -251,6 +252,72 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\blur2\\t(0,4000,\\frz90)}bl
     for (const t of [500, 1500, 2500]) renderEvent(rc, builder.build(t, settings).events[0]!, { width: 1920, height: 1080 });
     return masksSet;
   }
+  async function warpsFor(tags: string): Promise<number> {
+    const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
+    const b = new FrameBuilder(parseAss(script.replace('{\\blur2\\t(0,4000,\\frz90)}blurred', `{${tags}}M`)), fonts, createFixedMeasurer(0.5));
+    let warps = 0;
+    const rc: RasterContext = {
+      createCanvas: fakeCanvas,
+      Path2D: class { addPath() {} moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} rect() {} } as unknown as typeof Path2D,
+      warp: () => { warps++; },
+      canvasFilter: true,
+    };
+    renderEvent(rc, b.build(500, settings).events[0]!, { width: 1920, height: 1080 });
+    return warps;
+  }
+  async function warpsWhileTurning(exactReshaping: boolean): Promise<number[]> {
+    const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
+    const b = new FrameBuilder(parseAss(script.replace('{\\blur2\\t(0,4000,\\frz90)}blurred', '{\\an5\\pos(960,540)\\frz10\\xbord10\\ybord2\\t(0,4000,\\frz90)}M')), fonts, createFixedMeasurer(0.5));
+    let warps = 0;
+    const rc: RasterContext = {
+      createCanvas: fakeCanvas,
+      Path2D: class { addPath() {} moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} rect() {} } as unknown as typeof Path2D,
+      warp: () => { warps++; },
+      lastShapes: new Map(),
+      canvasFilter: true,
+      exactReshaping,
+    };
+    return [500, 1500, 2500].map((t) => {
+      const before = warps;
+      renderEvent(rc, b.build(t, settings).events[0]!, { width: 1920, height: 1080 });
+      return warps - before;
+    });
+  }
+  it('without exactReshaping, widens an animated run\'s unequal border along the frame on every frame, the first included', async () => {
+    expect(await warpsWhileTurning(false)).toEqual([0, 0, 0]);
+  });
+  it('with exactReshaping, builds an animated run\'s unequal border in layout space on every frame', async () => {
+    expect((await warpsWhileTurning(true)).every((n) => n > 0)).toBe(true);
+  });
+  it('builds an unequal border on turned text in layout space and warps it', async () => {
+    expect(await warpsFor('\\an5\\pos(960,540)\\frz20\\xbord10\\ybord2')).toBeGreaterThan(0);
+  });
+  it('widens along the frame for a run whose layout canvas would pass the size limit', async () => {
+    expect(await warpsFor('\\an5\\pos(960,540)\\fs2400\\frz20\\xbord10\\ybord2')).toBe(0);
+  });
+  async function masksForTurningBe(exactReshaping: boolean | undefined): Promise<number> {
+    const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
+    const b = new FrameBuilder(parseAss(script.replace('\\blur2', '\\be2')), fonts, createFixedMeasurer(0.5));
+    let masksSet = 0;
+    const masks = new Map<string, never>();
+    const rc: RasterContext = {
+      createCanvas: fakeCanvas,
+      Path2D: class { addPath() {} moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} rect() {} } as unknown as typeof Path2D,
+      masks: { get: (k) => masks.get(k), set: (k, v) => { masksSet++; masks.set(k, v as never); } },
+      lastShapes: new Map(),
+      canvasFilter: true,
+      ...(exactReshaping === undefined ? {} : { exactReshaping }),
+    };
+    for (const t of [500, 1500, 2500]) renderEvent(rc, b.build(t, settings).events[0]!, { width: 1920, height: 1080 });
+    return masksSet;
+  }
+  it('with exactReshaping, keeps a turning run with \\be on the masks, where its box passes run', async () => {
+    expect(await masksForTurningBe(true)).toBe(3);
+  });
+  it('without exactReshaping, draws a turning run with \\be straight onto canvases after its first frame', async () => {
+    expect(await masksForTurningBe(undefined)).toBe(1);
+    expect(await masksForTurningBe(false)).toBe(1);
+  });
   it('keeps a run whose only change is \\be on the masks (box passes), never the GPU Gaussian', async () => {
     const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
     const be = new FrameBuilder(parseAss(script.replace('{\\blur2\\t(0,4000,\\frz90)}blurred', '{\\be1\\t(0,4000,\\be9)}stepping')), fonts, createFixedMeasurer(0.5));
@@ -314,5 +381,37 @@ ${events}`;
     expect(backgroundBox(moved, { width: 1920, height: 1080 })!.y).toBe(moved.box.top - moved.shiftY);
     const faded = f.events.find((e) => e.index === 0)!;
     expect(backgroundBox(faded, { width: 1920, height: 1080 })!.color & 0xff).toBeGreaterThan(0x40);
+  });
+});
+
+describe('needsLayoutBorder', () => {
+  const B = FILTER_NONZERO_BORDER;
+  const turn = (deg: number): Mat3 => {
+    const r = (deg * Math.PI) / 180;
+    return [Math.cos(r), -Math.sin(r), 0, Math.sin(r), Math.cos(r), 0, 0, 0, 1];
+  };
+  it('is true for an unequal border under rotation or shear', () => {
+    expect(needsLayoutBorder(B, 640, 128, [turn(30)])).toBe(true);
+    expect(needsLayoutBorder(B, 768, 0, [turn(90)])).toBe(true);
+    expect(needsLayoutBorder(B, 512, 64, [[1, 0.5, 0, 0, 1, 0, 0, 0, 1]])).toBe(true);
+  });
+  it('is false when the border is round, absent or a box, or the text is only scaled', () => {
+    expect(needsLayoutBorder(B, 256, 256, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(0, 640, 128, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(B | FILTER_BORDER_STYLE_3, 640, 128, [turn(30)])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [[1.5, 0, 0, 0, 0.7, 0, 0, 0, 1]])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [turn(0)])).toBe(false);
+  });
+  it('is false when the glyphs do not share one turn, or the text is in perspective', () => {
+    expect(needsLayoutBorder(B, 640, 128, [turn(30), turn(31)])).toBe(false);
+    expect(needsLayoutBorder(B, 640, 128, [[0.9, -0.5, 0, 0.5, 0.9, 0, 0.0001, 0, 1]])).toBe(false);
+  });
+  it('is true for glyphs that differ only in position, and for \\fay', () => {
+    const a = turn(30);
+    expect(needsLayoutBorder(B, 640, 128, [a, [a[0], a[1], 4000, a[3], a[4], -900, 0, 0, 1]])).toBe(true);
+    expect(needsLayoutBorder(B, 640, 128, [[1, 0, 0, 0.3, 1, 0, 0, 0, 1], [1, 0, 4000, 0.3, 1, 1200, 0, 0, 1]])).toBe(true);
+  });
+  it('is false for a matrix that flattens the text to a line', () => {
+    expect(needsLayoutBorder(B, 640, 128, [[1, 1, 0, 1, 1, 0, 0, 0, 1]])).toBe(false);
   });
 });
