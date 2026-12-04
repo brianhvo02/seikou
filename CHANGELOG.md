@@ -15,6 +15,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Java menus (BD-J), picture and sound:** a menu that shows the film in a small window now gets it there, at the size and place it asks for, where Seikou used to play it full screen under the menu. Sounds a menu loads itself are heard, JPEG pictures a menu loads are shown, and a menu that asks to be told when the film reaches a time is told.
 - **Java menus (BD-J):** a key now reaches the disc as a press when it goes down and a release when it comes up, as a remote's does; a video a menu stopped starts again where it was when the menu asks; and the disc is told the speed it is really played at.
 - **Disc images whose clips are marked as real-time files:** some Blu-ray images mark every file in their stream folder this way, and Seikou read them as not being files at all, so the disc opened with nothing to play. They are read as ordinary files now.
 - **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikou could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.

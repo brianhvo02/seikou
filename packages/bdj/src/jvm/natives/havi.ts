@@ -39,7 +39,7 @@ const IMAGE_CONSUMER = 'java/awt/BDImageConsumer';
  * Where a background image's encoded bytes are: a file of the virtual file system (an entry of a jar file when
  * `entry` is set), bytes Java holds, none, a URL that names no file, or a source of another kind.
  */
-type StillSource =
+export type StillSource =
   | { readonly kind: 'file'; readonly path: string; readonly entry?: string }
   | { readonly kind: 'bytes'; readonly bytes: Uint8Array }
   | { readonly kind: 'none' }
@@ -67,8 +67,8 @@ function decodePath(p: string): string | null {
   }
 }
 
-/** The VFS file a URL names: file:<path>, or jar:file:<path>!/<entry>. */
-function urlSource(protocol: string, file: string, spec: string): StillSource {
+/** The VFS file a URL names: file:<path>, or jar:file:<path>!/<entry>; of kind `url` when it names none. */
+export function urlSource(protocol: string, file: string, spec: string): StillSource {
   if (protocol === 'file') {
     const path = decodePath(file.replace(/[?#].*$/, ''));
     return path ? { kind: 'file', path: absolute(path) } : { kind: 'url', url: spec };

@@ -540,7 +540,8 @@ stop reopens the playlist where it was.*
 - Not found: what a playlist player shows after `stop()`.
 - Change: have the host remember the playlist and position and reopen on a start with none open.
 
-**F5. Video scaling and positioning does nothing.** *Confirmed.*
+**F5. Video scaling and positioning does nothing.** *Confirmed. Built 2026-12-04 (`natives/video.ts`; unit tests, no real disc): drawn at the
+rectangle and clip region Java sets; on the element path only under HDR overlays, without the clip region.*
 - Code: J/ `org/videolan/media/content/playlist/VideoControl.java:74-78`; the compositor always fits the frame.
 - Real player: terminals "are required to support both displaying MPEG video without any scaling and with 1/2
   scaling" (MHP G.1.2); Blu-ray players scale to 1/2 or 1/4 with the position in pixels (URO).
@@ -552,19 +553,21 @@ stop reopens the playlist where it was.*
   its rate exactly to 1.0" (JMF `Clock`); on Blu-ray anything but 0 and 1 is not guaranteed (URO).
 - Change: return and announce the rate really applied.
 
-**F7. `HSound` and sounds from the JAR are silent.** *Confirmed.*
+**F7. `HSound` and sounds from the JAR are silent.** *Confirmed. Built 2026-12-04 (`natives/sound.ts`; unit tests, no real disc).*
 - Code: J/ `org/videolan/media/content/audio/Handler.java:69-71`.
 - Real player: "BD-J can use LPCM encoded audio clips for usage by instances of HSound. The clips can come from the
   disc or from local storage" (WPBDJ 7.1.3.3), in the `sound.bdmv` data format (URO).
 - Change: decode the clip and mix it as `bd://SOUND:` effects already are.
 
-**F8. JPEG images can't be decoded in Java.** *Confirmed.*
+**F8. JPEG images can't be decoded in Java.** *Confirmed. Built 2026-12-04 (`natives/jpeg.ts`, the browser's decoder behind the JRE's
+`JPEGImageDecoder`; unit tests, no real disc).*
 - Code: `packages/bdj-classlib/classes.txt` has the PNG decoder only.
 - Real player: "BD-J includes standard Java libraries for decoding and displaying images in JFIF (JPEG), PNG and
   other image formats" (WPBDJ 6.1.5). GIF is optional for packaged media (GEM table 7).
 - Change: decode JPEG through the browser in a native.
 
-**F9. `MediaTimeEventControl.notifyWhen` is unimplemented.** *Confirmed API.*
+**F9. `MediaTimeEventControl.notifyWhen` is unimplemented.** *Confirmed API. Built 2026-12-04 (`natives/media-time.ts`; unit tests, no
+real disc): a listener is told once as playback passes its time; a time jumped over is not reached.*
 - Code: J/ `org/videolan/media/content/playlist/MediaTimeEventControlImpl.java:33-39`.
 - Real player: "This method allows the application to associate an event with the specified media time" (OCAP
   javadoc); on Blu-ray the time is in nanoseconds from the playlist's start, and behaviour differs between players

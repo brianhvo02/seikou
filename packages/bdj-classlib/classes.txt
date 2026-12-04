@@ -1491,9 +1491,12 @@ sun/awt/image/ImageDecoder
 sun/awt/image/ImageFetchable
 sun/awt/image/ImageFetcher
 sun/awt/image/ImageFetcher$1
+sun/awt/image/ImageFormatException
 sun/awt/image/ImageRepresentation
 sun/awt/image/ImageWatched
 sun/awt/image/InputStreamImageSource
+sun/awt/image/JPEGImageDecoder
+sun/awt/image/JPEGImageDecoder$1
 sun/awt/image/MultiResolutionImage
 sun/awt/image/MultiResolutionToolkitImage
 sun/awt/image/PNGFilterInputStream

@@ -290,6 +290,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, menuTapMisses: s.menuTapMisses + 1 };
     case 'soundEffects':
     case 'soundEffect':
+    case 'soundClip':
       return s; // handed to the audio output by the controller
     case 'subtitles':
       return {
@@ -424,6 +425,13 @@ export interface AudioOutputLike {
   loadEffects(clips: ReadonlyArray<{ readonly channels: 1 | 2; readonly samples: Int16Array }>): void;
   /** Plays a loaded sound through the volume and mute; an unknown id is ignored. */
   playEffect(id: number): void;
+  /**
+   * Plays a BD-J title's own clip (48 kHz, interleaved 16-bit) through the volume and mute, once or until stopped;
+   * what `key` was playing stops first.
+   */
+  playClip?(key: number, clip: { readonly channels: 1 | 2; readonly samples: Int16Array }, loop: boolean): void;
+  /** Stops what `key` is playing; an unknown key is ignored. */
+  stopClip?(key: number): void;
   /** Reports every change of the audio context's state; 'interrupted' is WebKit's (phone call, Siri). */
   onStateChange(cb: (state: AudioContextState | 'interrupted') => void): void;
   /** How many channels the output may use, taken when it starts (see `AudioOutput.setChannels`). */
@@ -545,6 +553,10 @@ export class PlayerController {
         this.placeVideo();
       }
       else if (e.type === 'soundEffect') audio.playEffect(e.id);
+      else if (e.type === 'soundClip') {
+        if (e.action === 'stop' || !e.clip) audio.stopClip?.(e.key);
+        else audio.playClip?.(e.key, e.clip, e.action === 'loop');
+      }
       else if (e.type === 'remoteTokenNeeded') this.answerTokenRequest();
       else if (e.type === 'fetchPortClosed') this.fetchPortClosed();
       else if (e.type === 'placeState') this.placeState(e);

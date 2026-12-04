@@ -359,6 +359,77 @@ describe('Compositor background still (BD-J displayImage)', () => {
   });
 });
 
+describe('Compositor video area (a BD-J title placing its video)', () => {
+  function fake(width: number, height: number) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const mainCtx = new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([`main.${prop}`, ...args]) });
+    const main = { width, height, getContext: () => mainCtx } as unknown as OffscreenCanvas;
+    return { calls, compositor: new Compositor(main, () => ({}) as OffscreenCanvas) };
+  }
+  const hd = { displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080 } as unknown as VideoFrame;
+  const whole = { x: 0, y: 0, width: 1, height: 1 };
+  const draws = (calls: Array<[string, ...unknown[]]>) => calls.filter(([n]) => n === 'main.drawImage');
+
+  it('draws the picture at half size where Java put it, and over the whole screen again after', () => {
+    const { calls, compositor } = fake(1920, 1080);
+    compositor.setVideoArea({ area: { x: 0.25, y: 0.5, width: 0.5, height: 0.5 }, clip: whole });
+    compositor.drawVideo(hd);
+    expect(draws(calls)).toEqual([['main.drawImage', hd, 0, 0, 1920, 1080, 480, 540, 960, 540]]);
+    calls.length = 0;
+    compositor.setVideoArea(null);
+    compositor.drawVideo(hd);
+    expect(draws(calls)).toEqual([['main.drawImage', hd, 0, 0, 1920, 1080]]);
+  });
+
+  it('places it inside the 16:9 menu rectangle of a canvas of another shape', () => {
+    const { calls, compositor } = fake(1000, 1000);
+    compositor.setVideoArea({ area: { x: 0.5, y: 0, width: 0.5, height: 0.5 }, clip: whole });
+    compositor.drawVideo(hd);
+    // 16:9 in 1000×1000 is (0, 218) 1000×563; its top right quarter is 500×281.5, which a 16:9 picture fits as 500×281
+    expect(draws(calls)).toEqual([['main.drawImage', hd, 0, 0, 1920, 1080, 500, 218, 500, 281]]);
+  });
+
+  it('keeps the shape of a picture that is not the shape of its area', () => {
+    const { calls, compositor } = fake(1920, 1080);
+    const sd = { displayWidth: 1440, displayHeight: 1080, codedWidth: 720, codedHeight: 480 } as unknown as VideoFrame;
+    compositor.setVideoArea({ area: { x: 0, y: 0, width: 0.5, height: 0.5 }, clip: whole });
+    compositor.drawVideo(sd);
+    expect(draws(calls)).toEqual([['main.drawImage', sd, 0, 0, 1440, 1080, 120, 0, 720, 540]]);
+  });
+
+  it('draws only the clip region, fitted into the area', () => {
+    const { calls, compositor } = fake(1920, 1080);
+    compositor.setVideoArea({ area: whole, clip: { x: 0.5, y: 0.5, width: 0.5, height: 0.5 } });
+    compositor.drawVideo(hd);
+    expect(draws(calls)).toEqual([['main.drawImage', hd, 960, 540, 960, 540, 0, 0, 1920, 1080]]);
+  });
+
+  it('asks the shader stage for the whole picture at the size that puts the clip region at its place', () => {
+    const { calls, compositor } = fake(1920, 1080);
+    const shaded = { width: 1920, height: 1080 } as unknown as OffscreenCanvas;
+    const asked: unknown[][] = [];
+    compositor.setShaderStage({ process: (...args: unknown[]) => { asked.push(args); return shaded; } } as unknown as ShaderStage);
+    compositor.setVideoArea({ area: { x: 0, y: 0, width: 0.5, height: 0.5 }, clip: { x: 0, y: 0, width: 0.5, height: 0.5 } });
+    compositor.drawVideo(hd);
+    expect(asked).toEqual([[hd, { width: 1920, height: 1080 }]]);
+    expect(draws(calls)).toEqual([['main.drawImage', shaded, 0, 0, 960, 540, 0, 0, 960, 540]]);
+  });
+
+  it('draws no picture for an empty area or clip region, and shows the background still around a small one', () => {
+    const { calls, compositor } = fake(1920, 1080);
+    const image = { still: true } as unknown as ImageBitmap;
+    compositor.setVideoArea({ area: { x: 0, y: 0, width: 0, height: 0 }, clip: whole });
+    compositor.drawVideo(hd);
+    compositor.setVideoArea({ area: whole, clip: { x: 0, y: 0, width: 0, height: 1 } });
+    compositor.drawVideo(hd);
+    expect(draws(calls)).toEqual([]);
+    compositor.setBackground({ image, rect: whole });
+    compositor.setVideoArea({ area: { x: 0.5, y: 0.5, width: 0.5, height: 0.5 }, clip: whole });
+    compositor.drawVideo(hd);
+    expect(draws(calls).map(([, src]) => src)).toEqual([image, hd]);
+  });
+});
+
 describe('Compositor on the element path', () => {
   function fake(width: number, height: number) {
     const calls: Array<[string, ...unknown[]]> = [];
@@ -532,6 +603,17 @@ describe('Compositor HDR overlays', () => {
     compositor.resize(800, 450);
     expect(compositor.hdrLayerSize()).toEqual({ width: 800, height: 450 });
     expect(places.at(-1)).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+  });
+
+  it("tells the page to put the video element where a BD-J title placed its video, and back", () => {
+    const { compositor, presenter, pictures, opts } = fake(1920, 1080);
+    compositor.setHdrPresenter(presenter, opts());
+    compositor.startPlaylist(true, { element: size, hdr: true });
+    expect(pictures.at(-1)).toEqual({ x: 0, y: 0, width: 1, height: 1 });
+    compositor.setVideoArea({ area: { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }, clip: { x: 0, y: 0, width: 1, height: 1 } });
+    expect(pictures.at(-1)).toEqual({ x: 0.5, y: 0.25, width: 0.5, height: 0.5 });
+    compositor.setVideoArea(null);
+    expect(pictures.at(-1)).toEqual({ x: 0, y: 0, width: 1, height: 1 });
   });
 
   it('draws a layer larger than the memory profile allows smaller, at the same aspect', () => {

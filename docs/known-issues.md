@@ -854,22 +854,25 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   change inside one BD-J entry. `HBackgroundImage(byte[])` and `HBackgroundImage(URL)` work since 5e (Task 2):
   `sun.awt.image.ByteArrayImageSource` and `URLImageSource` are in the class library, and `natives/havi.ts` reads the
   bytes or a `file:`/`jar:file:` URL inside the BD-J file system (library discs use both).
-- **JPEG decoded in Java is unsupported (5d).** The class library has no `JPEGImageDecoder` and there is no libjpeg
-  in WASM, so a JPEG image Java loads (an AWT image, or a JPEG `HBackgroundImage` on `load()`) fails to load where
-  HotSpot decodes it, even though `displayImage` itself would let the browser decode the same bytes. Neither local disc
-  loads a JPEG (both use PNG). JPEG is one of the image formats a BD-J player must decode (audit [F8](real-player-audit.md#f-bd-j)), so this is a gap
-  whether or not a disc here needs it. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): decode through the browser in a native (the earlier idea was
-  libjpeg built through the FreeType WASM pipeline, matching the JRE's).
+- **JPEG decoded in Java goes through the browser's decoder (audit [F8](real-player-audit.md#f-bd-j), built 2026-12-04).** The class library has the
+  JRE's `JPEGImageDecoder`, whose native hands the file to the browser (`natives/jpeg.ts`), so a JPEG image Java loads
+  (an AWT image, or a JPEG `HBackgroundImage` on `load()`) decodes. Its pixels can differ by a level or two from a
+  JRE's libjpeg, a picture over 4096×4096 fails to load, and GIF (optional on a player) is still not decoded. No disc
+  here loads a JPEG, so it is checked by unit tests only.
 - **Differences from a real player the audit found in BD-J's media and library classes (2026-12-03).** *Planned:*
   [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
   - **`Player.stop()` closes the playlist** (audit [F4](real-player-audit.md#f-bd-j)), so a later `start()` has nothing to resume. A JMF player
     returns to its prefetched state and starts again from the current media time.
-  - **Video scaling and positioning does nothing** (audit [F5](real-player-audit.md#f-bd-j)): the compositor always fits the frame. Players draw the
-    video at full, 1/2 and 1/4 size at the position Java asks for.
+  - **Video scaling and positioning** (audit [F5](real-player-audit.md#f-bd-j)) *is built (2026-12-04):* the video is drawn at the rectangle and clip
+    region Java sets. *Left:* on the element path (HDR discs) the rectangle applies only under HDR overlays, and the
+    clip region not at all; `PiPControl`'s placement is as libbluray has it; unchecked on a real disc.
   - **`setRate` reports rates it does not play** (audit [F6](real-player-audit.md#f-bd-j)). A player returns the rate it really set.
-  - **`HSound` and sounds loaded from a JAR are silent** (audit [F7](real-player-audit.md#f-bd-j)). A player plays LPCM clips from the disc or local
-    storage through `HSound`.
-  - **`MediaTimeEventControl.notifyWhen` is unimplemented** (audit [F9](real-player-audit.md#f-bd-j)).
+  - **`HSound`** (audit [F7](real-player-audit.md#f-bd-j)) *is built (2026-12-04):* a clip in the format of `sound.bdmv`, from the disc, a jar or
+    saved data, is played, looped and stopped. *Left:* the format rests on the audit's source, not on a disc seen
+    here (a file in another format is logged and stays silent); the gain and panning controls do nothing.
+  - **`MediaTimeEventControl.notifyWhen`** (audit [F9](real-player-audit.md#f-bd-j)) *is built (2026-12-04):* the listener is told once as playback
+    passes its time, looked at every 20 ms. A time playback jumps over is not reached, which players may do
+    differently.
   - **Fidelity only** (audit [F10](real-player-audit.md#f-bd-j)): no signature or permission checks, the virtual package never updates, the BDJO's
     required profile and version are not checked, `FrameAccurateAnimation` runs on a 40 ms sleep, `SecureRandom` fails
     and `javax.crypto` has one class, and some HAVi classes are stubs.

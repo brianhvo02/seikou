@@ -30,6 +30,7 @@ import type {
   PlayerBdjHostLike,
   StatusBlockWriterLike,
   TapReactionWatchLike,
+  VideoArea,
   WorkerLike,
 } from './bdj-types';
 import { indexUsesBdj, type IndexBdmv } from '@seikou/bdmv/index-parser';
@@ -953,7 +954,11 @@ export class Player {
   private bdjDirty = false;
   /** The BD-J title's background still, under the video; cleared with the BD-J plane (stopBdj). None without BD-J. */
   private readonly background: BackgroundStillLike | null;
-  /** The background still changed: the next paint redraws the video over it. */
+  /** The BD-J title's own sound clips (HSound) that may be sounding: stopped with the title (stopBdj). */
+  private readonly bdjSoundKeys = new Set<number>();
+  /** Where the BD-J title has the video drawn (null: the whole screen); forgotten with the BD-J plane (stopBdj). */
+  private bdjVideoArea: VideoArea | null = null;
+  /** The background still or the video's place changed: the next paint redraws the video. */
   private backgroundDirty = false;
   /**
    * Which path H.264 and HEVC video takes (setVideoPath): 'element' every stream the page plays, 'auto' HDR streams
@@ -1200,6 +1205,7 @@ export class Player {
           this.compositor = this.deps.createCompositor(cmd.canvas);
           if (this.shaderStage) this.compositor.setShaderStage?.(this.shaderStage);
           if (this.background?.current) this.compositor.setBackground?.(this.background.current);
+          if (this.bdjVideoArea) this.compositor.setVideoArea?.(this.bdjVideoArea);
           this.hdrSync();
           this.startRenderLoop();
           break;
@@ -2914,6 +2920,17 @@ export class Player {
         if (image && bdj.decodeImage) this.background?.show(image, rect);
         else this.background?.clear();
       },
+      onVideoArea: (area) => {
+        if (live()) this.setBdjVideoArea(area);
+      },
+      onSound: (key, action, clip) => {
+        if (!live() || (action !== 'stop' && !clip)) return;
+        if (action === 'stop') {
+          if (!this.bdjSoundKeys.delete(key)) return;
+        } else this.bdjSoundKeys.add(key);
+        this.soundsPlayed += action === 'stop' ? 0 : 1;
+        this.deps.emit({ type: 'soundClip', key, action, clip: action === 'stop' ? null : clip });
+      },
       onTokenNeeded: () => {
         if (live()) this.deps.emit({ type: 'remoteTokenNeeded' });
       },
@@ -3034,6 +3051,9 @@ export class Player {
     entry.disc.stop();
     // the menu goes at once (Review Focus 2): nothing of the plane or the background still is drawn again
     this.background?.clear();
+    this.setBdjVideoArea(null);
+    for (const key of this.bdjSoundKeys) this.deps.emit({ type: 'soundClip', key, action: 'stop', clip: null });
+    this.bdjSoundKeys.clear();
     this.backgroundDirty = false; // repainted here
     this.compositor?.clearBdj?.();
     this.repaint();
@@ -3041,6 +3061,14 @@ export class Player {
     if (entry.menuVisible) this.deps.emit({ type: 'bdjMenu', visible: false });
     this.deps.emit({ type: 'bdjActive', active: false });
     this.deps.emit({ type: 'uoMask', masked: [] });
+  }
+
+  /** The BD-J title placed its video (null: the whole screen again): drawn there from the next paint. */
+  private setBdjVideoArea(area: VideoArea | null): void {
+    if (area === null && this.bdjVideoArea === null) return;
+    this.bdjVideoArea = area;
+    this.compositor?.setVideoArea?.(area);
+    this.backgroundDirty = true;
   }
 
   /**

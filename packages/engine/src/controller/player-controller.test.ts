@@ -41,6 +41,13 @@ class FakeAudio implements AudioOutputLike {
   playEffect(id: number): void {
     this.played.push(id);
   }
+  readonly clips: string[] = [];
+  playClip(key: number, clip: { channels: 1 | 2; samples: Int16Array }, loop: boolean): void {
+    this.clips.push(`${loop ? 'loop' : 'play'} ${key} ${clip.channels}ch ${clip.samples.length}`);
+  }
+  stopClip(key: number): void {
+    this.clips.push(`stop ${key}`);
+  }
   stateCb: ((state: AudioContextState | 'interrupted') => void) | null = null;
   onStateChange(cb: (state: AudioContextState | 'interrupted') => void): void {
     this.stateCb = cb;
@@ -929,6 +936,17 @@ describe('menu sounds', () => {
     worker.emit({ type: 'soundEffect', id: 1 });
     expect(audio.loaded).toEqual([2]);
     expect(audio.played).toEqual([1]);
+  });
+
+  it("plays, loops and stops a BD-J title's own clips by key", () => {
+    const worker = new FakeWorker();
+    const audio = new FakeAudio();
+    new PlayerController(worker, audio);
+    const clip = { channels: 2 as const, samples: new Int16Array(8) };
+    worker.emit({ type: 'soundClip', key: 3, action: 'play', clip });
+    worker.emit({ type: 'soundClip', key: 4, action: 'loop', clip });
+    worker.emit({ type: 'soundClip', key: 4, action: 'stop', clip: null });
+    expect(audio.clips).toEqual(['play 3 2ch 8', 'loop 4 2ch 8', 'stop 4']);
   });
 });
 

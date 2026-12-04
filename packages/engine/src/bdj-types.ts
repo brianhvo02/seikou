@@ -58,6 +58,31 @@ export interface ScreenRect {
   readonly height: number;
 }
 
+/**
+ * Where a BD-J title has its primary video drawn (the JMF player's video size and transformation controls): `area`
+ * is the part of the screen the picture goes into, `clip` the part of the picture that is shown there.
+ */
+export interface VideoArea {
+  readonly area: ScreenRect;
+  readonly clip: ScreenRect;
+}
+
+/** A decoded picture: `rgba` holds `width` × `height` pixels, four bytes each, rows from the top. */
+export interface DecodedPicture {
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8Array | Uint8ClampedArray;
+}
+
+/** What a BD-J title does with a sound clip of its own (HSound): play it once, play it until stopped, or stop it. */
+export type SoundAction = 'play' | 'loop' | 'stop';
+
+/** A sound clip a BD-J title loaded itself: interleaved signed 16-bit LPCM at 48 kHz. */
+export interface BdjSoundClip {
+  readonly channels: 1 | 2;
+  readonly samples: Int16Array;
+}
+
 /** A still that is shown: the decoded image and where on the screen it goes. */
 export interface ShownStill {
   readonly image: ImageBitmap;
@@ -234,6 +259,10 @@ export type FromBdj =
   | { readonly type: 'log'; readonly line: string; readonly error: boolean }
   /** HStillImageBackgroundConfiguration.displayImage: the still's encoded bytes (null: none) and where it goes. */
   | { readonly type: 'background'; readonly image: Uint8Array | null; readonly rect: ScreenRect }
+  /** Java placed the primary video (null: the whole picture on the whole screen). */
+  | { readonly type: 'videoArea'; readonly area: VideoArea | null }
+  /** An HSound of the title plays (`clip` given), loops or stops; `key` names the HSound. */
+  | { readonly type: 'sound'; readonly key: number; readonly action: SoundAction; readonly clip: BdjSoundClip | null }
   /** The boot or the JVM failed; the session is over. */
   | { readonly type: 'failed'; readonly code: BdjFailureCode; readonly message: string }
   /** The memory stats asked for in the boot message (`memoryStatsMs`). */
@@ -402,6 +431,10 @@ export interface BdjSessionDeps {
   readonly onLog?: (line: string, error: boolean) => void;
   /** A background still Java asked to show (null: none). */
   readonly onBackground?: (image: Uint8Array | null, rect: ScreenRect) => void;
+  /** An HSound of the title plays (`clip` given), loops or stops; `key` names the HSound. */
+  readonly onSound?: (key: number, action: SoundAction, clip: BdjSoundClip | null) => void;
+  /** Where Java asked for the primary video (null: the whole picture on the whole screen). */
+  readonly onVideoArea?: (area: VideoArea | null) => void;
   /**
    * What the disc saves won't last (the worker's `storageLost`): the player shows the `bdj-storage` notice. Never
    * called once the session has stopped.

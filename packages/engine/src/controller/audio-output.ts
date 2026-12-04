@@ -27,6 +27,8 @@ export class AudioOutput implements AudioOutputLike {
   private effectClips: ReadonlyArray<{ readonly channels: 1 | 2; readonly samples: Int16Array }> = [];
   /** AudioBuffers of effectClips, built on first use (the context exists only after a user gesture). */
   private effectBuffers = new Map<number, AudioBuffer>();
+  /** What each BD-J clip key is playing (playClip). */
+  private readonly clipSources = new Map<number, AudioBufferSourceNode>();
 
   private sessionSet = false;
   private channelsChoice: AudioChannelsChoice = 'auto';
@@ -117,20 +119,47 @@ export class AudioOutput implements AudioOutputLike {
     if (!context || !gain || !clip || clip.samples.length < clip.channels) return;
     let buffer = this.effectBuffers.get(id);
     if (!buffer) {
-      const frames = Math.floor(clip.samples.length / clip.channels);
-      // Always two channels, so a mono clip reaches both front speakers on a discrete 5.1 or 7.1 output too.
-      buffer = context.createBuffer(2, frames, OUTPUT_SAMPLE_RATE);
-      for (let ch = 0; ch < 2; ch++) {
-        const out = buffer.getChannelData(ch);
-        const from = Math.min(ch, clip.channels - 1);
-        for (let i = 0; i < frames; i++) out[i] = clip.samples[i * clip.channels + from]! / 32768;
-      }
+      buffer = clipBuffer(context, clip);
       this.effectBuffers.set(id, buffer);
     }
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(gain); // through the volume and mute
     source.start();
+  }
+
+  /**
+   * Plays a BD-J title's own clip (48 kHz, interleaved 16-bit) through the gain node, once or until stopped; what
+   * `key` was playing stops first. Nothing happens before the context exists.
+   */
+  playClip(key: number, clip: { readonly channels: 1 | 2; readonly samples: Int16Array }, loop: boolean): void {
+    this.stopClip(key);
+    const context = this.started?.context;
+    const gain = this.gain;
+    if (!context || !gain || clip.samples.length < clip.channels) return;
+    const source = context.createBufferSource();
+    source.buffer = clipBuffer(context, clip);
+    source.loop = loop;
+    source.connect(gain); // through the volume and mute
+    source.onended = () => {
+      if (this.clipSources.get(key) === source) this.clipSources.delete(key);
+    };
+    this.clipSources.set(key, source);
+    source.start();
+  }
+
+  /** Stops what `key` is playing; an unknown key is ignored. */
+  stopClip(key: number): void {
+    const source = this.clipSources.get(key);
+    if (!source) return;
+    this.clipSources.delete(key);
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // already ended
+    }
+    source.disconnect();
   }
 
   private async setUp(context: AudioContext): Promise<SharedArrayBuffer> {
@@ -211,4 +240,16 @@ export class AudioOutput implements AudioOutputLike {
   private applyGain(): void {
     if (this.gain) this.gain.gain.value = this.muted ? 0 : this.volume;
   }
+}
+
+/** A 16-bit interleaved clip as an AudioBuffer: always two channels, so a mono clip reaches both front speakers on a discrete 5.1 or 7.1 output too. */
+function clipBuffer(context: BaseAudioContext, clip: { readonly channels: 1 | 2; readonly samples: Int16Array }): AudioBuffer {
+  const frames = Math.floor(clip.samples.length / clip.channels);
+  const buffer = context.createBuffer(2, frames, OUTPUT_SAMPLE_RATE);
+  for (let ch = 0; ch < 2; ch++) {
+    const out = buffer.getChannelData(ch);
+    const from = Math.min(ch, clip.channels - 1);
+    for (let i = 0; i < frames; i++) out[i] = clip.samples[i * clip.channels + from]! / 32768;
+  }
+  return buffer;
 }

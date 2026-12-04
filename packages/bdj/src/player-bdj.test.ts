@@ -913,6 +913,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
       },
       clearBdj: () => void calls.push('clearBdj'),
       setBackground: (still) => void calls.push(still ? `setBackground:${(still.image as unknown as { name: string }).name}` : 'setBackground:null'),
+      setVideoArea: (area) => void calls.push(area ? `setVideoArea:${area.area.x},${area.area.y},${area.area.width},${area.area.height}` : 'setVideoArea:null'),
     };
     return { compositor, calls, planes };
   }
@@ -1439,6 +1440,45 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(rec.calls.slice(at).filter((c) => c.startsWith('setBackground:') && c !== 'setBackground:null')).toEqual([]);
     expect(img.made).toHaveLength(1);
   }
+
+  it("draws the video where Java put it, and over the whole screen again when the title is left", async () => {
+    const { h, w, rec } = await menuShown();
+    const at = rec.calls.length;
+    const whole = { x: 0, y: 0, width: 1, height: 1 };
+    w.emit({ type: 'videoArea', area: { area: { x: 0.5, y: 0.25, width: 0.5, height: 0.5 }, clip: whole } });
+    await h.play(20);
+    // the picture is repainted at once, although nothing else changed
+    expect(rec.calls.slice(at)).toEqual(['setVideoArea:0.5,0.25,0.5,0.5', 'drawVideo', 'drawBdj']);
+    w.emit({ type: 'videoArea', area: null });
+    await h.play(20);
+    expect(rec.calls.slice(-3)).toEqual(['setVideoArea:null', 'drawVideo', 'drawBdj']);
+    w.emit({ type: 'videoArea', area: { area: { x: 0, y: 0, width: 0.25, height: 0.25 }, clip: whole } });
+    await h.play(20);
+    const left = rec.calls.length;
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' });
+    expect(rec.calls.slice(left)).toContain('setVideoArea:null');
+    // a rectangle the dying worker still sends is not used
+    w.emit({ type: 'videoArea', area: { area: { x: 0, y: 0, width: 0.5, height: 0.5 }, clip: whole } });
+    await h.play(100);
+    expect(rec.calls.slice(left).filter((c) => c.startsWith('setVideoArea:') && c !== 'setVideoArea:null')).toEqual([]);
+  });
+
+  it("plays the title's own sound clips (HSound) and stops those still sounding when the title is left", async () => {
+    const { h, w } = await menuShown();
+    const clip = { channels: 1 as const, samples: new Int16Array(4) };
+    const clips = (): string[] => h.events.flatMap((e) => (e.type === 'soundClip' ? [`${e.action} ${e.key}${e.clip ? ` ${e.clip.samples.length}` : ''}`] : []));
+    w.emit({ type: 'sound', key: 1, action: 'play', clip });
+    w.emit({ type: 'sound', key: 2, action: 'loop', clip });
+    w.emit({ type: 'sound', key: 1, action: 'stop', clip: null });
+    w.emit({ type: 'sound', key: 9, action: 'stop', clip: null }); // never played: nothing to stop
+    await h.play(20);
+    expect(clips()).toEqual(['play 1 4', 'loop 2 4', 'stop 1']);
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' });
+    expect(clips().slice(3)).toEqual(['stop 2']);
+    w.emit({ type: 'sound', key: 5, action: 'play', clip }); // from the dying worker
+    await h.play(50);
+    expect(clips()).toHaveLength(4);
+  });
 
   it('clears the background still at once when the user picks a playlist in the picker', async () => {
     await backgroundClearedBy((h) => h.player.handle({ type: 'playPlaylist', playlistId: '00001' }));

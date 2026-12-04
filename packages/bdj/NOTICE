@@ -47,6 +47,15 @@ libbluray (https://www.videolan.org/developers/libbluray.html), LGPL-2.1-or-late
                           (displayImage's fields; the still itself is shown where libbluray leaves it unimplemented),
                           HBackgroundImage.java and java/awt/BDToolkitBase.java (createImage(String): where the
                           still's file is named)
+    jvm/natives/video.ts  from src/libbluray/bdj/java/org/videolan/media/content/playlist/VideoControl.java
+                          (setVideoArea's field; the rectangle itself is applied where libbluray leaves it
+                          unimplemented), BackgroundVideoPresentationControlImpl.java (setVideoTransformation) and
+                          org/videolan/media/content/BDHandler.java (doClose)
+    jvm/natives/media-time.ts from
+                          src/libbluray/bdj/java/org/videolan/media/content/playlist/MediaTimeEventControlImpl.java
+                          (notifyWhen, implemented where libbluray leaves it unimplemented)
+    jvm/natives/sound.ts  from src/libbluray/bdj/java/org/havi/ui/HSound.java (load, set, play, loop, stop,
+                          dispose; the clip is played where libbluray's player plays nothing)
     store/scopes.ts       from src/libbluray/bdj/java/org/videolan/BDJAppProxy.java (createStorage: the
                           /persistent/<org>/<app> and /buda/<org>/<disc> directories), BDJXletContext.java
                           (getXletProperty: dvb.org.id, dvb.app.id), bdj/bdj.c (_bdj_init's disc ID) and

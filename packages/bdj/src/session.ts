@@ -365,6 +365,13 @@ export class BdjSession implements BdjSessionLike {
         if (m.image) this.alive('showed a background still');
         this.deps.onBackground?.(m.image, m.rect);
         break;
+      case 'sound':
+        this.activityCount++;
+        this.deps.onSound?.(m.key, m.action, m.clip);
+        break;
+      case 'videoArea':
+        this.deps.onVideoArea?.(m.area);
+        break;
       case 'failed':
         this.fail(m.code, m.message);
         break;

@@ -19,7 +19,7 @@ import { streamPath } from '@seikou/engine/disc/open-disc';
 import { RegisterFile } from '@seikou/engine/hdmv/registers';
 import { EMPTY_UO_MASK, combineUoMasks, parseUoMaskTable, uoMaskBits } from '@seikou/engine/hdmv/uo-mask';
 import type { UoMask, UoOp } from '@seikou/engine/hdmv/uo-mask';
-import type { ScreenRect } from './background';
+import type { BdjSoundClip, DecodedPicture, ScreenRect, SoundAction, VideoArea } from './background';
 import { TITLE_FIRST_PLAY, firstPlayInfo, playlistInfo, titleInfos, titleOf } from './disc-info';
 
 /** One entry of libbluray's title list (BLURAY_TITLE): index 0 is the top menu, then the titles, then First Play. */
@@ -132,6 +132,26 @@ export interface BdjHost {
    * encoded bytes to show under the video in `rect`, or null for none. Not part of libbluray's trace.
    */
   displayImage?(image: Uint8Array | null, rect: ScreenRect): void;
+  /**
+   * Where Java has the primary video drawn (natives/video.ts), which libbluray leaves unimplemented; null is the
+   * whole picture on the whole screen. Not part of libbluray's trace.
+   */
+  videoArea?(area: VideoArea | null): void;
+  /**
+   * The playlist's time in 90 kHz ticks for media-time events (natives/media-time.ts), which libbluray leaves
+   * unimplemented. Unlike `tellTime` it is not part of libbluray's trace.
+   */
+  mediaTime?(): bigint;
+  /**
+   * Decodes a JPEG file Java loads as an image (natives/jpeg.ts), where a JRE has libjpeg; rejects for bytes it
+   * cannot decode. Not part of libbluray's trace.
+   */
+  decodeJpeg?(bytes: Uint8Array): Promise<DecodedPicture>;
+  /**
+   * An HSound plays its clip once (`play`), until stopped (`loop`), or stops (natives/sound.ts); `key` names the
+   * HSound. libbluray plays none. Not part of libbluray's trace.
+   */
+  sound?(key: number, action: SoundAction, clip: BdjSoundClip | null): void;
   log(file: string | null, line: number, msg: string, error: boolean): void;
   /** Natives served by the file system rather than the player (cacheBdRomFileN, listBdFilesN, getBdjoN) report here. */
   record?(e: TraceEntry): void;

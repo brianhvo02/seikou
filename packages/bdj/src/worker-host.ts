@@ -12,7 +12,7 @@
 
 import type { Clpi } from '@seikou/bdmv/clpi-parser';
 import type { DiscModel } from '@seikou/engine/disc/open-disc';
-import type { ScreenRect } from './background';
+import type { BdjSoundClip, DecodedPicture, ScreenRect, SoundAction, VideoArea } from './background';
 import { playlistInfo, titleInfos } from './disc-info';
 import { updateGraphic, type GraphicsPlaneWriter } from './graphics-plane';
 import type { BdjHost, PlaylistInfo, TitleInfo } from './host';
@@ -30,6 +30,12 @@ export interface WorkerBdjHostOptions {
   readonly plane?: GraphicsPlaneWriter;
   /** Where displayImage's background stills go (the engine worker); without it, they are dropped. */
   readonly background?: (image: Uint8Array | null, rect: ScreenRect) => void;
+  /** Decodes a JPEG file Java loads as an image (the browser's decoder); without it, such a load fails. */
+  readonly decodeJpeg?: (bytes: Uint8Array) => Promise<DecodedPicture>;
+  /** Where an HSound's clip goes (the engine worker); without it, it is dropped. */
+  readonly sound?: (key: number, action: SoundAction, clip: BdjSoundClip | null) => void;
+  /** Where the primary video's rectangle goes (the engine worker); without it, it is dropped. */
+  readonly videoArea?: (area: VideoArea | null) => void;
   /** Sends a call to the engine worker and resolves with its reply (a Java long as a decimal string). */
   readonly call: (name: BdjCallName, args: readonly BdjWireValue[]) => Promise<number | string>;
   /** Read only once Java asks for disc information (the worker boots the JDK while it loads these). */
@@ -133,6 +139,26 @@ export class WorkerBdjHost implements BdjHost {
   /** A background still for the engine (natives/havi.ts); no reply, as displayImage returns at once. */
   displayImage(image: Uint8Array | null, rect: ScreenRect): void {
     this.opts.background?.(image, rect);
+  }
+
+  /** A JPEG file Java loads as an image, decoded (natives/jpeg.ts); rejects when it cannot be. */
+  decodeJpeg(bytes: Uint8Array): Promise<DecodedPicture> {
+    return this.opts.decodeJpeg ? this.opts.decodeJpeg(bytes) : Promise.reject(new Error('no JPEG decoder'));
+  }
+
+  /** An HSound for the engine (natives/sound.ts); no reply. */
+  sound(key: number, action: SoundAction, clip: BdjSoundClip | null): void {
+    this.opts.sound?.(key, action, clip);
+  }
+
+  /** The playlist's time in 90 kHz ticks, as `tellTime`, for media-time events (natives/media-time.ts). */
+  mediaTime(): bigint {
+    return this.opts.status.time45() * 2n;
+  }
+
+  /** The primary video's rectangle for the engine (natives/video.ts); no reply. */
+  videoArea(area: VideoArea | null): void {
+    this.opts.videoArea?.(area);
   }
 
   log(file: string | null, line: number, msg: string, error: boolean): void {

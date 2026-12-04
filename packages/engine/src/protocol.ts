@@ -779,6 +779,11 @@ export type EngineEvent =
   | { readonly type: 'soundEffects'; readonly clips: ReadonlyArray<{ readonly channels: 1 | 2; readonly samples: Int16Array }> }
   /** A menu button asked for a sound clip (an index into soundEffects). */
   | { readonly type: 'soundEffect'; readonly id: number }
+  /**
+   * A BD-J title's own sound clip (48 kHz, interleaved 16-bit; `key` names it): `play` once, `loop` until stopped
+   * (both with the `clip`, replacing what the key was playing), or `stop`. Every key is stopped when the title ends.
+   */
+  | { readonly type: 'soundClip'; readonly key: number; readonly action: 'play' | 'loop' | 'stop'; readonly clip: { readonly channels: 1 | 2; readonly samples: Int16Array } | null }
   /** After a pointer move: the menu button under the pointer, for the cursor. */
   | { readonly type: 'pointerTarget'; readonly button: number | null }
   /** A pointer click on an HDMV menu hit no button of the shown page (the graphics controller's hit test): the disc took no action. */

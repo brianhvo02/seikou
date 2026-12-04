@@ -24,6 +24,10 @@ import type { JMethod } from './jvm/loader';
 import { lineNumber } from './jvm/natives/lang';
 import type { NativeTable } from './jvm/natives/index';
 import { registerHaviNatives } from './jvm/natives/havi';
+import { registerJpegNatives } from './jvm/natives/jpeg';
+import { registerMediaTimeNatives } from './jvm/natives/media-time';
+import { registerSoundNatives } from './jvm/natives/sound';
+import { registerVideoNatives } from './jvm/natives/video';
 import { registerLibblurayNatives } from './jvm/natives/libbluray';
 import type { JitMode, StackTrace } from './jvm/jvm';
 import type { JThread } from './jvm/threads';
@@ -203,6 +207,10 @@ export class BdjRuntime {
       fonts ? { loadFreeType: fonts.loadFreeType, fallbackFontPath: DEFAULT_FONT_PATH, log: deps.log } : { log: deps.log },
     );
     registerHaviNatives(this.jvm.natives, host);
+    registerVideoNatives(this.jvm.natives, host);
+    registerMediaTimeNatives(this.jvm.natives, host);
+    registerSoundNatives(this.jvm.natives, host);
+    registerJpegNatives(this.jvm.natives, host);
   }
 
   /**

@@ -9,7 +9,7 @@
  */
 
 import type { BackgroundStillLike, ScreenRect, ShownStill, BackgroundStillDeps } from '@seikou/engine/bdj-types';
-export type { ScreenRect, ShownStill, DecodeImage, BackgroundStillDeps } from '@seikou/engine/bdj-types';
+export type { ScreenRect, ShownStill, DecodeImage, BackgroundStillDeps, VideoArea, SoundAction, BdjSoundClip, DecodedPicture } from '@seikou/engine/bdj-types';
 
 /** Decoded RGBA bytes of an image of this size. */
 const decodedBytes = (width: number, height: number): number => width * height * 4;

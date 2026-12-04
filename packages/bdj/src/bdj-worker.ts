@@ -15,6 +15,7 @@ import { clipInfoPath, loadClips, openDisc } from '@seikou/engine/disc/open-disc
 import type { DiscModel } from '@seikou/engine/disc/open-disc';
 import type { ByteSource } from '@seikou/bdmv/byte-source';
 import { RemoteSource } from '@seikou/engine/disc/remote-source';
+import type { DecodedPicture } from './background';
 import { BdjError } from './errors';
 import type { FreeType } from '@seikou/engine/fonts/freetype';
 import type { NativeTable } from './jvm/natives/index';
@@ -178,6 +179,8 @@ export interface BdjWorkerOptions {
   readonly loadFreeType?: () => Promise<FreeType>;
   /** The bundled fallback font (packages/ass/src/default-font.ttf), the JRE font files' bytes; fetched when first read. */
   readonly loadDefaultFont?: () => Promise<Uint8Array>;
+  /** Decodes a JPEG file Java loads as an image (natives/jpeg.ts); the entry gives the browser's decoder. Without it such a load fails. */
+  readonly decodeJpeg?: (bytes: Uint8Array) => Promise<DecodedPicture>;
   /** Reads a NAS disc's files; the worker's fetch by default. */
   readonly fetch?: typeof fetch;
   /**
@@ -406,6 +409,9 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
               startup.still(image);
               post({ type: 'background', image, rect });
             },
+            videoArea: (area) => post({ type: 'videoArea', area }),
+            ...(options.decodeJpeg ? { decodeJpeg: options.decodeJpeg } : {}),
+            sound: (key, action, clip) => post({ type: 'sound', key, action, clip: clip ? { channels: clip.channels, samples: clip.samples } : null }),
             call,
             get disc() {
               return loaded().disc;

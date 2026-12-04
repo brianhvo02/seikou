@@ -1,5 +1,5 @@
 import { PLANE_HEIGHT, PLANE_WIDTH } from '../bdj-provider';
-import type { GraphicsPlaneReaderLike, ShownStill } from '../bdj-types';
+import type { GraphicsPlaneReaderLike, ScreenRect, ShownStill, VideoArea } from '../bdj-types';
 import type { OverlayPlane, PlaneColours } from '@seikou/pg';
 import type { ShaderStage } from '../shaders/stage';
 import { pqPlaneColours } from './graphics-colour';
@@ -85,6 +85,13 @@ export interface CompositorLike {
    * rectangle of the 1920×1080 menu rectangle. The caller owns the image and closes it after replacing it here.
    */
   setBackground?(still: ShownStill | null): void;
+  /**
+   * Where a BD-J title has the video drawn from the next drawVideo on (null: the whole picture, fitted to the canvas):
+   * its `clip` part of the picture, fitted into its `area` part of the 1920×1080 menu rectangle. In element mode the
+   * page's video element is placed there only under HDR overlays, whole (no clip region); otherwise it fills the
+   * screen.
+   */
+  setVideoArea?(area: VideoArea | null): void;
   /**
    * Draws the PG plane over the video just drawn: call it after every drawVideo, before drawIg. A plane marked
    * `fitVideo` (a DVD subpicture plane) is stretched over the video's display rectangle.
@@ -218,6 +225,8 @@ export class Compositor implements CompositorLike {
   private pqVideo = false;
   private planeColoursValue: PlaneColours | null = null;
   private background: ShownStill | null = null;
+  /** Where a BD-J title has the video drawn (setVideoArea); null: fitted to the canvas. */
+  private videoArea: VideoArea | null = null;
   /** The page's video element shows the picture (startPlaylist with `element`): clear to transparent, draw no video. */
   private element = false;
   /** In element mode, the page's video element shows a frame of this playlist: the background still is not drawn. */
@@ -278,7 +287,8 @@ export class Compositor implements CompositorLike {
     let r = fitRect(PLANE_WIDTH, PLANE_HEIGHT, cw, ch);
     let picture: Rect | null = null;
     if (this.frameSize) {
-      const f = fitRect(this.frameSize.width, this.frameSize.height, cw, ch);
+      // where the page puts its video element: a BD-J title's video area too (its clip region is not applied there)
+      const f = this.placeVideo(this.frameSize.width, this.frameSize.height).rect;
       if (f.width > 0 && f.height > 0) picture = f;
       const x = Math.min(r.x, f.x);
       const y = Math.min(r.y, f.y);
@@ -362,6 +372,32 @@ export class Compositor implements CompositorLike {
     this.background = still;
   }
 
+  setVideoArea(area: VideoArea | null): void {
+    this.videoArea = area;
+    this.layoutLayer();
+  }
+
+  /**
+   * Where a picture of this display size is drawn: fitted to the canvas, or, with a video area, its clip region fitted
+   * into the area's part of the menu rectangle (`clip` is then the part of the picture to draw).
+   */
+  private placeVideo(displayWidth: number, displayHeight: number): { readonly rect: Rect; readonly clip: ScreenRect | null } {
+    const { width, height } = this.canvas;
+    const va = this.videoArea;
+    if (!va) return { rect: fitRect(displayWidth, displayHeight, width, height), clip: null };
+    const unit = (v: number): number => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0);
+    const cx = unit(va.clip.x);
+    const cy = unit(va.clip.y);
+    const clip = { x: cx, y: cy, width: unit(va.clip.x + va.clip.width) - cx, height: unit(va.clip.y + va.clip.height) - cy };
+    const screen = fitRect(PLANE_WIDTH, PLANE_HEIGHT, width, height);
+    const finite = (v: number): number => (Number.isFinite(v) ? v : 0);
+    const boxWidth = Math.max(0, finite(va.area.width)) * screen.width;
+    const boxHeight = Math.max(0, finite(va.area.height)) * screen.height;
+    const r = fitRect(displayWidth * clip.width, displayHeight * clip.height, boxWidth, boxHeight);
+    const rect = { x: Math.round(screen.x + finite(va.area.x) * screen.width) + r.x, y: Math.round(screen.y + finite(va.area.y) * screen.height) + r.y, width: r.width, height: r.height };
+    return { rect, clip };
+  }
+
   drawVideo(frame: VideoFrame | DrawnPicture | null): void {
     const { width, height } = this.canvas;
     if (this.element) {
@@ -376,17 +412,27 @@ export class Compositor implements CompositorLike {
     }
     this.ctx.fillStyle = '#000';
     this.ctx.fillRect(0, 0, width, height);
-    const r = frame ? fitRect(frame.displayWidth, frame.displayHeight, width, height) : null;
+    const placed = frame ? this.placeVideo(frame.displayWidth, frame.displayHeight) : null;
+    const r = placed?.rect ?? null;
     this.drawBackground(r);
-    if (!frame || !r) return;
+    if (!frame || !r || !placed) return;
     this.frameSize = { width: frame.displayWidth, height: frame.displayHeight };
-    // the shaded image is already at the fitted size (shaders see it as OUTPUT)
-    const output = r.width > 0 && r.height > 0 ? { width: r.width, height: r.height } : null;
+    const clip = placed.clip;
+    const shown = r.width > 0 && r.height > 0 && (!clip || (clip.width > 0 && clip.height > 0));
+    // the shaded image is already at the fitted size (shaders see it as OUTPUT); of a clipped picture the whole is
+    // shaded at the size that puts its shown part at the fitted size
+    const output = !shown ? null : clip ? { width: Math.round(r.width / clip.width), height: Math.round(r.height / clip.height) } : { width: r.width, height: r.height };
+    /** Draws `image` (its own size given) at the picture's place, the clip region of it only when there is one. */
+    const draw = (image: CanvasImageSource, imageWidth: number, imageHeight: number): void => {
+      if (!clip) this.ctx.drawImage(image, r.x, r.y, r.width, r.height);
+      else if (shown) this.ctx.drawImage(image, clip.x * imageWidth, clip.y * imageHeight, clip.width * imageWidth, clip.height * imageHeight, r.x, r.y, r.width, r.height);
+    };
     if ('image' in frame) {
       // a deinterlaced picture: its image is at the stream's visible size, which is the storage size
       this.storageSize = { width: frame.image.width, height: frame.image.height };
       const image = output ? this.stage?.process(frame.image, output, frame.key) : null;
-      this.ctx.drawImage(image ?? frame.image, r.x, r.y, r.width, r.height);
+      if (image) draw(image, image.width, image.height);
+      else draw(frame.image, frame.image.width, frame.image.height);
       return;
     }
     this.storageSize = { width: frame.visibleRect?.width ?? frame.codedWidth, height: frame.visibleRect?.height ?? frame.codedHeight };
@@ -394,7 +440,9 @@ export class Compositor implements CompositorLike {
     const sdr = this.toSdr(frame);
     // the converted picture is on the tone mapper's one canvas: the frame names what it holds
     const image = output ? (sdr ? this.stage?.process(sdr, output, frame) : this.stage?.process(frame, output)) : null;
-    this.ctx.drawImage(image ?? sdr ?? frame, r.x, r.y, r.width, r.height);
+    if (image) draw(image, image.width, image.height);
+    else if (sdr) draw(sdr, sdr.width, sdr.height);
+    else draw(frame, frame.displayWidth, frame.displayHeight);
   }
 
   elementFrameShown(): void {
