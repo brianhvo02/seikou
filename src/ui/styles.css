@@ -458,6 +458,9 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .picker h2 { font-size: 1.4rem; }
 .picker ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .playlist { width: 100%; display: grid; grid-template-columns: 80px 80px 1fr auto; gap: 12px; text-align: left; font-weight: 400; font-variant-numeric: tabular-nums; }
+/* a title with a name of its own (an HD DVD's): the name takes the room, the time and chapters keep theirs */
+.playlist.named { grid-template-columns: minmax(0, 1fr) 64px auto auto; }
+.playlist-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .picker-actions { display: flex; justify-content: space-between; margin-top: 16px; }
 
 .picker-error { background: #3a1530; border: 1px solid #7a2a4a; border-radius: var(--r-m); padding: 10px 14px; margin-bottom: 12px; }
@@ -554,6 +557,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
   .picker-backdrop.encoding-backdrop { z-index: 50; } /* the modal prompt stays above the bottom sheets (z-index 40) */
   .picker { min-width: 0; width: 100%; box-sizing: border-box; max-height: 85%; border-radius: var(--r-l) var(--r-l) 0 0; border-bottom: none; padding: 18px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .playlist { grid-template-columns: 56px 64px 1fr auto; gap: 8px; }
+  .playlist.named { grid-template-columns: minmax(0, 1fr) 56px auto auto; }
   .encoding-prompt ul { grid-template-columns: 1fr; }
   .remote-pad { right: max(16px, env(safe-area-inset-right)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 150px); }
   /* the bar's row wraps here, so it stands taller */

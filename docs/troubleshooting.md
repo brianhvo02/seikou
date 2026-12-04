@@ -13,8 +13,11 @@ You picked a folder without all of the disc. Choose the whole disc folder, inclu
 **"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image."**
 You dropped files and no folder. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, or a single `.iso` image.
 
-**"… is not a Blu-ray or DVD image" or "… can't be read as a Blu-ray image or a DVD image"**
-The `.iso` you picked isn't a Blu-ray or DVD disc (it has neither a `BDMV` nor a `VIDEO_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+**"… is not a Blu-ray, DVD or HD DVD image" or "… can't be read as a Blu-ray, DVD or HD DVD image"**
+The `.iso` you picked isn't a Blu-ray, DVD or HD DVD disc (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+
+**"This HD DVD is a standard content disc, which Seikou does not play yet."**
+The disc has an `HVDVD_TS` folder and no playlist in `ADV_OBJ`. HD DVDs of this kind, which work like a DVD, are rare and don't play yet. If the disc does have an `ADV_OBJ` folder, pick the folder that holds both.
 
 **"… has a file this player can't read"**
 A file in the image has a long unrecorded stretch the player won't fill in. Extract the image to a folder and open that.
@@ -88,6 +91,9 @@ The disc blocks that action at this moment (for example skipping a warning). Wai
 
 **"This disc's saved data can't be kept right now, so progress you make may be lost."**
 A BD-J disc saves things such as scores or settings. This device could not keep them (no room, or the NAS refused). It shows once per disc. Free some space on the device and open the disc again.
+
+**"This HD DVD's own menus can't be shown here yet, so its titles are listed instead."**
+An HD DVD's menus are programs the player doesn't run yet. Every title of the disc is in the list, under the disc's name for it, the longest first (usually the film). The message goes away when you pick one; **Titles** in the control bar opens the list again later.
 
 **"This DVD's menus couldn't run (…). Choose a title to play."**
 The disc's menu program did something the player can't follow, nothing played within 10 seconds of opening it (time spent waiting for a slow NAS doesn't count, up to a minute), or it went round its program chains without playing anything. The list of the disc's titles opens; pick one. **Titles** in the control bar opens the list again later.

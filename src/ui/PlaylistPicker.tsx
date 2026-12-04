@@ -3,6 +3,7 @@ import { BDJ_RUNTIME } from '@seikou/engine/bdj-provider';
 import type { PlaylistSummary } from '@seikou/engine/disc/open-disc';
 import type { IndexTitles } from '@seikou/engine/controller/player-controller';
 import { formatTime } from './format';
+import { nameLang } from './name-lang';
 
 interface PlaylistPickerProps {
   readonly playlists: readonly PlaylistSummary[];
@@ -44,7 +45,10 @@ export function PlaylistPicker({ playlists, usesBdj, bdjSupported = false, bdjMi
         )}
         {missing.length > 0 && (
           <div className="picker-error" role="alert" data-testid="missing-files">
-            <p>This disc can't be played because these files are missing. Choose the whole disc folder, including BDMV/STREAM and BDMV/CLIPINF.</p>
+            <p>
+              This disc can't be played because these files are missing. Choose the whole disc folder, including{' '}
+              {missing.some((m) => m.startsWith('HVDVD_TS/')) ? 'HVDVD_TS and ADV_OBJ' : 'BDMV/STREAM and BDMV/CLIPINF'}.
+            </p>
             <ul className="missing-list">
               {missing.slice(0, 10).map((m) => (
                 <li key={m}>{m}</li>
@@ -93,13 +97,19 @@ export function PlaylistPicker({ playlists, usesBdj, bdjSupported = false, bdjMi
             <li key={p.id}>
               <button
                 type="button"
-                className="playlist"
+                className={p.name ? 'playlist named' : 'playlist'}
                 disabled={!p.playable}
                 title={p.playable ? undefined : `Missing: ${p.missingPaths.join(', ')}`}
                 data-testid={`playlist-${p.id}`}
                 onClick={() => onPick(p.id)}
               >
-                <span className="playlist-id">{p.id}</span>
+                {p.name ? (
+                  <span className="playlist-name" lang={nameLang(p.name)}>
+                    {p.name}
+                  </span>
+                ) : (
+                  <span className="playlist-id">{p.id}</span>
+                )}
                 <span>{formatTime(p.durationUs)}</span>
                 <span>{p.chapterCount} chapters</span>
                 {p.id === mainId && <span className="badge">Main feature</span>}

@@ -1806,8 +1806,9 @@ export class Player {
     if (disc.movieObjects) this.emitIndexTitles(disc);
     // a DVD's menus: the Top Menu and Pop-up keys call its title and root menus; its titles stay in the playlist list
     else if (disc.format === 'dvd' && disc.dvd) this.deps.emit({ type: 'indexTitles', titles: [], hasTopMenu: dvdHasMenu(disc.dvd) });
-    // an HD DVD's menus are programs this player does not run: its titles are picked from the list
-    else if (disc.format === 'hddvd') this.notice('hddvd-menu', HDDVD_MENU_MESSAGE);
+    // an HD DVD's menus are programs this player does not run: its titles are picked from the list, which the notice
+    // explains (a disc opened at a saved place plays at once, with no list to explain)
+    else if (disc.format === 'hddvd' && !start) this.notice('hddvd-menu', HDDVD_MENU_MESSAGE);
     if (disc.sounds) this.deps.emit({ type: 'soundEffects', clips: disc.sounds.clips.map((c) => ({ channels: c.channels, samples: c.samples })) });
     if (disc.usesBdj && !this.bdjSupported) this.notice('bdj', this.bdjUnsupported('disc'));
     if (start) {
