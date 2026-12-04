@@ -167,9 +167,11 @@ export interface RasterContext {
    */
   readonly lastShapes?: Map<string, string>;
   /**
-   * Draw a run whose shape changes every frame as libass does where the direct drawing cannot: `\be` by its box
-   * passes, and a border with different x and y widths widened before the turn. Each such run then costs a mask
-   * build per frame. Off, such a run is drawn the fast way from its second frame on.
+   * Draw animated text as libass does where the fast drawing cannot: `\be` by its box passes on a run whose shape
+   * changes every frame, and a border with different x and y widths widened before the turn on any animated event.
+   * A reshaping run then costs a mask build per frame. Off, a reshaping run with `\be` goes straight onto canvases
+   * from its second frame on, and an animated event's unequal border is widened along the frame's axes on every
+   * frame; an event that is not animated is exact either way.
    */
   readonly exactReshaping?: boolean;
   /** Whether canvases honour `ctx.filter`; without it a blurred run is never drawn directly (the blur runs on the mask in JS). */
@@ -630,11 +632,12 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
     reshaped = rc.lastShapes.get(id) !== undefined && rc.lastShapes.get(id) !== shapeKey;
     rc.lastShapes.set(id, shapeKey);
   }
-  const exact = rc.exactReshaping === true || !reshaped;
-  const layoutBorder = exact && !!rc.warp && needsLayoutBorder(flags, bx26, by26, mats);
+  // without exactReshaping an animated event's border is never built in layout space, not on its first frame either,
+  // so its shape is the same on every frame of a run that turns
+  const layoutBorder = (rc.exactReshaping === true || !ev.animated) && !!rc.warp && needsLayoutBorder(flags, bx26, by26, mats);
   // with exactReshaping, \be keeps the masks (its box passes, ass_synth_blur, have no canvas filter), and so does a
   // border built in layout space
-  const direct = reshaped && (first.be === 0 || !exact) && !layoutBorder && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
+  const direct = reshaped && (first.be === 0 || rc.exactReshaping !== true) && !layoutBorder && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
     && (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_FILL_IN_BORDER) !== 0)
     && (!(flags & FILTER_NONZERO_SHADOW) || (flags & FILTER_FILL_IN_SHADOW) !== 0);
   if (direct && (rc.canvasFilter || sigma < 0.03) && !rc.masks?.get(key)) return directLayers();

@@ -265,6 +265,30 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\blur2\\t(0,4000,\\frz90)}bl
     renderEvent(rc, b.build(500, settings).events[0]!, { width: 1920, height: 1080 });
     return warps;
   }
+  async function warpsWhileTurning(exactReshaping: boolean): Promise<number[]> {
+    const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
+    const b = new FrameBuilder(parseAss(script.replace('{\\blur2\\t(0,4000,\\frz90)}blurred', '{\\an5\\pos(960,540)\\frz10\\xbord10\\ybord2\\t(0,4000,\\frz90)}M')), fonts, createFixedMeasurer(0.5));
+    let warps = 0;
+    const rc: RasterContext = {
+      createCanvas: fakeCanvas,
+      Path2D: class { addPath() {} moveTo() {} lineTo() {} bezierCurveTo() {} closePath() {} rect() {} } as unknown as typeof Path2D,
+      warp: () => { warps++; },
+      lastShapes: new Map(),
+      canvasFilter: true,
+      exactReshaping,
+    };
+    return [500, 1500, 2500].map((t) => {
+      const before = warps;
+      renderEvent(rc, b.build(t, settings).events[0]!, { width: 1920, height: 1080 });
+      return warps - before;
+    });
+  }
+  it('without exactReshaping, widens an animated run\'s unequal border along the frame on every frame, the first included', async () => {
+    expect(await warpsWhileTurning(false)).toEqual([0, 0, 0]);
+  });
+  it('with exactReshaping, builds an animated run\'s unequal border in layout space on every frame', async () => {
+    expect((await warpsWhileTurning(true)).every((n) => n > 0)).toBe(true);
+  });
   it('builds an unequal border on turned text in layout space and warps it', async () => {
     expect(await warpsFor('\\an5\\pos(960,540)\\frz20\\xbord10\\ybord2')).toBeGreaterThan(0);
   });

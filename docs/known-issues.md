@@ -520,10 +520,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   canvas filter with one deviation for both axes.
 - **Not drawn as libass does:** a border with `\xbord` ≠ `\ybord` on turned or sheared text is widened before the
   turn, as libass strokes it, except on a run so large that its layout canvas would pass 4096 × 4096 px at its
-  supersampling, where it is widened along the frame's axes; a run whose shape changes every frame
-  (rotating or scaling) is drawn straight onto GPU canvases from its second frame on, where `\be` is a Gaussian of
-  variance 0.5 px² per pass and an unequal border is widened along the frame's axes, unless the host sets
-  `exactReshaping` (`AssRendererDeps`), which keeps such a run on the masks at several milliseconds a frame (measured
+  supersampling, where it is widened along the frame's axes; in an animated event an unequal border
+  is widened along the frame's axes on every frame, and a run whose shape changes every frame (rotating or scaling)
+  is drawn straight onto GPU canvases from its second frame on, where `\be` is a Gaussian of variance 0.5 px² per
+  pass, unless the host sets
+  `exactReshaping` (`AssRendererDeps`), which draws both as libass does at several milliseconds a frame for a reshaping run (measured
   in Chrome on a Mac: a turning 90 px sign with `\be2` 0.2 ms the fast way and 9 ms exactly; turning text with an
   unequal border 17 ms and 42 ms). The player leaves it off; the libass comparison turns it on. Every other run takes
   libass's box passes for `\be`, but on a canvas padded by 3σ + 3 px (libass pads a run's bitmap by at most 5 px for `\be`
