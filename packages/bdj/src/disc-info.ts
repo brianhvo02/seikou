@@ -19,7 +19,8 @@ import type { PlaylistInfo, StreamInfo, TitleInfo } from './host';
 /** The title number libbluray gives First Play (BLURAY_TITLE_FIRST_PLAY in bluray.h). */
 export const TITLE_FIRST_PLAY = 0xffff;
 const HDMV_INTERACTIVE = 1;
-const BDJ_INTERACTIVE = 3;
+/** `index.bdmv` playback type of a BD-J title declared interactive. */
+export const BDJ_INTERACTIVE = 3;
 
 /** _fill_disc_info's BLURAY_TITLE for an index object; a zeroed struct for objects of no known type. */
 export function titleOf(number: number, o: IndexObject): TitleInfo {

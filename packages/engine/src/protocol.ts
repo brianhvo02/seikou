@@ -645,11 +645,19 @@ export type EngineCommand =
   | { readonly type: 'resize'; readonly width: number; readonly height: number }
   /** The user's pick from the playlist list: leaves any menu program (HDMV or BD-J) and plays that playlist from its start. `playlistId` is a PlaylistSummary id; one not on the disc fails with a `missing-file` error. */
   | { readonly type: 'playPlaylist'; readonly playlistId: string }
-  /** Plays; from `ended` it restarts the playlist. */
+  /**
+   * Plays; from `ended` it restarts the playlist. During a still it releases the still. Under a BD-J title that asked
+   * for the Play key it goes to the disc's program as that key, unless the player itself had paused.
+   */
   | { readonly type: 'play' }
-  /** Pauses. Under an HDMV program it is refused (with the `uo-masked` notice) where the disc masks pause; under BD-J or with no program it is never refused. */
-  | { readonly type: 'pause' }
-  /** Moves to a time in the playing playlist, in microseconds, and keeps playing or staying paused. Under an HDMV program it is refused where the disc masks time search; otherwise never. */
+  /**
+   * Pauses. Refused (with the `uo-masked` notice) where the disc masks pause. Under a BD-J title that asked for the
+   * Pause key it goes to the disc's program as that key, and the player pauses only when the program does not take it;
+   * `system` marks a pause that is no key press (the page lost its audio output), which the player always carries out
+   * itself where the mask allows.
+   */
+  | { readonly type: 'pause'; readonly system?: boolean }
+  /** Moves to a time in the playing playlist, in microseconds, and keeps playing or staying paused. Refused where the disc masks time search. */
   | { readonly type: 'seek'; readonly timeUs: number }
   /** Plays angle `angle` (1-based) of the multi-angle play item on screen; ignored for an angle it lacks, with no such item on screen, or where the disc masks the change. */
   | { readonly type: 'selectAngle'; readonly angle: number }

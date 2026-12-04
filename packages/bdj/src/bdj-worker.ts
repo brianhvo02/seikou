@@ -140,7 +140,7 @@ export interface BdjWorkerHandle {
 }
 
 type BootMessage = Extract<ToBdj, { type: 'boot' }>;
-type TitleMessage = Extract<ToBdj, { type: 'start' | 'event' }>;
+type TitleMessage = Extract<ToBdj, { type: 'start' | 'event' | 'key' }>;
 
 /**
  * A macrotask turn without timer clamping, for the JVM scheduler's periodic yield: a MessageChannel message in a
@@ -310,6 +310,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
   const deliver = (m: TitleMessage): void => {
     try {
       if (m.type === 'start') rt!.start(m.title);
+      else if (m.type === 'key') rt!.playbackKey(m.code, (taken) => post({ type: 'keyResult', id: m.id, taken }));
       else rt!.processEvent(m.ev, m.param, m.coalesce);
     } catch (e) {
       fail(e);
@@ -541,6 +542,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
         break;
       case 'start':
       case 'event':
+      case 'key':
         if (booted) deliver(m);
         else waiting.push(m);
         break;

@@ -1147,11 +1147,11 @@ describe('platform audio suspension', () => {
     const { worker, audio, c, setHidden } = setup();
     setHidden(true);
     audio.stateCb?.('suspended');
-    expect(worker.posted).toEqual([{ type: 'pause' }]);
+    expect(worker.posted).toEqual([{ type: 'pause', system: true }]);
     expect(c.getSnapshot().notices).toEqual([]);
     setHidden(false);
     expect(c.getSnapshot().notices).toEqual([{ code: 'background-pause', message }]);
-    expect(worker.posted).toEqual([{ type: 'pause' }]); // never auto-resumes
+    expect(worker.posted).toEqual([{ type: 'pause', system: true }]); // never auto-resumes
   });
 
   it('keeps playing when hidden while the audio stays running', () => {
@@ -1166,7 +1166,7 @@ describe('platform audio suspension', () => {
   it('pauses with the notice at once on an interruption while visible', () => {
     const { worker, audio, c } = setup();
     audio.stateCb?.('interrupted');
-    expect(worker.posted).toEqual([{ type: 'pause' }]);
+    expect(worker.posted).toEqual([{ type: 'pause', system: true }]);
     expect(c.getSnapshot().notices).toEqual([{ code: 'background-pause', message }]);
   });
 

@@ -82,6 +82,9 @@ export class BdjSession implements BdjSessionLike {
   private holdFor: number | null = null;
   private readonly held: ToBdj[] = [];
   private activityCount = 0;
+  /** Playback keys Java has not answered yet, by id. */
+  private readonly keys = new Map<number, (taken: boolean) => void>();
+  private nextKey = 1;
   /** Calls the engine is answering (diagnostics). */
   private readonly answering = new Map<number, BdjCallName>();
   /** The start-up timeout has fired: the session fails once the worker's thread dump is in (or DUMP_WAIT_MS on). */
@@ -263,6 +266,16 @@ export class BdjSession implements BdjSessionLike {
     if (!this.stopped) this.send({ type: 'event', ev, param, ...(coalesce ? { coalesce } : {}) });
   }
 
+  /** Gives a playback key (a Java key code) to the title's applications: true when one received it. */
+  key(code: number): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(false);
+    const id = this.nextKey++;
+    return new Promise((resolve) => {
+      this.keys.set(id, resolve);
+      this.send({ type: 'key', id, code });
+    });
+  }
+
   /**
    * Counts what Java sent that shows it acted: every call (playback control, register writes, titles, sounds...) and
    * every background still. Only its changes matter (the ignored-tap rule, input.ts).
@@ -284,6 +297,8 @@ export class BdjSession implements BdjSessionLike {
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     this.stopped = true;
+    for (const resolve of this.keys.values()) resolve(false);
+    this.keys.clear();
     this.ticking = false;
     this.cancelTimeout?.();
     this.cancelTimeout = null;
@@ -331,6 +346,10 @@ export class BdjSession implements BdjSessionLike {
       case 'call':
         this.activityCount++;
         void this.answer(m.id, m.name, m.args);
+        break;
+      case 'keyResult':
+        this.keys.get(m.id)?.(m.taken);
+        this.keys.delete(m.id);
         break;
       case 'log':
         this.deps.onLog?.(m.line, m.error);

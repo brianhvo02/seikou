@@ -12,11 +12,12 @@
 
 import type { ByteSource } from '@seikou/bdmv/byte-source';
 import { BdjError } from './errors';
-import { enqueueBdjEvent, type Coalesce, type QueuedBdjEvent } from './input';
+import { BDJ_PLAYBACK_KEY, enqueueBdjEvent, type Coalesce, type QueuedBdjEvent } from './input';
 import type { FreeType } from '@seikou/engine/fonts/freetype';
 import { DEFAULT_FONT_PATH, systemFontFiles } from './fonts/system-fonts';
 import type { BdjErrorCode } from './errors';
 import type { BdjHost, TraceEntry } from './host';
+import { Invoke, andThen, type NativeResult } from './jvm/interpreter';
 import { Jvm } from './jvm/jvm';
 import { externalName } from './jvm/loader';
 import type { JMethod } from './jvm/loader';
@@ -111,6 +112,10 @@ export const BdjEvent = {
 const EVENT_NAMES = Object.keys(BdjEvent);
 const BDJ_EVENT_LAST = BdjEvent.MOUSE;
 const LIBBLURAY = 'org/videolan/Libbluray';
+const EVENT_MANAGER = 'org/dvb/event/EventManager';
+/** java.awt.event.KeyEvent.KEY_PRESSED and KEY_RELEASED. A remote's key makes no KEY_TYPED event. */
+const KEY_PRESSED = 401;
+const KEY_RELEASED = 402;
 /** _bdj_init's disc ID when AACS gives none. */
 const NO_DISC_ID = '00000000000000000000000000000000';
 const DISC_ROOT = '/disc/';
@@ -281,6 +286,42 @@ export class BdjRuntime {
     this.pump();
   }
 
+  /**
+   * A playback key of the remote (Play, Pause, Next and the like, as a Java key code), which libbluray's
+   * `processEvent` does not know: given to `EventManager.receiveKeyEventN` as pressed, then released, in its turn
+   * among the queued events. `taken` hears whether an application's listener or focused scene received it.
+   */
+  playbackKey(code: number, taken: (taken: boolean) => void): void {
+    this.checkRunning();
+    this.deps.log(`playback key ${code}`);
+    enqueueBdjEvent(this.events, { ev: BDJ_PLAYBACK_KEY, param: code | 0, taken });
+    this.pump();
+  }
+
+  /** The thread that delivers a playback key; its result is 1 when either event was received. */
+  private spawnKey(code: number): JThread {
+    const cls = this.jvm.loader.loadBoot(EVENT_MANAGER);
+    const getInstance = cls?.methods.get(`getInstance()L${EVENT_MANAGER};`);
+    const receive = cls?.methods.get('receiveKeyEventN(III)Z');
+    if (!cls || !getInstance || !receive) throw new BdjError('class-not-found', `${externalName(EVENT_MANAGER)} is missing its key methods`);
+    const t = this.jvm.threads.spawnWith(this.jvm.mainThread, (thread) => {
+      const send = (): NativeResult =>
+        new Invoke(getInstance, [], (manager) =>
+          new Invoke(receive, [manager as JValue, KEY_PRESSED, 0, code], (pressed) =>
+            new Invoke(receive, [manager as JValue, KEY_RELEASED, 0, code], (released) => {
+              thread.result = pressed || released ? 1 : 0;
+              return undefined;
+            })));
+      const start = (): NativeResult => {
+        const init = this.jvm.loader.initialize(thread, cls);
+        return init === null ? send() : andThen(init, start);
+      };
+      return start();
+    });
+    if (this.jvm.mainThread) this.jvm.mainThread.nativeData = t;
+    return t;
+  }
+
   /** Events waiting for the event before them to return (tests). */
   get pendingEvents(): number {
     return this.events.length;
@@ -290,13 +331,14 @@ export class BdjRuntime {
   private pump(): void {
     while (this.eventThread === null && this.events.length > 0) {
       if (this.jvm.threads.isHalted) {
-        this.events.length = 0;
+        for (const e of this.events.splice(0)) e.taken?.(false);
         return;
       }
-      const { ev, param } = this.events.shift()!;
-      const t = this.spawn('processEvent', '(II)Z', [ev, param]);
+      const { ev, param, taken } = this.events.shift()!;
+      const t = taken ? this.spawnKey(param) : this.spawn('processEvent', '(II)Z', [ev, param]);
       const finished = (): void => {
         if (t.uncaught) this.deps.log(`bdj_process_event(${ev >>> 0},${param >>> 0}) failed (uncaught exception): ${this.jvm.describe(t.uncaught)}`);
+        taken?.(!t.uncaught && t.result === 1);
       };
       if (t.state === 'terminated') {
         finished();

@@ -687,10 +687,17 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   subtitle, angle, picture-in-picture and secondary audio controls are refused where the title's, the playlist's or
   the play item's mask forbids them, as under an HDMV title, and the page is told the mask (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program), from a
   tutorial's account and libbluray's combined mask, not a quoted specification). Before, nothing was refused there
-  (libbluray's RELAXED level). Left open: on a player, playback keys a disc took through its key interest table go
-  to the application and are not masked (audit [F2](real-player-audit.md#f-bd-j)); Seikou doesn't deliver those keys yet, so a disc that
-  masks Pause and pauses itself on the key can't be paused here. *Revisit if* a disc with Java menus refuses pause or
-  a seek in its main feature where a player allows it.
+  (libbluray's RELAXED level). *Revisit if* a disc with Java menus refuses pause or a seek in its main feature
+  where a player allows it.
+- **Resolved: playback keys a BD-J title asks for (2026-12-03).** Audit [F2](real-player-audit.md#f-bd-j)
+  ([spec](superpowers/specs/2026-12-03-bdj-playback-keys-design.md)). In an interactive BD-J title whose key
+  interest table asks for Play, Pause, Next, Previous or the secondary audio or video toggle, the key goes to the
+  title's applications (pressed, then released) and the masks don't apply to it. One departure from a player: when
+  no application receives the key (no listener for it, no focused scene), Seikou performs the operation itself
+  under the masks, where a player does nothing. Left open: Stop, Fast forward, Rewind, Still Off and the subtitle
+  toggle are not sent (the player has no such keys); a menu that holds the focus and ignores Pause leaves Pause
+  doing nothing while it is up, as on a player; not watched on a real disc. *Revisit if* Pause, Play or the
+  chapter buttons do nothing on a disc with Java menus where a player's remote works.
 - **Disc directory listings are sorted (5c).** `listBdFilesN` (and the VFS's other directory listings, `vfs.ts`)
   return names in sorted order, where libbluray returns readdir order. A folder the browser hands over has no
   canonical readdir order, so sorted is the one order that is the same on every run and machine.
