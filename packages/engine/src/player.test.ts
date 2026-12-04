@@ -7229,6 +7229,20 @@ describe('Player with a 3D Blu-ray', () => {
     expect(lastState(h)).toBe('playing');
   }, 60_000);
 
+  it('gives the compositor the 3D mode chosen before the canvas came', async () => {
+    const modes: string[] = [];
+    const p = new Player({
+      emit: () => undefined,
+      videoCodecApi: {} as never,
+      nowMs: () => 0,
+      requestFrame: () => undefined,
+      createCompositor: () => ({ setStereoMode: (m: string) => void modes.push(m), drawVideo: () => undefined, drawIg: () => undefined, drawPg: () => undefined }) as never,
+    } as unknown as PlayerDeps);
+    await p.handle({ type: 'setStereoOutput', mode: 'top-bottom', decodable: true });
+    await p.handle({ type: 'attachCanvas', canvas: {} as OffscreenCanvas });
+    expect(modes).toEqual(['top-bottom']);
+  });
+
   it('plays in 2D where no 3D decoder module was given', async () => {
     const { h, wasm } = await open3d({ mvc: false });
     await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });

@@ -437,7 +437,7 @@ export class Compositor implements CompositorLike {
    * in its eye's part in the split modes, the two mixed in red and cyan for anaglyph, and the left view alone
    * otherwise (and where the anaglyph picture can't be made). Shaders and the HDR conversion are not for a pair.
    */
-  private drawPair(frame: VideoFrame, r: Rect, view: { readonly width: number; readonly height: number }): void {
+  private drawPair(frame: VideoFrame, r: Rect): void {
     if (this.stereoMode === 'anaglyph') {
       const mixed = this.anaglyph?.process(frame) ?? null;
       if (mixed) {
@@ -445,7 +445,16 @@ export class Compositor implements CompositorLike {
         return;
       }
     }
-    this.eyes((eye) => this.ctx.drawImage(frame, eye * view.width, 0, view.width, view.height, r.x, r.y, r.width, r.height));
+    // One view of the pair: the whole frame drawn at twice the rectangle's width, clipped to the rectangle. A source
+    // rectangle would say the same, but WebKit ignores one on a VideoFrame and draws both views.
+    this.eyes((eye) => {
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(r.x, r.y, r.width, r.height);
+      this.ctx.clip();
+      this.ctx.drawImage(frame, r.x - eye * r.width, r.y, 2 * r.width, r.height);
+      this.ctx.restore();
+    });
   }
 
   drawVideo(frame: VideoFrame | DrawnPicture | null): void {
@@ -475,7 +484,7 @@ export class Compositor implements CompositorLike {
       const whole = frame as VideoFrame;
       this.storageSize = { width: (whole.visibleRect?.width ?? whole.codedWidth) / 2, height: whole.visibleRect?.height ?? whole.codedHeight };
       this.pqVideo = false;
-      this.drawPair(whole, r, { width: this.storageSize.width, height: this.storageSize.height });
+      this.drawPair(whole, r);
       return;
     }
     const clip = placed.clip;

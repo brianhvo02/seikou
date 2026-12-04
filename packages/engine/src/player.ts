@@ -1235,6 +1235,7 @@ export class Player {
         case 'attachCanvas':
           this.compositor = this.deps.createCompositor(cmd.canvas);
           if (this.shaderStage) this.compositor.setShaderStage?.(this.shaderStage);
+          this.compositor.setStereoMode?.(this.stereoMode);
           if (this.background?.current) this.compositor.setBackground?.(this.background.current);
           if (this.bdjVideoArea) this.compositor.setVideoArea?.(this.bdjVideoArea);
           this.hdrSync();
@@ -1672,6 +1673,7 @@ export class Player {
     this.stereoMode = mode;
     this.stereoDecodable = decodable;
     this.compositor?.setStereoMode?.(mode);
+    this.shadersDirty = true; // the picture on screen is drawn again the new way, paused or not
     const wanted = this.stereoWanted;
     if (wanted !== was) this.syncCapabilities();
     const s = this.session;

@@ -879,11 +879,16 @@ describe('Compositor with a 3D pair', () => {
   const RECT = [0, 218, 1000, 563] as const; // one 16:9 view fitted into the square canvas
   const RESET = ['setTransform', 1, 0, 0, 1, 0, 0];
 
-  it('draws the left view alone while 3D is off', () => {
-    const { compositor, drawn } = fake();
+  it('draws the left view alone while 3D is off: the whole pair at twice the width, clipped to one view', () => {
+    // no source rectangle: WebKit ignores one on a VideoFrame and would draw both views
+    const { compositor, drawn, calls } = fake();
     const frame = pair();
     compositor.drawVideo(frame);
-    expect(drawn()).toEqual([['drawImage', frame, 0, 0, 1920, 1080, ...RECT]]);
+    expect(drawn()).toEqual([['drawImage', frame, 0, 218, 2000, 563]]);
+    const names = calls.map(([n]) => n);
+    const at = names.lastIndexOf('drawImage');
+    expect(names.slice(at - 4, at + 2)).toEqual(['save', 'beginPath', 'rect', 'clip', 'drawImage', 'restore']);
+    expect(calls[at - 2]).toEqual(['rect', ...RECT]);
   });
 
   it('draws the two views in the left and right halves, each the whole picture squeezed', () => {
@@ -893,9 +898,9 @@ describe('Compositor with a 3D pair', () => {
     compositor.drawVideo(frame);
     expect(drawn()).toEqual([
       ['setTransform', 0.5, 0, 0, 1, 0, 0],
-      ['drawImage', frame, 0, 0, 1920, 1080, ...RECT],
+      ['drawImage', frame, 0, 218, 2000, 563],
       ['setTransform', 0.5, 0, 0, 1, 500, 0],
-      ['drawImage', frame, 1920, 0, 1920, 1080, ...RECT],
+      ['drawImage', frame, -1000, 218, 2000, 563],
       RESET,
     ]);
   });
@@ -907,9 +912,9 @@ describe('Compositor with a 3D pair', () => {
     compositor.drawVideo(frame);
     expect(drawn()).toEqual([
       ['setTransform', 1, 0, 0, 0.5, 0, 0],
-      ['drawImage', frame, 0, 0, 1920, 1080, ...RECT],
+      ['drawImage', frame, 0, 218, 2000, 563],
       ['setTransform', 1, 0, 0, 0.5, 0, 500],
-      ['drawImage', frame, 1920, 0, 1920, 1080, ...RECT],
+      ['drawImage', frame, -1000, 218, 2000, 563],
       RESET,
     ]);
   });
@@ -926,7 +931,7 @@ describe('Compositor with a 3D pair', () => {
     for (const no of [fake({ process: () => null }), fake()]) {
       no.compositor.setStereoMode('anaglyph');
       no.compositor.drawVideo(frame);
-      expect(no.drawn()).toEqual([['drawImage', frame, 0, 0, 1920, 1080, ...RECT]]);
+      expect(no.drawn()).toEqual([['drawImage', frame, 0, 218, 2000, 563]]);
     }
   });
 
