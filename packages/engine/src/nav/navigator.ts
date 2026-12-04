@@ -10,7 +10,7 @@
  */
 
 import type { IndexObject } from '@seikou/bdmv/index-parser';
-import { BranchSub, InsnGroup, JumpOpt, PlayOpt, type MovieObject, type MovieObjects } from '@seikou/bdmv/mobj-parser';
+import { BranchSub, InsnGroup, JumpOpt, PlayOpt, SetOpt, SetSub, type MovieObject, type MovieObjects } from '@seikou/bdmv/mobj-parser';
 import type { Mpls, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { DiscModel } from '../disc/open-disc';
 import { BdVk, GraphicsController, GcStatus, type GcCtrl as GraphicsCtrl } from '../graphics/graphics-controller';
@@ -164,6 +164,12 @@ export interface NavigatorDeps {
    */
   readonly navTimer?: boolean;
   /**
+   * Not in libbluray: a Top Menu call whose program ends with nothing playing, on a navigator whose First Play never
+   * ran (a playlist opened directly, a resume), runs First Play. A disc's menu can depend on variables only its First
+   * Play sets, and without them end at once: the viewer then gets the disc from its beginning, not a stopped player.
+   */
+  readonly menuFallback?: boolean;
+  /**
    * Sets the audio and subtitle stream registers by a player's procedures (`stream-procedures.ts`) where libbluray
    * matches the language only. Given in the player, absent in every libbluray comparison.
    */
@@ -304,6 +310,8 @@ export class Navigator implements DiscNavigator {
   private vm: HdmvVm | null = null;
   private titleType: TitleType = 'undef';
   private hdmvSuspended = true;
+  /** First Play's program has run on this navigator (see `menuFallback`). */
+  private firstPlayRan = false;
   private hdmvNumInvalidPl = 0;
 
   private playlist: Mpls | null = null;
@@ -448,7 +456,18 @@ export class Navigator implements DiscNavigator {
       return false;
     }
     this.runVm();
+    if (title === TITLE_TOP_MENU) this.firstPlayForDeadMenu();
     return true;
+  }
+
+  /** The menuFallback rule, after a Top Menu call's program has run as far as it goes. */
+  private firstPlayForDeadMenu(): void {
+    if (!this.deps.menuFallback || this.firstPlayRan) return;
+    if (this.titleType !== 'hdmv' || !this.vm?.idle()) return;
+    if (!this.isSupported(this.deps.disc.index.firstPlay)) return;
+    this.endLaunch();
+    this.playTitleInternal(TITLE_FIRST_PLAY);
+    this.runVm();
   }
 
   /**
@@ -460,7 +479,8 @@ export class Navigator implements DiscNavigator {
    *   have started `playlist` (mayPlay): the VM is exactly where it was, suspended object, random state and timer
    *   included.
    * - `'search'`: with no position, or one that doesn't fit, the first PLAY_PL, PLAY_PL_PI or PLAY_PL_PM that plays
-   *   `playlist` (an immediate operand, or a register that holds it now) in the title's object or, failing that, in
+   *   `playlist` (an immediate operand, a register the object loads with it just before, or else a register that holds
+   *   it now) in the title's object or, failing that, in
    *   the objects its JUMP_OBJECT and CALL_OBJECT commands lead to (findPlayPlFrom).
    *
    * A missing playlist resumes the program at once, as a PLAY_PL of a missing playlist does. Returns false, changing
@@ -578,13 +598,36 @@ export class Navigator implements DiscNavigator {
     return (operand & ~0xfff) === 0 ? regs.gprRead(operand) : 0;
   }
 
-  /** The pc of the first PLAY_PL* in `mobj` whose playlist operand is `playlist` now, or -1. */
+  /**
+   * The constant `mobj` loads into GPR `gpr` for the command at `pc`: the immediate of a MOVE when that is the last
+   * command before `pc` to write the register, null when the last write is anything else, or there is none. Authoring
+   * tools play every playlist through a scratch register loaded just before (`MOVE r, #8` then `PLAY_PL r`), so what
+   * the register holds now says nothing about which playlist a command plays. Commands are read in order: conditions
+   * and jumps between the two are not followed.
+   */
+  private loadedBefore(mobj: MovieObject, pc: number, gpr: number): number | null {
+    for (let k = pc - 1; k >= 0; k--) {
+      const { insn, dst, src } = mobj.cmds[k]!;
+      if (insn.grp !== InsnGroup.SET || insn.subGrp !== SetSub.SET) continue;
+      const writes = (!insn.immOp1 && dst === gpr) || (insn.setOpt === SetOpt.SWAP && !insn.immOp2 && src === gpr);
+      if (!writes) continue;
+      return insn.setOpt === SetOpt.MOVE && insn.immOp2 && dst === gpr ? src >>> 0 : null;
+    }
+    return null;
+  }
+
+  /**
+   * The pc of the first PLAY_PL* in `mobj` that plays `playlist`, or -1: its operand is the playlist, or a GPR the
+   * object loads with it just before (loadedBefore); a register the object doesn't load with a constant is read as it
+   * is now.
+   */
   private findPlayPl(mobj: MovieObject, playlist: number): number {
-    return mobj.cmds.findIndex(({ insn, dst }) => {
+    return mobj.cmds.findIndex(({ insn, dst }, pc) => {
       if (insn.grp !== InsnGroup.BRANCH || insn.subGrp !== BranchSub.PLAY) return false;
       if (insn.branchOpt !== PlayOpt.PLAY_PL && insn.branchOpt !== PlayOpt.PLAY_PL_PI && insn.branchOpt !== PlayOpt.PLAY_PL_PM) return false;
       if (insn.opCnt < 1) return false;
-      return this.operandNow(insn.immOp1, dst) === playlist;
+      const loaded = !insn.immOp1 && (dst & PSR_REG_FLAG) === 0 ? this.loadedBefore(mobj, pc, dst) : null;
+      return (loaded ?? this.operandNow(insn.immOp1, dst)) === playlist;
     });
   }
 
@@ -630,6 +673,7 @@ export class Navigator implements DiscNavigator {
       this.updateUoMask();
     }
     this.runVm();
+    if (ok) this.firstPlayForDeadMenu();
     return ok;
   }
 
@@ -784,6 +828,7 @@ export class Navigator implements DiscNavigator {
     if (!movieObjects) return false;
 
     if (title === TITLE_FIRST_PLAY) {
+      this.firstPlayRan = true;
       this.deps.regs.psrWrite(PSR.TITLE_NUMBER, TITLE_FIRST_PLAY); // 5.2.3.3
       if (!this.isSupported(index.firstPlay)) {
         this.titleType = 'hdmv'; // no first play title (5.2.3.3)

@@ -3923,7 +3923,7 @@ describe('Player opening at a place (resume)', () => {
     expect(startFailures(h)).toEqual([]);
   });
 
-  it('plays directly when the title never plays that playlist', async () => {
+  it('plays under another title that plays the playlist when the place’s title never does', async () => {
     const h = await harness(undefined, { noOpen: true });
     const psrs = new RegisterFile().snapshot().psrs;
     await h.player.handle({
@@ -3935,8 +3935,8 @@ describe('Player opening at a place (resume)', () => {
     await untilPlaying(h);
     expect(chapterIds(h)).toEqual(['00001']);
     expect(times(h)[0]).toBeGreaterThanOrEqual(0.9e6);
-    // no navigator: the playlist plays on its own, and the place keeps the registers it was resumed with
-    expect(await readPlace(h)).toMatchObject({ mode: 'hdmv', title: 3, gprs: { 100: 42 } });
+    // title 1's program plays 00001: it is parked behind the playlist, on the registers the place was resumed with
+    expect(await readPlace(h)).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 }, program: { launched: true } });
     expect(startFailures(h)).toEqual([]);
   });
 
@@ -4017,6 +4017,33 @@ describe('Player opening at a place (resume)', () => {
     expect(logs).toContain('Title 1 never plays playlist 00001: playing the playlist directly');
   });
 
+  it("a place whose title never plays its playlist resumes under the program of a title that does", async () => {
+    const logs: string[] = [];
+    // title 1 plays 00001; title 2 plays only 00000, and the place says the playlist ran under it
+    const h = await harness(CodingType.LPCM, {
+      playlists: [{ id: '00000', clipIds: ['00001'], chapterEverySeconds: 1 }, { id: '00001', clipIds: ['00002'], chapterEverySeconds: 1 }],
+      movieObjects: buildMovieObjects([
+        { cmds: [asm.jumpTitle(imm(1))] },
+        { cmds: [asm.playPl(imm(0))] },
+        { cmds: [asm.playPl(imm(1)), asm.playPl(imm(0))] },
+        { cmds: [asm.playPl(imm(0))] },
+      ]),
+      index: { firstPlay: { kind: 'hdmv', movieObjectId: 0 }, topMenu: { kind: 'hdmv', movieObjectId: 1 }, titles: [{ kind: 'hdmv', movieObjectId: 2 }, { kind: 'hdmv', movieObjectId: 3 }] },
+      noOpen: true,
+      log: (m) => logs.push(m),
+    });
+    const psrs = savedPsrs();
+    psrs[4] = 2;
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 2, psrs, gprs: { 100: 42 } }, playback: null } });
+    await untilPlaying(h);
+    expect(chapterIds(h)).toEqual(['00001']);
+    expect(times(h).at(-1)).toBeGreaterThanOrEqual(0.9e6);
+    const place = await readPlace(h);
+    expect(place).toMatchObject({ mode: 'hdmv', title: 1, gprs: { 100: 42 } }); // the place's registers, under the title found
+    expect(place.program).toMatchObject({ playing: { object: 2, pc: 0 }, launched: true }); // the next save can be resumed exactly
+    expect(logs).toContain("Title 2 never plays playlist 00001: it plays under title 1's program");
+  });
+
   it('a playlist picked after a direct resume is not saved under the resumed title', async () => {
     const h = await indirectTitle(false);
     await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: { title: 1, psrs: savedPsrs(), gprs: { 100: 42 } }, playback: null } });
@@ -4039,6 +4066,27 @@ describe('Player opening at a place (resume)', () => {
     const place = await readPlace(h);
     expect(place.mode).toBe('hdmv');
     expect(place.gprs).toMatchObject({ 100: 42, 200: 42 }); // the top menu's program saw the saved GPR 100
+  });
+
+  it('the Top Menu key starts the disc from First Play when its menu plays nothing without First Play’s variables', async () => {
+    // First Play sets GPR 10 and goes to the menu; the menu plays only with it set; no title plays 00001
+    const h = await harness(CodingType.LPCM, {
+      playlists: [{ id: '00000', clipIds: ['00001'], chapterEverySeconds: 1 }, { id: '00001', clipIds: ['00002'], chapterEverySeconds: 1 }],
+      movieObjects: buildMovieObjects([
+        { cmds: [asm.set('move', reg(10), imm(1)), asm.jumpTitle(imm(0))] },
+        { cmds: [asm.cmp('eq', reg(10), imm(1)), asm.playPl(imm(0))] },
+        { cmds: [asm.playPl(imm(0))] },
+      ]),
+      noOpen: true,
+    });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: h.entries }, start: { playlistId: '00001', timeUs: 1e6, hdmv: null, playback: null } });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'menuKey', key: 'topMenu' });
+    await vi.waitFor(async () => {
+      await h.play(20);
+      expect(chapterIds(h)).toEqual(['00001', '00000']);
+    }, { timeout: 5000 });
+    expect(await readPlace(h)).toMatchObject({ mode: 'hdmv', title: 0, gprs: { 10: 1 } });
   });
 
   const launchStart = (timeUs = 1e6, playback: { psr1: number; psr2: number; psr3: number } | null = null) => ({ playlistId: '00001', timeUs, hdmv: null, playback });

@@ -650,6 +650,11 @@ export class HdmvVm {
     return this.getEvent();
   }
 
+  /** Not in libbluray: the program has ended with nothing behind it: no object runs and none waits on a playlist. */
+  idle(): boolean {
+    return !this.object && !this.igObject && !this.playingObject;
+  }
+
   /** `hdmv_vm_running`: whether an object is executing now. */
   running(): boolean {
     return this.object !== null;

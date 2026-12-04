@@ -121,7 +121,19 @@ It travels as an optional `program?: ProgramPosition | null` on `PlaceState`, on
    (immediate or register operands), in command order, breadth first, each object visited once. Conditions are not
    evaluated. JUMP_TITLE and CALL_TITLE are not followed (another title's program is not this title's). The VM is
    parked at the match with no suspended object, as `resumeInto` does.
-3. Neither: `resumeTitle` returns false and `openAt` plays the playlist directly on held registers (the earlier fix).
+3. Neither: `resumeTitle` returns false, and `openAt` tries `launchPlaylist` on the place's registers: the first title
+   (index order, then First Play) whose program plays the playlist is parked behind it, launched. Added 2026-12-04:
+   a place saved during direct playback names the title it was resumed under and holds no position, so without this
+   it resumed directly every time and the pop-up menu never came back.
+4. No title's program plays it: `openAt` plays the playlist directly on held registers (the earlier fix).
+
+The search reads a register operand's constant from the program (2026-12-04): for `MOVE r, #n` followed by
+`PLAY_PL r`, the playlist is `n` whatever the register holds now (`Navigator.loadedBefore`: the last write to the
+register before the command, in command order, when it is a MOVE of an immediate). Found on an owner's disc where
+every title plays through one scratch register: the film's place was saved under another title, neither search
+found it, and Top Menu on registers First Play never set ended with nothing playing. For that last part a Top Menu
+call whose program ends idle on a navigator whose First Play never ran now runs First Play
+(`NavigatorDeps.menuFallback`).
 
 `Player.openAt` passes `start.hdmv.program` through and logs which of the three happened (`deps.log`).
 

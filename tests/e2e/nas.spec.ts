@@ -2954,3 +2954,36 @@ test('an owner uploads a track from a release MKV, and a guest gets it once it i
     }
   });
 });
+
+test('a disc started through its own menu resumes where it stopped, and goes on saving after the resume', async ({ page, browserName }) => {
+  const api = await openTitlesAsResumePerson(page, browserName);
+  await skipWithoutH264(page);
+  const key = syntheticDiscKey('disc-menu');
+  expect((await api(`me/playback/${encodeURIComponent(key)}`, { method: 'DELETE' })).status).toBe(204);
+  const place = async (): Promise<{ timeUs: number; updatedAt: number } | null> => {
+    const res = await api(`me/playback/${encodeURIComponent(key)}`);
+    return res.status === 200 ? ((await res.json()) as { places: Record<string, { timeUs: number; updatedAt: number }> }).places['00000'] ?? null : null;
+  };
+  await page.getByTestId('browse-folders').click();
+  await playFromNas(page, 'disc-menu');
+  await expect(playerState(page)).toHaveAttribute('data-menu-active', 'true', { timeout: 15_000 });
+  await page.keyboard.press('Enter'); // button A: title 1 plays the feature, 00000 (8 s)
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00000', { timeout: 15_000 });
+  await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(2_000_000);
+  await page.keyboard.press('Space'); // a pause saves at once
+  await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
+  await expect.poll(async () => (await place())?.timeUs ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(2_000_000);
+  const first = (await place())!;
+  await page.goBack();
+  await discRow(page, 'disc-menu').click({ timeout: 15_000 });
+  await page.getByTestId('resume-at').click({ timeout: 10_000 });
+  await expect(playerState(page)).toHaveAttribute('data-playlist', '00000', { timeout: 15_000 });
+  await waitForPlaying(page);
+  // telemetry lags the snapshot by up to half a second
+  await expect.poll(() => clockUs(page), { timeout: 2_000, intervals: [50] }).toBeGreaterThanOrEqual(first.timeUs - 500_000);
+  // further on, a pause saves the new time
+  await expect.poll(() => clockUs(page), { timeout: 10_000, intervals: [50] }).toBeGreaterThanOrEqual(first.timeUs + 1_500_000);
+  await page.keyboard.press('Space');
+  await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
+  await expect.poll(async () => (await place())?.timeUs ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(first.timeUs + 1_000_000);
+});

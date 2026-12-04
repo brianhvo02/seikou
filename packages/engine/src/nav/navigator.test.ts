@@ -57,6 +57,7 @@ function setup(opts: {
   playlists?: Record<string, PlaylistSpec>;
   preloadSubPathIg?: NavigatorDeps['preloadSubPathIg'];
   navTimer?: boolean;
+  menuFallback?: boolean;
   sounds?: DiscModel['sounds'];
 }) {
   const index = parseIndex(buildIndex({
@@ -80,7 +81,7 @@ function setup(opts: {
   const regs = new RegisterFile();
   const events: NavigatorEvent[] = [];
   const clock = { scr: 0 };
-  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg, navTimer: opts.navTimer });
+  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg, navTimer: opts.navTimer, menuFallback: opts.menuFallback });
   return { nav, port, regs, events, clock };
 }
 
@@ -614,6 +615,102 @@ describe('Navigator resumeTitle', () => {
     expect(port.calls).toEqual([]);
     expect(events).toEqual([]);
     expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(0xffff);
+  });
+});
+
+describe('Navigator resume search through a register', () => {
+  // each title loads a scratch register with its playlist and plays through it, as authoring tools write it
+  const scratch = [
+    idle, idle,
+    { cmds: [asm.set('move', reg(4075), imm(0)), asm.playPl(reg(4075))] },
+    { cmds: [asm.set('move', reg(4075), imm(1)), asm.set('move', reg(4076), reg(9)), asm.playPlPm(reg(4075), reg(4076)), asm.playPl(imm(0))] },
+  ];
+  const at = { item: 0, clipTime45: 0 };
+
+  it('finds the PLAY_PL whose register the program loads with the playlist, whatever the register holds now', async () => {
+    const { nav, port, regs } = setup({ objects: scratch });
+    expect(regs.gprRead(4075)).toBe(0); // First Play never ran
+    expect(nav.resumeTitle(2, 1, at)).toBe('search');
+    await flush();
+    expect(nav.programPosition()?.playing).toEqual({ object: 3, pc: 2 });
+    nav.playlistEnded();
+    await flush();
+    expect(port.calls).toEqual(['play 00001 0 -', 'play 00000 - -']);
+  });
+
+  it('does not take a PLAY_PL whose register the program loads with another playlist, though it holds this one now', () => {
+    const { nav, regs } = setup({ objects: scratch });
+    regs.gprWrite(4075, 1); // left there by title 2
+    expect(nav.resumeTitle(1, 1, at)).toBe(false);
+  });
+
+  it('a playlist opened directly is launched under the title that loads it', async () => {
+    const { nav, regs } = setup({ objects: scratch });
+    expect(nav.launchPlaylist(1, at)).toBe(2);
+    await flush();
+    expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(2);
+    expect(nav.programPosition()).toMatchObject({ playing: { object: 3, pc: 2 }, launched: true });
+  });
+
+  it('a register the program computes is read as it is now', () => {
+    const { nav, regs } = setup({ objects: [idle, idle, { cmds: [asm.set('move', reg(5), imm(0)), asm.set('add', reg(5), reg(6)), asm.playPl(reg(5))] }, idle] });
+    regs.gprWrite(5, 1);
+    expect(nav.resumeTitle(1, 1, at)).toBe('search');
+  });
+});
+
+describe('Navigator Top Menu on a disc whose First Play never ran', () => {
+  // First Play sets a flag and goes to the menu; the menu's program plays nothing without the flag
+  const guarded = [
+    { cmds: [asm.set('move', reg(10), imm(1)), asm.jumpTitle(imm(0))] },
+    { cmds: [asm.cmp('eq', reg(10), imm(1)), asm.playPl(imm(0))] },
+    { cmds: [asm.playPl(imm(1))] },
+    idle,
+  ];
+  const at = { item: 0, clipTime45: 0 };
+
+  it('a menu call whose program ends with nothing playing runs First Play', async () => {
+    const { nav, port, regs } = setup({ objects: guarded, menuFallback: true });
+    expect(nav.launchPlaylist(1, at)).toBe(1);
+    await flush();
+    expect(nav.menuCall()).toBe(true);
+    await flush();
+    expect(port.calls.filter((c) => c.startsWith('play'))).toEqual(['play 00001 0 -', 'play 00000 - -']);
+    expect(regs.psrRead(PSR.TITLE_NUMBER)).toBe(0);
+    expect(nav.programPosition()).toEqual(expect.objectContaining({ playing: { object: 1, pc: 1 } })); // the disc's from here: not launched
+    expect(nav.programPosition()?.launched).toBeUndefined();
+  });
+
+  it('the Top Menu started on a new navigator does the same', async () => {
+    const { nav, port } = setup({ objects: guarded, menuFallback: true });
+    expect(nav.startTitle(0)).toBe(true);
+    await flush();
+    expect(port.calls).toEqual(['play 00000 - -']);
+  });
+
+  it('once First Play has run, a menu that plays nothing is left as the disc wrote it', async () => {
+    const { nav, port, regs } = setup({ objects: guarded, menuFallback: true });
+    nav.start();
+    await flush();
+    regs.gprWrite(10, 0);
+    expect(nav.menuCall()).toBe(true);
+    await flush();
+    expect(port.calls.filter((c) => c.startsWith('play'))).toEqual(['play 00000 - -']);
+  });
+
+  it('a menu that plays is not touched, and without the option nothing is', async () => {
+    const working = setup({ objects: [guarded[0]!, { cmds: [asm.playPl(imm(0))] }, guarded[2]!, idle], menuFallback: true });
+    working.nav.launchPlaylist(1, at);
+    await flush();
+    working.nav.menuCall();
+    await flush();
+    expect(working.regs.gprRead(10)).toBe(0); // First Play did not run
+    const plain = setup({ objects: guarded });
+    plain.nav.launchPlaylist(1, at);
+    await flush();
+    plain.nav.menuCall();
+    await flush();
+    expect(plain.port.calls.filter((c) => c.startsWith('play'))).toEqual(['play 00001 0 -']);
   });
 });
 

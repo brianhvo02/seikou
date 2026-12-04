@@ -2175,7 +2175,8 @@ export class Player {
    * Opens the disc at a saved place instead of its First Play. With an HDMV title and the disc's movie objects, the
    * title resumes on its saved registers at the playlist, its program where the place says it was parked or, without
    * that, where a search of the title's objects finds the playlist (Navigator.resumeTitle); when neither finds it, the
-   * playlist plays directly and the registers are held (heldRegs). Without a title, on a disc with movie objects, the
+   * playlist plays under the first title whose program plays it, as an open with no title does but on the saved
+   * registers, and where there is none it plays directly and the registers are held (heldRegs). Without a title, on a disc with movie objects, the
    * playlist plays with the program of the first title that plays it parked behind it, on fresh registers that take the
    * start point's PSRs 1 and 2 (Navigator.launchPlaylist): its menus work, and its end is the player's. Where no title's
    * program plays it, or there are no movie objects, the playlist plays directly with PSRs 1–3 on the private
@@ -2228,6 +2229,13 @@ export class Player {
       const resumed = nav.resumeTitle(hdmv.title, Number(start.playlistId), at, hdmv.program);
       if (resumed) {
         this.deps.log?.(resumed === 'position' ? `Title ${hdmv.title} resumed at its saved position` : `Title ${hdmv.title} resumed by search`);
+        return;
+      }
+      // the place's title doesn't lead to the playlist (a place saved while it played directly names the title it was
+      // resumed under): another title's program may, and with it parked the menus work and the next place has a position
+      const other = nav.launchPlaylist(Number(start.playlistId), at);
+      if (other !== false) {
+        this.deps.log?.(`Title ${hdmv.title} never plays playlist ${start.playlistId}: it plays under ${other === TITLE_FIRST_PLAY ? "First Play's" : `title ${other}'s`} program`);
         return;
       }
       this.stopNavigator();
@@ -3070,6 +3078,7 @@ export class Player {
       keepAngle: true,
       liveTime: this.deps.navigation !== 'libbluray',
       navTimer: this.deps.navigation !== 'libbluray',
+      menuFallback: this.deps.navigation !== 'libbluray',
       ...(this.streamRules ? { streamRules: this.streamRules } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,
