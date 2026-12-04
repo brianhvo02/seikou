@@ -104,6 +104,49 @@ describe('PlaybackPipeline PG', () => {
     expect([x(got[0]!), x(got[n]!)]).toEqual([10, 30]);
   });
 
+  it('with a sink for every stream, hands over each in-mux PG stream of the item by PID, whatever is selected', async () => {
+    const config = await pgSetup();
+    const got: Array<[number, number]> = [];
+    const selected: PipelineUnit[] = [];
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((r) => (finish = r));
+    const p = new PlaybackPipeline(config, {
+      video: () => undefined, audio: () => undefined, pg: (u) => selected.push(u), pgStreams: (pid, u) => got.push([pid, u.ptsUs]),
+      isFull: () => false, ended: () => finish(), failed: () => finish(),
+    });
+    p.start(0);
+    await done;
+    const n = subtitleSegments({}).length;
+    // nothing is selected (no setPgStream), and both streams of both items arrive; the one-stream sink gets none
+    expect(selected).toEqual([]);
+    expect(got.filter(([pid]) => pid === 0x1200).map(([, us]) => us)).toEqual([...Array<number>(n).fill(1_000_000), ...Array<number>(n).fill(3_000_000)]);
+    expect(got.filter(([pid]) => pid === 0x1201)).toHaveLength(2 * n);
+  });
+
+  it('with a sink for every stream, a seek\'s lead read brings every stream\'s earlier subtitle', async () => {
+    const early = (x: number) => subtitleSegments({ x }).map((payload) => ({ pts: CLIP_START_PTS + 45_000, payload }));
+    const files = buildSyntheticDisc({
+      clips: [syntheticClip('00001', 6, { audio: CodingType.LPCM, pgStreams: [{ pid: 0x1200, lang: 'eng', units: early(70) }, { pid: 0x1201, lang: 'jpn', units: early(90) }] })],
+      playlists: [{ id: '00000', clipIds: ['00001'] }],
+    });
+    const source = syntheticSource(files);
+    const mpls = parseMpls(await readWhole(source, 'BDMV/PLAYLIST/00000.MPLS'));
+    const config: PipelineConfig = { source, timeline: new Timeline(mpls.playItems), clips: await loadClips(source, ['00001']), videoPid: VIDEO_PID, playItems: mpls.playItems, audioStream: 1 };
+    const got: Array<[number, number]> = [];
+    const video: PipelineUnit[] = [];
+    let finish: () => void = () => undefined;
+    const done = new Promise<void>((r) => (finish = r));
+    const p = new PlaybackPipeline(config, {
+      video: (u) => video.push(u), audio: () => undefined, pgStreams: (pid, u) => got.push([pid, u.ptsUs]), isFull: () => false, ended: () => finish(), failed: () => finish(),
+    });
+    p.start(3_500_000);
+    await done;
+    const n = subtitleSegments({}).length;
+    expect(got.filter(([pid, us]) => pid === 0x1200 && us === 500_000)).toHaveLength(n);
+    expect(got.filter(([pid, us]) => pid === 0x1201 && us === 500_000)).toHaveLength(n);
+    expect(video[0]!.ptsUs).toBe(3_000_000);
+  });
+
   it('reads no PG for a null PID or without a sink', async () => {
     const config = await pgSetup();
     expect((await collect(config, () => null)).got).toEqual([]);

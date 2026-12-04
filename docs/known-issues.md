@@ -160,10 +160,19 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   still at the end), the playlist ends 100 ms after that picture, so such a still can end early. A real player most
   likely holds the last picture to the item's OUT time (audit [E1](real-player-audit.md#e-playlists-clips-and-audio): a strong lead, with no public sentence that says so;
   to be confirmed on a player before it is built). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
-- **Picking a PG stream re-reads the playlist, interrupting picture and sound.** The switch restarts the pipeline, which
-  resets the video and audio decoders; a real player feeds its subtitle decoder by PID beside the others and never
-  interrupts them (audit [D1](real-player-audit.md#d-subtitles-pg-and-textst)). In an item showing one picture a second, the re-read shows the next picture early.
-  *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Resolved for streams in the main clip: picking a PG stream re-read the playlist (2026-12-03).** Audit
+  [D1](real-player-audit.md#d-subtitles-pg-and-textst): the switch restarted the pipeline, which reset the video and audio decoders; a player feeds its
+  subtitle decoder by PID beside the others. A Blu-ray's pipeline now hands over every PG stream in the play item's
+  own clip (`PipelineSinks.pgStreams`; a seek's lead read covers them all), `PgStreamControl.pushStream` decodes the
+  selected one and keeps every stream's segments back to the last display set a decoder can start at that is due
+  (`nav/pg-backlog.ts`, 48 MiB at most), and a switch, or turning the display on, decodes the new stream from there:
+  no read, no reset, and the subtitle on screen shows at once. This differs from the audit's proposed side read, which
+  would have cost a read per switch. Left open: a switch to or from TextST or PG on a sub-path still re-reads, as does
+  any switch in the libbluray comparisons (`navigation: 'libbluray'`) and on a DVD, HD DVD or Video CD; a seamless
+  play item change inside what is decoded again is passed through without the check a live read makes (a subtitle
+  whose epoch ended at the join can stay until the next display set); past the 48 MiB the earliest sets go, and a
+  switch then waits for the stream's next subtitle. Extra PIDs are demuxed for every Blu-ray playlist: not timed on a
+  phone. Checked by unit tests and the fixture discs, not on a real disc with many subtitle streams.
 - **Resolved: no `BDMV/BACKUP` fallback (2026-12-03).** Audit [E2](real-player-audit.md#e-playlists-clips-and-audio): `index.bdmv`, `MovieObject.bdmv`, a playlist or a clip
   information file that is missing, can't be read or doesn't parse is now read from its copy in `BDMV/BACKUP`, with a
   warning naming it (`readWithBackup` in `disc/open-disc.ts`); a playlist that exists only in the backup folder is
@@ -462,7 +471,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   the patents, not a quoted rule. Checked by unit tests, not yet on a real disc. *Revisit if* a subtitle that spans
   a chapter or branch point blinks or disappears there.
 - **Differences from a real player the audit found in PG and TextST decoding (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player). Two
-  more are under Video: a PG switch re-reads the playlist (D1), and Ultra HD palettes (D6, with the overlay gain).
+  more are under Video: a PG switch to a sub-path stream re-reads the playlist (D1), and Ultra HD palettes (D6, with the overlay gain).
   - **Stream selection: a disc program's own request is not checked** (audit [D4](real-player-audit.md#d-subtitles-pg-and-textst), built 2026-12-03, spec
     `2026-12-03-stream-selection-design.md`). The audio and subtitle streams a playlist starts with are now chosen
     by a player's procedures (what can be played, the language, surround on a surround output), and the viewer's pick

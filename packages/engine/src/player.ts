@@ -3924,6 +3924,17 @@ export class Player {
         // units go to its subpicture control through the same PSR2 selection
         if (ref.current && ref.current === this.session && u.inRange) this.pg?.push(u);
       },
+      // A Blu-ray's pipeline hands over every PG stream in the clip, so a subtitle switch needs no new read, as on a
+      // player, which feeds its subtitle decoder by PID beside the others. Off for the comparisons with libbluray,
+      // which re-reads.
+      ...(this.deps.navigation !== 'libbluray'
+        ? {
+          pgStreams: (pid: number, u: PipelineUnit) => {
+            delivered(u.ptsUs);
+            if (ref.current && ref.current === this.session && u.inRange) this.pg?.pushStream(pid, u);
+          },
+        }
+        : {}),
       ...(dvd
         ? {
           nav: (pci: Pci, _dsi: Dsi | null, atUs: number) => {

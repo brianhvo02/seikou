@@ -16,6 +16,7 @@ import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import { clipInfoPath, streamPath } from '../disc/open-disc';
 import { DEFAULT_CHUNK_PACKETS, M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
 import { angleClip, type PlayItem, type StreamEntry } from '@seikou/bdmv/mpls-parser';
+import { CodingType } from '@seikou/bdmv/stream-types';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import type { Timeline } from '../nav/timeline';
@@ -92,6 +93,12 @@ export interface PipelineSinks {
   ig?(unit: PipelineUnit): void;
   /** Units of the PG PID set with setPgStream (main path); without this sink no PG PID is read. */
   pg?(unit: PipelineUnit): void;
+  /**
+   * Units of every PG stream the play item carries in its own clip, with the stream's PID, whichever is selected (a
+   * Blu-ray playlist's pipeline only). With this sink `pg` gets nothing and setPgStream changes nothing: the host
+   * decodes the stream it shows and can change to another without a new read.
+   */
+  pgStreams?(pid: number, unit: PipelineUnit): void;
   /**
    * Units of every secondary video stream the play item carries in its own clip (an in-mux picture-in-picture);
    * without this sink none is read. The session keeps the stream PSR14 selects.
@@ -371,13 +378,18 @@ export class PlaybackPipeline implements SessionPipeline {
           this.sinks.itemStarted?.(i, i === startPos.item.index ? fromUs : timeline.itemStartUs(i));
           if (gen !== this.generation) return;
         }
-        const pgPid = this.sinks.pg ? this.pgPid : null;
+        const allPg = this.sinks.pgStreams !== undefined;
+        const pgPid = !allPg && this.sinks.pg ? this.pgPid : null;
+        // every PG stream in the item's own clip when the host takes them all, else the selected one
+        const pgPids = new Set<number>(
+          allPg ? playItems[i]!.stn.pg.filter((e) => e.streamType === 1 && e.codingType === CodingType.PG && e.pid > 0).map((e) => e.pid) : pgPid !== null ? [pgPid] : [],
+        );
         const audioEntry = audioEntryFor(playItems[i], audioStream);
         const pids = new Set<number>(readVideo ? [videoPid] : []);
         if (audioEntry) pids.add(audioEntry.pid);
         const igEntry = igEntryFor(playItems[i], igStream);
         if (igEntry) pids.add(igEntry.pid);
-        if (pgPid !== null) pids.add(pgPid);
+        for (const pid of pgPids) pids.add(pid);
         const secondary = new Map<number, { readonly video: boolean; readonly stream: number; readonly codingType: number }>();
         const inMux = (list: readonly StreamEntry[], video: boolean): void => list.forEach((e, n) => {
           if ((e.streamType === 1 || e.streamType === 3) && !pids.has(e.pid)) {
@@ -403,10 +415,10 @@ export class PlaybackPipeline implements SessionPipeline {
         // the keyframe on, as before. The 45 kHz clip time here is unwrapped (IN time plus offset), as for the keyframe.
         let lead: { fromSpn: number; pids: ReadonlySet<number> } | undefined;
         let readerStartSpn = startSpn;
-        if (pgPid !== null && ep && joinAt === null && i === startPos.item.index && !fromClipStart && target > item.inTime) {
+        if (pgPids.size > 0 && ep && joinAt === null && i === startPos.item.index && !fromClipStart && target > item.inTime) {
           const leadTarget = Math.max(item.inTime, target - Math.round((PG_SEEK_LEAD_US * 45) / 1000));
           const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? range.startSpn;
-          if (fromSpn < startSpn) lead = { fromSpn, pids: new Set([pgPid]) };
+          if (fromSpn < startSpn) lead = { fromSpn, pids: pgPids };
         }
         // The playlist's first item read from packet 0 with its IN time past the clip's first keyframe: video only from the
         // keyframe at or before the IN time, where a decode can start, so the clip's earlier pictures are not decoded for
@@ -420,13 +432,13 @@ export class PlaybackPipeline implements SessionPipeline {
           const headEnd = startSpn + Math.ceil((this.config.midClipHeadBytes ?? MID_CLIP_HEAD_BYTES) / SOURCE_PACKET_SIZE);
           if (key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(headEnd)) {
             readerStartSpn = key.spn;
-            const graphics = new Set([...pids].filter((pid) => pid === pgPid || pid === igEntry?.pid));
+            const graphics = new Set([...pids].filter((pid) => pgPids.has(pid) || pid === igEntry?.pid));
             if (graphics.size > 0) head = { fromSpn: startSpn, toSpn: headEnd, pids: graphics };
-            if (pgPid !== null) {
+            if (pgPids.size > 0) {
               // a subtitle on screen at the IN time may have begun before it, inside the same clip (a read from packet 0 had it)
               const leadTarget = item.inTime - Math.round((PG_SEEK_LEAD_US * 45) / 1000);
               const fromSpn = findEpBefore(ep, leadTarget, range)?.spn ?? key.spn;
-              if (fromSpn < key.spn) lead = { fromSpn, pids: new Set([pgPid]) };
+              if (fromSpn < key.spn) lead = { fromSpn, pids: pgPids };
             }
           } else if (readVideo && key && key.pts <= item.inTime && alignedUnit(key.spn) > alignedUnit(startSpn)) {
             readerStartSpn = key.spn;
@@ -462,7 +474,11 @@ export class PlaybackPipeline implements SessionPipeline {
             const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
             if (readVideo && pes.pid === videoPid) this.sinks.video({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
             else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange, streamPts: pes.pts });
-            else if (pgPid !== null && pes.pid === pgPid) this.sinks.pg?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            else if (pgPids.has(pes.pid)) {
+              const unit = { data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange };
+              if (allPg) this.sinks.pgStreams!(pes.pid, unit);
+              else this.sinks.pg?.(unit);
+            }
             else if (audioEntry && pes.pid === audioEntry.pid) {
               this.sinks.audio({ data: pes.payload, ptsUs: us, inRange, codingType: audioEntry.codingType, streamIdExtension: pes.streamIdExtension });
             } else {

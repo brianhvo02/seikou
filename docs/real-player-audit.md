@@ -352,7 +352,8 @@ ends after two seconds, Seikou's own limit.*
 
 ## D. Subtitles (PG and TextST)
 
-**D1. Switching or enabling a PG stream restarts the pipeline.** *Self-evident; architecture confirmed.*
+**D1. Switching or enabling a PG stream restarts the pipeline.** *Self-evident; architecture confirmed. Built
+2026-12-03 for streams in the main clip, by keeping every stream's segments instead of a side read (known issues).*
 - Code: PL:3755-3761 calls `startAt`, which resets the video and audio decoders.
 - Real player: separate decoders fed by PID (P-711); image, subtitle and buttons are "independently controlled"
   (WP11). No sentence states non-interruption outright.

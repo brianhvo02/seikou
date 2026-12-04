@@ -124,6 +124,86 @@ describe('PgStreamControl', () => {
     expect(pg.plane.rgba({ x: 300, y: 900, w: 1, h: 1 })[3]).toBe(255);
   });
 
+  describe('fed every stream by PID', () => {
+    const feed = (pg: PgStreamControl, pid: number, segs: Uint8Array[], ptsUs: number): void => segs.forEach((data) => pg.pushStream(pid, { data, ptsUs }));
+    const opaque = (pg: PgStreamControl, x: number): boolean => pg.plane.rgba({ x, y: 900, w: 1, h: 1 })[3] === 255;
+
+    it('a switch shows the other stream\'s subtitle already on screen, with no restart', () => {
+      const { regs, pg, pids } = setup();
+      showStream1(regs);
+      pg.playItemStarted(item(), false);
+      feed(pg, 0x1200, subtitleSegments({ x: 10 }), 1_000_000);
+      feed(pg, 0x1201, subtitleSegments({ x: 300 }), 1_200_000);
+      feed(pg, 0x1201, subtitleSegments({ x: 600 }), 4_000_000); // read ahead of the playhead
+      pg.tick(2_000_000);
+      expect(opaque(pg, 10)).toBe(true);
+      expect(opaque(pg, 300)).toBe(false);
+      expect(pg.select({ pg: 2 })).toBe(true);
+      expect(pids).toEqual([]);
+      expect(pg.pid).toBe(0x1201);
+      pg.tick(2_000_000);
+      expect(opaque(pg, 10)).toBe(false);
+      expect(opaque(pg, 300)).toBe(true);
+      // what was read ahead shows at its time, and so does what arrives from now on
+      pg.tick(4_000_000);
+      expect(opaque(pg, 600)).toBe(true);
+      feed(pg, 0x1200, subtitleSegments({ x: 10 }), 6_000_000);
+      feed(pg, 0x1201, subtitleSegments({ x: 800 }), 6_000_000);
+      pg.tick(6_000_000);
+      expect(opaque(pg, 800)).toBe(true);
+      expect(opaque(pg, 10)).toBe(false);
+    });
+
+    it('turning the display on brings back the subtitle on screen, with no restart', () => {
+      const { regs, pg, pids } = setup();
+      regs.psrWrite(PSR.PG_STREAM, 1); // stream 1, display off
+      pg.playItemStarted(item(), false);
+      feed(pg, 0x1200, subtitleSegments({ x: 10 }), 1_000_000);
+      pg.tick(2_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+      expect(pg.select({ pg: 1 })).toBe(true);
+      pg.tick(2_000_000);
+      expect(pids).toEqual([]);
+      expect(opaque(pg, 10)).toBe(true);
+    });
+
+    it('a seek forgets what was kept', () => {
+      const { regs, pg, pids } = setup();
+      showStream1(regs);
+      pg.playItemStarted(item(), false);
+      feed(pg, 0x1201, subtitleSegments({ x: 300 }), 1_000_000);
+      pg.seek();
+      feed(pg, 0x1201, subtitleSegments({ x: 600 }), 9_000_000);
+      pg.select({ pg: 2 });
+      pg.tick(9_500_000);
+      expect(pids).toEqual([]);
+      expect(opaque(pg, 300)).toBe(false);
+      expect(opaque(pg, 600)).toBe(true);
+    });
+
+    it('resets at a play item change that lies inside what is decoded again', () => {
+      const { regs, pg } = setup();
+      showStream1(regs);
+      pg.playItemStarted(item(), false, 0, true);
+      feed(pg, 0x1201, subtitleSegments({ x: 300 }), 1_000_000);
+      pg.playItemStarted(item(), false, 3_000_000); // the reader is in the next item; nothing of it has come yet
+      pg.select({ pg: 2 });
+      pg.tick(2_000_000);
+      expect(opaque(pg, 300)).toBe(true);
+      pg.tick(3_000_000);
+      expect(pg.plane.hasContent).toBe(false);
+    });
+
+    it('a stream on a sub-path still asks for the restart', () => {
+      const { regs, pg, pids } = setup();
+      showStream1(regs);
+      pg.playItemStarted(item([{ pid: 0x1200, lang: 'eng' }, { pid: 0x1201, lang: 'jpn', streamType: 2 }]), false);
+      feed(pg, 0x1200, subtitleSegments({}), 1_000_000);
+      pg.select({ pg: 2 });
+      expect(pids).toEqual([null]);
+    });
+  });
+
   it('off keeps the stream and shows only forced objects', () => {
     const { regs, pg } = setup();
     showStream1(regs);

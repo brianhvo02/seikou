@@ -19,6 +19,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **Changing subtitles on a Blu-ray** no longer interrupts the picture and sound: picking another subtitle track, or turning subtitles on or off, takes effect at once and the subtitle on screen at that moment shows straight away. Text subtitle tracks and the few subtitle tracks kept in a separate file on the disc still pause briefly.
 - **Blu-ray menus keep a player's timing.** A pressed button shows its pressed picture (and plays its animation and click) before it acts, a menu that chooses for you after a while now does, a menu that is meant to go away at a set moment does, and a menu appears at the moment the disc sets, not a little early.
 - **Play, Pause and chapter buttons on discs with Java menus:** where such a disc handles these keys itself (its own pause screen, its own chapter list), the buttons now go to the disc's program, as a remote's keys do on a player. Where the disc doesn't take them, the player acts as before.
 - **What a disc forbids, on discs with Java menus:** where such a disc blocks pause, seeking, chapter skips or track changes at a given moment (over a warning or a menu, usually), the player now refuses them with "The disc doesn't allow this here." and greys the buttons, as it already did on other Blu-rays. Before, they always worked there.

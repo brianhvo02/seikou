@@ -22,6 +22,7 @@ import { langToUint32, updateStreamPsrByLang } from './stream-psrs';
 import { TextStControl, type TextStHost, type TextStSelection, type TextStTelemetry } from './textst-control';
 import { pts90ToUs } from '../util/time';
 import { SubPathPgIndex, SubPathTooLargeError } from './subpath-pg';
+import { PgBacklog } from './pg-backlog';
 
 export type { TextStClipPosition, TextStHost, TextStTelemetry } from './textst-control';
 
@@ -141,6 +142,14 @@ export class PgStreamControl {
   private subNextUs = 0;
   /** The play item the last feed was in. */
   private subItem: number | null = null;
+  /** Every in-mux stream's segments since the last set a decoder can start at (pushStream), for a switch without a re-read. */
+  private readonly backlog = new PgBacklog();
+  /** The host feeds every stream by PID (pushStream): a switch decodes the new stream from the backlog, with no restart. */
+  private fedByPid = false;
+  /** Playlist times where the reader opened play items since the last seek, ascending, and whether each join was seamless. */
+  private itemStarts: Array<{ readonly us: number; readonly seamless: boolean }> = [];
+  /** The clock at the backlog's last prune. */
+  private prunedAtUs = -Infinity;
 
   constructor(private readonly deps: PgStreamControlDeps) {
     this.decoder = new PgSegmentDecoder({ libbluray: deps.pgAsLibbluray ?? false });
@@ -181,6 +190,10 @@ export class PgStreamControl {
    */
   playItemStarted(item: PlayItem, ownPsrs: boolean, startUs?: number, playlistStart = false): void {
     this.item = item;
+    if (startUs !== undefined) {
+      this.itemStarts.push({ us: startUs, seamless: item.connectionCondition === 5 || item.connectionCondition === 6 });
+      if (this.itemStarts.length > 16) this.itemStarts.shift();
+    }
     if (ownPsrs) this.updateClipPsrs(item, playlistStart);
     this.psrChanged = false;
     if (startUs !== undefined && this.subActive && this.sameSubPath()) {
@@ -212,6 +225,18 @@ export class PgStreamControl {
   /** The PID to demux now, or null. */
   get pid(): number | null {
     return this.pidValue;
+  }
+
+  /**
+   * Takes one segment of the in-mux PG stream `pid`, whichever stream is selected: the selected stream's is decoded,
+   * and every stream's is kept back to the last display set a decoder can start at, so a later switch (or turning
+   * the display on) shows the subtitle on screen at once without the player re-reading the playlist. A host that
+   * feeds this way gets no `pidChanged` for an in-mux stream.
+   */
+  pushStream(pid: number, unit: PgUnit): void {
+    this.fedByPid = true;
+    this.backlog.add(pid, unit);
+    if (pid === this.pidValue) this.push(unit);
   }
 
   /** Decodes one PG segment; a completed display set joins the queue (the oldest is dropped past 64). Ignored while no PG stream is selected. */
@@ -246,6 +271,10 @@ export class PgStreamControl {
   /** Acts on a PSR2 change, then renders the display sets whose PTS ≤ clock, in order. */
   tick(clockUs: number): void {
     this.applyPsrChange();
+    if (Math.abs(clockUs - this.prunedAtUs) >= 1_000_000) {
+      this.prunedAtUs = clockUs;
+      this.backlog.prune(clockUs);
+    }
     this.feedSubPath(clockUs);
     this.renderDue(clockUs);
     this.textst?.tick(clockUs);
@@ -275,6 +304,9 @@ export class PgStreamControl {
    */
   seek(): void {
     this.resetPg();
+    this.backlog.clear();
+    this.itemStarts = [];
+    this.prunedAtUs = -Infinity;
     this.textst?.seek();
     this.deps.dvdSpu?.seek();
   }
@@ -371,6 +403,9 @@ export class PgStreamControl {
     this.sub = null;
     this.subActive = false;
     this.resetPg();
+    this.backlog.clear();
+    this.itemStarts = [];
+    this.fedByPid = false;
     this.item = null;
     this.pidValue = null;
     this.psrChanged = false;
@@ -397,7 +432,45 @@ export class PgStreamControl {
     this.updateTextSt(true);
     this.updateDvd();
     // the reset dropped the subtitle on screen; re-reading from now brings back the current one
-    if (pid !== oldPid || (pid !== null && this.selection.display)) this.deps.pidChanged(pid);
+    if (pid !== oldPid || (pid !== null && this.selection.display)) {
+      if (this.switchesInPlace()) this.decodeAgain(pid);
+      else this.deps.pidChanged(pid);
+    }
+  }
+
+  /**
+   * Whether a change of PSR2 needs no re-read: the host feeds every in-mux stream by PID, and the stream now selected
+   * is not one on a sub-path (TextST, PG on a sub-path), which has its own reader.
+   */
+  private switchesInPlace(): boolean {
+    if (!this.fedByPid || this.deps.dvdSpu) return false;
+    const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
+    const entry = stream > 0 ? this.item?.stn.pg[stream - 1] : undefined;
+    return entry?.streamType !== 2;
+  }
+
+  /**
+   * Decodes stream `pid` afresh from what the backlog holds of it: the subtitle on screen now comes back, and what was
+   * read ahead of the playhead is queued, as after a seek's lead read. A play item change inside it that was not
+   * seamless resets as it did when it was read; a seamless one is passed through (the epoch may go on over it).
+   */
+  private decodeAgain(pid: number | null): void {
+    this.resetPg();
+    if (pid === null) return;
+    const starts = this.itemStarts.filter((t) => !t.seamless).map((t) => t.us);
+    let first: number | null = null;
+    for (const unit of this.backlog.units(pid)) {
+      while (starts.length > 0 && unit.ptsUs >= starts[0]!) {
+        const at = starts.shift()!;
+        if (first !== null && at > first) {
+          this.decoder.reset();
+          this.resetsAtUs.push(at);
+        }
+      }
+      first ??= unit.ptsUs;
+      this.push(unit);
+    }
+    if (first !== null) for (const at of starts) if (at > first) this.resetsAtUs.push(at);
   }
 
   /**

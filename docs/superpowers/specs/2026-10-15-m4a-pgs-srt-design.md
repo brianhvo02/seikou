@@ -52,7 +52,7 @@ PG PES units of the selected PID are queued and decoded by DTS (PTS when absent)
 ### 3.2 Seeks and stream changes
 
 - **Seek:** the queue and any half-received display set are dropped and PG is reset (`GC_CTRL_PG_RESET`, as `_seek_internal` does). The plane clears; subtitles resume at the next epoch start or acquisition point at or after the target.
-- **Stream change** (a user pick, a VM `SET_STREAM`, or a play item whose STN differs): PSR2 changes → `_init_pg_stream` → reset and new PID. The pipeline restarts at the current time with the new PID, as audio switching does, so the current subtitle appears without waiting for the next epoch far ahead.
+- **Stream change** (a user pick, a VM `SET_STREAM`, or a play item whose STN differs): PSR2 changes → `_init_pg_stream` → reset and new PID. The pipeline restarts at the current time with the new PID, as audio switching does, so the current subtitle appears without waiting for the next epoch far ahead. *(Changed 2026-12-03: a Blu-ray's pipeline now hands over every PG stream of the clip and the control keeps their segments (`nav/pg-backlog.ts`), so a change between streams in the main clip decodes the new one from there with no restart; see known issues, audit D1.)*
 
 ### 3.3 Selection and forced captions
 
@@ -134,7 +134,7 @@ Decided while implementing (each is a `Ruling` line in the execution ledger):
 4. **Display sets are decoded as they arrive and presented at their PTS.** libbluray decodes PG with no DTS gate as it reads; the order of decoding is the same, so nothing visible changes.
 5. **A seek resets PG fully** (`GC_CTRL_PG_RESET`, as `_seek_internal`), including the epoch.
 6. **Play item changes come from the reader** (a pipeline `itemStarted` callback). The previous item's queued subtitles still show, and the plane resets when presentation reaches the new item; doing it at presentation time would drop the next item's first subtitles, because the reader runs up to 2 s ahead.
-7. **A PSR2 change that keeps the PID** (display flag on or off) only resets the plane and keeps the queued display sets (libbluray's `_init_pg_stream` resets everything). The display flag is read when a set is rendered, so a forced caption read ahead before the user turned subtitles off still shows. Turning the display on, or a new PID, restarts the read at the current time so the current subtitle appears.
+7. **A PSR2 change that keeps the PID** (display flag on or off) only resets the plane and keeps the queued display sets (libbluray's `_init_pg_stream` resets everything). The display flag is read when a set is rendered, so a forced caption read ahead before the user turned subtitles off still shows. Turning the display on, or a new PID, restarts the read at the current time so the current subtitle appears. *(Since 2026-12-03 only for sub-path streams and the libbluray comparisons; otherwise the stream is decoded again from the kept segments.)*
 8. **A user's subtitle pick is refused whole** when any part of it is masked (libbluray's `_select_pg_textst_stream` applies the allowed half). The same holds for picking the text track while PG's display flag cannot be cleared.
 9. **PG units outside the play item's IN/OUT time are dropped**, as libbluray's `m2ts_filter` does.
 10. **Unknown SRT tags render as text** (§3.4); override blocks `{\…}` other than `{\anN}` are removed.

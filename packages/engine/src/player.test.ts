@@ -2612,11 +2612,34 @@ describe('Player PG subtitles', () => {
     expect(visibleAt(h, 100)).toBe(true);
     await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
     await h.play(STEP_MS);
-    expect(h.pgDraws.at(-1)!.hash()).toBe(EMPTY);
     expect(subtitleEvents(h).at(-1)!.selected).toEqual({ pg: 2 });
-    const switchedAt = clockUs(h);
-    await stepUntil(h, () => visibleAt(h, 500));
-    expect(clockUs(h) - switchedAt).toBeLessThan(1_000_000);
+    // decoded from what was kept of stream 2: no wait for a re-read
+    expect(visibleAt(h, 100)).toBe(false);
+    expect(visibleAt(h, 500)).toBe(true);
+  });
+
+  it('switching streams, turning subtitles on and turning them off read nothing again: picture and sound go on', async () => {
+    const h = await raw();
+    await playUntil(h, 1_300_000);
+    const pipeline = (h.player as unknown as { session: { pipeline: { start(fromUs: number): void } } }).session.pipeline;
+    const starts = vi.spyOn(pipeline, 'start');
+    const states = (): string[] => h.events.flatMap((e) => (e.type === 'state' ? [e.state] : []));
+    const before = states().length;
+    // on: the subtitle of stream 1 (1.0 to 2.0 s) is on screen now and shows at once
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+    await h.play(STEP_MS);
+    expect(visibleAt(h, 100)).toBe(true);
+    // another stream: its subtitle (1.1 to 3.9 s) replaces it at once
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    await h.play(STEP_MS);
+    expect(visibleAt(h, 100)).toBe(false);
+    expect(visibleAt(h, 500)).toBe(true);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'off' } });
+    await h.play(STEP_MS);
+    expect(h.pgDraws.at(-1)!.hash()).toBe(EMPTY);
+    await playUntil(h, 1_800_000);
+    expect(starts).not.toHaveBeenCalled();
+    expect(states().slice(before)).toEqual([]);
   });
 
   it('stops drawing the PG plane every frame once its subtitle is cleared', async () => {
