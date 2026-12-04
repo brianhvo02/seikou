@@ -89,7 +89,7 @@ function trackMpls(track: VcdTrackInfo): Mpls {
     },
   };
   const marks: PlayListMark[] = track.entries.map((e) => ({ type: 1, playItemRef: 0, time: ticks45(e.timeUs), entryEsPid: 0xffff, duration: 0 }));
-  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems: [item], subPaths: [], marks, pipMetadata: [] };
+  return { version: '0000', playbackType: 1, uoMask: new Uint8Array(8), playItems: [item], subPaths: [], marks, pipMetadata: [], extSubPaths: [], dependentVideo: [], baseViewIsRight: false };
 }
 
 /**

@@ -11,7 +11,7 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | Module | What it does |
 | --- | --- |
 | `index-parser.ts` (`parseIndex`) | `index.bdmv`: the disc's titles and its First Play and Top Menu objects. |
-| `mpls-parser.ts` (`parseMpls`) | Playlists (`.mpls`): play items, sub paths, marks and the stream tables. |
+| `mpls-parser.ts` (`parseMpls`) | Playlists (`.mpls`): play items, sub paths, marks and the stream tables; of the extension data, the picture-in-picture metadata and a 3D playlist's dependent view (its stream and its clips). |
 | `clpi-parser.ts` (`parseClpi`) | Clip information (`.clpi`): stream attributes and the EP map used to seek. |
 | `mobj-parser.ts` (`parseMovieObjects`) | `MovieObject.bdmv`: HDMV navigation commands. |
 | `bdjo-parser.ts` (`parseBdjo`) | BD-J object files. |

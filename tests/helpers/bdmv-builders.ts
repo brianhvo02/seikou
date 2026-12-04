@@ -139,6 +139,8 @@ export interface MplsSpec {
   pipMetadata?: PipMetadataSpec[];
   /** The dependent view of a 3D playlist: extension entries 2.1 (STN_table_SS) and 2.2 (a type 8 sub-path of its clips, one per play item). */
   stereo?: { dependentClipIds: string[]; pid: number; format?: number; rate?: number };
+  /** AppInfoPlayList's mvc_base_view_r_flag: the base view is the right eye's. */
+  baseViewIsRight?: boolean;
   /** Further extension data entries, written as given. */
   extensionData?: Array<{ id1: number; id2: number; data: Uint8Array }>;
   /** 8-byte UO mask table of the playlist. */
@@ -253,7 +255,7 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
   w.zeros(20);
   w.u32(14).u8(0).u8(1).u16(0);
   writeUoMask(w, spec.uoMask);
-  w.u16(0); // AppInfoPlayList
+  w.u16(spec.baseViewIsRight ? 0x1000 : 0); // AppInfoPlayList's flags: random access, audio mix, lossless bypass, MVC base view R
   w.patchU32(listPosAt, w.position);
   const listStart = w.position;
   w.u32(0).u16(0).u16(spec.playItems.length).u16((spec.subPaths ?? []).length);
@@ -291,7 +293,7 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
     const table = new ByteWriter();
     for (let i = 0; i < spec.playItems.length; i++) {
       table.u16(20).u16(0);
-      table.u8(9).u8(2).u8(0).u8(0).u16(spec.stereo.pid).zeros(4);
+      table.u8(9).u8(2).u8((spec.subPaths ?? []).length).u8(0).u16(spec.stereo.pid).zeros(4); // sub-path ids count on from the playlist's own sub-paths
       table.u8(5).u8(0x20).u8(((spec.stereo.format ?? 6) << 4) | (spec.stereo.rate ?? 1)).zeros(3);
       table.u16(0);
     }
