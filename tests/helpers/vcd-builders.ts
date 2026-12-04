@@ -168,7 +168,7 @@ export function isoRecord(name: string | number, lba: number, size: number, dire
 export function buildIso(files: readonly IsoFileSpec[], options: { readonly system?: string; readonly sectors?: number } = {}): SectorSpec[] {
   const folders = [...new Set(files.filter((f) => f.path.includes('/')).map((f) => f.path.split('/')[0]))].sort();
   const last = Math.max(19 + folders.length, ...files.filter((f) => f.data).map((f) => f.lba + Math.ceil(f.data!.length / 2048)));
-  const sectors = Array.from({ length: Math.max(options.sectors ?? 0, last) }, () => new Uint8Array(2048));
+  const sectors: Uint8Array[] = Array.from({ length: Math.max(options.sectors ?? 0, last) }, () => new Uint8Array(2048));
   const pvd = sectors[16];
   pvd.set([1, 0x43, 0x44, 0x30, 0x30, 0x31, 1]);
   pvd.set(new TextEncoder().encode((options.system ?? 'CD-RTOS CD-BRIDGE').padEnd(32, ' ')), 8);

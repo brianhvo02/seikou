@@ -15,6 +15,7 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `cd-image.ts` | Internal: an image as tracks of sectors through a `ByteSource`: each sector's data by its form, and disc addresses to tracks. |
 | `iso9660.ts` | Internal: the file system of the first track: files by path, with their disc addresses and sizes. |
 | `info.ts`, `entries.ts` | Internal: the info table (kind, version, volume in its set) and the entry table (the places playback can start at). |
+| `stream.ts` | Internal: a track's sectors as the video and audio packets of its MPEG system stream, with their times. |
 
 ## Usage
 
