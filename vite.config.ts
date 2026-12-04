@@ -63,7 +63,7 @@ export default defineConfig({
         buildPlugins: { vite: [collectBundledPackages()] },
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         // The diagnostics page is online-only, and the developer pages are a site of their own, outside the player.
-        globIgnores: ['probe.html', 'assets/probe-*.js', 'assets/video-*.wasm', 'developers/**'],
+        globIgnores: ['3d-speed/**', 'probe.html', 'assets/probe-*.js', 'assets/video-*.wasm', 'developers/**'],
       },
     }),
     thirdPartyLicenses(root),

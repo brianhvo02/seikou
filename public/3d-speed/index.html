@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D decode speed test</title>
+<style>
+  body { font: 18px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 40rem; padding: 0 1rem; background: #0b1220; color: #e8edf7; }
+  button { font: inherit; padding: .6rem 1.2rem; border-radius: .5rem; border: 0; background: #4da3ff; color: #04101f; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1rem; }
+  td, th { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #24304a; }
+  .yes { color: #7ee2a0; } .no { color: #ff9a8a; } small { color: #9fb0cc; }
+</style>
+<h1>3D decode speed test</h1>
+<p>Decodes a 1080p stream at Blu-ray bitrate (30 Mbit/s) in software, as a 3D Blu-ray would need. A 3D film needs <b>48 pictures a second</b> (two views at 24). Nothing is uploaded.</p>
+<button id="go">Run the test</button>
+<p id="status"></p>
+<table id="out"><tr><th>Decoder</th><th>Pictures a second</th><th>Enough for 3D?</th></tr></table>
+<p><small id="env"></small></p>
+<p><small>Decoder: edge264 (BSD-3-Clause, © Celticom / TVLabs and the edge264 authors), built to WebAssembly. The stream is a synthetic test pattern.</small></p>
+<script type="module">
+  const NEED = 48;
+  const cores = navigator.hardwareConcurrency || 1;
+  const isolated = self.crossOriginIsolated === true;
+  document.getElementById('env').textContent = `Cores reported: ${cores}. Threads available: ${isolated ? 'yes' : 'no (page not cross-origin isolated)'}. ${navigator.userAgent}`;
+  const run = (variant, threads, rounds) => new Promise((resolve) => {
+    const w = new Worker('./worker.js', { type: 'module' });
+    w.onmessage = (e) => { w.terminate(); resolve(e.data); };
+    w.onerror = (e) => { w.terminate(); resolve({ ok: false, error: e.message || 'worker failed' }); };
+    w.postMessage({ variant, threads, rounds });
+  });
+  const row = (name, r) => {
+    const tr = document.createElement('tr');
+    const rate = r.ok ? r.pictures / r.seconds : 0;
+    tr.innerHTML = r.ok
+      ? `<td>${name}</td><td>${rate.toFixed(1)}</td><td class="${rate >= NEED * 1.25 ? 'yes' : 'no'}">${rate >= NEED * 1.25 ? 'Yes' : rate >= NEED ? 'Barely' : 'No'} (${(rate / NEED).toFixed(2)}×)</td>`
+      : `<td>${name}</td><td colspan="2" class="no">failed: ${r.error}</td>`;
+    document.getElementById('out').append(tr);
+  };
+  document.getElementById('go').onclick = async () => {
+    const status = document.getElementById('status');
+    document.getElementById('go').disabled = true;
+    status.textContent = 'Running: one thread…';
+    row('One thread', await run('single', 0, 3));
+    if (isolated) {
+      for (const n of [...new Set([2, 4, Math.min(8, cores) - 1])].filter((n) => n >= 2 && n <= 7)) {
+        status.textContent = `Running: ${n} threads…`;
+        row(`${n} threads (experimental)`, await run('threads', n, 3));
+      }
+    }
+    status.textContent = 'Done.';
+    document.getElementById('go').disabled = false;
+  };
+</script>
+</html>
