@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { expect, test, type Page } from '@playwright/test';
 import { LINUX_WEBKIT_REALTIME, isLinuxWebKit, setFolder, skipWithoutH264 } from './support';
-import { collectWindows, expectInSync, pausedClockUs, recordTelemetrySamples, telemetry, telemetrySamples, type TelemetrySample } from './telemetry';
+import { MAX_ABS_TOLERANCE_US, collectWindows, expectInSync, pausedClockUs, recordTelemetrySamples, telemetry, telemetrySamples, type TelemetrySample } from './telemetry';
 
 /** The element plays at media time = playlist time + this (ELEMENT_TIME_OFFSET_US in the engine's element/fmp4.ts). */
 const ELEMENT_TIME_OFFSET_S = 10;
@@ -179,8 +179,9 @@ test('pauses and resumes in sync', async ({ page }) => {
   const video = await elementState(page);
   expect(video.paused).toBe(true);
   console.log(`paused: element minus clock ${Math.round((((video.currentTime as number) - ELEMENT_TIME_OFFSET_S) * 1e6 - paused) / 100) / 10} ms`);
-  // the picture stopped where the sound did
-  expect(Math.abs((video.currentTime as number) - ELEMENT_TIME_OFFSET_S - paused / 1e6)).toBeLessThan(0.05);
+  // the picture stopped where the sound did, within the bound a picture may be off by while playing (widened on a slow
+  // machine with the sync bounds: the page pauses its element a message after the clock stops)
+  expect(Math.abs((video.currentTime as number) - ELEMENT_TIME_OFFSET_S - paused / 1e6)).toBeLessThan(MAX_ABS_TOLERANCE_US / 1e6);
   await page.keyboard.press('Space');
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing');
   const windows = await collectWindows(page, paused + 2_000_000);

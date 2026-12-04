@@ -54,6 +54,9 @@ test('the PiP button shows while the disc has a window, and turns the picture-in
   const pip = page.locator('[data-role="pip"]');
   await expect(pip).toHaveCount(0); // no window before 2 s
   await expect(pip).toHaveText('PiP off', { timeout: 10_000 });
+  // paused while the window is up: it lasts four seconds, and a slow machine would click after it had gone
+  await page.keyboard.press('Space');
+  await expect(player).toHaveAttribute('data-state', 'paused');
   expect((await region(page, ...RIGHT)).colour).toBeLessThan(6); // the main video has no colour
 
   await player.hover();
@@ -61,13 +64,15 @@ test('the PiP button shows while the disc has a window, and turns the picture-in
   await expect(pip).toHaveText('PiP on');
   await expect.poll(async () => (await region(page, ...RIGHT)).colour, { timeout: 5_000 }).toBeGreaterThan(15);
   expect(await clockUs(page)).toBeLessThan(6_000_000);
-  expect(await player.getAttribute('data-state')).toBe('playing');
 
   await page.keyboard.press('i');
   await expect(pip).toHaveText('PiP off');
   await expect.poll(async () => (await region(page, ...RIGHT)).colour, { timeout: 5_000 }).toBeLessThan(6);
 
   // past 6 s the window is gone, and the button with it
+  await player.hover();
+  await page.getByTestId('play-toggle').click();
+  await expect(player).toHaveAttribute('data-state', 'playing');
   await expect(pip).toHaveCount(0, { timeout: 10_000 });
 });
 

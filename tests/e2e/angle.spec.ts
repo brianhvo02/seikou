@@ -50,10 +50,15 @@ test('the Angle button shows in the multi-angle part and changes the picture wit
   await angle.click();
   await expect(angle).toHaveText('Angle 2/2');
   // the change is made at an angle change point ahead of the picture: grey pictures follow, within the multi-angle part
+  // (the picture that is grey is the one whose time is checked: a second capture would be of a later picture, on a
+  // slow machine one past the multi-angle part)
+  let after = { timestampUs: 0, colour: Infinity };
   await expect
-    .poll(async () => (await colourfulness(page, await clockUs(page))).colour, { timeout: 8_000 })
+    .poll(async () => {
+      after = await colourfulness(page, await clockUs(page));
+      return after.colour;
+    }, { timeout: 8_000 })
     .toBeLessThan(4);
-  const after = await colourfulness(page, await clockUs(page));
   expect(after.timestampUs).toBeLessThan(8_000_000);
   states.push(...(await page.evaluate(() => (window as unknown as { __angleStates: string[] }).__angleStates)));
   expect(new Set(states)).toEqual(new Set(['playing'])); // no refill: the change was seamless

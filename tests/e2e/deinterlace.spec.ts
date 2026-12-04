@@ -296,14 +296,27 @@ test("the deinterlacer's GPU passes equal their CPU references: field measuremen
 async function checkCpuPath(page: Page): Promise<void> {
   await expect.poll(async () => (await deinterlaceOf(page))?.cpu ?? null, { timeout: 10_000, message: 'telemetry names the software renderer' }).toMatch(/SwiftShader|llvmpipe/i);
   expect(await deinterlaceOf(page)).toMatchObject({ setting: 'auto', woven: null, stats: null });
-  const windows = (await collectWindows(page, 3_800_000)) as DeinterlaceSample[];
-  for (const w of windows) expect(w.clockMode).toBe('audio');
   // a machine too slow for field rate steps down once a window of pictures has been judged (`FieldBob`, about 1.5 s
-  // of video in): what is judged is what plays after the last step
-  const step = windows.at(-1)!.deinterlace!.cpuStep;
-  const settled = windows.filter((w) => w.deinterlace?.cpuStep === step);
-  console.log(`software renderer: step ${step}; windows (step, clock s, mean/max offset ms, presented): ${windows.map((w) => `${w.deinterlace?.cpuStep} ${(w.clockUs / 1e6).toFixed(2)} ${Math.round((w.avOffsetMeanUs ?? 0) / 1000)}/${Math.round((w.avOffsetMaxAbsUs ?? 0) / 1000)} ${w.framesPresented}`).join(', ')}`);
-  expect(settled.length).toBeGreaterThan(step === 'field' ? 3 : 1);
+  // of video in, later on a slower machine), and the step outlasts a seek. The clip is four seconds long, so a first
+  // pass only lets the step settle; what is judged is a whole pass played at one step, from a seek back to the start
+  const stepOf = (w: DeinterlaceSample): string | null | undefined => w.deinterlace?.cpuStep;
+  const describe = (ws: DeinterlaceSample[]): string => ws.map((w) => `${stepOf(w)} ${(w.clockUs / 1e6).toFixed(2)} ${Math.round((w.avOffsetMeanUs ?? 0) / 1000)}/${Math.round((w.avOffsetMaxAbsUs ?? 0) / 1000)} ${w.framesPresented}`).join(', ');
+  const first = (await collectWindows(page, 3_000_000)) as DeinterlaceSample[];
+  console.log(`software renderer, first pass (step, clock s, mean/max offset ms, presented): ${describe(first)}`);
+  let settled: DeinterlaceSample[] = [];
+  for (let pass = 2; pass <= 4; pass++) {
+    await seekTo(page, 0);
+    await expect.poll(async () => (await telemetry(page))?.clockUs ?? Infinity, { timeout: 10_000, message: 'the seek back to the start lands' }).toBeLessThan(1_000_000);
+    // the window the seek falls in mixes pictures from both sides of it
+    const windows = ((await collectWindows(page, 3_500_000)) as DeinterlaceSample[]).slice(1);
+    console.log(`software renderer, pass ${pass}: ${describe(windows)}`);
+    settled = windows;
+    if (windows.length > 0 && windows.every((w) => stepOf(w) === stepOf(windows[0]!))) break;
+    settled = [];
+  }
+  expect(settled.length, 'a pass played at one step').toBeGreaterThan(3);
+  const step = stepOf(settled[0]!);
+  for (const w of settled) expect(w.clockMode).toBe('audio');
   expectInSync(settled);
   const a = settled[0]!;
   const b = settled.at(-1)!;

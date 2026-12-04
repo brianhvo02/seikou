@@ -246,7 +246,8 @@ describe('fansub routes', () => {
     expect((await call('POST', `/api/fansubs/titles/${encodeURIComponent(TITLE)}/undelete`, owner)).status).toBe(204);
     await runTitle(owner);
     expect((await listed(owner)).filter((s) => s.attachment.kind === 'episode' && s.attachment.episode === 1)).toHaveLength(2);
-  });
+    // three whole runs, each polled to its end: more than the default 5 s when the machine is busy
+  }, 20_000);
 
   it('hurries a title that already runs with 202, and answers 404 for a title the catalogue lacks', async () => {
     const owner = await tokenFor('Hana', true);

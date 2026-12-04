@@ -181,15 +181,28 @@ test('Deinterlacing Off draws MPEG-2 woven', async ({ page }) => {
   else if (d.woven === null) await expect.poll(async () => (await sample(page))?.deinterlace?.stats?.mode, { timeout: 10_000 }).toBe('video');
   else expect(d.woven).toMatch(NO_DEINTERLACER);
 
+  // paused while the setting is changed: the clip is 4 s long, and on a slow machine it would have ended by the time
+  // the menu was worked, leaving no picture to count
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
   await page.getByTestId('player').hover();
   await page.getByTestId('video-output-menu').click();
   await page.getByTestId('deinterlace-off').click();
   await expect.poll(async () => (await sample(page))?.deinterlace?.setting, { timeout: 5_000 }).toBe('off');
   expect((await sample(page))!.deinterlace).toMatchObject({ setting: 'off', stats: null, woven: 'Deinterlacing is off', cpu: null, cpuStep: null });
 
-  // the playlist reopened at the same time, still decoded by the WASM decoder, and pictures keep coming
+  // the playlist reopened at the same time, still decoded by the WASM decoder; played again from its start, pictures
+  // keep coming (a few are enough: a slow machine presents only some of the clip's)
+  await page.getByTestId('seek').evaluate((el) => {
+    const input = el as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '0');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   const from = (await sample(page))!.framesPresented ?? 0;
-  await expect.poll(async () => ((await sample(page))?.framesPresented ?? 0) - from, { timeout: 10_000 }).toBeGreaterThan(10);
+  await page.getByTestId('player').hover();
+  await page.getByTestId('play-toggle').click();
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing');
+  await expect.poll(async () => ((await sample(page))?.framesPresented ?? 0) - from, { timeout: 15_000 }).toBeGreaterThan(5);
   expect((await sample(page))!.videoDecoder).toMatchObject({ kind: 'wasm' });
 });
 

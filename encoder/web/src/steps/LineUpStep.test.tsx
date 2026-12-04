@@ -82,6 +82,14 @@ const answer = (alignment: FansubAlignment): AlignAnswer => ({
 });
 
 /** A stand-in for the engine's controller: it records calls and keeps the subtitle file's offset as the engine would. */
+/**
+ * Waits until the preview takes a nudge: the nudge buttons are enabled. `setSubtitleStart` is called a render before
+ * that, so a key pressed as soon as it has been called can still be ignored.
+ */
+async function previewReady(): Promise<void> {
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Later by 42 ms' }) as HTMLButtonElement).disabled).toBe(false));
+}
+
 function fakeController() {
   let snapshot = { timeUs: 0, durationUs: 100_000_000, engineState: 'playing', subtitles: null } as unknown as PlayerSnapshot;
   const listeners = new Set<() => void>();
@@ -200,6 +208,7 @@ describe('LineUpStep', () => {
     const controller = fakeController();
     render(<Harness api={api} controller={controller} />);
     await waitFor(() => expect(controller.setSubtitleStart).toHaveBeenCalled());
+    await previewReady();
     act(() => {
       fireEvent.keyDown(window, { key: ']' });
     });
@@ -217,6 +226,7 @@ describe('LineUpStep', () => {
     const controller = fakeController();
     render(<Harness api={api} controller={controller} />);
     await waitFor(() => expect(controller.setSubtitleStart).toHaveBeenCalled());
+    await previewReady();
     const radio = screen.getAllByRole('radio')[0]!;
     radio.focus();
     act(() => {
@@ -327,6 +337,7 @@ describe('LineUpStep', () => {
     const controller = fakeController();
     render(<Harness api={api} controller={controller} />);
     await waitFor(() => expect(controller.setSubtitleStart).toHaveBeenCalledWith(0, 0));
+    await previewReady();
     act(() => {
       fireEvent.keyDown(window, { key: ']' });
     });
