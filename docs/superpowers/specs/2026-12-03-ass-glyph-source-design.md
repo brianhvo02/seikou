@@ -1,7 +1,7 @@
 # ASS glyph source: FreeType outlines and shaping for the libass port
 
-Status: proposed, 2026-12-03, awaiting the owner's approval. Nothing here is built. Every choice the owner should
-review is marked *My call*. `docs/known-issues.md`, section "ASS subtitles".
+Status: approved by the owner on 2026-12-03 with every *My call* as written, the first open question included
+(build this, measure what is left, then decide on the rasteriser). Nothing here is built. `docs/known-issues.md`, section "ASS subtitles".
 
 ## Why
 
@@ -171,7 +171,7 @@ rasteriser. See the first open question.
 1. **Is "within the gate's tolerance" the bar, or identical pixels?** With this design, layout matches libass to the
    trace's precision and shapes come from the same outlines, but edge coverage still comes from the browser's
    rasteriser, so several thousand pixels per frame will still differ from libass by a few levels. Identity needs a
-   port of libass's rasteriser (`ass_rasterizer.c`, about 1000 lines of C) filling 8-bit tiles on the CPU, which
+   port of libass's rasteriser (`ass_rasterizer.c`, about 800 lines of C) filling 8-bit tiles on the CPU, which
    also makes the result the same in every browser. It is slower than the GPU canvas and would need the frame budget
    checked again. *My call:* build this design first, measure what is left, and decide then.
 2. **Download size.** About 1.2 MB of WASM more for anyone who watches or edits ASS subtitles, cached after the

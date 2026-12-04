@@ -271,7 +271,7 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\blur2\\t(0,4000,\\frz90)}bl
   it('widens along the frame for a run whose layout canvas would pass the size limit', async () => {
     expect(await warpsFor('\\an5\\pos(960,540)\\fs2400\\frz20\\xbord10\\ybord2')).toBe(0);
   });
-  it('keeps a turning run with \\be on the masks, where its box passes run', async () => {
+  async function masksForTurningBe(exactReshaping: boolean | undefined): Promise<number> {
     const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));
     const b = new FrameBuilder(parseAss(script.replace('\\blur2', '\\be2')), fonts, createFixedMeasurer(0.5));
     let masksSet = 0;
@@ -282,9 +282,17 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,{\\blur2\\t(0,4000,\\frz90)}bl
       masks: { get: (k) => masks.get(k), set: (k, v) => { masksSet++; masks.set(k, v as never); } },
       lastShapes: new Map(),
       canvasFilter: true,
+      ...(exactReshaping === undefined ? {} : { exactReshaping }),
     };
     for (const t of [500, 1500, 2500]) renderEvent(rc, b.build(t, settings).events[0]!, { width: 1920, height: 1080 });
-    expect(masksSet).toBe(3);
+    return masksSet;
+  }
+  it('with exactReshaping, keeps a turning run with \\be on the masks, where its box passes run', async () => {
+    expect(await masksForTurningBe(true)).toBe(3);
+  });
+  it('without exactReshaping, draws a turning run with \\be straight onto canvases after its first frame', async () => {
+    expect(await masksForTurningBe(undefined)).toBe(1);
+    expect(await masksForTurningBe(false)).toBe(1);
   });
   it('keeps a run whose only change is \\be on the masks (box passes), never the GPU Gaussian', async () => {
     const fonts = new AssFonts({ load: async () => {}, unload: () => {} }, await readFontFile('DejaVuSans.ttf', new Uint8Array(readFileSync('fixtures/ass/fonts/DejaVuSans.ttf'))));

@@ -39,6 +39,12 @@ export interface AssRendererDeps {
   /** Whether canvases honour `ctx.filter` (false on Safari): blurred runs then take the mask path. */
   readonly canvasFilter: boolean;
   /**
+   * Draw text whose shape changes every frame exactly as libass does (`\be`'s box passes, an unequal border widened
+   * before the turn), at several milliseconds a frame for each such run. For an editor or a comparison, where a
+   * paused frame must be right; a player leaves it off and draws such text the fast way.
+   */
+  readonly exactReshaping?: boolean;
+  /**
    * For tests: replaces the raster.
    * @internal
    */
@@ -148,6 +154,7 @@ export class AssRenderer implements TextRendererLike {
       lastShapes: new Map(),
       maxTextSupersampling: deps.limits.maxTextSupersampling,
       canvasFilter: deps.canvasFilter,
+      ...(deps.exactReshaping ? { exactReshaping: true } : {}),
       ...(deps.warp ? { warp: deps.warp } : {}),
       ...(deps.colorMatrix === 'video' ? { mapColor: (c: number) => convertColor(c, track.ycbcrMatrix, 'video') } : {}),
     };

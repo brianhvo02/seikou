@@ -161,8 +161,17 @@ export interface RasterContext {
   mapColor?(c: number): number;
   /** Rendered run masks by everything that shapes them (libass's bitmap and composite caches). */
   readonly masks?: MaskCache;
-  /** Each animated run's last shape (its mask key without position): a run whose shape changes every frame is drawn directly. */
+  /**
+   * Each animated run's last shape (its mask key without position): a run whose shape changes every frame is drawn
+   * directly, unless `exactReshaping` keeps it on the masks.
+   */
   readonly lastShapes?: Map<string, string>;
+  /**
+   * Draw a run whose shape changes every frame as libass does where the direct drawing cannot: `\be` by its box
+   * passes, and a border with different x and y widths widened before the turn. Each such run then costs a mask
+   * build per frame. Off, such a run is drawn the fast way from its second frame on.
+   */
+  readonly exactReshaping?: boolean;
   /** Whether canvases honour `ctx.filter`; without it a blurred run is never drawn directly (the blur runs on the mask in JS). */
   readonly canvasFilter: boolean;
   /** Cap of the per-side text supersampling (default 8). */
@@ -621,9 +630,11 @@ function renderRun(rc: RasterContext, ev: FrameEvent, idx: readonly number[], ru
     reshaped = rc.lastShapes.get(id) !== undefined && rc.lastShapes.get(id) !== shapeKey;
     rc.lastShapes.set(id, shapeKey);
   }
-  const layoutBorder = !!rc.warp && needsLayoutBorder(flags, bx26, by26, mats);
-  // \be keeps the masks: its box passes (ass_synth_blur) have no canvas filter; so does a border built in layout space
-  const direct = reshaped && first.be === 0 && !layoutBorder && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
+  const exact = rc.exactReshaping === true || !reshaped;
+  const layoutBorder = exact && !!rc.warp && needsLayoutBorder(flags, bx26, by26, mats);
+  // with exactReshaping, \be keeps the masks (its box passes, ass_synth_blur, have no canvas filter), and so does a
+  // border built in layout space
+  const direct = reshaped && (first.be === 0 || !exact) && !layoutBorder && mats.every(isAffine) && !(flags & FILTER_BORDER_STYLE_3)
     && (!(flags & FILTER_NONZERO_BORDER) || (flags & FILTER_FILL_IN_BORDER) !== 0)
     && (!(flags & FILTER_NONZERO_SHADOW) || (flags & FILTER_FILL_IN_SHADOW) !== 0);
   if (direct && (rc.canvasFilter || sigma < 0.03) && !rc.masks?.get(key)) return directLayers();
