@@ -329,8 +329,10 @@ async function checkCpuPath(page: Page): Promise<void> {
   const b = settled.at(-1)!;
   const rate = ((b.framesPresented ?? 0) - (a.framesPresented ?? 0)) / ((b.clockUs - a.clockUs) / 1e6);
   console.log(`software renderer: ${rate.toFixed(1)} pictures a second presented`);
-  // field rate is close to 59.94 a second presented; a step down shows one picture a frame, close to 29.97
-  expect(rate).toBeGreaterThan(step === 'field' ? 45 : 25);
+  // field rate is close to 59.94 a second presented; a step down shows one picture a frame, close to 29.97. A step
+  // holds while under a quarter of its pictures are dropped (`BOB_DROP_SHARE`), so three quarters of the rate is the
+  // least a settled pass shows; woven is the last step, with nothing below it to settle on
+  expect(rate).toBeGreaterThan(step === 'field' ? 45 : step === 'frame' ? 22 : 15);
   expect(b.decoderErrors).toBe(0);
 }
 
