@@ -126,3 +126,100 @@ export function memorySource(files: ReadonlyMap<string, Uint8Array>): ByteSource
   };
   return source;
 }
+
+/** One file of a file system being built. */
+export interface IsoFileSpec {
+  /** Its path, folders separated by `/` (one level of folders). */
+  readonly path: string;
+  /** Its contents, written at `lba` in track 1 (which must be given: the measured discs put their tables at fixed sectors). */
+  readonly data?: Uint8Array;
+  /** The disc address of its first sector; for a stream file, the address of its track's first pack. */
+  readonly lba: number;
+  /** Its size in the directory when it has no `data` here (a stream file's sectors lie in another track). */
+  readonly size?: number;
+}
+
+function both32(view: DataView, at: number, value: number): void {
+  view.setUint32(at, value, true);
+  view.setUint32(at + 4, value, false);
+}
+
+/** One directory record. */
+export function isoRecord(name: string | number, lba: number, size: number, directory: boolean): Uint8Array {
+  const id = typeof name === 'number' ? new Uint8Array([name]) : new TextEncoder().encode(name);
+  const length = 33 + id.length + ((33 + id.length) % 2);
+  const out = new Uint8Array(length);
+  const view = new DataView(out.buffer);
+  out[0] = length;
+  both32(view, 2, lba);
+  both32(view, 10, size);
+  out[25] = directory ? 2 : 0;
+  view.setUint16(28, 1, true);
+  view.setUint16(30, 1, false);
+  out[32] = id.length;
+  out.set(id, 33);
+  return out;
+}
+
+/**
+ * Track 1 of a Video CD: an ISO 9660 volume with its descriptor at sector 16, the root directory at 18, one sector
+ * per folder from 19, and each file's data at the sector it asks for. Returns the track's sectors.
+ */
+export function buildIso(files: readonly IsoFileSpec[], options: { readonly system?: string; readonly sectors?: number } = {}): SectorSpec[] {
+  const folders = [...new Set(files.filter((f) => f.path.includes('/')).map((f) => f.path.split('/')[0]))].sort();
+  const last = Math.max(19 + folders.length, ...files.filter((f) => f.data).map((f) => f.lba + Math.ceil(f.data!.length / 2048)));
+  const sectors = Array.from({ length: Math.max(options.sectors ?? 0, last) }, () => new Uint8Array(2048));
+  const pvd = sectors[16];
+  pvd.set([1, 0x43, 0x44, 0x30, 0x30, 0x31, 1]);
+  pvd.set(new TextEncoder().encode((options.system ?? 'CD-RTOS CD-BRIDGE').padEnd(32, ' ')), 8);
+  pvd.set(new TextEncoder().encode('SEIKOU_TEST'.padEnd(32, ' ')), 40);
+  const view = new DataView(pvd.buffer);
+  both32(view, 80, sectors.length);
+  view.setUint16(128, 2048, true);
+  view.setUint16(130, 2048, false);
+  pvd.set(isoRecord(0, 18, 2048, true), 156);
+  sectors[17].set([255, 0x43, 0x44, 0x30, 0x30, 0x31, 1]);
+  const directory = (self: number, entries: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(2048);
+    let at = 0;
+    for (const record of [isoRecord(0, self, 2048, true), isoRecord(1, 18, 2048, true), ...entries]) {
+      out.set(record, at);
+      at += record.length;
+    }
+    return out;
+  };
+  const fileRecord = (f: IsoFileSpec): Uint8Array => isoRecord(`${f.path.split('/').pop()!};1`, f.lba, f.data ? f.data.length : (f.size ?? 0), false);
+  sectors[18] = directory(18, [...folders.map((name, i) => isoRecord(name, 19 + i, 2048, true)), ...files.filter((f) => !f.path.includes('/')).map(fileRecord)]);
+  folders.forEach((name, i) => {
+    sectors[19 + i] = directory(19 + i, files.filter((f) => f.path.startsWith(`${name}/`)).map(fileRecord));
+  });
+  for (const f of files) {
+    if (!f.data) continue;
+    for (let at = 0; at < f.data.length; at += 2048) sectors[f.lba + at / 2048].set(f.data.subarray(at, at + 2048));
+  }
+  return sectors.map((data) => ({ data }));
+}
+
+/** An `INFO.VCD` (or, with `id` `SUPERVCD`, an `INFO.SVD`) of 2048 bytes. */
+export function buildInfo(options: { readonly id?: string; readonly version?: number; readonly profile?: number; readonly volumes?: number; readonly volume?: number } = {}): Uint8Array {
+  const out = new Uint8Array(2048);
+  out.set(new TextEncoder().encode(options.id ?? 'VIDEO_CD'));
+  out[8] = options.version ?? 1;
+  out[9] = options.profile ?? 1;
+  out.set(new TextEncoder().encode('SEIKOU TEST     '), 10);
+  new DataView(out.buffer).setUint16(26, options.volumes ?? 1);
+  new DataView(out.buffer).setUint16(28, options.volume ?? 1);
+  return out;
+}
+
+/** An `ENTRIES.VCD` of 2048 bytes: each entry a track number and a disc address. */
+export function buildEntries(entries: ReadonlyArray<readonly [track: number, lba: number]>): Uint8Array {
+  const out = new Uint8Array(2048);
+  out.set(new TextEncoder().encode('ENTRYVCD'));
+  out.set([1, 1, entries.length >> 8, entries.length & 0xff], 8);
+  entries.forEach(([track, lba], i) => {
+    const t = lba + 150;
+    out.set([bcd(track), bcd(Math.floor(t / 4500)), bcd(Math.floor(t / 75) % 60), bcd(t % 75)], 12 + i * 4);
+  });
+  return out;
+}

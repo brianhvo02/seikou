@@ -70,6 +70,9 @@ Measured (all four), big-endian:
 | 28 | 2 | this volume: 1 on A1 and B1, 2 on A2 and B2 |
 | 30–55 | | zero on all four |
 
+Version 1 with profile 0 is read as Video CD 1.0 and version 2 with profile 0 as Video CD 2.0, as public
+descriptions of the format give them; neither has been seen, and any other pair is shown as plain "Video CD".
+
 A disc with playback control has not been seen: where its sizes lie in bytes 30–55 is not established, so
 `playbackControl` is told another way, from the presence of `VCD/PSD.VCD` in the file system (public descriptions
 of Video CD 2.0 agree that this file holds the play sequence descriptors).
