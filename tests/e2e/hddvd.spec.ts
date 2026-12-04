@@ -157,7 +157,8 @@ test('turning the subtitles on draws the first caption at its time, and not afte
 
 test('the caption is drawn on the picture: white where its box is, the picture elsewhere', async ({ page }) => {
   await openDisc(page);
-  await skipWithoutH264(page, { realtime: false });
+  // the check stands inside the caption's two seconds by playing up to them, so it needs playback in real time
+  await skipWithoutH264(page);
   await playTitle(page, 'T01');
   await page.keyboard.press('Space');
   await page.getByTestId('player').hover();
