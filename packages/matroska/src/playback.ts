@@ -77,9 +77,10 @@ export interface MatroskaFile {
    * The time and key-frame flag of every block of track number `track`, in file order, read from
    * the block headers without reading the frames: a small part of the file, however long it is.
    * For the list a frame-accurate tool needs before it decodes anything. Times are not sorted
-   * (video with B-frames is stored in decoding order) and a laced block counts once. Each block
-   * larger than 2 KiB costs one small read, so a film is some hundreds of thousands of reads:
-   * quick over a `Blob`, slow over a reader that makes a network request for each. A track
+   * (video with B-frames is stored in decoding order) and a laced block counts once. Frames up
+   * to 64 KiB are read through, many to a read; larger ones are skipped with one small read each,
+   * so a film is some thousands of reads at an ordinary bitrate and some hundreds of thousands
+   * at a disc's: quick over a `Blob`, slow over a reader that makes a network request for each. A track
    * number the file does not have gives empty arrays. Rejects with `MkvReadError` for a truncated
    * or malformed cluster, and with the signal's reason when it aborts.
    */

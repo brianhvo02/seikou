@@ -33,7 +33,7 @@ The entries are in file order, which for video is decode order; a caller that wa
 
 It visits every cluster (found through the scan `blocksFrom` already uses for files without Cues) and walks the cluster's children through a small read-ahead window. For a `Timestamp` it reads the value. For a `SimpleBlock` it reads the track number, the relative timestamp and the flags, which are the first bytes of the block, and then moves to the next element by offset: when that lies past the window, the frame data in between is never read. For a `BlockGroup` it walks the group's children the same way, reading the `Block`'s header and noting whether a `ReferenceBlock` is present. Every other element is skipped by its size.
 
-The window is 2 KiB. Audio blocks between two video frames usually fit in one window, so a typical file costs about one small read for each video frame.
+The window is 64 KiB where elements are smaller than that, and 2 KiB for the 16 elements after one that is larger. A read of a `File` in a browser costs about 0.12 ms however short it is, so one small read for each frame (the first version, with a 2 KiB window throughout) took 36,904 reads and 2.8 s in Node on a 373 MB, 36,000-frame file, and 4.4 s in Chrome. Reading ordinary frames through takes 6,008 reads and 0.8 s on the same file, at the price of reading most of its bytes. Frames larger than 64 KiB, as on a disc, are still skipped: there the data is most of the file and a read for each frame is the cheaper way.
 
 ## What it does not do
 
