@@ -63,7 +63,9 @@ On the element path the video element keeps its own time, so slow motion is refu
 **Step back.** `frameStep` with `back`: a seek half a tolerance after one frame period before the picture on
 screen, which shows the picture before it when frame periods are even. Refused where `backwardPlay` is masked.
 
-**Page.** While paused: ◀▮, ▮▶ and **Slow**; `,` and `/` on the keyboard; the speed beside the time as ×1/2.
+**Page.** While paused: ◀▮, ▮▶ and **Slow**; `,` and `/` on the keyboard; the speed as ×1/2. These buttons and the
+speed of a scan sit in a strip above the bar's left end (`.transport-extra`), not in the bar's row: the row is
+nearly full at 1280 px, and buttons that came and went with the pause made it wrap, which moved the menus.
 
 ## Seikou's own calls
 

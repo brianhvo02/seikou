@@ -450,6 +450,12 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .control-row button:hover:not(:disabled) { background: rgba(237, 241, 255, 0.16); border-color: rgba(237, 241, 255, 0.24); }
 .time { font-variant-numeric: tabular-nums; color: var(--ice); }
 .scan-rate { font-variant-numeric: tabular-nums; color: var(--laser); white-space: nowrap; }
+/* the frame steps, Slow and the speed of a scan sit above the bar's left end, so the row never changes width or wraps
+   when playback pauses */
+.transport-extra { position: absolute; left: 20px; bottom: 100%; display: flex; align-items: center; gap: 8px; }
+.transport-extra button { background: rgba(4, 8, 24, 0.6); border-color: rgba(237, 241, 255, 0.18); }
+.transport-extra button:hover:not(:disabled) { background: rgba(4, 8, 24, 0.8); border-color: rgba(237, 241, 255, 0.3); }
+.transport-extra .scan-rate { padding: 4px 8px; border-radius: 6px; background: rgba(4, 8, 24, 0.6); }
 .seek-bar { position: relative; margin-bottom: 10px; }
 .seek-bar input { width: 100%; accent-color: var(--laser); }
 .chapter-tick { position: absolute; top: 50%; width: 2px; height: 10px; margin-top: -5px; background: rgba(237, 241, 255, 0.65); pointer-events: none; }

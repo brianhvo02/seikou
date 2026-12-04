@@ -199,6 +199,30 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
   return (
     <div className={`control-bar${visible ? '' : ' hidden'}`} data-testid="control-bar">
       <SeekBar durationUs={snapshot.durationUs} timeUs={snapshot.timeUs} chapters={snapshot.chapters} disabled={masked('timeSearch')} onSeek={(us) => controller.seek(us)} />
+      {(snapshot.engineState === 'paused' || scanning) && (
+        <div className="transport-extra" data-testid="transport-extra">
+          {snapshot.engineState === 'paused' && !scanning && (
+            <>
+              <button type="button" aria-label="Previous frame" data-testid="frame-back" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameBack())}>
+                ◀▮
+              </button>
+              <button type="button" aria-label="Next frame" data-testid="frame-step" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameStep())}>
+                ▮▶
+              </button>
+            </>
+          )}
+          {(snapshot.engineState === 'paused' || slow) && (snapshot.scanRate === 0 || slow) && (
+            <button type="button" aria-label="Slow motion" data-testid="slow-motion" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.slowMotion())}>
+              Slow
+            </button>
+          )}
+          {scanning && (
+            <span className="scan-rate" data-testid="scan-rate" role="status">
+              {slow ? `▶ ×1/${Math.round(1 / snapshot.scanRate)}` : `${snapshot.scanRate > 0 ? '⏩' : '⏪'} ×${Math.abs(snapshot.scanRate)}`}
+            </span>
+          )}
+        </div>
+      )}
       <div className="control-row">
         <button type="button" aria-label="Previous chapter" disabled={masked('skipBackToPreviousPoint')} title={tip('skipBackToPreviousPoint')} onClick={() => controller.prevChapter()}>
           ⏮
@@ -222,26 +246,6 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
         <button type="button" aria-label="Next chapter" data-testid="next-chapter" disabled={masked('skipToNextPoint')} title={tip('skipToNextPoint')} onClick={() => controller.nextChapter()}>
           ⏭
         </button>
-        {snapshot.engineState === 'paused' && !scanning && (
-          <>
-            <button type="button" aria-label="Previous frame" data-testid="frame-back" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameBack())}>
-              ◀▮
-            </button>
-            <button type="button" aria-label="Next frame" data-testid="frame-step" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameStep())}>
-              ▮▶
-            </button>
-          </>
-        )}
-        {(snapshot.engineState === 'paused' || slow) && (snapshot.scanRate === 0 || slow) && (
-          <button type="button" aria-label="Slow motion" data-testid="slow-motion" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.slowMotion())}>
-            Slow
-          </button>
-        )}
-        {scanning && (
-          <span className="scan-rate" data-testid="scan-rate" role="status">
-            {slow ? `▶ ×1/${Math.round(1 / snapshot.scanRate)}` : `${snapshot.scanRate > 0 ? '⏩' : '⏪'} ×${Math.abs(snapshot.scanRate)}`}
-          </span>
-        )}
         <span className="time" data-testid="time">
           {formatTime(snapshot.timeUs)} / {formatTime(snapshot.durationUs)}
         </span>
