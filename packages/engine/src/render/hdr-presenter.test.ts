@@ -100,6 +100,18 @@ describe('createWebGpuHdrPresenter', () => {
     expect(onLost).not.toHaveBeenCalled();
   });
 
+  it('refuses a browser whose float canvas is opaque (Safari 26 on a Mac), which would hide the video', async () => {
+    const f = fakeGpu();
+    const asked: unknown[] = [];
+    const opaque = (device: unknown): boolean => { asked.push(device); return false; };
+    expect(await createWebGpuHdrPresenter(f.canvas, f.gpu, () => undefined, opaque)).toEqual({ reason: 'the canvas is not transparent' });
+    expect(asked).toHaveLength(1);
+    expect(f.calls).toContain('unconfigure');
+    expect(f.calls).toContain('destroy');
+    const g = fakeGpu();
+    expect(await createWebGpuHdrPresenter(g.canvas, g.gpu, () => undefined, () => true)).toHaveProperty('presenter');
+  });
+
   it('configures a float16 premultiplied canvas in extended range', async () => {
     const f = fakeGpu();
     const r = await createWebGpuHdrPresenter(f.canvas, f.gpu, () => undefined);

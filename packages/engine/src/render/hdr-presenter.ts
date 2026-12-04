@@ -65,13 +65,15 @@ fn encode(c: vec3f) -> vec3f {
 
 /**
  * Makes the WebGPU presenter on `canvas`, or says why it can't: no WebGPU, no adapter or device, no context, a
- * configuration refused, or one whose extended tone mapping didn't stick (a browser that doesn't know the member drops
- * it, and would clamp at SDR white). `onLost` is called once if the device is lost or a present fails afterwards.
+ * configuration refused, one whose extended tone mapping didn't stick (a browser that doesn't know the member drops
+ * it, and would clamp at SDR white), or a float canvas the browser makes opaque (`keepsAlpha`). `onLost` is called
+ * once if the device is lost or a present fails afterwards.
  */
 export async function createWebGpuHdrPresenter(
   canvas: HdrCanvasLike,
   gpu: Pick<GPU, 'requestAdapter'> | undefined,
   onLost: (reason: string) => void,
+  keepsAlpha: (device: GPUDevice) => boolean = floatCanvasKeepsAlpha,
 ): Promise<HdrPresenterResult> {
   if (!gpu) return { reason: 'no WebGPU' };
   let device: GPUDevice;
@@ -103,10 +105,41 @@ export async function createWebGpuHdrPresenter(
     emptyCanvas(canvas, context);
     return fail('the canvas has no extended range');
   }
+  if (!keepsAlpha(device)) {
+    emptyCanvas(canvas, context);
+    return fail('the canvas is not transparent');
+  }
   try {
     return { presenter: new WebGpuHdrPresenter(canvas, context, device, onLost) };
   } catch (err) {
     return fail(`the HDR overlay pipeline failed (${String(err)})`);
+  }
+}
+
+/**
+ * Whether a canvas configured as the HDR canvas keeps its transparency: one of its own, cleared to transparent, is
+ * drawn on a 2D canvas and a pixel read. Safari 26.6 on a Mac gives an opaque black pixel there, and in a worker shows
+ * such a canvas opaque on the page, which hid the video under the overlay (seen 2026-12-03); Chrome 158 and the
+ * Safari 27.2 engine give a transparent one. Where the check can't run (no OffscreenCanvas, no 2D context, an error)
+ * the answer is yes.
+ */
+function floatCanvasKeepsAlpha(device: GPUDevice): boolean {
+  if (typeof OffscreenCanvas === 'undefined') return true;
+  try {
+    const canvas = new OffscreenCanvas(4, 4);
+    const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
+    const probe = new OffscreenCanvas(4, 4).getContext('2d', { willReadFrequently: true });
+    if (!context || !probe) return true;
+    context.configure(canvasConfiguration(device));
+    const encoder = device.createCommandEncoder();
+    encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] }).end();
+    device.queue.submit([encoder.finish()]);
+    probe.drawImage(canvas, 0, 0);
+    const alpha = probe.getImageData(1, 1, 1, 1).data[3]!;
+    context.unconfigure();
+    return alpha === 0;
+  } catch {
+    return true;
   }
 }
 

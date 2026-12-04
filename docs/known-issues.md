@@ -260,6 +260,16 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (at most half a pixel from the fitted shape). Not reproduced with `disc-hdr` in Playwright's Chrome or in screen
   captures, so no test sees the strips: the tests check the rectangles only. *Revisit if* the strips show again, or
   where the canvas's box isn't on whole screen pixels itself.
+- **Safari 26 on a Mac gets no HDR overlay: its float canvas is opaque.** Safari 26.6 on macOS shows an
+  `rgba16float` WebGPU canvas made in a worker as opaque, whatever `alphaMode` says, so the HDR overlay canvas hid
+  the video: a black picture with subtitles and menus over it (seen by the owner on the built-in HDR screen,
+  2026-12-03, on stable and beta; hiding the canvas brought the picture back). `createWebGpuHdrPresenter` now clears
+  a small canvas of the same configuration to transparent, draws it on a 2D canvas and reads a pixel: Safari 26.6
+  gives alpha 255 and is refused ("the canvas is not transparent"), Chrome 158 and the Safari 27.2 engine give 0.
+  Refused, overlays stay on the visible canvas at SDR white. Not measured on an iPhone or iPad with Safari 26: if the
+  check reads opaque there too the overlay is off there as well, whether or not the page showed it right. *Revisit
+  if* overlays over HDR in Safari 26 matter enough to present the layer from the page's thread, where the same
+  canvas with extended tone mapping looked transparent.
 - **Where the HDR overlay route isn't taken.** It needs WebGPU in the engine worker with extended tone mapping kept
   (`getConfiguration().toneMapping.mode`). Measured to have it: Safari 27.2 on an iPhone 17 Pro, headless Chrome 158
   and Playwright's WebKit on a Mac; Playwright's Firefox on the Mac has no WebGPU adapter, so its overlays stay SDR.
