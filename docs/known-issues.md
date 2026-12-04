@@ -1194,9 +1194,10 @@ Fill in from `probe.html` on each device.
   roadmap's next DVD item).
 - **Only the first angle plays.** A multi-angle title plays its first angle's cells; the angle UO and SPRM 3 don't
   switch anything. The owner's library has no multi-angle DVD. *Revisit if* one turns up.
-- **MP2 (MPEG audio) tracks don't play.** They are listed in the Audio menu, greyed out with their codec named; the
-  audio WASM has no MPEG audio decoder, and the owner's library has none. *Revisit if* a disc needs one: add FFmpeg's
-  `mp2` decoder to `audio.wasm`.
+- **Resolved: MP2 (MPEG audio) tracks didn't play (2026-12-03).** `audio.wasm` now has FFmpeg's `mp2` decoder (Video
+  CDs need it), the framer cuts MPEG-1 Layer II frames, and a DVD's MPEG audio track plays like its others. An MPEG-2
+  multichannel track plays its two front channels (the MPEG-1 part); the extension's channels are not decoded. None
+  of the owner's DVDs has either, so only the synthetic disc has been heard.
 - **Parental checks, button groups after the first, and button highlight times aren't handled.** The VM keeps
   the parental level (SPRM 13) off, its default, and grants every temporary level a disc asks for, so no title is
   blocked; a PCI's buttons are taken from its first button group only (a disc with groups for widescreen, letterbox

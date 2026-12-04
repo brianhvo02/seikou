@@ -121,10 +121,10 @@ describe('the synthetic DVD', () => {
     expect(vts1.timeMaps).toHaveLength(1);
   });
 
-  it('reads title 2: one LPCM stream, no subpictures', () => {
+  it('reads title 2: an LPCM and an MPEG audio stream, no subpictures', () => {
     expect(vts2.titles[0]).toHaveLength(1);
     expect(vts2.pgcs[0]?.pgc.cells).toHaveLength(1);
-    expect(vts2.attributes.audio.map((a) => a.coding)).toEqual(['lpcm']);
+    expect(vts2.attributes.audio.map((a) => a.coding)).toEqual(['lpcm', 'mpeg1']);
     expect(vts2.attributes.subpictures).toHaveLength(0);
   });
 

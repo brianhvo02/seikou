@@ -22,6 +22,9 @@ tone('tone-ac3-stereo.ac3', ['-c:a', 'ac3', '-b:a', '192k', '-f', 'ac3'], 'stere
 tone('tone-ac3-51.ac3', ['-c:a', 'ac3', '-b:a', '448k', '-f', 'ac3'], '5.1');
 tone('tone-eac3-51.eac3', ['-c:a', 'eac3', '-b:a', '384k', '-f', 'eac3'], '5.1');
 tone('tone-dts-51.dts', ['-c:a', 'dca', '-strict', '-2', '-b:a', '768k', '-f', 'dts'], '5.1');
+// MPEG Layer II as a Video CD carries it (44.1 kHz, 224 kbit/s) and as a DVD does (48 kHz).
+tone('tone-mp2-441.mp2', ['-ar', '44100', '-c:a', 'mp2', '-b:a', '224k', '-f', 'mp2'], 'stereo');
+tone('tone-mp2-48.mp2', ['-c:a', 'mp2', '-b:a', '192k', '-f', 'mp2'], 'stereo');
 
 /**
  * TrueHD streams for the lossless decoder (ffmpeg's encoder stops at 5.1; 7.1 is tested with DTS-HD samples and the

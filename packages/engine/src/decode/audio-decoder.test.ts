@@ -55,6 +55,20 @@ describe('createAudioDecoderFactory', () => {
     d.close();
   });
 
+  it('decodes MPEG Layer II at the stream\'s own rate, 44.1 kHz included', async () => {
+    const factory = createAudioDecoderFactory(loadNodeAudioWasm);
+    for (const [coding, file, rate] of [[CodingType.MPEG1_AUDIO, 'tone-mp2-441.mp2', 44_100], [CodingType.MPEG2_AUDIO, 'tone-mp2-48.mp2', 48_000]] as const) {
+      const d = await factory(coding);
+      const bytes = readFileSync(fileURLToPath(new URL(`../../../../fixtures/synthetic/audio/${file}`, import.meta.url)));
+      const chunks = d.decode({ data: bytes, ptsUs: 500_000 }).chunks;
+      expect(chunks.length).toBeGreaterThan(30);
+      expect(chunks.every((c) => c.sampleRate === rate && c.frames === 1152 && c.channels.join() === 'FL,FR')).toBe(true);
+      expect(chunks[0].ptsUs).toBe(500_000);
+      expect(chunks[1].ptsUs).toBeCloseTo(500_000 + (1152 * 1e6) / rate, 6);
+      d.close();
+    }
+  });
+
   it('retries a failed WASM load on the next request', async () => {
     let calls = 0;
     const factory = createAudioDecoderFactory(() => (++calls === 1 ? Promise.reject(new Error('offline')) : loadNodeAudioWasm()));

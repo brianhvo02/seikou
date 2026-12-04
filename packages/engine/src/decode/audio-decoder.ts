@@ -124,6 +124,8 @@ function lpcmDecoder(): AudioDecoder {
 /** Rates a lossless decoder may put out (the player decimates them to 48 kHz); the lossy ones give 48 kHz only. */
 const LOSSLESS_RATES: ReadonlySet<number> = new Set([48_000, 96_000, 192_000]);
 const LOSSY_RATES: ReadonlySet<number> = new Set([OUTPUT_SAMPLE_RATE]);
+/** MPEG-1 audio's rates: a DVD's is 48 kHz, a Video CD's 44.1 kHz (the player resamples what is not 48 kHz). */
+const MPEG_AUDIO_RATES: ReadonlySet<number> = new Set([32_000, 44_100, 48_000]);
 
 /** Which units of a TrueHD PID a decoder takes: the AC-3 core or the MLP part. */
 interface UnitFilter {
@@ -335,6 +337,8 @@ const WASM_KINDS: ReadonlyMap<number, FramerKind> = new Map([
   [CodingType.DTSHD_MASTER, 'dts'],
   [CodingType.DTSHD_SECONDARY, 'dtsexpress'],
   [CodingType.EAC3_SECONDARY, 'eac3'],
+  [CodingType.MPEG1_AUDIO, 'mpa'],
+  [CodingType.MPEG2_AUDIO, 'mpa'],
 ]);
 
 /**
@@ -369,6 +373,8 @@ export function createAudioDecoderFactory(loadWasm: () => Promise<AudioWasm>): A
         : framed('dts', WasmCodec.DTS, null, LOSSY_RATES, hasCore ? 'core' : 'plain');
     // DTS Express has no core: the whole decoder takes its extension substream frames
     if (kind === 'dtsexpress') return framed(kind, WasmCodec.DTS_FULL, null, LOSSY_RATES, 'plain');
+    // MPEG-2 audio is decoded as its MPEG-1 part: the two front channels (the extension's channels are left out)
+    if (kind === 'mpa') return framed(kind, WasmCodec.MP2, null, MPEG_AUDIO_RATES, 'plain');
     if (!hasCore) return framed(kind, kind === 'dts' ? WasmCodec.DTS : WasmCodec.AC3, null, LOSSY_RATES, 'plain');
     if (!options.lossless) return core();
     const whole =

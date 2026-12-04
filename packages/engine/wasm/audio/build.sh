@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds audio.wasm (FFmpeg's eac3, dca and truehd decoders and shim.c) in Docker, reproducibly.
+# Builds audio.wasm (FFmpeg's eac3, dca, truehd and mp2 decoders and shim.c) in Docker, reproducibly.
 # Pinned: emscripten/emsdk 6.0.12 by digest, FFmpeg by tag, with the upstream commits in patches/. linux/amd64 everywhere, so CI and
 # Apple-silicon hosts produce the same bytes.
 set -euo pipefail
@@ -27,7 +27,7 @@ emconfigure ./configure \
   --disable-autodetect --disable-everything --disable-programs --disable-doc --disable-debug --disable-stripping \
   --disable-avdevice --disable-avformat --disable-avfilter --disable-swresample --disable-swscale --disable-network \
   --disable-pthreads --disable-w32threads --disable-os2threads \
-  --enable-decoder=ac3,eac3,dca,truehd \
+  --enable-decoder=ac3,eac3,dca,truehd,mp2 \
   --extra-cflags=-Oz
 emmake make -j"$(nproc)" libavcodec/libavcodec.a libavutil/libavutil.a
 emcc -Oz -I/build/ffmpeg /out/shim.c libavcodec/libavcodec.a libavutil/libavutil.a \

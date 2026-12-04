@@ -5,7 +5,7 @@ import { collectWindows, expectInSync, telemetry, type TelemetrySample } from '.
 
 // fixtures/synthetic/disc-dvd (scripts/make-dvd-disc.ts, README there): NTSC 480i MPEG-2. Title 1 (T01) is about 7.97 s
 // in 4 cells with chapters at 0, about 3 and about 6 s, the MPEG timestamps restarting at 4 s, with AC-3 (audio 1) and
-// LPCM (audio 2) tracks and an `en` subpicture stream; title 2 (T02) is about 2.97 s with LPCM only. Its first-play PGC
+// LPCM (audio 2) tracks and an `en` subpicture stream; title 2 (T02) is about 2.97 s with LPCM (audio 1) and MP2 (audio 2). Its first-play PGC
 // goes to the VMG menu (Men-1): a still with two buttons, 1 jumping to title 1 (x 160-559, y 140-209 of the 720x480
 // 16:9 picture) and 2 to title 2; each title's post command calls the menu again. MPEG-2 decodes through the WASM
 // decoder in every browser, so skipWithoutH264 doesn't apply.
@@ -151,6 +151,23 @@ test('a seek to about 5 s lands there and shows the time', async ({ page, browse
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing');
   await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 5_000 }).toBeGreaterThan(5_900_000);
   expect((await sample(page))!.decoderErrors ?? 0).toBe(0);
+});
+
+test("title 2's MPEG audio track (MP2) can be picked and plays with sound", async ({ page, browserName }) => {
+  test.skip(isLinuxWebKit(browserName), LINUX_WEBKIT_REALTIME);
+  await openDvd(page);
+  await playTitle(page, 'T02');
+  await page.getByTestId('player').hover();
+  await page.getByTestId('audio-menu').click();
+  await expect(page.getByTestId('audio-track-2')).toHaveText(/MPEG-1 audio \(stereo\)/);
+  await expect(page.getByTestId('audio-track-2')).toBeEnabled();
+  await page.getByTestId('audio-track-2').click();
+  if (skipsSync(browserName)) test.info().annotations.push({ type: 'skipped check', description: NO_FIREFOX_AUDIO });
+  else await expect.poll(async () => (await sample(page))?.audioCodec, { timeout: 5_000 }).toBe('MPEG-1 audio');
+  const t = (await sample(page))!;
+  if (!skipsSync(browserName)) await expect.poll(async () => (await sample(page))?.clockMode, { timeout: 5_000 }).toBe('audio');
+  expect(t.audioDecodeErrors ?? 0).toBe(0);
+  await expect(page.getByRole('status').filter({ hasText: "can't be played" })).toHaveCount(0);
 });
 
 test('switching title 1 to its LPCM track keeps playing with sound', async ({ page, browserName }) => {

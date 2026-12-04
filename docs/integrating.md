@@ -293,7 +293,7 @@ Each piece carries its own licence. The files named here are the record; this se
 | Files ported from or derived from libbluray, libudfread and FFmpeg | LGPL-2.1-or-later, as their upstreams released them | Each file's header, the "Derived files" lists in `packages/*/NOTICE` and `packages/bdj/NOTICE`, and `LICENSES/LGPL-2.1.txt` in each package that holds such files |
 | Files ported from libass (`@seikou/ass`) | LGPL-2.1-or-later AND ISC | Each file's header and `packages/ass/NOTICE` |
 | DejaVu Sans (`packages/ass/src/default-font.ttf`) | The DejaVu fonts licence | `packages/ass/src/LICENSE-DejaVu.txt` |
-| `audio.wasm` (FFmpeg's AC-3, E-AC-3 and DTS decoders with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/audio/NOTICE` |
+| `audio.wasm` (FFmpeg's AC-3, E-AC-3, DTS, TrueHD and MPEG Layer II decoders with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/audio/NOTICE` |
 | `video.wasm` (FFmpeg's MPEG-1, MPEG-2 and VC-1 decoders and parsers with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/video/NOTICE` |
 | `freetype.wasm` (FreeType 2.13.2 with `shim.c`) | FreeType: the FreeType License (FTL); `shim.c`: LGPL-2.1-or-later | `packages/engine/wasm/freetype/NOTICE` and `packages/engine/wasm/freetype/FTL.TXT` |
 | `@seikou/bdj-classlib` as a whole | `GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD` (its `package.json`) | `packages/bdj-classlib/README.md` and the files below |

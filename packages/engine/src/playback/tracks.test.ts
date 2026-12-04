@@ -12,6 +12,11 @@ describe('audioTracks', () => {
     expect(track).toMatchObject({ codec: 'LPCM', channels: 'stereo', playable: true });
   });
 
+  it('counts MPEG audio playable: a DVD\'s MP2 track, a Video CD\'s sound', () => {
+    const tracks = audioTracks({ video: [], audio: [entry(CodingType.MPEG1_AUDIO, 3, 'eng'), entry(CodingType.MPEG2_AUDIO, 3, 'eng')], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] });
+    expect(tracks.map((t) => [t.codec, t.playable])).toEqual([['MPEG-1 audio', true], ['MPEG-2 audio', true]]);
+  });
+
   it('lists every STN audio entry with its 1-based number and playability', () => {
     const tracks = audioTracks({
       video: [],

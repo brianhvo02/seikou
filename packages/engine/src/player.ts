@@ -36,6 +36,7 @@ import { indexUsesBdj, type IndexBdmv } from '@seikou/bdmv/index-parser';
 import { CodingType, isVideoCoding } from '@seikou/bdmv/stream-types';
 import { MasterClock } from './clock/master-clock';
 import { Decimator } from './decode/decimator';
+import { Resampler } from './decode/resampler';
 import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
 import { describeAudioDecoding, type AudioDecodeResult, type AudioDecoder, type AudioDecoderFactory } from './decode/audio-decoder';
 import type { OutputChannels } from './audio/channel-map';
@@ -650,6 +651,8 @@ interface Session {
   audioErrorDisabled: boolean;
   audioActive: boolean;
   decimator: Decimator | null;
+  /** The filter for an audio rate that is no whole multiple of 48 kHz. */
+  resampler: Resampler | null;
   videoState: 'unconfigured' | 'configuring' | 'configured' | 'failed';
   pendingVideo: HeldVideoUnit[];
   dropBeforeUs: number;
@@ -2010,6 +2013,7 @@ export class Player {
       audioErrorDisabled: false,
       audioActive,
       decimator: null,
+      resampler: null,
       videoState: 'unconfigured',
       pendingVideo: [],
       dropBeforeUs: 0,
@@ -3927,6 +3931,7 @@ export class Player {
       audioErrorDisabled: false,
       audioActive,
       decimator: null,
+      resampler: null,
       videoState: 'unconfigured',
       pendingVideo: [],
       dropBeforeUs: 0,
@@ -4722,6 +4727,7 @@ export class Player {
     s.deliveredEndUs = -Infinity;
     s.readEndUs = -Infinity;
     s.decimator?.reset();
+    s.resampler?.reset();
     s.eof = false;
     s.flushed = false;
     s.flushStarted = false;
@@ -5531,8 +5537,14 @@ export class Player {
           mixed = true;
         }
         const factor = chunk.sampleRate / OUTPUT_SAMPLE_RATE;
-        if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
-        chunk = s.decimator.process(chunk);
+        if (Number.isInteger(factor)) {
+          if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
+          chunk = s.decimator.process(chunk);
+        } else {
+          // 44.1 kHz (a Video CD) and 32 kHz are no whole multiple of the output's rate
+          if (!s.resampler || s.resampler.inputRate !== chunk.sampleRate) s.resampler = new Resampler(chunk.sampleRate);
+          chunk = s.resampler.process(chunk);
+        }
       }
       writer.enqueue(chunk, mixed);
     }

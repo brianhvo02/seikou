@@ -1,5 +1,5 @@
 /*
- * Seikou audio decoder shim over FFmpeg libavcodec (eac3, dca, truehd).
+ * Seikou audio decoder shim over FFmpeg libavcodec (eac3, dca, truehd, mp2).
  * Copyright (c) 2026 Seikou contributors
  *
  * Original code, kept LGPL-2.1-or-later because it is compiled into audio.wasm with FFmpeg, which is LGPL-2.1-or-later,
@@ -40,7 +40,7 @@ EMSCRIPTEN_KEEPALIVE void audio_close(Decoder *d) {
  */
 EMSCRIPTEN_KEEPALIVE Decoder *audio_open(int codec, int out_channels) {
   av_log_set_level(AV_LOG_QUIET);
-  enum AVCodecID id = codec == 1 || codec == 2 ? AV_CODEC_ID_DTS : codec == 3 ? AV_CODEC_ID_TRUEHD : AV_CODEC_ID_EAC3;
+  enum AVCodecID id = codec == 1 || codec == 2 ? AV_CODEC_ID_DTS : codec == 3 ? AV_CODEC_ID_TRUEHD : codec == 4 ? AV_CODEC_ID_MP2 : AV_CODEC_ID_EAC3;
   const AVCodec *c = avcodec_find_decoder(id);
   if (!c) return NULL;
   Decoder *d = calloc(1, sizeof(*d));

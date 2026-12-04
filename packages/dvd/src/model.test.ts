@@ -86,7 +86,8 @@ describe('dvdPlaylists on the synthetic DVD', async () => {
     expect(CODING_DVD_LPCM).toBe(0x1_0010);
     expect(CODING_DVD_SUBPICTURE).toBe(0x1_0011);
     const t2 = playlists.get('T02')!.playItems[0]!.stn;
-    expect(t2.audio.map((a) => [a.codingType, a.pid])).toEqual([[CODING_DVD_LPCM, 0xa0]]);
+    // title 2's second track is MPEG audio, a stream of its own (0xC0), not a substream of private stream 1
+    expect(t2.audio.map((a) => [a.codingType, a.pid])).toEqual([[CODING_DVD_LPCM, 0xa0], [0x03, 0xc0]]);
     expect(t2.pg).toEqual([]);
   });
 

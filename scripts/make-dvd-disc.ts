@@ -17,7 +17,7 @@ const FFMPEG = process.env.FFMPEG_PATH ?? 'ffmpeg';
 //  - title 1: 8 s of 480i MPEG-2 with a running timestamp, two cells (0-4 s, 4-8 s), chapters at 0, 3 and 6 s,
 //    AC-3 stereo (440 Hz) as audio 0, LPCM 48 kHz 16-bit stereo (1 kHz) as audio 1, one `en` subpicture stream with two
 //    timed subtitles (1-3 s and 5-7 s); the post command is `call vmgm menu 1`;
-//  - title 2: 3 s of the same picture style in its own titleset, LPCM only (1 kHz), post command `call vmgm menu 1`.
+//  - title 2: 3 s of the same picture style in its own titleset, LPCM (1 kHz) as audio 0 and MPEG-1 Layer II (MP2, 660 Hz) as audio 1, post command `call vmgm menu 1`.
 
 /** Runs a tool, failing loudly with its output. */
 function run(cmd: string, args: string[], env: NodeJS.ProcessEnv = {}, input?: string): void {
@@ -45,14 +45,14 @@ const tone = (hz: number, seconds: number, from: number): string[] => [
 ];
 
 /** Makes a program stream: the picture with the given audio streams (`ac3` and/or `lpcm`, each its own tone). */
-function makeVob(out: string, seconds: number, audio: Array<'ac3' | 'lpcm'>, from = 0): void {
+function makeVob(out: string, seconds: number, audio: Array<'ac3' | 'lpcm' | 'mp2'>, from = 0): void {
   const inputs = [...videoInput(seconds + from, from)];
   const maps = ['-map', '0:v'];
   const codecs: string[] = [];
   audio.forEach((kind, i) => {
-    inputs.push(...tone(kind === 'ac3' ? 440 : 1000, seconds + from, from));
+    inputs.push(...tone(kind === 'ac3' ? 440 : kind === 'mp2' ? 660 : 1000, seconds + from, from));
     maps.push('-map', `${i + 1}:a`);
-    codecs.push(...(kind === 'ac3' ? [`-c:a:${i}`, 'ac3', `-b:a:${i}`, '96k'] : [`-c:a:${i}`, 'pcm_dvd', `-ar:${i + 1}`, '48000']));
+    codecs.push(...(kind === 'ac3' ? [`-c:a:${i}`, 'ac3', `-b:a:${i}`, '96k'] : kind === 'mp2' ? [`-c:a:${i}`, 'mp2', `-b:a:${i}`, '128k'] : [`-c:a:${i}`, 'pcm_dvd', `-ar:${i + 1}`, '48000']));
   });
   run(FFMPEG, ['-y', '-v', 'error', ...inputs, ...maps, ...videoOut, ...codecs, '-f', 'dvd', '-muxrate', '10080000', '-packetsize', '2048', out]);
 }
@@ -64,11 +64,11 @@ function makePng(out: string, boxes: Array<[number, number, number, number]>, co
 }
 
 try {
-  // Title 1 (AC-3 then LPCM) and title 2 (LPCM only).
+  // Title 1 (AC-3 then LPCM) and title 2 (LPCM then MP2).
   // Title 1 is two program streams of 4 s, one cell each, the second picking the clock up where the first stops.
   makeVob(w('t1a.mpg'), 4, ['ac3', 'lpcm']);
   makeVob(w('t1b.mpg'), 4, ['ac3', 'lpcm'], 4);
-  makeVob(w('t2.mpg'), 3, ['lpcm']);
+  makeVob(w('t2.mpg'), 3, ['lpcm', 'mp2']);
 
   // The menu: a still picture, no audio.
   run(FFMPEG, [
@@ -135,6 +135,7 @@ try {
     <titles>
       <video format="ntsc" aspect="16:9"/>
       <audio format="pcm" lang="en" channels="2" samplerate="48khz" quant="16bps"/>
+      <audio format="mp2" lang="en" channels="2"/>
       <pgc>
         <vob file="${w('t2.mpg')}" chapters="0"/>
         <post>call vmgm menu 1;</post>
