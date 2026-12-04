@@ -172,6 +172,12 @@ capabilities for the element path: an embedder gets the right behaviour from one
   1280×720 layer and at 1920×1080. Not measured on the iPhone, because the branch isn't on an origin the phone trusts.
 - No new resources across origins (`require-corp` unaffected).
 
+### A float canvas that isn't transparent (added 2026-12-03)
+
+Safari 26.6 on a Mac shows a worker's `rgba16float` canvas opaque, which hid the video. The presenter is refused
+there: `floatCanvasKeepsAlpha` clears a canvas of the same configuration to transparent, draws it on a 2D canvas and
+reads the alpha (255 in Safari 26.6; 0 in Chrome 158 and the Safari 27.2 engine). See `docs/known-issues.md`.
+
 ### The video element's place (added 2026-12-03)
 
 While the layer is up, `HdrPresenterOptions.place` also gives the picture's rectangle (the fit of the picture's shown

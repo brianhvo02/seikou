@@ -495,7 +495,7 @@ not built, and it has not been watched on a real disc.*
 
 ## F. BD-J
 
-**F1. Xlets never get `destroyXlet` when BD-J stops.** *Confirmed.*
+**F1. Xlets never get `destroyXlet` when BD-J stops.** *Confirmed. Built 2026-12-03: the shutdown runs for at most 2 s before the saved data is written.*
 - Code: `packages/bdj/src/bdj-worker.ts:484-495` halts Java where it is; `runtime.ts:346-365` (`BdjRuntime.stop`) is
   called by tests only. libbluray does run the shutdown.
 - Real player: "In the case of the application being stopped due to a service selection operation, the stopping of

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { PlayListMark } from '@seikou/bdmv/mpls-parser';
 import { bdmvRoot, chaptersFromMarks, listPlaylists, loadPlaylist, type PlaylistItem } from '../../src/disc/playlist';
@@ -43,4 +46,51 @@ it('ignores link marks and marks outside the item', () => {
     [1000, 0],
     [3000, 2000],
   ]);
+});
+
+/** A copy of disc1's playlists and clip information in a temp folder, its BDMV path returned. */
+function copyOfDisc1(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'seikou-backup-'));
+  for (const folder of ['PLAYLIST', 'CLIPINF']) cpSync(join(disc, 'BDMV', folder), join(dir, 'BDMV', folder), { recursive: true });
+  return dir;
+}
+
+it('reads a missing or damaged playlist or clip information file from BACKUP', async () => {
+  const dir = copyOfDisc1();
+  try {
+    const bdmv = join(dir, 'BDMV');
+    const whole = await loadPlaylist(disc, '00000');
+    const listed = await listPlaylists(disc);
+    mkdirSync(join(bdmv, 'BACKUP'));
+    renameSync(join(bdmv, 'PLAYLIST'), join(bdmv, 'BACKUP', 'PLAYLIST'));
+    mkdirSync(join(bdmv, 'BACKUP', 'CLIPINF'));
+    renameSync(join(bdmv, 'CLIPINF', '00001.clpi'), join(bdmv, 'BACKUP', 'CLIPINF', '00001.clpi'));
+    cpSync(join(bdmv, 'CLIPINF', '00002.clpi'), join(bdmv, 'BACKUP', 'CLIPINF', '00002.clpi'));
+    writeFileSync(join(bdmv, 'CLIPINF', '00002.clpi'), 'not a clip');
+    // no PLAYLIST folder at all: every playlist comes from BACKUP
+    expect(await listPlaylists(dir)).toEqual(listed);
+    const strip = (p: Awaited<ReturnType<typeof loadPlaylist>>): unknown => ({ ...p, discDir: '', items: p.items.map((i) => ({ ...i, m2tsPath: '' })) });
+    expect(strip(await loadPlaylist(dir, '00000'))).toEqual(strip(whole));
+    // a damaged playlist beside a good backup, and a backup of a playlist that reads
+    mkdirSync(join(bdmv, 'PLAYLIST'));
+    writeFileSync(join(bdmv, 'PLAYLIST', '00000.mpls'), 'not a playlist');
+    cpSync(join(disc, 'BDMV', 'PLAYLIST', '00001.mpls'), join(bdmv, 'PLAYLIST', '00001.mpls'));
+    writeFileSync(join(bdmv, 'BACKUP', 'PLAYLIST', '00001.mpls'), 'not a playlist');
+    expect(await listPlaylists(dir)).toEqual(listed);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("fails with the file's own error when its backup doesn't read either", async () => {
+  const dir = copyOfDisc1();
+  try {
+    writeFileSync(join(dir, 'BDMV', 'PLAYLIST', '00000.mpls'), 'not a playlist');
+    const own = await loadPlaylist(dir, '00000').catch((e: unknown) => String(e));
+    mkdirSync(join(dir, 'BDMV', 'BACKUP', 'PLAYLIST'), { recursive: true });
+    writeFileSync(join(dir, 'BDMV', 'BACKUP', 'PLAYLIST', '00000.mpls'), 'nor this');
+    expect(await loadPlaylist(dir, '00000').catch((e: unknown) => String(e))).toBe(own);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

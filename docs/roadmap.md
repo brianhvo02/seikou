@@ -10,14 +10,14 @@ Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simpl
 
 | Item | Size | Notes |
 | --- | --- | --- |
-| **Small fixes already built:** hidden and search-prohibited titles (B2), PSR8 kept current (B6), the `BDMV/BACKUP` fallback (E2, in the player; the NAS's readers and the encoder don't fall back yet), 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7). What is left of them is the `BDMV/BACKUP` fallback in the NAS's readers and the encoder. | S | |
+| **Small fixes already built:** hidden and search-prohibited titles (B2), PSR8 kept current (B6), the `BDMV/BACKUP` fallback (E2: the player, the NAS's library evidence and the encoder), 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7). What is left of them: quality levels, the fansub pass and the app's library screens don't read `BACKUP` (known issues). | S | |
 | **Built: the navigation timer, Still Off and the masks (B1, B3, B4, B5, B8)** ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). Playback keys a BD-J title asks for (F2) are built too ([spec](superpowers/specs/2026-12-03-bdj-playback-keys-design.md)). | S | |
 | **Menu timing (C1, C2, C6, C9):** the selection and composition timeouts, the activated state shown before a button's commands, compositions shown at their PTS. Button animation at the authored rate (C3) is built. | M | changes the vm-trace goldens for animated pages |
 | **Menus across seeks and updates (C4, C5, C7, C8):** a seek clears a multiplexed menu, a repeated display set changes nothing, a move to an invalid button is ignored, SD menus drawn over the video's rectangle in BT.601. | M | |
 | **A program's stream request (D4's lead):** whether `SetStream` for a stream the playing playlist lacks is refused, as the selection patent reads. Stream selection itself (D4, B11) is built. | S | confirm on a player first |
 | **Subtitle decoding (D1, D6):** a PG switch without restarting playback, BT.2020 PQ palettes on UHD discs. Dropping partial display sets after a seek (D2) and Epoch Continue at seamless joins (D3) are built for PG streams in the main clip; the sub-path PG feed still starts at epoch starts only and resets at each play item. | M | "Playlist ends" below covers the PG re-read |
 | **Sub-paths (D5, E5):** SubPlayItem sync times, multi-clip entries, audio on a sub-path. | M | no disc in the library is known to need it |
-| **BD-J lifecycle and keys (F1, F2, F3, F4, F6):** `destroyXlet` on stop, the key interest table, press and release as separate events, the colour keys, `stop()` then `start()`, the rate really applied. | M–L | F2 needs a class-library patch |
+| **BD-J lifecycle and keys (F3, F4, F6):** press and release as separate events, the colour keys, `stop()` then `start()`, the rate really applied. `destroyXlet` on stop (F1) and the key interest table (F2, with no class-library patch) are built. | M | |
 | **BD-J presentation (F5, F7, F8, F9):** video scaling and positioning, sounds from the JAR, JPEG images, media-time events. | M–L | class-library patches |
 | **Trick play (B10):** fast forward and reverse from the EP map, slow motion and frame step, gated by the masks and reported to BD-J. | L | |
 | **Video attributes per play item (E3)** and **the playlist's end at its OUT time (E1).** | M | E1 is a lead: confirm on a player first |

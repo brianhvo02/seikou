@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
-import { parseMpls } from '@seikou/bdmv/mpls-parser';
 // Seikou's NAS server resolves disc paths this way; the helper answers exactly as the NAS does, so the engine opens
 // the disc through the same RemoteSource.
 import { resolveDiscFile } from '../../../server/src/manifest';
 import { parseRange } from '../../../server/src/ranges';
-import { bdmvRoot, listPlaylists, loadPlaylist } from '../disc/playlist';
+import { listPlaylists, loadPlaylist, readMpls } from '../disc/playlist';
 import { NasError } from '../nas/client';
 import { readMirrorRange } from '../nas/fetch';
 import { FetchError, isMirror, isStreamPath } from '../nas/mirror';
@@ -131,7 +129,7 @@ async function planTimes(session: HelperSession): Promise<PlannedEpisodes> {
 
   // Languages and PG streams come from the playlist's STN table: the clip-info file lists every stream of the clip,
   // the STN only the ones a player offers, in its numbering.
-  const mpls = parseMpls(new Uint8Array(await readFile(join(bdmvRoot(root), 'PLAYLIST', `${session.playlistId}.mpls`))));
+  const mpls = await readMpls(root, session.playlistId);
   const stn = mpls.playItems[0]!.stn;
   const audio = stn.audio.filter((e) => !e.subPath).map((e) => ({ pid: e.pid, codingType: e.codingType, language: e.lang }));
   return { plans, answer: { episodes, audio, pgCount: stn.pg.filter((e) => !e.subPath).length } };

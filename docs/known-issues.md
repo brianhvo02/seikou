@@ -167,9 +167,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **Resolved: no `BDMV/BACKUP` fallback (2026-12-03).** Audit [E2](real-player-audit.md#e-playlists-clips-and-audio): `index.bdmv`, `MovieObject.bdmv`, a playlist or a clip
   information file that is missing, can't be read or doesn't parse is now read from its copy in `BDMV/BACKUP`, with a
   warning naming it (`readWithBackup` in `disc/open-disc.ts`); a playlist that exists only in the backup folder is
-  listed. Left open: the NAS's own readers (the library's evidence and main-title choice, quality levels, the inlined
-  manifest) and the encoder still read only the files themselves, so a disc that needs its backup opens and plays
-  but may be filed or levelled without that file; BD-J's extra clip information load skips a clip whose file is
+  listed. The NAS's library evidence (`titles/evidence.ts`: playlists, languages, the main title's HDR format) and
+  the encoder (`readWithBackup` in `encoder/src/disc/playlist.ts`) read the copy the same way, and only for a file
+  that is missing or doesn't parse, so a scan reads nothing more for a whole disc. Left open: a manifest doesn't
+  inline `BACKUP`, so the app's library screens (the pre-flight's main title and facts) see only the files
+  themselves; a quality level skips a clip whose CLPI doesn't read and serves it as the disc has it, which matches
+  what the player then reads from the backup; the fansub pass lists only `PLAYLIST`; a folder with no `index.bdmv`
+  beside a backup of it isn't listed as a disc; BD-J's extra clip information load skips a clip whose file is
   missing even when the backup has it. Checked by unit tests; no disc here needs its backup. *Revisit if* a disc
   with a damaged file is filed wrongly on the NAS.
 - **Video attributes are fixed from a playlist's first play item.** Codec, size, frame rate and interlacing are taken
@@ -260,6 +264,16 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (at most half a pixel from the fitted shape). Not reproduced with `disc-hdr` in Playwright's Chrome or in screen
   captures, so no test sees the strips: the tests check the rectangles only. *Revisit if* the strips show again, or
   where the canvas's box isn't on whole screen pixels itself.
+- **Safari 26 on a Mac gets no HDR overlay: its float canvas is opaque.** Safari 26.6 on macOS shows an
+  `rgba16float` WebGPU canvas made in a worker as opaque, whatever `alphaMode` says, so the HDR overlay canvas hid
+  the video: a black picture with subtitles and menus over it (seen by the owner on the built-in HDR screen,
+  2026-12-03, on stable and beta; hiding the canvas brought the picture back). `createWebGpuHdrPresenter` now clears
+  a small canvas of the same configuration to transparent, draws it on a 2D canvas and reads a pixel: Safari 26.6
+  gives alpha 255 and is refused ("the canvas is not transparent"), Chrome 158 and the Safari 27.2 engine give 0.
+  Refused, overlays stay on the visible canvas at SDR white. Not measured on an iPhone or iPad with Safari 26: if the
+  check reads opaque there too the overlay is off there as well, whether or not the page showed it right. *Revisit
+  if* overlays over HDR in Safari 26 matter enough to present the layer from the page's thread, where the same
+  canvas with extended tone mapping looked transparent.
 - **Where the HDR overlay route isn't taken.** It needs WebGPU in the engine worker with extended tone mapping kept
   (`getConfiguration().toneMapping.mode`). Measured to have it: Safari 27.2 on an iPhone 17 Pro, headless Chrome 158
   and Playwright's WebKit on a Mac; Playwright's Firefox on the Mac has no WebGPU adapter, so its overlays stay SDR.
@@ -678,11 +692,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   Node replay's player uses a virtual clock (no effect seen). The intrinsics' loop hooks are pinned by checksum to the
   committed jars: a rebuilt class library fails loudly until the hooks are re-checked. `openDisc` and `loadClips`
   have no read-concurrency cap.
-- **Xlets never get `destroyXlet` when BD-J stops.** On a stop (a title change, closing the disc) Java is halted
-  where it is and the worker ended; `BdjRuntime.stop`, the shutdown libbluray does run, is called by tests only. A real
-  player stops a title's applications through `destroyXlet` and waits for them (audit [F1](real-player-audit.md#f-bd-j)), so a disc that saves a
-  bookmark or its settings there loses them here. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): run the shutdown with a time bound, then take the
-  storage snapshot.
+- **Resolved: xlets get `destroyXlet` when BD-J stops (2026-12-03).** Audit [F1](real-player-audit.md#f-bd-j)
+  ([spec](superpowers/specs/2026-12-03-bdj-shutdown-design.md)). A stop of a session that keeps saved data now runs
+  Java's shutdown first (libbluray's `_stop_bdj` and `bdj_close`, for at most 2 s), then saves what it wrote; before,
+  Java was halted where it stood and a bookmark or setting a disc saves in `destroyXlet` was lost. The player does
+  not wait for it. Left open: a player may wait much longer than 2 s; a session whose saved data could not be
+  loaded is still ended at once; no synthetic disc writes in `destroyXlet`, and it is not watched on a real disc.
+  *Revisit if* a disc with Java menus forgets where you were or what you set after you close it.
 - **Resolved: user operation masks under a BD-J title (2026-12-03).** The viewer's pause, seek, skip, audio,
   subtitle, angle, picture-in-picture and secondary audio controls are refused where the title's, the playlist's or
   the play item's mask forbids them, as under an HDMV title, and the page is told the mask (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program), from a

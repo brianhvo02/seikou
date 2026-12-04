@@ -29,6 +29,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Fixed
 
 - **ASS subtitles, uneven outlines on turned text:** an outline that is wider one way than the other (`\xbord`, `\ybord`) now turns with the text. Before, it stayed wider along the screen's sides however the text was turned. This applies to text that stays still; animated text is drawn the faster way, as before.
+- **Saved data on discs with Java menus:** when you close such a disc or leave its menu, its program now gets a moment to finish and save (a bookmark, your settings) before it is stopped, as on a player. Before, it was cut off, and what it saves at that moment was lost.
 - **Menus that time out:** a Blu-ray menu that sets a timer (to start the film, or go back to another menu, after a while with no choice made) now does so. Before, the timer never ran and the menu stayed.
 - **Still pictures:** while a disc holds a still picture, **Play** or **Next** now moves on, where the disc allows it. Before, a still that had no time limit could only be left through the disc's menu.
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.
@@ -37,9 +38,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Menu button animation:** animated buttons in Blu-ray menus now move at the speed the disc asks for. Before, most ran too fast, and buttons a disc marks as not animated cycled through their pictures.
 - **Sound after a seek:** a seek could play a brief moment of sound from the place it left before the new place's sound began. It no longer does.
 - **HDR video without HDR:** when HDR video plays on the player's canvas (a video shader set is on, Video output is Always the canvas, or the browser's video player failed), the player now converts it to normal brightness and colour itself. Before, it looked dim, or washed out with shaders on. Chrome and Safari now show the same picture.
+- **Black picture in Safari on a Mac:** HDR video on an HDR screen showed a black picture in Safari 26 on a Mac, with only subtitles and menus visible. The picture shows again; subtitles and menus there are drawn at the page's normal white for now.
 - **White lines beside HDR video:** in Chrome, thin white lines could flash at the left and right edges of HDR video when the picture didn't fill the window's width. They are gone.
 - **Subtitle and menu colours on Ultra HD discs:** an Ultra HD disc with HDR video stores the colours of its subtitles and menus in the HDR format too. Seikou read them as ordinary colours, so white subtitles came out grey and colours were a little off. They are now read as the disc means them, both over HDR video and when the picture is shown without HDR.
-- **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder.
+- **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder. The NAS's library scan (a disc's HDR badge, playlists and languages) and the encoder read those copies too.
 - **20-bit LPCM sound:** a Blu-ray whose uncompressed (LPCM) track is 20-bit now plays it. Before, it played without sound, with a notice.
 - **Dolby Digital sound:** the quietest detail of Dolby Digital and Dolby Digital Plus tracks (AC-3 and E-AC-3) is now decoded exactly. Before, a faint hiss was added under very quiet passages and silence; it is now about 17 dB lower.
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { readBody } from '../../../server/src/http';
-import { listPlaylists, loadPlaylist } from '../disc/playlist';
+import { listPlaylistIds, listPlaylists, loadPlaylist } from '../disc/playlist';
 import { appSettings } from '../subs/app-settings';
 import { nasLibraryOf } from '../nas/nas-library';
 import { RecordError, RecordStore } from '../subs/record';
@@ -118,7 +118,7 @@ async function recordPlaylists(dataDir: string, key: string): Promise<string[]> 
 
 async function playlistCount(dir: string): Promise<number> {
   try {
-    return (await readdir(join(dir, 'BDMV', 'PLAYLIST'))).filter((n) => n.endsWith('.mpls')).length;
+    return (await listPlaylistIds(dir)).length;
   } catch {
     return 0;
   }

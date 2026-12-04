@@ -90,24 +90,47 @@ export function bdmvRoot(dir: string): string {
   return basename(dir) === 'BDMV' ? dir : join(dir, 'BDMV');
 }
 
-async function readMpls(discDir: string, playlistId: string): Promise<Mpls> {
-  const bytes = await readFile(join(bdmvRoot(discDir), 'PLAYLIST', `${playlistId}.mpls`));
-  return parseMpls(new Uint8Array(bytes));
+/**
+ * Reads and parses `name` in the BDMV folder's `folder` (`PLAYLIST` or `CLIPINF`), and its copy in `BACKUP` when the
+ * file is missing, can't be read or doesn't parse, as the player does. When both fail, the error is the file's own.
+ */
+async function readWithBackup<T>(bdmv: string, folder: string, name: string, parse: (bytes: Uint8Array) => T): Promise<T> {
+  try {
+    return parse(new Uint8Array(await readFile(join(bdmv, folder, name))));
+  } catch (err) {
+    try {
+      return parse(new Uint8Array(await readFile(join(bdmv, 'BACKUP', folder, name))));
+    } catch {
+      throw err;
+    }
+  }
+}
+
+/** The disc's playlist `playlistId`, from `PLAYLIST` or, when that copy can't be read, from `BACKUP/PLAYLIST`. */
+export function readMpls(discDir: string, playlistId: string): Promise<Mpls> {
+  return readWithBackup(bdmvRoot(discDir), 'PLAYLIST', `${playlistId}.mpls`, parseMpls);
+}
+
+/** The file names in `dir`; none when it can't be listed. */
+const namesIn = (dir: string): Promise<string[]> => readdir(dir).catch(() => []);
+
+/** The ids of the disc's playlists, sorted: those in PLAYLIST and those only in BACKUP/PLAYLIST; none when it has neither. */
+export async function listPlaylistIds(discDir: string): Promise<string[]> {
+  const bdmv = bdmvRoot(discDir);
+  const names = [...(await namesIn(join(bdmv, 'PLAYLIST'))), ...(await namesIn(join(bdmv, 'BACKUP', 'PLAYLIST')))];
+  return [...new Set(names.filter((n) => n.endsWith('.mpls')).map((n) => n.slice(0, -'.mpls'.length)))].sort();
 }
 
 /**
  * Lists the disc's playlists, sorted by id, each with its length (the sum of its play items'
- * ranges, in 45 kHz ticks) and the clips it plays. Rejects when PLAYLIST/ is missing or an MPLS
- * file does not parse.
+ * ranges, in 45 kHz ticks) and the clips it plays; a playlist only in BACKUP/PLAYLIST counts. Rejects
+ * when the disc has no playlist, or one of them parses in neither folder.
  */
 export async function listPlaylists(
   discDir: string,
 ): Promise<{ id: string; duration45: number; clipIds: string[] }[]> {
-  const names = await readdir(join(bdmvRoot(discDir), 'PLAYLIST'));
-  const ids = names
-    .filter((n) => n.endsWith('.mpls'))
-    .map((n) => n.slice(0, -'.mpls'.length))
-    .sort();
+  const ids = await listPlaylistIds(discDir);
+  if (ids.length === 0) throw new Error(`No playlists in ${join(bdmvRoot(discDir), 'PLAYLIST')}`);
   const result: { id: string; duration45: number; clipIds: string[] }[] = [];
   for (const id of ids) {
     const mpls = await readMpls(discDir, id);
@@ -179,7 +202,7 @@ export async function loadPlaylist(discDir: string, playlistId: string): Promise
     }
     const mainAudio = p.stn.audio.filter((e) => !e.subPath);
     const mainPg = p.stn.pg.filter((e) => !e.subPath && e.codingType === PG_CODING_TYPE);
-    const clpi = parseClpi(new Uint8Array(await readFile(join(root, 'CLIPINF', `${p.clipId}.clpi`))));
+    const clpi = await readWithBackup(root, 'CLIPINF', `${p.clipId}.clpi`, parseClpi);
     items.push({
       index,
       clipId: p.clipId,

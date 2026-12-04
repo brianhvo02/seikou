@@ -177,6 +177,50 @@ describe('runBdjWorker', () => {
     expect(Math.abs(now - Date.now())).toBeLessThan(5_000);
   }, 90_000);
 
+  it("a stop runs Java's shutdown first: the title's applications are destroyed, and their calls are answered in the worker", async () => {
+    const received: FromBdj[] = [];
+    const port: BdjPort = { onmessage: null, postMessage: (m) => void received.push(m) };
+    runBdjWorker(port);
+    const answered = new Set<number>();
+    const answer = (): void => {
+      for (const m of received) {
+        if (m.type !== 'call' || answered.has(m.id)) continue;
+        answered.add(m.id);
+        port.onmessage!({ data: { type: 'reply', id: m.id, value: m.name === 'seek' ? '1' : 1 } });
+      }
+    };
+    port.onmessage!({
+      data: {
+        type: 'boot',
+        registers: createRegisterBuffer(),
+        status: createStatusBlock(),
+        plane: createGraphicsPlane(),
+        disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-bdj')) },
+        readAheadBytes: 0,
+        discId: null,
+        classLibrary: { rt: jar('rt-bdj.jar'), libbluray: jar('libbluray-j2se.jar'), libblurayAwt: jar('libbluray-awt-j2se.jar') },
+      },
+    });
+    await vi.waitFor(() => expect(received.map((m) => m.type)).toContain('booted'), { timeout: 60_000 });
+    port.onmessage!({ data: { type: 'start', title: 0xffff } });
+    await vi.waitFor(() => {
+      answer();
+      expect(received.some((m) => m.type === 'call' && m.name === 'selectPlaylist')).toBe(true);
+    }, { timeout: 60_000 });
+    answer();
+    await new Promise((r) => setTimeout(r, 200));
+    answer();
+    const before = received.length;
+    port.onmessage!({ data: { type: 'stop' } });
+    await vi.waitFor(() => expect(received.at(-1)).toEqual({ type: 'stopped' }), { timeout: 10_000 });
+    const after = received.slice(before);
+    const lines = after.flatMap((m) => (m.type === 'log' ? [m.line] : []));
+    expect(lines).toContain('bdj_process_event(STOP,0)');
+    // libbluray's BDJXletContext names itself <destroyed> once its xlet's destroyXlet has run and it is released
+    expect(lines.some((l) => l.includes('name=<destroyed>, released=true'))).toBe(true);
+    expect(after.filter((m) => m.type === 'call' && m.name !== 'writeReg')).toEqual([]); // nothing asks the engine any more
+  }, 120_000);
+
   it('logs a thread dump when the engine asks (its start-up timeout), then answers dumped', async () => {
     const received: FromBdj[] = [];
     const port: BdjPort = { onmessage: null, postMessage: (m) => void received.push(m) };

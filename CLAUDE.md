@@ -41,6 +41,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Stream selection (the audio and subtitle streams a playlist starts with) | `2026-12-03-stream-selection-design.md` |
 | The navigation timer, Still Off, masks under BD-J, `random_access_flag` | `2026-12-03-nav-timer-still-off-masks-design.md` |
 | Playback keys for BD-J titles (the key interest table) | `2026-12-03-bdj-playback-keys-design.md` |
+| BD-J shutdown (`destroyXlet` before the save) | `2026-12-03-bdj-shutdown-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
 | Night mode | `2026-12-03-night-mode-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
@@ -170,7 +171,7 @@ Testability: `Player` takes side effects through `PlayerDeps` (`emit`, `videoCod
 
 ### BD-J (`packages/bdj/src/`)
 
-A JVM in TypeScript running libbluray's Java stack: `jvm/` (class files, zip, loader, heap, interpreter, green threads, VFS, natives, an optional JIT that is off in the player), `runtime.ts` (from libbluray's `bdj.c`), `session.ts`/`player-host.ts` (Java's calls driving the `Player`), `graphics-plane.ts` (shared ARGB plane), `input.ts`, `background.ts` (stills, which libbluray doesn't draw), FreeType natives (`jvm/natives/fonts.ts`, FreeType WASM from the engine), and `store/` (saved data under `/persistent/` and `/buda/`, in IndexedDB locally or per person on the NAS with a write-ahead copy). A failed boot falls back to the title picker; a hang waits for a 20 s start-up timeout of visible, active time. `?bdjfail=1` and `?nonestedworkers=1` test the fallbacks. Specs m5b to m5e hold the rulings (R-numbers) the code refers to. `tests/bdj/conformance` compares Java programs' output with HotSpot (JIT off and forced).
+A JVM in TypeScript running libbluray's Java stack: `jvm/` (class files, zip, loader, heap, interpreter, green threads, VFS, natives, an optional JIT that is off in the player), `runtime.ts` (from libbluray's `bdj.c`), `session.ts`/`player-host.ts` (Java's calls driving the `Player`), `graphics-plane.ts` (shared ARGB plane), `input.ts`, `background.ts` (stills, which libbluray doesn't draw), FreeType natives (`jvm/natives/fonts.ts`, FreeType WASM from the engine), and `store/` (saved data under `/persistent/` and `/buda/`, in IndexedDB locally or per person on the NAS with a write-ahead copy). A stop runs Java's shutdown (the applications' `destroyXlet`, at most 2 s) before the saved data is written. A failed boot falls back to the title picker; a hang waits for a 20 s start-up timeout of visible, active time. `?bdjfail=1` and `?nonestedworkers=1` test the fallbacks. Specs m5b to m5e hold the rulings (R-numbers) the code refers to. `tests/bdj/conformance` compares Java programs' output with HotSpot (JIT off and forced).
 
 ### App UI (`src/ui/`)
 
