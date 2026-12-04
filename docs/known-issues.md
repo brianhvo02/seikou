@@ -1227,6 +1227,53 @@ Fill in from `probe.html` on each device.
   rule is narrow on purpose, so a category folder or a shelf of different films never pulls a DVD under the wrong
   title. *Revisit if* the owner's Unsorted fills with bonus DVDs that sit one level deeper than their box.
 
+## HD DVD (first stage)
+
+- **The disc's menus are not run.** An HD DVD's menus are applications (`ADV_OBJ/*.aca`: markup and ECMAScript). The
+  player lists the playlist's titles under the disc's names instead, with the `hddvd-menu` notice, and plays the one
+  picked; the first-play title, what a title does when it ends (`onEnd`), and anything an application switches on
+  (picture-in-picture video, secondary audio, a subtitle the menu would pick) are left out. *Revisit with* the
+  roadmap's stage two.
+- **No AACS: only decrypted copies play**, as with Blu-rays. *Revisit if* never.
+- **Standard content discs are refused.** An `HVDVD_TS` with no `ADV_OBJ` playlist (DVD-style navigation) answers
+  `hddvd-standard` locally and is not listed by the NAS. Neither of the owner's discs is one. *Revisit if* one turns
+  up.
+- **Original only on the NAS, to every client.** The levels route lists `original` alone and always available: the
+  NAS reads only the playlist, which doesn't name the main title's codec, so a device with no MPEG-2/VC-1 decoder is
+  offered a VC-1 disc and plays it without a picture (the `no-picture` notice). *Revisit if* levels are built for
+  HD DVD (the level code would need an EVO reader on the server).
+- **A site older than the NAS can show an empty title.** The server leaves HD DVDs out of every answer to a client
+  that doesn't announce `formats=hddvd`, by dropping the entries that name one; a title or season whose only discs
+  are HD DVDs still appears to that client, with no discs in it. *Revisit if* it confuses anyone: the fix is a
+  title-level filter in `server/src/hidden-formats.ts`.
+- **The encoder and fansubs don't take HD DVDs.** The encoder app is never shown them; fansubs are found for Blu-ray
+  discs only. *Revisit if* the owner wants either.
+- **Interlaced video is not deinterlaced, and audio tracks carry no channel label.** The playlist gives no scan
+  type, frame rate or channel count, and stage one doesn't read them back from the streams into the track list.
+  Both of the owner's discs are progressive film. *Revisit with* the roadmap's "what stage one leaves".
+- **Audio other than Dolby Digital and Dolby Digital Plus is untried.** TrueHD and DTS streams are found by FFmpeg's
+  stream ids, assuming the DVD convention for the stream number, and no disc here has one; DTS-HD, LPCM and MPEG
+  audio are listed but not played. *Revisit if* a disc has one.
+- **H.264 without access unit delimiters shows no picture.** The splitter cuts at delimiters, which the one H.264
+  disc measured carries. *Revisit if* a disc lacks them (split at first slices).
+- **The first frames after a seek to a unit's start are not shown** when the unit opens with pictures that lean on
+  the unit before (an open group): the read starts at the unit the time map names, as a Blu-ray seek does.
+- **Subtitles are placed in the playlist's aperture and read as BT.709.** Disc A's captions (white and grey) fit;
+  a disc whose subtitle coordinates use another size would show them misplaced, and the colour matrix is unproven.
+- **What the format notes still mark unknown** is listed in `packages/hddvd/FORMAT.md` (bits of the time map's
+  entries, the title tick on a disc that is not NTSC-rate). Two discs were measured; an image of a real disc was
+  not, only one built for the tests.
+- **What was checked on real discs** (`tests/local/hddvd.test.ts`, 2026-12-03, two discs read over the network): A
+  (VC-1, a 180.6 min main title in two clips, 10 titles) and B (H.264, 143.5 min in two clips, 13 titles) open with
+  no warnings and every time map gives its stream file's size; each main title reads from its start, the middle of
+  each clip and across the join with a picture at least every 130 ms and no gap in the sound (A's pictures decoded
+  by the WASM decoder); all six Dolby Digital Plus tracks decode with no failed frame; the captions read from ten
+  subtitle tracks all decode (two of B's tracks had none in the three minutes read); twenty seeks on each start at
+  the unit holding the asked time, at most 0.54 s before it. Neither disc has been watched in a browser by the
+  owner yet.
+- **Two HD DVDs with the same stream files share a key.** The disc key is the names and sizes of `HVDVD_TS/*.EVO`
+  and `*.MAP`; the playlist doesn't count.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built

@@ -92,7 +92,10 @@ TrueHD (FFmpeg). A subtitle has only the sub-id byte.
 
 **Navigation pack.** Offsets into each 0xBF packet's payload, the sub-id at 0 (A, B):
 
-- Sub-id 0x04 (257 bytes): 3, u32, the unit's start time (equals the unit's first video timestamp).
+- Sub-id 0x04 (257 bytes): 3, u32, the unit's start time (equals the unit's first video timestamp on the units probed; the
+  time map's time for a unit was seen 50 ms, three fields, before its first video timestamp at one unit of twenty
+  tried on A, as a unit opening with pictures shown before its first stamped one would give). A's VC-1 stamps one
+  video packet in each unit, B's AVC one picture in about twelve.
 - Sub-id 0x01 (755 bytes): 1, u32, the pack's clock; 5, u32, this pack's number in the file; 9, u32, the unit's last
   pack relative to this one (its size minus one); 45, u32, the clip's first start time; 49, u32, the clip's end time.
 - Sub-id 0x00 (977 bytes): zeros.
