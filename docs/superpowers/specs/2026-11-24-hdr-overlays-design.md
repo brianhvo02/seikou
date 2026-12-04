@@ -172,6 +172,14 @@ capabilities for the element path: an embedder gets the right behaviour from one
   1280×720 layer and at 1920×1080. Not measured on the iPhone, because the branch isn't on an origin the phone trusts.
 - No new resources across origins (`require-corp` unaffected).
 
+### The video element's place (added 2026-12-03)
+
+While the layer is up, `HdrPresenterOptions.place` also gives the picture's rectangle (the fit of the picture's shown
+size in the canvas, on whole canvas pixels; null with no picture size or when the layer goes), `hdrOverlayPlace`
+carries it as `picture`, and `PlayerController` puts the video element on it with `object-fit: fill`, taking the
+styles away again on null. Reason: fitted by the browser, the picture's side edges fall between screen pixels, and
+Chrome on a Mac flashed thin white strips there under the HDR canvas (`docs/known-issues.md`).
+
 ## How it is tested
 
 - Unit: the maths on known values (PQ 0.5806 → 203, HLG 0.75 → 203, gain 2.03, encoded white 1.362, alpha and black),

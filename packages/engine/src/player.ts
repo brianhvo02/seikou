@@ -5189,7 +5189,7 @@ export class Player {
     return {
       gain,
       maxPixels: this.memory.hdrOverlayMaxPixels,
-      place: (rect) => this.deps.emit({ type: 'hdrOverlayPlace', rect }),
+      place: (rect, picture) => this.deps.emit({ type: 'hdrOverlayPlace', rect, picture }),
     };
   }
 

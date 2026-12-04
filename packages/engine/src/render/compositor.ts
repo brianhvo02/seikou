@@ -140,12 +140,15 @@ export interface CompositorLike {
  * How the compositor uses an HDR overlay presenter: the gain on the overlays' white (linear light), the largest layer in
  * pixels (a larger overlay rectangle is drawn smaller and stretched), and `place`, told where the layer goes over the
  * visible canvas (fractions of its width and height) whenever that changes, so the page can put the HDR canvas there.
+ * `picture` is the picture's rectangle the same way, on whole canvas pixels (null: no picture size yet, or the layer
+ * is gone): the page puts the video element there, because Chrome flashes white strips beside HDR video whose edges
+ * fall between screen pixels under an HDR canvas.
  * @internal
  */
 export interface HdrPresenterOptions {
   readonly gain: number;
   readonly maxPixels: number;
-  readonly place?: (rect: Rect) => void;
+  readonly place?: (rect: Rect, picture: Rect | null) => void;
 }
 
 /**
@@ -187,7 +190,7 @@ export class Compositor implements CompositorLike {
    * The layer drawn in HDR overlay mode: the overlay rectangle of the visible canvas (`rect`, in its pixels) at `scale`,
    * its context transformed so everything draws at the visible canvas's coordinates; null outside it.
    */
-  private layer: { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D; rect: Rect | null; scale: number } | null = null;
+  private layer: { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D; rect: Rect | null; picture: Rect | null; canvasWidth: number; canvasHeight: number; scale: number } | null = null;
   private pg: PlaneCanvas | null = null;
   private ig: PlaneCanvas | null = null;
   private bdj: BdjCanvas | null = null;
@@ -272,8 +275,10 @@ export class Compositor implements CompositorLike {
     const cw = this.canvas.width;
     const ch = this.canvas.height;
     let r = fitRect(PLANE_WIDTH, PLANE_HEIGHT, cw, ch);
+    let picture: Rect | null = null;
     if (this.frameSize) {
       const f = fitRect(this.frameSize.width, this.frameSize.height, cw, ch);
+      if (f.width > 0 && f.height > 0) picture = f;
       const x = Math.min(r.x, f.x);
       const y = Math.min(r.y, f.y);
       r = { x, y, width: Math.max(r.x + r.width, f.x + f.width) - x, height: Math.max(r.y + r.height, f.y + f.height) - y };
@@ -287,11 +292,14 @@ export class Compositor implements CompositorLike {
     // a canvas's size change resets its transform: set every time
     l.ctx.setTransform(width / r.width, 0, 0, height / r.height, (-r.x * width) / r.width, (-r.y * height) / r.height);
     l.scale = scale;
-    const old = l.rect;
+    const same = (p: Rect | null, q: Rect | null): boolean => p === q || (p !== null && q !== null && p.x === q.x && p.y === q.y && p.width === q.width && p.height === q.height);
+    const share = (q: Rect): Rect => ({ x: q.x / Math.max(1, cw), y: q.y / Math.max(1, ch), width: q.width / Math.max(1, cw), height: q.height / Math.max(1, ch) });
+    const moved = !same(l.rect, r) || !same(l.picture, picture) || l.canvasWidth !== cw || l.canvasHeight !== ch;
     l.rect = r;
-    if (!old || old.x !== r.x || old.y !== r.y || old.width !== r.width || old.height !== r.height) {
-      this.hdrOpts.place?.({ x: r.x / Math.max(1, cw), y: r.y / Math.max(1, ch), width: r.width / Math.max(1, cw), height: r.height / Math.max(1, ch) });
-    }
+    l.picture = picture;
+    l.canvasWidth = cw;
+    l.canvasHeight = ch;
+    if (moved) this.hdrOpts.place?.(share(r), picture ? share(picture) : null);
   }
 
   /** Enters or leaves HDR overlay mode as the element, its stream and the presenter now say. */
@@ -301,7 +309,7 @@ export class Compositor implements CompositorLike {
       const canvas = this.createCanvas(1, 1);
       const ctx = canvas.getContext('2d');
       if (!ctx) return; // no layer: the overlays stay on the visible canvas
-      this.layer = { canvas, ctx, rect: null, scale: 1 };
+      this.layer = { canvas, ctx, rect: null, picture: null, canvasWidth: 0, canvasHeight: 0, scale: 1 };
       this.ctx = ctx;
       this.layoutLayer();
       // nothing SDR stays over the video
@@ -310,8 +318,11 @@ export class Compositor implements CompositorLike {
     } else if (!want && this.layer) {
       this.hdrPresenter?.clear();
       this.layer.canvas.width = this.layer.canvas.height = 0;
+      const rect = this.layer.rect;
       this.layer = null;
       this.ctx = this.mainCtx;
+      // the video element goes back to fitting itself
+      if (rect) this.hdrOpts.place?.({ x: 0, y: 0, width: 1, height: 1 }, null);
     }
   }
 

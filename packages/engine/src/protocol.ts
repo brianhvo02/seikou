@@ -885,9 +885,14 @@ export type EngineEvent =
   /**
    * Where the HDR overlay canvas goes over the video canvas, as fractions of its width and height: the overlay rectangle
    * the engine presents there (the menu rectangle and the picture's), which moves when the canvas or the picture changes
-   * size. The page places that canvas accordingly.
+   * size. The page places that canvas accordingly. `picture` is the picture's rectangle the same way, on whole canvas
+   * pixels, which the page gives the video element while the overlay is up (null: the element fits itself).
    */
-  | { readonly type: 'hdrOverlayPlace'; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } }
+  | {
+      readonly type: 'hdrOverlayPlace';
+      readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+      readonly picture: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+    }
   /** The answer to readPlace. */
   | ({ readonly type: 'placeState' } & PlaceState)
   /**

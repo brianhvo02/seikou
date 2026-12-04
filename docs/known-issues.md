@@ -251,6 +251,15 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   203 cd/m², so anything a disc draws brighter than that is held at 203 cd/m²; flattened to SDR they take the video's
   curve. Before, they were read as BT.709, which made white text a mid grey. No fixture or disc has been looked at
   with such palettes: the rule is the format's white paper's. The BD-J graphics plane is still read as sRGB.
+- **The video element is placed by the player while the HDR overlay is up.** Fitted by the browser (`object-fit:
+  contain`), a 16:9 picture's left and right edges fall between screen pixels in most windows, and Chrome on a Mac
+  then flashed thin white strips beside HDR video under the HDR overlay canvas (seen by the owner on a 4K disc,
+  2026-12-03, on stable too; it came and went, and a console switch that moved the video onto whole pixels turned it
+  off each time). So while the overlay layer is up the engine gives the page the picture's rectangle on whole canvas
+  pixels with the layer's (`hdrOverlayPlace`'s `picture`), and the controller puts the video there, stretched to it
+  (at most half a pixel from the fitted shape). Not reproduced with `disc-hdr` in Playwright's Chrome or in screen
+  captures, so no test sees the strips: the tests check the rectangles only. *Revisit if* the strips show again, or
+  where the canvas's box isn't on whole screen pixels itself.
 - **Where the HDR overlay route isn't taken.** It needs WebGPU in the engine worker with extended tone mapping kept
   (`getConfiguration().toneMapping.mode`). Measured to have it: Safari 27.2 on an iPhone 17 Pro, headless Chrome 158
   and Playwright's WebKit on a Mac; Playwright's Firefox on the Mac has no WebGPU adapter, so its overlays stay SDR.

@@ -474,6 +474,10 @@ export class PlayerController {
   private displayHdrOff: (() => void) | null = null;
   /** The HDR overlay canvas, placed over the overlay rectangle the engine presents (hdrOverlayPlace). */
   private hdrCanvas: HTMLCanvasElement | null = null;
+  /** Where the picture goes while the HDR overlay is up (fractions of the video canvas's box); null without it. */
+  private hdrPicture: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null = null;
+  /** The video element carries the placement styles `placeVideo` sets. */
+  private videoPlaced = false;
   private videoOutput: { readonly element: HTMLVideoElement; readonly output: ElementVideoOutput } | null = null;
   /** The capability check's answers by elementQueryKey, kept for the page's life across the elements attached. */
   private readonly elementAnswers = new Map<string, Promise<ElementAnswer>>();
@@ -530,7 +534,11 @@ export class PlayerController {
         this.reportInternalError(`The video element output failed: ${err instanceof Error ? err.message : String(err)}`);
       }
       if (e.type === 'soundEffects') audio.loadEffects(e.clips);
-      if (e.type === 'hdrOverlayPlace') this.placeHdrCanvas(e.rect);
+      if (e.type === 'hdrOverlayPlace') {
+        this.placeHdrCanvas(e.rect);
+        this.hdrPicture = e.picture;
+        this.placeVideo();
+      }
       else if (e.type === 'soundEffect') audio.playEffect(e.id);
       else if (e.type === 'remoteTokenNeeded') this.answerTokenRequest();
       else if (e.type === 'fetchPortClosed') this.fetchPortClosed();
@@ -671,6 +679,33 @@ export class PlayerController {
   }
 
   /**
+   * Puts the video element on the picture's rectangle while the HDR overlay is up, stretched to it, in place of
+   * fitting itself in the player's box: fitted, a 16:9 picture's edges fall between screen pixels in most windows, and
+   * Chrome then flashes thin white strips beside HDR video under an HDR canvas (seen on a Mac, 2026-12-03). The
+   * rectangle is on whole canvas pixels and within half a pixel of the fitted one. Without the overlay the styles go.
+   */
+  private placeVideo(): void {
+    const style = this.videoOutput?.element.style;
+    if (!style) return;
+    const rect = this.hdrPicture;
+    if (!rect) {
+      if (!this.videoPlaced) return;
+      this.videoPlaced = false;
+      style.left = style.top = style.width = style.height = style.right = style.bottom = style.objectFit = '';
+      return;
+    }
+    const pct = (v: number): string => `${(v * 100).toFixed(6)}%`;
+    this.videoPlaced = true;
+    style.left = pct(rect.x);
+    style.top = pct(rect.y);
+    style.width = pct(rect.width);
+    style.height = pct(rect.height);
+    style.right = 'auto';
+    style.bottom = 'auto';
+    style.objectFit = 'fill';
+  }
+
+  /**
    * Hands the page's `<video>` element to the engine's element video path: the controller plays the fragmented MP4 the
    * engine sends in it (through `MediaSource`, or `ManagedMediaSource` where that is all there is), keeps it on the
    * engine's clock and tells the engine where the clock is. While the system shows the element itself (Picture in
@@ -725,6 +760,8 @@ export class PlayerController {
       },
     });
     this.videoOutput = { element: video, output };
+    this.videoPlaced = false;
+    this.placeVideo();
     this.post({ type: 'attachVideoElement', clock: output.clock });
   }
 
