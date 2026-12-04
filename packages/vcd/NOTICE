@@ -1,0 +1,8 @@
+@seikou/vcd
+Copyright (C) 2026  Seikou contributors
+Licensed under LGPL-3.0-or-later; see LICENSE and COPYING (the GNU GPL, which the LGPL supplements).
+
+All files in this package are original Seikou code, written from measurements of Video CD images (FORMAT.md), the
+published standards FORMAT.md names for the structures they define (ECMA-130 sectors, ECMA-119 file system,
+ISO/IEC 11172 streams), and the MPEG-1 packet header as FFmpeg's program stream demuxer documents it. Nothing is
+taken from VCDImager, libvcdinfo or libcdio.

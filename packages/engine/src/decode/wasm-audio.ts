@@ -29,8 +29,8 @@ export interface AudioWasm {
   free(ptr: number): void;
 }
 
-/** The codec ids audio_open takes: Dolby Digital (AC-3, E-AC-3), the DTS core alone, DTS with its extensions (DTS-HD) and TrueHD. */
-export const WasmCodec = { AC3: 0, DTS: 1, DTS_FULL: 2, TRUEHD: 3 } as const;
+/** The codec ids audio_open takes: Dolby Digital (AC-3, E-AC-3), the DTS core alone, DTS with its extensions (DTS-HD), TrueHD and MPEG Layer II. */
+export const WasmCodec = { AC3: 0, DTS: 1, DTS_FULL: 2, TRUEHD: 3, MP2: 4 } as const;
 /** A value of WasmCodec. */
 export type WasmCodecId = (typeof WasmCodec)[keyof typeof WasmCodec];
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentHash } from './content-hash';
-import { discKeyOf, dvdContentHash, hddvdContentHash, parseDiscKey, streamsOf } from './disc-key';
+import { discKeyOf, dvdContentHash, hddvdContentHash, parseDiscKey, streamsOf, vcdContentHash } from './disc-key';
 
 const ID = '0123456789abcdef';
 
@@ -78,5 +78,42 @@ describe('an HD DVD\u2019s key', () => {
     expect(hddvdContentHash([{ path: 'HVDVD_TS/FEATURE_1.EVO', size: 5 }])).not.toBe(dvdContentHash(asDvd));
     expect(hddvdContentHash(asDvd)).toBeNull();
     expect(discKeyOf('0123456789abcdef', [{ path: 'ADV_OBJ/VPLST000.XPL', size: 9 }])).toBe('d.0123456789abcdef');
+  });
+});
+
+describe('a Video CD\u2019s key', () => {
+  const image = [
+    { path: 'STARFALL WANDERER.CUE', size: 412 },
+    { path: 'STARFALL WANDERER (TRACK 1).BIN', size: 376_320 },
+    { path: 'STARFALL WANDERER (TRACK 2).BIN', size: 1_128_960 },
+    { path: 'STARFALL WANDERER (TRACK 3).BIN', size: 1_481_760 },
+  ];
+
+  it('is a fingerprint of an image\u2019s track files by size, whatever they are named and however the cue sheet is written', () => {
+    const hash = vcdContentHash(image);
+    expect(hash).toMatch(/^[0-9A-F]{32}$/);
+    expect(discKeyOf('0123456789abcdef', image)).toBe(`f.${hash}`);
+    const renamed = image.map((f, i) => ({ path: f.path.endsWith('.CUE') ? 'disc.cue' : `disc ${i}.bin`, size: f.path.endsWith('.CUE') ? 500 : f.size }));
+    expect(vcdContentHash(renamed.reverse())).toBe(hash);
+    expect(vcdContentHash(image.map((f) => (f.path.includes('TRACK 3') ? { ...f, size: f.size + 2352 } : f)))).not.toBe(hash);
+    // a file in a folder below, or of another kind, does not count
+    expect(vcdContentHash([...image, { path: 'EXTRAS/OTHER.BIN', size: 5 }, { path: 'NOTES.TXT', size: 9 }])).toBe(hash);
+  });
+
+  it('is a fingerprint of a copied disc\u2019s stream files by name and size', () => {
+    const copy = [{ path: 'MPEGAV/AVSEQ01.DAT', size: 700_000 }, { path: 'MPEGAV/AVSEQ02.DAT', size: 900_000 }, { path: 'VCD/INFO.VCD', size: 2048 }];
+    const hash = vcdContentHash(copy);
+    expect(hash).toMatch(/^[0-9A-F]{32}$/);
+    expect(vcdContentHash(copy.filter((f) => !f.path.startsWith('VCD/')))).toBe(hash);
+    expect(vcdContentHash([{ path: 'MPEG2/AVSEQ01.MPG', size: 700_000 }])).not.toBeNull();
+    expect(vcdContentHash([{ path: 'MPEGAV/AVSEQ01.DAT', size: 700_000 }])).not.toBe(vcdContentHash([{ path: 'DISC.BIN', size: 700_000 }, { path: 'DISC.CUE', size: 1 }]));
+  });
+
+  it('is none without a cue sheet beside the track files, and never stands in for another format\u2019s', () => {
+    expect(vcdContentHash([{ path: 'FIRMWARE.BIN', size: 5 }])).toBeNull();
+    expect(vcdContentHash([{ path: 'NOTES.TXT', size: 5 }])).toBeNull();
+    // a Blu-ray folder with a stray image beside it keeps the Blu-ray's key
+    const bluray = [{ path: 'BDMV/STREAM/00000.M2TS', size: 1000 }];
+    expect(discKeyOf('0123456789abcdef', [...bluray, ...image])).toBe(discKeyOf('0123456789abcdef', bluray));
   });
 });

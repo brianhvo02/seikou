@@ -1372,6 +1372,18 @@ describe('HD DVDs', () => {
     await matchDiscs([hddvd], { ...context, discdb: { lookup: (fp) => (asked.push(fp), null) } });
     expect(asked).toEqual([]);
   });
+
+  it('files a Video CD by its folder name, and never asks the disc database about it either', async () => {
+    const asked: string[] = [];
+    const path = 'mediaA/Movies/Lantern Road (2020)';
+    const tracks = [{ id: 'T02', durationS: 3300, chapters: 8, clips: ['TRACK02'] }];
+    for (const format of ['vcd', 'svcd'] as const) {
+      const disc: DiscEvidence = { ...ev(path), playlists: tracks, fingerprint: 'B'.repeat(32), format };
+      const { matches } = await matchDiscs([disc], { ...sources(), discdb: { lookup: (fp) => (asked.push(fp), null) } });
+      expect(byDisc(matches, path)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600' });
+    }
+    expect(asked).toEqual([]);
+  });
 });
 
 describe('DVDs in a Blu-ray set', () => {

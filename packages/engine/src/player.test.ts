@@ -33,7 +33,7 @@ import type { BdjPlaybackListener } from './bdj-types';
 import { Player, type PlayerDeps } from './player';
 import type { AudioWriter } from './audio/audio-writer';
 import type { PcmChunk } from './decode/lpcm';
-import { NO_PICTURE_MESSAGE, type EngineEvent, type PlaybackState, type ShaderSetData, type Telemetry } from './protocol';
+import { NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type EngineEvent, type PlaybackState, type ShaderSetData, type Telemetry } from './protocol';
 import { ShaderStage } from './shaders/stage';
 import type { DrawnPicture } from './render/compositor';
 import type { FrameMetrics, PictureOp } from './deinterlace/cadence';
@@ -49,6 +49,8 @@ import type { WorkerLike } from './bdj-types';
 import { PesAssembler } from '@seikou/bdmv/demux/pes-assembler';
 import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
 import type { FromVideoWorker, ToVideoWorker } from './decode/video-worker-protocol';
+import { stillTrackPacks } from '../../../tests/helpers/mpeg1-muxer';
+import { buildVcd } from '../../../tests/helpers/vcd-builders';
 import { VideoWorkerCore, type PictureDecoderLike, type VideoWorkerCoreDeps } from './decode/video-worker-core';
 import { WasmVideoDecoder } from './decode/wasm-video-decoder';
 import { WasmPictureDecoder, loadVideoWasm, type DecodedPicture, type VideoWasm } from './decode/wasm-video';
@@ -5684,6 +5686,125 @@ describe('Player with MPEG-2 and VC-1 video through the WASM decoder', () => {
     expect(h.events.some((e) => e.type === 'error')).toBe(false);
     expect(wasm.created()).toBe(1);
   }, 30_000);
+
+  describe('Video CD and Super Video CD', () => {
+    const playlistsOf = (h: Harness) => {
+      const titles = h.events.find((e) => e.type === 'titles');
+      return titles?.type === 'titles' ? titles.playlists : [];
+    };
+    const states = (h: Harness) => h.events.flatMap((e) => (e.type === 'state' ? [e.state] : []));
+    const chaptersOf = (h: Harness) => h.events.flatMap((e) => (e.type === 'chapters' ? [e.playlistId] : []));
+
+    it('opens a Video CD to its tracks in disc order, with no notice and nothing playing', async () => {
+      const h = await openFixture('disc-vcd');
+      expect(playlistsOf(h).map((p) => [p.id, p.name, p.playable, Math.round(p.durationUs / 1e6)])).toEqual([
+        ['T02', 'Track 1', true, 4],
+        ['T03', 'Track 2', true, 6],
+      ]);
+      expect(h.events.some((e) => e.type === 'notice' || e.type === 'error' || e.type === 'indexTitles')).toBe(false);
+      await h.play(300);
+      expect(states(h).at(-1)).toBe('idle');
+    });
+
+    it('says once that the menus of a disc with playback control are not run', async () => {
+      const built = buildVcd({ tracks: [{ packs: stillTrackPacks({ packs: 200 }) }], playbackControl: true });
+      const h = await harness(undefined, { noOpen: true });
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(built.files as Map<string, Uint8Array<ArrayBuffer>>) } });
+      expect(playlistsOf(h).map((p) => p.id)).toEqual(['T02']);
+      expect(h.events.flatMap((e) => (e.type === 'notice' ? [[e.code, e.message]] : []))).toEqual([['vcd-menu', VCD_MENU_MESSAGE]]);
+    });
+
+    it('plays a track: the picture at 4:3 from the WASM decoder, 44.1 kHz sound on the audio clock, its entry points as chapters', async () => {
+      const wasm = fakeVideoWasm(realPictures);
+      const h = await openFixture('disc-vcd', { videoWasm: wasm.deps, createAudioDecoder: createAudioDecoderFactory(loadNodeAudioWasm) });
+      const shown: number[][] = [];
+      const push = vi.spyOn(VideoPresenter.prototype, 'push').mockImplementation(function (this: VideoPresenter<PresentableFrame>, frame: PresentableFrame) {
+        const f = frame as unknown as PictureFrame;
+        shown.push([f.codedWidth, f.codedHeight, f.displayWidth, f.displayHeight]);
+        return originalPush.call(this, frame);
+      });
+      try {
+        await h.player.handle({ type: 'playPlaylist', playlistId: 'T03' });
+        await untilPlaying(h);
+        await h.play(1500);
+      } finally {
+        push.mockRestore();
+      }
+      expect(h.events.some((e) => e.type === 'error' || e.type === 'unsupported')).toBe(false);
+      expect(noPicture(h)).toEqual([]);
+      expect(shown[0]).toEqual([352, 240, 352, 264]);
+      expect(h.drawn.length).toBeGreaterThan(20);
+      expect(lastTelemetry(h)?.clockMode).toBe('audio');
+      expect(h.audibleFrames.length).toBeGreaterThan(0);
+      const chapters = h.events.find((e) => e.type === 'chapters' && e.playlistId === 'T03');
+      expect(chapters?.type === 'chapters' && [chapters.durationUs, chapters.chapters.map((c) => Math.round(c.startUs / 1e5) / 10)]).toEqual([6_000_000, [0, 2, 4]]);
+      const tracks = h.events.filter((e) => e.type === 'tracks').at(-1);
+      expect(tracks?.type === 'tracks' && [tracks.selectedAudio, tracks.audio.map((a) => [a.index, a.playable])]).toEqual([1, [[1, true], [2, true]]]);
+      // a seek lands within a second
+      await h.player.handle({ type: 'seek', timeUs: 4_200_000 });
+      await untilPlaying(h);
+      await h.play(300);
+      const time = times(h).at(-1)!;
+      expect(time).toBeGreaterThan(4_200_000);
+      expect(time).toBeLessThan(5_200_000);
+      // the second audio stream can be picked
+      await h.player.handle({ type: 'selectAudio', index: 2 });
+      await untilPlaying(h);
+      await h.play(300);
+      expect(h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1)).toBe(2);
+      expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    }, 30_000);
+
+    it("carries on to the next track at a track's end, and ends after the last", async () => {
+      const h = await openFixture('disc-vcd', { createAudioDecoder: createAudioDecoderFactory(loadNodeAudioWasm) });
+      await h.player.handle({ type: 'playPlaylist', playlistId: 'T02' });
+      await untilPlaying(h);
+      await h.player.handle({ type: 'seek', timeUs: 3_000_000 });
+      await untilPlaying(h);
+      for (let i = 0; i < 40 && chaptersOf(h).at(-1) !== 'T03'; i++) await h.play(100);
+      expect(chaptersOf(h)).toEqual(['T02', 'T03']);
+      expect(states(h)).not.toContain('ended');
+      await untilPlaying(h);
+      await h.play(300);
+      expect(times(h).at(-1)!).toBeLessThan(1_500_000);
+      await h.player.handle({ type: 'seek', timeUs: 5_000_000 });
+      await untilPlaying(h);
+      for (let i = 0; i < 40 && states(h).at(-1) !== 'ended'; i++) await h.play(100);
+      expect(states(h).at(-1)).toBe('ended');
+      expect(chaptersOf(h)).toEqual(['T02', 'T03']);
+      expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    }, 30_000);
+
+    it("opens a Video CD again at a saved place: the track and the time", async () => {
+      const h = await harness(undefined, { noOpen: true });
+      await h.player.handle({ type: 'open', disc: { kind: 'files', entries: fixture('disc-vcd') }, start: { playlistId: 'T03', timeUs: 3e6, hdmv: null, playback: { psr1: 2, psr2: 0, psr3: 1 } } });
+      await untilPlaying(h);
+      await h.play(300);
+      expect(h.events.some((e) => e.type === 'startFailed' || e.type === 'error')).toBe(false);
+      expect(chaptersOf(h)).toEqual(['T03']);
+      expect(h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1)).toBe(2);
+      const time = times(h).at(-1)!;
+      expect(time).toBeGreaterThan(3_000_000);
+      expect(time).toBeLessThan(4_000_000);
+    }, 30_000);
+
+    it("deinterlaces a Super Video CD's picture, says its chapters are not read, and plays its sound", async () => {
+      const fake = recordingDeinterlace();
+      const h = await openFixture('disc-svcd', { videoWasm: fakeVideoWasm(realPictures).deps, createDeinterlaceBackend: fake.factory, createAudioDecoder: createAudioDecoderFactory(loadNodeAudioWasm) });
+      const titles = h.events.find((e) => e.type === 'titles');
+      expect(titles?.type === 'titles' && titles.warnings).toHaveLength(1);
+      await h.player.handle({ type: 'playPlaylist', playlistId: 'T02' });
+      await untilPlaying(h);
+      await h.play(1000);
+      expect(fake.made.at(-1)).toEqual([480, 480]);
+      expect(fake.uploads.length).toBeGreaterThan(15);
+      expect(h.player.deinterlaceState.stats?.mode).toBeDefined();
+      expect(lastTelemetry(h)?.deinterlace).not.toBeNull();
+      expect(noPicture(h)).toEqual([]);
+      expect(h.audibleFrames.length).toBeGreaterThan(0);
+      expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    }, 30_000);
+  });
 
   it("an interlaced MPEG-2 playlist's pictures go to the deinterlacer", async () => {
     for (const [disc, codec] of [['disc-mpeg2-interlaced', 'MPEG-2'], ['disc-vc1', 'VC-1']] as const) {

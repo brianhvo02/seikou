@@ -11,22 +11,48 @@ function rootsOf(entries: ReadonlyArray<readonly [string, unknown]>, marker: str
   return roots;
 }
 
+/** The folders that hold a cue sheet, one entry per cue sheet (a folder with two is there twice). */
+function cueFolders(entries: ReadonlyArray<readonly [string, unknown]>): string[] {
+  const folders: string[] = [];
+  for (const [path] of entries) {
+    const segments = path.split('/').filter(Boolean);
+    if (/\.cue$/i.test(segments[segments.length - 1] ?? '')) folders.push(segments.slice(0, -1).join('/'));
+  }
+  return folders;
+}
+
 /**
  * Maps picked files (relative paths as reported by the picker) to disc-relative upper-case paths,
  * rooted at the folder that contains BDMV (a Blu-ray), VIDEO_TS (a DVD) or HVDVD_TS (an HD DVD). Accepts the disc root,
  * one of those folders itself, or a parent folder containing exactly one disc; a selection with none throws `not-bdmv`.
  * BDMV folders decide alone when there are any, so a Blu-ray opens as before with a DVD (an extras disc) beside it;
- * VIDEO_TS folders count only when the selection has no BDMV, and HVDVD_TS folders only when it has neither. `T` is
+ * VIDEO_TS folders count only when the selection has no BDMV, and HVDVD_TS folders only when it has neither. With
+ * none of the three, a cue sheet is a disc (a Video CD image; every cue sheet is one disc, so two are
+ * `multiple-discs`), rooted at its folder; with no cue sheet either, an MPEGAV or MPEG2 folder (a copied Video CD). `T` is
  * what each path carries: a Blob for picked files, a manifest entry for a disc served over HTTP.
  */
 export function normalizeDiscPaths<T = Blob>(entries: ReadonlyArray<readonly [string, T]>): Map<string, T> {
   const bdmvRoots = rootsOf(entries, 'BDMV');
   const dvdRoots = bdmvRoots.size > 0 ? bdmvRoots : rootsOf(entries, 'VIDEO_TS');
-  const roots = dvdRoots.size > 0 ? dvdRoots : rootsOf(entries, 'HVDVD_TS');
+  let roots = dvdRoots.size > 0 ? dvdRoots : rootsOf(entries, 'HVDVD_TS');
+  let discs = roots.size;
   if (roots.size === 0) {
-    throw new DiscError('not-bdmv', 'No BDMV folder (a Blu-ray), VIDEO_TS folder (a DVD) or HVDVD_TS folder (an HD DVD) was found in the selected folder.');
+    const cues = cueFolders(entries);
+    roots = new Set(cues);
+    discs = cues.length;
   }
-  if (roots.size > 1) {
+  if (roots.size === 0) {
+    const copied = new Set([...rootsOf(entries, 'MPEGAV'), ...rootsOf(entries, 'MPEG2')]);
+    roots = copied;
+    discs = copied.size;
+  }
+  if (roots.size === 0) {
+    if (entries.some(([path]) => /\.bin$/i.test(path))) {
+      throw new DiscError('not-bdmv', 'A disc image in .bin form needs its cue sheet (.cue): pick both files, or the folder that holds them.');
+    }
+    throw new DiscError('not-bdmv', 'No Blu-ray (BDMV), DVD (VIDEO_TS), HD DVD (HVDVD_TS) or Video CD (a cue sheet, or an MPEGAV folder) was found in the selected folder.');
+  }
+  if (discs > 1) {
     throw new DiscError('multiple-discs', 'The selected folder contains more than one disc. Pick a single disc folder.', [...roots].sort());
   }
   const [root] = [...roots];

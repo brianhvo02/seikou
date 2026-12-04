@@ -6,7 +6,7 @@ Everything named here is exported by a package under `packages/` in the Seikou r
 
 ## 1. The packages
 
-Seikou's reusable code is twelve npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
+Seikou's reusable code is thirteen npm workspace packages, imported as `@seikou/<name>`. They ship TypeScript sources with no build step.
 
 | Package | What it holds | Use it for |
 | --- | --- | --- |
@@ -14,6 +14,7 @@ Seikou's reusable code is twelve npm workspace packages, imported as `@seikou/<n
 | `@seikou/bdmv` | Parsers for `index.bdmv`, playlists, clips, movie objects, BDJO, `sound.bdmv` and `id.bdmv`, the UDF reader for ISO images, the M2TS demuxer and the H.264 and HEVC parameter-set readers. | Reading a disc without playing it, in Node or a browser. |
 | `@seikou/dvd` | Parsers for a DVD-Video disc's IFO files (`VIDEO_TS.IFO` and `VTS_nn_0.IFO`): titles, chapters, program chains, menus, stream attributes and address tables, and its titles as Blu-ray-shaped playlists. The engine plays DVDs with it. | Reading a DVD without playing it. |
 | `@seikou/hddvd` | The parser for an HD DVD's XML playlist (`ADV_OBJ/VPLST<nnn>.XPL`): titles, clips, streams, chapters and tracks. | Reading an HD DVD without playing it. |
+| `@seikou/vcd` | The parser for the cue sheet of a Video CD image: tracks, files, modes and indexes. | Reading a Video CD image without playing it. |
 | `@seikou/pg` | The PG subtitle decoder and renderer. | Drawing disc subtitles yourself. |
 | `@seikou/ass` | The ASS renderer, ported from libass, with the DejaVu Sans fallback font. | Drawing ASS subtitles on a canvas. |
 | `@seikou/matroska` | Matroska and WebM writing and reading. | Reading or writing MKV files. |
@@ -293,7 +294,7 @@ Each piece carries its own licence. The files named here are the record; this se
 | Files ported from or derived from libbluray, libudfread and FFmpeg | LGPL-2.1-or-later, as their upstreams released them | Each file's header, the "Derived files" lists in `packages/*/NOTICE` and `packages/bdj/NOTICE`, and `LICENSES/LGPL-2.1.txt` in each package that holds such files |
 | Files ported from libass (`@seikou/ass`) | LGPL-2.1-or-later AND ISC | Each file's header and `packages/ass/NOTICE` |
 | DejaVu Sans (`packages/ass/src/default-font.ttf`) | The DejaVu fonts licence | `packages/ass/src/LICENSE-DejaVu.txt` |
-| `audio.wasm` (FFmpeg's AC-3, E-AC-3 and DTS decoders with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/audio/NOTICE` |
+| `audio.wasm` (FFmpeg's AC-3, E-AC-3, DTS, TrueHD and MPEG Layer II decoders with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/audio/NOTICE` |
 | `video.wasm` (FFmpeg's MPEG-1, MPEG-2 and VC-1 decoders and parsers with `shim.c`) | LGPL-2.1-or-later | `packages/engine/wasm/video/NOTICE` |
 | `freetype.wasm` (FreeType 2.13.2 with `shim.c`) | FreeType: the FreeType License (FTL); `shim.c`: LGPL-2.1-or-later | `packages/engine/wasm/freetype/NOTICE` and `packages/engine/wasm/freetype/FTL.TXT` |
 | `@seikou/bdj-classlib` as a whole | `GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD` (its `package.json`) | `packages/bdj-classlib/README.md` and the files below |

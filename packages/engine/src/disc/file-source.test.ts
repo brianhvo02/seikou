@@ -9,6 +9,8 @@ function source(): FileSource {
       ['BDMV/PLAYLIST/00000.MPLS', new Blob(['a'])],
       ['BDMV/PLAYLIST/00001.MPLS', new Blob(['b'])],
       ['BDMV/PLAYLIST/SUB/IGNORED.MPLS', new Blob(['c'])],
+      ['DISC.CUE', new Blob(['d'])],
+      ['DISC (TRACK 1).BIN', new Blob(['e'])],
     ]),
   );
 }
@@ -21,10 +23,12 @@ describe('FileSource', () => {
     expect(s.size('BDMV/INDEX.BDMV')).toBe(5);
     expect(s.list('BDMV/PLAYLIST')).toEqual(['00000.MPLS', '00001.MPLS']);
     expect(s.list('AACS')).toEqual([]);
+    // the root's own files (a disc image's cue sheet and tracks lie there)
+    expect(s.list('')).toEqual(['DISC (TRACK 1).BIN', 'DISC.CUE']);
   });
 
   it('reports its normalised paths', () => {
-    expect(source().paths().sort()).toEqual(['BDMV/INDEX.BDMV', 'BDMV/PLAYLIST/00000.MPLS', 'BDMV/PLAYLIST/00001.MPLS', 'BDMV/PLAYLIST/SUB/IGNORED.MPLS']);
+    expect(source().paths().sort()).toEqual(['BDMV/INDEX.BDMV', 'BDMV/PLAYLIST/00000.MPLS', 'BDMV/PLAYLIST/00001.MPLS', 'BDMV/PLAYLIST/SUB/IGNORED.MPLS', 'DISC (TRACK 1).BIN', 'DISC.CUE']);
   });
 
   it('reads byte ranges and clamps at end of file', async () => {

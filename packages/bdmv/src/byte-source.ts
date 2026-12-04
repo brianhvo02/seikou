@@ -8,7 +8,7 @@ export interface ByteSource {
   exists(path: string): boolean;
   /** The size of the file at `path` in bytes. */
   size(path: string): number;
-  /** File names directly inside `dir`, sorted. */
+  /** File names directly inside `dir`, sorted; `''` is the disc's root. */
   list(dir: string): string[];
   /**
    * `length` bytes of the file at `path` from byte `offset`. Aborting `signal` stops the read early and rejects with the

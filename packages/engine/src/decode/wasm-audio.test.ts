@@ -121,6 +121,42 @@ function measure(left: ArrayLike<number>): { hz: number; rms: number } {
   return { hz: (crossings * 48_000) / (to - from), rms: Math.sqrt(sum / (to - from)) };
 }
 
+describe('audio.wasm decoding MPEG Layer II', () => {
+  it.each([
+    ['tone-mp2-441.mp2', 44_100],
+    ['tone-mp2-48.mp2', 48_000],
+  ] as const)('decodes %s to 1152 stereo samples a frame at its own rate', async (name, rate) => {
+    const bytes = readFileSync(AUDIO + name);
+    const framer = new AudioFramer('mpa');
+    const decoder = new WasmFrameDecoder(await loadNodeAudioWasm(), WasmCodec.MP2);
+    const left: number[] = [];
+    let frames = 0;
+    for (let at = 0; at < bytes.length; at += 1000) {
+      for (const frame of framer.push(bytes.subarray(at, at + 1000), 0)) {
+        const out = decoder.decode(frame.data);
+        expect(out.sampleRate).toBe(rate);
+        expect(out.channels).toEqual(['FL', 'FR']);
+        expect(out.samples.length).toBe(1152 * 2);
+        for (let i = 0; i < out.samples.length; i += 2) left.push(out.samples[i]);
+        frames++;
+      }
+    }
+    decoder.close();
+    expect(frames).toBeGreaterThanOrEqual(Math.floor(rate / 1152));
+    const from = Math.floor(left.length * 0.2);
+    const to = Math.floor(left.length * 0.8);
+    let crossings = 0;
+    let sum = 0;
+    for (let i = from + 1; i < to; i++) {
+      if (left[i - 1] < 0 && left[i] >= 0) crossings++;
+      sum += left[i] * left[i];
+    }
+    expect((crossings * rate) / (to - from)).toBeGreaterThan(430);
+    expect((crossings * rate) / (to - from)).toBeLessThan(450);
+    expect(Math.sqrt(sum / (to - from))).toBeCloseTo(0.177, 2);
+  });
+});
+
 describe('audio.wasm decoding', () => {
   // Expected rms is the measured level of the stereo fold-down: the source is 0.25 peak (rms 0.177) and the
   // shim's 5.1 fold-down normalisation lowers a front-only tone to about 0.48x.

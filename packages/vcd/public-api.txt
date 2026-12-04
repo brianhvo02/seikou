@@ -1,0 +1,8 @@
+# @seikou/vcd public API: the cue sheet parser and the package's errors, with every type the result reaches.
+# cue
+parseCue
+CueSheet
+CueTrack
+# error
+VcdParseError
+VcdMissingFileError

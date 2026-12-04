@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { UdfError, UdfImage } from '@seikou/bdmv/udf';
 import type { UdfFile } from '@seikou/bdmv/udf';
+import { parseCue, VcdParseError } from '@seikou/vcd';
 import type { DiscEntries } from './disc-input';
 
 /** The largest run of unrecorded bytes (read as zeros) a disc file may have; a real disc's files have none this size. */
@@ -12,6 +13,47 @@ export class IsoError extends Error {}
 /** Whether `file` looks like a disc image by its name (`.iso`, any case). */
 export function isIsoFile(file: { readonly name: string }): boolean {
   return /\.iso$/i.test(file.name);
+}
+
+/** Whether `file` is part of a disc image by its name: an `.iso`, a cue sheet (`.cue`) or a track file (`.bin`), any case. */
+export function isImageFile(file: { readonly name: string }): boolean {
+  return /\.(iso|cue|bin)$/i.test(file.name);
+}
+
+/**
+ * The disc in a pick of image files, as `[path, file]` pairs that open as a picked folder does: one `.iso` as
+ * `entriesFromIso` gives it, or one cue sheet with the track files it names (a Video CD image), under a folder named
+ * after the cue sheet. Files the cue sheet does not name are left out. Throws IsoError, in the words the landing
+ * screen shows, for a cue sheet picked without all its files (naming them), `.bin` files with no cue sheet, more than
+ * one image, and files that are no image.
+ */
+export async function entriesFromImageFiles(files: readonly File[]): Promise<DiscEntries> {
+  const isos = files.filter(isIsoFile);
+  const cues = files.filter((f) => /\.cue$/i.test(f.name));
+  if (isos.length + cues.length > 1) throw new IsoError('Pick one disc image at a time: one .iso, or one .cue file with its .bin files.');
+  if (isos.length === 1) return entriesFromIso(isos[0]!);
+  const cue = cues[0];
+  if (!cue) {
+    if (files.some((f) => /\.bin$/i.test(f.name))) throw new IsoError('A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file.');
+    throw new IsoError('Pick an .iso image, or a .cue file together with its .bin files.');
+  }
+  let names: string[];
+  try {
+    names = [...new Set(parseCue(new Uint8Array(await cue.arrayBuffer())).tracks.map((t) => t.file))];
+  } catch (err) {
+    if (err instanceof VcdParseError) throw new IsoError(`"${cue.name}" can't be read as a cue sheet (${err.message}).`);
+    throw err;
+  }
+  const byName = new Map(files.map((f) => [f.name.toUpperCase(), f]));
+  // A cue sheet that names one file, picked with one .bin under another name: a renamed image, and that file is it.
+  const bins = files.filter((f) => /\.bin$/i.test(f.name));
+  if (names.length === 1 && !byName.has(names[0]!.toUpperCase()) && bins.length === 1) names = [bins[0]!.name];
+  const missing = names.filter((name) => !byName.has(name.toUpperCase()));
+  if (missing.length > 0) {
+    throw new IsoError(`"${cue.name}" was picked without all of its track files. Pick it together with ${missing.map((name) => `"${name}"`).join(', ')}.`);
+  }
+  const folder = cue.name.replace(/\.cue$/i, '') || 'Disc';
+  return [cue, ...names.map((name) => byName.get(name.toUpperCase())!)].map((f) => [`${folder}/${f.name}`, f]);
 }
 
 /**

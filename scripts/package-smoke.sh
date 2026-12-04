@@ -15,7 +15,7 @@ fail() { echo "package-smoke: $*" >&2; exit 1; }
 npm init -y >/dev/null
 # The engine's own @seikou dependencies are unpublished, so they are installed from the repo as well.
 npm install --no-audit --no-fund --install-links \
-  "file:$repo/packages/bdmv" "file:$repo/packages/dvd" "file:$repo/packages/hddvd" "file:$repo/packages/ass" "file:$repo/packages/nas" "file:$repo/packages/pg" "file:$repo/packages/matroska" \
+  "file:$repo/packages/bdmv" "file:$repo/packages/dvd" "file:$repo/packages/hddvd" "file:$repo/packages/vcd" "file:$repo/packages/ass" "file:$repo/packages/nas" "file:$repo/packages/pg" "file:$repo/packages/matroska" \
   "file:$repo/packages/engine" "file:$repo/packages/titles" "file:$repo/packages/fansubs" \
   "file:$repo/packages/bdj" "file:$repo/packages/bdj-classlib" >/dev/null
 
@@ -35,11 +35,12 @@ import * as dvd from '@seikou/dvd';
 import * as engine from '@seikou/engine';
 import * as fansubs from '@seikou/fansubs';
 import * as hddvd from '@seikou/hddvd';
+import * as vcd from '@seikou/vcd';
 import * as matroska from '@seikou/matroska';
 import * as nas from '@seikou/nas';
 import * as pg from '@seikou/pg';
 import * as titles from '@seikou/titles';
-export const barrels = [ass, bdj, bdjClasslib, bdmv, dvd, engine, fansubs, hddvd, matroska, nas, pg, titles];
+export const barrels = [ass, bdj, bdjClasslib, bdmv, dvd, engine, fansubs, hddvd, matroska, nas, pg, titles, vcd];
 // What the integration guide names beyond the barrels: the folder walk, the NAS source and the worker entry for a host's own worker.
 import { RemoteSource, walkEntries } from '@seikou/engine';
 import { startEngineWorker } from '@seikou/engine/worker-main';

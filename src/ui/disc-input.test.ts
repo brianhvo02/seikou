@@ -84,6 +84,17 @@ describe('disc input', () => {
     expect(await discFromDataTransfer({ items: [withHandle] } as unknown as DataTransfer)).toEqual({ kind: 'iso', file: iso, handle: fileHandle });
   });
 
+  it('takes a dropped cue sheet with its track files, or track files alone, as image files', async () => {
+    const files = [new File([], 'Disc.cue'), new File([], 'Disc (Track 1).bin'), new File([], 'Disc (Track 2).bin')];
+    const item = (f: File) => ({ kind: 'file', getAsFile: () => f, webkitGetAsEntry: () => ({ isFile: true, isDirectory: false, name: f.name }) });
+    expect(await discFromDataTransfer({ items: files.map(item) } as unknown as DataTransfer)).toEqual({ kind: 'files', files });
+    // a lone track file is passed on too: the landing screen says what it needs
+    expect(await discFromDataTransfer({ items: [item(files[1]!)] } as unknown as DataTransfer)).toEqual({ kind: 'files', files: [files[1]] });
+    // a folder dropped with loose image files beside it is still the folder
+    const folder = { kind: 'file', getAsFile: () => null, getAsFileSystemHandle: async () => dir('Disc', {}) };
+    expect((await discFromDataTransfer({ items: [folder, { ...item(files[0]!), getAsFileSystemHandle: async () => ({ kind: 'file' }) }] } as unknown as DataTransfer))?.kind).toBe('handle');
+  });
+
   describe('fixtures/synthetic/disc1 picked from a file list', () => {
     const walk = (dir: string, prefix: string): string[] =>
       readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory() ? walk(join(dir, n), `${prefix}${n}/`) : [`${prefix}${n}`]));

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { announcesFormat, withFormats } from './disc-formats';
+import { announcesEveryFormat, announcesFormat, unannouncedFormat, withFormats } from './disc-formats';
 
 describe('the disc formats a client says it can open', () => {
   it('adds the client’s formats to a path, with or without a query', () => {
-    expect(withFormats('/api/library')).toBe('/api/library?formats=hddvd');
-    expect(withFormats('/api/library?path=media')).toBe('/api/library?path=media&formats=hddvd');
+    expect(withFormats('/api/library')).toBe('/api/library?formats=hddvd,vcd,svcd');
+    expect(withFormats('/api/library?path=media')).toBe('/api/library?path=media&formats=hddvd,vcd,svcd');
   });
 
   it('reads them back from a request, and an older client announces none', () => {
@@ -13,5 +13,16 @@ describe('the disc formats a client says it can open', () => {
     expect(announcesFormat(new URL('http://nas/api/library?formats=other,hddvd'), 'hddvd')).toBe(true);
     expect(announcesFormat(new URL('http://nas/api/library?path=a'), 'hddvd')).toBe(false);
     expect(announcesFormat(new URL('http://nas/api/library?formats=hddvdx'), 'hddvd')).toBe(false);
+  });
+
+  it('keeps a disc of a newer format from a client that has not named it, and a Blu-ray or a DVD from nobody', () => {
+    const old = new URL('http://nas/api/library?formats=hddvd');
+    expect(unannouncedFormat('hddvd', old)).toBe(false);
+    expect(unannouncedFormat('vcd', old)).toBe(true);
+    expect(unannouncedFormat('svcd', new URL('http://nas/api/library?formats=hddvd,vcd'))).toBe(true);
+    expect(unannouncedFormat('svcd', new URL('http://nas/api/library?formats=hddvd,vcd,svcd'))).toBe(false);
+    expect(announcesEveryFormat(old)).toBe(false);
+    expect(announcesEveryFormat(new URL(`http://nas${withFormats('/api/library')}`))).toBe(true);
+    for (const format of ['bdmv', 'dvd', undefined]) expect(unannouncedFormat(format, new URL('http://nas/api/library'))).toBe(false);
   });
 });

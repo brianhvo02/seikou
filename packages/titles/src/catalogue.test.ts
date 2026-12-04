@@ -220,6 +220,17 @@ describe('buildCatalogue', () => {
     expect(cat.detail('anilist:300')!.seasons[0]!.discs[0]!.copies.map((c) => c.format)).toEqual(['hddvd']);
   });
 
+  it('marks a Video CD copy and a Super Video CD copy with their formats', () => {
+    for (const format of ['vcd', 'svcd'] as const) {
+      const cat = build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [ev('media5/Ember Blade/S1D1 VCD', { fingerprint: 'FPV1', format })],
+        matches: [filed('media5/Ember Blade/S1D1 VCD', 'anilist:300', 1, 1)],
+      });
+      expect(cat.detail('anilist:300')!.seasons[0]!.discs[0]!.copies.map((c) => c.format)).toEqual([format]);
+    }
+  });
+
   it('carries the dynamic range on a hidden disc', () => {
     const cat = build({
       evidence: [ev('media5/Loose/UHD', { dynamicRange: 'dv' })],

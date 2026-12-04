@@ -54,7 +54,7 @@ describe('normalizeDiscPaths', () => {
 
   it('rejects a selection without a BDMV or VIDEO_TS folder', () => {
     expect(() => keys(['Photos/a.jpg'])).toThrow(DiscError);
-    expect(() => keys(['Photos/a.jpg'])).toThrow(/No BDMV folder \(a Blu-ray\), VIDEO_TS folder \(a DVD\) or HVDVD_TS folder \(an HD DVD\)/);
+    expect(() => keys(['Photos/a.jpg'])).toThrow(/No Blu-ray \(BDMV\), DVD \(VIDEO_TS\), HD DVD \(HVDVD_TS\) or Video CD \(a cue sheet, or an MPEGAV folder\) was found/);
   });
 
   it('accepts a DVD folder, its VIDEO_TS folder itself, and a lower-case video_ts', () => {
@@ -84,6 +84,36 @@ describe('normalizeDiscPaths', () => {
     expect(keys(['Box/Disc1/BDMV/index.bdmv', 'Box/Bonus/VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['BDMV/INDEX.BDMV']);
     expect(keys(['Box/Bonus/VIDEO_TS/VIDEO_TS.IFO', 'Box/Disc1/BDMV/index.bdmv'])).toEqual(['BDMV/INDEX.BDMV']);
     expect(keys(['Movie/Extras/VIDEO_TS/VIDEO_TS.IFO', 'Movie/BDMV/index.bdmv'])).toEqual(['BDMV/INDEX.BDMV', 'EXTRAS/VIDEO_TS/VIDEO_TS.IFO']);
+  });
+
+  it('roots a disc image at its cue sheet\'s folder', () => {
+    expect(keys(['Films/Lantern Road/disc.cue', 'Films/Lantern Road/disc (Track 1).bin', 'Films/Lantern Road/disc (Track 2).bin', 'Films/notes.txt'])).toEqual([
+      'DISC (TRACK 1).BIN',
+      'DISC (TRACK 2).BIN',
+      'DISC.CUE',
+    ]);
+    expect(keys(['disc.cue', 'disc.bin'])).toEqual(['DISC.BIN', 'DISC.CUE']);
+  });
+
+  it('counts two cue sheets as two discs, in one folder or in two', () => {
+    expect(() => keys(['Set/one.cue', 'Set/one.bin', 'Set/two.cue', 'Set/two.bin'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
+    expect(() => keys(['Set/1/d.cue', 'Set/2/d.cue'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
+  });
+
+  it('roots a copied Video CD folder above its MPEGAV or MPEG2 folder', () => {
+    expect(keys(['Copy/MPEGAV/AVSEQ01.DAT', 'Copy/VCD/INFO.VCD'])).toEqual(['MPEGAV/AVSEQ01.DAT', 'VCD/INFO.VCD']);
+    expect(keys(['Copy/mpeg2/avseq01.mpg'])).toEqual(['MPEG2/AVSEQ01.MPG']);
+  });
+
+  it('prefers a Blu-ray, a DVD or an HD DVD to a cue sheet beside it, and a cue sheet to a copied folder', () => {
+    expect(keys(['Box/BDMV/index.bdmv', 'Box/soundtrack.cue'])).toEqual(['BDMV/INDEX.BDMV', 'SOUNDTRACK.CUE']);
+    expect(keys(['Box/Film/VIDEO_TS/VIDEO_TS.IFO', 'Box/Cd/album.cue'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
+    expect(keys(['Box/disc.cue', 'Box/disc.bin', 'Box/MPEGAV/AVSEQ01.DAT'])).toEqual(['DISC.BIN', 'DISC.CUE', 'MPEGAV/AVSEQ01.DAT']);
+  });
+
+  it('says a .bin needs its cue sheet', () => {
+    expect(() => keys(['disc.bin'])).toThrow(/needs its cue sheet/);
+    expect(() => keys(['disc.bin'])).toThrow(expect.objectContaining({ code: 'not-bdmv' }));
   });
 
   it('still counts two DVDs as two discs', () => {

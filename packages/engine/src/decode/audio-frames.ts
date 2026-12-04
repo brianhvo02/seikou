@@ -1,10 +1,10 @@
 /**
  * The frame syntax a framer cuts: AC-3 (also a TrueHD core), E-AC-3 (access units made of substreams), DTS (core
  * frames; extension substreams are dropped), DTS-HD (a core frame and the extension substream after it, as one packet),
- * DTS Express (extension substream frames with no core, each a packet: a Blu-ray's secondary audio) or TrueHD (MLP
- * access units, from the first major sync).
+ * DTS Express (extension substream frames with no core, each a packet: a Blu-ray's secondary audio), TrueHD (MLP
+ * access units, from the first major sync) or MPEG-1 Layer II (`mpa`: a DVD's MPEG audio, a Video CD's sound).
  */
-export type FramerKind = 'ac3' | 'eac3' | 'dts' | 'dtshd' | 'dtsexpress' | 'truehd';
+export type FramerKind = 'ac3' | 'eac3' | 'dts' | 'dtshd' | 'dtsexpress' | 'truehd' | 'mpa';
 
 /** One frame (E-AC-3: one access unit) ready for the decoder. */
 export interface AudioFrame {
@@ -12,7 +12,7 @@ export interface AudioFrame {
   readonly data: Uint8Array;
   /** Presentation time in microseconds: the PES PTS where a frame starts in a payload, else the previous frame's end. */
   readonly ptsUs: number;
-  /** Duration in 48 kHz sample frames. */
+  /** Duration in sample frames at the stream's rate (48 kHz, but for MPEG audio, which may be 44.1 or 32 kHz). */
   readonly samples: number;
 }
 
@@ -22,6 +22,8 @@ interface Parsed {
   /** Starts an access unit (E-AC-3: independent substream 0); other frames join the open one. */
   readonly startsUnit: boolean;
   readonly drop?: boolean;
+  /** The rate `samples` counts at, when not 48 kHz. */
+  readonly rate?: number;
 }
 
 const SAMPLE_RATE = 48_000;
@@ -39,6 +41,12 @@ const DTS_EXPRESS_SAMPLES = 4096;
 const TRUEHD_MAJOR_SYNC = 0xf8726fba;
 /** One MLP access unit lasts 1/1200 s: 40 sample frames at 48 kHz (80 at 96, 160 at 192). */
 const TRUEHD_UNIT_SAMPLES = 40;
+/** MPEG-1 Layer II bit rates in kbit/s by the header's index (ISO/IEC 11172-3); 0 is the free format, 15 is forbidden. */
+const MPA_L2_KBIT = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+/** MPEG-1 sampling rates by the header's index; 3 is reserved. */
+const MPA_RATES = [44_100, 48_000, 32_000];
+/** A Layer II frame holds 1152 sample frames. */
+const MPA_L2_SAMPLES = 1152;
 
 function readBits(b: Uint8Array, bitPos: number, count: number): number {
   let v = 0;
@@ -56,7 +64,7 @@ export class AudioFramer {
   /** PTS of the push a frame started in, for the carried frame that was cut off at that push's end. */
   private carryPtsUs: number | null = null;
   private group: { parts: Uint8Array[]; ptsUs: number; samples: number } | null = null;
-  /** TrueHD: a major sync has been seen since the last reset or resync, so unit lengths can be trusted. */
+  /** TrueHD: a major sync has been seen since the last reset or resync, so unit lengths can be trusted. MPEG audio: the last frame was followed by another's header. */
   private synced = false;
 
   constructor(private readonly kind: FramerKind) {}
@@ -72,7 +80,7 @@ export class AudioFramer {
     let ptsPending = true;
     let at = 0;
     while (at < buf.length) {
-      const parsed = this.kind === 'dts' || this.kind === 'dtshd' || this.kind === 'dtsexpress' ? this.parseDts(buf, at) : this.kind === 'truehd' ? this.parseTrueHd(buf, at) : this.parseAc3(buf, at);
+      const parsed = this.kind === 'dts' || this.kind === 'dtshd' || this.kind === 'dtsexpress' ? this.parseDts(buf, at) : this.kind === 'truehd' ? this.parseTrueHd(buf, at) : this.kind === 'mpa' ? this.parseMpa(buf, at) : this.parseAc3(buf, at);
       if (parsed === 'resync') {
         at++;
         continue;
@@ -114,7 +122,7 @@ export class AudioFramer {
         frameUs = ptsUs;
         ptsPending = false;
       }
-      this.nextPtsUs = frameUs + (parsed.samples * 1e6) / SAMPLE_RATE;
+      this.nextPtsUs = frameUs + (parsed.samples * 1e6) / (parsed.rate ?? SAMPLE_RATE);
       if (this.kind === 'eac3' || this.kind === 'dtshd') {
         if (this.group) out.push(finish(this.group));
         this.group = { parts: [bytes], ptsUs: frameUs, samples: parsed.samples };
@@ -142,7 +150,7 @@ export class AudioFramer {
     return g ? [finish(g)] : [];
   }
 
-  /** TrueHD: the decoder rejected a unit, so the lengths may be off; cut again from the next major sync. */
+  /** TrueHD: the decoder rejected a unit, so the lengths may be off; cut again from the next major sync. MPEG audio: check the next frame against the one after it again. */
   resync(): void {
     this.synced = false;
   }
@@ -159,6 +167,36 @@ export class AudioFramer {
       return 'resync';
     }
     return { size, samples: TRUEHD_UNIT_SAMPLES, startsUnit: true };
+  }
+
+  /** The size of the MPEG-1 Layer II frame whose header is at `at`, and its rate; null when those four bytes are no such header. */
+  private mpaHeader(b: Uint8Array, at: number): { readonly size: number; readonly rate: number } | null {
+    // 11 sync bits, MPEG-1 (ID 1), Layer II (10); the protection bit is free
+    if (b[at] !== 0xff || (b[at + 1] & 0xfe) !== 0xfc) return null;
+    const kbit = MPA_L2_KBIT[b[at + 2] >> 4];
+    const rate = MPA_RATES[(b[at + 2] >> 2) & 0x03];
+    if (!kbit || !rate) return null;
+    return { size: Math.floor((144_000 * kbit) / rate) + ((b[at + 2] >> 1) & 1), rate };
+  }
+
+  /**
+   * MPEG audio has a sync word of only 12 bits, which data imitates often: a frame found after a reset or after bytes
+   * that were no frame counts only when another header at the same rate stands where it ends.
+   */
+  private parseMpa(b: Uint8Array, at: number): Parsed | 'resync' | null {
+    if (b.length - at < 4) return null;
+    const header = this.mpaHeader(b, at);
+    if (!header) {
+      this.synced = false;
+      return 'resync';
+    }
+    if (!this.synced) {
+      if (b.length - at < header.size + 4) return null;
+      const next = this.mpaHeader(b, at + header.size);
+      if (!next || next.rate !== header.rate) return 'resync';
+      this.synced = true;
+    }
+    return { size: header.size, samples: MPA_L2_SAMPLES, startsUnit: true, rate: header.rate };
   }
 
   private parseAc3(b: Uint8Array, at: number): Parsed | 'resync' | null {

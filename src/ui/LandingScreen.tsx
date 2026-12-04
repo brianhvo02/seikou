@@ -26,7 +26,7 @@ import { LOCAL_DEVICE_NAME, type LaunchSettings, type PlaceSaver } from './place
 import { ResumePrompt } from './nas/ResumePrompt';
 import { playlistsOf } from './nas/resume-model';
 import { askOrOpen, localKeyOf, recentResumeLabel, type AskOffer } from './local-resume';
-import { entriesFromIso, IsoError } from './iso-input';
+import { entriesFromImageFiles, entriesFromIso, IsoError } from './iso-input';
 import { browserEarlyProbeEnv, scheduleEarlySpeedProbe } from './early-speed-probe';
 import { wasmVideoPlayability } from './video-caps';
 import type { StartPoint } from '@seikou/engine/protocol';
@@ -429,16 +429,41 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
     }
   };
 
+  /**
+   * An image picked or dropped as files: one `.iso`, or a cue sheet with its `.bin` track files (a Video CD). An image
+   * in parts is not kept in Recent discs, which holds one handle per disc.
+   */
+  const openImageFiles = async (files: readonly File[]): Promise<void> => {
+    if (files.length === 1 && /\.iso$/i.test(files[0]!.name)) return openIso(files[0]!);
+    let entries: Awaited<ReturnType<typeof entriesFromImageFiles>>;
+    try {
+      entries = await entriesFromImageFiles(files);
+    } catch (err) {
+      if (err instanceof IsoError) {
+        setLocalError(err.message);
+        return;
+      }
+      throw err;
+    }
+    await openLocal(entries, localKeyOf(entries));
+  };
+
   /** Chromium's file picker, which gives a handle Recent discs can keep. */
   const pickIso = async (): Promise<void> => {
-    let handle: FileSystemFileHandle | undefined;
+    let handles: FileSystemFileHandle[];
     try {
-      [handle] = (await window.showOpenFilePicker?.({ id: 'bluray-iso', types: [{ description: 'Blu-ray, DVD or HD DVD image', accept: { 'application/x-iso9660-image': ['.iso'] } }] })) ?? [];
+      handles =
+        (await window.showOpenFilePicker?.({
+          id: 'bluray-iso',
+          multiple: true,
+          types: [{ description: 'Disc image (.iso, or .cue with its .bin files)', accept: { 'application/x-iso9660-image': ['.iso'], 'application/x-cue': ['.cue'], 'application/octet-stream': ['.bin'] } }],
+        })) ?? [];
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       throw err;
     }
-    if (handle) await openIso(await handle.getFile(), handle);
+    if (handles.length === 1 && /\.iso$/i.test(handles[0]!.name)) await openIso(await handles[0]!.getFile(), handles[0]!);
+    else if (handles.length > 0) await openImageFiles(await Promise.all(handles.map((h) => h.getFile())));
   };
 
   const onPickIso = (): void => {
@@ -450,8 +475,8 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
 
   const onIsoInput = (e: ChangeEvent<HTMLInputElement>): void => {
     setLocalError(null);
-    const file = e.target.files?.[0];
-    if (file) run(openIso(file));
+    const files = [...(e.target.files ?? [])];
+    if (files.length > 0) run(openImageFiles(files));
     e.target.value = '';
   };
 
@@ -472,11 +497,12 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
     run(
       dropPending.then(async (dropped) => {
         if (!dropped) {
-          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or one .iso image.');
+          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files.');
           return;
         }
         if (dropped.kind === 'entries') await openLocal(dropped.entries);
         else if (dropped.kind === 'iso') await openIso(dropped.file, dropped.handle);
+        else if (dropped.kind === 'files') await openImageFiles(dropped.files);
         else await openHandle(dropped.handle);
       }),
     );
@@ -590,7 +616,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {!browsing && <div className="drop-disc" aria-hidden="true" />}
           <div className="drop-text">
             {!browsing && <h2 className="drop-title">Play a disc</h2>}
-            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), or an .iso image.</p>}
+            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), an .iso image, or a Video CD image (a .cue with its .bin files).</p>}
             {!browsing && capabilities.core.ok && !capabilities.bdj.ok && (
               <p className="hint" data-testid="bdj-capability-hint">
                 BD-J (Java) menus can't run in this browser: it lacks {capabilities.bdj.missing.join(', ')}. Discs with them open to their playlists.
@@ -602,13 +628,13 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
             </button>
             {!browsing && (
               <button type="button" data-testid="open-iso" disabled={!capabilities.core.ok} onClick={onPickIso}>
-                Open .iso
+                Open disc image
               </button>
             )}
           </div>
           {/* webkitdirectory is rendered, not set in an effect: the input must pick folders from the moment it exists */}
           <input ref={inputRef} type="file" multiple hidden data-testid="folder-input" {...{ webkitdirectory: '' }} onChange={onInput} />
-          <input ref={isoInputRef} type="file" accept=".iso" hidden data-testid="iso-input" onChange={onIsoInput} />
+          <input ref={isoInputRef} type="file" accept=".iso,.cue,.bin" multiple hidden data-testid="iso-input" onChange={onIsoInput} />
         </div>
         <div className="app-tools">
           <ThemeSwitch theme={theme} />

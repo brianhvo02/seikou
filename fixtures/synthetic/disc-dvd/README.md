@@ -36,4 +36,4 @@ audio attributes differ.
 ## Title 2 (titleset 2)
 
 - About 2.97 s, 1 program (one chapter), 1 cell.
-- Audio 0: LPCM stereo, 48 kHz, 16-bit, language `en`, a 1 kHz tone. No subpictures.
+- Audio 0: LPCM stereo, 48 kHz, 16-bit, language `en`, a 1 kHz tone. Audio 1: MPEG-1 Layer II (MP2) stereo, 48 kHz, 128 kb/s, language `en`, a 660 Hz tone. No subpictures.

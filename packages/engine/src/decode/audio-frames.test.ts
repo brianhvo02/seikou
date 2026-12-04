@@ -202,6 +202,57 @@ describe('AudioFramer', () => {
   });
 });
 
+/** An MPEG-1 Layer II frame: bit rate index 11 (224 kbit/s) at 44.1 kHz is 731 bytes (732 padded), index 10 (192) at 48 kHz 576; byte 4 holds `mark`. */
+function mpaFrame(mark: number, rateIndex = 0, padded = false, bitrateIndex = rateIndex === 0 ? 11 : 10): Uint8Array {
+  const kbit = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384][bitrateIndex];
+  const rate = [44_100, 48_000, 32_000][rateIndex];
+  const f = new Uint8Array(Math.floor((144_000 * kbit) / rate) + (padded ? 1 : 0)).fill(0x55);
+  f.set([0xff, 0xfd, (bitrateIndex << 4) | (rateIndex << 2) | (padded ? 2 : 0), 0x00, mark]);
+  return f;
+}
+
+describe('AudioFramer for MPEG Layer II', () => {
+  const FRAME_441_US = (1152 * 1e6) / 44_100;
+
+  it('cuts 44.1 kHz frames across push boundaries and times them at 1152 samples each', () => {
+    const framer = new AudioFramer('mpa');
+    const bytes = cat(mpaFrame(1), mpaFrame(2, 0, true), mpaFrame(3), mpaFrame(4));
+    expect(bytes.length).toBe(731 + 732 + 731 + 731);
+    const out = [...framer.push(bytes.subarray(0, 100), 1_000_000), ...framer.push(bytes.subarray(100, 1500), 2_000_000), ...framer.push(bytes.subarray(1500), 3_000_000)];
+    expect(out.map((f) => [f.data.length, f.data[4]])).toEqual([[731, 1], [732, 2], [731, 3], [731, 4]]);
+    expect(out[0].ptsUs).toBe(1_000_000);
+    // the second frame starts inside the second push and takes its time; the third follows it
+    expect(out[1].ptsUs).toBe(2_000_000);
+    expect(out[2].ptsUs).toBeCloseTo(2_000_000 + FRAME_441_US, 6);
+    expect(out[3].ptsUs).toBe(3_000_000);
+    expect(out.every((f) => f.samples === 1152)).toBe(true);
+  });
+
+  it('cuts 48 kHz frames of 576 bytes', () => {
+    const framer = new AudioFramer('mpa');
+    const out = framer.push(cat(mpaFrame(1, 1), mpaFrame(2, 1), mpaFrame(3, 1)), 0);
+    expect(out.map((f) => [f.data.length, f.ptsUs])).toEqual([[576, 0], [576, 24_000], [576, 48_000]]);
+  });
+
+  it('skips garbage, and a sync word in it that no frame follows', () => {
+    const framer = new AudioFramer('mpa');
+    const garbage = new Uint8Array(900).fill(0x11);
+    garbage.set([0xff, 0xfd, 0xb0, 0x00], 10); // a header's bytes, with no frame 731 bytes on
+    const out = framer.push(cat(garbage, mpaFrame(1), mpaFrame(2), new Uint8Array(300).fill(0x22), mpaFrame(3), mpaFrame(4)), 0);
+    expect(out.map((f) => f.data[4])).toEqual([1, 2, 3, 4]);
+  });
+
+  it('refuses the free format, a reserved rate and any layer but II', () => {
+    for (const header of [[0xff, 0xfd, 0x00, 0], [0xff, 0xfd, 0xf0, 0], [0xff, 0xfd, 0xbc, 0], [0xff, 0xfb, 0xb0, 0], [0xff, 0xff, 0xb0, 0]]) {
+      const framer = new AudioFramer('mpa');
+      const bad = new Uint8Array(731 * 2).fill(0x55);
+      bad.set(header);
+      bad.set(header, 731);
+      expect(framer.push(bad, 0)).toEqual([]);
+    }
+  });
+});
+
 /** An MLP access unit of `bytes` (a multiple of 2), optionally with TrueHD's major sync at byte 4; byte 8 holds `mark`. */
 function mlpUnit(bytes: number, mark: number, majorSync = false): Uint8Array {
   const f = new Uint8Array(bytes);

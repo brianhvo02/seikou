@@ -37,6 +37,7 @@ The `@seikou/*` packages, each with what it does, its modules, what a consumer p
 - [@seikou/bdmv](../packages/bdmv/README.md): the Blu-ray format, ISO images and the M2TS demuxer.
 - [@seikou/dvd](../packages/dvd/README.md): the DVD-Video format.
 - [@seikou/hddvd](../packages/hddvd/README.md): the HD DVD format.
+- [@seikou/vcd](../packages/vcd/README.md): the Video CD formats.
 - [@seikou/engine](../packages/engine/README.md): the player engine.
 - [@seikou/pg](../packages/pg/README.md): PG subtitles.
 - [@seikou/ass](../packages/ass/README.md): the ASS renderer.

@@ -36,6 +36,7 @@ import { indexUsesBdj, type IndexBdmv } from '@seikou/bdmv/index-parser';
 import { CodingType, isVideoCoding } from '@seikou/bdmv/stream-types';
 import { MasterClock } from './clock/master-clock';
 import { Decimator } from './decode/decimator';
+import { Resampler } from './decode/resampler';
 import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
 import { describeAudioDecoding, type AudioDecodeResult, type AudioDecoder, type AudioDecoderFactory } from './decode/audio-decoder';
 import type { OutputChannels } from './audio/channel-map';
@@ -92,6 +93,7 @@ import type { DvdClutEntry } from '@seikou/dvd/ifo/pgc';
 import { DvdSpuControl } from './nav/dvd-spu-control';
 import { HdDvdSpuControl } from './nav/hddvd-spu-control';
 import { HdDvdPipeline } from './playback/hddvd-pipeline';
+import { VcdPipeline } from './playback/vcd-pipeline';
 import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
@@ -121,7 +123,7 @@ import type { ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { ElementCodecQueries, ElementSession } from './element/element-session';
 import type { Mat3 } from '@seikou/ass/transform';
 import type { AssTrack } from '@seikou/ass/types';
-import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
+import { BDJ_STORAGE_MESSAGE, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
@@ -670,6 +672,8 @@ interface Session {
   audioErrorDisabled: boolean;
   audioActive: boolean;
   decimator: Decimator | null;
+  /** The filter for an audio rate that is no whole multiple of 48 kHz. */
+  resampler: Resampler | null;
   videoState: 'unconfigured' | 'configuring' | 'configured' | 'failed';
   pendingVideo: HeldVideoUnit[];
   dropBeforeUs: number;
@@ -1350,7 +1354,7 @@ export class Player {
       // With a navigator or a BD-J title, its program decides what follows: the next playlist replaces the session
       if (s.owner === 'bdj') this.bdjListener?.playlistEnded();
       else this.navigator?.playlistEnded();
-      if (this.session === s) this.setState('ended');
+      if (this.session === s && !this.playNextTrack(s)) this.setState('ended');
     }
     if (this.session !== s) return; // the navigator replaced the session
     this.emitTime(Math.min(now, s.timeline.durationUs), false);
@@ -1855,6 +1859,8 @@ export class Player {
     // an HD DVD's menus are programs this player does not run: its titles are picked from the list, which the notice
     // explains (a disc opened at a saved place plays at once, with no list to explain)
     else if (disc.format === 'hddvd' && !start) this.notice('hddvd-menu', HDDVD_MENU_MESSAGE);
+    // a Video CD with playback control has menus this player does not run: its tracks are picked from the list
+    else if (disc.vcd?.playbackControl && !start) this.notice('vcd-menu', VCD_MENU_MESSAGE);
     if (disc.sounds) this.deps.emit({ type: 'soundEffects', clips: disc.sounds.clips.map((c) => ({ channels: c.channels, samples: c.samples })) });
     if (disc.usesBdj && !this.bdjSupported) this.notice('bdj', this.bdjUnsupported('disc'));
     if (start) {
@@ -2040,6 +2046,7 @@ export class Player {
       audioErrorDisabled: false,
       audioActive,
       decimator: null,
+      resampler: null,
       videoState: 'unconfigured',
       pendingVideo: [],
       dropBeforeUs: 0,
@@ -3764,8 +3771,10 @@ export class Player {
     const dvd = this.disc?.format === 'dvd' ? (this.disc.dvd ?? null) : null;
     // nor have an HD DVD's: its pipeline reads each clip's time map, loaded when the disc opened
     const hddvd = this.disc?.format === 'hddvd' ? (this.disc.hddvd ?? null) : null;
+    // nor has a Video CD's track: its pipeline reads the track's sectors
+    const vcd = this.disc?.vcd ?? null;
     for (;;) {
-      if (dvd || hddvd) {
+      if (dvd || hddvd || vcd) {
         clips = new Map();
         break;
       }
@@ -3864,7 +3873,8 @@ export class Player {
     const audioActive = audioEntry !== null && this.ring !== null;
     if (audioEntry && !this.ring) this.notice('audio-disabled', 'Audio output is not available, so video will play without sound.');
 
-    const decoder = picture ? this.createVideoDecoder(choice.video.codingType) : null;
+    // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
+    const decoder = picture ? this.createVideoDecoder(choice.video.codingType, this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}) : null;
     const ref: { current: Session | null } = { current: null };
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
@@ -3955,7 +3965,9 @@ export class Player {
       ? new DvdPipeline({ dvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
       : hddvd
         ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
-        : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+        : vcd
+          ? new VcdPipeline({ disc: vcd, playlistId, playlist: mpls, timeline, audioStream, readVideo: picture }, sinks)
+          : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -3982,6 +3994,7 @@ export class Player {
       audioErrorDisabled: false,
       audioActive,
       decimator: null,
+      resampler: null,
       videoState: 'unconfigured',
       pendingVideo: [],
       dropBeforeUs: 0,
@@ -4777,6 +4790,7 @@ export class Player {
     s.deliveredEndUs = -Infinity;
     s.readEndUs = -Infinity;
     s.decimator?.reset();
+    s.resampler?.reset();
     s.eof = false;
     s.flushed = false;
     s.flushStarted = false;
@@ -5586,8 +5600,14 @@ export class Player {
           mixed = true;
         }
         const factor = chunk.sampleRate / OUTPUT_SAMPLE_RATE;
-        if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
-        chunk = s.decimator.process(chunk);
+        if (Number.isInteger(factor)) {
+          if (!s.decimator || s.decimator.factor !== factor) s.decimator = new Decimator(factor);
+          chunk = s.decimator.process(chunk);
+        } else {
+          // 44.1 kHz (a Video CD) and 32 kHz are no whole multiple of the output's rate
+          if (!s.resampler || s.resampler.inputRate !== chunk.sampleRate) s.resampler = new Resampler(chunk.sampleRate);
+          chunk = s.resampler.process(chunk);
+        }
       }
       writer.enqueue(chunk, mixed);
     }
@@ -5647,6 +5667,20 @@ export class Player {
       bytes += u.data.length;
     }
     return max - min >= MAX_ENCODED_VIDEO_US || bytes >= MAX_ENCODED_VIDEO_BYTES;
+  }
+
+  /**
+   * At the end of a Video CD's track, starts the next playable track, as a player without the disc's menus plays
+   * the disc through; false when the disc is no Video CD or the track was its last.
+   */
+  private playNextTrack(s: Session): boolean {
+    const disc = this.disc;
+    if (!disc?.vcd || s.owner !== 'user') return false;
+    const at = disc.summaries.findIndex((p) => p.id === s.playlistId);
+    const next = at < 0 ? undefined : disc.summaries.slice(at + 1).find((p) => p.playable);
+    if (!next) return false;
+    this.playPlaylist(next.id).catch((err: unknown) => this.fail(err));
+    return true;
   }
 
   private onPipelineEnded(s: Session): void {
@@ -5746,13 +5780,14 @@ export class Player {
   }
 
   /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
-  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean } = {}): CanvasVideoDecoder {
+  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number } = {}): CanvasVideoDecoder {
     const wasm = this.deps.videoWasm;
-    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts);
+    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts.preferSoftware !== undefined ? { preferSoftware: opts.preferSoftware } : {});
     return new WasmVideoDecoder({
       createWorker: () => wasm.createWorker(),
       wasmUrl: wasm.wasmUrl,
       makeFrame: frameFromPicture,
+      ...(opts.displayAspect !== undefined ? { displayAspect: opts.displayAspect } : {}),
       nowMs: () => this.deps.nowMs(),
       ...(this.deps.setTimer ? { setTimer: this.deps.setTimer } : {}),
     });

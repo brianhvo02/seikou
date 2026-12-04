@@ -69,13 +69,37 @@ export function hddvdContentHash(files: readonly { path: string; size: number }[
   return hd.length === 0 ? null : namedSizesHash(HDDVD_MARK, hd);
 }
 
+/** Marks a Video CD fingerprint's bytes. */
+const VCD_MARK = 'Video CD\0';
+const VCD_STREAM = /^(MPEGAV\/[^/]+\.DAT|MPEG2\/[^/]+\.MPG)$/;
+const ROOT_BIN = /^[^/]+\.BIN$/;
+const ROOT_CUE = /^[^/]+\.CUE$/;
+
+/**
+ * A Video CD's or Super Video CD's content fingerprint, made as a DVD's is from its own marker. For an image (a cue
+ * sheet with `.bin` files at the root): the track files' sizes in rising order, each under its place in that order,
+ * so a copy whose files were renamed, or whose cue sheet is written another way, has the same key. For a copied
+ * disc folder: each `MPEGAV/*.DAT` and `MPEG2/*.MPG` file's path and size. Null when there is neither (`.bin`
+ * files with no cue sheet are no disc image); throws a RangeError as `dvdContentHash` does.
+ * @internal
+ */
+export function vcdContentHash(files: readonly { path: string; size: number }[]): string | null {
+  const upper = files.map((f) => ({ path: f.path.toUpperCase(), size: f.size }));
+  if (upper.some((f) => ROOT_CUE.test(f.path))) {
+    const sizes = upper.filter((f) => ROOT_BIN.test(f.path)).map((f) => f.size).sort((a, b) => a - b);
+    if (sizes.length > 0) return namedSizesHash(`${VCD_MARK}image\0`, sizes.map((size, i) => ({ name: String(i).padStart(4, '0'), size })));
+  }
+  const streams = upper.filter((f) => VCD_STREAM.test(f.path)).map((f) => ({ name: f.path, size: f.size }));
+  return streams.length === 0 ? null : namedSizesHash(VCD_MARK, streams);
+}
+
 /**
  * The key a disc's link carries: `f.<content fingerprint>` (a Blu-ray's streams, else a DVD's `dvdContentHash`, else an
- * HD DVD's `hddvdContentHash`), or `d.<disc id>` when it has nothing to hash.
+ * HD DVD's `hddvdContentHash`, else a Video CD's `vcdContentHash`), or `d.<disc id>` when it has nothing to hash.
  * @example ../examples/disc-key-of.ts
  */
 export function discKeyOf(discId: string, files: readonly { path: string; size: number }[]): string {
-  const hash = contentHash(streamsOf(files)) ?? dvdContentHash(files) ?? hddvdContentHash(files);
+  const hash = contentHash(streamsOf(files)) ?? dvdContentHash(files) ?? hddvdContentHash(files) ?? vcdContentHash(files);
   return hash === null ? `d.${discId}` : `f.${hash}`;
 }
 
