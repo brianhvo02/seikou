@@ -111,6 +111,10 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   controller.setDeinterlace('auto'); // or 'off' to draw interlaced video woven; applies at once
   // #endregion
 
+  // #region setStereoOutput
+  controller.setStereoOutput('anaglyph', true); // a 3D Blu-ray in red and cyan; 'off' plays it in 2D
+  // #endregion
+
   // #region setNightMode
   controller.setNightMode(true); // louder speech, quieter effects; false puts the sound back as decoded
   // #endregion

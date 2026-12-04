@@ -52,6 +52,7 @@ VideoPath
 ElementPreference
 ElementPreferenceReason
 DeinterlaceMode
+StereoMode
 DeinterlaceTelemetry
 # deinterlace/deinterlacer
 DeinterlaceStats

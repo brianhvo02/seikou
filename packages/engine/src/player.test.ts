@@ -7,6 +7,9 @@ import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-build
 import { fakeNas, type FakeNas } from '../../../tests/helpers/fake-nas';
 import type { RemoteDiscSpec } from './disc/disc-spec';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
+import { MvcWorkerDecoder } from './decode/mvc-worker-decoder';
+import { loadMvcWasm, type MvcWasm } from './decode/wasm-mvc';
+import { WasmVideoCodec as WasmVideoCodecIds } from './decode/wasm-video';
 import { loadNodeAudioWasm } from '../../../tests/helpers/audio-wasm';
 import { loadFreeType } from './fonts/freetype';
 import { MemoryDirectory } from '../../../tests/helpers/memory-fs';
@@ -7074,4 +7077,129 @@ describe('Player night mode', () => {
     writerOf(h.player).enqueue({ ...quiet(), ptsUs: 1000, frames: 4800, samples: new Float32Array(9600).fill(0.01) });
     expect(ringViews(second).data[(48 + 4799) * 2]).toBeCloseTo(0.01 * 10 ** (8 / 20), 5); // eased in by then
   });
+});
+
+describe('Player with a 3D Blu-ray', () => {
+  beforeEach(() => {
+    vi.stubGlobal('VideoFrame', PictureFrame);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  let mvcModule: Promise<MvcWasm> | null = null;
+  /** A decoder worker's openDecoder with the committed mvc.wasm, recording what was opened. */
+  function mvcDecoders() {
+    const opened: Array<{ url: string; codec: number; baseViewIsRight: boolean }> = [];
+    const openDecoder: VideoWorkerCoreDeps['openDecoder'] = async (url, codec, _timeoutMs, baseViewIsRight) => {
+      opened.push({ url, codec, baseViewIsRight: baseViewIsRight === true });
+      mvcModule ??= loadMvcWasm(readFileSync(new URL('../wasm/mvc/mvc.wasm', import.meta.url)));
+      return new MvcWorkerDecoder(await mvcModule, { baseViewIsRight: baseViewIsRight === true });
+    };
+    return { opened, openDecoder };
+  }
+  async function open3d(opts: { mvc?: boolean; dropDependent?: boolean } = {}) {
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder);
+    const h = await harness(undefined, {
+      noOpen: true,
+      videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), ...(opts.mvc === false ? {} : { mvcWasmUrl: 'mvc.wasm' }) }),
+    });
+    const files = fixtureDiscFiles('disc-3d');
+    if (opts.dropDependent) files.delete('BDMV/STREAM/00002.m2ts');
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    return { h, wasm, opened: decoders.opened };
+  }
+  const notices = (h: Harness, code: string) => h.events.filter((e) => e.type === 'notice' && e.code === code);
+  const stereoOf = (h: Harness) => lastTelemetry(h)?.stereo ?? null;
+
+  it('plays a 3D playlist through the MVC decoder when a 3D output is chosen and the device decodes it in time', async () => {
+    const { h, wasm, opened } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(opened).toEqual([{ url: 'mvc.wasm', codec: WasmVideoCodecIds.MVC, baseViewIsRight: false }]);
+    expect(wasm.created()).toBe(1);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: true, off: null });
+    expect(stereoOf(h)!.pairs).toBeGreaterThan(10);
+    expect(notices(h, 'stereo-failed')).toEqual([]);
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('plays it in 2D, with no 3D decoder, while 3D is off', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ mode: 'off', playing: false, off: 'setting' });
+  }, 30_000);
+
+  it('plays it in 2D and says so once where the device is too slow', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'anaglyph', decodable: false });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(wasm.created()).toBe(0);
+    expect(notices(h, 'stereo-slow')).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'anaglyph', playing: false, off: 'slow' });
+  }, 30_000);
+
+  it('plays a 2D playlist as ever with a 3D output chosen', async () => {
+    const { h, wasm } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'not-3d' });
+    expect(notices(h, 'stereo-slow')).toEqual([]);
+  }, 30_000);
+
+  it('goes on with the base view and says so once when the dependent clip is missing', async () => {
+    const { h } = await open3d({ dropDependent: true });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1500);
+    expect(notices(h, 'stereo-failed')).toHaveLength(1);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'failed' });
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+  }, 30_000);
+
+  it('turning 3D on while the playlist plays opens it again in 3D once; a change of 3D mode opens nothing', async () => {
+    const { h, wasm, opened } = await open3d();
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1000);
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(wasm.created()).toBe(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: true });
+    expect(clockUs(h)).toBeGreaterThan(900_000); // it went on where it was
+    await h.player.handle({ type: 'setStereoOutput', mode: 'anaglyph', decodable: true });
+    await h.play(1200);
+    expect(wasm.created()).toBe(1);
+    expect(opened).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'anaglyph', playing: true });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'off', decodable: true });
+    await untilPlaying(h);
+    await h.play(300);
+    expect(stereoOf(h)).toMatchObject({ mode: 'off', playing: false, off: 'setting' });
+    expect(wasm.live()).toBe(0);
+  }, 30_000);
+
+  it('plays in 2D where no 3D decoder module was given', async () => {
+    const { h, wasm } = await open3d({ mvc: false });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    expect(wasm.created()).toBe(0);
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'slow' });
+  }, 30_000);
 });

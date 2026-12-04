@@ -749,6 +749,15 @@ describe('audio tracks', () => {
     expect(worker.posted).toEqual([{ type: 'setNightMode', on: true }, { type: 'setNightMode', on: false }]);
   });
 
+  it('sends the 3D output with whether the device decodes it', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.posted.length = 0;
+    c.setStereoOutput('anaglyph', true);
+    c.setStereoOutput('off', false);
+    expect(worker.posted).toEqual([{ type: 'setStereoOutput', mode: 'anaglyph', decodable: true }, { type: 'setStereoOutput', mode: 'off', decodable: false }]);
+  });
+
   it('turns secondary audio on and off only while the playlist has it', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

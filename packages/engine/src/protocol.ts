@@ -45,6 +45,29 @@ export type ElementPreferenceReason = 'no-playlist' | 'canvas' | 'codec' | 'enco
 
 /** The deinterlacing setting: `auto` deinterlaces interlaced video on the canvas path, `off` draws its frames woven. */
 export type DeinterlaceMode = 'auto' | 'off';
+/**
+ * How a 3D Blu-ray's two views are shown: `off` plays the disc in 2D; `side-by-side` and `top-bottom` put the two
+ * views in the two halves of the picture, as a 3D television or projector takes them; `anaglyph` overlays them in red
+ * and cyan, for coloured glasses.
+ */
+export type StereoMode = 'off' | 'side-by-side' | 'top-bottom' | 'anaglyph';
+
+/** Telemetry's 3D field. */
+export interface StereoTelemetry {
+  /** The output chosen. */
+  readonly mode: StereoMode;
+  /** Both views of the playing playlist are being decoded. */
+  readonly playing: boolean;
+  /** Pairs decoded since the playlist opened. */
+  readonly pairs: number;
+  /** The decoder's mean time per pair in milliseconds; null before any, and while not playing in 3D. */
+  readonly decodeMs: number | null;
+  /**
+   * Why the playing playlist is not in 3D, null when it is: the setting is off, the playlist has no second view, the
+   * device does not decode a pair in time (or has no decoder for it), or the second view could not be read or decoded.
+   */
+  readonly off: 'setting' | 'not-3d' | 'slow' | 'failed' | null;
+}
 
 /**
  * What deinterlacing is doing for the playing interlaced playlist: the `setting`, `stats` while the deinterlacer runs
@@ -158,8 +181,12 @@ export interface ElementQueryTelemetry {
  * - `dvd-menu`: a DVD's menus can't run, so its titles are picked from the list.
  * - `hddvd-menu`: an HD DVD's menus are not run (HDDVD_MENU_MESSAGE); sent once when the disc opens.
  * - `vcd-menu`: a Video CD's playback control menus are not run (VCD_MENU_MESSAGE); sent once when the disc opens.
+ * - `stereo-failed`: the second view of a 3D playlist could not be read or decoded, so it plays in 2D.
+ * - `stereo-slow`: a 3D output is chosen but this device does not decode both views in time, so the playlist plays in 2D.
+ * - `stereo-restart`: 3D was turned on while a 3D disc plays a 2D playlist it chose when it started: the disc must be
+ *   started again to show its 3D one.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'stereo-failed' | 'stereo-slow' | 'stereo-restart';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -281,6 +308,8 @@ export interface Telemetry {
   readonly elementQuery: ElementQueryTelemetry | null;
   /** Deinterlacing of the playing playlist; null for progressive video (and when none plays). */
   readonly deinterlace: DeinterlaceTelemetry | null;
+  /** 3D output: the mode chosen and whether the playing playlist is decoded in 3D; null when none plays. */
+  readonly stereo: StereoTelemetry | null;
   /**
    * The decoder of the playing playlist's picture on the canvas path: WebCodecs (H.264, HEVC, AV1) or FFmpeg's in
    * video.wasm (MPEG-1, MPEG-2, VC-1), its mean decode time per unit in ms over the last 30 (null before any, and always
@@ -576,6 +605,12 @@ export type EngineCommand =
   | { readonly type: 'setTextCues'; readonly on: boolean }
   /** Turns deinterlacing of interlaced video on (`auto`) or off; applies at once, reopening an interlaced playlist at the same time. */
   | { readonly type: 'setDeinterlace'; readonly mode: DeinterlaceMode }
+  /**
+   * The device's 3D output. `decodable` says the page found the device decodes a 3D pair in time (its speed probe);
+   * without it a 3D playlist plays in 2D whatever the mode. A change between 3D modes applies at once; turning 3D on
+   * or off reopens a playing 3D playlist at the same time, and the open disc's capability registers follow.
+   */
+  | { readonly type: 'setStereoOutput'; readonly mode: StereoMode; readonly decodable: boolean }
   /**
    * Test-only (E2E, `?telemetry=1`; ignored otherwise): the first video picture drawn at or after playlist time `atUs`
    * (microseconds) is read back at its own size, before any scaling or overlay, and answered by videoCapture. A later

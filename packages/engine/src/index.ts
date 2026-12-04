@@ -58,6 +58,7 @@ export type {
   ElementPreferenceReason,
   VideoDecoderSpeed,
   DeinterlaceMode,
+  StereoMode,
   DeinterlaceTelemetry,
 } from './protocol';
 // What the deinterlacer reports in telemetry.

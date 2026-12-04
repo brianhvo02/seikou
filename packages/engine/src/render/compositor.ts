@@ -9,6 +9,7 @@ import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
 import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
 import type { PipRect } from '../pip/pip-window';
+import type { StereoMode } from '../protocol';
 
 /**
  * The picture's sizes on the element path, from its init segment: the size it shows at (`width`, `height`, where
@@ -122,6 +123,8 @@ export interface CompositorLike {
   bdjBytes?(): number;
   /** Shades every video frame drawn from now on with the stage's set (null: draw frames as they are). */
   setShaderStage?(stage: ShaderStage | null): void;
+  /** How the frame of a 3D pair is drawn from now on (`off`: its left view alone). */
+  setStereoMode?(mode: StereoMode): void;
   /**
    * The maximum content light level of the HDR stream now decoded, in cd/m² (null: it gives none): what the HDR to
    * SDR conversion of the canvas path takes as the stream's peak.

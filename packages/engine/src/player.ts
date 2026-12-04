@@ -74,7 +74,7 @@ import { PSR, RegisterFile, SETTING_PSRS, type PsrEvent } from './hdmv/registers
 import { chooseAudioStream, type StreamRules } from './nav/stream-procedures';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
-import { angleClip } from '@seikou/bdmv/mpls-parser';
+import { angleClip, dependentClip } from '@seikou/bdmv/mpls-parser';
 import { pipAt, pipRect, pipWindows, videoFormatSize, type PipWindow } from './pip/pip-window';
 import { SecondaryVideo } from './pip/secondary-video';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
@@ -85,7 +85,7 @@ import { SubPathTooLargeError } from './nav/subpath-pg';
 import type { FreeType } from './fonts/freetype';
 import { createTextStGlyphs } from './fonts/textst-glyphs';
 import { Timeline, type Chapter } from './nav/timeline';
-import { PlaybackPipeline, type PipelineAudioUnit, type PipelineSecondaryUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
+import { PlaybackPipeline, type PipelineAudioUnit, type PipelineConfig, type PipelineSecondaryUnit, type PipelineSinks, type PipelineUnit, type SessionPipeline } from './playback/pipeline';
 import { DvdPipeline } from './playback/dvd-pipeline';
 import { dvdTitleCells, type DvdTitleCells } from '@seikou/dvd/model';
 import { dvdLanguage } from '@seikou/dvd/language';
@@ -125,7 +125,7 @@ import type { ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { ElementCodecQueries, ElementSession } from './element/element-session';
 import type { Mat3 } from '@seikou/ass/transform';
 import type { AssTrack } from '@seikou/ass/types';
-import { BDJ_STORAGE_MESSAGE, bdjVerifyMessage, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
+import { BDJ_STORAGE_MESSAGE, bdjVerifyMessage, ENCODE_FILE, ENCODE_PLAYLIST_ID, HDDVD_MENU_MESSAGE, NO_PICTURE_MESSAGE, VCD_MENU_MESSAGE, type StereoMode, type StereoTelemetry, type AudioTrack, type EncodeSpec, type BufferRequest, type BdjMemoryTelemetry, type DeinterlaceTelemetry, type ElementPreferenceReason, type EngineCommand, type EngineEvent, type FileData, type MenuKey, type NoticeCode, type PlaceState, type PgTrack, type PlaybackState, type ElementQuery, type ElementQueryTelemetry, type HdrOverlayTelemetry, type ShaderSetData, type StartPoint, type SubtitleChoice, type Telemetry, type VideoDecoderSpeed, type VideoPath } from './protocol';
 import type { CompositorLike, DrawnPicture, HdrPresenterOptions, TextRendererLike } from './render/compositor';
 import type { HdrOverlayPresenter, HdrPresenterResult } from './render/hdr-presenter';
 import { clampGain } from './render/hdr-overlay';
@@ -178,7 +178,7 @@ export interface PlayerDeps {
    * MPEG-1, MPEG-2 and VC-1 video: starts a decoder worker (decode/video-worker.ts) and says where it loads video.wasm
    * from. Without it (no nested workers here) those playlists play without a picture, with the no-picture notice.
    */
-  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
+  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** Where the decoder worker fetches mvc.wasm from (a 3D Blu-ray's two views); without it a 3D playlist plays in 2D. */ readonly mvcWasmUrl?: string; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
   /** A monotonic clock in milliseconds (performance.now); it drives the master clock when no audio plays. */
   nowMs(): number;
   /** Calls `callback` once at the next frame (requestAnimationFrame, or a 16 ms timer in a worker without it); the render loop started by attachCanvas asks again after every tick. */
@@ -549,6 +549,9 @@ interface RestartPoint {
 /** A video unit waiting for the decoder, or for the choice of path (the element path needs its decode time and range). */
 type HeldVideoUnit = VideoUnit & { readonly dtsUs?: number; readonly inRange?: boolean };
 
+const STEREO_FAILED_MESSAGE = "The second view of this 3D film can't be read or decoded here, so it plays in 2D.";
+const STEREO_SLOW_MESSAGE = "This device can't decode both views of a 3D film in time, so it plays in 2D.";
+
 /** A session's question for the page about its video element, with the colour description its SPS gives (null when none). */
 interface ElementQuestion {
   readonly query: ElementQuery;
@@ -668,6 +671,12 @@ interface Session {
   /** The span played out and the playlist is opening again at the next one. */
   spanEnded: boolean;
   /**
+   * Present for a 3D playlist (one with a second view): `on` while both views are decoded, `failed` once the second
+   * view could not be read or decoded (the playlist then plays in 2D), which eye's the base view is, and the pairs
+   * sent to the decoder.
+   */
+  readonly stereo?: { on: boolean; failed: boolean; readonly baseViewIsRight: boolean; pairs: number };
+  /**
    * WebCodecs for H.264, HEVC and AV1, the WASM decoder for MPEG-1, MPEG-2 and VC-1. Null when the video can't be
    * decoded here (MPEG-2 or VC-1 without the WASM decoder, or after it failed on this disc): the playlist plays without a
    * picture, as in libbluray; also null once the session took the element path (`element`).
@@ -773,6 +782,11 @@ export class Player {
   private softwareRenderer: string | null | undefined = undefined;
   /** The device's deinterlacing setting (setDeinterlace). */
   private deinterlaceSetting: DeinterlaceSetting = 'auto';
+  /** The 3D output chosen, and whether the page found the device decodes a 3D pair in time. */
+  private stereoMode: StereoMode = 'off';
+  private stereoDecodable = false;
+  /** The 3D notices shown for the open disc since 3D was last turned on: each is said once. */
+  private readonly stereoNotices = new Set<NoticeCode>();
   /** The deinterlacer, kept across interlaced sessions (its GPU backend with it); null before the first. */
   private interlacedVideo: InterlacedVideo | null = null;
   /** Why the playing session's interlaced frames are drawn woven; null when they are deinterlaced, or the video is progressive. */
@@ -1291,6 +1305,9 @@ export class Player {
         case 'setDeinterlace':
           await this.setDeinterlace(cmd.mode);
           break;
+        case 'setStereoOutput':
+          await this.setStereoOutput(cmd.mode, cmd.decodable);
+          break;
         case 'setDiscPreferences':
           this.playerSettings = cmd.settings; // from the next disc open on
           break;
@@ -1627,6 +1644,73 @@ export class Player {
     await this.restart(disc, this.restartPoint(s));
   }
 
+  /** Whether a 3D playlist is to be played in 3D: a 3D output is chosen, the device decodes pairs in time and has the decoder. */
+  private get stereoWanted(): boolean {
+    return this.stereoMode !== 'off' && this.stereoDecodable && this.deps.videoWasm?.mvcWasmUrl !== undefined;
+  }
+
+  /**
+   * The device's 3D output (the setStereoOutput command). A change between 3D modes is a change of drawing; turning
+   * 3D on or off reopens a playing 3D playlist at the same time, with or without its second view, and the open disc's
+   * capability registers follow. A 3D disc playing a 2D playlist it chose when it started is told nothing new by this:
+   * the `stereo-restart` notice says it must be started again.
+   */
+  async setStereoOutput(mode: StereoMode, decodable: boolean): Promise<void> {
+    const was = this.stereoWanted;
+    const first = this.stereoMode === 'off' && mode !== 'off';
+    if (first) this.stereoNotices.clear();
+    this.stereoMode = mode;
+    this.stereoDecodable = decodable;
+    this.compositor?.setStereoMode?.(mode);
+    const wanted = this.stereoWanted;
+    if (wanted !== was) this.syncCapabilities();
+    const s = this.session;
+    const disc = this.disc;
+    if (!s || !disc || this.state === 'error') return;
+    const playlist3d = s.stereo !== undefined;
+    if (!playlist3d) {
+      const index = disc.index;
+      if (first && wanted && index && index.version[1] === '2' && index.version < '0300' && index.appInfo.contentExistFlag) {
+        this.notice('stereo-restart', 'This disc chose its 2D film when it started. Start the disc again to watch it in 3D.');
+      }
+      return;
+    }
+    if (mode !== 'off' && !wanted) this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+    if ((s.stereo!.on && !wanted) || (!s.stereo!.on && wanted && !s.stereo!.failed)) await this.restart(disc, this.restartPoint(s));
+  }
+
+  /** A 3D notice, once for the open disc until 3D is turned on again. */
+  private stereoNotice(code: NoticeCode, message: string): void {
+    if (this.stereoNotices.has(code)) return;
+    this.stereoNotices.add(code);
+    this.notice(code, message);
+  }
+
+  /** Telemetry's 3D field for the playing session. */
+  private stereoTelemetry(s: Session | null): StereoTelemetry | null {
+    if (!s) return null;
+    const st = s.stereo;
+    const playing = st?.on === true;
+    const decoder = s.decoder;
+    return {
+      mode: this.stereoMode,
+      playing,
+      pairs: st?.pairs ?? 0,
+      decodeMs: playing && decoder instanceof WasmVideoDecoder ? decoder.decodeMs : null,
+      off: playing ? null : this.stereoMode === 'off' ? 'setting' : !st ? 'not-3d' : st.failed ? 'failed' : 'slow',
+    };
+  }
+
+  /** The second view of the session's 3D playlist can't be read or decoded: said once, and the playlist goes on in 2D. */
+  private stereoFailed(s: Session, reason: string): void {
+    const st = s.stereo;
+    if (!st || st.failed) return;
+    st.failed = true;
+    st.on = false;
+    this.deps.log?.(`3D: ${reason}`);
+    this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
+  }
+
   /** Telemetry's deinterlacing field: null unless the playing session is interlaced. */
   private deinterlaceTelemetry(s: Session | null): DeinterlaceTelemetry | null {
     if (!s?.interlaced) return null;
@@ -1915,6 +1999,7 @@ export class Player {
     this.bdjTapsIgnored = 0;
     this.noPictureNotice = 'unsent';
     this.videoWasmFailed = false;
+    this.stereoNotices.clear();
     this.videoWasmFailure = null;
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
@@ -2794,7 +2879,7 @@ export class Player {
 
   /** What the player can do right now, for the registers a disc asks (disc/capabilities.ts). */
   private capabilities(): PlayerCapabilities {
-    return { displayHdr: this.displayHdr, outputChannels: this.ring?.channels ?? 0, losslessAudio: this.memory.losslessAudio };
+    return { displayHdr: this.displayHdr, outputChannels: this.ring?.channels ?? 0, losslessAudio: this.memory.losslessAudio, stereo: this.stereoWanted };
   }
 
   /**
@@ -4123,7 +4208,36 @@ export class Player {
     if (audioEntry && !this.ring) this.notice('audio-disabled', 'Audio output is not available, so video will play without sound.');
 
     // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
-    const decoder = picture ? this.createVideoDecoder(video.codingType, this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}) : null;
+    // A 3D playlist (a Blu-ray's, with a second view for some play item): played in 3D when a 3D output is chosen, the
+    // device decodes pairs in time, and the second view's clips are there to read (a quality level has none).
+    let stereo: Session['stereo'];
+    let dependentClips: PipelineConfig['dependentClips'];
+    if (!dvd && !hddvd && !vcd && picture && video.codingType === CodingType.AVC) {
+      const dependents = mpls.playItems.map((_, i) => dependentClip(mpls, i));
+      if (dependents.some((d) => d !== null)) {
+        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0 };
+        if (this.stereoWanted) {
+          const ids = [...new Set(dependents.flatMap((d) => (d ? [d.clipId] : [])))];
+          const there = ids.filter((id) => source.exists(streamPath(id)));
+          let loaded: typeof clips | null = null;
+          try {
+            if (there.length > 0) loaded = await loadClips(source, there);
+          } catch (err) {
+            this.deps.log?.(`3D: the second view's clip information could not be read: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          if (generation !== this.openGeneration) return true; // superseded while loading
+          if (loaded) {
+            clips = new Map([...clips, ...loaded]);
+            dependentClips = dependents;
+            stereo.on = true;
+          } else {
+            stereo.failed = true;
+            this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
+          }
+        } else if (this.stereoMode !== 'off') this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+      }
+    }
+    const decoder = picture ? this.createVideoDecoder(video.codingType, { ...(this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}), stereo: stereo?.on === true }) : null;
     const ref: { current: Session | null } = { current: null };
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
@@ -4210,6 +4324,9 @@ export class Player {
             },
           }
         : {}),
+      stereoFailed: (reason) => {
+        if (ref.current) this.stereoFailed(ref.current, reason);
+      },
       isFull: () => ref.current !== null && this.isFull(ref.current),
       ended: () => {
         pip?.video.end();
@@ -4227,7 +4344,7 @@ export class Player {
         ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
         : vcd
           ? new VcdPipeline({ disc: vcd, playlistId, playlist: mpls, timeline, audioStream, readVideo: picture }, sinks)
-          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, subPaths: mpls.subPaths, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, subPaths: mpls.subPaths, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle, ...(dependentClips ? { dependentClips } : {}) }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -4241,6 +4358,7 @@ export class Player {
       videoCodingType: video.codingType,
       videoSpan: span,
       spanEnded: false,
+      ...(stereo ? { stereo } : {}),
       decoder,
       wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
       pipeline,
@@ -5379,7 +5497,9 @@ export class Player {
       ...(u.key !== undefined ? { key: u.key } : {}),
       ...(u.dtsUs !== undefined ? { dtsUs: u.dtsUs } : {}),
       inRange: u.inRange,
+      ...(s.stereo?.on ? { dependent: u.dependent ?? null } : {}),
     };
+    if (s.stereo?.on && u.dependent && u.inRange) s.stereo.pairs++;
     switch (s.videoState) {
       case 'configured':
         s.pendingVideo.push(unit);
@@ -5409,7 +5529,7 @@ export class Player {
   private configureDecoder(s: Session, decoder: CanvasVideoDecoder, u: PipelineUnit): void {
     // the canvas path converts PQ video to SDR for the peak the stream's first access unit gives
     this.compositor?.setHdrPeak?.(s.videoCodingType === CodingType.HEVC ? streamMaxCll(u.data) : null);
-    decoder.configure({ codingType: s.videoCodingType, firstUnit: u.data, interlaced: s.interlaced, ...(u.key !== undefined ? { key: u.key } : {}), ...(s.videoCodecPrivate ? { codecPrivate: s.videoCodecPrivate } : {}) }).then(
+    decoder.configure({ codingType: s.videoCodingType, firstUnit: u.data, interlaced: s.interlaced, ...(s.stereo?.on ? { stereo: { baseViewIsRight: s.stereo.baseViewIsRight } } : {}), ...(u.key !== undefined ? { key: u.key } : {}), ...(s.videoCodecPrivate ? { codecPrivate: s.videoCodecPrivate } : {}) }).then(
       () => {
         if (this.session !== s) {
           decoder.close(); // configure() finished after teardown and opened a fresh decoder
@@ -6228,12 +6348,13 @@ export class Player {
   }
 
   /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
-  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number } = {}): CanvasVideoDecoder {
+  private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number; readonly stereo?: boolean } = {}): CanvasVideoDecoder {
     const wasm = this.deps.videoWasm;
-    if (!wasm || wasmVideoCodecFor(codingType) === null) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts.preferSoftware !== undefined ? { preferSoftware: opts.preferSoftware } : {});
+    if (!wasm || (wasmVideoCodecFor(codingType) === null && !(opts.stereo && wasm.mvcWasmUrl))) return new WebCodecsVideoDecoder(this.deps.videoCodecApi, opts.preferSoftware !== undefined ? { preferSoftware: opts.preferSoftware } : {});
     return new WasmVideoDecoder({
       createWorker: () => wasm.createWorker(),
       wasmUrl: wasm.wasmUrl,
+      ...(wasm.mvcWasmUrl !== undefined ? { mvcWasmUrl: wasm.mvcWasmUrl } : {}),
       makeFrame: frameFromPicture,
       ...(opts.displayAspect !== undefined ? { displayAspect: opts.displayAspect } : {}),
       nowMs: () => this.deps.nowMs(),
@@ -6496,6 +6617,7 @@ export class Player {
         hdrOverlay: this.hdrOverlayTelemetry(),
         elementQuery: s?.elementQuery ?? null,
         deinterlace: this.deinterlaceTelemetry(s),
+        stereo: this.stereoTelemetry(s),
         videoDecoder: videoDecoderTelemetry(s?.decoder ?? null),
         videoDecoderFailure: this.videoWasmFailure,
         bdj: this.bdjStartup ? { ...this.bdjStartup, inputLatencyMs: this.bdjLatency?.stats ?? null, verifyRejected: this.bdjVerifyRejected } : null,

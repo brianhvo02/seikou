@@ -6,7 +6,7 @@ import type { UoOp } from '../hdmv/uo-mask';
 import type { Chapter } from '../nav/timeline';
 import type { MemoryProfileName } from '../memory-profile';
 import type { AudioChannelsChoice } from '../audio/channel-map';
-import type { AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode } from '../protocol';
+import type { StereoMode, AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode } from '../protocol';
 import { VIDEO_PROBE_DEADLINE_MS } from '../protocol';
 import { elementCheck } from './element-caps';
 import { type ElementAnswer, ElementVideoOutput, type MediaSourceLike, vttCueText } from './element-output';
@@ -820,6 +820,17 @@ export class PlayerController {
    */
   setDeinterlace(mode: DeinterlaceMode): void {
     this.post({ type: 'setDeinterlace', mode });
+  }
+
+  /**
+   * How a 3D Blu-ray is shown: `off` (in 2D), `side-by-side` or `top-bottom` for a 3D television or projector, or
+   * `anaglyph` for red and cyan glasses. `decodable` says the device decodes both views in time (the page's speed
+   * probe); without it a 3D film plays in 2D whatever the mode. A change between 3D modes applies at once; turning 3D
+   * on or off reopens a playing 3D playlist at the same time.
+   * @example ../../examples/player-controller.browser.ts#setStereoOutput
+   */
+  setStereoOutput(mode: StereoMode, decodable: boolean): void {
+    this.post({ type: 'setStereoOutput', mode, decodable });
   }
 
   /**

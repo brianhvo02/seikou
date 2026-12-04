@@ -14,6 +14,8 @@ export interface PlayerCapabilities {
   readonly outputChannels: number;
   /** TrueHD and DTS-HD are decoded whole; else only their cores (the constrained memory profile). */
   readonly losslessAudio: boolean;
+  /** A 3D output is chosen and the device decodes a 3D pair in time: the player and its display count as 3D. */
+  readonly stereo?: boolean;
 }
 
 // PSR15's fields, as libbluray's player_settings.h names them (BLURAY_ACAP_*): a pair of bits per codec, stereo only
@@ -58,6 +60,15 @@ export function audioCapability(caps: PlayerCapabilities): number {
   return v;
 }
 
+// The 3D registers (PSR21, PSR23, PSR24) and the profiles, as libbluray's register.c sets them.
+const OUTPUT_PREFER_3D = 1;
+const PSR_DISPLAY_CAP = 23;
+const PSR_3D_CAP = 24;
+/** 1080p24 and 720p60 3D, 720p50 3D, and no 3D glasses classes required. */
+const DISPLAY_3D = 0x01 | 0x02 | 0x04;
+const PROFILE_2 = (0x03 << 16) | 0x0200;
+const PROFILE_5 = (0x13 << 16) | 0x0240;
+
 /**
  * Sets the registers a disc reads the player's abilities from to what Seikou can do, where libbluray's
  * `_fill_disc_info` (`applyDiscProfile`) answers yes to everything:
@@ -67,8 +78,10 @@ export function audioCapability(caps: PlayerCapabilities): number {
  *   (PSR25), a display that takes an Ultra HD picture (PSR26 bit 0: the picture is scaled to the window whatever its
  *   size, as a player's output scales for the television, and discs refuse to play without it), HDR10 on the display
  *   only when it reports HDR, and HDR10 as the preferred format. Never Dolby Vision, HLG or HDR10+.
- * - A 3D disc gets nothing: Seikou has no stereoscopic decoding or output, so it stays a 2D player (profile 2, PSR21
- *   to PSR24 at 0), which such a disc plays its 2D picture on.
+ * - A 3D disc (index version 02xx with 3D content) is told of a 3D player and display only while `caps.stereo` holds:
+ *   profile 5, 3D output preferred (PSR21), a display that takes 1080p24 and 720p 3D with no glasses classes needed
+ *   (PSR23, as libbluray's `psr_init_3D` without interlaced 3D, which is not decoded) and PSR24 as libbluray sets it.
+ *   Otherwise it stays a 2D player (profile 2, those registers at 0), which such a disc plays its 2D picture on.
  *
  * It may be called again when a fact changes (another display, the audio output attached): the registers are player
  * settings, which a program can't write.
@@ -79,6 +92,13 @@ export function applyCapabilities(regs: RegisterFile, index: IndexBdmv, caps: Pl
     if (regs.psrRead(psr) !== value >>> 0) regs.psrSettingWrite(psr, value);
   };
   write(PSR.AUDIO_CAP, audioCapability(caps));
+  if (index.version < '0300' && index.version[1] === '2' && index.appInfo.contentExistFlag) {
+    const on = caps.stereo === true;
+    write(PSR.OUTPUT_PREFER, on ? OUTPUT_PREFER_3D : 0);
+    write(PSR_DISPLAY_CAP, on ? DISPLAY_3D : 0);
+    write(PSR_3D_CAP, on ? 0xffffffff : 0);
+    write(PSR.PROFILE_VERSION, on ? PROFILE_5 : PROFILE_2);
+  }
   if (index.version < '0300') return;
   if ((regs.psrRead(PSR.PROFILE_VERSION) & 0xffff) < 0x0300) regs.psrInitUhd(true);
   write(PSR_UHD_CAP, UHD_CAP_UHD);
