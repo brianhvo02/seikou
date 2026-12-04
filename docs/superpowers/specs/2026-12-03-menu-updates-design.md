@@ -41,12 +41,14 @@ button group on the page keeps the current button: nothing is drawn and no sound
 `fitVideo` (the compositor stretches the plane over the video's display rectangle, as it does a DVD subpicture);
 above, BT.709 and square pixels. The menu plane uses it except with `igAsLibbluray`; the PG plane always does.
 
-## Held back: a seek clears a multiplexed menu (C4)
+## Not built: a seek clears a multiplexed menu (C4)
 
-Clearing is right only when discs send the menu again after the start of a clip. A disc that sends its pop-up menu
-once, at the clip's start, would lose it at every seek, and the player's re-reads at the current position (an
-audio switch) would have to be told apart from seeks. No disc at hand shows which is common: the local HDMV disc's
-menus are preloaded. It waits for a measurement of the library's multiplexed menus.
+Clearing is right only when discs send the menu again after the start of a clip. The owner's library was measured
+on 2026-12-04. Of 2,550 discs, 2,344 use preloaded menus (kept across a seek by any player) and 227 have a menu in
+the video stream, almost always on a short menu clip (435 of the 515 clips looked at are under 30 seconds; 3 are 10
+minutes or longer). A scan of 106 of those clips, the long ones included, found one display set in each: an epoch
+start at the clip's start and no acquisition point after it. A menu cleared at a seek could not come back until the
+clip starts again, so the menu is kept.
 
 ## Tests
 
