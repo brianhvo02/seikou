@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OverlayPlane } from '@seikou/pg';
+import { stereoFrames } from '../decode/video-decoder';
 import type { ShaderStage } from '../shaders/stage';
 import { Compositor, fitRect, type DrawnPicture } from './compositor';
 import { pqPlaneColours } from './graphics-colour';
@@ -856,5 +857,122 @@ describe('Compositor: PG and IG palettes over HDR video', () => {
     c.compositor.drawVideo(null);
     c.compositor.drawPg(plane());
     expect(c.puts.at(-1)!.data).toEqual(bt709);
+  });
+});
+
+describe('Compositor with a 3D pair', () => {
+  function fake(anaglyph?: { process(frame: VideoFrame): OffscreenCanvas | null }) {
+    const calls: Array<[string, ...unknown[]]> = [];
+    const mainCtx = new Proxy({}, { get: (_t, prop: string) => (...args: unknown[]) => calls.push([prop, ...args]) });
+    const main = { width: 1000, height: 1000, getContext: () => mainCtx } as unknown as OffscreenCanvas;
+    const compositor = new Compositor(main, () => ({ getContext: () => new Proxy({}, { get: () => () => undefined }) }) as unknown as OffscreenCanvas, anaglyph ? { anaglyph: { ...anaglyph, dispose: () => undefined } } : {});
+    const drawn = () => calls.filter(([n]) => n === 'drawImage' || n === 'setTransform');
+    return { calls, compositor, drawn };
+  }
+  /** A pair of two 1920x1080 views side by side. */
+  const pair = (): VideoFrame => {
+    const frame = { displayWidth: 3840, displayHeight: 1080, codedWidth: 3840, codedHeight: 1080 } as unknown as VideoFrame;
+    stereoFrames.add(frame);
+    return frame;
+  };
+  const flat = { displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080 } as unknown as VideoFrame;
+  const RECT = [0, 218, 1000, 563] as const; // one 16:9 view fitted into the square canvas
+  const RESET = ['setTransform', 1, 0, 0, 1, 0, 0];
+
+  it('draws the left view alone while 3D is off', () => {
+    const { compositor, drawn } = fake();
+    const frame = pair();
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([['drawImage', frame, 0, 0, 1920, 1080, ...RECT]]);
+  });
+
+  it('draws the two views in the left and right halves, each the whole picture squeezed', () => {
+    const { compositor, drawn } = fake();
+    const frame = pair();
+    compositor.setStereoMode('side-by-side');
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([
+      ['setTransform', 0.5, 0, 0, 1, 0, 0],
+      ['drawImage', frame, 0, 0, 1920, 1080, ...RECT],
+      ['setTransform', 0.5, 0, 0, 1, 500, 0],
+      ['drawImage', frame, 1920, 0, 1920, 1080, ...RECT],
+      RESET,
+    ]);
+  });
+
+  it('draws the two views in the top and bottom halves', () => {
+    const { compositor, drawn } = fake();
+    const frame = pair();
+    compositor.setStereoMode('top-bottom');
+    compositor.drawVideo(frame);
+    expect(drawn()).toEqual([
+      ['setTransform', 1, 0, 0, 0.5, 0, 0],
+      ['drawImage', frame, 0, 0, 1920, 1080, ...RECT],
+      ['setTransform', 1, 0, 0, 0.5, 0, 500],
+      ['drawImage', frame, 1920, 0, 1920, 1080, ...RECT],
+      RESET,
+    ]);
+  });
+
+  it('draws the anaglyph picture of the pair, and the left view where it cannot be made', () => {
+    const mixed = { anaglyph: true } as unknown as OffscreenCanvas;
+    const asked: VideoFrame[] = [];
+    const yes = fake({ process: (f) => (asked.push(f), mixed) });
+    const frame = pair();
+    yes.compositor.setStereoMode('anaglyph');
+    yes.compositor.drawVideo(frame);
+    expect(asked).toEqual([frame]);
+    expect(yes.drawn()).toEqual([['drawImage', mixed, ...RECT]]);
+    for (const no of [fake({ process: () => null }), fake()]) {
+      no.compositor.setStereoMode('anaglyph');
+      no.compositor.drawVideo(frame);
+      expect(no.drawn()).toEqual([['drawImage', frame, 0, 0, 1920, 1080, ...RECT]]);
+    }
+  });
+
+  it('draws a picture that is not a pair in both halves, so a 2D playlist shows flat on a 3D display', () => {
+    const { compositor, drawn } = fake();
+    compositor.setStereoMode('side-by-side');
+    compositor.drawVideo(flat);
+    expect(drawn()).toEqual([['setTransform', 0.5, 0, 0, 1, 0, 0], ['drawImage', flat, ...RECT], ['setTransform', 0.5, 0, 0, 1, 500, 0], ['drawImage', flat, ...RECT], RESET]);
+  });
+
+  it('draws a picture that is not a pair as ever in the other modes', () => {
+    for (const mode of ['off', 'anaglyph'] as const) {
+      const { compositor, drawn } = fake({ process: () => ({}) as OffscreenCanvas });
+      compositor.setStereoMode(mode);
+      compositor.drawVideo(flat);
+      expect(drawn()).toEqual([['drawImage', flat, ...RECT]]);
+    }
+  });
+
+  it('gives a pair to neither the shader stage nor the tone mapper, and lays text out over one view', () => {
+    const { compositor } = fake();
+    let shaded = 0;
+    compositor.setShaderStage({ process: () => (shaded++, null) } as unknown as ShaderStage);
+    compositor.drawVideo(pair());
+    expect(shaded).toBe(0);
+    const text: unknown[][] = [];
+    compositor.drawText({ render: (...args: unknown[]) => { text.push(args); return 0; }, changed: () => false, visible: () => false }, 0, { offsetUs: 0, scale: 1 });
+    expect(text[0]![2]).toEqual({ x: 0, y: 218, width: 1000, height: 563 });
+    expect((text[0]![3] as { storage: unknown }).storage).toEqual({ width: 1920, height: 1080 });
+  });
+
+  it('draws subtitles once for each eye in the split modes', () => {
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    try {
+      const { compositor, drawn } = fake();
+      compositor.setStereoMode('top-bottom');
+      compositor.drawVideo(pair());
+      const before = drawn().length;
+      const plane = new OverlayPlane(1920, 1080);
+      compositor.drawPg(plane);
+      const after = drawn().slice(before);
+      expect(after.map(([n]) => n)).toEqual(['setTransform', 'drawImage', 'setTransform', 'drawImage', 'setTransform']);
+      expect(after[1]!.slice(2)).toEqual([...RECT]);
+      expect(after[3]!.slice(2)).toEqual([...RECT]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
