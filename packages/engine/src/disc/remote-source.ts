@@ -153,11 +153,11 @@ export class RemoteSource implements ByteSource {
   }
 
   /**
-   * The names directly inside `dir`, sorted, upper case.
+   * The names directly inside `dir` (`''` is the root), sorted, upper case.
    * @example ../../examples/remote-source.ts#list
    */
   list(dir: string): string[] {
-    const prefix = `${dir.toUpperCase().replace(/\/$/, '')}/`;
+    const prefix = dir === '' ? '' : `${dir.toUpperCase().replace(/\/$/, '')}/`;
     const names: string[] = [];
     for (const key of this.sizes.keys()) {
       if (!key.startsWith(prefix)) continue;

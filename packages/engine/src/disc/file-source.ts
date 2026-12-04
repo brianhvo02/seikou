@@ -19,9 +19,9 @@ export class FileSource implements ByteSource {
     return [...this.files.keys()];
   }
 
-  /** The names directly inside `dir` (files only, no deeper paths), sorted, upper case. */
+  /** The names directly inside `dir` (files only, no deeper paths; `''` is the root), sorted, upper case. */
   list(dir: string): string[] {
-    const prefix = `${dir.toUpperCase().replace(/\/$/, '')}/`;
+    const prefix = dir === '' ? '' : `${dir.toUpperCase().replace(/\/$/, '')}/`;
     const names: string[] = [];
     for (const key of this.files.keys()) {
       if (!key.startsWith(prefix)) continue;

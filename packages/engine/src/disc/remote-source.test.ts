@@ -93,6 +93,7 @@ describe('RemoteSource', () => {
       ['BDMV/PLAYLIST/00000.MPLS', new Uint8Array(1)],
       ['BDMV/PLAYLIST/00001.MPLS', new Uint8Array(2)],
       ['BDMV/PLAYLIST/SUB/IGNORED.MPLS', new Uint8Array(3)],
+      ['DISC.CUE', new Uint8Array(4)],
     ]);
     const transport = new FakeTransport(files);
     const s = new RemoteSource(manifest(files, { 'BDMV/INDEX.BDMV': Buffer.from(index).toString('base64') }), transport, { readAheadBytes: 8 * MiB, chunkBytes: CHUNK, inFlight: 4 });
@@ -101,6 +102,7 @@ describe('RemoteSource', () => {
     expect(s.size('BDMV/index.bdmv')).toBe(5);
     expect(s.list('bdmv/playlist')).toEqual(['00000.MPLS', '00001.MPLS']);
     expect(s.list('AACS')).toEqual([]);
+    expect(s.list('')).toEqual(['DISC.CUE']);
     expect(s.paths().sort()).toEqual([...files.keys()].sort());
     expect(Array.from(await s.read('BDMV/index.bdmv', 1, 2))).toEqual([2, 3]);
     expect(Array.from(await s.read('BDMV/INDEX.BDMV', 3, 100))).toEqual([4, 5]);

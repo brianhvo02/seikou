@@ -118,11 +118,12 @@ Golden files are never edited by hand; CI regenerates each and fails on any diff
 
 ### Packages and public API
 
-Everything not specific to the app is in twelve npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
+Everything not specific to the app is in thirteen npm workspace packages under `packages/`, imported as `@seikou/<name>`: TypeScript sources, no build step, unpublished, each with a README and NOTICE.
 
 - `bdmv`: disc format parsers (index, MPLS, CLPI, movie object, BDJO, sound, id), the UDF reader (from libudfread), the M2TS demuxer (`demux/`), H.264/HEVC parameter sets and HDR SEI (`codecs/`).
 - `dvd`: IFO parsers, synthetic playlists (`dvdPlaylists`), the MPEG-PS reader with NAV packs, the DVD VM (`vm/`), the subpicture decoder (from FFmpeg). Original code otherwise, never libdvdread/libdvdnav (GPL).
 - `hddvd`: the HD DVD format, written from measurements of discs (`packages/hddvd/FORMAT.md` records each structure and how it is known; `scripts/hddvd-probe.ts` measures a disc): the XML playlist, the time map, the EVO pack reader, the `8bitRLC` subtitle decoder (from FFmpeg), titles as synthetic playlists (`hddvdPlaylists`). It never runs a disc's applications.
+- `vcd`: the Video CD and Super Video CD formats, written from measurements of disc images (`packages/vcd/FORMAT.md`; `scripts/vcd-probe.ts` measures one): the cue sheet, the image as tracks of raw sectors. It never copies VCDImager, libvcdinfo or libcdio (GPL).
 - `pg`: PG and TextST decoders and renderers, `OverlayPlane` (from libbluray).
 - `ass`: the ASS renderer (from libass 0.17.5) with the DejaVu fallback font.
 - `engine`: worker, `Player`, navigation, HDMV VM, IG, decode, render, shaders, SRT, element path, deinterlacing, DVD navigation, and the page-side `PlayerController`. Entry points: `openDisc`, `createController({ worker, profile, exposeTelemetry? })`, `createEngineWorker(name)`.

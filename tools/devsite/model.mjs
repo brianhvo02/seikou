@@ -17,7 +17,7 @@ const { Application, TSConfigReader } = typedoc;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
-const packages = ['bdmv', 'dvd', 'hddvd', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'bdj', 'bdj-classlib'];
+const packages = ['bdmv', 'dvd', 'hddvd', 'vcd', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'bdj', 'bdj-classlib'];
 
 const app = await Application.bootstrapWithPlugins({
   tsconfig: resolve(here, 'tsconfig.json'),
