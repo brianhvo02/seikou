@@ -26,6 +26,7 @@ describe('the synthetic Video CD (fixtures/synthetic/disc-vcd)', async () => {
     expect(second!.audio).toEqual([{ streamId: 0xc0, codingType: 0x03, channels: 2, sampleRate: 44_100 }]);
     expect(third!.audio.map((a) => a.streamId)).toEqual([0xc0, 0xc1]);
     expect(second!.firstScr).toBe(36_000);
+    expect(vcdPlaylists(disc).playlists.get('T02')!.playItems[0]!.stn.video[0]!.format).toBe(3);
   });
 
   it('lists the third track\'s three entry points as marks', () => {
@@ -63,5 +64,7 @@ describe('the synthetic Super Video CD (fixtures/synthetic/disc-svcd)', async ()
     expect(track.video).toMatchObject({ codingType: 0x02, width: 480, height: 480, interlaced: true });
     expect(track.audio).toEqual([{ streamId: 0xc0, codingType: 0x03, channels: 2, sampleRate: 44_100 }]);
     expect(Math.abs(track.durationUs - 3_000_000)).toBeLessThan(150_000);
+    // the stream table says so too: the player deinterlaces what it names interlaced
+    expect(vcdPlaylists(disc).playlists.get('T02')!.playItems[0]!.stn.video[0]!.format).toBe(1);
   });
 });

@@ -45,6 +45,15 @@ function rateCode(rate: number): number {
   return codes.find(([r]) => Math.abs(r - rate) < 0.001)?.[1] ?? 0;
 }
 
+/**
+ * The stream table's video format code as a Blu-ray's names them, by lines and scan: 1 (480i) and 2 (576i) for an
+ * interlaced picture, 3 (480p) and 7 (576p) for a progressive one; a picture of 288 or 576 lines is of the 576 family.
+ */
+function formatCode(video: { readonly height: number; readonly interlaced: boolean }): number {
+  const pal = video.height === 288 || video.height === 576;
+  return video.interlaced ? (pal ? 2 : 1) : pal ? 7 : 3;
+}
+
 function entry(pid: number, codingType: number, format: number, rate: number): StreamEntry {
   return { pid, codingType, format, rate, lang: '', charCode: 0, subPath: false, streamType: 1, subPathId: 0, subClipId: 0 };
 }
@@ -69,7 +78,7 @@ function trackMpls(track: VcdTrackInfo): Mpls {
     isDifferentAudios: false,
     isSeamlessAngleChange: false,
     stn: {
-      video: [entry(0xe0, track.video?.codingType ?? 0x01, 0, track.video ? rateCode(track.video.rate) : 0)],
+      video: [entry(0xe0, track.video?.codingType ?? 0x01, track.video ? formatCode(track.video) : 0, track.video ? rateCode(track.video.rate) : 0)],
       // format 1 is mono, 3 stereo, as a Blu-ray's stream table says it
       audio: track.audio.map((a) => entry(a.streamId, a.codingType, a.channels === 1 ? 1 : 3, 0)),
       pg: [],

@@ -32,6 +32,11 @@ export interface WasmVideoDecoderDeps {
   readonly openTimeoutMs?: number | null;
   /** Makes a progressive picture's VideoFrame (frameFromPicture; tests pass a fake). */
   makeFrame(p: DecodedPicture): VideoFrame;
+  /**
+   * The shape every picture is shown at (width over height), whatever the stream says of its pixels: a Video CD's
+   * 4:3. One side grows to it, as a sample aspect grows one.
+   */
+  readonly displayAspect?: number;
 }
 
 /**
@@ -318,7 +323,8 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
    * Passes a picture on, unless it is a discard unit's; units before it that never came out while skipping were skipped,
    * and the picture's field input says so (`afterSkip`). A VideoFrame that can't be made is a fatal error.
    */
-  private deliver(picture: DecodedPicture): void {
+  private deliver(decoded: DecodedPicture): void {
+    const picture = this.deps.displayAspect ? shownAt(decoded, this.deps.displayAspect) : decoded;
     const skippedBefore = this.skippedCount;
     const unit = this.pending.get(picture.ptsUs);
     this.pending.delete(picture.ptsUs);
@@ -386,6 +392,13 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** The picture with its display size at `aspect` (width over height): the side that is short of it grows. */
+function shownAt(picture: DecodedPicture, aspect: number): DecodedPicture {
+  const { width, height } = picture;
+  if (width / height < aspect) return { ...picture, displayWidth: Math.round(height * aspect), displayHeight: height };
+  return { ...picture, displayWidth: width, displayHeight: Math.round(width / aspect) };
 }
 
 /**

@@ -1029,7 +1029,7 @@ export class PlayerController {
     // disc) and device-level (audio-output) notices stay; the picked playlist stops a BD-J title, so its ignored-tap
     // notice goes. Opening a disc clears them all.
     const playlistScoped = (code: string): boolean =>
-      code.startsWith('unsupported-') || code === 'audio-disabled' || code === 'decoder-recovered' || code === 'audio-track' || code === 'angle' || code === 'bdj-tap-ignored' || code === 'hddvd-menu';
+      code.startsWith('unsupported-') || code === 'audio-disabled' || code === 'decoder-recovered' || code === 'audio-track' || code === 'angle' || code === 'bdj-tap-ignored' || code === 'hddvd-menu' || code === 'vcd-menu';
     this.update({ ...this.snapshot, notices: this.snapshot.notices.filter((n) => !playlistScoped(n.code)) });
     this.post({ type: 'playPlaylist', playlistId });
   }
