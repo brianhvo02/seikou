@@ -146,7 +146,7 @@ export class NasLibrary {
       return;
     }
     // the encoder encodes Blu-rays only: the NAS's DVDs are left out, their ids kept so its shows can leave them out too
-    // (an HD DVD is never listed to the encoder, which doesn't announce the format; one that came anyway is left out)
+    // (an HD DVD or a Video CD is never listed to the encoder, which doesn't announce those formats; one that came anyway is left out)
     const entries = all.filter((e) => e.format === undefined || e.format === 'bdmv');
     const dvds = all.filter((e) => e.format === 'dvd').map((e) => e.id).sort();
     const cached = new Map((this.listing?.base === client.base ? this.listing.discs : []).map((d) => [d.discId, d]));

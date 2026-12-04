@@ -17,6 +17,7 @@ import { detectVcd } from '@seikou/vcd/detect';
 import { VcdMissingFileError, VcdParseError } from '@seikou/vcd/error';
 import { vcdPlaylists, vcdTrackOf } from '@seikou/vcd/model';
 import { openVcd, type VcdDisc } from '@seikou/vcd/open-vcd';
+import { VCD_TABLE_PATH } from '@seikou/vcd/table';
 
 const INDEX_PATH = 'BDMV/INDEX.BDMV';
 const MOVIE_OBJECT_PATH = 'BDMV/MOVIEOBJECT.BDMV';
@@ -268,14 +269,19 @@ async function openHdDvdDisc(source: ByteSource): Promise<DiscModel> {
   return { format: 'hddvd', hddvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries: named, clips: new Map(), movieObjects: null, sounds: null, warnings: [...hddvd.warnings] };
 }
 
+/** The most a Video CD's track table is read at (99 tracks with their entries stay far under it). */
+const MAX_TABLE_BYTES = 1024 * 1024;
+
 /**
  * Opens a Video CD or Super Video CD: each track a playlist, in disc order, named "Track 1" on as a player counts
- * them (the disc's track 2 is its first). A track that can't be played is listed so, with a warning.
+ * them (the disc's track 2 is its first). A track that can't be played is listed so, with a warning. A source that
+ * holds the image's track table (a NAS sends one with a disc's manifest) is opened from it, with no read of the tracks.
  */
 async function openVcdDisc(source: ByteSource): Promise<DiscModel> {
   let vcd: VcdDisc;
   try {
-    vcd = await openVcd(source);
+    const table = source.exists(VCD_TABLE_PATH) && source.size(VCD_TABLE_PATH) <= MAX_TABLE_BYTES ? await source.read(VCD_TABLE_PATH, 0, source.size(VCD_TABLE_PATH)) : undefined;
+    vcd = await openVcd(source, table);
   } catch (err) {
     if (err instanceof VcdMissingFileError) throw new DiscError('missing-file', `${err.message} Put the image's files in one folder and open it again.`, [err.file]);
     if (err instanceof VcdParseError) throw new DiscError('not-bdmv', `This disc image is not a Video CD or Super Video CD that Seikou can play: ${err.message}`);

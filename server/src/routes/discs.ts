@@ -8,12 +8,13 @@ import type { Auth } from '../auth';
 import type { DiscActivity } from '../disc-activity';
 import { json, requestSignal } from '../http';
 import type { Handler, Response } from '../http';
-import { announcesFormat } from '@seikou/nas/disc-formats';
+import { unannouncedFormat } from '@seikou/nas/disc-formats';
+import { CueDiscs, locateCue } from '../cue-disc';
 import { IsoTrees, isoFileStream, isoUnchanged } from '../iso';
 import { RetryLater } from '../levels/clip-run';
 import { LEVEL_LABELS, viewingIdOf, type EncodedLevel, type LevelService } from '../levels/level-service';
 import type { Library } from '../library';
-import { buildIsoManifest, buildManifest, discUnchanged, largestClip, largestIsoClip, resolveDiscFile, resolveIsoFile } from '../manifest';
+import { buildIsoManifest, buildManifest, discUnchanged, largestClip, largestIsoClip, resolveDiscFile, resolveIsoFile, treeFormat } from '../manifest';
 import { parseRange } from '../ranges';
 import { requestDevice } from './titles';
 
@@ -96,6 +97,31 @@ export const ISO_TREES = 32;
  * `activity` is told of every file read (original or level, folder or ISO), for work that waits while someone watches.
  */
 export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoTrees = new IsoTrees(ISO_TREES), activity?: DiscActivity): Handler {
+  const cues = new CueDiscs();
+
+  /** The same three actions for a cue sheet's image (a Video CD): its files are the cue sheet and the track files it names. */
+  const cueRoute = async (req: IncomingMessage, disc: DiscEntry, action: string, encodedPath: string | undefined): Promise<Response> => {
+    const at = library.locate(disc);
+    const abs = at && (await locateCue(at));
+    if (!abs || !(await isoUnchanged(disc, abs))) return discChanged();
+    if (action === 'manifest') {
+      const manifest = await cues.manifest(abs, disc);
+      return manifest ? json(200, manifest) : discChanged();
+    }
+    if (action === 'probe') {
+      const track = await cues.largest(disc.id, abs);
+      if (!track) return notFound();
+      return bytes(req, (start, end) => createReadStream(track.abs, { start, end }), 200, 0, Math.min(track.size, PROBE_BYTES) - 1);
+    }
+    let path: string;
+    try {
+      path = decodeURIComponent(encodedPath!);
+    } catch {
+      return notFound();
+    }
+    const file = await cues.file(disc.id, abs, path);
+    return file ? serveFile(req, file.abs) : notFound();
+  };
 
   /** The same three actions for an ISO disc, from its UDF tree (parsed once per disc id). */
   const isoRoute = async (req: IncomingMessage, disc: DiscEntry, action: string, encodedPath: string | undefined): Promise<Response> => {
@@ -111,7 +137,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     }
     if (action === 'manifest') return json(200, await buildIsoManifest(abs, tree, disc));
     if (action === 'probe') {
-      const clip = largestIsoClip(tree, disc.format);
+      const clip = largestIsoClip(tree, treeFormat(disc.format));
       if (!clip) return notFound();
       return bytes(req, (start, end) => isoFileStream(abs, clip, start, end), 200, 0, Math.min(clip.size, PROBE_BYTES) - 1);
     }
@@ -121,7 +147,7 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     } catch {
       return notFound();
     }
-    const file = resolveIsoFile(tree, path, disc.format);
+    const file = resolveIsoFile(tree, path, treeFormat(disc.format));
     return file ? serveBytes(req, file.size, (start, end) => isoFileStream(abs, file, start, end)) : notFound();
   };
 
@@ -169,9 +195,10 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
 
     const disc = library.disc(id);
     if (!disc) return discChanged();
-    // The manifest and the levels are how a client starts on a disc: one that hasn't said it opens HD DVDs gets neither.
+    // The manifest and the levels are how a client starts on a disc: one that hasn't said it opens the disc's format gets neither.
     if ((action === 'manifest' || action === 'levels') && unannounced(disc, url)) return discChanged();
-    if (atLevel && disc.format === 'dvd') return dvdLevels(action, url);
+    // a Video CD's MPEG-1 and a Super Video CD's MPEG-2 play where a DVD's picture does
+    if (atLevel && (disc.format === 'dvd' || disc.kind === 'cue')) return dvdLevels(action, url);
     if (atLevel && disc.format === 'hddvd') return hddvdLevels(action, url);
     if (atLevel) {
       // The disc must be as the scan saw it, as for the original; the level service then checks each clip's identity.
@@ -180,12 +207,13 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
       return levelRoute(levels!, req, url, disc.id, action, encodedPath);
     }
     if (disc.kind === 'iso') return isoRoute(req, disc, action, encodedPath);
+    if (disc.kind === 'cue') return cueRoute(req, disc, action, encodedPath);
     const dir = library.locate(disc);
     if (!dir || !(await discUnchanged(disc, dir))) return discChanged();
 
     if (action === 'manifest') return json(200, await buildManifest(dir, disc));
     if (action === 'probe') {
-      const clip = await largestClip(dir, disc.format);
+      const clip = await largestClip(dir, treeFormat(disc.format));
       if (!clip) return notFound();
       return bytes(req, (start, end) => createReadStream(clip.abs, { start, end }), 200, 0, Math.min(clip.size, PROBE_BYTES) - 1);
     }
@@ -195,14 +223,15 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     } catch {
       return notFound();
     }
-    const file = await resolveDiscFile(dir, path, disc.format);
+    const file = await resolveDiscFile(dir, path, treeFormat(disc.format));
     return file ? serveFile(req, file) : notFound();
   };
 }
 
 /**
- * A DVD's level routes: it is offered at Original only, and as an MPEG-2 Blu-ray's Original is, only to a client whose
- * own decoder plays MPEG-2 (`mpeg2=1`); a manifest or file at any other level is 404.
+ * A DVD's level routes (a Video CD's and a Super Video CD's too): it is offered at Original only, and as an MPEG-2
+ * Blu-ray's Original is, only to a client whose own decoder plays MPEG-1 and MPEG-2 (`mpeg2=1`); a manifest or file
+ * at any other level is 404.
  */
 function dvdLevels(action: string, url: URL): Response {
   if (action !== 'levels') return notFound();
@@ -211,9 +240,9 @@ function dvdLevels(action: string, url: URL): Response {
   return json(200, { levels: [flag(url, 'mpeg2') ? { ...original, available: true } : { ...original, available: false, reason: 'unplayable' }] });
 }
 
-/** Whether `disc` is an HD DVD and the request's client hasn't said it opens them. */
+/** Whether `disc` is of a format (an HD DVD, a Video CD, a Super Video CD) the request's client hasn't said it opens. */
 function unannounced(disc: DiscEntry, url: URL): boolean {
-  return disc.format === 'hddvd' && !announcesFormat(url, 'hddvd');
+  return unannouncedFormat(disc.format, url);
 }
 
 /**

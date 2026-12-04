@@ -97,6 +97,21 @@ it('is never offered the NAS’s HD DVDs, which it cannot encode', async () => {
   expect(manifests).not.toContain(hddvd!.id);
 });
 
+it('is never offered the NAS’s Video CDs either', async () => {
+  const client = app.nas.client!;
+  // an image alone in its folder is listed as that folder, beside the other discs
+  const announced = await client.json<LibraryListing>('library?path=syn&formats=hddvd,vcd,svcd');
+  for (const format of ['vcd', 'svcd'] as const) {
+    const disc = announced.discs.find((d) => d.format === format);
+    expect(disc, format).toBeDefined();
+    expect((await standInDiscs(client)).some((d) => d.id === disc!.id)).toBe(false);
+    const library = new NasLibrary(app);
+    await library.scan();
+    expect(library.discs().some((d) => d.discId === disc!.id)).toBe(false);
+    expect(manifests).not.toContain(disc!.id);
+  }
+});
+
 it('a second scan, even by another run, fetches no manifest whose disc id and size are unchanged', async () => {
   await new NasLibrary(app).scan();
   const first = manifests.length;

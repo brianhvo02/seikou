@@ -16,6 +16,9 @@ export interface DiscEvidence {
    * unread, so cached evidence without it is read again.
    */
   readonly languages: { readonly audio: readonly string[]; readonly subtitles: readonly string[] } | null;
-  /** `dvd` for a DVD-Video disc and `hddvd` for an HD DVD, whose `playlists` are their titles (`T01` on); absent for a Blu-ray. */
-  readonly format?: 'dvd' | 'hddvd';
+  /**
+   * `dvd` for a DVD-Video disc and `hddvd` for an HD DVD, whose `playlists` are their titles (`T01` on); `vcd` for a
+   * Video CD and `svcd` for a Super Video CD, whose `playlists` are their tracks (`T02` on); absent for a Blu-ray.
+   */
+  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
 }

@@ -195,6 +195,8 @@ export function libraryDiscSources(library: Library, isoTrees: IsoTrees = new Is
     if (!disc) return null;
     const abs = library.locate(disc);
     if (!abs) return null;
+    // a cue sheet's image (a Video CD) is served at Original only
+    if (disc.kind === 'cue') return null;
     if (disc.kind === 'iso') {
       if (!(await isoUnchanged(disc, abs))) return null;
       return isoDiscSource(abs, await isoTrees.get(disc.id, abs), disc);

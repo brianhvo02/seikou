@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
  * Keeps discs of a format a client hasn't said it opens out of every answer to that client. The site deploys apart
- * from the NAS, so a NAS that lists HD DVDs is asked by sites that would misread one as a Blu-ray.
+ * from the NAS, so a NAS that lists HD DVDs and Video CDs is asked by sites that would misread one as a Blu-ray.
  */
-import { announcesFormat } from '@seikou/nas/disc-formats';
+import { announcesEveryFormat, unannouncedFormat } from '@seikou/nas/disc-formats';
 import type { Handler } from './http';
 
 /** The part of the library the filter asks: a disc by its id. */
@@ -37,19 +37,20 @@ function without(value: unknown, hidden: (id: unknown) => boolean): unknown {
 }
 
 /**
- * `handlers` as one handler whose JSON answers leave out every HD DVD, unless the request says its client opens them
- * (`announcesFormat`). The first handler to answer answers, as in a list of handlers.
+ * `handlers` as one handler whose JSON answers leave out every disc of a format the request's client hasn't said it
+ * opens (`unannouncedFormat`: an HD DVD, a Video CD, a Super Video CD). The first handler to answer answers, as in a
+ * list of handlers.
  */
 export function hideUnannounced(library: Discs, handlers: readonly Handler[]): Handler {
   return async (req, url) => {
     for (const handler of handlers) {
       const response = await handler(req, url);
       if (!response) continue;
-      if (announcesFormat(url, 'hddvd') || typeof response.body !== 'string') return response;
+      if (announcesEveryFormat(url) || typeof response.body !== 'string') return response;
       if (!/^application\/json/.test(response.headers?.['Content-Type'] ?? '')) return response;
       let any = false;
       const hidden = (id: unknown): boolean => {
-        const is = typeof id === 'string' && id !== '' && library.disc(id)?.format === 'hddvd';
+        const is = typeof id === 'string' && id !== '' && unannouncedFormat(library.disc(id)?.format, url);
         any ||= is;
         return is;
       };

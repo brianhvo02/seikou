@@ -11,12 +11,14 @@ import { streamLanguage } from '@seikou/dvd/language';
 import { hddvdTitleId } from '@seikou/hddvd/model';
 import { clipIdOf } from '@seikou/hddvd/open-hddvd';
 import { parsePlaylist, type HdDvdTitle } from '@seikou/hddvd/playlist';
-import { dvdContentHash, hddvdContentHash, streamsOf } from '@seikou/nas/disc-key';
+import { dvdContentHash, hddvdContentHash, streamsOf, vcdContentHash } from '@seikou/nas/disc-key';
+import { vcdPlaylists } from '@seikou/vcd/model';
+import type { VcdDisc } from '@seikou/vcd/open-vcd';
 import type { DiscEntry } from '@seikou/nas/nas-api';
 import type { UdfFile } from '@seikou/bdmv/udf';
 import type { DiscEvidence } from '@seikou/titles/disc-evidence';
 import { readIsoFiles } from '../iso';
-import { listFiles } from '../manifest';
+import { listFiles, treeFormat } from '../manifest';
 import type { ListDir } from '../manifest';
 
 export type { DiscEvidence };
@@ -272,6 +274,28 @@ async function hddvdEvidenceOf<F extends { path: string; size: number }>(
   };
 }
 
+/**
+ * The evidence of the Video CD or Super Video CD `entry`, opened as `disc` from an image whose files (upper-cased
+ * names with sizes, as its manifest lists them) are `files`: its tracks (`T02` on) with their lengths and entry
+ * points, and the image's fingerprint. A Video CD names no language, so it has none; its last segment is its folder
+ * (the cue sheet's name, without `.cue`, where the folder holds several images).
+ */
+export function vcdEvidenceOf(entry: DiscEntry, disc: Pick<VcdDisc, 'kind' | 'tracks'>, files: readonly { path: string; size: number }[]): DiscEvidence {
+  const segments = entry.path.split('/').slice(1).map((segment, i, all) => (i === all.length - 1 ? segment.replace(/\.cue$/i, '') : segment));
+  return {
+    discId: entry.id,
+    path: entry.path,
+    fingerprint: vcdContentHash(files),
+    discTitles: [],
+    segments,
+    catalogueNumbers: [...new Set(segments.flatMap(catalogueNumbers))],
+    playlists: vcdPlaylists(disc).summaries.map((s) => ({ id: s.id, durationS: Math.round(s.durationUs / 1000) / 1000, chapters: s.chapterCount, clips: [...s.clipIds] })),
+    dynamicRange: null,
+    languages: { audio: [], subtitles: [] },
+    format: disc.kind,
+  };
+}
+
 /** The reader of a disc's evidence, by its format. */
 const evidenceReader = (entry: DiscEntry): typeof evidenceOf => (entry.format === 'hddvd' ? hddvdEvidenceOf : entry.format === 'dvd' ? dvdEvidenceOf : evidenceOf);
 
@@ -282,7 +306,7 @@ const evidenceReader = (entry: DiscEntry): typeof evidenceOf => (entry.format ==
 export async function readFolderEvidence(entry: DiscEntry, dir: string, list?: ListDir): Promise<DiscEvidence> {
   const bluray = entry.format !== 'dvd' && entry.format !== 'hddvd';
   const files: { path: string; abs: string; size: number }[] = [];
-  for (const f of await listFiles(dir, list, entry.format ?? 'bdmv')) {
+  for (const f of await listFiles(dir, list, treeFormat(entry.format))) {
     if (bluray && !STREAM.test(f.path) && !PLAYLIST.test(f.path) && !BDMT.test(f.path) && !CLIPINF.test(f.path)) continue;
     try {
       files.push({ ...f, size: (await stat(f.abs)).size });

@@ -177,7 +177,7 @@ function fakeServer(opts: { issueTicket?: (deviceId: string) => Promise<string |
       if (!url.href.startsWith(BASE)) return new Response(null, { status: 404 });
       if (server.nas) {
         // taken off as text: URLSearchParams would re-encode the rest of the query
-        return server.nas(server.seesFormats ? url : new URL(url.href.replace(/[?&]formats=hddvd$/, '')), init);
+        return server.nas(server.seesFormats ? url : new URL(url.href.replace(/[?&]formats=[a-z,]+$/, '')), init);
       }
       const route = url.pathname.slice(new URL(BASE).pathname.length);
       hits[route] = (hits[route] ?? 0) + 1;
@@ -305,9 +305,9 @@ describe('NasClient', () => {
     await nas.manifest('0123456789abcdef');
     await nas.releaseViewing('0123456789abcdef', { level: 'h264-1080', audio: 1 });
     expect(asked).toEqual([
-      { route: 'library', method: 'GET', formats: 'hddvd', rest: '?path=media5%2FA+%26+B' },
-      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd', rest: '' },
-      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd', rest: '' },
+      { route: 'library', method: 'GET', formats: 'hddvd,vcd,svcd', rest: '?path=media5%2FA+%26+B' },
+      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd,vcd,svcd', rest: '' },
+      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd,vcd,svcd', rest: '' },
       // a request that reads nothing says nothing
       { route: 'discs/0123456789abcdef/viewing', method: 'DELETE', formats: null, rest: '?level=h264-1080&audio=1' },
     ]);

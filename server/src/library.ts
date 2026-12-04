@@ -3,10 +3,12 @@ import { opendir, rename, stat, writeFile } from 'node:fs/promises';
 import type { Dir } from 'node:fs';
 import { join } from 'node:path';
 import type { DiscEntry, FolderEntry } from '@seikou/nas/nas-api';
+import { VcdMissingFileError, VcdParseError } from '@seikou/vcd/error';
+import { cueManifestFiles, cueTrackBytes, openCueFolder, readCueFolder, type OpenedCue } from './cue-disc';
 import { discId } from './disc-id';
 import { isoDiscTree, readIsoTree } from './iso';
 import { dvdIdFile, hddvdIdFile } from './manifest';
-import { readFolderEvidence, readIsoEvidence } from './titles/evidence';
+import { readFolderEvidence, readIsoEvidence, vcdEvidenceOf } from './titles/evidence';
 import type { DiscEvidence } from './titles/evidence';
 
 const MAX_DEPTH = 6;
@@ -22,6 +24,8 @@ export interface LibraryOptions {
   scanPauseMs?: number;
   /** Injected for tests: the current time in ms. Default `Date.now`. */
   now?: () => number;
+  /** For tests: told of every cue sheet the scan reads (one it knows already, as a disc or as none, is not read). */
+  onCueRead?: (abs: string) => void;
 }
 
 interface Node {
@@ -46,7 +50,8 @@ export function nextNightly(now: Date, at: { hour: number; minute: number } = { 
 }
 
 /**
- * The disc library: scans the configured roots (folders with BDMV, VIDEO_TS or HVDVD_TS, and `.iso` files read through the UDF reader), keeps the
+ * The disc library: scans the configured roots (folders with BDMV, VIDEO_TS or HVDVD_TS, `.iso` files read through the UDF reader, and cue
+ * sheets whose image is a Video CD or Super Video CD), keeps the
  * discs and their evidence in a cache file, and answers listings from the last completed scan while the next one runs.
  * A disc still changing (see `SETTLE_MS`) is left out, and a root that is missing or empty keeps its earlier discs.
  */
@@ -73,8 +78,13 @@ export class Library {
   /** Roots the last completed scan found unreadable or empty (kept with their earlier discs); `missingNext` during a scan. */
   private missing = new Set<string>();
   private missingNext = new Set<string>();
-  /** Ids of `.iso` files whose UDF tree has no BDMV/INDEX.BDMV (or that aren't UDF), so a rescan doesn't read them again. */
+  /**
+   * Ids of `.iso` files whose UDF tree has no BDMV/INDEX.BDMV (or that aren't UDF), and of cue sheets that are no
+   * Video CD's (a music rip's, another kind of disc's), so a rescan doesn't read them again. Kept in memory: a
+   * restart reads each once more.
+   */
   private readonly notDiscs = new Set<string>();
+  private readonly onCueRead: ((abs: string) => void) | undefined;
 
   constructor(
     private readonly roots: readonly { name: string; dir: string; group?: string }[],
@@ -84,6 +94,7 @@ export class Library {
     this.open = options.opendir ?? opendir;
     this.pauseMs = options.scanPauseMs ?? 10;
     this.now = options.now ?? Date.now;
+    this.onCueRead = options.onCueRead;
     try {
       const cached: unknown = JSON.parse(readFileSync(cacheFile, 'utf8'));
       if (Array.isArray(cached)) {
@@ -215,8 +226,8 @@ export class Library {
       typeof d.id === 'string' &&
       typeof d.name === 'string' &&
       typeof d.path === 'string' &&
-      (d.kind === 'folder' || d.kind === 'iso') &&
-      (d.format === undefined || d.format === 'bdmv' || d.format === 'dvd' || d.format === 'hddvd') &&
+      // a cue sheet's image is a Video CD or a Super Video CD, and only it is one
+      (d.kind === 'cue' ? d.format === 'vcd' || d.format === 'svcd' : (d.kind === 'folder' || d.kind === 'iso') && (d.format === undefined || d.format === 'bdmv' || d.format === 'dvd' || d.format === 'hddvd')) &&
       typeof d.sizeBytes === 'number' &&
       this.roots.some((r) => d.path === r.name || (d.path as string).startsWith(`${r.name}/`))
     );
@@ -336,6 +347,14 @@ export class Library {
           } else if (e.isFile && e.name.toLowerCase().endsWith('.iso')) {
             const disc = await this.isoDisc(rel, join(dir.abs, e.name), e.name, previous);
             if (disc) out.push(disc);
+          } else if (e.isFile && e.name.toLowerCase().endsWith('.cue')) {
+            // an image alone in its folder is that folder's disc, as a disc folder is: listed beside it under its
+            // name; where a folder holds several (or the image lies in the root itself), each is listed in the
+            // folder under its cue sheet's name
+            const alone = dir.depth > 0 && entries.filter((o) => o.isFile && o.name.toLowerCase().endsWith('.cue')).length === 1;
+            const name = alone ? dir.rel.slice(dir.rel.lastIndexOf('/') + 1) : e.name.slice(0, -4);
+            const disc = await this.cueDisc(alone ? dir.rel : rel, join(dir.abs, e.name), name, previous);
+            if (disc) out.push(disc);
           }
         }
       }
@@ -401,6 +420,56 @@ export class Library {
       console.error(`could not read ${abs}`, err);
     }
     return null;
+  }
+
+  /**
+   * A cue sheet's disc when its image is a Video CD or Super Video CD: its id is made from its path in the library
+   * (`rel`: its folder's, or the cue sheet's own) and the cue sheet's size and mtime, its size is its track files'. A cue sheet whose id is known either way (a disc in `previous`, or none)
+   * isn't read again; one whose files are not all there yet, or changed lately, is left for a later scan.
+   */
+  private async cueDisc(rel: string, abs: string, name: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
+    let st;
+    try {
+      st = await stat(abs);
+    } catch {
+      return null; // Vanished mid-scan.
+    }
+    const id = discId(rel, st.size, st.mtimeMs);
+    const evidence = (disc: DiscEntry, opened: OpenedCue): DiscEvidence => vcdEvidenceOf(disc, opened.disc, cueManifestFiles(opened));
+    const known = previous.get(id);
+    if (known?.kind === 'cue') {
+      const disc: DiscEntry = { ...known, name, path: rel };
+      if (!this.carryEvidence(id)) {
+        await this.readEvidence(disc, async () => {
+          const folder = await readCueFolder(abs, (dir) => this.readDir(dir));
+          if (!folder) throw new Error('the cue sheet is no longer a Video CD\'s');
+          return evidence(disc, await openCueFolder(folder));
+        });
+      }
+      return disc;
+    }
+    if (this.notDiscs.has(id)) return null;
+    if (!(await this.isSettled(abs, this.now()))) return this.keepPrevious(rel, previous);
+    try {
+      this.onCueRead?.(abs);
+      const folder = await readCueFolder(abs, (dir) => this.readDir(dir));
+      if (!folder) {
+        this.notDiscs.add(id);
+        return null;
+      }
+      if (folder.missing || this.now() - folder.newestMs < SETTLE_MS) return this.keepPrevious(rel, previous);
+      await this.pace();
+      const opened = await openCueFolder(folder);
+      const disc: DiscEntry = { id, name, path: rel, kind: 'cue', sizeBytes: cueTrackBytes(opened), format: opened.disc.kind };
+      this.nextEvidence.set(id, evidence(disc, opened));
+      this.unreadRange.delete(id);
+      return disc;
+    } catch (err) {
+      if (err instanceof VcdParseError || err instanceof VcdMissingFileError) this.notDiscs.add(id);
+      // Any other failure is a read error: left out of this scan, and tried again on the next.
+      else console.error(`could not read ${abs}`, err);
+      return null;
+    }
   }
 
   /**
@@ -603,8 +672,8 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
     (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10') &&
     // evidence cached before languages were recorded lacks the field, and is read again
     (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles))) &&
-    // a DVD's or an HD DVD's evidence says so, and only theirs
-    ev.format === (disc.format === 'dvd' || disc.format === 'hddvd' ? disc.format : undefined)
+    // a disc that is no Blu-ray says so in its evidence, and only such a disc
+    ev.format === (disc.format === 'bdmv' ? undefined : disc.format)
   );
 }
 

@@ -9,6 +9,7 @@ import { VcdParseError } from './error';
 import { parseInfo, type VcdInfo } from './info';
 import { openIso9660 } from './iso9660';
 import { VcdStreamReader, packClock } from './stream';
+import { parseVcdTable, type VcdTable } from './table';
 
 /**
  * A track's picture.
@@ -246,8 +247,31 @@ async function entriesOf(read: Read, track: Scanned, places: readonly number[]):
 
 const SVCD_CHAPTERS = 'This Super Video CD\'s chapters are not read yet: each track plays from its start.';
 
-async function openImage(source: ByteSource, cuePath: string): Promise<VcdDisc> {
+/** Whether `table` can be `image`'s: the same stream tracks, each read from the image's file and lying inside it. */
+function tableFits(table: VcdTable, image: CdImage): boolean {
+  const streams = image.tracks.slice(1).filter((t) => t.mode.startsWith('MODE2'));
+  if (table.tracks.length !== streams.length) return false;
+  return table.tracks.every((t, i) => {
+    const own = streams[i]!;
+    if (t.number !== own.number || t.path.toUpperCase() !== own.path.toUpperCase()) return false;
+    return own.missing ? !t.playable : t.firstSector + t.sectors <= own.sectors;
+  });
+}
+
+async function openImage(source: ByteSource, cuePath: string, tableBytes?: Uint8Array): Promise<VcdDisc> {
   const image = await openCdImage(source, cuePath);
+  const known = tableBytes && parseVcdTable(tableBytes);
+  if (known && tableFits(known, image)) {
+    const numbers = new Set(known.tracks.map((t) => t.number));
+    return {
+      ...known,
+      image,
+      async read(track, sector, count, signal) {
+        if (!numbers.has(track)) throw new RangeError(`the disc has no track ${track}`);
+        return image.readData(track, sector, count, signal);
+      },
+    };
+  }
   const iso = await openIso9660(image);
   const kind = iso.find('VCD/INFO.VCD') ? 'vcd' : iso.find('SVCD/INFO.SVD') ? 'svcd' : null;
   if (!kind) throw new VcdParseError('The disc image is not a Video CD or Super Video CD: it has no info table.');
@@ -393,10 +417,14 @@ async function openFolder(source: ByteSource, folder: 'MPEGAV' | 'MPEG2'): Promi
  * its picture and its sound; a track whose file is missing or holds no stream is listed as unplayable, with a
  * warning. Throws `VcdParseError` for a source that holds no Video CD (an image of another kind of disc among
  * them) and `VcdMissingFileError` when the image's first track is not beside its cue sheet.
+ *
+ * `table` is the image's track table (`vcdTable`, from somebody who has opened it): when it fits the image the cue
+ * sheet describes, the disc is opened from the two and nothing of the image is read; when it does not, it is passed
+ * over. A copied folder has no use for one.
  * @internal
  */
-export async function openVcd(source: ByteSource): Promise<VcdDisc> {
+export async function openVcd(source: ByteSource, table?: Uint8Array): Promise<VcdDisc> {
   const layout = detectVcd(source);
   if (!layout) throw new VcdParseError('No Video CD was found: neither a cue sheet nor an MPEGAV or MPEG2 folder.');
-  return 'cue' in layout ? openImage(source, layout.cue) : openFolder(source, layout.folder);
+  return 'cue' in layout ? openImage(source, layout.cue, table) : openFolder(source, layout.folder);
 }

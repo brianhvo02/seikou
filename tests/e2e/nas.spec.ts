@@ -235,7 +235,7 @@ const playerState = (page: Page) => page.getByTestId('player');
  * resume prompt in place of Play in the next: each test starts with none (this project's person's only).
  */
 test.beforeEach(async () => {
-  // asked as the app asks, naming the formats it opens: the NAS keeps a place on an HD DVD from anyone else
+  // asked as the app asks, naming the formats it opens: the NAS keeps a place on an HD DVD or a Video CD from anyone else
   const res = await ownerApi(withFormats('me/playback'));
   if (!res.ok) return;
   const keys = new Set(((await res.json()) as { kind: string; discKey: string }[]).filter((i) => i.kind === 'resume').map((i) => i.discKey));
@@ -869,10 +869,59 @@ test('an HD DVD lists with its label, opens from the NAS at Original and plays',
 test('a player that does not say it opens HD DVDs is not listed one', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
   // an older build of the site asks without the formats it opens: take them off every request
-  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&])formats=hddvd(&|$)/, (_m, lead: string, tail: string) => (tail === '&' ? lead : '')) }));
+  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&])formats=[a-z,]+(&|$)/, (_m, lead: string, tail: string) => (tail === '&' ? lead : '')) }));
   await openLibrary(page, browserName);
   await expect(discRow(page, 'disc-dvd')).toBeVisible();
   await expect(discRow(page, 'disc-hddvd')).toHaveCount(0);
+});
+
+test('a Video CD lists with its label, its tracks come with the manifest, and it plays from the NAS', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'one browser is enough for the NAS route; Video CD playback runs in every browser in vcd.spec.ts');
+  test.setTimeout(90_000);
+  // ?wasmfast=1: the speed probe answers fast, so a slow runner still offers the disc's Original (it has no other level)
+  await openLibrary(page, browserName, '&wasmfast=1&videopath=canvas');
+  const levels: string[] = [];
+  const trackReads: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/levels')) levels.push(r.url());
+    if (/\/files\/[^?]*\.BIN/i.test(r.url())) trackReads.push(r.url());
+  });
+  await expect(discRow(page, 'disc-vcd')).toContainText('Video CD');
+  await expect(discRow(page, 'disc-svcd')).toContainText('Super VCD');
+  await discRow(page, 'disc-vcd').click();
+  await expect(page.getByTestId('nas-preflight')).toBeVisible();
+  // the NAS offers a Video CD at Original only, so the pre-flight lists no levels
+  await expect(page.getByTestId('nas-play')).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByTestId('level-list')).toHaveCount(0);
+  expect(levels.some((u) => u.includes('mpeg2=1'))).toBe(true);
+  await page.getByTestId('nas-play').click();
+  // the disc opens to its tracks, which the manifest's track table gave: nothing of the image has been read
+  await expect(page.getByTestId('playlist-T02')).toContainText('Track 1', { timeout: 20_000 });
+  await expect(page.getByTestId('playlist-T03')).toContainText('Track 2');
+  expect(trackReads).toEqual([]);
+  await page.getByTestId('playlist-T03').click();
+  await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 30_000 });
+  await expect
+    .poll(
+      async () => {
+        const t = await telemetry(page);
+        return (t?.clockUs ?? 0) > 1_000_000 && (t?.framesPresented ?? 0) > 10;
+      },
+      { timeout: 15_000, intervals: [100] },
+    )
+    .toBe(true);
+  expect(trackReads.length).toBeGreaterThan(0);
+});
+
+test('a player that does not say it opens Video CDs is not listed one', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // a build of the site from before Video CDs names HD DVDs alone
+  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&]formats=)[a-z,]+/, '$1hddvd') }));
+  await openLibrary(page, browserName);
+  await expect(discRow(page, 'disc-hddvd')).toBeVisible();
+  await expect(discRow(page, 'disc-vcd')).toHaveCount(0);
+  await expect(discRow(page, 'disc-svcd')).toHaveCount(0);
+  await expect(page.locator('[data-testid="nas-folder"][data-name="disc-vcd"]')).toHaveCount(0);
 });
 
 test('a disc deleted after its folder was listed says so', async ({ page, browserName }, testInfo) => {

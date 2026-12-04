@@ -13,15 +13,20 @@ export interface DiscEntry {
   readonly name: string;
   /** Root-relative, e.g. 'media5/[250226] Starfall Wanderer'. This is the key: names can repeat across roots. */
   readonly path: string;
-  /** A BDMV folder, or a `.iso` file read through the UDF reader. */
-  readonly kind: 'folder' | 'iso';
-  /** For a folder, the sum of its stream files' sizes (a DVD's VOBs, an HD DVD's EVOs); for an ISO, the file's size. In bytes. */
+  /**
+   * A disc folder, a `.iso` file read through the UDF reader, or a cue sheet with the track files it names (a Video
+   * CD image: its `path` and `name` are its folder's when it is alone there, else the cue sheet's, the name without
+   * `.cue`).
+   */
+  readonly kind: 'folder' | 'iso' | 'cue';
+  /** For a folder, the sum of its stream files' sizes (a DVD's VOBs, an HD DVD's EVOs); for an ISO, the file's size; for a cue sheet, its track files' sizes. In bytes. */
   readonly sizeBytes: number;
   /**
    * `dvd` for a DVD-Video disc (a `VIDEO_TS` folder or a DVD image), `hddvd` for an HD DVD (an `HVDVD_TS` folder or
-   * image, sent only to a client that announces the format); absent (from servers before DVDs too) for a Blu-ray.
+   * image), `vcd` for a Video CD and `svcd` for a Super Video CD (these three sent only to a client that announces the
+   * format); absent (from servers before DVDs too) for a Blu-ray.
    */
-  readonly format?: 'bdmv' | 'dvd' | 'hddvd';
+  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd';
 }
 
 /**
@@ -224,7 +229,7 @@ export interface DiscRef {
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
   /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
-  readonly format?: 'dvd' | 'hddvd';
+  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
 }
 /** One disc of a season: the copies of it the library holds. */
 export interface DiscSlot {

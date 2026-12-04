@@ -8,6 +8,8 @@ import { readIsoFiles } from './iso';
 
 /** A disc's format: a Blu-ray (`bdmv`), a DVD-Video disc (`dvd`) or an HD DVD (`hddvd`). */
 export type DiscFormat = 'bdmv' | 'dvd' | 'hddvd';
+/** The format of a folder's or an ISO's disc as the library lists it (a cue sheet's image is neither, and is served apart). */
+export const treeFormat = (format: DiscEntry['format']): DiscFormat => (format === 'dvd' || format === 'hddvd' ? format : 'bdmv');
 /** The top-level folders of a disc that the manifest lists and the files route serves, by the disc's format. */
 const DISC_FOLDERS: Readonly<Record<DiscFormat, ReadonlySet<string>>> = {
   bdmv: new Set(['BDMV', 'CERTIFICATE']),
@@ -169,8 +171,8 @@ export async function listFiles(dir: string, list: ListDir = listDir, format: Di
 }
 
 /** The manifest of the folder disc at `dir` (a Blu-ray, or a DVD when `disc.format` says so). */
-export async function buildManifest(dir: string, disc: { id: string; name: string; format?: DiscFormat }): Promise<DiscManifest> {
-  const stated = await mapLimit(await listFiles(dir, listDir, disc.format ?? 'bdmv'), MANIFEST_CONCURRENCY, async ({ path, abs }) => {
+export async function buildManifest(dir: string, disc: { id: string; name: string; format?: DiscEntry['format'] }): Promise<DiscManifest> {
+  const stated = await mapLimit(await listFiles(dir, listDir, treeFormat(disc.format)), MANIFEST_CONCURRENCY, async ({ path, abs }) => {
     try {
       return { path, abs, size: (await stat(abs)).size };
     } catch {
@@ -190,10 +192,10 @@ export async function buildManifest(dir: string, disc: { id: string; name: strin
 }
 
 /** The manifest of the ISO disc at `abs` whose UDF tree is `tree`: the same shape as a folder disc's. */
-export async function buildIsoManifest(abs: string, tree: ReadonlyMap<string, UdfFile>, disc: { id: string; name: string; format?: DiscFormat }): Promise<DiscManifest> {
+export async function buildIsoManifest(abs: string, tree: ReadonlyMap<string, UdfFile>, disc: { id: string; name: string; format?: DiscEntry['format'] }): Promise<DiscManifest> {
   // As for a folder disc: files under BDMV and CERTIFICATE (a DVD's VIDEO_TS), none hidden.
   const listed = [...tree.values()]
-    .filter((f) => resolveIsoFile(tree, f.path, disc.format ?? 'bdmv') === f && !f.path.split('/').some((s) => s.startsWith('.')))
+    .filter((f) => resolveIsoFile(tree, f.path, treeFormat(disc.format)) === f && !f.path.split('/').some((s) => s.startsWith('.')))
     .sort((a, b) => (a.path < b.path ? -1 : 1));
   const bytes = await readIsoFiles(abs, inlineCandidates(listed));
   const inline: Record<string, string> = {};

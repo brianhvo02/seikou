@@ -3,7 +3,9 @@ import { buildClpi, buildIndex, buildMpls, buildSoundBdmv } from '../../../../te
 import { asm, buildMovieObjects } from '../../../../tests/helpers/hdmv-builders';
 import { clipFiles } from '../../../../tests/helpers/hddvd-builders';
 import { stillTrackPacks } from '../../../../tests/helpers/mpeg1-muxer';
-import { buildDat, buildVcd } from '../../../../tests/helpers/vcd-builders';
+import { buildDat, buildVcd, memorySource } from '../../../../tests/helpers/vcd-builders';
+import { openVcd } from '@seikou/vcd/open-vcd';
+import { VCD_TABLE_PATH, vcdTable } from '@seikou/vcd/table';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
@@ -396,6 +398,17 @@ describe('openDisc on a Video CD', () => {
     expect(model.index.titles).toEqual([]);
     expect(model.movieObjects).toBeNull();
     expect(model.usesBdj).toBe(false);
+  });
+
+  it('opens an image from its cue sheet and a track table beside it, reading nothing of the tracks (a NAS disc)', async () => {
+    const files = buildVcd({ tracks: [{ packs: stillTrackPacks({ packs: 150 }) }, { packs: stillTrackPacks({ packs: 600 }), entries: [300] }] }).files;
+    const full = await openVcd(memorySource(files));
+    const source = memorySource(new Map([...files, [VCD_TABLE_PATH, vcdTable(full)]]));
+    const model = await openDisc(source);
+    expect(source.reads).toBe(2); // the table and the cue sheet
+    expect(model.format).toBe('vcd');
+    expect(model.vcd?.tracks).toEqual(full.tracks);
+    expect(model.summaries.map((s) => s.name)).toEqual(['Track 1', 'Track 2']);
   });
 
   it('opens a Super Video CD image as format svcd, with the warning that its chapters are not read', async () => {

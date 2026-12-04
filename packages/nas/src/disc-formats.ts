@@ -8,12 +8,13 @@
  * A disc format a client has to announce before the NAS lists it.
  * @internal
  */
-export type AnnouncedFormat = 'hddvd';
+export type AnnouncedFormat = 'hddvd' | 'vcd' | 'svcd';
 
 /** The query parameter that carries the formats, comma-separated. */
 const PARAM = 'formats';
 /** What this build of the client can open. */
-const CLIENT_FORMATS: readonly AnnouncedFormat[] = ['hddvd'];
+const CLIENT_FORMATS: readonly AnnouncedFormat[] = ['hddvd', 'vcd', 'svcd'];
+const ANNOUNCED: ReadonlySet<string> = new Set<AnnouncedFormat>(['hddvd', 'vcd', 'svcd']);
 
 /**
  * An API path with the formats this client opens added to its query.
@@ -29,4 +30,23 @@ export function withFormats(path: string): string {
  */
 export function announcesFormat(url: URL, format: AnnouncedFormat): boolean {
   return (url.searchParams.get(PARAM) ?? '').split(',').includes(format);
+}
+
+/**
+ * Whether a disc of `format` is kept from the request at `url`: the format is one a client has to announce (an HD
+ * DVD, a Video CD, a Super Video CD) and this one has not. A Blu-ray or a DVD (or no format) is kept from nobody.
+ * @internal
+ */
+export function unannouncedFormat(format: string | undefined, url: URL): boolean {
+  return format !== undefined && ANNOUNCED.has(format) && !announcesFormat(url, format as AnnouncedFormat);
+}
+
+/**
+ * Whether the request at `url` comes from a client that opens every format a client has to announce: nothing is
+ * kept from it.
+ * @internal
+ */
+export function announcesEveryFormat(url: URL): boolean {
+  const named = (url.searchParams.get(PARAM) ?? '').split(',');
+  return [...ANNOUNCED].every((format) => named.includes(format));
 }

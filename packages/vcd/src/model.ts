@@ -98,7 +98,7 @@ function trackMpls(track: VcdTrackInfo): Mpls {
  * stream id). The summaries are in the same order.
  * @internal
  */
-export function vcdPlaylists(disc: VcdDisc): { playlists: Map<string, Mpls>; summaries: VcdPlaylistSummary[] } {
+export function vcdPlaylists(disc: Pick<VcdDisc, 'tracks'>): { playlists: Map<string, Mpls>; summaries: VcdPlaylistSummary[] } {
   const playlists = new Map<string, Mpls>();
   const summaries: VcdPlaylistSummary[] = [];
   for (const track of disc.tracks) {
