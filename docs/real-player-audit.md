@@ -287,7 +287,8 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
 - Change: exact frame durations by frame-rate code, multiplied by the code, with 0 as no animation. The vm-trace
   goldens for animated pages will differ from libbluray on purpose.
 
-**C4. A seek leaves a multiplexed menu on screen.** *Confirmed.*
+**C4. A seek leaves a multiplexed menu on screen.** *Confirmed. Held back: see known-issues; it needs a measurement of
+whether discs repeat their menus within a clip.*
 - Code: NAV:330-333 keeps the controller and the decoder's epoch.
 - Real player: "When a skip operation is executed… the playback apparatus discards the interactive_composition
   structure currently on the composition buffer"; for a preloaded stream "the content-s stored in the composition
@@ -295,7 +296,8 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
   Point" (P-711).
 - Change: on a seek with a multiplexed menu shown, clear it and wait for an epoch start or acquisition point.
 
-**C5. Every complete display set re-initialises the menu.** *Confirmed.*
+**C5. Every complete display set re-initialises the menu.** *Confirmed. Built in part 2026-12-03: a repeated acquisition
+point is ignored; a changed one still starts the menu over.*
 - Code: NAV:946 runs `INIT_MENU` for each set; GC:1058-1060 selects page 0.
 - Real player: for a repeated acquisition point "only the page information having the increased page_version_number
   field value is transferred to the composition buffer, and page information other than this is ignored"; a Normal
@@ -311,14 +313,16 @@ ends after two seconds, Seikou's own limit.*
   frame" (S-993). P-690 also allows running the commands after the series has been displayed.
 - Change: play the activated animation, at least one frame, and let the activated sound finish, then run the commands.
 
-**C7. Moving to an invalid neighbour loses the selection.** *Confirmed for invalid targets.*
+**C7. Moving to an invalid neighbour loses the selection.** *Confirmed for invalid targets. Built 2026-12-03, for
+disabled buttons too.*
 - Code: GC:725-754 selects the target without checking it.
 - Real player: "If X is an invalid value, the PSR 10 remains unchanged and thus the currently held value is
   maintained" (P-580). For a disabled button only by implication: "When a Button is enabled it becomes visible and
   can be navigated to" (WP11); hardware needs the button enabled first while PowerDVD "doesn't care" (D9 t-152952).
 - Change: accept a move only to an enabled button on the page.
 
-**C8. SD menus and subtitles are drawn in their own pixel shape, with BT.709.** *Confirmed plane sizes; secondary matrix.*
+**C8. SD menus and subtitles are drawn in their own pixel shape, with BT.709.** *Confirmed plane sizes; secondary matrix.
+Built 2026-12-03 for menus and PG.*
 - Code: NAV:918 and `nav/subtitles.ts:71, 523-524` build planes without `fitVideo` or a matrix;
   `packages/engine/src/render/compositor.ts:428-430`.
 - Real player: "Plane size 1920x1080/1280x720/720x480/720x576" (WP11); "Y, Cr and Cb have the same color matrix as

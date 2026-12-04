@@ -795,6 +795,12 @@ export class GraphicsController {
       }
     }
 
+    // a player keeps the selection when the move names no enabled button of the page
+    if (!this.deps.libbluray && newBtnId !== curBtnId && !this.isButtonEnabled(page, newBtnId)) {
+      newBtnId = curBtnId;
+      if (activatedBtnId < 0) cmds.soundId = -1;
+    }
+
     // render page ?
     if (newBtnId !== curBtnId || activatedBtnId >= 0) {
       this.selectButton(newBtnId);

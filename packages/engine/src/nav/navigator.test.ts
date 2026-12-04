@@ -1263,6 +1263,61 @@ describe('Navigator user input', () => {
     expect(regs.gprRead(5)).toBe(42);
   });
 
+  describe('menus across updates', () => {
+    async function shown(opts: Parameters<typeof simpleMenuSegments>[0] = {}) {
+      const t = setup({ objects: [{ cmds: [asm.playPl(imm(0))] }, idle], playlists: { '00000': { items: [item({ ig: [IG] })] } } });
+      t.port.onOpen = (id, at) => t.nav.playlistStarted(id, at.item ?? 0);
+      t.nav.start();
+      await flush();
+      for (const data of simpleMenuSegments(opts)) t.nav.pushIg({ data, ptsUs: 0 });
+      t.nav.tick(0);
+      return t;
+    }
+    const repeat = (t: Awaited<ReturnType<typeof shown>>, opts: Parameters<typeof simpleMenuSegments>[0]): void => {
+      for (const data of simpleMenuSegments(opts)) t.nav.pushIg({ data, ptsUs: 500_000 });
+      t.nav.tick(500_000);
+    };
+
+    it('an acquisition point that repeats the menu on screen changes nothing', async () => {
+      const t = await shown();
+      t.nav.userInput(BdVk.DOWN);
+      t.nav.takeDrawCount();
+      repeat(t, { compositionState: 'acquisition' });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+      expect(t.nav.takeDrawCount()).toBe(0);
+    });
+
+    it('an acquisition point with a newer page version is taken', async () => {
+      const t = await shown();
+      t.nav.userInput(BdVk.DOWN);
+      repeat(t, { compositionState: 'acquisition', pageVersion: 1 });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+    });
+
+    it('a new epoch is taken though its pages look the same', async () => {
+      const t = await shown();
+      t.nav.userInput(BdVk.DOWN);
+      repeat(t, { compositionState: 'epochStart' });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+    });
+
+    it('a move to a button the page lacks keeps the selection, without a sound', async () => {
+      const t = await shown({ rightOfFirst: 7 });
+      t.nav.takeDrawCount();
+      expect(t.nav.userInput(BdVk.RIGHT)).toBe(0);
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+      expect(t.nav.takeDrawCount()).toBe(0);
+      expect(t.events.some((e) => e.type === 'sound')).toBe(false);
+    });
+
+    it('an SD menu’s plane has the video’s pixel shape and BT.601; an HD one is BT.709', async () => {
+      const sd = await shown({ width: 720, height: 480 });
+      expect(sd.nav.igPlane).toMatchObject({ width: 720, height: 480, matrix: 'bt601', fitVideo: true });
+      const hd = await shown();
+      expect(hd.nav.igPlane).toMatchObject({ matrix: 'bt709', fitVideo: false });
+    });
+  });
+
   describe('menu timing', () => {
     const cmds = [asm.set('move', reg(5), imm(42))];
     /** A menu shown at 1 s of the playlist, read where the stream's own time is 10 s. */

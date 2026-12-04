@@ -14,7 +14,8 @@ import { BranchSub, InsnGroup, JumpOpt, PlayOpt, type MovieObject, type MovieObj
 import type { Mpls, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import type { DiscModel } from '../disc/open-disc';
 import { BdVk, GraphicsController, GcStatus, type GcCtrl as GraphicsCtrl } from '../graphics/graphics-controller';
-import { IgSegmentDecoder, type IgDisplaySet } from '../graphics/ig-decoder';
+import { IgSegmentDecoder, type IgComposition, type IgDisplaySet } from '../graphics/ig-decoder';
+import { planeShape } from './plane-shape';
 import { OverlayPlane, type OverlayOp } from '@seikou/pg';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import { combineUoMasks, EMPTY_UO_MASK, parseUoMaskTable, type UoMask, type UoOp } from '../hdmv/uo-mask';
@@ -232,6 +233,11 @@ export interface IgUnit {
   readonly streamPts?: number;
 }
 
+/** Whether two compositions have the same pages at the same versions (`page_version_number`). */
+function samePages(a: IgComposition, b: IgComposition): boolean {
+  return a.pages.length === b.pages.length && a.pages.every((p, i) => p.id === b.pages[i]!.id && p.version === b.pages[i]!.version);
+}
+
 /** A complete display set of the main path that waits for its presentation time. */
 interface PendingIg {
   readonly ds: IgDisplaySet;
@@ -280,6 +286,8 @@ export class Navigator implements DiscNavigator {
   private igSelectionAtUs: number | null = null;
   /** When the shown composition stops being valid, in playlist microseconds; null for none. */
   private igCompositionAtUs: number | null = null;
+  /** The composition of the main path the controller holds: an acquisition point that repeats it changes nothing. */
+  private igHeld: IgComposition | null = null;
   /** st0.ig_pid > 0: set by _init_ig_stream, cleared when a playlist opens or closes. */
   private igReady = false;
   /** After a reset, display sets are ignored until one that carries a whole epoch (epoch start or acquisition point). */
@@ -981,7 +989,8 @@ export class Navigator implements DiscNavigator {
     const width = ds.composition?.videoWidth || DEFAULT_PLANE_WIDTH;
     const height = ds.composition?.videoHeight || DEFAULT_PLANE_HEIGHT;
     if (this.plane && this.plane.width === width && this.plane.height === height) return;
-    this.plane = new OverlayPlane(width, height);
+    // a player's SD menu has the video's pixel shape and matrix; libbluray's plane is compared as it is
+    this.plane = new OverlayPlane(width, height, this.deps.igAsLibbluray ? {} : planeShape(height));
     this.plane.apply({ cmd: 'clear', pts: -1, x: 0, y: 0, w: 0, h: 0 });
   }
 
@@ -1002,6 +1011,7 @@ export class Navigator implements DiscNavigator {
     if (this.igCompositionAtUs !== null && clockUs >= this.igCompositionAtUs) {
       this.igCompositionAtUs = null;
       this.igSelectionAtUs = null;
+      this.igHeld = null;
       this.runGc('COMPOSITION_TIMEOUT');
     } else if (this.igSelectionAtUs !== null && clockUs >= this.igSelectionAtUs) {
       this.igSelectionAtUs = null;
@@ -1016,6 +1026,12 @@ export class Navigator implements DiscNavigator {
    */
   private presentIg(pending: PendingIg): void {
     const { ds, streamOffset } = pending;
+    const held = this.igHeld;
+    const next = ds.composition;
+    if (held && next && !ds.epochStart && next.compositionState === COMPOSITION_ACQUISITION_POINT && samePages(held, next)) {
+      return; // a repeat for a player that joined late: the menu, its page and its selection stay as they are
+    }
+    this.igHeld = ds.complete ? next : held;
     this.igSelectionAtUs = null;
     this.igCompositionAtUs = null;
     this.ensurePlane(ds);
@@ -1092,6 +1108,7 @@ export class Navigator implements DiscNavigator {
     this.igPending = [];
     this.igSelectionAtUs = null;
     this.igCompositionAtUs = null;
+    this.igHeld = null;
     this.subIgQueue = [];
     this.subIgPid = -1;
     this.igNeedsEpoch = true;

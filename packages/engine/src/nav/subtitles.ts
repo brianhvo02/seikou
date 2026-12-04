@@ -23,6 +23,7 @@ import { TextStControl, type TextStHost, type TextStSelection, type TextStTeleme
 import { pts90ToUs } from '../util/time';
 import { SubPathPgIndex, SubPathTooLargeError } from './subpath-pg';
 import { PgBacklog } from './pg-backlog';
+import { planeShape } from './plane-shape';
 
 export type { TextStClipPosition, TextStHost, TextStTelemetry } from './textst-control';
 
@@ -682,7 +683,7 @@ export class PgStreamControl {
 
   private applyOverlay(op: OverlayOp): void {
     if (op.cmd === 'init' && op.w > 0 && op.h > 0 && (op.w !== this.planeValue.width || op.h !== this.planeValue.height)) {
-      this.planeValue = new OverlayPlane(op.w, op.h, { buffered: true });
+      this.planeValue = new OverlayPlane(op.w, op.h, { buffered: true, ...planeShape(op.h) });
     }
     this.planeValue.apply(op);
   }

@@ -432,6 +432,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   the code 0 rule: of 4,595 pages with code 0 none has a button state of more than one object, and every page with
   animated buttons has code 1 to 4 (2 the most common). Checked by unit tests; the speed is not yet watched on a real disc. *Revisit if* a disc's
   buttons animate too fast or too slowly, or a button that should move stands still.
+- **Resolved: menus across updates (2026-12-03).** Audit [C5, C7 and C8](real-player-audit.md#c-menus-interactive-graphics) ([spec](superpowers/specs/2026-12-03-menu-updates-design.md)). An acquisition
+  point that repeats the menu on screen (the same pages at the same versions) changes nothing, a move to a button the
+  page lacks or has disabled keeps the selection, and a standard-definition menu or PG subtitle is drawn over the
+  video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. Left open: a changed
+  acquisition point or a Normal Case update still starts the menu over at page 0, where a player takes only the
+  changed pages; TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
+  first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
   - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a
@@ -439,15 +446,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
     calls it the largest gap a viewer would notice.
   - **A seek keeps a multiplexed menu on screen** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). A player discards it and waits for an epoch start or
-    acquisition point; a preloaded menu is kept.
-  - **Every complete IG display set re-initialises the menu**, selecting page 0 again (audit [C5](real-player-audit.md#c-menus-interactive-graphics)). A player ignores an
-    acquisition point it already holds and takes only pages whose version number rose.
-  - **A move to a neighbour that is not an enabled button on the page is taken**, which loses the selection
-    (audit [C7](real-player-audit.md#c-menus-interactive-graphics)). A player keeps the button it had.
-  - **SD menus and subtitles are drawn in their own pixel shape, with BT.709** (audit [C8](real-player-audit.md#c-menus-interactive-graphics)). A player's SD plane covers
-    the video's rectangle and uses the video's matrix, BT.601.
-  - **An IG composition is shown when its last segment is decoded** (audit [C9](real-player-audit.md#c-menus-interactive-graphics)). A player shows it at the PTS of its
-    composition segment.
+    acquisition point; a preloaded menu is kept. Held back on purpose (2026-12-03): clearing is only right when discs
+    send their menu again after the start of a clip, and no disc at hand shows whether they do (the local HDMV disc's
+    menus are preloaded). A disc that sends its pop-up menu once would lose it at every seek. *Revisit when* the
+    library's multiplexed menus have been measured for acquisition points.
 - **IG in sub-paths is read whole when its playlist opens** (`_preload_ig_subpath`), which reads the whole sub-path
   clip; clips over the preload limit show no menu. *Revisit if* a disc carries a large IG sub-path.
 

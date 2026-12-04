@@ -97,6 +97,7 @@ export interface IcsSpec {
   selectionTimeout?: number;
   pages: Array<{
     id: number;
+    version?: number;
     defaultSelected: number;
     defaultActivated?: number;
     animationFrameRateCode?: number;
@@ -149,7 +150,7 @@ export function icsSegment(spec: IcsSpec, maxBody = MAX_SEGMENT_BODY): Uint8Arra
   const timeout = spec.userTimeout ?? 0;
   body.u8(timeout >>> 16).u16(timeout & 0xffff).u8(spec.pages.length);
   for (const page of spec.pages) {
-    body.u8(page.id).u8(0).bytes(page.uoMask ?? new Uint8Array(8));
+    body.u8(page.id).u8(page.version ?? 0).bytes(page.uoMask ?? new Uint8Array(8));
     writeEffects(body, page.inEffects);
     writeEffects(body, page.outEffects);
     body
@@ -186,7 +187,7 @@ export function icsSegment(spec: IcsSpec, maxBody = MAX_SEGMENT_BODY): Uint8Arra
 }
 
 /** The segments (one per PES) of a menu with `buttons` stacked buttons on page 0 (ids 1..n, 1 selected), objects 10n..10n+2 (normal, selected, activated), one palette. */
-export function simpleMenuSegments(opts: { buttons?: number; compositionState?: IcsSpec['compositionState']; width?: number; height?: number; cmds?: Uint8Array[]; activatedSound?: number; selectionTimeout?: number; compositionTimeout?: number; defaultActivated?: number } = {}): Uint8Array[] {
+export function simpleMenuSegments(opts: { buttons?: number; compositionState?: IcsSpec['compositionState']; width?: number; height?: number; cmds?: Uint8Array[]; activatedSound?: number; selectionTimeout?: number; compositionTimeout?: number; defaultActivated?: number; pageVersion?: number; rightOfFirst?: number } = {}): Uint8Array[] {
   const n = opts.buttons ?? 2;
   const ids = Array.from({ length: n }, (_, i) => i + 1);
   const spec: IcsSpec = {
@@ -197,10 +198,10 @@ export function simpleMenuSegments(opts: { buttons?: number; compositionState?: 
     selectionTimeout: opts.selectionTimeout,
     compositionTimeout: opts.compositionTimeout,
     pages: [{
-      id: 0, defaultSelected: 1, defaultActivated: opts.defaultActivated, paletteId: 0,
+      id: 0, version: opts.pageVersion, defaultSelected: 1, defaultActivated: opts.defaultActivated, paletteId: 0,
       bogs: ids.map((id) => ({
         defaultValid: id,
-        buttons: [{ id, x: 100, y: 100 * id, neighbours: [Math.max(1, id - 1), Math.min(n, id + 1), id, id] as [number, number, number, number], normal: [id * 10, id * 10] as [number, number], selected: [id * 10 + 1, id * 10 + 1] as [number, number], activated: [id * 10 + 2, id * 10 + 2] as [number, number], activatedSound: opts.activatedSound, cmds: opts.cmds ?? [] }],
+        buttons: [{ id, x: 100, y: 100 * id, neighbours: [Math.max(1, id - 1), Math.min(n, id + 1), id, id === 1 ? opts.rightOfFirst ?? id : id] as [number, number, number, number], normal: [id * 10, id * 10] as [number, number], selected: [id * 10 + 1, id * 10 + 1] as [number, number], activated: [id * 10 + 2, id * 10 + 2] as [number, number], activatedSound: opts.activatedSound, cmds: opts.cmds ?? [] }],
       })),
     }],
   };
