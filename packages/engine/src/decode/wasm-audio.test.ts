@@ -40,6 +40,7 @@ describe('WasmFrameDecoder allocation failures', () => {
     const wasm = {
       memory: new WebAssembly.Memory({ initial: 1 }),
       audio_open: () => 1,
+      audio_open_raw: () => 1,
       audio_decode: () => {
         calls.push('decode');
         return 0;
@@ -57,6 +58,12 @@ describe('WasmFrameDecoder allocation failures', () => {
     } as AudioWasm;
     return { wasm, calls };
   }
+
+  it('refuses to open DST or DSD without the stream\'s channel count', () => {
+    const { wasm } = fake([16]);
+    expect(() => new WasmFrameDecoder(wasm, WasmCodec.DSD)).toThrow(RangeError);
+    expect(() => new WasmFrameDecoder(wasm, WasmCodec.DST, 2)).toThrow(/channel count/);
+  });
 
   it('closes the decoder when the output buffer cannot be allocated', () => {
     const { wasm, calls } = fake([0]);

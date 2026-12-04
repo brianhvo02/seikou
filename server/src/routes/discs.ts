@@ -12,6 +12,7 @@ import { unannouncedFormat } from '@seikou/nas/disc-formats';
 import { CueDiscs, locateCue } from '../cue-disc';
 import { IsoTrees, isoFileStream, isoUnchanged } from '../iso';
 import { RetryLater } from '../levels/clip-run';
+import { SacdDiscs } from '../sacd-disc';
 import { LEVEL_LABELS, viewingIdOf, type EncodedLevel, type LevelService } from '../levels/level-service';
 import type { Library } from '../library';
 import { buildIsoManifest, buildManifest, discUnchanged, largestClip, largestIsoClip, resolveDiscFile, resolveIsoFile, treeFormat } from '../manifest';
@@ -98,6 +99,33 @@ export const ISO_TREES = 32;
  */
 export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoTrees = new IsoTrees(ISO_TREES), activity?: DiscActivity): Handler {
   const cues = new CueDiscs();
+  const sacds = new SacdDiscs();
+
+  /**
+   * The same three actions for a Super Audio CD image: its manifest is the image and its tables pack, its one file the
+   * image, and its probe the first bytes of its first area's sound; an image gone or unreadable is `disc-changed`.
+   */
+  const sacdRoute = async (req: IncomingMessage, disc: DiscEntry, action: string, encodedPath: string | undefined): Promise<Response> => {
+    const abs = library.locate(disc);
+    if (!abs || !(await isoUnchanged(disc, abs))) return discChanged();
+    if (action === 'manifest') {
+      const manifest = await sacds.manifest(abs, disc);
+      return manifest ? json(200, manifest) : discChanged();
+    }
+    if (action === 'probe') {
+      const probe = await sacds.probe(disc.id, abs, PROBE_BYTES);
+      if (!probe) return discChanged();
+      return bytes(req, (start, end) => createReadStream(probe.abs, { start, end }), 200, probe.start, probe.end);
+    }
+    let path: string;
+    try {
+      path = decodeURIComponent(encodedPath!);
+    } catch {
+      return notFound();
+    }
+    const file = await sacds.file(disc.id, abs, path);
+    return file ? serveFile(req, file.abs) : notFound();
+  };
 
   /** The same three actions for a cue sheet's image (a Video CD): its files are the cue sheet and the track files it names. */
   const cueRoute = async (req: IncomingMessage, disc: DiscEntry, action: string, encodedPath: string | undefined): Promise<Response> => {
@@ -199,13 +227,15 @@ export function discRoutes(library: Library, levels?: DiscLevels, isoTrees: IsoT
     if ((action === 'manifest' || action === 'levels') && unannounced(disc, url)) return discChanged();
     // a Video CD's MPEG-1 and a Super Video CD's MPEG-2 play where a DVD's picture does
     if (atLevel && (disc.format === 'dvd' || disc.kind === 'cue')) return dvdLevels(action, url);
-    if (atLevel && disc.format === 'hddvd') return hddvdLevels(action, url);
+    // an HD DVD and a Super Audio CD image are served at Original only, to every client that opens them
+    if (atLevel && (disc.format === 'hddvd' || disc.format === 'sacd')) return hddvdLevels(action, url);
     if (atLevel) {
       // The disc must be as the scan saw it, as for the original; the level service then checks each clip's identity.
       const abs = library.locate(disc);
       if (!abs || !(disc.kind === 'iso' ? await isoUnchanged(disc, abs) : await discUnchanged(disc, abs))) return discChanged();
       return levelRoute(levels!, req, url, disc.id, action, encodedPath);
     }
+    if (disc.format === 'sacd') return sacdRoute(req, disc, action, encodedPath);
     if (disc.kind === 'iso') return isoRoute(req, disc, action, encodedPath);
     if (disc.kind === 'cue') return cueRoute(req, disc, action, encodedPath);
     const dir = library.locate(disc);
@@ -240,14 +270,15 @@ function dvdLevels(action: string, url: URL): Response {
   return json(200, { levels: [flag(url, 'mpeg2') ? { ...original, available: true } : { ...original, available: false, reason: 'unplayable' }] });
 }
 
-/** Whether `disc` is of a format (an HD DVD, a Video CD, a Super Video CD) the request's client hasn't said it opens. */
+/** Whether `disc` is of a format (an HD DVD, a Video CD, a Super Video CD, a Super Audio CD) the request's client hasn't said it opens. */
 function unannounced(disc: DiscEntry, url: URL): boolean {
   return unannouncedFormat(disc.format, url);
 }
 
 /**
- * An HD DVD's level routes: it is offered at Original only, to every client (its video may be H.264, VC-1 or MPEG-2,
- * which the playlist read here doesn't settle per title); a manifest or file at any other level is 404.
+ * An HD DVD's level routes, and a Super Audio CD image's: it is offered at Original only, to every client (an HD DVD's
+ * video may be H.264, VC-1 or MPEG-2, which the playlist read here doesn't settle per title; an album has no picture,
+ * and its sound is decoded by the app itself); a manifest or file at any other level is 404.
  */
 function hddvdLevels(action: string, url: URL): Response {
   if (action !== 'levels') return notFound();

@@ -1,5 +1,6 @@
 import { speakerFromAvChannel, type ChannelLayout } from '../audio/channel-map';
 import { instantiateStandaloneWasm } from '../util/standalone-wasm';
+import { DSD_PCM_RATE } from './dsd-decimator';
 
 /** The exports of audio.wasm (packages/engine/wasm/audio/shim.c) plus its allocator. Pointers are byte offsets into `memory`. */
 export interface AudioWasm {
@@ -9,6 +10,13 @@ export interface AudioWasm {
    * anything else for the stream's own layout. Returns a handle, 0 when it cannot be opened.
    */
   audio_open(codec: number, outChannels: number): number;
+  /**
+   * Opens a decoder for a stream whose packets do not carry their channels or rate (WasmCodec.DST, WasmCodec.DSD):
+   * `channels` 2 is stereo, 6 is 5.1 (FL, FR, FC, LFE, SL, SR), others FFmpeg's default layout for the count;
+   * `sampleRate` is the rate the decoder puts out at (the DSD rate over eight). Returns a handle, 0 when it cannot be
+   * opened.
+   */
+  audio_open_raw(codec: number, channels: number, sampleRate: number): number;
   /**
    * Decodes one packet at `input` (`length` bytes) into `output` as interleaved float in the decoder's channel order,
    * at most `maxFrames` sample frames; returns the sample frames written, or a negative error.
@@ -29,8 +37,12 @@ export interface AudioWasm {
   free(ptr: number): void;
 }
 
-/** The codec ids audio_open takes: Dolby Digital (AC-3, E-AC-3), the DTS core alone, DTS with its extensions (DTS-HD), TrueHD and MPEG Layer II. */
-export const WasmCodec = { AC3: 0, DTS: 1, DTS_FULL: 2, TRUEHD: 3, MP2: 4 } as const;
+/**
+ * The decoder ids: Dolby Digital (AC-3, E-AC-3), the DTS core alone, DTS with its extensions (DTS-HD), TrueHD and MPEG
+ * Layer II open through audio_open; DST (a Super Audio CD's lossless coding of DSD) and plain DSD (most significant bit
+ * first, bytes interleaved by channel) through audio_open_raw.
+ */
+export const WasmCodec = { AC3: 0, DTS: 1, DTS_FULL: 2, TRUEHD: 3, MP2: 4, DST: 5, DSD: 6 } as const;
 /** A value of WasmCodec. */
 export type WasmCodecId = (typeof WasmCodec)[keyof typeof WasmCodec];
 
@@ -73,13 +85,21 @@ export class WasmFrameDecoder {
   private layoutKey = '';
   private layout: ChannelLayout = [];
 
-  /** `outChannels` is the output's channel count, which decides the downmix the decoder is asked for (see AudioWasm.audio_open). */
+  /**
+   * `outChannels` is the output's channel count, which decides the downmix the decoder is asked for (see
+   * AudioWasm.audio_open). DST and DSD take no downmix; they need `streamChannels`, the stream's own channel count, and
+   * put out at DSD_PCM_RATE.
+   * @throws {RangeError} when DST or DSD is opened without `streamChannels`.
+   */
   constructor(
     private readonly wasm: AudioWasm,
     codec: WasmCodecId,
     outChannels = 2,
+    streamChannels?: number,
   ) {
-    this.handle = wasm.audio_open(codec, outChannels);
+    const raw = codec === WasmCodec.DST || codec === WasmCodec.DSD;
+    if (raw && streamChannels === undefined) throw new RangeError(`audio decoder ${codec} needs the stream's channel count`);
+    this.handle = raw ? wasm.audio_open_raw(codec, streamChannels ?? 0, DSD_PCM_RATE) : wasm.audio_open(codec, outChannels);
     if (this.handle === 0) throw new Error(`audio decoder ${codec} could not be opened`);
     this.outPtr = wasm.malloc(MAX_FRAMES * MAX_CHANNELS * 4);
     if (this.outPtr === 0) {

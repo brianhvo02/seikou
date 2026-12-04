@@ -14,6 +14,7 @@ import { applyStereoOutput, stereoSetting } from './stereo-output';
 import { stereoPlayability } from './stereo-speed';
 import { audioChannelsSetting } from './audio-channels';
 import { nightModeSetting } from './night-mode';
+import { visualizerSetting } from './visualizer';
 import type { ShaderModel, ShaderModelState } from './shader-model';
 import type { MkvListedTrack } from './mkv-pick';
 import { SubtitleMenu, type StoredSubtitles, type SubtitleBatch } from './SubtitleMenu';
@@ -169,7 +170,7 @@ interface ControlBarProps {
 
 /**
  * The player's control bar: seek bar with chapter ticks, previous and next chapter, play and pause, time, mute and
- * volume, then the Audio, Quality (`quality`), Subtitles, Chapters (`encode`), Shaders, Video output (not for an
+ * volume, then the Audio, Quality (`quality`), Subtitles, Chapters (`encode`), Shaders, Video output (Display for an album; not for an
  * `encode`, whose AV1 always plays on the canvas) and Settings (`encode`) menus, and the buttons Top Menu and Pop-up
  * (when the disc has them), Remote (HDMV or BD-J), Titles or Playlists (Close for an encode), Picture in Picture (when `onPictureInPicture` is given) and Fullscreen (when `onFullscreen` is given). A control the disc's UO mask forbids is disabled with a
  * tooltip. `visible` false hides the bar with a CSS class and keeps it mounted. Everything is driven by `snapshot` and
@@ -188,6 +189,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
       controller.setNightMode(on);
     },
   };
+  const visualizerMode = useSyncExternalStore(visualizerSetting().subscribe, visualizerSetting().get);
   // a held still shows Play, which releases it
   // slow motion shows Play too, which returns to normal speed
   const slow = snapshot.scanRate > 0 && snapshot.scanRate < 1;
@@ -204,7 +206,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
   return (
     <div className={`control-bar${visible ? '' : ' hidden'}`} data-testid="control-bar">
       <SeekBar durationUs={snapshot.durationUs} timeUs={snapshot.timeUs} chapters={snapshot.chapters} disabled={masked('timeSearch')} onSeek={(us) => controller.seek(us)} />
-      {(snapshot.engineState === 'paused' || scanning) && (
+      {!snapshot.audioOnly && (snapshot.engineState === 'paused' || scanning) && (
         <div className="transport-extra" data-testid="transport-extra">
           {snapshot.engineState === 'paused' && !scanning && (
             <>
@@ -232,9 +234,11 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
         <button type="button" aria-label="Previous chapter" disabled={masked('skipBackToPreviousPoint')} title={tip('skipBackToPreviousPoint')} onClick={() => controller.prevChapter()}>
           ⏮
         </button>
-        <button type="button" aria-label="Fast reverse" data-testid="rewind" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.rewind())}>
-          ⏪
-        </button>
+        {!snapshot.audioOnly && (
+          <button type="button" aria-label="Fast reverse" data-testid="rewind" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.rewind())}>
+            ⏪
+          </button>
+        )}
         <button
           type="button"
           aria-label={playing ? 'Pause' : 'Play'}
@@ -245,9 +249,11 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
         >
           {playing ? '⏸' : '▶'}
         </button>
-        <button type="button" aria-label="Fast forward" data-testid="fast-forward" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.fastForward())}>
-          ⏩
-        </button>
+        {!snapshot.audioOnly && (
+          <button type="button" aria-label="Fast forward" data-testid="fast-forward" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.fastForward())}>
+            ⏩
+          </button>
+        )}
         <button type="button" aria-label="Next chapter" data-testid="next-chapter" disabled={masked('skipToNextPoint')} title={tip('skipToNextPoint')} onClick={() => controller.nextChapter()}>
           ⏭
         </button>
@@ -322,6 +328,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           </button>
         )}
         {quality && <QualityMenu state={quality.state} onPick={quality.onPick} onOpenChange={onMenuOpenChange} />}
+        {!snapshot.audioOnly && (
         <SubtitleMenu
           subtitles={snapshot.currentPlaylistId !== null ? snapshot.subtitles : null}
           isMasked={masked}
@@ -350,8 +357,9 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           onRemove={() => controller.removeSubtitleFile()}
           onOpenChange={onMenuOpenChange}
         />
+        )}
         {encode && <ChapterMenu chapters={snapshot.chapters} timeUs={snapshot.timeUs} onSeek={(us) => controller.seek(us)} onOpenChange={onMenuOpenChange} />}
-        <ShaderMenu model={shaderModel} state={shaderState} status={snapshot.shaders} dropWarning={snapshot.shaderDropWarning} onOpenChange={onMenuOpenChange} />
+        {!snapshot.audioOnly && <ShaderMenu model={shaderModel} state={shaderState} status={snapshot.shaders} dropWarning={snapshot.shaderDropWarning} onOpenChange={onMenuOpenChange} />}
         {!encode && (
           <VideoOutputMenu
             value={videoOutput}
@@ -371,6 +379,17 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
                 void applyStereoOutput(controller, mode, () => stereoPlayability(controller), () => stereoSetting().get());
               },
             }}
+            visualizer={
+              snapshot.audioOnly
+                ? {
+                    value: visualizerMode,
+                    onPick: (mode) => {
+                      visualizerSetting().choose(mode);
+                      controller.setVisualizer(mode);
+                    },
+                  }
+                : undefined
+            }
             sound={{ value: sound, playing: controller.audioOutputChannels, onPick: (v) => audioChannelsSetting().choose(v) }}
             night={nightSwitch}
             onOpenChange={onMenuOpenChange}

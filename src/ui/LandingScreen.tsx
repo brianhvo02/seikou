@@ -434,7 +434,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   };
 
   /**
-   * An image picked or dropped as files: one `.iso`, or a cue sheet with its `.bin` track files (a Video CD). An image
+   * An image picked or dropped as files: one `.iso`, or a cue sheet with its `.bin` track files (a Video CD); an `.iso` may be a Super Audio CD. An image
    * in parts is not kept in Recent discs, which holds one handle per disc.
    */
   const openImageFiles = async (files: readonly File[]): Promise<void> => {
@@ -501,7 +501,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
     run(
       dropPending.then(async (dropped) => {
         if (!dropped) {
-          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files.');
+          setLocalError('Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso (a Blu-ray, DVD, HD DVD or Super Audio CD), or a .cue with its .bin files (a Video CD).');
           return;
         }
         if (dropped.kind === 'entries') await openLocal(dropped.entries);
@@ -626,7 +626,7 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
           {!browsing && <div className="drop-disc" aria-hidden="true" />}
           <div className="drop-text">
             {!browsing && <h2 className="drop-title">Play a disc</h2>}
-            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), an .iso image, or a Video CD image (a .cue with its .bin files).</p>}
+            {!browsing && <p>Drop a decrypted Blu-ray, DVD or HD DVD folder here (the disc folder, or the BDMV or VIDEO_TS folder inside it), an .iso image (a Blu-ray, DVD, HD DVD or Super Audio CD), or a Video CD image (a .cue with its .bin files).</p>}
             {!browsing && capabilities.core.ok && !capabilities.bdj.ok && (
               <p className="hint" data-testid="bdj-capability-hint">
                 BD-J (Java) menus can't run in this browser: it lacks {capabilities.bdj.missing.join(', ')}. Discs with them open to their playlists.

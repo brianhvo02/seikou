@@ -2,7 +2,7 @@
 /**
  * Keeps discs of a format a client hasn't said it opens out of every answer to that client, and episode lists made of
  * the parts of a play-all from a client that doesn't play those. The site deploys apart from the NAS, so a NAS that
- * lists HD DVDs and Video CDs is asked by sites that would misread one as a Blu-ray.
+ * lists HD DVDs, Video CDs and Super Audio CDs is asked by sites that would misread one as a Blu-ray.
  */
 import { announcesEpisodeParts, announcesEveryFormat, unannouncedFormat } from '@seikou/nas/disc-formats';
 import type { Handler } from './http';
@@ -56,7 +56,7 @@ function withoutPartLists(value: unknown, found: () => void): unknown {
 
 /**
  * `handlers` as one handler whose JSON answers leave out every disc of a format the request's client hasn't said it
- * opens (`unannouncedFormat`: an HD DVD, a Video CD, a Super Video CD), and every episode list made of the parts of a
+ * opens (`unannouncedFormat`: an HD DVD, a Video CD, a Super Video CD, a Super Audio CD), and every episode list made of the parts of a
  * play-all unless the client says it plays those (`announcesEpisodeParts`). The first handler to answer answers, as in
  * a list of handlers.
  */

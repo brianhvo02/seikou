@@ -8,13 +8,13 @@
  * A disc format a client has to announce before the NAS lists it.
  * @internal
  */
-export type AnnouncedFormat = 'hddvd' | 'vcd' | 'svcd';
+export type AnnouncedFormat = 'hddvd' | 'vcd' | 'svcd' | 'sacd';
 
 /** The query parameter that carries the formats, comma-separated. */
 const PARAM = 'formats';
 /** What this build of the client can open. */
-const CLIENT_FORMATS: readonly AnnouncedFormat[] = ['hddvd', 'vcd', 'svcd'];
-const ANNOUNCED: ReadonlySet<string> = new Set<AnnouncedFormat>(['hddvd', 'vcd', 'svcd']);
+const CLIENT_FORMATS: readonly AnnouncedFormat[] = ['hddvd', 'vcd', 'svcd', 'sacd'];
+const ANNOUNCED: ReadonlySet<string> = new Set<AnnouncedFormat>(['hddvd', 'vcd', 'svcd', 'sacd']);
 
 /**
  * Named beside the formats by a client that plays an episode from its part of a play-all (`EpisodeRef.startS`): a
@@ -49,7 +49,7 @@ export function announcesFormat(url: URL, format: AnnouncedFormat): boolean {
 
 /**
  * Whether a disc of `format` is kept from the request at `url`: the format is one a client has to announce (an HD
- * DVD, a Video CD, a Super Video CD) and this one has not. A Blu-ray or a DVD (or no format) is kept from nobody.
+ * DVD, a Video CD, a Super Video CD, a Super Audio CD) and this one has not. A Blu-ray or a DVD (or no format) is kept from nobody.
  * @internal
  */
 export function unannouncedFormat(format: string | undefined, url: URL): boolean {

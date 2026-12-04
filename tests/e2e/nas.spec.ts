@@ -926,6 +926,83 @@ test('a player that does not say it opens Video CDs is not listed one', async ({
   await expect(page.locator('[data-testid="nas-folder"][data-name="disc-vcd"]')).toHaveCount(0);
 });
 
+/** The stand-in's Super Audio CD (fixtures/synthetic/disc-sacd): its folder, and the image in it. */
+const SACD_FOLDER = 'disc-sacd';
+const SACD_IMAGE = 'disc-sacd.iso';
+/** The formats a build of the site from before Super Audio CDs names. */
+const BEFORE_SACD = 'hddvd,vcd,svcd';
+
+async function openSacdFolder(page: Page): Promise<void> {
+  await page.locator(`[data-testid="nas-folder"][data-name="${SACD_FOLDER}"]`).click();
+  await expect(discRow(page, SACD_IMAGE)).toBeVisible({ timeout: 15_000 });
+}
+
+test('a Super Audio CD lists with its label, and as a release on the Music shelf', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // the owner screens' tests change the shelves under the same lock
+  await exclusivelyAsync('catalogue', async () => {
+    await openTitles(page, browserName);
+    // it has no catalogue number to look up, so it is filed by its folder's name, under Various artists
+    await shelfChip(page, 'music').click();
+    await openArtist(page, 'Various artists');
+    await expect(musicRelease(page, SACD_FOLDER)).toBeVisible();
+  });
+  await page.getByRole('button', { name: 'Back to Music' }).click();
+  await page.getByTestId('browse-folders').click();
+  await openSacdFolder(page);
+  await expect(discRow(page, SACD_IMAGE)).toContainText('SACD');
+});
+
+test('a Super Audio CD plays from the NAS, read by range from its image', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'one browser is enough for the NAS route; the album plays in every browser in sacd.spec.ts');
+  test.setTimeout(90_000);
+  await openLibrary(page, browserName);
+  const imageReads: string[] = [];
+  page.on('request', (r) => {
+    if (/\/files\/[^?]*\.ISO/i.test(r.url())) imageReads.push(r.url());
+  });
+  await openSacdFolder(page);
+  await discRow(page, SACD_IMAGE).click();
+  await expect(page.getByTestId('nas-preflight')).toBeVisible();
+  // the NAS offers a Super Audio CD at Original only, so the pre-flight lists no levels
+  await expect(page.getByTestId('nas-play')).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByTestId('level-list')).toHaveCount(0);
+  await page.getByTestId('nas-play').click();
+  // the album, from the tables the manifest carries
+  await expect(page.getByTestId('playlist-A01')).toContainText('Starfall Wanderer', { timeout: 20_000 });
+  await page.getByTestId('playlist-A01').click();
+  await expect(playerState(page)).toHaveAttribute('data-state', 'playing', { timeout: 30_000 });
+  await expect(page.getByTestId('album-title')).toHaveText('Starfall Wanderer');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 15_000, intervals: [100] }).toBeGreaterThan(1_000_000);
+  const t = await telemetry(page);
+  expect(t?.audioCodec).toBe('DSD');
+  expect(t?.audioDecodeErrors ?? 0).toBe(0);
+  expect(imageReads.length).toBeGreaterThan(0);
+});
+
+test('a player that does not say it opens Super Audio CDs is neither listed one nor given its manifest', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the answer is the NAS’s: one browser is enough');
+  // a build of the site from before Super Audio CDs names the formats before them
+  await page.route(/[?&]formats=hddvd/, (route) => route.continue({ url: route.request().url().replace(/([?&]formats=)[a-z,]+/, `$1${BEFORE_SACD}`) }));
+  await openLibrary(page, browserName);
+  await expect(discRow(page, 'disc-vcd')).toBeVisible();
+  // the folder is a folder like any other, and lists nothing in it for this player
+  await page.locator(`[data-testid="nas-folder"][data-name="${SACD_FOLDER}"]`).click();
+  await expect(page.getByTestId('nas-crumbs')).toContainText(SACD_FOLDER);
+  await expect(discRow(page, SACD_IMAGE)).toHaveCount(0);
+  // the same through the API: the folder's listing, and the disc's manifest by its id
+  const listing = async (formats: string): Promise<{ discs: { id: string; name: string; format?: string }[] } | null> => {
+    const res = await ownerApi(`library?path=${encodeURIComponent(`syn/${SACD_FOLDER}`)}&formats=${formats}`);
+    return res.ok ? ((await res.json()) as { discs: { id: string; name: string; format?: string }[] }) : null;
+  };
+  const shown = (await listing(BEFORE_SACD + ',sacd'))!.discs.find((d) => d.name === SACD_IMAGE);
+  expect(shown?.format).toBe('sacd');
+  expect((await listing(BEFORE_SACD))?.discs.some((d) => d.name === SACD_IMAGE) ?? false).toBe(false);
+  const manifest = (formats: string): Promise<Response> => ownerApi(`discs/${encodeURIComponent(shown!.id)}/manifest?formats=${formats}`);
+  expect((await manifest(BEFORE_SACD + ',sacd')).status).toBe(200);
+  expect((await manifest(BEFORE_SACD)).status).toBe(404);
+});
+
 test('a disc deleted after its folder was listed says so', async ({ page, browserName }, testInfo) => {
   const project = testInfo.project.name;
   const dir = restoreChangedDisc(project); // listed by the server's scan at start
@@ -1142,7 +1219,8 @@ async function browseByTitle(page: Page, browserName: string): Promise<void> {
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
   await expect(shelf('series')).toHaveText(/^Series\s*7$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
-  await expect(shelf('music')).toHaveText(/^Music\s*1$/);
+  // the recorded release, and the Super Audio CD (disc-sacd), filed as music by its format
+  await expect(shelf('music')).toHaveText(/^Music\s*2$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
   const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
   await expect(card('Starfall Wanderer')).toContainText('星降りの旅人');

@@ -125,6 +125,11 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   // #endregion
   controller.setNightMode(false);
 
+  // #region setVisualizer
+  controller.setVisualizer('score'); // 'beam' (the default), 'score' or 'off'; applies at once, for an album
+  // #endregion
+  controller.setVisualizer('beam');
+
   // #region setAudioChannels
   controller.setAudioChannels('auto'); // before the first startAudio: 5.1 or 7.1 where the device has the channels; 'stereo' always two
   // #endregion

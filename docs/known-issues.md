@@ -1657,6 +1657,91 @@ Fill in from `probe.html` on each device.
   end (two were measured for the format notes, tables and the first sectors only, and are no longer on the server),
   a Video CD 2.0, any Super Video CD, and none has been watched in a browser by the owner.
 
+## Super Audio CD (first stage)
+
+- **The 5.1 channel order and the low-frequency channel's level are untried.** Nothing measured declares the order of
+  the six channels; it is built to the publicly described one (front left, front right, centre, low frequency,
+  surround left, surround right), and whether the low-frequency channel needs a gain is not known. Both wait for the
+  owner to listen to `SACD_IMAGE_A`'s 5.1 area. *Revisit when* that listen is done.
+- **Phones start in stereo.** The constrained memory profile starts an album in stereo and, when the disc's 5.1
+  area is DST and the disc also has a stereo area, offers only Stereo in the Audio menu. An album whose only area is a
+  DST 5.1 one plays it. How fast a phone decodes DST 5.1 is unmeasured (the Mac measured 7.7 times real time in a
+  probe). *Revisit when* the owner's iPhone has run it.
+- **FFmpeg 9.0.2's `dst` decoder decodes a DST frame stored not coded to wrong sound.** Seikou sends such frames to
+  the plain DSD decoder itself. A click of a fraction of a millisecond may remain where a stream switches from a
+  not-coded frame to a coded one, and at a coded stream's start and after a seek, because FFmpeg's DST decoder keeps
+  filter history that nothing outside it can clear. On the owner's DST disc all 600 frames sampled (300 per area) were
+  coded. *Revisit if* FFmpeg's tag moves to a release that fixes it.
+- **DST decompression has no committed fixture.** No free DST encoder exists, so the synthetic disc's 5.1 area uses
+  not-coded frames; coded DST is checked only by `tests/local/sacd.test.ts` against the owner's image.
+- **What the real images showed** (`tests/local/sacd.test.ts`, 2026-12-04, three images read from the NAS): all three
+  passed the whole test once (12 of 12). On `SACD_IMAGE_A` both areas open and line up, every track start lies
+  inside the sound in each area, 300 of 300 frames decoded in each area with none failed (every one of them DST-coded),
+  and 10 of 10 seeks were exact in each area. On `SACD_IMAGE_B1` and `SACD_IMAGE_B2` (one stereo area each, plain
+  DSD) every track start lies inside the sound, 300 of 300 frames decoded with none failed, and 10 of 10 seeks were
+  exact. **Not checked:** how any of it
+  sounds (below), a 5.0 or other channel count, the plain DSD 5.1 packing.
+- **What `packages/sacd/FORMAT.md` lists as not established stays unread.** The album title's place in the text
+  sectors rests on two of the three images. Only character set code 1 is decoded; text in another set shows as
+  "Track n".
+- **Pauses between tracks play as part of the album.** A real disc has a few seconds between some tracks that belong
+  to no track. A chapter is at each track's start, so a pause sounds at the end of the track before it. The album
+  starts at the first track, skipping the disc's lead-in.
+- **Picture in Picture and the video's own fullscreen are unavailable for an album**: they present the `<video>`
+  element, and an album has none. Fast forward, rewind, slow motion and frame step are hidden for an album.
+- **The visualizer has limits.** The lowest two octaves of its C2 to C7 range share analysis bins at the 8192-point
+  window, so a bass note lights neighbouring bands as well as its own. The analysis keeps running while the visualizer
+  is Off (about 8 ms for each second of sound), so switching it on shows the music at once. Beam's shadow blur is
+  unmeasured on phone GPUs (Score drawing its canvas onto itself on an `OffscreenCanvas` scrolls its history in
+  Chromium, Firefox and WebKit, as `tests/e2e/sacd.spec.ts` shows).
+- **The visualizer's step-down judges lateness against the display's own interval** (`VisualizerPacer` in
+  `packages/engine/src/visualizer/visualizer.ts`): the lower quartile of the last 30 intervals between presented
+  pictures, kept between a 120 Hz and a 24 Hz display's, and forgotten at a seek, an area switch or a mode change
+  (60 Hz until new intervals come; a pause, a wait or a hidden page only leave out the interval across them). A steady 30 Hz display (an iPhone in Low Power Mode) stays at full
+  quality. A display that changes rate while playing (Low Power Mode turned on mid-album) is judged against the old
+  rate until about three quarters of the last 30 intervals are at the new one, so it steps down to the lowest step
+  within a few pictures and comes back up over about two seconds. The same absorbs lateness that lasts: a device
+  that becomes slow and stays slow steps down, then is read as a slower display and climbs back to full quality
+  while still slow; and a device that is late at every picture from the start, or from any seek, area switch or
+  mode change (where the estimate is forgotten), is not told from a slower display and never steps down.
+  *Revisit if* a phone is seen to sit stepped down on a steady display.
+- **On the NAS:** an image with the SACD signature whose tables can't be read is listed and fails on opening
+  (`disc-changed`). A client that does not announce the format (`formats=…,sacd`) still sees the image's folder,
+  empty. Two or more images lying loose in a folder whose name does not read as a release become separate releases
+  named by their file names; a release folder holding
+  `Disc 1` and `Disc 2` folders, or a folder that reads as a release, keeps its images together, and so does a folder
+  whose loose images are all named only for their place in a set (`CD1.iso`, `Disc 2.iso`, by the rule the folder
+  walk uses); one title-like name among them splits the folder as before. That rule also takes `Volume 1.iso` and
+  `Volume 2.iso` for a set, so two separate volume releases lying loose in such a folder become one release. Quality levels and buffer-first are off
+  for these discs; they play at Original. A read-speed probe of an image reads its first area's sound, not the
+  lead-in, and an image gone or unreadable answers `disc-changed`.
+- **The music filing rules moved to version 9** (`MATCH_RULES_VERSION` in `packages/titles/src/match.ts`). At the first scan after the NAS is updated every
+  disc is matched again. A music title's id is a hash of its group (the release folder), so a release whose grouping
+  changes (images in `Disc N` or `CD N` folders now join the folder above; loose Super Audio CD images split; an
+  image's name loses `.iso`) gets a new id, and an old link or bookmark to it stops resolving. Owner choices are keyed
+  by disc and are kept; where two discs with different owner-given release names merge into one release, the first
+  disc's name is used. *Revisit if* stale music links matter: the old group could be mapped to the new.
+- **Two areas that line up keep their own track starts.** Areas are one album when their track starts agree within
+  75 frames (one second). The playlist's marks are the first area's; while the other area plays, the chapters are
+  that area's own track starts and the length its own end (`albumChapters` in `player.ts`, `sacdChapters`), so a
+  chapter change comes with the sound's track start. The playlist is as long as the longer area, so neither is cut
+  short; the shorter ends with its own reads.
+- **What the player checks at open, and what it lets degrade.** An area whose track starts are out of order or at or
+  past its end, or whose channel count is not 1 to 6, makes the image unreadable; an area with no tracks is left out
+  with a warning (the image is unreadable when it has no other). An access list that runs outside its table is
+  dropped (a DST seek then estimates and refines), and a track text that runs outside it gives that track "Track n". A
+  DST frame being put together that passes `channels × 4704 + 1` bytes (a frame stored not coded, the largest there
+  is) fails the read, so a damaged image never makes the reader hold an area. Errors from `@seikou/sacd` carry a code
+  (`cut-short` or `unreadable`); the engine shows one of three messages by code and never the package's own words.
+- **A picked folder of images is not a disc.** A folder holding one `.iso` that is no Super Audio CD is told to open
+  the image with **Open disc image**; a folder holding two or more `.iso` files and no disc folder is told to pick one
+  that way (`MULTIPLE_IMAGES` in `paths.ts`). Both keep their codes (`not-bdmv`, `multiple-discs`).
+- **The album caption finds the control bar whichever mounts first**: a callback ref watches its parent for the bar
+  and the bar's size, so the caption stands above it when its text arrives after the album opens or the bar comes
+  later.
+- **How it sounds has not been judged by ear.** The conversion from DSD (a decimation from 352.8 kHz to 88.2 kHz,
+  then the engine's resampler) was measured, not listened to; the first listen to real music is the owner's.
+
 ## Packages
 
 - **The packages in `packages/` are source-only and unpublished.** Each ships its TypeScript sources, not built

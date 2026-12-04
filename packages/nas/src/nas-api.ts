@@ -24,10 +24,10 @@ export interface DiscEntry {
   readonly sizeBytes: number;
   /**
    * `dvd` for a DVD-Video disc (a `VIDEO_TS` folder or a DVD image), `hddvd` for an HD DVD (an `HVDVD_TS` folder or
-   * image), `vcd` for a Video CD and `svcd` for a Super Video CD (these three sent only to a client that announces the
-   * format); absent (from servers before DVDs too) for a Blu-ray.
+   * image), `vcd` for a Video CD, `svcd` for a Super Video CD and `sacd` for a Super Audio CD image (these four sent
+   * only to a client that announces the format); absent (from servers before DVDs too) for a Blu-ray.
    */
-  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd';
+  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd' | 'sacd';
 }
 
 /**
@@ -242,8 +242,8 @@ export interface DiscRef {
   readonly dynamicRange?: DynamicRange | null;
   /** The audio and subtitle languages of the disc's main title; absent when unknown, and from a NAS older than it. */
   readonly languages?: DiscLanguages | null;
-  /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
-  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
+  /** `dvd` for a DVD, `hddvd` for an HD DVD, `vcd`, `svcd` and `sacd` for those; absent for a Blu-ray, and from a NAS older than DVD support. */
+  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd' | 'sacd';
   /** True when the disc holds a 3D picture; absent otherwise, and from a NAS older than it. */
   readonly threeD?: boolean;
 }

@@ -2,7 +2,7 @@ import type { PlayItem, StnTable, StreamEntry, SubPath } from '@seikou/bdmv/mpls
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 
-/** Audio coding types this build can decode (TrueHD through its AC-3 core, DTS-HD through its DTS core; DVD LPCM; MPEG Layer II). */
+/** Audio coding types this build can decode (TrueHD through its AC-3 core, DTS-HD through its DTS core; DVD LPCM; MPEG Layer II; a Super Audio CD's DSD and DST). */
 export const PLAYABLE_AUDIO: ReadonlySet<number> = new Set([
   CodingType.MPEG1_AUDIO,
   CodingType.MPEG2_AUDIO,
@@ -14,6 +14,8 @@ export const PLAYABLE_AUDIO: ReadonlySet<number> = new Set([
   CodingType.DTSHD,
   CodingType.DTSHD_MASTER,
   CODING_DVD_LPCM,
+  CodingType.SACD_DSD,
+  CodingType.SACD_DST,
 ]);
 
 /** The streams chosen from a play item's STN table when no menu or user has chosen. */

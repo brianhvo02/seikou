@@ -40,7 +40,9 @@ export interface DiscEvidence {
   readonly threeD?: boolean;
   /**
    * `dvd` for a DVD-Video disc and `hddvd` for an HD DVD, whose `playlists` are their titles (`T01` on); `vcd` for a
-   * Video CD and `svcd` for a Super Video CD, whose `playlists` are their tracks (`T02` on); absent for a Blu-ray.
+   * Video CD and `svcd` for a Super Video CD, whose `playlists` are their tracks (`T02` on); `sacd` for a Super Audio
+   * CD image, whose `playlists` are its album (`A01`, and `A02` for a second area that doesn't line up); absent for a
+   * Blu-ray.
    */
-  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
+  readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd' | 'sacd';
 }

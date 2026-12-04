@@ -11,7 +11,7 @@ The browser lacks a feature the player needs (WebCodecs, AudioWorklet, Offscreen
 You picked a folder without all of the disc. Choose the whole disc folder, including `BDMV/STREAM` and `BDMV/CLIPINF`.
 
 **"Drop the disc folder itself (the folder that contains BDMV or VIDEO_TS), or a disc image: one .iso, or a .cue with its .bin files."**
-You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, a single `.iso` image, or a Video CD image's `.cue` and `.bin` files together.
+You dropped files that are no disc. Drop the disc folder, the `BDMV` or `VIDEO_TS` folder, a single `.iso` image (a Super Audio CD is one), or a Video CD image's `.cue` and `.bin` files together.
 
 **"… was picked without all of its track files. Pick it together with …" or "A .bin disc image needs its cue sheet: pick the .cue file together with every .bin file."**
 A Video CD image is several files: a small cue sheet (`.cue`) and one `.bin` per track. Select all of them in the file picker (or open the folder that holds them). An image with no cue sheet can't be opened; the program that made the image can write one.
@@ -19,8 +19,23 @@ A Video CD image is several files: a small cue sheet (`.cue`) and one `.bin` per
 **"This disc image is not a Video CD or Super Video CD that Seikō can play: …"**
 The cue sheet and its files were read, but they hold another kind of disc (an audio CD, a game, a CD-ROM), or an image whose tracks are not raw `MODE2/2352` sectors. Only Video CDs and Super Video CDs open from a `.cue`.
 
-**"… is not a Blu-ray, DVD or HD DVD image" or "… can't be read as a Blu-ray, DVD or HD DVD image"**
-The `.iso` you picked isn't a Blu-ray, DVD or HD DVD disc (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+**"… is not a Blu-ray, DVD, HD DVD or Super Audio CD image" or "… can't be read as a Blu-ray, DVD, HD DVD or Super Audio CD image"**
+The `.iso` you picked isn't one of those discs (it has no `BDMV`, `VIDEO_TS` or `HVDVD_TS` folder and isn't a Super Audio CD, or it isn't a UDF image), or it was cut short while copying. Copy it again, or open the disc folder instead.
+
+**"The selected folder holds a disc image that is not a Super Audio CD. Open the image itself with Open disc image."**
+The folder you picked holds one `.iso` that is another kind of disc (a Blu-ray, a DVD or an HD DVD image). Those open through **Open disc image**, which reads the files inside the image: pick the `.iso` there, or drop it on the page.
+
+**"The selected folder holds more than one disc image. Pick one image with Open disc image."**
+The folder you picked holds two or more `.iso` files and no disc folder. Each image is a disc of its own: pick one of them with **Open disc image**, or drop one on the page.
+
+**"This Super Audio CD image is cut short."**
+The image is smaller than the disc it describes, usually because the copy stopped early or is still going. Copy it again, or wait for the copy to finish.
+
+**"This Super Audio CD image can't be read. It may still be encrypted."**
+The image has the signature of a Super Audio CD, but its tables or its sound don't read. The usual cause is an image that was never decrypted: the player doesn't remove copy protection. Make the image with a program that decrypts it. If it was decrypted, the image is damaged (or has a layout the player doesn't know); copy it again.
+
+**"This Super Audio CD uses a sampling rate Seikou doesn't play."**
+The disc's sound is stored at a rate other than the 2.8224 MHz of every Super Audio CD the player has been checked against. There is nothing to change in the player's settings.
 
 **"This HD DVD is a standard content disc, which Seikō does not play yet."**
 The disc has an `HVDVD_TS` folder and no playlist in `ADV_OBJ`. HD DVDs of this kind, which work like a DVD, are rare and don't play yet. If the disc does have an `ADV_OBJ` folder, pick the folder that holds both.

@@ -305,9 +305,9 @@ describe('NasClient', () => {
     await nas.manifest('0123456789abcdef');
     await nas.releaseViewing('0123456789abcdef', { level: 'h264-1080', audio: 1 });
     expect(asked).toEqual([
-      { route: 'library', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '?path=media5%2FA+%26+B' },
-      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '' },
-      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+      { route: 'library', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '?path=media5%2FA+%26+B' },
+      { route: 'discs/resolve/d.0123456789abcdef', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
+      { route: 'discs/0123456789abcdef/manifest', method: 'GET', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
       // a request that reads nothing says nothing
       { route: 'discs/0123456789abcdef/viewing', method: 'DELETE', formats: null, rest: '?level=h264-1080&audio=1' },
     ]);
@@ -330,9 +330,9 @@ describe('NasClient', () => {
     await nas.title('anilist:1');
     await nas.title('anilist:1', {});
     expect(asked).toEqual([
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '?audio=jpn&subs=eng&country=JP' },
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
-      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,parts', rest: '' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '?audio=jpn&subs=eng&country=JP' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
+      { route: 'titles/anilist%3A1', formats: 'hddvd,vcd,svcd,sacd,parts', rest: '' },
     ]);
   });
 

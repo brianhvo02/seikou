@@ -14,7 +14,7 @@ import { parseSource } from './doc-check';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The fourteen documented packages. */
-export const PACKAGES = ['bdmv', 'dvd', 'hddvd', 'vcd', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'lineup', 'bdj', 'bdj-classlib'] as const;
+export const PACKAGES = ['bdmv', 'dvd', 'hddvd', 'vcd', 'sacd', 'nas', 'pg', 'ass', 'engine', 'titles', 'fansubs', 'matroska', 'lineup', 'bdj', 'bdj-classlib'] as const;
 
 /** Marks an import whose names are not known (`import * as ns`, a bare dynamic `import()`). */
 export const UNKNOWN_NAMES = '*';

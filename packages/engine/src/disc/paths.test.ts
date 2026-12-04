@@ -54,7 +54,7 @@ describe('normalizeDiscPaths', () => {
 
   it('rejects a selection without a BDMV or VIDEO_TS folder', () => {
     expect(() => keys(['Photos/a.jpg'])).toThrow(DiscError);
-    expect(() => keys(['Photos/a.jpg'])).toThrow(/No Blu-ray \(BDMV\), DVD \(VIDEO_TS\), HD DVD \(HVDVD_TS\) or Video CD \(a cue sheet, or an MPEGAV folder\) was found/);
+    expect(() => keys(['Photos/a.jpg'])).toThrow(/No Blu-ray \(BDMV\), DVD \(VIDEO_TS\), HD DVD \(HVDVD_TS\), Video CD \(a cue sheet, or an MPEGAV folder\) or Super Audio CD \(an \.iso image\) was found/);
   });
 
   it('accepts a DVD folder, its VIDEO_TS folder itself, and a lower-case video_ts', () => {
@@ -118,5 +118,21 @@ describe('normalizeDiscPaths', () => {
 
   it('still counts two DVDs as two discs', () => {
     expect(() => keys(['Box/A/VIDEO_TS/VIDEO_TS.IFO', 'Box/B/VIDEO_TS/VIDEO_TS.IFO'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
+  });
+
+  it('roots a Super Audio CD image at its folder when nothing else is a disc, and counts two images as two discs', () => {
+    expect(keys(['Album/Starfall Wanderer.iso'])).toEqual(['STARFALL WANDERER.ISO']);
+    expect(keys(['Album/disc.iso', 'Album/notes.txt'])).toEqual(['DISC.ISO', 'NOTES.TXT']);
+    expect(() => keys(['Set/one.iso', 'Set/two.iso'])).toThrow(expect.objectContaining({ code: 'multiple-discs' }));
+    expect(keys(['Box/disc.cue', 'Box/disc.bin', 'Box/other.iso'])).toEqual(['DISC.BIN', 'DISC.CUE', 'OTHER.ISO']);
+  });
+
+  it('asks for one image through Open disc image when a folder holds several images and no disc folder', () => {
+    expect(() => keys(['Set/one.iso', 'Set/two.iso'])).toThrow(
+      expect.objectContaining({ code: 'multiple-discs', message: 'The selected folder holds more than one disc image. Pick one image with Open disc image.' }),
+    );
+    expect(() => keys(['Set/A/one.iso', 'Set/B/two.iso'])).toThrow(expect.objectContaining({ message: 'The selected folder holds more than one disc image. Pick one image with Open disc image.' }));
+    // disc folders keep their own words
+    expect(() => keys(['Box/A/VIDEO_TS/VIDEO_TS.IFO', 'Box/B/VIDEO_TS/VIDEO_TS.IFO'])).toThrow(expect.objectContaining({ message: 'The selected folder contains more than one disc. Pick a single disc folder.' }));
   });
 });

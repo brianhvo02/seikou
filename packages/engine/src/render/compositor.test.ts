@@ -5,6 +5,8 @@ import type { ShaderStage } from '../shaders/stage';
 import { Compositor, fitRect, type DrawnPicture } from './compositor';
 import { pqPlaneColours } from './graphics-colour';
 import { pqInverseEotf } from './tone-map';
+import { BANDS, type VisualFrame } from '../visualizer/analysis';
+import { RecordingContext } from '../visualizer/recording-context';
 
 describe('fitRect', () => {
   it('letterboxes wide video into a square', () => {
@@ -1001,5 +1003,81 @@ describe('Compositor with a 3D pair', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Compositor.drawVisualizer', () => {
+  function fake(width: number, height: number) {
+    const main = new RecordingContext({ width, height });
+    const made: Array<{ canvas: { width: number; height: number }; ctx: RecordingContext }> = [];
+    const canvas = { width, height, getContext: () => main } as unknown as OffscreenCanvas;
+    const compositor = new Compositor(canvas, (w, h) => {
+      const c = { width: w, height: h, getContext: () => ctx };
+      const ctx = new RecordingContext(c);
+      made.push({ canvas: c, ctx });
+      return c as unknown as OffscreenCanvas;
+    });
+    return { main, made, compositor };
+  }
+  const tone = (band: number): VisualFrame => {
+    const bands = new Float32Array(BANDS);
+    bands[band] = 0.8;
+    return { stamp: 0, bands, level: 0.5, peak: band };
+  };
+
+  it('draws Beam over the whole canvas', () => {
+    const { main, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('beam', tone(52), 1, 0);
+    expect(main.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 1280, 720], fillStyle: '#070e26' });
+    expect(main.ops.filter((o) => o.op === 'stroke').length).toBeGreaterThan(1);
+  });
+
+  it('draws only the background when off', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('off', tone(52), 1, 0);
+    expect(main.ops).toEqual([expect.objectContaining({ op: 'fillRect', args: [0, 0, 1280, 720], fillStyle: '#070e26' })]);
+    expect(made).toEqual([]);
+  });
+
+  it("keeps Score's history on a canvas of its own, which clearVisualizer empties", () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('score', tone(52), 1, 0);
+    compositor.drawVisualizer('score', tone(52), 1.5, 0);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.ctx.ops.some((o) => o.op === 'fillRect')).toBe(true);
+    expect(main.ops.some((o) => o.op === 'drawImage' && o.args[0] === made[0]!.canvas)).toBe(true);
+    compositor.clearVisualizer();
+    expect(made[0]!.ctx.ops.at(-1)?.op).toBe('clearRect');
+    main.ops.length = 0;
+    compositor.drawVisualizer('score', tone(52), 30, 0);
+    expect(main.ops.some((o) => o.op === 'drawImage')).toBe(false);
+  });
+
+  it('lets its visualizer canvases go on releaseVisualizer, and makes them again for the next album', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('score', tone(52), 1, 2);
+    compositor.drawVisualizer('score', tone(52), 1.2, 2);
+    expect(made).toHaveLength(2);
+    compositor.releaseVisualizer();
+    for (const m of made) expect(m.canvas).toMatchObject({ width: 0, height: 0 });
+    compositor.drawVisualizer('score', tone(52), 1, 2);
+    compositor.drawVisualizer('score', tone(52), 1.2, 2);
+    expect(made).toHaveLength(4);
+    expect(made.slice(2).map((m) => [m.canvas.width, m.canvas.height]).sort()).toEqual([[275, 360], [640, 360]]);
+    expect(main.ops.at(-1)).toMatchObject({ op: 'drawImage', args: [made[2]!.canvas, 0, 0, 640, 360, 0, 0, 1280, 720] });
+  });
+
+  it('draws at half the resolution two steps down, stretched over the canvas', () => {
+    const { main, made, compositor } = fake(1280, 720);
+    compositor.drawVisualizer('beam', tone(52), 1, 2);
+    expect(made).toHaveLength(1);
+    expect(made[0]!.canvas).toMatchObject({ width: 640, height: 360 });
+    expect(made[0]!.ctx.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 640, 360] });
+    expect(main.ops.map((o) => o.op)).toEqual(['drawImage']);
+    expect(main.ops[0]!.args).toEqual([made[0]!.canvas, 0, 0, 640, 360, 0, 0, 1280, 720]);
+    // back at full resolution the canvas is drawn on directly
+    main.ops.length = 0;
+    compositor.drawVisualizer('beam', tone(52), 1, 1);
+    expect(main.ops[0]).toMatchObject({ op: 'fillRect', args: [0, 0, 1280, 720] });
   });
 });

@@ -8,7 +8,9 @@ import { cueManifestFiles, cueTrackBytes, openCueFolder, readCueFolder, type Ope
 import { discId } from './disc-id';
 import { isoDiscTree, readIsoTree } from './iso';
 import { dvdIdFile, hddvdIdFile } from './manifest';
-import { readFolderEvidence, readIsoEvidence, vcdEvidenceOf } from './titles/evidence';
+import { SacdParseError } from '@seikou/sacd/error';
+import { isSacdFile, openSacdFile } from './sacd-disc';
+import { readFolderEvidence, readIsoEvidence, sacdEvidenceOf, vcdEvidenceOf } from './titles/evidence';
 import type { DiscEvidence } from './titles/evidence';
 
 const MAX_DEPTH = 6;
@@ -26,6 +28,8 @@ export interface LibraryOptions {
   now?: () => number;
   /** For tests: told of every cue sheet the scan reads (one it knows already, as a disc or as none, is not read). */
   onCueRead?: (abs: string) => void;
+  /** For tests: told of every `.iso` the scan opens to learn what it holds (one it knows already, as a disc or as none, is not opened). */
+  onImageRead?: (abs: string) => void;
 }
 
 interface Node {
@@ -50,8 +54,8 @@ export function nextNightly(now: Date, at: { hour: number; minute: number } = { 
 }
 
 /**
- * The disc library: scans the configured roots (folders with BDMV, VIDEO_TS or HVDVD_TS, `.iso` files read through the UDF reader, and cue
- * sheets whose image is a Video CD or Super Video CD), keeps the
+ * The disc library: scans the configured roots (folders with BDMV, VIDEO_TS or HVDVD_TS, `.iso` files read through the UDF reader or
+ * holding a Super Audio CD, and cue sheets whose image is a Video CD or Super Video CD), keeps the
  * discs and their evidence in a cache file, and answers listings from the last completed scan while the next one runs.
  * A disc still changing (see `SETTLE_MS`) is left out, and a root that is missing or empty keeps its earlier discs.
  */
@@ -84,12 +88,18 @@ export class Library {
   private missing = new Set<string>();
   private missingNext = new Set<string>();
   /**
-   * Ids of `.iso` files whose UDF tree has no BDMV/INDEX.BDMV (or that aren't UDF), and of cue sheets that are no
+   * Ids of `.iso` files that hold no Blu-ray, DVD, HD DVD or Super Audio CD, and of cue sheets that are no
    * Video CD's (a music rip's, another kind of disc's), so a rescan doesn't read them again. Kept in memory: a
    * restart reads each once more.
    */
   private readonly notDiscs = new Set<string>();
+  /**
+   * Ids of Super Audio CD images whose tables don't open (damaged, or cut short): listed, but their evidence isn't read
+   * again (nor logged again) until the image changes. Kept in memory, as `notDiscs` is.
+   */
+  private readonly unreadableSacds = new Set<string>();
   private readonly onCueRead: ((abs: string) => void) | undefined;
+  private readonly onImageRead: ((abs: string) => void) | undefined;
 
   constructor(
     private readonly roots: readonly { name: string; dir: string; group?: string }[],
@@ -100,6 +110,7 @@ export class Library {
     this.pauseMs = options.scanPauseMs ?? 10;
     this.now = options.now ?? Date.now;
     this.onCueRead = options.onCueRead;
+    this.onImageRead = options.onImageRead;
     try {
       const cached: unknown = JSON.parse(readFileSync(cacheFile, 'utf8'));
       if (Array.isArray(cached)) {
@@ -235,7 +246,7 @@ export class Library {
       typeof d.name === 'string' &&
       typeof d.path === 'string' &&
       // a cue sheet's image is a Video CD or a Super Video CD, and only it is one
-      (d.kind === 'cue' ? d.format === 'vcd' || d.format === 'svcd' : (d.kind === 'folder' || d.kind === 'iso') && (d.format === undefined || d.format === 'bdmv' || d.format === 'dvd' || d.format === 'hddvd')) &&
+      (d.kind === 'cue' ? d.format === 'vcd' || d.format === 'svcd' : (d.kind === 'folder' || d.kind === 'iso') && (d.format === undefined || d.format === 'bdmv' || d.format === 'dvd' || d.format === 'hddvd' || (d.kind === 'iso' && d.format === 'sacd'))) &&
       typeof d.sizeBytes === 'number' &&
       this.roots.some((r) => d.path === r.name || (d.path as string).startsWith(`${r.name}/`))
     );
@@ -395,8 +406,9 @@ export class Library {
   }
 
   /**
-   * An ISO disc if the image's UDF tree has BDMV/INDEX.BDMV, or VIDEO_TS/VIDEO_TS.IFO (a DVD). Its id is made from the path, image size and mtime; an
-   * image whose id is already known either way (a disc in `previous`, or not a disc) isn't read again.
+   * An ISO disc if the image's UDF tree has BDMV/INDEX.BDMV, or VIDEO_TS/VIDEO_TS.IFO (a DVD), or an HD DVD's playlist;
+   * else if it is a Super Audio CD image (`isSacdFile`). Its id is made from the path, image size and mtime; an image
+   * whose id is already known either way (a disc in `previous`, or not a disc) isn't read again.
    */
   private async isoDisc(rel: string, abs: string, name: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
     let st;
@@ -408,20 +420,28 @@ export class Library {
     const id = discId(rel, st.size, st.mtimeMs);
     const known = previous.get(id);
     if (known?.kind === 'iso') {
-      const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, ...(known.format === 'dvd' || known.format === 'hddvd' ? { format: known.format } : {}) };
+      const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, ...(known.format === 'dvd' || known.format === 'hddvd' || known.format === 'sacd' ? { format: known.format } : {}) };
       if (!this.carryEvidence(id) && (await this.isSettled(abs, this.now()))) {
-        await this.readEvidence(disc, async () => readIsoEvidence(disc, abs, await readIsoTree(abs)));
+        if (disc.format === 'sacd') await this.readSacdEvidence(disc, abs);
+        else await this.readEvidence(disc, async () => readIsoEvidence(disc, abs, await readIsoTree(abs)));
       }
       return disc;
     }
     if (!(await this.isSettled(abs, this.now()))) return this.keepPrevious(rel, previous);
     if (this.notDiscs.has(id)) return null;
     try {
+      this.onImageRead?.(abs);
       // A disc's tree is parsed once, for both the probe and the evidence.
       const found = await isoDiscTree(abs);
       if (found) {
         const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, ...(found.format === 'bdmv' ? {} : { format: found.format }) };
         await this.readEvidence(disc, () => readIsoEvidence(disc, abs, found.tree));
+        return disc;
+      }
+      // an image no UDF reader opens as a disc may be a Super Audio CD's: one read at sector 510 tells
+      if (await isSacdFile(abs)) {
+        const disc: DiscEntry = { id, name, path: rel, kind: 'iso', sizeBytes: st.size, format: 'sacd' };
+        await this.readSacdEvidence(disc, abs);
         return disc;
       }
       this.notDiscs.add(id);
@@ -430,6 +450,19 @@ export class Library {
       console.error(`could not read ${abs}`, err);
     }
     return null;
+  }
+
+  /** Reads a Super Audio CD image's evidence, unless its tables already failed to open; a failure to open them is remembered. */
+  private async readSacdEvidence(disc: DiscEntry, abs: string): Promise<void> {
+    if (this.unreadableSacds.has(disc.id)) return;
+    await this.readEvidence(disc, async () => {
+      try {
+        return await sacdEvidence(disc, abs);
+      } catch (err) {
+        if (err instanceof SacdParseError) this.unreadableSacds.add(disc.id);
+        throw err;
+      }
+    });
   }
 
   /**
@@ -637,6 +670,12 @@ export class Library {
     }
     return total;
   }
+}
+
+/** The evidence of the Super Audio CD image `disc` at `abs`, read from its tables. */
+async function sacdEvidence(disc: DiscEntry, abs: string): Promise<DiscEvidence> {
+  const opened = await openSacdFile(abs);
+  return sacdEvidenceOf(disc, opened.disc, { path: opened.path, size: opened.size });
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;

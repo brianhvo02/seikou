@@ -80,7 +80,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'tests/*.test.ts', 'tests/fixtures/**/*.test.ts', 'tests/vm-trace/**/*.test.ts', 'tests/textst/**/*.test.ts', 'tests/ass-trace/**/*.test.ts', 'tests/bdj/**/*.test.ts', 'tools/**/*.test.ts', 'server/**/*.test.ts', 'rendezvous/**/*.test.ts', 'vite/**/*.test.ts', 'packages/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'tests/*.test.ts', 'tests/fixtures/**/*.test.ts', 'tests/helpers/**/*.test.ts', 'tests/vm-trace/**/*.test.ts', 'tests/textst/**/*.test.ts', 'tests/ass-trace/**/*.test.ts', 'tests/bdj/**/*.test.ts', 'tools/**/*.test.ts', 'server/**/*.test.ts', 'rendezvous/**/*.test.ts', 'vite/**/*.test.ts', 'packages/**/*.test.ts'],
           // The BD-J suites' heavier tests take one to three seconds on a developer's machine and about five times
           // that on CI's runners beside the rest of the suite, so the default of five seconds fails them at random.
           testTimeout: 30_000,

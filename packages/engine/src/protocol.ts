@@ -70,6 +70,24 @@ export interface StereoTelemetry {
 }
 
 /**
+ * What fills the screen while an album with no picture (a Super Audio CD) plays: `beam`, a line of light that pitch
+ * bands lift filaments out of; `score`, pitch against the last twelve seconds; `off`, the background alone.
+ */
+export type VisualizerMode = 'beam' | 'score' | 'off';
+
+/**
+ * The visualizer of the playing album: its `mode`, its `step` down under load (0 full; 1 half the filaments and half
+ * Score's history across; 2 also half the drawing resolution), and of the picture drawn last the overall `level` (0 to
+ * 1) and `peakBand`, the strongest of its 96 pitch bands from C2 (0) to C7 (95), or -1 in silence.
+ */
+export interface VisualizerTelemetry {
+  readonly mode: VisualizerMode;
+  readonly step: number;
+  readonly level: number;
+  readonly peakBand: number;
+}
+
+/**
  * What deinterlacing is doing for the playing interlaced playlist: the `setting`, `stats` while the deinterlacer runs
  * (its field order and where it came from, the cadence mode, locks and breaks, GPU time per picture (null where the
  * browser has no timer query), ring size, `fallback` (interpolated fields drawn cheaply) and `frameRate` (video shown
@@ -322,6 +340,8 @@ export interface Telemetry {
    * null while it hasn't.
    */
   readonly videoDecoderFailure: string | null;
+  /** The visualizer drawn from the sound of a playing album (a Super Audio CD); null when no such album plays. */
+  readonly visualizer: VisualizerTelemetry | null;
 }
 
 /** What BD-J holds in memory, so the budgets of the constrained memory profile can be checked on a device; sizes in bytes. */
@@ -712,6 +732,8 @@ export type EngineCommand =
   | { readonly type: 'setSecondaryAudio'; readonly on: boolean }
   /** Night mode on or off: louder speech and quieter effects for low volume, on all audio from the next sound written. A device setting; no disc forbids it. */
   | { readonly type: 'setNightMode'; readonly on: boolean }
+  /** What fills the screen while an album with no picture plays, applied at once; `beam` until the page sends this. A device setting. */
+  | { readonly type: 'setVisualizer'; readonly mode: VisualizerMode }
   /** An AudioTrack's index: a disc's STN stream, or an encoded episode's audio track; playback goes on at the same time. */
   | { readonly type: 'selectAudio'; readonly index: number }
   /**
@@ -746,14 +768,14 @@ export type EngineCommand =
    * Fast forward or fast reverse: pictures of the playlist are shown in turn at twice the speed, with no sound, until
    * Play, Pause, a seek or the playlist's end or start. Sent again in the same direction it doubles the speed, up to
    * 32 times; in the other direction it starts over at twice the speed that way. Refused where the disc masks
-   * forward or backward play, during a still and while nothing plays.
+   * forward or backward play, during a still, while nothing plays and for a playlist with no picture (`audioOnly`).
    */
   | { readonly type: 'scan'; readonly direction: 'forward' | 'backward' }
-  /** While paused, shows the next picture, or with `back` the one before. Refused where the disc masks forward (or backward) play and during a still. */
+  /** While paused, shows the next picture, or with `back` the one before. Refused where the disc masks forward (or backward) play, during a still and for a playlist with no picture (`audioOnly`). */
   | { readonly type: 'frameStep'; readonly back?: boolean }
   /**
    * Slow motion: plays at half speed with no sound; sent again it halves the speed, down to a sixteenth. Play returns
-   * to normal speed and Pause pauses. Refused where the disc masks forward play and during a still. Where the video
+   * to normal speed and Pause pauses. Refused where the disc masks forward play, during a still and for a playlist with no picture (`audioOnly`). Where the video
    * plays in the page's video element, the element plays at the rate (the clock block carries it).
    */
   | { readonly type: 'slow' }
@@ -794,8 +816,10 @@ export type EngineEvent =
    * The disc is open: its playlists (with which can play), the problems found while reading it (`warnings`, text for the
    * user) and whether it uses BD-J. `bdjSupported`: this engine runs BD-J titles; when the disc uses BD-J and it does
    * not, `bdjMissing` names what is lacking (the BD-J provider or a browser feature) and a `bdj` notice follows.
+   * `albumTitle`: a Super Audio CD's album title as its image gives it (null when it gives none); absent for every other
+   * disc.
    */
-  | { readonly type: 'titles'; readonly playlists: readonly PlaylistSummary[]; readonly usesBdj: boolean; readonly bdjSupported: boolean; readonly bdjMissing?: readonly string[]; readonly warnings: readonly string[] }
+  | { readonly type: 'titles'; readonly playlists: readonly PlaylistSummary[]; readonly usesBdj: boolean; readonly bdjSupported: boolean; readonly bdjMissing?: readonly string[]; readonly warnings: readonly string[]; readonly albumTitle?: string | null }
   /** A BD-J title started (the disc's Java code drives playback and draws its menus) or BD-J stopped. */
   | { readonly type: 'bdjActive'; readonly active: boolean }
   /** A play item's still began to hold the picture, or stopped holding it. While it holds, Play releases it (Still Off). */
@@ -834,9 +858,11 @@ export type EngineEvent =
   /**
    * A playlist (or an encode, under the id 'mkv') started: its length in microseconds and its chapters. `episodeStarts`
    * are a disc playlist's episode starts in microseconds (the starts of its play items of five minutes or more, every
-   * item's when none is that long), which say where each episode's subtitles go.
+   * item's when none is that long), which say where each episode's subtitles go. `audioOnly`: true for a playlist that has sound and no picture at all (a
+   * Super Audio CD's album, whose chapters are its tracks), absent otherwise. Fast forward, fast reverse, slow motion
+   * and frame step are refused for such a playlist, so the page hides them.
    */
-  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[]; readonly episodeStarts?: readonly number[] }
+  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[]; readonly episodeStarts?: readonly number[]; readonly audioOnly?: true }
   /** The playing playlist's audio tracks, and the `AudioTrack.index` playing now (null when none plays); sent when a playlist starts and when the choice changes. */
   | { readonly type: 'tracks'; readonly audio: readonly AudioTrack[]; readonly selectedAudio: number | null }
   /**

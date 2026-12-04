@@ -54,6 +54,7 @@ export type {
   NoticeCode,
   ErrorCode,
   VideoPath,
+  VisualizerMode,
   ElementPreference,
   ElementPreferenceReason,
   VideoDecoderSpeed,

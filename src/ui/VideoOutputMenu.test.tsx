@@ -141,3 +141,43 @@ describe('VideoOutputMenu 3D', () => {
     expect(screen.queryByTestId('stereo-off')).toBeNull();
   });
 });
+
+describe('VideoOutputMenu visualizer', () => {
+  it('lists Visualizer Beam, Score and Off with the current one checked, and picks one at once', () => {
+    const onPick = vi.fn();
+    render(
+      <VideoOutputMenu value="auto" onPick={() => undefined} deinterlace="auto" onDeinterlace={() => undefined} visualizer={{ value: 'beam', onPick }} onOpenChange={() => undefined} />,
+    );
+    fireEvent.click(screen.getByTestId('video-output-menu'));
+    expect(screen.getByText('Visualizer')).toBeTruthy();
+    const items = ['beam', 'score', 'off'].map((m) => screen.getByTestId(`visualizer-${m}`));
+    expect(items.map((i) => [i.textContent, i.getAttribute('aria-checked')])).toEqual([
+      ['Beam', 'true'],
+      ['Score', 'false'],
+      ['Off', 'false'],
+    ]);
+    // the groups that only concern a picture are not offered for an album
+    expect(screen.queryByTestId('deinterlace-auto')).toBeNull();
+    expect(screen.queryByText('Deinterlacing')).toBeNull();
+    expect(document.querySelector('[data-path]')).toBeNull();
+    fireEvent.click(items[0]!);
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('video-output-menu'));
+    fireEvent.click(screen.getByTestId('visualizer-off'));
+    expect(onPick).toHaveBeenCalledWith('off');
+  });
+
+  it('has no Visualizer group without the prop', () => {
+    menu({});
+    fireEvent.click(screen.getByTestId('video-output-menu'));
+    expect(screen.queryByText('Visualizer')).toBeNull();
+  });
+
+  it('is the Display button for an album, and the Video output button for a film', () => {
+    render(<VideoOutputMenu value="auto" onPick={() => undefined} deinterlace="auto" onDeinterlace={() => undefined} visualizer={{ value: 'beam', onPick: () => undefined }} onOpenChange={() => undefined} />);
+    expect(screen.getByTestId('video-output-menu').textContent).toBe('Display');
+    cleanup();
+    menu({});
+    expect(screen.getByTestId('video-output-menu').textContent).toBe('Video output');
+  });
+});

@@ -6,6 +6,8 @@ import { stillTrackPacks } from '../../../../tests/helpers/mpeg1-muxer';
 import { buildDat, buildVcd, memorySource } from '../../../../tests/helpers/vcd-builders';
 import { openVcd } from '@seikou/vcd/open-vcd';
 import { VCD_TABLE_PATH, vcdTable } from '@seikou/vcd/table';
+import { SACD_TABLES_MAX_BYTES, SACD_TABLES_PATH, packTables } from '@seikou/sacd/tables-pack';
+import { fixtureDiscFiles } from '../../../../tests/helpers/fixture-disc';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
@@ -439,6 +441,157 @@ describe('openDisc on a Video CD', () => {
     source.list = (dir) => (asked.push(dir), list(dir));
     expect((await openDisc(source)).format).toBe('bdmv');
     expect(asked.filter((dir) => dir === '' || dir === 'MPEGAV' || dir === 'MPEG2')).toEqual([]);
+  });
+});
+
+describe('openDisc on a Super Audio CD image', () => {
+  const SECTOR = 2048;
+  const fixtureImage = (): Uint8Array => fixtureDiscFiles('disc-sacd').get('disc-sacd.iso')!;
+  /** The fixture's stereo area table and its copy, and the first sound sector of the stereo area. */
+  const STEREO_TABLES = [544, 1770];
+  const STEREO_SOUND = 552;
+  const SOUND_RANGES = [[552, 1769], [1788, 5391]];
+  const withImage = (image: Uint8Array, extra: Array<[string, Uint8Array]> = []) => memorySource(new Map([['Starfall Wanderer.iso', image], ...extra]));
+  const patched = (edit: (image: Uint8Array) => void): Uint8Array => {
+    const image = fixtureImage().slice();
+    edit(image);
+    return image;
+  };
+  /** Bytes that are no sound sector's: what an image that was never decrypted holds. */
+  const scramble = (image: Uint8Array, sector: number, count: number): void => {
+    let x = 0x2545f491;
+    for (let i = sector * SECTOR; i < (sector + count) * SECTOR; i++) {
+      x ^= x << 13;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      image[i] = x & 0xff;
+    }
+    for (let k = 0; k < count; k++) image[(sector + k) * SECTOR] = 0x00; // no packets at all
+  };
+
+  it("opens the image as an album: one playlist named by the album, chapters at the tracks, the disc's titles", async () => {
+    const model = await openDisc(withImage(fixtureImage()));
+    expect(model.format).toBe('sacd');
+    expect(model.sacd?.albumTitle).toBe('Starfall Wanderer');
+    expect(model.sacd?.areas.map((a) => a.tracks.map((t) => t.title))).toEqual([
+      ['Lantern Road I', 'Lantern Road II', 'Lantern Road III'],
+      ['Lantern Road I', 'Lantern Road II', 'Lantern Road III'],
+    ]);
+    expect(model.summaries).toEqual([{ id: 'A01', name: 'Starfall Wanderer', durationUs: 3_266_667, chapterCount: 3, clipIds: ['STEREO'], playable: true, missingPaths: [], looped: false }]);
+    const mpls = model.playlists.get('A01')!;
+    expect(mpls.playItems[0]!.stn.video).toEqual([]);
+    expect(mpls.playItems[0]!.stn.audio.map((a) => a.codingType)).toEqual([CodingType.SACD_DSD, CodingType.SACD_DST]);
+    expect(mpls.marks.map((m) => m.time)).toEqual([0, 54_000, 111_000]);
+    expect(model.index.titles).toEqual([]);
+    expect(model.usesBdj).toBe(false);
+    expect(model.warnings).toEqual([]);
+  });
+
+  it('opens a picked folder holding the image', async () => {
+    const source = new FileSource(normalizeDiscPaths([['Album/disc-sacd.iso', new Blob([fixtureImage() as BlobPart])]]));
+    expect((await openDisc(source)).format).toBe('sacd');
+  });
+
+  it('opens from the tables pack beside the image (a NAS disc), reading nothing of the image but its sound', async () => {
+    const image = fixtureImage();
+    const pack = await packTables(async (offset, length) => image.subarray(offset, offset + length), image.length);
+    const sectors: number[] = [];
+    const source = withImage(image, [[SACD_TABLES_PATH, pack]]);
+    const read = source.read;
+    source.read = (path, offset, length, signal) => {
+      if (/\.iso$/i.test(path)) for (let s = Math.floor(offset / SECTOR); s < Math.ceil((offset + length) / SECTOR); s++) sectors.push(s);
+      return read(path, offset, length, signal);
+    };
+    const model = await openDisc(source);
+    expect(model.format).toBe('sacd');
+    expect(model.sacd?.albumTitle).toBe('Starfall Wanderer');
+    expect(sectors.filter((s) => !SOUND_RANGES.some(([from, to]) => s >= from! && s <= to!))).toEqual([]);
+  });
+
+  it('refuses an image cut short', async () => {
+    await expect(openDisc(withImage(fixtureImage().slice(0, 4000 * SECTOR)))).rejects.toMatchObject({ code: 'not-bdmv', message: 'This Super Audio CD image is cut short.' });
+  });
+
+  it("refuses an image whose sound sectors don't parse, as one never decrypted", async () => {
+    const image = patched((b) => scramble(b, STEREO_SOUND, 4));
+    await expect(openDisc(withImage(image))).rejects.toMatchObject({ code: 'not-bdmv', message: "This Super Audio CD image can't be read. It may still be encrypted." });
+  });
+
+  it('refuses a sampling rate other than 2.8224 MHz', async () => {
+    const image = patched((b) => STEREO_TABLES.forEach((t) => (b[t * SECTOR + 20] = 5)));
+    await expect(openDisc(withImage(image))).rejects.toMatchObject({ code: 'not-bdmv', message: "This Super Audio CD uses a sampling rate Seikou doesn't play." });
+  });
+
+  it('refuses an area of 0 or of more than 6 channels as unreadable, beside the sampling rate check', async () => {
+    for (const channels of [0, 7]) {
+      const image = patched((b) => STEREO_TABLES.forEach((t) => (b[t * SECTOR + 32] = channels)));
+      await expect(openDisc(withImage(image))).rejects.toMatchObject({ code: 'not-bdmv', message: "This Super Audio CD image can't be read. It may still be encrypted." });
+    }
+  });
+
+  it("says only that an image can't be read when its tables don't parse, never the package's own words", async () => {
+    // both stereo tables lose their signature
+    const image = patched((b) => STEREO_TABLES.forEach((t) => b.set([0x58, 0x58, 0x58], t * SECTOR)));
+    await expect(openDisc(withImage(image))).rejects.toMatchObject({ code: 'not-bdmv', message: "This Super Audio CD image can't be read. It may still be encrypted." });
+  });
+
+  it('opens from a tables pack of the largest size there can be: two tables of 255 sectors', async () => {
+    const image = fixtureImage();
+    const read = async (offset: number, length: number): Promise<Uint8Array> => image.subarray(offset, offset + length);
+    const small = await packTables(read, image.length);
+    const firsts: number[] = [];
+    for (let at = 0; at < small.length; ) {
+      const count = ((small[at + 4]! << 24) | (small[at + 5]! << 16) | (small[at + 6]! << 8) | small[at + 7]!) >>> 0;
+      firsts.push(((small[at]! << 24) | (small[at + 1]! << 16) | (small[at + 2]! << 8) | small[at + 3]!) >>> 0);
+      at += 8 + count * SECTOR;
+    }
+    expect(firsts).toHaveLength(3);
+    const parts: Uint8Array[] = [];
+    firsts.forEach((sector, i) => {
+      const count = i === 0 ? 10 : 255;
+      const head = new Uint8Array(8);
+      new DataView(head.buffer).setUint32(0, sector);
+      new DataView(head.buffer).setUint32(4, count);
+      parts.push(head, image.subarray(sector * SECTOR, (sector + count) * SECTOR));
+    });
+    const pack = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    parts.reduce((at, p) => (pack.set(p, at), at + p.length), 0);
+    expect(pack.length).toBe(SACD_TABLES_MAX_BYTES);
+    expect(pack.length).toBeGreaterThan(1024 * 1024);
+    const source = withImage(image, [[SACD_TABLES_PATH, pack]]);
+    const reads: string[] = [];
+    const direct = source.read;
+    source.read = (path, offset, length, signal) => (reads.push(path), direct(path, offset, length, signal));
+    const model = await openDisc(source);
+    expect(model.format).toBe('sacd');
+    expect(reads).toContain(SACD_TABLES_PATH);
+  });
+
+  it('opens an area of the other plain DSD packing when its sound sectors parse, with a warning, and refuses it when they do not', async () => {
+    const other = patched((b) => STEREO_TABLES.forEach((t) => (b[t * SECTOR + 21] = 3)));
+    const model = await openDisc(withImage(other));
+    expect(model.format).toBe('sacd');
+    expect(model.warnings.join(' ')).toMatch(/untried/);
+    const unreadable = patched((b) => {
+      STEREO_TABLES.forEach((t) => (b[t * SECTOR + 21] = 3));
+      scramble(b, STEREO_SOUND, 4);
+    });
+    await expect(openDisc(withImage(unreadable))).rejects.toMatchObject({ code: 'not-bdmv', message: "This Super Audio CD image can't be read. It may still be encrypted." });
+  });
+
+  it('says to open an image that is no Super Audio CD with Open disc image, and to pick one of several', async () => {
+    await expect(openDisc(withImage(new Uint8Array(600 * SECTOR)))).rejects.toMatchObject({
+      code: 'not-bdmv',
+      message: 'The selected folder holds a disc image that is not a Super Audio CD. Open the image itself with Open disc image.',
+    });
+    const two = memorySource(new Map([['A.iso', fixtureImage()], ['B.iso', fixtureImage()]]));
+    await expect(openDisc(two)).rejects.toMatchObject({ code: 'multiple-discs', message: 'The selected folder holds more than one disc image. Pick one image with Open disc image.' });
+  });
+
+  it('counts two images as two discs, and an image that is no Super Audio CD as no disc', async () => {
+    const two = memorySource(new Map([['A.iso', fixtureImage()], ['B.iso', fixtureImage()]]));
+    await expect(openDisc(two)).rejects.toMatchObject({ code: 'multiple-discs' });
+    await expect(openDisc(withImage(new Uint8Array(600 * SECTOR)))).rejects.toMatchObject({ code: 'not-bdmv' });
   });
 });
 

@@ -9,6 +9,15 @@ const SECONDARY_WAIT_FRAMES = 24_000;
 const MAX_SECONDARY_CHUNKS = 256;
 /** Time over which night mode's centre lift comes in or goes out when switched, in seconds. */
 const LIFT_SWITCH_S = 0.05;
+/** Frames of silence handed to a tap at a time. */
+const TAP_SILENCE_FRAMES = 4096;
+
+/**
+ * Sees the PCM the ring takes, as it takes it: `interleaved` frames of the ring's `channels` (mixed, with night mode
+ * and secondary audio in), the first at ring frame `ringFrame`. The samples are only valid during the call.
+ */
+export type AudioTap = (interleaved: Float32Array, channels: number, ringFrame: number) => void;
+
 
 /**
  * Places decoded PCM into the ring at the frame position implied by its PTS, mixed to the ring's channels
@@ -50,9 +59,23 @@ export class AudioWriter {
   private readonly nightMode = new NightMode();
   /** Queued chunks that have been through `nightMode` and wait only for room in the ring. */
   private readonly processed = new WeakSet<PcmChunk>();
+  /** Called with every run of frames written to the ring while set (setTap). */
+  private tap: AudioTap | null = null;
+  /** Zeros handed to the tap for padded silence; made at the first padding. */
+  private tapZeros: Float32Array | null = null;
 
   constructor(private readonly ring: RingWriter) {
     this.layout = outputLayout(ring.channels as OutputChannels);
+  }
+
+  /** From now on `tap` sees every run of frames written to the ring, the silence padded after the sound included (null: none). */
+  setTap(tap: AudioTap | null): void {
+    this.tap = tap;
+  }
+
+  /** Whether a tap is set. */
+  get hasTap(): boolean {
+    return this.tap !== null;
   }
 
   /** The speakers of the ring this writer fills. */
@@ -261,10 +284,26 @@ export class AudioWriter {
       }
       let at = this.frameAt(chunk.ptsUs);
       if (this.nextFrame !== null && Math.abs(at - this.nextFrame) <= 1) at = this.nextFrame; // rounding, not a real gap
-      if (!this.ring.writeAt(at, chunk.samples.subarray(0, chunk.frames * this.layout.length))) return;
+      const samples = chunk.samples.subarray(0, chunk.frames * this.layout.length);
+      if (!this.ring.writeAt(at, samples)) return;
+      this.tap?.(samples, this.layout.length, at);
       this.nextFrame = at + chunk.frames;
       this.queue.shift();
     }
-    if (this.held.length === 0 && this.silenceUntilUs > -Infinity) this.ring.padTo(this.frameAt(this.silenceUntilUs));
+    if (this.held.length === 0 && this.silenceUntilUs > -Infinity) {
+      const from = this.tap ? Math.max(this.ring.writtenFrames(), this.ring.readFrames()) : 0;
+      const end = this.ring.padTo(this.frameAt(this.silenceUntilUs));
+      if (this.tap) this.tapSilence(from, end);
+    }
+  }
+
+  /** Hands the tap the silence padded from ring frame `from` to `to`, a run at a time. */
+  private tapSilence(from: number, to: number): void {
+    const n = this.layout.length;
+    for (let f = from; f < to; f += TAP_SILENCE_FRAMES) {
+      const frames = Math.min(TAP_SILENCE_FRAMES, to - f);
+      this.tapZeros ??= new Float32Array(TAP_SILENCE_FRAMES * n);
+      this.tap!(this.tapZeros.subarray(0, frames * n), n, f);
+    }
   }
 }

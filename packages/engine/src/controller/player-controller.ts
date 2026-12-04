@@ -6,7 +6,7 @@ import type { UoOp } from '../hdmv/uo-mask';
 import type { Chapter } from '../nav/timeline';
 import type { MemoryProfileName } from '../memory-profile';
 import type { AudioChannelsChoice } from '../audio/channel-map';
-import type { StereoMode, AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode } from '../protocol';
+import type { StereoMode, AudioTrack, BufferRequest, ElementPreference, EncodeSpec, EngineCommand, EngineEvent, ErrorCode, MenuKey, PlaceState, PlaybackState, ShaderSetData, ShaderState, StartPoint, SubtitleChoice, Telemetry, VideoDecoderSpeed, VideoPath, DeinterlaceMode, VisualizerMode } from '../protocol';
 import { VIDEO_PROBE_DEADLINE_MS } from '../protocol';
 import { elementCheck } from './element-caps';
 import { type ElementAnswer, ElementVideoOutput, type MediaSourceLike, vttCueText } from './element-output';
@@ -73,6 +73,13 @@ export interface PlayerSnapshot {
   readonly menuTapMisses: number;
   /** Problems the engine found while opening the disc that did not stop it (for example an unreadable playlist). */
   readonly warnings: readonly string[];
+  /** A Super Audio CD's album title (the `titles` event's); null for any other disc, or an album with none. */
+  readonly albumTitle: string | null;
+  /**
+   * The playlist playing has sound and no picture at all (a Super Audio CD's album): fast forward, fast reverse, slow
+   * motion and frame step are refused for it, and its chapters are tracks.
+   */
+  readonly audioOnly: boolean;
   /** The playlist playing now (its id is the MPLS file name without extension, such as `00001`); `mkv` for an encoded episode; null for none. */
   readonly currentPlaylistId: string | null;
   /** Length of the current playlist in microseconds; 0 when none plays. */
@@ -209,6 +216,8 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   audioDecoding: null,
   menuTapMisses: 0,
   warnings: [],
+  albumTitle: null,
+  audioOnly: false,
   currentPlaylistId: null,
   durationUs: 0,
   timeUs: 0,
@@ -256,10 +265,12 @@ function withNotice(s: PlayerSnapshot, notice: Notice): PlayerSnapshot {
 export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
   switch (e.type) {
     case 'titles':
-      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
+      return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, albumTitle: e.albumTitle ?? null, audioOnly: false, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
     case 'chapters':
       // Notices are not cleared here: the engine emits a playlist's own notices before this event.
-      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, episodeStarts: e.episodeStarts ?? [], timeUs: 0, error: null };
+      // An album sends its chapters again when its other area takes over (that area's own track starts and length):
+      // the place is the same, so the time stays; any other chapters event opens a playlist, at 0.
+      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, episodeStarts: e.episodeStarts ?? [], audioOnly: e.audioOnly === true, timeUs: e.audioOnly === true && s.audioOnly && e.playlistId === s.currentPlaylistId ? s.timeUs : 0, error: null };
     case 'tracks':
       return { ...s, audioTracks: e.audio, selectedAudio: e.selectedAudio };
     case 'angles':
@@ -324,7 +335,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'indexTitles':
       return { ...s, indexTitles: { titles: e.titles, hasTopMenu: e.hasTopMenu } };
     case 'playlistCleared':
-      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], episodeStarts: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
+      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], episodeStarts: [], audioOnly: false, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
     case 'bufferProgress':
       return { ...s, buffer: { bytes: e.bytes, targetBytes: e.targetBytes, mbps: e.mbps, ...(e.stopped ? { stopped: e.stopped } : {}) } };
     case 'readAheadCache':
@@ -889,6 +900,15 @@ export class PlayerController {
    */
   setNightMode(on: boolean): void {
     this.post({ type: 'setNightMode', on });
+  }
+
+  /**
+   * How an album's sound is drawn while an audio-only playlist plays: Beam, Score, or Off (the caption on the night
+   * background). It applies at once and holds for every album opened later.
+   * @example ../../examples/player-controller.browser.ts#setVisualizer
+   */
+  setVisualizer(mode: VisualizerMode): void {
+    this.post({ type: 'setVisualizer', mode });
   }
 
   /** The channels the audio output plays (2, 6 or 8), or null before it started. */

@@ -9,9 +9,13 @@ import type { HdrOverlayPresenter } from './hdr-presenter';
 import type { Rect, TextRenderOptions, TextRendererLike } from '@seikou/ass/host-types';
 import { applyLumaKey, lumaReadable, readLuma } from '../pip/luma-key';
 import type { PipRect } from '../pip/pip-window';
-import type { StereoMode } from '../protocol';
+import type { StereoMode, VisualizerMode } from '../protocol';
 import { stereoFrames } from '../decode/video-decoder';
 import type { AnaglyphStage } from './anaglyph';
+import type { VisualFrame } from '../visualizer/analysis';
+import { drawBeam } from '../visualizer/beam';
+import { BACKGROUND } from '../visualizer/palette';
+import { ScoreView } from '../visualizer/score';
 
 /**
  * The picture's sizes on the element path, from its init segment: the size it shows at (`width`, `height`, where
@@ -148,6 +152,16 @@ export interface CompositorLike {
   hdrActive?(): boolean;
   /** In HDR overlay mode, the layer's size in pixels; null outside it. */
   hdrLayerSize?(): { readonly width: number; readonly height: number } | null;
+  /**
+   * Draws the visualizer over the whole canvas in place of a picture (an album with none): `mode` from `frame` (null:
+   * silence), Score at playlist time `timeS` in seconds; `off` leaves the background alone. `step` is the step down under
+   * load: 1 or more halves the filaments and Score's history across, 2 also draws at half the resolution.
+   */
+  drawVisualizer?(mode: VisualizerMode, frame: VisualFrame | null, timeS: number, step: number): void;
+  /** Empties Score's history (a seek, an area switch, another album): the old sound is not drawn at the new place. */
+  clearVisualizer?(): void;
+  /** Lets the visualizer's canvases go (the album stopped), their backing stores freed now; a later draw makes them again. */
+  releaseVisualizer?(): void;
 }
 
 /**
@@ -244,6 +258,10 @@ export class Compositor implements CompositorLike {
   private element = false;
   /** In element mode, the page's video element shows a frame of this playlist: the background still is not drawn. */
   private elementShown = false;
+  /** Score's view, with its history canvas; made at its first draw. */
+  private score: ScoreView | null = null;
+  /** The half-resolution canvas the visualizer is drawn on two steps down. */
+  private visualizerLow: { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D } | null = null;
 
   constructor(
     private readonly canvas: OffscreenCanvas,
@@ -523,6 +541,53 @@ export class Compositor implements CompositorLike {
     if (image) draw(image, image.width, image.height);
     else if (sdr) draw(sdr, sdr.width, sdr.height);
     else draw(frame, frame.displayWidth, frame.displayHeight);
+  }
+
+  drawVisualizer(mode: VisualizerMode, frame: VisualFrame | null, timeS: number, step: number): void {
+    const { width, height } = this.canvas;
+    if (mode === 'off') {
+      this.ctx.fillStyle = BACKGROUND;
+      this.ctx.fillRect(0, 0, width, height);
+      return;
+    }
+    let ctx = this.ctx;
+    let w = width;
+    let h = height;
+    const low = step >= 2 ? this.lowCanvas(Math.max(1, Math.round(width / 2)), Math.max(1, Math.round(height / 2))) : null;
+    if (low) {
+      ctx = low.ctx;
+      w = low.canvas.width;
+      h = low.canvas.height;
+    }
+    if (mode === 'beam') drawBeam(ctx, w, h, frame, step);
+    else (this.score ??= new ScoreView(this.createCanvas)).draw(ctx, w, h, frame, timeS, step);
+    if (low) this.ctx.drawImage(low.canvas, 0, 0, w, h, 0, 0, width, height);
+  }
+
+  clearVisualizer(): void {
+    this.score?.clear();
+  }
+
+  releaseVisualizer(): void {
+    this.score?.release();
+    this.score = null;
+    if (this.visualizerLow) this.visualizerLow.canvas.width = this.visualizerLow.canvas.height = 0;
+    this.visualizerLow = null;
+  }
+
+  /** The half-resolution canvas at `width` × `height`, or null where it can't be made (the visualizer then draws at full size). */
+  private lowCanvas(width: number, height: number): { readonly canvas: OffscreenCanvas; readonly ctx: OffscreenCanvasRenderingContext2D } | null {
+    const low = this.visualizerLow;
+    if (low) {
+      if (low.canvas.width !== width) low.canvas.width = width;
+      if (low.canvas.height !== height) low.canvas.height = height;
+      return low;
+    }
+    const canvas = this.createCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    this.visualizerLow = { canvas, ctx };
+    return this.visualizerLow;
   }
 
   elementFrameShown(): void {

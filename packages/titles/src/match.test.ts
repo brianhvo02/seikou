@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeTitle } from '@seikou/nas/title-text';
 import type { DiscDbHit } from './discdb';
 import type { DiscEvidence } from './disc-evidence';
-import { groupKey, matchDiscs } from './match';
+import { groupKey, MATCH_RULES_VERSION, matchDiscs } from './match';
 import type { DiscMatch, MatchContext } from './match';
 import { SourceUnavailable } from './sources';
 import type { Entry, EntryNames, MetadataSource } from './sources';
@@ -206,6 +206,68 @@ describe('matchDiscs', () => {
     expect(byDisc(matches, d2)).toMatchObject({ status: 'music', group: 'Music/Lumen Choir - First Light' });
     expect(byDisc(matches, cd)).toEqual({ discId: `id:${cd}`, status: 'music', group: cd, name: 'Lumen Choir - Night Songs [CD]' });
     expect(anilist.calls).toEqual([]);
+  });
+
+  it('puts a Super Audio CD image on the Music shelf wherever its folder is, and a Blu-ray beside it nowhere new', async () => {
+    const anilist = fake({});
+    const sacd = (path: string): DiscEvidence => ({ ...ev(path), format: 'sacd' });
+    const underMusic = 'Music/Lumen Choir - Night Songs/Night Songs.iso';
+    const elsewhere = 'Classics/Harbor Quartet - Tide Hymns (2019)/Tide Hymns.iso';
+    const bluray = 'Classics/Harbor Quartet - Tide Hymns (2019)/Tide Hymns Live';
+    const { matches } = await matchDiscs([sacd(underMusic), sacd(elsewhere), ev(bluray)], ctx(anilist, fake({})));
+    expect(byDisc(matches, underMusic)).toEqual({ discId: `id:${underMusic}`, status: 'music', group: 'Music/Lumen Choir - Night Songs', name: 'Lumen Choir - Night Songs' });
+    expect(byDisc(matches, elsewhere)).toEqual({ discId: `id:${elsewhere}`, status: 'music', group: 'Classics/Harbor Quartet - Tide Hymns (2019)', name: 'Harbor Quartet - Tide Hymns (2019)' });
+    expect(byDisc(matches, bluray).status).not.toBe('music');
+  });
+
+  it('keeps a set of images in Disc folders as one release, named from the folder above them', async () => {
+    const sacd = (path: string): DiscEvidence => ({ ...ev(path), format: 'sacd' });
+    const paths = [
+      'Classics/Ember Hollow - Quiet Tides/Disc 1/Quiet Tides A.iso',
+      'Classics/Ember Hollow - Quiet Tides/Disc 2/Quiet Tides B.iso',
+      'Music/Harbor Bells/CD1/Harbor Bells A.iso',
+      'Music/Harbor Bells/CD2/Harbor Bells B.iso',
+    ];
+    // a Blu-ray image in a Disc folder under Music takes the same walk
+    const bdIso = ['Music/Lumen Choir - Dawn/DISC_1/Dawn.iso', 'Music/Lumen Choir - Dawn/DISC_2/Dawn Live.iso'];
+    const bdSet = ['Classics/Ember Hollow - Quiet Tides Live/Disc 1', 'Classics/Ember Hollow - Quiet Tides Live/Disc 2'];
+    const { matches } = await matchDiscs([...paths.map(sacd), ...bdIso.map((p) => ev(p)), ...bdSet.map((p) => ev(p))], ctx(fake({}), fake({})));
+    expect(paths.slice(0, 2).map((p) => byDisc(matches, p))).toEqual(paths.slice(0, 2).map((p) => ({ discId: `id:${p}`, status: 'music', group: 'Classics/Ember Hollow - Quiet Tides', name: 'Ember Hollow - Quiet Tides' })));
+    expect(paths.slice(2).map((p) => byDisc(matches, p))).toEqual(paths.slice(2).map((p) => ({ discId: `id:${p}`, status: 'music', group: 'Music/Harbor Bells', name: 'Harbor Bells' })));
+    expect(bdIso.map((p) => byDisc(matches, p))).toEqual(bdIso.map((p) => ({ discId: `id:${p}`, status: 'music', group: 'Music/Lumen Choir - Dawn', name: 'Lumen Choir - Dawn' })));
+    // a Blu-ray set of disc folders outside Music is no music, as before
+    for (const p of bdSet) expect(byDisc(matches, p).status).not.toBe('music');
+  });
+
+  it('makes each of several images loose in a folder that names no release its own release, and keeps a lone image or a flat release together', async () => {
+    const sacd = (path: string): DiscEvidence => ({ ...ev(path), format: 'sacd' });
+    const loose = ['Classics/Quiet Tides.iso', 'Classics/Night Songs.iso'];
+    const lone = 'Shelf/Lantern Hymns/Lantern Hymns.iso';
+    const flat = ['Classics/Ember Hollow - Tide Hymns (2019)/Tide Hymns A.iso', 'Classics/Ember Hollow - Tide Hymns (2019)/Tide Hymns B.iso'];
+    const underMusic = ['Music/Harbor Bells/Harbor Bells.iso', 'Music/Harbor Bells/Harbor Chimes.iso'];
+    const { matches } = await matchDiscs([...loose, lone, ...flat, ...underMusic].map(sacd), ctx(fake({}), fake({})));
+    expect(byDisc(matches, loose[0]!)).toEqual({ discId: `id:${loose[0]}`, status: 'music', group: 'Classics/Quiet Tides.iso', name: 'Quiet Tides' });
+    expect(byDisc(matches, loose[1]!)).toEqual({ discId: `id:${loose[1]}`, status: 'music', group: 'Classics/Night Songs.iso', name: 'Night Songs' });
+    expect(byDisc(matches, lone)).toEqual({ discId: `id:${lone}`, status: 'music', group: 'Shelf/Lantern Hymns', name: 'Lantern Hymns' });
+    for (const p of flat) expect(byDisc(matches, p)).toMatchObject({ status: 'music', group: 'Classics/Ember Hollow - Tide Hymns (2019)' });
+    // the same rule under a Music folder
+    expect(underMusic.map((p) => (byDisc(matches, p) as { group: string }).group)).toEqual(underMusic);
+  });
+
+  it('is matched under rules version 9, the version that files images in Disc and CD folders under the set and loose images apart', () => {
+    // a library matched under an earlier version is matched again at its next scan
+    expect(MATCH_RULES_VERSION).toBe(9);
+  });
+
+  it('keeps images loose in a folder together when every one is named only for its place in a set, and splits a mixed folder', async () => {
+    const sacd = (path: string): DiscEvidence => ({ ...ev(path), format: 'sacd' });
+    const cds = ['Classics/CD1.iso', 'Classics/CD2.iso'];
+    const discs = ['Shelf/Disc 1.iso', 'Shelf/Disc 2.iso', 'Shelf/Disc3.iso'];
+    const mixed = ['Rack/CD1.iso', 'Rack/Night Songs.iso'];
+    const { matches } = await matchDiscs([...cds, ...discs, ...mixed].map(sacd), ctx(fake({}), fake({})));
+    for (const p of cds) expect(byDisc(matches, p)).toMatchObject({ status: 'music', group: 'Classics' });
+    for (const p of discs) expect(byDisc(matches, p)).toMatchObject({ status: 'music', group: 'Shelf' });
+    expect(mixed.map((p) => (byDisc(matches, p) as { group: string }).group)).toEqual(mixed);
   });
 
   it('files a bonus disc with a resolved title as bonus', async () => {

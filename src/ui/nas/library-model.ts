@@ -65,7 +65,7 @@ export function sortRows(listing: { readonly folders: readonly FolderEntry[]; re
 }
 
 /**
- * `ISO` for disc images, `DVD` for a DVD, `HD DVD` for one, `Video CD` and `Super VCD` for those; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or
+ * `ISO` for disc images, `DVD` for a DVD, `HD DVD` for one, `Video CD`, `Super VCD` and `SACD` for those; `UHD` and its HDR badge once the disc's manifest has shown an HEVC 2160p or
  * HDR main title (undefined: not known yet).
  */
 export function discBadges(disc: Pick<DiscEntry, 'kind' | 'format'>, facts: Pick<DiscFacts, 'uhd' | 'dynamicRange'> | undefined): string[] {
@@ -75,6 +75,7 @@ export function discBadges(disc: Pick<DiscEntry, 'kind' | 'format'>, facts: Pick
   if (disc.format === 'hddvd') badges.push('HD DVD');
   if (disc.format === 'vcd') badges.push('Video CD');
   if (disc.format === 'svcd') badges.push('Super VCD');
+  if (disc.format === 'sacd') badges.push('SACD');
   if (facts?.uhd) badges.push('UHD');
   const range = dynamicRangeBadge(facts?.dynamicRange);
   if (range) badges.push(range);
@@ -88,7 +89,7 @@ export interface FormatFacts {
   readonly range?: DynamicRange | null | undefined;
   readonly threeD?: boolean | undefined;
   /** A copy's own format. */
-  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd' | undefined;
+  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd' | 'sacd' | undefined;
   /** A title with a DVD among its discs. */
   readonly dvd?: boolean | undefined;
 }
@@ -100,6 +101,7 @@ export function formatLabels(facts: FormatFacts): { id: string; text: string; ti
   if (facts.format === 'hddvd') out.push({ id: 'hddvd', text: 'HD DVD' });
   if (facts.format === 'vcd') out.push({ id: 'vcd', text: 'VCD', title: 'Video CD' });
   if (facts.format === 'svcd') out.push({ id: 'vcd', text: 'SVCD', title: 'Super Video CD' });
+  if (facts.format === 'sacd') out.push({ id: 'sacd', text: 'SACD', title: 'Super Audio CD' });
   if (facts.threeD === true) out.push({ id: 'threed', text: '3D' });
   const range = dynamicRangeBadge(facts.range);
   if (range) out.push({ id: 'dynamic-range', text: range });

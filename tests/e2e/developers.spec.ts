@@ -12,11 +12,11 @@ function recordRequests(page: Page): string[] {
   return urls;
 }
 
-test('the index lists the fourteen packages', async ({ page }) => {
+test('the index lists the fifteen packages', async ({ page }) => {
   await page.goto('/developers');
   await expect(page.locator('h1')).toHaveCount(1);
-  await expect(page.locator('a.pkg-row')).toHaveCount(14);
-  for (const name of ['bdmv', 'dvd', 'hddvd', 'vcd', 'pg', 'ass', 'engine', 'matroska', 'lineup', 'bdj', 'bdj-classlib', 'nas', 'titles', 'fansubs']) {
+  await expect(page.locator('a.pkg-row')).toHaveCount(15);
+  for (const name of ['bdmv', 'dvd', 'hddvd', 'vcd', 'sacd', 'pg', 'ass', 'engine', 'matroska', 'lineup', 'bdj', 'bdj-classlib', 'nas', 'titles', 'fansubs']) {
     // by the row's name alone: a summary may name another package (@seikou/bdj's names @seikou/engine)
     const row = page.locator('a.pkg-row', { has: page.locator('code.pkg-name', { hasText: new RegExp(`^@seikou/${name}$`) }) });
     await expect(row).toHaveAttribute('href', `/developers/${name}`);

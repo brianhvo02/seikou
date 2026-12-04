@@ -5,9 +5,17 @@ import { loadNodeAudioWasm } from '../../../../tests/helpers/audio-wasm';
 import { lpcmPayload } from '../../../../tests/helpers/synthetic-disc';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { AudioFramer } from '@seikou/bdmv/codecs/audio-frames';
-import { FramedWasmDecoder, LosslessDecoder, dtsHdPart, createAudioDecoderFactory, type AudioDecodeResult, type AudioDecoder, type AudioUnit } from './audio-decoder';
-import type { DecodedFrame } from './wasm-audio';
+import { FramedWasmDecoder, LosslessDecoder, SacdAudioDecoder, dtsHdPart, createAudioDecoderFactory, type AudioDecodeResult, type AudioDecoder, type AudioUnit } from './audio-decoder';
+import { AudioFrameError, WasmCodec, WasmFrameDecoder, type DecodedFrame } from './wasm-audio';
 import { UnsupportedCodecError } from './decoder';
+import type { PcmChunk } from './lpcm';
+import { SURROUND_51, mixMatrix, outputLayout } from '../audio/channel-map';
+import type { ByteSource } from '@seikou/bdmv/byte-source';
+import type { SacdArea } from '@seikou/sacd/area';
+import { SECTOR } from '@seikou/sacd/image';
+import { openSacd } from '@seikou/sacd/model';
+import { SoundReader, type SacdFrame } from '@seikou/sacd/sound';
+import { fixtureDiscFiles } from '../../../../tests/helpers/fixture-disc';
 
 const AC3 = readFileSync(fileURLToPath(new URL('../../../../fixtures/synthetic/audio/tone-ac3-stereo.ac3', import.meta.url)));
 
@@ -249,5 +257,203 @@ describe('DTS-HD: what was decoded, from the profile', () => {
       parts.push(d.decoding()?.part);
     }
     expect(parts).toEqual(['full', 'core', 'full']);
+  });
+});
+
+describe('Super Audio CD sound (fixtures/synthetic/disc-sacd)', async () => {
+  const IMAGE = 'disc-sacd.iso';
+  const bytes = fixtureDiscFiles('disc-sacd').get(IMAGE)!;
+  const source: ByteSource = {
+    exists: (p) => p === IMAGE,
+    size: () => bytes.length,
+    list: () => [IMAGE],
+    read: async (_p, offset, length) => bytes.subarray(offset, Math.min(bytes.length, offset + length)),
+  };
+  const disc = await openSacd(source, IMAGE);
+  /** Every frame of an area, in order. */
+  const frames = (area: SacdArea): SacdFrame[] => {
+    const reader = new SoundReader(area.frameFormat === 0, area.channels);
+    const out: SacdFrame[] = [];
+    for (let s = area.soundStart; s <= area.soundEnd; s++) out.push(...reader.push(bytes.subarray(s * SECTOR, (s + 1) * SECTOR)));
+    out.push(...reader.flush());
+    return out;
+  };
+  const [stereo, multi] = disc.areas.map(frames);
+  const unit = (f: SacdFrame): AudioUnit => ({ data: f.data, ptsUs: (f.frame * 1e6) / 75 });
+
+  /** Decodes frames `from` to `to` (inclusive) and returns the chunks, checking each is 1176 frames at 88.2 kHz. */
+  function decodeAll(d: AudioDecoder, list: readonly SacdFrame[], from: number, to: number): PcmChunk[] {
+    const chunks: PcmChunk[] = [];
+    for (let i = from; i <= to; i++) {
+      const r = d.decode(unit(list[i]));
+      expect(r.failedFrames).toBe(0);
+      chunks.push(...r.chunks);
+    }
+    expect(chunks.every((c) => c.frames === 1176 && c.sampleRate === 88_200)).toBe(true);
+    return chunks;
+  }
+
+  /** Channel `c` of the chunks, joined. */
+  const plane = (chunks: readonly PcmChunk[], c: number): Float64Array => {
+    const n = chunks[0].channels.length;
+    const out = new Float64Array(chunks.reduce((s, k) => s + k.frames, 0));
+    let at = 0;
+    for (const k of chunks) for (let i = 0; i < k.frames; i++) out[at++] = k.samples[i * n + c];
+    return out;
+  };
+
+  /** The level of `hz` in `x` (88.2 kHz) in dB against full scale, by a least-squares sine fit. */
+  const levelDb = (x: Float64Array, hz: number): number => {
+    const w = (2 * Math.PI * hz) / 88_200;
+    let ss = 0, cc = 0, sc = 0, ys = 0, yc = 0;
+    for (let n = 0; n < x.length; n++) {
+      const s = Math.sin(w * n);
+      const c = Math.cos(w * n);
+      ss += s * s; cc += c * c; sc += s * c; ys += x[n] * s; yc += x[n] * c;
+    }
+    const det = ss * cc - sc * sc;
+    const a = (ys * cc - yc * sc) / det;
+    const b = (yc * ss - ys * sc) / det;
+    return 20 * Math.log10(Math.hypot(a, b));
+  };
+  /** The level of `hz` in `x` (88.2 kHz) in dB, Hann-windowed, so a tone far from `hz` leaks little into it. */
+  const windowedDb = (x: Float64Array, hz: number): number => {
+    const w = (2 * Math.PI * hz) / 88_200;
+    let re = 0, im = 0, sum = 0;
+    for (let n = 0; n < x.length; n++) {
+      const h = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / x.length);
+      re += h * x[n] * Math.cos(w * n);
+      im -= h * x[n] * Math.sin(w * n);
+      sum += h;
+    }
+    return 20 * Math.log10((2 * Math.hypot(re, im)) / sum);
+  };
+  const TONES = [55, 220, 330, 440, 660, 880, 1760];
+  /** The tone of TONES that is loudest in `x`, after checking it stands 40 dB over every other. */
+  const toneOf = (x: Float64Array): number => {
+    const levels = TONES.map((hz) => windowedDb(x, hz));
+    const best = levels.indexOf(Math.max(...levels));
+    for (let i = 0; i < levels.length; i++) if (i !== best) expect(levels[best] - levels[i]).toBeGreaterThan(40);
+    return TONES[best];
+  };
+
+  it('decodes a plain DSD stereo frame to 1176 samples a channel at 88.2 kHz, the 440 Hz tone at -12 dB', async () => {
+    const d = await createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DSD, { streamChannels: 2 });
+    const chunks = decodeAll(d, stereo, 30, 45);
+    expect(chunks[0].ptsUs).toBe((30 * 1e6) / 75);
+    expect(chunks[0].channels).toEqual(['FL', 'FR']);
+    expect(d.decoding?.()).toEqual({ part: 'plain', channels: ['FL', 'FR'] });
+    const settled = chunks.slice(2);
+    for (const c of [0, 1]) {
+      const x = plane(settled, c);
+      expect(toneOf(x)).toBe(440);
+      expect(Math.abs(levelDb(x, 440) + 12)).toBeLessThan(0.1);
+    }
+    d.close();
+  });
+
+  it('decodes the 5.1 area\'s DST frames (not coded) to six planes in the order FL, FR, C, LFE, SL, SR, as the 5.1 output takes them', async () => {
+    const d = await createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DST, { streamChannels: 6, outputChannels: 6 });
+    const chunks = decodeAll(d, multi, 30, 45);
+    expect(chunks[0].channels).toEqual(['FL', 'FR', 'FC', 'LFE', 'SL', 'SR']);
+    const settled = chunks.slice(2);
+    expect([0, 1, 2, 3, 4, 5].map((c) => toneOf(plane(settled, c)))).toEqual([220, 330, 440, 55, 660, 880]);
+    for (const [c, hz] of [[0, 220], [1, 330], [2, 440], [3, 55], [4, 660], [5, 880]] as const) expect(Math.abs(levelDb(plane(settled, c), hz) + 12)).toBeLessThan(0.1);
+    // the 5.1 output takes these channels as they are, each to its own speaker
+    const m = mixMatrix(chunks[0].channels, outputLayout(6));
+    expect([...m]).toEqual([...mixMatrix(SURROUND_51, SURROUND_51)]);
+    expect([0, 1, 2, 3, 4, 5].every((i) => m[i * 6 + i] === 1)).toBe(true);
+    d.close();
+  });
+
+  it('keeps the lead-in\'s digital silence below -100 dB full scale', async () => {
+    const d = await createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DST, { streamChannels: 6 });
+    let peak = 0;
+    for (const c of decodeAll(d, multi, 0, 12)) for (const v of c.samples) peak = Math.max(peak, Math.abs(v));
+    expect(20 * Math.log10(peak)).toBeLessThan(-100);
+    d.close();
+  });
+
+  it('gives the same sound after reset() as from a fresh decoder', async () => {
+    const factory = createAudioDecoderFactory(loadNodeAudioWasm);
+    const d = await factory(CodingType.SACD_DSD, { streamChannels: 2 });
+    decodeAll(d, stereo, 100, 103);
+    d.reset();
+    const again = decodeAll(d, stereo, 40, 41);
+    const fresh = await factory(CodingType.SACD_DSD, { streamChannels: 2 });
+    expect(again.map((c) => c.samples)).toEqual(decodeAll(fresh, stereo, 40, 41).map((c) => c.samples));
+    d.close();
+    fresh.close();
+  });
+
+  it('opens FFmpeg\'s DST decoder for 2 and 6 channels, and reports a malformed DST-coded frame as a failed frame', async () => {
+    const wasm = await loadNodeAudioWasm();
+    for (const channels of [2, 6]) {
+      const dst = new WasmFrameDecoder(wasm, WasmCodec.DST, 2, channels);
+      // DST-coded (first bit 1) but not "same segmentation": FFmpeg refuses it
+      const refused = new Uint8Array(1 + channels * 4704);
+      refused[0] = 0x80;
+      expect(() => dst.decode(refused)).toThrow(AudioFrameError);
+      expect(() => dst.decode(new Uint8Array([0x80]))).toThrow(AudioFrameError);
+      // noise after a coded frame's first bit decodes to something or is refused; either way the decoder carries on
+      let seed = 12345;
+      const noise = Uint8Array.from({ length: 1 + channels * 4704 }, () => ((seed = (seed * 1103515245 + 12345) >>> 0) >>> 24));
+      noise[0] |= 0x80;
+      try {
+        const out = dst.decode(noise);
+        expect(out.samples.length).toBe(4704 * channels);
+      } catch (err) {
+        expect(err).toBeInstanceOf(AudioFrameError);
+      }
+      dst.close();
+    }
+    const d = await createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DST, { streamChannels: 2 });
+    const refused = new Uint8Array(1 + 2 * 4704);
+    refused[0] = 0x80;
+    expect(d.decode({ data: refused, ptsUs: 0 })).toEqual({ chunks: [], failedFrames: 1 });
+    d.close();
+  });
+
+  it('counts a frame that decodes to other than 4704 samples a channel as failed, and keeps the next frame on its own time', async () => {
+    const d = await createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DST, { streamChannels: 6 });
+    decodeAll(d, multi, 30, 31);
+    const short = multi[32].data.subarray(0, 1 + 6 * 100); // not coded, 100 bytes a channel
+    expect(d.decode({ data: short, ptsUs: 0 })).toEqual({ chunks: [], failedFrames: 1 });
+    const next = decodeAll(d, multi, 33, 33);
+    expect(next[0].ptsUs).toBe((33 * 1e6) / 75);
+    d.close();
+  });
+
+  it('primes the DSD decoder again when a DST stream turns from coded frames back to not-coded ones, and flushes the DST decoder on the way in', () => {
+    const calls: string[] = [];
+    const fake = (name: string): { decode: (f: Uint8Array) => DecodedFrame; reset: () => void; close: () => void } => ({
+      decode: (f) => {
+        calls.push(`${name} decode ${f.length}`);
+        return { sampleRate: 352_800, channels: ['FL', 'FR'], samples: new Float32Array(2 * 4704) };
+      },
+      reset: () => calls.push(`${name} reset`),
+      close: () => undefined,
+    });
+    const d = new SacdAudioDecoder(CodingType.SACD_DST, 2, fake('dsd'), fake('dst'));
+    const notCoded = new Uint8Array(1 + 2 * 4704);
+    const coded = new Uint8Array(1 + 2 * 4704);
+    coded[0] = 0x80;
+    const chunks: PcmChunk[] = [];
+    for (const [i, frame] of [notCoded, notCoded, coded, notCoded].entries()) chunks.push(...d.decode({ data: frame, ptsUs: i * 13_333 }).chunks);
+    expect(calls).toEqual([
+      'dsd decode 64', // primed when made
+      'dsd decode 9408',
+      'dsd decode 9408',
+      'dst reset',
+      'dst decode 9409',
+      'dsd reset',
+      'dsd decode 64', // primed again after the coded frame
+      'dsd decode 9408',
+    ]);
+    expect(chunks.map((c) => [c.ptsUs, c.frames, c.sampleRate])).toEqual([0, 1, 2, 3].map((i) => [i * 13_333, 1176, 88_200]));
+  });
+
+  it('refuses a DSD stream with no channel count it can open', async () => {
+    await expect(createAudioDecoderFactory(loadNodeAudioWasm)(CodingType.SACD_DSD, { streamChannels: 9 })).rejects.toBeInstanceOf(UnsupportedCodecError);
   });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent, type PointerEvent, type ReactElement } from 'react';
 import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
+import { AlbumCaption } from './AlbumCaption';
 import { ControlBar } from './ControlBar';
 import { badgeText, pickAt } from './nas/level-model';
 import { levelSessionOf } from './nas/level-session';
@@ -757,7 +758,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         if (e.key === ' ') return;
         if (e.key === 'Enter' && (!menuActive || target.closest('.picker-backdrop'))) return;
       }
-      const action = keyToAction(e.key, { menuActive, bdj: now.bdjActive });
+      const action = keyToAction(e.key, { menuActive, bdj: now.bdjActive, audioOnly: now.audioOnly });
       if (!action) return;
       e.preventDefault();
       const op = keyActionUo(action, uoContext(controller));
@@ -1213,6 +1214,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           />
         )}
       </div>
+      <AlbumCaption audioOnly={snapshot.audioOnly} albumTitle={snapshot.albumTitle} chapters={snapshot.chapters} timeUs={snapshot.timeUs} />
       {snapshot.engineState === 'buffering' && <div className="spinner" aria-label="Buffering" />}
       {showPicker && (
         <PlaylistPicker

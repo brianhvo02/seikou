@@ -9,6 +9,7 @@ import { applyStereoOutput, stereoSetting } from './stereo-output';
 import { stereoPlayability } from './stereo-speed';
 import { audioChannelsSetting } from './audio-channels';
 import { nightModeSetting } from './night-mode';
+import { visualizerSetting } from './visualizer';
 import { parseHelpPath } from './help/help-pages';
 import { HelpLoadBoundary } from './help/HelpLoadBoundary';
 import { LandingScreen } from './LandingScreen';
@@ -77,6 +78,7 @@ function createAppController(): PlayerController {
   // before the first gesture starts the audio output: its channel count is fixed for the page's life
   controller.setAudioChannels(audioChannelsSetting().outputChoice());
   controller.setNightMode(nightModeSetting().get());
+  controller.setVisualizer(visualizerSetting().get());
   // The controller lives as long as the page: it is let go when the page is unloaded for good (not kept in the
   // back-forward cache), so a pre-flight still waiting on its decode speed probe gets its answer (none).
   window.addEventListener('pagehide', (e) => {

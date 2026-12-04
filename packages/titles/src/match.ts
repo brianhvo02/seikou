@@ -8,6 +8,7 @@ import { normalizeStrict, normalizeTitle } from '@seikou/nas/title-text';
 import type { DiscDbHit } from './discdb';
 import type { DiscEvidence } from './disc-evidence';
 import { setOf } from './edition-facts';
+import { parseMusicFolder } from './music-name';
 import { isTagWord, parseName } from './parse-name';
 import type { ParsedName } from './parse-name';
 import { SourceUnavailable } from './sources';
@@ -100,9 +101,12 @@ const TOP_LEVEL_DEPTH = 0;
 /**
  * The matching rules' version. Bump it whenever the matching rules change (what files, where, or as what): the title
  * service then re-matches every disc on its next run, from its lookup cache, so the library follows the new rules.
+ * Every change counts, any value other than the stored one re-matches, and a number once used is never used again.
+ * 9: music images in `Disc N` and `CD N` folders belong to the folder above, Super Audio CD images loose in a folder that names no release are each a release (unless all are named only
+ * for their place in a set), and an image's name loses `.iso`.
  * @internal
  */
-export const MATCH_RULES_VERSION = 8;
+export const MATCH_RULES_VERSION = 9;
 /**
  * Groups failing in a row (SourceUnavailable) before a run stops, leaving the rest for the next run.
  * @internal
@@ -356,8 +360,8 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
     }
     const lookup: DiscEvidence[] = [];
     for (const e of discs) {
-      const music = musicRelease(e);
-      if (music) byDisc.set(e.discId, { discId: e.discId, status: 'music', group: music, name: lastSegment(music) });
+      const music = musicRelease(e, evidence);
+      if (music) byDisc.set(e.discId, { discId: e.discId, status: 'music', group: music, name: lastSegment(music).replace(IMAGE_FILE, '') });
       else lookup.push(e);
     }
     if (lookup.length > 0) {
@@ -449,21 +453,54 @@ function structureOnly(text: string): boolean {
   return p.season !== null || p.volume !== null || p.disc !== null || p.box !== null || STRUCTURE_LABEL.test(text.normalize('NFKC').trim());
 }
 
+/** A disc that is an image file: the image is the disc, one level below the folder a disc folder would be. */
+const IMAGE_FILE = /\.iso$/i;
+
+/** A music set's disc folder that `structureOnly` doesn't know (`CD1`, `CD 2`). */
+const CD_FOLDER = /^CD[ _.-]?\d{1,3}$/i;
+
+/** Whether a folder's or an image's name names only its place in a set (`Disc 1`, `CD2`), by the rule the folder walk uses. */
+const setPlaceName = (name: string): boolean => structureOnly(name) || CD_FOLDER.test(name.trim());
+
+/** A folder named `Music`: the shelf itself, never a release. */
+const isShelf = (segment: string): boolean => segment.trim().toLowerCase() === 'music';
+
+/** Whether a folder's name reads as a music release: a CD-plus-BD tag, or an artist and title or a date. */
+function namesRelease(segment: string): boolean {
+  const parsed = parseMusicFolder(segment);
+  return parseName(segment).music || parsed.artist !== null || parsed.date !== null;
+}
+
 /**
  * The release folder of a music disc, or null when the disc isn't music: the deepest segment whose name shows a CD-plus-BD
- * release, else, under a `Music` folder, the disc's parent folder (or the disc folder itself when its parent is `Music`).
+ * release, else, under a `Music` folder or for a Super Audio CD image wherever it is, the disc's parent folder (or the
+ * disc itself when its parent is `Music` or it has none). An image file in a folder that names only its place in a set
+ * (`Disc 1`, `CD2`) belongs to the folder above that. Two or more Super Audio CD images lying directly in one folder
+ * whose name reads as no release (`namesRelease`) are each a release of their own, unless every one of them is named
+ * only for its place in a set (`CD1.iso`, `Disc 2.iso`), when they are the folder's release; `evidence`, every disc's,
+ * is where those are counted (without it, none are).
  * @internal
  */
-export function musicRelease(e: DiscEvidence): string | null {
+export function musicRelease(e: DiscEvidence, evidence: readonly DiscEvidence[] = []): string | null {
   const segs = e.segments;
   for (let i = segs.length - 1; i >= 0; i--) {
     if (parseName(segs[i]!).music) return segs.slice(0, i + 1).join('/');
   }
-  const underMusic = segs.slice(0, -1).some((s) => s.trim().toLowerCase() === 'music');
-  if (!underMusic && !e.discTitles.some((t) => parseName(t.name).music)) return null;
-  const parent = segs.length - 2;
-  const parentIsShelf = parent < 0 || segs[parent]!.trim().toLowerCase() === 'music';
-  return segs.slice(0, parentIsShelf ? segs.length : segs.length - 1).join('/');
+  const underMusic = segs.slice(0, -1).some(isShelf);
+  if (!underMusic && e.format !== 'sacd' && !e.discTitles.some((t) => parseName(t.name).music)) return null;
+  const image = IMAGE_FILE.test(segs[segs.length - 1] ?? '');
+  let parent = segs.length - 2;
+  // an image in a `Disc 1` folder: the release is the folder that holds the set
+  while (image && parent > 0 && setPlaceName(segs[parent]!) && !isShelf(segs[parent - 1]!)) parent--;
+  if (parent < 0 || isShelf(segs[parent]!)) return segs.join('/');
+  const folder = segs.slice(0, parent + 1).join('/');
+  if (e.format === 'sacd' && parent === segs.length - 2 && !namesRelease(segs[parent]!)) {
+    const dir = e.path.slice(0, e.path.lastIndexOf('/') + 1);
+    const loose = evidence.filter((o) => o.format === 'sacd' && IMAGE_FILE.test(o.path) && o.path.startsWith(dir) && !o.path.slice(dir.length).includes('/'));
+    // a set's discs named only for their place (`CD1.iso`, `Disc 2.iso`) stay one release under the folder
+    if (loose.length >= 2 && !loose.every((o) => setPlaceName(o.path.slice(dir.length).replace(IMAGE_FILE, '')))) return segs.join('/');
+  }
+  return folder;
 }
 
 /** A folder name's or disc title's parse, without candidates that are category names. */
