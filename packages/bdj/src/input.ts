@@ -105,7 +105,15 @@ export interface QueuedBdjEvent {
   param: number;
   /** How this event may merge with an earlier one once the queue is full; absent, it never merges. */
   readonly coalesce?: Coalesce;
+  /**
+   * A playback key (`param` is its Java key code, `ev` is `BDJ_PLAYBACK_KEY`): it is given to the event manager
+   * directly, and this hears whether an application took it.
+   */
+  readonly taken?: (taken: boolean) => void;
 }
+
+/** The `ev` of a queued playback key, which is no libbluray event: libbluray's `processEvent` knows no such keys. */
+export const BDJ_PLAYBACK_KEY = -1;
 
 /** Below this many pending events nothing is merged. */
 export const BDJ_EVENT_QUEUE_CAP = 8;

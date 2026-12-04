@@ -208,6 +208,8 @@ export type ToBdj =
   | { readonly type: 'start'; readonly title: number }
   /** `coalesce`: a key repeat or pointer move, which may merge with the one before it in a full queue (input.ts). */
   | { readonly type: 'event'; readonly ev: number; readonly param: number; readonly coalesce?: Coalesce }
+  /** A playback key of the remote (a Java key code) for the title's applications; the worker answers `keyResult`. */
+  | { readonly type: 'key'; readonly id: number; readonly code: number }
   /** The engine's answer to a `call` of that id (a Java long as a decimal string). */
   | { readonly type: 'reply'; readonly id: number; readonly value: number | string }
   /** Log a thread dump (diagnostics), then answer `dumped`. */
@@ -226,6 +228,8 @@ export type FromBdj =
   | { readonly type: 'booted'; readonly bootMs: number }
   /** Java called a native the engine answers (libbluray's `bdj_*` host calls); the engine replies with a `reply` of the same `id`. */
   | { readonly type: 'call'; readonly id: number; readonly name: BdjCallName; readonly args: readonly BdjWireValue[] }
+  /** Whether an application received the playback key of that `id` (a listener for it, or a focused scene). */
+  | { readonly type: 'keyResult'; readonly id: number; readonly taken: boolean }
   /** A line of Java's output (System.out, or `error` for System.err and uncaught exceptions). */
   | { readonly type: 'log'; readonly line: string; readonly error: boolean }
   /** HStillImageBackgroundConfiguration.displayImage: the still's encoded bytes (null: none) and where it goes. */
@@ -367,6 +371,8 @@ export interface PlayerBdjHostLike {
   isUoMasked(op: UoOp): boolean;
   handle(name: BdjCallName, args: readonly BdjWireValue[]): Promise<number | string>;
   setRate(rate: number): number;
+  /** Whether the BD-J title asked for the remote key of that bit of its key interest table (0 Play to 10 subtitles on/off). */
+  wantsKey(bit: number): boolean;
 }
 
 // ---- the session (bdj/session.ts) ----
@@ -434,6 +440,11 @@ export interface BdjSessionLike {
   setHidden(hidden: boolean): void;
   /** Queues a key, mouse or other event for Java (`coalesce` lets a full queue merge a key repeat or pointer move into the previous one). */
   event(ev: number, param: number, coalesce?: Coalesce): void;
+  /**
+   * Gives a playback key of the remote (a Java key code) to the title's applications. True when one received it;
+   * false when none did, or the session ended first.
+   */
+  key(code: number): Promise<boolean>;
   /** A count that changes whenever Java does something (a call, a still). */
   readonly activity: number;
   /** Asks the worker to save its storage scopes now (the page is going away). */

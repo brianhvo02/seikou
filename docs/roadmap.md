@@ -11,7 +11,7 @@ Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simpl
 | Item | Size | Notes |
 | --- | --- | --- |
 | **Small fixes already built:** hidden and search-prohibited titles (B2), PSR8 kept current (B6), the `BDMV/BACKUP` fallback (E2, in the player; the NAS's readers and the encoder don't fall back yet), 20-bit LPCM (E4) and palette entry 0xFF in PG streams (D7). What is left of them is the `BDMV/BACKUP` fallback in the NAS's readers and the encoder. | S | |
-| **Built: the navigation timer, Still Off and the masks (B1, B3, B4, B5, B8)** ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). Left: playback keys a BD-J application asks for (F2), which a player does not mask. | S | |
+| **Built: the navigation timer, Still Off and the masks (B1, B3, B4, B5, B8)** ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). Playback keys a BD-J title asks for (F2) are built too ([spec](superpowers/specs/2026-12-03-bdj-playback-keys-design.md)). | S | |
 | **Menu timing (C1, C2, C6, C9):** the selection and composition timeouts, the activated state shown before a button's commands, compositions shown at their PTS. Button animation at the authored rate (C3) is built. | M | changes the vm-trace goldens for animated pages |
 | **Menus across seeks and updates (C4, C5, C7, C8):** a seek clears a multiplexed menu, a repeated display set changes nothing, a move to an invalid button is ignored, SD menus drawn over the video's rectangle in BT.601. | M | |
 | **A program's stream request (D4's lead):** whether `SetStream` for a stream the playing playlist lacks is refused, as the selection patent reads. Stream selection itself (D4, B11) is built. | S | confirm on a player first |

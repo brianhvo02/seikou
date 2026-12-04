@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildBdjo } from '../../../tests/helpers/bdjo-builder';
 import { fakeNas } from '../../../tests/helpers/fake-nas';
 import { fakeVideoCodecApi } from '../../../tests/helpers/fake-video-decoder';
 import { fixtureDiscFiles } from '../../../tests/helpers/fixture-disc';
@@ -345,6 +346,65 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     }));
     expect(h.events.findLast((e) => e.type === 'uoMask')).toEqual({ type: 'uoMask', masked: ['timeSearch'] });
   }, 90_000);
+
+  describe('playback keys a title asks for (its key interest table)', () => {
+    const KEY_PLAY = 0x80000000;
+    const KEY_PAUSE = 0x02000000;
+    const VK_PAUSE = 19;
+    const keysSent = (h: Harness): number[] => h.sent.flatMap((m) => (m.type === 'key' ? [m.code] : []));
+    /** disc-bdj with title 1 (TitleXlet, which listens for no playback key and has no scene) asking for `keyInterest`. */
+    const asking = (keyInterest: number) => {
+      const files = bdjDisc();
+      const app = { controlCode: 1 as const, orgId: 0x7fff0001, appId: 0x4002, name: 'TitleXlet', baseDir: '00000', initialClass: 'bdjweb.test.TitleXlet' };
+      files.set('BDMV/BDJO/00001.bdjo', buildBdjo({ jars: ['00000'], keyInterest, apps: [app] }));
+      return files;
+    };
+    /** disc-bdj-menu, whose menu holds the focus, asking for Play and Pause. */
+    const menuAsking = () => {
+      const files = fixtureDiscFiles('disc-bdj-menu');
+      const app = { controlCode: 1 as const, orgId: 0x7fff0001, appId: 0x4001, name: 'MenuXlet', baseDir: '00000', initialClass: 'bdjweb.menu.MenuXlet' };
+      files.set('BDMV/BDJO/00000.bdjo', buildBdjo({ jars: ['00000'], haviConfig: 1, keyInterest: (KEY_PLAY | KEY_PAUSE) >>> 0, apps: [app] }));
+      return files;
+    };
+
+    it('a key the title asked for goes to its focused scene, and the player does not pause', async () => {
+      const h = await harness(menuAsking(), { decodeImage: async () => ({ width: 64, height: 36, close: () => undefined }) as unknown as ImageBitmap });
+      await until(h, () => h.events.some((e) => e.type === 'bdjMenu' && e.visible) && lastState(h) === 'playing');
+      await h.player.handle({ type: 'pause' });
+      expect(keysSent(h)).toEqual([VK_PAUSE]);
+      await h.play(300);
+      expect(lastState(h)).toBe('playing');
+      expect(bdjEvents(h, BdjEvent.RATE)).toEqual([]);
+    }, 90_000);
+
+    it('a key no application receives is carried out by the player, under the masks', async () => {
+      const h = await playing(asking((KEY_PLAY | KEY_PAUSE) >>> 0));
+      await h.player.handle({ type: 'pause' }); // asked for, not received; the playlist masks pause
+      expect(keysSent(h)).toEqual([VK_PAUSE]);
+      expect(lastState(h)).toBe('playing');
+      expect(notices(h)).toContain('uo-masked');
+      // the page leaves the Pause control usable, since the key is the title's; the skips it did not ask for stay greyed
+      expect(h.events.findLast((e) => e.type === 'uoMask')).toEqual({ type: 'uoMask', masked: ['timeSearch', 'skipToNextPoint', 'skipBackToPreviousPoint'] });
+    }, 90_000);
+
+    it('a key the title did not ask for never goes to Java', async () => {
+      const h = await playing(asking(KEY_PLAY));
+      await h.player.handle({ type: 'pause' });
+      await h.player.handle({ type: 'nextChapter' });
+      expect(keysSent(h)).toEqual([]);
+    }, 90_000);
+
+    it("the page's own pause is no key, and Play after a pause the player made is not one either", async () => {
+      const files = asking((KEY_PLAY | KEY_PAUSE) >>> 0);
+      files.set('BDMV/PLAYLIST/00000.mpls', unmaskedDisc().get('BDMV/PLAYLIST/00000.mpls')!);
+      const h = await playing(files);
+      await h.player.handle({ type: 'pause', system: true });
+      expect(lastState(h)).toBe('paused');
+      await h.player.handle({ type: 'play' });
+      await until(h, () => lastState(h) === 'playing');
+      expect(keysSent(h)).toEqual([]);
+    }, 90_000);
+  });
 
   it('pauses and plays under a BD-J title whose playlist masks neither, and Java hears RATE', async () => {
     const h = await playing(unmaskedDisc());

@@ -195,7 +195,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Not found: which key a remote uses.
 - Change: Play or Next during a still releases it, checked against the `stillOff` mask.
 
-**B4. User operation masks are skipped under a BD-J title.** *Secondary, with libbluray. Built 2026-12-03 for the viewer's controls; the key interest exception waits for F2.*
+**B4. User operation masks are skipped under a BD-J title.** *Secondary, with libbluray. Built 2026-12-03 for the viewer's controls, with the key interest exception (F2).*
 - Code: PL:1056, 1094, 1145-1150 ("never refused (UO restriction RELAXED)").
 - Real player: "A user's operation during reproduction of a play item is prohibited depending on the result of an OR
   operation of information of a play list and information of a play item" (S-237). In BD-J titles the masks apply,
@@ -505,7 +505,7 @@ not built, and it has not been watched on a real disc.*
 - Change: run the shutdown with a bound while the host still applies register writes, then take the storage
   snapshot. A disc that saves a bookmark or settings in `destroyXlet` loses them today.
 
-**F2. The key interest table is ignored and playback keys never reach Java.** *Secondary, with GEM.*
+**F2. The key interest table is ignored and playback keys never reach Java.** *Secondary, with GEM. Built 2026-12-03 for Play, Pause, Next, Previous and the secondary audio and video toggles, with no class-library patch; the player acts when no application receives the key.*
 - Code: `packages/bdj/src/player-host.ts:130`; J/ `Libbluray.java` `processEventImpl` maps digits, arrows, Enter,
   pop-up and the colour keys only.
 - Real player: "The navigator shall not act on input events which are delivered to MHP applications" (MHP 11.4.1.4).

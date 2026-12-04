@@ -564,7 +564,7 @@ export class PlayerController {
     if (!playing) return;
     const hidden = this.visibility.hidden();
     if (state === 'interrupted' || (state === 'suspended' && hidden)) {
-      this.pause();
+      this.post({ type: 'pause', system: true }); // no key press: a disc's program is not asked
       this.backgroundPaused = true;
       if (!hidden) this.showBackgroundPause();
     }

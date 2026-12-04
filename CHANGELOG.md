@@ -16,6 +16,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **Play, Pause and chapter buttons on discs with Java menus:** where such a disc handles these keys itself (its own pause screen, its own chapter list), the buttons now go to the disc's program, as a remote's keys do on a player. Where the disc doesn't take them, the player acts as before.
 - **What a disc forbids, on discs with Java menus:** where such a disc blocks pause, seeking, chapter skips or track changes at a given moment (over a warning or a menu, usually), the player now refuses them with "The disc doesn't allow this here." and greys the buttons, as it already did on other Blu-rays. Before, they always worked there.
 - **Disc menus while paused:** a Blu-ray's menu buttons don't respond while you have paused, as on a player; the player says so. Press Play first. Top Menu still works.
 - **Skipping into a protected part:** where a disc marks a part of a playlist as not to be jumped into, a seek or chapter skip from elsewhere now lands at that part's start, as on a player.

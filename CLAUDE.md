@@ -40,6 +40,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Capability registers (what a disc is told the player can do) | `2026-12-03-honest-capabilities-design.md` |
 | Stream selection (the audio and subtitle streams a playlist starts with) | `2026-12-03-stream-selection-design.md` |
 | The navigation timer, Still Off, masks under BD-J, `random_access_flag` | `2026-12-03-nav-timer-still-off-masks-design.md` |
+| Playback keys for BD-J titles (the key interest table) | `2026-12-03-bdj-playback-keys-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |
 | Night mode | `2026-12-03-night-mode-design.md` |
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |

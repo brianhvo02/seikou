@@ -411,6 +411,26 @@ const RATE_PAUSED = 0;
 const RATE_NORMAL = 90_000;
 /** UO_MASK_MENU_CALL_INDEX, UO_MASK_TITLE_SEARCH_INDEX */
 const UO_INDEX: Partial<Record<UoOp, number>> = { menuCall: 0, titleSearch: 1 };
+/**
+ * The remote's playback keys a BD-J title can ask for in its key interest table: the table's bit (libbluray's
+ * converted order) and the Java key code (HAVi's HRcEvent, `KeyEvent.VK_PAUSE`, org.bluray.ui.event.HRcEvent).
+ */
+const BDJ_PLAYBACK_KEYS = {
+  play: [0, 415],
+  next: [4, 425],
+  previous: [5, 424],
+  pause: [6, 19],
+  secondaryAudio: [8, 463],
+  secondaryVideo: [9, 464],
+} as const satisfies Record<string, readonly [number, number]>;
+/** The playback key that performs each maskable operation of the viewer's controls. */
+const BDJ_KEY_OF_UO: Partial<Record<UoOp, keyof typeof BDJ_PLAYBACK_KEYS>> = {
+  pauseOn: 'pause', pauseOff: 'play', stillOff: 'play', skipToNextPoint: 'next', skipBackToPreviousPoint: 'previous',
+  secondaryAudioEnableDisable: 'secondaryAudio', secondaryVideoEnableDisable: 'secondaryVideo',
+};
+/** How long a playback key waits for Java's answer; after that it counts as taken, so the player never acts twice. */
+const BDJ_KEY_WAIT_MS = 1000;
+
 /** The masks with no effect under a BD-J title: its keys go to the application whatever the playlist masks. */
 const BDJ_UNMASKED: ReadonlySet<UoOp> = new Set<UoOp>(['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'select', 'activate', 'selectAndActivate', 'popupOn', 'popupOff']);
 
@@ -741,6 +761,8 @@ export class Player {
   private navSeeksPending = 0;
   /** Presentation is frozen (still image): the clock and audio output are stopped. */
   private held = false;
+  /** The pause in force was made by the player on the viewer's or the page's word, not by a disc's program: Play ends it without asking the program. */
+  private pausedHere = false;
   /** The play item whose end was reported to the navigator; reset on an item change and on every seek. */
   private navEndReported: number | null = null;
   /**
@@ -1132,6 +1154,8 @@ export class Player {
           this.pointer(cmd.kind, cmd.x, cmd.y);
           break;
         case 'play':
+          // a pause the player made itself is the player's to end; any other Play is the program's key where it asked for it
+          if (!(this.state === 'paused' && this.pausedHere) && (await this.bdjTakesKey('play'))) break;
           // Play during a still releases it (Still Off); from a pause it is Pause Off, and releases a still held under it
           if (this.state === 'paused') {
             if (this.refused('pauseOff')) break;
@@ -1141,8 +1165,10 @@ export class Player {
           this.bdj?.host.setRate(RATE_NORMAL);
           break;
         case 'pause':
+          if (cmd.system !== true && (await this.bdjTakesKey('pause'))) break;
           if (this.refused('pauseOn')) break;
           this.pause();
+          this.pausedHere = this.state === 'paused';
           this.bdj?.host.setRate(RATE_PAUSED);
           break;
         case 'close':
@@ -1194,9 +1220,11 @@ export class Player {
           await this.selectAngle(cmd.angle);
           break;
         case 'setSecondaryVideo':
+          if (await this.bdjTakesKey('secondaryVideo')) break;
           this.setSecondaryVideo(cmd.on);
           break;
         case 'setSecondaryAudio':
+          if (await this.bdjTakesKey('secondaryAudio')) break;
           this.setSecondaryAudio(cmd.on);
           break;
         case 'setNightMode':
@@ -1241,11 +1269,13 @@ export class Player {
           this.subtitlesChanged();
           break;
         case 'nextChapter':
+          if (await this.bdjTakesKey('next')) break;
           if (this.stillOff()) break; // Next during a still releases it
           if (this.refused('skipToNextPoint')) break;
           await this.skipChapter(1);
           break;
         case 'prevChapter':
+          if (await this.bdjTakesKey('previous')) break;
           if (this.refused('skipBackToPreviousPoint')) break;
           await this.skipChapter(-1);
           break;
@@ -2916,7 +2946,12 @@ export class Player {
    * the menu keys: under a BD-J title the cursor, activate and pop-up masks have no effect and the keys go to Java.
    */
   private emitBdjUoMask(host: PlayerBdjHostLike): void {
-    this.deps.emit({ type: 'uoMask', masked: [...host.uoMask].filter((op) => !BDJ_UNMASKED.has(op)) });
+    // a playback key the title asked for goes to its applications whatever is masked, so its control stays usable
+    const asked = (op: UoOp): boolean => {
+      const key = BDJ_KEY_OF_UO[op];
+      return key !== undefined && host.wantsKey(BDJ_PLAYBACK_KEYS[key][0]);
+    };
+    this.deps.emit({ type: 'uoMask', masked: [...host.uoMask].filter((op) => !BDJ_UNMASKED.has(op) && !asked(op)) });
   }
 
   /** bd_tell_time: the title time of the presentation position, in 45 kHz ticks. */
@@ -3574,6 +3609,26 @@ export class Player {
       this.bdjStill = carried ?? { item: item.index, untilMs: pi.stillMode === STILL_TIME ? this.deps.nowMs() + pi.stillTime * 1000 : null };
       this.setHold(true);
     }
+  }
+
+  /**
+   * Under a BD-J interactive title that asked for `key` in its key interest table, the key goes to the title's
+   * applications and the player does not perform the operation or check its mask, as on a player. True when an
+   * application received it. False when the title did not ask, or no application received the key (no listener for
+   * it and no focused scene): the player then performs the operation under the masks.
+   */
+  private async bdjTakesKey(key: keyof typeof BDJ_PLAYBACK_KEYS): Promise<boolean> {
+    const entry = this.bdj;
+    const [bit, code] = BDJ_PLAYBACK_KEYS[key];
+    if (!entry?.booted || !entry.host.wantsKey(bit)) return false;
+    const taken = await new Promise<boolean>((resolve) => {
+      const cancel = (this.deps.setTimer ?? defaultSetTimer)(BDJ_KEY_WAIT_MS, () => resolve(true));
+      void entry.session.key(code).then((answer) => {
+        cancel();
+        resolve(answer);
+      });
+    });
+    return taken || this.bdj !== entry;
   }
 
   /**
@@ -6019,6 +6074,7 @@ export class Player {
   private setState(state: PlaybackState): void {
     if (state === this.state) return;
     this.state = state;
+    if (state !== 'paused') this.pausedHere = false;
     if (this.speedProbeRun && (state === 'loading' || state === 'buffering' || state === 'playing')) this.speedProbeRun.disturbed = true;
     this.deps.emit({ type: 'state', state });
   }

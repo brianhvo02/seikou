@@ -27,7 +27,7 @@ import {
 import { Timeline } from '@seikou/engine/nav/timeline';
 import type { BdjPlaybackListener } from '@seikou/engine/bdj-types';
 import { ticks45ToUs } from '@seikou/engine/util/time';
-import { TITLE_FIRST_PLAY, firstPlayInfo, titleOf } from './disc-info';
+import { BDJ_INTERACTIVE, TITLE_FIRST_PLAY, firstPlayInfo, titleOf } from './disc-info';
 import { bindBdjPsrEvents } from './events';
 import type { BdjWireValue, BdjCallName } from './worker-protocol';
 import type { PlayerBdjHostDeps, PlayerBdjHostLike } from '@seikou/engine/bdj-types';
@@ -76,6 +76,8 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
   private st0Uo: UoMask = EMPTY_UO_MASK;
   private uoMaskValue: UoMask = EMPTY_UO_MASK;
   private uoBits = 0n;
+  /** The title's key interest table as Java gave it (bit 0 Play to bit 10 subtitles on/off). */
+  private keyInterest = 0;
   private sounds: SoundData | null = null;
   private readonly unbindPsrs: (() => void) | null;
 
@@ -115,6 +117,16 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
     return this.titleType !== 'undef' && this.uoMaskValue.has(op);
   }
 
+  /** Whether the BD-J title asked for the remote key of that bit of its key interest table. */
+  wantsKey(bit: number): boolean {
+    if (this.titleType !== 'bdj' || (this.keyInterest & (1 << bit)) === 0) return false;
+    // the table counts in a title declared interactive only
+    const { index } = this.deps.disc;
+    const title = this.deps.regs.psrRead(PSR.TITLE_NUMBER);
+    const object = title === TITLE_FIRST_PLAY ? index.firstPlay : title === 0 ? index.topMenu : index.titles[title - 1]?.object;
+    return object?.kind === 'bdj' && object.playbackType === BDJ_INTERACTIVE;
+  }
+
   /** Carries out one call from the BD-J worker and gives the native's return value (a Java long as a decimal string). */
   async handle(name: BdjCallName, args: readonly BdjWireValue[]): Promise<number | string> {
     switch (name) {
@@ -127,7 +139,10 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
       case 'soundEffect': return this.soundEffect(num(args[0]));
       case 'setVirtualPackage': return this.setVirtualPackage(args[1] === true);
       case 'setUOMask': return this.setUoMask(args[0] === true, args[1] === true);
-      case 'setKeyInterest': return 0; // bdpriv_set_bdj_kit only tells the application (BD_EVENT_KEY_INTEREST_TABLE); keys go to Java unfiltered, as bd_user_input sends them
+      case 'setKeyInterest':
+        this.keyInterest = num(args[0]);
+        this.deps.uoMaskChanged(this.uoBits); // what the page greys out depends on the keys asked for
+        return 0; // bdpriv_set_bdj_kit only tells the application (BD_EVENT_KEY_INTEREST_TABLE); the player asks wantsKey
     }
   }
 
