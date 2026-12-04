@@ -24,6 +24,8 @@ jobs:
             dir: packages/engine/wasm/freetype
           - module: bdj
             dir: packages/bdj/native
+          - module: mvc
+            dir: packages/engine/wasm/mvc
     steps:
       - uses: actions/checkout@v4
       - run: ${{ matrix.dir }}/build.sh

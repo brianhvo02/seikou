@@ -8,6 +8,7 @@
     "./audio.wasm": "./wasm/audio/audio.wasm",
     "./freetype.wasm": "./wasm/freetype/freetype.wasm",
     "./video.wasm": "./wasm/video/video.wasm",
+    "./mvc.wasm": "./wasm/mvc/mvc.wasm",
     "./bench/mpeg2-1080i.m2v": "./wasm/video/bench/mpeg2-1080i.m2v",
     "./bench/vc1-1080i.vc1": "./wasm/video/bench/vc1-1080i.vc1",
     "./worker-main": "./src/worker-main.ts",
