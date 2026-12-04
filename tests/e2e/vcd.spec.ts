@@ -153,7 +153,10 @@ test('a Super Video CD plays with a picture and sound, deinterlaced: less combed
   const woven = (await page.evaluate(() => (window as unknown as { __blurayTelemetry?: { deinterlace?: { woven: string | null } | null } }).__blurayTelemetry?.deinterlace?.woven)) ?? null;
   test.skip(woven !== null && /^(The browser decodes to |WebGL2 is unavailable)/.test(woven), `no deinterlacer here: ${woven}`);
   const auto = await combing(page, 1_000_000);
-  expect([auto.width, auto.height]).toEqual([480, 480]);
+  // 480 lines, at the stream's 480 columns or, where the deinterlacer hands on a frame at its display shape (the
+  // CPU one, on software WebGL), the 640 of its 4:3 picture
+  expect(auto.height).toBe(480);
+  expect([480, 640]).toContain(auto.width);
   expect(auto.deinterlaced).toBe(true);
 
   await page.getByTestId('player').hover();

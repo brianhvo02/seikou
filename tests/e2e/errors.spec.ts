@@ -4,7 +4,7 @@ import { setFolder } from './support';
 test('explains when the folder is not a Blu-ray disc', async ({ page }) => {
   await page.goto('/');
   await setFolder(page.getByTestId('folder-input'), 'fixtures/synthetic/not-a-disc');
-  await expect(page.getByTestId('error')).toContainText('No BDMV folder');
+  await expect(page.getByTestId('error')).toContainText('No Blu-ray (BDMV), DVD (VIDEO_TS), HD DVD (HVDVD_TS) or Video CD');
 });
 
 test('shows a video decoder that fails to configure inside the playlist picker', async ({ page }) => {
