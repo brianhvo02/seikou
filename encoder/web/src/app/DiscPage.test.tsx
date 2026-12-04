@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryAnswer, PlaylistSummary } from '../api-types';
 import { ApiError } from '../api';
@@ -68,7 +68,8 @@ describe('DiscPage', () => {
   it('the disc page lists playlists longest first and links to episodes', async () => {
     render(<DiscPage api={fakeApi()} discKey={KEY} />);
     expect(await screen.findByRole('heading', { name: 'LANTERN_HARBOR_D1' })).toBeTruthy();
-    expect(document.title).toBe('LANTERN_HARBOR_D1');
+    // the title is set by an effect, which can run a moment after the heading is found
+    await waitFor(() => expect(document.title).toBe('LANTERN_HARBOR_D1'));
     const rows = screen.getAllByRole('listitem');
     expect(rows.map((r) => within(r).getByTestId('playlist-id').textContent)).toEqual(['00800', '00002', '00001']);
     expect(within(rows[0]!).getByText('1:12:30')).toBeTruthy();
