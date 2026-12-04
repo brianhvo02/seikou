@@ -46,8 +46,11 @@ export const IO_PAUSE_CEILING_MS = 120_000;
 /** At the start-up timeout, how long the worker has to log its thread dump before it is stopped. */
 export const DUMP_WAIT_MS = 1_000;
 
-/** At a stop with unsaved storage changes, how long the worker has to save them before it is terminated. */
-export const STOP_SAVE_WAIT_MS = 3_000;
+/**
+ * At a stop of a session with storage scopes, how long the worker has before it is terminated: Java's shutdown (at
+ * most the worker's SHUTDOWN_WAIT_MS, 2 s) and the save of what it wrote.
+ */
+export const STOP_SAVE_WAIT_MS = 5_000;
 
 /**
  * The engine worker's side of one BD-J worker: it boots it, relays Java's calls to the host and the replies back,
@@ -290,9 +293,10 @@ export class BdjSession implements BdjSessionLike {
   }
 
   /**
-   * Terminates the worker; nothing it sent afterwards is acted on. When it has storage scopes, it first saves them
-   * (stop, then stopped; at most STOP_SAVE_WAIT_MS), even if no unsaved change has been heard of yet (one may be on its
-   * way). Settles once the worker is terminated.
+   * Terminates the worker; nothing it sent afterwards is acted on, but a general register's write. When it has
+   * storage scopes, Java first runs its shutdown (the title's applications get destroyXlet) and the worker saves the
+   * scopes (stop, then stopped; at most STOP_SAVE_WAIT_MS), even if no unsaved change has been heard of yet (one may
+   * be on its way). Settles once the worker is terminated.
    */
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
@@ -326,6 +330,8 @@ export class BdjSession implements BdjSessionLike {
       worker.onmessage = (e) => {
         if (e.data.type === 'stopped') done();
         else if (e.data.type === 'log') this.deps.onLog?.(e.data.line, e.data.error);
+        // Java's shutdown may still write a general register (never a player register); the worker waits for no reply
+        else if (e.data.type === 'call' && e.data.name === 'writeReg' && e.data.args[0] === 0) void this.deps.host.handle('writeReg', e.data.args).catch(() => undefined);
       };
       worker.onerror = () => done();
       this.post({ type: 'stop' });

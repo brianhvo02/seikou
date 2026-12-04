@@ -139,6 +139,9 @@ export interface BdjWorkerHandle {
   readonly runtime: BdjRuntime | null;
 }
 
+/** How long Java's shutdown (destroyXlet of the title's applications) may take before it is halted. */
+export const SHUTDOWN_WAIT_MS = 2_000;
+
 type BootMessage = Extract<ToBdj, { type: 'boot' }>;
 type TitleMessage = Extract<ToBdj, { type: 'start' | 'event' | 'key' }>;
 
@@ -195,6 +198,8 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
   let rt: BdjRuntime | null = null;
   let booted = false;
   let ended = false;
+  /** The engine asked for the stop: Java's shutdown runs, and its calls are answered here. */
+  let closing = false;
   const waiting: TitleMessage[] = [];
   const replies = new Map<number, { readonly name: BdjCallName; readonly resolve: (value: number | string) => void }>();
   let nextId = 1;
@@ -271,6 +276,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
   };
 
   const call = (name: BdjCallName, args: readonly BdjWireValue[]): Promise<number | string> => {
+    if (closing) return Promise.resolve(closingAnswer(name, args));
     const id = nextId++;
     startup.call(name, args);
     return new Promise((resolve) => {
@@ -279,9 +285,29 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     });
   };
 
+  /**
+   * A call Java makes while it shuts down. The engine has left the title, so nothing here plays, seeks or changes a
+   * player register any more, and no reply comes from it. A general register's write is still sent (a disc may leave
+   * a bookmark there; the engine applies it without answering), and every call gets the answer of one that did nothing.
+   */
+  const closingAnswer = (name: BdjCallName, args: readonly BdjWireValue[]): number | string => {
+    switch (name) {
+      case 'writeReg':
+        if (args[0] === 0) post({ type: 'call', id: 0, name, args });
+        return 0;
+      case 'selectTitle':
+      case 'selectPlaylist':
+      case 'selectAngle':
+      case 'selectRate': return 1;
+      case 'seek': return '1';
+      case 'setVirtualPackage': return -1;
+      default: return 0;
+    }
+  };
+
   /** Runs the Java threads until they idle; a message that gives them work runs them again. */
   const kick = (): void => {
-    if (ended || !booted) return;
+    if (ended || closing || !booted) return;
     dirty = true;
     if (looping) {
       driving?.abort();
@@ -290,7 +316,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     looping = true;
     void (async () => {
       try {
-        while (dirty && !ended) {
+        while (dirty && !ended && !closing) {
           dirty = false;
           driving = new AbortController();
           const outcome = await rt!.run({ signal: driving.signal });
@@ -483,14 +509,31 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     }
   };
 
-  /** The engine stops BD-J: Java halts where it is, and what it wrote is saved before the worker is terminated. */
+  /**
+   * The engine stops BD-J. As a player stops a title's applications, Java first runs its shutdown (libbluray's
+   * _stop_bdj and bdj_close: every xlet gets destroyXlet), for at most SHUTDOWN_WAIT_MS; then it is halted, and what
+   * it wrote is saved before the worker is terminated.
+   */
   const stop = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    if (!ended && booted && rt && !rt.jvm.threads.isHalted) {
+      // calls waiting for the engine get no reply from it any more
+      for (const c of replies.values()) c.resolve(closingAnswer(c.name, []));
+      replies.clear();
+      driving?.abort();
+      try {
+        await rt.stop(SHUTDOWN_WAIT_MS);
+      } catch (e) {
+        post({ type: 'log', line: `BD-J shutdown failed: ${e instanceof Error ? e.message : String(e)}`, error: true });
+      }
+    }
     ended = true;
     driving?.abort();
     rt?.jvm.threads.halt();
-    // the snapshot is what Java left when it halted, possibly in the middle of a write (a file half written stays so,
-    // as after a power cut); a NAS disc's write-ahead copy is put on the NAS too, while the engine waits (else at the
-    // next open)
+    // the snapshot is what Java left: after a shutdown that ran out of time possibly in the middle of a write (a file
+    // half written stays so, as after a power cut); a NAS disc's write-ahead copy is put on the NAS too, while the
+    // engine waits (else at the next open)
     await flushStorage();
     port.postMessage({ type: 'stopped' });
   };
