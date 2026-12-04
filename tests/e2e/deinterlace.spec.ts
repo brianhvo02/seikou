@@ -307,8 +307,15 @@ async function checkCpuPath(page: Page): Promise<void> {
   for (let pass = 2; pass <= 4; pass++) {
     await seekTo(page, 0);
     await expect.poll(async () => (await telemetry(page))?.clockUs ?? Infinity, { timeout: 10_000, message: 'the seek back to the start lands' }).toBeLessThan(1_000_000);
+    // a slow machine's last poll can find the clip at its end, where a seek back leaves it stopped: play if the clock stands still
+    const before = (await telemetry(page))?.clockUs ?? 0;
+    await page.waitForTimeout(700);
+    if (((await telemetry(page))?.clockUs ?? 0) === before) {
+      await page.getByTestId('player').hover();
+      await page.getByTestId('play-toggle').click();
+    }
     // the window the seek falls in mixes pictures from both sides of it
-    const windows = ((await collectWindows(page, 3_500_000)) as DeinterlaceSample[]).slice(1);
+    const windows = ((await collectWindows(page, 3_400_000)) as DeinterlaceSample[]).slice(1);
     console.log(`software renderer, pass ${pass}: ${describe(windows)}`);
     settled = windows;
     if (windows.length > 0 && windows.every((w) => stepOf(w) === stepOf(windows[0]!))) break;
