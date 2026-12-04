@@ -115,6 +115,11 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   controller.setStereoOutput('anaglyph', true); // a 3D Blu-ray in red and cyan; 'off' plays it in 2D
   // #endregion
 
+  // #region probeStereoDecoder
+  const stereoSpeed = await controller.probeStereoDecoder(); // null while a disc plays or without the 3D decoder
+  if (stereoSpeed) console.log(`3D decoder: ${stereoSpeed.fps.toFixed(0)} pictures a second`);
+  // #endregion
+
   // #region setNightMode
   controller.setNightMode(true); // louder speech, quieter effects; false puts the sound back as decoded
   // #endregion

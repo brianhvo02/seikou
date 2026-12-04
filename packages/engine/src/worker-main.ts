@@ -49,6 +49,7 @@ export interface WorkerScope {
  *   entry);
  * - nodecoder (?nodecoder=1): the browser supports no video decoder configuration, so a decoder that fails to configure
  *   (UnsupportedCodecError) can be seen in any browser;
+ * - nomvc (?nomvc=1): the engine has no 3D decoder (PlayerDeps.videoWasm.mvcWasmUrl), so a 3D playlist plays in 2D.
  * - novideowasm (?novideowasm=1): the engine has no MPEG-1, MPEG-2 and VC-1 decoder (PlayerDeps.videoWasm), so those
  *   discs play without a picture, with the no-picture notice, as where no worker can be started (nonestedworkers, which
  *   leaves it out too);
@@ -88,6 +89,13 @@ export interface EngineWorkerOptions {
    */
   readonly videoBenchUrls?: { readonly mpeg2: string; readonly vc1: string };
   /**
+   * mvc.wasm's URL (`@seikou/engine/mvc.wasm?url`): a 3D Blu-ray's two views are decoded with it, in the video
+   * decoder's worker (so it needs `videoWasmUrl` too). Without it a 3D playlist plays in 2D.
+   */
+  readonly mvcWasmUrl?: string;
+  /** The 3D speed probe's clip (`@seikou/engine/bench/h264-1080p.264?url`): probeStereoDecoder decodes it. Without it that answers null. */
+  readonly stereoBenchUrl?: string;
+  /**
    * The worker's messaging and frame pacing (default: self): the Player's events go out through its postMessage, the
    * page's commands arrive on its onmessage, and its requestAnimationFrame paces frames (a 16 ms setTimeout without
    * one).
@@ -100,7 +108,7 @@ export interface EngineWorkerOptions {
 
 /** Starts the engine in this worker: a Player that answers the page's commands. */
 export function startEngineWorker(options: EngineWorkerOptions): Player {
-  const { bdj, audioWasmUrl, defaultFontUrl, videoWasmUrl, videoBenchUrls, freetypeWasmUrl } = options;
+  const { bdj, audioWasmUrl, defaultFontUrl, videoWasmUrl, videoBenchUrls, freetypeWasmUrl, mvcWasmUrl, stereoBenchUrl } = options;
   const scope = options.scope ?? (self as unknown as WorkerScope);
   const testFlags = engineWorkerTestFlags();
   // the MPEG-1, MPEG-2 and VC-1 decoder's worker, started by the first playlist that needs it (the literal URL is what
@@ -111,6 +119,8 @@ export function startEngineWorker(options: EngineWorkerOptions): Player {
       ? {
           wasmUrl: videoWasmUrl,
           ...(videoBenchUrls ? { bench: { mpeg2Url: videoBenchUrls.mpeg2, vc1Url: videoBenchUrls.vc1 } } : {}),
+          ...(mvcWasmUrl && !testFlags.has('nomvc') ? { mvcWasmUrl } : {}),
+          ...(stereoBenchUrl ? { stereoBench: { h264Url: stereoBenchUrl } } : {}),
           createWorker: () => new Worker(new URL('./decode/video-worker.ts', import.meta.url), { type: 'module', name: 'seikou-video-decoder' }) as unknown as WorkerLike<ToVideoWorker, FromVideoWorker>,
         }
       : undefined;

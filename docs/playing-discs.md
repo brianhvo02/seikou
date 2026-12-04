@@ -104,6 +104,22 @@ HDR10 and HLG discs play through the browser's own video player, which shows HDR
 - A Dolby Vision disc plays its HDR10 picture. HDR10+ discs play as HDR10.
 - Firefox doesn't show HDR video; use Chrome or Safari for HDR.
 
+## 3D Blu-rays
+
+A 3D Blu-ray carries a second view of the film beside the ordinary one. Seikou plays such a disc in 2D unless you choose a 3D output: **Video output → 3D** in the control bar.
+
+- **Off** (the default): the disc plays in 2D.
+- **Side by side** and **Top and bottom**: the two views in the two halves of the picture, each squeezed to fit. Set a 3D television or projector to the same mode and it shows one to each eye. On an ordinary screen you see two squashed copies.
+- **Anaglyph**: the two views overlaid in red and cyan, for red and cyan glasses (red over the left eye). It needs no 3D display, and its colours are poor: it is a way to see the depth, not the best way to watch a film.
+
+Things to know:
+
+- Both views are decoded by the player itself, which takes a fast device. The first time you choose a 3D output the player measures the device for a few seconds. Where it is too slow, or falls behind while playing, the film plays in 2D with a notice.
+- It needs the disc at **Original** quality: a lower quality level carries one view only, so it plays in 2D.
+- Many 3D discs decide between their 2D and 3D film as they start. If the disc was already playing in 2D when you chose a 3D output, start it again.
+- Subtitles and menus are shown at the depth of the screen, the same for both eyes. Shaders, deinterlacing and the browser's video player are not used for a 3D film.
+- Not supported yet: interlaced 3D (a few concerts and documentaries), a disc's own 3D menus and 3D subtitles, and headsets.
+
 ## Deinterlacing
 
 Many older discs, and most live concerts and TV shows, are interlaced (480i, 576i and 1080i): each frame holds two moments, and moving edges show combing if the frames are drawn as they are. The player removes it by itself. Live footage plays at the field rate (59.94 pictures a second for a 29.97 frame disc), so motion stays smooth. Film and anime, which discs often store as 24 pictures a second spread over interlaced frames (3:2 pulldown, hard in the video or soft in its flags), are put back together as 23.976 whole pictures a second. The player decides this by itself, scene by scene.

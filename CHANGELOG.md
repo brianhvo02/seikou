@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **3D Blu-rays in 3D:** **Video output → 3D** shows a 3D Blu-ray's two views **Side by side** or **Top and bottom**, for a 3D television or projector, or as an **Anaglyph** for red and cyan glasses, which needs no 3D display. It is off until you choose one, and a 3D disc plays in 2D as before. Both views are decoded in the browser, so it needs the disc at Original quality and a fast enough device; where it can't keep up, or the second view can't be read, the film plays in 2D and says why. Subtitles and menus sit at the depth of the screen. Interlaced 3D, 3D menus and headsets are not supported yet.
 - **Slow motion on HDR discs:** the **Slow** button and `/` now work on HDR discs too, where slow motion was not available.
 
 ### Fixed

@@ -7087,6 +7087,17 @@ describe('Player with a 3D Blu-ray', () => {
     vi.unstubAllGlobals();
   });
 
+  /** The access units of the synthetic two-view stream (fixtures/synthetic/mvc-es), 96 a view. */
+  const threeD = (() => {
+    const units = (file: string, delimiter: number): Uint8Array[] => {
+      const bytes = new Uint8Array(readFileSync(new URL(`../../../fixtures/synthetic/mvc-es/${file}`, import.meta.url)));
+      const starts: number[] = [];
+      for (let i = 0; i + 4 < bytes.length; i++) if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1 && (bytes[i + 4]! & 31) === delimiter) starts.push(i);
+      return starts.map((at, k) => bytes.subarray(at, starts[k + 1] ?? bytes.length));
+    };
+    return { base: units('base.264', 9), dependent: units('dependent.264', 24) };
+  })();
+
   let mvcModule: Promise<MvcWasm> | null = null;
   /** A decoder worker's openDecoder with the committed mvc.wasm, recording what was opened. */
   function mvcDecoders() {
@@ -7193,6 +7204,30 @@ describe('Player with a 3D Blu-ray', () => {
     expect(stereoOf(h)).toMatchObject({ mode: 'off', playing: false, off: 'setting' });
     expect(wasm.live()).toBe(0);
   }, 30_000);
+
+  it('goes back to 2D, saying so once, when the 3D decoder falls behind for good', async () => {
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder, { picture: 90, skipped: 90 }); // a picture takes over two frames to decode
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    const files = new Map<string, Uint8Array<ArrayBuffer>>();
+    const long = buildSyntheticDisc({
+      clips: [
+        { clipId: '00001', videoAus: Array.from({ length: 10 }, () => threeD.base).flat(), keyIndices: Array.from({ length: 40 }, (_, i) => i * 24), startPts: CLIP_START_PTS, audio: CodingType.LPCM },
+        { clipId: '00002', videoAus: Array.from({ length: 10 }, () => threeD.dependent).flat(), keyIndices: Array.from({ length: 40 }, (_, i) => i * 24), startPts: CLIP_START_PTS, videoPid: 0x1012, videoCodingType: CodingType.MVC },
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001'], dependentClipIds: ['00002'] }],
+    });
+    for (const [k, v] of long) files.set(k, v);
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.playStepped(16_000, { tickMs: 1000 / 60, audioStepMs: 1024 / 48 });
+    expect(notices(h, 'stereo-slow')).toHaveLength(1);
+    expect(stereoOf(h)).toMatchObject({ mode: 'side-by-side', playing: false, off: 'slow' });
+    expect(h.events.some((e) => e.type === 'error')).toBe(false);
+    expect(lastState(h)).toBe('playing');
+  }, 60_000);
 
   it('plays in 2D where no 3D decoder module was given', async () => {
     const { h, wasm } = await open3d({ mvc: false });

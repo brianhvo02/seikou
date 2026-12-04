@@ -344,6 +344,8 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, levelAudioWanted: { stream: e.stream, seq: (s.levelAudioWanted?.seq ?? 0) + 1 } };
     case 'videoDecoderSpeed':
       return s; // answers probeVideoDecoder (the controller resolves it)
+    case 'stereoDecoderSpeed':
+      return s; // answers probeStereoDecoder (the controller resolves it)
     case 'videoCapture':
       return s; // answers captureVideo (test-only; createController hands it to the page)
     case 'videoInit':
@@ -402,6 +404,12 @@ function releaseServing(entry: { release: (() => void) | null; timer: ReturnType
   const release = entry.release;
   entry.release = null;
   release?.();
+}
+
+/** The answer of the 3D decoder speed probe: pictures a second of the engine's 1080p H.264 clip, and the decoder module's URL. */
+export interface StereoDecoderSpeed {
+  readonly fps: number;
+  readonly moduleUrl: string;
 }
 
 /** The part of `Worker` the controller uses, so tests can substitute a fake. The controller owns `onmessage` and the error handlers. */
@@ -524,6 +532,8 @@ export class PlayerController {
   private preferWaiters: Array<(answer: ElementPreference) => void> = [];
   /** The decode speed probe asked this page load, with the resolver of its answer. */
   private speedProbe: { readonly promise: Promise<VideoDecoderSpeed | null>; resolve(speed: VideoDecoderSpeed | null): void } | null = null;
+  /** The 3D decoder speed probe in flight, or its kept answer. */
+  private stereoProbe: { readonly promise: Promise<StereoDecoderSpeed | null>; resolve(speed: StereoDecoderSpeed | null): void } | null = null;
 
   constructor(
     private readonly worker: WorkerLike,
@@ -564,6 +574,7 @@ export class PlayerController {
       else if (e.type === 'fetchPortClosed') this.fetchPortClosed();
       else if (e.type === 'placeState') this.placeState(e);
       else if (e.type === 'videoDecoderSpeed') this.speedProbe?.resolve(e.speed);
+      else if (e.type === 'stereoDecoderSpeed') this.stereoProbe?.resolve(e.speed);
       else if (e.type === 'elementPreference') {
         const { type: _type, ...answer } = e;
         this.preferWaiters.shift()?.(answer);
@@ -623,6 +634,7 @@ export class PlayerController {
     this.placeWaiters = [];
     for (const w of waiters) w.reject(this.engineFailed);
     this.speedProbe?.resolve(null);
+    this.stereoProbe?.resolve(null);
     for (const w of this.preferWaiters.splice(0)) w({ outcome: 'unavailable', reason: 'no-playlist' });
     const s = reduceEvent(this.snapshot, { type: 'error', code: 'internal', message, paths: [] });
     this.update({ ...s, engineState: 'error' }); // the engine can't report its own state any more
@@ -834,6 +846,34 @@ export class PlayerController {
   }
 
   /**
+   * How fast this device decodes a 3D Blu-ray's video through the engine's 3D decoder: pictures per second of the
+   * 1080p H.264 clip shipped with the engine (sends `probeStereoDecoder`), with the decoder module's URL. A 3D pair
+   * costs about a third more than one of these pictures, and a film needs 24 pairs a second. A successful answer is
+   * kept. Resolves null (never rejects) when the engine has no 3D decoder, will not measure now (the page is hidden or
+   * a disc loads or plays), the measurement failed, or no answer came in time; a null is not kept.
+   * @example ../../examples/player-controller.browser.ts#probeStereoDecoder
+   */
+  probeStereoDecoder(): Promise<StereoDecoderSpeed | null> {
+    if (this.stereoProbe) return this.stereoProbe.promise;
+    if (this.engineFailed || this.disposed) return Promise.resolve(null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let resolve!: (speed: StereoDecoderSpeed | null) => void;
+    const promise = new Promise<StereoDecoderSpeed | null>((r) => (resolve = r));
+    const probe = {
+      promise,
+      resolve: (speed: StereoDecoderSpeed | null): void => {
+        clearTimeout(timer);
+        if (this.stereoProbe === probe && speed === null) this.stereoProbe = null; // a null isn't kept
+        resolve(speed);
+      },
+    };
+    this.stereoProbe = probe;
+    timer = setTimeout(() => probe.resolve(null), VIDEO_PROBE_DEADLINE_MS + 5_000);
+    this.post({ type: 'probeStereoDecoder' });
+    return promise;
+  }
+
+  /**
    * How many channels the audio output may use: stereo, or 5.1 or 7.1 where the device offers them (`auto`). It is
    * taken when the output starts (the first play after the page loads), so a change later applies after a reload.
    * @example ../../examples/player-controller.browser.ts#setAudioChannels
@@ -966,6 +1006,7 @@ export class PlayerController {
   dispose(): void {
     this.disposed = true;
     this.speedProbe?.resolve(null);
+    this.stereoProbe?.resolve(null);
     for (const w of this.preferWaiters.splice(0)) w({ outcome: 'unavailable', reason: 'no-playlist' });
     this.displayHdrOff?.();
     this.displayHdrOff = null;

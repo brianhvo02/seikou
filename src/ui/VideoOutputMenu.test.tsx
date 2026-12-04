@@ -113,3 +113,31 @@ describe('HdrBadge', () => {
     expect(onPick).toHaveBeenCalledWith(true);
   });
 });
+
+describe('VideoOutputMenu 3D', () => {
+  const open = (stereo?: { value: 'off' | 'side-by-side' | 'top-bottom' | 'anaglyph'; onPick(m: string): void }) => {
+    render(<VideoOutputMenu value="auto" onPick={() => undefined} deinterlace="auto" onDeinterlace={() => undefined} {...(stereo ? { stereo } : {})} onOpenChange={() => undefined} />);
+    fireEvent.click(screen.getByTestId('video-output-menu'));
+  };
+
+  it('lists Off (checked), Side by side, Top and bottom and Anaglyph, says what each needs, and picks one', () => {
+    const onPick = vi.fn();
+    open({ value: 'off', onPick });
+    const items = ['off', 'side-by-side', 'top-bottom', 'anaglyph'].map((m) => screen.getByTestId(`stereo-${m}`));
+    expect(items.map((i) => [i.textContent, i.getAttribute('aria-checked')])).toEqual([['Off', 'true'], ['Side by side', 'false'], ['Top and bottom', 'false'], ['Anaglyph (red and cyan glasses)', 'false']]);
+    expect(screen.getByTestId('stereo-hint').textContent).toMatch(/3D Blu-ray/);
+    expect(screen.getByTestId('stereo-hint').textContent).toMatch(/3D television or projector/);
+    fireEvent.click(items[3]!);
+    expect(onPick).toHaveBeenCalledWith('anaglyph');
+  });
+
+  it('does not repeat the current one, and shows no 3D group without the prop', () => {
+    const onPick = vi.fn();
+    open({ value: 'anaglyph', onPick });
+    fireEvent.click(screen.getByTestId('stereo-anaglyph'));
+    expect(onPick).not.toHaveBeenCalled();
+    cleanup();
+    open();
+    expect(screen.queryByTestId('stereo-off')).toBeNull();
+  });
+});

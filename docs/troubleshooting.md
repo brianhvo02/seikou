@@ -78,6 +78,14 @@ Over HDR video on a display that shows HDR, the player draws subtitles and disc 
 **"HDR video couldn't play in this browser, so it shows without HDR"**
 The browser's video player failed on this disc's HDR video, so the disc plays on the player's canvas, without HDR, until you open another disc. Update the browser, or try another one.
 
+### A 3D Blu-ray plays in 2D
+
+- **Video output → 3D** is **Off** until you choose a mode ([3D Blu-rays](playing-discs.md#3d-blu-rays)).
+- The disc chose its 2D film when it started: start it again with the 3D output chosen.
+- "This device can't decode both views of a 3D film in time": the player decodes both views itself, and this device is too slow for it. A computer usually manages; many phones don't.
+- "The second view of this 3D film can't be read or decoded here": the copy has no second view to read. A quality level below **Original** carries one view only, and so does a copy made without the disc's second clip of each pair (a rip that kept only the `SSIF` folder's files, with no matching `.m2ts`).
+- Side by side or Top and bottom looks like two squashed pictures: that is how those modes look on a screen that isn't a 3D display in the same mode. Use **Anaglyph** with red and cyan glasses, or a 3D television or projector.
+
 ## Disc menus
 
 **"This disc uses BD-J (Java) menus, which this browser can't run: it lacks …. Choose a playlist to play."**

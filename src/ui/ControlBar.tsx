@@ -10,6 +10,8 @@ import { QualityMenu } from './QualityMenu';
 import { ShaderMenu } from './ShaderMenu';
 import { VideoOutputMenu } from './VideoOutputMenu';
 import { deinterlaceSetting, videoOutputSetting } from './video-output';
+import { applyStereoOutput, stereoSetting } from './stereo-output';
+import { stereoPlayability } from './stereo-speed';
 import { audioChannelsSetting } from './audio-channels';
 import { nightModeSetting } from './night-mode';
 import type { ShaderModel, ShaderModelState } from './shader-model';
@@ -176,6 +178,7 @@ interface ControlBarProps {
 export function ControlBar({ controller, snapshot, shaderModel, shaderState, visible, onOpenPlaylists, onFullscreen, onPictureInPicture, onMenuKey, remoteOpen, onToggleRemote, onMenuOpenChange, onSubtitleFiles, onPickSubtitleFiles, mkvTracks = [], onPickMkvTrack, storedSubtitles = null, toshoSearch = null, subtitleBatch = null, quality = null, encode = null, onPreferences }: ControlBarProps): ReactElement {
   const videoOutput = useSyncExternalStore(videoOutputSetting().subscribe, videoOutputSetting().get);
   const deinterlace = useSyncExternalStore(deinterlaceSetting().subscribe, deinterlaceSetting().get);
+  const stereo = useSyncExternalStore(stereoSetting().subscribe, stereoSetting().get);
   const sound = useSyncExternalStore(audioChannelsSetting().subscribe, audioChannelsSetting().get);
   const night = useSyncExternalStore(nightModeSetting().subscribe, nightModeSetting().get);
   const nightSwitch = {
@@ -360,6 +363,13 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
             onDeinterlace={(mode) => {
               deinterlaceSetting().choose(mode);
               controller.setDeinterlace(mode);
+            }}
+            stereo={{
+              value: stereo,
+              onPick: (mode) => {
+                stereoSetting().choose(mode);
+                void applyStereoOutput(controller, mode, () => stereoPlayability(controller));
+              },
             }}
             sound={{ value: sound, playing: controller.audioOutputChannels, onPick: (v) => audioChannelsSetting().choose(v) }}
             night={nightSwitch}

@@ -129,6 +129,20 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 ## Video
 
+- **3D Blu-ray, first stage (2026-12-04)** (spec `docs/superpowers/specs/2026-12-04-bluray-3d-design.md`). A 3D
+  playlist (one whose extension data names a dependent view) plays with both views decoded by edge264 in WebAssembly
+  (`mvc.wasm`, one thread), paired by decode time and shown side by side, top and bottom or as a red and cyan
+  anaglyph; with 3D off, or where the device is too slow or the second view can't be read, it plays in 2D. Left
+  open, on purpose: subtitles, menus and text sit at screen depth for both eyes (the disc's offset sequences are not
+  read); the disc's 3D menus and 3D subtitle streams (`STN_table_SS`'s other entries) are not read; interlaced 3D is
+  refused by the decoder; a multi-angle item inside a 3D playlist plays in 2D; a quality level is 2D (it re-encodes
+  the base view); shaders, deinterlacing, the HDR conversion, the element path and Picture in Picture don't take a
+  pair; BD-J's stereoscopic classes stay stubs; PSR24 is set as libbluray sets it (all ones), since its bits are not
+  public; the speed gate decodes a plain H.264 clip and assumes a pair costs 1.34 times a picture (measured on one
+  disc); each picture takes the earliest unit time not yet given out, so a picture the decoder drops shifts the
+  times after it until the next seek. Checked on the synthetic disc and, outside the repo, on one real disc's
+  playlists and a 17-second sample; not watched on a 3D display, and not on a phone. *Revisit if* a 3D film shows
+  the eyes swapped, subtitles that are uncomfortable in depth, or stutter on a device the gate let through.
 - **Interlaced H.264 (1080i) is decoded in software.** Chrome's hardware decoders fail on streams with
   `frame_mbs_only_flag` 0 ("Decoding error"; HDMV_DISC_A's 1080i logo is MBAFF), so those streams are configured with
   `prefer-software`. The decoded fields are then deinterlaced (see Deinterlacing below). *Revisit if* software decoding
@@ -453,7 +467,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   `docs/superpowers/specs/2026-12-03-honest-capabilities-design.md`; audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)).
   The other initial PSRs are libbluray's `bd_psr_init` defaults, including profile 2 with secondary video and audio
   (A3; "Picture-in-picture" under Video); the region (PSR20) and the languages and country (PSR16-19) come from the
-  person's disc preferences (below). A 3D disc is told nothing more, so it sees a 2D player; an Ultra HD disc is told
+  person's disc preferences (below). A 3D disc sees a 2D player unless a 3D output is chosen and the device decodes
+  both views in time ("3D Blu-ray, first stage" under Video); an Ultra HD disc is told
   the player plays Ultra HD and the display takes it (always, since the picture is scaled to the window), HDR10 only
   while the display reports HDR, and never Dolby Vision, HLG or HDR10+; PSR15 says stereo only on a stereo output and
   leaves out TrueHD and the DTS-HD extension where only cores are decoded. The Ultra HD bit meanings are Kodi's, found

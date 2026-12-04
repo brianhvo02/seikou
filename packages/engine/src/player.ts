@@ -42,7 +42,7 @@ import { UnsupportedCodecError, type DecoderError } from './decode/decoder';
 import { describeAudioDecoding, type AudioDecodeResult, type AudioDecoder, type AudioDecoderFactory } from './decode/audio-decoder';
 import type { OutputChannels } from './audio/channel-map';
 import { WebCodecsVideoDecoder, canDecodeVideo, canStartStream, type CanvasVideoDecoder, type VideoCodecApi, type VideoUnit } from './decode/video-decoder';
-import { probeVideoDecoderSpeed, type VideoBench } from './decode/video-probe';
+import { probeStereoDecoderSpeed, probeVideoDecoderSpeed, type StereoBench, type VideoBench } from './decode/video-probe';
 import { WasmVideoDecoder, frameFromPicture } from './decode/wasm-video-decoder';
 import { wasmVideoCodecFor } from './decode/wasm-video';
 import type { FromVideoWorker, ToVideoWorker } from './decode/video-worker-protocol';
@@ -178,7 +178,7 @@ export interface PlayerDeps {
    * MPEG-1, MPEG-2 and VC-1 video: starts a decoder worker (decode/video-worker.ts) and says where it loads video.wasm
    * from. Without it (no nested workers here) those playlists play without a picture, with the no-picture notice.
    */
-  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** Where the decoder worker fetches mvc.wasm from (a 3D Blu-ray's two views); without it a 3D playlist plays in 2D. */ readonly mvcWasmUrl?: string; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
+  readonly videoWasm?: { createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>; readonly wasmUrl: string; /** Where the decoder worker fetches mvc.wasm from (a 3D Blu-ray's two views); without it a 3D playlist plays in 2D. */ readonly mvcWasmUrl?: string; /** The clip probeStereoDecoder decodes; without it that answers null. */ readonly stereoBench?: StereoBench; /** The clips probeVideoDecoder decodes; without them it answers null. */ readonly bench?: VideoBench };
   /** A monotonic clock in milliseconds (performance.now); it drives the master clock when no audio plays. */
   nowMs(): number;
   /** Calls `callback` once at the next frame (requestAnimationFrame, or a 16 ms timer in a worker without it); the render loop started by attachCanvas asks again after every tick. */
@@ -785,6 +785,8 @@ export class Player {
   /** The 3D output chosen, and whether the page found the device decodes a 3D pair in time. */
   private stereoMode: StereoMode = 'off';
   private stereoDecodable = false;
+  /** The 3D decoder fell behind for good on the open disc since 3D was last turned on: its 3D playlists play in 2D. */
+  private stereoTooSlow = false;
   /** The 3D notices shown for the open disc since 3D was last turned on: each is said once. */
   private readonly stereoNotices = new Set<NoticeCode>();
   /** The deinterlacer, kept across interlaced sessions (its GPU backend with it); null before the first. */
@@ -1145,6 +1147,10 @@ export class Player {
       this.probeSpeed();
       return Promise.resolve();
     }
+    if (cmd.type === 'probeStereoDecoder') {
+      this.probeStereoSpeed();
+      return Promise.resolve();
+    }
     // a bufferFirst open waits for its fill: cancelling can't wait in the queue behind it
     if (cmd.type === 'cancelBuffer') {
       const hold = this.openHold;
@@ -1212,6 +1218,7 @@ export class Player {
         case 'readPlace':
         case 'captureVideo':
         case 'probeVideoDecoder':
+        case 'probeStereoDecoder':
         case 'videoElementAnswer':
         case 'videoBuffered':
         case 'videoStalled':
@@ -1646,7 +1653,7 @@ export class Player {
 
   /** Whether a 3D playlist is to be played in 3D: a 3D output is chosen, the device decodes pairs in time and has the decoder. */
   private get stereoWanted(): boolean {
-    return this.stereoMode !== 'off' && this.stereoDecodable && this.deps.videoWasm?.mvcWasmUrl !== undefined;
+    return this.stereoMode !== 'off' && this.stereoDecodable && !this.stereoTooSlow && this.deps.videoWasm?.mvcWasmUrl !== undefined;
   }
 
   /**
@@ -1658,7 +1665,10 @@ export class Player {
   async setStereoOutput(mode: StereoMode, decodable: boolean): Promise<void> {
     const was = this.stereoWanted;
     const first = this.stereoMode === 'off' && mode !== 'off';
-    if (first) this.stereoNotices.clear();
+    if (first) {
+      this.stereoNotices.clear();
+      this.stereoTooSlow = false;
+    }
     this.stereoMode = mode;
     this.stereoDecodable = decodable;
     this.compositor?.setStereoMode?.(mode);
@@ -2000,6 +2010,7 @@ export class Player {
     this.noPictureNotice = 'unsent';
     this.videoWasmFailed = false;
     this.stereoNotices.clear();
+    this.stereoTooSlow = false;
     this.videoWasmFailure = null;
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
@@ -6347,6 +6358,37 @@ export class Player {
     });
   }
 
+  /** The 3D measurement in progress, or the successful one the Player keeps; a failed one is forgotten. */
+  private stereoProbe: Promise<number | null> | null = null;
+
+  /**
+   * Answers probeStereoDecoder with stereoDecoderSpeed, as probeSpeed does for the other decoders: one measurement at
+   * a time, a success kept, a failure answered null and forgotten, and null without measuring while the page is
+   * hidden or a disc loads or plays, or when one of those overlapped the measurement.
+   */
+  private probeStereoSpeed(): void {
+    const wasm = this.deps.videoWasm;
+    const busy = this.pageHidden || this.state === 'loading' || this.state === 'buffering' || this.state === 'playing';
+    if (!wasm || wasm.mvcWasmUrl === undefined || (busy && !this.stereoProbe)) {
+      this.deps.emit({ type: 'stereoDecoderSpeed', speed: null });
+      return;
+    }
+    if (!this.stereoProbe) {
+      const run = { disturbed: false };
+      this.speedProbeRun = run;
+      this.stereoProbe = probeStereoDecoderSpeed({ videoWasm: wasm, nowMs: () => this.deps.nowMs(), ...(this.deps.setTimer ? { setTimer: this.deps.setTimer } : {}) }).then((fps) => {
+        if (this.speedProbeRun === run) this.speedProbeRun = null;
+        return run.disturbed ? null : fps;
+      });
+    }
+    const probe = this.stereoProbe;
+    const moduleUrl = wasm.mvcWasmUrl;
+    void probe.then((fps) => {
+      if (fps === null && this.stereoProbe === probe) this.stereoProbe = null;
+      this.deps.emit({ type: 'stereoDecoderSpeed', speed: fps === null ? null : { fps, moduleUrl } });
+    });
+  }
+
   /** The decoder for a stream of this coding type: the WASM decoder for MPEG-1, MPEG-2 and VC-1, WebCodecs otherwise. */
   private createVideoDecoder(codingType: number, opts: { readonly preferSoftware?: boolean; readonly displayAspect?: number; readonly stereo?: boolean } = {}): CanvasVideoDecoder {
     const wasm = this.deps.videoWasm;
@@ -6404,6 +6446,16 @@ export class Player {
     skip.lastUs = nowUs;
     if (skip.slowSent || skip.onUs < SLOW_DECODE_US) return;
     skip.slowSent = true;
+    if (s.stereo?.on) {
+      // the 3D decoder can skip nothing (each view refers to the other's pictures): the film goes on in 2D
+      this.deps.log?.(`3D: the decoder has been behind for ${SLOW_DECODE_US / 1e6} s`);
+      this.stereoTooSlow = true;
+      this.syncCapabilities();
+      this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+      const disc = this.disc;
+      if (disc) void this.restart(disc, this.restartPoint(s));
+      return;
+    }
     this.deps.log?.(`The video decoder has skipped pictures for ${SLOW_DECODE_US / 1e6} s in a row to keep up`);
     this.deps.emit({ type: 'videoDecoderTrouble', reason: 'slow' });
   }

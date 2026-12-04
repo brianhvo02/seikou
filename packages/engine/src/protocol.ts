@@ -625,6 +625,12 @@ export type EngineCommand =
    */
   | { readonly type: 'probeVideoDecoder' }
   /**
+   * Measures how fast this device decodes a 3D Blu-ray's video (the H.264 clip shipped with the engine, through the 3D
+   * decoder with no clock), answered by stereoDecoderSpeed. As probeVideoDecoder: run only when asked, answered at once,
+   * and answered null without measuring while the page is hidden or a disc loads or plays.
+   */
+  | { readonly type: 'probeStereoDecoder' }
+  /**
    * The player settings (PSR16-20) every disc's registers start with from the next open: the person's disc
    * preferences, resolved by the page. A setting left out keeps libbluray's default.
    */
@@ -997,7 +1003,13 @@ export type EngineEvent =
    * module at `moduleUrl`; null when the engine has no WASM video decoder, the measurement failed or timed out, or it was
    * not run because the page is hidden or a disc is loading or playing.
    */
-  | { readonly type: 'videoDecoderSpeed'; readonly speed: VideoDecoderSpeed | null };
+  | { readonly type: 'videoDecoderSpeed'; readonly speed: VideoDecoderSpeed | null }
+  /**
+   * The answer to probeStereoDecoder: pictures decoded per second of the 1080p H.264 clip by the 3D decoder (a pair
+   * costs about a third more than one of these), with the module's URL so a stored answer can be told from another
+   * build's. Null when it was not measured or could not be.
+   */
+  | { readonly type: 'stereoDecoderSpeed'; readonly speed: { readonly fps: number; readonly moduleUrl: string } | null };
 
 /** The whole decode speed probe gives up after this long (20 s) and is answered null; a controller waits a little longer for the answer. */
 export const VIDEO_PROBE_DEADLINE_MS = 20_000;

@@ -106,11 +106,12 @@ function hashedKey(pathname: string): string {
   return file.replace(/-[\w-]{8}(\.[^.]+)$/, '$1');
 }
 
+// mvc.wasm (a 3D Blu-ray's two views) and its 1080p bench clip are the same: fetched for a 3D film or its speed probe.
 // video.wasm (MPEG-1/2 and VC-1 decoding, about 1 MB) and the two 1080i bench clips load only when a disc needs the
 // decoder or the speed probe runs, so they are left out of the precache (see vite.config.ts) and kept here after their
 // first fetch, cache first: their URLs carry a content hash, and a newer build's copy replaces the older one.
 registerRoute(
-  ({ url, request }) => request.method === 'GET' && url.origin === self.location.origin && /^\/assets\/(video|mpeg2-1080i|vc1-1080i)-[^/]+\.(wasm|m2v|vc1)$/.test(url.pathname),
+  ({ url, request }) => request.method === 'GET' && url.origin === self.location.origin && /^\/assets\/(video|mvc|mpeg2-1080i|vc1-1080i|h264-1080p)-[^/]+\.(wasm|m2v|vc1|264)$/.test(url.pathname),
   async ({ request, url }) => {
     const cache = await caches.open(VIDEO_DECODER_CACHE);
     const hit = await cache.match(request);
