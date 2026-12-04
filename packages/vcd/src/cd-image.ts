@@ -11,8 +11,10 @@ import { VcdMissingFileError, VcdParseError } from './error';
  */
 export interface CdTrack {
   readonly number: number;
-  /** The path of the track's file in the source. */
+  /** The path of the track's file in the source (for a missing file, where it was looked for). */
   readonly path: string;
+  /** True when the track's file is not there: the track has no sectors, and the tracks after it lie at unknown addresses. */
+  readonly missing?: true;
   /** The cue sheet's mode. */
   readonly mode: string;
   /** The track's sectors in its file, its pregap there included: sector 0 is the first of them. */
@@ -70,9 +72,9 @@ interface Placed extends CdTrack {
 
 /**
  * Opens the image a cue sheet describes. Each `FILE` is looked for beside the cue sheet by its base name, without
- * case; a cue sheet that names one file that is not there takes the folder's only `.bin`. Throws
- * `VcdMissingFileError` naming a file that cannot be found, `VcdParseError` for a cue sheet that is none or a mode
- * it does not know.
+ * case; a cue sheet that names one file that is not there takes the folder's only `.bin`. A later track whose file
+ * is not there is kept as `missing`, with no sectors. Throws `VcdMissingFileError` naming the first track's file when
+ * that cannot be found, `VcdParseError` for a cue sheet that is none or a mode it does not know.
  * @internal
  */
 export async function openCdImage(source: ByteSource, cuePath: string): Promise<CdImage> {
@@ -88,8 +90,8 @@ export async function openCdImage(source: ByteSource, cuePath: string): Promise<
       continue;
     }
     const bins = source.list(dir).filter((n) => /\.bin$/i.test(n));
-    if (names.length !== 1 || bins.length !== 1) throw new VcdMissingFileError(name);
-    paths.set(name, beside(bins[0]));
+    if (names.length === 1 && bins.length === 1) paths.set(name, beside(bins[0]));
+    else if (name === cue.tracks[0]!.file) throw new VcdMissingFileError(name);
   }
 
   const placed: Placed[] = [];
@@ -97,7 +99,11 @@ export async function openCdImage(source: ByteSource, cuePath: string): Promise<
   cue.tracks.forEach((t, i) => {
     const layout = LAYOUTS[t.mode];
     if (!layout) throw new VcdParseError(`The cue sheet has a track of a mode that is not read: ${t.mode.slice(0, 20)}.`);
-    const path = paths.get(t.file)!;
+    const path = paths.get(t.file);
+    if (path === undefined) {
+      placed.push({ number: t.number, path: beside(t.file), mode: t.mode, sectors: 0, index1: 0, startLba: lba, fileStart: 0, firstLba: lba, missing: true });
+      return;
+    }
     const fileSectors = Math.floor(source.size(path) / layout.size);
     const fileStart = Math.min(t.index0 ?? t.index1, fileSectors);
     const next = cue.tracks[i + 1];
@@ -110,7 +116,7 @@ export async function openCdImage(source: ByteSource, cuePath: string): Promise<
   });
 
   return {
-    tracks: placed.map(({ number, path, mode, sectors, index1, startLba }) => ({ number, path, mode, sectors, index1, startLba })),
+    tracks: placed.map(({ number, path, mode, sectors, index1, startLba, missing }) => ({ number, path, mode, sectors, index1, startLba, ...(missing ? { missing } : {}) })),
     async readData(track, sector, count, signal) {
       const t = placed.find((p) => p.number === track);
       if (!t) throw new RangeError(`the image has no track ${track}`);

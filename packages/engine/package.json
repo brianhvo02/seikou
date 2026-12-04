@@ -19,6 +19,7 @@
     "@seikou/bdmv": "*",
     "@seikou/dvd": "*",
     "@seikou/hddvd": "*",
+    "@seikou/vcd": "*",
     "@seikou/matroska": "*",
     "@seikou/nas": "*",
     "@seikou/pg": "*"

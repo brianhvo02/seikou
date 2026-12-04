@@ -223,3 +223,87 @@ export function buildEntries(entries: ReadonlyArray<readonly [track: number, lba
   });
   return out;
 }
+
+/** One MPEG track of a disc being built. */
+export interface VcdTrackSpec {
+  /** The track's packs, 2324 bytes each. */
+  readonly packs: readonly Uint8Array[];
+  /** Places playback can start at, as pack numbers (0 is added: a track's first entry is its start). */
+  readonly entries?: readonly number[];
+}
+
+/** What `buildVcd` writes. */
+export interface VcdSpec {
+  readonly tracks: readonly VcdTrackSpec[];
+  /** `svcd` writes `SVCD/INFO.SVD` and `MPEG2/AVSEQnn.MPG` and no entry table. */
+  readonly kind?: 'vcd' | 'svcd';
+  readonly volume?: number;
+  readonly volumes?: number;
+  /** Write a `VCD/PSD.VCD`, as a disc with playback control has. */
+  readonly playbackControl?: boolean;
+  readonly name?: string;
+  /** Leave the info table out (an image that is no Video CD). */
+  readonly noInfo?: boolean;
+}
+
+/** Sectors of track 1 in a built disc. */
+export const BUILT_TRACK1_SECTORS = 300;
+/** Empty sectors between a track's index 1 and its first pack, as measured. */
+export const LEAD_SECTORS = 30;
+
+/**
+ * A whole Video CD image laid out as the measured discs are: track 1 the file system with the tables at sectors
+ * 150 and 151, then one track per stream with 150 sectors of pregap, 30 empty sectors, the packs and 150 empty
+ * sectors after them. `firstPack` is each stream track's disc address of its first pack.
+ */
+export function buildVcd(spec: VcdSpec): { files: Map<string, Uint8Array>; cuePath: string; firstPack: number[] } {
+  const svcd = spec.kind === 'svcd';
+  const firstPack: number[] = [];
+  let lba = BUILT_TRACK1_SECTORS;
+  for (const track of spec.tracks) {
+    firstPack.push(lba + 150 + LEAD_SECTORS);
+    lba += 150 + LEAD_SECTORS + track.packs.length + 150;
+  }
+  const iso: IsoFileSpec[] = [];
+  if (!spec.noInfo) {
+    iso.push({ path: svcd ? 'SVCD/INFO.SVD' : 'VCD/INFO.VCD', lba: 150, data: buildInfo({ id: svcd ? 'SUPERVCD' : 'VIDEO_CD', profile: svcd ? 0 : 1, volume: spec.volume, volumes: spec.volumes }) });
+  }
+  if (!svcd) {
+    const entries = spec.tracks.flatMap((track, i) => [...new Set([0, ...(track.entries ?? [])])].sort((a, b) => a - b).map((pack) => [i + 2, pack === 0 ? firstPack[i]! - LEAD_SECTORS : firstPack[i]! + pack] as const));
+    iso.push({ path: 'VCD/ENTRIES.VCD', lba: 151, data: buildEntries(entries) });
+    if (spec.playbackControl) iso.push({ path: 'VCD/PSD.VCD', lba: 152, data: new Uint8Array(64).fill(1) });
+  }
+  spec.tracks.forEach((track, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    iso.push({ path: svcd ? `MPEG2/AVSEQ${n}.MPG` : `MPEGAV/AVSEQ${n}.DAT`, lba: firstPack[i]!, size: track.packs.length * 2048 });
+  });
+  const empty = (submode: number): SectorSpec => ({ data: new Uint8Array(0), form: 2, submode });
+  const built = buildImage(
+    [
+      { sectors: buildIso(iso, { sectors: BUILT_TRACK1_SECTORS }) },
+      ...spec.tracks.map((track) => ({
+        pregap: 150,
+        sectors: [
+          ...Array.from({ length: LEAD_SECTORS }, () => empty(0x60)),
+          ...track.packs.map((data): SectorSpec => ({ data, form: 2, submode: 0x62, coding: 0x0f })),
+          ...Array.from({ length: 150 }, () => empty(0x20)),
+        ],
+      })),
+    ],
+    spec.name ?? 'Disc',
+  );
+  return { ...built, firstPack };
+}
+
+/** A track's packs as a copied `AVSEQnn.DAT`: a 44-byte RIFF `CDXA` header, then the raw sectors. */
+export function buildDat(packs: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(44 + packs.length * 2352);
+  out.set(new TextEncoder().encode('RIFF'));
+  new DataView(out.buffer).setUint32(4, out.length - 8, true);
+  out.set(new TextEncoder().encode('CDXAfmt '), 8);
+  new DataView(out.buffer).setUint32(16, 16, true);
+  out.set(new TextEncoder().encode('data'), 36);
+  new DataView(out.buffer).setUint32(40, packs.length * 2352, true);
+  packs.forEach((data, i) => out.set(rawSector(1000 + i, { data, form: 2, submode: 0x62, coding: 0x0f }), 44 + i * 2352));
+  return out;
+}

@@ -13,6 +13,10 @@ import { DvdParseError, dvdPlaylists, openDvd, type Dvd } from '@seikou/dvd';
 import { HdDvdParseError } from '@seikou/hddvd/error';
 import { hddvdNames, hddvdPlaylists } from '@seikou/hddvd/model';
 import { HdDvdStandardContentError, openHdDvd, type HdDvd } from '@seikou/hddvd/open-hddvd';
+import { detectVcd } from '@seikou/vcd/detect';
+import { VcdMissingFileError, VcdParseError } from '@seikou/vcd/error';
+import { vcdPlaylists, vcdTrackOf } from '@seikou/vcd/model';
+import { openVcd, type VcdDisc } from '@seikou/vcd/open-vcd';
 
 const INDEX_PATH = 'BDMV/INDEX.BDMV';
 const MOVIE_OBJECT_PATH = 'BDMV/MOVIEOBJECT.BDMV';
@@ -85,17 +89,20 @@ export interface PlaylistSummary {
 }
 
 /**
- * Everything the engine reads from a disc's metadata files when it opens it. A DVD and an HD DVD are modelled as a
- * Blu-ray: the titles are synthetic playlists (`T01` on, from `@seikou/dvd`'s `dvdPlaylists` and `@seikou/hddvd`'s
- * `hddvdPlaylists`), the index a stub with no titles, and there are no clips, movie objects or sounds.
+ * Everything the engine reads from a disc's metadata files when it opens it. A DVD, an HD DVD and a Video CD are
+ * modelled as a Blu-ray: the titles (a Video CD's tracks) are synthetic playlists (`T01` on, from `@seikou/dvd`'s
+ * `dvdPlaylists`, `@seikou/hddvd`'s `hddvdPlaylists` and `@seikou/vcd`'s `vcdPlaylists`), the index a stub with no
+ * titles, and there are no clips, movie objects or sounds.
  */
 export interface DiscModel {
-  /** The disc's format: a Blu-ray (`BDMV`), a DVD (`VIDEO_TS`) or an HD DVD (`HVDVD_TS`). */
-  readonly format: 'bdmv' | 'dvd' | 'hddvd';
+  /** The disc's format: a Blu-ray (`BDMV`), a DVD (`VIDEO_TS`), an HD DVD (`HVDVD_TS`), a Video CD or a Super Video CD (an image by its cue sheet, or a copied `MPEGAV` or `MPEG2` folder). */
+  readonly format: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd';
   /** A DVD's parsed IFO files; absent otherwise. */
   readonly dvd?: Dvd;
   /** An HD DVD's playlist and clips; absent otherwise. */
   readonly hddvd?: HdDvd;
+  /** A Video CD's or Super Video CD's tracks; absent otherwise. */
+  readonly vcd?: VcdDisc;
   /** The parsed `index.bdmv`: the titles and their objects (for a DVD, a stub with no titles). */
   readonly index: IndexBdmv;
   /** The index names a BD-J object (`indexUsesBdj`). */
@@ -119,7 +126,9 @@ export interface DiscModel {
  * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`) is a DVD, whose IFO files are read (`openDvd`) and its titles made playlists,
  * and a DVD whose IFOs don't parse throws `DiscError` `not-bdmv`. One with neither but with an `HVDVD_TS` folder is an HD
  * DVD: its playlist and time maps are read (`openHdDvd`) and its titles made playlists; a standard content one throws
- * `hddvd-standard`, a playlist that doesn't parse `not-bdmv`. For a Blu-ray it reads `index.bdmv`, every playlist,
+ * `hddvd-standard`, a playlist that doesn't parse `not-bdmv`. One with none of those but a cue sheet at its root, or an
+ * `MPEGAV` or `MPEG2` folder of stream files, is opened as a Video CD (`openVcd`): each track is a playlist; an image
+ * that is no Video CD throws `not-bdmv`, one whose first track's file is missing `missing-file`. For a Blu-ray it reads `index.bdmv`, every playlist,
  * `MovieObject.bdmv` (with the CLPI files its navigator needs), the menu sounds and the disc id, then checks that the main playlist's first clip is readable. Reads are issued
  * together. A file that is missing, can't be read or is damaged is read from its copy in `BDMV/BACKUP` (index,
  * `MovieObject.bdmv`, playlists and clip info), with a warning. It throws `DiscError` with code `not-bdmv` (no index or no playlists, or a damaged index), `encrypted` or
@@ -132,6 +141,7 @@ export async function openDisc(source: ByteSource): Promise<DiscModel> {
   if (!onDisc(source, INDEX_PATH)) {
     if (DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
     if (source.list('HVDVD_TS').length > 0) return openHdDvdDisc(source);
+    if (detectVcd(source)) return openVcdDisc(source);
   }
   const playlistFiles = [...new Set([...source.list('BDMV/PLAYLIST'), ...source.list(backupPath('BDMV/PLAYLIST'))])]
     .filter((name) => name.endsWith('.MPLS'))
@@ -139,7 +149,7 @@ export async function openDisc(source: ByteSource): Promise<DiscModel> {
   const missing: string[] = [];
   if (!onDisc(source, INDEX_PATH)) missing.push(INDEX_PATH);
   if (playlistFiles.length === 0) missing.push('BDMV/PLAYLIST/*.MPLS');
-  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV), DVD (VIDEO_TS) or HD DVD (HVDVD_TS) backup.', missing);
+  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV), DVD (VIDEO_TS), HD DVD (HVDVD_TS) or Video CD backup.', missing);
 
   const warnings: string[] = [];
   let index: IndexBdmv;
@@ -256,6 +266,24 @@ async function openHdDvdDisc(source: ByteSource): Promise<DiscModel> {
     return name ? { ...summary, name } : summary;
   });
   return { format: 'hddvd', hddvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries: named, clips: new Map(), movieObjects: null, sounds: null, warnings: [...hddvd.warnings] };
+}
+
+/**
+ * Opens a Video CD or Super Video CD: each track a playlist, in disc order, named "Track 1" on as a player counts
+ * them (the disc's track 2 is its first). A track that can't be played is listed so, with a warning.
+ */
+async function openVcdDisc(source: ByteSource): Promise<DiscModel> {
+  let vcd: VcdDisc;
+  try {
+    vcd = await openVcd(source);
+  } catch (err) {
+    if (err instanceof VcdMissingFileError) throw new DiscError('missing-file', `${err.message} Put the image's files in one folder and open it again.`, [err.file]);
+    if (err instanceof VcdParseError) throw new DiscError('not-bdmv', `This disc image is not a Video CD or Super Video CD that Seikou can play: ${err.message}`);
+    throw err;
+  }
+  const { playlists, summaries } = vcdPlaylists(vcd);
+  const named = summaries.map((summary): PlaylistSummary => ({ ...summary, name: `Track ${(vcdTrackOf(summary.id) ?? 2) - 1}` }));
+  return { format: vcd.kind, vcd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries: named, clips: new Map(), movieObjects: null, sounds: null, warnings: [...vcd.warnings] };
 }
 
 /**

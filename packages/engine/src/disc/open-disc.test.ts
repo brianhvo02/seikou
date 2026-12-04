@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { buildClpi, buildIndex, buildMpls, buildSoundBdmv } from '../../../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects } from '../../../../tests/helpers/hdmv-builders';
 import { clipFiles } from '../../../../tests/helpers/hddvd-builders';
+import { stillTrackPacks } from '../../../../tests/helpers/mpeg1-muxer';
+import { buildDat, buildVcd } from '../../../../tests/helpers/vcd-builders';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
@@ -377,6 +379,55 @@ describe('openDisc on a DVD', () => {
   });
 });
 
+
+describe('openDisc on a Video CD', () => {
+  const image = (spec: Parameters<typeof buildVcd>[0] = { tracks: [{ packs: stillTrackPacks({ packs: 150 }) }, { packs: stillTrackPacks({ packs: 600 }), entries: [300] }] }): FileSource =>
+    new FileSource(normalizeDiscPaths([...buildVcd(spec).files].map(([path, bytes]) => [`Lantern Road/${path}`, new Blob([bytes as BlobPart])] as const)));
+
+  it('opens a cue sheet\'s image as a Video CD model: a playlist per track in disc order, named by track', async () => {
+    const model = await openDisc(image());
+    expect(model.format).toBe('vcd');
+    expect(model.vcd?.tracks).toHaveLength(2);
+    expect(model.summaries.map((s) => [s.id, s.name, s.durationUs, s.chapterCount, s.playable])).toEqual([
+      ['T02', 'Track 1', 2_000_000, 1, true],
+      ['T03', 'Track 2', 8_000_000, 2, true],
+    ]);
+    expect([...model.playlists.keys()]).toEqual(['T02', 'T03']);
+    expect(model.index.titles).toEqual([]);
+    expect(model.movieObjects).toBeNull();
+    expect(model.usesBdj).toBe(false);
+  });
+
+  it('opens a Super Video CD image as format svcd, with the warning that its chapters are not read', async () => {
+    const model = await openDisc(image({ kind: 'svcd', tracks: [{ packs: stillTrackPacks({ packs: 150 }) }] }));
+    expect(model.format).toBe('svcd');
+    expect(model.warnings.join(' ')).toMatch(/chapters/);
+  });
+
+  it('refuses an image that is no Video CD, and names a first track that is missing', async () => {
+    await expect(openDisc(image({ noInfo: true, tracks: [{ packs: stillTrackPacks({ packs: 50 }) }] }))).rejects.toMatchObject({ code: 'not-bdmv', message: expect.stringMatching(/not a Video CD/) });
+    const files = buildVcd({ tracks: [{ packs: stillTrackPacks({ packs: 50 }) }] }).files;
+    files.delete('Disc (Track 1).bin');
+    const source = new FileSource(new Map([...files].map(([path, bytes]) => [path.toUpperCase(), new Blob([bytes as BlobPart])])));
+    await expect(openDisc(source)).rejects.toMatchObject({ code: 'missing-file', paths: ['Disc (Track 1).bin'] });
+  });
+
+  it('opens a copied MPEGAV folder', async () => {
+    const source = new FileSource(new Map([['MPEGAV/AVSEQ01.DAT', new Blob([buildDat(stillTrackPacks({ packs: 150 })) as BlobPart])]]));
+    const model = await openDisc(source);
+    expect(model.format).toBe('vcd');
+    expect(model.summaries.map((s) => s.id)).toEqual(['T02']);
+  });
+
+  it('asks a Blu-ray for no Video CD file, even with a cue sheet beside it', async () => {
+    const asked: string[] = [];
+    const source = disc({ ...baseFiles(), 'Movie/soundtrack.cue': new Uint8Array([0x46]) });
+    const list = source.list.bind(source);
+    source.list = (dir) => (asked.push(dir), list(dir));
+    expect((await openDisc(source)).format).toBe('bdmv');
+    expect(asked.filter((dir) => dir === '' || dir === 'MPEGAV' || dir === 'MPEG2')).toEqual([]);
+  });
+});
 
 describe('openDisc on an HD DVD', () => {
   const playlist = new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>

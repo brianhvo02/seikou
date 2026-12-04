@@ -16,6 +16,8 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `iso9660.ts` | Internal: the file system of the first track: files by path, with their disc addresses and sizes. |
 | `info.ts`, `entries.ts` | Internal: the info table (kind, version, volume in its set) and the entry table (the places playback can start at). |
 | `stream.ts` | Internal: a track's sectors as the video and audio packets of its MPEG system stream, with their times. |
+| `detect.ts`, `open-vcd.ts` | Internal: whether a source holds a Video CD (a cue sheet, or a copied `MPEGAV` or `MPEG2` folder), and the open disc: each track's span, length, picture, sound and entries. |
+| `model.ts` | Internal: the tracks as Blu-ray-shaped playlists (`T02` on) with summaries for a track list. |
 
 ## Usage
 

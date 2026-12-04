@@ -124,7 +124,8 @@ frame counts only when the next frame's header follows it.
 - Video CD 2.0, playback control (`PSD.VCD`, `LOT.VCD`), segment play items, a second
   audio stream (`0xC1`), a track that is not constant rate.
 - A copied disc folder (`MPEGAV/AVSEQnn.DAT` as RIFF `CDXA` files): read from the public layout of that wrapper
-  (a 44-byte RIFF header, then raw 2352-byte sectors), untried on a real copy.
+  (a 44-byte RIFF header, then raw 2352-byte sectors), untried on a real copy. Its entries are placed by their distance
+  from the track's first entry, less the 30 empty sectors a copy leaves out.
 - **Any Super Video CD.** What is read of one is what it shares with the above (the image, the file system, the
   system id `SUPERVCD` in `SVCD/INFO.SVD` at the same offsets as `INFO.VCD`'s first fields, MPEG-2 packs in
   `MPEG2/AVSEQnn.MPG` tracks). Its entry table, search index (`SEARCH.DAT`), track table (`TRACKS.SVD`) and
