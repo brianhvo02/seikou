@@ -136,7 +136,7 @@ Many older discs, and most live concerts and TV shows, are interlaced (480i, 576
 | `M` | Top menu |
 | `P` | Pop-up menu |
 
-While a disc menu is shown, the arrow keys, Enter and the number keys `0` to `9` go to the menu instead.
+While a disc menu is shown, the arrow keys, Enter and the number keys `0` to `9` go to the menu instead. On a disc with Java menus, `R`, `G`, `Y` and `B` are the remote's red, green, yellow and blue keys (so `G` is not the camera angle there; use the **Angle** button).
 
 ### Mouse
 

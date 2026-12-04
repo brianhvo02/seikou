@@ -389,7 +389,7 @@ export interface AudioTrack {
 }
 
 /** Remote-control keys for disc menus (BD_VK_*); topMenu is a menu call. */
-export type MenuKey = 'up' | 'down' | 'left' | 'right' | 'ok' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'topMenu' | 'popup';
+export type MenuKey = 'up' | 'down' | 'left' | 'right' | 'ok' | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'topMenu' | 'popup' | 'red' | 'green' | 'yellow' | 'blue';
 
 /** What to hold in a NAS disc's read-ahead cache: a playlist from `fromSeconds` on, `targetBytes` of it. */
 export interface BufferRequest {
@@ -721,7 +721,7 @@ export type EngineCommand =
   /** The remote's Menu key: calls the top menu (same as `playTitle` 0). */
   | { readonly type: 'menuCall' }
   /** `repeat`: a held key's auto-repeat (KeyboardEvent.repeat), which a BD-J title's full input queue may merge. */
-  | { readonly type: 'menuKey'; readonly key: MenuKey; readonly repeat?: boolean }
+  | { readonly type: 'menuKey'; readonly key: MenuKey; readonly repeat?: boolean; readonly phase?: 'press' | 'release' }
   /** In the 1920×1080 menu space. Under a BD-J title a move is BDJ_EVENT_MOUSE, a click also the activate key. */
   | { readonly type: 'pointer'; readonly kind: 'move' | 'click'; readonly x: number; readonly y: number }
   /** Forgets the open disc or episode ("Open another disc"): stops playback, the menu program and BD-J, drops the subtitle set, ends the NAS reads (fill and cache), and returns to `idle`. */

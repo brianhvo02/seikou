@@ -72,7 +72,15 @@ test('BDJ_DISC_A: arrows and Enter on the main menu show within 0.2 s; a click, 
   test.setTimeout(180_000);
   await open(page, 'BDJ_DISC_A');
   const player = page.getByTestId('player');
-  await expect(player).toHaveAttribute('data-playlist', '00149', { timeout: 60_000 }); // the menu's playlist
+  // An Ultra HD disc: on a display without HDR it first shows its own notice about the television (playlist 00110,
+  // an OK button), as it does on a player, since it is told what the display can do. OK goes on to the logos.
+  await expect(player).toHaveAttribute('data-playlist', /^(00110|00833|00149)$/, { timeout: 60_000 });
+  if ((await player.getAttribute('data-playlist')) === '00110') {
+    await expect(player).toHaveAttribute('data-bdj-menu', 'true', { timeout: 30_000 });
+    await settled(page, 1000);
+    await page.keyboard.press('Enter');
+  }
+  await expect(player).toHaveAttribute('data-playlist', '00149', { timeout: 90_000 }); // the menu's playlist
   await expect(player).toHaveAttribute('data-bdj-menu', 'true', { timeout: 30_000 });
   await settled(page, 1500); // faded in, PLAY focused
   // the mouse over the menu hides the control bar at once (ruling R9)

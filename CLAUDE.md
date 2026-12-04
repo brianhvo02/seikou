@@ -43,6 +43,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Menu timing (selection and composition timeouts, the activated state, compositions at their PTS) | `2026-12-03-menu-timing-design.md` |
 | Menus across updates (repeated display sets, invalid moves, SD planes) | `2026-12-03-menu-updates-design.md` |
 | Fast forward, fast reverse and frame step | `2026-12-04-trick-play-design.md` |
+| BD-J keys (press and release, colour keys), rates and a stop | `2026-12-04-bdj-keys-rate-stop-design.md` |
 | Playback keys for BD-J titles (the key interest table) | `2026-12-03-bdj-playback-keys-design.md` |
 | BD-J shutdown (`destroyXlet` before the save) | `2026-12-03-bdj-shutdown-design.md` |
 | Blu-ray multi-angle | `2026-12-03-multi-angle-design.md` |

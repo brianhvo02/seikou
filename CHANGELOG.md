@@ -8,12 +8,14 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Colour keys for Java menus:** the red, green, yellow and blue keys of a remote, as four buttons on the on-screen remote and as `R`, `G`, `Y` and `B` on the keyboard while a Java-menu disc plays (there `G` is green, not the next angle).
 - **Fast forward and fast reverse:** the ⏪ and ⏩ buttons (or `<` and `>`) run through a disc at 2 times the speed, and each further press doubles it up to 32 times. Pictures are shown in turn with no sound; Play or Space goes back to normal speed. A disc can forbid it, as on a player.
 - **Next and previous frame:** while paused, the ▮▶ and ◀▮ buttons (or `.` and `,`) show the next picture or the one before.
 - **Slow motion:** the **Slow** button while paused (or `/` at any time) plays at half speed with no sound, and each further press halves it down to a sixteenth. Play or Space goes back to normal speed. Not available on HDR discs yet.
 
 ### Fixed
 
+- **Java menus (BD-J):** a key now reaches the disc as a press when it goes down and a release when it comes up, as a remote's does; a video a menu stopped starts again where it was when the menu asks; and the disc is told the speed it is really played at.
 - **Disc images whose clips are marked as real-time files:** some Blu-ray images mark every file in their stream folder this way, and Seikou read them as not being files at all, so the disc opened with nothing to play. They are read as ordinary files now.
 - **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikou could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.
 - **Top Menu after a resume or a start from the library:** on some discs the menu depends on set-up the disc does when it first starts, and without it the menu ended at once: the film stopped and nothing came up. Worse, the place saved at that moment made every later Resume do the same. Seikou now starts the disc from its beginning when that happens, so you get its menu (after the disc's opening logos), and a place saved in the broken state resumes under the right title again.

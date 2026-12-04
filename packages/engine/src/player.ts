@@ -154,6 +154,7 @@ const MENU_KEY_UO: Partial<Record<MenuKey, UoOp>> = {
 };
 const MENU_KEY_VK: Readonly<Record<Exclude<MenuKey, 'topMenu'>, number>> = {
   up: BdVk.UP, down: BdVk.DOWN, left: BdVk.LEFT, right: BdVk.RIGHT, ok: BdVk.ENTER, popup: BdVk.POPUP,
+  red: BdVk.RED, green: BdVk.GREEN, yellow: BdVk.YELLOW, blue: BdVk.BLUE,
   '0': BdVk.D0, '1': BdVk.D1, '2': BdVk.D2, '3': BdVk.D3, '4': BdVk.D4, '5': BdVk.D5, '6': BdVk.D6, '7': BdVk.D7, '8': BdVk.D8, '9': BdVk.D9,
 };
 
@@ -469,6 +470,10 @@ interface Scan {
   busy: boolean;
   readonly session: Session;
 }
+
+/** keys.h BD_VK_KEY_PRESSED and BD_VK_KEY_RELEASED: the flags that make a key event its press or its release alone. */
+const BD_VK_KEY_PRESSED = 0x80000000;
+const BD_VK_KEY_RELEASED = 0x20000000;
 
 /** How long a playback key waits for Java's answer; after that it counts as taken, so the player never acts twice. */
 const BDJ_KEY_WAIT_MS = 1000;
@@ -1224,7 +1229,7 @@ export class Player {
           else if (!this.refused('menuCall')) this.playTitle(0);
           break;
         case 'menuKey':
-          this.menuKey(cmd.key, cmd.repeat === true);
+          this.menuKey(cmd.key, cmd.repeat === true, cmd.phase);
           break;
         case 'pointer':
           this.pointer(cmd.kind, cmd.x, cmd.y);
@@ -2881,7 +2886,7 @@ export class Player {
       port: this.bdjPort(live),
       regs: programRegs,
       disc: this.programDisc(disc),
-      ...(this.streamRules ? { streamRules: this.streamRules } : {}),
+      ...(this.streamRules ? { streamRules: this.streamRules, asPlayer: true } : {}),
       events,
       psrEvents: sink,
       startTitle: (t) => {
@@ -3161,7 +3166,7 @@ export class Player {
       liveTime: this.deps.navigation !== 'libbluray',
       navTimer: this.deps.navigation !== 'libbluray',
       menuFallback: this.deps.navigation !== 'libbluray',
-      ...(this.streamRules ? { streamRules: this.streamRules } : {}),
+      ...(this.streamRules ? { streamRules: this.streamRules, asPlayer: true } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,
       preloadSubPathIg: (clipId, signal) => this.preloadSubPathIg(clipId, signal).catch((err: unknown) => {
@@ -3328,11 +3333,13 @@ export class Player {
     return regs;
   }
 
-  private menuKey(key: MenuKey, repeat = false): void {
+  private menuKey(key: MenuKey, repeat = false, phase?: 'press' | 'release'): void {
     if (this.bdj) {
-      this.bdjUserInput(this.bdj, key === 'topMenu' ? BdVk.ROOT_MENU : MENU_KEY_VK[key], repeat);
+      this.bdjUserInput(this.bdj, key === 'topMenu' ? BdVk.ROOT_MENU : MENU_KEY_VK[key], repeat, phase);
       return;
     }
+    // a key's release and the colour keys mean something to a BD-J application only
+    if (phase === 'release' || key === 'red' || key === 'green' || key === 'yellow' || key === 'blue') return;
     const nav = this.navigator;
     if (!nav) {
       // no program runs (a resume or a pick played the playlist directly): Top Menu starts the disc's menu again
@@ -3367,9 +3374,24 @@ export class Player {
    * mask), every other key goes to Java as BDJ_EVENT_VK_KEY, unfiltered by key interest and by the UO mask (libbluray
    * checks neither for BD-J titles at UO restriction RELAXED).
    */
-  private bdjUserInput(entry: BdjTitle, vk: number, repeat: boolean): void {
+  private bdjUserInput(entry: BdjTitle, vk: number, repeat: boolean, phase?: 'press' | 'release' | 'click'): void {
     const { bdjUserInput, UoRestriction } = entry.provider.input;
-    const input = bdjUserInput(vk, { level: UoRestriction.RELAXED, popupShown: false, isUoMasked: (op) => entry.host.isUoMasked(op) });
+    const ctx = { level: UoRestriction.RELAXED, popupShown: false, isUoMasked: (op: UoOp) => entry.host.isUoMasked(op) };
+    // a mouse click stays one event: Java makes its pressed, clicked and released from it
+    if (this.deps.navigation !== 'libbluray' && phase !== 'click') {
+      // A player sends a remote key's press and its release as two events, and no typed event (libbluray, below,
+      // sends pressed, typed and released at once). A key with no phase (a tap on the on-screen remote) is both.
+      const flags = phase === 'press' ? [BD_VK_KEY_PRESSED] : phase === 'release' ? [BD_VK_KEY_RELEASED] : [BD_VK_KEY_PRESSED, BD_VK_KEY_RELEASED];
+      for (const flag of flags) {
+        const input = bdjUserInput((vk | flag) >>> 0, ctx);
+        if (input.kind !== 'none' && flag === BD_VK_KEY_PRESSED && !repeat) this.bdjLatency?.input(this.deps.nowMs(), entry.plane.version());
+        if (input.kind === 'menuCall') this.bdjPlayTitle(entry, 0);
+        else if (input.kind === 'event') entry.session.event(input.ev, input.param, repeat ? 'repeat' : undefined);
+      }
+      return;
+    }
+    if (phase === 'release') return;
+    const input = bdjUserInput(vk, ctx);
     // a held key's repeats are not new presses; the first answer times the press
     if (input.kind !== 'none' && !repeat) this.bdjLatency?.input(this.deps.nowMs(), entry.plane.version());
     if (input.kind === 'menuCall') this.bdjPlayTitle(entry, 0);
@@ -3398,7 +3420,7 @@ export class Player {
       const { BDJ_EVENT_MOUSE, bdjMouseParam } = entry.provider.input;
       entry.session.event(BDJ_EVENT_MOUSE, bdjMouseParam(px, py), kind === 'move' ? 'move' : undefined);
       if (kind === 'move') return;
-      this.bdjUserInput(entry, BdVk.MOUSE_ACTIVATE, false);
+      this.bdjUserInput(entry, BdVk.MOUSE_ACTIVATE, false, 'click');
       this.updateBdjMenu(entry);
       // only a tap on a shown menu can be ignored (the UI sends others only when the plane is empty)
       if (entry.menuVisible) entry.taps.tap(this.memory.bdjTapWindowMs);

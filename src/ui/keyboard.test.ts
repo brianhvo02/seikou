@@ -9,6 +9,14 @@ describe('keyToAction', () => {
     expect(keyToAction('<')).toEqual({ type: 'rewind' });
     expect(keyToAction('.')).toEqual({ type: 'frameStep' });
     expect(keyToAction(',')).toEqual({ type: 'frameBack' });
+    // under a BD-J title R, G, Y and B are the remote's colour keys; elsewhere G is the angle key and the rest nothing
+    expect(keyToAction('r', { menuActive: false, bdj: true })).toEqual({ type: 'menuKey', key: 'red' });
+    expect(keyToAction('G', { menuActive: false, bdj: true })).toEqual({ type: 'menuKey', key: 'green' });
+    expect(keyToAction('y', { menuActive: true, bdj: true })).toEqual({ type: 'menuKey', key: 'yellow' });
+    expect(keyToAction('b', { menuActive: false, bdj: true })).toEqual({ type: 'menuKey', key: 'blue' });
+    expect(keyToAction('g')).toEqual({ type: 'cycleAngle' });
+    expect(keyToAction('r')).toBeNull();
+    expect(keyActionUo({ type: 'menuKey', key: 'red' }, { playing: true, popupShown: false })).toBeNull();
     expect(keyToAction('/')).toEqual({ type: 'slowMotion' });
     expect(keyActionUo({ type: 'slowMotion' }, { playing: true, popupShown: false })).toBe('forwardPlay');
     expect(keyActionUo({ type: 'frameBack' }, { playing: false, popupShown: false })).toBe('backwardPlay');

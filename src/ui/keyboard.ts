@@ -25,7 +25,11 @@ export type KeyAction =
 export interface KeyContext {
   /** A disc menu is shown: arrows, Enter and digits go to it. */
   readonly menuActive: boolean;
+  /** A BD-J title runs: R, G, Y and B are the remote's colour keys. */
+  readonly bdj?: boolean;
 }
+
+const COLOUR_KEYS: Readonly<Record<string, MenuKey>> = { r: 'red', g: 'green', y: 'yellow', b: 'blue' };
 
 const MENU_ARROWS: Readonly<Record<string, MenuKey>> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok' };
 
@@ -34,6 +38,10 @@ export function keyToAction(key: string, ctx: KeyContext = { menuActive: false }
   if (ctx.menuActive) {
     const menuKey = MENU_ARROWS[key] ?? (/^[0-9]$/.test(key) ? (key as MenuKey) : undefined);
     if (menuKey) return { type: 'menuKey', key: menuKey };
+  }
+  if (ctx.bdj) {
+    const colour = COLOUR_KEYS[key.toLowerCase()];
+    if (colour) return { type: 'menuKey', key: colour };
   }
   switch (key) {
     case ' ':

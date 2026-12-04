@@ -48,6 +48,8 @@ const MAX_ANGLE = 8;
 const MAX_SOUND_ID = 0xff;
 const BDJ_PLAYBACK_START = 1;
 const BDJ_PLAYBACK_STOP = 2;
+/** bd_set_rate's BLURAY_RATE_NORMAL: normal speed in BDJ_EVENT_RATE's units. */
+const RATE_NORMAL = 90_000;
 
 const num = (v: BdjWireValue | undefined): number => Number(v ?? 0);
 const long = (v: BdjWireValue | undefined): bigint => BigInt(String(v ?? 0));
@@ -72,6 +74,11 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
   private waitStart = false;
   private still = false;
   private lastTime45 = -1;
+  /**
+   * The playlist Java stopped (a JMF stop closes it) and where, in the 90 kHz playlist time a seek takes: a start
+   * with no playlist open goes on from there, as a stopped player's does. Only with `asPlayer`.
+   */
+  private stopped: { readonly playlist: number; time: bigint } | null = null;
   private titleUo: UoMask = EMPTY_UO_MASK;
   private st0Uo: UoMask = EMPTY_UO_MASK;
   private uoMaskValue: UoMask = EMPTY_UO_MASK;
@@ -200,7 +207,9 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
   /** bdpriv_play_playlist_at → _play_playlist_at, _open_playlist, bdpriv_seek */
   private async selectPlaylist(playlist: number, playitem: number, playmark: number, time: bigint): Promise<number> {
     if (playlist < 0) {
+      const at = this.deps.asPlayer ? this.stopPosition() : null;
       this.closePlaylist();
+      this.stopped = at;
       return 1;
     }
     if (playlist > MAX_PLAYLIST) return 0;
@@ -225,8 +234,27 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
     return 1;
   }
 
+  /** The open playlist and the 90 kHz playlist time playback has reached, for a start after this stop; null when none is open. */
+  private stopPosition(): { readonly playlist: number; time: bigint } | null {
+    const pl = this.playlist;
+    const pi = pl?.playItems[this.currentItem];
+    if (!pl || !pi || !this.timeline) return null;
+    const clip45 = this.lastTime45 >= 0 ? this.lastTime45 : pi.inTime;
+    const time90 = Math.round((this.timeline.itemStartUs(this.currentItem) * 90) / 1000) + Math.max(0, clip45 - pi.inTime) * 2;
+    return { playlist: this.deps.regs.psrRead(PSR.PLAYLIST), time: BigInt(time90) };
+  }
+
+  /** A start with no playlist open, after a stop: the stopped playlist opens again where it was and plays. */
+  private async resumeStopped(at: { readonly playlist: number; readonly time: bigint }): Promise<void> {
+    const ok = await this.selectPlaylist(at.playlist, -1, -1, at.time);
+    if (!ok || !this.playlist) return;
+    this.waitStart = false;
+    this.deps.port.setRate(this.still ? 0 : 1);
+  }
+
   /** _close_playlist */
   private closePlaylist(): void {
+    this.stopped = null;
     this.openSeq++;
     this.deps.port.stopPlaylist();
     this.playlist = null;
@@ -297,6 +325,8 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
   /** bdpriv_seek: each valid request is one _seek_internal, in this order; always 1. */
   private seek(playitem: number, playmark: number, time: bigint): bigint {
     const pl = this.playlist;
+    // a seek while stopped (a start at a media time) moves where the start goes on from
+    if (!pl && this.stopped && time >= 0n) this.stopped.time = time;
     if (!pl || !this.timeline) return 1n;
     for (const step of seekSteps(this.timeline, pl, playitem, playmark, time)) {
       this.seekInternal(this.positionOf(step));
@@ -369,6 +399,11 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
     if (reason === BDJ_PLAYBACK_START) this.waitStart = false;
     this.still = rate < 0.5;
     if (this.playlist) this.deps.port.setRate(!this.waitStart && !this.still ? 1 : 0);
+    else if (reason === BDJ_PLAYBACK_START && this.stopped) void this.resumeStopped(this.stopped);
+    // the player plays at normal speed or holds the picture, nothing between or beyond: Java is told which, where it
+    // asked for another rate (a Clock "is only guaranteed to set its rate exactly to 1.0")
+    const played = this.still ? 0 : 1;
+    if (this.deps.asPlayer && this.titleType === 'bdj' && rate !== played) this.deps.events.rate(played * RATE_NORMAL);
     return 1;
   }
 

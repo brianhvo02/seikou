@@ -352,6 +352,11 @@ export interface PlayerBdjHostDeps {
   readonly psrEvents?: BdjEventSink;
   /** Sets the audio and subtitle stream registers by a player's procedures; absent, libbluray's language match. */
   readonly streamRules?: StreamRules;
+  /**
+   * Behave as a player where libbluray differs: a rate Java selects that is not played is announced as the rate that
+   * is, and a start after a stop reopens the stopped playlist where it was. Absent in the libbluray comparisons.
+   */
+  readonly asPlayer?: boolean;
   /** Java selected a BD-J title: the player sends the worker `start` for it (held until the worker has booted). */
   startTitle(title: number): void;
   /** Java selected an HDMV title: BD-J stops and the HDMV navigator runs it on the same registers. Returns false when the disc has no HDMV objects or the title cannot start. */

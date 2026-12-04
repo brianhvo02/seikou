@@ -629,7 +629,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       const shown = controller.getSnapshot();
       const inMenu = shown.menuActive || shown.bdjMenuVisible;
       const textEntry = e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLInputElement && e.target.type !== 'range');
-      if (keyWakesControls(modified || textEntry ? null : keyToAction(e.key, { menuActive: inMenu }), inMenu)) {
+      if (keyWakesControls(modified || textEntry ? null : keyToAction(e.key, { menuActive: inMenu, bdj: shown.bdjActive }), inMenu)) {
         setIdle(false);
         setActivity((a) => a + 1);
       }
@@ -654,7 +654,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         if (e.key === ' ') return;
         if (e.key === 'Enter' && (!menuActive || target.closest('.picker-backdrop'))) return;
       }
-      const action = keyToAction(e.key, { menuActive });
+      const action = keyToAction(e.key, { menuActive, bdj: now.bdjActive });
       if (!action) return;
       e.preventDefault();
       const op = keyActionUo(action, uoContext(controller));
@@ -709,12 +709,27 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           controller.shiftSubtitles(action.deltaMs);
           break;
         case 'menuKey':
-          controller.menuKey(action.key, e.repeat);
+          // the key's press now and its release at keyup: a BD-J application hears both
+          controller.menuKey(action.key, e.repeat, 'press');
+          held.add(e.key);
           break;
       }
     };
+    /** Menu keys that went down and have not come up. */
+    const held = new Set<string>();
+    const onKeyUp = (e: KeyboardEvent): void => {
+      if (!held.delete(e.key)) return;
+      const now = controller.getSnapshot();
+      // the context of the release may differ from the press's (the menu closed): the key is named as a menu key would be
+      const action = keyToAction(e.key, { menuActive: true, bdj: now.bdjActive });
+      if (action?.type === 'menuKey') controller.menuKey(action.key, false, 'release');
+    };
+    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   }, [controller, shaderModel]);
 
   useEffect(() => {
@@ -1094,7 +1109,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           onCloseDisc={closeDisc}
         />
       )}
-      {remoteOpen && controlsVisible && (snapshot.indexTitles || snapshot.bdjActive) && <RemotePad onKey={sendMenuKey} />}
+      {remoteOpen && controlsVisible && (snapshot.indexTitles || snapshot.bdjActive) && <RemotePad onKey={sendMenuKey} colours={snapshot.bdjActive} />}
       {action && (
         <div className="chapter-actions" data-testid="chapter-action">
           <ChapterActionButton

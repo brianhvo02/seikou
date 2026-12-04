@@ -526,13 +526,14 @@ not built, and it has not been watched on a real disc.*
 - Change: keep the table; deliver a wanted key to Java (new key codes and a class-library patch) and otherwise
   perform the operation under the masks (B4).
 
-**F3. A key arrives as pressed, typed and released at once; the colour keys can't be sent.** *Confirmed.*
+**F3. A key arrives as pressed, typed and released at once; the colour keys can't be sent.** *Confirmed. Built 2026-12-04.*
 - Code: `packages/bdj/src/input.ts:53-57`; `MenuKey` in `packages/engine/src/protocol.ts` has no colour keys.
 - Real player: both pressed and released are generated (MHP A.7.5.3); "keys like the red key on a remote control,
   shall not generate KEY_TYPED events" (MHP `UserEvent`); the colour keys are in the minimum set (MHP G.5).
 - Change: send press and release separately from the UI, no typed event for remote keys, and add the four colours.
 
-**F4. `Player.stop()` closes the playlist.** *Confirmed at the JMF level.*
+**F4. `Player.stop()` closes the playlist.** *Confirmed at the JMF level. Built 2026-12-04 in the host: a start after a
+stop reopens the playlist where it was.*
 - Code: J/ `org/videolan/media/content/playlist/Handler.java:201-207`; `player-host.ts:213-222, 285`.
 - Real player: "When a Started Controller stops, it returns to the Prefetched or Realized state"; start resumes from
   the current media time (JMF `Controller`, `Clock`).
@@ -545,7 +546,7 @@ not built, and it has not been watched on a real disc.*
   scaling" (MHP G.1.2); Blu-ray players scale to 1/2 or 1/4 with the position in pixels (URO).
 - Change: draw the video into the requested rectangle at full, 1/2 and 1/4, and answer `checkSize` honestly.
 
-**F6. `setRate` reports rates it does not play.** *Confirmed.*
+**F6. `setRate` reports rates it does not play.** *Confirmed. Built 2026-12-04: the rate played is announced back.*
 - Code: `player-host.ts:352-357`; J/ `org/videolan/media/content/BDHandler.java:431-435`.
 - Real player: "The setRate method returns the actual rate set by the Clock. ... A Clock is only guaranteed to set
   its rate exactly to 1.0" (JMF `Clock`); on Blu-ray anything but 0 and 1 is not guaranteed (URO).

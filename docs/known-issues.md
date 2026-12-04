@@ -403,8 +403,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   the player plays Ultra HD and the display takes it (always, since the picture is scaled to the window), HDR10 only
   while the display reports HDR, and never Dolby Vision, HLG or HDR10+; PSR15 says stereo only on a stereo output and
   leaves out TrueHD and the DTS-HD extension where only cores are decoded. The Ultra HD bit meanings are Kodi's, found
-  on discs by its developers; no specification text is public. Not seen on a real disc yet: a disc that insists on an
-  HDR or 3D display may now show its warning or another playlist where it used to start, and `?capabilities=all`
+  on discs by its developers; no specification text is public. Seen on a real disc (2026-12-04): the local Ultra HD
+  BD-J disc, on a display without HDR, now shows its own notice about connecting an HDR television, with an OK
+  button, before its logos, as on a player; a disc that insists on an HDR or 3D display may show its warning or
+  another playlist where it used to start, and `?capabilities=all`
   (for the page's life) answers as libbluray does, as before. *Revisit if* an Ultra HD or 3D disc of the owner's
   shows a warning or the wrong version, or picks a worse audio track on a stereo output.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
@@ -770,10 +772,21 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   moves) beyond 8 pending, never other events. Pointer moves are not logged, like PTS. Escape/Back is not sent to
   Java: libbluray defines no Back key (`keys.h`) and Java drops unknown codes; Escape stays with the player UI. The
   remote opens by itself once per menu, with the notice; one the user closes stays closed until the next menu.
-  Against a real player (audit [F2](real-player-audit.md#f-bd-j), [F3](real-player-audit.md#f-bd-j)): the BDJO's key interest table is ignored, and playback keys (Play, Pause,
-  Stop, the skips, fast forward and rewind) never reach Java, where a player delivers the ones a title asked for; a key
-  arrives as pressed, typed and released at once, where a player sends the press and the release apart and no typed
-  event for a remote's keys; and the four colour keys can't be sent from the page. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+  Against a real player (audit [F2](real-player-audit.md#f-bd-j), [F3](real-player-audit.md#f-bd-j)): the key interest table and the playback keys are built (below, "Playback keys"),
+  and so are a key's press and release as two events and the colour keys (below, "BD-J keys, rates and a stop").
+- **BD-J keys, rates and a stop, as a player (2026-12-04).** Audit [F3, F4 and F6](real-player-audit.md#f-bd-j)
+  ([spec](superpowers/specs/2026-12-04-bdj-keys-rate-stop-design.md)). A remote key reaches Java as its press when
+  it goes down and its release when it comes up, with no typed event (libbluray sends pressed, typed and released at
+  once, and the libbluray comparisons still do); a tap on the on-screen remote is a press and a release together; a
+  mouse click is unchanged. The four colour keys are sent: R, G, Y and B on the keyboard under a BD-J title (G is
+  then green, not the angle key) and four buttons on the on-screen remote. A rate Java sets that the player does
+  not play is announced back as the one it plays (normal speed for 0.5 and up, a held picture below), where it used
+  to stand as asked. A start after a stop opens the stopped playlist again where it was, or where a seek made while
+  stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's
+  own rates are not played with the player's fast forward or slow motion; a release is lost when the key comes up
+  outside the page; what a player shows between a stop and a start was not found (Seikou clears the picture).
+  Checked on the two local BD-J discs: arrows and Enter on their menus answer as before. *Revisit if* a BD-J menu
+  stops answering a key, acts twice on one, or a video starts again by itself after a menu stopped it.
 - **Touch over a disc menu, HDMV or BD-J (5d, rulings R12-R15).** A tap on the picture goes to the disc; a tap off
   it (any letterbox or pillarbox band), an HDMV tap that hits no button, a BD-J tap Java ignores (remote too), or a
   long press (500 ms, at most 10 px of movement; never sent to the disc) brings up the controls. In a menu, empty

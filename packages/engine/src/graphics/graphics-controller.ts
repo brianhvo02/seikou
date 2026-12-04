@@ -17,12 +17,13 @@ import type { IgButton, IgComposition, IgDisplaySet, IgEffect, IgEffectSequence,
 
 /**
  * The virtual keys the graphics controller handles: libbluray's `bd_vk_key_e` in `keys.h`. D0 to D9 are the number keys,
- * ROOT_MENU the menu key, POPUP the pop-up menu toggle, ENTER and MOUSE_ACTIVATE activate the selected button, and NONE
- * is no key.
+ * ROOT_MENU the menu key, POPUP the pop-up menu toggle, ENTER and MOUSE_ACTIVATE activate the selected button, RED to
+ * BLUE the four colour keys (BD-J applications only), and NONE is no key.
  */
 export const BdVk = {
   D0: 0, D1: 1, D2: 2, D3: 3, D4: 4, D5: 5, D6: 6, D7: 7, D8: 8, D9: 9,
-  ROOT_MENU: 10, POPUP: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15, ENTER: 16, MOUSE_ACTIVATE: 17, NONE: 0xffff,
+  ROOT_MENU: 10, POPUP: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15, ENTER: 16, MOUSE_ACTIVATE: 17,
+  RED: 403, GREEN: 404, YELLOW: 405, BLUE: 406, NONE: 0xffff,
 } as const;
 
 /**

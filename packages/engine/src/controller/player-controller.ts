@@ -1552,11 +1552,14 @@ export class PlayerController {
   }
 
   /**
-   * `repeat`: a held key's auto-repeat.
+   * `repeat`: a held key's auto-repeat. `phase`: `press` as the key goes down and `release` as it comes up, which a
+   * BD-J application hears as two events (an HDMV or DVD menu acts on the press and ignores the release); without
+   * it the key is pressed and released at once, as a tap on a button is. `red`, `green`, `yellow` and `blue` are
+   * the remote's colour keys, for BD-J applications.
    * @example ../../examples/player-controller.browser.ts#menuKey
    */
-  menuKey(key: MenuKey, repeat = false): void {
-    this.post(repeat ? { type: 'menuKey', key, repeat } : { type: 'menuKey', key });
+  menuKey(key: MenuKey, repeat = false, phase?: 'press' | 'release'): void {
+    this.post({ type: 'menuKey', key, ...(repeat ? { repeat } : {}), ...(phase ? { phase } : {}) });
   }
 
   /**

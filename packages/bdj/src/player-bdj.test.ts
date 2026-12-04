@@ -1024,12 +1024,37 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
   const inputSent = (w: ReturnType<typeof handWorker>, from = 0): Array<{ ev: number; param: number; coalesce?: string }> =>
     w.sent.slice(from).flatMap((m) => (m.type === 'event' && INPUT_EVENTS.has(m.ev) ? [{ ev: m.ev, param: m.param >>> 0, ...(m.coalesce ? { coalesce: m.coalesce } : {}) }] : []));
   const vkKey = (vk: number) => ({ ev: BdjEvent.VK_KEY, param: (ALL_FLAGS | vk) >>> 0 });
+  /** A remote key as a player sends it: its press and its release, two events, never typed. */
+  const pressed = (vk: number) => ({ ev: BdjEvent.VK_KEY, param: (0x80000000 | vk) >>> 0 });
+  const released = (vk: number) => ({ ev: BdjEvent.VK_KEY, param: (0x20000000 | vk) >>> 0 });
+  const tapped = (vk: number) => [pressed(vk), released(vk)];
 
-  it('sends arrows, OK, digits and the pop-up key to Java as bd_user_input does', async () => {
+  it('sends arrows, OK, digits, the pop-up key and the colour keys to Java, each pressed and then released', async () => {
     const { h, w } = await startedHand();
     const from = w.sent.length;
-    for (const key of ['up', 'down', 'left', 'right', 'ok', '0', '7', 'popup'] as const) await h.player.handle({ type: 'menuKey', key });
-    expect(inputSent(w, from)).toEqual([12, 13, 14, 15, 16, 0, 7, 11].map(vkKey));
+    for (const key of ['up', 'down', 'left', 'right', 'ok', '0', '7', 'popup', 'red', 'green', 'yellow', 'blue'] as const) await h.player.handle({ type: 'menuKey', key });
+    expect(inputSent(w, from)).toEqual([12, 13, 14, 15, 16, 0, 7, 11, 403, 404, 405, 406].flatMap(tapped));
+  });
+
+  it('a key that goes down and comes up later is two events, with the repeats of a held key between them', async () => {
+    const { h, w } = await startedHand();
+    const from = w.sent.length;
+    await h.player.handle({ type: 'menuKey', key: 'ok', phase: 'press' });
+    await h.player.handle({ type: 'menuKey', key: 'ok', phase: 'press', repeat: true });
+    expect(inputSent(w, from)).toEqual([pressed(16), { ...pressed(16), coalesce: 'repeat' }]);
+    await h.player.handle({ type: 'menuKey', key: 'ok', phase: 'release' });
+    expect(inputSent(w, from).at(-1)).toEqual(released(16));
+    expect(inputSent(w, from)).toHaveLength(3);
+  });
+
+  it('Top Menu is a menu call on its press, and nothing on its release', async () => {
+    const { h, w } = await startedHand();
+    const from = w.sent.length;
+    await h.player.handle({ type: 'menuKey', key: 'topMenu', phase: 'release' });
+    expect(w.sent.slice(from).some((m) => m.type === 'start')).toBe(false);
+    await h.player.handle({ type: 'menuKey', key: 'topMenu', phase: 'press' });
+    await vi.waitFor(() => expect(w.sent.slice(from).filter((m) => m.type === 'start' && m.title === 0)).toHaveLength(1));
+    expect(inputSent(w, from)).toEqual([]);
   });
 
   it('sends keys whatever the key interest table, and the pop-up key whatever the UO mask (libbluray filters neither for BD-J)', async () => {
@@ -1038,7 +1063,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     const from = w.sent.length;
     await h.player.handle({ type: 'menuKey', key: 'popup' });
     await h.player.handle({ type: 'menuKey', key: 'ok' });
-    expect(inputSent(w, from)).toEqual([vkKey(11), vkKey(16)]);
+    expect(inputSent(w, from)).toEqual([...tapped(11), ...tapped(16)]);
   });
 
   it('makes Top Menu a menu call: refused with UO_MASKED under the menu call mask, never a VK_KEY', async () => {
@@ -1057,14 +1082,73 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     await vi.waitFor(() => expect(w.sent.slice(before).some((m) => m.type === 'start' && m.title === 0)).toBe(true));
   });
 
+  describe('rates and a stop, as a player', () => {
+    const STOP = 2;
+    const clock = (h: Harness): number => lastTelemetry(h)?.clockUs ?? 0;
+    async function playingHand() {
+      const t = await startedHand();
+      const events = (ev: number): number[] => t.w.sent.flatMap((m) => (m.type === 'event' && m.ev === ev ? [m.param] : []));
+      let id = 100;
+      const call = async (name: 'selectPlaylist' | 'selectRate' | 'seek', args: Array<number | string>): Promise<void> => {
+        const mine = id++;
+        t.w.emit({ type: 'call', id: mine, name, args });
+        await until(t.h, () => t.w.sent.some((m) => m.type === 'reply' && m.id === mine));
+      };
+      await call('selectPlaylist', [0, -1, -1, '-1']);
+      await call('selectRate', [1, START]);
+      await until(t.h, () => lastState(t.h) === 'playing');
+      return { ...t, events, call };
+    }
+
+    it('a rate Java sets that is not played is announced as the rate that is', async () => {
+      const { h, events, call } = await playingHand();
+      expect(events(BdjEvent.RATE)).toEqual([]); // rate 1 is played as asked
+      await call('selectRate', [2, 0]);
+      expect(events(BdjEvent.RATE)).toEqual([90_000]); // twice the speed plays at normal speed
+      expect(lastState(h)).toBe('playing');
+      await call('selectRate', [0.25, 0]);
+      expect(events(BdjEvent.RATE)).toEqual([90_000, 0]); // a quarter holds the picture
+      await call('selectRate', [0, 0]);
+      await call('selectRate', [1, 0]);
+      expect(events(BdjEvent.RATE)).toEqual([90_000, 0]); // paused and normal are played as asked
+    }, 90_000);
+
+    it('a start after a stop opens the stopped playlist again where it was', async () => {
+      const { h, call } = await playingHand();
+      await until(h, () => clock(h) > 1_000_000);
+      const cleared = (): number => h.events.filter((e) => e.type === 'playlistCleared').length;
+      const before = cleared();
+      await call('selectRate', [0, STOP]);
+      await call('selectPlaylist', [-1, -1, -1, '-1']);
+      expect(cleared()).toBe(before + 1);
+      await call('selectRate', [1, START]);
+      await until(h, () => lastState(h) === 'playing' && playlistsPlayed(h).length >= 2);
+      await h.play(300);
+      expect(playlistsPlayed(h).at(-1)).toBe('00000');
+      expect(clock(h)).toBeGreaterThan(1_000_000);
+    }, 90_000);
+
+    it('a seek while stopped moves where the start goes on from, and another playlist forgets the stop', async () => {
+      const { h, call } = await playingHand();
+      await call('selectRate', [0, STOP]);
+      await call('selectPlaylist', [-1, -1, -1, '-1']);
+      await call('seek', [-1, -1, String(2 * 90_000)]);
+      await call('selectRate', [1, START]);
+      await until(h, () => lastState(h) === 'playing' && playlistsPlayed(h).length >= 2);
+      await h.play(300);
+      expect(clock(h)).toBeGreaterThan(2_000_000);
+      expect(clock(h)).toBeLessThan(3_000_000);
+    }, 90_000);
+  });
+
   it("forwards a held key's repeats in order, marked so a full queue may merge them (Review Focus 2)", async () => {
     const { h, w } = await startedHand();
     const from = w.sent.length;
     await h.player.handle({ type: 'menuKey', key: 'down' });
     for (let i = 0; i < 3; i++) await h.player.handle({ type: 'menuKey', key: 'down', repeat: true });
     await h.player.handle({ type: 'menuKey', key: 'ok' });
-    const repeat = { ...vkKey(13), coalesce: 'repeat' };
-    expect(inputSent(w, from)).toEqual([vkKey(13), repeat, repeat, repeat, vkKey(16)]);
+    const repeat = [{ ...pressed(13), coalesce: 'repeat' }, { ...released(13), coalesce: 'repeat' }];
+    expect(inputSent(w, from)).toEqual([...tapped(13), ...repeat, ...repeat, ...repeat, ...tapped(16)]);
   });
 
   it('sends a click as BDJ_EVENT_MOUSE then the activate key, and a move as a mergeable BDJ_EVENT_MOUSE', async () => {

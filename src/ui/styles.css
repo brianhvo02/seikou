@@ -493,6 +493,13 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .remote-arrows .remote-right { grid-column: 3; grid-row: 2; }
 .remote-arrows .remote-down { grid-column: 2; grid-row: 3; }
 .remote-digits { display: grid; grid-template-columns: repeat(5, 36px); gap: 4px; }
+.remote-colours { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.remote-colours .remote-colour { min-height: 20px; padding: 0; border-color: rgba(237, 241, 255, 0.3); }
+/* the remote's colour keys are these colours on every player: not theme colours */
+.remote-colours .remote-red { background: #c62828; }
+.remote-colours .remote-green { background: #2e7d32; }
+.remote-colours .remote-yellow { background: #f9a825; }
+.remote-colours .remote-blue { background: #1565c0; }
 .remote-menus { display: flex; gap: 4px; justify-content: space-between; }
 .remote-pad button { padding: 4px; }
 
