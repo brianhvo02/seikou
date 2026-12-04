@@ -6,6 +6,11 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Added
+
+- **Fast forward and fast reverse:** the ⏪ and ⏩ buttons (or `<` and `>`) run through a disc at 2 times the speed, and each further press doubles it up to 32 times. Pictures are shown in turn with no sound; Play or Space goes back to normal speed. A disc can forbid it, as on a player.
+- **Next frame:** while paused, the ▮▶ button (or `.`) shows the next picture.
+
 ### Fixed
 
 - **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikou could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.

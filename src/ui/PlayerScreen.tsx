@@ -666,6 +666,15 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         case 'seekBy':
           controller.seekBy(action.deltaUs);
           break;
+        case 'fastForward':
+          controller.fastForward();
+          break;
+        case 'rewind':
+          controller.rewind();
+          break;
+        case 'frameStep':
+          controller.frameStep();
+          break;
         case 'volumeBy':
           controller.adjustVolume(action.delta);
           break;

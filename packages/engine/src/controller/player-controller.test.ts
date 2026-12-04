@@ -543,6 +543,22 @@ describe('PlayerController', () => {
     expect(c.getSnapshot()).toMatchObject({ volume: 1, muted: true });
   });
 
+  it('fast forward, reverse and frame step are sent to the engine, and the snapshot follows its rate', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.posted.length = 0;
+    c.fastForward();
+    worker.emit({ type: 'scan', rate: 2 });
+    expect(c.getSnapshot().scanRate).toBe(2);
+    c.rewind();
+    worker.emit({ type: 'scan', rate: -2 });
+    expect(c.getSnapshot().scanRate).toBe(-2);
+    worker.emit({ type: 'scan', rate: 0 });
+    c.frameStep();
+    expect(worker.posted).toEqual([{ type: 'scan', direction: 'forward' }, { type: 'scan', direction: 'backward' }, { type: 'frameStep' }]);
+    expect(c.getSnapshot().scanRate).toBe(0);
+  });
+
   it('while a still holds the picture the toggle sends Play, which releases it', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

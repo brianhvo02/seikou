@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactElement } from 'react';
 import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
 import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller/player-controller';
@@ -17,6 +17,15 @@ import type { MkvListedTrack } from './mkv-pick';
 import { SubtitleMenu, type StoredSubtitles } from './SubtitleMenu';
 import type { ToshoSearch } from './ToshoSearch';
 import { formatTime } from './format';
+
+/**
+ * Runs a transport button's action and, after a mouse or touch click, gives the focus back to the page, so Space
+ * plays or pauses and does not press the button again. A click made with the keyboard (`detail` 0) keeps its focus.
+ */
+function afterPointer(e: MouseEvent<HTMLButtonElement>, action: () => void): void {
+  action();
+  if (e.detail > 0) e.currentTarget.blur();
+}
 
 const MASKED_TOOLTIP = "The disc doesn't allow this here";
 
@@ -179,7 +188,9 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
   const tip = (op: UoOp): string | undefined => (masked(op) ? MASKED_TOOLTIP : undefined);
-  const playOp: UoOp | null = playing ? 'pauseOn' : snapshot.engineState === 'paused' ? 'pauseOff' : snapshot.stillHeld ? 'stillOff' : null;
+  // Play during a fast forward or reverse only ends it: no disc operation
+  const scanning = snapshot.scanRate !== 0;
+  const playOp: UoOp | null = scanning ? null : playing ? 'pauseOn' : snapshot.engineState === 'paused' ? 'pauseOff' : snapshot.stillHeld ? 'stillOff' : null;
   const pauseMasked = playOp !== null && masked(playOp);
   const popupOp: UoOp = snapshot.menuActive && snapshot.popupAvailable ? 'popupOff' : 'popupOn';
   const hdmv = snapshot.indexTitles !== null;
@@ -189,6 +200,9 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
       <div className="control-row">
         <button type="button" aria-label="Previous chapter" disabled={masked('skipBackToPreviousPoint')} title={tip('skipBackToPreviousPoint')} onClick={() => controller.prevChapter()}>
           ⏮
+        </button>
+        <button type="button" aria-label="Fast reverse" data-testid="rewind" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.rewind())}>
+          ⏪
         </button>
         <button
           type="button"
@@ -200,9 +214,22 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
         >
           {playing ? '⏸' : '▶'}
         </button>
+        <button type="button" aria-label="Fast forward" data-testid="fast-forward" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.fastForward())}>
+          ⏩
+        </button>
+        {snapshot.engineState === 'paused' && !scanning && (
+          <button type="button" aria-label="Next frame" data-testid="frame-step" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameStep())}>
+            ▮▶
+          </button>
+        )}
         <button type="button" aria-label="Next chapter" data-testid="next-chapter" disabled={masked('skipToNextPoint')} title={tip('skipToNextPoint')} onClick={() => controller.nextChapter()}>
           ⏭
         </button>
+        {scanning && (
+          <span className="scan-rate" data-testid="scan-rate" role="status">
+            {snapshot.scanRate > 0 ? '⏩' : '⏪'} ×{Math.abs(snapshot.scanRate)}
+          </span>
+        )}
         <span className="time" data-testid="time">
           {formatTime(snapshot.timeUs)} / {formatTime(snapshot.durationUs)}
         </span>

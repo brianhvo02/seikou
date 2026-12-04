@@ -2231,6 +2231,98 @@ describe('Player with HDMV navigation', () => {
       expect(after).toBeLessThan(2_500_000);
     });
 
+    describe('fast forward, reverse and frame step', () => {
+      const scans = (h: Harness) => h.events.flatMap((e) => (e.type === 'scan' ? [e.rate] : []));
+      const clockUs = (h: Harness) => lastTelemetry(h)!.clockUs;
+
+      it('fast forward shows pictures at the rate with playback paused, and Play goes on from there', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.play(300);
+        const from = clockUs(h);
+        h.drawn.length = 0;
+        await h.player.handle({ type: 'scan', direction: 'forward' });
+        expect(lastState(h)).toBe('paused');
+        await h.play(1000);
+        expect(scans(h)).toEqual([2]);
+        expect(lastState(h)).toBe('paused');
+        expect(clockUs(h)).toBeGreaterThan(from + 1_400_000);
+        expect(clockUs(h)).toBeLessThan(from + 2_600_000);
+        expect(h.drawn.length).toBeGreaterThan(1);
+        expect([...h.drawn].sort((x, y) => x - y)).toEqual(h.drawn);
+        await h.player.handle({ type: 'play' });
+        expect(scans(h)).toEqual([2, 0]);
+        const resumed = clockUs(h);
+        await untilPlaying(h);
+        await h.play(200);
+        expect(clockUs(h)).toBeGreaterThan(resumed);
+        expect(masked(h)).toEqual([]);
+      });
+
+      it('fast reverse goes back, and at the start playback goes on at normal speed', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'seek', timeUs: 3_000_000 });
+        await untilPlaying(h);
+        await h.player.handle({ type: 'scan', direction: 'backward' });
+        await h.player.handle({ type: 'scan', direction: 'backward' });
+        await h.play(400);
+        expect(clockUs(h)).toBeLessThan(2_600_000);
+        expect(scans(h)).toEqual([-2, -4]);
+        await h.play(1500);
+        expect(scans(h)).toEqual([-2, -4, 0]);
+        await untilPlaying(h);
+        expect(clockUs(h)).toBeLessThan(1_500_000);
+      });
+
+      it('Pause ends a fast forward on the picture on screen', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'scan', direction: 'backward' });
+        await h.player.handle({ type: 'scan', direction: 'forward' }); // the other direction starts over at twice the speed
+        await h.player.handle({ type: 'scan', direction: 'forward' });
+        await h.play(300);
+        await h.player.handle({ type: 'pause' });
+        expect(scans(h)).toEqual([-2, 2, 4, 0]);
+        await h.play(300);
+        const at = clockUs(h);
+        await h.play(500);
+        expect(lastState(h)).toBe('paused');
+        expect(clockUs(h)).toBe(at);
+      });
+
+      it('is refused with a notice where the disc masks forward or backward play', async () => {
+        const h = await maskedPlaylist([0, 0x18, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'scan', direction: 'forward' });
+        await h.player.handle({ type: 'scan', direction: 'backward' });
+        expect(scans(h)).toEqual([]);
+        expect(lastState(h)).toBe('playing');
+        expect(masked(h)).toHaveLength(2);
+      });
+
+      it('the speed doubles up to 32 times and stays there', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        for (let i = 0; i < 7; i++) await h.player.handle({ type: 'scan', direction: 'forward' });
+        expect(scans(h)).toEqual([2, 4, 8, 16, 32]);
+      });
+
+      it('frame step shows the next picture while paused, and nothing while playing', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.play(300);
+        await h.player.handle({ type: 'frameStep' });
+        expect(lastState(h)).toBe('playing');
+        await h.player.handle({ type: 'pause' });
+        await h.play(100);
+        const shown = h.drawn.at(-1)!;
+        await h.player.handle({ type: 'frameStep' });
+        await h.play(200);
+        expect(lastState(h)).toBe('paused');
+        const next = h.drawn.at(-1)!;
+        expect(next).toBeGreaterThan(shown);
+        expect(next - shown).toBeLessThan(60_000);
+        await h.player.handle({ type: 'frameStep' });
+        await h.play(200);
+        expect(h.drawn.at(-1)!).toBeGreaterThan(next);
+      });
+    });
+
     it('refuses pause while pauseOn is masked and keeps playing', async () => {
       const h = await maskedPlaylist([0, 0x80, 0, 0, 0, 0, 0, 0]);
       await h.player.handle({ type: 'pause' });

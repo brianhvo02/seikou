@@ -23,6 +23,26 @@ describe('VideoPresenter', () => {
     expect(p.select(80_000)).toBe(b);
   });
 
+  it('clear(true) keeps the picture on screen until the next is presented, an earlier one included', () => {
+    const p = new VideoPresenter<TestFrame>();
+    const [a, earlier, queued] = [frame(80_000), frame(20_000), frame(120_000)];
+    p.push(a);
+    p.push(queued);
+    expect(p.select(80_000)).toBe(a);
+    p.clear(true);
+    expect(queued.closed).toBe(true);
+    expect(p.current).toBe(a);
+    expect(a.closed).toBe(false);
+    p.push(earlier); // a reverse scan's picture: older than the one kept, and still shown
+    expect(p.select(20_000, false)).toBe(earlier);
+    expect(a.closes).toBe(1);
+    expect(p.current).toBe(earlier);
+    p.clear(true);
+    p.clear();
+    expect(earlier.closes).toBe(1);
+    expect(p.current).toBeNull();
+  });
+
   it('a held still shows its last picture even when it had just come due', () => {
     const p = new VideoPresenter<TestFrame>();
     const [a, b, c] = [frame(0), frame(41_708), frame(83_417)];

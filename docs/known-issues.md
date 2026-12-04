@@ -440,12 +440,24 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikou's own.
   Left open: TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
   first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
+- **Fast forward, fast reverse and frame step, first stage (2026-12-04).** Audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program) ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). Fast forward
+  and reverse run at 2, 4, 8, 16 and 32 times: playback pauses and pictures are shown in turn, each a seek to where
+  the speed has got to by the wall clock, with no sound, at every speed (many players play 2x smoothly, with sound).
+  Play goes on at normal speed, Pause stops on the picture, the playlist's end plays out so the disc's program goes
+  on, and at the start playback goes on from there. Frame step shows the next picture while paused, by a seek, so
+  each step decodes from the last key picture. Both are refused where the disc masks forward or backward play, and
+  a BD-J title that asked for the Fast forward or Rewind key gets the key instead. Left open: slow motion, smooth
+  2x and stepping backwards need the clock to run at a rate; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
+  says paused during a scan); how many pictures a second show depends on the source (a slow NAS route shows fewer);
+  checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over
+  the NAS, and not on a real disc. *Revisit if* a scan stalls or shows no picture on one of those, or a disc's
+  program misbehaves after one.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
   - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a
     player's exact behaviour was not found.
-  - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
-    calls it the largest gap a viewer would notice.
+  - **No slow motion, no smooth double speed, no frame step backwards** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Fast forward, fast reverse
+    and frame step forward are built (below).
   - **A seek keeps a multiplexed menu on screen, on purpose** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). The sources say a player discards it
     and waits for an epoch start or acquisition point. A survey of the owner's library (2026-12-04) says clearing
     would only lose menus: of 2,550 discs, 2,344 have preloaded menus, which a player keeps; 227 have a menu in the
@@ -727,7 +739,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   interest table asks for Play, Pause, Next, Previous or the secondary audio or video toggle, the key goes to the
   title's applications (pressed, then released) and the masks don't apply to it. One departure from a player: when
   no application receives the key (no listener for it, no focused scene), Seikou performs the operation itself
-  under the masks, where a player does nothing. Left open: Stop, Fast forward, Rewind, Still Off and the subtitle
+  under the masks, where a player does nothing. Fast forward and Rewind are sent too (2026-12-04). Left open: Stop, Still Off and the subtitle
   toggle are not sent (the player has no such keys); a menu that holds the focus and ignores Pause leaves Pause
   doing nothing while it is up, as on a player; not watched on a real disc. *Revisit if* Pause, Play or the
   chapter buttons do nothing on a disc with Java menus where a player's remote works.

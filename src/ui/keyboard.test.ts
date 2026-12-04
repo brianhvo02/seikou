@@ -5,6 +5,12 @@ describe('keyToAction', () => {
   it('maps the playback keys from the spec', () => {
     expect(keyToAction(' ')).toEqual({ type: 'togglePlay' });
     expect(keyToAction('ArrowLeft')).toEqual({ type: 'seekBy', deltaUs: -10_000_000 });
+    expect(keyToAction('>')).toEqual({ type: 'fastForward' });
+    expect(keyToAction('<')).toEqual({ type: 'rewind' });
+    expect(keyToAction('.')).toEqual({ type: 'frameStep' });
+    expect(keyActionUo({ type: 'fastForward' }, { playing: true, popupShown: false })).toBe('forwardPlay');
+    expect(keyActionUo({ type: 'frameStep' }, { playing: false, popupShown: false })).toBe('forwardPlay');
+    expect(keyActionUo({ type: 'rewind' }, { playing: true, popupShown: false })).toBe('backwardPlay');
     expect(keyToAction('ArrowRight')).toEqual({ type: 'seekBy', deltaUs: 10_000_000 });
     expect(keyToAction('ArrowUp')).toEqual({ type: 'volumeBy', delta: 0.1 });
     expect(keyToAction('ArrowDown')).toEqual({ type: 'volumeBy', delta: -0.1 });

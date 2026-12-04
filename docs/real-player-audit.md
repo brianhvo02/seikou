@@ -239,7 +239,8 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Real player: 1 standard, 2 random, 3 shuffle; `Playback_count` is "the number of Playitems to be played back"
   (S-155; values from the BDInfo author's notes on Wikibooks). The exact behaviour was not found. Rare.
 
-**B10. No trick play.** *Confirmed that it exists; whether it is mandatory was not found.*
+**B10. No trick play.** *Confirmed that it exists; whether it is mandatory was not found. Built in part 2026-12-04: fast
+forward and reverse as pictures in turn, frame step forward; slow motion is left (known-issues).*
 - Code: `packages/engine/src/protocol.ts:641-685` has play, pause, seek and chapter skips only.
 - Real player: "Forward Play (with specification of the playback speed by an immediate value), Backward Play"
   (P-460). Every manual read has it: "The speed increases up to 5 steps" (PANA p.20); slow at 1/2 to 1/16 and frame

@@ -23,6 +23,8 @@ export class VideoPresenter<F extends PresentableFrame> {
   dropped = 0;
   private queue: F[] = [];
   private shown: F | null = null;
+  /** The frame that was on screen at a `clear(true)`: it stays the current picture until the next is presented. */
+  private kept: F | null = null;
   private presentedSinceClear = false;
 
   /** Frames queued, not counting the one on screen. */
@@ -44,7 +46,7 @@ export class VideoPresenter<F extends PresentableFrame> {
 
   /** The frame last selected (still owned by the presenter), or null. */
   get current(): F | null {
-    return this.shown;
+    return this.shown ?? this.kept;
   }
 
   /** Queues a decoded frame in timestamp order; the presenter owns it from now on. */
@@ -76,6 +78,8 @@ export class VideoPresenter<F extends PresentableFrame> {
     const next = this.queue[idx];
     this.queue = this.queue.slice(idx + 1);
     this.shown?.close();
+    this.kept?.close();
+    this.kept = null;
     this.shown = next;
     this.presentedSinceClear = true;
     this.presented++;
@@ -94,12 +98,19 @@ export class VideoPresenter<F extends PresentableFrame> {
     this.queue = this.queue.slice(idx);
   }
 
-  /** Closes every frame, the one on screen included (a seek or a stop). */
-  clear(): void {
+  /**
+   * Closes every frame, the one on screen included (a seek or a stop). With `keepPicture` the frame on screen stays
+   * the current picture until the next one is presented, whatever its time (a fast forward or reverse, a frame step:
+   * the picture holds while the next is fetched), and is closed then.
+   */
+  clear(keepPicture = false): void {
     for (const f of this.queue) f.close();
     this.queue = [];
-    this.shown?.close();
+    const picture = this.shown ?? this.kept;
     this.shown = null;
+    this.kept = null;
+    if (keepPicture) this.kept = picture;
+    else picture?.close();
     this.presentedSinceClear = false;
   }
 

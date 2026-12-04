@@ -19,7 +19,7 @@ Seikou's Blu-ray navigation was ported from libbluray, which leaves out or simpl
 | **Sub-paths (D5, E5):** SubPlayItem sync times, multi-clip entries, audio on a sub-path. | M | no disc in the library is known to need it |
 | **BD-J lifecycle and keys (F3, F4, F6):** press and release as separate events, the colour keys, `stop()` then `start()`, the rate really applied. `destroyXlet` on stop (F1) and the key interest table (F2, with no class-library patch) are built. | M | |
 | **BD-J presentation (F5, F7, F8, F9):** video scaling and positioning, sounds from the JAR, JPEG images, media-time events. | M–L | class-library patches |
-| **Trick play (B10):** fast forward and reverse from the EP map, slow motion and frame step, gated by the masks and reported to BD-J. | L | |
+| **Trick play (B10):** fast forward and reverse (pictures in turn, 2 to 32 times) and frame step forward are built ([spec](superpowers/specs/2026-12-04-trick-play-design.md)). **Left:** slow motion, smooth 2x with sound and stepping backwards, which need the clock to run at a rate; the rate reported to BD-J. | M | |
 | **Video attributes per play item (E3)** and **the playlist's end at its OUT time (E1).** | M | E1 is a lead: confirm on a player first |
 | **HDR to SDR, what is left (E8):** the conversion for PQ video on the canvas path is built (spec `2026-12-03-hdr-to-sdr-design.md`), with a fixed curve, and UHD subtitle and menu palettes (D6) go through the same conversion; HLG and a check on a real disc are left. | S–M | needs a disc |
 | **A reference player:** a hardware player with an HDMI capture card and remote control from the Mac, to settle the audit's leads and timings on test discs burned to BD-RE. | M | owner's purchase; HDCP may block capture |

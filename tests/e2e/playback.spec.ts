@@ -127,6 +127,34 @@ test('pauses and resumes', async ({ page }) => {
   await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(paused + 200_000);
 });
 
+test('fast forward and reverse show pictures at speed, Space returns to normal play, and the next-frame key steps while paused', async ({ page }) => {
+  await openDisc(page);
+  await startPlaylist(page, '00000');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(300_000);
+  await page.keyboard.press('>');
+  await expect(page.getByTestId('scan-rate')).toContainText('×2');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(4_500_000);
+  await page.getByTestId('rewind').click(); // Space below must still mean Play, not this button again
+  await expect(page.getByTestId('scan-rate')).toContainText('×2');
+  await page.keyboard.press('<');
+  await expect(page.getByTestId('scan-rate')).toContainText('×4');
+  // stopped well before the start of the 8 s feature, where a reverse ends by itself and plays on
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? Infinity, { timeout: 5000, intervals: [50] }).toBeLessThan(4_000_000);
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('scan-rate')).toHaveCount(0);
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing', { timeout: 10_000 });
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await page.waitForTimeout(700); // past the last sample taken while playing
+  const paused = (await telemetry(page))!.clockUs;
+  await page.keyboard.press('.');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(paused);
+  const stepped = (await telemetry(page))!.clockUs;
+  expect(stepped - paused).toBeLessThan(200_000);
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+});
+
 test('plays a B-frame, open-GOP disc in sync and seeks without decoder errors', async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
   await openDisc(page, 'fixtures/synthetic/disc2');

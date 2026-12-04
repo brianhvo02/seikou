@@ -449,6 +449,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .control-row button { background: rgba(237, 241, 255, 0.08); border-color: rgba(237, 241, 255, 0.12); }
 .control-row button:hover:not(:disabled) { background: rgba(237, 241, 255, 0.16); border-color: rgba(237, 241, 255, 0.24); }
 .time { font-variant-numeric: tabular-nums; color: var(--ice); }
+.scan-rate { font-variant-numeric: tabular-nums; color: var(--laser); white-space: nowrap; }
 .seek-bar { position: relative; margin-bottom: 10px; }
 .seek-bar input { width: 100%; accent-color: var(--laser); }
 .chapter-tick { position: absolute; top: 50%; width: 2px; height: 10px; margin-top: -5px; background: rgba(237, 241, 255, 0.65); pointer-events: none; }

@@ -186,6 +186,23 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   // #endregion
   await until(controller, (s) => s.timeUs < 3_900_000, 'an earlier chapter');
 
+  // #region fastForward
+  controller.fastForward(); // twice the speed; again for 4, 8, 16 and 32 times
+  // #endregion
+  await until(controller, (s) => s.scanRate === 2, 'fast forward at twice the speed');
+  // #region rewind
+  controller.rewind(); // fast reverse, from twice the speed
+  // #endregion
+  await until(controller, (s) => s.scanRate === -2, 'fast reverse');
+  controller.pause(); // stops on the picture; play() would go on at normal speed
+  await until(controller, (s) => s.scanRate === 0 && s.engineState === 'paused', 'the scan stopped');
+  // #region frameStep
+  const before = controller.getSnapshot().timeUs;
+  controller.frameStep(); // paused: the next picture
+  // #endregion
+  await until(controller, (s) => s.timeUs > before, 'the next picture');
+  controller.play();
+
   // #region setVolume
   controller.setVolume(0.5); // 0 to 1, applied on the page's audio output
   // #endregion

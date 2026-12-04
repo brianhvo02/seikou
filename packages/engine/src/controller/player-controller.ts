@@ -41,6 +41,8 @@ export interface PlayerSnapshot {
   readonly bdjActive: boolean;
   /** A play item's still holds the picture: `togglePlay` sends Play, which releases it. */
   readonly stillHeld: boolean;
+  /** Fast forward (2 to 32) or reverse (-2 to -32) is running at this many times the speed; 0 when it is not. */
+  readonly scanRate: number;
   /** The BD-J graphics plane shows something: taps, clicks, arrows, Enter and digits go to the disc. */
   readonly bdjMenuVisible: boolean;
   /** Taps on a BD-J menu the disc ignored, counted since the page loaded. */
@@ -192,6 +194,7 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   bdjMissing: [],
   bdjActive: false,
   stillHeld: false,
+  scanRate: 0,
   bdjMenuVisible: false,
   bdjTapsIgnored: 0,
   bdjRemoteRequests: 0,
@@ -302,6 +305,8 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, uoMask: e.masked };
     case 'still':
       return { ...s, stillHeld: e.held };
+    case 'scan':
+      return { ...s, scanRate: e.rate };
     case 'bdjActive':
       // once BD-J stops, its menu and the notice about it go
       return e.active ? { ...s, bdjActive: true } : { ...s, bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, notices: s.notices.filter((n) => n.code !== 'bdj-tap-ignored') };
@@ -1119,6 +1124,32 @@ export class PlayerController {
    */
   seekBy(deltaUs: number): void {
     this.seek(this.snapshot.timeUs + deltaUs);
+  }
+
+  /**
+   * Fast forward: starts at twice the speed, and each further call doubles it up to 32 times. Pictures are shown in
+   * turn with no sound; `play` returns to normal playback and `pause` stops on the picture. The engine refuses it
+   * where the disc masks forward play. The snapshot's `scanRate` follows from the engine.
+   * @example ../../examples/player-controller.browser.ts#fastForward
+   */
+  fastForward(): void {
+    this.post({ type: 'scan', direction: 'forward' });
+  }
+
+  /**
+   * Fast reverse: like `fastForward`, backwards (`scanRate` -2 to -32). At the playlist's start playback goes on from there.
+   * @example ../../examples/player-controller.browser.ts#rewind
+   */
+  rewind(): void {
+    this.post({ type: 'scan', direction: 'backward' });
+  }
+
+  /**
+   * While paused, shows the next picture (frame step). Does nothing while playing.
+   * @example ../../examples/player-controller.browser.ts#frameStep
+   */
+  frameStep(): void {
+    this.post({ type: 'frameStep' });
   }
 
   /**

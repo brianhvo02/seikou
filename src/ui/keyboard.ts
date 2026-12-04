@@ -14,6 +14,9 @@ export type KeyAction =
   | { readonly type: 'subtitleOffset'; readonly deltaMs: number }
   | { readonly type: 'cycleSubtitles' }
   | { readonly type: 'cycleShaders' }
+  | { readonly type: 'fastForward' }
+  | { readonly type: 'rewind' }
+  | { readonly type: 'frameStep' }
   | { readonly type: 'menuKey'; readonly key: MenuKey };
 
 /** What `keyToAction` needs to know about the player. */
@@ -62,6 +65,12 @@ export function keyToAction(key: string, ctx: KeyContext = { menuActive: false }
     case 'v':
     case 'V':
       return { type: 'cycleShaders' };
+    case '>':
+      return { type: 'fastForward' };
+    case '<':
+      return { type: 'rewind' };
+    case '.':
+      return { type: 'frameStep' };
     case '[':
       return { type: 'subtitleOffset', deltaMs: -100 };
     case ']':
@@ -95,6 +104,11 @@ export function keyActionUo(action: KeyAction, ctx: { readonly playing: boolean;
       return ctx.playing ? 'pauseOn' : null;
     case 'seekBy':
       return 'timeSearch';
+    case 'fastForward':
+    case 'frameStep':
+      return 'forwardPlay';
+    case 'rewind':
+      return 'backwardPlay';
     case 'cycleAudio':
       return 'primaryAudioChange';
     case 'cycleAngle':

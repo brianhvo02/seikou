@@ -422,14 +422,46 @@ const BDJ_PLAYBACK_KEYS = {
   next: [4, 425],
   previous: [5, 424],
   pause: [6, 19],
+  fastForward: [2, 417],
+  rewind: [3, 412],
   secondaryAudio: [8, 463],
   secondaryVideo: [9, 464],
 } as const satisfies Record<string, readonly [number, number]>;
 /** The playback key that performs each maskable operation of the viewer's controls. */
 const BDJ_KEY_OF_UO: Partial<Record<UoOp, keyof typeof BDJ_PLAYBACK_KEYS>> = {
   pauseOn: 'pause', pauseOff: 'play', stillOff: 'play', skipToNextPoint: 'next', skipBackToPreviousPoint: 'previous',
+  forwardPlay: 'fastForward', backwardPlay: 'rewind',
   secondaryAudioEnableDisable: 'secondaryAudio', secondaryVideoEnableDisable: 'secondaryVideo',
 };
+/** The fastest fast forward and reverse, as a multiple of normal speed; the speeds double from 2. */
+const SCAN_MAX_RATE = 32;
+/** How long each picture of a fast forward or reverse stays before the next is fetched (ms). */
+const SCAN_DWELL_MS = 150;
+/** How long a fast forward or reverse waits for a picture before it moves on without one (ms). */
+const SCAN_WAIT_MS = 1500;
+/** The least distance between two pictures of a fast forward or reverse. */
+const SCAN_MIN_STEP_US = 500_000;
+/** Commands that end a fast forward or reverse before they run. */
+const SCAN_ENDED_BY: ReadonlySet<EngineCommand['type']> = new Set<EngineCommand['type']>([
+  'play', 'pause', 'seek', 'nextChapter', 'prevChapter', 'playTitle', 'playPlaylist', 'menuCall', 'frameStep', 'selectAngle', 'open', 'openEncode', 'close',
+]);
+
+/** A fast forward or reverse in progress: where and when it started at its rate, and the picture it is waiting on. */
+interface Scan {
+  rate: number;
+  /** Playlist time and wall time the rate counts from. */
+  anchorUs: number;
+  anchorMs: number;
+  /** The playlist time of the last picture asked for. */
+  lastUs: number;
+  /** When the last seek finished, and when its picture showed (null until it does). */
+  seekMs: number;
+  shownMs: number | null;
+  /** A seek is running. */
+  busy: boolean;
+  readonly session: Session;
+}
+
 /** How long a playback key waits for Java's answer; after that it counts as taken, so the player never acts twice. */
 const BDJ_KEY_WAIT_MS = 1000;
 
@@ -767,6 +799,10 @@ export class Player {
   private held = false;
   /** The pause in force was made by the player on the viewer's or the page's word, not by a disc's program: Play ends it without asking the program. */
   private pausedHere = false;
+  /** The seek being made keeps the picture on screen until its own shows (a scan's pictures, a frame step). */
+  private keepPicture = false;
+  /** The fast forward or reverse in progress, or null. */
+  private scan: Scan | null = null;
   /** The play item whose end was reported to the navigator; reset on an item change and on every seek. */
   private navEndReported: number | null = null;
   /**
@@ -1092,6 +1128,15 @@ export class Player {
 
   private async run(cmd: EngineCommand): Promise<void> {
     try {
+      const scanning = this.scan !== null;
+      if (scanning && SCAN_ENDED_BY.has(cmd.type)) this.endScan();
+      if (scanning && cmd.type === 'pause') return; // Pause ends it on the picture on screen
+      if (scanning && cmd.type === 'play') {
+        // Play ends a fast forward or reverse and plays from the picture on screen, whatever the pause masks say
+        await this.play();
+        this.bdj?.host.setRate(RATE_NORMAL);
+        return;
+      }
       switch (cmd.type) {
         case 'open':
           await this.open(cmd.disc, cmd.bufferFirst, this.holds.get(cmd) ?? null, cmd.start ?? null);
@@ -1283,6 +1328,12 @@ export class Player {
           if (this.refused('skipBackToPreviousPoint')) break;
           await this.skipChapter(-1);
           break;
+        case 'scan':
+          await this.startScan(cmd.direction === 'forward' ? 1 : -1);
+          break;
+        case 'frameStep':
+          await this.frameStep();
+          break;
       }
     } catch (err) {
       this.fail(err);
@@ -1319,6 +1370,7 @@ export class Player {
     this.syncPip(s, showUs);
     this.syncSecondaryAudio(s);
     const frame = this.presenter.select(showUs, this.presentClock.running);
+    this.scanTick(s, frame !== null);
     // the offset is measured against the audio clock itself, not the time the picture was picked by
     if (frame && this.state === 'playing') this.offsets.push(now - frame.timestamp);
     this.notePicturePacing(s, frame, showUs);
@@ -4451,6 +4503,7 @@ export class Player {
     const s = this.session;
     if (!s) return;
     this.session = null;
+    this.endScan();
     this.codedWidth = 0;
     this.releaseBdjStill();
     this.deps.emit({ type: 'playlistCleared' });
@@ -4834,7 +4887,7 @@ export class Player {
       // meanwhile (paused, as a BD-J playlist opens) must not report marks or a position of the old place or playlist.
       this.wantPlaying = false;
       this.setState(autoplay ? 'buffering' : 'paused');
-      this.presenter.clear();
+      this.presenter.clear(this.keepPicture);
       this.ring?.setPlaying(false);
       this.clock.useWall(t, false);
       try {
@@ -4850,7 +4903,7 @@ export class Player {
     s.dropBeforeUs = t - SEEK_TOLERANCE_US;
     s.pip?.video.restart();
     this.pipDirty = true;
-    this.presenter.clear();
+    this.presenter.clear(this.keepPicture);
     this.offsets = [];
     this.wantPlaying = autoplay;
     this.setState(autoplay ? 'buffering' : 'paused');
@@ -4924,6 +4977,112 @@ export class Player {
     // the stopped clock's exact time goes out before the state, so a place saved at the pause doesn't trail it
     this.emitTime(Math.min(this.clock.nowUs(), this.session.timeline.durationUs), true);
     if (this.state === 'playing' || this.state === 'buffering') this.setState('paused');
+  }
+
+  /**
+   * Fast forward or reverse (a player's Forward Play and Backward Play at a speed): playback pauses and pictures are
+   * shown in turn, each a seek to where the rate has got to by the wall clock, so a slow source shows fewer pictures
+   * and not a slower scan. `scanTick` fetches them. A BD-J title that asked for the key gets it instead.
+   */
+  private async startScan(direction: 1 | -1): Promise<void> {
+    const s = this.session;
+    if (!s || this.held) return;
+    if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
+    if (await this.bdjTakesKey(direction > 0 ? 'fastForward' : 'rewind')) return;
+    if (this.session !== s || this.refused(direction > 0 ? 'forwardPlay' : 'backwardPlay')) return;
+    const nowMs = this.deps.nowMs();
+    const old = this.scan;
+    // the same direction again doubles the speed; the other direction starts over
+    const rate = old && Math.sign(old.rate) === direction ? direction * Math.min(Math.abs(old.rate) * 2, SCAN_MAX_RATE) : direction * 2;
+    if (old && old.rate === rate) return;
+    const fromUs = old ? old.lastUs : this.clock.nowUs();
+    if (!old) {
+      this.pause();
+      this.pausedHere = true;
+    }
+    this.scan = {
+      rate, anchorUs: fromUs, anchorMs: nowMs, lastUs: fromUs, session: s,
+      seekMs: old?.seekMs ?? nowMs, shownMs: old ? old.shownMs : nowMs - SCAN_DWELL_MS, busy: old?.busy ?? false,
+    };
+    this.deps.emit({ type: 'scan', rate });
+  }
+
+  private endScan(): void {
+    if (!this.scan) return;
+    this.scan = null;
+    this.deps.emit({ type: 'scan', rate: 0 });
+  }
+
+  /**
+   * Fetches the next picture of a fast forward or reverse once the last has been on screen for its dwell (`shown`:
+   * a picture was presented this tick), or was waited for long enough. At the playlist's end the scan stops and the
+   * end plays out, so the disc's program goes on as after normal play; at its start, playback goes on from there.
+   */
+  private scanTick(s: Session, shown: boolean): void {
+    const sc = this.scan;
+    if (!sc) return;
+    if (sc.session !== s) {
+      this.endScan();
+      return;
+    }
+    if (sc.busy) return;
+    const nowMs = this.deps.nowMs();
+    if (shown && sc.shownMs === null) sc.shownMs = nowMs;
+    if (sc.shownMs !== null ? nowMs - sc.shownMs < SCAN_DWELL_MS : nowMs - sc.seekMs < SCAN_WAIT_MS) return;
+    const byRate = sc.anchorUs + sc.rate * (nowMs - sc.anchorMs) * 1000;
+    const target = sc.rate > 0 ? Math.max(byRate, sc.lastUs + SCAN_MIN_STEP_US) : Math.min(byRate, sc.lastUs - SCAN_MIN_STEP_US);
+    const endUs = s.timeline.durationUs;
+    sc.busy = true;
+    if (target <= 0 || target >= endUs - SCAN_MIN_STEP_US) {
+      const at = target <= 0 ? 0 : Math.max(0, endUs - 100_000);
+      this.enqueue(async () => {
+        if (this.scan !== sc) return;
+        this.endScan();
+        this.notifySeeked(at);
+        await this.startAt(at, true);
+        this.bdj?.host.setRate(RATE_NORMAL);
+      });
+      return;
+    }
+    this.enqueue(async () => {
+      if (this.scan !== sc) return;
+      const at = this.viewerSeekTarget(target);
+      if (at !== target) {
+        // an item that may only be entered at its start: the scan goes on from there
+        sc.anchorUs = at;
+        sc.anchorMs = this.deps.nowMs();
+      }
+      sc.lastUs = at;
+      this.notifySeeked(at);
+      await this.pictureKept(() => this.startAt(at, false));
+      sc.seekMs = this.deps.nowMs();
+      sc.shownMs = null;
+      sc.busy = false;
+    });
+  }
+
+  /** Frame step: while paused, the picture after the one on screen is shown, by a seek just past it. */
+  private async frameStep(): Promise<void> {
+    const s = this.session;
+    if (!s || this.state !== 'paused' || this.held) return;
+    if (this.refused('forwardPlay')) return;
+    const shown = this.presenter.current?.timestamp;
+    const frameUs = 1e6 / (frameRateOf(s.videoRate) ?? 30_000 / 1001);
+    const target = shown !== undefined ? shown + SEEK_TOLERANCE_US + 1 : this.clock.nowUs() + frameUs;
+    if (target >= s.timeline.durationUs) return;
+    const at = this.viewerSeekTarget(target);
+    this.notifySeeked(at);
+    await this.pictureKept(() => this.startAt(at, false));
+  }
+
+  /** Runs a seek that keeps the picture on screen until the seek's own picture shows. */
+  private async pictureKept(seek: () => Promise<void>): Promise<void> {
+    this.keepPicture = true;
+    try {
+      await seek();
+    } finally {
+      this.keepPicture = false;
+    }
   }
 
   private async skipChapter(direction: 1 | -1): Promise<void> {

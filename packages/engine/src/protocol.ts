@@ -698,6 +698,15 @@ export type EngineCommand =
   | { readonly type: 'setSubtitleScale'; readonly scale: number }
   /** Skips to the next chapter that starts more than half a second ahead; does nothing after the last. Under an HDMV program it is refused where the disc masks it; otherwise never. */
   | { readonly type: 'nextChapter' }
+  /**
+   * Fast forward or fast reverse: pictures of the playlist are shown in turn at twice the speed, with no sound, until
+   * Play, Pause, a seek or the playlist's end or start. Sent again in the same direction it doubles the speed, up to
+   * 32 times; in the other direction it starts over at twice the speed that way. Refused where the disc masks
+   * forward or backward play, during a still and while nothing plays.
+   */
+  | { readonly type: 'scan'; readonly direction: 'forward' | 'backward' }
+  /** While paused, shows the next picture. Refused where the disc masks forward play and during a still. */
+  | { readonly type: 'frameStep' }
   /** Goes to the latest chapter that started more than 3 seconds ago, or to the start of the playlist when there is none. Under an HDMV program it is refused where the disc masks it; otherwise never. */
   | { readonly type: 'prevChapter' }
   /** Starts a title of the disc's index (an `indexTitles` number); 0 = top menu. Refused where the disc masks title search or menu call. */
@@ -741,6 +750,8 @@ export type EngineEvent =
   | { readonly type: 'bdjActive'; readonly active: boolean }
   /** A play item's still began to hold the picture, or stopped holding it. While it holds, Play releases it (Still Off). */
   | { readonly type: 'still'; readonly held: boolean }
+  /** Fast forward or reverse started, changed speed (`rate`: ±2 to ±32) or stopped (`rate` 0). */
+  | { readonly type: 'scan'; readonly rate: number }
   /**
    * The BD-J graphics plane turned visible (any pixel with non-zero alpha) or empty; on changes only, and false when
    * BD-J stops. While it is visible, taps and clicks on the video go to the disc.
