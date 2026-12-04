@@ -28,6 +28,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Fixed
 
 - **ASS subtitles, uneven outlines on turned text:** an outline that is wider one way than the other (`\xbord`, `\ybord`) now turns with the text. Before, it stayed wider along the screen's sides however the text was turned. This applies to text that stays still; animated text is drawn the faster way, as before.
+- **Saved data on discs with Java menus:** when you close such a disc or leave its menu, its program now gets a moment to finish and save (a bookmark, your settings) before it is stopped, as on a player. Before, it was cut off, and what it saves at that moment was lost.
 - **Menus that time out:** a Blu-ray menu that sets a timer (to start the film, or go back to another menu, after a while with no choice made) now does so. Before, the timer never ran and the menu stayed.
 - **Still pictures:** while a disc holds a still picture, **Play** or **Next** now moves on, where the disc allows it. Before, a still that had no time limit could only be left through the disc's menu.
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.

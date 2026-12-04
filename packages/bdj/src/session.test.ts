@@ -504,9 +504,15 @@ describe('BdjSession rules', () => {
     const stopped = h.session.stop().then(() => void (done = true));
     expect(f.sent.at(-1)).toEqual({ type: 'stop' });
     expect(f.terminated()).toBe(false);
-    f.emit({ type: 'call', id: 1, name: 'writeReg', args: [1, 4, 1, -1] }); // Java is not answered after the stop
+    f.emit({ type: 'call', id: 1, name: 'writeReg', args: [1, 4, 1, -1] }); // a player register is not written after the stop
+    f.emit({ type: 'call', id: 2, name: 'selectPlaylist', args: [0, -1, -1, '-1'] });
     f.emit({ type: 'log', line: 'BD-J storage: saved', error: false });
     expect(h.calls).toEqual([]);
+    const sentBefore = f.sent.length;
+    f.emit({ type: 'call', id: 0, name: 'writeReg', args: [0, 100, 7, -1] }); // Java's shutdown leaves a general register
+    expect(h.calls).toHaveLength(1);
+    expect(JSON.stringify(h.calls[0])).toContain('writeReg');
+    expect(f.sent.length).toBe(sentBefore); // with no reply
     expect(h.logs).toContain('BD-J storage: saved');
     await Promise.resolve();
     expect(done).toBe(false);

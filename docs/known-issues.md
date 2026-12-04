@@ -692,11 +692,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   Node replay's player uses a virtual clock (no effect seen). The intrinsics' loop hooks are pinned by checksum to the
   committed jars: a rebuilt class library fails loudly until the hooks are re-checked. `openDisc` and `loadClips`
   have no read-concurrency cap.
-- **Xlets never get `destroyXlet` when BD-J stops.** On a stop (a title change, closing the disc) Java is halted
-  where it is and the worker ended; `BdjRuntime.stop`, the shutdown libbluray does run, is called by tests only. A real
-  player stops a title's applications through `destroyXlet` and waits for them (audit [F1](real-player-audit.md#f-bd-j)), so a disc that saves a
-  bookmark or its settings there loses them here. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): run the shutdown with a time bound, then take the
-  storage snapshot.
+- **Resolved: xlets get `destroyXlet` when BD-J stops (2026-12-03).** Audit [F1](real-player-audit.md#f-bd-j)
+  ([spec](superpowers/specs/2026-12-03-bdj-shutdown-design.md)). A stop of a session that keeps saved data now runs
+  Java's shutdown first (libbluray's `_stop_bdj` and `bdj_close`, for at most 2 s), then saves what it wrote; before,
+  Java was halted where it stood and a bookmark or setting a disc saves in `destroyXlet` was lost. The player does
+  not wait for it. Left open: a player may wait much longer than 2 s; a session whose saved data could not be
+  loaded is still ended at once; no synthetic disc writes in `destroyXlet`, and it is not watched on a real disc.
+  *Revisit if* a disc with Java menus forgets where you were or what you set after you close it.
 - **Resolved: user operation masks under a BD-J title (2026-12-03).** The viewer's pause, seek, skip, audio,
   subtitle, angle, picture-in-picture and secondary audio controls are refused where the title's, the playlist's or
   the play item's mask forbids them, as under an HDMV title, and the page is told the mask (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program), from a
