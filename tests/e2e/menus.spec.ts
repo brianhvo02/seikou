@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { CHROME_ONLY, expectBarHidden, expectBarShown, setFolder, skipWithoutH264 } from './support';
-import { collectWindows, expectInSync, pausedClockUs, recordTelemetrySamples, telemetrySamples } from './telemetry';
+import { collectWindows, expectInSync } from './telemetry';
 
 // fixtures/synthetic/disc-menu (scripts/make-menu-disc.ts): First Play loops the top menu (playlist 00001). Page 0 has
 // buttons A (1, 64x32 at (200, 200), jumps to title 1) and B (2, at (200, 300), opens page 1); page 1 has C (3, at
@@ -189,20 +189,32 @@ test('P opens the pop-up menu during the feature and Enter jumps to mark 1', asy
 });
 
 test('Enter after clicking the Pop-up button activates the pop-up button, not the control again', async ({ page }) => {
-  await recordTelemetrySamples(page);
   await openMenuDisc(page);
   await playTitle1(page);
   await page.getByTestId('player').hover();
-  const beforePause = (await telemetrySamples(page)).length;
-  await page.getByTestId('play-toggle').click(); // paused: only the button's link to mark 1 can move the clock to 2 s
-  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
-  // Wherever a slow browser paused (before or after 2 s), the link moves the paused clock to exactly the mark.
-  expect(await pausedClockUs(page, beforePause)).not.toBe(MARK_1_US);
+  // past mark 1: only the button's link to it can take the clock back (time search is masked, and a second click on
+  // the control would only close the pop-up)
+  await expect.poll(async () => (await menuTelemetry(page))?.clockUs ?? 0, { timeout: 10_000 }).toBeGreaterThanOrEqual(MARK_1_US + 1_200_000);
   await page.getByTestId('popup').click(); // keyboard focus stays on the control
   await expectMenu(page, true);
   await page.keyboard.press('Enter');
   await expectMenu(page, false);
-  await expect.poll(async () => (await menuTelemetry(page))?.clockUs ?? 0, { timeout: 5_000 }).toBe(MARK_1_US);
+  await expect.poll(async () => (await menuTelemetry(page))?.clockUs ?? 0, { timeout: 5_000 }).toBeLessThan(MARK_1_US + 1_000_000);
+  expect((await menuTelemetry(page))!.clockUs).toBeGreaterThanOrEqual(MARK_1_US);
+});
+
+test('while paused the disc menu takes no input, and the player says so', async ({ page }) => {
+  await openMenuDisc(page);
+  await playTitle1(page);
+  await page.getByTestId('player').hover();
+  await page.getByTestId('play-toggle').click();
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await page.getByTestId('popup').click();
+  await expect(page.getByRole('status').filter({ hasText: "Disc menus don't respond while paused. Press Play first." })).toBeVisible();
+  await expectMenu(page, false);
+  await page.getByTestId('play-toggle').click();
+  await page.getByTestId('popup').click();
+  await expectMenu(page, true);
 });
 
 test('Enter after clicking the Top Menu button activates the selected menu button', async ({ page }) => {

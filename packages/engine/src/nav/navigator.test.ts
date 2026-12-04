@@ -54,6 +54,7 @@ function setup(opts: {
   firstPlay?: IndexObjectSpec;
   playlists?: Record<string, PlaylistSpec>;
   preloadSubPathIg?: NavigatorDeps['preloadSubPathIg'];
+  navTimer?: boolean;
 }) {
   const index = parseIndex(buildIndex({
     firstPlay: opts.firstPlay ?? { kind: 'hdmv', movieObjectId: 0 },
@@ -76,7 +77,7 @@ function setup(opts: {
   const regs = new RegisterFile();
   const events: NavigatorEvent[] = [];
   const clock = { scr: 0 };
-  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg });
+  const nav = new Navigator({ disc, regs, port, emit: (e) => events.push(e), nowScr: () => clock.scr, seed: 1, preloadSubPathIg: opts.preloadSubPathIg, navTimer: opts.navTimer });
   return { nav, port, regs, events, clock };
 }
 
@@ -744,6 +745,94 @@ describe('Navigator play item stills', () => {
     nav.playTitle(1);
     expect(port.calls).toEqual(['play 00000 - -', 'hold true', 'stop', 'hold false']);
   });
+});
+
+describe('Navigator Still Off', () => {
+  it('releases a time still before its time, and the program goes on', () => {
+    const { nav, port } = setup({
+      objects: [{ cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] }],
+      playlists: { '00000': { items: [item({ stillMode: 1, stillTime: 30 })] }, '00001': { items: [item()] } },
+    });
+    nav.start();
+    expect(nav.inStill).toBe(false);
+    nav.playlistEnded();
+    expect(nav.inStill).toBe(true);
+    nav.stillOff();
+    expect(nav.inStill).toBe(false);
+    expect(port.calls).toEqual(['play 00000 - -', 'hold true', 'hold false', 'play 00001 - -']);
+  });
+
+  it('releases an infinite still in the middle of a playlist onto the next play item', () => {
+    const { nav, port } = setup({
+      objects: [{ cmds: [asm.playPl(imm(0))] }],
+      playlists: { '00000': { items: [item({ stillMode: 2 }), item()] } },
+    });
+    nav.start();
+    nav.playItemEnded(0);
+    nav.stillOff();
+    expect(port.calls).toEqual(['play 00000 - -', 'hold true', 'hold false', 'item 1']);
+  });
+
+  it('does nothing outside a still', () => {
+    const { nav, port } = setup({ objects: [{ cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] }] });
+    nav.start();
+    nav.stillOff();
+    expect(port.calls).toEqual(['play 00000 - -']);
+  });
+});
+
+describe('Navigator navigation timer', () => {
+  // First Play sets a 10 s timer for movie object 3 and plays playlist 0; object 3 plays playlist 1
+  const timerDisc = (navTimer: boolean) => setup({
+    objects: [{ cmds: [asm.setNvTimer(imm(3), imm(10)), asm.playPl(imm(0))] }, idle, { cmds: [asm.playPl(imm(0))] }, { cmds: [asm.playPl(imm(1))] }],
+    navTimer,
+  });
+  const withClock = (run: () => void): void => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000_000_000);
+      run();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  it('counts PSR9 down, and at 0 stops the playlist and runs the timer\'s movie object', () => withClock(() => {
+    const { nav, port, regs } = timerDisc(true);
+    nav.start();
+    expect(regs.psrRead(PSR.NAV_TIMER)).toBe(10);
+    vi.advanceTimersByTime(4000);
+    nav.tick(0);
+    expect(regs.psrRead(PSR.NAV_TIMER)).toBe(6);
+    expect(port.calls).toEqual(['play 00000 - -']);
+    vi.advanceTimersByTime(6000);
+    nav.tick(0);
+    expect(regs.psrRead(PSR.NAV_TIMER)).toBe(0);
+    expect(port.calls).toEqual(['play 00000 - -', 'stop', 'play 00001 - -']);
+    vi.advanceTimersByTime(20_000);
+    nav.tick(0);
+    expect(port.calls).toEqual(['play 00000 - -', 'stop', 'play 00001 - -']); // it runs out once
+  }));
+
+  it('stops when playback moves to another title', () => withClock(() => {
+    const { nav, port, regs } = timerDisc(true);
+    nav.start();
+    expect(nav.playTitle(1)).toBe(true);
+    expect(regs.psrRead(PSR.NAV_TIMER)).toBe(0);
+    const calls = [...port.calls];
+    vi.advanceTimersByTime(20_000);
+    nav.tick(0);
+    expect(port.calls).toEqual(calls);
+  }));
+
+  it('is never acted on without the switch, as in libbluray', () => withClock(() => {
+    const { nav, port, regs } = timerDisc(false);
+    nav.start();
+    vi.advanceTimersByTime(20_000);
+    nav.tick(0);
+    expect(regs.psrRead(PSR.NAV_TIMER)).toBe(10);
+    expect(port.calls).toEqual(['play 00000 - -']);
+  }));
 });
 
 describe('Navigator UO masks and PSRs', () => {

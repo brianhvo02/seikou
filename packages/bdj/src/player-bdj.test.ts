@@ -309,8 +309,8 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(h.events.some((e) => e.type === 'bdjMenu')).toBe(false); // disc-bdj draws nothing
     expect(playlistsPlayed(h)).toEqual(['00000']);
     expect(h.sent.filter((m) => m.type === 'start')).toEqual([{ type: 'start', title: 0xffff }]);
-    // the disc's playlist masks pause and seeks, but under a BD-J title the UI is told only of menu call and title search
-    expect(h.events.filter((e) => e.type === 'uoMask').every((e) => e.type === 'uoMask' && e.masked.length === 0)).toBe(true);
+    // the UI is told what the playlist masks (time search, the skips, pause), as under an HDMV title
+    expect(h.events.findLast((e) => e.type === 'uoMask')).toEqual({ type: 'uoMask', masked: expect.arrayContaining(['timeSearch', 'skipToNextPoint', 'skipBackToPreviousPoint', 'pauseOn']) });
   }, 90_000);
 
   it('reports start-up times since the open in telemetry: boot, Java\'s first playlist, its first presented frame (spec §4.7)', async () => {
@@ -327,8 +327,27 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(lastTelemetry(h)?.bdj).toEqual(bdj);
   }, 90_000);
 
-  it('never refuses pause or play under a BD-J title, and Java hears RATE', async () => {
-    const h = await playing();
+  /** disc-bdj with nothing masked on the playlist Java plays. */
+  const unmaskedDisc = () =>
+    bdjDisc({
+      playlists: [
+        { id: '00000', clipIds: ['00000'], chapterEverySeconds: 1 },
+        { id: '00001', clipIds: ['00001'], chapterEverySeconds: 1 },
+      ],
+    });
+
+  it('the menu key masks have no effect under a BD-J title: the page is not told of them', async () => {
+    const h = await playing(bdjDisc({
+      playlists: [
+        { id: '00000', clipIds: ['00000'], chapterEverySeconds: 1, uoMask: [0x10, 0x03, 0xf8, 0xc0, 0, 0, 0, 0] }, // time search; the cursor keys, select, activate, pop-up on and off
+        { id: '00001', clipIds: ['00001'], chapterEverySeconds: 1 },
+      ],
+    }));
+    expect(h.events.findLast((e) => e.type === 'uoMask')).toEqual({ type: 'uoMask', masked: ['timeSearch'] });
+  }, 90_000);
+
+  it('pauses and plays under a BD-J title whose playlist masks neither, and Java hears RATE', async () => {
+    const h = await playing(unmaskedDisc());
     await h.player.handle({ type: 'pause' });
     expect(lastState(h)).toBe('paused');
     await h.player.handle({ type: 'play' });
@@ -336,6 +355,19 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(notices(h)).not.toContain('uo-masked');
     await until(h, () => bdjEvents(h, BdjEvent.RATE).length >= 2);
     expect(bdjEvents(h, BdjEvent.RATE)).toEqual([0, 90_000]);
+  }, 90_000);
+
+  it("refuses the viewer's pause, seek and chapter skip where a BD-J title's playlist masks them, as a player does", async () => {
+    const h = await playing();
+    await h.player.handle({ type: 'pause' });
+    expect(lastState(h)).toBe('playing');
+    await h.player.handle({ type: 'seek', timeUs: 1_200_000 });
+    await h.player.handle({ type: 'nextChapter' });
+    await h.player.handle({ type: 'prevChapter' });
+    expect(notices(h).filter((code) => code === 'uo-masked')).toHaveLength(4);
+    await h.play(300);
+    expect(bdjEvents(h, BdjEvent.RATE)).toEqual([]);
+    expect(bdjEvents(h, BdjEvent.SEEK)).toEqual([]);
   }, 90_000);
 
   it("leaves playback alone when Java starts a playlist that already plays", async () => {
@@ -348,8 +380,8 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(h.events.slice(before).filter((e) => e.type === 'state' || e.type === 'chapters' || e.type === 'playlistCleared')).toEqual([]);
   }, 90_000);
 
-  it('never refuses a seek or chapter skip under a BD-J title, and Java hears SEEK', async () => {
-    const h = await playing();
+  it('seeks and skips chapters under a BD-J title whose playlist masks neither, and Java hears SEEK', async () => {
+    const h = await playing(unmaskedDisc());
     await h.player.handle({ type: 'seek', timeUs: 1_200_000 });
     await h.player.handle({ type: 'nextChapter' });
     expect(notices(h)).not.toContain('uo-masked');
@@ -374,6 +406,21 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(playlistsPlayed(h)).toEqual(['00000']);
     expect(clockUs(h)).toBeGreaterThanOrEqual(3_600_000);
     expect(clockUs(h)).toBeLessThan(4_000_000);
+  }, 90_000);
+
+  it("the viewer's Play releases a still under BD-J (Still Off), and the playlist ends for Java", async () => {
+    const h = await playing(bdjDisc({
+      playlists: [
+        { id: '00000', clipIds: ['00000'], chapterEverySeconds: 1, stills: { 0: { mode: 2 } } },
+        { id: '00001', clipIds: ['00001'], chapterEverySeconds: 1 },
+      ],
+    }));
+    await until(h, () => clockUs(h) >= 3_600_000);
+    await h.play(1000);
+    expect(bdjEvents(h, BdjEvent.END_OF_PLAYLIST)).toEqual([]);
+    await h.player.handle({ type: 'play' });
+    await until(h, () => bdjEvents(h, BdjEvent.END_OF_PLAYLIST).length > 0);
+    expect(notices(h)).not.toContain('uo-masked');
   }, 90_000);
 
   it('holds a time still for its still_time, then the playlist ends (bd_read_skip_still)', async () => {

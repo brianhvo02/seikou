@@ -104,6 +104,8 @@ export interface PlayItemSpec {
   seamlessAngleChange?: boolean;
   /** `is_different_audio` of a multi-angle item. */
   differentAudios?: boolean;
+  /** `random_access_flag`: a viewer's jump into the item from another lands at its start. */
+  randomAccess?: boolean;
   /** 0 none, 1 time, 2 infinite. */
   stillMode?: number;
   stillTime?: number;
@@ -191,7 +193,7 @@ function writePlayItem(w: ByteWriter, item: PlayItemSpec): void {
   w.bits(11, 0).bits(1, angles.length > 0 ? 1 : 0).bits(4, item.connectionCondition ?? 1);
   w.u8(item.stcId ?? 0).u32(item.inTime).u32(item.outTime);
   writeUoMask(w, item.uoMask);
-  w.u8(0); // random_access_flag + reserved
+  w.bits(1, item.randomAccess ? 1 : 0).bits(7, 0); // random_access_flag + reserved
   w.u8(item.stillMode ?? 0).u16(item.stillTime ?? 0);
   if (angles.length > 0) {
     w.u8(angles.length + 1).bits(6, 0).bits(1, item.differentAudios ? 1 : 0).bits(1, item.seamlessAngleChange ? 1 : 0);

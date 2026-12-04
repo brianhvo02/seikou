@@ -273,6 +273,16 @@ describe('parseMpls', () => {
     expect(parseMpls(buildMpls({ playItems: [{ clipId: '00001', inTime: 0, outTime: 100, video: [VIDEO] }] })).subPaths).toEqual([]);
   });
 
+  it("reads random_access_flag of a play item and of the playlist, present only when set", () => {
+    const item = { clipId: '00001', inTime: 0, outTime: 100, video: [VIDEO] };
+    const bytes = buildMpls({ playItems: [item, { ...item, randomAccess: true }] });
+    const mpls = parseMpls(bytes);
+    expect(mpls.playItems.map((pi) => pi.randomAccessFlag)).toEqual([undefined, true]);
+    expect(mpls.randomAccessFlag).toBeUndefined();
+    bytes[56]! |= 0x80; // the flag after AppInfoPlayList's UO mask table
+    expect(parseMpls(bytes).randomAccessFlag).toBe(true);
+  });
+
   it('accepts the file versions libbluray accepts (0100, 0200, 0240, 0300) and rejects others', () => {
     const make = (v: string): Uint8Array => {
       const bytes = buildMpls({ playItems: [{ clipId: '00001', inTime: 0, outTime: 100, video: [VIDEO] }] });

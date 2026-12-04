@@ -174,11 +174,13 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
       controller.setNightMode(on);
     },
   };
-  const playing = snapshot.engineState === 'playing' || snapshot.engineState === 'buffering';
+  // a held still shows Play, which releases it
+  const playing = (snapshot.engineState === 'playing' || snapshot.engineState === 'buffering') && !snapshot.stillHeld;
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
   const tip = (op: UoOp): string | undefined => (masked(op) ? MASKED_TOOLTIP : undefined);
-  const pauseMasked = playing && masked('pauseOn');
+  const playOp: UoOp | null = playing ? 'pauseOn' : snapshot.engineState === 'paused' ? 'pauseOff' : snapshot.stillHeld ? 'stillOff' : null;
+  const pauseMasked = playOp !== null && masked(playOp);
   const popupOp: UoOp = snapshot.menuActive && snapshot.popupAvailable ? 'popupOff' : 'popupOn';
   const hdmv = snapshot.indexTitles !== null;
   return (

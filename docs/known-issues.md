@@ -372,9 +372,18 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   shows a warning or the wrong version, or picks a worse audio track on a stereo output.
 - **Menu keys are not checked against UO masks at libbluray's default restriction level (RELAXED)** inside the
   navigator; the player refuses masked keys and controls one layer up with a notice. A real player prohibits the user
-  operation only, never the equivalent navigation command, and menu keys do nothing while it is paused; the `pauseOff`
-  and `chapterSearch` bits are not tested here today (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)). Under a BD-J title no mask is applied at all (BD-J
-  below, audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+  operation only, never the equivalent navigation command, and so does Seikou. The `chapterSearch` bit is parsed and
+  checked nowhere, because the player has no chapter-by-number control on a disc (audit [B5](real-player-audit.md#b-navigation-and-the-hdmv-program)).
+- **Resolved: the navigation timer, Still Off and the masks (2026-12-03).** Audit [B1, B3, B4, B5 and B8](real-player-audit.md#b-navigation-and-the-hdmv-program)
+  ([spec](superpowers/specs/2026-12-03-nav-timer-still-off-masks-design.md)). `SetNVTimer` now counts PSR9 down and
+  runs its movie object at 0, stopping on a title change; Play or Next releases a still (Still Off); Play from a
+  pause is checked against `pauseOff`; an HDMV title's menus take no input while the viewer has paused, with a
+  notice; and a viewer's seek or skip into another play item with `random_access_flag` lands at that item's start.
+  The timer is off for the libbluray comparisons (`NavigatorDeps.navTimer`), so no golden changed. Left open: the
+  timer counts wall-clock seconds and so runs through a pause (a player's rule was not found); the playlist-level
+  `random_access_flag` is parsed and not acted on; none of this has been watched on a real disc, since no disc of
+  the owner's is known to use the timer or mask Still Off. *Revisit if* a menu that should time out stays, a disc
+  moves on while paused where a player would wait, or a seek lands at the start of a part unexpectedly.
 - **Resolved: menu button animation ran at the wrong speed (2026-12-03).** Audit [C3](real-player-audit.md#c-menus-interactive-graphics): the frame intervals were
   libbluray's (2136 ticks for a 23.976 fps frame of 3753.75, the 50 and 59.94 fps entries one code early, times the
   animation frame rate code plus one). The player now steps a button's animation at the video frame rate divided by
@@ -388,13 +397,6 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   buttons animate too fast or too slowly, or a button that should move stands still.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
-  - **The navigation timer never runs** (audit [B1](real-player-audit.md#b-navigation-and-the-hdmv-program)). `SetNVTimer` stores the expiry and PSR9 and nothing counts it down,
-    as in libbluray. A player counts PSR9 down each second, jumps to the movie object at 0 and cancels the timer on a
-    title change.
-  - **A viewer can't release a still** (audit [B3](real-player-audit.md#b-navigation-and-the-hdmv-program)). A still ends by its timer or the disc's program; a player has a
-    Still Off operation.
-  - **`random_access_flag` is skipped** (audit [B8](real-player-audit.md#b-navigation-and-the-hdmv-program)). A viewer's seek or skip into a flagged play item lands where asked;
-    a player sends it to the item's start.
   - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a
     player's exact behaviour was not found.
   - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
@@ -672,10 +674,14 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   player stops a title's applications through `destroyXlet` and waits for them (audit [F1](real-player-audit.md#f-bd-j)), so a disc that saves a
   bookmark or its settings there loses them here. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player): run the shutdown with a time bound, then take the
   storage snapshot.
-- **User operation masks are not applied under a BD-J title** (libbluray's RELAXED level): pause, seek, skip, audio,
-  subtitle, angle, picture-in-picture and secondary audio controls are never refused. On a real player the playlist's and play item's masks apply there too,
-  except to keys the disc took through its key interest table (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program); a tutorial's account and libbluray, not a
-  quoted specification). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Resolved: user operation masks under a BD-J title (2026-12-03).** The viewer's pause, seek, skip, audio,
+  subtitle, angle, picture-in-picture and secondary audio controls are refused where the title's, the playlist's or
+  the play item's mask forbids them, as under an HDMV title, and the page is told the mask (audit [B4](real-player-audit.md#b-navigation-and-the-hdmv-program), from a
+  tutorial's account and libbluray's combined mask, not a quoted specification). Before, nothing was refused there
+  (libbluray's RELAXED level). Left open: on a player, playback keys a disc took through its key interest table go
+  to the application and are not masked (audit [F2](real-player-audit.md#f-bd-j)); Seikou doesn't deliver those keys yet, so a disc that
+  masks Pause and pauses itself on the key can't be paused here. *Revisit if* a disc with Java menus refuses pause or
+  a seek in its main feature where a player allows it.
 - **Disc directory listings are sorted (5c).** `listBdFilesN` (and the VFS's other directory listings, `vfs.ts`)
   return names in sorted order, where libbluray returns readdir order. A folder the browser hands over has no
   canonical readdir order, so sorted is the one order that is the same on every run and machine.

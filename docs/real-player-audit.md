@@ -172,7 +172,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 
 ## B. Navigation and the HDMV program
 
-**B1. The navigation timer never runs.** *Confirmed.*
+**B1. The navigation timer never runs.** *Confirmed. Built 2026-12-03 (`HdmvVm.checkNvTimer`, `NavigatorDeps.navTimer`); it counts wall-clock seconds, through a pause.*
 - Code: VM:423-439 stores the expiry; nothing counts PSR9 down or jumps.
 - Real player: PSR9 holds "0 to 300 : Remaining Timer Value (in second)"; "The navigation timer is cancelled on
   transfer to a different Title (including TopMenu) from the Title which is currently under playback"; `SetNVTimer 1
@@ -188,14 +188,14 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Change: keep type 3 titles out of the Titles picker and refuse a viewer's entry into types 1 and 3; the disc's own
   Jump Title and Call Title stay free.
 
-**B3. There is no Still Off.** *Confirmed.*
+**B3. There is no Still Off.** *Confirmed. Built 2026-12-03: Play or Next releases a still, under HDMV and BD-J titles.*
 - Code: NAV:674-683, PL:4338-4353; a still ends only by its timer or the program.
 - Real player: "The operation to release still state and continue playback. This UO only has an effect when the
   Presentation Engine is in Still state" (IGE); listed among the AV playback functions (P-460).
 - Not found: which key a remote uses.
 - Change: Play or Next during a still releases it, checked against the `stillOff` mask.
 
-**B4. User operation masks are skipped under a BD-J title.** *Secondary, with libbluray.*
+**B4. User operation masks are skipped under a BD-J title.** *Secondary, with libbluray. Built 2026-12-03 for the viewer's controls; the key interest exception waits for F2.*
 - Code: PL:1056, 1094, 1145-1150 ("never refused (UO restriction RELAXED)").
 - Real player: "A user's operation during reproduction of a play item is prohibited depending on the result of an OR
   operation of information of a play list and information of a play item" (S-237). In BD-J titles the masks apply,
@@ -206,7 +206,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
 - Change: apply the playlist and play item masks to pause, seek, skip, audio, subtitle and angle under BD-J, with
   those exceptions.
 
-**B5. What a mask covers.** *Confirmed.*
+**B5. What a mask covers.** *Confirmed. Built 2026-12-03: menus take no input while paused, and `pauseOff` is checked on Play. `chapterSearch` has no control to check it on.*
 - Real player: "Players prohibit the UO only, not prohibit the equivalent navigation command"; Pause On: "the
   Interactive Graphics function is not active. (e.g. Interactive User Operations have no effect)" (IGE).
 - Change: check that menu keys do nothing while paused; check `pauseOff` on Play and `chapterSearch` on a chapter
@@ -225,7 +225,7 @@ Built 2026-12-03 for the capability registers (`applyCapabilities`; libbluray's 
   with `resume_intention_flag` (P-036); "JumpTitle does not allow resume - use CallTitle" (D9 t-166528).
 - Not found: what a user's title search does to resume information.
 
-**B8. `random_access_flag` is skipped.** *Confirmed (patent embodiment).*
+**B8. `random_access_flag` is skipped.** *Confirmed (patent embodiment). Built 2026-12-03 for a play item's flag; the playlist's is parsed and not acted on.*
 - Code: `packages/bdmv/src/mpls-parser.ts:209, 272`.
 - Real player: "when PlayItem_random_access_flag is set to 1, jump from another PlayItem is prohibited"; the jump
   lands "not to the Entry Mark in PlayItem(2) but to the beginning of a Clip AV stream pointed to by PlayItem(2)";

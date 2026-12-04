@@ -136,6 +136,7 @@ import { ParseError } from '@seikou/bdmv/byte-reader';
 import { pts90ToUs, ticks45ToUs, usToTicks45 } from './util/time';
 
 const UO_MASKED_MESSAGE = "The disc doesn't allow this here.";
+const MENU_PAUSED_MESSAGE = "Disc menus don't respond while paused. Press Play first.";
 /** bdjMissing without a BD-J provider. */
 const NO_BDJ_RUNTIME: readonly string[] = [BDJ_RUNTIME];
 const NO_SUBTITLES_MESSAGE = 'this file has no subtitles we can read';
@@ -410,6 +411,8 @@ const RATE_PAUSED = 0;
 const RATE_NORMAL = 90_000;
 /** UO_MASK_MENU_CALL_INDEX, UO_MASK_TITLE_SEARCH_INDEX */
 const UO_INDEX: Partial<Record<UoOp, number>> = { menuCall: 0, titleSearch: 1 };
+/** The masks with no effect under a BD-J title: its keys go to the application whatever the playlist masks. */
+const BDJ_UNMASKED: ReadonlySet<UoOp> = new Set<UoOp>(['moveUp', 'moveDown', 'moveLeft', 'moveRight', 'select', 'activate', 'selectAndActivate', 'popupOn', 'popupOff']);
 
 /** Who opened a playlist: the user's pick, the HDMV navigator, or a BD-J title. */
 type PlaylistCaller = 'user' | 'navigator' | 'bdj';
@@ -1129,12 +1132,16 @@ export class Player {
           this.pointer(cmd.kind, cmd.x, cmd.y);
           break;
         case 'play':
+          // Play during a still releases it (Still Off); from a pause it is Pause Off, and releases a still held under it
+          if (this.state === 'paused') {
+            if (this.refused('pauseOff')) break;
+            this.stillOff();
+          } else if (this.stillOff()) break;
           await this.play();
           this.bdj?.host.setRate(RATE_NORMAL);
           break;
         case 'pause':
-          // under a BD-J title pause, seeks and chapter skips are never refused (UO restriction RELAXED)
-          if (!this.bdj && this.refused('pauseOn')) break;
+          if (this.refused('pauseOn')) break;
           this.pause();
           this.bdj?.host.setRate(RATE_PAUSED);
           break;
@@ -1172,7 +1179,8 @@ export class Player {
           await this.followShaders(cmd.set !== null && this.shaderStage?.available === true);
           break;
         case 'seek':
-          if (!this.bdj && this.refused('timeSearch')) break;
+          if (this.refused('timeSearch')) break;
+          cmd = { ...cmd, timeUs: this.viewerSeekTarget(cmd.timeUs) };
           this.notifySeeked(cmd.timeUs);
           // ASS collision memory belongs to what was on screen before the seek
           for (const f of this.textTrack?.files ?? []) if (f.renderer instanceof AssRenderer) f.renderer.reset();
@@ -1233,11 +1241,12 @@ export class Player {
           this.subtitlesChanged();
           break;
         case 'nextChapter':
-          if (!this.bdj && this.refused('skipToNextPoint')) break;
+          if (this.stillOff()) break; // Next during a still releases it
+          if (this.refused('skipToNextPoint')) break;
           await this.skipChapter(1);
           break;
         case 'prevChapter':
-          if (!this.bdj && this.refused('skipBackToPreviousPoint')) break;
+          if (this.refused('skipBackToPreviousPoint')) break;
           await this.skipChapter(-1);
           break;
       }
@@ -2902,9 +2911,12 @@ export class Player {
     this.deps.emit({ type: 'uoMask', masked: [] });
   }
 
-  /** The UI hears only of the operations checked under a BD-J title. */
+  /**
+   * The UI hears of the operations the title, the playlist and the play item mask, as under an HDMV title, but for
+   * the menu keys: under a BD-J title the cursor, activate and pop-up masks have no effect and the keys go to Java.
+   */
   private emitBdjUoMask(host: PlayerBdjHostLike): void {
-    this.deps.emit({ type: 'uoMask', masked: [...host.uoMask].filter((op) => op in UO_INDEX) });
+    this.deps.emit({ type: 'uoMask', masked: [...host.uoMask].filter((op) => !BDJ_UNMASKED.has(op)) });
   }
 
   /** bd_tell_time: the title time of the presentation position, in 45 kHz ticks. */
@@ -3015,6 +3027,7 @@ export class Player {
       port: this.navigationPort(),
       keepAngle: true,
       liveTime: this.deps.navigation !== 'libbluray',
+      navTimer: this.deps.navigation !== 'libbluray',
       ...(this.streamRules ? { streamRules: this.streamRules } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,
@@ -3203,7 +3216,17 @@ export class Player {
       return;
     }
     if (key === 'topMenu') this.playTitle(0);
-    else nav.userInput(MENU_KEY_VK[key]);
+    else if (!this.menuIdleWhilePaused(true)) nav.userInput(MENU_KEY_VK[key]);
+  }
+
+  /**
+   * While the viewer has paused an HDMV title its menus take no input, as on a player (Pause On leaves the
+   * interactive graphics inactive); `tell` says so. A menu call still works: it is not a menu operation.
+   */
+  private menuIdleWhilePaused(tell: boolean): boolean {
+    if (this.state !== 'paused' || !(this.navigator instanceof Navigator)) return false;
+    if (tell) this.notice('uo-masked', MENU_PAUSED_MESSAGE);
+    return true;
   }
 
   /**
@@ -3250,6 +3273,7 @@ export class Player {
     }
     const nav = this.navigator;
     if (!nav) return;
+    if (this.menuIdleWhilePaused(kind === 'click' && this.menuActive)) return;
     // the button under the pointer on the page shown now, before the move or the activation can change the page
     const hit = nav.hitTest(px, py);
     nav.mouseSelect(px, py);
@@ -3442,6 +3466,7 @@ export class Player {
   private setHold(on: boolean): void {
     if (on === this.held) return;
     this.held = on;
+    this.deps.emit({ type: 'still', held: on });
     if (on) {
       this.ring?.setPlaying(false);
       this.clock.setRunning(false);
@@ -3549,6 +3574,33 @@ export class Player {
       this.bdjStill = carried ?? { item: item.index, untilMs: pi.stillMode === STILL_TIME ? this.deps.nowMs() + pi.stillTime * 1000 : null };
       this.setHold(true);
     }
+  }
+
+  /**
+   * Still Off, a player's operation to release a still and go on: it only acts while a play item's still holds the
+   * picture (an HDMV title's or a BD-J title's), and not where the disc masks it. True when a still was held, so the
+   * key that asked (Play or Next) does nothing else.
+   */
+  private stillOff(): boolean {
+    const nav = this.navigator;
+    const held = this.bdjStill !== null || (nav instanceof Navigator && nav.inStill);
+    if (!held) return false;
+    if (this.refused('stillOff')) return true;
+    if (this.bdjStill) this.releaseBdjStill();
+    else if (nav instanceof Navigator) nav.stillOff();
+    return true;
+  }
+
+  /**
+   * Where a viewer's seek or chapter skip to `timeUs` lands: at the start of the play item it falls in, when that item
+   * is another than the one playing and has `random_access_flag` set, as on a player; else at `timeUs`.
+   */
+  private viewerSeekTarget(timeUs: number): number {
+    const s = this.session;
+    if (!s || s.encode || s.playItems.length < 2) return timeUs;
+    const target = s.timeline.locate(Math.max(0, timeUs)).item.index;
+    if (target === s.timeline.locate(Math.max(0, this.clock.nowUs())).item.index) return timeUs;
+    return s.playItems[target]?.randomAccessFlag ? s.timeline.itemStartUs(target) : timeUs;
   }
 
   private releaseBdjStill(): void {
@@ -3948,7 +4000,7 @@ export class Player {
     const subpictures = this.dvdSpu ?? this.hddvdSpu;
     this.pg = new PgStreamControl({
       regs,
-      isMasked: (op) => this.navigator?.isMasked(op) ?? false,
+      isMasked: (op) => this.masked(op),
       textSt: this.textStHost(),
       ...(this.streamRules && !dvd ? { rules: this.streamRules } : {}), // a DVD's streams are its navigator's to choose
       ...(subpictures ? { dvdSpu: subpictures } : {}),
@@ -4796,6 +4848,7 @@ export class Player {
       target = [...s.chapters].reverse().find((c) => c.startUs < now - PREV_CHAPTER_RESTART_US)?.startUs ?? 0;
     }
     if (target !== undefined) {
+      target = this.viewerSeekTarget(target);
       this.notifySeeked(target);
       // a viewer's chapter skip is a seek: it tries field rate again after the frame-rate step, as `seek` does
       s.deinterlace?.video.returnToFieldRate();
@@ -5945,9 +5998,18 @@ export class Player {
 
   /** A user operation the disc masks here: refused with a notice. Discs without a navigator mask nothing. */
   private refused(op: UoOp): boolean {
-    if (!this.navigator?.isMasked(op)) return false;
+    if (!this.masked(op)) return false;
     this.notice('uo-masked', UO_MASKED_MESSAGE);
     return true;
+  }
+
+  /**
+   * Whether the disc forbids `op` now: an HDMV title's mask, or under a BD-J title the title's mask with the
+   * playlist's and the play item's (a player applies those to the viewer's playback operations there too, where
+   * libbluray at its default restriction level applies none).
+   */
+  private masked(op: UoOp): boolean {
+    return (this.navigator?.isMasked(op) ?? false) || (this.bdj?.host.isUoMasked(op) ?? false);
   }
 
   private notice(code: NoticeCode, message: string): void {

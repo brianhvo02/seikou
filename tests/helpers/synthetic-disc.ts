@@ -94,6 +94,8 @@ export interface SyntheticPlaylistSpec {
   uoMask?: number[];
   /** Still mode (1 time, 2 infinite) and time in seconds, by play item index. */
   stills?: Record<number, { mode: number; time?: number }>;
+  /** Indices of play items with `random_access_flag` set. */
+  noRandomAccess?: number[];
   /** A play item's IN time in seconds after its clip's start, by play item index (default 0: the clip's start). */
   inSeconds?: Record<number, number>;
   /** Play item index → the clips of its angles 2 and up; `seamless` sets `is_seamless_angle`. */
@@ -259,6 +261,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
         connectionCondition: index === 0 ? 1 : 5,
         angleClipIds: playlist.angles?.[index]?.clipIds,
         seamlessAngleChange: playlist.angles?.[index]?.seamless,
+        randomAccess: playlist.noRandomAccess?.includes(index),
         stillMode: playlist.stills?.[index]?.mode,
         stillTime: playlist.stills?.[index]?.time,
         video: [{ ...clip.video, codingType: playlist.videoCodingType ?? clip.video.codingType }],

@@ -420,7 +420,34 @@ export class HdmvVm {
     this.regs.psrWrite(PSR.PG_STREAM, psr2);
   }
 
-  /** _set_nv_timer: stores the expiry only; libbluray never checks it either (_check_nv_timer is unused). */
+  /**
+   * `_check_nv_timer`, which libbluray has and never calls ("navigation timer not implemented"): when the timer set
+   * by SET_NV_TIMER has run out, PSR9 goes to 0 and movie object `mobjId` runs from its start (the playlist stops, as
+   * for any object jump); until then PSR9 holds the seconds left. Returns true when it jumped. Called by the
+   * navigator at every tick, in the player only.
+   */
+  checkNvTimer(): boolean {
+    if (this.nvTimer.time <= 0) return false;
+    const now = Math.floor(Date.now() / 1000);
+    if (now < this.nvTimer.time) {
+      const left = this.nvTimer.time - now;
+      if (this.regs.psrRead(PSR.NAV_TIMER) !== left) this.regs.psrWrite(PSR.NAV_TIMER, left);
+      return false;
+    }
+    this.regs.psrWrite(PSR.NAV_TIMER, 0);
+    this.nvTimer.time = 0;
+    this.playingObject = null;
+    return this.jumpObject(this.nvTimer.mobjId) === 0;
+  }
+
+  /** The navigation timer stops, as on a player when playback moves to another title (the Top Menu included). */
+  cancelNvTimer(): void {
+    if (this.nvTimer.time <= 0) return;
+    this.nvTimer.time = 0;
+    this.regs.psrWrite(PSR.NAV_TIMER, 0);
+  }
+
+  /** _set_nv_timer: stores the expiry; `checkNvTimer` acts on it. */
   private _setNvTimer(dst: number, src: number): void {
     const mobjId = dst & 0xffff;
     const timeout = src & 0xffff;

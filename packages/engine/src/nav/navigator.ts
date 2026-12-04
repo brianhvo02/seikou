@@ -158,6 +158,11 @@ export interface NavigatorDeps {
    */
   readonly liveTime?: boolean;
   /**
+   * The navigation timer (SET_NV_TIMER) runs: PSR9 counts down, its movie object starts at 0, and a change of title
+   * cancels it. libbluray stores the timer and never acts on it. On in the player, off in every libbluray comparison.
+   */
+  readonly navTimer?: boolean;
+  /**
    * Sets the audio and subtitle stream registers by a player's procedures (`stream-procedures.ts`) where libbluray
    * matches the language only. Given in the player, absent in every libbluray comparison.
    */
@@ -623,6 +628,8 @@ export class Navigator implements DiscNavigator {
    */
   tick(clockUs: number): void {
     if (this.deps.liveTime && this.playing) this.updateTimePsr();
+    // the timer's object takes over like any object jump: its PLAY_STOP is handled by the run below
+    if (this.deps.navTimer && this.titleType === 'hdmv' && this.vm?.checkNvTimer()) this.hdmvSuspended = false;
     this.decodeDueIg(clockUs);
     if (this.itemStill && this.itemStill.until !== null && this.deps.nowScr() >= this.itemStill.until) this.skipStill();
     this.runVm();
@@ -754,6 +761,7 @@ export class Navigator implements DiscNavigator {
     if (title <= index.titles.length) {
       const object = indexObjectOf(this.deps.disc, title);
       if (!object) return false;
+      if (this.deps.navTimer && title !== this.deps.regs.psrRead(PSR.TITLE_NUMBER)) this.vm?.cancelNvTimer();
       this.deps.regs.psrWrite(PSR.TITLE_NUMBER, title); // 5.2.3.3
       return this.playObject(object, title);
     }
@@ -1179,6 +1187,18 @@ export class Navigator implements DiscNavigator {
       this.hdmvSuspended = !this.vm.running();
       this.runVm();
     }
+  }
+
+  /** Whether a play item's still holds the picture now. */
+  get inStill(): boolean {
+    return this.itemStill !== null;
+  }
+
+  /** Still Off: the viewer releases a play item's still, timed or infinite, and playback goes on as when a time still runs out. */
+  stillOff(): void {
+    if (!this.itemStill) return;
+    this.skipStill();
+    this.runVm();
   }
 
   /** bd_read_skip_still for a time still, then the usual end-of-item handling. */

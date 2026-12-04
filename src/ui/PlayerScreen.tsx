@@ -91,7 +91,7 @@ interface PlayerScreenProps {
  */
 function uoContext(controller: PlayerController): { playing: boolean; popupShown: boolean } {
   const now = controller.getSnapshot();
-  return { playing: now.engineState === 'playing' || now.engineState === 'buffering', popupShown: now.menuActive && now.popupAvailable };
+  return { playing: (now.engineState === 'playing' || now.engineState === 'buffering') && !now.stillHeld, popupShown: now.menuActive && now.popupAvailable };
 }
 
 /** A dismissible status message over the picture, with an optional `data-testid`. */
