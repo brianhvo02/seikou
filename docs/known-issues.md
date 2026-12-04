@@ -378,9 +378,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 - **Menu sounds are verified on synthetic data only.** `disc-menu` carries a `sound.bdmv`; none of the local discs
   has one. *Revisit when* a disc with menu sounds is available.
-- **`composition_timeout_pts` and `selection_timeout_pts` are parsed and never acted on** (libbluray only logs them).
-  On a real player the selection timeout activates the default activated button and the composition timeout ends the
-  menu, and discs rely on both (audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics)). The user timeout is implemented. *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Menu timing follows a player, with three calls of Seikou's own** (spec
+  `docs/superpowers/specs/2026-12-03-menu-timing-design.md`; audit [C1](real-player-audit.md#c-menus-interactive-graphics), [C2](real-player-audit.md#c-menus-interactive-graphics), [C6](real-player-audit.md#c-menus-interactive-graphics), [C9](real-player-audit.md#c-menus-interactive-graphics)). A button's commands wait
+  for its activated sound for two seconds at most; the composition timeout removes the menu at once, without the
+  page's out-effect; and a selection timeout that comes while a pop-up menu is closed, or while a page effect runs, is
+  dropped. None of it has been watched on a real disc: the synthetic discs carry no timeouts. *Revisit when* a disc
+  that uses them is available, or a menu feels slow after a button press.
 - **The capability registers say what Seikou can do, from one public source for the Ultra HD bits** (spec
   `docs/superpowers/specs/2026-12-03-honest-capabilities-design.md`; audit [A1](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A2](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A4](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself), [A7](real-player-audit.md#a-what-seikou-tells-the-disc-about-itself)).
   The other initial PSRs are libbluray's `bd_psr_init` defaults, including profile 2 with secondary video and audio
@@ -428,8 +431,6 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     acquisition point; a preloaded menu is kept.
   - **Every complete IG display set re-initialises the menu**, selecting page 0 again (audit [C5](real-player-audit.md#c-menus-interactive-graphics)). A player ignores an
     acquisition point it already holds and takes only pages whose version number rose.
-  - **A button's commands run the moment it is activated** (audit [C6](real-player-audit.md#c-menus-interactive-graphics)). A player shows the activated state first: at
-    least one frame, an animation and its sound to their end.
   - **A move to a neighbour that is not an enabled button on the page is taken**, which loses the selection
     (audit [C7](real-player-audit.md#c-menus-interactive-graphics)). A player keeps the button it had.
   - **SD menus and subtitles are drawn in their own pixel shape, with BT.709** (audit [C8](real-player-audit.md#c-menus-interactive-graphics)). A player's SD plane covers

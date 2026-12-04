@@ -194,11 +194,14 @@ const NO_PLAYLIST = 0xffff;
 const PSR_REG_FLAG = 0x80000000;
 
 /** gc_ctrl_e values the navigator sends to the graphics controller. */
-type GcCtrl = 'INIT_MENU' | 'ENABLE_BUTTON' | 'DISABLE_BUTTON' | 'SET_BUTTON_PAGE' | 'POPUP' | 'IG_END' | 'NOP' | 'VK_KEY' | 'MOUSE_MOVE';
+type GcCtrl =
+  | 'INIT_MENU' | 'ENABLE_BUTTON' | 'DISABLE_BUTTON' | 'SET_BUTTON_PAGE' | 'POPUP' | 'IG_END' | 'NOP' | 'VK_KEY' | 'MOUSE_MOVE'
+  | 'SELECTION_TIMEOUT' | 'COMPOSITION_TIMEOUT';
 
 const GC_CTRL: Readonly<Record<GcCtrl, GraphicsCtrl>> = {
   INIT_MENU: 'initMenu', ENABLE_BUTTON: 'enableButton', DISABLE_BUTTON: 'disableButton',
   SET_BUTTON_PAGE: 'setButtonPage', POPUP: 'popup', IG_END: 'igEnd', NOP: 'nop', VK_KEY: 'vkKey', MOUSE_MOVE: 'mouseMove',
+  SELECTION_TIMEOUT: 'selectionTimeout', COMPOSITION_TIMEOUT: 'compositionTimeout',
 };
 
 const DEFAULT_PLANE_WIDTH = 1920;
@@ -206,6 +209,14 @@ const DEFAULT_PLANE_HEIGHT = 1080;
 const COMPOSITION_ACQUISITION_POINT = 1;
 /** initIgStream(): a sub-path preload is still loading; INIT_MENU waits for it. */
 const IG_INIT_PENDING = -1;
+/** A 33-bit stream timestamp wraps here. */
+const PTS_WRAP = 2 ** 33;
+
+/** The stream time `to`, counted from the stream time `from`, in 90 kHz ticks: negative when `to` is earlier (the timestamps wrap at 33 bits). */
+function ptsAfter(from: number, to: number): number {
+  const d = (((to - from) % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
+  return d >= PTS_WRAP / 2 ? d - PTS_WRAP : d;
+}
 
 /** A graphics PES payload of the IG stream, in playlist time. */
 export interface IgUnit {
@@ -217,6 +228,17 @@ export interface IgUnit {
   readonly ptsUs: number;
   /** Decode time: segments carry it ahead of the ICS's presentation time, and gating follows it (graphics_processor_decode_pes). */
   readonly dtsUs?: number;
+  /** The unit's PTS as the stream carries it (90 kHz): a composition's timeouts are stream times, placed by it. */
+  readonly streamPts?: number;
+}
+
+/** A complete display set of the main path that waits for its presentation time. */
+interface PendingIg {
+  readonly ds: IgDisplaySet;
+  /** Its presentation time in playlist microseconds. */
+  readonly atUs: number;
+  /** Stream time minus playlist time (90 kHz) where it was read, or null when the unit carried no stream time. */
+  readonly streamOffset: number | null;
 }
 
 function sameMask(a: UoMask, b: UoMask): boolean {
@@ -252,6 +274,12 @@ export class Navigator implements DiscNavigator {
   private plane: OverlayPlane | null = null;
   /** IG units not yet due, in stream order (an ICS follows the ODS/PDS segments of an earlier DTS in the same set). */
   private igQueue: IgUnit[] = [];
+  /** Decoded display sets not yet shown: a player shows a composition at its presentation time, libbluray once decoded. */
+  private igPending: PendingIg[] = [];
+  /** When the shown composition's selection timeout runs out, in playlist microseconds; null for none or once it ran. */
+  private igSelectionAtUs: number | null = null;
+  /** When the shown composition stops being valid, in playlist microseconds; null for none. */
+  private igCompositionAtUs: number | null = null;
   /** st0.ig_pid > 0: set by _init_ig_stream, cleared when a playlist opens or closes. */
   private igReady = false;
   /** After a reset, display sets are ignored until one that carries a whole epoch (epoch start or acquisition point). */
@@ -305,7 +333,12 @@ export class Navigator implements DiscNavigator {
 
   constructor(private deps: NavigatorDeps) {
     deps.regs.onPsrEvent((e) => this.onPsrEvent(e));
-    this.gc = new GraphicsController({ regs: deps.regs, onOverlay: (op) => this.onOverlay(op), nowScr: deps.nowScr, libbluray: deps.igAsLibbluray ?? false });
+    this.gc = new GraphicsController({ regs: deps.regs, onOverlay: (op) => this.onOverlay(op), nowScr: deps.nowScr, libbluray: deps.igAsLibbluray ?? false,
+      soundTicks: (id) => {
+        const clip = deps.disc.sounds?.clips[id];
+        return clip ? (clip.samples.length / clip.channels / clip.sampleRate) * 90000 : 0;
+      },
+    });
   }
 
   /**
@@ -356,6 +389,7 @@ export class Navigator implements DiscNavigator {
    */
   seekGraphics(): void {
     this.igQueue = [];
+    this.igPending = [];
     this.igDecoder.discardPartial();
   }
 
@@ -962,6 +996,37 @@ export class Navigator implements DiscNavigator {
     while (this.igQueue.length > 0 && (this.igQueue[0]!.dtsUs ?? this.igQueue[0]!.ptsUs) <= clockUs) {
       this.decodeIgUnit(this.igQueue.shift()!);
     }
+    if (this.deps.igAsLibbluray) return;
+    while (this.igPending.length > 0 && this.igPending[0]!.atUs <= clockUs) this.presentIg(this.igPending.shift()!);
+    // the composition's own clock: the selection timeout activates the default button, the composition timeout ends the menu
+    if (this.igCompositionAtUs !== null && clockUs >= this.igCompositionAtUs) {
+      this.igCompositionAtUs = null;
+      this.igSelectionAtUs = null;
+      this.runGc('COMPOSITION_TIMEOUT');
+    } else if (this.igSelectionAtUs !== null && clockUs >= this.igSelectionAtUs) {
+      this.igSelectionAtUs = null;
+      this.runGc('SELECTION_TIMEOUT');
+    }
+  }
+
+  /**
+   * Shows a display set of the main path at its presentation time and sets its timeouts. They are stream times
+   * (`selection_time_out_pts`, `composition_time_out_pts`, 0 for none, of a multiplexed stream only), placed on the
+   * playlist's time by the stream time the set was read at.
+   */
+  private presentIg(pending: PendingIg): void {
+    const { ds, streamOffset } = pending;
+    this.igSelectionAtUs = null;
+    this.igCompositionAtUs = null;
+    this.ensurePlane(ds);
+    if (!this.gc.decodeDisplaySet(ds)) return;
+    this.runGc('INIT_MENU');
+    const comp = ds.composition;
+    if (!comp || comp.streamModel !== 0 || streamOffset === null) return;
+    const at = (timeoutPts: number): number | null =>
+      timeoutPts === 0 ? null : pending.atUs + (ptsAfter(ds.pts + streamOffset, timeoutPts) * 1000) / 90;
+    this.igSelectionAtUs = at(comp.selectionTimeoutPts);
+    this.igCompositionAtUs = at(comp.compositionTimeoutPts);
   }
 
   /** gc_decode_ts for one graphics unit. `init`: INIT_MENU when it completes a display set (_read_ext does for the main path). Returns true if a display set completed. */
@@ -973,6 +1038,16 @@ export class Navigator implements DiscNavigator {
     if (this.igNeedsEpoch) {
       if (!ds.epochStart && ds.composition.compositionState !== COMPOSITION_ACQUISITION_POINT) return true;
       this.igNeedsEpoch = false;
+    }
+    if (init && !this.deps.igAsLibbluray) {
+      // a player shows the composition at its presentation time; the segments arrive ahead of it
+      const pts90 = to90(unit.ptsUs);
+      this.igPending.push({
+        ds,
+        atUs: (ds.pts * 1000) / 90,
+        streamOffset: unit.streamPts === undefined ? null : ptsAfter(pts90, unit.streamPts),
+      });
+      return true;
     }
     this.ensurePlane(ds);
     if (this.gc.decodeDisplaySet(ds) && init) this.runGc('INIT_MENU'); // initialize menus (gc_decode_ts itself never does)
@@ -1014,6 +1089,9 @@ export class Navigator implements DiscNavigator {
   private resetGc(): void {
     this.igDecoder.reset();
     this.igQueue = [];
+    this.igPending = [];
+    this.igSelectionAtUs = null;
+    this.igCompositionAtUs = null;
     this.subIgQueue = [];
     this.subIgPid = -1;
     this.igNeedsEpoch = true;

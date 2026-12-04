@@ -56,6 +56,8 @@ export interface PipelineUnit {
   readonly inRange: boolean;
   /** The container's key-frame flag (a Matroska block's); absent for M2TS, whose decoders find key units themselves. */
   readonly key?: boolean;
+  /** The PTS as the stream carries it (90 kHz, before the timeline); given for menu graphics, whose timeouts are stream times. */
+  readonly streamPts?: number;
 }
 
 /** An audio unit, with what the decoder needs to know about its stream. */
@@ -459,7 +461,7 @@ export class PlaybackPipeline implements SessionPipeline {
             if (pes.pts === undefined) continue;
             const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
             if (readVideo && pes.pid === videoPid) this.sinks.video({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
-            else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
+            else if (igEntry && pes.pid === igEntry.pid) this.sinks.ig?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange, streamPts: pes.pts });
             else if (pgPid !== null && pes.pid === pgPid) this.sinks.pg?.({ data: pes.payload, ptsUs: us, dtsUs: pes.dts === undefined ? undefined : timeline.toPlaylistUs(i, pes.dts).us, inRange });
             else if (audioEntry && pes.pid === audioEntry.pid) {
               this.sinks.audio({ data: pes.payload, ptsUs: us, inRange, codingType: audioEntry.codingType, streamIdExtension: pes.streamIdExtension });
