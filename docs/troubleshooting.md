@@ -86,6 +86,9 @@ A BD-J menu ignored a tap. Tap **Remote** in the control bar and use its arrows 
 **"The disc doesn't allow this here."**
 The disc blocks that action at this moment (for example skipping a warning). Wait for the part to end.
 
+**"Disc menus don't respond while paused. Press Play first."**
+A Blu-ray's menu buttons work only while the disc plays, as on a player. Press Play, then choose.
+
 **"This disc's saved data can't be kept right now, so progress you make may be lost."**
 A BD-J disc saves things such as scores or settings. This device could not keep them (no room, or the NAS refused). It shows once per disc. Free some space on the device and open the disc again.
 

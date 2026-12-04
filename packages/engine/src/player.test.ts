@@ -1459,6 +1459,21 @@ describe('Player with HDMV navigation', () => {
       expect(h.events.filter((e) => e.type === 'soundEffects')).toEqual([]);
     });
 
+    it('menus take no input while the viewer has paused, and say so', async () => {
+      const h = await inputMenu();
+      await h.player.handle({ type: 'pause' });
+      await h.player.handle({ type: 'menuKey', key: 'down' });
+      await h.player.handle({ type: 'menuKey', key: 'ok' });
+      expect(h.events.filter((e) => e.type === 'notice')).toEqual(Array(2).fill({ type: 'notice', code: 'uo-masked', message: "Disc menus don't respond while paused. Press Play first." }));
+      await h.player.handle({ type: 'play' });
+      await untilPlaying(h);
+      await h.play(600);
+      expect(lastTelemetry(h)!.menu!.selectedButton).toBe(1);
+      await h.player.handle({ type: 'menuKey', key: 'down' });
+      await h.play(600);
+      expect(lastTelemetry(h)!.menu!.selectedButton).toBe(2);
+    });
+
     it('menu keys move the selection and activate a button', async () => {
       const h = await inputMenu();
       await h.player.handle({ type: 'menuKey', key: 'down' });
@@ -2092,6 +2107,102 @@ describe('Player with HDMV navigation', () => {
       await untilPlaying(h);
       await h.player.handle({ type: 'selectAudio', index: 2 });
       expect(masked(h)).toHaveLength(1);
+    });
+
+    it('refuses Play from a pause while pauseOff is masked', async () => {
+      const h = await maskedPlaylist([0, 0x40, 0, 0, 0, 0, 0, 0]);
+      await h.player.handle({ type: 'pause' });
+      expect(lastState(h)).toBe('paused');
+      await h.player.handle({ type: 'play' });
+      expect(masked(h)).toHaveLength(1);
+      expect(lastState(h)).toBe('paused');
+    });
+
+    describe('Still Off', () => {
+      /** First Play plays 00000, whose one play item ends in an infinite still, then 00001. */
+      const stillThenNext = async (uoMask?: number[]) => {
+        const h = await nav([{ cmds: [asm.playPl(imm(0)), asm.playPl(imm(1))] }, idle, idle], {
+          playlists: [
+            { id: '00000', clipIds: ['00001'], stills: { 0: { mode: 2 } }, ...(uoMask ? { uoMask } : {}) },
+            { id: '00001', clipIds: ['00002'] },
+          ],
+        });
+        await untilPlaying(h);
+        await h.play(4500); // into the still
+        expect(chapterIds(h)).not.toContain('00001');
+        return h;
+      };
+      const reaches = async (h: Harness, id: string) =>
+        vi.waitFor(async () => {
+          await h.play(100);
+          expect(chapterIds(h)).toContain(id);
+        }, { timeout: 5000 });
+
+      it('Play releases a still, and the program goes on', async () => {
+        const h = await stillThenNext();
+        await h.player.handle({ type: 'play' });
+        await reaches(h, '00001');
+        expect(masked(h)).toEqual([]);
+      });
+
+      it('Next releases a still', async () => {
+        const h = await stillThenNext();
+        await h.player.handle({ type: 'nextChapter' });
+        await reaches(h, '00001');
+      });
+
+      it('is refused where the disc masks stillOff, and the still holds', async () => {
+        const h = await stillThenNext([0, 0x20, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'play' });
+        await h.player.handle({ type: 'nextChapter' });
+        expect(masked(h)).toHaveLength(2);
+        await h.play(1000);
+        expect(chapterIds(h)).not.toContain('00001');
+      });
+    });
+
+    describe('random_access_flag', () => {
+      /** 00000 is two 4 s play items; the second forbids random access when `flagged`. */
+      const twoItems = async (flagged: boolean) => {
+        const h = await nav([{ cmds: [asm.playPl(imm(0))] }, idle, idle], {
+          playlists: [{ id: '00000', clipIds: ['00001', '00002'], chapterEverySeconds: 1, ...(flagged ? { noRandomAccess: [1] } : {}) }],
+        });
+        await untilPlaying(h);
+        await h.play(300);
+        return h;
+      };
+      const landed = async (h: Harness): Promise<number> => {
+        await vi.waitFor(async () => {
+          await h.play(100);
+          expect(lastState(h)).toBe('playing');
+          expect(lastTelemetry(h)!.clockUs).toBeGreaterThan(3_900_000);
+        }, { timeout: 5000 });
+        return lastTelemetry(h)!.clockUs;
+      };
+
+      it("a viewer's seek into a play item that forbids random access lands at its start", async () => {
+        const h = await twoItems(true);
+        await h.player.handle({ type: 'seek', timeUs: 6_500_000 });
+        expect(await landed(h)).toBeLessThan(5_500_000);
+        expect(masked(h)).toEqual([]);
+      });
+
+      it('a seek into a play item that allows it lands where asked', async () => {
+        const h = await twoItems(false);
+        await h.player.handle({ type: 'seek', timeUs: 6_500_000 });
+        expect(await landed(h)).toBeGreaterThanOrEqual(6_400_000);
+      });
+
+      it('a seek inside the flagged item, once it plays, lands where asked', async () => {
+        const h = await twoItems(true);
+        await h.player.handle({ type: 'seek', timeUs: 4_200_000 });
+        await landed(h);
+        await h.player.handle({ type: 'seek', timeUs: 6_500_000 });
+        await vi.waitFor(async () => {
+          await h.play(100);
+          expect(lastTelemetry(h)!.clockUs).toBeGreaterThanOrEqual(6_400_000);
+        }, { timeout: 5000 });
+      });
     });
 
     it('allows everything on a disc without a navigator', async () => {

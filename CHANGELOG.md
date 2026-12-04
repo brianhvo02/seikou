@@ -15,6 +15,9 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Changed
 
+- **What a disc forbids, on discs with Java menus:** where such a disc blocks pause, seeking, chapter skips or track changes at a given moment (over a warning or a menu, usually), the player now refuses them with "The disc doesn't allow this here." and greys the buttons, as it already did on other Blu-rays. Before, they always worked there.
+- **Disc menus while paused:** a Blu-ray's menu buttons don't respond while you have paused, as on a player; the player says so. Press Play first. Top Menu still works.
+- **Skipping into a protected part:** where a disc marks a part of a playlist as not to be jumped into, a seek or chapter skip from elsewhere now lands at that part's start, as on a player.
 - **Titles a disc closes to you** no longer appear in the player's title list: some discs mark titles (a warning screen, a piece of a menu) that only the disc itself may start, and a Blu-ray player doesn't offer them either.
 - **Starting audio and subtitles:** a disc now starts on tracks chosen as a Blu-ray player chooses them. With an audio language set in **Disc preferences**, a surround track in that language wins on a surround system; a track Seikou can't play is never the starting one; and a disc with several parts keeps your subtitles on or off from one part to the next.
 - **What discs are told about the player:** a disc can ask the player what it and the screen can do, and choose what to play from the answer. Seikou used to answer yes to everything. It now says what is true: no 3D, HDR10 only on a screen that shows HDR, never Dolby Vision or HDR10+, and stereo sound on a stereo output. A few Ultra HD or 3D discs may show a warning or a different version where they used to start; adding `?capabilities=all` to the address answers as before.
@@ -22,6 +25,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Menus that time out:** a Blu-ray menu that sets a timer (to start the film, or go back to another menu, after a while with no choice made) now does so. Before, the timer never ran and the menu stayed.
+- **Still pictures:** while a disc holds a still picture, **Play** or **Next** now moves on, where the disc allows it. Before, a still that had no time limit could only be left through the disc's menu.
 - **Resume:** resuming a Blu-ray you were playing through its menus now continues the disc's own program where it was, so what happens when the episode ends, and what its menus remember, is what the disc would have done had you never left. Top Menu also works again after a disc resumes straight into its video.
 - **Blu-ray subtitles after a seek:** a subtitle is no longer drawn from a partial update when playback starts in the middle of one (after a seek or a change of subtitle track); it appears from its next complete picture, as on a player. Pixels a disc marks with the reserved transparent colour stay transparent.
 - **Blu-ray subtitles across a join:** a subtitle that continues from one part of the disc into the next (at a seamless join, where the disc marks it as continuing) now stays on screen. Before, it was cut off at the join.

@@ -19,7 +19,7 @@ The control bar has:
 - **Remote**, an on-screen remote with arrows, OK, number keys, Top Menu and Pop-up. It is useful on a phone.
 - **Titles** (HDMV and DVD) or **Playlists** (BD-J and others): choose what to play from a list. The main feature is marked.
 
-A disc may block something at a given moment. The player then says "The disc doesn't allow this here." and the button is greyed out.
+A disc may block something at a given moment. The player then says "The disc doesn't allow this here." and the button is greyed out. While you have paused, a Blu-ray's menu buttons don't respond: press Play first. When a disc holds a still picture, **Play** or **Next** moves on.
 
 ## Audio and subtitles
 

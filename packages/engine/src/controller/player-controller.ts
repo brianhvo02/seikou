@@ -39,6 +39,8 @@ export interface PlayerSnapshot {
   readonly bdjMissing: readonly string[];
   /** A BD-J title drives playback: no playlist yet is no reason to show the picker. */
   readonly bdjActive: boolean;
+  /** A play item's still holds the picture: `togglePlay` sends Play, which releases it. */
+  readonly stillHeld: boolean;
   /** The BD-J graphics plane shows something: taps, clicks, arrows, Enter and digits go to the disc. */
   readonly bdjMenuVisible: boolean;
   /** Taps on a BD-J menu the disc ignored, counted since the page loaded. */
@@ -189,6 +191,7 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   bdjSupported: false,
   bdjMissing: [],
   bdjActive: false,
+  stillHeld: false,
   bdjMenuVisible: false,
   bdjTapsIgnored: 0,
   bdjRemoteRequests: 0,
@@ -297,6 +300,8 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, encodingPrompt: { names: e.names } };
     case 'uoMask':
       return { ...s, uoMask: e.masked };
+    case 'still':
+      return { ...s, stillHeld: e.held };
     case 'bdjActive':
       // once BD-J stops, its menu and the notice about it go
       return e.active ? { ...s, bdjActive: true } : { ...s, bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, notices: s.notices.filter((n) => n.code !== 'bdj-tap-ignored') };
@@ -1052,7 +1057,7 @@ export class PlayerController {
    */
   togglePlay(): void {
     const state = this.snapshot.engineState;
-    if (state === 'playing' || state === 'buffering') this.pause();
+    if ((state === 'playing' || state === 'buffering') && !this.snapshot.stillHeld) this.pause();
     else this.play();
   }
 

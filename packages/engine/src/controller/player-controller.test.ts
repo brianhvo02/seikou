@@ -533,6 +533,21 @@ describe('PlayerController', () => {
     expect(c.getSnapshot()).toMatchObject({ volume: 1, muted: true });
   });
 
+  it('while a still holds the picture the toggle sends Play, which releases it', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.emit({ type: 'state', state: 'playing' });
+    worker.emit({ type: 'still', held: true });
+    expect(c.getSnapshot().stillHeld).toBe(true);
+    worker.posted.length = 0;
+    c.togglePlay();
+    expect(worker.posted).toEqual([{ type: 'play' }]);
+    worker.emit({ type: 'still', held: false });
+    worker.posted.length = 0;
+    c.togglePlay();
+    expect(worker.posted).toEqual([{ type: 'pause' }]);
+  });
+
   it('adjustVolume unmutes, so the change is audible', () => {
     const audio = new FakeAudio();
     const c = new PlayerController(new FakeWorker(), audio);

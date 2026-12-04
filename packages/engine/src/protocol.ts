@@ -724,6 +724,8 @@ export type EngineEvent =
   | { readonly type: 'titles'; readonly playlists: readonly PlaylistSummary[]; readonly usesBdj: boolean; readonly bdjSupported: boolean; readonly bdjMissing?: readonly string[]; readonly warnings: readonly string[] }
   /** A BD-J title started (the disc's Java code drives playback and draws its menus) or BD-J stopped. */
   | { readonly type: 'bdjActive'; readonly active: boolean }
+  /** A play item's still began to hold the picture, or stopped holding it. While it holds, Play releases it (Still Off). */
+  | { readonly type: 'still'; readonly held: boolean }
   /**
    * The BD-J graphics plane turned visible (any pixel with non-zero alpha) or empty; on changes only, and false when
    * BD-J stops. While it is visible, taps and clicks on the video go to the disc.

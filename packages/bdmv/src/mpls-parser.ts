@@ -85,6 +85,11 @@ export interface PlayItem {
   readonly outTime: number;
   /** `uo_mask`: the 8 bytes of the item's user-operation mask table as stored (libbluray decodes them in `uo_mask_parse`). */
   readonly uoMask: Uint8Array;
+  /**
+   * `random_access_flag`, present when set: a viewer may not jump into this item from another one. A player sends
+   * such a jump to the item's start; jumps inside the item and the disc's own commands are free.
+   */
+  readonly randomAccessFlag?: boolean;
   /** `still_mode`: 0 for no still, 1 for a still of `stillTime` seconds, 2 for an infinite still (`bd_still_mode_e`). */
   readonly stillMode: number;
   /** `still_time`: the still's length in seconds when `stillMode` is 1; 0 otherwise. */
@@ -209,6 +214,11 @@ export interface Mpls {
   readonly playbackType: number;
   /** `MPLS_AI.uo_mask`: the 8 bytes of the playlist's user-operation mask table as stored. */
   readonly uoMask: Uint8Array;
+  /**
+   * `MPLS_AI.random_access_flag`, present when set: the playlist is to be entered at its beginning. Read and not
+   * acted on: Seikou enters a playlist where the disc's program, a resume or the viewer's pick says.
+   */
+  readonly randomAccessFlag?: boolean;
   /** `play_item`: the main path, in play order. */
   readonly playItems: readonly PlayItem[];
   /** `sub_path`: the sub-paths, in file order (a stream's `subPathId` indexes this). */
@@ -246,6 +256,7 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   const playbackType = r.u8();
   r.skip(2);
   const uoMask = r.take(8).slice();
+  const randomAccessFlag = appInfoLength >= 13 && r.flag();
   r.seek(appInfoStart + appInfoLength);
 
   r.seek(listPos);
@@ -258,7 +269,7 @@ export function parseMpls(bytes: Uint8Array): Mpls {
   const subPaths: SubPath[] = [];
   for (let i = 0; i < subPathCount; i++) subPaths.push(readSubPath(r));
 
-  return { version, playbackType, uoMask, playItems, subPaths, marks: readMarks(r, markPos), pipMetadata: readPipMetadata(bytes, extPos) };
+  return { version, playbackType, uoMask, ...(randomAccessFlag ? { randomAccessFlag } : {}), playItems, subPaths, marks: readMarks(r, markPos), pipMetadata: readPipMetadata(bytes, extPos) };
 }
 
 /**
@@ -369,7 +380,8 @@ function readPlayItem(r: ByteReader): PlayItem {
   const inTime = r.u32();
   const outTime = r.u32();
   const uoMask = r.take(8).slice();
-  r.skip(1); // random_access_flag + reserved
+  const randomAccessFlag = r.flag();
+  r.skipBits(7);
   const stillMode = r.u8();
   const stillTimeField = r.u16();
   const angleClipIds: string[] = [];
@@ -398,6 +410,7 @@ function readPlayItem(r: ByteReader): PlayItem {
     inTime,
     outTime,
     uoMask,
+    ...(randomAccessFlag ? { randomAccessFlag } : {}),
     stillMode,
     stillTime: stillMode === 1 ? stillTimeField : 0,
     isMultiAngle,
