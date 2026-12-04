@@ -21,6 +21,7 @@ export {
 } from './writer';
 // The seekable reader.
 export { openMatroska, type MatroskaFile, type MkvAttachedFile, type MkvChapterInfo } from './playback';
+export type { FrameTimesOptions, MkvFrameTimes } from './frame-times';
 // The front-to-back reader.
 export { readMatroska, type ParsedMkv, type MkvTrack, type MkvBlock } from './reader';
 // What the readers throw for a truncated, malformed or non-Matroska file.

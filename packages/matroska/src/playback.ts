@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { childOf, floatOf, type EbmlNode, type ElementHeader } from './ebml-reader';
 import { MkvReadError } from './errors';
+import { clusterFrameTimes, type FrameTimesOptions, type MkvFrameTimes } from './frame-times';
 import { Id } from './ids';
 import type { RangeReader } from './io';
 import {
@@ -72,6 +73,17 @@ export interface MatroskaFile {
    * truncated or malformed cluster, and with the signal's reason when it aborts between reads.
    */
   blocksFrom(timeMs: number, signal?: AbortSignal): AsyncIterable<MkvBlock>;
+  /**
+   * The time and key-frame flag of every block of track number `track`, in file order, read from
+   * the block headers without reading the frames: a small part of the file, however long it is.
+   * For the list a frame-accurate tool needs before it decodes anything. Times are not sorted
+   * (video with B-frames is stored in decoding order) and a laced block counts once. Each block
+   * larger than 2 KiB costs one small read, so a film is some hundreds of thousands of reads:
+   * quick over a `Blob`, slow over a reader that makes a network request for each. A track
+   * number the file does not have gives empty arrays. Rejects with `MkvReadError` for a truncated
+   * or malformed cluster, and with the signal's reason when it aborts.
+   */
+  frameTimes(track: number, options?: FrameTimesOptions): Promise<MkvFrameTimes>;
 }
 
 /**
@@ -434,5 +446,14 @@ async function open(reader: RangeReader, signal?: AbortSignal): Promise<Matroska
     }
   }
 
-  return { durationMs, tracks, attachments, chapters, tags, blocksFrom };
+  async function frameTimes(track: number, options: FrameTimesOptions = {}): Promise<MkvFrameTimes> {
+    try {
+      clusters ??= (await scanTopLevel(segStart, segEnd, headerAt, options.signal)).clusters;
+      return await clusterFrameTimes(reader, clusters, scale, track, options);
+    } catch (err) {
+      throw withName(err, reader);
+    }
+  }
+
+  return { durationMs, tracks, attachments, chapters, tags, blocksFrom, frameTimes };
 }

@@ -7,7 +7,7 @@ The reference, with an example for every function, is at [/developers/matroska](
 ## What it does
 
 - `writeMatroska` muxes AV1 video, Opus audio, subtitle tracks (`S_TEXT/ASS`, `S_HDMV/PGS`), attached files, chapters and Segment tags through an `MkvSink`. It writes Cues for video key frames and for every subtitle block, so a player can seek. `checkMatroskaInput` runs the checks that need no packets, so a caller can refuse a bad input before it opens a file.
-- `openMatroska` opens a file for playback over byte-range reads. It reads the SeekHead and, through it, tracks, attachments (their bytes only when you call `data()`), chapters, tags and Cues, and no Cluster. `blocksFrom(timeMs)` then yields blocks from the right cluster onward, splitting laced blocks.
+- `openMatroska` opens a file for playback over byte-range reads. It reads the SeekHead and, through it, tracks, attachments (their bytes only when you call `data()`), chapters, tags and Cues, and no Cluster. `blocksFrom(timeMs)` then yields blocks from the right cluster onward, splitting laced blocks. `frameTimes(track)` lists the time and key-frame flag of every block of one track from the block headers, without reading the frames.
 - `readMatroska` reads a whole file front to back, one cluster at a time, in bounded memory. It refuses laced blocks and elements of unknown size.
 
 Both readers take a `RangeReader`: `{ size, name?, read(offset, length, signal?) }`. A reader's `name` (a path or URL) ends every error message.
@@ -19,7 +19,7 @@ All sources are in `src/`. The package root exports the names listed in `public-
 | Module | What it does |
 | --- | --- |
 | `writer` | `writeMatroska` and `checkMatroskaInput`: the muxer. |
-| `playback` | `openMatroska`: the seekable reader, with `blocksFrom(timeMs)`. |
+| `playback` | `openMatroska`: the seekable reader, with `blocksFrom(timeMs)` and `frameTimes(track)`. |
 | `reader` | `readMatroska`: the front-to-back reader. |
 | `parse` | Internal: pieces both readers share: reading ranges, the EBML header and Segment, TrackEntry, chapters and splitting a cluster into blocks. |
 | `ebml`, `ebml-reader`, `ids` | EBML element writers, the tree reader, and the Matroska element ids, each noted with the section of RFC 8794 or RFC 9559 that defines it. |
