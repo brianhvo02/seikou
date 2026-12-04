@@ -91,7 +91,7 @@ interface PlayerScreenProps {
  */
 function uoContext(controller: PlayerController): { playing: boolean; popupShown: boolean } {
   const now = controller.getSnapshot();
-  return { playing: (now.engineState === 'playing' || now.engineState === 'buffering') && !now.stillHeld, popupShown: now.menuActive && now.popupAvailable };
+  return { playing: (now.engineState === 'playing' || now.engineState === 'buffering') && !now.stillHeld && !(now.scanRate > 0 && now.scanRate < 1), popupShown: now.menuActive && now.popupAvailable };
 }
 
 /** A dismissible status message over the picture, with an optional `data-testid`. */
@@ -674,6 +674,12 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           break;
         case 'frameStep':
           controller.frameStep();
+          break;
+        case 'frameBack':
+          controller.frameBack();
+          break;
+        case 'slowMotion':
+          controller.slowMotion();
           break;
         case 'volumeBy':
           controller.adjustVolume(action.delta);

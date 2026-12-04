@@ -559,6 +559,20 @@ describe('PlayerController', () => {
     expect(c.getSnapshot().scanRate).toBe(0);
   });
 
+  it('slow motion and a step back are sent to the engine, and the toggle in slow motion is Play', () => {
+    const worker = new FakeWorker();
+    const c = new PlayerController(worker, new FakeAudio());
+    worker.emit({ type: 'state', state: 'playing' });
+    worker.posted.length = 0;
+    c.slowMotion();
+    worker.emit({ type: 'scan', rate: 0.5 });
+    c.togglePlay();
+    worker.emit({ type: 'scan', rate: 0 });
+    c.togglePlay();
+    c.frameBack();
+    expect(worker.posted).toEqual([{ type: 'slow' }, { type: 'play' }, { type: 'pause' }, { type: 'frameStep', back: true }]);
+  });
+
   it('while a still holds the picture the toggle sends Play, which releases it', () => {
     const worker = new FakeWorker();
     const c = new PlayerController(worker, new FakeAudio());

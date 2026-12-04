@@ -446,8 +446,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   Play goes on at normal speed, Pause stops on the picture, the playlist's end plays out so the disc's program goes
   on, and at the start playback goes on from there. Frame step shows the next picture while paused, by a seek, so
   each step decodes from the last key picture. Both are refused where the disc masks forward or backward play, and
-  a BD-J title that asked for the Fast forward or Rewind key gets the key instead. Left open: slow motion, smooth
-  2x and stepping backwards need the clock to run at a rate; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
+  a BD-J title that asked for the Fast forward or Rewind key gets the key instead. Slow motion (second stage, the same day) plays at a half down to a sixteenth of the speed with
+  no sound: the session is re-read without its audio and the clock runs on the wall clock at the rate; Play goes
+  back to normal speed with the sound, by another re-read. A step back is a seek one frame period before the
+  picture on screen. Left open: slow motion is refused, with a notice, where the video plays in the page's video
+  element (HDR discs: the element keeps its own time); a step back assumes even frame periods, so on pulldown
+  material it can repeat a picture or skip one; smooth 2x with sound is not built; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
   says paused during a scan); how many pictures a second show depends on the source (a slow NAS route shows fewer);
   checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over
   the NAS, and not on a real disc. *Revisit if* a scan stalls or shows no picture on one of those, or a disc's
@@ -456,8 +460,8 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   the audit marks as leads wait for a real player to show them.
   - **Random and shuffle playlists play in file order** (audit [B9](real-player-audit.md#b-navigation-and-the-hdmv-program)). The playback type is read and not used. Rare, and a
     player's exact behaviour was not found.
-  - **No slow motion, no smooth double speed, no frame step backwards** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Fast forward, fast reverse
-    and frame step forward are built (below).
+  - **No smooth double speed with sound, no reverse play at normal speed** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Fast forward and reverse,
+    slow motion and frame steps both ways are built (below).
   - **A seek keeps a multiplexed menu on screen, on purpose** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). The sources say a player discards it
     and waits for an epoch start or acquisition point. A survey of the owner's library (2026-12-04) says clearing
     would only lose menus: of 2,550 discs, 2,344 have preloaded menus, which a player keeps; 227 have a menu in the

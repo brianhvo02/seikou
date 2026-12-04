@@ -2323,6 +2323,99 @@ describe('Player with HDMV navigation', () => {
       });
     });
 
+    describe('slow motion and stepping back', () => {
+      const scans = (h: Harness) => h.events.flatMap((e) => (e.type === 'scan' ? [e.rate] : []));
+      const clockUs = (h: Harness) => lastTelemetry(h)!.clockUs;
+      /** Playlist time gained over `ms` of wall time, measured between two telemetry samples. */
+      const gained = async (h: Harness, ms: number): Promise<number> => {
+        await h.play(600);
+        const from = clockUs(h);
+        await h.play(ms);
+        return clockUs(h) - from;
+      };
+
+      it('slow motion plays at half speed, then a quarter, and Play returns to normal speed', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'slow' });
+        await untilPlaying(h);
+        expect(scans(h)).toEqual([0.5]);
+        const half = await gained(h, 1000);
+        expect(half).toBeGreaterThan(350_000);
+        expect(half).toBeLessThan(650_000);
+        await h.player.handle({ type: 'slow' });
+        expect(scans(h)).toEqual([0.5, 0.25]);
+        const quarter = await gained(h, 1000);
+        expect(quarter).toBeGreaterThan(150_000);
+        expect(quarter).toBeLessThan(350_000);
+        await h.player.handle({ type: 'play' });
+        expect(scans(h)).toEqual([0.5, 0.25, 0]);
+        await untilPlaying(h);
+        const normal = await gained(h, 500);
+        expect(normal).toBeGreaterThan(350_000);
+        expect(masked(h)).toEqual([]);
+      });
+
+      it('the speed halves down to a sixteenth and stays there', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        for (let i = 0; i < 6; i++) await h.player.handle({ type: 'slow' });
+        expect(scans(h)).toEqual([0.5, 0.25, 0.125, 0.0625]);
+      });
+
+      it('Pause ends slow motion paused, and a fast forward takes over from it', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'slow' });
+        await untilPlaying(h);
+        await h.player.handle({ type: 'pause' });
+        expect(scans(h)).toEqual([0.5, 0]);
+        await h.play(300);
+        expect(lastState(h)).toBe('paused');
+        await h.player.handle({ type: 'slow' });
+        await h.player.handle({ type: 'scan', direction: 'forward' });
+        expect(scans(h)).toEqual([0.5, 0, 0.5, 0, 2]);
+      });
+
+      it('is refused with a notice where the disc masks forward play', async () => {
+        const h = await maskedPlaylist([0, 0x10, 0, 0, 0, 0, 0, 0]);
+        await h.player.handle({ type: 'slow' });
+        expect(scans(h)).toEqual([]);
+        expect(masked(h)).toHaveLength(1);
+      });
+
+      it('a step back shows the picture before the one on screen', async () => {
+        const h = await maskedPlaylist([0, 0, 0, 0, 0, 0, 0, 0]);
+        await h.play(600);
+        await h.player.handle({ type: 'pause' });
+        await h.play(100);
+        const shown = h.drawn.at(-1)!;
+        await h.player.handle({ type: 'frameStep', back: true });
+        await h.play(200);
+        const before = h.drawn.at(-1)!;
+        expect(before).toBeLessThan(shown);
+        expect(shown - before).toBeLessThan(60_000);
+        await h.player.handle({ type: 'frameStep' });
+        await h.play(200);
+        expect(h.drawn.at(-1)!).toBe(shown);
+        expect(lastState(h)).toBe('paused');
+      });
+    });
+
+    it('the sound comes back after slow motion', async () => {
+      const log: FakeAudioLog = { decoded: [], resets: 0, failNext: 0 };
+      const h = await harness(CodingType.AC3, { createAudioDecoder: fakeAudioFactory(log) });
+      await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+      await untilPlaying(h);
+      await h.play(300);
+      expect(lastTelemetry(h)?.clockMode).toBe('audio');
+      await h.player.handle({ type: 'slow' });
+      await untilPlaying(h);
+      await h.play(700);
+      expect(lastTelemetry(h)?.clockMode).toBe('wall');
+      await h.player.handle({ type: 'play' });
+      await untilPlaying(h);
+      await h.play(700);
+      expect(lastTelemetry(h)?.clockMode).toBe('audio');
+    });
+
     it('refuses pause while pauseOn is masked and keeps playing', async () => {
       const h = await maskedPlaylist([0, 0x80, 0, 0, 0, 0, 0, 0]);
       await h.player.handle({ type: 'pause' });

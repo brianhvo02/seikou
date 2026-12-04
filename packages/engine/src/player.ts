@@ -443,8 +443,16 @@ const SCAN_WAIT_MS = 1500;
 const SCAN_MIN_STEP_US = 500_000;
 /** Commands that end a fast forward or reverse before they run. */
 const SCAN_ENDED_BY: ReadonlySet<EngineCommand['type']> = new Set<EngineCommand['type']>([
-  'play', 'pause', 'seek', 'nextChapter', 'prevChapter', 'playTitle', 'playPlaylist', 'menuCall', 'frameStep', 'selectAngle', 'open', 'openEncode', 'close',
+  'play', 'pause', 'seek', 'nextChapter', 'prevChapter', 'playTitle', 'playPlaylist', 'menuCall', 'frameStep', 'slow', 'selectAngle', 'open', 'openEncode', 'close',
 ]);
+/** Commands that end slow motion before they run. */
+const SLOW_ENDED_BY: ReadonlySet<EngineCommand['type']> = new Set<EngineCommand['type']>([
+  'play', 'pause', 'seek', 'nextChapter', 'prevChapter', 'playTitle', 'playPlaylist', 'menuCall', 'frameStep', 'scan', 'selectAudio', 'selectAngle', 'open', 'openEncode', 'close',
+]);
+/** The slowest slow motion; the speeds halve from a half. */
+const SLOW_MIN_RATE = 1 / 16;
+/** The `slow-unavailable` notice. */
+export const SLOW_UNAVAILABLE_MESSAGE = "Slow motion isn't available for this video.";
 
 /** A fast forward or reverse in progress: where and when it started at its rate, and the picture it is waiting on. */
 interface Scan {
@@ -801,6 +809,11 @@ export class Player {
   private pausedHere = false;
   /** The seek being made keeps the picture on screen until its own shows (a scan's pictures, a frame step). */
   private keepPicture = false;
+  /**
+   * Slow motion in progress: the clock runs on the wall clock at `rate` and the session plays without sound
+   * (`audio`: whether it had sound, to give it back).
+   */
+  private slow: { rate: number; readonly session: Session; readonly audio: boolean } | null = null;
   /** The fast forward or reverse in progress, or null. */
   private scan: Scan | null = null;
   /** The play item whose end was reported to the navigator; reset on an item change and on every seek. */
@@ -1130,6 +1143,20 @@ export class Player {
     try {
       const scanning = this.scan !== null;
       if (scanning && SCAN_ENDED_BY.has(cmd.type)) this.endScan();
+      if (this.slow && SLOW_ENDED_BY.has(cmd.type)) {
+        this.endSlow();
+        const s = this.session;
+        if (s && (cmd.type === 'play' || cmd.type === 'pause' || cmd.type === 'frameStep')) {
+          // the sound comes back with a re-read where the picture is: playing on for Play, held for Pause and a frame step
+          if (cmd.type !== 'play') {
+            this.pause();
+            this.pausedHere = this.state === 'paused';
+          }
+          await this.pictureKept(() => this.startAt(this.clock.nowUs(), cmd.type === 'play', 'keep'));
+          this.bdj?.host.setRate(cmd.type === 'play' ? RATE_NORMAL : RATE_PAUSED);
+          if (cmd.type !== 'frameStep') return;
+        }
+      }
       if (scanning && cmd.type === 'pause') return; // Pause ends it on the picture on screen
       if (scanning && cmd.type === 'play') {
         // Play ends a fast forward or reverse and plays from the picture on screen, whatever the pause masks say
@@ -1332,7 +1359,10 @@ export class Player {
           await this.startScan(cmd.direction === 'forward' ? 1 : -1);
           break;
         case 'frameStep':
-          await this.frameStep();
+          await this.frameStep(cmd.back === true);
+          break;
+        case 'slow':
+          await this.startSlow();
           break;
       }
     } catch (err) {
@@ -4504,6 +4534,7 @@ export class Player {
     if (!s) return;
     this.session = null;
     this.endScan();
+    this.endSlow();
     this.codedWidth = 0;
     this.releaseBdjStill();
     this.deps.emit({ type: 'playlistCleared' });
@@ -5061,14 +5092,54 @@ export class Player {
     });
   }
 
-  /** Frame step: while paused, the picture after the one on screen is shown, by a seek just past it. */
-  private async frameStep(): Promise<void> {
+  /**
+   * Slow motion (Forward Play at a fraction of the speed): the session plays on without sound against the wall
+   * clock at the rate, from a re-read where the picture is. `endSlow` gives the sound back; the command that ended
+   * it re-reads. Not on the element path, whose video element keeps its own time.
+   */
+  private async startSlow(): Promise<void> {
+    const s = this.session;
+    if (!s || this.held) return;
+    if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
+    if (this.refused('forwardPlay')) return;
+    if (s.element) {
+      this.notice('slow-unavailable', SLOW_UNAVAILABLE_MESSAGE);
+      return;
+    }
+    const old = this.slow;
+    const rate = old ? Math.max(old.rate / 2, SLOW_MIN_RATE) : 0.5;
+    if (old?.rate === rate) return;
+    this.slow = { rate, session: s, audio: old ? old.audio : s.audioActive };
+    this.clock.setRate(rate);
+    this.deps.emit({ type: 'scan', rate });
+    if (old) return;
+    s.audioActive = false;
+    await this.pictureKept(() => this.startAt(this.clock.nowUs(), true, 'keep'));
+  }
+
+  private endSlow(): void {
+    const sl = this.slow;
+    if (!sl) return;
+    this.slow = null;
+    this.clock.setRate(1);
+    if (sl.audio) sl.session.audioActive = true;
+    this.deps.emit({ type: 'scan', rate: 0 });
+  }
+
+  /**
+   * Frame step: while paused, the picture after the one on screen is shown, by a seek just past it; `back` shows the
+   * one before, by a seek one frame period before it.
+   */
+  private async frameStep(back: boolean): Promise<void> {
     const s = this.session;
     if (!s || this.state !== 'paused' || this.held) return;
-    if (this.refused('forwardPlay')) return;
+    if (this.refused(back ? 'backwardPlay' : 'forwardPlay')) return;
     const shown = this.presenter.current?.timestamp;
     const frameUs = 1e6 / (frameRateOf(s.videoRate) ?? 30_000 / 1001);
-    const target = shown !== undefined ? shown + SEEK_TOLERANCE_US + 1 : this.clock.nowUs() + frameUs;
+    const from = shown ?? this.clock.nowUs();
+    // back: the seek shows the first picture not earlier than its target less the tolerance, the one a period before
+    const target = back ? Math.max(0, from - frameUs + SEEK_TOLERANCE_US / 2) : shown !== undefined ? shown + SEEK_TOLERANCE_US + 1 : from + frameUs;
+    if (back && from <= 0) return;
     if (target >= s.timeline.durationUs) return;
     const at = this.viewerSeekTarget(target);
     this.notifySeeked(at);

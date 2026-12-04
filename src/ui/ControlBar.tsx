@@ -184,7 +184,9 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
     },
   };
   // a held still shows Play, which releases it
-  const playing = (snapshot.engineState === 'playing' || snapshot.engineState === 'buffering') && !snapshot.stillHeld;
+  // slow motion shows Play too, which returns to normal speed
+  const slow = snapshot.scanRate > 0 && snapshot.scanRate < 1;
+  const playing = (snapshot.engineState === 'playing' || snapshot.engineState === 'buffering') && !snapshot.stillHeld && !slow;
   const silent = snapshot.muted || snapshot.volume === 0;
   const masked = (op: UoOp): boolean => snapshot.uoMask.includes(op);
   const tip = (op: UoOp): string | undefined => (masked(op) ? MASKED_TOOLTIP : undefined);
@@ -217,17 +219,27 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
         <button type="button" aria-label="Fast forward" data-testid="fast-forward" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.fastForward())}>
           ⏩
         </button>
-        {snapshot.engineState === 'paused' && !scanning && (
-          <button type="button" aria-label="Next frame" data-testid="frame-step" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameStep())}>
-            ▮▶
-          </button>
-        )}
         <button type="button" aria-label="Next chapter" data-testid="next-chapter" disabled={masked('skipToNextPoint')} title={tip('skipToNextPoint')} onClick={() => controller.nextChapter()}>
           ⏭
         </button>
+        {snapshot.engineState === 'paused' && !scanning && (
+          <>
+            <button type="button" aria-label="Previous frame" data-testid="frame-back" disabled={masked('backwardPlay')} title={tip('backwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameBack())}>
+              ◀▮
+            </button>
+            <button type="button" aria-label="Next frame" data-testid="frame-step" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.frameStep())}>
+              ▮▶
+            </button>
+          </>
+        )}
+        {(snapshot.engineState === 'paused' || slow) && (snapshot.scanRate === 0 || slow) && (
+          <button type="button" aria-label="Slow motion" data-testid="slow-motion" disabled={masked('forwardPlay')} title={tip('forwardPlay')} onClick={(e) => afterPointer(e, () => controller.slowMotion())}>
+            Slow
+          </button>
+        )}
         {scanning && (
           <span className="scan-rate" data-testid="scan-rate" role="status">
-            {snapshot.scanRate > 0 ? '⏩' : '⏪'} ×{Math.abs(snapshot.scanRate)}
+            {slow ? `▶ ×1/${Math.round(1 / snapshot.scanRate)}` : `${snapshot.scanRate > 0 ? '⏩' : '⏪'} ×${Math.abs(snapshot.scanRate)}`}
           </span>
         )}
         <span className="time" data-testid="time">

@@ -8,6 +8,10 @@ describe('keyToAction', () => {
     expect(keyToAction('>')).toEqual({ type: 'fastForward' });
     expect(keyToAction('<')).toEqual({ type: 'rewind' });
     expect(keyToAction('.')).toEqual({ type: 'frameStep' });
+    expect(keyToAction(',')).toEqual({ type: 'frameBack' });
+    expect(keyToAction('/')).toEqual({ type: 'slowMotion' });
+    expect(keyActionUo({ type: 'slowMotion' }, { playing: true, popupShown: false })).toBe('forwardPlay');
+    expect(keyActionUo({ type: 'frameBack' }, { playing: false, popupShown: false })).toBe('backwardPlay');
     expect(keyActionUo({ type: 'fastForward' }, { playing: true, popupShown: false })).toBe('forwardPlay');
     expect(keyActionUo({ type: 'frameStep' }, { playing: false, popupShown: false })).toBe('forwardPlay');
     expect(keyActionUo({ type: 'rewind' }, { playing: true, popupShown: false })).toBe('backwardPlay');

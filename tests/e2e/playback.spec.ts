@@ -155,6 +155,38 @@ test('fast forward and reverse show pictures at speed, Space returns to normal p
   await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
 });
 
+test('slow motion plays at half speed without sound and Space returns to normal speed; the previous-frame key steps back while paused', async ({ page }) => {
+  await recordTelemetrySamples(page);
+  await openDisc(page);
+  await startPlaylist(page, '00000');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? 0, { timeout: 5000 }).toBeGreaterThan(300_000);
+  await page.keyboard.press('/');
+  await expect(page.getByTestId('scan-rate')).toContainText('×1/2');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing', { timeout: 10_000 });
+  await expect(page.getByTestId('play-toggle')).toHaveAttribute('aria-label', 'Play'); // Play returns to normal speed
+  await page.waitForTimeout(700); // past the samples of the re-read
+  const from = (await telemetry(page))!;
+  await page.waitForTimeout(2000);
+  const to = (await telemetry(page))!;
+  expect(to.clockMode).toBe('wall');
+  const gained = to.clockUs - from.clockUs;
+  expect(gained).toBeGreaterThan(600_000);
+  expect(gained).toBeLessThan(1_500_000);
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('scan-rate')).toHaveCount(0);
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'playing', { timeout: 10_000 });
+  await expect.poll(async () => (await telemetry(page))?.clockMode, { timeout: 5000 }).toBe('audio');
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await page.waitForTimeout(700);
+  const paused = (await telemetry(page))!.clockUs;
+  await page.keyboard.press(',');
+  await expect.poll(async () => (await telemetry(page))?.clockUs ?? Infinity, { timeout: 5000 }).toBeLessThan(paused);
+  expect(paused - (await telemetry(page))!.clockUs).toBeLessThan(200_000);
+  await expect(page.getByTestId('frame-back')).toBeVisible();
+  await expect(page.getByTestId('slow-motion')).toBeVisible();
+});
+
 test('plays a B-frame, open-GOP disc in sync and seeks without decoder errors', async ({ page, browserName, isMobile }) => {
   test.skip(browserName !== 'chromium' || isMobile, CHROME_ONLY);
   await openDisc(page, 'fixtures/synthetic/disc2');

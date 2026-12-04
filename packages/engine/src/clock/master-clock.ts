@@ -22,6 +22,8 @@ export class MasterClock {
   private baseUs = 0;
   private baseFrame = 0;
   private wallStartMs: number | null = null;
+  /** How fast the wall clock runs: 1, or a fraction for slow motion. The audio output always plays at 1. */
+  private wallRate = 1;
   /** Audio mode: the frame count and time last read. While no frames play (paused) the time holds, whatever the
    *  output latency does meanwhile (Chrome moves outputLatency in steps of a few ms, paused or not). On resume, the
    *  first frames played apply any latency change made during the pause in one step, a few ms forward or back. */
@@ -65,6 +67,16 @@ export class MasterClock {
     }
   }
 
+  /** Sets how fast the wall clock runs from now on (1 is normal; slow motion is a fraction), keeping the time reached. */
+  setRate(rate: number): void {
+    if (rate === this.wallRate) return;
+    if (this.clockMode === 'wall' && this.wallStartMs !== null) {
+      this.baseUs = this.nowUs();
+      this.wallStartMs = this.nowMs();
+    }
+    this.wallRate = rate;
+  }
+
   /** The playlist time now, in microseconds. In audio mode it never goes below `baseUs` and holds while no frames play. */
   nowUs(): number {
     if (this.clockMode === 'audio' && this.audio) {
@@ -75,6 +87,6 @@ export class MasterClock {
       this.lastUs = this.baseUs + Math.max(0, playedUs - this.audio.latencyUs());
       return this.lastUs;
     }
-    return this.wallStartMs === null ? this.baseUs : this.baseUs + (this.nowMs() - this.wallStartMs) * 1000;
+    return this.wallStartMs === null ? this.baseUs : this.baseUs + (this.nowMs() - this.wallStartMs) * 1000 * this.wallRate;
   }
 }

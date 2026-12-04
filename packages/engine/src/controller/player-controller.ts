@@ -41,7 +41,7 @@ export interface PlayerSnapshot {
   readonly bdjActive: boolean;
   /** A play item's still holds the picture: `togglePlay` sends Play, which releases it. */
   readonly stillHeld: boolean;
-  /** Fast forward (2 to 32) or reverse (-2 to -32) is running at this many times the speed; 0 when it is not. */
+  /** Fast forward (2 to 32), fast reverse (-2 to -32) or slow motion (1/2 to 1/16) is running at this many times the speed; 0 when none is. */
   readonly scanRate: number;
   /** The BD-J graphics plane shows something: taps, clicks, arrows, Enter and digits go to the disc. */
   readonly bdjMenuVisible: boolean;
@@ -1106,7 +1106,9 @@ export class PlayerController {
    */
   togglePlay(): void {
     const state = this.snapshot.engineState;
-    if ((state === 'playing' || state === 'buffering') && !this.snapshot.stillHeld) this.pause();
+    // from slow motion the toggle is Play: back to normal speed
+    const slow = this.snapshot.scanRate > 0 && this.snapshot.scanRate < 1;
+    if ((state === 'playing' || state === 'buffering') && !this.snapshot.stillHeld && !slow) this.pause();
     else this.play();
   }
 
@@ -1150,6 +1152,23 @@ export class PlayerController {
    */
   frameStep(): void {
     this.post({ type: 'frameStep' });
+  }
+
+  /**
+   * While paused, shows the picture before the one on screen. Does nothing while playing.
+   * @example ../../examples/player-controller.browser.ts#frameBack
+   */
+  frameBack(): void {
+    this.post({ type: 'frameStep', back: true });
+  }
+
+  /**
+   * Slow motion: plays at half speed with no sound, and each further call halves the speed down to a sixteenth
+   * (`scanRate` 0.5 to 0.0625). `play` and `togglePlay` return to normal speed; `pause` pauses.
+   * @example ../../examples/player-controller.browser.ts#slowMotion
+   */
+  slowMotion(): void {
+    this.post({ type: 'slow' });
   }
 
   /**

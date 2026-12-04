@@ -31,6 +31,23 @@ describe('MasterClock', () => {
     expect(clock.nowUs()).toBe(5_350_000);
   });
 
+  it('the wall clock runs at the rate set, from the time reached, and a new base keeps the rate', () => {
+    let ms = 0;
+    const clock = new MasterClock(() => ms);
+    clock.useWall(1_000_000, true);
+    ms = 1000;
+    clock.setRate(0.5);
+    expect(clock.nowUs()).toBe(2_000_000);
+    ms = 3000;
+    expect(clock.nowUs()).toBe(3_000_000);
+    clock.useWall(0, true);
+    ms = 4000;
+    expect(clock.nowUs()).toBe(500_000);
+    clock.setRate(1);
+    ms = 5000;
+    expect(clock.nowUs()).toBe(1_500_000);
+  });
+
   it('audio mode follows frames played minus output latency, clamped at the base', () => {
     const audio = new FakeAudio();
     audio.frames = 4800;

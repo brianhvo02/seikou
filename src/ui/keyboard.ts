@@ -17,6 +17,8 @@ export type KeyAction =
   | { readonly type: 'fastForward' }
   | { readonly type: 'rewind' }
   | { readonly type: 'frameStep' }
+  | { readonly type: 'frameBack' }
+  | { readonly type: 'slowMotion' }
   | { readonly type: 'menuKey'; readonly key: MenuKey };
 
 /** What `keyToAction` needs to know about the player. */
@@ -71,6 +73,10 @@ export function keyToAction(key: string, ctx: KeyContext = { menuActive: false }
       return { type: 'rewind' };
     case '.':
       return { type: 'frameStep' };
+    case ',':
+      return { type: 'frameBack' };
+    case '/':
+      return { type: 'slowMotion' };
     case '[':
       return { type: 'subtitleOffset', deltaMs: -100 };
     case ']':
@@ -106,8 +112,10 @@ export function keyActionUo(action: KeyAction, ctx: { readonly playing: boolean;
       return 'timeSearch';
     case 'fastForward':
     case 'frameStep':
+    case 'slowMotion':
       return 'forwardPlay';
     case 'rewind':
+    case 'frameBack':
       return 'backwardPlay';
     case 'cycleAudio':
       return 'primaryAudioChange';

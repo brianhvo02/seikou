@@ -9,7 +9,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Added
 
 - **Fast forward and fast reverse:** the ⏪ and ⏩ buttons (or `<` and `>`) run through a disc at 2 times the speed, and each further press doubles it up to 32 times. Pictures are shown in turn with no sound; Play or Space goes back to normal speed. A disc can forbid it, as on a player.
-- **Next frame:** while paused, the ▮▶ button (or `.`) shows the next picture.
+- **Next and previous frame:** while paused, the ▮▶ and ◀▮ buttons (or `.` and `,`) show the next picture or the one before.
+- **Slow motion:** the **Slow** button while paused (or `/` at any time) plays at half speed with no sound, and each further press halves it down to a sixteenth. Play or Space goes back to normal speed. Not available on HDR discs yet.
 
 ### Fixed
 

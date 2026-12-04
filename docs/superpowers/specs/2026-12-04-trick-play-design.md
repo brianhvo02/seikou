@@ -48,10 +48,27 @@ forward (bit 2, `VK_FAST_FWD`) or Rewind (bit 3, `VK_REWIND`) gets the key, as f
 **Page.** ⏪ and ⏩ beside Play, a ▮▶ button while paused, the speed shown beside the time; `<`, `>` and `.` on the
 keyboard. After a mouse click the buttons give the focus back, so Space still plays or pauses.
 
+## Second stage: slow motion and the step back
+
+**Slow motion (`Player.startSlow`, `endSlow`).** Command `slow`; the `scan` event carries the rate (1/2 to 1/16).
+`MasterClock.setRate` makes the wall clock run at a rate; the audio output always plays at 1, so slow motion plays
+without sound: the session's audio is turned off, the session is re-read where the picture is (the picture stays
+meanwhile) and plays against the wall clock at the rate. `slow` again halves the rate, down to a sixteenth, with no
+re-read. Play ends it with a re-read that brings the sound back; Pause and a frame step end it paused, the same
+way; a seek, a skip, a scan, an audio change and a new title or disc end it and re-read by themselves. The toggle
+(Space, the Play button) is Play during slow motion. Refused where `forwardPlay` is masked and during a still.
+On the element path the video element keeps its own time, so slow motion is refused there with the
+`slow-unavailable` notice.
+
+**Step back.** `frameStep` with `back`: a seek half a tolerance after one frame period before the picture on
+screen, which shows the picture before it when frame periods are even. Refused where `backwardPlay` is masked.
+
+**Page.** While paused: ◀▮, ▮▶ and **Slow**; `,` and `/` on the keyboard; the speed beside the time as ×1/2.
+
 ## Seikou's own calls
 
 - Pictures in turn at every speed, 2x included, with no sound.
-- Speeds 2, 4, 8, 16 and 32.
+- Speeds 2, 4, 8, 16 and 32; slow motion at 1/2, 1/4, 1/8 and 1/16, without sound.
 - Play after a scan ignores the `pauseOff` mask: the pause was the player's own.
 - The end of a playlist reached by fast forward ends it as normal play would.
 

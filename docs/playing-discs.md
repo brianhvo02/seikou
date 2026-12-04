@@ -122,7 +122,8 @@ Many older discs, and most live concerts and TV shows, are interlaced (480i, 576
 | Space | Play or pause |
 | Left, Right | Back or forward 10 seconds |
 | `>`, `<` | Fast forward or fast reverse; press again to go faster (2, 4, 8, 16, 32 times). Space or the Play button goes back to normal speed |
-| `.` | While paused: the next frame |
+| `.`, `,` | While paused: the next frame, or the one before |
+| `/` | Slow motion at half speed, with no sound; press again for a quarter, an eighth and a sixteenth. Space or the Play button goes back to normal speed |
 | Up, Down | Volume up or down |
 | `F` | Fullscreen |
 | `A` | Next audio track |

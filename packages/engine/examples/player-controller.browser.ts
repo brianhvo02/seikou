@@ -201,7 +201,17 @@ async function tour(controller: PlayerController, canvas: HTMLCanvasElement, sen
   controller.frameStep(); // paused: the next picture
   // #endregion
   await until(controller, (s) => s.timeUs > before, 'the next picture');
-  controller.play();
+  // #region frameBack
+  const stepped = controller.getSnapshot().timeUs;
+  controller.frameBack(); // paused: the picture before
+  // #endregion
+  await until(controller, (s) => s.timeUs < stepped, 'the picture before');
+  // #region slowMotion
+  controller.slowMotion(); // half speed, no sound; again for a quarter, an eighth and a sixteenth
+  // #endregion
+  await until(controller, (s) => s.scanRate === 0.5, 'slow motion at half speed');
+  controller.play(); // back to normal speed
+  await until(controller, (s) => s.scanRate === 0, 'normal speed');
 
   // #region setVolume
   controller.setVolume(0.5); // 0 to 1, applied on the page's audio output
