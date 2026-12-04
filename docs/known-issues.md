@@ -435,9 +435,10 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **Resolved: menus across updates (2026-12-03).** Audit [C5, C7 and C8](real-player-audit.md#c-menus-interactive-graphics) ([spec](superpowers/specs/2026-12-03-menu-updates-design.md)). An acquisition
   point that repeats the menu on screen (the same pages at the same versions) changes nothing, a move to a button the
   page lacks or has disabled keeps the selection, and a standard-definition menu or PG subtitle is drawn over the
-  video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. Left open: a changed
-  acquisition point or a Normal Case update still starts the menu over at page 0, where a player takes only the
-  changed pages; TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
+  video's rectangle with BT.601. The menu rules are off for the libbluray comparisons. An update within
+  an epoch (a changed acquisition point, a Normal Case set) keeps the page on screen and, while its button is still
+  enabled, the selection; a page whose version rose gets its default enabled buttons back, a call of Seikou's own.
+  Left open: TextST planes are untouched; no SD Blu-ray has been watched. *Revisit if* a menu jumps back to its
   first page by itself, or an SD disc's menu or subtitles sit in the wrong place or colour.
 - **Differences from a real player the audit found in navigation and menus (2026-12-03).** *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player); the ones
   the audit marks as leads wait for a real player to show them.
@@ -445,11 +446,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     player's exact behaviour was not found.
   - **No fast forward, reverse, slow motion or frame step** (audit [B10](real-player-audit.md#b-navigation-and-the-hdmv-program)). Every hardware player has them; the audit
     calls it the largest gap a viewer would notice.
-  - **A seek keeps a multiplexed menu on screen** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). A player discards it and waits for an epoch start or
-    acquisition point; a preloaded menu is kept. Held back on purpose (2026-12-03): clearing is only right when discs
-    send their menu again after the start of a clip, and no disc at hand shows whether they do (the local HDMV disc's
-    menus are preloaded). A disc that sends its pop-up menu once would lose it at every seek. *Revisit when* the
-    library's multiplexed menus have been measured for acquisition points.
+  - **A seek keeps a multiplexed menu on screen, on purpose** (audit [C4](real-player-audit.md#c-menus-interactive-graphics)). The sources say a player discards it
+    and waits for an epoch start or acquisition point. A survey of the owner's library (2026-12-04) says clearing
+    would only lose menus: of 2,550 discs, 2,344 have preloaded menus, which a player keeps; 227 have a menu in the
+    video stream, nearly always on a clip under 30 seconds (435 of 515 clips looked at; 3 are 10 minutes or longer).
+    All 106 clips scanned carry the menu once, as an epoch start at the clip's start, with no acquisition point
+    after it, so a cleared menu could not come back before the clip restarts. *Revisit if* a disc is found whose
+    menu repeats within a clip, or a menu is seen staying where a player removes it.
 - **IG in sub-paths is read whole when its playlist opens** (`_preload_ig_subpath`), which reads the whole sub-path
   clip; clips over the preload limit show no menu. *Revisit if* a disc carries a large IG sub-path.
 

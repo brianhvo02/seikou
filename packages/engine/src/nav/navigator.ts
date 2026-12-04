@@ -203,12 +203,12 @@ const PSR_REG_FLAG = 0x80000000;
 /** gc_ctrl_e values the navigator sends to the graphics controller. */
 type GcCtrl =
   | 'INIT_MENU' | 'ENABLE_BUTTON' | 'DISABLE_BUTTON' | 'SET_BUTTON_PAGE' | 'POPUP' | 'IG_END' | 'NOP' | 'VK_KEY' | 'MOUSE_MOVE'
-  | 'SELECTION_TIMEOUT' | 'COMPOSITION_TIMEOUT';
+  | 'SELECTION_TIMEOUT' | 'COMPOSITION_TIMEOUT' | 'UPDATE_MENU';
 
 const GC_CTRL: Readonly<Record<GcCtrl, GraphicsCtrl>> = {
   INIT_MENU: 'initMenu', ENABLE_BUTTON: 'enableButton', DISABLE_BUTTON: 'disableButton',
   SET_BUTTON_PAGE: 'setButtonPage', POPUP: 'popup', IG_END: 'igEnd', NOP: 'nop', VK_KEY: 'vkKey', MOUSE_MOVE: 'mouseMove',
-  SELECTION_TIMEOUT: 'selectionTimeout', COMPOSITION_TIMEOUT: 'compositionTimeout',
+  SELECTION_TIMEOUT: 'selectionTimeout', COMPOSITION_TIMEOUT: 'compositionTimeout', UPDATE_MENU: 'updateMenu',
 };
 
 const DEFAULT_PLANE_WIDTH = 1920;
@@ -1081,7 +1081,8 @@ export class Navigator implements DiscNavigator {
     this.igCompositionAtUs = null;
     this.ensurePlane(ds);
     if (!this.gc.decodeDisplaySet(ds)) return;
-    this.runGc('INIT_MENU');
+    // an update within the epoch keeps the page and the selection; a new epoch starts the menu
+    this.runGc(held && !ds.epochStart ? 'UPDATE_MENU' : 'INIT_MENU');
     const comp = ds.composition;
     if (!comp || comp.streamModel !== 0 || streamOffset === null) return;
     const at = (timeoutPts: number): number | null =>

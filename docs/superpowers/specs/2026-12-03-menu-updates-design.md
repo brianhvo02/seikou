@@ -16,8 +16,8 @@ Audit items C5, C7 and C8 of `docs/real-player-audit.md`, and why C4 is held bac
 
 1. **Small rules where the state already is** (chosen): the repeat check in the navigator, which hands display sets
    to the controller; the move check in the controller's key handling; the plane's shape where planes are made.
-2. Merging pages inside the controller for C5 (take only changed pages, keep the page and selection). Right in
-   full, and larger: the controller's button state would have to survive a new composition. Left for later.
+2. Merging the new pages into the held composition page by page. The decoder already hands over whole
+   compositions, so the controller only has to keep its page and selection across one: the same result with less.
 
 ## Design
 
@@ -26,6 +26,14 @@ path that is an acquisition point, not an epoch start, with the same page ids an
 presentation time comes: no `INIT_MENU`, and the timeouts stay. Anything else is taken as before. A reset and the
 composition timeout forget the held composition. Off with `igAsLibbluray`.
 
+**Updates.** Any other set that arrives while a composition is held and is not an epoch start runs the controller's
+`updateMenu` in place of `INIT_MENU`. The page on screen stays. When its `page_version_number` is the same, its
+enabled buttons and selection stay and it is drawn again (its objects may be new). When the version changed, the
+page's buttons go back to their defaults and the selected button is kept if it is still enabled, else the page's
+default is selected; no in-effect plays. When the page is gone the menu starts over at page 0. Resetting a changed
+page's enabled buttons is Seikou's own call: the sources say what PSR10 keeps and nothing about buttons a program
+had enabled.
+
 **Invalid moves.** In `GraphicsController.userInput`, a cursor move whose target is not the enabled button of a
 button group on the page keeps the current button: nothing is drawn and no sound plays. Off with `libbluray`.
 
@@ -33,12 +41,14 @@ button group on the page keeps the current button: nothing is drawn and no sound
 `fitVideo` (the compositor stretches the plane over the video's display rectangle, as it does a DVD subpicture);
 above, BT.709 and square pixels. The menu plane uses it except with `igAsLibbluray`; the PG plane always does.
 
-## Held back: a seek clears a multiplexed menu (C4)
+## Not built: a seek clears a multiplexed menu (C4)
 
-Clearing is right only when discs send the menu again after the start of a clip. A disc that sends its pop-up menu
-once, at the clip's start, would lose it at every seek, and the player's re-reads at the current position (an
-audio switch) would have to be told apart from seeks. No disc at hand shows which is common: the local HDMV disc's
-menus are preloaded. It waits for a measurement of the library's multiplexed menus.
+Clearing is right only when discs send the menu again after the start of a clip. The owner's library was measured
+on 2026-12-04. Of 2,550 discs, 2,344 use preloaded menus (kept across a seek by any player) and 227 have a menu in
+the video stream, almost always on a short menu clip (435 of the 515 clips looked at are under 30 seconds; 3 are 10
+minutes or longer). A scan of 106 of those clips, the long ones included, found one display set in each: an epoch
+start at the clip's start and no acquisition point after it. A menu cleared at a seek could not come back until the
+clip starts again, so the menu is kept.
 
 ## Tests
 

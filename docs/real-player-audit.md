@@ -287,8 +287,9 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
 - Change: exact frame durations by frame-rate code, multiplied by the code, with 0 as no animation. The vm-trace
   goldens for animated pages will differ from libbluray on purpose.
 
-**C4. A seek leaves a multiplexed menu on screen.** *Confirmed. Held back: see known-issues; it needs a measurement of
-whether discs repeat their menus within a clip.*
+**C4. A seek leaves a multiplexed menu on screen.** *Confirmed. Not built, on purpose (2026-12-04): in the owner's library every
+multiplexed menu scanned (106 clips) is sent once, at the clip's start, so a cleared menu could not come back. See
+known-issues.*
 - Code: NAV:330-333 keeps the controller and the decoder's epoch.
 - Real player: "When a skip operation is executed… the playback apparatus discards the interactive_composition
   structure currently on the composition buffer"; for a preloaded stream "the content-s stored in the composition
@@ -296,8 +297,8 @@ whether discs repeat their menus within a clip.*
   Point" (P-711).
 - Change: on a seek with a multiplexed menu shown, clear it and wait for an epoch start or acquisition point.
 
-**C5. Every complete display set re-initialises the menu.** *Confirmed. Built in part 2026-12-03: a repeated acquisition
-point is ignored; a changed one still starts the menu over.*
+**C5. Every complete display set re-initialises the menu.** *Confirmed. Built 2026-12-03: a repeated acquisition
+point is ignored, and an update keeps the page and a valid selection.*
 - Code: NAV:946 runs `INIT_MENU` for each set; GC:1058-1060 selects page 0.
 - Real player: for a repeated acquisition point "only the page information having the increased page_version_number
   field value is transferred to the composition buffer, and page information other than this is ignored"; a Normal

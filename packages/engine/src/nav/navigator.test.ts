@@ -1384,11 +1384,30 @@ describe('Navigator user input', () => {
       expect(t.nav.takeDrawCount()).toBe(0);
     });
 
-    it('an acquisition point with a newer page version is taken', async () => {
+    it('an update with a newer page version is drawn, and the selection stays while its button does', async () => {
       const t = await shown();
       t.nav.userInput(BdVk.DOWN);
+      t.nav.takeDrawCount();
       repeat(t, { compositionState: 'acquisition', pageVersion: 1 });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+      expect(t.nav.takeDrawCount()).toBeGreaterThan(0);
+      repeat(t, { compositionState: 'normal', pageVersion: 2 });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+      expect(t.events.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', active: true }]);
+    });
+
+    it('an update whose page no longer has the selected button selects the page’s default', async () => {
+      const t = await shown();
+      t.nav.userInput(BdVk.DOWN);
+      repeat(t, { compositionState: 'normal', pageVersion: 1, buttons: 1 });
       expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+    });
+
+    it('an update that leaves the page’s version alone keeps the selection too', async () => {
+      const t = await shown();
+      t.nav.userInput(BdVk.DOWN);
+      repeat(t, { compositionState: 'normal' });
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
     });
 
     it('a new epoch is taken though its pages look the same', async () => {
