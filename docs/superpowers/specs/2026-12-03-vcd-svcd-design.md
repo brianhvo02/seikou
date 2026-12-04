@@ -229,6 +229,12 @@ the code.
 - **Wording:** the landing text, the picker's messages, the "not a disc" errors and the help pages name these
   formats where they name the others.
 
+## The owner's ruling on Super Video CD (2026-12-03)
+
+Built now: what both formats share (the image, the MPEG-2 stream, interlaced video, sound, the track list), so a
+Super Video CD opens and plays its tracks. Left until a real disc is measured: its entry table (chapters), its
+search index and its subtitles. Where the sections above describe those three, they describe the later work.
+
 ## What is not proven
 
 - Everything about Super Video CD: its tables' offsets, the search index, the subtitle streams' ids and coding.
