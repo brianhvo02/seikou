@@ -150,13 +150,14 @@ test('a Super Video CD plays with a picture and sound, deinterlaced: less combed
   await playTrack(page, 'T02');
   const t = (await sample(page))!;
   expect(t.decoderErrors ?? 0).toBe(0);
-  const woven = (await page.evaluate(() => (window as unknown as { __blurayTelemetry?: { deinterlace?: { woven: string | null } | null } }).__blurayTelemetry?.deinterlace?.woven)) ?? null;
+  const d = (await page.evaluate(() => (window as unknown as { __blurayTelemetry?: { deinterlace?: { woven: string | null; cpu: string | null } | null } }).__blurayTelemetry?.deinterlace)) ?? null;
+  const woven = d?.woven ?? null;
   test.skip(woven !== null && /^(The browser decodes to |WebGL2 is unavailable)/.test(woven), `no deinterlacer here: ${woven}`);
+  // as the deinterlacing suite does: on a software WebGL renderer (CI's machines without a GPU) the fields are made
+  // whole on the CPU, which that suite's own software renderer test checks
+  test.skip(d?.cpu != null, `a software WebGL renderer (${d?.cpu}): fields made whole on the CPU`);
   const auto = await combing(page, 1_000_000);
-  // 480 lines, at the stream's 480 columns or, where the deinterlacer hands on a frame at its display shape (the
-  // CPU one, on software WebGL), the 640 of its 4:3 picture
-  expect(auto.height).toBe(480);
-  expect([480, 640]).toContain(auto.width);
+  expect([auto.width, auto.height]).toEqual([480, 480]);
   expect(auto.deinterlaced).toBe(true);
 
   await page.getByTestId('player').hover();
