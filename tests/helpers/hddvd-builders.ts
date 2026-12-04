@@ -158,3 +158,96 @@ export function joinPacks(packs: readonly Uint8Array[]): Uint8Array {
   packs.forEach((pack, i) => out.set(pack, i * PACK));
   return out;
 }
+
+/** A subtitle bitmap to encode as an `8bitRLC` unit. */
+export interface BuiltSubpicture {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** One palette index per pixel, row by row. */
+  readonly pixels: Uint8Array;
+  /** 256 entries of Y, Cr, Cb. */
+  readonly palette: Uint8Array;
+  /** 256 opacities, 0 transparent to 255 opaque. */
+  readonly alpha: Uint8Array;
+  /** Start and stop delays in the unit's own date units (1024/90000 s); no stop command when `stop` is absent. */
+  readonly start: number;
+  readonly stop?: number;
+  /** Adds the command (0x00) that marks the bitmap as forced. */
+  readonly forced?: boolean;
+}
+
+class BitWriter {
+  private readonly bytes: number[] = [];
+  private current = 0;
+  private used = 0;
+  put(value: number, bits: number): void {
+    for (let i = bits - 1; i >= 0; i--) {
+      this.current = (this.current << 1) | ((value >> i) & 1);
+      if (++this.used === 8) this.align();
+    }
+  }
+  align(): void {
+    if (this.used === 0) return;
+    this.bytes.push((this.current << (8 - this.used)) & 0xff);
+    this.current = 0;
+    this.used = 0;
+  }
+  done(): number[] {
+    this.align();
+    return this.bytes;
+  }
+}
+
+/** The rows `first`, `first + 2`, … of the bitmap as 8-bit run lengths, each row byte-aligned. */
+function encodeField(sub: BuiltSubpicture, first: number): number[] {
+  const bits = new BitWriter();
+  for (let row = first; row < sub.height; row += 2) {
+    let x = 0;
+    while (x < sub.width) {
+      const color = sub.pixels[row * sub.width + x]!;
+      let run = 1;
+      while (x + run < sub.width && sub.pixels[row * sub.width + x + run] === color) run++;
+      const toEnd = x + run === sub.width && run > 1;
+      const length = toEnd ? run : Math.min(run, 136);
+      bits.put(length > 1 ? 1 : 0, 1);
+      if (color < 4) bits.put(color, 3);
+      else bits.put(0x100 | color, 9);
+      if (toEnd) bits.put(0x80, 8); // a long run of length 0: to the end of the row
+      else if (length >= 10) bits.put(0x80 | (length - 9), 8);
+      else if (length > 1) bits.put(length - 2, 4);
+      x += length;
+    }
+    bits.align();
+  }
+  return bits.done();
+}
+
+/** An `8bitRLC` subtitle unit as FORMAT.md describes it: 4-byte offsets, a palette, alphas, a rectangle, two fields. */
+export function encodeSubpicture(sub: BuiltSubpicture): Uint8Array {
+  const top = encodeField(sub, 0);
+  const bottom = encodeField(sub, 1);
+  const commandsAt = 10 + top.length + bottom.length;
+  const u16 = (v: number): number[] => [(v >> 8) & 0xff, v & 0xff];
+  const u32 = (v: number): number[] => [(v >>> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff];
+  const x2 = sub.x + sub.width - 1;
+  const y2 = sub.y + sub.height - 1;
+  const first = [
+    ...(sub.forced ? [0x00] : []),
+    0x83, ...sub.palette,
+    0x84, ...Array.from(sub.alpha, (a) => 0xff - a),
+    0x85, sub.x >> 4, ((sub.x & 0xf) << 4) | (x2 >> 8), x2 & 0xff, sub.y >> 4, ((sub.y & 0xf) << 4) | (y2 >> 8), y2 & 0xff,
+    0x86, ...u32(10), ...u32(10 + top.length),
+    0x01, 0xff,
+  ];
+  const secondAt = commandsAt + 6 + first.length;
+  const withStop = sub.stop !== undefined;
+  const sequences = [
+    ...u16(sub.start), ...u32(withStop ? secondAt : commandsAt), ...first,
+    ...(withStop ? [...u16(sub.stop!), ...u32(secondAt), 0x02, 0xff] : []),
+  ];
+  // Two bytes of padding, since the decoder stops reading command sequences 6 bytes before the unit's end.
+  const size = commandsAt + sequences.length + 6;
+  return new Uint8Array([0, 0, ...u32(size), ...u32(commandsAt), ...top, ...bottom, ...sequences, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+}

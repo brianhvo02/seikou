@@ -2,5 +2,15 @@
 Copyright (C) 2026  Seikou contributors
 Licensed under LGPL-3.0-or-later; see LICENSE and COPYING (the GNU GPL, which the LGPL supplements).
 
-All files in this package are original Seikou code, written from measurements of HD DVD discs (FORMAT.md) and from
-the stream identifiers FFmpeg's program stream demuxer documents. Nothing is taken from libdvdread or libdvdnav.
+All files in this package but the one listed below are original Seikou code, written from measurements of HD DVD
+discs (FORMAT.md) and from the stream identifiers FFmpeg's program stream demuxer documents. Nothing is taken from
+libdvdread or libdvdnav.
+
+FFmpeg (https://ffmpeg.org), LGPL-2.1-or-later
+  Copyright (c) 2005 Fabrice Bellard (libavcodec/dvdsubdec.c)
+  The subtitle decoder is derived from it in TypeScript, modified for Seikou (2026) and distributed under the GNU
+  Lesser General Public License, version 2.1 or later (LGPL-2.1-or-later; see LICENSES/LGPL-2.1.txt). Derived-file
+  paths are relative to this package's src/.
+  Derived files:
+    subpicture.ts    from libavcodec/dvdsubdec.c (decode_run_8bit, decode_rle and the HD DVD commands of
+                     decode_dvd_subtitles), FFmpeg n9.0.2
