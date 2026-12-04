@@ -13,6 +13,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Night mode:** louder speech and quieter effects for watching at low volume, on every kind of audio track. Turn it on under **Video output → Night mode** (under **Settings** for an episode from the Encodes library); it applies while playing and is kept for the device.
 - **Picture-in-picture video:** a Blu-ray's secondary video (a picture commentary or storyboard in a small window) now plays. A **PiP** button appears while the disc has one for the scene (the `I` key does the same), and the disc's own menus can turn it on too. Its sound (the disc's secondary audio) is mixed into the film's with the **2nd audio** button or `O`. Both need Original quality.
 - **Camera angles:** a Blu-ray with a multi-angle part now plays the angle you choose. An **Angle** button appears while such a part is on screen (the `G` key does the same), and the disc's own menus can choose the angle too. Where the disc allows it the picture changes without a break; elsewhere there is a brief pause.
+- **For developers:** `@seikou/matroska` can list a video track's frame times and key frames without reading the frames (`frameTimes` on an opened file), for tools that step through a video frame by frame.
 
 ### Changed
 

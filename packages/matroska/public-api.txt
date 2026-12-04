@@ -21,6 +21,8 @@ openMatroska
 MatroskaFile
 MkvAttachedFile
 MkvChapterInfo
+MkvFrameTimes
+FrameTimesOptions
 # reader
 readMatroska
 ParsedMkv

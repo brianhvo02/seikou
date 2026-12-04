@@ -357,4 +357,4 @@ console.log(mkv.durationMs, 'ms,', mkv.tracks.map((t) => t.codecId), mkv.chapter
 await handle.close();
 ```
 
-A `RangeReader` returns fewer bytes than asked only at the end of the data. In a page or a worker, `blobRangeReader(file)` makes one from a `Blob` or `File`. `mkv.blocksFrom(timeMs)` iterates the blocks from a time on, and `writeMatroska` writes a file through an `MkvSink`; `packages/matroska/README.md` shows both.
+A `RangeReader` returns fewer bytes than asked only at the end of the data. In a page or a worker, `blobRangeReader(file)` makes one from a `Blob` or `File`. `mkv.blocksFrom(timeMs)` iterates the blocks from a time on, `mkv.frameTimes(track)` lists a track's frame times and key frames without reading the frames, and `writeMatroska` writes a file through an `MkvSink`; `packages/matroska/README.md` shows both.
