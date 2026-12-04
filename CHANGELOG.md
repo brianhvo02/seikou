@@ -39,7 +39,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **Black picture in Safari on a Mac:** HDR video on an HDR screen showed a black picture in Safari 26 on a Mac, with only subtitles and menus visible. The picture shows again; subtitles and menus there are drawn at the page's normal white for now.
 - **White lines beside HDR video:** in Chrome, thin white lines could flash at the left and right edges of HDR video when the picture didn't fill the window's width. They are gone.
 - **Subtitle and menu colours on Ultra HD discs:** an Ultra HD disc with HDR video stores the colours of its subtitles and menus in the HDR format too. Seikou read them as ordinary colours, so white subtitles came out grey and colours were a little off. They are now read as the disc means them, both over HDR video and when the picture is shown without HDR.
-- **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder.
+- **Damaged disc files:** a Blu-ray whose index, menu program, playlist or clip information file is damaged or missing now opens from the spare copies the disc keeps in its `BACKUP` folder. The NAS's library scan (a disc's HDR badge, playlists and languages) and the encoder read those copies too.
 - **20-bit LPCM sound:** a Blu-ray whose uncompressed (LPCM) track is 20-bit now plays it. Before, it played without sound, with a notice.
 - **Dolby Digital sound:** the quietest detail of Dolby Digital and Dolby Digital Plus tracks (AC-3 and E-AC-3) is now decoded exactly. Before, a faint hiss was added under very quiet passages and silence; it is now about 17 dB lower.
 

@@ -135,6 +135,26 @@ describe('the dynamic range of the main title', () => {
     expect((await readFolderEvidence(entry, join(tmp, 'UHD'))).dynamicRange).toBe('hdr10');
   });
 
+  it("reads a damaged or missing CLPI from the disc's BACKUP folder", async () => {
+    put(join(tmp, 'UHD/BDMV/CLIPINF/00001.clpi'), 'not a clip');
+    rmSync(join(tmp, 'UHD/BDMV/CLIPINF/00002.clpi'));
+    put(join(tmp, 'UHD/BDMV/BACKUP/CLIPINF/00001.clpi'), clpi(1));
+    put(join(tmp, 'UHD/BDMV/BACKUP/CLIPINF/00002.clpi'), clpi(1));
+    expect((await readFolderEvidence(entry, join(tmp, 'UHD'))).dynamicRange).toBe('hdr10');
+  });
+
+  it("reads a damaged or missing playlist from the disc's BACKUP folder, and no other backup", async () => {
+    const before = await readFolderEvidence(entry, join(tmp, 'UHD'));
+    const good = buildMpls({ playItems: [{ clipId: '00003', inTime: 0, outTime: 45_000 * 60, video: hevcVideo }] });
+    put(join(tmp, 'UHD/BDMV/PLAYLIST/00002.mpls'), 'not a playlist');
+    put(join(tmp, 'UHD/BDMV/BACKUP/PLAYLIST/00002.mpls'), good);
+    // a backup of a playlist that reads is not a second playlist, even when it differs
+    put(join(tmp, 'UHD/BDMV/BACKUP/PLAYLIST/00001.mpls'), good);
+    expect(await readFolderEvidence(entry, join(tmp, 'UHD'))).toEqual(before);
+    rmSync(join(tmp, 'UHD/BDMV/PLAYLIST/00002.mpls'));
+    expect(await readFolderEvidence(entry, join(tmp, 'UHD'))).toEqual(before);
+  });
+
   it("is null when the main title's CLPI can't be read, and the rest of the evidence is unchanged", async () => {
     const before = await readFolderEvidence(entry, join(tmp, 'UHD'));
     put(join(tmp, 'UHD/BDMV/CLIPINF/00001.clpi'), 'not a clip');

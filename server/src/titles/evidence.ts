@@ -25,6 +25,9 @@ const STREAM = /^BDMV\/STREAM\/([^/]+\.M2TS)$/;
 const PLAYLIST = /^BDMV\/PLAYLIST\/([^/]+)\.MPLS$/;
 const BDMT = /^BDMV\/META\/DL\/BDMT_([A-Z]{3})\.XML$/;
 const CLIPINF = /^BDMV\/CLIPINF\/([^/]+)\.CLPI$/;
+/** The spare copies a Blu-ray keeps of its playlists and clip information, read where the file itself can't be. */
+const PLAYLIST_BACKUP = /^BDMV\/BACKUP\/PLAYLIST\/([^/]+)\.MPLS$/;
+const CLIPINF_BACKUP = /^BDMV\/BACKUP\/CLIPINF\/([^/]+)\.CLPI$/;
 /** Larger metadata or playlist files than this are not read. */
 const MAX_READ_BYTES = 1024 * 1024;
 /** A DVD's IFO and BUP files: its navigation data, which says what its titles are. */
@@ -111,6 +114,10 @@ async function evidenceOf<F extends { path: string; size: number }>(
   const discTitles: { lang: string; name: string }[] = [];
   const playlists: DiscEvidence['playlists'][number][] = [];
   const parsed: MainTitleCandidate[] = [];
+  const add = (id: string, mpls: Mpls): void => {
+    playlists.push(playlistOf(id, mpls));
+    parsed.push({ id, mpls });
+  };
   for (const f of wanted) {
     const b = bytes.get(f.path);
     if (!b) continue;
@@ -121,11 +128,17 @@ async function evidenceOf<F extends { path: string; size: number }>(
       if (name) discTitles.push({ lang: bdmt[1]!.toLowerCase(), name });
     } else if (pl) {
       const mpls = parsedPlaylist(b);
-      if (mpls) {
-        playlists.push(playlistOf(pl[1]!, mpls));
-        parsed.push({ id: pl[1]!, mpls });
-      }
+      if (mpls) add(pl[1]!, mpls);
     }
+  }
+  // a playlist that is missing, unreadable or damaged is read from the disc's BACKUP folder, as the player reads it
+  const have = new Set(parsed.map((p) => p.id));
+  const spares = files.filter((f) => f.size <= MAX_READ_BYTES && PLAYLIST_BACKUP.test(f.path) && !have.has(PLAYLIST_BACKUP.exec(f.path)![1]!));
+  const spareBytes = spares.length > 0 ? await read(spares) : new Map<string, Uint8Array>();
+  for (const f of spares) {
+    const b = spareBytes.get(f.path);
+    const mpls = b ? parsedPlaylist(b) : null;
+    if (mpls) add(PLAYLIST_BACKUP.exec(f.path)![1]!, mpls);
   }
   discTitles.sort((a, b) => (a.lang < b.lang ? -1 : a.lang > b.lang ? 1 : 0));
   playlists.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -161,17 +174,31 @@ async function mainTitleDynamicRange<F extends { path: string; size: number }>(
   read: (files: F[]) => Promise<Map<string, Uint8Array>>,
 ): Promise<DiscEvidence['dynamicRange']> {
   const paths = new Set(files.map((f) => f.path));
-  const main = playableMainTitle(playlists, (path) => paths.has(path));
+  // a clip's information may be only in BACKUP, where the player reads it too
+  const main = playableMainTitle(playlists, (path) => paths.has(path) || paths.has(`BDMV/BACKUP/${path.slice('BDMV/'.length)}`));
   if (!main) return null;
   const clips = new Set(main.mpls.playItems.map((item) => item.clipId));
   const wanted = files.filter((f) => f.size <= MAX_READ_BYTES && clips.has(CLIPINF.exec(f.path)?.[1] ?? ''));
   const bytes = await read(wanted);
   const parsed: Clpi[] = [];
-  for (const b of bytes.values()) {
+  const have = new Set<string>();
+  for (const [path, b] of bytes) {
+    try {
+      parsed.push(parseClpi(b));
+      have.add(CLIPINF.exec(path)?.[1] ?? '');
+    } catch {
+      // Not a clip this parser reads: its backup is tried below.
+    }
+  }
+  const spares = files.filter((f) => {
+    const id = CLIPINF_BACKUP.exec(f.path)?.[1];
+    return id !== undefined && f.size <= MAX_READ_BYTES && clips.has(id) && !have.has(id);
+  });
+  for (const b of (spares.length > 0 ? await read(spares) : new Map<string, Uint8Array>()).values()) {
     try {
       parsed.push(parseClpi(b));
     } catch {
-      // Not a clip this parser reads: skipped.
+      // Neither copy reads: skipped.
     }
   }
   return dynamicRangeOf(parsed);
@@ -283,7 +310,7 @@ export async function readFolderEvidence(entry: DiscEntry, dir: string, list?: L
   const bluray = entry.format !== 'dvd' && entry.format !== 'hddvd';
   const files: { path: string; abs: string; size: number }[] = [];
   for (const f of await listFiles(dir, list, entry.format ?? 'bdmv')) {
-    if (bluray && !STREAM.test(f.path) && !PLAYLIST.test(f.path) && !BDMT.test(f.path) && !CLIPINF.test(f.path)) continue;
+    if (bluray && ![STREAM, PLAYLIST, BDMT, CLIPINF, PLAYLIST_BACKUP, CLIPINF_BACKUP].some((kind) => kind.test(f.path))) continue;
     try {
       files.push({ ...f, size: (await stat(f.abs)).size });
     } catch {

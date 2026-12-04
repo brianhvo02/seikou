@@ -167,9 +167,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **Resolved: no `BDMV/BACKUP` fallback (2026-12-03).** Audit [E2](real-player-audit.md#e-playlists-clips-and-audio): `index.bdmv`, `MovieObject.bdmv`, a playlist or a clip
   information file that is missing, can't be read or doesn't parse is now read from its copy in `BDMV/BACKUP`, with a
   warning naming it (`readWithBackup` in `disc/open-disc.ts`); a playlist that exists only in the backup folder is
-  listed. Left open: the NAS's own readers (the library's evidence and main-title choice, quality levels, the inlined
-  manifest) and the encoder still read only the files themselves, so a disc that needs its backup opens and plays
-  but may be filed or levelled without that file; BD-J's extra clip information load skips a clip whose file is
+  listed. The NAS's library evidence (`titles/evidence.ts`: playlists, languages, the main title's HDR format) and
+  the encoder (`readWithBackup` in `encoder/src/disc/playlist.ts`) read the copy the same way, and only for a file
+  that is missing or doesn't parse, so a scan reads nothing more for a whole disc. Left open: a manifest doesn't
+  inline `BACKUP`, so the app's library screens (the pre-flight's main title and facts) see only the files
+  themselves; a quality level skips a clip whose CLPI doesn't read and serves it as the disc has it, which matches
+  what the player then reads from the backup; the fansub pass lists only `PLAYLIST`; a folder with no `index.bdmv`
+  beside a backup of it isn't listed as a disc; BD-J's extra clip information load skips a clip whose file is
   missing even when the backup has it. Checked by unit tests; no disc here needs its backup. *Revisit if* a disc
   with a damaged file is filed wrongly on the NAS.
 - **Video attributes are fixed from a playlist's first play item.** Codec, size, frame rate and interlacing are taken
