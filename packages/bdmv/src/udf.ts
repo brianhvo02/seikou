@@ -74,6 +74,8 @@ const CHAR_PARENT = 0x08;
 
 const FT_DIR = 4;
 const FT_BYTESTREAM = 5;
+/** A real-time file (UDF 2.60 2.3.5.2.1): a byte stream marked for playback, as some discs mark their clips. */
+const FT_REALTIME = 249;
 const FT_METADATA = 250;
 const FT_METADATA_MIRROR = 251;
 
@@ -571,10 +573,10 @@ export class UdfImage {
     return [...out.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
 
-  /** A regular file (a byte stream, UDF 2.60 2.3.5.2) of a sane size, or null. */
+  /** A regular file (a byte stream or a real-time file, UDF 2.60 2.3.5.2) of a sane size, or null. */
   private async file(path: string, entry: DirEntry): Promise<UdfFile | null> {
     const fe = await this.volume.readFileEntry(entry.icb);
-    if (!fe || fe.fileType !== FT_BYTESTREAM || fe.length > MAX_FILE_BYTES) return null;
+    if (!fe || (fe.fileType !== FT_BYTESTREAM && fe.fileType !== FT_REALTIME) || fe.length > MAX_FILE_BYTES) return null;
     return { path, size: fe.length, extents: this.volume.extents(fe) };
   }
 }

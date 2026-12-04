@@ -123,6 +123,14 @@ describe('readUdf over a UDF 2.50 image with a metadata partition', () => {
     expect((await udf.find('BDMV/STREAM/00001.M2TS'))?.size).toBe(m2ts.length);
   });
 
+  it('reads a real-time file (type 249) as a regular file', async () => {
+    const { image, m2ts } = buildUdf250();
+    patchMetadata(image, PSTART, 7, (b) => (b[27] = 249)); // 00001.m2ts's file entry
+    const udf = await UdfImage.open(image.read);
+    expect((await udf.find('BDMV/STREAM/00001.M2TS'))?.size).toBe(m2ts.length);
+    expect((await udf.files()).map((f) => f.path)).toContain('BDMV/STREAM/00001.M2TS');
+  });
+
   it('leaves out deleted identifiers, entries that are not byte streams and sizes over 2^43', async () => {
     const { image } = buildUdf250();
     const udf = await UdfImage.open(image.read);

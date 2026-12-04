@@ -14,6 +14,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Disc images whose clips are marked as real-time files:** some Blu-ray images mark every file in their stream folder this way, and Seikou read them as not being files at all, so the disc opened with nothing to play. They are read as ordinary files now.
 - **Resume and menus on Blu-rays that play everything through a variable:** many discs never name a playlist outright in their program; they load a variable with its number and play that. Seikou could not tell which title such a film belonged to, so a film opened from the library, or resumed from a place saved that way, played with no program behind it and the pop-up menu did nothing. It now reads the number the program loads, so these films play under their title with the pop-up menu working.
 - **Top Menu after a resume or a start from the library:** on some discs the menu depends on set-up the disc does when it first starts, and without it the menu ended at once: the film stopped and nothing came up. Worse, the place saved at that moment made every later Resume do the same. Seikou now starts the disc from its beginning when that happens, so you get its menu (after the disc's opening logos), and a place saved in the broken state resumes under the right title again.
 - **Blu-ray menus:** when a disc updates a menu that is on screen, the menu stays on its page and on the button you had selected; it used to start over at its first page.
