@@ -13,6 +13,8 @@ All of it lives in `src/`. The package root exports the names listed in `public-
 | `playlist.ts` (`parsePlaylist`) | The playlist: titles, clips, streams, chapters, track navigation; times in microseconds. |
 | `error.ts` (`HdDvdParseError`) | The error every parser throws. |
 | `tmap.ts` | Internal: the time map (`<NAME>.MAP`): each unit's place in the EVO and its time in the clip. |
+| `open-hddvd.ts` | Internal: opens a disc through a `ByteSource`: the playlist in use, each clip's time map and first start time. |
+| `model.ts` | Internal: the titles as Blu-ray-shaped playlists (`T01` on, `FP`) with summaries for a title picker, and the names the disc gives chapters and tracks. |
 | `evo.ts` | Internal: the EVO pack reader: video, audio and subtitle packets and the navigation packs. |
 | `subpicture.ts` | Internal: the `8bitRLC` subtitle decoder and the joiner of its packets, derived from FFmpeg's `dvdsubdec.c`. |
 | `detect.ts` | Internal: whether a disc is an HD DVD, and the playlist in use. |

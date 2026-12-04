@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildClpi, buildIndex, buildMpls, buildSoundBdmv } from '../../../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects } from '../../../../tests/helpers/hdmv-builders';
+import { clipFiles } from '../../../../tests/helpers/hddvd-builders';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { DiscError } from '@seikou/bdmv/byte-source';
 import { FileSource } from './file-source';
@@ -376,3 +377,62 @@ describe('openDisc on a DVD', () => {
   });
 });
 
+
+describe('openDisc on an HD DVD', () => {
+  const playlist = new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Playlist xmlns="http://www.dvdforum.org/2005/HDDVDVideo/Playlist">
+  <MediaAttributeList><VideoAttributeItem index="1" codec="MPEG-2"/><AudioAttributeItem index="1" codec="DD+"/></MediaAttributeList>
+  <TitleSet timeBase="60fps">
+    <Title titleNumber="1" titleDuration="00:00:01:00" displayName="Lantern Road">
+      <PrimaryAudioVideoClip titleTimeBegin="00:00:00:00" titleTimeEnd="00:00:01:00" src="file:///dvddisc/HVDVD_TS/SHORT.MAP"><Video track="1" mediaAttr="1"/></PrimaryAudioVideoClip>
+    </Title>
+    <Title titleNumber="2" titleDuration="00:00:02:00" displayName="Starfall Wanderer">
+      <PrimaryAudioVideoClip titleTimeBegin="00:00:00:00" titleTimeEnd="00:00:02:00" src="file:///dvddisc/HVDVD_TS/MAIN.MAP">
+        <Video track="1" mediaAttr="1"/><Audio track="1" streamNumber="1" mediaAttr="1"/>
+      </PrimaryAudioVideoClip>
+    </Title>
+    <Title titleNumber="3" titleDuration="00:00:09:00">
+      <PrimaryAudioVideoClip titleTimeBegin="00:00:00:00" titleTimeEnd="00:00:09:00" src="file:///dvddisc/HVDVD_TS/GONE.MAP"><Video track="1" mediaAttr="1"/></PrimaryAudioVideoClip>
+    </Title>
+  </TitleSet>
+</Playlist>`);
+  const unit = { packs: 4, fields: 30 };
+  const hdFiles = (): Record<string, Uint8Array<ArrayBuffer>> => ({
+    'My HD DVD/ADV_OBJ/VPLST000.XPL': playlist,
+    ...(Object.fromEntries(
+      Object.entries(clipFiles([{ name: 'SHORT', units: [unit, unit] }, { name: 'MAIN', units: [unit, unit, unit, unit] }])).map(([p, b]) => [`My HD DVD/${p}`, b]),
+    ) as Record<string, Uint8Array<ArrayBuffer>>),
+  });
+
+  it('opens HVDVD_TS as an HD DVD model: the titles as playlists, the longest first, no index titles or movie objects', async () => {
+    const model = await openDisc(disc(hdFiles()));
+    expect(model.format).toBe('hddvd');
+    expect(model.hddvd?.playlist.titles).toHaveLength(3);
+    expect(model.summaries.map((s) => [s.id, s.playable])).toEqual([['T02', true], ['T01', true], ['T03', false]]);
+    expect(model.playlists.get('T02')?.playItems[0]?.clipId).toBe('MAIN');
+    expect([model.index.titles.length, model.usesBdj, model.movieObjects, model.clips.size]).toEqual([0, false, null, 0]);
+    expect(model.warnings).toEqual(['Clip GONE is not on the disc.']);
+  });
+
+  it('refuses a standard content disc and a damaged playlist with their own messages', async () => {
+    const standard = hdFiles();
+    delete standard['My HD DVD/ADV_OBJ/VPLST000.XPL'];
+    await expect(openDisc(disc(standard))).rejects.toMatchObject({ code: 'hddvd-standard' });
+    const damaged = { ...hdFiles(), 'My HD DVD/ADV_OBJ/VPLST000.XPL': new Uint8Array([0x3c, 0x61]) };
+    await expect(openDisc(disc(damaged))).rejects.toMatchObject({ code: 'not-bdmv' });
+  });
+
+  it('opens a disc that also has a Blu-ray index or a DVD as that, and asks them for no HD DVD folder', async () => {
+    const asked: string[] = [];
+    const watch = (source: FileSource): FileSource => {
+      const list = source.list.bind(source);
+      source.list = (dir) => (asked.push(dir), list(dir));
+      return source;
+    };
+    expect((await openDisc(watch(disc(baseFiles())))).format).toBe('bdmv');
+    const dvdDir = 'fixtures/synthetic/disc-dvd/VIDEO_TS';
+    const dvd = Object.fromEntries(readdirSync(dvdDir).filter((n) => /\.(IFO|BUP)$/.test(n)).map((n) => [`D/VIDEO_TS/${n}`, new Uint8Array(readFileSync(join(dvdDir, n)))]));
+    expect((await openDisc(watch(disc(dvd)))).format).toBe('dvd');
+    expect(asked.filter((dir) => dir === 'HVDVD_TS' || dir === 'ADV_OBJ')).toEqual([]);
+  });
+});

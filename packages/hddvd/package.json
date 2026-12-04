@@ -9,6 +9,7 @@
   },
   "files": ["src", "!src/**/*.test.ts", "LICENSE", "COPYING", "LICENSES", "NOTICE", "FORMAT.md"],
   "dependencies": {
+    "@seikou/bdmv": "*",
     "@seikou/dvd": "*"
   }
 }

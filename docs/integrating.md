@@ -23,7 +23,7 @@ Seikou's reusable code is twelve npm workspace packages, imported as `@seikou/<n
 | `@seikou/titles` | Library naming and metadata: folder names, AniList, TMDB, MusicBrainz, Discogs, TheDiscDB. | A server that files discs under titles. |
 | `@seikou/fansubs` | Finding fansub releases and lining their subtitles up with a disc's audio. | A server or tool that fetches fansubs. |
 
-A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
+A player needs `@seikou/engine`, which brings `@seikou/bdmv`, `@seikou/dvd`, `@seikou/hddvd`, `@seikou/pg`, `@seikou/ass`, `@seikou/matroska` and `@seikou/nas` as its own dependencies. Parsing alone needs `@seikou/bdmv` (`@seikou/dvd` for a DVD, `@seikou/hddvd` for an HD DVD, and `@seikou/matroska` for MKV). Subtitles alone need `@seikou/pg` or `@seikou/ass`. A server uses `@seikou/nas`, `@seikou/titles` and `@seikou/fansubs`, as Seikou's own `server/` does. BD-J menus need `@seikou/bdj` and `@seikou/bdj-classlib` besides the engine; section 6 shows how.
 
 ## 2. Hosting
 
@@ -70,7 +70,7 @@ Vite's dev server pre-bundles the dependencies it finds in `node_modules`, and t
 ```ts
 export default defineConfig({
   plugins: [isolateEveryResponse],
-  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/dvd', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
+  optimizeDeps: { exclude: ['@seikou/engine', '@seikou/bdmv', '@seikou/dvd', '@seikou/hddvd', '@seikou/ass', '@seikou/pg', '@seikou/nas', '@seikou/matroska'] },
 });
 ```
 
@@ -82,7 +82,7 @@ The packages are not published to npm. Install them from a checkout of the repos
 
 ```sh
 npm install --install-links \
-  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/dvd \
+  file:../seikou/packages/engine file:../seikou/packages/bdmv file:../seikou/packages/dvd file:../seikou/packages/hddvd \
   file:../seikou/packages/pg file:../seikou/packages/ass file:../seikou/packages/matroska \
   file:../seikou/packages/nas
 ```

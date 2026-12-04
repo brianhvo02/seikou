@@ -13,16 +13,19 @@ function rootsOf(entries: ReadonlyArray<readonly [string, unknown]>, marker: str
 
 /**
  * Maps picked files (relative paths as reported by the picker) to disc-relative upper-case paths,
- * rooted at the folder that contains BDMV (a Blu-ray) or VIDEO_TS (a DVD). Accepts the disc root, the BDMV or VIDEO_TS
- * folder itself, or a parent folder containing exactly one disc; a selection with neither throws `not-bdmv`. BDMV
- * folders decide alone when there are any, so a Blu-ray opens as before with a DVD (an extras disc) beside it; VIDEO_TS
- * folders count only when the selection has no BDMV. `T` is
+ * rooted at the folder that contains BDMV (a Blu-ray), VIDEO_TS (a DVD) or HVDVD_TS (an HD DVD). Accepts the disc root,
+ * one of those folders itself, or a parent folder containing exactly one disc; a selection with none throws `not-bdmv`.
+ * BDMV folders decide alone when there are any, so a Blu-ray opens as before with a DVD (an extras disc) beside it;
+ * VIDEO_TS folders count only when the selection has no BDMV, and HVDVD_TS folders only when it has neither. `T` is
  * what each path carries: a Blob for picked files, a manifest entry for a disc served over HTTP.
  */
 export function normalizeDiscPaths<T = Blob>(entries: ReadonlyArray<readonly [string, T]>): Map<string, T> {
   const bdmvRoots = rootsOf(entries, 'BDMV');
-  const roots = bdmvRoots.size > 0 ? bdmvRoots : rootsOf(entries, 'VIDEO_TS');
-  if (roots.size === 0) throw new DiscError('not-bdmv', 'No BDMV folder (a Blu-ray) or VIDEO_TS folder (a DVD) was found in the selected folder.');
+  const dvdRoots = bdmvRoots.size > 0 ? bdmvRoots : rootsOf(entries, 'VIDEO_TS');
+  const roots = dvdRoots.size > 0 ? dvdRoots : rootsOf(entries, 'HVDVD_TS');
+  if (roots.size === 0) {
+    throw new DiscError('not-bdmv', 'No BDMV folder (a Blu-ray), VIDEO_TS folder (a DVD) or HVDVD_TS folder (an HD DVD) was found in the selected folder.');
+  }
   if (roots.size > 1) {
     throw new DiscError('multiple-discs', 'The selected folder contains more than one disc. Pick a single disc folder.', [...roots].sort());
   }

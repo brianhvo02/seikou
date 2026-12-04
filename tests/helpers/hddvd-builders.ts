@@ -251,3 +251,28 @@ export function encodeSubpicture(sub: BuiltSubpicture): Uint8Array {
   const size = commandsAt + sequences.length + 6;
   return new Uint8Array([0, 0, ...u32(size), ...u32(commandsAt), ...top, ...bottom, ...sequences, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
 }
+
+/** A clip of a built disc: its base name, its units, and its first start time. */
+export interface BuiltClip {
+  readonly name: string;
+  readonly units: readonly BuiltUnit[];
+  readonly startPts?: number;
+}
+
+/**
+ * The time map and the first pack of the EVO (a navigation pack) of each clip, by disc path: what opening a disc
+ * reads besides the playlist. The EVO is as long as its time map says, zero-filled after the first pack.
+ */
+export function clipFiles(clips: readonly BuiltClip[]): Record<string, Uint8Array> {
+  const files: Record<string, Uint8Array> = {};
+  for (const clip of clips) {
+    const packs = clip.units.reduce((n, unit) => n + unit.packs, 0);
+    const fields = clip.units.reduce((n, unit) => n + unit.fields, 0);
+    const startPts = clip.startPts ?? 3470;
+    const evo = new Uint8Array(packs * PACK);
+    evo.set(navPack({ pack: 0, startPts, packs: clip.units[0]?.packs ?? 1, clipStartPts: startPts, clipEndPts: startPts + Math.round(fields * 1501.5) }));
+    files[`HVDVD_TS/${clip.name}.MAP`] = buildTimeMap(clip.units);
+    files[`HVDVD_TS/${clip.name}.EVO`] = evo;
+  }
+  return files;
+}

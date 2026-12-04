@@ -10,6 +10,9 @@ import { ticks45ToUs } from '../util/time';
 import { DiscError, readWhole, type ByteSource } from '@seikou/bdmv/byte-source';
 import { chooseMainTitle, hasRepeatedSegments } from './main-title';
 import { DvdParseError, dvdPlaylists, openDvd, type Dvd } from '@seikou/dvd';
+import { HdDvdParseError } from '@seikou/hddvd/error';
+import { hddvdPlaylists } from '@seikou/hddvd/model';
+import { HdDvdStandardContentError, openHdDvd, type HdDvd } from '@seikou/hddvd/open-hddvd';
 
 const INDEX_PATH = 'BDMV/INDEX.BDMV';
 const MOVIE_OBJECT_PATH = 'BDMV/MOVIEOBJECT.BDMV';
@@ -80,15 +83,17 @@ export interface PlaylistSummary {
 }
 
 /**
- * Everything the engine reads from a disc's metadata files when it opens it. A DVD is modelled as a Blu-ray: its
- * titles are synthetic playlists (`T01` on, from `@seikou/dvd`'s `dvdPlaylists`), its index a stub with no titles, and
- * it has no clips, movie objects or sounds.
+ * Everything the engine reads from a disc's metadata files when it opens it. A DVD and an HD DVD are modelled as a
+ * Blu-ray: the titles are synthetic playlists (`T01` on, from `@seikou/dvd`'s `dvdPlaylists` and `@seikou/hddvd`'s
+ * `hddvdPlaylists`), the index a stub with no titles, and there are no clips, movie objects or sounds.
  */
 export interface DiscModel {
-  /** The disc's format: a Blu-ray (`BDMV`) or a DVD (`VIDEO_TS`). */
-  readonly format: 'bdmv' | 'dvd';
-  /** A DVD's parsed IFO files; absent for a Blu-ray. */
+  /** The disc's format: a Blu-ray (`BDMV`), a DVD (`VIDEO_TS`) or an HD DVD (`HVDVD_TS`). */
+  readonly format: 'bdmv' | 'dvd' | 'hddvd';
+  /** A DVD's parsed IFO files; absent otherwise. */
   readonly dvd?: Dvd;
+  /** An HD DVD's playlist and clips; absent otherwise. */
+  readonly hddvd?: HdDvd;
   /** The parsed `index.bdmv`: the titles and their objects (for a DVD, a stub with no titles). */
   readonly index: IndexBdmv;
   /** The index names a BD-J object (`indexUsesBdj`). */
@@ -110,7 +115,9 @@ export interface DiscModel {
 /**
  * Reads a disc's metadata. A disc with `BDMV/index.bdmv` is a Blu-ray; one without it but with
  * `VIDEO_TS/VIDEO_TS.IFO` (or its `.BUP`) is a DVD, whose IFO files are read (`openDvd`) and its titles made playlists,
- * and a DVD whose IFOs don't parse throws `DiscError` `not-bdmv`. For a Blu-ray it reads `index.bdmv`, every playlist,
+ * and a DVD whose IFOs don't parse throws `DiscError` `not-bdmv`. One with neither but with an `HVDVD_TS` folder is an HD
+ * DVD: its playlist and time maps are read (`openHdDvd`) and its titles made playlists; a standard content one throws
+ * `hddvd-standard`, a playlist that doesn't parse `not-bdmv`. For a Blu-ray it reads `index.bdmv`, every playlist,
  * `MovieObject.bdmv` (with the CLPI files its navigator needs), the menu sounds and the disc id, then checks that the main playlist's first clip is readable. Reads are issued
  * together. A file that is missing, can't be read or is damaged is read from its copy in `BDMV/BACKUP` (index,
  * `MovieObject.bdmv`, playlists and clip info), with a warning. It throws `DiscError` with code `not-bdmv` (no index or no playlists, or a damaged index), `encrypted` or
@@ -120,14 +127,17 @@ export interface DiscModel {
  * @example ../../examples/open-disc.ts
  */
 export async function openDisc(source: ByteSource): Promise<DiscModel> {
-  if (!onDisc(source, INDEX_PATH) && DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
+  if (!onDisc(source, INDEX_PATH)) {
+    if (DVD_VMG_PATHS.some((p) => source.exists(p))) return openDvdDisc(source);
+    if (source.list('HVDVD_TS').length > 0) return openHdDvdDisc(source);
+  }
   const playlistFiles = [...new Set([...source.list('BDMV/PLAYLIST'), ...source.list(backupPath('BDMV/PLAYLIST'))])]
     .filter((name) => name.endsWith('.MPLS'))
     .sort();
   const missing: string[] = [];
   if (!onDisc(source, INDEX_PATH)) missing.push(INDEX_PATH);
   if (playlistFiles.length === 0) missing.push('BDMV/PLAYLIST/*.MPLS');
-  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV) or DVD (VIDEO_TS) backup.', missing);
+  if (missing.length > 0) throw new DiscError('not-bdmv', 'This folder is not a Blu-ray (BDMV), DVD (VIDEO_TS) or HD DVD (HVDVD_TS) backup.', missing);
 
   const warnings: string[] = [];
   let index: IndexBdmv;
@@ -221,6 +231,25 @@ async function openDvdDisc(source: ByteSource): Promise<DiscModel> {
   }
   const { playlists, summaries } = dvdPlaylists(dvd);
   return { format: 'dvd', dvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [...(dvd.warnings ?? [])] };
+}
+
+/**
+ * Opens an HD DVD: its playlist and each clip's time map, and its titles as playlists, the longest playable title
+ * first. A clip that can't be opened is a warning, and its titles are listed as unplayable.
+ */
+async function openHdDvdDisc(source: ByteSource): Promise<DiscModel> {
+  let hddvd: HdDvd;
+  try {
+    hddvd = await openHdDvd(source);
+  } catch (err) {
+    if (err instanceof HdDvdStandardContentError) {
+      throw new DiscError('hddvd-standard', 'This HD DVD is a standard content disc, which Seikou does not play yet.', ['ADV_OBJ/VPLST000.XPL']);
+    }
+    if (err instanceof HdDvdParseError) throw new DiscError('not-bdmv', `This HD DVD's playlist is damaged: ${err.message}`, ['ADV_OBJ']);
+    throw err;
+  }
+  const { playlists, summaries } = hddvdPlaylists(hddvd);
+  return { format: 'hddvd', hddvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [...hddvd.warnings] };
 }
 
 /**

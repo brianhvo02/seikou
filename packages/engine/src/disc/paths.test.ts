@@ -54,7 +54,7 @@ describe('normalizeDiscPaths', () => {
 
   it('rejects a selection without a BDMV or VIDEO_TS folder', () => {
     expect(() => keys(['Photos/a.jpg'])).toThrow(DiscError);
-    expect(() => keys(['Photos/a.jpg'])).toThrow(/No BDMV folder \(a Blu-ray\) or VIDEO_TS folder \(a DVD\)/);
+    expect(() => keys(['Photos/a.jpg'])).toThrow(/No BDMV folder \(a Blu-ray\), VIDEO_TS folder \(a DVD\) or HVDVD_TS folder \(an HD DVD\)/);
   });
 
   it('accepts a DVD folder, its VIDEO_TS folder itself, and a lower-case video_ts', () => {
@@ -65,6 +65,15 @@ describe('normalizeDiscPaths', () => {
     ]);
     expect(keys(['VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
     expect(keys(['Discs/dvd/video_ts/video_ts.ifo', 'Discs/notes.txt'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
+  });
+
+  it('accepts an HD DVD folder (HVDVD_TS with ADV_OBJ beside it), and prefers BDMV, then VIDEO_TS', () => {
+    expect(keys(['MyHd/HVDVD_TS/FEATURE_1.EVO', 'MyHd/ADV_OBJ/VPLST000.XPL', 'MyHd/ADV_OBJ/menus.aca'])).toEqual([
+      'ADV_OBJ/MENUS.ACA',
+      'ADV_OBJ/VPLST000.XPL',
+      'HVDVD_TS/FEATURE_1.EVO',
+    ]);
+    expect(keys(['a/hvdvd_ts/x.evo', 'b/VIDEO_TS/VIDEO_TS.IFO'])).toEqual(['VIDEO_TS/VIDEO_TS.IFO']);
   });
 
   it('roots a disc holding both BDMV and VIDEO_TS at their shared folder', () => {

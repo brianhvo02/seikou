@@ -27,7 +27,7 @@ export interface ByteSource {
  * `multiple-discs` (the picked folder holds more than one), `case-collision` (file names that differ only in case),
  * `missing-file` (a playlist or clip it needs is absent), `source-changed` (the files changed on disk or on the server),
  * `encrypted` (AACS), `unreadable-stream` (a stream that cannot be read or is too large to preload), `read-failed`
- * (a read the source could not complete).
+ * (a read the source could not complete), `hddvd-standard` (an HD DVD with standard content, which is not played).
  */
 export type DiscErrorCode =
   | 'not-bdmv'
@@ -37,7 +37,8 @@ export type DiscErrorCode =
   | 'source-changed'
   | 'encrypted'
   | 'unreadable-stream'
-  | 'read-failed';
+  | 'read-failed'
+  | 'hddvd-standard';
 
 /**
  * A disc failure the player shows the user: `code` says which, `message` is the text shown, `paths` the files concerned.
