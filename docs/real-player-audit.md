@@ -260,7 +260,8 @@ Seikou reports marks at presentation time already; check play item changes and t
 
 ## C. Menus (Interactive Graphics)
 
-**C1. The selection timeout is never acted on.** *Confirmed.*
+**C1. The selection timeout is never acted on.** *Confirmed. Built 2026-12-03 (spec
+`docs/superpowers/specs/2026-12-03-menu-timing-design.md`), with C2, C6 and C9.*
 - Code: `packages/engine/src/graphics/ig-decoder.ts:237, 269-274` parse the fields; GC never reads them. The doc
   comment at `ig-decoder.ts:110` ties the default activated button to the user timeout, which is wrong.
 - Real player: "The default_activated_button_id_ref field shows a button to be automatically activated at the time
@@ -269,7 +270,8 @@ Seikou reports marks at presentation time already; check play item changes and t
   selection_timeout_pts not implemented" (LB `graphics_controller.c:887`).
 - Change: on multiplexed menus compare playlist time with the timeout and activate through the normal path.
 
-**C2. The composition timeout never removes the menu.** *Confirmed.*
+**C2. The composition timeout never removes the menu.** *Confirmed. Built 2026-12-03: the menu is removed at once,
+without the page's out-effect.*
 - Real player: "The interactive control defined by the ICS is no longer valid at the Epoch END" (P-580); the page is
   removed with its out-effect. libbluray: "IG composition_timeout_pts not implemented".
 - Change: close the menu and drop its page mask at the timeout.
@@ -301,7 +303,8 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
 - Not found: that the page and selection are kept across an update (the PSR10 rule in P-580 keeps a valid PSR10).
 - Change: ignore an acquisition point already held; update only changed pages.
 
-**C6. The activated state is not shown before the commands run.** *Confirmed.*
+**C6. The activated state is not shown before the commands run.** *Confirmed. Built 2026-12-03; the wait for a sound
+ends after two seconds, Seikou's own limit.*
 - Code: GC:737-741 hands the commands over at once.
 - Real player: "the navigation command is executed after display of the animations comes to an end"; with a sound,
   "after reproduction of the sound data comes to an end"; a single image "is displayed for a period of time of one
@@ -323,7 +326,7 @@ libbluray's timing stays behind `NavigatorDeps.igAsLibbluray` for the vm-trace c
   (FF `pgssubdec.c`).
 - Change: fit an SD plane to the video's display rectangle and convert with BT.601.
 
-**C9. A composition is shown when its last segment is decoded.** *Confirmed.*
+**C9. A composition is shown when its last segment is decoded.** *Confirmed. Built 2026-12-03.*
 - Code: NAV:930 uses DTS.
 - Real player: "The display timing for the first presentation of the DSn is shown by the value of PTS of the ICS"
   (P-711).

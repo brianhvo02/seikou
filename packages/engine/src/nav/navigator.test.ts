@@ -40,6 +40,8 @@ interface PlaylistSpec { items: PlayItemSpec[]; uoMask?: number[]; marks?: MarkS
 const flush = async (): Promise<void> => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 const item = (extra: Partial<PlayItemSpec> = {}): PlayItemSpec => ({ clipId: '00001', inTime: 0, outTime: 90000, ...extra });
 const idle: ObjectSpec = { cmds: [] };
+/** One video frame at 24000/1001 Hz in 90 kHz ticks, rounded up. */
+const FRAME = 3754;
 
 /** A clip with an EP map entry every 45000 ticks from `inTime` (packet 6 + 100 per entry) and 100 packets after the last. */
 function fakeClip(inTime: number, outTime: number): Clpi {
@@ -55,6 +57,7 @@ function setup(opts: {
   playlists?: Record<string, PlaylistSpec>;
   preloadSubPathIg?: NavigatorDeps['preloadSubPathIg'];
   navTimer?: boolean;
+  sounds?: DiscModel['sounds'];
 }) {
   const index = parseIndex(buildIndex({
     firstPlay: opts.firstPlay ?? { kind: 'hdmv', movieObjectId: 0 },
@@ -72,7 +75,7 @@ function setup(opts: {
       clips.set(i.clipId, fakeClip(Math.min(i.inTime, old?.epMaps[0]?.entries[0]?.pts ?? i.inTime), Math.max(i.outTime, old ? old.epMaps[0]!.entries.at(-1)!.pts : i.outTime)));
     }
   }
-  const disc = { index, playlists, clips, movieObjects: parseMovieObjects(buildMovieObjects(opts.objects)) } as unknown as DiscModel;
+  const disc = { index, playlists, clips, movieObjects: parseMovieObjects(buildMovieObjects(opts.objects)), sounds: opts.sounds ?? null } as unknown as DiscModel;
   const port = new FakePort();
   const regs = new RegisterFile();
   const events: NavigatorEvent[] = [];
@@ -448,6 +451,7 @@ describe('Navigator launchPlaylist', () => {
     for (const data of simpleMenuSegments({ cmds })) t.nav.pushIg({ data, ptsUs: 0 });
     t.nav.tick(0);
     t.nav.userInput(BdVk.ENTER);
+    t.clock.scr += FRAME; // the activated state is shown for a frame before the commands run
     for (let i = 0; i < 3; i++) {
       t.nav.tick(0);
       await flush();
@@ -1092,14 +1096,16 @@ describe('Navigator interactive graphics', () => {
     expect(nav.takeDrawCount()).toBeGreaterThan(0);
   });
 
-  it('keeps stream order and gates by DTS when the ICS is presented after its objects are decoded', async () => {
+  it('decodes in stream order by DTS and shows the composition at its PTS', async () => {
     const { nav, events } = await menuSetup();
     const segs = simpleMenuSegments();
     // ICS first in the stream, presented at 5 s but decoded at 0.9 s; the rest carry the earlier time
     segs.forEach((data, i) => nav.pushIg(i === 0 ? { data, ptsUs: 5_000_000, dtsUs: 900_000 } : { data, ptsUs: 900_000, dtsUs: 900_000 }));
-    nav.tick(899_999);
-    expect(menuEvents(events)).toEqual([]);
     nav.tick(900_000);
+    expect(menuEvents(events)).toEqual([]); // decoded, and shown only at the composition's time
+    nav.tick(4_999_999);
+    expect(menuEvents(events)).toEqual([]);
+    nav.tick(5_000_000);
     expect(menuEvents(events)).toEqual([{ type: 'menu', active: true }]);
     expect(nav.takeDrawCount()).toBeGreaterThan(0);
     expect(nav.igErrors).toBe(0);
@@ -1209,8 +1215,9 @@ describe('Navigator user input', () => {
     return t;
   }
 
-  /** The activated state is drawn first; its commands come with a later NOP and the VM runs them on the next _read_ext. */
-  async function settle(nav: Navigator): Promise<void> {
+  /** The activated state is shown for a frame; its commands come with a later NOP and the VM runs them on the next _read_ext. */
+  async function settle(nav: Navigator, clock: { scr: number }): Promise<void> {
+    clock.scr += FRAME;
     for (let i = 0; i < 3; i++) {
       nav.tick(0);
       await flush();
@@ -1227,19 +1234,132 @@ describe('Navigator user input', () => {
   });
 
   it('runs the selected button commands on ENTER', async () => {
-    const { nav, regs } = await menuSetup();
+    const { nav, regs, clock } = await menuSetup();
     nav.userInput(BdVk.ENTER);
-    await settle(nav);
+    nav.tick(0);
+    await flush();
+    expect(regs.gprRead(5)).toBe(0); // the activated state is on screen; the commands wait for it
+    await settle(nav, clock);
     expect(regs.gprRead(5)).toBe(42);
   });
 
+  it('takes no input while a button is being activated', async () => {
+    const { nav, regs, clock } = await menuSetup();
+    nav.userInput(BdVk.ENTER);
+    nav.userInput(BdVk.DOWN);
+    expect(regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+    await settle(nav, clock);
+    expect(regs.gprRead(5)).toBe(42);
+    nav.userInput(BdVk.DOWN);
+    expect(regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+  });
+
   it('selects the button under the mouse and activates it with MOUSE_ACTIVATE', async () => {
-    const { nav, regs } = await menuSetup();
+    const { nav, regs, clock } = await menuSetup();
     nav.mouseSelect(104, 202); // button 2: 8x4 at (100, 200)
     expect(regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
     nav.userInput(BdVk.MOUSE_ACTIVATE);
-    await settle(nav);
+    await settle(nav, clock);
     expect(regs.gprRead(5)).toBe(42);
+  });
+
+  describe('menu timing', () => {
+    const cmds = [asm.set('move', reg(5), imm(42))];
+    /** A menu shown at 1 s of the playlist, read where the stream's own time is 10 s. */
+    async function timedMenu(opts: Parameters<typeof simpleMenuSegments>[0], sounds?: DiscModel['sounds']) {
+      const t = setup({ objects: [{ cmds: [asm.playPl(imm(0))] }, idle], playlists: { '00000': { items: [item({ ig: [IG] })] } }, sounds });
+      t.port.onOpen = (id, at) => t.nav.playlistStarted(id, at.item ?? 0);
+      t.nav.start();
+      await flush();
+      for (const data of simpleMenuSegments({ cmds, ...opts })) t.nav.pushIg({ data, ptsUs: 1_000_000, streamPts: 900_000 });
+      t.nav.tick(1_000_000);
+      return t;
+    }
+    const run = async (t: Awaited<ReturnType<typeof timedMenu>>, clockUs: number): Promise<void> => {
+      for (let i = 0; i < 3; i++) {
+        t.nav.tick(clockUs);
+        await flush();
+      }
+    };
+
+    it('the selection timeout activates the page’s default activated button', async () => {
+      const t = await timedMenu({ selectionTimeout: 1_080_000, defaultActivated: 2 }); // 12 s of the stream: 3 s of the playlist
+      await run(t, 2_999_999);
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(1);
+      await run(t, 3_000_000);
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+      expect(t.regs.gprRead(5)).toBe(0); // its activated state first
+      t.clock.scr += FRAME;
+      await run(t, 3_050_000);
+      expect(t.regs.gprRead(5)).toBe(42);
+    });
+
+    it('a default activated button of 0xFFFF activates the selected one', async () => {
+      const t = await timedMenu({ selectionTimeout: 1_080_000, defaultActivated: 0xffff });
+      t.nav.userInput(BdVk.DOWN);
+      await run(t, 3_000_000);
+      t.clock.scr += FRAME;
+      await run(t, 3_050_000);
+      expect(t.regs.psrRead(PSR.SELECTED_BUTTON_ID)).toBe(2);
+      expect(t.regs.gprRead(5)).toBe(42);
+    });
+
+    it('a selection timeout that names no button of the page does nothing', async () => {
+      const t = await timedMenu({ selectionTimeout: 1_080_000, defaultActivated: 9 });
+      await run(t, 3_000_000);
+      t.clock.scr += FRAME;
+      await run(t, 3_050_000);
+      expect(t.regs.gprRead(5)).toBe(0);
+      expect(t.events.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', active: true }]);
+    });
+
+    it('the composition timeout removes the menu', async () => {
+      const t = await timedMenu({ compositionTimeout: 1_080_000 });
+      await run(t, 2_999_999);
+      expect(t.events.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', active: true }]);
+      t.nav.takeDrawCount();
+      await run(t, 3_000_000);
+      expect(t.events.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', active: true }, { type: 'menu', active: false }]);
+      expect(t.nav.userInput(BdVk.ENTER)).toBe(-1);
+    });
+
+    it('a menu without timeouts stays and activates nothing by itself', async () => {
+      const t = await timedMenu({});
+      t.clock.scr += 90000 * 600;
+      await run(t, 600_000_000);
+      expect(t.regs.gprRead(5)).toBe(0);
+      expect(t.events.filter((e) => e.type === 'menu')).toEqual([{ type: 'menu', active: true }]);
+    });
+
+    it('a button’s commands wait for its activated sound', async () => {
+      const half = { channels: 1 as const, sampleRate: 48000 as const, samples: new Int16Array(24000) }; // half a second
+      const t = await timedMenu({ activatedSound: 0 }, { clips: [half] });
+      t.nav.userInput(BdVk.ENTER);
+      expect(t.events).toContainEqual({ type: 'sound', id: 0 });
+      t.clock.scr += 44_000;
+      await run(t, 1_000_000);
+      expect(t.regs.gprRead(5)).toBe(0);
+      t.clock.scr += 1_000; // half a second since the press
+      await run(t, 1_000_000);
+      expect(t.regs.gprRead(5)).toBe(42);
+    });
+  });
+
+  it('a long activated sound holds a button’s commands for two seconds at most', async () => {
+    const long = { channels: 1 as const, sampleRate: 48000 as const, samples: new Int16Array(480000) }; // ten seconds
+    const t = setup({ objects: [{ cmds: [asm.playPl(imm(0))] }, idle], playlists: { '00000': { items: [item({ ig: [IG] })] } }, sounds: { clips: [long] } });
+    t.port.onOpen = (id, at) => t.nav.playlistStarted(id, at.item ?? 0);
+    t.nav.start();
+    await flush();
+    for (const data of simpleMenuSegments({ cmds: [asm.set('move', reg(5), imm(42))], activatedSound: 0 })) t.nav.pushIg({ data, ptsUs: 0 });
+    t.nav.tick(0);
+    t.nav.userInput(BdVk.ENTER);
+    t.clock.scr += 179_000;
+    await settle(t.nav, { scr: 0 });
+    expect(t.regs.gprRead(5)).toBe(0);
+    t.clock.scr += 1_000;
+    await settle(t.nav, { scr: 0 });
+    expect(t.regs.gprRead(5)).toBe(42);
   });
 
   it('treats ROOT_MENU as a menu call', async () => {

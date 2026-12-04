@@ -29,10 +29,12 @@ export const BdVk = {
  * What the navigator asks of the graphics controller (the IG members of libbluray's `gc_ctrl_e`): set up the menu
  * (`initMenu`), advance animations and timers (`nop`), reset, a key, the mouse (position packed as x in the high 16 bits
  * and y in the low), enable or disable a button, change page, toggle the pop-up, or the end of a button command list.
+ * Two are a player's and not libbluray's: the composition's selection timeout ran out (`selectionTimeout`: the page's
+ * default activated button is activated) and its composition timeout did (`compositionTimeout`: the menu is removed).
  */
 export type GcCtrl =
   | 'initMenu' | 'nop' | 'reset' | 'vkKey' | 'mouseMove' | 'enableButton' | 'disableButton' | 'setButtonPage'
-  | 'popup' | 'igEnd';
+  | 'popup' | 'igEnd' | 'selectionTimeout' | 'compositionTimeout';
 
 /** Bits of the controller's status (libbluray `GC_STATUS_*`): a pop-up menu exists, a menu is showing, animations or timers run. */
 export const GcStatus = { NONE: 0, POPUP: 1, MENU_OPEN: 2, ANIMATE: 4 } as const;
@@ -66,10 +68,18 @@ export interface GraphicsControllerDeps {
    * Time button animations as libbluray does where a Blu-ray player differs, for comparisons with libbluray's output:
    * its table of frame intervals (2136 ticks for a 23.976 fps frame of 3753.75, the 50 and 59.94 fps entries one code
    * early) multiplied by the page's animation frame rate code plus one, so code 0 animates at every frame. Off by
-   * default.
+   * default. It also hands a button's commands over at the key press, where a player first shows the activated state.
    */
   readonly libbluray?: boolean;
+  /** How long menu sound `id` lasts, in 90 kHz ticks (0 for none): an activated button's commands wait for its sound, up to two seconds. */
+  soundTicks?(id: number): number;
 }
+
+/** The longest an activated button's commands wait for its sound (90 kHz ticks, two seconds): a player waits for the sound's end, and the limit keeps a long sound from holding a menu. */
+const SOUND_WAIT_TICKS = 180000;
+
+/** `default_activated_button_id_ref`: the button selected when the selection timeout runs out. */
+const ACTIVATE_SELECTED = 0xffff;
 
 const MAX_NUM_BOGS = 256;
 const IG_UI_MODEL_POPUP = 1;
@@ -159,6 +169,13 @@ export class GraphicsController {
   private nextEffectTime = 0; // 90 kHz
 
   private userTimeout = 0;
+  /**
+   * A button was activated and its activated state is on screen: its commands are handed over once the state's
+   * animation has played (one frame for a single picture) and its sound has ended (two seconds at most). Never set with `deps.libbluray`.
+   */
+  private activating: { readonly buttonId: number; readonly navCmds: readonly MobjCmd[]; readonly untilScr: number } | null = null;
+  /** The commands of an activated button were just handed over: the page is drawn again after they ran. */
+  private redrawAfterCommands = false;
 
   private frameInterval = 0;
   /** The shown page's animation frame rate code is 0: each button shows its state's first object and nothing animates. */
@@ -477,6 +494,7 @@ export class GraphicsController {
     const curPageId = this.regs.psrRead(PSR.MENU_PAGE_ID);
 
     this.regs.psrWrite(PSR.MENU_PAGE_ID, pageId);
+    this.activating = null;
 
     this.resetPageState();
 
@@ -505,6 +523,8 @@ export class GraphicsController {
   /** _gc_reset */
   private gcReset(): void {
     if (this.igOpen) this.closeOsd();
+    this.activating = null;
+    this.redrawAfterCommands = false;
 
     this.popupVisible = false;
     this.validMousePosition = false;
@@ -618,6 +638,7 @@ export class GraphicsController {
     const pageId = this.regs.psrRead(PSR.MENU_PAGE_ID);
     const selectedButtonId = this.regs.psrRead(PSR.SELECTED_BUTTON_ID);
     let autoActivateButton: IgButton | null = null;
+    if (this.activating) activatedButtonId = this.activating.buttonId;
 
     this.buttonEffectRunning = 0;
     this.buttonAnimationRunning = 0;
@@ -724,10 +745,11 @@ export class GraphicsController {
 
     this.resetUserTimeout();
 
-    if (this.buttonEffectRunning) return 0;
+    if (this.buttonEffectRunning || this.activating) return 0;
 
     const page = this.findPage(c, pageId);
     if (!page) return -1;
+    let activated: IgButton | null = null;
 
     if (key === BdVk.MOUSE_ACTIVATE) {
       if (!this.validMousePosition) return -1;
@@ -759,7 +781,8 @@ export class GraphicsController {
               break;
             case BdVk.ENTER:
               activatedBtnId = curBtnId;
-              cmds.navCmds = button.navCmds;
+              activated = button;
+              if (this.deps.libbluray) cmds.navCmds = button.navCmds;
               cmds.soundId = button.activatedSound;
               break;
           }
@@ -775,6 +798,7 @@ export class GraphicsController {
     // render page ?
     if (newBtnId !== curBtnId || activatedBtnId >= 0) {
       this.selectButton(newBtnId);
+      if (activated && !this.deps.libbluray) this.beginActivation(activated);
 
       this.renderPage(activatedBtnId, cmds);
 
@@ -783,6 +807,59 @@ export class GraphicsController {
     }
 
     return 0;
+  }
+
+  /**
+   * A player shows a button's activated state before its commands run: its animation to the end, a single picture
+   * for one frame, and with a sound until the sound has ended (two seconds at most). The commands are handed over by `finishActivation`.
+   */
+  private beginActivation(button: IgButton): void {
+    const frame = FRAME_TICKS[this.comp.frameRate] || FRAME_TICKS[2]!;
+    const sound = button.activatedSound < 0xff ? (this.deps.soundTicks?.(button.activatedSound) ?? 0) : 0;
+    const now = this.deps.nowScr();
+    const page = this.findPage(this.comp, this.regs.psrRead(PSR.MENU_PAGE_ID));
+    const found = page ? this.findButtonPage(page, button.id) : null;
+    if (found) this.bogData[found.bogIdx]!.animateIndx = 0;
+    this.nextEffectTime = now;
+    this.activating = { buttonId: button.id, navCmds: button.navCmds, untilScr: now + Math.max(frame, Math.min(sound, SOUND_WAIT_TICKS)) };
+  }
+
+  /** Hands over the commands of the button being activated once its state has been shown; the page is drawn again after them. */
+  private finishActivation(cmds: MutableCmds): void {
+    if (this.redrawAfterCommands) {
+      // the commands have run: a button still on the page goes back to its selected state
+      this.redrawAfterCommands = false;
+      if (this.igOpen) this.renderPage(0xffff, cmds);
+      return;
+    }
+    const a = this.activating;
+    if (!a || this.buttonEffectRunning || this.deps.nowScr() < a.untilScr) return;
+    this.activating = null;
+    cmds.navCmds = a.navCmds;
+    this.redrawAfterCommands = true;
+  }
+
+  /**
+   * The selection timeout ran out: the page's default activated button (0xFFFF: the selected one) is activated, as by
+   * the viewer. Nothing happens when the page names no enabled button, while the menu is not drawn, or while a button
+   * is already being activated.
+   */
+  private selectionTimedOut(cmds: MutableCmds): number {
+    if (!this.igOpen || !this.igDrawn || this.activating || this.buttonEffectRunning || this.inEffects || this.outEffects) return 0;
+    const page = this.findPage(this.comp, this.regs.psrRead(PSR.MENU_PAGE_ID));
+    if (!page) return -1;
+    const id = page.defaultActivatedButton === ACTIVATE_SELECTED ? this.regs.psrRead(PSR.SELECTED_BUTTON_ID) : page.defaultActivatedButton;
+    const found = this.findButtonPage(page, id);
+    if (!found || this.bogData[found.bogIdx]!.enabledButton !== id) return 0;
+    if (id !== this.regs.psrRead(PSR.SELECTED_BUTTON_ID)) this.selectButton(id);
+    cmds.soundId = found.button.activatedSound;
+    this.beginActivation(found.button);
+    return this.renderPage(id, cmds);
+  }
+
+  /** The composition timeout ran out: the interactive composition is no longer valid, and the menu is removed. */
+  private compositionTimedOut(): void {
+    this.gcReset();
   }
 
   /** _set_button_page */
@@ -916,7 +993,7 @@ export class GraphicsController {
 
     if (!this.igDrawn) return -1;
 
-    if (this.buttonEffectRunning) return -1;
+    if (this.buttonEffectRunning || this.activating) return -1;
 
     const page = this.findPage(this.comp, pageId);
     if (!page) return -1;
@@ -1076,7 +1153,16 @@ export class GraphicsController {
       case 'nop':
         result = this.animate(cmds);
         this.runTimers(cmds);
+        this.finishActivation(cmds);
         break;
+
+      case 'selectionTimeout':
+        result = this.selectionTimedOut(cmds);
+        break;
+
+      case 'compositionTimeout':
+        this.compositionTimedOut();
+        return done(1);
 
       case 'initMenu':
         this.selectPage(0, false);
@@ -1103,7 +1189,7 @@ export class GraphicsController {
 
     if (this.comp.uiModel === IG_UI_MODEL_POPUP) cmds.status |= GcStatus.POPUP;
     if (this.igDrawn) cmds.status |= GcStatus.MENU_OPEN;
-    if (this.inEffects || this.outEffects || this.buttonAnimationRunning || this.userTimeout) {
+    if (this.inEffects || this.outEffects || this.buttonAnimationRunning || this.userTimeout || this.activating || this.redrawAfterCommands) {
       // do not trigger if unopened pop-up menu has animations
       if (this.igOpen) {
         cmds.status |= GcStatus.ANIMATE;

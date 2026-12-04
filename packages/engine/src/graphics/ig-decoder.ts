@@ -107,7 +107,7 @@ export interface IgPage {
   readonly animationFrameRateCode: number;
   /** The button selected when the page opens (`default_selected_button_id_ref`). */
   readonly defaultSelectedButton: number;
-  /** The button activated when the user timeout expires (`default_activated_button_id_ref`). */
+  /** The button activated when the selection timeout runs out (`default_activated_button_id_ref`); 0xFFFF is the selected one. */
   readonly defaultActivatedButton: number;
   /** The palette the page draws with (`palette_id_ref`). */
   readonly paletteId: number;

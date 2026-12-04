@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { CHANGED_FOLDER, NAS_E2E_DIR, NAS_ENV, NAS_PORT, NAS_SERVER_KEY, OWNER_SERIES, PROJECTS, RENDEZVOUS_PORT, RENDEZVOUS_URL, SERVER, ownerDiscs, ownerStray, restoreChangedDisc } from './nas-server';
+import { withFormats } from '@seikou/nas/disc-formats';
 import { discKeyOf } from '@seikou/nas/disc-key';
 import { normalizeCode } from '@seikou/nas/pairing-code';
 import { SIGNAL_SHARED_PER_MINUTE } from '../../rendezvous/src/protocol';
@@ -234,7 +235,8 @@ const playerState = (page: Page) => page.getByTestId('player');
  * resume prompt in place of Play in the next: each test starts with none (this project's person's only).
  */
 test.beforeEach(async () => {
-  const res = await ownerApi('me/playback');
+  // asked as the app asks, naming the formats it opens: the NAS keeps a place on an HD DVD from anyone else
+  const res = await ownerApi(withFormats('me/playback'));
   if (!res.ok) return;
   const keys = new Set(((await res.json()) as { kind: string; discKey: string }[]).filter((i) => i.kind === 'resume').map((i) => i.discKey));
   for (const key of keys) await ownerApi(`me/playback/${encodeURIComponent(key)}`, { method: 'DELETE' });
@@ -1418,6 +1420,22 @@ test('a device unpaired while on a NAS path goes back to the landing page', asyn
     route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Cross-Origin-Resource-Policy': 'cross-origin' }, body: ONE_PIXEL_PNG }),
   );
   await libraryReady();
+  // A place of this person's on a disc the NAS files under no title: Continue watching then asks for the disc's name
+  // (discs/resolve), and that request too must be answered before the device is revoked.
+  await putPlace((path, init) => ownerApi(withFormats(path), init), hddvdDiscKey(), 'T01', 5_000_000, 8_008_000);
+  // The page's requests to the NAS still unanswered, and when the last one left or was answered.
+  const asking = new Set<unknown>();
+  let lastAskedAt = Date.now();
+  page.on('request', (r) => {
+    if (!r.url().startsWith(NAS_API)) return;
+    asking.add(r);
+    lastAskedAt = Date.now();
+  });
+  const answered = (r: unknown): void => {
+    if (asking.delete(r)) lastAskedAt = Date.now();
+  };
+  page.on('requestfinished', answered);
+  page.on('requestfailed', answered);
   await allowLocalNetwork(page, browserName);
   const redeemed = page.waitForResponse((r) => r.url().endsWith('/api/pair/redeem') && r.request().method() === 'POST');
   await pairByLink(page);
@@ -1429,10 +1447,13 @@ test('a device unpaired while on a NAS path goes back to the landing page', asyn
   await expect(page.getByTestId('title-library')).toBeVisible({ timeout: 15_000 });
   expect(pathOf(page)).toBe('/nas');
 
-  // The library's own requests are answered before the device is revoked, so the click is what finds it revoked.
+  // The library's own requests are answered before the device is revoked, so the click is what finds it revoked:
+  // the places, then whatever they lead the page to ask, until it has asked nothing for half a second.
   const card = page.locator('[data-testid="title-card"][data-name="Starfall Wanderer"]');
   await expect(card).toBeVisible();
   expect((await places).status()).toBe(200);
+  await expect(page.getByTestId('continue-row')).toBeVisible();
+  await expect.poll(() => asking.size === 0 && Date.now() - lastAskedAt >= 500, { timeout: 15_000, intervals: [100] }).toBe(true);
   const res = await ownerApi(`admin/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' });
   expect(res.status).toBe(204);
   await card.click();
@@ -1454,6 +1475,15 @@ function disc1Key(): string {
 function syntheticDiscKey(name: string): string {
   const dir = join(REPO_ROOT, 'fixtures/synthetic', name, 'BDMV/STREAM');
   const files = readdirSync(dir).map((name) => ({ path: `BDMV/STREAM/${name.toUpperCase()}`, size: statSync(join(dir, name)).size }));
+  const key = discKeyOf('0000000000000000', files);
+  expect(key).toMatch(/^f\.[0-9A-F]{32}$/);
+  return key;
+}
+
+/** The `f.` link key of the synthetic HD DVD. */
+function hddvdDiscKey(): string {
+  const root = join(REPO_ROOT, 'fixtures/synthetic/disc-hddvd');
+  const files = ['HVDVD_TS', 'ADV_OBJ'].flatMap((dir) => readdirSync(join(root, dir)).map((name) => ({ path: `${dir}/${name.toUpperCase()}`, size: statSync(join(root, dir, name)).size })));
   const key = discKeyOf('0000000000000000', files);
   expect(key).toMatch(/^f\.[0-9A-F]{32}$/);
   return key;
