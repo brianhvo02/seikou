@@ -244,6 +244,10 @@ export interface VcdSpec {
   readonly name?: string;
   /** Leave the info table out (an image that is no Video CD). */
   readonly noInfo?: boolean;
+  /** Sectors of track 1; `BUILT_TRACK1_SECTORS` unless given (at least 152: the tables lie at 150 and 151). */
+  readonly track1Sectors?: number;
+  /** Empty sectors after each stream track's packs; 150 as measured unless given. */
+  readonly tailSectors?: number;
 }
 
 /** Sectors of track 1 in a built disc. */
@@ -259,10 +263,12 @@ export const LEAD_SECTORS = 30;
 export function buildVcd(spec: VcdSpec): { files: Map<string, Uint8Array>; cuePath: string; firstPack: number[] } {
   const svcd = spec.kind === 'svcd';
   const firstPack: number[] = [];
-  let lba = BUILT_TRACK1_SECTORS;
+  const track1 = spec.track1Sectors ?? BUILT_TRACK1_SECTORS;
+  const tail = spec.tailSectors ?? 150;
+  let lba = track1;
   for (const track of spec.tracks) {
     firstPack.push(lba + 150 + LEAD_SECTORS);
-    lba += 150 + LEAD_SECTORS + track.packs.length + 150;
+    lba += 150 + LEAD_SECTORS + track.packs.length + tail;
   }
   const iso: IsoFileSpec[] = [];
   if (!spec.noInfo) {
@@ -280,13 +286,13 @@ export function buildVcd(spec: VcdSpec): { files: Map<string, Uint8Array>; cuePa
   const empty = (submode: number): SectorSpec => ({ data: new Uint8Array(0), form: 2, submode });
   const built = buildImage(
     [
-      { sectors: buildIso(iso, { sectors: BUILT_TRACK1_SECTORS }) },
+      { sectors: buildIso(iso, { sectors: track1 }) },
       ...spec.tracks.map((track) => ({
         pregap: 150,
         sectors: [
           ...Array.from({ length: LEAD_SECTORS }, () => empty(0x60)),
           ...track.packs.map((data): SectorSpec => ({ data, form: 2, submode: 0x62, coding: 0x0f })),
-          ...Array.from({ length: 150 }, () => empty(0x20)),
+          ...Array.from({ length: tail }, () => empty(0x20)),
         ],
       })),
     ],

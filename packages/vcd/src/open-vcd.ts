@@ -208,7 +208,8 @@ async function scanTrack(read: Read, from: number, total: number): Promise<Scann
   const sectors = lastSector - firstSector + 1;
   const clockUs = (((lastScr - firstScr + WRAP) % WRAP) * 1e6) / TICKS;
   const byRateUs = ((sectors - 1) * 1e6) / 75;
-  const constantRate = Math.abs(clockUs - byRateUs) < 1e6;
+  // a second of slack on a long track, less on a short one, where a second would hide a track that is not
+  const constantRate = Math.abs(clockUs - byRateUs) < Math.min(1e6, 1e5 + byRateUs / 50);
   const durationUs = constantRate ? Math.round((sectors * 1e6) / 75) : Math.round(clockUs + clockUs / Math.max(1, sectors - 1));
 
   const packets = new VcdStreamReader().push(head, firstSector);
