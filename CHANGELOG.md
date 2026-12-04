@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.1.0 — 2026-12-04
+
 ### Added
 
 - **HD DVD:** a folder or disc image with `HVDVD_TS` now opens, from your own drive and from the NAS. Seikou lists the disc's titles under the names the disc gives them and plays the one you pick, with its chapters, audio tracks and subtitles (also under the disc's names), seeking and resume. The disc's own menus are not run yet, and the NAS serves HD DVDs at Original quality only; update the NAS as well as the site to see HD DVDs in its library. Decrypted discs only, as with Blu-rays and DVDs.
