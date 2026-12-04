@@ -64,13 +64,13 @@ export function avcIsInterlaced(sps: Uint8Array): boolean {
 }
 
 /** Reads an SPS (after its NAL header) up to and including frame_mbs_only_flag, which it returns (H.264 §7.3.2.1.1). */
-function readSpsToFrameMbsOnly(r: ExpGolomb): number {
+function readSpsToFrameMbsOnly(r: ExpGolomb, order?: { separateColourPlane: boolean; frameNumBits: number; pocType: number; pocLsbBits: number }): number {
   const profile = r.u(8);
   r.u(16); // constraint flags, level_idc
   r.ue(); // seq_parameter_set_id
   if (HIGH_PROFILES.has(profile)) {
     const chromaFormat = r.ue();
-    if (chromaFormat === 3) r.u(1); // separate_colour_plane_flag
+    if (chromaFormat === 3 && r.u(1) && order) order.separateColourPlane = true; // separate_colour_plane_flag
     r.ue(); // bit_depth_luma_minus8
     r.ue(); // bit_depth_chroma_minus8
     r.u(1); // qpprime_y_zero_transform_bypass_flag
@@ -79,11 +79,13 @@ function readSpsToFrameMbsOnly(r: ExpGolomb): number {
       for (let i = 0; i < (chromaFormat !== 3 ? 8 : 12); i++) if (r.u(1)) skipScalingList(r, i < 6 ? 16 : 64);
     }
   }
-  r.ue(); // log2_max_frame_num_minus4
+  const frameNumBits = r.ue() + 4; // log2_max_frame_num_minus4
   const pocType = r.ue();
+  let pocLsbBits = 0;
   if (pocType === 0) {
-    r.ue(); // log2_max_pic_order_cnt_lsb_minus4
-  } else if (pocType === 1) {
+    pocLsbBits = r.ue() + 4; // log2_max_pic_order_cnt_lsb_minus4
+  }
+  if (order) Object.assign(order, { frameNumBits, pocType, pocLsbBits }); else if (pocType === 1) {
     r.u(1); // delta_pic_order_always_zero_flag
     r.se(); // offset_for_non_ref_pic
     r.se(); // offset_for_top_to_bottom_field
@@ -95,6 +97,64 @@ function readSpsToFrameMbsOnly(r: ExpGolomb): number {
   r.ue(); // pic_width_in_mbs_minus1
   r.ue(); // pic_height_in_map_units_minus1
   return r.u(1);
+}
+
+/**
+ * What a slice header's picture order count needs from the SPS (H.264 §7.3.2.1.1).
+ * @internal
+ */
+export interface AvcOrderInfo {
+  readonly separateColourPlane: boolean;
+  /** log2_max_frame_num_minus4 + 4. */
+  readonly frameNumBits: number;
+  /** pic_order_cnt_type: only type 0 puts the count in the slice header. */
+  readonly pocType: number;
+  /** log2_max_pic_order_cnt_lsb_minus4 + 4 (0 unless the type is 0). */
+  readonly pocLsbBits: number;
+  readonly frameMbsOnly: boolean;
+}
+
+/**
+ * Reads from an SPS NAL unit (with its header) what `avcPictureOrder` needs; null when the SPS is too short.
+ * @internal
+ */
+export function avcOrderInfo(sps: Uint8Array): AvcOrderInfo | null {
+  const order = { separateColourPlane: false, frameNumBits: 4, pocType: 0, pocLsbBits: 0 };
+  try {
+    const frameMbsOnly = readSpsToFrameMbsOnly(new ExpGolomb(unescapeRbsp(sps.subarray(1))), order) === 1;
+    return { ...order, frameMbsOnly };
+  } catch (err) {
+    if (err instanceof ParseError) return null;
+    throw err;
+  }
+}
+
+/**
+ * The picture order of an access unit, from its first slice's header (H.264 §7.3.3): pic_order_cnt_lsb (null unless
+ * the SPS's type is 0), whether the picture is an IDR picture and whether it is a reference picture. Null when the
+ * unit has no slice or its header is cut short.
+ * @internal
+ */
+export function avcPictureOrder(au: Uint8Array, info: AvcOrderInfo): { readonly lsb: number | null; readonly idr: boolean; readonly reference: boolean } | null {
+  for (const nal of splitAnnexB(au)) {
+    const type = nal[0] & 0x1f;
+    if (type !== 1 && type !== NAL_IDR) continue;
+    try {
+      const r = new ExpGolomb(unescapeRbsp(nal.subarray(1, 48)));
+      r.ue(); // first_mb_in_slice
+      r.ue(); // slice_type
+      r.ue(); // pic_parameter_set_id
+      if (info.separateColourPlane) r.u(2); // colour_plane_id
+      r.u(info.frameNumBits); // frame_num
+      if (!info.frameMbsOnly && r.u(1)) r.u(1); // field_pic_flag, bottom_field_flag
+      if (type === NAL_IDR) r.ue(); // idr_pic_id
+      return { lsb: info.pocType === 0 ? r.u(info.pocLsbBits) : null, idr: type === NAL_IDR, reference: (nal[0] & 0x60) !== 0 };
+    } catch (err) {
+      if (err instanceof ParseError) return null;
+      throw err;
+    }
+  }
+  return null;
 }
 
 /**
@@ -113,6 +173,8 @@ export interface AvcTiming {
   readonly hrdPresent: boolean;
   /** matrix_coefficients of the VUI's colour description (H.264 Table E-5), or null when it has none. */
   readonly matrixCoefficients: number | null;
+  /** num_units_in_tick / time_scale in seconds (a field's length at a fixed frame rate), or null without timing info. */
+  readonly tickSeconds: number | null;
 }
 
 /**
@@ -121,7 +183,7 @@ export interface AvcTiming {
  * @internal
  */
 export function avcTiming(sps: Uint8Array): AvcTiming {
-  const none: AvcTiming = { picStructPresent: false, cpbRemovalDelayBits: 24, dpbOutputDelayBits: 24, hrdPresent: false, matrixCoefficients: null };
+  const none: AvcTiming = { picStructPresent: false, cpbRemovalDelayBits: 24, dpbOutputDelayBits: 24, hrdPresent: false, matrixCoefficients: null, tickSeconds: null };
   const r = new ExpGolomb(unescapeRbsp(sps.subarray(1)));
   try {
     if (readSpsToFrameMbsOnly(r) === 0) r.u(1); // mb_adaptive_frame_field_flag
@@ -131,6 +193,7 @@ export function avcTiming(sps: Uint8Array): AvcTiming {
     if (r.u(1) && r.u(8) === 255) r.u(32); // aspect_ratio_info_present_flag; Extended_SAR
     if (r.u(1)) r.u(1); // overscan_info_present_flag, overscan_appropriate_flag
     let matrixCoefficients: number | null = null;
+    let tickSeconds: number | null = null;
     if (r.u(1)) {
       // video_signal_type_present_flag
       r.u(4); // video_format, video_full_range_flag
@@ -147,8 +210,9 @@ export function avcTiming(sps: Uint8Array): AvcTiming {
     }
     if (r.u(1)) {
       // timing_info_present_flag
-      r.u(32);
-      r.u(32);
+      const units = r.u(32);
+      const scale = r.u(32);
+      if (units > 0 && scale > 0) tickSeconds = units / scale;
       r.u(1);
     }
     let cpb = 24;
@@ -176,7 +240,7 @@ export function avcTiming(sps: Uint8Array): AvcTiming {
     }
     if (hrd) r.u(1); // low_delay_hrd_flag
     const picStructPresent = r.u(1) === 1;
-    return { picStructPresent, cpbRemovalDelayBits: cpb, dpbOutputDelayBits: dpb, hrdPresent: hrd, matrixCoefficients };
+    return { picStructPresent, cpbRemovalDelayBits: cpb, dpbOutputDelayBits: dpb, hrdPresent: hrd, matrixCoefficients, tickSeconds };
   } catch (err) {
     if (err instanceof ParseError) return none;
     throw err;

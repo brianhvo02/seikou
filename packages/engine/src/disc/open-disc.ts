@@ -11,7 +11,7 @@ import { DiscError, readWhole, type ByteSource } from '@seikou/bdmv/byte-source'
 import { chooseMainTitle, hasRepeatedSegments } from './main-title';
 import { DvdParseError, dvdPlaylists, openDvd, type Dvd } from '@seikou/dvd';
 import { HdDvdParseError } from '@seikou/hddvd/error';
-import { hddvdPlaylists } from '@seikou/hddvd/model';
+import { hddvdNames, hddvdPlaylists } from '@seikou/hddvd/model';
 import { HdDvdStandardContentError, openHdDvd, type HdDvd } from '@seikou/hddvd/open-hddvd';
 
 const INDEX_PATH = 'BDMV/INDEX.BDMV';
@@ -80,6 +80,8 @@ export interface PlaylistSummary {
   readonly missingPaths: readonly string[];
   /** Plays one segment more than twice (a maze or loop playlist); never chosen as the main feature. */
   readonly looped: boolean;
+  /** The title's name as an HD DVD's playlist gives it; other discs name no titles. */
+  readonly name?: string;
 }
 
 /**
@@ -249,7 +251,11 @@ async function openHdDvdDisc(source: ByteSource): Promise<DiscModel> {
     throw err;
   }
   const { playlists, summaries } = hddvdPlaylists(hddvd);
-  return { format: 'hddvd', hddvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries, clips: new Map(), movieObjects: null, sounds: null, warnings: [...hddvd.warnings] };
+  const named = summaries.map((summary): PlaylistSummary => {
+    const name = hddvdNames(hddvd, summary.id)?.title;
+    return name ? { ...summary, name } : summary;
+  });
+  return { format: 'hddvd', hddvd, index: EMPTY_INDEX, usesBdj: false, playlists, summaries: named, clips: new Map(), movieObjects: null, sounds: null, warnings: [...hddvd.warnings] };
 }
 
 /**

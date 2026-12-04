@@ -15,8 +15,6 @@
 import type { PlayItem, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import { OverlayPlane, PgRenderer, PgSegmentDecoder, type OverlayOp, type PgDisplaySet } from '@seikou/pg';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { CODING_DVD_SUBPICTURE } from '@seikou/dvd/model';
-import type { DvdSpuControl } from './dvd-spu-control';
 import { PSR, type PsrEvent, type RegisterFile } from '../hdmv/registers';
 import type { UoOp } from '../hdmv/uo-mask';
 import { selectAudioStream, selectSubtitleStream, type StreamRules } from './stream-procedures';
@@ -29,6 +27,31 @@ export type { TextStClipPosition, TextStHost, TextStTelemetry } from './textst-c
 
 /** A PG PES payload (one segment) in playlist time: its bytes, presentation time and, when the PES had one, decode time (microseconds). */
 export interface PgUnit { readonly data: Uint8Array; readonly ptsUs: number; readonly dtsUs?: number }
+
+/**
+ * A disc format's own bitmap subtitles (a DVD's subpictures, an HD DVD's `8bitRLC`), as `PgStreamControl` drives
+ * them: it follows the sub-stream PSR2 selects, takes that stream's units, and draws into its own plane.
+ */
+export interface SubpictureControl {
+  /** The stream table coding type of the streams it shows. */
+  readonly codingType: number;
+  /** The plane its subtitles are drawn into. */
+  readonly plane: OverlayPlane;
+  /** The sub-stream followed, or null for none. */
+  readonly stream: number | null;
+  /** Units decoded since the stream was chosen. */
+  readonly decoded: number;
+  /** A subtitle is drawn on the plane now. */
+  readonly showing: boolean;
+  /** Follows another sub-stream, or none. */
+  setStream(substream: number | null): void;
+  /** Takes one unit of the stream followed, with its time on the playlist. */
+  push(unit: { readonly data: Uint8Array; readonly ptsUs: number }): void;
+  /** Draws what shows at `clockUs`. */
+  tick(clockUs: number): void;
+  /** A seek: what shows is worked out afresh at the next tick. */
+  seek(): void;
+}
 
 /** What `PgStreamControl` needs from its host. */
 export interface PgStreamControlDeps {
@@ -46,10 +69,10 @@ export interface PgStreamControlDeps {
    */
   readonly rules?: StreamRules;
   /**
-   * A DVD's subpictures: while PSR2 selects a DVD subpicture stream its units go here instead of the PG decoder, and
-   * its plane is the one that shows. Absent on a Blu-ray.
+   * A DVD's subpictures or an HD DVD's subtitles: while PSR2 selects a stream of the control's coding type its units
+   * go here instead of the PG decoder, and its plane is the one that shows. Absent on a Blu-ray.
    */
-  readonly dvdSpu?: DvdSpuControl;
+  readonly dvdSpu?: SubpictureControl;
   /**
    * Decode PG as libbluray does where a Blu-ray player differs (`PgSegmentDecoderOptions.libbluray`); set only by the
    * comparisons with libbluray's output.
@@ -513,7 +536,7 @@ export class PgStreamControl {
     const stn = this.item?.stn;
     const stream = this.deps.regs.psrRead(PSR.PG_STREAM) & 0xfff;
     const entry = stn && stream > 0 && stream <= stn.pg.length ? stn.pg[stream - 1]! : null;
-    dvd.setStream(entry?.codingType === CODING_DVD_SUBPICTURE ? entry.pid : null);
+    dvd.setStream(entry?.codingType === dvd.codingType ? entry.pid : null);
   }
 
   /** _init_pg_stream */
