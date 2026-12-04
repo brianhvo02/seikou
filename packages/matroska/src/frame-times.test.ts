@@ -80,14 +80,16 @@ async function listed(mkv: MatroskaFile, track: number): Promise<{ timesMs: numb
   return { timesMs: [...got.timesMs], keyframes: [...got.keyframes] };
 }
 
-function countingReader(bytes: Uint8Array): RangeReader & { total: number } {
+function countingReader(bytes: Uint8Array): RangeReader & { total: number; reads: number } {
   const inner = memoryReader(bytes);
   const r = {
     size: inner.size,
     total: 0,
+    reads: 0,
     async read(offset: number, length: number, signal?: AbortSignal) {
       const got = await inner.read(offset, length, signal);
       r.total += got.length;
+      r.reads++;
       return got;
     },
   };
@@ -118,6 +120,16 @@ describe('frameTimes', () => {
     const got = await mkv.frameTimes(1);
     expect(got.timesMs).toHaveLength(240);
     expect(reader.total - before).toBeLessThan(0.05 * reader.size);
+  });
+
+  it('reads frames of an ordinary size many at a time, not one read each', async () => {
+    // 10 KB a frame is a 2 Mbit/s video. One read per frame is 170,000 reads for a two-hour film.
+    const reader = countingReader(await written(240, 10_000));
+    const mkv = await openMatroska(reader);
+    const before = reader.reads;
+    const got = await mkv.frameTimes(1);
+    expect(got.timesMs).toHaveLength(240);
+    expect(reader.reads - before).toBeLessThan(80);
   });
 
   it('lists a file without Cues, and one without a SeekHead', async () => {

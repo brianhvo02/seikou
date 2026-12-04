@@ -7,12 +7,18 @@ import { MAX_CLUSTER_BYTES, readAt } from './parse';
 
 // The time and key-frame flag of every block of one track, read from the block headers alone. A
 // block's header is a few bytes at its start (RFC 9559 §10.1: track number, relative timestamp,
-// flags), so the frame data is never read: the walk reads a small window at each element, takes
-// what it needs and moves to the next element by its size. An editor needs this list to step
-// through a video frame by frame before it has decoded anything.
+// flags). What a read costs is mostly the read itself, not its length: a browser takes about a
+// tenth of a millisecond for each read of a File, however small. So frames of an ordinary size
+// are read through, 64 KiB at a time, which is many frames a read; only where frames are larger
+// than that is the frame data skipped, with a small read at each frame's start. An editor needs
+// this list to step through a video frame by frame before it has decoded anything.
 
-/** Bytes read ahead at each element: enough for many small elements, small against one video frame. */
-const WINDOW_BYTES = 2048;
+/** Bytes read at a time where elements are small: many frames of an ordinary video. */
+const WINDOW_BYTES = 64 * 1024;
+/** Bytes read at each element where elements are larger than the window: a block's header, and the small blocks (audio, subtitles) that follow a large frame. */
+const SMALL_WINDOW_BYTES = 2048;
+/** How many elements after one larger than the window are still read with the small window. */
+const LARGE_MEMORY = 16;
 /** The most an element header plus a block header can take: id 4, size 8, track number 8, timestamp 2, flags 1. */
 const HEAD_BYTES = 32;
 
@@ -49,10 +55,12 @@ export async function clusterFrameTimes(
   const total = reader.size;
   let winStart = 0;
   let win: Uint8Array = new Uint8Array(0);
+  // Above zero while elements larger than the window have been passed lately.
+  let sinceLarge = 0;
   // Makes bytes [pos, pos + need) available in the window, `limit` being the end of the enclosing element.
   const ensure = async (pos: number, need: number, limit: number): Promise<void> => {
     if (pos >= winStart && pos + need <= winStart + win.length) return;
-    win = await readAt(reader, pos, Math.min(limit - pos, Math.max(need, WINDOW_BYTES)), signal);
+    win = await readAt(reader, pos, Math.min(limit - pos, Math.max(need, sinceLarge > 0 ? SMALL_WINDOW_BYTES : WINDOW_BYTES)), signal);
     winStart = pos;
     if (win.length < need) throw new MkvReadError('the file ends inside a cluster (truncated?)');
   };
@@ -113,6 +121,7 @@ export async function clusterFrameTimes(
         }
         if (block !== null && block.track === track) add(block.rel, !referenced);
       }
+      sinceLarge = el.end - pos > WINDOW_BYTES ? LARGE_MEMORY : Math.max(0, sinceLarge - 1);
       pos = el.end;
     }
     onProgress?.(Math.min(clusterEnd, total), total);
