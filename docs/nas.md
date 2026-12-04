@@ -53,6 +53,8 @@ Owner tools. On a title with two or more editions, the **Editions** section of t
 
 **DVDs.** The NAS lists DVDs (`VIDEO_TS` folders and DVD `.iso` images with a UDF file system, as nearly all are; an ISO 9660-only image isn't listed) beside Blu-rays and files them under titles the same way; a DVD shows a **DVD** label in the folder browser, on the screen before playing and on its disc row in a title's seasons and extras. A bonus DVD that can't be filed by itself, sitting in a box's folder beside that box's Blu-ray discs, is filed under the Blu-rays' title as an extra; elsewhere it goes to **Unsorted** for the owner to file. DVDs play as they do from your own drive (see [Playing discs](playing-discs.md)), and resume, Continue watching and stored subtitles work for them too.
 
+**HD DVDs.** The NAS lists HD DVDs (`HVDVD_TS` folders with their `ADV_OBJ` folder beside them, and HD DVD `.iso` images) beside Blu-rays and DVDs and files them under titles by their folder names and title lengths, as it files a Blu-ray; an HD DVD shows an **HD DVD** label in the folder browser, on the screen before playing and on its disc row. A standard content HD DVD (one with no playlist in `ADV_OBJ`) isn't listed, because the player doesn't open those yet. HD DVDs play as they do from your own drive (see [Playing discs](playing-discs.md)), with resume and Continue watching. A NAS lists HD DVDs only to a player new enough to open them: on an older build of the site they don't appear at all, so update the site (or use the beta site) if a disc you expect is missing.
+
 HDR discs carry a badge: **DV** (Dolby Vision), **HDR10+** or **HDR10**, as the disc itself records it. A title shows the best of its discs, so a film you have on UHD and on Blu-ray shows the UHD's badge, and each disc in its list shows its own. The folder browser and the screen before playing show the same badges beside **UHD** and **ISO**.
 
 If the owner has not opened the library to everyone, you see the folders only. Owners also see an **Unsorted** shelf (discs the NAS could not file) and a settings button.
@@ -116,7 +118,7 @@ During playback the **Quality** menu switches level at the same place. A badge r
 
 The audio track menu on a re-encoded level reopens the level with that track. When the disc itself changes the audio track (from its menu, for example), the level reopens with that track too. The track picked before playback is kept unless the disc chooses another.
 
-DVDs are offered at **Original** only: their MPEG-2 video is small enough to play from the NAS as it is. Discs with MPEG-2 or VC-1 video can play at **Original** too, decoded by the player itself. The player measures how fast the device decodes these formats once, a few seconds after the NAS library first shows on a paired device with no disc open, and keeps the answer on the device for 30 days. If a pre-flight needs the answer before then, it measures there (this can take up to about 20 seconds; the pre-flight says it is checking the device, and Play waits for it). A device fast enough starts at Original. A slower one starts on a re-encoded level, with Original still in the list to pick by hand. If the player's decoder fails or can't keep up during playback, it switches to a re-encoded level by itself, at the same place.
+DVDs are offered at **Original** only: their MPEG-2 video is small enough to play from the NAS as it is. HD DVDs are offered at **Original** only too, for now: the NAS doesn't re-encode them, so one needs a connection as fast as the disc. Discs with MPEG-2 or VC-1 video can play at **Original** too, decoded by the player itself. The player measures how fast the device decodes these formats once, a few seconds after the NAS library first shows on a paired device with no disc open, and keeps the answer on the device for 30 days. If a pre-flight needs the answer before then, it measures there (this can take up to about 20 seconds; the pre-flight says it is checking the device, and Play waits for it). A device fast enough starts at Original. A slower one starts on a re-encoded level, with Original still in the list to pick by hand. If the player's decoder fails or can't keep up during playback, it switches to a re-encoded level by itself, at the same place.
 
 ## Continue watching and Up next
 
@@ -149,7 +151,7 @@ The NAS can find fansub subtitles for your discs, as ranked by SeaDex (seadex.mo
 
 Anime Tosho skips most torrents over 25 GB and never mirrors private trackers, so a title can come back with nothing.
 
-Fansubs and **Search Anime Tosho…** work on Blu-ray discs only for now; a DVD's episodes get none.
+Fansubs and **Search Anime Tosho…** work on Blu-ray discs only for now; a DVD's or an HD DVD's episodes get none.
 
 ## Playing from outside the home
 

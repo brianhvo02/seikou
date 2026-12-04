@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { contentHash } from './content-hash';
-import { discKeyOf, dvdContentHash, parseDiscKey, streamsOf } from './disc-key';
+import { discKeyOf, dvdContentHash, hddvdContentHash, parseDiscKey, streamsOf } from './disc-key';
 
 const ID = '0123456789abcdef';
 
@@ -52,5 +52,31 @@ describe('disc key', () => {
     expect(parseDiscKey(`f.${fp}`)).toEqual({ kind: 'fingerprint', fingerprint: fp });
     expect(parseDiscKey(`d.${ID}`)).toEqual({ kind: 'disc', discId: ID });
     for (const bad of ['', 'x.abc', 'f.xyz', 'd.ABC', 'f.']) expect(parseDiscKey(bad)).toBeNull();
+  });
+});
+
+describe('an HD DVD\u2019s key', () => {
+  const hd = [
+    { path: 'HVDVD_TS/FEATURE_1.EVO', size: 5_000_000_000 },
+    { path: 'HVDVD_TS/FEATURE_1.MAP', size: 4096 },
+    { path: 'HVDVD_TS/HVA00001.VTI', size: 2048 },
+    { path: 'ADV_OBJ/VPLST000.XPL', size: 900 },
+  ];
+
+  it('is a fingerprint of its stream files and time maps, by name and size', () => {
+    const hash = hddvdContentHash(hd);
+    expect(hash).toMatch(/^[0-9A-F]{32}$/);
+    expect(discKeyOf('0123456789abcdef', hd)).toBe(`f.${hash}`);
+    // order and case don't matter; a file that is neither does not count
+    expect(hddvdContentHash([...hd].reverse().map((f) => ({ ...f, path: f.path.toLowerCase() })))).toBe(hash);
+    expect(hddvdContentHash(hd.filter((f) => !f.path.endsWith('.VTI') && !f.path.endsWith('.XPL')))).toBe(hash);
+    expect(hddvdContentHash(hd.map((f) => (f.path.endsWith('.EVO') ? { ...f, size: f.size + 2048 } : f)))).not.toBe(hash);
+  });
+
+  it('never equals a DVD\u2019s of the same names and sizes, and a folder with neither has none', () => {
+    const asDvd = [{ path: 'VIDEO_TS/FEATURE_1.VOB', size: 5 }];
+    expect(hddvdContentHash([{ path: 'HVDVD_TS/FEATURE_1.EVO', size: 5 }])).not.toBe(dvdContentHash(asDvd));
+    expect(hddvdContentHash(asDvd)).toBeNull();
+    expect(discKeyOf('0123456789abcdef', [{ path: 'ADV_OBJ/VPLST000.XPL', size: 9 }])).toBe('d.0123456789abcdef');
   });
 });

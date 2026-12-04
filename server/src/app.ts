@@ -23,6 +23,7 @@ import { discRoutes } from './routes/discs';
 import { encodeRoutes } from './routes/encodes';
 import type { EncodeIndex } from './encodes/index-store';
 import type { UploadStore } from './encodes/uploads';
+import { hideUnannounced } from './hidden-formats';
 import { libraryRoute } from './routes/library';
 import { pairRoutes } from './routes/pair';
 import type { RelayState } from './rtc/relay';
@@ -105,17 +106,20 @@ export function appHandlers(opts: AppOptions): Handler[] {
     pairRoutes(auth, { now: opts.now ?? Date.now, trustProxy: opts.trustProxy ?? (() => false), registrar: opts.registrar, issueTicket: opts.issueTicket }),
     requireToken(auth),
     bdjStoreRoutes(auth, opts.bdjStore),
-    ...(opts.playbackStore ? [playbackRoutes(auth, opts.playbackStore, { titles: opts.titles, library: opts.library, encodes: opts.encodes, encodesWaitMs: opts.encodesWaitMs })] : []),
     ...(opts.playerSettingsStore ? [playerSettingsRoutes(auth, opts.playerSettingsStore)] : []),
     ...(opts.fansubs ? [fansubRoutes(auth, opts.fansubs, opts.titles)] : []),
     ...(opts.subtitleStore ? [subtitleRoutes(auth, opts.subtitleStore, { titles: opts.titles, library: opts.library, fansubs: fansubService, ...(fansubService ? { onReleaseFile: (id: string) => fansubService.lineUpRelease(id, { urgent: true }) } : {}) })] : []),
-    adminRoutes(auth, {
-      library: opts.library, bdjStore: opts.bdjStore, publicBase: opts.publicBase, appUrl: opts.appUrl, rendezvousUrl: opts.rendezvousUrl, registrar: opts.registrar, registrarDeadlineMs: opts.registrarDeadlineMs,
-      titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs,
-    }),
-    libraryRoute(opts.library),
-    ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions, opts.build ?? SERVER_BUILD)] : []),
-    encodeRoutes(opts.auth, opts.encodes, opts.titles, opts.encodesWaitMs, opts.encodeUploads),
-    discRoutes(opts.library, opts.levels && { service: opts.levels, auth }, opts.isoTrees, opts.activity),
+    // every answer that names discs passes through the filter for clients that don't open HD DVDs
+    hideUnannounced(opts.library, [
+      ...(opts.playbackStore ? [playbackRoutes(auth, opts.playbackStore, { titles: opts.titles, library: opts.library, encodes: opts.encodes, encodesWaitMs: opts.encodesWaitMs })] : []),
+      adminRoutes(auth, {
+        library: opts.library, bdjStore: opts.bdjStore, publicBase: opts.publicBase, appUrl: opts.appUrl, rendezvousUrl: opts.rendezvousUrl, registrar: opts.registrar, registrarDeadlineMs: opts.registrarDeadlineMs,
+        titles: opts.titles, relay: opts.relay, levels: opts.levels, now: opts.now, lookupTimeoutMs: opts.lookupTimeoutMs,
+      }),
+      libraryRoute(opts.library),
+      ...(opts.titles ? [titleRoutes(auth, opts.titles, opts.relay, opts.nasId ?? null, opts.levels !== undefined, opts.issueTicket, pickedEditions, opts.build ?? SERVER_BUILD)] : []),
+      encodeRoutes(opts.auth, opts.encodes, opts.titles, opts.encodesWaitMs, opts.encodeUploads),
+      discRoutes(opts.library, opts.levels && { service: opts.levels, auth }, opts.isoTrees, opts.activity),
+    ]),
   ];
 }

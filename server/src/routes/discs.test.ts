@@ -9,6 +9,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseClpi } from '@seikou/bdmv/clpi-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
+import { discKeyOf } from '@seikou/nas/disc-key';
 import type { DiscManifest } from '@seikou/nas/nas-api';
 import { buildUdfImage } from '../../../tests/helpers/udf-image';
 import { appHandlers } from '../app';
@@ -94,6 +95,11 @@ beforeAll(async () => {
   cpSync(join(SYNTHETIC, 'disc-dvd'), join(root, 'dvd'), { recursive: true });
   const videoTs = join(SYNTHETIC, 'disc-dvd/VIDEO_TS');
   writeFileSync(join(root, 'dvd.iso'), buildUdfImage(readdirSync(videoTs).map((n) => ({ path: `VIDEO_TS/${n}`, bytes: readFileSync(join(videoTs, n)) }))));
+  cpSync(join(SYNTHETIC, 'disc-hddvd'), join(root, 'hddvd'), { recursive: true });
+  writeFileSync(
+    join(root, 'hddvd.iso'),
+    buildUdfImage(['HVDVD_TS', 'ADV_OBJ'].flatMap((dir) => readdirSync(join(SYNTHETIC, 'disc-hddvd', dir)).map((n) => ({ path: `${dir}/${n}`, bytes: readFileSync(join(SYNTHETIC, 'disc-hddvd', dir, n)) })))),
+  );
   library = new Library([{ name: 'mediaA', dir: root }], join(tmp, 'library.json'), { scanPauseMs: 0, now: () => Date.now() + 3_600_001 });
   await library.scan();
   for (const d of library.list('mediaA')!.discs) ids[d.name] = d.id;
@@ -473,4 +479,65 @@ describe.skipIf(!runFfmpegTests)('disc routes with libx264 (LEVELS_BACKEND=x264)
     expect(body.length).toBe(end + 1);
     expect(body[4]).toBe(0x47);
   }, 60_000);
+});
+
+describe('HD DVDs', () => {
+  type Levels = { levels: { level: string; available: boolean; reason?: string }[] };
+  const CAN = 'formats=hddvd';
+  beforeEach(async () => {
+    await listen([discRoutes(library, { service, auth })]);
+  });
+
+  it('offers an HD DVD at Original only, whatever the client decodes', async () => {
+    for (const disc of ['hddvd', 'hddvd.iso']) {
+      const levels = (await (await fetch(withToken(`/discs/${ids[disc]}/levels?hevc=1&hevc10=1&hdr=1&${CAN}`))).json()) as Levels;
+      expect(levels.levels).toEqual([{ level: 'original', label: 'Original', budgetMbps: 0, available: true }]);
+    }
+    expect((await fetch(withToken(`/discs/${ids.hddvd}/levels?audio=x&${CAN}`))).status).toBe(404);
+  });
+
+  it('refuses an HD DVD at a quality level', async () => {
+    expect((await fetch(withToken(`/discs/${ids.hddvd}/manifest?level=h264-1080&audio=1&${CAN}`))).status).toBe(404);
+    expect((await fetch(withToken(`/discs/${ids.hddvd}/files/HVDVD_TS/FEATURE_1.EVO?level=h264-1080&audio=1&${CAN}`))).status).toBe(404);
+    expect(capacity.inUse().viewings).toEqual([]);
+  });
+
+  it('serves an HD DVD’s manifest and range reads of its stream files, folder and image alike', async () => {
+    const evo = readFileSync(join(SYNTHETIC, 'disc-hddvd/HVDVD_TS/FEATURE_1.EVO'));
+    for (const disc of ['hddvd', 'hddvd.iso']) {
+      const probe = await fetch(withToken(`/discs/${ids[disc]}/probe`));
+      expect(probe.status).toBe(200);
+      // the probe reads the largest stream file, which is the second feature clip
+      expect((await probe.arrayBuffer()).byteLength).toBe(readFileSync(join(SYNTHETIC, 'disc-hddvd/HVDVD_TS/FEATURE_2.EVO')).length);
+      const manifest = (await (await fetch(withToken(`/discs/${ids[disc]}/manifest?${CAN}`))).json()) as DiscManifest;
+      expect(manifest.files.find((f) => f.path === 'HVDVD_TS/FEATURE_1.EVO')?.size).toBe(evo.length);
+      expect(manifest.inline['ADV_OBJ/VPLST000.XPL']).toBeDefined();
+      expect(manifest.inline['HVDVD_TS/FEATURE_1.MAP']).toBeDefined();
+      const res = await fetch(withToken(`/discs/${ids[disc]}/files/HVDVD_TS/FEATURE_1.EVO`), { headers: { Range: 'bytes=2048-4095' } });
+      expect(res.status).toBe(206);
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(evo.subarray(2048, 4096));
+      const bdmv = await fetch(withToken(`/discs/${ids[disc]}/files/BDMV/INDEX.BDMV`));
+      expect(bdmv.status).toBe(404);
+      await bdmv.arrayBuffer();
+    }
+  });
+
+  it('answers a client that does not say it opens HD DVDs as if the disc were not there', async () => {
+    for (const disc of ['hddvd', 'hddvd.iso']) {
+      for (const path of ['manifest', 'levels?hevc=1']) {
+        const res = await fetch(withToken(`/discs/${ids[disc]}/${path}`));
+        expect(res.status).toBe(404);
+        expect(await res.json()).toEqual({ error: 'disc-changed' });
+      }
+    }
+    const manifest = (await (await fetch(withToken(`/discs/${ids.hddvd}/manifest?${CAN}`))).json()) as DiscManifest;
+    const key = discKeyOf(ids.hddvd!, manifest.files);
+    expect(key.startsWith('f.')).toBe(true);
+    expect((await fetch(withToken(`/discs/resolve/${key}`))).status).toBe(404);
+    const found = await fetch(withToken(`/discs/resolve/${key}?${CAN}`));
+    expect(found.status).toBe(200);
+    expect(((await found.json()) as { disc: { format: string } }).disc.format).toBe('hddvd');
+    // a disc that is not an HD DVD is answered as before
+    expect((await fetch(withToken(`/discs/${ids.dvd}/manifest`))).status).toBe(200);
+  });
 });

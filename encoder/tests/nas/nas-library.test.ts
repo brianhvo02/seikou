@@ -84,6 +84,19 @@ it('lists every Blu-ray of the NAS with its key as the NAS works it out, and its
   }
 });
 
+it('is never offered the NAS’s HD DVDs, which it cannot encode', async () => {
+  const client = app.nas.client!;
+  // the NAS holds one, and lists it only to a client that says it opens them; the encoder doesn't say so
+  const announced = await client.json<LibraryListing>('library?path=syn&formats=hddvd');
+  const hddvd = announced.discs.find((d) => d.format === 'hddvd');
+  expect(hddvd).toBeDefined();
+  expect((await standInDiscs(client)).some((d) => d.id === hddvd!.id)).toBe(false);
+  const library = new NasLibrary(app);
+  await library.scan();
+  expect(library.discs().some((d) => d.discId === hddvd!.id)).toBe(false);
+  expect(manifests).not.toContain(hddvd!.id);
+});
+
 it('a second scan, even by another run, fetches no manifest whose disc id and size are unchanged', async () => {
   await new NasLibrary(app).scan();
   const first = manifests.length;

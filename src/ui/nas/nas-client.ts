@@ -1,3 +1,4 @@
+import { withFormats } from '@seikou/nas/disc-formats';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
 import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
@@ -283,6 +284,9 @@ function isPairing(value: unknown): value is NasPairing {
     k.publicKey instanceof CryptoKey
   );
 }
+
+/** The routes whose answers list discs or open one: the library, the titles, a disc's own, Continue watching and the owner's screens. */
+const LISTS_DISCS = /^(library|titles|discs\/|me\/playback|admin\/)/;
 
 /** Pairing with the NAS, its sessions and its API. Every browser API comes in through `deps`. */
 export class NasClient {
@@ -1219,7 +1223,9 @@ export class NasClient {
         continue;
       }
       const { token } = session;
-      const url = viaQuery ? `${base}${path}${path.includes('?') ? '&' : '?'}t=${encodeURIComponent(token)}` : `${base}${path}`;
+      // a read says which newer disc formats this build opens, so the NAS lists those discs to it
+      const asked = (init.method ?? 'GET') === 'GET' && LISTS_DISCS.test(path) ? withFormats(path) : path;
+      const url = viaQuery ? `${base}${asked}${asked.includes('?') ? '&' : '?'}t=${encodeURIComponent(token)}` : `${base}${asked}`;
       const headers = new Headers(init.headers);
       if (!viaQuery) headers.set('Authorization', `Bearer ${token}`);
       const res = await this.request(url, { ...init, headers }, timeoutMs, onSent);

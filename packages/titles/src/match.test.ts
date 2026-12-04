@@ -1350,6 +1350,30 @@ describe('matchDiscs', () => {
   });
 });
 
+describe('HD DVDs', () => {
+  const film = entry('tmdb-movie:600', { english: 'Lantern Road' }, { year: 2020 });
+  const sources = (): MatchContext => ctx(fake({}), fake({ 'Lantern Road': [film] }));
+  const titles = [{ id: 'T01', durationS: 6300, chapters: 20, clips: ['FEATURE_1'] }];
+
+  it('files an HD DVD by its folder name and title lengths as it files a Blu-ray of the same evidence', async () => {
+    const path = 'mediaA/Movies/Lantern Road (2020)';
+    const bluray: DiscEvidence = { ...ev(path), playlists: titles };
+    const hddvd: DiscEvidence = { ...bluray, format: 'hddvd' };
+    const asBluray = byDisc((await matchDiscs([bluray], sources())).matches, path);
+    const asHdDvd = byDisc((await matchDiscs([hddvd], sources())).matches, path);
+    expect(asHdDvd).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600' });
+    expect(asHdDvd).toEqual(asBluray);
+  });
+
+  it('never asks the disc database about one: its fingerprint is not a Blu-ray’s', async () => {
+    const asked: string[] = [];
+    const context = sources();
+    const hddvd: DiscEvidence = { ...ev('mediaA/Movies/Lantern Road (2020)'), playlists: titles, fingerprint: 'A'.repeat(32), format: 'hddvd' };
+    await matchDiscs([hddvd], { ...context, discdb: { lookup: (fp) => (asked.push(fp), null) } });
+    expect(asked).toEqual([]);
+  });
+});
+
 describe('DVDs in a Blu-ray set', () => {
   const dvd = (path: string): DiscEvidence => ({
     ...ev(path),

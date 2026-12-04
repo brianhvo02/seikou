@@ -68,6 +68,11 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
                       DVD
                     </span>
                   )}
+                  {c.format === 'hddvd' && (
+                    <span className="badge" data-testid="hddvd-badge">
+                      HD DVD
+                    </span>
+                  )}
                   <DynamicRangeBadge range={c.dynamicRange} />
                 </button>
               );

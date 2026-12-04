@@ -15,10 +15,13 @@ export interface DiscEntry {
   readonly path: string;
   /** A BDMV folder, or a `.iso` file read through the UDF reader. */
   readonly kind: 'folder' | 'iso';
-  /** For a folder, the sum of its stream files' sizes (a DVD's VOBs); for an ISO, the file's size. In bytes. */
+  /** For a folder, the sum of its stream files' sizes (a DVD's VOBs, an HD DVD's EVOs); for an ISO, the file's size. In bytes. */
   readonly sizeBytes: number;
-  /** `dvd` for a DVD-Video disc (a `VIDEO_TS` folder or a DVD image); absent (from servers before DVDs too) for a Blu-ray. */
-  readonly format?: 'bdmv' | 'dvd';
+  /**
+   * `dvd` for a DVD-Video disc (a `VIDEO_TS` folder or a DVD image), `hddvd` for an HD DVD (an `HVDVD_TS` folder or
+   * image, sent only to a client that announces the format); absent (from servers before DVDs too) for a Blu-ray.
+   */
+  readonly format?: 'bdmv' | 'dvd' | 'hddvd';
 }
 
 /**
@@ -220,8 +223,8 @@ export interface DiscRef {
   readonly displayName: string | null;
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
-  /** `dvd` for a DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
-  readonly format?: 'dvd';
+  /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
+  readonly format?: 'dvd' | 'hddvd';
 }
 /** One disc of a season: the copies of it the library holds. */
 export interface DiscSlot {

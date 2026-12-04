@@ -199,6 +199,24 @@ test('the caption is drawn on the picture: white where its box is, the picture e
   expect(Math.max(edge[0]!, edge[1]!, edge[2]!)).toBeLessThan(40);
 });
 
+test('a title remembers its place on this device and resumes there', async ({ page }) => {
+  await openDisc(page, '&placemin=1');
+  await skipWithoutH264(page);
+  await playTitle(page, 'T01');
+  await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 10_000 }).toBeGreaterThan(2_000_000);
+  await page.keyboard.press('Space'); // a pause saves at once
+  await expect(page.getByTestId('player')).toHaveAttribute('data-state', 'paused');
+  await page.waitForTimeout(500);
+  await page.reload();
+  await setFolder(page.getByTestId('folder-input'), DISC);
+  await expect(page.getByTestId('resume-prompt')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('resume-at').click();
+  await expect(page.getByTestId('player')).toHaveAttribute('data-playlist', 'T01', { timeout: 15_000 });
+  await expect.poll(async () => (await sample(page))?.clockUs ?? 0, { timeout: 5_000 }).toBeGreaterThanOrEqual(2_000_000);
+  // a disc opened at a saved place plays at once: there is no list for the notice to explain
+  await expect(page.getByRole('status').filter({ hasText: NOTICE })).toHaveCount(0);
+});
+
 test('title 2, MPEG-2, plays with a picture to its end', async ({ page, browserName }) => {
   test.skip(browserName === 'webkit' && process.platform === 'linux', "Linux WebKit (CI, no GPU) can't sustain real-time playback");
   await openDisc(page);

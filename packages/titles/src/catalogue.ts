@@ -640,7 +640,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       folder: cut < 0 ? '' : e.path.slice(cut + 1),
       displayName: owner.displayNames.get(e.discId) ?? null,
       dynamicRange: e.dynamicRange,
-      ...(e.format === 'dvd' ? { format: 'dvd' as const } : {}),
+      ...(e.format === 'dvd' || e.format === 'hddvd' ? { format: e.format } : {}),
     };
   };
 

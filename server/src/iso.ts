@@ -65,10 +65,11 @@ export function readIsoTree(abs: string): Promise<ReadonlyMap<string, UdfFile>> 
 
 /**
  * The UDF tree of the image at `abs` (parsed once) and which disc it holds, by the file that marks the disc's root as
- * the app tells them apart: `bdmv` for BDMV/INDEX.BDMV, else `dvd` for VIDEO_TS/VIDEO_TS.IFO or its backup; null for an
- * image that is neither, or isn't UDF. An image that isn't a disc costs only the probe. Read errors propagate.
+ * the app tells them apart: `bdmv` for BDMV/INDEX.BDMV, else `dvd` for VIDEO_TS/VIDEO_TS.IFO or its backup, else `hddvd`
+ * for a playlist in ADV_OBJ beside an HVDVD_TS; null for an image that is none, or isn't UDF. An image that isn't a
+ * Blu-ray or a DVD has its whole tree read to look for an HD DVD's playlist. Read errors propagate.
  */
-export async function isoDiscTree(abs: string): Promise<{ tree: ReadonlyMap<string, UdfFile>; format: 'bdmv' | 'dvd' } | null> {
+export async function isoDiscTree(abs: string): Promise<{ tree: ReadonlyMap<string, UdfFile>; format: 'bdmv' | 'dvd' | 'hddvd' } | null> {
   try {
     return await withImage(abs, async (read, size) => {
       const image = await UdfImage.open(read);
@@ -77,7 +78,11 @@ export async function isoDiscTree(abs: string): Promise<{ tree: ReadonlyMap<stri
         : (await image.find('VIDEO_TS/VIDEO_TS.IFO')) || (await image.find('VIDEO_TS/VIDEO_TS.BUP'))
           ? 'dvd'
           : null;
-      return format ? { tree: treeOf(await image.files(), size), format } : null;
+      const tree = treeOf(await image.files(), size);
+      if (format) return { tree, format };
+      const paths = [...tree.keys()];
+      const hddvd = paths.some((p) => /^ADV_OBJ\/VPLST\d{3}\.XPL$/.test(p)) && paths.some((p) => p.startsWith('HVDVD_TS/'));
+      return hddvd ? { tree, format: 'hddvd' } : null;
     });
   } catch (err) {
     if (err instanceof UdfError) return null;
