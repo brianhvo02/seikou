@@ -1497,7 +1497,7 @@ describe('PlayerController.attachHdrCanvas', () => {
   }
   const canvas = () => {
     const offscreen = { kind: 'offscreen' };
-    return { offscreen, el: { transferControlToOffscreen: vi.fn(() => offscreen) } as unknown as HTMLCanvasElement };
+    return { offscreen, el: { transferControlToOffscreen: vi.fn(() => offscreen), style: {} } as unknown as HTMLCanvasElement };
   };
 
   it('transfers the canvas once with what (dynamic-range: high) says, and follows its changes', () => {
@@ -1523,8 +1523,12 @@ describe('PlayerController.attachHdrCanvas', () => {
     const style: Record<string, string> = {};
     const el = { transferControlToOffscreen: () => ({}), style } as unknown as HTMLCanvasElement;
     controller.attachHdrCanvas(el);
-    worker.emit({ type: 'hdrOverlayPlace', rect: { x: 0, y: 0.125, width: 1, height: 0.75 }, picture: null });
-    expect(style).toEqual({ left: '0.0000%', top: '12.5000%', width: '100.0000%', height: '75.0000%', right: 'auto', bottom: 'auto' });
+    // hidden until the engine presents an overlay on it
+    expect(style).toEqual({ visibility: 'hidden' });
+    worker.emit({ type: 'hdrOverlayPlace', up: true, rect: { x: 0, y: 0.125, width: 1, height: 0.75 }, picture: null });
+    expect(style).toEqual({ visibility: '', left: '0.0000%', top: '12.5000%', width: '100.0000%', height: '75.0000%', right: 'auto', bottom: 'auto' });
+    worker.emit({ type: 'hdrOverlayPlace', up: false, rect: { x: 0, y: 0, width: 1, height: 1 }, picture: null });
+    expect(style.visibility).toBe('hidden');
   });
 
   it('puts the video on the picture rectangle the engine gives while the HDR canvas is up, and lets go of it after', () => {
@@ -1535,13 +1539,13 @@ describe('PlayerController.attachHdrCanvas', () => {
     const video = { muted: false, playsInline: false, disableRemotePlayback: false, paused: true, seeking: false, addEventListener: () => undefined, removeAttribute: () => undefined, load: () => undefined, pause: () => undefined, style } as unknown as HTMLVideoElement;
     const rect = { x: 0.25, y: 0, width: 0.5, height: 1 };
     // the place can come before the element is attached
-    worker.emit({ type: 'hdrOverlayPlace', rect, picture: rect });
+    worker.emit({ type: 'hdrOverlayPlace', up: true, rect, picture: rect });
     controller.attachVideoElement(video);
     const placed = { left: '25.000000%', top: '0.000000%', width: '50.000000%', height: '100.000000%', right: 'auto', bottom: 'auto', objectFit: 'fill' };
     expect(style).toEqual(placed);
-    worker.emit({ type: 'hdrOverlayPlace', rect, picture: { x: 0.125, y: 0, width: 0.75, height: 1 } });
+    worker.emit({ type: 'hdrOverlayPlace', up: true, rect, picture: { x: 0.125, y: 0, width: 0.75, height: 1 } });
     expect(style).toEqual({ ...placed, left: '12.500000%', width: '75.000000%' });
-    worker.emit({ type: 'hdrOverlayPlace', rect, picture: null });
+    worker.emit({ type: 'hdrOverlayPlace', up: false, rect, picture: null });
     expect(style).toEqual({ left: '', top: '', width: '', height: '', right: '', bottom: '', objectFit: '' });
   });
 

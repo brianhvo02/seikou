@@ -142,13 +142,14 @@ export interface CompositorLike {
  * visible canvas (fractions of its width and height) whenever that changes, so the page can put the HDR canvas there.
  * `picture` is the picture's rectangle the same way, on whole canvas pixels (null: no picture size yet, or the layer
  * is gone): the page puts the video element there, because Chrome flashes white strips beside HDR video whose edges
- * fall between screen pixels under an HDR canvas.
+ * fall between screen pixels under an HDR canvas. `up` is false when the layer is gone: the page hides the HDR canvas
+ * then, because Safari 26 on a Mac paints a canvas that had a WebGPU context black even with nothing presented.
  * @internal
  */
 export interface HdrPresenterOptions {
   readonly gain: number;
   readonly maxPixels: number;
-  readonly place?: (rect: Rect, picture: Rect | null) => void;
+  readonly place?: (rect: Rect, picture: Rect | null, up: boolean) => void;
 }
 
 /**
@@ -299,7 +300,7 @@ export class Compositor implements CompositorLike {
     l.picture = picture;
     l.canvasWidth = cw;
     l.canvasHeight = ch;
-    if (moved) this.hdrOpts.place?.(share(r), picture ? share(picture) : null);
+    if (moved) this.hdrOpts.place?.(share(r), picture ? share(picture) : null, true);
   }
 
   /** Enters or leaves HDR overlay mode as the element, its stream and the presenter now say. */
@@ -321,8 +322,8 @@ export class Compositor implements CompositorLike {
       const rect = this.layer.rect;
       this.layer = null;
       this.ctx = this.mainCtx;
-      // the video element goes back to fitting itself
-      if (rect) this.hdrOpts.place?.({ x: 0, y: 0, width: 1, height: 1 }, null);
+      // the video element goes back to fitting itself, and the page hides the HDR canvas
+      if (rect) this.hdrOpts.place?.({ x: 0, y: 0, width: 1, height: 1 }, null, false);
     }
   }
 
