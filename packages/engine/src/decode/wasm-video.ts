@@ -42,8 +42,8 @@ export interface VideoWasm {
   free(ptr: number): void;
 }
 
-/** The codec ids video_open takes. */
-export const WasmVideoCodec = { MPEG1: 0, MPEG2: 1, VC1: 2 } as const;
+/** The codec ids video_open takes, and MVC: H.264 with its MVC dependent view, which the worker decodes with mvc.wasm instead. */
+export const WasmVideoCodec = { MPEG1: 0, MPEG2: 1, VC1: 2, MVC: 3 } as const;
 /** A value of WasmVideoCodec. */
 export type WasmVideoCodecId = (typeof WasmVideoCodec)[keyof typeof WasmVideoCodec];
 
@@ -76,6 +76,8 @@ export interface DecodedPicture {
   readonly flags: FieldFlags;
   /** The last picture before a sequence_end_code: nothing follows it in its stream (a still such as a DVD menu's). */
   readonly endsSequence?: true;
+  /** The picture is a 3D pair: the left eye's view in its left half, the right eye's in its right half. */
+  readonly stereo?: true;
 }
 
 /** Instantiates video.wasm (the package's wasm/video/) without emscripten's JS glue. */

@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // The video decoder worker's work, apart from the worker global so tests drive it in-process (video-worker.ts runs it).
 import type { FromVideoWorker, ToVideoWorker } from './video-worker-protocol';
-import { WasmPictureDecoder, loadVideoWasm, type DecodedPicture, type VideoWasm, type WasmVideoCodecId } from './wasm-video';
+import { MvcWorkerDecoder } from './mvc-worker-decoder';
+import { loadMvcWasm, type MvcWasm } from './wasm-mvc';
+import { WasmPictureDecoder, WasmVideoCodec, loadVideoWasm, type DecodedPicture, type VideoWasm, type WasmVideoCodecId } from './wasm-video';
 
-/** The part of WasmPictureDecoder the worker uses. */
-export type PictureDecoderLike = Pick<WasmPictureDecoder, 'push' | 'drain' | 'flush' | 'reset' | 'setSkipNonReference' | 'close'>;
+/** What the worker uses of a decoder: WasmPictureDecoder's part, with the dependent view's unit for the MVC decoder. */
+export interface PictureDecoderLike extends Pick<WasmPictureDecoder, 'drain' | 'flush' | 'reset' | 'setSkipNonReference' | 'close'> {
+  /** As WasmPictureDecoder.push; `dependent` is the dependent view's unit of the same picture, which only the MVC decoder takes. */
+  push(bytes: Uint8Array, ptsUs: number, dependent?: Uint8Array | null): void;
+}
 
 /** What VideoWorkerCore needs from its worker. */
 export interface VideoWorkerCoreDeps {
   /** Sends a message to the engine; `transfer` lists the buffers moved with it. */
   post(message: FromVideoWorker, transfer?: Transferable[]): void;
-  /** Loads video.wasm from `wasmUrl` (within `timeoutMs` when given) and opens a decoder for `codec`. */
-  openDecoder(wasmUrl: string, codec: WasmVideoCodecId, timeoutMs: number | null): Promise<PictureDecoderLike>;
+  /** Loads the module at `wasmUrl` (within `timeoutMs` when given) and opens a decoder for `codec`; `baseViewIsRight` is for MVC. */
+  openDecoder(wasmUrl: string, codec: WasmVideoCodecId, timeoutMs: number | null, baseViewIsRight?: boolean): Promise<PictureDecoderLike>;
   /** A clock in milliseconds, for the decode time of a unit. */
   now(): number;
 }
@@ -49,9 +54,9 @@ export class VideoWorkerCore {
   async handle(message: ToVideoWorker): Promise<void> {
     switch (message.type) {
       case 'open':
-        return this.open(message.wasmUrl, message.codec, message.timeoutMs);
+        return this.open(message.wasmUrl, message.codec, message.timeoutMs, message.baseViewIsRight === true);
       case 'decode':
-        this.decode(message.id, message.data, message.ptsUs, message.discard);
+        this.decode(message.id, message.data, message.ptsUs, message.discard, message.dependent ?? null);
         return;
       case 'flush':
         this.run(() => this.send(this.decoder?.flush() ?? []));
@@ -71,12 +76,12 @@ export class VideoWorkerCore {
     }
   }
 
-  private async open(wasmUrl: string, codec: WasmVideoCodecId, timeoutMs: number | null): Promise<void> {
+  private async open(wasmUrl: string, codec: WasmVideoCodecId, timeoutMs: number | null, baseViewIsRight: boolean): Promise<void> {
     this.closeDecoder();
     this.failed = false;
     this.discards.clear();
     try {
-      this.decoder = await this.deps.openDecoder(wasmUrl, codec, timeoutMs);
+      this.decoder = await this.deps.openDecoder(wasmUrl, codec, timeoutMs, baseViewIsRight);
     } catch (err) {
       this.fail(err);
       return;
@@ -84,13 +89,13 @@ export class VideoWorkerCore {
     this.deps.post({ type: 'opened' });
   }
 
-  private decode(id: number, data: Uint8Array, ptsUs: number, discard: boolean): void {
+  private decode(id: number, data: Uint8Array, ptsUs: number, discard: boolean, dependent: Uint8Array | null): void {
     const start = this.deps.now();
     const decoder = this.decoder;
     if (decoder) {
       if (discard && Number.isFinite(ptsUs)) this.discards.add(Math.round(ptsUs));
       this.run(() => {
-        decoder.push(data, ptsUs);
+        decoder.push(data, ptsUs, dependent);
         this.send(decoder.drain());
       });
     }
@@ -146,22 +151,25 @@ export class VideoWorkerCore {
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 /**
- * The worker's openDecoder: fetches video.wasm (aborted after `timeoutMs`, so a stalled fetch fails the open rather
- * than leaving it pending), keeps the compiled module per URL for later opens (a failed load is tried again), and opens
- * a decoder in it.
+ * The worker's openDecoder: fetches the module (video.wasm, or mvc.wasm for MVC; aborted after `timeoutMs`, so a
+ * stalled fetch fails the open rather than leaving it pending), keeps the compiled module per URL for later opens (a
+ * failed load is tried again), and opens a decoder in it.
  */
 export function videoDecoderOpener(
   fetchImpl: FetchLike,
   load: (source: Promise<Response>) => Promise<VideoWasm> = loadVideoWasm,
+  loadMvc: (source: Promise<Response>) => Promise<MvcWasm> = loadMvcWasm,
 ): VideoWorkerCoreDeps['openDecoder'] {
-  const modules = new Map<string, Promise<VideoWasm>>();
-  return async (wasmUrl, codec, timeoutMs) => {
+  const modules = new Map<string, Promise<VideoWasm | MvcWasm>>();
+  return async (wasmUrl, codec, timeoutMs, baseViewIsRight) => {
+    const mvc = codec === WasmVideoCodec.MVC;
     let module = modules.get(wasmUrl);
     if (!module) {
-      module = load(fetchImpl(wasmUrl, timeoutMs === null ? undefined : { signal: AbortSignal.timeout(timeoutMs) }));
+      const source = fetchImpl(wasmUrl, timeoutMs === null ? undefined : { signal: AbortSignal.timeout(timeoutMs) });
+      module = mvc ? loadMvc(source) : load(source);
       modules.set(wasmUrl, module);
       module.catch(() => modules.delete(wasmUrl));
     }
-    return new WasmPictureDecoder(await module, codec);
+    return mvc ? new MvcWorkerDecoder((await module) as MvcWasm, { baseViewIsRight: baseViewIsRight === true }) : new WasmPictureDecoder((await module) as VideoWasm, codec);
   };
 }

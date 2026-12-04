@@ -10,6 +10,11 @@ export interface StreamConfig {
   readonly codecPrivate?: Uint8Array;
   /** The stream is interlaced (its CLPI format is 480i, 576i or 1080i): a decoder that reads it sends planes to its field input. */
   readonly interlaced?: boolean;
+  /**
+   * The stream is the base view of a 3D pair whose dependent view comes with each unit: both are decoded, and
+   * `baseViewIsRight` says which eye's the base view is.
+   */
+  readonly stereo?: { readonly baseViewIsRight: boolean };
 }
 
 /** Common shape of a decoder that delivers its output through callbacks (the WebCodecs video decoder). */

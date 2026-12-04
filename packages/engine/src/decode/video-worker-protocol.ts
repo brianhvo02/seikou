@@ -8,13 +8,13 @@ export type ToVideoWorker =
    * Loads video.wasm from `wasmUrl` (fetched with a `timeoutMs` limit, none when null) and opens a decoder for `codec`,
    * closing any open before; answered `opened`, or a fatal `error`.
    */
-  | { readonly type: 'open'; readonly wasmUrl: string; readonly codec: WasmVideoCodecId; readonly timeoutMs: number | null }
+  | { readonly type: 'open'; readonly wasmUrl: string; readonly codec: WasmVideoCodecId; readonly timeoutMs: number | null; /** For MVC: the base view is the right eye's. */ readonly baseViewIsRight?: boolean }
   /**
    * One unit of the elementary stream (a PES payload, which need not hold a whole picture) and its playlist time (NaN
    * for none). Answered `decoded` with the same id, after the pictures it completed; a `discard` unit's pictures are
    * decoded for reference and never sent.
    */
-  | { readonly type: 'decode'; readonly id: number; readonly data: Uint8Array; readonly ptsUs: number; readonly discard: boolean }
+  | { readonly type: 'decode'; readonly id: number; readonly data: Uint8Array; readonly ptsUs: number; readonly discard: boolean; /** For MVC: the dependent view's unit of the same picture. */ readonly dependent?: Uint8Array | null }
   /** Ends the stream: every picture still held is sent, then `flushed` with the id. */
   | { readonly type: 'flush'; readonly id: number }
   /** Drops every picture held (a seek); the next picture out is a key picture. */

@@ -6,9 +6,9 @@ import { ASSET_FETCH_TIMEOUT_MS } from '../asset-fetch';
 import type { WorkerLike } from '../bdj-types';
 import { matrixByHeight, type FieldInput, type PlaneMatrix } from '../deinterlace/field-input';
 import { DecoderError, UnsupportedCodecError, type StreamConfig } from './decoder';
-import type { CanvasVideoDecoder, VideoUnit } from './video-decoder';
+import { stereoFrames, type CanvasVideoDecoder, type VideoUnit } from './video-decoder';
 import type { FromVideoWorker, ToVideoWorker } from './video-worker-protocol';
-import { wasmVideoCodecFor, type DecodedPicture } from './wasm-video';
+import { WasmVideoCodec, wasmVideoCodecFor, type DecodedPicture } from './wasm-video';
 
 /** What a WasmVideoDecoder starts its worker and makes its frames with. */
 export interface WasmVideoDecoderDeps {
@@ -16,6 +16,8 @@ export interface WasmVideoDecoderDeps {
   createWorker(): WorkerLike<ToVideoWorker, FromVideoWorker>;
   /** Where the worker fetches video.wasm from. */
   readonly wasmUrl: string;
+  /** Where the worker fetches mvc.wasm from, for a 3D pair; a 3D stream is refused without it. */
+  readonly mvcWasmUrl?: string;
   /** The limit on that fetch in milliseconds (default ASSET_FETCH_TIMEOUT_MS); null for none. */
   readonly fetchTimeoutMs?: number | null;
   /** Starts a timer and returns its cancel (default setTimeout), for the watchdog. */
@@ -149,7 +151,8 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
    * when it can't: no such codec, a worker that can't be started, or a module that doesn't load in time.
    */
   async configure(config: StreamConfig): Promise<void> {
-    const codec = wasmVideoCodecFor(config.codingType);
+    if (config.stereo && !this.deps.mvcWasmUrl) throw new UnsupportedCodecError(config.codingType, '3D video is not supported here.');
+    const codec = config.stereo ? WasmVideoCodec.MVC : wasmVideoCodecFor(config.codingType);
     if (codec === null) throw new UnsupportedCodecError(config.codingType, `${codingName(config.codingType)} video is not supported.`);
     this.teardown();
     this.codingType = config.codingType;
@@ -182,7 +185,7 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
       });
     }
     try {
-      worker.postMessage({ type: 'open', wasmUrl: this.deps.wasmUrl, codec, timeoutMs });
+      worker.postMessage(config.stereo ? { type: 'open', wasmUrl: this.deps.mvcWasmUrl!, codec, timeoutMs, baseViewIsRight: config.stereo.baseViewIsRight } : { type: 'open', wasmUrl: this.deps.wasmUrl, codec, timeoutMs });
     } catch (err) {
       this.fail(errorMessage(err));
     }
@@ -195,7 +198,7 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
     const id = ++this.nextId;
     this.inFlight.add(id);
     if (Number.isFinite(unit.ptsUs)) this.pending.set(Math.round(unit.ptsUs), { discard: unit.discard, skipping: this.skipping });
-    this.post(worker, { type: 'decode', id, data: unit.data, ptsUs: unit.ptsUs, discard: unit.discard });
+    this.post(worker, unit.dependent === undefined ? { type: 'decode', id, data: unit.data, ptsUs: unit.ptsUs, discard: unit.discard } : { type: 'decode', id, data: unit.data, ptsUs: unit.ptsUs, discard: unit.discard, dependent: unit.dependent });
   }
 
   /** Resolves once every picture of the units sent has come out (at once when the worker is gone). */
@@ -348,6 +351,7 @@ export class WasmVideoDecoder implements CanvasVideoDecoder {
       this.fail(`a picture could not be shown: ${errorMessage(err)}`);
       return;
     }
+    if (picture.stereo) stereoFrames.add(frame);
     this.onOutput(frame);
   }
 
