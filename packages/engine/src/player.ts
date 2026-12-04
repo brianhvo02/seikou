@@ -75,6 +75,8 @@ import { chooseAudioStream, type StreamRules } from './nav/stream-procedures';
 import { langToUint32 } from './nav/stream-psrs';
 import type { UoOp } from './hdmv/uo-mask';
 import { angleClip, dependentClip } from '@seikou/bdmv/mpls-parser';
+import { offsetMetadata } from '@seikou/bdmv/codecs/offset-metadata';
+import { StereoOffsets } from './playback/stereo-offsets';
 import { pipAt, pipRect, pipWindows, videoFormatSize, type PipWindow } from './pip/pip-window';
 import { SecondaryVideo } from './pip/secondary-video';
 import { Navigator, type DiscNavigator, type IgUnit, type NavigatorEvent, type PlaybackPort, type PlayAt } from './nav/navigator';
@@ -675,7 +677,7 @@ interface Session {
    * view could not be read or decoded (the playlist then plays in 2D), which eye's the base view is, and the pairs
    * sent to the decoder.
    */
-  readonly stereo?: { on: boolean; failed: boolean; readonly baseViewIsRight: boolean; pairs: number };
+  readonly stereo?: { on: boolean; failed: boolean; readonly baseViewIsRight: boolean; pairs: number; /** The depth offsets read from the dependent view, and each play item's PG streams' offset sequences (STN_table_SS). */ readonly offsets: StereoOffsets; readonly pgSequences: readonly (readonly number[])[] };
   /**
    * WebCodecs for H.264, HEVC and AV1, the WASM decoder for MPEG-1, MPEG-2 and VC-1. Null when the video can't be
    * decoded here (MPEG-2 or VC-1 without the WASM decoder, or after it failed on this disc): the playlist plays without a
@@ -1590,6 +1592,7 @@ export class Player {
     this.drawPip();
     // an empty plane needs no per-frame draw
     if (pg && (pg.hasContent || pgChanged)) {
+      this.compositor?.setPgOffset?.(this.pgDepth(subtitlesUs));
       if (this.compositor?.drawPg) this.compositor.drawPg(pg);
       else pg.takeDirty();
     }
@@ -1696,6 +1699,23 @@ export class Player {
     if (this.stereoNotices.has(code)) return;
     this.stereoNotices.add(code);
     this.notice(code, message);
+  }
+
+  /**
+   * How far in front of the screen the subtitle on screen sits at `timeUs`, in pixels of a 1920-wide plane: the offset
+   * the 3D disc gives the selected PG stream's offset sequence for that picture, 0 when the playlist is not playing in
+   * 3D or names no sequence for the stream.
+   */
+  private pgDepth(timeUs: number): number {
+    const s = this.session;
+    const st = s?.stereo;
+    if (!s || !st?.on) return 0;
+    const pid = this.pg?.pid ?? null;
+    if (pid === null) return 0;
+    const item = s.timeline.locate(timeUs).item.index;
+    const stream = s.playItems[item]?.stn.pg.findIndex((e) => e.pid === pid) ?? -1;
+    const sequence = stream >= 0 ? (st.pgSequences[item]?.[stream] ?? null) : null;
+    return st.offsets.at(timeUs, sequence);
   }
 
   /** Telemetry's 3D field for the playing session. */
@@ -4228,7 +4248,7 @@ export class Player {
     if (!dvd && !hddvd && !vcd && picture && video.codingType === CodingType.AVC) {
       const dependents = mpls.playItems.map((_, i) => dependentClip(mpls, i));
       if (dependents.some((d) => d !== null)) {
-        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0 };
+        stereo = { on: false, failed: false, baseViewIsRight: mpls.baseViewIsRight, pairs: 0, offsets: new StereoOffsets(1e6 / (frameRateOf(choice.video.rate) ?? 24_000 / 1001)), pgSequences: mpls.dependentVideo.map((d) => d?.pgOffsetSequences ?? []) };
         if (this.stereoWanted) {
           const ids = [...new Set(dependents.flatMap((d) => (d ? [d.clipId] : [])))];
           const there = ids.filter((id) => source.exists(streamPath(id)));
@@ -5512,7 +5532,12 @@ export class Player {
       inRange: u.inRange,
       ...(s.stereo?.on ? { dependent: u.dependent ?? null } : {}),
     };
-    if (s.stereo?.on && u.dependent && u.inRange) s.stereo.pairs++;
+    if (s.stereo?.on && u.dependent) {
+      if (u.inRange) s.stereo.pairs++;
+      // the first unit of a group of pictures carries the group's depth offsets
+      const offsets = offsetMetadata(u.dependent);
+      if (offsets) s.stereo.offsets.add(u.ptsUs, offsets);
+    }
     switch (s.videoState) {
       case 'configured':
         s.pendingVideo.push(unit);

@@ -127,6 +127,8 @@ export interface CompositorLike {
   setShaderStage?(stage: ShaderStage | null): void;
   /** How the frame of a 3D pair is drawn from now on (`off`: its left view alone). */
   setStereoMode?(mode: StereoMode): void;
+  /** The depth of the PG plane from the next drawPg on, in pixels of a 1920-wide plane, positive in front of the screen; it shows in the split 3D modes. */
+  setPgOffset?(pixels: number): void;
   /**
    * The maximum content light level of the HDR stream now decoded, in cd/m² (null: it gives none): what the HDR to
    * SDR conversion of the canvas path takes as the stream's peak.
@@ -229,6 +231,8 @@ export class Compositor implements CompositorLike {
   private readonly anaglyph: AnaglyphStage | null;
   /** How a 3D pair is drawn. */
   private stereoMode: StereoMode = 'off';
+  /** How far in front of the screen (behind it, negative) the PG plane sits, in pixels of a 1920-wide plane. */
+  private pgOffset = 0;
   private hdrPeak: number | null = null;
   /** The last video frame drawn on the canvas was PQ: PG and IG palettes are then BT.2020 PQ too. */
   private pqVideo = false;
@@ -412,6 +416,10 @@ export class Compositor implements CompositorLike {
     this.stereoMode = mode;
   }
 
+  setPgOffset(pixels: number): void {
+    this.pgOffset = pixels;
+  }
+
   /**
    * Runs `draw` for each eye's part of the canvas. In the split modes that is twice, with the whole canvas squeezed
    * into the left then the right half (side by side) or the top then the bottom half (top and bottom), as a 3D
@@ -590,7 +598,7 @@ export class Compositor implements CompositorLike {
   }
 
   drawPg(plane: OverlayPlane): void {
-    this.pg = this.drawPlane(this.pg, plane);
+    this.pg = this.drawPlane(this.pg, plane, this.pgOffset);
   }
 
   drawIg(plane: OverlayPlane): void {
@@ -657,7 +665,7 @@ export class Compositor implements CompositorLike {
     this.eyes(() => renderer.render(this.ctx, timeUs, fitRect(f.width, f.height, this.canvas.width, this.canvas.height), { ...opts, storage: opts.storage ?? this.storageSize }));
   }
 
-  private drawPlane(held: PlaneCanvas | null, plane: OverlayPlane): PlaneCanvas {
+  private drawPlane(held: PlaneCanvas | null, plane: OverlayPlane, depth = 0): PlaneCanvas {
     // a plane with a matrix of its own (a DVD subpicture) is never an Ultra HD disc's
     const colours = plane.matrix === 'bt709' ? this.planeColours() : null;
     const key = colours?.key ?? null;
@@ -689,7 +697,10 @@ export class Compositor implements CompositorLike {
     // a DVD subpicture plane (non-square pixels) covers the video's display rectangle; any other keeps its own shape
     const shape = plane.fitVideo && this.frameSize ? this.frameSize : plane;
     const r = fitRect(shape.width, shape.height, width, height);
-    this.eyes(() => this.ctx.drawImage(pc.canvas, r.x, r.y, r.width, r.height));
+    // depth: the two eyes see the plane moved apart, right in the left eye for something in front of the screen
+    const split = this.stereoMode === 'side-by-side' || this.stereoMode === 'top-bottom';
+    const shift = split ? (depth * r.width) / PLANE_WIDTH : 0;
+    this.eyes((eye) => this.ctx.drawImage(pc.canvas, r.x + (eye === 0 ? shift : -shift), r.y, r.width, r.height));
     return pc;
   }
 }

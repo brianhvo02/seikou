@@ -117,7 +117,7 @@ Things to know:
 - Both views are decoded by the player itself, which takes a fast device. The first time you choose a 3D output the player measures the device for a few seconds. Where it is too slow, or falls behind while playing, the film plays in 2D with a notice.
 - It needs the disc at **Original** quality: a lower quality level carries one view only, so it plays in 2D.
 - Many 3D discs decide between their 2D and 3D film as they start. If the disc was already playing in 2D when you chose a 3D output, start it again.
-- Subtitles and menus are shown at the depth of the screen, the same for both eyes. Shaders, deinterlacing and the browser's video player are not used for a 3D film.
+- In Side by side and Top and bottom a disc's own subtitles sit at the depth the disc gives them; menus, subtitle files and the anaglyph picture are at the depth of the screen. Shaders, deinterlacing and the browser's video player are not used for a 3D film.
 - Not supported yet: interlaced 3D (a few concerts and documentaries), a disc's own 3D menus and 3D subtitles, and headsets.
 
 ## Deinterlacing

@@ -112,9 +112,12 @@ session whose decoder falls behind while playing (pairs dropped for some seconds
 into the canvas (what a 3D television or projector expects from a computer); or anaglyph, red from the left view and
 green and blue from the right. `Compositor` draws on a 2D context, so the first three are its own draws and anaglyph
 is a WebGL2 stage before it, on the pattern of `render/tone-mapper.ts`. Subtitles, text and menus are drawn once per eye at
-the screen's depth. The disc's own depth offsets for them (offset sequences, carried in the dependent stream and
-named per stream in `STN_table_SS`) are the stage's last task: built only if their layout can be confirmed on the
-disc, and left at screen depth with a known issue if not.
+the screen's depth, but a disc's PG subtitles, which take the disc's own depth offsets in the split modes. Those were
+confirmed on the disc and built: each group of pictures of the dependent view opens with an SEI message (MVC
+scalable nesting holding user data marked `OFMD`) of ten header bytes and then one byte a picture for each of the
+playlist's offset sequences (a direction bit and seven bits of pixels), sequence by sequence; the sizes account for
+every byte, the sequence count equals `STN_table_SS`'s, and the pictures counted equal the stream's. `STN_table_SS`
+gives each PG stream's sequence in two bytes after the video entry. Menus (IG) and text keep the screen's depth.
 
 **The setting and the registers.** "3D" is a device setting of its own (`localStorage`, default Off), shown in the
 video output menu. `disc/capabilities.ts` reports a stereoscopic player and display (PSR21 to PSR24, profile 5) only

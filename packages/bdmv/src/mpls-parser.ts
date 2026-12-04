@@ -227,6 +227,13 @@ export interface DependentVideo {
   readonly subPathId: number;
   /** The clip entry of a multi-clip sub play item. */
   readonly subClipId: number;
+  /** How many offset sequences the dependent view's stream carries for this play item; 0 when the table says none. */
+  readonly offsetSequences: number;
+  /**
+   * The offset sequence each PG stream of the play item sits at (same order as its STN's PG streams), which places the
+   * subtitle in depth; empty when the table does not give them in the layout this parser reads.
+   */
+  readonly pgOffsetSequences: readonly number[];
 }
 
 /**
@@ -318,7 +325,7 @@ export function parseMpls(bytes: Uint8Array): Mpls {
     marks: readMarks(r, markPos),
     pipMetadata: readPipMetadata(bytes, extensions),
     extSubPaths: readExtSubPaths(bytes, extensions),
-    dependentVideo: readDependentVideo(bytes, extensions, playItems.length),
+    dependentVideo: readDependentVideo(bytes, extensions, playItems),
     baseViewIsRight,
   };
 }
@@ -381,11 +388,12 @@ function readExtSubPaths(bytes: Uint8Array, extensions: readonly ExtensionEntry[
 /**
  * The dependent view's stream of each play item, from `STN_table_SS` (the extension entry with ID1 2 and ID2 1): one
  * table per play item, each a 16-bit length, 16 bits of flags, then the dependent video's stream entry and its
- * attributes (the offset sequence ids of the graphics streams that follow are not read). libbluray skips this entry;
+ * attributes, the number of offset sequences and each PG stream's offset sequence (what follows for the menu
+ * streams is not read). libbluray skips this entry;
  * the layout is as measured on a disc. Null for a play item whose entry is not a stream on a sub-path; empty when the
  * playlist has no table, or the table does not hold one whole entry per play item.
  */
-function readDependentVideo(bytes: Uint8Array, extensions: readonly ExtensionEntry[], playItemCount: number): (DependentVideo | null)[] {
+function readDependentVideo(bytes: Uint8Array, extensions: readonly ExtensionEntry[], playItems: readonly PlayItem[]): (DependentVideo | null)[] {
   const entry = extensions.find((e) => e.id1 === 2 && e.id2 === 1);
   if (!entry) return [];
   const end = entry.start + entry.length;
@@ -393,7 +401,7 @@ function readDependentVideo(bytes: Uint8Array, extensions: readonly ExtensionEnt
   try {
     const r = new ByteReader(bytes.subarray(0, end));
     let at = entry.start;
-    for (let i = 0; i < playItemCount; i++) {
+    for (let i = 0; i < playItems.length; i++) {
       r.seek(at);
       const length = r.u16();
       const next = at + 2 + length;
@@ -406,10 +414,31 @@ function readDependentVideo(bytes: Uint8Array, extensions: readonly ExtensionEnt
       const subClipId = r.u8();
       const pid = r.u16();
       r.seek(entryStart + entryLength);
-      r.u8(); // attributes length
+      const attributesLength = r.u8();
+      const attributesStart = r.position;
       const codingType = r.u8();
       if (r.position > next) return [];
-      out.push(type === 2 ? { pid, codingType, subPathId, subClipId } : null);
+      // then the number of offset sequences and, for each PG stream, its offset sequence and a byte of flags; a set
+      // flag means more follows for that stream (views of its own), which is not read
+      let offsetSequences = 0;
+      let pgOffsetSequences: number[] = [];
+      const after = attributesStart + attributesLength;
+      if (after + 2 <= next) {
+        r.seek(after);
+        offsetSequences = r.u16() & 0x3f;
+        const pgCount = playItems[i]!.stn.pg.length;
+        if (r.position + 2 * pgCount <= next) {
+          for (let k = 0; k < pgCount; k++) {
+            const sequence = r.u8();
+            if (r.u8() !== 0) {
+              pgOffsetSequences = [];
+              break;
+            }
+            pgOffsetSequences.push(sequence);
+          }
+        }
+      }
+      out.push(type === 2 ? { pid, codingType, subPathId, subClipId, offsetSequences, pgOffsetSequences } : null);
       at = next;
     }
   } catch {

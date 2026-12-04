@@ -7229,6 +7229,43 @@ describe('Player with a 3D Blu-ray', () => {
     expect(lastState(h)).toBe('playing');
   }, 60_000);
 
+  it("places the subtitle at the depth the disc gives its stream's offset sequence, picture by picture", async () => {
+    // offset metadata as a disc's dependent view carries it at each group of pictures: sequence 1 at 6 pixels in
+    // front for the first second, then 2 behind; sequence 0 at the screen
+    const ofmd = (value: number): Uint8Array => {
+      const user = [0x17, 0xee, 0x8c, 0x60, 0xf8, 0x4d, 0x11, 0xd9, 0x8c, 0xd6, 0x08, 0x00, 0x20, 0x0c, 0x9a, 0x66, 0x4f, 0x46, 0x4d, 0x44, 0x81, 0x00, 0x80, 0x1f, 0xff, 0xf0, 0x82, 24, 0x80, 0x00, ...Array<number>(24).fill(0x80), ...Array<number>(24).fill(value)];
+      return Uint8Array.from([0, 0, 0, 1, 6, 37, user.length + 3, 0x40, 5, user.length, ...user, 0x80]);
+    };
+    const withOffsets = threeD.dependent.map((au, i) => (i % 24 === 0 ? Uint8Array.from([...au.subarray(0, 6), ...ofmd(i < 24 ? 6 : 0x82), ...au.subarray(6)]) : au));
+    const subs = subtitleSegments({ x: 10 }).map((payload) => ({ pts: CLIP_START_PTS + 9_000, payload }));
+    const decoders = mvcDecoders();
+    const wasm = fakeVideoWasm(decoders.openDecoder);
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    const files = buildSyntheticDisc({
+      clips: [
+        { clipId: '00001', videoAus: threeD.base, keyIndices: [0, 24, 48, 72], startPts: CLIP_START_PTS, audio: CodingType.LPCM, pgStreams: [{ pid: 0x1200, lang: 'eng', units: subs }, { pid: 0x1201, lang: 'jpn', units: subs }] },
+        { clipId: '00002', videoAus: withOffsets, keyIndices: [0, 24, 48, 72], startPts: CLIP_START_PTS, videoPid: 0x1012, videoCodingType: CodingType.MVC },
+      ],
+      playlists: [{ id: '00000', clipIds: ['00001'], dependentClipIds: ['00002'], pgOffsetSequences: [0, 1] }],
+    });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(files) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    const depth = (us: number): number => (h.player as unknown as { pgDepth(us: number): number }).pgDepth(us);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 2 } });
+    await h.play(1500);
+    expect(stereoOf(h)?.playing).toBe(true);
+    expect(depth(500_000)).toBe(6);
+    expect(depth(1_200_000)).toBe(-2);
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } });
+    await h.play(100);
+    expect(depth(500_000)).toBe(0); // the first stream's sequence sits at the screen
+    await h.player.handle({ type: 'selectSubtitle', choice: { kind: 'off' } });
+    await h.play(100);
+    expect(depth(500_000)).toBe(0);
+  }, 30_000);
+
   it('gives the compositor the 3D mode chosen before the canvas came', async () => {
     const modes: string[] = [];
     const p = new Player({

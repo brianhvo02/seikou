@@ -133,8 +133,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   playlist (one whose extension data names a dependent view) plays with both views decoded by edge264 in WebAssembly
   (`mvc.wasm`, one thread), paired by decode time and shown side by side, top and bottom or as a red and cyan
   anaglyph; with 3D off, or where the device is too slow or the second view can't be read, it plays in 2D. Left
-  open, on purpose: subtitles, menus and text sit at screen depth for both eyes (the disc's offset sequences are not
-  read); the disc's 3D menus and 3D subtitle streams (`STN_table_SS`'s other entries) are not read; interlaced 3D is
+  open, on purpose: a disc's subtitles (PG) sit at the depth the disc gives them in the two split modes (its offset
+  sequences, read from the dependent view's stream and `STN_table_SS` as measured on one disc; which way the
+  direction bit points is taken from the usual reading, in front of the screen when clear, and was not checked on a
+  3D display; a group's offsets are counted from its first unit's time, a picture or two late where a group opens
+  with B pictures), while menus, text subtitles and the anaglyph picture stay at screen depth; the disc's 3D menus and 3D subtitle streams (`STN_table_SS`'s other entries) are not read; interlaced 3D is
   refused by the decoder; a multi-angle item inside a 3D playlist plays in 2D; a quality level is 2D (it re-encodes
   the base view); shaders, deinterlacing, the HDR conversion, the element path and Picture in Picture don't take a
   pair; BD-J's stereoscopic classes stay stubs; PSR24 is set as libbluray sets it (all ones), since its bits are not

@@ -138,7 +138,7 @@ export interface MplsSpec {
   /** Picture-in-picture metadata, written as the extension data's entry 1.1. */
   pipMetadata?: PipMetadataSpec[];
   /** The dependent view of a 3D playlist: extension entries 2.1 (STN_table_SS) and 2.2 (a type 8 sub-path of its clips, one per play item). */
-  stereo?: { dependentClipIds: string[]; pid: number; format?: number; rate?: number };
+  stereo?: { dependentClipIds: string[]; pid: number; format?: number; rate?: number; /** How many offset sequences the dependent view carries, and the sequence of each PG stream of a play item (the same for every item). */ offsetSequences?: number; pgOffsetSequences?: number[] };
   /** AppInfoPlayList's mvc_base_view_r_flag: the base view is the right eye's. */
   baseViewIsRight?: boolean;
   /** Further extension data entries, written as given. */
@@ -292,10 +292,12 @@ export function buildMpls(spec: MplsSpec): Uint8Array<ArrayBuffer> {
     // attributes and no offset sequences. Then the sub-path extension with the type 8 sub-path of dependent clips.
     const table = new ByteWriter();
     for (let i = 0; i < spec.playItems.length; i++) {
-      table.u16(20).u16(0);
+      const pgSequences = spec.stereo.pgOffsetSequences ?? [];
+      table.u16(20 + 2 * pgSequences.length).u16(0);
       table.u8(9).u8(2).u8((spec.subPaths ?? []).length).u8(0).u16(spec.stereo.pid).zeros(4); // sub-path ids count on from the playlist's own sub-paths
       table.u8(5).u8(0x20).u8(((spec.stereo.format ?? 6) << 4) | (spec.stereo.rate ?? 1)).zeros(3);
-      table.u16(0);
+      table.u16(spec.stereo.offsetSequences ?? 0);
+      for (const sequence of pgSequences) table.u8(sequence).u8(0);
     }
     extensions.push({ id1: 2, id2: 1, data: table.toBytes() });
     const paths = new ByteWriter();

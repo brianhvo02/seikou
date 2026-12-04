@@ -137,6 +137,8 @@ export interface SyntheticPlaylistSpec {
   pip?: Record<number, { x: number; y: number; scale?: number; lumaKey?: number; fromSeconds?: number; seconds?: number }>;
   /** Makes the playlist 3D: the dependent view's clip of each play item (its video PID is read from the clip). */
   dependentClipIds?: string[];
+  /** With `dependentClipIds`: the offset sequence of each PG stream of the play items (STN_table_SS). */
+  pgOffsetSequences?: number[];
   /** Play item index → the enhancement-layer clip (from `enhancementClips`) of a type 10 sub-path covering the item. */
   enhancementLayer?: Record<number, string>;
 }
@@ -363,7 +365,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const pipMetadata = pip.map((p) => ({ clipRef: p.index, lumaKey: p.w.lumaKey, positions: [{ time: pipStart(p), x: p.w.x, y: p.w.y, scale: p.w.scale }] }));
     const dependent = playlist.dependentClipIds?.map((id) => clips.get(id));
     if (dependent?.some((c) => !c)) throw new Error(`unknown dependent clip in ${playlist.id}`);
-    const stereo = playlist.dependentClipIds && dependent ? { dependentClipIds: playlist.dependentClipIds, pid: dependent[0]!.video.pid, format: dependent[0]!.video.format, rate: dependent[0]!.video.rate } : undefined;
+    const stereo = playlist.dependentClipIds && dependent ? { dependentClipIds: playlist.dependentClipIds, pid: dependent[0]!.video.pid, format: dependent[0]!.video.format, rate: dependent[0]!.video.rate, ...(playlist.pgOffsetSequences ? { offsetSequences: 32, pgOffsetSequences: playlist.pgOffsetSequences } : {}) } : undefined;
     files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subPaths.length > 0 ? subPaths : undefined, pipMetadata: pipMetadata.length > 0 ? pipMetadata : undefined, stereo }));
   }
   return files;

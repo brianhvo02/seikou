@@ -309,8 +309,8 @@ describe('the 3D tables of a playlist', () => {
     expect(mpls.extSubPaths[0]!.type).toBe(8);
     expect(mpls.extSubPaths[0]!.items.map((i) => i.clipId)).toEqual(['00002', '00004']);
     expect(mpls.dependentVideo).toEqual([
-      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0 },
-      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0 },
+      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0, offsetSequences: 0, pgOffsetSequences: [] },
+      { pid: 0x1012, codingType: CodingType.MVC, subPathId: 0, subClipId: 0, offsetSequences: 0, pgOffsetSequences: [] },
     ]);
     expect(dependentClip(mpls, 0)).toEqual({ clipId: '00002', stcId: 0, pid: 0x1012 });
     expect(dependentClip(mpls, 1)).toEqual({ clipId: '00004', stcId: 0, pid: 0x1012 });
@@ -322,7 +322,7 @@ describe('the 3D tables of a playlist', () => {
     const own = [{ type: 3, items: [{ clipId: '00009', inTime: 0, outTime: 45_000 }] }, { type: 3, items: [{ clipId: '00010', inTime: 0, outTime: 45_000 }] }];
     const mpls = parseMpls(buildMpls({ playItems: items, subPaths: own, stereo }));
     expect(mpls.subPaths).toHaveLength(2);
-    expect(mpls.dependentVideo[0]).toEqual({ pid: 0x1012, codingType: CodingType.MVC, subPathId: 2, subClipId: 0 });
+    expect(mpls.dependentVideo[0]).toMatchObject({ pid: 0x1012, codingType: CodingType.MVC, subPathId: 2, subClipId: 0 });
     expect(dependentClip(mpls, 1)).toEqual({ clipId: '00004', stcId: 0, pid: 0x1012 });
   });
 
@@ -361,6 +361,25 @@ describe('the 3D tables of a playlist', () => {
     const both = parseMpls(buildMpls({ playItems: items, stereo }));
     expect(dependentClip({ ...both, extSubPaths: [] }, 0)).toBeNull();
     expect(dependentClip({ ...both, dependentVideo: [] }, 0)).toBeNull();
+  });
+
+  it("reads how many offset sequences the stream carries and which one each subtitle stream sits at", () => {
+    // as measured on a disc: after the video's attributes, the count of offset sequences, then two bytes for each PG
+    // stream of the play item, the first its offset sequence
+    const table = new Uint8Array([0, 30, 0, 0, 9, 2, 0, 0, 0x10, 0x12, 0, 0, 0, 0, 5, 0x20, 0x61, 0, 0, 0, 0, 0x20, 4, 0, 2, 0, 3, 0, 0, 0, 1, 0]);
+    const pg = [0x1200, 0x1201, 0x1202, 0x1203, 0x1204].map((pid) => ({ pid, codingType: CodingType.PG, lang: 'eng' }));
+    const mpls = parseMpls(buildMpls({ playItems: [{ ...items[0]!, pg }], extensionData: [{ id1: 2, id2: 1, data: table }] }));
+    expect(mpls.dependentVideo[0]).toMatchObject({ pid: 0x1012, offsetSequences: 32, pgOffsetSequences: [4, 2, 3, 0, 1] });
+  });
+
+  it('reads no subtitle offsets from a table that ends before them, or that marks a stream as having views of its own', () => {
+    const short = parseMpls(buildMpls({ playItems: items, stereo }));
+    expect(short.dependentVideo[0]).toMatchObject({ offsetSequences: 0, pgOffsetSequences: [] });
+    // the second byte of a stream's pair is not zero: a layout this parser does not read
+    const table = new Uint8Array([0, 24, 0, 0, 9, 2, 0, 0, 0x10, 0x12, 0, 0, 0, 0, 5, 0x20, 0x61, 0, 0, 0, 0, 0x20, 4, 0x80, 2, 0]);
+    const pg = [0x1200, 0x1201].map((pid) => ({ pid, codingType: CodingType.PG, lang: 'eng' }));
+    const odd = parseMpls(buildMpls({ playItems: [{ ...items[0]!, pg }], extensionData: [{ id1: 2, id2: 1, data: table }] }));
+    expect(odd.dependentVideo[0]).toMatchObject({ pid: 0x1012, offsetSequences: 32, pgOffsetSequences: [] });
   });
 
   it('reads the flag that makes the base view the right eye', () => {

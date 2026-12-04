@@ -963,6 +963,28 @@ describe('Compositor with a 3D pair', () => {
     expect((text[0]![3] as { storage: unknown }).storage).toEqual({ width: 1920, height: 1080 });
   });
 
+  it('moves the subtitle plane apart in the two eyes by its depth offset: in front of the screen, right in the left eye and left in the right', () => {
+    vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
+    try {
+      const { compositor, drawn } = fake();
+      compositor.setStereoMode('side-by-side');
+      compositor.drawVideo(pair());
+      compositor.setPgOffset(8); // pixels of the 1920-wide plane, drawn 1000 wide here
+      const before = drawn().length;
+      compositor.drawPg(new OverlayPlane(1920, 1080));
+      const draws = drawn().slice(before).filter(([n]) => n === 'drawImage');
+      expect(draws.map((d) => d[2] as number)[0]).toBeCloseTo((8 * 1000) / 1920, 3);
+      expect(draws.map((d) => d[2] as number)[1]).toBeCloseTo((-8 * 1000) / 1920, 3);
+      // with one picture for both eyes there is nothing to move apart
+      compositor.setStereoMode('anaglyph');
+      const again = drawn().length;
+      compositor.drawPg(new OverlayPlane(1920, 1080));
+      expect(drawn().slice(again).filter(([n]) => n === 'drawImage').map((d) => d[2])).toEqual([0]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('draws subtitles once for each eye in the split modes', () => {
     vi.stubGlobal('ImageData', class { constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {} });
     try {
