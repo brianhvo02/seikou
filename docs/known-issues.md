@@ -144,7 +144,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   public; the speed gate decodes a plain H.264 clip and assumes a pair costs 1.34 times a picture (measured on one
   disc); each picture takes the earliest unit time not yet given out, so a picture the decoder drops shifts the
   times after it until the next seek. Checked on the synthetic disc and, outside the repo, on one real disc's
-  playlists and a 17-second sample; not watched on a 3D display, and not on a phone. *Revisit if* a 3D film shows
+  playlists and a 17-second sample; not watched on a 3D display, and not on a phone. Over a NAS the two clips are
+  read side by side through one read-ahead, which keeps one file's chunks ahead: each clip's reads can evict the
+  other's, so a 3D film may fetch several times its size (modelled, about four times worse than one clip; not measured
+  on the NAS). After the second view fails, a seek still reads it, and its units are dropped. The split modes apply to
+  a 3D disc on the canvas only (a 2D disc, and video in the page's element, are drawn whole). *Revisit if* a 3D film shows
   the eyes swapped, subtitles that are uncomfortable in depth, or stutter on a device the gate let through.
 - **Interlaced H.264 (1080i) is decoded in software.** Chrome's hardware decoders fail on streams with
   `frame_mbs_only_flag` 0 ("Decoding error"; HDMV_DISC_A's 1080i logo is MBAFF), so those streams are configured with

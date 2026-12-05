@@ -368,7 +368,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
               value: stereo,
               onPick: (mode) => {
                 stereoSetting().choose(mode);
-                void applyStereoOutput(controller, mode, () => stereoPlayability(controller));
+                void applyStereoOutput(controller, mode, () => stereoPlayability(controller), () => stereoSetting().get());
               },
             }}
             sound={{ value: sound, playing: controller.audioOutputChannels, onPick: (v) => audioChannelsSetting().choose(v) }}

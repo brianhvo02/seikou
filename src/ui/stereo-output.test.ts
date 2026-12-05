@@ -64,6 +64,12 @@ describe('the 3D speed', () => {
     expect(JSON.parse(e.store.data.get(STEREO_SPEED_KEY)!).fps).toBe(30);
   });
 
+  it('answers slow, storing nothing, when the probe could not decode the clip (it answers 0)', async () => {
+    const e = env({ probe: async () => ({ fps: 0, moduleUrl: 'mvc.wasm' }) });
+    expect(await measureStereo(e)).toBe('slow');
+    expect(e.store.data.has(STEREO_SPEED_KEY)).toBe(false);
+  });
+
   it('answers unknown and stores nothing when the page is hidden or the probe gives nothing or throws', async () => {
     for (const over of [{ hidden: () => true }, { probe: async () => null }, { probe: async () => { throw new Error('x'); } }] as Partial<StereoSpeedEnv>[]) {
       const e = env(over);
@@ -81,10 +87,24 @@ describe('the 3D speed', () => {
 });
 
 describe('applyStereoOutput', () => {
+  it('sends nothing for a 3D mode no longer chosen when the measurement ends', async () => {
+    const sent: unknown[] = [];
+    const c = { setStereoOutput: (mode: string, d: boolean) => void sent.push([mode, d]) };
+    let finish!: (v: 'fast') => void;
+    const slowMeasure = () => new Promise<'fast'>((r) => (finish = r));
+    let chosen: string = 'side-by-side';
+    const first = applyStereoOutput(c, 'side-by-side', slowMeasure, () => chosen as never);
+    chosen = 'off';
+    await applyStereoOutput(c, 'off', slowMeasure, () => chosen as never);
+    finish('fast');
+    await first;
+    expect(sent).toEqual([['off', false]]);
+  });
+
   it('sends off without measuring', async () => {
     const sent: unknown[] = [];
     const measure = vi.fn(async () => 'fast' as const);
-    await applyStereoOutput({ setStereoOutput: (mode, decodable) => void sent.push([mode, decodable]) }, 'off', measure);
+    await applyStereoOutput({ setStereoOutput: (mode, decodable) => void sent.push([mode, decodable]) }, 'off', measure, () => 'off');
     expect(sent).toEqual([['off', false]]);
     expect(measure).not.toHaveBeenCalled();
   });
@@ -92,7 +112,7 @@ describe('applyStereoOutput', () => {
   it('sends a 3D mode as decodable for a fast device and for one not measured yet, and not for a slow one or one without the decoder', async () => {
     for (const [speed, decodable] of [['fast', true], ['unknown', true], ['slow', false], ['unavailable', false]] as const) {
       const sent: unknown[] = [];
-      await applyStereoOutput({ setStereoOutput: (mode, d) => void sent.push([mode, d]) }, 'top-bottom', async () => speed);
+      await applyStereoOutput({ setStereoOutput: (mode, d) => void sent.push([mode, d]) }, 'top-bottom', async () => speed, () => 'top-bottom');
       expect(sent).toEqual([['top-bottom', decodable]]);
     }
   });

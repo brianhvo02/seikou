@@ -787,8 +787,13 @@ export class Player {
   /** The 3D output chosen, and whether the page found the device decodes a 3D pair in time. */
   private stereoMode: StereoMode = 'off';
   private stereoDecodable = false;
-  /** The 3D decoder fell behind for good on the open disc since 3D was last turned on: its 3D playlists play in 2D. */
-  private stereoTooSlow = false;
+  /**
+   * Why the open disc's 3D playlists play in 2D since 3D was last turned on: the 3D decoder fell behind for good, or
+   * failed (it could not load, broke on the stream, or gave no picture). Null while nothing has gone wrong.
+   */
+  private stereoDisabled: 'slow' | 'failed' | null = null;
+  /** The 3D mode the compositor was last given; null until it is given one. */
+  private compositorStereo: StereoMode | null = null;
   /** The 3D notices shown for the open disc since 3D was last turned on: each is said once. */
   private readonly stereoNotices = new Set<NoticeCode>();
   /** The deinterlacer, kept across interlaced sessions (its GPU backend with it); null before the first. */
@@ -1112,6 +1117,7 @@ export class Player {
       const waiting = this.pendingTick;
       if (waiting && this.hiddenTicks()) (this.deps.setTimer ?? defaultSetTimer)(HIDDEN_TICK_MS, waiting);
       if (cmd.hidden && this.speedProbeRun) this.speedProbeRun.disturbed = true;
+      if (cmd.hidden && this.stereoProbeRun) this.stereoProbeRun.disturbed = true;
       this.interlacedVideo?.settlePacing();
       this.session?.bob?.settle();
       this.bdj?.session.setHidden(cmd.hidden);
@@ -1237,7 +1243,7 @@ export class Player {
         case 'attachCanvas':
           this.compositor = this.deps.createCompositor(cmd.canvas);
           if (this.shaderStage) this.compositor.setShaderStage?.(this.shaderStage);
-          this.compositor.setStereoMode?.(this.stereoMode);
+          this.compositorStereo = null; // the next paint tells the new compositor
           if (this.background?.current) this.compositor.setBackground?.(this.background.current);
           if (this.bdjVideoArea) this.compositor.setVideoArea?.(this.bdjVideoArea);
           this.hdrSync();
@@ -1581,6 +1587,12 @@ export class Player {
     const textChanged = this.subtitlesDirty || (text !== null && text.changed(subtitlesUs, textOpts));
     this.subtitlesDirty = false;
     const current = this.presenter.current;
+    const stereo = this.compositorStereoMode();
+    if (stereo !== this.compositorStereo) {
+      this.compositorStereo = stereo;
+      this.compositor?.setStereoMode?.(stereo);
+      this.shadersDirty = true; // the picture on screen is drawn again the new way, paused or not
+    }
     const changed = pgChanged || igChanged || textChanged || bdjChanged || this.shadersDirty || this.backgroundDirty || this.elementDirty || this.pipDirty || this.compositor?.secondaryDirty?.() === true;
     this.pipDirty = false;
     this.shadersDirty = false;
@@ -1657,7 +1669,7 @@ export class Player {
 
   /** Whether a 3D playlist is to be played in 3D: a 3D output is chosen, the device decodes pairs in time and has the decoder. */
   private get stereoWanted(): boolean {
-    return this.stereoMode !== 'off' && this.stereoDecodable && !this.stereoTooSlow && this.deps.videoWasm?.mvcWasmUrl !== undefined;
+    return this.stereoMode !== 'off' && this.stereoDecodable && this.stereoDisabled === null && this.deps.videoWasm?.mvcWasmUrl !== undefined;
   }
 
   /**
@@ -1671,11 +1683,10 @@ export class Player {
     const first = this.stereoMode === 'off' && mode !== 'off';
     if (first) {
       this.stereoNotices.clear();
-      this.stereoTooSlow = false;
+      this.stereoDisabled = null;
     }
     this.stereoMode = mode;
     this.stereoDecodable = decodable;
-    this.compositor?.setStereoMode?.(mode);
     this.shadersDirty = true; // the picture on screen is drawn again the new way, paused or not
     const wanted = this.stereoWanted;
     if (wanted !== was) this.syncCapabilities();
@@ -1692,6 +1703,40 @@ export class Player {
     }
     if (mode !== 'off' && !wanted) this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
     if ((s.stereo!.on && !wanted) || (!s.stereo!.on && wanted && !s.stereo!.failed)) await this.restart(disc, this.restartPoint(s));
+  }
+
+  /**
+   * The 3D decoder of the session can't show the film (`slow`: it fell behind for good; `failed`: it could not load,
+   * broke on the stream, or gave no picture): the disc's 3D playlists play in 2D until 3D is next turned on, with one
+   * notice, and the session opens again where it is, through the command queue as the other fallbacks do.
+   */
+  private stereoBreak(s: Session, why: 'slow' | 'failed', reason: string): void {
+    const st = s.stereo;
+    if (!st || this.session !== s) return;
+    this.deps.log?.(`3D: ${reason}`);
+    this.stereoDisabled = why;
+    st.on = false;
+    st.failed = why === 'failed';
+    this.syncCapabilities();
+    if (why === 'failed') this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
+    else this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+    const disc = this.disc;
+    this.enqueue(async () => {
+      if (this.session === s && this.disc === disc && disc && this.state !== 'error') await this.restart(disc, this.restartPoint(s));
+    });
+  }
+
+  /**
+   * The 3D mode the compositor draws with: the chosen one while a 3D Blu-ray is open and its video is on the canvas
+   * (its 2D playlists and menus then show whole in each eye's half, flat on a 3D display), `off` otherwise. A 2D disc
+   * is never split, and neither is video in the page's element, over which overlays alone would be.
+   */
+  private compositorStereoMode(): StereoMode {
+    const disc = this.disc;
+    const index = disc?.index;
+    const disc3d = disc?.format === 'bdmv' && index !== undefined && index.version[1] === '2' && index.version < '0300' && index.appInfo.contentExistFlag;
+    if (!disc3d || this.session?.element) return 'off';
+    return this.stereoMode;
   }
 
   /** A 3D notice, once for the open disc until 3D is turned on again. */
@@ -2032,7 +2077,7 @@ export class Player {
     this.noPictureNotice = 'unsent';
     this.videoWasmFailed = false;
     this.stereoNotices.clear();
-    this.stereoTooSlow = false;
+    this.stereoDisabled = null;
     this.videoWasmFailure = null;
     this.missingAudioLogged = new Set();
     this.levelAudioAsked = null;
@@ -4267,7 +4312,8 @@ export class Player {
             stereo.failed = true;
             this.stereoNotice('stereo-failed', STEREO_FAILED_MESSAGE);
           }
-        } else if (this.stereoMode !== 'off') this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
+        } else if (this.stereoDisabled === 'failed') stereo.failed = true; // said when it failed
+        else if (this.stereoMode !== 'off') this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
       }
     }
     const decoder = picture ? this.createVideoDecoder(video.codingType, { ...(this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}), stereo: stereo?.on === true }) : null;
@@ -6387,10 +6433,13 @@ export class Player {
 
   /** The 3D measurement in progress, or the successful one the Player keeps; a failed one is forgotten. */
   private stereoProbe: Promise<number | null> | null = null;
+  /** The 3D measurement in flight: `disturbed` once a disc loads or plays or the page hides before it ends. */
+  private stereoProbeRun: { disturbed: boolean } | null = null;
 
   /**
    * Answers probeStereoDecoder with stereoDecoderSpeed, as probeSpeed does for the other decoders: one measurement at
-   * a time, a success kept, a failure answered null and forgotten, and null without measuring while the page is
+   * a time, a success kept, a failure (the clip could not be decoded: the module, the stream or the deadline) answered
+   * as 0 pictures a second and forgotten, and null without measuring while the page is
    * hidden or a disc loads or plays, or when one of those overlapped the measurement.
    */
   private probeStereoSpeed(): void {
@@ -6402,16 +6451,17 @@ export class Player {
     }
     if (!this.stereoProbe) {
       const run = { disturbed: false };
-      this.speedProbeRun = run;
+      this.stereoProbeRun = run;
       this.stereoProbe = probeStereoDecoderSpeed({ videoWasm: wasm, nowMs: () => this.deps.nowMs(), ...(this.deps.setTimer ? { setTimer: this.deps.setTimer } : {}) }).then((fps) => {
-        if (this.speedProbeRun === run) this.speedProbeRun = null;
-        return run.disturbed ? null : fps;
+        if (this.stereoProbeRun === run) this.stereoProbeRun = null;
+        // a measurement a disc or a hidden page overlapped is no answer; one that could not decode the clip is 0
+        return run.disturbed ? null : (fps ?? 0);
       });
     }
     const probe = this.stereoProbe;
     const moduleUrl = wasm.mvcWasmUrl;
     void probe.then((fps) => {
-      if (fps === null && this.stereoProbe === probe) this.stereoProbe = null;
+      if ((fps === null || fps === 0) && this.stereoProbe === probe) this.stereoProbe = null;
       this.deps.emit({ type: 'stereoDecoderSpeed', speed: fps === null ? null : { fps, moduleUrl } });
     });
   }
@@ -6475,12 +6525,7 @@ export class Player {
     skip.slowSent = true;
     if (s.stereo?.on) {
       // the 3D decoder can skip nothing (each view refers to the other's pictures): the film goes on in 2D
-      this.deps.log?.(`3D: the decoder has been behind for ${SLOW_DECODE_US / 1e6} s`);
-      this.stereoTooSlow = true;
-      this.syncCapabilities();
-      this.stereoNotice('stereo-slow', STEREO_SLOW_MESSAGE);
-      const disc = this.disc;
-      if (disc) void this.restart(disc, this.restartPoint(s));
+      this.stereoBreak(s, 'slow', `the decoder has been behind for ${SLOW_DECODE_US / 1e6} s`);
       return;
     }
     this.deps.log?.(`The video decoder has skipped pictures for ${SLOW_DECODE_US / 1e6} s in a row to keep up`);
@@ -6529,6 +6574,11 @@ export class Player {
    */
   private videoWasmFallback(s: Session, reason: string): void {
     if (this.session !== s) return;
+    if (s.stereo?.on) {
+      // the 3D decoder failed: the film goes on in 2D through WebCodecs; the MPEG-2 and VC-1 decoder is not to blame
+      this.stereoBreak(s, 'failed', reason);
+      return;
+    }
     this.videoWasmFailed = true;
     this.videoWasmFailure = reason;
     this.deps.log?.(`The video decoder failed, so the video plays without a picture: ${reason}`);
@@ -6759,7 +6809,10 @@ export class Player {
     if (state === this.state) return;
     this.state = state;
     if (state !== 'paused') this.pausedHere = false;
-    if (this.speedProbeRun && (state === 'loading' || state === 'buffering' || state === 'playing')) this.speedProbeRun.disturbed = true;
+    if (state === 'loading' || state === 'buffering' || state === 'playing') {
+      if (this.speedProbeRun) this.speedProbeRun.disturbed = true;
+      if (this.stereoProbeRun) this.stereoProbeRun.disturbed = true;
+    }
     this.deps.emit({ type: 'state', state });
   }
 

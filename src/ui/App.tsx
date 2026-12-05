@@ -73,7 +73,7 @@ function createAppController(): PlayerController {
   controller.setVideoPath(initialVideoPath());
   controller.setDeinterlace(deinterlaceSetting().get());
   // a 3D mode saved on this device: sent once the device's 3D decode speed is known (measured now if it never was)
-  void applyStereoOutput(controller, stereoSetting().get(), () => stereoPlayability(controller));
+  void applyStereoOutput(controller, stereoSetting().get(), () => stereoPlayability(controller), () => stereoSetting().get());
   // before the first gesture starts the audio output: its channel count is fixed for the page's life
   controller.setAudioChannels(audioChannelsSetting().outputChoice());
   controller.setNightMode(nightModeSetting().get());

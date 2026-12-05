@@ -114,7 +114,7 @@ A 3D Blu-ray carries a second view of the film beside the ordinary one. Seikou p
 
 Things to know:
 
-- Both views are decoded by the player itself, which takes a fast device. The first time you choose a 3D output the player measures the device for a few seconds. Where it is too slow, or falls behind while playing, the film plays in 2D with a notice.
+- Both views are decoded by the player itself, which takes a fast device. With a 3D output chosen, the player measures the device for a few seconds while no disc is playing (and again after an update to Seikou, and once a month); a device that can't be measured yet is given a try. Where it is too slow, falls behind while playing, or the decoder fails, the film plays in 2D with a notice.
 - It needs the disc at **Original** quality: a lower quality level carries one view only, so it plays in 2D.
 - Many 3D discs decide between their 2D and 3D film as they start. If the disc was already playing in 2D when you chose a 3D output, start it again.
 - In Side by side and Top and bottom a disc's own subtitles sit at the depth the disc gives them; menus, subtitle files and the anaglyph picture are at the depth of the screen. Shaders, deinterlacing and the browser's video player are not used for a 3D film.

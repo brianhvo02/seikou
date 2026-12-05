@@ -116,6 +116,8 @@ interface Harness {
   order: string[];
   /** The shader stages handed to setShaderStage, one entry per call. */
   shaderStages: Array<ShaderStage | null>;
+  /** The 3D modes handed to setStereoMode, one entry per call. */
+  stereoModes: string[];
   /** The disc's files, to open it again. */
   entries: ReturnType<typeof discEntries>;
   /** While `on`, the left channel as the output played it. */
@@ -194,6 +196,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
   const frames: Array<() => void> = [];
   const order: string[] = [];
   const shaderStages: Array<ShaderStage | null> = [];
+  const stereoModes: string[] = [];
   let stage: ShaderStage | null = null;
   const clock = { ms: 1000 };
   const textDraws: Harness['textDraws'] = [];
@@ -253,6 +256,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
         pgDraws.push(plane);
         plane.takeDirty();
       },
+      setStereoMode: (m) => void stereoModes.push(m),
       setShaderStage: (s) => {
         shaderStages.push(s);
         stage = s;
@@ -283,6 +287,7 @@ async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?:
     frames,
     order,
     shaderStages,
+    stereoModes,
     entries,
     ringPlaying: () => Atomics.load(views.control, Control.Playing) === 1,
     audibleFrames,
@@ -7266,19 +7271,55 @@ describe('Player with a 3D Blu-ray', () => {
     expect(depth(500_000)).toBe(0);
   }, 30_000);
 
-  it('gives the compositor the 3D mode chosen before the canvas came', async () => {
-    const modes: string[] = [];
-    const p = new Player({
-      emit: () => undefined,
-      videoCodecApi: {} as never,
-      nowMs: () => 0,
-      requestFrame: () => undefined,
-      createCompositor: () => ({ setStereoMode: (m: string) => void modes.push(m), drawVideo: () => undefined, drawIg: () => undefined, drawPg: () => undefined }) as never,
-    } as unknown as PlayerDeps);
-    await p.handle({ type: 'setStereoOutput', mode: 'top-bottom', decodable: true });
-    await p.handle({ type: 'attachCanvas', canvas: {} as OffscreenCanvas });
-    expect(modes).toEqual(['top-bottom']);
-  });
+  it('splits the picture for a 3D disc only: a 2D disc is drawn whole with a split mode chosen', async () => {
+    const flat = await harness(CodingType.LPCM);
+    await flat.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await flat.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(flat);
+    await flat.play(200);
+    expect(flat.stereoModes.at(-1)).toBe('off');
+    const { h } = await open3d();
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00001' }); // the 3D disc's 2D playlist: drawn in both halves
+    await untilPlaying(h);
+    await h.play(200);
+    expect(h.stereoModes.at(-1)).toBe('side-by-side');
+  }, 30_000);
+
+  it('goes back to 2D once, and says so, when the 3D decoder fails, without blanking other playlists', async () => {
+    const tried: string[] = [];
+    const wasm = fakeVideoWasm(async (url) => {
+      tried.push(url);
+      throw new Error('the module could not be fetched');
+    });
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm' }) });
+    await h.player.handle({ type: 'open', disc: { kind: 'files', entries: discEntries(fixtureDiscFiles('disc-3d')) } });
+    await h.player.handle({ type: 'setStereoOutput', mode: 'side-by-side', decodable: true });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await h.play(3000);
+    expect(tried).toEqual(['mvc.wasm']); // one try, no loop
+    expect(notices(h, 'stereo-failed')).toHaveLength(1);
+    expect(notices(h, 'stereo-slow')).toEqual([]);
+    expect(h.drawn.length).toBeGreaterThan(10);
+    expect(lastState(h)).toBe('playing');
+    expect(stereoOf(h)).toMatchObject({ playing: false, off: 'failed' });
+    expect(h.events.some((e) => e.type === 'videoDecoderTrouble')).toBe(false);
+    // the MPEG-2 and VC-1 decoder is not counted as failed on this disc
+    expect((h.player as unknown as { videoWasmFailed: boolean }).videoWasmFailed).toBe(false);
+  }, 30_000);
+
+  it('answers the 3D speed probe with 0 when the clip could not be decoded, and null when it would not measure', async () => {
+    const wasm = fakeVideoWasm(async () => {
+      throw new Error('the module could not be fetched');
+    });
+    const h = await harness(undefined, { noOpen: true, videoWasm: (nowMs) => ({ ...wasm.deps(nowMs), mvcWasmUrl: 'mvc.wasm', stereoBench: { h264Url: 'clip', fetchBytes: async () => threeD.base[0]! } }) });
+    await h.player.handle({ type: 'probeStereoDecoder' });
+    await vi.waitFor(() => expect(h.events.some((e) => e.type === 'stereoDecoderSpeed')).toBe(true));
+    expect(h.events.find((e) => e.type === 'stereoDecoderSpeed')).toEqual({ type: 'stereoDecoderSpeed', speed: { fps: 0, moduleUrl: 'mvc.wasm' } });
+    const none = await harness(undefined, { noOpen: true });
+    await none.player.handle({ type: 'probeStereoDecoder' });
+    expect(none.events.find((e) => e.type === 'stereoDecoderSpeed')).toEqual({ type: 'stereoDecoderSpeed', speed: null });
+  }, 30_000);
 
   it('plays in 2D where no 3D decoder module was given', async () => {
     const { h, wasm } = await open3d({ mvc: false });

@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { readdirSync } from 'node:fs';
 import { formatLicenses, MissingLicenseError, packageRootOf, readPackageLicenses, readVendored, rootsFromMetafile } from './third-party-licenses.ts';
+import { SITE_VENDORED } from './licenses-plugin.ts';
 
 function pkg(root: string, name: string, files: Record<string, string>, meta: object = {}): string {
   const dir = join(root, 'node_modules', name);
@@ -106,4 +108,17 @@ describe('vendored works, metafile roots and formatting', () => {
     expect(here).toContain('werift');
     expect(run(join(repo, 'server'))).toBe(here);
   }, 60_000);
+});
+
+describe('SITE_VENDORED', () => {
+  const repo = fileURLToPath(new URL('..', import.meta.url));
+
+  it('names files that exist', () => {
+    expect(() => readVendored(repo, SITE_VENDORED)).not.toThrow();
+  });
+
+  it("carries the NOTICE of every WebAssembly module the engine ships, so each upstream's licence goes with its binary", () => {
+    const listed = new Set(SITE_VENDORED.flatMap((w) => w.files));
+    for (const module of readdirSync(join(repo, 'packages/engine/wasm'))) expect(listed.has(`packages/engine/wasm/${module}/NOTICE`), module).toBe(true);
+  });
 });

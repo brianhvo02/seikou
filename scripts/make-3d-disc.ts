@@ -47,6 +47,8 @@ const files = buildSyntheticDisc({
   ],
   movieObjects: buildMovieObjects([{ cmds: [asm.playPl(imm(0))] }, { cmds: [asm.playPl(imm(1))] }]),
   index: {
+    // a 3D disc says so in AppInfoBDMV, and asks for 3D output first, as the disc measured does
+    appInfo: { contentExistFlag: true, initialOutputModePreference: 1 },
     firstPlay: { kind: 'hdmv', movieObjectId: 0, playbackType: INTERACTIVE },
     topMenu: { kind: 'hdmv', movieObjectId: 0, playbackType: INTERACTIVE },
     titles: [

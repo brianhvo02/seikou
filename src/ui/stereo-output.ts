@@ -119,7 +119,8 @@ export interface StereoSpeedEnv {
 
 /**
  * Whether this device decodes a 3D film in time: the speed stored for this build when it is under 30 days old, else a
- * probe, whose answer is stored. `unknown`, with nothing stored, when the page is hidden or the probe gives nothing
+ * probe, whose answer is stored. `slow`, with nothing stored, when the probe could not decode its clip (it answers 0).
+ * `unknown`, with nothing stored, when the page is hidden or the probe gives nothing
  * (the engine does not measure while a disc plays) or throws. Never rejects.
  */
 export async function measureStereo(env: StereoSpeedEnv): Promise<StereoSpeedClass> {
@@ -150,6 +151,8 @@ export async function measureStereo(env: StereoSpeedEnv): Promise<StereoSpeedCla
     speed = null;
   }
   if (!speed) return 'unknown';
+  // the decoder could not decode the clip here (it may load another time, as when offline): not kept
+  if (!(speed.fps > 0)) return 'slow';
   try {
     env.storage()?.setItem(STEREO_SPEED_KEY, JSON.stringify({ build: env.build, fps: speed.fps, measuredAt: now }));
   } catch {
@@ -162,13 +165,21 @@ export async function measureStereo(env: StereoSpeedEnv): Promise<StereoSpeedCla
  * Sends the 3D choice to the engine with whether the device decodes a 3D film in time. `off` is sent at once. A 3D
  * mode waits for `measure`: a device found fast, or not measured yet (a disc is playing, so nothing can be measured:
  * the engine itself goes back to 2D if its decoder falls behind), counts as able; a slow one, or one with no 3D
- * decoder, plays 3D films in 2D.
+ * decoder, plays 3D films in 2D. Nothing is sent when `chosen` (the setting as it is now) no longer names `mode` once
+ * the measurement ends: a later choice was sent meanwhile.
  */
-export async function applyStereoOutput(controller: { setStereoOutput(mode: StereoMode, decodable: boolean): void }, mode: StereoMode, measure: () => Promise<StereoSpeedClass>): Promise<void> {
+export async function applyStereoOutput(
+  controller: { setStereoOutput(mode: StereoMode, decodable: boolean): void },
+  mode: StereoMode,
+  measure: () => Promise<StereoSpeedClass>,
+  chosen: () => StereoMode,
+): Promise<void> {
   if (mode === 'off') {
     controller.setStereoOutput('off', false);
     return;
   }
   const speed = await measure();
+  // another choice made meanwhile was sent, or will be: this one is stale
+  if (chosen() !== mode) return;
   controller.setStereoOutput(mode, speed === 'fast' || speed === 'unknown');
 }

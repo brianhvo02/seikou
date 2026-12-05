@@ -58,7 +58,7 @@ export interface StereoTelemetry {
   readonly mode: StereoMode;
   /** Both views of the playing playlist are being decoded. */
   readonly playing: boolean;
-  /** Pairs decoded since the playlist opened. */
+  /** Pairs sent to the decoder since the playlist opened. */
   readonly pairs: number;
   /** The decoder's mean time per pair in milliseconds; null before any, and while not playing in 3D. */
   readonly decodeMs: number | null;
@@ -1006,8 +1006,9 @@ export type EngineEvent =
   | { readonly type: 'videoDecoderSpeed'; readonly speed: VideoDecoderSpeed | null }
   /**
    * The answer to probeStereoDecoder: pictures decoded per second of the 1080p H.264 clip by the 3D decoder (a pair
-   * costs about a third more than one of these), with the module's URL so a stored answer can be told from another
-   * build's. Null when it was not measured or could not be.
+   * costs about a third more than one of these), with the module's URL; 0 when the clip could not be decoded (the
+   * module did not load, the decoder failed, or the deadline passed). Null when it was not measured: no 3D decoder,
+   * a hidden page, a disc loading or playing.
    */
   | { readonly type: 'stereoDecoderSpeed'; readonly speed: { readonly fps: number; readonly moduleUrl: string } | null };
 

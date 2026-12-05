@@ -21,13 +21,22 @@ export class StereoOffsets {
     return this.groups.length;
   }
 
-  /** The offsets of the group whose first picture shows at `startUs`; a group already held for that time is replaced. */
+  /**
+   * The offsets of the group whose first picture shows at `startUs`; a group already held for that time is replaced.
+   * Past MAX_GROUPS, the groups farthest in time from this one are dropped.
+   */
   add(startUs: number, meta: OffsetMetadata): void {
     let at = this.groups.length;
     while (at > 0 && this.groups[at - 1]!.startUs > startUs) at--;
     if (at > 0 && this.groups[at - 1]!.startUs === startUs) this.groups[at - 1] = { startUs, meta };
     else this.groups.splice(at, 0, { startUs, meta });
-    if (this.groups.length > MAX_GROUPS) this.groups.splice(0, this.groups.length - MAX_GROUPS);
+    // over the limit, the groups farthest in time from the one just read go (after a seek back that is the far end)
+    while (this.groups.length > MAX_GROUPS) {
+      const first = this.groups[0]!.startUs;
+      const last = this.groups[this.groups.length - 1]!.startUs;
+      if (startUs - first >= last - startUs) this.groups.shift();
+      else this.groups.pop();
+    }
   }
 
   /**

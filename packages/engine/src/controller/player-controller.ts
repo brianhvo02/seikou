@@ -849,7 +849,7 @@ export class PlayerController {
    * How fast this device decodes a 3D Blu-ray's video through the engine's 3D decoder: pictures per second of the
    * 1080p H.264 clip shipped with the engine (sends `probeStereoDecoder`), with the decoder module's URL. A 3D pair
    * costs about a third more than one of these pictures, and a film needs 24 pairs a second. A successful answer is
-   * kept. Resolves null (never rejects) when the engine has no 3D decoder, will not measure now (the page is hidden or
+   * kept; `fps` is 0 when the clip could not be decoded (not kept). Resolves null (never rejects) when the engine has no 3D decoder, will not measure now (the page is hidden or
    * a disc loads or plays), the measurement failed, or no answer came in time; a null is not kept.
    * @example ../../examples/player-controller.browser.ts#probeStereoDecoder
    */

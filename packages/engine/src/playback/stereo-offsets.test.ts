@@ -38,6 +38,9 @@ describe('StereoOffsets', () => {
     for (let i = 0; i < 400; i++) o.add(10_000_000 + i * 1_000_000, group(24, () => 2));
     expect(o.size).toBeLessThanOrEqual(256);
     expect(o.at(10_000_000 + 399 * 1_000_000, 0)).toBe(2);
+    // a seek back after many groups: the group just read is kept, and the farthest from it go
+    o.add(10_000_000, group(24, () => 7));
+    expect(o.at(10_500_000, 0)).toBe(7);
     o.clear();
     expect(o.at(5_500_000, 0)).toBe(0);
   });
