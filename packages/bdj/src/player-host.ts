@@ -398,11 +398,15 @@ export class PlayerBdjHost implements PlayerBdjHostLike {
     if (reason === BDJ_PLAYBACK_STOP) return 1;
     if (reason === BDJ_PLAYBACK_START) this.waitStart = false;
     this.still = rate < 0.5;
-    if (this.playlist) this.deps.port.setRate(!this.waitStart && !this.still ? 1 : 0);
+    // as a player, the program's own rates are played where the player has them (fast forward and reverse, slow
+    // motion); libbluray's application plays or holds
+    const asked = this.deps.asPlayer && this.titleType === 'bdj' ? (this.deps.port.playedRate?.(rate) ?? (this.still ? 0 : 1)) : this.still ? 0 : 1;
+    if (this.deps.asPlayer && this.titleType === 'bdj') this.still = asked === 0;
+    if (this.playlist) this.deps.port.setRate(!this.waitStart && !this.still ? asked : 0);
     else if (reason === BDJ_PLAYBACK_START && this.stopped) void this.resumeStopped(this.stopped);
-    // the player plays at normal speed or holds the picture, nothing between or beyond: Java is told which, where it
-    // asked for another rate (a Clock "is only guaranteed to set its rate exactly to 1.0")
-    const played = this.still ? 0 : 1;
+    // Java is told the rate really played, where it asked for another (a Clock "is only guaranteed to set its rate
+    // exactly to 1.0")
+    const played = asked;
     if (this.deps.asPlayer && this.titleType === 'bdj' && rate !== played) this.deps.events.rate(played * RATE_NORMAL);
     return 1;
   }

@@ -3610,10 +3610,37 @@ export class Player {
       setRate: (rate) =>
         this.enqueue(async () => {
           // repeated starts are harmless: play() while playing changes nothing
-          if (!live() || this.session?.owner !== 'bdj' || this.state === 'ended' || this.state === 'error') return;
-          if (rate === 0) this.pause();
-          else await this.play();
+          const s = this.session;
+          if (!live() || s?.owner !== 'bdj' || this.state === 'ended' || this.state === 'error') return;
+          const played = this.playedRate(rate);
+          if (played !== 0 && played !== 1 && !this.held) {
+            // the program's own fast forward, reverse or slow motion: no key to take and no mask to ask
+            if (Math.abs(played) > 1) {
+              if (this.slow) {
+                this.endSlow();
+                await this.pictureKept(() => this.startAt(this.clock.nowUs(), false, 'keep'));
+              }
+              this.scanAt(s, played);
+            } else {
+              this.endScan();
+              await this.slowAt(s, played);
+            }
+            return;
+          }
+          const scanning = this.scan !== null;
+          this.endScan();
+          if (this.slow) {
+            // the sound comes back with a re-read where the picture is
+            this.endSlow();
+            if (played === 0) this.pause();
+            await this.pictureKept(() => this.startAt(this.clock.nowUs(), played !== 0, 'keep'));
+            return;
+          }
+          if (played === 0) {
+            if (!scanning) this.pause(); // a scan already holds the picture
+          } else await this.play();
         }),
+      playedRate: (rate) => (live() ? this.playedRate(rate) : rate === 0 ? 0 : 1),
       currentClipTime45: () => (live() ? this.currentClipTime45() : undefined),
       playlistOpen: () => live() && this.session !== null,
       playSound: (id) => {
@@ -5162,11 +5189,17 @@ export class Player {
     if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
     if (await this.bdjTakesKey(direction > 0 ? 'fastForward' : 'rewind')) return;
     if (this.session !== s || this.refused(direction > 0 ? 'forwardPlay' : 'backwardPlay')) return;
-    const nowMs = this.deps.nowMs();
     const old = this.scan;
     // the same direction again doubles the speed; the other direction starts over
     const rate = old && Math.sign(old.rate) === direction ? direction * Math.min(Math.abs(old.rate) * 2, SCAN_MAX_RATE) : direction * 2;
-    if (old && old.rate === rate) return;
+    if (this.scanAt(s, rate)) this.bdj?.host.setRate(rate * RATE_NORMAL);
+  }
+
+  /** Scans `s` at `rate` (±2 to ±32) from the picture on screen, or changes a scan's speed; false when it already ran at it. */
+  private scanAt(s: Session, rate: number): boolean {
+    const nowMs = this.deps.nowMs();
+    const old = this.scan;
+    if (old && old.rate === rate) return false;
     const fromUs = old ? old.lastUs : this.clock.nowUs();
     if (!old) {
       this.pause();
@@ -5177,6 +5210,21 @@ export class Player {
       seekMs: old?.seekMs ?? nowMs, shownMs: old ? old.shownMs : nowMs - SCAN_DWELL_MS, busy: old?.busy ?? false,
     };
     this.deps.emit({ type: 'scan', rate });
+    return true;
+  }
+
+  /**
+   * The rate the player plays when a program asks for `rate` (1 is normal speed): held at 0, fast forward and reverse
+   * at the nearest of 2 to 32 times, slow motion at the nearest of a half to a sixteenth (normal speed on the element
+   * path, which has none), else normal speed.
+   */
+  private playedRate(rate: number): number {
+    if (!Number.isFinite(rate) || rate === 0) return 0;
+    const nearest = (v: number, lowest: number, highest: number): number => Math.min(highest, Math.max(lowest, 2 ** Math.round(Math.log2(v))));
+    if (rate < 0) return -nearest(Math.max(-rate, 2), 2, SCAN_MAX_RATE);
+    if (rate >= 1.5) return nearest(rate, 2, SCAN_MAX_RATE);
+    if (rate < 0.75) return this.session?.element ? 1 : nearest(rate, SLOW_MIN_RATE, 0.5);
+    return 1;
   }
 
   private endScan(): void {
@@ -5249,6 +5297,14 @@ export class Player {
     }
     const old = this.slow;
     const rate = old ? Math.max(old.rate / 2, SLOW_MIN_RATE) : 0.5;
+    if (old?.rate === rate) return;
+    this.bdj?.host.setRate(rate * RATE_NORMAL);
+    await this.slowAt(s, rate);
+  }
+
+  /** Plays `s` in slow motion at `rate` (a half to a sixteenth), or changes the speed of slow motion. */
+  private async slowAt(s: Session, rate: number): Promise<void> {
+    const old = this.slow;
     if (old?.rate === rate) return;
     this.slow = { rate, session: s, audio: old ? old.audio : s.audioActive };
     this.clock.setRate(rate);

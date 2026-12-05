@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- **Java menus (BD-J), speeds:** a menu's own fast forward, fast reverse and slow motion buttons now work, played the way Seikō's do, and the disc is told when you use Seikō's.
+
 ## 1.4.0 — 2026-12-24
 
 ### Added

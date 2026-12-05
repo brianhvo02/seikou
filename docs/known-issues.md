@@ -508,8 +508,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   picture on screen. Left open: slow motion is refused, with a notice, where the video plays in the page's video
   element (HDR discs: the element keeps its own time); a step back assumes even frame periods, so on pulldown
   material it can repeat a picture or skip one; after a step forward the time shown is that of the picture
-  stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is not told the rate (`BDJ_EVENT_RATE`
-  says paused during a scan); how many pictures a second show depends on the source (a slow NAS route shows fewer);
+  stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is told the rate of the viewer's scan or slow motion (`BDJ_EVENT_RATE`, since 2026-12-04); how many pictures a second show depends on the source (a slow NAS route shows fewer);
   checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over
   the NAS, and not on a real disc. *Revisit if* a scan stalls or shows no picture on one of those, or a disc's
   program misbehaves after one.
@@ -991,11 +990,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   it goes down and its release when it comes up, with no typed event (libbluray sends pressed, typed and released at
   once, and the libbluray comparisons still do); a tap on the on-screen remote is a press and a release together; a
   mouse click is unchanged. The four colour keys are sent: R, G, Y and B on the keyboard under a BD-J title (G is
-  then green, not the angle key) and four buttons on the on-screen remote. A rate Java sets that the player does
-  not play is announced back as the one it plays (normal speed for 0.5 and up, a held picture below), where it used
-  to stand as asked. A start after a stop opens the stopped playlist again where it was, or where a seek made while
-  stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's
-  own rates are not played with the player's fast forward or slow motion; a release is lost when the key comes up
+  then green, not the angle key) and four buttons on the on-screen remote. A rate Java sets is played with the player's fast forward and reverse (the nearest of 2 to 32 times) or slow
+  motion (the nearest of a half to a sixteenth; normal speed on the element path), and when that is not the rate
+  asked, the one played is announced back. A start after a stop opens the stopped playlist again where it was, or where a seek made while
+  stopped put it; libbluray's Java closes the playlist at a stop and a start then found nothing. Left open: Java's own fast rates show pictures in turn with no sound, as the
+  viewer's do, and none was tried on a real disc; a release is lost when the key comes up
   outside the page; what a player shows between a stop and a start was not found (Seikō clears the picture).
   Checked on the two local BD-J discs: arrows and Enter on their menus answer as before. *Revisit if* a BD-J menu
   stops answering a key, acts twice on one, or a video starts again by itself after a menu stopped it.

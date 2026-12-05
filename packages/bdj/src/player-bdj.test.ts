@@ -1135,17 +1135,37 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
       return { ...t, events, call };
     }
 
-    it('a rate Java sets that is not played is announced as the rate that is', async () => {
+    it("plays the rates Java sets with the player's fast forward, reverse and slow motion, and announces the rate played where it is another", async () => {
       const { h, events, call } = await playingHand();
+      const scans = (): number[] => h.events.flatMap((e) => (e.type === 'scan' ? [e.rate] : []));
       expect(events(BdjEvent.RATE)).toEqual([]); // rate 1 is played as asked
       await call('selectRate', [2, 0]);
-      expect(events(BdjEvent.RATE)).toEqual([90_000]); // twice the speed plays at normal speed
-      expect(lastState(h)).toBe('playing');
+      await until(h, () => scans().at(-1) === 2);
+      expect(events(BdjEvent.RATE)).toEqual([]); // twice the speed is played as asked
+      await call('selectRate', [5, 0]);
+      await until(h, () => scans().at(-1) === 4);
+      expect(events(BdjEvent.RATE)).toEqual([4 * 90_000]); // five times is not: four is the nearest
+      await call('selectRate', [-2, 0]);
+      await until(h, () => scans().at(-1) === -2);
       await call('selectRate', [0.25, 0]);
-      expect(events(BdjEvent.RATE)).toEqual([90_000, 0]); // a quarter holds the picture
-      await call('selectRate', [0, 0]);
+      await until(h, () => scans().at(-1) === 0.25);
+      expect(events(BdjEvent.RATE)).toEqual([4 * 90_000]); // reverse and a quarter are played as asked
       await call('selectRate', [1, 0]);
-      expect(events(BdjEvent.RATE)).toEqual([90_000, 0]); // paused and normal are played as asked
+      await until(h, () => scans().at(-1) === 0 && lastState(h) === 'playing');
+      await call('selectRate', [0, 0]);
+      await until(h, () => lastState(h) === 'paused');
+      await call('selectRate', [1, 0]);
+      await until(h, () => lastState(h) === 'playing');
+      expect(events(BdjEvent.RATE)).toEqual([4 * 90_000]); // normal and paused are played as asked
+    }, 90_000);
+
+    it("tells Java the rate of the viewer's own fast forward and slow motion", async () => {
+      const { h, events } = await playingHand();
+      await h.player.handle({ type: 'scan', direction: 'forward' });
+      await h.player.handle({ type: 'scan', direction: 'forward' });
+      await h.player.handle({ type: 'slow' });
+      await h.player.handle({ type: 'play' });
+      expect(events(BdjEvent.RATE)).toEqual([2 * 90_000, 4 * 90_000, 45_000, 90_000]);
     }, 90_000);
 
     it('a start after a stop opens the stopped playlist again where it was', async () => {

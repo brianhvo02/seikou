@@ -40,8 +40,13 @@ export interface BdjPlaybackPort {
   /** _seek_time: a playlist time in 45 kHz ticks. */
   seekTime45(t: number): void;
   stopPlaylist(): void;
-  /** 0 pauses, anything else plays. */
+  /**
+   * The program's rate (1 is normal speed): 0 pauses, and any other plays at `playedRate`'s: normal speed, fast
+   * forward or reverse, or slow motion.
+   */
   setRate(rate: number): void;
+  /** The rate the player plays for a rate the program asks for; absent: 0 for 0, else normal speed. */
+  playedRate?(rate: number): number;
   currentClipTime45(): number | undefined;
   playlistOpen(): boolean;
   playSound(id: number): void;
