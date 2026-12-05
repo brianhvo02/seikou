@@ -13,6 +13,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Smoother playback from a NAS:** the player could drop the part of the film it was about to read to make room for what came after, and fetch it again. It now keeps it, so less is downloaded twice.
 - **Java menus (BD-J), speeds:** a menu's own fast forward, fast reverse and slow motion buttons now work, played the way Seikō's do, and the disc is told when you use Seikō's.
 
 ## 1.4.0 — 2026-12-24
