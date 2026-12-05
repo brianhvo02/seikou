@@ -157,10 +157,9 @@ export interface ElementQueryTelemetry {
  * - `element-failed`: the page's video element failed, so the disc's video plays on the canvas from then on.
  * - `dvd-menu`: a DVD's menus can't run, so its titles are picked from the list.
  * - `hddvd-menu`: an HD DVD's menus are not run (HDDVD_MENU_MESSAGE); sent once when the disc opens.
- * - `slow-unavailable`: slow motion was asked for where the video plays in the page's video element (SLOW_UNAVAILABLE_MESSAGE).
  * - `vcd-menu`: a Video CD's playback control menus are not run (VCD_MENU_MESSAGE); sent once when the disc opens.
  */
-export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu' | 'slow-unavailable';
+export type NoticeCode = 'element-failed' | 'no-picture' | 'bdj' | 'bdj-tap-ignored' | 'bdj-failed' | 'bdj-storage' | 'bdj-verify' | 'audio-disabled' | 'decoder-recovered' | 'uo-masked' | 'subtitle-file' | 'subtitle-fonts' | 'menu-memory' | 'subtitle-memory' | 'nas-waiting' | 'dvd-menu' | 'hddvd-menu' | 'vcd-menu';
 /** RemoteFailure: a NAS disc changed, the NAS cannot be reached, or this device is no longer paired. */
 export type ErrorCode = DiscErrorCode | RemoteFailure | 'corrupt-disc' | 'decoder-failed' | 'no-video' | 'internal';
 
@@ -713,8 +712,8 @@ export type EngineCommand =
   | { readonly type: 'frameStep'; readonly back?: boolean }
   /**
    * Slow motion: plays at half speed with no sound; sent again it halves the speed, down to a sixteenth. Play returns
-   * to normal speed and Pause pauses. Refused where the disc masks forward play, during a still, and (with the
-   * `slow-unavailable` notice) where the video plays in the page's video element.
+   * to normal speed and Pause pauses. Refused where the disc masks forward play and during a still. Where the video
+   * plays in the page's video element, the element plays at the rate (the clock block carries it).
    */
   | { readonly type: 'slow' }
   /** Goes to the latest chapter that started more than 3 seconds ago, or to the start of the playlist when there is none. Under an HDMV program it is refused where the disc masks it; otherwise never. */

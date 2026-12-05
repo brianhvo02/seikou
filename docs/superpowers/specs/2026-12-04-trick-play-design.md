@@ -57,8 +57,10 @@ meanwhile) and plays against the wall clock at the rate. `slow` again halves the
 re-read. Play ends it with a re-read that brings the sound back; Pause and a frame step end it paused, the same
 way; a seek, a skip, a scan, an audio change and a new title or disc end it and re-read by themselves. The toggle
 (Space, the Play button) is Play during slow motion. Refused where `forwardPlay` is masked and during a still.
-On the element path the video element keeps its own time, so slow motion is refused there with the
-`slow-unavailable` notice.
+On the element path (added 2026-12-04, after the first stage refused it with a notice) the clock block carries the
+clock's rate as a fourth value, the engine publishes the wall clock as read while slow motion runs (the audio clock's
+line has no steps to fit there), and the page plays the element at the rate times the sync's correction, no lower
+than 0.0625, the least `playbackRate` Chrome takes.
 
 **Step back.** `frameStep` with `back`: a seek half a tolerance after one frame period before the picture on
 screen, which shows the picture before it when frame periods are even. Refused where `backwardPlay` is masked.

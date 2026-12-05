@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Added
+
+- **Slow motion on HDR discs:** the **Slow** button and `/` now work on HDR discs too, where slow motion was not available.
+
 ### Fixed
 
 - **Java menus (BD-J), speeds:** a menu's own fast forward, fast reverse and slow motion buttons now work, played the way Seikō's do, and the disc is told when you use Seikō's.

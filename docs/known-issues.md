@@ -505,8 +505,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   a BD-J title that asked for the Fast forward or Rewind key gets the key instead. Slow motion (second stage, the same day) plays at a half down to a sixteenth of the speed with
   no sound: the session is re-read without its audio and the clock runs on the wall clock at the rate; Play goes
   back to normal speed with the sound, by another re-read. A step back is a seek one frame period before the
-  picture on screen. Left open: slow motion is refused, with a notice, where the video plays in the page's video
-  element (HDR discs: the element keeps its own time); a step back assumes even frame periods, so on pulldown
+  picture on screen. Where the video plays in the page's video element (HDR discs),
+  slow motion plays the element at the rate the clock block carries (since 2026-12-04, unit tests only; its slowest,
+  a sixteenth, is the least `playbackRate` Chrome takes). Left open: a step back assumes even frame periods, so on pulldown
   material it can repeat a picture or skip one; after a step forward the time shown is that of the picture
   stepped from plus a millisecond, so it can read a frame earlier than the paused time did; smooth 2x with sound is not built; a BD-J title is told the rate of the viewer's scan or slow motion (`BDJ_EVENT_RATE`, since 2026-12-04); how many pictures a second show depends on the source (a slow NAS route shows fewer);
   checked on the synthetic disc in three browsers, not on a DVD, an HDR disc (the element path), an encode or over

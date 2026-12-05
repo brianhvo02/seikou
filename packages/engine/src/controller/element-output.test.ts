@@ -785,6 +785,22 @@ describe('ElementVideoOutput', () => {
     expect(t.video.playbackRate).toBe(1);
   });
 
+  it("plays at the clock's own rate in slow motion, no slower than browsers take", () => {
+    const t = opened();
+    appendSegment(t, 1, 0, 4);
+    t.video.paused = false; // the element plays
+    const clock = new ClockBlockWriter(t.out.clock);
+    clock.write(1_000_000, true, 2000, 0.5);
+    t.video.presentFrame(1 + OFFSET_S, 2000); // on the clock
+    expect(t.video.playbackRate).toBeCloseTo(0.5, 9);
+    clock.write(1_000_000, true, 2000, 1 / 16);
+    t.video.presentFrame(1 + OFFSET_S, 2000);
+    expect(t.video.playbackRate).toBeCloseTo(0.0625, 9);
+    clock.write(1_000_000, true, 2000);
+    t.video.presentFrame(1 + OFFSET_S, 2000);
+    expect(t.video.playbackRate).toBeCloseTo(1, 9);
+  });
+
   it('a frame far from the clock seeks the element to it', () => {
     const t = opened();
     appendSegment(t, 1, 0, 10);

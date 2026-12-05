@@ -188,6 +188,8 @@ const DRY_AHEAD_S = 0.25;
 const PLAY_START_LATENCY_US = 15_000;
 /** How often a waiting element looks whether the clock has started moving. */
 const START_POLL_MS = 4;
+/** The slowest playbackRate browsers take (Chrome refuses less); slow motion's sixteenth with the sync's trim goes below it. */
+const MIN_PLAYBACK_RATE = 0.0625;
 /** The smallest playbackRate change written to the element, so it isn't touched every frame. */
 const MIN_RATE_CHANGE = 0.0002;
 
@@ -832,7 +834,7 @@ export class ElementVideoOutput {
       const lagUs = clockUs === null ? 0 : clockUs - (video.currentTime * 1e6 - ELEMENT_TIME_OFFSET_US) + PLAY_START_LATENCY_US;
       const start = this.sync.restart(lagUs);
       if (start.catchUp) this.catchUps++;
-      video.playbackRate = start.rate;
+      video.playbackRate = this.played(start.rate);
       const a = this.attached;
       this.playVideo().catch((e: unknown) => {
         // a pause (ours, or a reset's) while play() was pending rejects with AbortError: no failure. Anything else is a
@@ -931,12 +933,21 @@ export class ElementVideoOutput {
     if (action.catchUp) this.catchUps++;
     // videoSync carries clock minus frame time, as the canvas path measures it.
     if (action.offsetUs !== null) this.offsets.push(-action.offsetUs);
+    const rate = this.played(action.rate);
     if (action.seekToUs !== null) {
       this.seekVideo((action.seekToUs + ELEMENT_TIME_OFFSET_US) / 1e6);
-      video.playbackRate = action.rate;
-    } else if (Math.abs(action.rate - video.playbackRate) >= MIN_RATE_CHANGE) {
-      video.playbackRate = action.rate;
+      video.playbackRate = rate;
+    } else if (Math.abs(rate - video.playbackRate) >= MIN_RATE_CHANGE * Math.min(1, published?.rate ?? 1)) {
+      video.playbackRate = rate;
     }
+  }
+
+  /**
+   * The playbackRate for the sync's `rate` (a correction around 1): times the clock's own rate, which is a fraction in
+   * slow motion, and no lower than browsers take.
+   */
+  private played(rate: number): number {
+    return Math.max(MIN_PLAYBACK_RATE, rate * (this.reader.read()?.rate ?? 1));
   }
 
   private armSyncTimer(): void {

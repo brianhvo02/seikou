@@ -454,8 +454,6 @@ const SLOW_ENDED_BY: ReadonlySet<EngineCommand['type']> = new Set<EngineCommand[
 ]);
 /** The slowest slow motion; the speeds halve from a half. */
 const SLOW_MIN_RATE = 1 / 16;
-/** The `slow-unavailable` notice. */
-export const SLOW_UNAVAILABLE_MESSAGE = "Slow motion isn't available for this video.";
 
 /** A fast forward or reverse in progress: where and when it started at its rate, and the picture it is waiting on. */
 interface Scan {
@@ -5215,15 +5213,14 @@ export class Player {
 
   /**
    * The rate the player plays when a program asks for `rate` (1 is normal speed): held at 0, fast forward and reverse
-   * at the nearest of 2 to 32 times, slow motion at the nearest of a half to a sixteenth (normal speed on the element
-   * path, which has none), else normal speed.
+   * at the nearest of 2 to 32 times, slow motion at the nearest of a half to a sixteenth, else normal speed.
    */
   private playedRate(rate: number): number {
     if (!Number.isFinite(rate) || rate === 0) return 0;
     const nearest = (v: number, lowest: number, highest: number): number => Math.min(highest, Math.max(lowest, 2 ** Math.round(Math.log2(v))));
     if (rate < 0) return -nearest(Math.max(-rate, 2), 2, SCAN_MAX_RATE);
     if (rate >= 1.5) return nearest(rate, 2, SCAN_MAX_RATE);
-    if (rate < 0.75) return this.session?.element ? 1 : nearest(rate, SLOW_MIN_RATE, 0.5);
+    if (rate < 0.75) return nearest(rate, SLOW_MIN_RATE, 0.5);
     return 1;
   }
 
@@ -5284,17 +5281,13 @@ export class Player {
   /**
    * Slow motion (Forward Play at a fraction of the speed): the session plays on without sound against the wall
    * clock at the rate, from a re-read where the picture is. `endSlow` gives the sound back; the command that ended
-   * it re-reads. Not on the element path, whose video element keeps its own time.
+   * it re-reads. On the element path the clock block carries the rate, and the page plays the element at it.
    */
   private async startSlow(): Promise<void> {
     const s = this.session;
     if (!s || this.held) return;
     if (this.state !== 'playing' && this.state !== 'paused' && this.state !== 'buffering') return;
     if (this.refused('forwardPlay')) return;
-    if (s.element) {
-      this.notice('slow-unavailable', SLOW_UNAVAILABLE_MESSAGE);
-      return;
-    }
     const old = this.slow;
     const rate = old ? Math.max(old.rate / 2, SLOW_MIN_RATE) : 0.5;
     if (old?.rate === rate) return;
@@ -5848,7 +5841,15 @@ export class Player {
     const writer = this.clockWriter;
     if (!writer) return;
     const epochMs = this.elementEpochMs();
-    const line = this.clockLine.at(this.clock.nowUs(), this.state === 'playing' && !this.held, epochMs);
+    const running = this.state === 'playing' && !this.held;
+    const slow = this.slow;
+    if (slow) {
+      // slow motion runs on the wall clock, which has no steps to draw a line through: published as read, with its rate
+      this.clockLine.at(0, false, epochMs);
+      writer.write(this.clock.nowUs(), running, epochMs, slow.rate);
+      return;
+    }
+    const line = this.clockLine.at(this.clock.nowUs(), running, epochMs);
     writer.write(line.clockUs, line.running, epochMs);
   }
 

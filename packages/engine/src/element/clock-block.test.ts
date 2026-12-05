@@ -9,7 +9,7 @@ describe('clock block', () => {
     const reader = new ClockBlockReader(sab);
     expect(reader.read()).toBeNull(); // nothing written yet
     writer.write(5_000_000, true, 1234.5);
-    expect(reader.read()).toEqual({ clockUs: 5_000_000, running: true, atEpochMs: 1234.5 });
+    expect(reader.read()).toEqual({ clockUs: 5_000_000, running: true, atEpochMs: 1234.5, rate: 1 });
   });
 
   it('extrapolates while running and holds while not', () => {
@@ -20,6 +20,15 @@ describe('clock block', () => {
     expect(reader.clockAt(1040)).toBe(5_040_000);
     writer.write(5_000_000, false, 1000);
     expect(reader.clockAt(1040)).toBe(5_000_000);
+  });
+
+  it('extrapolates at the rate it was written with (slow motion)', () => {
+    const sab = createClockBlock();
+    const writer = new ClockBlockWriter(sab);
+    const reader = new ClockBlockReader(sab);
+    writer.write(5_000_000, true, 1000, 0.25);
+    expect(reader.read()?.rate).toBe(0.25);
+    expect(reader.clockAt(1040)).toBe(5_010_000);
   });
 
   it('gives null when the sequence stays odd (a write in progress)', () => {
