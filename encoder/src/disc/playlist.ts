@@ -2,7 +2,7 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { parseClpi, type Clpi } from '@seikou/bdmv/clpi-parser';
-import { MarkType, parseMpls, type Mpls, type PlayListMark } from '@seikou/bdmv/mpls-parser';
+import { MarkType, parseMpls, type Mpls, type PlayListMark, type PlayItem } from '@seikou/bdmv/mpls-parser';
 
 // A Blu-ray playlist is an MPLS file: a list of play items, each cutting a range out of one clip
 // (a .m2ts transport stream with a matching .clpi clip-info file), plus a table of playlist marks.
@@ -12,6 +12,30 @@ import { MarkType, parseMpls, type Mpls, type PlayListMark } from '@seikou/bdmv/
 
 /** Stream coding type of a presentation graphics (PG, bitmap subtitle) stream in the STN table and the CLPI. */
 export const PG_CODING_TYPE = 0x90;
+
+/** The PID a UHD disc carries a Dolby Vision enhancement layer on, in the base layer's clip or in a clip of its own. */
+export const ENHANCEMENT_LAYER_PID = 0x1015;
+/** CLPI stream coding type of HEVC video. */
+const HEVC_CODING_TYPE = 0x24;
+/** `mpls_sub_path_type` of a sub-path that plays a Dolby Vision enhancement layer beside the main path. */
+const DOLBY_VISION_SUB_PATH = 10;
+
+/**
+ * A play item's Dolby Vision enhancement layer: the HEVC stream on `ENHANCEMENT_LAYER_PID` beside its base layer, in
+ * the item's own clip or in the clip of a type 10 sub-path. Its pictures carry the base layer's PTS.
+ */
+export interface EnhancementLayer {
+  /** Five-digit name of the clip holding the layer: the play item's own, or the sub-path's. */
+  clipId: string;
+  /** Absolute path of that clip's transport stream. */
+  m2tsPath: string;
+  /** The layer's PID, `ENHANCEMENT_LAYER_PID`. */
+  pid: number;
+  /** That clip's parsed clip-info file, whose EP map gives the packets to read. */
+  clpi: Clpi;
+  /** The clip's STC sequence the layer plays: the play item's, or the sub play item's. */
+  stcId: number;
+}
 
 /** One play item of a playlist: a time range of one clip, as the MPLS PlayItem structure gives it. */
 export interface PlaylistItem {
@@ -58,6 +82,8 @@ export interface PlaylistItem {
    * clip's first packet).
    */
   connectionCondition: number;
+  /** The item's Dolby Vision enhancement layer, or null when it has none (absent where an item is made by hand). */
+  enhancementLayer?: EnhancementLayer | null;
 }
 
 /** A chapter: an ENTRY playlist mark that lies inside its play item. */
@@ -185,15 +211,53 @@ export function chaptersFromMarks(
   return chapters.map((c, i) => ({ index: i + 1, ...c }));
 }
 
+/** Whether a clip's CLPI lists HEVC on `ENHANCEMENT_LAYER_PID`. */
+function listsEnhancementLayer(clpi: Clpi): boolean {
+  return clpi.programs.some((prog) => prog.streams.some((st) => st.pid === ENHANCEMENT_LAYER_PID && st.codingType === HEVC_CODING_TYPE));
+}
+
+/**
+ * Play item `index`'s Dolby Vision enhancement layer: in its own clip when that clip's CLPI lists HEVC on
+ * `ENHANCEMENT_LAYER_PID`, else in the clip of a type 10 sub-path whose sub play item starts in this item and covers
+ * its in and out times, when that clip's CLPI lists it; else null.
+ */
+async function enhancementLayerOf(
+  root: string,
+  mpls: Mpls,
+  index: number,
+  item: PlayItem,
+  clpi: Clpi,
+  clpiOf: (clipId: string) => Promise<Clpi>,
+): Promise<EnhancementLayer | null> {
+  const at = (clipId: string): string => join(root, 'STREAM', `${clipId}.m2ts`);
+  if (listsEnhancementLayer(clpi)) return { clipId: item.clipId, m2tsPath: at(item.clipId), pid: ENHANCEMENT_LAYER_PID, clpi, stcId: item.stcId };
+  for (const sub of mpls.subPaths) {
+    if (sub.type !== DOLBY_VISION_SUB_PATH) continue;
+    for (const si of sub.items) {
+      if (si.syncPlayItemId !== index || si.inTime > item.inTime || si.outTime < item.outTime) continue;
+      const subClpi = await clpiOf(si.clipId);
+      if (listsEnhancementLayer(subClpi)) return { clipId: si.clipId, m2tsPath: at(si.clipId), pid: ENHANCEMENT_LAYER_PID, clpi: subClpi, stcId: si.stcId };
+    }
+  }
+  return null;
+}
+
 /**
  * Reads one playlist and the clip-info file of each of its play items. Only main-path streams are
- * used (sub-path streams belong to other clips). Rejects when a play item has no main-path video
+ * used (sub-path streams belong to other clips), except a Dolby Vision enhancement layer's sub-path, whose clip-info
+ * file is read too (`enhancementLayer`). Rejects when a play item has no main-path video
  * stream, or when a file is missing or does not parse.
  */
 export async function loadPlaylist(discDir: string, playlistId: string): Promise<Playlist> {
   const root = bdmvRoot(discDir);
   const mpls = await readMpls(discDir, playlistId);
 
+  const clpis = new Map<string, Clpi>();
+  const clpiOf = async (clipId: string): Promise<Clpi> => {
+    let clpi = clpis.get(clipId);
+    if (!clpi) clpis.set(clipId, (clpi = await readWithBackup(root, 'CLIPINF', `${clipId}.clpi`, parseClpi)));
+    return clpi;
+  };
   const items: PlaylistItem[] = [];
   for (const [index, p] of mpls.playItems.entries()) {
     const video = p.stn.video.find((e) => !e.subPath);
@@ -202,7 +266,7 @@ export async function loadPlaylist(discDir: string, playlistId: string): Promise
     }
     const mainAudio = p.stn.audio.filter((e) => !e.subPath);
     const mainPg = p.stn.pg.filter((e) => !e.subPath && e.codingType === PG_CODING_TYPE);
-    const clpi = await readWithBackup(root, 'CLIPINF', `${p.clipId}.clpi`, parseClpi);
+    const clpi = await clpiOf(p.clipId);
     items.push({
       index,
       clipId: p.clipId,
@@ -219,6 +283,7 @@ export async function loadPlaylist(discDir: string, playlistId: string): Promise
       pgLanguages: mainPg.map((e) => e.lang.replace(/\0/g, '').trim()),
       stcId: p.stcId,
       connectionCondition: p.connectionCondition,
+      enhancementLayer: await enhancementLayerOf(root, mpls, index, p, clpi, clpiOf),
     });
   }
 

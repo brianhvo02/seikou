@@ -23,6 +23,14 @@ export class RemuxCutError extends Error {
   }
 }
 
+/** A stream a remux can't write (yet, or as the disc has it); the command line reports it as refused input (exit 2). */
+export class RemuxUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RemuxUnsupportedError';
+  }
+}
+
 /**
  * The units of `units` (one segment's, in decode order) that show frames `start` to `end` (half-open), in decode
  * order. Units before the one showing `start` are skipped; that one must be a key frame, else a `RemuxCutError` with

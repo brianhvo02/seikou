@@ -381,4 +381,11 @@ describe('clipsOfEpisode', () => {
     expect(await clipsOfEpisode(FIXTURE_DISC1, '00000', '2-3', 1)).toEqual(['00001.M2TS', '00002.M2TS']);
     await expect(clipsOfEpisode(FIXTURE_DISC1, '00000', '1-2', 2)).rejects.toThrow(RangeError);
   });
+
+  it("adds a Dolby Vision enhancement layer's clip of its own", async () => {
+    const disc = new URL('../../../fixtures/synthetic/disc-remux-hd', import.meta.url).pathname;
+    // Playlist 00000's layers are in their base layers' clips; playlist 00001's is in clip 00004, on a sub-path.
+    expect(await clipsOfEpisode(disc, '00000', '1-', 1)).toEqual(['00001.M2TS', '00002.M2TS']);
+    expect(await clipsOfEpisode(disc, '00001', '1-', 1)).toEqual(['00003.M2TS', '00004.M2TS']);
+  });
 });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { audioTrackIndex, pidHex, PmtError, type PmtInfo } from '../disc/pmt';
 import { audioRate } from '../disc/stream-codes';
-import type { Playlist, PlaylistItem } from '../disc/playlist';
+import type { EnhancementLayer, Playlist, PlaylistItem } from '../disc/playlist';
 import type { AudioProbe, ClipProbe, VideoProbe } from '../disc/probe';
 import type { SelectedAudio } from './audio-streams';
 import { frameAt, framesToNs, sampleAt, videoMs } from './timing';
@@ -118,6 +118,11 @@ export interface Segment {
   videoFirstPts90: number;
   /** One entry per chosen audio stream, in the order the streams were given to `planEpisodes`. */
   audioTracks: SegmentAudio[];
+  /**
+   * The play item's Dolby Vision enhancement layer (`PlaylistItem.enhancementLayer`): its clip, whose packets a remux
+   * reads beside the base layer's over the same stretch of time, and its PID. Null or absent when it has none.
+   */
+  enhancementLayer?: EnhancementLayer | null;
 }
 
 /** A chapter inside an episode's own timeline (it starts at 0 with the episode). */
@@ -229,7 +234,7 @@ function planEpisode(
         const clampSample = (t: number): number => Math.min(Math.max(sampleAt(t, audioOrigin), 0), sampleEnd);
         return { pid: a.pid, bsTrack: bsTrackOf(pmts, item.clipId, a.pid), samples: [clampSample(lo), clampSample(hi)] };
       });
-      segments.push({ item, videoFrames: [clampFrame(lo), clampFrame(hi)], videoFirstPts90: probe.video.firstPts90, audioTracks });
+      segments.push({ item, videoFrames: [clampFrame(lo), clampFrame(hi)], videoFirstPts90: probe.video.firstPts90, audioTracks, enhancementLayer: item.enhancementLayer ?? null });
     }
     itemStart45 = itemEnd45;
   }

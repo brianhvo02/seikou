@@ -18,6 +18,7 @@ import type { EpisodeChapter, EpisodePlan } from '../plan/episodes';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens } from './release';
+import { RemuxUnsupportedError } from './cut';
 import { copyVideo } from './video-copy';
 
 /** CLPI stream coding type of H.264 video, the one video a remux copies. */
@@ -31,13 +32,8 @@ const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x83: 'Dolby TrueHD', 0x
 /** The video track's name in a remux with no saved record. */
 export const REMUX_VIDEO_NAME = 'Video';
 
-/** A stream a remux can't write yet; the command line reports it as refused input (exit 2). */
-export class RemuxUnsupportedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RemuxUnsupportedError';
-  }
-}
+// The refusal lives beside the cut's, so the video copy can throw it without importing this module.
+export { RemuxUnsupportedError } from './cut';
 
 /**
  * Throws `RemuxUnsupportedError` when `plan`'s video is not H.264 (`Remux doesn't support HEVC video yet.`) or one of

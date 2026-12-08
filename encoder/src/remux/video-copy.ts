@@ -12,9 +12,11 @@ import { readAvcSps, readHevcSps, type ColourDescription } from '@seikou/bdmv/co
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvColour, MkvVideoPacket, VideoTrackInfo } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
+import type { EnhancementLayer } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { videoMs } from '../plan/timing';
-import { cutDecodeOrder, type CutUnit } from './cut';
+import { cutDecodeOrder, RemuxUnsupportedError, type CutUnit } from './cut';
+import { dolbyVisionConfig, DVCC_ID_TYPE, hasRpu, mergeEnhancement, type EnhancementUnit } from './dolby-vision';
 
 // On a Blu-ray each PES of the video PID holds one H.264 or HEVC access unit, Annex B, stamped with its PTS (and a DTS
 // when it differs). A unit's frame is its PTS measured from the clip's first video frame, as the planner counts frames.
@@ -35,6 +37,12 @@ const LUMINANCE_STEPS = 10_000;
 const PTS_WRAP = 2 ** 33;
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s): the EP entry after the end, plus a margin. */
 const TAIL_45 = 45_000;
+/**
+ * How much further the enhancement layer is read than the base layer at each end, in 45 kHz ticks (1 s): its packets
+ * lie near the base layer's but not on the same packet boundaries, and layer pictures outside the base units read are
+ * skipped by the merge.
+ */
+const EL_MARGIN_45 = 45_000;
 
 /** `d` folded into (-2^32, 2^32], the nearest way round the 33-bit PTS clock. */
 function foldPts(d: number): number {
@@ -73,10 +81,14 @@ export interface VideoUnit extends CutUnit {
  */
 export interface RawUnit extends VideoUnit {
   field: 'top' | 'bottom' | null;
+  /** The PES's 90 kHz PTS. */
+  pts90: number;
+  /** The PES's 90 kHz DTS, its PTS when it carries none. */
+  dts90: number;
 }
 
-/** What one PES payload of a segment is, all of a `RawUnit` but its frame. */
-type Analyze = (payload: Uint8Array) => Omit<RawUnit, 'frame'>;
+/** What one PES payload of a segment is, all of a `RawUnit` but its frame and times. */
+type Analyze = (payload: Uint8Array) => Omit<RawUnit, 'frame' | 'pts90' | 'dts90'>;
 
 /** A new H.264 analyzer for one segment: it keeps the picture order settings of the last SPS seen. */
 function avcAnalyzer(): Analyze {
@@ -111,9 +123,9 @@ function hevcAnalyzer(): Analyze {
   };
 }
 
-/** The access units of one segment's part of its clip, in stream order, with their frames. */
+/** The access units of one segment's part of its clip, in stream order, with their frames and times. */
 async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): AsyncGenerator<RawUnit> {
-  const { item, videoFirstPts90 } = segment;
+  const { item } = segment;
   const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, 0, TAIL_45);
   const clip = await openClip(item.m2tsPath);
   try {
@@ -121,7 +133,33 @@ async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): 
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
       for (const pes of batch) {
         if (pes.pts === undefined) throw new Error(`Clip ${item.clipId}: a video PES on PID ${item.videoPid} has no PTS`);
-        yield { frame: Math.round(foldPts(pes.pts - videoFirstPts90) / frame90), ...analyze(pes.payload) };
+        yield { frame: frameOf(segment, frame90, pes.pts), pts90: pes.pts, dts90: pes.dts ?? pes.pts, ...analyze(pes.payload) };
+      }
+    }
+  } finally {
+    await clip.close();
+  }
+}
+
+/** The clip frame (as the planner counts frames) a 90 kHz PTS of `segment`'s clip shows. */
+function frameOf(segment: Segment, frame90: number, pts90: number): number {
+  return Math.round(foldPts(pts90 - segment.videoFirstPts90) / frame90);
+}
+
+/**
+ * The pictures of `segment`'s Dolby Vision enhancement layer `el`, in stream order: its PID read from its clip over the
+ * segment's stretch of time, found in that clip's own EP map (the layer's pictures carry the base layer's PTS), a
+ * little wider than the base layer's at each end.
+ */
+async function* readEnhancement(segment: Segment, el: EnhancementLayer, frame90: number): AsyncGenerator<EnhancementUnit> {
+  const { fromSpn, toSpn } = segmentSpnRange({ ...segment, item: { ...segment.item, clpi: el.clpi, stcId: el.stcId } }, frame90, EL_MARGIN_45, TAIL_45 + EL_MARGIN_45);
+  const clip = await openClip(el.m2tsPath);
+  try {
+    const reader = new M2tsReader({ source: clip.source, path: el.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([el.pid]) });
+    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
+      for (const pes of batch) {
+        if (pes.pts === undefined) throw new Error(`Clip ${el.clipId}: a video PES on PID ${el.pid} has no PTS`);
+        yield { pts90: pes.pts, dts90: pes.dts ?? pes.pts, data: pes.payload };
       }
     }
   } finally {
@@ -160,11 +198,20 @@ export async function* joinFields(units: AsyncIterable<RawUnit>): AsyncGenerator
  * being the playlist time of the plan's first frame.
  */
 function startText(plan: EpisodePlan, s: number, firstFrameUs: number): string {
+  return frameText(plan, s, firstFrameUs, plan.segments[s]!.videoFrames[0]);
+}
+
+/**
+ * `startText` for clip frame `frame` of segment `s` rather than its first: the chapter it falls in (else the episode)
+ * and its time on the playlist. A frame before the segment's start is counted back from it.
+ */
+function frameText(plan: EpisodePlan, s: number, firstFrameUs: number, frame: number): string {
   const { video } = plan;
   const framesBefore = plan.segments.slice(0, s).reduce((n, seg) => n + seg.videoFrames[1] - seg.videoFrames[0], 0);
-  const atNs = BigInt(videoMs(framesBefore, video)) * 1_000_000n;
+  const at = framesBefore + frame - plan.segments[s]!.videoFrames[0];
+  const atNs = BigInt(videoMs(Math.max(0, at), video)) * 1_000_000n;
   const chapter = plan.chapters.filter((c) => c.startNs <= atNs).at(-1);
-  const ms = firstFrameUs / 1000 + (framesBefore * video.fpsDen * 1000) / video.fpsNum;
+  const ms = firstFrameUs / 1000 + (at * video.fpsDen * 1000) / video.fpsNum;
   return `${chapter ? `Chapter ${chapter.playlistChapter}` : `Episode ${plan.index}`} at ${clockText(ms)}`;
 }
 
@@ -245,7 +292,7 @@ export function hevcTrack(
 
 /**
  * An episode's H.264 (coding type 0x1b) or HEVC (0x24) video, copied from the disc: the track settings, its packets,
- * one per frame, in decode order, and whether the picture is `hdr10` (PQ) or `sdr`.
+ * one per frame, in decode order, and whether the picture is `dv` (Dolby Vision), `hdr10` (PQ) or `sdr`.
  * Each segment is read from the EP map entry at or before its first frame to the one after its end, on its play
  * item's video PID; each PES is one access unit, and a field-coded H.264 frame's two fields become one packet. The units
  * are cut by `cutDecodeOrder` to the segment's planned frames, so the episode starts on a key frame (else a
@@ -264,11 +311,20 @@ export function hevcTrack(
  * cannot be cut or read. Iterating the packets rejects when a later segment cannot be. The first segment's clip stays
  * open until the packets are read to the end or `return()` is called on them (the packets are their own iterator),
  * also before the first packet is taken.
+ *
+ * Dolby Vision. When a played segment of an HEVC plan has an enhancement layer (`Segment.enhancementLayer`), each
+ * segment's layer is read from its clip over the same stretch of time and merged into the base layer's units by
+ * `mergeEnhancement` before the cut, so a picture the cut drops takes its layer picture with it; a refusal from the
+ * merge names the playlist chapter and time of the picture, as a cut's does, and a played segment with no layer is
+ * refused as missing its pictures at its start. The track then carries a `dvcC` block addition mapping
+ * (`dolbyVisionConfig`, profile 7 with the layer present). A plan with no layer whose first unit carries an RPU NAL
+ * unit (type 62) is a single-layer stream: its units are copied as they are and the `dvcC` says profile 8. Either
+ * way `hdr` is `dv`.
  */
 export async function copyVideo(
   plan: EpisodePlan,
   firstFrameUs: number,
-): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket>; hdr: 'sdr' | 'hdr10' }> {
+): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket>; hdr: 'sdr' | 'hdr10' | 'dv' }> {
   const { video } = plan;
   const hevc = video.codingType === HEVC_CODING_TYPE;
   if (!hevc && video.codingType !== H264_CODING_TYPE) {
@@ -276,6 +332,9 @@ export async function copyVideo(
   }
   const frame90 = (video.fpsDen * 90000) / video.fpsNum;
   const sample = hevc ? hevcSample : avcSample;
+  // A Dolby Vision enhancement layer is merged into the base layer's units when any played segment has one; a segment
+  // without one then has no layer pictures for its base pictures.
+  const layered = hevc && plan.segments.some((seg) => seg.videoFrames[1] > seg.videoFrames[0] && seg.enhancementLayer);
 
   async function* units(): AsyncGenerator<{ unit: VideoUnit; frame: number }> {
     let framesBefore = 0;
@@ -285,7 +344,14 @@ export async function copyVideo(
         // A held reference at the end of a segment would be timed on frames of the next one, so only the last holds it.
         const last = s === plan.segments.length - 1;
         const read = readUnits(segment, frame90, hevc ? hevcAnalyzer() : avcAnalyzer());
-        const cut = cutDecodeOrder(hevc ? read : joinFields(read), start, end, () => startText(plan, s, firstFrameUs), last);
+        let ordered: AsyncIterable<VideoUnit> = hevc ? read : joinFields(read);
+        if (layered) {
+          const el = segment.enhancementLayer;
+          if (!el) throw new RemuxUnsupportedError(`Dolby Vision enhancement layer is missing a picture at ${startText(plan, s, firstFrameUs)}.`);
+          // Merged before the cut, so a base picture the cut drops takes its layer picture with it.
+          ordered = mergeEnhancement(read, readEnhancement(segment, el, frame90), (pts90) => frameText(plan, s, firstFrameUs, frameOf(segment, frame90, pts90)));
+        }
+        const cut = cutDecodeOrder(ordered, start, end, () => startText(plan, s, firstFrameUs), last);
         for await (const unit of cut) yield { unit, frame: framesBefore + unit.frame - start };
       }
       framesBefore += end - start;
@@ -296,13 +362,20 @@ export async function copyVideo(
   const first = await source.next();
   if (first.done) throw new Error(`Episode ${plan.index} has no video frames`);
   const head = first.value;
-  let made: { track: VideoTrackInfo; hdr: 'sdr' | 'hdr10' };
+  let made: { track: VideoTrackInfo; hdr: 'sdr' | 'hdr10' | 'dv' };
   try {
     const { sps, pps, vps } = head.unit;
     if (!sps || pps.length === 0 || (hevc && !vps)) {
       throw new Error(`Episode ${plan.index}: its first video frame carries no ${hevc ? 'VPS, ' : ''}SPS and PPS`);
     }
     made = hevc ? hevcTrack(head.unit, video) : { track: avcTrack(head.unit, video), hdr: 'sdr' };
+    // Dual layer is profile 7; RPUs in the base layer alone, a single-layer stream, profile 8.
+    const profile = layered ? 7 : hevc && hasRpu(head.unit.data) ? 8 : null;
+    if (profile !== null) {
+      const { width, height } = made.track;
+      const dvcC = dolbyVisionConfig({ profile, width, height, fpsNum: video.fpsNum, fpsDen: video.fpsDen, el: profile === 7 });
+      made = { track: { ...made.track, blockAdditionMappings: [{ idType: DVCC_ID_TYPE, extraData: dvcC }] }, hdr: 'dv' };
+    }
   } catch (err) {
     await source.return(undefined);
     throw err;

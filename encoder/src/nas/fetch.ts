@@ -2,7 +2,7 @@
 import { open, readdir, readFile, statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { parseDiscKey } from '@seikou/nas/disc-key';
-import { loadPlaylist } from '../disc/playlist';
+import { loadPlaylist, type PlaylistItem } from '../disc/playlist';
 import { episodeItems, parseEpisodeSpec, type EpisodePlan } from '../plan/episodes';
 import type { NasClient } from './client';
 import {
@@ -278,12 +278,21 @@ export function releaseMirror(dataDir: string, key: string, holder: string): voi
   mirrorEntry(dataDir, key).claims.delete(holder);
 }
 
-/** The stream files episode `index` (1-based) of `episodeSpec` reads (its plan's segments' clips), as '00001.M2TS'. */
+/** The clips a play item's segment reads: its own, and its Dolby Vision enhancement layer's when that lies in another. */
+function itemClips(item: Pick<PlaylistItem, 'clipId' | 'enhancementLayer'>): string[] {
+  const el = item.enhancementLayer?.clipId;
+  return el === undefined || el === item.clipId ? [item.clipId] : [item.clipId, el];
+}
+
+/**
+ * The stream files episode `index` (1-based) of `episodeSpec` reads (its plan's segments' clips, with a Dolby Vision
+ * enhancement layer's clip of its own), as '00001.M2TS'.
+ */
 export async function clipsOfEpisode(discDir: string, playlistId: string, episodeSpec: string, index: number): Promise<string[]> {
   const playlist = await loadPlaylist(discDir, playlistId);
   const spec = parseEpisodeSpec(episodeSpec, playlist.chapters.length)[index - 1];
   if (spec === undefined) throw new RangeError(`Episode ${index} is not in the list ${episodeSpec}.`);
-  return [...new Set(episodeItems(playlist, spec).map((item) => `${item.clipId}.M2TS`))];
+  return [...new Set(episodeItems(playlist, spec).flatMap((item) => itemClips(item).map((clipId) => `${clipId}.M2TS`)))];
 }
 
 /**
@@ -308,7 +317,7 @@ export async function assertPlanFetched(plan: Pick<EpisodePlan, 'segments'>): Pr
   if (first === undefined) return;
   // A clip lies at <disc>/BDMV/STREAM/<clip>.m2ts.
   const dir = dirname(dirname(dirname(first.item.m2tsPath)));
-  await assertFetched(dir, [...new Set(plan.segments.map((s) => `${s.item.clipId}.M2TS`))]);
+  await assertFetched(dir, [...new Set(plan.segments.flatMap((s) => itemClips({ clipId: s.item.clipId, enhancementLayer: s.enhancementLayer ?? null }).map((clipId) => `${clipId}.M2TS`)))]);
 }
 
 /**

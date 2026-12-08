@@ -7,7 +7,7 @@ const pps = new Uint8Array([0x68, 2]);
 
 /** A fake unit: its bytes are `[tag]`; `I` is key, `P` reference, `B` neither; `t`/`b` a top or bottom field. */
 function unit(tag: number, kind: 'I' | 'P' | 'B', field: 'top' | 'bottom' | null, frame: number, withSets = false): RawUnit {
-  return { frame, key: kind === 'I', reference: kind !== 'B', field, data: new Uint8Array([tag]), sps: withSets ? sps : null, pps: withSets ? [pps] : [] };
+  return { frame, pts90: frame * 3750, dts90: frame * 3750, key: kind === 'I', reference: kind !== 'B', field, data: new Uint8Array([tag]), sps: withSets ? sps : null, pps: withSets ? [pps] : [] };
 }
 
 async function join(units: RawUnit[]): Promise<VideoUnit[]> {
