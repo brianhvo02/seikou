@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { AudioFramer, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
+import { AudioFramer, type AudioFrame, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvAudioPacket } from '@seikou/matroska';
 import { openClip } from '../../src/disc/clip-range';
@@ -8,7 +9,8 @@ import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { copyAudio, dropOverlaps, joinTrueHd, readAudioLayout, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import { copyAudio, dropOverlaps, dtsHdStreamLayout, joinTrueHd, readAudioLayout, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import { dtsHdUnits } from '../../../tests/helpers/dts-hd-units';
 import { fx } from '../paths';
 
 // disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103, all at 48 kHz. Its audio
@@ -379,6 +381,34 @@ describe('copyAudio', () => {
     const [plan] = await disc3Plans('1-');
     await expect(copyAudio(plan!, 0, 0xa2)).rejects.toThrow(/not copied/);
     await expect(copyAudio(plan!, 5, 0x81)).rejects.toThrow(/no audio stream 5/);
+  });
+});
+
+describe('dtsHdStreamLayout', () => {
+  /** Three DTS-HD MA 7.1 frames over the committed DTS tone's cores, `marked[i]` saying whether frame i carries the DTS:X word. */
+  function frames(marked: readonly boolean[]): AudioFrame[] {
+    const cores = new AudioFramer('dts').push(new Uint8Array(readFileSync(fx('../fixtures/synthetic/audio/tone-dts-51.dts'))), 0).map((f) => f.data);
+    return marked.map((dtsx, i) => ({ data: dtsHdUnits([cores[i]!], { lossless: true, channels: 8, lfe: true, dtsx })[0]!, ptsUs: i * 10_667, samples: 512 }));
+  }
+
+  it('names DTS:X when each of three frames carries the word', () => {
+    expect(dtsHdStreamLayout(frames([true, true, true]))).toEqual({ channels: 8, lfe: 1, kind: 'ma', dtsx: true });
+  });
+
+  it('names no DTS:X when one frame lacks the word', () => {
+    for (const marked of [[false, true, true], [true, false, true], [true, true, false]]) expect(dtsHdStreamLayout(frames(marked)).dtsx).toBe(false);
+  });
+
+  it('judges fewer than three frames on what there is', () => {
+    expect(dtsHdStreamLayout(frames([true]))).toEqual({ channels: 8, lfe: 1, kind: 'ma', dtsx: true });
+    expect(dtsHdStreamLayout(frames([true, false])).dtsx).toBe(false);
+  });
+
+  it('counts a later frame it cannot read as not DTS:X, and reads the layout from the first', () => {
+    const [a, b] = frames([true, true]);
+    const coreOnly = { ...b!, data: b!.data.subarray(0, 1024) };
+    expect(dtsHdStreamLayout([a!, coreOnly])).toEqual({ channels: 8, lfe: 1, kind: 'ma', dtsx: false });
+    expect(() => dtsHdStreamLayout([coreOnly, a!])).toThrow(/extension substream/);
   });
 });
 

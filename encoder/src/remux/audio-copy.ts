@@ -211,6 +211,27 @@ export async function* trueHdBlocks(frames: AsyncIterable<PlacedFrame>): AsyncGe
 }
 
 /**
+ * The layout of a DTS-HD stream from its first frames (`frames`, in order, at least one): channels, LFE and `kind` from
+ * the first frame (`dtsHdLayout`), and DTS:X only when every frame carries the DTS:X word, so a chance match in one
+ * frame names no stream. Fewer than three frames are judged on what there is. A later frame whose extension substream
+ * cannot be read counts as not DTS:X; the first frame's throws.
+ * @internal
+ */
+export function dtsHdStreamLayout(frames: readonly AudioFrame[]): DtsHdLayout {
+  const [first, ...rest] = frames;
+  if (first === undefined) throw new Error('A DTS-HD stream has no frame to read the layout from');
+  const layout = dtsHdLayout(first.data);
+  const marked = (frame: AudioFrame): boolean => {
+    try {
+      return dtsHdLayout(frame.data).dtsx;
+    } catch {
+      return false;
+    }
+  };
+  return { ...layout, dtsx: layout.dtsx && rest.every(marked) };
+}
+
+/**
  * The channel layout of the plan's audio stream `trackIndex`, whose CLPI coding type is `codingType` (LPCM or one of
  * `COPIED_AUDIO`'s), read from the stream itself where the plan's first segment with frames starts: an LPCM PES's
  * header, or the first AC-3, E-AC-3, DTS or DTS-HD frame or TrueHD major sync (`audio-layout.ts`). A DTS-HD stream is
@@ -228,16 +249,10 @@ export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, cod
   const where = `Clip ${segment.item.clipId}, PID 0x${track.pid.toString(16)}`;
   const framer = kind === undefined ? null : new AudioFramer(kind);
   const layoutOf = (frame: AudioFrame): AudioLayout => FRAME_LAYOUT[kind!]!(frame.data);
-  // The frames whose layouts are read: the first, and for DTS-HD the first three, which must all say DTS:X.
+  // The frames whose layouts are read: the first, and for DTS-HD the first three (`dtsHdStreamLayout`).
   const wanted = kind === 'dtshd' ? DTSX_FRAMES : 1;
   const frames: AudioFrame[] = [];
-  const layout = (): AudioLayout => {
-    const layouts = frames.map(layoutOf);
-    const first = layouts[0]!;
-    if (kind !== 'dtshd') return first;
-    const dtsHd: DtsHdLayout = { ...(first as DtsHdLayout), dtsx: layouts.every((l) => (l as DtsHdLayout).dtsx) };
-    return dtsHd;
-  };
+  const layout = (): AudioLayout => (kind === 'dtshd' ? dtsHdStreamLayout(frames) : layoutOf(frames[0]!));
   let read = 0;
   // Leaving the loop closes the reader, and with it the clip.
   for await (const p of readPes(segment, track.pid, frame90, kind ?? null)) {
