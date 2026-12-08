@@ -27,7 +27,7 @@ Non-goals:
 - MPEG-2 and VC-1 video. They are refused with a clear message in this stage (§5.2).
 - Release names for encodes: they keep `--name`.
 - A second disc's streams (§8).
-- Writing to the NAS's library folders. The server never writes under `/mnt`; a remux goes to a folder on this machine.
+- Sending remuxes to the NAS in this stage. A remux goes to a folder this machine can write: a local one, or the NAS's share mounted over SMB (`--out /Volumes/<share>/Remux`), which puts it on the NAS as it is written. Uploading through Seikou's server is a later stage (§8.1).
 
 Anti-goals (a failure even if it runs):
 
@@ -180,6 +180,10 @@ npm run seikou-encode -- encode <disc> --playlist 00000 --episodes "1-6,7-12" --
 ## 8. Deferred: two discs
 
 The follow-up adds audio and PGS streams from a second disc of the same episodes (another region's release), lined up against the first disc's video. It needs: choosing the second disc's playlist and matching its episodes, measuring its offset per episode (the helper's audio line-up already matches a subtitle track against audio and could match audio against audio), cutting its streams on that offset, and the record and Details listing tracks from both discs. The writer generalised here is what it writes with. Its own spec.
+
+### 8.1 Later: remuxes uploaded to the NAS
+
+After the app stage, a remux can go to the NAS as an encode does: a writable bind of the owner's remux folder into the container (`REMUX_MOUNT`, alongside `ENCODES_MOUNT` and its compose file; the library roots stay read-only), an owner-only resumable upload route that files each upload under its release folder and `Extras/`, and the encoder uploading each finished remux and deleting it locally, so this machine holds about one episode at a time. The NAS lists nothing from it: the player does not play remuxes. Its own spec.
 
 ## 9. Left to the builder
 
