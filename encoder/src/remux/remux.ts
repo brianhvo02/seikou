@@ -18,6 +18,7 @@ import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
 import type { EpisodeChapter, EpisodePlan, Segment } from '../plan/episodes';
 import type { PlaylistItem } from '../disc/playlist';
+import type { ClipBytes } from '../disc/clip-range';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
@@ -213,11 +214,43 @@ interface ReleaseNaming {
  * clips it starts in must be readable.
  */
 export async function releaseFiles(o: ReleaseNaming & { episodes: readonly RemuxEpisode[] }): Promise<Map<number, string>> {
-  return nameEpisodes(o, async ({ plan, audio, firstFramePlaylistUs }) => {
-    const lead = audio[0];
-    const first = lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
-    return { first, picture: await readVideoPicture(plan, firstFramePlaylistUs) };
-  });
+  const named = await nameEpisodes(o, (episode) => readReleaseStreams(episode));
+  return new Map([...named].map(([index, n]) => [index, n.file]));
+}
+
+/**
+ * What an episode's release name reads of its streams: its first audio stream's coding type and layout
+ * (`readAudioLayout`; undefined when it has none) and its picture (`readVideoPicture`). With `o.bytes` only the bytes
+ * it gives each clip are read; with `o.leaveUnread`, a stream that cannot be read from them answers null (its token
+ * stays as written) where it would otherwise reject.
+ */
+export async function readReleaseStreams(
+  { plan, audio, firstFramePlaylistUs }: RemuxEpisode,
+  o: { bytes?: ClipBytes; leaveUnread?: boolean } = {},
+): Promise<{ first: FirstAudio | undefined | null; picture: VideoPicture | null }> {
+  const unread = <T>(read: Promise<T>): Promise<T | null> => (o.leaveUnread === true ? read.catch(() => null) : read);
+  const lead = audio[0];
+  const layout = lead === undefined ? undefined : await unread(readAudioLayout(plan, 0, lead.codingType, o.bytes));
+  const first = lead === undefined || layout === undefined ? undefined : layout === null ? null : { codingType: lead.codingType, layout };
+  return { first, picture: await unread(readVideoPicture(plan, firstFramePlaylistUs, o.bytes)) };
+}
+
+/** Where `releaseNames` puts one episode: its release folder, its file, and its extra's label (null for an episode). */
+export interface ReleaseName {
+  folder: string;
+  file: string;
+  extra: string | null;
+}
+
+/**
+ * `releaseFiles` from streams already read: each of `episodes` carries what `readReleaseStreams` gave it (`streams`, a
+ * null in it leaving `{audio}` or `{video}` as written), and the answer gives each episode's folder and extra's label
+ * beside its file. The same checks and refusals as `releaseFiles`.
+ */
+export async function releaseNames(
+  o: ReleaseNaming & { episodes: readonly (RemuxEpisodeShape & { streams: { first: FirstAudio | undefined | null; picture: VideoPicture | null } })[] },
+): Promise<Map<number, ReleaseName>> {
+  return nameEpisodes(o, async ({ streams }) => streams);
 }
 
 /** The layout `checkReleaseNames` names every first audio stream with: one for all, since no stream is read yet. */
@@ -242,9 +275,9 @@ export async function checkReleaseNames(o: ReleaseNaming & { episodes: readonly 
  */
 async function nameEpisodes<E extends RemuxEpisodeShape>(
   o: ReleaseNaming & { episodes: readonly E[] },
-  read: (episode: E) => Promise<{ first: FirstAudio | undefined; picture: VideoPicture }>,
+  read: (episode: E) => Promise<{ first: FirstAudio | undefined | null; picture: VideoPicture | null }>,
   streamsRead = true,
-): Promise<Map<number, string>> {
+): Promise<Map<number, ReleaseName>> {
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
   const named: { index: number; extra: string | null; tokens: ReleaseTokens }[] = [];
@@ -265,17 +298,17 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();
   const folderTokens: ReleaseTokens = head.tokens;
-  const files = new Map<number, string>();
+  const files = new Map<number, ReleaseName>();
   const byFile = new Map<string, number>();
   for (const n of named) {
-    const { file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
+    const { folder, file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
     const other = byFile.get(file);
     if (other !== undefined) {
       const unread = streamsRead ? '' : ' (their audio layouts and HDR are not read yet, so names that differ only in them count as one)';
       throw new RemuxNameError(`Episodes ${other} and ${n.index} would both be written to ${file}${unread}.`);
     }
     byFile.set(file, n.index);
-    files.set(n.index, file);
+    files.set(n.index, { folder, file, extra: n.extra });
   }
   return files;
 }

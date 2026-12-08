@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { open } from 'node:fs/promises';
 import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
+import { openClip, type ClipBytes } from './clip-range';
 import type { Playlist } from './playlist';
 
 // A transport stream says which elementary streams make up a program in two tables of program-specific
@@ -181,17 +181,17 @@ function parsePmt(section: Uint8Array, program: number): { streams: PmtStream[];
  * Reads the first PAT and then the first PMT of the PAT's first program from the start of an m2ts file, looking
  * at no more than `maxPackets` source packets (a Blu-ray clip carries both in its first few packets). Sections
  * that fail their CRC_32, are not yet current or continue a table past section 0 are skipped. Rejects with
- * `PmtError` naming the clip when either table is not found in that many packets.
+ * `PmtError` naming the clip when either table is not found in that many packets. With `bytes`, only the bytes it
+ * gives the clip are read (`openClip`).
  */
-export async function readPmt(m2tsPath: string, maxPackets = 1000): Promise<PmtInfo> {
-  const file = await open(m2tsPath, 'r');
+export async function readPmt(m2tsPath: string, maxPackets = 1000, bytes?: ClipBytes): Promise<PmtInfo> {
+  const clip = await openClip(m2tsPath, bytes);
   let buf: Uint8Array;
   try {
-    buf = new Uint8Array(SOURCE_PACKET_SIZE * maxPackets);
-    const { bytesRead } = await file.read(buf, 0, buf.length, 0);
-    buf = buf.subarray(0, bytesRead - (bytesRead % SOURCE_PACKET_SIZE));
+    buf = await clip.source.read(m2tsPath, 0, SOURCE_PACKET_SIZE * maxPackets);
+    buf = buf.subarray(0, buf.length - (buf.length % SOURCE_PACKET_SIZE));
   } finally {
-    await file.close();
+    await clip.close();
   }
 
   const patReader = new SectionReader();
@@ -216,11 +216,11 @@ export async function readPmt(m2tsPath: string, maxPackets = 1000): Promise<PmtI
   throw new PmtError(`${m2tsPath}: no PMT for program ${pat.program} (PID ${pidHex(pat.pmtPid)}) in its first ${packets} packets`);
 }
 
-/** `readPmt` for every clip `playlist` plays, keyed by clip id; each clip is read once. Rejects as `readPmt` does. */
-export async function readPlaylistPmts(playlist: Pick<Playlist, 'items'>, maxPackets = 1000): Promise<Map<string, PmtInfo>> {
+/** `readPmt` for every clip `playlist` plays, keyed by clip id; each clip is read once (through `bytes` when set). Rejects as `readPmt` does. */
+export async function readPlaylistPmts(playlist: Pick<Playlist, 'items'>, maxPackets = 1000, bytes?: ClipBytes): Promise<Map<string, PmtInfo>> {
   const pmts = new Map<string, PmtInfo>();
   for (const item of playlist.items) {
-    if (!pmts.has(item.clipId)) pmts.set(item.clipId, await readPmt(item.m2tsPath, maxPackets));
+    if (!pmts.has(item.clipId)) pmts.set(item.clipId, await readPmt(item.m2tsPath, maxPackets, bytes));
   }
   return pmts;
 }

@@ -6,7 +6,8 @@ import { loadPlaylist, type Playlist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
 import { clipVideo, probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
-import { checkReleaseNames, checkRemuxable, releaseFiles, remuxPlan, type RemuxEpisodeShape } from './remux/remux';
+import { checkReleaseNames, checkRemuxable, releaseFiles, remuxPlan, type RemuxEpisode, type RemuxEpisodeShape } from './remux/remux';
+import type { ClipBytes } from './disc/clip-range';
 import { assertPlanFetched } from './nas/fetch';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
@@ -20,7 +21,7 @@ import { episodeItems, EpisodeSpecError, firstFramePlaylistUs, parseEpisodeSpec,
 import { chapterName, EpisodeInfoStore, type EpisodeInfo } from './plan/episode-info';
 import { discKeyOfFolder } from './disc/disc-key';
 import { episodeTags } from './mux/episode-tags';
-import type { RecordMetadata, SubtitleRecord } from './subs/record';
+import type { SubtitleRecord } from './subs/record';
 
 /** Everything `encodeEpisodes` needs. */
 export interface EncodeOptions {
@@ -262,8 +263,11 @@ interface RunInputs {
   info: EpisodeInfo | null;
 }
 
+/** What `runInputs` reads a run's inputs from. */
+type RunInputOptions = Pick<EncodeOptions, 'discDir' | 'playlistId' | 'episodes' | 'onlyEpisodes' | 'record' | 'dataDir' | 'noSubtitles' | 'episodeInfo'>;
+
 /** Reads a run's `RunInputs`. */
-async function runInputs(o: Omit<EncodeOptions, 'tools'>): Promise<RunInputs> {
+async function runInputs(o: RunInputOptions): Promise<RunInputs> {
   const playlist = await loadPlaylist(resolve(o.discDir), o.playlistId);
   const specs = parseEpisodeSpec(o.episodes, playlist.chapters.length);
   if (o.onlyEpisodes?.length === 0) throw new EpisodeSpecError('onlyEpisodes is empty; leave it out to encode every episode');
@@ -331,6 +335,57 @@ function remuxShapes(o: Pick<EncodeOptions, 'onlyFirstAudio'>, inputs: Pick<RunI
 }
 
 /**
+ * The wanted episodes of a run planned, each with its chosen audio, its plan's `index` its number in the list. Only
+ * the clips they play are probed and their PMTs read (through `bytes` when set): on a NAS disc's mirror the others may
+ * be only heads, or the episodes may be all a job fetched. Each episode keeps its own audio streams (a record can tick
+ * different ones per episode), so each is planned alone.
+ */
+async function planRun(
+  o: Pick<EncodeOptions, 'onlyFirstAudio'>,
+  inputs: Pick<RunInputs, 'playlist' | 'specs' | 'wanted' | 'record'>,
+  onEvent: (e: EncodeEvent) => void,
+  bytes?: ClipBytes,
+): Promise<{ plan: EpisodePlan; audio: SelectedAudio[] }[]> {
+  const { playlist, specs, wanted, record } = inputs;
+  const items = [...new Map(specs.flatMap((spec, i) => (wanted(i + 1) ? episodeItems(playlist, spec) : [])).map((item) => [item.clipId, item])).values()];
+  const probes = new Map<string, ClipProbe>();
+  for (const item of items) probes.set(item.clipId, await probeClip(item, undefined, bytes));
+  const pmts = await readPlaylistPmts({ items }, undefined, bytes);
+  return specs.flatMap((spec, i) => {
+    const index = i + 1;
+    if (!wanted(index)) return [];
+    const audio = episodeAudio(o, playlist, record, index, onEvent);
+    const [plan] = planEpisodes(playlist, probes, [spec], audio, pmts);
+    return [{ plan: { ...plan!, index }, audio }];
+  });
+}
+
+/** What `readRemuxRun` reads: a remux run's options, without the tools or anything only an encode takes. */
+export type RemuxRunOptions = RunInputOptions & Pick<EncodeOptions, 'onlyFirstAudio'>;
+
+/**
+ * A remux run's episodes as naming them needs, read as `checkRemuxRun` and `encodeEpisodes` read them: the Episodes
+ * page's info, each wanted episode's shape (`RemuxEpisodeShape`, from the playlist, its CLPIs and the record, no clip
+ * read), and, planned from the bytes `bytes` gives each clip (`planRun`), each episode with its plan, audio and first
+ * frame's playlist time, or null when those bytes do not plan them (a clip's first PTS or PMT not among them). Throws
+ * as `runInputs` does (`EpisodeSpecError`, the record's errors).
+ */
+export async function readRemuxRun(
+  o: RemuxRunOptions,
+  bytes: ClipBytes,
+): Promise<{ info: EpisodeInfo | null; shapes: RemuxEpisodeShape[]; episodes: RemuxEpisode[] | null }> {
+  const inputs = await runInputs(o);
+  const shapes = remuxShapes(o, inputs);
+  let episodes: RemuxEpisode[] | null;
+  try {
+    episodes = (await planRun(o, inputs, () => {}, bytes)).map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(inputs.playlist, e.plan) }));
+  } catch {
+    episodes = null;
+  }
+  return { info: inputs.info, shapes, episodes };
+}
+
+/**
  * Cuts and encodes each requested episode of a playlist into `<outDir>/<name>.mkv`, one at a time,
  * and returns the output paths. Video and every chosen audio stream are encoded through pipes (see
  * `pipeline/chain`), one independent chain per stream, and muxed as they arrive, so no intermediate
@@ -379,25 +434,14 @@ export async function encodeEpisodes(
   if (isAborted()) throw abortError();
   const now = o.now ?? Date.now;
   const inputs = await runInputs(o);
-  const { playlist, specs, wanted, record, discKey, info } = inputs;
+  const { playlist, record, discKey, info } = inputs;
   // A remux refuses what it can't copy before any clip is read (a disc whose clips the planner can't read included).
   if (o.remux !== undefined) for (const { plan, audio } of remuxShapes(o, inputs)) checkRemuxable(plan, audio);
-  // Only the clips the wanted episodes play are probed and their PMTs read: on a NAS disc's mirror the others may be
-  // only heads, or the episodes may be all a job fetched.
-  const items = [...new Map(specs.flatMap((spec, i) => (wanted(i + 1) ? episodeItems(playlist, spec) : [])).map((item) => [item.clipId, item])).values()];
-  const probes = new Map<string, ClipProbe>();
-  for (const item of items) probes.set(item.clipId, await probeClip(item));
-  // Each episode keeps its own audio streams (a record can tick different ones per episode), so each is planned alone.
-  const pmts = await readPlaylistPmts({ items });
-  const episodes = specs.flatMap((spec, i): { plan: EpisodePlan; audio: SelectedAudio[]; metadata: RecordMetadata | null }[] => {
-    const index = i + 1;
-    if (!wanted(index)) return [];
-    const audio = episodeAudio(o, playlist, record, index, onEvent);
-    const [plan] = planEpisodes(playlist, probes, [spec], audio, pmts);
-    const metadata = record?.episodes.find((e) => e.index === index)?.metadata ?? null;
+  const episodes = (await planRun(o, inputs, onEvent)).map((e) => {
+    const metadata = record?.episodes.find((m) => m.index === e.plan.index)?.metadata ?? null;
     // The saved name of a playlist chapter, else the record's (one not yet moved into the chapter file), else `Chapter n`.
-    const chapters = plan!.chapters.map((c, n) => ({ ...c, title: chapterName(info, c.playlistChapter) || metadata?.chapters[n] || c.title }));
-    return [{ plan: { ...plan!, index, chapters }, audio, metadata }];
+    const chapters = e.plan.chapters.map((c, n) => ({ ...c, title: chapterName(info, c.playlistChapter) || metadata?.chapters[n] || c.title }));
+    return { plan: { ...e.plan, chapters }, audio: e.audio, metadata };
   });
 
   // Every episode's subtitles are built before the first encode, so an unreadable or undecodable track fails now and not after hours of encoding.

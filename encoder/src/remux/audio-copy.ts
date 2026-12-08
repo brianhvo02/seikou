@@ -4,7 +4,7 @@ import { AudioFramer, isTrueHdMajorSync, isTrueHdPes, type AudioFrame, type Fram
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { PesPacket } from '@seikou/bdmv/demux/pes-assembler';
 import type { MkvAudioPacket } from '@seikou/matroska';
-import { openClip, segmentSpnRange } from '../disc/clip-range';
+import { openClip, segmentSpnRange, type ClipBytes } from '../disc/clip-range';
 import { SEAMLESS_CONNECTIONS } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { foldPts } from '../plan/timing';
@@ -118,12 +118,13 @@ export async function* segmentFrames(
 
 /**
  * The PES of stream `pid` in the part of its clip `segment` plays, read over `segmentSpnRange` with a 1 s lead and
- * tail. For `truehd` the AC-3 stream on the same PID is left out.
+ * tail. For `truehd` the AC-3 stream on the same PID is left out. With `bytes`, only the bytes it gives the clip are
+ * read.
  */
-async function* readPes(segment: Segment, pid: number, frame90: number, kind: FramerKind | null): AsyncGenerator<PesPacket> {
+async function* readPes(segment: Segment, pid: number, frame90: number, kind: FramerKind | null, bytes?: ClipBytes): AsyncGenerator<PesPacket> {
   const { item } = segment;
   const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, LEAD_45, TAIL_45);
-  const clip = await openClip(item.m2tsPath);
+  const clip = await openClip(item.m2tsPath, bytes);
   try {
     const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([pid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
@@ -238,9 +239,10 @@ export function dtsHdStreamLayout(frames: readonly AudioFrame[]): DtsHdLayout {
  * header, or the first AC-3, E-AC-3, DTS or DTS-HD frame or TrueHD major sync (`audio-layout.ts`). A DTS-HD stream is
  * DTS:X only when each of its first three frames carries the DTS:X word (fewer when the stream has fewer). Only the
  * first PES are read, and the clip is closed after. Rejects for another coding type, a plan without that stream, a
- * clip that cannot be read, or no readable header in the first 64 PES.
+ * clip that cannot be read, or no readable header in the first 64 PES. With `bytes`, only the bytes it gives the clip
+ * are read (`openClip`), so a header outside them is not found.
  */
-export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, codingType: number): Promise<AudioLayout> {
+export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, codingType: number, bytes?: ClipBytes): Promise<AudioLayout> {
   const kind = COPIED_AUDIO.get(codingType)?.kind;
   if (codingType !== LPCM && kind === undefined) throw new Error(`Episode ${plan.index}: no channel layout is read for audio coding type 0x${codingType.toString(16)}`);
   const segment = plan.segments.find((s) => s.videoFrames[1] > s.videoFrames[0]) ?? plan.segments[0];
@@ -256,7 +258,7 @@ export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, cod
   const layout = (): AudioLayout => (kind === 'dtshd' ? dtsHdStreamLayout(frames) : layoutOf(frames[0]!));
   let read = 0;
   // Leaving the loop closes the reader, and with it the clip.
-  for await (const p of readPes(segment, track.pid, frame90, kind ?? null)) {
+  for await (const p of readPes(segment, track.pid, frame90, kind ?? null, bytes)) {
     if (framer === null) {
       if (p.payload.length >= 4) return lpcmLayout(p.payload);
     } else {

@@ -12,7 +12,7 @@ import { unescapeRbsp } from '@seikou/bdmv/codecs/nal';
 import { readAvcSps, readHevcSps, type ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvColour, MkvVideoPacket, VideoTrackInfo } from '@seikou/matroska';
-import { openClip, segmentSpnRange } from '../disc/clip-range';
+import { openClip, segmentSpnRange, type ClipBytes } from '../disc/clip-range';
 import type { EnhancementLayer } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { foldPts, videoMs } from '../plan/timing';
@@ -122,11 +122,11 @@ function hevcAnalyzer(): Analyze {
   };
 }
 
-/** The access units of one segment's part of its clip, in stream order, with their frames and times. */
-async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): AsyncGenerator<RawUnit> {
+/** The access units of one segment's part of its clip, in stream order, with their frames and times; through `bytes` when set. */
+async function* readUnits(segment: Segment, frame90: number, analyze: Analyze, bytes?: ClipBytes): AsyncGenerator<RawUnit> {
   const { item } = segment;
   const range = segmentSpnRange(segment, frame90, 0, TAIL_45);
-  for await (const pes of readVideoPes(item.m2tsPath, item.clipId, item.videoPid, range)) {
+  for await (const pes of readVideoPes(item.m2tsPath, item.clipId, item.videoPid, range, bytes)) {
     yield { frame: frameOf(segment, frame90, pes.pts90), pts90: pes.pts90, dts90: pes.dts90, ...analyze(pes.data) };
   }
 }
@@ -134,10 +134,17 @@ async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): 
 /**
  * Each PES of video PID `pid` in clip `clipId` (at `m2tsPath`) over source packets `fromSpn` to `toSpn`, in stream
  * order, as an `EnhancementUnit` has them: its payload and its 90 kHz PTS and DTS (the PTS when it carries none). Throws
- * for a PES with no PTS. The clip is closed when the PES run out or the generator is returned.
+ * for a PES with no PTS. The clip is closed when the PES run out or the generator is returned. With `bytes`, only the
+ * bytes it gives the clip are read.
  */
-async function* readVideoPes(m2tsPath: string, clipId: string, pid: number, { fromSpn, toSpn }: { fromSpn: number; toSpn: number }): AsyncGenerator<EnhancementUnit> {
-  const clip = await openClip(m2tsPath);
+async function* readVideoPes(
+  m2tsPath: string,
+  clipId: string,
+  pid: number,
+  { fromSpn, toSpn }: { fromSpn: number; toSpn: number },
+  bytes?: ClipBytes,
+): AsyncGenerator<EnhancementUnit> {
+  const clip = await openClip(m2tsPath, bytes);
   try {
     const reader = new M2tsReader({ source: clip.source, path: m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([pid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
@@ -159,11 +166,11 @@ function frameOf(segment: Segment, frame90: number, pts90: number): number {
 /**
  * The pictures of `segment`'s Dolby Vision enhancement layer `el`, in stream order: its PID read from its clip over the
  * segment's stretch of time, found in that clip's own EP map (the layer's pictures carry the base layer's PTS), a
- * little wider than the base layer's at each end.
+ * little wider than the base layer's at each end; through `bytes` when set.
  */
-function readEnhancement(segment: Segment, el: EnhancementLayer, frame90: number): AsyncGenerator<EnhancementUnit> {
+function readEnhancement(segment: Segment, el: EnhancementLayer, frame90: number, bytes?: ClipBytes): AsyncGenerator<EnhancementUnit> {
   const range = segmentSpnRange({ ...segment, item: { ...segment.item, clpi: el.clpi, stcId: el.stcId } }, frame90, EL_MARGIN_45, TAIL_45 + EL_MARGIN_45);
-  return readVideoPes(el.m2tsPath, el.clipId, el.pid, range);
+  return readVideoPes(el.m2tsPath, el.clipId, el.pid, range, bytes);
 }
 
 /**
@@ -341,7 +348,7 @@ export function hevcTrack(
  * is read; rejects when the plan's video is neither, the first unit carries no parameter sets, or the first segment
  * cannot be cut or read. Iterating the packets rejects when a later segment cannot be. The first segment's clip stays
  * open until the packets are read to the end or `return()` is called on them (the packets are their own iterator),
- * also before the first packet is taken.
+ * also before the first packet is taken. With `bytes`, only the bytes it gives each clip are read (`openClip`).
  *
  * Dolby Vision. When a played segment of an HEVC plan has an enhancement layer (`Segment.enhancementLayer`), each
  * segment's layer is read from its clip over the same stretch of time and merged into the base layer's units by
@@ -355,6 +362,7 @@ export function hevcTrack(
 export async function copyVideo(
   plan: EpisodePlan,
   firstFrameUs: number,
+  bytes?: ClipBytes,
 ): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket>; hdr: 'sdr' | 'hdr10' | 'dv' }> {
   const { video } = plan;
   const hevc = video.codingType === HEVC_CODING_TYPE;
@@ -374,13 +382,13 @@ export async function copyVideo(
       if (end > start) {
         // A held reference at the end of a segment would be timed on frames of the next one, so only the last holds it.
         const last = s === plan.segments.length - 1;
-        const read = readUnits(segment, frame90, hevc ? hevcAnalyzer() : avcAnalyzer());
+        const read = readUnits(segment, frame90, hevc ? hevcAnalyzer() : avcAnalyzer(), bytes);
         let ordered: AsyncIterable<VideoUnit> = hevc ? read : joinFields(read);
         if (layered) {
           const el = segment.enhancementLayer;
           if (!el) throw new RemuxUnsupportedError(`Dolby Vision enhancement layer is missing a picture at ${startText(plan, s, firstFrameUs)}.`);
           // Merged before the cut, so a base picture the cut drops takes its layer picture with it.
-          ordered = mergeEnhancement(read, readEnhancement(segment, el, frame90), (pts90) => frameText(plan, s, firstFrameUs, frameOf(segment, frame90, pts90)));
+          ordered = mergeEnhancement(read, readEnhancement(segment, el, frame90, bytes), (pts90) => frameText(plan, s, firstFrameUs, frameOf(segment, frame90, pts90)));
         }
         const cut = cutDecodeOrder(ordered, start, end, () => startText(plan, s, firstFrameUs), last);
         for await (const unit of cut) yield { unit, frame: framesBefore + unit.frame - start };
@@ -444,11 +452,11 @@ export async function copyVideo(
  * What a release name reads of an episode's video (`VideoPicture`): its coding type, and for HEVC the `hdr` and
  * colour transfer `copyVideo` finds in its first unit, read the same way (a cut that is not on a key frame, or a first
  * unit with no parameter sets, rejects as there); the clip is closed again before it resolves. H.264 is named the same
- * whatever its picture, so nothing is read for it.
+ * whatever its picture, so nothing is read for it. With `bytes`, only the bytes it gives each clip are read (`openClip`).
  */
-export async function readVideoPicture(plan: EpisodePlan, firstFrameUs: number): Promise<VideoPicture> {
+export async function readVideoPicture(plan: EpisodePlan, firstFrameUs: number, bytes?: ClipBytes): Promise<VideoPicture> {
   if (plan.video.codingType !== HEVC_CODING_TYPE) return { codingType: plan.video.codingType, hdr: 'sdr' };
-  const { track, packets, hdr } = await copyVideo(plan, firstFrameUs);
+  const { track, packets, hdr } = await copyVideo(plan, firstFrameUs, bytes);
   // The packets are their own iterator: returning them closes the clip.
   await packets[Symbol.asyncIterator]().return?.(undefined);
   return { codingType: plan.video.codingType, hdr, transfer: track.colour?.transferCharacteristics };

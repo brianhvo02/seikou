@@ -8,18 +8,37 @@ import type { Segment } from '../plan/episodes';
 /** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
 const PTS_WRAP = 2 ** 33;
 
-/** A `ByteSource` over one open file, all `M2tsReader` needs, and the way to close the file. */
-export async function openClip(path: string): Promise<{ source: ByteSource; close: () => Promise<void> }> {
+/** Byte ranges `[from, to)` of a file, in order and apart, as a NAS mirror's `fetch.json` records them. */
+export type ByteRanges = readonly (readonly [number, number])[];
+
+/**
+ * The bytes of each clip a read may use, by the clip's path: ranges of it, or undefined to read the clip whole. A
+ * preview of a remux's names reads through one, so it uses only the bytes at hand.
+ */
+export type ClipBytes = (path: string) => ByteRanges | undefined;
+
+/**
+ * A `ByteSource` over one open file, all `M2tsReader` needs, and the way to close the file. With `bytes`, only the
+ * ranges it gives the file are read: a read gets the bytes from its offset to the end of the range the offset lies in
+ * (none when it lies in no range), and the file's size is the end of its last range, so a reader ends where the
+ * bytes at hand do.
+ */
+export async function openClip(path: string, bytes?: ClipBytes): Promise<{ source: ByteSource; close: () => Promise<void> }> {
   const file = await open(path, 'r');
-  const { size } = await file.stat();
+  const { size: whole } = await file.stat();
+  const ranges = bytes?.(path);
+  const size = ranges === undefined ? whole : Math.min(whole, ranges[ranges.length - 1]?.[1] ?? 0);
   const source: ByteSource = {
     exists: (p) => p === path,
     size: () => size,
     list: () => [],
     read: async (_p, offset, length) => {
+      const range = ranges?.find(([from, to]) => offset >= from && offset < to);
+      const n = ranges === undefined ? length : range === undefined ? 0 : Math.min(length, range[1] - offset);
       // A fresh buffer per read: the PES assembler keeps views into packets until a PES is complete.
-      const buf = new Uint8Array(length);
-      const { bytesRead } = await file.read(buf, 0, length, offset);
+      const buf = new Uint8Array(n);
+      if (n === 0) return buf;
+      const { bytesRead } = await file.read(buf, 0, n, offset);
       return buf.subarray(0, bytesRead);
     },
   };

@@ -35,6 +35,11 @@ export interface CheckedMark {
   readonly at: string;
 }
 
+/** The AniList entry of an episode's title, or null for no title or one of another source. */
+export function aniListIdOf(t: EpisodeTitle | null | undefined): number | null {
+  return t != null && t.title.source === 'anilist' ? t.title.anilistId : null;
+}
+
 /** Chapter names and AniList choices of one disc playlist, as the file holds them. */
 export interface EpisodeInfo {
   /** Playlist chapter number (1-based, as a string key) → name; a chapter with no entry keeps the encoder's naming. */

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { open } from 'node:fs/promises';
 import type { ProgramStream } from '@seikou/bdmv/clpi-parser';
 import { PesAssembler } from '@seikou/bdmv/demux/pes-assembler';
 import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
+import { openClip, type ClipBytes } from './clip-range';
 import type { PlaylistItem } from './playlist';
 import { audioChannels, audioRate, videoFormat, videoRate } from './stream-codes';
 
@@ -71,35 +71,37 @@ export function clipVideo(item: PlaylistItem): Omit<VideoProbe, 'firstPts90'> {
   return { pid: item.videoPid, ...videoRate(stream.rate), ...videoFormat(stream.format), codingType: stream.codingType };
 }
 
-/** Reads the m2ts just far enough to get the first PTS of each wanted PID. */
-async function firstPtsByPid(item: PlaylistItem, pids: readonly number[], chunkPackets: number): Promise<Map<number, number>> {
+/** Reads the m2ts just far enough to get the first PTS of each wanted PID, from the bytes `bytes` gives when set. */
+async function firstPtsByPid(item: PlaylistItem, pids: readonly number[], chunkPackets: number, bytes?: ClipBytes): Promise<Map<number, number>> {
   const wanted = new Set(pids);
   const found = new Map<number, number>();
   const assembler = new PesAssembler((pes) => {
     if (wanted.has(pes.pid) && !found.has(pes.pid) && pes.pts !== undefined) found.set(pes.pid, pes.pts);
   });
 
-  const file = await open(item.m2tsPath, 'r');
+  const clip = await openClip(item.m2tsPath, bytes);
   try {
     const chunkSize = SOURCE_PACKET_SIZE * chunkPackets;
     let tail = new Uint8Array(0); // partial packet left over from the previous chunk
+    let at = 0;
     while (found.size < wanted.size) {
-      // A fresh buffer per chunk: the assembler keeps views into packet payloads, so a buffer must never be reused.
-      const buf = new Uint8Array(chunkSize);
+      // A fresh buffer per chunk (the source gives one): the assembler keeps views into packet payloads, so a buffer must never be reused.
+      const read = await clip.source.read(item.m2tsPath, at, chunkSize - tail.length);
+      if (read.length === 0) break;
+      at += read.length;
+      const buf = new Uint8Array(tail.length + read.length);
       buf.set(tail);
-      const { bytesRead } = await file.read(buf, tail.length, chunkSize - tail.length, null);
-      if (bytesRead === 0) break;
-      const available = tail.length + bytesRead;
-      const whole = available - (available % SOURCE_PACKET_SIZE);
+      buf.set(read, tail.length);
+      const whole = buf.length - (buf.length % SOURCE_PACKET_SIZE);
       for (let off = 0; off < whole && found.size < wanted.size; off += SOURCE_PACKET_SIZE) {
         const packet = parseSourcePacket(buf, off);
         if (packet !== null) assembler.push(packet);
       }
-      tail = buf.slice(whole, available);
+      tail = buf.slice(whole);
     }
     if (found.size < wanted.size) assembler.flush();
   } finally {
-    await file.close();
+    await clip.close();
   }
 
   for (const pid of wanted) {
@@ -113,12 +115,13 @@ async function firstPtsByPid(item: PlaylistItem, pids: readonly number[], chunkP
  * stream comes from reading the start of the m2ts (the CLPI does not hold it), and the PTS values
  * are what let the planner place audio relative to video. `chunkPackets` is the read size in
  * source packets (only the memory/speed trade-off; the result does not depend on it). Rejects
- * with `ProbeError` when a stream has no CLPI entry or never shows a PTS before the file ends.
+ * with `ProbeError` when a stream has no CLPI entry or never shows a PTS before the file ends. With `bytes`, only
+ * the bytes it gives the clip are read (`openClip`), and the file ends where they do.
  */
-export async function probeClip(item: PlaylistItem, chunkPackets = 512): Promise<ClipProbe> {
+export async function probeClip(item: PlaylistItem, chunkPackets = 512, bytes?: ClipBytes): Promise<ClipProbe> {
   const video0 = clipVideo(item);
   const audioStreams = item.audioPids.map((pid) => findStream(item, pid));
-  const firstPts = await firstPtsByPid(item, [item.videoPid, ...item.audioPids], chunkPackets);
+  const firstPts = await firstPtsByPid(item, [item.videoPid, ...item.audioPids], chunkPackets, bytes);
   const ptsOf = (pid: number): number => {
     const pts = firstPts.get(pid);
     if (pts === undefined) throw new ProbeError(`Clip ${item.clipId}: no first PTS for PID ${pid}`);

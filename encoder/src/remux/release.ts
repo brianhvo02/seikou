@@ -8,9 +8,15 @@ import { join } from 'node:path';
 import type { EpisodePlan } from '../plan/episodes';
 import { layoutName, type AudioLayout, type DtsHdLayout } from './audio-layout';
 
-/** A name part that cannot be used; the command line reports it as a usage error (exit 2). */
+/**
+ * A name part that cannot be used; the command line reports it as a usage error (exit 2). `part` names the part
+ * `checkReleasePart` refused (the release base, the tail or an extra's label); other refusals leave it out.
+ */
 export class RemuxNameError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly part?: 'release' | 'tail' | 'label',
+  ) {
     super(message);
     this.name = 'RemuxNameError';
   }
@@ -87,22 +93,27 @@ export interface FirstAudio {
  * (`DV.HDR10.HEVC`; a Dolby Vision stream on a BT.709 base is `DV.HEVC`). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
  * `TrueHD5.1`, `DTS-HD.MA7.1`, `DTS-X7.1`), and `.Atmos` after the channels when the layout says the stream carries
  * Atmos (`TrueHD7.1.Atmos`).
- * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
+ * A stream not read (`null`: the audio's layout or the picture are not at hand) leaves its token as written, `{audio}`
+ * or `{video}`. Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
 export function releaseTokens(
   plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> },
-  first: FirstAudio | undefined,
+  first: FirstAudio | undefined | null,
   episodeNumber: number | null,
-  picture: VideoPicture,
+  picture: VideoPicture | null,
 ): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
-  const codec = codecName(first.codingType, first.layout);
-  if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
+  let audio = '{audio}';
+  if (first !== null) {
+    const codec = codecName(first.codingType, first.layout);
+    if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
+    audio = `${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`;
+  }
   return {
     e: episodeNumber,
     res: `${resolution(plan.video.height)}${plan.video.interlaced ? 'i' : 'p'}`,
-    video: videoToken(picture),
-    audio: `${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`,
+    video: picture === null ? '{video}' : videoToken(picture),
+    audio,
   };
 }
 
@@ -113,12 +124,12 @@ const FORBIDDEN = /[\\/:*?"<>|]|\.\./;
  * a tail) holds a brace token other than `{res}`, `{video}` and `{audio}`.
  */
 export function checkReleasePart(text: string, what: 'release' | 'tail' | 'label'): void {
-  if (text === '') throw new RemuxNameError(`The ${what} name is empty.`);
-  if (FORBIDDEN.test(text)) throw new RemuxNameError(`The ${what} name "${text}" holds a character or sequence a file name cannot (/ \\ .. : * ? " < > |).`);
-  if (what === 'label' && text === '.') throw new RemuxNameError('The label name "." is not a file name.');
+  if (text === '') throw new RemuxNameError(`The ${what} name is empty.`, what);
+  if (FORBIDDEN.test(text)) throw new RemuxNameError(`The ${what} name "${text}" holds a character or sequence a file name cannot (/ \\ .. : * ? " < > |).`, what);
+  if (what === 'label' && text === '.') throw new RemuxNameError('The label name "." is not a file name.', what);
   if (what === 'tail') {
     for (const [token] of text.matchAll(/[{}][^{}]*[{}]?/g)) {
-      if (!['{res}', '{video}', '{audio}'].includes(token)) throw new RemuxNameError(`The tail holds ${token}; only {res}, {video} and {audio} are known.`);
+      if (!['{res}', '{video}', '{audio}'].includes(token)) throw new RemuxNameError(`The tail holds ${token}; only {res}, {video} and {audio} are known.`, what);
     }
   }
 }

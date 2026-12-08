@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { discKeyOfFolder } from '../../src/disc/disc-key';
+import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
+import { releasesOf, showKeyOf } from '../../src/server/releases';
+import { fx } from '../paths';
+import { jsonOf, startRouteFixture } from './route-fixture';
+
+const OWN = { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 } as const;
+const info = (titles: EpisodeInfo['titles']): EpisodeInfo => ({ chapterNames: {}, titles, savedAt: '2026-12-08T00:00:00Z' });
+
+describe('the release store', () => {
+  it('remembers a base per show', async () => {
+    const store = releasesOf({ dataDir: mkdtempSync(join(tmpdir(), 'releases-')) });
+    expect(await store.baseFor('anilist:101')).toBeNull();
+    await store.remember('anilist:101', 'Lantern.Road.S01');
+    await store.remember('anilist:202', 'Starfall.Wanderer.S02');
+    await store.remember('anilist:101', 'Lantern.Road.S02');
+    expect(await store.baseFor('anilist:101')).toBe('Lantern.Road.S02');
+    expect(await store.baseFor('anilist:202')).toBe('Starfall.Wanderer.S02');
+    expect(await store.baseFor('disc:x')).toBeNull();
+  });
+
+  it('keys a show by its AniList id, else by the disc', () => {
+    const withAniList = info({
+      '1': { title: OWN, episode: 1, name: null },
+      '3': { title: { source: 'anilist', anilistId: 4242 }, episode: 2, name: null },
+    });
+    expect(showKeyOf('disc-key', withAniList)).toBe('anilist:4242');
+    expect(showKeyOf('disc-key', info({ '1': { title: OWN, episode: 1, name: null } }))).toBe('disc:disc-key');
+    expect(showKeyOf('disc-key', null)).toBe('disc:disc-key');
+  });
+
+  it('survives a restart', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'releases-'));
+    // Two app contexts over one data folder: the second is the app after a restart.
+    await releasesOf({ dataDir }).remember('disc:k', 'Lantern.Road.S01');
+    expect(await releasesOf({ dataDir }).baseFor('disc:k')).toBe('Lantern.Road.S01');
+  });
+});
+
+describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
+  it('answers the preview with the remembered base', async () => {
+    const f = await startRouteFixture();
+    try {
+      const disc = fx('../fixtures/synthetic/disc-remux-hd');
+      await f.server.sessions.create({ discDir: disc, playlistId: '00000', episodeSpec: '1-2,3-4' });
+      const key = (await discKeyOfFolder(disc)).key;
+      const titles = { '1': { title: { source: 'anilist', anilistId: 4242 }, episode: 1, name: null }, '3': { title: { source: 'anilist', anilistId: 4242 }, episode: 2, name: null } } as const;
+      await new EpisodeInfoStore(f.dataDir).save(key, '00000', { chapterNames: {}, titles });
+      const out = mkdtempSync(join(tmpdir(), 'preview-out-'));
+      const path = (q: Record<string, string>): string => `/api/discs/${encodeURIComponent(key)}/playlists/00000/remux-preview?${new URLSearchParams(q).toString()}`;
+      const q = { episodes: '1-2,3-4', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', out };
+
+      // Nothing remembered and no base: no names yet.
+      const none = await f.send(path({ ...q, base: '' }));
+      expect(none.status).toBe(200);
+      expect(jsonOf(none)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: null });
+
+      await releasesOf(f.app).remember('anilist:4242', 'Lantern.Road.S01');
+      const remembered = await f.send(path({ ...q, base: '' }));
+      expect(remembered.status).toBe(200);
+      const body = jsonOf<{ folder: string; files: { episode: number; path: string; extra: string | null }[]; rememberedBase: string }>(remembered);
+      expect(body.rememberedBase).toBe('Lantern.Road.S01');
+      expect(body.folder).toBe(join(out, 'Lantern.Road.S01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp'));
+      expect(body.files.map((x) => x.path)).toEqual([
+        join(body.folder, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+        join(body.folder, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+      ]);
+
+      // A base given wins over the remembered one.
+      const given = jsonOf<{ folder: string; rememberedBase: string }>(await f.send(path({ ...q, base: 'Lantern.Road.S02' })));
+      expect(given.folder).toBe(join(out, 'Lantern.Road.S02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp'));
+      expect(given.rememberedBase).toBe('Lantern.Road.S01');
+
+      const badBase = await f.send(path({ ...q, base: 'Lantern/Road' }));
+      expect(badBase.status).toBe(400);
+      expect(jsonOf(badBase)).toMatchObject({ error: 'bad-release', field: 'base' });
+      const badTail = await f.send(path({ ...q, base: 'Lantern.Road.S01', tail: '{res}.{group}' }));
+      expect(badTail.status).toBe(400);
+      expect(jsonOf(badTail)).toMatchObject({ error: 'bad-release', field: 'tail' });
+      const badSpec = await f.send(path({ ...q, base: 'Lantern.Road.S01', episodes: '9-12' }));
+      expect(badSpec.status).toBe(400);
+      expect(jsonOf(badSpec)).toMatchObject({ error: 'bad-episodes' });
+    } finally {
+      await f.stop();
+    }
+  }, 60_000);
+});
