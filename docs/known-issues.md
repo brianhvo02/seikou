@@ -90,6 +90,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   clip restarts at its own major sync just before its start when it has one there, the earlier clip's units it
   overlaps dropped, and otherwise runs on from the unit that straddles the start.
   *Revisit if* the gap is heard on a real disc.
+- **A remux refuses a Dolby Vision playlist with a play item that has no enhancement layer.** When a playlist has a
+  type 10 sub-path, or one of its clips lists PID 0x1015, every play item the episode plays must have a layer the
+  remux can place (a sub play item covering the item, or a main-clip 0x1015 coded as HEVC); otherwise the episode is
+  refused, naming the item, rather than written as HDR10 without its Dolby Vision. *Revisit if* a disc has a
+  deliberate item without Dolby Vision (a logo or a short insert) in such a playlist: let that item through as plain
+  HDR10.
 - **A remux names a DTS-HD Master Audio stream by its first frame.** A stream on coding type 0x86 is named
   `DTS-HD.MA` when its first frame's extension substream carries an XLL (lossless) extension, and `DTS-HD.HRA` when
   it does not, so a Master Audio stream whose first frame has no XLL is named HRA; the frames are copied whole either
