@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { avcCodecString } from '@seikou/bdmv/codecs/h264';
 import { hevcCodecStrings } from '@seikou/bdmv/codecs/hevc';
+import { hevcDecoderConfig } from '@seikou/bdmv/codecs/hvcc';
 import { readHdrSei } from '@seikou/bdmv/codecs/hdr-sei';
 import type { ContentLight, MasteringDisplay } from '@seikou/bdmv/codecs/hdr-sei';
 import { readAvcSps, readHevcSps, splitNalUnits } from '@seikou/bdmv/codecs/param-sets';
@@ -145,21 +146,7 @@ function avcC(params: ParameterSets): Uint8Array {
 }
 
 function hvcC(params: ParameterSets): Uint8Array {
-  const sps = params.sps[0];
-  const info = readHevcSps(sps);
-  const layers = ((sps[2] >> 1) & 7) + 1;
-  const nested = sps[2] & 1;
-  const arrays: Part[] = [];
-  const groups: [number, Uint8Array[]][] = [[32, params.vps], [33, params.sps], [34, params.pps]];
-  const present = groups.filter(([, units]) => units.length > 0);
-  for (const [type, units] of present) arrays.push([0x80 | type, ...u16(units.length)], ...nalList(units));
-  return box(
-    'hvcC',
-    [1, (info.profileSpace << 6) | (info.tierFlag << 5) | info.profileIdc, ...u32(info.compatFlags), ...info.constraintFlags, info.levelIdc],
-    [0xf0, 0x00, 0xfc, 0xfc | info.chromaFormatIdc, 0xf8 | (info.bitDepthLuma - 8), 0xf8 | (info.bitDepthChroma - 8)],
-    [0, 0, (layers << 3) | (nested << 2) | 3, present.length],
-    ...arrays,
-  );
+  return box('hvcC', hevcDecoderConfig(params.vps[0], params.sps[0], params.pps));
 }
 
 /**

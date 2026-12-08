@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ParseError } from '../byte-reader';
-import { analyzeHevc, hevcCodecString, hevcCodecStrings } from './hevc';
+import { PesAssembler } from '../demux/pes-assembler';
+import { parseSourcePacket } from '../demux/ts-packet';
+import { fixtureDiscFiles } from '../../../../tests/helpers/fixture-disc';
+import { VIDEO_PID } from '../../../../tests/helpers/synthetic-disc';
+import { analyzeHevc, hevcCodecString, hevcCodecStrings, hevcUnitInfo } from './hevc';
 
 // Escaped SPS prefixes (emulation-prevention bytes included, as on disc).
 const MAIN_SPS = new Uint8Array([0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x5d]);
@@ -31,5 +35,49 @@ describe('HEVC analysis', () => {
     expect(idr.sps?.[0]).toBe(0x42);
     expect(analyzeHevc(au([0x2a, 0x01, 0xaf]))).toMatchObject({ key: true, idr: false });
     expect(analyzeHevc(au([0x02, 0x01, 0xd0]))).toMatchObject({ key: false, idr: false, sps: null });
+  });
+});
+
+function hdrUnits(count: number): Uint8Array[] {
+  const m2ts = fixtureDiscFiles('disc-hdr').get('BDMV/STREAM/00001.m2ts')!;
+  const out: Uint8Array[] = [];
+  const asm = new PesAssembler((pes) => {
+    if (pes.pid === VIDEO_PID && out.length < count) out.push(pes.payload);
+  });
+  for (let o = 0; o + 192 <= m2ts.length && out.length < count; o += 192) {
+    const pkt = parseSourcePacket(m2ts, o);
+    if (pkt && pkt.pid === VIDEO_PID) asm.push(pkt);
+  }
+  asm.flush();
+  return out.slice(0, count);
+}
+
+describe('HEVC unit info', () => {
+  it('marks IRAP units as keys', () => {
+    const units = hdrUnits(12).map(hevcUnitInfo);
+    expect(units[0]).toMatchObject({ key: true, leading: null, reference: true });
+    expect(units[0].vps).not.toBeNull();
+    expect(units[0].sps).not.toBeNull();
+    expect(units[0].pps.length).toBeGreaterThan(0);
+    expect(units[0].prefixSei.length).toBeGreaterThan(0);
+    expect(units.slice(1).some((u) => !u.key)).toBe(true);
+    expect(hevcUnitInfo(au([0x2a, 0x01, 0xaf])).key).toBe(true);
+    expect(hevcUnitInfo(au([0x02, 0x01, 0xd0])).key).toBe(false);
+  });
+
+  it('marks leading pictures', () => {
+    expect(hevcUnitInfo(au([0x2a, 0x01, 0xaf])).leading).toBeNull();
+    expect(hevcUnitInfo(au([0x10, 0x01, 0xaf])).leading).toBe('rasl');
+    expect(hevcUnitInfo(au([0x0c, 0x01, 0xaf])).leading).toBe('radl');
+    for (const u of hdrUnits(48).map(hevcUnitInfo)) expect(u.leading).toBeNull();
+  });
+
+  it('treats only sub-layer non-reference pictures at the top layer as non-references', () => {
+    expect(hevcUnitInfo(au([0x00, 0x01, 0xd0])).reference).toBe(false); // TRAIL_N, temporal id 0
+    expect(hevcUnitInfo(au([0x00, 0x03, 0xd0])).reference).toBe(true); // TRAIL_N, temporal id 2, top layer unknown
+    expect(hevcUnitInfo(au([0x00, 0x03, 0xd0]), 2).reference).toBe(false);
+    expect(hevcUnitInfo(au([0x00, 0x03, 0xd0]), 3).reference).toBe(true);
+    expect(hevcUnitInfo(au([0x02, 0x01, 0xd0])).reference).toBe(true); // TRAIL_R
+    expect(hevcUnitInfo(au([0x26, 0x01, 0xaf])).reference).toBe(true);
   });
 });
