@@ -8,7 +8,7 @@ import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
 import { copyAudio, readAudioLayout } from '../../src/remux/audio-copy';
 import { ac3Layout, dtsHdLayout, dtsLayout, eac3Layout, layoutName, lpcmLayout, trueHdLayout } from '../../src/remux/audio-layout';
-import { releaseTokens } from '../../src/remux/release';
+import { releaseTokens, type VideoPicture } from '../../src/remux/release';
 import { dtsHdUnits } from '../../../tests/helpers/dts-hd-units';
 import { fx } from '../paths';
 
@@ -26,12 +26,14 @@ function lpcmHeader(assignment: number): Uint8Array {
 }
 
 const plan1080 = { video: { height: 1080, interlaced: false } } as unknown as EpisodePlan;
+/** An H.264 picture, which names a release the same whatever it is. */
+const H264: VideoPicture = { codingType: 0x1b, hdr: 'sdr' };
 
 describe('audio layouts', () => {
   it('names 7.1 LPCM as FLAC7.1 from its channel assignment', () => {
     const layout = lpcmLayout(lpcmHeader(11));
     expect(layout).toEqual({ channels: 8, lfe: 1 });
-    expect(releaseTokens(plan1080, { codingType: 0x80, layout }, 1).audio).toBe('FLAC7.1');
+    expect(releaseTokens(plan1080, { codingType: 0x80, layout }, 1, H264).audio).toBe('FLAC7.1');
     expect(layoutName(lpcmLayout(lpcmHeader(3)))).toBe('2.0');
     expect(layoutName(lpcmLayout(lpcmHeader(9)))).toBe('5.1');
     expect(layoutName(lpcmLayout(lpcmHeader(10)))).toBe('7.0');
@@ -44,8 +46,8 @@ describe('audio layouts', () => {
     const surround = ac3Layout(firstFrame('tone-ac3-51.ac3', 'ac3'));
     expect(stereo).toEqual({ channels: 2, lfe: 0 });
     expect(surround).toEqual({ channels: 6, lfe: 1 });
-    expect(releaseTokens(plan1080, { codingType: 0x81, layout: stereo }, 1).audio).toBe('DD2.0');
-    expect(releaseTokens(plan1080, { codingType: 0x81, layout: surround }, 1).audio).toBe('DD5.1');
+    expect(releaseTokens(plan1080, { codingType: 0x81, layout: stereo }, 1, H264).audio).toBe('DD2.0');
+    expect(releaseTokens(plan1080, { codingType: 0x81, layout: surround }, 1, H264).audio).toBe('DD5.1');
   });
 
   it('reads DTS 5.1 from the core header', () => {
@@ -63,7 +65,7 @@ describe('audio layouts', () => {
     unit.set(dependent, independent.length);
     const layout = eac3Layout(unit);
     expect(layout).toEqual({ channels: 8, lfe: 1 });
-    expect(releaseTokens(plan1080, { codingType: 0x84, layout }, 1).audio).toBe('DDP7.1');
+    expect(releaseTokens(plan1080, { codingType: 0x84, layout }, 1, H264).audio).toBe('DDP7.1');
   });
 
   it('reads TrueHD 5.1 and Atmos from the major sync', () => {
@@ -80,7 +82,7 @@ describe('audio layouts', () => {
     atmos[21] = atmos[21]! | 0x80;
     const layout = trueHdLayout(atmos);
     expect(layout).toEqual({ channels: 8, lfe: 1, atmos: true });
-    expect(releaseTokens(plan1080, { codingType: 0x83, layout }, 1).audio).toBe('TrueHD7.1.Atmos');
+    expect(releaseTokens(plan1080, { codingType: 0x83, layout }, 1, H264).audio).toBe('TrueHD7.1.Atmos');
     // Three substreams with the flag, or four without it, are no Atmos stream.
     const three = atmos.slice();
     three[20] = (3 << 4) | (three[20]! & 0x0f);
@@ -118,16 +120,16 @@ describe('DTS-HD layouts', () => {
 
   it('names DTS-HD.MA5.1, DTS-HD.HRA5.1 and DTS-X7.1', () => {
     const name = (codingType: number, o: { lossless: boolean; channels: number; dtsx?: boolean }): string =>
-      releaseTokens(plan1080, { codingType, layout: dtsHdLayout(dtsHdUnits([core()], { ...o, lfe: true })[0]!) }, 1).audio;
+      releaseTokens(plan1080, { codingType, layout: dtsHdLayout(dtsHdUnits([core()], { ...o, lfe: true })[0]!) }, 1, H264).audio;
     expect(name(0x86, { lossless: true, channels: 6 })).toBe('DTS-HD.MA5.1');
     expect(name(0x86, { lossless: true, channels: 8 })).toBe('DTS-HD.MA7.1');
     expect(name(0x85, { lossless: false, channels: 6 })).toBe('DTS-HD.HRA5.1');
     expect(name(0x86, { lossless: true, channels: 8, dtsx: true })).toBe('DTS-X7.1');
     // Plain DTS is unchanged.
-    expect(releaseTokens(plan1080, { codingType: 0x82, layout: dtsLayout(core()) }, 1).audio).toBe('DTS5.1');
+    expect(releaseTokens(plan1080, { codingType: 0x82, layout: dtsLayout(core()) }, 1, H264).audio).toBe('DTS5.1');
     // Before any stream is read, the coding type names the codec.
-    expect(releaseTokens(plan1080, { codingType: 0x86, layout: { channels: 0, lfe: 0 } }, 1).audio).toBe('DTS-HD.MA0.0');
-    expect(releaseTokens(plan1080, { codingType: 0x85, layout: { channels: 0, lfe: 0 } }, 1).audio).toBe('DTS-HD.HRA0.0');
+    expect(releaseTokens(plan1080, { codingType: 0x86, layout: { channels: 0, lfe: 0 } }, 1, H264).audio).toBe('DTS-HD.MA0.0');
+    expect(releaseTokens(plan1080, { codingType: 0x85, layout: { channels: 0, lfe: 0 } }, 1, H264).audio).toBe('DTS-HD.HRA0.0');
   });
 });
 

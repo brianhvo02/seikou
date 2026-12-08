@@ -64,9 +64,6 @@ export interface VideoPicture {
   transfer?: number | undefined;
 }
 
-/** The picture `releaseTokens` names when it is given none: H.264, which reads the same whatever its picture. */
-const H264_PICTURE: VideoPicture = { codingType: 0x1b, hdr: 'sdr' };
-
 /**
  * `{video}` of a picture: `H.264` for anything but HEVC; for HEVC, `DV.` before a Dolby Vision stream, then `HDR10.`
  * for a PQ base layer or `HLG.` for an HLG one, then `HEVC`. A profile 8 stream on a BT.709 base is `DV.HEVC`.
@@ -85,7 +82,7 @@ export interface FirstAudio {
 
 /**
  * The tokens of an episode's file: its picture's size, its first audio stream (undefined when it has none), its
- * number (null when it has none) and its video (`picture`, H.264 when left out). `{video}` is `H.264`, or for HEVC
+ * number (null when it has none) and its video (`picture`). `{video}` is `H.264`, or for HEVC
  * `HEVC`, with `HDR10.` before it for a PQ picture or `HLG.` for an HLG one, and `DV.` before those for Dolby Vision
  * (`DV.HDR10.HEVC`; a Dolby Vision stream on a BT.709 base is `DV.HEVC`). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
  * `TrueHD5.1`, `DTS-HD.MA7.1`, `DTS-X7.1`), and `.Atmos` after the channels when the layout says the stream carries
@@ -96,7 +93,7 @@ export function releaseTokens(
   plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> },
   first: FirstAudio | undefined,
   episodeNumber: number | null,
-  picture: VideoPicture = H264_PICTURE,
+  picture: VideoPicture,
 ): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
   const codec = codecName(first.codingType, first.layout);

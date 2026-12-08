@@ -437,5 +437,25 @@ describe('remuxing the HD disc', () => {
     const [path] = await encodeEpisodes(options(fx(HD), '1-2', out, { playlistId: '00001', tools: NO_TOOLS }), () => {});
     expect(relative(out, path!)).toBe(join(RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'));
     await expectHdEpisode(path!, (await hdPlans('00001', '1-2'))[0]!);
+    // The layer from the sub-path's clip is merged into the written blocks: a key frame's block holds, behind 4-byte
+    // lengths, the base layer's NAL units, then layer units wrapped in type 63 (header 0x7e 0x01), then the RPU (62).
+    let key: Uint8Array | undefined;
+    for await (const b of (await readMkv(path!)).blocks()) {
+      if (b.track === 1 && b.keyframe) {
+        key = b.data;
+        break;
+      }
+    }
+    const nals: Uint8Array[] = [];
+    for (let at = 0; at < key!.length; ) {
+      const n = new DataView(key!.buffer, key!.byteOffset + at, 4).getUint32(0);
+      nals.push(key!.subarray(at + 4, at + 4 + n));
+      at += 4 + n;
+    }
+    const types = nals.map((nal) => (nal[0]! >> 1) & 0x3f);
+    const wrapped = types.indexOf(63);
+    expect(wrapped).toBeGreaterThan(0);
+    expect([nals[wrapped]![0], nals[wrapped]![1]]).toEqual([0x7e, 0x01]);
+    expect(types.indexOf(62)).toBeGreaterThan(wrapped);
   }, 120_000);
 });

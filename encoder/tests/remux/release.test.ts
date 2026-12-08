@@ -9,6 +9,8 @@ import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const tokens: ReleaseTokens = { e: 1, res: '1080p', video: 'H.264', audio: 'FLAC2.0' };
+/** An H.264 picture, which names a release the same whatever it is. */
+const H264: VideoPicture = { codingType: 0x1b, hdr: 'sdr' };
 
 let outDir: string;
 beforeEach(() => {
@@ -63,27 +65,27 @@ describe('release names', () => {
   });
 
   it('names 1080i and 5.1', () => {
-    expect(releaseTokens(plan(1080, true), audio(0x81, 6, 1), 3)).toEqual({ e: 3, res: '1080i', video: 'H.264', audio: 'DD5.1' });
-    expect(releaseTokens(plan(720, false), audio(0x84, 8, 1), null)).toMatchObject({ res: '720p', audio: 'DDP7.1' });
-    expect(releaseTokens(plan(2160, false), audio(0x80, 2), 1)).toMatchObject({ res: '2160p', audio: 'FLAC2.0' });
-    expect(releaseTokens(plan(576, false), audio(0x82, 1), 1)).toMatchObject({ res: '576p', audio: 'DTS1.0' });
-    expect(releaseTokens(plan(480, true), audio(0x82, 6, 1), 1)).toMatchObject({ res: '480i' });
-    expect(releaseTokens(plan(1080, false), audio(0x80, 3), 1)).toMatchObject({ audio: 'FLAC3.0' });
-    expect(releaseTokens(plan(1080, false), audio(0x80, 8, 1), 1)).toMatchObject({ audio: 'FLAC7.1' });
+    expect(releaseTokens(plan(1080, true), audio(0x81, 6, 1), 3, H264)).toEqual({ e: 3, res: '1080i', video: 'H.264', audio: 'DD5.1' });
+    expect(releaseTokens(plan(720, false), audio(0x84, 8, 1), null, H264)).toMatchObject({ res: '720p', audio: 'DDP7.1' });
+    expect(releaseTokens(plan(2160, false), audio(0x80, 2), 1, H264)).toMatchObject({ res: '2160p', audio: 'FLAC2.0' });
+    expect(releaseTokens(plan(576, false), audio(0x82, 1), 1, H264)).toMatchObject({ res: '576p', audio: 'DTS1.0' });
+    expect(releaseTokens(plan(480, true), audio(0x82, 6, 1), 1, H264)).toMatchObject({ res: '480i' });
+    expect(releaseTokens(plan(1080, false), audio(0x80, 3), 1, H264)).toMatchObject({ audio: 'FLAC3.0' });
+    expect(releaseTokens(plan(1080, false), audio(0x80, 8, 1), 1, H264)).toMatchObject({ audio: 'FLAC7.1' });
     expect(fillTail(TAIL, { e: 1, res: '1080i', video: 'H.264', audio: 'DD5.1' })).toBe('1080i.BluRay.Remux.DD5.1.H.264-grp');
   });
 
   it('names TrueHD7.1.Atmos and TrueHD5.1', () => {
-    expect(releaseTokens(plan(2160, false), { codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: true } }, 1).audio).toBe('TrueHD7.1.Atmos');
-    expect(releaseTokens(plan(1080, false), { codingType: 0x83, layout: { channels: 6, lfe: 1, atmos: false } }, 1).audio).toBe('TrueHD5.1');
-    expect(releaseTokens(plan(1080, false), audio(0x83, 8, 1), 1).audio).toBe('TrueHD7.1');
+    expect(releaseTokens(plan(2160, false), { codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: true } }, 1, H264).audio).toBe('TrueHD7.1.Atmos');
+    expect(releaseTokens(plan(1080, false), { codingType: 0x83, layout: { channels: 6, lfe: 1, atmos: false } }, 1, H264).audio).toBe('TrueHD5.1');
+    expect(releaseTokens(plan(1080, false), audio(0x83, 8, 1), 1, H264).audio).toBe('TrueHD7.1');
     expect(fillTail(TAIL, { e: 1, res: '2160p', video: 'HEVC', audio: 'TrueHD7.1.Atmos' })).toBe('2160p.BluRay.Remux.TrueHD7.1.Atmos.HEVC-grp');
   });
 
   it('names HEVC, HDR10 and Dolby Vision', () => {
-    const video = (picture: VideoPicture | undefined): string => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1, picture).video;
-    // H.264 is H.264 whatever its picture; it is what a plan with no picture read is named.
-    expect(video(undefined)).toBe('H.264');
+    const video = (picture: VideoPicture): string => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1, picture).video;
+    // H.264 is H.264 whatever its picture.
+    expect(video(H264)).toBe('H.264');
     expect(video({ codingType: 0x1b, hdr: 'sdr', transfer: 1 })).toBe('H.264');
     // HEVC by its transfer (H.273: 1 BT.709, 16 PQ, 18 HLG) and whether it carries Dolby Vision.
     expect(video({ codingType: 0x24, hdr: 'sdr', transfer: 1 })).toBe('HEVC');
@@ -100,7 +102,7 @@ describe('release names', () => {
   });
 
   it('writes audio tags in the owner\'s style', () => {
-    const tag = (first: FirstAudio): string => releaseTokens(plan(1080, false), first, 1).audio;
+    const tag = (first: FirstAudio): string => releaseTokens(plan(1080, false), first, 1, H264).audio;
     expect(tag(audio(0x80, 2))).toBe('FLAC2.0');
     expect(tag(audio(0x81, 2))).toBe('DD2.0');
     expect(tag(audio(0x81, 6, 1))).toBe('DD5.1');
@@ -124,9 +126,9 @@ describe('release names', () => {
 
   it('refuses a label of one dot and a coding type it has no name for', () => {
     expect(() => checkReleasePart('.', 'label')).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1)).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1)).toThrow(/0xa2/);
-    expect(() => releaseTokens(plan(1080, false), undefined, 1)).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1, H264)).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1, H264)).toThrow(/0xa2/);
+    expect(() => releaseTokens(plan(1080, false), undefined, 1, H264)).toThrow(RemuxNameError);
   });
 
   it('adds to an existing folder only when it differs in {audio} alone', async () => {

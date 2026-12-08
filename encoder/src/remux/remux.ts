@@ -44,6 +44,11 @@ export { RemuxUnsupportedError } from './cut';
  * and others don't.`), or when one of `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't
  * copy DTS Express audio yet (stream PID 0x1101).`). It reads nothing but the plan, which the playlist and its CLPIs
  * give, so it runs before anything is written and, on a NAS disc, before any clip is fetched.
+ *
+ * A segment counts for the layer check unless its `videoFrames` say it plays no frame. Before planning (the shape
+ * `checkRemuxRun` and `encodeEpisodes` build from `episodeItems`, with no `videoFrames`) every play item the
+ * episode's span overlaps counts, so an episode that runs less than a frame into an item without a layer is refused
+ * there, though its plan would play no frame of that item.
  */
 export function checkRemuxable(plan: Pick<RemuxShape, 'index' | 'video' | 'segments'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
   const video = plan.video.codingType;
