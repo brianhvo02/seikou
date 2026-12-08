@@ -1231,10 +1231,18 @@ export class JobRunner {
 
   /**
    * The files a remux of these episodes writes, as `previewRemux` names them (a NAS disc's mirror read only as far as
-   * its clips are here), those of episodes left out by `only` dropped. A tail token the bytes at hand did not fill is
-   * left as written, and the path compared as it is.
+   * its clips are here), each with its episode's number, those of episodes left out by `only` dropped. A tail token the
+   * bytes at hand did not fill is left as written, and the path compared as it is.
    */
-  private async remuxFiles(o: { discDir: string; playlistId: string; episodeSpec: string; outDir: string; base: string; tail: string; only?: readonly number[] }): Promise<string[]> {
+  private async remuxFiles(o: {
+    discDir: string;
+    playlistId: string;
+    episodeSpec: string;
+    outDir: string;
+    base: string;
+    tail: string;
+    only?: readonly number[];
+  }): Promise<{ episode: number; path: string }[]> {
     const preview = await previewRemux({
       discDir: o.discDir,
       playlistId: o.playlistId,
@@ -1245,31 +1253,48 @@ export class JobRunner {
       dataDir: this.app.dataDir,
       headsOnly: await isMirror(o.discDir),
     });
-    return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => f.path);
+    return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => ({ episode: f.episode, path: f.path }));
   }
 
   /**
-   * Refuses (409 `output-in-use`) a remux one of whose files, by real path, is a file of a queued or running remux job;
-   * a release folder the two share is no refusal. Another job's files are named as its run names them, or, when its
-   * disc can no longer be read, taken from the paths its episodes recorded.
+   * The files a queued or running remux job writes: an episode that ran (or runs) at the path its run named, and every
+   * other as the preview names it now. When its disc is no longer there, or the preview refuses it, only the paths its
+   * episodes recorded.
+   */
+  private async remuxFilesOfJob(job: Job & { remux: NonNullable<Job['remux']> }): Promise<string[]> {
+    const ran = new Map<number, string>();
+    for (const ep of job.episodes) if (ep.skipped !== true && ep.state !== 'queued' && ep.path !== undefined) ran.set(ep.index, ep.path);
+    let named: { episode: number; path: string }[];
+    try {
+      named = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, ...job.remux, only: job.only });
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      const gone = code === 'ENOENT' || code === 'ENOTDIR';
+      // A refusal is safe to pass over: the job's run refuses the same way before writing, so it writes no file beyond
+      // those its episodes already recorded (a cut refused at one episode keeps the files of the episodes before it).
+      if (!gone && remuxRefusalOf(e, { release: 'release', tail: 'tail' }) === null) throw e;
+      named = [];
+    }
+    for (const f of named) if (!ran.has(f.episode)) ran.set(f.episode, f.path);
+    return [...ran.values()];
+  }
+
+  /**
+   * Refuses (409 `output-in-use`) a remux one of whose files, by real path, is a file of a queued or running remux job
+   * (see `remuxFilesOfJob`); a release folder the two share is no refusal.
    */
   private async checkRemuxFilesInUse(o: { discDir: string; playlistId: string; episodeSpec: string; outDir: string; base: string; tail: string; only?: readonly number[] }): Promise<void> {
-    let mine: string[];
+    let mine: { episode: number; path: string }[];
     try {
       mine = await this.remuxFiles(o);
     } catch (e) {
       throw this.remuxRefusal(e);
     }
-    const wanted = new Set(await Promise.all(mine.map(realPathOf)));
+    const wanted = new Set(await Promise.all(mine.map((f) => realPathOf(f.path))));
     for (const other of this.jobs) {
-      if (other.remux === undefined || (other.state !== 'queued' && other.state !== 'running')) continue;
-      let theirs: string[];
-      try {
-        theirs = await this.remuxFiles({ discDir: other.disc.dir, playlistId: other.playlist, episodeSpec: other.episodeSpec, outDir: other.outDir, ...other.remux, only: other.only });
-      } catch {
-        theirs = other.episodes.flatMap((ep) => (ep.path === undefined || ep.skipped === true ? [] : [ep.path]));
-      }
-      for (const path of theirs) {
+      const remux = other.remux;
+      if (remux === undefined || (other.state !== 'queued' && other.state !== 'running')) continue;
+      for (const path of await this.remuxFilesOfJob({ ...other, remux })) {
         if (!wanted.has(await realPathOf(path))) continue;
         throw new JobError(
           409,
@@ -1917,7 +1942,11 @@ export class JobRunner {
         this.appendLog(job, e.episode > 0 ? `${job.kind === 'test' ? 'Sample encode' : 'Episode'} ${e.episode}: ${e.message}` : e.message);
         return;
       case 'episode-start':
-        if (ep && e.path !== undefined) ep.path = e.path;
+        if (ep && e.path !== undefined && ep.path !== e.path) {
+          ep.path = e.path;
+          // A remux's file is named by its run alone: saved now, so a start after a hard kill finds its partial file.
+          if (job.remux !== undefined) this.persist();
+        }
         if (ep && job.kind === 'test') {
           // A test's units start only here: the runner does not call the encoder for each of them itself.
           this.resetEpisode(ep);

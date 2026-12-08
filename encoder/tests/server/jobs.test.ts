@@ -20,6 +20,7 @@ import { appSettings } from '../../src/subs/app-settings';
 import { RecordStore, type SubtitleRecord } from '../../src/subs/record';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { releasesOf } from '../../src/server/releases';
+import { previewRemux } from '../../src/remux/preview';
 import { haveTools, toolPaths } from '../helpers/tools';
 import { fx as fixturePath } from '../paths';
 import { jsonOf, startRouteFixture, type RouteFixture } from './route-fixture';
@@ -980,6 +981,61 @@ describe('remux jobs', () => {
     const extrasKey = await hdDisc('00001', '1-2', { extras: { '1': 'NCOP1' } });
     const extras = await runner.add({ kind: 'encode', discKey: extrasKey, playlistId: '00001', episodeSpec: '1-2', settings: remux(), outDir: join(outRoot, 'r'), release: 'Lantern.Road.S01' });
     expect(extras.state).toBe('queued');
+    // the two write into one release folder, the extra under its Extras folder
+    const named = (playlistId: string) =>
+      previewRemux({ discDir: realpathSync(HD), playlistId, episodes: '1-2', outDir: join(outRoot, 'r'), base: 'Lantern.Road.S01', tail: TAIL, dataDir: fx.dataDir, headsOnly: false });
+    const [episodes, extra] = [await named('00000'), await named('00001')];
+    expect(episodes.folder).toBe(join(outRoot, 'r', RELEASE));
+    expect(extra.folder).toBe(episodes.folder);
+    expect(episodes.files.map((f) => f.path)).toEqual([join(episodes.folder!, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv')]);
+    expect(extra.files.map((f) => f.path)).toEqual([join(episodes.folder!, 'Extras', 'Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv')]);
+  });
+
+  it("compares a running episode's file at the path its run named", async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const first = await runner.add(await hdInput());
+    const call = await fake.next();
+    // the run named its file as a Lantern.Road.S03 release would be named
+    const s03 = RELEASE.replace('S01', 'S03');
+    const path = join(outRoot, 'r', s03, 'Lantern.Road.S03E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv');
+    call.onEvent({ kind: 'episode-start', episode: 1, message: 'Remuxing episode 1', path });
+    await expect(runner.add(await hdInput({ release: 'Lantern.Road.S03' }))).rejects.toMatchObject({ status: 409, code: 'output-in-use', extra: { jobId: first.id } });
+  });
+
+  it('a remux job survives a restart', async () => {
+    const before = startJobRunner(fx.app, deps());
+    await before.ready;
+    const job = await before.add(await hdInput());
+    await before.cancel(job.id);
+    await before.shutdown();
+    const after = new JobRunner(fx.app, deps());
+    await after.start();
+    const loaded = after.get(job.id)!;
+    expect(loaded.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true });
+    expect(loaded.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
+    expect(loaded.cli).toBe(job.cli);
+    await after.shutdown();
+  });
+
+  it("saves a remux episode's path at its start, so a start after a hard kill removes its partial file", async () => {
+    const before = startJobRunner(fx.app, deps());
+    await before.ready;
+    const job = await before.add(await hdInput());
+    const call = await fake.next();
+    const path = join(outRoot, 'r', RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv');
+    call.onEvent({ kind: 'episode-start', episode: 1, message: 'Remuxing episode 1', path });
+    const stored = JSON.parse(readFileSync(join(fx.dataDir, 'jobs.json'), 'utf8')) as { jobs: Job[] };
+    expect(stored.jobs[0]!.episodes[0]!.path).toBe(path);
+    // The process dies here: jobs.json says running, the partial file stays.
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(`${path}.partial`, 'partial');
+    writeFileSync(join(fx.dataDir, 'jobs.lock'), `${spawnSync(process.execPath, ['-e', '']).pid}\n`);
+    const after = new JobRunner(fx.app, deps());
+    await after.start();
+    expect(after.get(job.id)!.state).toBe('interrupted');
+    expect(existsSync(`${path}.partial`)).toBe(false);
+    await after.shutdown();
   });
 
   it('refuses a second remux job that would write the same file', async () => {
