@@ -195,11 +195,11 @@ function avcTrack(unit: VideoUnit, video: EpisodePlan['video']): VideoTrackInfo 
 
 /**
  * The HEVC track of an episode from its first unit's parameter sets and prefix SEI: `V_MPEGH/ISO/HEVC` with the `hvcC`
- * record of the unit's VPS, SPS, PPS and prefix SEI, `video`'s size and frame rate, progressive, a display width
- * from the SPS's sample aspect ratio (the height kept), and the colour of the SPS's VUI, or BT.709 in limited range
- * (what Blu-ray HD video is) when the VUI describes none. When the unit's SEI carries the mastering display or the
- * content light level they become the colour's `mastering`, `maxCll` and `maxFall`, converted to CIE xy and cd/m²;
- * one it lacks or can't read is left out. `hdr` is `hdr10` when the transfer is PQ (16), else `sdr`. Throws when the
+ * record of the unit's VPS, SPS, PPS and prefix SEI, the SPS's picture size after its conformance window, `video`'s
+ * frame rate, progressive, a display width from the SPS's sample aspect ratio (the height kept), and the colour of
+ * the SPS's VUI, left out when the VUI describes none. With a colour, the unit's mastering display and content light
+ * level SEI become its `mastering`, `maxCll` and `maxFall`, converted to CIE xy and cd/m²; one the unit lacks or
+ * can't be read is left out. `hdr` is `hdr10` when the transfer is PQ (16), else `sdr`. Throws when the
  * unit carries no VPS, SPS or PPS, or a ParseError when its SPS is malformed.
  * @internal
  */
@@ -210,11 +210,10 @@ export function hevcTrack(
   const { vps, sps, pps } = unit;
   const sei = unit.prefixSei ?? [];
   if (!vps || !sps || pps.length === 0) throw new Error('The first HEVC picture carries no VPS, SPS and PPS');
-  const { sar, colour } = readHevcSps(sps);
-  const base: MkvColour = colourOf(colour) ?? { matrixCoefficients: 1, transferCharacteristics: 1, primaries: 1, range: 1 };
+  const { sar, colour, width, height } = readHevcSps(sps);
+  const mkvColour = colourOf(colour);
   const { mastering, light } = readHdrSei(sei);
-  const mkvColour: MkvColour = { ...base };
-  if (mastering) {
+  if (mkvColour && mastering) {
     // The SEI codes the primaries green, blue, red.
     const [[gx, gy], [bx, by], [rx, ry]] = mastering.primaries as [[number, number], [number, number], [number, number]];
     const [wx, wy] = mastering.whitePoint;
@@ -225,23 +224,23 @@ export function hevcTrack(
       minLuminance: mastering.minLuminance / LUMINANCE_STEPS,
     };
   }
-  if (light) {
+  if (mkvColour && light) {
     mkvColour.maxCll = light.maxCll;
     mkvColour.maxFall = light.maxFall;
   }
   const track: VideoTrackInfo = {
     codecId: 'V_MPEGH/ISO/HEVC',
     codecPrivate: hevcDecoderConfig([vps], [sps], pps, sei),
-    width: video.width,
-    height: video.height,
+    width,
+    height,
     fpsNum: video.fpsNum,
     fpsDen: video.fpsDen,
     interlaced: false,
-    displayWidth: Math.round((video.width * sar.width) / sar.height),
-    displayHeight: video.height,
-    colour: mkvColour,
+    displayWidth: Math.round((width * sar.width) / sar.height),
+    displayHeight: height,
+    ...(mkvColour ? { colour: mkvColour } : {}),
   };
-  return { track, hdr: mkvColour.transferCharacteristics === TRANSFER_PQ ? 'hdr10' : 'sdr' };
+  return { track, hdr: mkvColour?.transferCharacteristics === TRANSFER_PQ ? 'hdr10' : 'sdr' };
 }
 
 /**
@@ -251,15 +250,15 @@ export function hevcTrack(
  * item's video PID; each PES is one access unit, and a field-coded H.264 frame's two fields become one packet. The units
  * are cut by `cutDecodeOrder` to the segment's planned frames, so the episode starts on a key frame (else a
  * `RemuxCutError` naming the playlist chapter and the time on the playlist, `firstFrameUs` being the playlist time of
- * the plan's first frame, `firstFramePlaylistUs`) and leading pictures of that key frame, which show frames before it
- * (HEVC's RASL and RADL pictures among them), are dropped; only the episode's last segment keeps a trailing reference
+ * the plan's first frame, `firstFramePlaylistUs`) and leading pictures of that key frame, which show frames before it,
+ * are dropped (for HEVC both the RASL and the RADL pictures before the episode's first key frame); only the episode's last segment keeps a trailing reference
  * picture, so no block of one segment is timed on a frame of the next. Packets are numbered in decode order across
  * segments and timed at `videoMs` of their frame on the episode's timeline (a later segment's frames after the frames
  * before it), so blocks share the grid of chapters, subtitles and an encode's frames. Each packet holds the unit's NAL
  * units length-prefixed (`avcSample`, `hevcSample`), without access unit delimiters.
  *
  * The track comes from the first unit. For H.264: `V_MPEG4/ISO/AVC` with the `avcC` record of its SPS and PPS, the
- * plan's size and frame rate, interlacing from the SPS, a display width from the sample aspect ratio (the height kept)
+ * plan's (the CLPI's) size and frame rate, interlacing from the SPS, a display width from the sample aspect ratio (the height kept)
  * and the VUI's colour when it has one; `hdr` is `sdr`. For HEVC, as `hevcTrack` builds it. Resolves once that unit
  * is read; rejects when the plan's video is neither, the first unit carries no parameter sets, or the first segment
  * cannot be cut or read. Iterating the packets rejects when a later segment cannot be. The first segment's clip stays

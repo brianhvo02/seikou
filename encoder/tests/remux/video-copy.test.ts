@@ -137,7 +137,8 @@ async function hevcPlans(disc: string, spec: string): Promise<{ playlist: Playli
 }
 
 // disc-hdr: one 8 s clip of HEVC Main10 in BT.2020 and PQ with HDR10 SEI (1920x1080, 24 fps, an IDR every second and
-// no B pictures), chapters every 2 s. disc-hevc-sdr: 3 s of the same at 640x360 with no colour signalling.
+// no B pictures), chapters every 2 s. disc-hevc-sdr: 3 s of the same at 640x360 with no colour signalling, its CLPI
+// saying 1920x1080.
 describe('copyVideo on HEVC', () => {
   it('copies HEVC video', async () => {
     const { playlist, plans } = await hevcPlans('disc-hdr', '1-2,3-');
@@ -145,7 +146,7 @@ describe('copyVideo on HEVC', () => {
     for (const plan of plans) {
       const { track, packets } = await copyVideo(plan, firstFramePlaylistUs(playlist, plan));
       expect(track.codecId).toBe('V_MPEGH/ISO/HEVC');
-      expect([track.width, track.height, track.fpsNum, track.fpsDen]).toEqual([1920, 1080, plan.video.fpsNum, plan.video.fpsDen]);
+      expect([track.width, track.height, track.displayWidth, track.displayHeight, track.fpsNum, track.fpsDen]).toEqual([1920, 1080, 1920, 1080, plan.video.fpsNum, plan.video.fpsDen]);
       expect(track.interlaced).toBe(false);
       const out = await collect(packets);
       expect(out).toHaveLength(plan.frameCount);
@@ -201,9 +202,10 @@ describe('copyVideo on HEVC', () => {
     const plan = plans[0]!;
     const video = await copyVideo(plan, firstFramePlaylistUs(playlist, plan));
     expect(video.hdr).toBe('sdr');
-    const colour = video.track.colour!;
-    expect([colour.primaries, colour.transferCharacteristics, colour.matrixCoefficients]).toEqual([1, 1, 1]);
-    expect(colour.mastering).toBeUndefined();
+    // The fixture's SPS describes no colour, so the track has none.
+    expect(video.track.colour).toBeUndefined();
+    // Its CLPI says 1920x1080; the size comes from the SPS.
+    expect([video.track.width, video.track.height, video.track.displayWidth, video.track.displayHeight]).toEqual([640, 360, 640, 360]);
     expect(await collect(video.packets)).toHaveLength(plan.frameCount);
   });
 });
