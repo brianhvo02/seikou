@@ -86,7 +86,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **A remux's TrueHD leaves a short gap at a non-seamless clip join.** A TrueHD decoder can start only at a major
   sync, so after a join that is not seamless the next clip's TrueHD starts at its first major sync, and the units
   before it are left out: a gap of up to one major-sync interval, about 13 ms typically and at most about 107 ms. The
-  other tracks, and the TrueHD after the gap, stay on the video's timeline. A seamless join runs on with no gap.
+  other tracks, and the TrueHD after the gap, stay on the video's timeline. A seamless join leaves no gap: the next
+  clip restarts at its own major sync just before its start when it has one there, the earlier clip's units it
+  overlaps dropped, and otherwise runs on from the unit that straddles the start.
   *Revisit if* the gap is heard on a real disc.
 - **A remux names a DTS-HD Master Audio stream by its first frame.** A stream on coding type 0x86 is named
   `DTS-HD.MA` when its first frame's extension substream carries an XLL (lossless) extension, and `DTS-HD.HRA` when

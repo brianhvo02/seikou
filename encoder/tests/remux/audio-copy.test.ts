@@ -9,7 +9,7 @@ import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { copyAudio, dropOverlaps, dtsHdStreamLayout, joinTrueHd, readAudioLayout, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import { copyAudio, dropOverlaps, dtsHdStreamLayout, joinTrueHd, placeFrames, readAudioLayout, segmentFrames, trueHdBlocks, type PlacedFrame, type PlacingSegment } from '../../src/remux/audio-copy';
 import { dtsHdUnits } from '../../../tests/helpers/dts-hd-units';
 import { fx } from '../paths';
 
@@ -349,7 +349,7 @@ describe('copyAudio', () => {
       expect((await bytes((await split(mid, mid, 5)).plan)).equals(join(units))).toBe(true);
     });
 
-    it('keeps a major sync just before a seamless clip starts and drops the earlier overlapping unit', async () => {
+    it("restarts at the next clip's first major sync before its start at a seamless join, and drops the earlier units it overlaps", async () => {
       const { units, frameMs } = await split(1, 1, 5);
       // A second segment whose start a major sync straddles, after a first segment whose last unit is minor.
       const from = Array.from({ length: 140 }, (_, i) => i + 140).find((k) => {
@@ -359,19 +359,27 @@ describe('copyAudio', () => {
       const mid = Array.from({ length: 100 }, (_, i) => i + 20).find((k) => !isMajor(units[straddling(units, k * frameMs)]!.data))!;
       const { plan } = await split(mid, from, 5);
       const midMs = mid * frameMs;
-      const major = straddling(units, from * frameMs);
-      // The major sync's place on the episode: before the second segment's start by as much as it leads its clip's frame.
-      const majorAt = midMs + units[major]!.ms - from * frameMs;
-      expect(majorAt).toBeLessThan(midMs);
-      // The first segment's units that start before its end, less the minor ones at its end that the major sync overlaps.
+      const fromMs = from * frameMs;
+      /** A unit of the second segment's place on the episode. */
+      const onEpisode = (i: number): number => midMs + units[i]!.ms - fromMs;
+      // The window: from the first segment's end, or 22 units before the second segment's start when that is earlier.
+      const firstEnd = units.filter((u) => u.ms < midMs - 0.001).at(-1)!.ms + THD_MS;
+      const windowMs = Math.min(firstEnd, midMs - 22 * THD_MS);
+      const restart = units.findIndex((u, i) => isMajor(u.data) && u.ms < fromMs && onEpisode(i) >= windowMs - 0.001);
+      // The first major sync in the window comes at or before the one straddling the start.
+      expect(restart).toBeGreaterThanOrEqual(0);
+      expect(restart).toBeLessThanOrEqual(straddling(units, fromMs));
+      const restartAt = onEpisode(restart);
+      expect(restartAt).toBeLessThan(midMs);
+      // The first segment's units that start before its end, less those at its end that the major sync overlaps.
       const first = units.filter((u) => u.ms < midMs - 0.001);
-      while (!isMajor(first.at(-1)!.data) && first.at(-1)!.ms + THD_MS > majorAt + 0.001) first.pop();
+      while (first.at(-1)!.ms + THD_MS > restartAt + 0.001) first.pop();
       expect(first.length).toBeLessThan(units.filter((u) => u.ms < midMs - 0.001).length);
       const out = await collect((await copyAudio(plan, 0, 0x83)).packets);
-      expect(Buffer.concat(out.map((p) => p.data)).equals(join([...first, ...units.slice(major)]))).toBe(true);
+      expect(Buffer.concat(out.map((p) => p.data)).equals(join([...first, ...units.slice(restart)]))).toBe(true);
       // Its block starts with it, at its own time.
-      const kept = out.find((p) => p.timeMs === Math.round(majorAt))!;
-      expect(Buffer.from(kept.data.subarray(0, units[major]!.data.length)).equals(Buffer.from(units[major]!.data))).toBe(true);
+      const kept = out.find((p) => p.timeMs === Math.round(restartAt))!;
+      expect(Buffer.from(kept.data.subarray(0, units[restart]!.data.length)).equals(Buffer.from(units[restart]!.data))).toBe(true);
       expect(isMajor(kept.data)).toBe(true);
       for (let i = 1; i < out.length; i++) expect(out[i]!.timeMs).toBeGreaterThan(out[i - 1]!.timeMs);
     });
@@ -454,6 +462,73 @@ describe('joinTrueHd', () => {
   it('keeps a gap and every unit of one segment', async () => {
     const list = [u(0, 0, true), u(unit, 0), u(5 * unit, 1, true), u(6 * unit, 1)];
     expect(await kept(list)).toHaveLength(4);
+  });
+});
+
+describe('placeFrames with joinTrueHd at a seamless join', () => {
+  const unit = 1000 / 1200;
+  /** A TrueHD unit tagged `tag` in its first two bytes, carrying a major sync (bytes 4 to 7) when `major`. */
+  const thd = (tag: number, major: boolean): Uint8Array => new Uint8Array([tag >> 8, tag & 0xff, 0, 0, ...(major ? [0xf8, 0x72, 0x6f, 0xba] : [0, 0, 0, 0])]);
+  /** Units `from` to `to` (exclusive, in units from the segment's first video frame) tagged `base + i`, a major sync where `majors` says. */
+  function units(base: number, from: number, to: number, majors: (i: number) => boolean): { data: Uint8Array; ptsUs: number; samples: number; relMs: number }[] {
+    return Array.from({ length: to - from }, (_, k) => {
+      const i = from + k;
+      return { data: thd(base + k, majors(i)), ptsUs: i * unit * 1000, samples: 40, relMs: i * unit };
+    });
+  }
+  const segment = (startMs: number, spanMs: number, list: ReturnType<typeof units>): PlacingSegment => ({
+    startMs,
+    spanMs,
+    seamless: true,
+    frames: async function* () {
+      yield* list;
+    },
+  });
+  /** The units of `segments` as the copy writes them: tag, segment and time, a block break before each `|`. */
+  async function written(segments: PlacingSegment[]): Promise<{ tag: number; segment: number; startMs: number; major: boolean; blockStart: boolean }[]> {
+    const out: { tag: number; segment: number; startMs: number; major: boolean; blockStart: boolean }[] = [];
+    for await (const block of trueHdBlocks(joinTrueHd(placeFrames(segments, true)))) {
+      for (const [i, f] of block.entries()) out.push({ tag: (f.data[0]! << 8) | f.data[1]!, segment: f.segment, startMs: f.startMs, major: f.major === true, blockStart: i === 0 });
+    }
+    return out;
+  }
+  // Segment 0: 120 units (100 ms), a major sync every 16. Segment 1 starts at 100 ms.
+  const spanMs = 120 * unit;
+  const first = units(0, 0, 120, (i) => i % 16 === 0);
+
+  it("keeps the next clip's own major sync before its first video frame, and drops the earlier clip's tail it overlaps", async () => {
+    // Clip 2 is an independent stream: its audio starts 6 units before its first video frame, on its own major sync.
+    const second = units(1000, -6, 60, (i) => (i + 6) % 16 === 0);
+    const out = await written([segment(0, spanMs, first), segment(spanMs, 60 * unit, second)]);
+    const fromSecond = out.filter((u) => u.segment === 1);
+    // Clip 2's major sync is written, and no unit of clip 2 comes before it.
+    expect(fromSecond[0]!.tag).toBe(1000);
+    expect(fromSecond[0]!.major).toBe(true);
+    expect(fromSecond[0]!.blockStart).toBe(true);
+    expect(fromSecond[0]!.startMs).toBeCloseTo(spanMs - 6 * unit, 6);
+    // Clip 1 ends where clip 2's major sync starts: its last 6 units, which that overlaps, are gone.
+    const fromFirst = out.filter((u) => u.segment === 0);
+    expect(fromFirst.map((u) => u.tag)).toEqual(Array.from({ length: 114 }, (_, i) => i));
+    // Every unit of clip 2 follows, in order, on its own time.
+    expect(fromSecond.map((u) => u.tag)).toEqual(Array.from({ length: 66 }, (_, i) => 1000 + i));
+    for (let i = 1; i < out.length; i++) expect(out[i]!.startMs).toBeCloseTo(out[i - 1]!.startMs + unit, 6);
+    // A block starts at every major sync.
+    for (const u of out) if (u.major) expect(u.blockStart).toBe(true);
+  });
+
+  it('runs on through the unit that straddles the start when the next clip has no major sync before it', async () => {
+    // One stream cut in two: clip 2's units before its first frame are clip 1's own, and its next major sync is after the start.
+    const straddle = units(2000, -5, 40, (i) => i === 11);
+    const second = straddle.map((f) => ({ ...f, relMs: f.relMs - unit / 2, ptsUs: f.ptsUs - (unit / 2) * 1000 }));
+    const out = await written([segment(0, spanMs, first), segment(spanMs, 40 * unit, second)]);
+    const fromSecond = out.filter((u) => u.segment === 1);
+    // Only the straddling unit of those before the start is let through, minor as it is.
+    expect(fromSecond[0]!.tag).toBe(2005);
+    expect(fromSecond[0]!.major).toBe(false);
+    expect(fromSecond[0]!.startMs).toBeCloseTo(spanMs - unit / 2, 6);
+    expect(fromSecond.map((u) => u.tag)).toEqual(Array.from({ length: 40 }, (_, i) => 2005 + i));
+    // Clip 1 loses only its last unit, which the straddling one overlaps.
+    expect(out.filter((u) => u.segment === 0).map((u) => u.tag)).toEqual(Array.from({ length: 119 }, (_, i) => i));
   });
 });
 

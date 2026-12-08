@@ -17,8 +17,9 @@ import { ac3Layout, dtsHdLayout, dtsLayout, eac3Layout, lpcmLayout, trueHdLayout
 // TrueHD is different: only an access unit that carries a major sync is a decoder start point, the units between
 // lean on the one before them. The track starts at the first major sync at or after the episode's start, and so does
 // each segment after a plain (non-seamless) join, since its units can't lean on another clip's. At a seamless join the
-// stream runs on: the unit that straddles the segment's start is let through as well, and the overlap is settled so
-// that no major sync is lost (`joinTrueHd`). Units (1/1200 s each) are written several to a block, a block starting at
+// clips may still be independently encoded streams, so the next clip restarts at its own first major sync before its
+// start when it has one there, the earlier clip's units it overlaps dropped; with none there the two are one stream
+// cut in two, and it runs on from the unit that straddles the start (`placeFrames`, `joinTrueHd`). Units (1/1200 s each) are written several to a block, a block starting at
 // every major sync (`trueHdBlocks`).
 
 /** The coding types copied as they are, with the framer that cuts them and their Matroska codec id. */
@@ -65,6 +66,13 @@ const SAMPLE_RATE = 48_000;
 const TRUEHD_BLOCK_UNITS = 24;
 /** How many of a clip's last TrueHD units are held back until the next clip's first unit shows whether they overlap it. */
 const TRUEHD_TAIL_UNITS = 24;
+/** One TrueHD unit, in ms. */
+const TRUEHD_UNIT_MS = 1000 / 1200;
+/**
+ * How far before a seamless segment's start its own major sync may be taken, in units: two fewer than `joinTrueHd`
+ * holds back, so every unit of the earlier segment that the major sync overlaps is still held and can be dropped.
+ */
+const TRUEHD_OVERLAP_UNITS = TRUEHD_TAIL_UNITS - 2;
 /** Two TrueHD units more than one 90 kHz tick apart are not consecutive, so they are not put in one block. */
 const TRUEHD_GAP_MS = 1 / 90;
 /** Slack when comparing a frame's start with the previous frame's end, in ms: their PTS round to 90 kHz ticks. */
@@ -273,6 +281,63 @@ export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, cod
 }
 
 /**
+ * One segment as `placeFrames` takes it: where it starts on the episode and how long it plays, whether it joins the
+ * segment before it seamlessly, and its frames, each timed from its first video frame (`segmentFrames`).
+ * @internal
+ */
+export interface PlacingSegment {
+  /** Start on the episode in ms: the planned length of the segments before it. */
+  startMs: number;
+  /** Its planned length in ms; a segment of none is not read. */
+  spanMs: number;
+  /** It joins the segment before it with a seamless `connection_condition` (`SEAMLESS_CONNECTIONS`). */
+  seamless: boolean;
+  /** Its frames in stream order, read when called. */
+  frames: () => AsyncIterable<AudioFrame & { relMs: number }>;
+}
+
+/**
+ * The frames of `segments` placed on the episode's timeline, in order. A frame is kept when its start falls inside
+ * its segment's planned span. With `trueHd`, the track starts at the first unit carrying a major sync, and so does
+ * each segment after a plain join. At a seamless join a segment's units from before its start are let through from
+ * its first major sync in the overlap window: from the end of the last unit given out (or, when that runs later, 22
+ * units before the segment's start, what `joinTrueHd` still holds) up to the start. `joinTrueHd` then drops the
+ * earlier segment's units that overlap that major sync, so the stream restarts cleanly there, as two independently
+ * encoded clips need. With no major sync in the window only the unit that straddles the start is let through, and
+ * the stream runs on, as one stream cut in two does.
+ * @internal
+ */
+export async function* placeFrames(segments: readonly PlacingSegment[], trueHd: boolean): AsyncGenerator<PlacedFrame> {
+  // A TrueHD track can only start where a decoder can: at a unit carrying a major sync.
+  let started = !trueHd;
+  /** Where the last unit given out ends on the episode, in ms. */
+  let endMs = -Infinity;
+  for (const [s, { startMs, spanMs, seamless: joinsSeamlessly, frames }] of segments.entries()) {
+    // After a plain join a segment's TrueHD restarts at a major sync; after a seamless one it runs on.
+    const seamless = s > 0 && joinsSeamlessly;
+    if (trueHd && !seamless) started = false;
+    if (spanMs <= 0) continue;
+    const windowMs = Math.min(endMs, startMs - TRUEHD_OVERLAP_UNITS * TRUEHD_UNIT_MS);
+    /** A major sync in the window has been let through, and the units after it follow. */
+    let leading = false;
+    for await (const f of frames()) {
+      if (f.relMs >= spanMs) continue;
+      const major = trueHd && isTrueHdMajorSync(f.data);
+      if (f.relMs < 0) {
+        if (!(trueHd && seamless && started)) continue;
+        if (!leading && major && startMs + f.relMs >= windowMs - EPSILON_MS) leading = true;
+        const straddling = f.relMs + TRUEHD_UNIT_MS > EPSILON_MS;
+        if (!leading && !straddling) continue;
+      }
+      if (!started && !major) continue;
+      started = true;
+      endMs = startMs + f.relMs + (f.samples * 1000) / SAMPLE_RATE;
+      yield { data: f.data, startMs: startMs + f.relMs, samples: f.samples, segment: s, ...(trueHd ? { major } : {}) };
+    }
+  }
+}
+
+/**
  * An episode's audio stream copied from the disc: its Matroska codec id, its channel count (`readAudioLayout`) and
  * its packets, one per frame (an E-AC-3 access unit is one frame, a DTS-HD core with its extension substream another), or for TrueHD one per block of units
  * (`trueHdBlocks`). `trackIndex` picks the stream among the plan's audio (`plan.audio` and each segment's
@@ -284,8 +349,9 @@ export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, cod
  * a later segment's frame is dropped when it starts before the end of the last frame kept (`dropOverlaps`). TrueHD
  * starts at the first unit carrying a major sync whose time is at or after the episode's start, and again at a
  * segment after a join whose `connection_condition` is not seamless (`SEAMLESS_CONNECTIONS`); it keeps the units that
- * start before each segment's planned end; at a seamless join it also takes the unit that straddles the segment's
- * start, and `joinTrueHd` settles the overlap. A packet's
+ * start before each segment's planned end; at a seamless join it also takes the segment's units before its start from
+ * its first major sync near the start, else the unit that straddles the start (`placeFrames`), and `joinTrueHd`
+ * settles the overlap. A packet's
  * `timeMs` is its first frame's time rounded to the nearest millisecond; its `durationNs` is its sample count over
  * 48 kHz, as the difference of floored cumulative nanoseconds so the durations add up exactly.
  *
@@ -308,37 +374,23 @@ export async function copyAudio(
 
   const trueHd = kind === 'truehd';
 
-  async function* placed(): AsyncGenerator<PlacedFrame> {
-    let framesBefore = 0;
-    // A TrueHD track can only start where a decoder can: at a unit carrying a major sync.
-    let started = !trueHd;
-    /** One TrueHD unit, in ms. */
-    const unitMs = 1000 / 1200;
-    for (const [s, segment] of plan.segments.entries()) {
-      const { item, videoFrames, videoFirstPts90 } = segment;
-      const [start, end] = videoFrames;
-      const startMs = (framesBefore * frame90) / 90;
-      const spanMs = ((end - start) * frame90) / 90;
-      // After a plain join a segment's TrueHD restarts at a major sync; after a seamless one it runs on.
-      const seamless = s > 0 && SEAMLESS_CONNECTIONS.has(item.connectionCondition);
-      if (trueHd && !seamless) started = false;
-      if (end > start) {
-        const pid = segment.audioTracks[trackIndex]!.pid;
-        const where = `Clip ${item.clipId}, PID 0x${pid.toString(16)}`;
-        const frames = segmentFrames(readPes(segment, pid, frame90, kind), kind, videoFirstPts90 + start * frame90, where);
-        for await (const f of frames) {
-          // At a seamless join the TrueHD unit that straddles the start goes to `joinTrueHd`, which may keep its major sync.
-          const leading = trueHd && seamless && started && f.relMs < 0 && f.relMs + unitMs > EPSILON_MS;
-          if ((f.relMs < 0 && !leading) || f.relMs >= spanMs) continue;
-          const major = trueHd && isTrueHdMajorSync(f.data);
-          if (!started && !major) continue;
-          started = true;
-          yield { data: f.data, startMs: startMs + f.relMs, samples: f.samples, segment: s, ...(trueHd ? { major } : {}) };
-        }
-      }
-      framesBefore += end - start;
-    }
+  /** Each segment's frames, read only when `placeFrames` reaches a segment it plays frames of. */
+  const segments: PlacingSegment[] = [];
+  let framesBefore = 0;
+  for (const [s, segment] of plan.segments.entries()) {
+    const { item, videoFrames, videoFirstPts90 } = segment;
+    const [start, end] = videoFrames;
+    const pid = segment.audioTracks[trackIndex]!.pid;
+    const where = `Clip ${item.clipId}, PID 0x${pid.toString(16)}`;
+    segments.push({
+      startMs: (framesBefore * frame90) / 90,
+      spanMs: ((end - start) * frame90) / 90,
+      seamless: s > 0 && SEAMLESS_CONNECTIONS.has(item.connectionCondition),
+      frames: () => segmentFrames(readPes(segment, pid, frame90, kind), kind, videoFirstPts90 + start * frame90, where),
+    });
+    framesBefore += end - start;
   }
+  const placed = (): AsyncGenerator<PlacedFrame> => placeFrames(segments, trueHd);
 
   async function* single(frames: AsyncIterable<PlacedFrame>): AsyncGenerator<PlacedFrame[]> {
     for await (const frame of frames) yield [frame];
