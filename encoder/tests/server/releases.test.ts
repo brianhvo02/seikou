@@ -83,6 +83,14 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       const badTail = await f.send(path({ ...q, base: 'Lantern.Road.S01', tail: '{res}.{group}' }));
       expect(badTail.status).toBe(400);
       expect(jsonOf(badTail)).toMatchObject({ error: 'bad-release', field: 'tail' });
+      // No folder yet: only the remembered base, so the dialog can fill in the release; a relative folder is refused.
+      const noOut = await f.send(path({ ...q, base: 'Lantern.Road.S02', out: '' }));
+      expect(noOut.status).toBe(200);
+      expect(jsonOf(noOut)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: 'Lantern.Road.S01' });
+      const relative = await f.send(path({ ...q, base: 'Lantern.Road.S01', out: 'out' }));
+      expect(relative.status).toBe(400);
+      expect(jsonOf(relative)).toMatchObject({ error: 'bad-request', field: 'out' });
+
       const badSpec = await f.send(path({ ...q, base: 'Lantern.Road.S01', episodes: '9-12' }));
       expect(badSpec.status).toBe(400);
       expect(jsonOf(badSpec)).toMatchObject({ error: 'bad-episodes' });

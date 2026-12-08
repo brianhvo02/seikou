@@ -160,17 +160,24 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [preview, setPreview] = useState<RemuxPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  /** The preview's refusal of the output folder (a folder that is not a full path yet), shown beside the folder. */
+  const [previewFolderError, setPreviewFolderError] = useState<string | null>(null);
   const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
   /** The remux profile's tail, or null for an encode profile. */
   const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
   const what = tail === null ? 'an encode' : 'a remux';
   useDocumentTitle(loaded?.label ? `${loaded.label} · queue ${what}` : `Queue ${what} · Seikou encoder`);
 
+  // The preview follows what was typed: none while the release is cleared, and none without a folder once the release
+  // is filled in (before that it is asked with no folder, which answers the remembered base alone). The last names stay
+  // until the next answer; an answer to a request made before the last change is dropped, and a success never clears
+  // an error the queue answered.
   useEffect(() => {
     const out = outDir.trim();
-    if (tail === null || out === '') {
+    setPreviewError(null);
+    setPreviewFolderError(null);
+    if (tail === null || release === '' || (out === '' && release !== null)) {
       setPreview(null);
-      setPreviewError(null);
       return;
     }
     let live = true;
@@ -179,17 +186,16 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         (answer) => {
           if (!live) return;
           setPreview(answer);
-          setPreviewError(null);
-          setReleaseError(null);
           setRelease((r) => r ?? answer.rememberedBase ?? '');
         },
         (e: unknown) => {
           if (!live) return;
           setPreview(null);
           const message = e instanceof Error ? e.message : String(e);
-          const onRelease = e instanceof ApiError && e.details.field === 'base';
-          setReleaseError(onRelease ? message : null);
-          setPreviewError(onRelease ? null : message);
+          const field = e instanceof ApiError ? e.details.field : undefined;
+          if (field === 'base') setReleaseError(message);
+          else if (field === 'out') setPreviewFolderError(message);
+          else setPreviewError(message);
         },
       );
     }, PREVIEW_DELAY_MS);
@@ -270,6 +276,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   }
 
   const remux = tail !== null;
+  const shownFolderError = folderError ?? (remux ? previewFolderError : null);
   const encodeProfiles = loaded.profiles.filter(makesEncodes);
   const grouping = fromSpec(spec, loaded.chapters.length);
   const episodes = grouping === null ? [] : episodesOf(grouping, loaded.chapters.length);
@@ -545,13 +552,16 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               spellCheck={false}
               autoComplete="off"
               disabled={busy}
-              aria-invalid={folderError !== null}
-              aria-describedby={folderError !== null ? 'queue-out-error' : 'queue-out-hint'}
-              onChange={(e) => setOutDir(e.target.value)}
+              aria-invalid={shownFolderError !== null}
+              aria-describedby={shownFolderError !== null ? 'queue-out-error' : 'queue-out-hint'}
+              onChange={(e) => {
+                setOutDir(e.target.value);
+                setFolderError(null);
+              }}
             />
-            {folderError !== null ? (
+            {shownFolderError !== null ? (
               <span className="error field-error" id="queue-out-error" role="alert">
-                {folderError}
+                {shownFolderError}
               </span>
             ) : (
               <span className="hint" id="queue-out-hint">
@@ -572,7 +582,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               <p className="error" role="alert">
                 {previewError}
               </p>
-            ) : outDir.trim() === '' ? (
+            ) : release === '' ? (
+              <p className="muted">Type a release to see the names.</p>
+            ) : outDir.trim() === '' || previewFolderError !== null ? (
               <p className="muted">Type an output folder to see the names.</p>
             ) : preview === null ? (
               <p className="muted">Reading the names…</p>

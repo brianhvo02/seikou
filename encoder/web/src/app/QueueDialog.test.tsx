@@ -454,6 +454,86 @@ describe('QueueDialog with a remux profile', () => {
     expect(screen.queryByText('A release has no slashes.')).toBeNull();
   });
 
+  it('keeps the newer names when an earlier, slower preview answers last', async () => {
+    const answers: { base: string; resolve: (p: RemuxPreview) => void }[] = [];
+    const remuxPreview = vi.fn(
+      (_d: string, _p: string, q: RemuxPreviewQuery) => new Promise<RemuxPreview>((resolve) => answers.push({ base: q.base, resolve })),
+    );
+    render(<QueueDialog api={remuxApi({ remuxPreview })} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(answers).toHaveLength(1));
+    fireEvent.change(release, { target: { value: 'Lantern.Road.S02' } });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    const s02 = `${out}/Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp`;
+    answers[1]!.resolve({ ...named, folder: s02, files: [] });
+    expect(await screen.findByText(s02)).toBeTruthy();
+    answers[0]!.resolve(named);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText(s02)).toBeTruthy();
+    expect(screen.queryByText(folder)).toBeNull();
+    expect(release.value).toBe('Lantern.Road.S02');
+  });
+
+  it('shows no names once the release is cleared', async () => {
+    const api = remuxApi();
+    render(<QueueDialog api={api} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await screen.findByText(folder);
+    const asked = (api.remuxPreview as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.change(release, { target: { value: '' } });
+    expect(await screen.findByText('Type a release to see the names.')).toBeTruthy();
+    expect(screen.queryByText(folder)).toBeNull();
+    await new Promise((r) => setTimeout(r, 400));
+    expect((api.remuxPreview as ReturnType<typeof vi.fn>).mock.calls.length).toBe(asked);
+    expect(screen.queryByText(folder)).toBeNull();
+  });
+
+  it("shows the preview's folder refusal beside the folder", async () => {
+    const remuxPreview = vi.fn(async (_d: string, _p: string, q: RemuxPreviewQuery): Promise<RemuxPreview> => {
+      if (q.out === 'relative') throw new ApiError(400, 'bad-request', 'The output folder must be an absolute path.', { field: 'out' });
+      return named;
+    });
+    render(<QueueDialog api={remuxApi({ remuxPreview })} {...props} profile="rm01" />);
+    await screen.findByText(folder);
+    fireEvent.change(screen.getByLabelText('Output folder'), { target: { value: 'relative' } });
+    const message = await screen.findByText('The output folder must be an absolute path.');
+    expect(message.classList.contains('field-error')).toBe(true);
+    const field = screen.getByLabelText('Output folder');
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(field.getAttribute('aria-describedby')).toContain(message.id);
+    expect(screen.getByText('Type an output folder to see the names.')).toBeTruthy();
+  });
+
+  it('fills in the remembered release when no folder can be suggested', async () => {
+    const api = remuxApi({ jobDefaults: vi.fn(async () => Promise.reject(new ApiError(500, 'boom', 'No folder.'))) });
+    render(<QueueDialog api={api} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+    expect(api.remuxPreview).toHaveBeenCalledWith(key, '00001', { episodes: '1-3,4-6', base: '', tail, out: '' });
+    expect(screen.getByText('Type an output folder to see the names.')).toBeTruthy();
+  });
+
+  it("keeps the queue's bad-release when an earlier preview answers after it", async () => {
+    let late: ((p: RemuxPreview) => void) | null = null;
+    let calls = 0;
+    const remuxPreview = vi.fn((): Promise<RemuxPreview> => {
+      calls += 1;
+      return calls === 1 ? Promise.resolve(named) : new Promise<RemuxPreview>((resolve) => (late = resolve));
+    });
+    const createJob = vi.fn(async () => {
+      throw new ApiError(400, 'bad-release', 'That release is taken.', { field: 'release' });
+    });
+    render(<QueueDialog api={remuxApi({ remuxPreview, createJob })} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(late).not.toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+    expect(await screen.findByText('That release is taken.')).toBeTruthy();
+    late!(named);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText('That release is taken.')).toBeTruthy();
+    expect(release.getAttribute('aria-invalid')).toBe('true');
+  });
+
   it('shows remux-unsupported from the queue in the alert', async () => {
     const createJob = vi.fn(async () => {
       throw new ApiError(400, 'remux-unsupported', 'The remux does not copy VC-1 video.');

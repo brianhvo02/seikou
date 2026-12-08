@@ -22,10 +22,10 @@ const PREVIEW_PATH = /^\/api\/discs\/([^/]+)\/playlists\/(\d{5})\/remux-preview$
  * answers `RemuxPreview & { rememberedBase }` (`previewRemux`): the folder and files the remux would write to `out`
  * (an absolute folder), with `rememberedBase` the base last remembered for the disc's show (`showKeyOf`), or null.
  * With `base` empty the names are made with the remembered base, and with none remembered the answer names nothing
- * yet: `folder` null and `files` empty. A NAS disc's mirror is read only as far as its clips are already here.
+ * yet: `folder` null and `files` empty. With `out` empty it names nothing either and only gives `rememberedBase`. A NAS disc's mirror is read only as far as its clips are already here.
  *
- * Errors: 404 `disc-changed` for a disc key the app does not know; 400 `bad-request` (with `field` `out`) for no
- * absolute `out`; 400 `bad-episodes` for an episode list that does not fit the playlist; 400 `bad-release` for a name
+ * Errors: 404 `disc-changed` for a disc key the app does not know; 400 `bad-request` (with `field` `out`) for an
+ * `out` that is not absolute; 400 `bad-episodes` for an episode list that does not fit the playlist; 400 `bad-release` for a name
  * part `checkReleasePart` refuses (with `field` `base` or `tail`) or another naming refusal, such as an episode with no
  * number (no field); 400 `remux-unsupported` for a stream the remux does not copy; 400 `remux-cut` for an episode
  * that does not start on a key frame; 400 `clip-unreadable` for a clip whose streams the bytes read do not describe
@@ -43,7 +43,7 @@ export const releaseRoutes: RouteTable = [
       const playlistId = match[2]!;
       const q = new URL(req.url ?? '/', 'http://localhost').searchParams;
       const out = q.get('out') ?? '';
-      if (!isAbsolute(out)) return json(res, 400, { error: 'bad-request', message: 'The output folder must be an absolute path.', field: 'out' });
+      if (out !== '' && !isAbsolute(out)) return json(res, 400, { error: 'bad-request', message: 'The output folder must be an absolute path.', field: 'out' });
       let info: EpisodeInfo | null;
       try {
         info = await new EpisodeInfoStore(app.dataDir).read(disc.key, playlistId);
@@ -53,7 +53,7 @@ export const releaseRoutes: RouteTable = [
       }
       const rememberedBase = await releasesOf(app).baseFor(showKeyOf(disc.key, info));
       const base = q.get('base') || rememberedBase;
-      if (base === null) {
+      if (base === null || out === '') {
         const none: RemuxPreview = { folder: null, folderExists: false, files: [], unfilled: [] };
         return json(res, 200, { ...none, rememberedBase });
       }
