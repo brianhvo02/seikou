@@ -11,7 +11,6 @@ import { pidHex } from '../disc/pmt';
 import { readOggFlac, withStreamInfoTotals, type OggFlacStream } from '../mux/ogg-flac';
 import { abortError, closePackets, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
 import { flacChain, type FlacChain, type RemuxToolPaths } from '../pipeline/chain';
-import type { PcmDigest } from '../pipeline/pcm-digest';
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
@@ -106,7 +105,7 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
           const tracks = audio.map((a, i): Omit<MkvAudioTrack, keyof TrackLabel> => {
             const flac = flacs[i];
             if (flac) {
-              const finalCodecPrivate = streamInfoTotals(flac, chains[i]!.pcm);
+              const finalCodecPrivate = streamInfoTotals(flac, chains[i]!);
               return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, finalCodecPrivate, packets: flac.packets };
             }
             const copy = copies[i]!;
@@ -121,12 +120,15 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
 }
 
 /**
- * The FLAC track's CodecPrivate with STREAMINFO's total samples and MD5 set, once its frames are read: the samples flac
- * encoded, which must be as many as the WAV's (`pcm`), and the WAV's MD5 when its samples are the FLAC's (integers of
- * the same bits per sample), else an MD5 of 0 (unknown), as STREAMINFO allows. Rejects when the counts differ.
+ * The FLAC track's CodecPrivate with STREAMINFO's total samples and MD5 set, once its frames are read and its chain has
+ * finished: the samples flac encoded, which must be as many as the WAV's (`chain.pcm`), and the WAV's MD5 when its
+ * samples are the FLAC's (integers of the same bits per sample), else an MD5 of 0 (unknown), as STREAMINFO allows.
+ * Rejects when the counts differ, and with the chain's error when it fails: a flac that dies after a whole Ogg page
+ * ends its output cleanly but leaves the WAV unread, so `pcm` would never settle and the writer would wait forever.
  */
-function streamInfoTotals(flac: OggFlacStream, pcm: Promise<PcmDigest>): Promise<Uint8Array> {
-  const final = Promise.all([flac.totalSamples, pcm]).then(([samples, wav]) => {
+function streamInfoTotals(flac: OggFlacStream, chain: FlacChain): Promise<Uint8Array> {
+  // `done` settles once flac's output has ended and both tools have exited, which follows the last frame read.
+  const final = Promise.all([flac.totalSamples, chain.pcm, chain.done]).then(([samples, wav]) => {
     if (samples !== wav.frames) throw new Error(`flac encoded ${samples} samples of the ${wav.frames} it was given`);
     const same = !wav.float && wav.bitsPerSample === flac.bitDepth;
     return withStreamInfoTotals(flac.codecPrivate, samples, same ? wav.md5 : new Uint8Array(16));
@@ -183,7 +185,7 @@ export async function releaseFiles(o: ReleaseNaming & { episodes: readonly Remux
   });
 }
 
-/** The layout `checkReleaseNames` names every first audio stream with: one for all, since no stream is read. */
+/** The layout `checkReleaseNames` names every first audio stream with: one for all, since no stream is read yet. */
 const UNREAD_LAYOUT = { channels: 0, lfe: 0 };
 
 /**
@@ -195,13 +197,14 @@ export async function checkReleaseNames(o: ReleaseNaming & { episodes: readonly 
   await nameEpisodes(o, async ({ audio }) => {
     const lead = audio[0];
     return lead === undefined ? undefined : { codingType: lead.codingType, layout: UNREAD_LAYOUT };
-  });
+  }, false);
 }
 
-/** `releaseFiles` with `firstAudio` giving each episode's first audio stream as its name tells it. */
+/** `releaseFiles` with `firstAudio` giving each episode's first audio stream as its name tells it; `layoutsRead` false says in a duplicate's refusal that the layouts are not read yet. */
 async function nameEpisodes<E extends RemuxEpisodeShape>(
   o: ReleaseNaming & { episodes: readonly E[] },
   firstAudio: (episode: E) => Promise<FirstAudio | undefined>,
+  layoutsRead = true,
 ): Promise<Map<number, string>> {
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
@@ -227,7 +230,10 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
   for (const n of named) {
     const { file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
     const other = byFile.get(file);
-    if (other !== undefined) throw new RemuxNameError(`Episodes ${other} and ${n.index} would both be written to ${file}.`);
+    if (other !== undefined) {
+      const unread = layoutsRead ? '' : ' (their audio layouts are not read yet, so names that differ only in them count as one)';
+      throw new RemuxNameError(`Episodes ${other} and ${n.index} would both be written to ${file}${unread}.`);
+    }
     byFile.set(file, n.index);
     files.set(n.index, file);
   }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -19,6 +19,7 @@ import { RemuxNameError } from '../../src/remux/release';
 import { RemuxUnsupportedError } from '../../src/remux/remux';
 import type { SubtitleRecord } from '../../src/subs/record';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
+import { wavBytes } from '../helpers/wav';
 import { fx } from '../paths';
 
 // disc1: two 4 s H.264 clips (1920x1080, 24000/1001 fps), stereo LPCM, chapters every 2 s on key frames.
@@ -121,6 +122,17 @@ describe('checkRemuxRun, reading no clip', () => {
     const { tools: _tools, remux, ...rest } = options(fx(disc), episodes, mkdtempSync(join(tmpdir(), 'remux-out-')), extra);
     return checkRemuxRun({ ...rest, remux: remux!, discDir: copyWithoutClips(fx(disc)) });
   }
+
+  it('names an episode by its spec\'s first chapter, the first playlist chapter planning gives it', async () => {
+    const playlist = await loadPlaylist(fx('fixtures/disc1'), '00000');
+    const probes = new Map<string, ClipProbe>();
+    for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+    for (const text of ['1-2,3-', '2-3', '2,4-', '3']) {
+      const specs = parseEpisodeSpec(text, playlist.chapters.length);
+      const plans = planEpisodes(playlist, probes, specs, [], await readPlaylistPmts(playlist));
+      expect(plans.map((p) => p.chapters[0]!.playlistChapter)).toEqual(specs.map((s) => s.from));
+    }
+  });
 
   it('passes a run it would write', async () => {
     await expect(checked('fixtures/disc1', '1-2,3-', { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } } })).resolves.toBeUndefined();
@@ -267,6 +279,21 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
     await expect(encodeEpisodes(options(fx('fixtures/disc1'), '1-2', out, { tools, remux: extras }), () => {})).rejects.toBeInstanceOf(ChainError);
     expect(readdirSync(out, { recursive: true })).toEqual([FOLDER]);
   }, 600_000);
+
+  it('fails, and leaves no partial file, when flac ends its output cleanly but dies without reading all its input', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const bin = mkdtempSync(join(tmpdir(), 'remux-bin-'));
+    // A whole Ogg FLAC stream, as a flac that dies after its last full page leaves it.
+    const ogg = join(bin, 'out.oga');
+    writeFileSync(ogg, execFileSync(remuxToolPaths()!.flac, ['--ogg', '--silent', '-o', '-', '-'], { input: wavBytes(2, 48000, 4800) }));
+    const fake = join(bin, 'flac');
+    writeFileSync(fake, `#!/bin/sh\n# Writes a whole Ogg FLAC stream without reading its input, then fails.\ncat '${ogg}'\nexit 1\n`);
+    chmodSync(fake, 0o755);
+    const tools = { ...remuxToolPaths()!, flac: fake };
+    const run = encodeEpisodes(options(fx('fixtures/disc1'), '1-2', out, { tools }), () => {});
+    await expect(run).rejects.toMatchObject({ tool: 'flac', code: 1 });
+    expect(readdirSync(out, { recursive: true }).filter((n) => String(n).endsWith('.partial') || String(n).endsWith('.mkv'))).toEqual([]);
+  }, 60_000);
 
   it('keeps an earlier remux when one fails', async () => {
     const out = mkdtempSync(join(tmpdir(), 'remux-out-'));

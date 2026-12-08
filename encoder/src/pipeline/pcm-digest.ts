@@ -7,7 +7,8 @@ import { parseWavHeader } from '../audio/wav';
 // "the MD5 signature of the unencoded audio data", over the samples interleaved by channel, each signed and
 // little-endian in the fewest whole bytes that hold the bits per sample). vspipe's WAV holds integer samples in exactly
 // that form when its container bits per sample are the FLAC stream's, so hashing the WAV's sample bytes on their way
-// into flac gives the MD5 flac would have written.
+// into flac gives the MD5 flac would have written. 8-bit WAV samples are unsigned, so their bytes would hash wrong,
+// but `parseWavHeader` refuses them (it takes 16, 24 and 32 bits only).
 
 /** What the sample bytes of a WAV stream add up to. */
 export interface PcmDigest {
