@@ -30,6 +30,7 @@ This area reads the streams the encoders produce (IVF with AV1 packets, Ogg with
 - `readOggOpus(stream)` returns `OggOpusStream`: `head`, `packets` (`OpusPacket`) and `end` (`OggOpusEnd`, settles after the packets are consumed).
 - `readOggFlac(stream)` returns `OggFlacStream`: `codecPrivate`, `sampleRate`, `channels`, `bitDepth` and `packets` (`MkvAudioPacket`s with `timeMs` and `durationNs`); `flacFrameSamples(frame)` is a frame's sample count. Both read packets with `readOggPackets` from `ogg.ts`.
 - `assToMatroska(script, durationMs, offsetMs?)` returns `AssTrackData`: the CodecPrivate and the `SubtitleBlock`s of an `S_TEXT/ASS` track.
+- `muxPlan(o, start, onEvent)` (`plan-mux.ts`) muxes one plan into one MKV from the chains `start` starts and the tracks they give (`PlanSources`): it owns what an encode and a remux share, namely the `.partial` file and its rename, progress events, abort, stopping every chain when one fails (and throwing the chain's own error) and the temporary folder for scripts. `encodePlan` starts SVT-AV1 and opusenc chains through it.
 - `episodeTags({ discKey, playlistId, startMs, title })` (`episode-tags.ts`) gives an episode MKV's segment tags (`SEIKOU_DISC_KEY`, `SEIKOU_PLAYLIST`, `SEIKOU_EPISODE_START_MS`, `ENCODER`, and with an episode title the title's tags (`ANILIST_ID`, or `SEIKOU_TITLE` and `SEASON`), `EPISODE`, `EPISODE_TITLE` and, for a title that is not AniList, `TITLE_NAME`); `ENCODER_TAG` is `seikou-encode <version of the repo's package.json>`.
 - `readMkv(path)` (`readMatroska(reader)` in the package, over a `RangeReader`) returns `ParsedMkv`: `docType`, `title`, `durationMs`, `tracks` (`MkvTrack`, defaults filled in), `attachments`, the default edition's `chapters` and `blocks()`, an async generator of `MkvBlock` (track, `timeMs`, `keyframe`, `durationMs`, `discardPaddingNs`, data).
 - `ebml-reader.ts`: `readElementHeader` for one element header, `parseElements`/`parseMkv` for a tree of a buffer in memory, and helpers over the tree (`find`, `findAll`, `childOf`, `uintOf`, `floatOf`, `stringOf`, `blocksInOrder`); the tests use it to check the writer's output.
@@ -39,6 +40,7 @@ This area reads the streams the encoders produce (IVF with AV1 packets, Ogg with
 ## Files
 
 - `episode-tags.ts`: the segment tags of an episode MKV.
+- `plan-mux.ts`: `muxPlan`, one plan's chains muxed into one MKV.
 - `mkv-file.ts`, `node-io.ts`: `@seikou/matroska` on files (`writeMkv`, `readMkv`, `nodeFileSink`, `nodeRangeReader`).
 - `writer.ts` (package): layout, interleaving, Cues, patching at the end.
 - `reader.ts`, `ebml-reader.ts` (package): reading a Matroska file back.
