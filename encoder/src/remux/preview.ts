@@ -8,11 +8,12 @@ import { stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { findEpBefore, stcSpnRange, type Clpi } from '@seikou/bdmv/clpi-parser';
 import type { ByteRanges, ClipBytes } from '../disc/clip-range';
-import { loadPlaylist, type Playlist } from '../disc/playlist';
+import { loadPlaylist, type Playlist, type PlaylistItem } from '../disc/playlist';
 import { readRemuxRun } from '../encode';
 import { addRange, readState, streamPathOf, type ByteRange } from '../nas/mirror';
 import { checkReleasePart } from './release';
-import { readReleaseStreams, releaseNames } from './remux';
+import { checkRemuxable, readFirstAudio, releaseNames } from './remux';
+import { readVideoPicture } from './video-copy';
 
 /** One file of a previewed remux: the episode's number in the list, its absolute path, and its extra's label (null for an episode). */
 export interface RemuxPreviewFile {
@@ -33,52 +34,81 @@ export interface RemuxPreview {
   readonly unfilled: readonly string[];
 }
 
-/** How much of a local clip a preview reads from the start of a play item it plays, and from the clip's start: 16 MiB. */
+/** How much of a local clip a preview reads at each place it reads from: 16 MiB. */
 const WINDOW_BYTES = 16 * 1024 * 1024;
 /** An m2ts source packet's size. */
 const SOURCE_PACKET_SIZE = 192;
-/** How far before a play item's in-point the window starts, in 45 kHz ticks (1 s), as an episode's audio is read. */
+/** How far before a start the run's audio and Dolby Vision reads begin, in 45 kHz ticks (1 s). */
 const LEAD_45 = 45_000;
 
+/** The ranges a preview may read of each clip, by its path. */
+type Held = (path: string) => ByteRanges;
+
 /**
- * The bytes of a local disc's clips a preview reads: the first 16 MiB of each (its first PTS and PMT), and 16 MiB from
- * the EP entry a second before each play item's in-point (its first audio frames and picture), in its own clip and in
- * its Dolby Vision enhancement layer's.
+ * The bytes of a local disc's clips a preview reads: `size` bytes from the start of each (its first PTS and PMT), and
+ * `size` bytes from the EP entry at or before each play item's in-point and each wanted episode's first chapter, and
+ * from the one a second before them (where the run's reads of its first audio frames, its picture and its Dolby Vision
+ * layer begin), in the clip and in its enhancement layer's.
  */
-function localWindows(playlist: Playlist): ClipBytes {
-  const head: ByteRange[] = [[0, WINDOW_BYTES]];
+function localWindows(playlist: Playlist, starts: readonly number[], size: number): Held {
+  const head: ByteRange[] = [[0, size]];
   const windows = new Map<string, ByteRange[]>();
-  const add = (path: string, clpi: Clpi, stcId: number, in45: number): void => {
+  const add = (path: string, clpi: Clpi, stcId: number, at45: number): void => {
     const map = clpi.epMaps[0];
-    const ep = map && findEpBefore(map, Math.max(0, in45 - LEAD_45), stcSpnRange(clpi, stcId));
-    const from = (ep?.spn ?? 0) * SOURCE_PACKET_SIZE;
-    windows.set(path, addRange(windows.get(path) ?? head, from, from + WINDOW_BYTES));
+    for (const t45 of [at45 - LEAD_45, at45]) {
+      const ep = map && findEpBefore(map, Math.max(0, t45), stcSpnRange(clpi, stcId));
+      const from = (ep?.spn ?? 0) * SOURCE_PACKET_SIZE;
+      windows.set(path, addRange(windows.get(path) ?? head, from, from + size));
+    }
   };
-  for (const item of playlist.items) {
-    add(item.m2tsPath, item.clpi, item.stcId, item.inTime45);
+  const addItem = (item: PlaylistItem, at45: number): void => {
+    add(item.m2tsPath, item.clpi, item.stcId, at45);
     const el = item.enhancementLayer;
-    if (el) add(el.m2tsPath, el.clpi, el.stcId, item.inTime45);
+    if (el) add(el.m2tsPath, el.clpi, el.stcId, at45);
+  };
+  for (const item of playlist.items) addItem(item, item.inTime45);
+  for (const chapter of starts) {
+    const mark = playlist.chapters[chapter - 1];
+    const item = mark === undefined ? undefined : playlist.items[mark.itemIndex];
+    if (mark !== undefined && item !== undefined) addItem(item, mark.time45);
   }
   return (path) => windows.get(path) ?? head;
 }
 
 /** The bytes a NAS mirror's `fetch.json` says it holds of each clip in `discDir`; none when it records none. */
-async function mirrorWindows(discDir: string): Promise<ClipBytes> {
+async function mirrorWindows(discDir: string): Promise<Held> {
   const state = await readState(discDir);
   const none: ByteRanges = [];
   return (path) => state?.ranges[streamPathOf(basename(path))] ?? none;
 }
 
 /**
+ * `read` through `held`, answering null when it rejects after wanting bytes `held` did not give (the stream is not
+ * read for want of bytes) and rejecting as it does otherwise, so a refusal the run would make comes through.
+ */
+async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): Promise<T | null> {
+  let ranOut = false;
+  try {
+    return await read({ held, ranOut: () => (ranOut = true) });
+  } catch (e) {
+    if (ranOut) return null;
+    throw e;
+  }
+}
+
+/**
  * The names `encodeEpisodes` with `remux` writes for these options (`base` and `tail` as `--release` and `--tail`
  * take them, the extras from the Episodes page), through the same naming (`releaseNames`, `releasePaths`): a folder
  * that differs only in `{audio}` is adopted as the run adopts it. The episode numbers, the extras and `{res}` come from
- * the playlist, its CLPIs, the saved record and the Episodes page, as `checkRemuxRun` reads them. `{audio}` and
- * `{video}` are read by the run's own readers (`readReleaseStreams`) from the bytes at hand only: on a local disc at
- * most 16 MiB from each play item's in-point, and with `headsOnly` (a NAS mirror) only what its `fetch.json` says is
- * here, never fetching. A token they do not give is left as written and listed in `unfilled`. Throws what the run
- * throws for these inputs before writing: `EpisodeSpecError`, `RemuxNameError`, `RemuxUnsupportedError` and the
- * record's errors.
+ * the playlist, its CLPIs, the saved record and the Episodes page, as `checkRemuxRun` reads them. Each episode is
+ * then planned alone and its `{audio}` and `{video}` read by the run's own readers (`readFirstAudio`,
+ * `readVideoPicture`) from the bytes at hand only: on a local disc at most `windowBytes` (16 MiB) from the start of
+ * each clip, each play item's in-point and each episode's first chapter (see `localWindows`), and with `headsOnly` (a
+ * NAS mirror) only what its `fetch.json` says is here, never fetching. A token that runs out of bytes is left as
+ * written and listed in `unfilled`, for that episode alone. Throws what the run throws for these inputs: before
+ * reading a clip `EpisodeSpecError`, `RemuxNameError`, `RemuxUnsupportedError` and the record's errors, and from the
+ * bytes it reads `RemuxCutError` (an episode that does not start on a key frame), `ProbeError`, `PmtError` and any
+ * other failure that did not come from running out of bytes.
  */
 export async function previewRemux(o: {
   discDir: string;
@@ -89,23 +119,27 @@ export async function previewRemux(o: {
   tail: string;
   dataDir: string;
   headsOnly: boolean;
+  /** How much a local disc's clips are read at each place (16 MiB); tests make it smaller than their clips. */
+  windowBytes?: number;
 }): Promise<RemuxPreview> {
   // The parts are checked before anything is read; the naming checks them again with the rest.
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
   const discDir = resolve(o.discDir);
   const outDir = resolve(o.outDir);
-  const bytes = o.headsOnly ? await mirrorWindows(discDir) : localWindows(await loadPlaylist(discDir, o.playlistId));
-  const run = await readRemuxRun({ discDir, playlistId: o.playlistId, episodes: o.episodes, dataDir: o.dataDir, noSubtitles: false }, bytes);
-  const planned = new Map((run.episodes ?? []).map((e) => [e.plan.index, e]));
-  const episodes = await Promise.all(
-    run.shapes.map(async (shape) => {
-      const episode = planned.get(shape.plan.index);
-      const lead = shape.audio[0];
-      const streams = episode !== undefined ? await readReleaseStreams(episode, { bytes, leaveUnread: true }) : { first: lead === undefined ? undefined : null, picture: null };
-      return { ...shape, streams };
-    }),
-  );
+  const run = await readRemuxRun({ discDir, playlistId: o.playlistId, episodes: o.episodes, dataDir: o.dataDir, noSubtitles: false });
+  // What the run refuses from the playlist alone is refused before any clip is read, as the run does.
+  for (const { plan, audio } of run.shapes) checkRemuxable(plan, audio);
+  const starts = run.shapes.flatMap((s) => s.plan.chapters.slice(0, 1).map((c) => c.playlistChapter));
+  const held = o.headsOnly ? await mirrorWindows(discDir) : localWindows(await loadPlaylist(discDir, o.playlistId), starts, o.windowBytes ?? WINDOW_BYTES);
+  const episodes = [];
+  for (const shape of run.shapes) {
+    const lead = shape.audio[0];
+    const episode = await orUnread(held, (bytes) => run.plan(shape.plan.index, bytes));
+    const first = episode === null ? (lead === undefined ? undefined : null) : await orUnread(held, (bytes) => readFirstAudio(episode, bytes));
+    const picture = episode === null ? null : await orUnread(held, (bytes) => readVideoPicture(episode.plan, episode.firstFramePlaylistUs, bytes));
+    episodes.push({ ...shape, streams: { first, picture } });
+  }
   const names = await releaseNames({ outDir, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes });
   const files = [...names].sort(([a], [b]) => a - b).map(([episode, n]): RemuxPreviewFile => ({ episode, path: n.file, extra: n.extra }));
   const folder = names.values().next().value?.folder ?? resolve(outDir, `${o.base}.${o.tail}`);

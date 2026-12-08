@@ -5,7 +5,10 @@ import { EpisodeInfoError, EpisodeInfoStore, type EpisodeInfo } from '../plan/ep
 import { EpisodeSpecError } from '../plan/episodes';
 import { previewRemux, type RemuxPreview } from '../remux/preview';
 import { RemuxNameError } from '../remux/release';
+import { RemuxCutError } from '../remux/cut';
 import { RemuxUnsupportedError } from '../remux/remux';
+import { PmtError } from '../disc/pmt';
+import { ProbeError } from '../disc/probe';
 import { MissingSubtitleFilesError, NoAudioChosenError, RecordMismatchError } from '../subs/encode-record';
 import { RecordError } from '../subs/record';
 import { knownDisc } from './disc-routes';
@@ -35,7 +38,9 @@ function fieldOf(e: RemuxNameError): { field: string } | Record<string, never> {
  * Errors: 404 `disc-changed` for a disc key the app does not know; 400 `bad-request` (with `field` `out`) for no
  * absolute `out`; 400 `bad-episodes` for an episode list that does not fit the playlist; 400 `bad-release` for a name
  * part `checkReleasePart` refuses (with `field` `base` or `tail`) or another naming refusal, such as an episode with no
- * number (no field); 400 `remux-unsupported` for a stream the remux does not copy; 400 `bad-record` when the saved
+ * number (no field); 400 `remux-unsupported` for a stream the remux does not copy; 400 `remux-cut` for an episode
+ * that does not start on a key frame; 400 `clip-unreadable` for a clip whose streams the bytes read do not describe
+ * (no first PTS or PMT where the run would find them); 400 `bad-record` when the saved
  * subtitle record does not fit the episodes or cannot be read; 500 `info-unreadable` for an unreadable Episodes-page
  * file.
  */
@@ -79,6 +84,8 @@ export const releaseRoutes: RouteTable = [
         if (e instanceof EpisodeSpecError) return json(res, 400, { error: 'bad-episodes', message: e.message });
         if (e instanceof RemuxNameError) return json(res, 400, { error: 'bad-release', message: e.message, ...fieldOf(e) });
         if (e instanceof RemuxUnsupportedError) return json(res, 400, { error: 'remux-unsupported', message: e.message });
+        if (e instanceof RemuxCutError) return json(res, 400, { error: 'remux-cut', message: e.message });
+        if (e instanceof ProbeError || e instanceof PmtError) return json(res, 400, { error: 'clip-unreadable', message: e.message });
         if (e instanceof RecordMismatchError || e instanceof NoAudioChosenError || e instanceof MissingSubtitleFilesError || e instanceof RecordError) {
           return json(res, 400, { error: 'bad-record', message: e.message });
         }

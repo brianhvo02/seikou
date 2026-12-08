@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { mkdtempSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { discKeyOfFolder } from '../../src/disc/disc-key';
+import { loadPlaylist } from '../../src/disc/playlist';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { releasesOf, showKeyOf } from '../../src/server/releases';
 import { fx } from '../paths';
@@ -85,6 +86,44 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       const badSpec = await f.send(path({ ...q, base: 'Lantern.Road.S01', episodes: '9-12' }));
       expect(badSpec.status).toBe(400);
       expect(jsonOf(badSpec)).toMatchObject({ error: 'bad-episodes' });
+    } finally {
+      await f.stop();
+    }
+  }, 60_000);
+
+  it("answers the run's refusals: a stream it does not copy, and an episode that does not start on a key frame", async () => {
+    const f = await startRouteFixture();
+    try {
+      const out = mkdtempSync(join(tmpdir(), 'preview-out-'));
+      const preview = (key: string, episodes: string) =>
+        f.send(`/api/discs/${encodeURIComponent(key)}/playlists/00000/remux-preview?${new URLSearchParams({ episodes, base: 'Lantern.Road.S01', tail: '{res}.{audio}.{video}', out }).toString()}`);
+
+      const mpeg2 = await f.server.sessions.create({ discDir: fx('../fixtures/synthetic/disc-mpeg2'), playlistId: '00000', episodeSpec: '1-' });
+      const unsupported = await preview(mpeg2.discKey, '1-');
+      expect(unsupported.status).toBe(400);
+      expect(jsonOf(unsupported)).toEqual({ error: 'remux-unsupported', message: "Remux doesn't support MPEG-2 video yet." });
+
+      // disc-remux-hd with chapter 3 (the start of clip 00002, an IDR) moved one frame later, onto a picture that is not a key frame.
+      const disc = join(mkdtempSync(join(tmpdir(), 'preview-cut-')), 'disc');
+      cpSync(fx('../fixtures/synthetic/disc-remux-hd'), disc, { recursive: true, dereference: true });
+      const chapter = (await loadPlaylist(disc, '00000')).chapters[2]!;
+      const mpls = join(disc, 'BDMV/PLAYLIST/00000.mpls');
+      const bytes = readFileSync(mpls);
+      // A mark: reserved, mark_type 1 (entry mark), play_item_ref, mark_time_stamp.
+      const mark = Buffer.alloc(7);
+      mark.writeUInt8(1, 0);
+      mark.writeUInt16BE(chapter.itemIndex, 1);
+      mark.writeUInt32BE(chapter.time45, 3);
+      const at = bytes.indexOf(mark);
+      expect(at).toBeGreaterThan(0);
+      bytes.writeUInt32BE(chapter.time45 + 45000 / 24, at + 3);
+      writeFileSync(mpls, bytes);
+      const cut = await f.server.sessions.create({ discDir: disc, playlistId: '00000', episodeSpec: '1-2,3-4' });
+      const own = { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 } as const;
+      await new EpisodeInfoStore(f.dataDir).save(cut.discKey, '00000', { chapterNames: {}, titles: { '1': { title: own, episode: 1, name: null }, '3': { title: own, episode: 2, name: null } } });
+      const refused = await preview(cut.discKey, '1-2,3-4');
+      expect(refused.status).toBe(400);
+      expect(jsonOf(refused)).toEqual({ error: 'remux-cut', message: "Chapter 3 at 0:00:02.042 does not start on a key frame, so it can't be cut without re-encoding." });
     } finally {
       await f.stop();
     }

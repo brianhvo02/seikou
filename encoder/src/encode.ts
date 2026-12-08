@@ -366,23 +366,22 @@ export type RemuxRunOptions = RunInputOptions & Pick<EncodeOptions, 'onlyFirstAu
 /**
  * A remux run's episodes as naming them needs, read as `checkRemuxRun` and `encodeEpisodes` read them: the Episodes
  * page's info, each wanted episode's shape (`RemuxEpisodeShape`, from the playlist, its CLPIs and the record, no clip
- * read), and, planned from the bytes `bytes` gives each clip (`planRun`), each episode with its plan, audio and first
- * frame's playlist time, or null when those bytes do not plan them (a clip's first PTS or PMT not among them). Throws
- * as `runInputs` does (`EpisodeSpecError`, the record's errors).
+ * read), and `plan(index, bytes)`, which plans episode `index` alone as the run does (`planRun`) from the bytes `bytes`
+ * gives each clip, resolving to its plan, audio and first frame's playlist time; it rejects as planning does. Throws as
+ * `runInputs` does (`EpisodeSpecError`, the record's errors).
  */
-export async function readRemuxRun(
-  o: RemuxRunOptions,
-  bytes: ClipBytes,
-): Promise<{ info: EpisodeInfo | null; shapes: RemuxEpisodeShape[]; episodes: RemuxEpisode[] | null }> {
+export async function readRemuxRun(o: RemuxRunOptions): Promise<{
+  info: EpisodeInfo | null;
+  shapes: RemuxEpisodeShape[];
+  plan: (index: number, bytes: ClipBytes) => Promise<RemuxEpisode>;
+}> {
   const inputs = await runInputs(o);
-  const shapes = remuxShapes(o, inputs);
-  let episodes: RemuxEpisode[] | null;
-  try {
-    episodes = (await planRun(o, inputs, () => {}, bytes)).map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(inputs.playlist, e.plan) }));
-  } catch {
-    episodes = null;
-  }
-  return { info: inputs.info, shapes, episodes };
+  const plan = async (index: number, bytes: ClipBytes): Promise<RemuxEpisode> => {
+    const [e] = await planRun(o, { ...inputs, wanted: (i) => i === index && inputs.wanted(i) }, () => {}, bytes);
+    if (e === undefined) throw new RangeError(`Episode ${index} is not one of the run's`);
+    return { ...e, firstFramePlaylistUs: firstFramePlaylistUs(inputs.playlist, e.plan) };
+  };
+  return { info: inputs.info, shapes: remuxShapes(o, inputs), plan };
 }
 
 /**

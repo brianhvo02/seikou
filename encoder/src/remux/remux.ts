@@ -214,25 +214,18 @@ interface ReleaseNaming {
  * clips it starts in must be readable.
  */
 export async function releaseFiles(o: ReleaseNaming & { episodes: readonly RemuxEpisode[] }): Promise<Map<number, string>> {
-  const named = await nameEpisodes(o, (episode) => readReleaseStreams(episode));
+  const named = await nameEpisodes(o, async (episode) => ({ first: await readFirstAudio(episode), picture: await readVideoPicture(episode.plan, episode.firstFramePlaylistUs) }));
   return new Map([...named].map(([index, n]) => [index, n.file]));
 }
 
 /**
- * What an episode's release name reads of its streams: its first audio stream's coding type and layout
- * (`readAudioLayout`; undefined when it has none) and its picture (`readVideoPicture`). With `o.bytes` only the bytes
- * it gives each clip are read; with `o.leaveUnread`, a stream that cannot be read from them answers null (its token
- * stays as written) where it would otherwise reject.
+ * What an episode's release name reads of its first audio stream: its coding type and layout (`readAudioLayout`), or
+ * undefined when the episode has none. With `bytes` only the bytes it gives each clip are read. Its picture is
+ * `readVideoPicture`'s.
  */
-export async function readReleaseStreams(
-  { plan, audio, firstFramePlaylistUs }: RemuxEpisode,
-  o: { bytes?: ClipBytes; leaveUnread?: boolean } = {},
-): Promise<{ first: FirstAudio | undefined | null; picture: VideoPicture | null }> {
-  const unread = <T>(read: Promise<T>): Promise<T | null> => (o.leaveUnread === true ? read.catch(() => null) : read);
+export async function readFirstAudio({ plan, audio }: Pick<RemuxEpisode, 'plan' | 'audio'>, bytes?: ClipBytes): Promise<FirstAudio | undefined> {
   const lead = audio[0];
-  const layout = lead === undefined ? undefined : await unread(readAudioLayout(plan, 0, lead.codingType, o.bytes));
-  const first = lead === undefined || layout === undefined ? undefined : layout === null ? null : { codingType: lead.codingType, layout };
-  return { first, picture: await unread(readVideoPicture(plan, firstFramePlaylistUs, o.bytes)) };
+  return lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType, bytes) };
 }
 
 /** Where `releaseNames` puts one episode: its release folder, its file, and its extra's label (null for an episode). */
@@ -243,7 +236,7 @@ export interface ReleaseName {
 }
 
 /**
- * `releaseFiles` from streams already read: each of `episodes` carries what `readReleaseStreams` gave it (`streams`, a
+ * `releaseFiles` from streams already read: each of `episodes` carries what `readFirstAudio` and `readVideoPicture` gave it (`streams`, a
  * null in it leaving `{audio}` or `{video}` as written), and the answer gives each episode's folder and extra's label
  * beside its file. The same checks and refusals as `releaseFiles`.
  */

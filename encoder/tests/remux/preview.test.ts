@@ -41,7 +41,7 @@ async function withInfo(discDir: string, info: Omit<EpisodeInfo, 'savedAt'>): Pr
  * A NAS mirror of disc-remux-hd: the copy with a `fetch.json` saying each clip holds `held(size)` of its bytes. The
  * clips' bytes stay on disk whole, so a read past what the record says it holds would still find them.
  */
-async function mirror(held: (size: number) => [number, number][]): Promise<{ discDir: string; dataDir: string; outDir: string; state: string }> {
+async function mirror(held: (size: number, name: string) => [number, number][]): Promise<{ discDir: string; dataDir: string; outDir: string; state: string }> {
   const discDir = join(mkdtempSync(join(tmpdir(), 'preview-mirror-')), 'disc');
   cpSync(HD, discDir, { recursive: true, dereference: true });
   const files: Record<string, number> = {};
@@ -50,7 +50,7 @@ async function mirror(held: (size: number) => [number, number][]): Promise<{ dis
     const size = statSync(join(discDir, 'BDMV/STREAM', name)).size;
     const path = `BDMV/STREAM/${name.toUpperCase()}`;
     files[path] = size;
-    ranges[path] = held(size);
+    ranges[path] = held(size, name);
   }
   const state = JSON.stringify({ discId: 'd1', discIds: ['d1'], metadataFrom: 'd1', discKey: 'k', label: 'disc', files, ranges, heads: [] });
   writeFileSync(join(discDir, 'fetch.json'), state);
@@ -149,5 +149,27 @@ describe('previewRemux', () => {
     const s = await mirror(() => [[0, 1024]]);
     const preview = await previewRemux(options(s, true));
     expect(preview.unfilled).toEqual(['{audio}', '{video}']);
+  });
+
+  it('leaves only the tokens of the episode it has no bytes for', async () => {
+    // The mirror holds clip 00001 (episode 1) whole and nothing of clip 00002 (episode 2).
+    const s = await mirror((size, name) => (name === '00001.m2ts' ? [[0, size]] : []));
+    const preview = await previewRemux(options(s, true));
+    expect(preview.unfilled).toEqual(['{audio}', '{video}']);
+    expect(preview.files.map((f) => relative(s.outDir, f.path))).toEqual([
+      join(RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+      join(RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.{audio}.{video}-grp.mkv'),
+    ]);
+  });
+
+  it('reads an episode that starts inside a play item from its own start', async () => {
+    // Episode 2 starts at chapter 2, 1 s into clip 00001 (on its CRA), well past a 256 KiB window at the clip's start.
+    const s = await setUp({ chapterNames: {}, titles: { '1': { title: OWN, episode: 1, name: null }, '2': { title: OWN, episode: 2, name: null } } });
+    const preview = await previewRemux({ ...options(s), episodes: '1,2-4', windowBytes: 256 * 1024 });
+    expect(preview.unfilled).toEqual([]);
+    expect(preview.files.map((f) => relative(s.outDir, f.path))).toEqual([
+      join(RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+      join(RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+    ]);
   });
 });

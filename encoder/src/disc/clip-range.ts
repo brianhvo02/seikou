@@ -12,34 +12,49 @@ const PTS_WRAP = 2 ** 33;
 export type ByteRanges = readonly (readonly [number, number])[];
 
 /**
- * The bytes of each clip a read may use, by the clip's path: ranges of it, or undefined to read the clip whole. A
- * preview of a remux's names reads through one, so it uses only the bytes at hand.
+ * The bytes of each clip a read may use: `held` gives a clip's ranges by its path, or undefined to read it whole, and
+ * `ranOut` hears of each read that wanted bytes of the file outside them. A preview of a remux's names reads through
+ * one, so it uses only the bytes at hand and can tell a stream it could not read for want of bytes from a refusal.
  */
-export type ClipBytes = (path: string) => ByteRanges | undefined;
+export interface ClipBytes {
+  held(path: string): ByteRanges | undefined;
+  ranOut?(path: string): void;
+}
 
 /**
  * A `ByteSource` over one open file, all `M2tsReader` needs, and the way to close the file. With `bytes`, only the
- * ranges it gives the file are read: a read gets the bytes from its offset to the end of the range the offset lies in
- * (none when it lies in no range), and the file's size is the end of its last range, so a reader ends where the
- * bytes at hand do.
+ * ranges it holds of the file are read: a read gets its bytes up to the end of the last range, with zeros (which no
+ * reader takes for a packet) where the ranges leave gaps, and nothing past that end; when a read wanted bytes of the
+ * file it was not given, `bytes.ranOut` hears of it.
  */
 export async function openClip(path: string, bytes?: ClipBytes): Promise<{ source: ByteSource; close: () => Promise<void> }> {
   const file = await open(path, 'r');
-  const { size: whole } = await file.stat();
-  const ranges = bytes?.(path);
-  const size = ranges === undefined ? whole : Math.min(whole, ranges[ranges.length - 1]?.[1] ?? 0);
+  const { size } = await file.stat();
+  const ranges = bytes?.held(path);
+  const last = ranges?.[ranges.length - 1]?.[1] ?? 0;
   const source: ByteSource = {
     exists: (p) => p === path,
     size: () => size,
     list: () => [],
     read: async (_p, offset, length) => {
-      const range = ranges?.find(([from, to]) => offset >= from && offset < to);
-      const n = ranges === undefined ? length : range === undefined ? 0 : Math.min(length, range[1] - offset);
-      // A fresh buffer per read: the PES assembler keeps views into packets until a PES is complete.
-      const buf = new Uint8Array(n);
-      if (n === 0) return buf;
-      const { bytesRead } = await file.read(buf, 0, n, offset);
-      return buf.subarray(0, bytesRead);
+      if (ranges === undefined) {
+        // A fresh buffer per read: the PES assembler keeps views into packets until a PES is complete.
+        const buf = new Uint8Array(length);
+        const { bytesRead } = await file.read(buf, 0, length, offset);
+        return buf.subarray(0, bytesRead);
+      }
+      const wanted = Math.max(0, Math.min(offset + length, size) - offset);
+      const buf = new Uint8Array(Math.max(0, Math.min(offset + wanted, last) - offset));
+      let got = 0;
+      for (const [from, to] of ranges) {
+        const a = Math.max(from, offset);
+        const b = Math.min(to, offset + buf.length);
+        if (b <= a) continue;
+        const { bytesRead } = await file.read(buf, a - offset, b - a, a);
+        got += bytesRead;
+      }
+      if (got < wanted) bytes?.ranOut?.(path);
+      return buf;
     },
   };
   return { source, close: () => file.close() };
