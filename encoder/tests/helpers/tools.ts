@@ -3,9 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { ToolPaths } from '../../src/pipeline/chain';
+import type { RemuxToolPaths, ToolPaths } from '../../src/pipeline/chain';
 
-export type { ToolPaths };
+export type { RemuxToolPaths, ToolPaths };
 
 function findOnPath(name: string, override: string | undefined): string | null {
   const candidates =
@@ -34,6 +34,14 @@ export function toolPaths(): ToolPaths | null {
   return { vspipe, svt, opusenc };
 }
 
+/** `vspipe` and `flac`, the tools a remux needs, or null when either is missing. */
+export function remuxToolPaths(): RemuxToolPaths | null {
+  const vspipe = findOnPath('vspipe', process.env.ENCODING_TOOLS_VSPIPE);
+  const flac = findOnPath('flac', process.env.ENCODING_TOOLS_FLAC);
+  if (vspipe === null || flac === null) return null;
+  return { vspipe, flac };
+}
+
 function bestSourceLoads(vspipe: string): boolean {
   const dir = mkdtempSync(path.join(tmpdir(), 'encoding-tools-bs-'));
   try {
@@ -54,6 +62,11 @@ function bestSourceLoads(vspipe: string): boolean {
 const tools = toolPaths();
 
 export const haveTools: boolean = tools !== null && bestSourceLoads(tools.vspipe);
+
+const remuxTools = remuxToolPaths();
+
+/** True when `vspipe` with BestSource and `flac` are all present. */
+export const haveRemuxTools: boolean = remuxTools !== null && (haveTools || bestSourceLoads(remuxTools.vspipe));
 
 /** Resolved ffprobe path (test oracle only), or null when absent. */
 export const ffprobePath: string | null = findOnPath('ffprobe', process.env.ENCODING_TOOLS_FFPROBE);

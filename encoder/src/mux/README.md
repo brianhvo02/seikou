@@ -21,12 +21,14 @@ This area reads the streams the encoders produce (IVF with AV1 packets, Ogg with
 - ASS scripts. `assToMatroska` splits a script into the `S_TEXT/ASS` CodecPrivate (the script without its Dialogue and Comment lines, its `[Events]` Format line rewritten as `Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`) and one block per Dialogue line, its fields taken by name from the script's own Format line. ReadOrder is the line's place among the script's Dialogue lines, so players can restore file order. A caller-supplied offset moves each event (positive is later); times are rounded to whole milliseconds once; events that end at or before 0 or start at or after the episode's end are dropped, as are events whose end is not after their start and events whose times can't be read, and a start before 0 is clamped to 0.
 - Attachments. One AttachedFile per file with FileName, FileMediaType, FileData and a random non-zero 64-bit FileUID (RFC 9559 §5.1.6.1); no FileDescription.
 - AV1. IVF frames are AV1 temporal units. The muxer reads the sequence header OBU (AV1 spec §5.5) for the `av1C` record stored as CodecPrivate, strips temporal delimiter OBUs from block data as the Matroska AV1 mapping asks, and tests each unit for a key frame (§5.9.2).
+- FLAC. A remux's LPCM comes from `flac --ogg` as Ogg FLAC (https://xiph.org/flac/ogg_mapping.html): the first packet is 0x7F `FLAC`, the mapping version, a header count, `fLaC` and STREAMINFO; metadata packets follow, then one FLAC frame per packet. The `A_FLAC` CodecPrivate is `fLaC` and STREAMINFO with its last-metadata-block bit set. A frame's sample count comes from its header's block-size code (FLAC format §9.1.6); a packet is stamped at round(samples before × 1000 / rate) ms and lasts the difference of its end and start in nanoseconds, so the durations add up to the stream's length exactly.
 - Opus. Ogg pages carry packets (RFC 3533 §6); the first is OpusHead (RFC 7845 §5.1) and goes in CodecPrivate unchanged. Each packet's duration comes from its TOC byte (RFC 6716 §3.1). The pre-skip becomes CodecDelay, 80 ms becomes SeekPreRoll, and samples trimmed from the end of the last packet (the final granule position, RFC 7845 §4.4) become DiscardPadding.
 
 ## API
 
 - `readIvf(stream)` returns `IvfStream`: header, `packets` (an async iterator of `Av1Packet`) and `sequenceHeader` (resolves early with the `av1C` record).
 - `readOggOpus(stream)` returns `OggOpusStream`: `head`, `packets` (`OpusPacket`) and `end` (`OggOpusEnd`, settles after the packets are consumed).
+- `readOggFlac(stream)` returns `OggFlacStream`: `codecPrivate`, `sampleRate`, `channels`, `bitDepth` and `packets` (`MkvAudioPacket`s with `timeMs` and `durationNs`); `flacFrameSamples(frame)` is a frame's sample count. Both read packets with `readOggPackets` from `ogg.ts`.
 - `assToMatroska(script, durationMs, offsetMs?)` returns `AssTrackData`: the CodecPrivate and the `SubtitleBlock`s of an `S_TEXT/ASS` track.
 - `episodeTags({ discKey, playlistId, startMs, title })` (`episode-tags.ts`) gives an episode MKV's segment tags (`SEIKOU_DISC_KEY`, `SEIKOU_PLAYLIST`, `SEIKOU_EPISODE_START_MS`, `ENCODER`, and with an episode title the title's tags (`ANILIST_ID`, or `SEIKOU_TITLE` and `SEASON`), `EPISODE`, `EPISODE_TITLE` and, for a title that is not AniList, `TITLE_NAME`); `ENCODER_TAG` is `seikou-encode <version of the repo's package.json>`.
 - `readMkv(path)` (`readMatroska(reader)` in the package, over a `RangeReader`) returns `ParsedMkv`: `docType`, `title`, `durationMs`, `tracks` (`MkvTrack`, defaults filled in), `attachments`, the default edition's `chapters` and `blocks()`, an async generator of `MkvBlock` (track, `timeMs`, `keyframe`, `durationMs`, `discardPaddingNs`, data).
@@ -43,7 +45,7 @@ This area reads the streams the encoders produce (IVF with AV1 packets, Ogg with
 - `ass-track.ts`: ASS script to `S_TEXT/ASS` CodecPrivate and blocks.
 - `ebml.ts`, `ids.ts` (package): the element encoding and the IDs.
 - `av1.ts`, `ivf.ts`: AV1 syntax and the IVF container; `bit-reader.ts` is the bit reader they share.
-- `ogg.ts`: Ogg pages, OpusHead and packet durations; `chunk-reader.ts` reads exact byte counts from a stream.
+- `ogg.ts`: Ogg pages and packets (`readOggPackets`), OpusHead and packet durations; `ogg-flac.ts`: Ogg FLAC; `chunk-reader.ts` reads exact byte counts from a stream.
 - Tests: `encoder/tests/mux/` (the writer against real IVF and Ogg streams), `encoder/tests/package/mkv-reader.test.ts` for the reader, and `packages/matroska/src/*.test.ts` for the container code on its own; `encoder/tests/helpers/ebml-reader.ts` re-exports the package's `ebml-reader.ts` for the tests.
 
 ## Documentation

@@ -119,14 +119,19 @@ function parseOpusHead(data: Uint8Array): OpusHead {
   };
 }
 
-interface RawPacket {
+/** One packet of an Ogg stream, reassembled across pages. */
+export interface OggPacket {
   data: Uint8Array;
   /** Granule position of the page, set only on the last packet completed on that page. */
   granule: bigint | null;
 }
 
-/** Yields complete packets of the first logical stream, reassembled across pages. */
-async function* readPackets(reader: ChunkReader): AsyncGenerator<RawPacket> {
+/**
+ * Yields the complete packets of the first logical stream of an Ogg stream (pages of other serial numbers are
+ * skipped), reassembled across pages. Page CRCs are not verified. Throws on a bad capture pattern, an unsupported
+ * page version, a broken continuation, or data that ends inside a page or a packet.
+ */
+export async function* readOggPackets(reader: ChunkReader): AsyncGenerator<OggPacket> {
   let serial: number | null = null;
   let partial: Uint8Array[] = [];
   for (;;) {
@@ -207,7 +212,7 @@ function concat(parts: Uint8Array[]): Uint8Array {
  */
 export async function readOggOpus(stream: Readable): Promise<OggOpusStream> {
   const reader = new ChunkReader(stream, 'Ogg');
-  const source = readPackets(reader);
+  const source = readOggPackets(reader);
 
   const first = await source.next();
   if (first.done === true) throw new Error('Ogg: empty stream');

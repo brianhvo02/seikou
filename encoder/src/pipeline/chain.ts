@@ -6,14 +6,21 @@ import { guardWav, type WavExpectation } from './wav-guard';
 
 // Video and audio travel through two-process pipelines with no intermediate files: `vspipe` runs
 // a VapourSynth script and writes raw frames (Y4M) or samples (WAV) to its stdout, which is piped
-// into the encoder's stdin (SvtAv1EncApp or opusenc); the encoder's stdout is what the muxer reads.
+// into the encoder's stdin (SvtAv1EncApp, opusenc or flac); the encoder's stdout is what the muxer reads.
 
-/** Absolute paths (or bare names found on PATH) of the three external tools. */
+/** Absolute paths (or bare names found on PATH) of the three external tools an encode runs. */
 export interface ToolPaths {
   vspipe: string;
   /** SvtAv1EncApp, the SVT-AV1 command-line encoder. */
   svt: string;
   opusenc: string;
+}
+
+/** Absolute paths (or bare names found on PATH) of the two external tools a remux runs. */
+export interface RemuxToolPaths {
+  vspipe: string;
+  /** The reference FLAC encoder's command-line program. */
+  flac: string;
 }
 
 /** A tool in a chain exited with an error or could not start; carries the tool's last stderr output. */
@@ -217,6 +224,21 @@ export function audioChain(tools: ToolPaths, scriptPath: string, opusArgs: strin
   return runChain(
     { name: 'vspipe', cmd: tools.vspipe, args: [scriptPath, '-', '-c', 'wav'] },
     { name: 'opusenc', cmd: tools.opusenc, args: [...opusArgs, '-', '-'] },
+    (out) => guardWav(out, expected),
+  );
+}
+
+/**
+ * `vspipe script.vpy - -c wav | guardWav | flac --ogg --best --ignore-chunk-sizes --silent -o - -`: the script's audio
+ * as WAV into flac, whose stdout is an Ogg FLAC stream (read it with `readOggFlac`). flac encodes at the WAV's own
+ * bit depth: vspipe writes BestSource's 24-bit output as 24-bit samples in 3 bytes (WAVE_FORMAT_EXTENSIBLE), so
+ * 24-bit LPCM stays 24-bit and 16-bit stays 16. `--ignore-chunk-sizes` reads samples to the end of the pipe whatever
+ * the `data` chunk's size says. The WAV passes through `guardWav` with `expected`, as in `audioChain`.
+ */
+export function flacChain(tools: RemuxToolPaths, scriptPath: string, expected: WavExpectation): Chain {
+  return runChain(
+    { name: 'vspipe', cmd: tools.vspipe, args: [scriptPath, '-', '-c', 'wav'] },
+    { name: 'flac', cmd: tools.flac, args: ['--ogg', '--best', '--ignore-chunk-sizes', '--silent', '-o', '-', '-'] },
     (out) => guardWav(out, expected),
   );
 }
