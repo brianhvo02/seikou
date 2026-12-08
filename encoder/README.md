@@ -241,6 +241,7 @@ Each area of `encoder/src/` has a README with its concepts, its API and where to
 | [`src/disc/`](src/disc/README.md) | Playlists, chapters and clip probes from a disc folder. |
 | [`src/plan/`](src/plan/README.md) | Chapter ranges to frame and sample cuts. |
 | [`src/pipeline/`](src/pipeline/README.md) | VapourSynth scripts and the vspipe-to-encoder chains. |
+| [`src/remux/`](src/remux/README.md) | Copying an episode's video from the disc without re-encoding, cut on the planned frames. |
 | [`src/mux/`](src/mux/README.md) | IVF and Ogg Opus readers, and the Matroska writer and reader over files. |
 | [`src/package/`](src/package/README.md) | An episode MKV as a static web directory. |
 | [`src/audio/`](src/audio/README.md) | An episode's audio as 16 kHz mono for subtitle alignment. |

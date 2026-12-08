@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** The disc's bitmap subtitle (PG) streams of one episode, copied into `S_HDMV/PGS` tracks without decoding. */
-import { open } from 'node:fs/promises';
-import type { ByteSource } from '@seikou/bdmv/byte-source';
-import { findEpAfter, findEpBefore, stcSpnRange } from '@seikou/bdmv/clpi-parser';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvSubtitleTrack, SubtitleBlock } from '@seikou/matroska';
 import { languageName } from '../plan/audio-streams';
 import type { EpisodePlan, Segment } from '../plan/episodes';
+import { openClip, segmentSpnRange } from './clip-range';
 import type { Playlist, PlaylistItem } from './playlist';
 
 // A Blu-ray PG stream is a run of PES packets (ISO/IEC 13818-1 §2.4.3.6) on one PID, each holding whole PG
@@ -147,40 +145,15 @@ function pidsForItem(first: PlaylistItem, item: PlaylistItem, log: (message: str
   return result.map((j) => (j === null ? null : item.pgPids[j]!));
 }
 
-/** A `ByteSource` over one open file, all `M2tsReader` needs. */
-async function openClip(path: string): Promise<{ source: ByteSource; close: () => Promise<void> }> {
-  const file = await open(path, 'r');
-  const { size } = await file.stat();
-  const source: ByteSource = {
-    exists: (p) => p === path,
-    size: () => size,
-    list: () => [],
-    read: async (_p, offset, length) => {
-      // A fresh buffer per read: the PES assembler keeps views into packets until a PES is complete.
-      const buf = new Uint8Array(length);
-      const { bytesRead } = await file.read(buf, 0, length, offset);
-      return buf.subarray(0, bytesRead);
-    },
-  };
-  return { source, close: () => file.close() };
-}
-
 /** Every PES of `pids` in the bytes one segment of the episode needs, per PID in stream order. */
 async function readSegmentPes(segment: Segment, frame90: number, pids: readonly number[]): Promise<Map<number, PgPes[]>> {
-  const { item, videoFrames, videoFirstPts90 } = segment;
-  const range = stcSpnRange(item.clpi, item.stcId);
-  const map = item.clpi.epMaps[0];
-  const start45 = ((videoFirstPts90 + videoFrames[0] * frame90) % PTS_WRAP) / 2 - LEAD_45;
-  const end45 = ((videoFirstPts90 + videoFrames[1] * frame90) % PTS_WRAP) / 2 + TAIL_45;
-  const fromEp = map && findEpBefore(map, start45, range);
-  const toEp = map && findEpAfter(map, end45, range);
-  const fromSpn = fromEp?.spn ?? (Number.isFinite(range.startSpn) ? range.startSpn : 0);
-  const toSpn = toEp?.spn ?? Math.min(range.endSpn, item.clpi.numSourcePackets);
+  const { item } = segment;
+  const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, LEAD_45, TAIL_45);
 
   const byPid = new Map<number, PgPes[]>(pids.map((pid) => [pid, []]));
   const clip = await openClip(item.m2tsPath);
   try {
-    const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: Math.max(fromSpn, toSpn), pids: new Set(pids) });
+    const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set(pids) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
       for (const pes of batch) byPid.get(pes.pid)?.push({ ...(pes.pts !== undefined ? { pts: pes.pts } : {}), payload: pes.payload });
     }
