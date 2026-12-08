@@ -161,7 +161,7 @@ npm run seikou-encode -- encode <disc> --playlist 00000 --episodes "1-6,7-12" --
   --release Lantern.Road.S02 --tail "{res}.BluRay.Remux.{audio}.{video}-grp"
 ```
 
-`--remux` makes remuxes instead of encodes and needs `--release`; `--tail` defaults to `{res}.BluRay.Remux.{audio}.{video}` (no group). Extras come from the Episodes page's labels, which the command reads with the chapter names. `--crf`, `--preset`, `--film-grain`, `--svt-args`, `--opus-bitrate` and `--name` are refused beside `--remux` (exit 2), as are `--nas` and `--web`.
+`--remux` makes remuxes instead of encodes and needs `--release`; `--tail` defaults to `{res}.BluRay.Remux.{audio}.{video}` (no group). Extras come from the Episodes page's labels, which the command reads with the chapter names; `--extras 2=NCOP1,3=NCED1` names them for this run instead, by episode number in `--episodes` (a label the Episodes page's rule refuses, such as `NC.OP`, is exit 2), and wins over the page's label for the same episode. `--crf`, `--preset`, `--film-grain`, `--svt-args`, `--opus-bitrate` and `--name` are refused beside `--remux` (exit 2), as are `--nas` and `--web`.
 
 ### 6.4 The app
 

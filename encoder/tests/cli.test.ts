@@ -16,7 +16,7 @@ import { EpisodeInfoStore } from '../src/plan/episode-info';
 import { jobCli } from '../src/server/jobs';
 import { takeJobsLock } from '../src/server/jobs-lock';
 import { DEFAULT_SETTINGS } from '../src/server/profiles';
-import { haveTools } from './helpers/tools';
+import { haveRemuxTools, haveTools } from './helpers/tools';
 import { startNasTestServer, type NasTestServer } from './nas/nas-test-server';
 import { RecordStore } from '../src/subs/record';
 import { writeEpisodeMkv } from './package/episode-mkv';
@@ -64,6 +64,88 @@ describe('--only', () => {
     const line = jobCli({ discDir: '/d', playlistId: '00000', episodeSpec: '1-2,3-4,5', outDir: '/o', noSubtitles: false, settings: DEFAULT_SETTINGS, only: [2, 3] });
     expect(line).toMatch(/--episodes 1-2,3-4,5 --out \/o .* --only 2,3$/);
   }, 60_000);
+});
+
+describe('--remux', () => {
+  const base = ['tsx', fx('src/cli.ts'), 'encode', fx('fixtures/disc1'), '--playlist', '00000', '--episodes', '1-2,3-4', '--remux'];
+  const out = join(tmpdir(), 'et-cli-remux-never-created');
+  /** Runs the command with every tool missing, so only the checks of the arguments can answer. */
+  const run = (...args: string[]): { status: number; stderr: string } => {
+    const r = spawnSync('npx', [...base, ...args], { env: { ...process.env, ENCODING_TOOLS_VSPIPE: '/nonexistent/vspipe', ENCODING_TOOLS_SVT: '/nonexistent/svt', ENCODING_TOOLS_FLAC: '/nonexistent/flac' } });
+    return { status: r.status ?? -1, stderr: r.stderr.toString() };
+  };
+
+  it('needs --release', () => {
+    expect(run('--out', out)).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux needs --release') });
+  }, 60_000);
+
+  it('needs --out', () => {
+    expect(run('--release', 'Lantern.Road.S01')).toMatchObject({ status: 2, stderr: expect.stringContaining('--out') });
+  }, 60_000);
+
+  it.each([['--crf', '30'], ['--preset', '6'], ['--film-grain', '4'], ['--svt-args', 'x'], ['--opus-bitrate', '128'], ['--name', 'x'], ['--web', 'w']])('refuses %s', (option, value) => {
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, option!, value!)).toMatchObject({ status: 2, stderr: expect.stringContaining(`--remux refuses ${option}`) });
+  }, 60_000);
+
+  it('refuses --nas', () => {
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--nas')).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux refuses --nas') });
+  }, 60_000);
+
+  it('refuses --release without --remux', () => {
+    const r = spawnSync('npx', [...base.slice(0, -1), '--release', 'x', '--out', out]);
+    expect(r.status).toBe(2);
+    expect(r.stderr.toString()).toContain('--release goes with --remux');
+  }, 60_000);
+
+  it('refuses a release with a slash and a tail with an unknown token, without the usage text', () => {
+    const release = run('--release', 'Lantern/Road', '--out', out);
+    expect(release.status).toBe(2);
+    expect(release.stderr).toContain('release name');
+    expect(release.stderr).not.toContain('Usage:');
+    const tail = run('--release', 'Lantern.Road.S01', '--tail', '{fps}.x', '--out', out);
+    expect(tail.status).toBe(2);
+    expect(tail.stderr).toContain('{fps}');
+  }, 60_000);
+
+  it('refuses extras with an episode not in the list, a label with a dot, and text that is no pair', () => {
+    const outside = run('--release', 'Lantern.Road.S01', '--out', out, '--extras', '3=NCOP1');
+    expect(outside.status).toBe(2);
+    expect(outside.stderr).toContain('episode 3');
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--extras', '1=NC.OP').status).toBe(2);
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--extras', 'NCOP1').status).toBe(2);
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--extras', 'a=NCOP1').status).toBe(2);
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--extras', '1=NCOP1,1=NCED1').status).toBe(2);
+  }, 120_000);
+
+  it('looks for flac, not SvtAv1EncApp: with vspipe and flac found the tools are not missing (exit 3), without flac they are', () => {
+    const present = { ...process.env, ENCODING_TOOLS_VSPIPE: '/bin/sh', ENCODING_TOOLS_FLAC: '/bin/sh', ENCODING_TOOLS_SVT: '/nonexistent/svt', ENCODING_TOOLS_OPUSENC: '/nonexistent/opusenc' };
+    const r = spawnSync('npx', [...base, '--release', 'Lantern.Road.S01', '--out', out], { env: present });
+    expect(r.status).not.toBe(3);
+    const missing = spawnSync('npx', [...base, '--release', 'Lantern.Road.S01', '--out', out], { env: { ...present, ENCODING_TOOLS_FLAC: '/nonexistent/flac' } });
+    expect(missing.status).toBe(3);
+    expect(missing.stderr.toString()).toContain('flac');
+    expect(missing.stderr.toString()).not.toContain('SvtAv1EncApp');
+  }, 120_000);
+
+  it.skipIf(!haveRemuxTools)('remuxes disc1 into a release folder and prints each path it wrote', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'et-cli-remux-'));
+    try {
+      const { key } = await discKeyOfFolder(fx('fixtures/disc1'));
+      await new EpisodeInfoStore(join(dir, 'data')).save(key, '00000', {
+        chapterNames: {},
+        titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } },
+      });
+      const r = spawnSync('npx', [...base, '--release', 'Lantern.Road.S01', '--tail', '{res}.BluRay.Remux.{audio}.{video}-grp', '--extras', '2=NCOP1', '--out', dir, '--cache', join(dir, 'bs')], { env: { ...process.env, SEIKOU_ENCODE_DATA: join(dir, 'data') } });
+      expect(r.status, r.stderr.toString()).toBe(0);
+      const lines = r.stdout.toString().split('\n').filter((l) => /^Episode \d+ done: /.test(l));
+      expect(lines).toHaveLength(2);
+      for (const l of lines) expect(existsSync(l.replace(/^Episode \d+ done: /, ''))).toBe(true);
+      expect(lines[0]).toMatch(/Lantern\.Road\.S01E01\..*-grp\.mkv$/);
+      expect(lines[1]).toContain(join('Extras', 'Lantern.Road.S01.NCOP1.'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 600_000);
 });
 
 describe('encode with a saved record', () => {

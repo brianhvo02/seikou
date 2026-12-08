@@ -10,6 +10,7 @@ It has three faces: the command line (`plan`, `encode`, `package`, `nas`), the s
 
 - Node 22 or newer
 - `brew install vapoursynth vapoursynth-bestsource svt-av1 opus-tools`
+- For remuxes (below): `brew install flac` as well; a remux runs `vspipe` and `flac`, never `SvtAv1EncApp` or `opusenc`.
 
 ## Usage
 
@@ -22,6 +23,9 @@ npm run seikou-encode -- plan encoder/fixtures/disc1 --playlist 00000
 
 # Encode episodes (chapter ranges) from a playlist
 npm run seikou-encode -- encode encoder/fixtures/disc1 --playlist 00000 --episodes "1-2,3-4" --out out
+
+# Remux episodes: the disc's streams copied into a release folder, with no re-encode
+npm run seikou-encode -- encode encoder/fixtures/disc1 --playlist 00000 --episodes "1-2,3-4" --remux --release Lantern.Road.S01 --tail "{res}.BluRay.Remux.{audio}.{video}-grp" --out out
 
 # Encode and also package each episode for the web player
 npm run seikou-encode -- encode encoder/fixtures/disc1 --playlist 00000 --episodes "1-2,3-4" --out out --web web
@@ -165,6 +169,31 @@ The page is built separately from the CLI: `npm run encoder:web:build` writes `e
 
 The encoder keeps what it learns and downloads in one directory: saved subtitle records (`subtitles/<disc key>/<playlist>.json`), the chapter names and AniList choices of the Episodes page (`chapters/<disc key>/<playlist>.json`), the app's library folders (`settings.json`), its settings profiles (`profiles.json`), its pairing with the NAS (`nas.json`, mode 0600: the NAS's address, the device it paired as and that device's private key; never a session token), the NAS's disc listing (`nas-library.json`), the NAS discs it works on (`fetch/<disc key>/`) and the episodes waiting to go to the NAS (`nas-out/<job id>/`), the encode queue (`jobs.json`, logs in `jobs/`, test samples in `tests/`, and `output/`, a place for output folders), fetched fansub tracks and fonts, and the BestSource index files (`bestsource/`, shared by `serve` and `encode` so an encode reuses the index the line-up built). It is `~/Library/Application Support/seikou-encode` on macOS and `$XDG_DATA_HOME/seikou-encode` (default `~/.local/share/seikou-encode`) elsewhere; `SEIKOU_ENCODE_DATA` names another.
 
+### Remuxes
+
+`encode … --remux --release BASE --out DIR` makes remuxes instead of encodes: the disc's video and audio are copied, with the chosen subtitles, fonts and chapter names, and the episodes are named and laid out as a release folder. The options:
+
+- `--remux`: remux instead of encode. It needs `--release` and `--out`, and refuses `--crf`, `--preset`, `--film-grain`, `--svt-args`, `--opus-bitrate`, `--name`, `--nas` and `--web` (exit code 2, the message naming the option), and a `nas:` disc.
+- `--release BASE`: the release's name before the episode, such as `Lantern.Road.S01`.
+- `--tail TAIL`: the name's end after the episode, with the tokens `{res}`, `{video}` and `{audio}` filled from the episode's own streams (default `{res}.BluRay.Remux.{audio}.{video}`, with no group; add the release group yourself, as in `…{video}-grp`).
+- `--extras N=LABEL,…`: marks episodes of `--episodes` (by their number in the list, `2=NCOP1,3=NCED1`) as extras with that label, over the labels the Episodes page saved for this disc. A label is 1 to 32 letters, digits, underscores or hyphens, so `NC.OP` is refused.
+
+What a remux holds: the video track is the disc's H.264 access units as they are, cut on the frames the episode plan names (the cut must fall on a key frame, else the episode is refused with the chapter and time). AC-3, E-AC-3 and DTS audio is copied frame by frame; LPCM is encoded to FLAC. The subtitles, fonts, chapter names and episode titles are written as in an encode, and the file is tagged `SEIKOU_REMUX=1`.
+
+The release layout:
+
+```text
+Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp/
+  Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv
+  Lantern.Road.S01E02.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv
+  Extras/
+    Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv
+```
+
+The folder is `<BASE>.<tail>` with the tokens of the run's first episode that is not an extra, and an episode is `<BASE>E<nn>.<tail>.mkv`, its number from the Episodes page. An extra is `<BASE>.<label>.<tail>.mkv` in `Extras/` and needs no number. A folder that already exists is added to (an extras run after the episodes, or the next disc of the season). Every file's name is settled, and every episode checked, before the first is written; a file is written under a `.partial` name and renamed, so an earlier remux of the same name survives a failure.
+
+Not copied yet: TrueHD, DTS-HD, HEVC and Dolby Vision, MPEG-2 and VC-1. An episode with one of them is refused (exit code 2) before anything is written. Sending a remux to the NAS through Seikou's server is a later addition; for now point `--out` at the NAS's share mounted over SMB (`--out /Volumes/<share>/Remux`), which puts the files there as they are written.
+
 ### Offline mode
 
 `SEIKOU_ENCODE_FIXTURE=<folder>` makes `serve` read SeaDex, Anime Tosho and AniList answers and AniList covers from recorded files in that folder (`seadex.json`, `tosho.json`, `anilist.json`, `files/`, `covers/`) instead of the network. It is for tests; `encoder/tests/fixtures/fansubs/` is an example with made-up titles.
@@ -173,8 +202,8 @@ The encoder keeps what it learns and downloads in one directory: saved subtitle 
 
 - 0: success.
 - 1: encode or packaging failure (and for the NAS: a NAS that does not answer, a failed fetch or upload, a stop with Ctrl-C, or an app running the queue on the same data directory).
-- 2: usage error, bad episode spec, a saved record that does not match the encode (including one with no entry for an episode) or that ticks no audio stream for an episode (and for the NAS: not paired, a refused pairing code, an unknown `nas:` key, episodes without an AniList entry and number or sharing one, a NAS without encodes).
-- 3: required tools missing (for `serve` and `app`, the page not built).
+- 2: usage error, bad episode spec, a remux option that is wrong (an encode-only option beside `--remux`, no `--release`, a name or label no file can have, an extras number outside the list) or an episode a remux can't copy (a codec it doesn't copy yet, a cut not on a key frame), a saved record that does not match the encode (including one with no entry for an episode) or that ticks no audio stream for an episode (and for the NAS: not paired, a refused pairing code, an unknown `nas:` key, episodes without an AniList entry and number or sharing one, a NAS without encodes).
+- 3: required tools missing (`vspipe` and `flac` for a remux; for `serve` and `app`, the page not built).
 
 
 ### The app command
@@ -241,7 +270,7 @@ Each area of `encoder/src/` has a README with its concepts, its API and where to
 | [`src/disc/`](src/disc/README.md) | Playlists, chapters and clip probes from a disc folder. |
 | [`src/plan/`](src/plan/README.md) | Chapter ranges to frame and sample cuts. |
 | [`src/pipeline/`](src/pipeline/README.md) | VapourSynth scripts and the vspipe-to-encoder chains. |
-| [`src/remux/`](src/remux/README.md) | Copying an episode's video from the disc without re-encoding, cut on the planned frames. |
+| [`src/remux/`](src/remux/README.md) | Remuxes: an episode's streams copied from the disc without re-encoding, cut on the planned frames, and the release's names. |
 | [`src/mux/`](src/mux/README.md) | IVF and Ogg Opus readers, and the Matroska writer and reader over files. |
 | [`src/package/`](src/package/README.md) | An episode MKV as a static web directory. |
 | [`src/audio/`](src/audio/README.md) | An episode's audio as 16 kHz mono for subtitle alignment. |

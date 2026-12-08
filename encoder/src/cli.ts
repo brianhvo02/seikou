@@ -23,6 +23,10 @@ import { MkvReadError } from '@seikou/matroska';
 import { packageEpisode, PackageError } from './package/package';
 import { SupError } from './package/sup';
 import { WebmError } from './package/webm';
+import { EXTRA_LABEL } from './plan/episode-info';
+import { RemuxCutError } from './remux/cut';
+import { checkReleasePart, RemuxNameError } from './remux/release';
+import { RemuxUnsupportedError } from './remux/remux';
 import { loadEncodeRecord, MissingSubtitleFilesError, NoAudioChosenError, RecordMismatchError } from './subs/encode-record';
 import { ChainError } from './pipeline/chain';
 import { EpisodeSpecError, parseEpisodeSpec, parseOnly } from './plan/episodes';
@@ -85,6 +89,8 @@ const USAGE = `Usage:
   seikou-encode encode <disc | nas:KEY> --playlist ID --episodes SPEC [--only LIST] (--out DIR | --nas [--out DIR])
       [--name PATTERN] [--crf N] [--preset N] [--film-grain N] [--svt-args "..."] [--opus-bitrate N] [--title T] [--cache DIR]
       [--no-subtitles] [--no-pgs] [--web DIR]
+  seikou-encode encode <disc> --playlist ID --episodes SPEC --remux --release BASE [--tail TAIL] [--extras N=LABEL,...]
+      --out DIR [--only LIST] [--title T] [--cache DIR] [--no-subtitles] [--no-pgs]
   seikou-encode nas pair (--code CODE --base URL | --link URL)
   seikou-encode nas status
   seikou-encode nas unpair
@@ -92,6 +98,62 @@ const USAGE = `Usage:
   seikou-encode serve <disc> --playlist ID --episodes SPEC [--port N] [--no-open]
   seikou-encode app [--root DIR]... [--port N] [--no-open]
   seikou-encode --version`;
+
+/** The tail a remux's name ends in when `--tail` is not given: no release group. */
+const DEFAULT_TAIL = '{res}.BluRay.Remux.{audio}.{video}';
+/** The options of an encode that a remux has no use for; each is refused beside `--remux`. */
+const ENCODE_ONLY_OPTIONS = ['crf', 'preset', 'film-grain', 'svt-args', 'opus-bitrate', 'name', 'nas', 'web'] as const;
+
+/**
+ * The extras of `--extras N=LABEL,...` as episode number to label. Malformed text, a number that is not a whole
+ * number, a number given twice, or a label that is no file name or breaks the Episodes page's label rule is a refusal.
+ */
+function parseExtras(text: string): Record<number, string> {
+  const extras: Record<number, string> = {};
+  for (const part of text.split(',')) {
+    const m = /^(\d+)=(.*)$/.exec(part.trim());
+    if (m === null) throw new RefusedError(`--extras takes N=LABEL pairs such as 2=NCOP1,3=NCED1, got "${part.trim()}"`);
+    const n = Number(m[1]);
+    const label = m[2]!;
+    checkReleasePart(label, 'label');
+    if (!EXTRA_LABEL.test(label)) throw new RefusedError(`The label "${label}" is not allowed: use 1 to 32 letters, digits, underscores or hyphens.`);
+    if (extras[n] !== undefined) throw new RefusedError(`--extras names episode ${n} twice`);
+    extras[n] = label;
+  }
+  return extras;
+}
+
+/** What `--remux` and its options ask for, checked as far as the arguments alone allow. */
+interface RemuxArguments {
+  base: string;
+  tail: string;
+  extras: Record<number, string>;
+}
+
+/**
+ * Reads and checks the remux options of `encode`: null without `--remux` (which then refuses `--release`, `--tail` and
+ * `--extras`), else the release base, the tail and the extras. An encode-only option, a missing `--release` or
+ * `--out`, or a name part that cannot be used is refused before anything else is looked at.
+ */
+function remuxArguments(values: {
+  remux?: boolean;
+  release?: string;
+  tail?: string;
+  extras?: string;
+  out?: string;
+} & Partial<Record<(typeof ENCODE_ONLY_OPTIONS)[number], string | boolean>>): RemuxArguments | null {
+  if (values.remux !== true) {
+    for (const name of ['release', 'tail', 'extras'] as const) if (values[name] !== undefined) throw new UsageError(`--${name} goes with --remux`);
+    return null;
+  }
+  for (const name of ENCODE_ONLY_OPTIONS) if (values[name] !== undefined) throw new UsageError(`--remux refuses --${name}`);
+  if (values.release === undefined) throw new UsageError('--remux needs --release');
+  if (values.out === undefined) throw new UsageError('--out is required with --remux');
+  const tail = values.tail ?? DEFAULT_TAIL;
+  checkReleasePart(values.release, 'release');
+  checkReleasePart(tail, 'tail');
+  return { base: values.release, tail, extras: values.extras === undefined ? {} : parseExtras(values.extras) };
+}
 
 const pad = (n: number, w: number): string => String(n).padStart(w, '0');
 
@@ -427,6 +489,10 @@ async function run(argv: string[]): Promise<void> {
       'no-subtitles': { type: 'boolean' },
       'no-pgs': { type: 'boolean' },
       web: { type: 'string' },
+      remux: { type: 'boolean' },
+      release: { type: 'string' },
+      tail: { type: 'string' },
+      extras: { type: 'string' },
       nas: { type: 'boolean' },
       code: { type: 'string' },
       base: { type: 'string' },
@@ -482,6 +548,8 @@ async function run(argv: string[]): Promise<void> {
   if (command === 'encode') {
     if (values.playlist === undefined) throw new UsageError('--playlist is required');
     if (values.episodes === undefined) throw new UsageError('--episodes is required');
+    const remux = remuxArguments(values);
+    if (remux !== null && onNas) throw new UsageError('--remux needs a disc folder on this machine, not a NAS disc');
     const toNas = values.nas === true;
     if (!toNas && values.out === undefined) throw new UsageError('--out (or --nas) is required');
     // the NAS's Encodes library plays the MKV itself
@@ -502,6 +570,9 @@ async function run(argv: string[]): Promise<void> {
       const playlist = await loadPlaylist(discDir, values.playlist);
       const episodeCount = parseEpisodeSpec(values.episodes, playlist.chapters.length).length;
       const only = values.only === undefined ? undefined : parseOnly(values.only, episodeCount);
+      for (const n of Object.keys(remux?.extras ?? {})) {
+        if (Number(n) < 1 || Number(n) > episodeCount) throw new RefusedError(`--extras names episode ${n}, which is not in the list of ${episodeCount} episodes`);
+      }
       // So are missing episode titles for the NAS, and a saved record that does not fit this encode.
       let uploadNames: string[] | null = null;
       const discKey = client === null ? '' : (await discKeyOfFolder(discDir)).key;
@@ -512,7 +583,7 @@ async function run(argv: string[]): Promise<void> {
       }
       const noSubtitles = values['no-subtitles'] === true;
       const record = await loadEncodeRecord({ discDir, playlistId: values.playlist, episodeSpec: values.episodes, dataDir, noSubtitles });
-      const tools = findTools();
+      const tools = remux === null ? findTools() : findTools(process.env, { remux: true });
       const options: NasEncodeOptions = {
         discDir,
         playlistId: values.playlist,
@@ -531,6 +602,7 @@ async function run(argv: string[]): Promise<void> {
         record,
         noPgs: values['no-pgs'] === true,
         webDir: values.web === undefined ? undefined : resolve(values.web),
+        ...(remux === null ? {} : { remux }),
       };
       const outDir = values.out === undefined ? undefined : resolve(values.out);
       if (client === null) await encodeEpisodes({ ...options, outDir: outDir!, onlyEpisodes: only }, printEncodeEvent);
@@ -566,7 +638,7 @@ export function printEncodeEvent(e: EncodeEvent): void {
  * process runs the data folder's encode queue; a NAS that does not answer, a failed fetch or upload, a stop with
  * Ctrl-C), 2 usage error, bad episode list or a saved record that does not fit the encode (another playlist or episode
  * list, or an episode with no audio stream ticked), not paired or a refused pairing, an unknown `nas:` key, or an
- * encode the NAS can't take (see `checkNasDestination`), 3 required tools missing (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
+ * encode the NAS can't take (see `checkNasDestination`), a remux option that is wrong (an encode-only option beside `--remux`, no `--release`, a name part or extras label that is no file name, an extras number outside the list) or a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`), 3 required tools missing (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
  * is thrown.
  */
 export async function main(argv: string[]): Promise<number> {
@@ -586,7 +658,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(err.message);
       return 2;
     }
-    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError) {
+    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError) {
       console.error(err.message);
       return 2;
     }
