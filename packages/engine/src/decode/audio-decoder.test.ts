@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { loadNodeAudioWasm } from '../../../../tests/helpers/audio-wasm';
 import { lpcmPayload } from '../../../../tests/helpers/synthetic-disc';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { AudioFramer } from './audio-frames';
+import { AudioFramer } from '@seikou/bdmv/codecs/audio-frames';
 import { FramedWasmDecoder, LosslessDecoder, dtsHdPart, createAudioDecoderFactory, type AudioDecodeResult, type AudioDecoder, type AudioUnit } from './audio-decoder';
 import type { DecodedFrame } from './wasm-audio';
 import { UnsupportedCodecError } from './decoder';

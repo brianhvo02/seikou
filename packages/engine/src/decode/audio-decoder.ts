@@ -3,7 +3,7 @@ import { CodingType, codingName } from '@seikou/bdmv/stream-types';
 import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
 import { layoutName, type ChannelLayout, type OutputChannels } from '../audio/channel-map';
-import { AudioFramer, type AudioFrame, type FramerKind } from './audio-frames';
+import { AudioFramer, type AudioFrame, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
 import { UnsupportedCodecError } from './decoder';
 import { dvdLpcmDecoder } from './dvd-lpcm';
 import { decodeLpcm, type PcmChunk } from './lpcm';

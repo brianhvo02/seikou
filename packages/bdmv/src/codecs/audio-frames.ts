@@ -1,12 +1,17 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
 /**
  * The frame syntax a framer cuts: AC-3 (also a TrueHD core), E-AC-3 (access units made of substreams), DTS (core
  * frames; extension substreams are dropped), DTS-HD (a core frame and the extension substream after it, as one packet),
  * DTS Express (extension substream frames with no core, each a packet: a Blu-ray's secondary audio), TrueHD (MLP
  * access units, from the first major sync) or MPEG-1 Layer II (`mpa`: a DVD's MPEG audio, a Video CD's sound).
+ * @internal
  */
 export type FramerKind = 'ac3' | 'eac3' | 'dts' | 'dtshd' | 'dtsexpress' | 'truehd' | 'mpa';
 
-/** One frame (E-AC-3: one access unit) ready for the decoder. */
+/**
+ * One frame (E-AC-3: one access unit) ready for the decoder.
+ * @internal
+ */
 export interface AudioFrame {
   /** The frame's bytes, from its sync word. */
   readonly data: Uint8Array;
@@ -57,7 +62,10 @@ function readBits(b: Uint8Array, bitPos: number, count: number): number {
   return v;
 }
 
-/** Splits a codec's PES payloads into frames (or E-AC-3 access units) and gives each a PTS. */
+/**
+ * Splits a codec's PES payloads into frames (or E-AC-3 access units) and gives each a PTS.
+ * @internal
+ */
 export class AudioFramer {
   private carry: Uint8Array = new Uint8Array(0);
   private nextPtsUs: number | null = null;

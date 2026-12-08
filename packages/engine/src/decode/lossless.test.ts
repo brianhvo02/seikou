@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadNodeAudioWasm } from '../../../../tests/helpers/audio-wasm';
 import type { ChannelLayout } from '../audio/channel-map';
-import { AudioFramer, type FramerKind } from './audio-frames';
+import { AudioFramer, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
 import { AudioFrameError, WasmCodec, WasmFrameDecoder, type WasmCodecId } from './wasm-audio';
 
 const AUDIO = fileURLToPath(new URL('../../../../fixtures/synthetic/audio/', import.meta.url));

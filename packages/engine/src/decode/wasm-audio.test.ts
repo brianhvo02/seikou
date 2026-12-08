@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { AudioFramer } from './audio-frames';
+import { AudioFramer } from '@seikou/bdmv/codecs/audio-frames';
 import { STEREO, applyMix, mixMatrix } from '../audio/channel-map';
 import { loadNodeAudioWasm } from '../../../../tests/helpers/audio-wasm';
 import { AudioFrameError, WasmCodec, loadAudioWasm, WasmFrameDecoder, type AudioWasm } from './wasm-audio';

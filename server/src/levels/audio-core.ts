@@ -1,5 +1,5 @@
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { AudioFramer, type AudioFrame } from '@seikou/engine/decode/audio-frames';
+import { AudioFramer, type AudioFrame } from '@seikou/bdmv/codecs/audio-frames';
 import { parseLpcmHeader } from '@seikou/engine/decode/lpcm';
 import { SOURCE_PACKET_SIZE } from '@seikou/bdmv/demux/constants';
 import { PesAssembler, type PesPacket } from '@seikou/bdmv/demux/pes-assembler';
