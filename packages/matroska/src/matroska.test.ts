@@ -231,7 +231,6 @@ describe('writeMatroska and readMatroska', () => {
             sampleRate: 48000,
             channels: 6,
             packets: of(Array.from({ length: 5 }, (_, i) => ({ data: new Uint8Array([0xac]), timeMs: i * 32, durationNs: 32_000_000n }))),
-            end: Promise.resolve({ discardPadding48: 0 }),
           },
         ],
         subtitles: [],
@@ -259,8 +258,8 @@ describe('writeMatroska and readMatroska', () => {
       sink,
       input({
         audio: [
-          { name: 'Japanese', language: 'jpn', isDefault: true, codecId: 'A_FLAC', codecPrivate: fLaC, bitDepth: 24, sampleRate: 48000, channels: 2, packets: frames(5, 85, 0xf1), end: Promise.resolve({ discardPadding48: 0 }) },
-          { name: 'English', language: 'eng', isDefault: false, codecId: 'A_AC3', sampleRate: 48000, channels: 6, packets: frames(16, 32, 0xac), end: Promise.resolve({ discardPadding48: 0 }) },
+          { name: 'Japanese', language: 'jpn', isDefault: true, codecId: 'A_FLAC', codecPrivate: fLaC, bitDepth: 24, sampleRate: 48000, channels: 2, packets: frames(5, 85, 0xf1) },
+          { name: 'English', language: 'eng', isDefault: false, codecId: 'A_AC3', sampleRate: 48000, channels: 6, packets: frames(16, 32, 0xac) },
         ],
         subtitles: [],
       }),
@@ -283,6 +282,35 @@ describe('writeMatroska and readMatroska', () => {
     // Video ends at 400 ms, FLAC at 425 ms, AC-3 at 512 ms.
     expect(result.durationNs).toBe(512_000_000n);
     expect(mkv.durationMs).toBeCloseTo(512, 3);
+  });
+
+  it('refuses an audio or video time that is not whole milliseconds at or after 0, naming the track', async () => {
+    const ac3 = (timeMs: number) =>
+      input({
+        audio: [{ name: 'Commentary', language: 'eng', isDefault: false, codecId: 'A_AC3', sampleRate: 48000, channels: 2, packets: of([{ data: new Uint8Array([0xac]), timeMs, durationNs: 32_000_000n }]) }],
+      });
+    await expect(writeMatroska(memorySink(), ac3(12.5))).rejects.toThrow(RangeError);
+    await expect(writeMatroska(memorySink(), ac3(12.5))).rejects.toThrow(/audio track "Commentary": packet time 12.5 ms/);
+    await expect(writeMatroska(memorySink(), ac3(-32))).rejects.toThrow(/audio track "Commentary": packet time -32 ms/);
+    const video = input({ videoPackets: of([{ index: 0, timeMs: 0.5, keyframe: true, data: new Uint8Array([0]) }]) });
+    await expect(writeMatroska(memorySink(), video)).rejects.toThrow(/video track "Video": packet time 0.5 ms/);
+  });
+
+  it('opens a cluster for a decode-order video block too far before its cluster', async () => {
+    const frames = [
+      { timeMs: 0, keyframe: true },
+      { timeMs: 40_000, keyframe: true },
+      { timeMs: 5_000, keyframe: false },
+    ];
+    const sink = memorySink();
+    const result = await writeMatroska(
+      sink,
+      input({ videoPackets: of(frames.map((f, index) => ({ index, data: new Uint8Array([index]), ...f }))), audio: [], subtitles: [] }),
+    );
+    expect(result.clusters).toBe(3);
+    expect((await allBlocks(sink.bytes())).map((b) => b.timeMs)).toEqual([0, 40_000, 5_000]);
+    // The cluster opened for the late block gets no video cue.
+    expect(findAll(parseMkv(sink.bytes()), Id.CueTime).map((n) => uintOf(n))).toEqual([0n, 40_000n]);
   });
 
   it('refuses what is not Matroska, or is cut short', async () => {

@@ -49,7 +49,6 @@ export default async function example(): Promise<void> {
         channels: 2,
         bitDepth: 24,
         packets: flac(),
-        end: Promise.resolve({ discardPadding48: 0 }),
       },
     ],
     subtitles: [],

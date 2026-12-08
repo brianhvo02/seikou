@@ -139,18 +139,26 @@ export interface AudioTrackInfo {
 
 /**
  * One audio packet to mux: an Opus packet placed by its 48 kHz sample position (`AudioPacket`), or
- * any codec's frame placed by its own time in milliseconds and its length in nanoseconds.
+ * any codec's frame placed by its own time and its length in nanoseconds.
  * @example ../examples/write-matroska-remux.ts
  */
-export type MkvAudioPacket = { data: Uint8Array } & ({ pts48: number; durationSamples: number } | { timeMs: number; durationNs: bigint });
+export type MkvAudioPacket = { data: Uint8Array } & (
+  | { pts48: number; durationSamples: number }
+  | {
+      /** Whole milliseconds from the Segment's start, 0 or more (`writeMatroska` throws a RangeError otherwise). */
+      timeMs: number;
+      /** The frame's length in nanoseconds. */
+      durationNs: bigint;
+    }
+);
 
 /** One audio track to mux: its settings, its label and its packets. */
 export type MkvAudioTrack = AudioTrackInfo &
   TrackLabel & {
     /** Packets in time order; each is stamped from its `timeMs`, else from its 48 kHz sample position. */
     packets: AsyncIterable<MkvAudioPacket>;
-    /** Resolves after `packets` is consumed. For Opus, its `discardPadding48` samples at the end of the last packet are marked as DiscardPadding; other codecs ignore it. */
-    end: Promise<{ discardPadding48: number }>;
+    /** Opus only: resolves after `packets` is consumed, and its `discardPadding48` samples at the end of the last packet are marked as DiscardPadding. Without it no padding is marked; other codecs ignore it. */
+    end?: Promise<{ discardPadding48: number }>;
   };
 
 /** One subtitle event or display set, placed on the MKV's timeline. */
@@ -208,7 +216,7 @@ export interface MkvChapter {
  * presentation timestamps this way).
  */
 export type MkvVideoPacket = VideoPacket & {
-  /** Whole milliseconds from the Segment's start, in place of `videoMs(index)`. */
+  /** Whole milliseconds from the Segment's start, 0 or more, in place of `videoMs(index)` (`writeMatroska` throws a RangeError otherwise). */
   timeMs?: number;
 };
 
@@ -311,6 +319,13 @@ function blockPayload(track: number, relTs: number, flags: number, data: Uint8Ar
   new DataView(ts.buffer).setInt16(0, relTs, false);
   ts[2] = flags;
   return concat([vint(track), ts, data]);
+}
+
+// A block time given by the caller must be a whole number of milliseconds at or after 0.
+function checkBlockTime(what: string, ms: number): void {
+  if (!Number.isInteger(ms) || ms < 0) {
+    throw new RangeError(`${what}: packet time ${ms} ms is not a whole number of milliseconds at or after 0`);
+  }
 }
 
 function audioMs(pts48: number): number {
@@ -606,8 +621,9 @@ interface SubtitleState {
  * deletes it). Throws before anything is written when a subtitle block's time is negative or not a whole number
  * of milliseconds (RangeError: the caller drops or clamps events before the first video frame) or
  * a track's blocks are out of time order, and when a `webm` input has subtitle tracks or
- * attachments; throws while writing when there are no video packets or the first video packet is
- * not a key frame.
+ * attachments; throws while writing when there are no video packets, the first video packet is
+ * not a key frame, or a video or audio packet's `timeMs` is negative or not a whole number of
+ * milliseconds (RangeError, naming the track).
  * @example ../examples/write-matroska.ts
  */
 export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<MkvResult> {
@@ -738,6 +754,7 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
 
       if (pick.kind === 'video') {
         const p = v!;
+        if (p.timeMs !== undefined) checkBlockTime(`video track "${video.name}"`, p.timeMs);
         let c: OpenCluster;
         if (p.keyframe) c = await openCluster(bestMs, true);
         else if (cluster === null) throw new Error('first video packet is not a keyframe');
@@ -751,9 +768,10 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
       } else if (pick.kind === 'audio') {
         const a = pick.a;
         const p = a.look.current!;
+        if ('timeMs' in p) checkBlockTime(`audio track "${a.track.name}"`, p.timeMs);
         const c = await clusterFor(bestMs);
         let discard = 0;
-        if (a.opus && a.look.currentIsLast) discard = (await a.track.end).discardPadding48;
+        if (a.opus && a.look.currentIsLast && a.track.end !== undefined) discard = (await a.track.end).discardPadding48;
         if (discard > 0) {
           const block = binary(Id.Block, blockPayload(a.number, bestMs - c.timestamp, 0x00, p.data));
           const paddingNs = (BigInt(discard) * 1_000_000_000n) / 48000n;
