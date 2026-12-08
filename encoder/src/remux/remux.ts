@@ -18,7 +18,7 @@ import type { EpisodeChapter, EpisodePlan } from '../plan/episodes';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens } from './release';
-import { copyH264 } from './video-copy';
+import { copyVideo } from './video-copy';
 
 /** CLPI stream coding type of H.264 video, the one video a remux copies. */
 const H264 = 0x1b;
@@ -64,7 +64,7 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
 }
 
 /**
- * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyH264`, each of `o.audio` that is LPCM
+ * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyVideo`, each of `o.audio` that is LPCM
  * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth, its
  * STREAMINFO's total samples and MD5 set once its frames are written), and each
  * AC-3, DTS or E-AC-3 stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
@@ -85,7 +85,7 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
       // The copies are checked first: each reads its layout and closes its clip, while the video holds its first clip open from here on.
       const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
       // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
-      const video = await copyH264(plan, o.firstFramePlaylistUs);
+      const video = await copyVideo(plan, o.firstFramePlaylistUs);
       // From here the video holds its first clip open: a failure before `muxPlan` has the packets closes them here.
       let chains: (FlacChain | null)[];
       try {

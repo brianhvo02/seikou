@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/** An episode's H.264 video copied from the disc's clips into a Matroska `V_MPEG4/ISO/AVC` track, without re-encoding. */
+/**
+ * An episode's H.264 or HEVC video copied from the disc's clips into a Matroska `V_MPEG4/ISO/AVC` or
+ * `V_MPEGH/ISO/HEVC` track, without re-encoding.
+ */
 import { avcDecoderConfig, avcSample } from '@seikou/bdmv/codecs/avcc';
 import { analyzeAvc, avcIsInterlaced, avcOrderInfo, avcPictureOrder, type AvcOrderInfo } from '@seikou/bdmv/codecs/h264';
-import { readAvcSps } from '@seikou/bdmv/codecs/param-sets';
+import { readHdrSei } from '@seikou/bdmv/codecs/hdr-sei';
+import { hevcUnitInfo } from '@seikou/bdmv/codecs/hevc';
+import { hevcDecoderConfig, hevcSample } from '@seikou/bdmv/codecs/hvcc';
+import { readAvcSps, readHevcSps, type ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvColour, MkvVideoPacket, VideoTrackInfo } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
@@ -10,13 +16,21 @@ import type { EpisodePlan, Segment } from '../plan/episodes';
 import { videoMs } from '../plan/timing';
 import { cutDecodeOrder, type CutUnit } from './cut';
 
-// On a Blu-ray each PES of the video PID holds one H.264 access unit, Annex B, stamped with its PTS (and a DTS when
-// it differs). A unit's frame is its PTS measured from the clip's first video frame, as the planner counts frames.
+// On a Blu-ray each PES of the video PID holds one H.264 or HEVC access unit, Annex B, stamped with its PTS (and a DTS
+// when it differs). A unit's frame is its PTS measured from the clip's first video frame, as the planner counts frames.
 // A field-coded (PAFF) frame is two access units, a top and a bottom field; they are joined into one unit, timed at
 // the first field's PTS, so the copy has one block per frame as the plan and BestSource count them.
 
 /** CLPI stream coding type of H.264 video. */
 const H264_CODING_TYPE = 0x1b;
+/** CLPI stream coding type of HEVC video. */
+const HEVC_CODING_TYPE = 0x24;
+/** H.273 transfer characteristics of SMPTE ST 2084 (PQ). */
+const TRANSFER_PQ = 16;
+/** The mastering display SEI codes chromaticities in steps of 0.00002 (H.265 §D.3.28). */
+const CHROMA_STEPS = 50_000;
+/** The mastering display SEI codes luminance in steps of 0.0001 cd/m² (H.265 §D.3.28). */
+const LUMINANCE_STEPS = 10_000;
 /** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
 const PTS_WRAP = 2 ** 33;
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s): the EP entry after the end, plus a margin. */
@@ -47,6 +61,10 @@ export interface VideoUnit extends CutUnit {
   /** The SPS and PPS NAL units the unit carries (the first field's, for a field pair). */
   sps: Uint8Array | null;
   pps: readonly Uint8Array[];
+  /** HEVC only: the VPS NAL unit the unit carries, or null. */
+  vps?: Uint8Array | null;
+  /** HEVC only: the unit's prefix SEI NAL units. */
+  prefixSei?: readonly Uint8Array[];
 }
 
 /**
@@ -57,30 +75,53 @@ export interface RawUnit extends VideoUnit {
   field: 'top' | 'bottom' | null;
 }
 
+/** What one PES payload of a segment is, all of a `RawUnit` but its frame. */
+type Analyze = (payload: Uint8Array) => Omit<RawUnit, 'frame'>;
+
+/** A new H.264 analyzer for one segment: it keeps the picture order settings of the last SPS seen. */
+function avcAnalyzer(): Analyze {
+  let order: AvcOrderInfo | null = null;
+  return (payload) => {
+    const info = analyzeAvc(payload);
+    if (info.sps) order = avcOrderInfo(info.sps) ?? order;
+    const picture = order ? avcPictureOrder(info.data, order) : null;
+    return {
+      key: info.key,
+      // Without a readable slice header the unit is taken as a reference, so the cut never drops one a kept unit needs.
+      reference: picture?.reference ?? true,
+      field: picture?.field ?? null,
+      data: info.data,
+      sps: info.sps,
+      pps: info.pps,
+    };
+  };
+}
+
+/**
+ * A new HEVC analyzer for one segment. The top temporal layer is the first SPS's `sps_max_sub_layers_minus1`, so a
+ * sub-layer non-reference picture there counts as a non-reference; before any SPS every unit counts as a reference.
+ * HEVC on a Blu-ray is coded as frames, so a unit is never a field.
+ */
+function hevcAnalyzer(): Analyze {
+  let top: number | undefined;
+  return (payload) => {
+    const info = hevcUnitInfo(payload, top);
+    if (top === undefined && info.sps && info.sps.length > 2) top = (info.sps[2]! >> 1) & 7;
+    return { key: info.key, reference: info.reference, field: null, data: info.data, sps: info.sps, pps: info.pps, vps: info.vps, prefixSei: info.prefixSei };
+  };
+}
+
 /** The access units of one segment's part of its clip, in stream order, with their frames. */
-async function* readUnits(segment: Segment, frame90: number): AsyncGenerator<RawUnit> {
+async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): AsyncGenerator<RawUnit> {
   const { item, videoFirstPts90 } = segment;
   const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, 0, TAIL_45);
   const clip = await openClip(item.m2tsPath);
-  let order: AvcOrderInfo | null = null;
   try {
     const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([item.videoPid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
       for (const pes of batch) {
         if (pes.pts === undefined) throw new Error(`Clip ${item.clipId}: a video PES on PID ${item.videoPid} has no PTS`);
-        const info = analyzeAvc(pes.payload);
-        if (info.sps) order = avcOrderInfo(info.sps) ?? order;
-        const picture = order ? avcPictureOrder(info.data, order) : null;
-        yield {
-          frame: Math.round(foldPts(pes.pts - videoFirstPts90) / frame90),
-          key: info.key,
-          // Without a readable slice header the unit is taken as a reference, so the cut never drops one a kept unit needs.
-          reference: picture?.reference ?? true,
-          field: picture?.field ?? null,
-          data: info.data,
-          sps: info.sps,
-          pps: info.pps,
-        };
+        yield { frame: Math.round(foldPts(pes.pts - videoFirstPts90) / frame90), ...analyze(pes.payload) };
       }
     }
   } finally {
@@ -128,37 +169,114 @@ function startText(plan: EpisodePlan, s: number, firstFrameUs: number): string {
 }
 
 /** The Matroska colour of an SPS's VUI colour description. */
-function colourOf(sps: Uint8Array): MkvColour | undefined {
-  const colour = readAvcSps(sps).colour;
+function colourOf(colour: ColourDescription | null): MkvColour | undefined {
   if (!colour) return undefined;
   return { matrixCoefficients: colour.matrix, transferCharacteristics: colour.transfer, primaries: colour.primaries, range: colour.fullRange ? 2 : 1 };
 }
 
+/** The H.264 track of an episode from its first unit, which must carry an SPS and a PPS. */
+function avcTrack(unit: VideoUnit, video: EpisodePlan['video']): VideoTrackInfo {
+  const sps = unit.sps!;
+  const { sar, colour } = readAvcSps(sps);
+  const mkvColour = colourOf(colour);
+  return {
+    codecId: 'V_MPEG4/ISO/AVC',
+    codecPrivate: avcDecoderConfig(sps, unit.pps),
+    width: video.width,
+    height: video.height,
+    fpsNum: video.fpsNum,
+    fpsDen: video.fpsDen,
+    interlaced: avcIsInterlaced(sps),
+    displayWidth: Math.round((video.width * sar.width) / sar.height),
+    displayHeight: video.height,
+    ...(mkvColour ? { colour: mkvColour } : {}),
+  };
+}
+
 /**
- * An episode's H.264 video, copied from the disc: the track settings and its packets, one per frame, in decode order.
+ * The HEVC track of an episode from its first unit's parameter sets and prefix SEI: `V_MPEGH/ISO/HEVC` with the `hvcC`
+ * record of the unit's VPS, SPS, PPS and prefix SEI, `video`'s size and frame rate, progressive, a display width
+ * from the SPS's sample aspect ratio (the height kept), and the colour of the SPS's VUI, or BT.709 in limited range
+ * (what Blu-ray HD video is) when the VUI describes none. When the unit's SEI carries the mastering display or the
+ * content light level they become the colour's `mastering`, `maxCll` and `maxFall`, converted to CIE xy and cd/m²;
+ * one it lacks or can't read is left out. `hdr` is `hdr10` when the transfer is PQ (16), else `sdr`. Throws when the
+ * unit carries no VPS, SPS or PPS, or a ParseError when its SPS is malformed.
+ * @internal
+ */
+export function hevcTrack(
+  unit: { readonly vps?: Uint8Array | null; readonly sps: Uint8Array | null; readonly pps: readonly Uint8Array[]; readonly prefixSei?: readonly Uint8Array[] },
+  video: EpisodePlan['video'],
+): { track: VideoTrackInfo; hdr: 'sdr' | 'hdr10' } {
+  const { vps, sps, pps } = unit;
+  const sei = unit.prefixSei ?? [];
+  if (!vps || !sps || pps.length === 0) throw new Error('The first HEVC picture carries no VPS, SPS and PPS');
+  const { sar, colour } = readHevcSps(sps);
+  const base: MkvColour = colourOf(colour) ?? { matrixCoefficients: 1, transferCharacteristics: 1, primaries: 1, range: 1 };
+  const { mastering, light } = readHdrSei(sei);
+  const mkvColour: MkvColour = { ...base };
+  if (mastering) {
+    // The SEI codes the primaries green, blue, red.
+    const [[gx, gy], [bx, by], [rx, ry]] = mastering.primaries as [[number, number], [number, number], [number, number]];
+    const [wx, wy] = mastering.whitePoint;
+    const xy = (v: number): number => v / CHROMA_STEPS;
+    mkvColour.mastering = {
+      primaries: { rx: xy(rx), ry: xy(ry), gx: xy(gx), gy: xy(gy), bx: xy(bx), by: xy(by), wx: xy(wx), wy: xy(wy) },
+      maxLuminance: mastering.maxLuminance / LUMINANCE_STEPS,
+      minLuminance: mastering.minLuminance / LUMINANCE_STEPS,
+    };
+  }
+  if (light) {
+    mkvColour.maxCll = light.maxCll;
+    mkvColour.maxFall = light.maxFall;
+  }
+  const track: VideoTrackInfo = {
+    codecId: 'V_MPEGH/ISO/HEVC',
+    codecPrivate: hevcDecoderConfig([vps], [sps], pps, sei),
+    width: video.width,
+    height: video.height,
+    fpsNum: video.fpsNum,
+    fpsDen: video.fpsDen,
+    interlaced: false,
+    displayWidth: Math.round((video.width * sar.width) / sar.height),
+    displayHeight: video.height,
+    colour: mkvColour,
+  };
+  return { track, hdr: mkvColour.transferCharacteristics === TRANSFER_PQ ? 'hdr10' : 'sdr' };
+}
+
+/**
+ * An episode's H.264 (coding type 0x1b) or HEVC (0x24) video, copied from the disc: the track settings, its packets,
+ * one per frame, in decode order, and whether the picture is `hdr10` (PQ) or `sdr`.
  * Each segment is read from the EP map entry at or before its first frame to the one after its end, on its play
- * item's video PID; each PES is one access unit, and a field-coded frame's two fields become one packet. The units
+ * item's video PID; each PES is one access unit, and a field-coded H.264 frame's two fields become one packet. The units
  * are cut by `cutDecodeOrder` to the segment's planned frames, so the episode starts on a key frame (else a
  * `RemuxCutError` naming the playlist chapter and the time on the playlist, `firstFrameUs` being the playlist time of
- * the plan's first frame, `firstFramePlaylistUs`) and leading pictures of that key frame are
- * dropped; only the episode's last segment keeps a trailing reference picture, so no block of one segment is timed on
- * a frame of the next. Packets are numbered in decode order across segments and timed at `videoMs` of their frame on the
- * episode's timeline (a later segment's frames after the frames before it), so blocks share the grid of chapters,
- * subtitles and an encode's frames. Each packet holds the unit's NAL units length-prefixed (`avcSample`).
+ * the plan's first frame, `firstFramePlaylistUs`) and leading pictures of that key frame, which show frames before it
+ * (HEVC's RASL and RADL pictures among them), are dropped; only the episode's last segment keeps a trailing reference
+ * picture, so no block of one segment is timed on a frame of the next. Packets are numbered in decode order across
+ * segments and timed at `videoMs` of their frame on the episode's timeline (a later segment's frames after the frames
+ * before it), so blocks share the grid of chapters, subtitles and an encode's frames. Each packet holds the unit's NAL
+ * units length-prefixed (`avcSample`, `hevcSample`), without access unit delimiters.
  *
- * The track comes from the first unit: `V_MPEG4/ISO/AVC` with the `avcC` record of its SPS and PPS, the plan's size
- * and frame rate, interlacing from the SPS, a display width from the sample aspect ratio (the height kept) and the
- * VUI's colour when it has one. Resolves once that unit is read; rejects when the plan's video is not H.264, the
- * first unit carries no SPS or PPS, or the first segment cannot be cut or read. Iterating the packets rejects when a
- * later segment cannot be. The first segment's clip stays open until the packets are read to the end or `return()`
- * is called on them (the packets are their own iterator), also before the first packet is taken.
+ * The track comes from the first unit. For H.264: `V_MPEG4/ISO/AVC` with the `avcC` record of its SPS and PPS, the
+ * plan's size and frame rate, interlacing from the SPS, a display width from the sample aspect ratio (the height kept)
+ * and the VUI's colour when it has one; `hdr` is `sdr`. For HEVC, as `hevcTrack` builds it. Resolves once that unit
+ * is read; rejects when the plan's video is neither, the first unit carries no parameter sets, or the first segment
+ * cannot be cut or read. Iterating the packets rejects when a later segment cannot be. The first segment's clip stays
+ * open until the packets are read to the end or `return()` is called on them (the packets are their own iterator),
+ * also before the first packet is taken.
  */
-export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket> }> {
+export async function copyVideo(
+  plan: EpisodePlan,
+  firstFrameUs: number,
+): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket>; hdr: 'sdr' | 'hdr10' }> {
   const { video } = plan;
-  if (video.codingType !== H264_CODING_TYPE) {
-    throw new Error(`Episode ${plan.index}: the video's coding type is 0x${video.codingType.toString(16)}, not H.264`);
+  const hevc = video.codingType === HEVC_CODING_TYPE;
+  if (!hevc && video.codingType !== H264_CODING_TYPE) {
+    throw new Error(`Episode ${plan.index}: the video's coding type is 0x${video.codingType.toString(16)}, not H.264 or HEVC`);
   }
   const frame90 = (video.fpsDen * 90000) / video.fpsNum;
+  const sample = hevc ? hevcSample : avcSample;
 
   async function* units(): AsyncGenerator<{ unit: VideoUnit; frame: number }> {
     let framesBefore = 0;
@@ -167,7 +285,8 @@ export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise
       if (end > start) {
         // A held reference at the end of a segment would be timed on frames of the next one, so only the last holds it.
         const last = s === plan.segments.length - 1;
-        const cut = cutDecodeOrder(joinFields(readUnits(segment, frame90)), start, end, () => startText(plan, s, firstFrameUs), last);
+        const read = readUnits(segment, frame90, hevc ? hevcAnalyzer() : avcAnalyzer());
+        const cut = cutDecodeOrder(hevc ? read : joinFields(read), start, end, () => startText(plan, s, firstFrameUs), last);
         for await (const unit of cut) yield { unit, frame: framesBefore + unit.frame - start };
       }
       framesBefore += end - start;
@@ -178,31 +297,23 @@ export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise
   const first = await source.next();
   if (first.done) throw new Error(`Episode ${plan.index} has no video frames`);
   const head = first.value;
-  const { sps, pps } = head.unit;
-  if (!sps || pps.length === 0) {
+  let made: { track: VideoTrackInfo; hdr: 'sdr' | 'hdr10' };
+  try {
+    const { sps, pps, vps } = head.unit;
+    if (!sps || pps.length === 0 || (hevc && !vps)) {
+      throw new Error(`Episode ${plan.index}: its first video frame carries no ${hevc ? 'VPS, ' : ''}SPS and PPS`);
+    }
+    made = hevc ? hevcTrack(head.unit, video) : { track: avcTrack(head.unit, video), hdr: 'sdr' };
+  } catch (err) {
     await source.return(undefined);
-    throw new Error(`Episode ${plan.index}: its first video frame carries no SPS and PPS`);
+    throw err;
   }
-  const { sar } = readAvcSps(sps);
-  const colour = colourOf(sps);
-  const track: VideoTrackInfo = {
-    codecId: 'V_MPEG4/ISO/AVC',
-    codecPrivate: avcDecoderConfig(sps, pps),
-    width: video.width,
-    height: video.height,
-    fpsNum: video.fpsNum,
-    fpsDen: video.fpsDen,
-    interlaced: avcIsInterlaced(sps),
-    displayWidth: Math.round((video.width * sar.width) / sar.height),
-    displayHeight: video.height,
-    ...(colour ? { colour } : {}),
-  };
 
   async function* packets(): AsyncGenerator<MkvVideoPacket> {
     let index = 0;
     const toPacket = ({ unit, frame }: { unit: VideoUnit; frame: number }): MkvVideoPacket => ({
       index: index++,
-      data: avcSample(unit.data),
+      data: sample(unit.data),
       keyframe: unit.key,
       timeMs: videoMs(frame, video),
     });
@@ -222,5 +333,5 @@ export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise
     },
     [Symbol.asyncIterator]: () => iterator,
   };
-  return { track, packets: iterator };
+  return { track: made.track, packets: iterator, hdr: made.hdr };
 }
