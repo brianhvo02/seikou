@@ -131,11 +131,14 @@ export function avcOrderInfo(sps: Uint8Array): AvcOrderInfo | null {
 
 /**
  * The picture order of an access unit, from its first slice's header (H.264 §7.3.3): pic_order_cnt_lsb (null unless
- * the SPS's type is 0), whether the picture is an IDR picture and whether it is a reference picture. Null when the
- * unit has no slice or its header is cut short.
+ * the SPS's type is 0), whether the picture is an IDR picture, whether it is a reference picture and which field it
+ * codes (null for a frame picture). Null when the unit has no slice or its header is cut short.
  * @internal
  */
-export function avcPictureOrder(au: Uint8Array, info: AvcOrderInfo): { readonly lsb: number | null; readonly idr: boolean; readonly reference: boolean } | null {
+export function avcPictureOrder(
+  au: Uint8Array,
+  info: AvcOrderInfo,
+): { readonly lsb: number | null; readonly idr: boolean; readonly reference: boolean; readonly field: 'top' | 'bottom' | null } | null {
   for (const nal of splitAnnexB(au)) {
     const type = nal[0] & 0x1f;
     if (type !== 1 && type !== NAL_IDR) continue;
@@ -146,9 +149,10 @@ export function avcPictureOrder(au: Uint8Array, info: AvcOrderInfo): { readonly 
       r.ue(); // pic_parameter_set_id
       if (info.separateColourPlane) r.u(2); // colour_plane_id
       r.u(info.frameNumBits); // frame_num
-      if (!info.frameMbsOnly && r.u(1)) r.u(1); // field_pic_flag, bottom_field_flag
+      let field: 'top' | 'bottom' | null = null;
+      if (!info.frameMbsOnly && r.u(1)) field = r.u(1) ? 'bottom' : 'top'; // field_pic_flag, bottom_field_flag
       if (type === NAL_IDR) r.ue(); // idr_pic_id
-      return { lsb: info.pocType === 0 ? r.u(info.pocLsbBits) : null, idr: type === NAL_IDR, reference: (nal[0] & 0x60) !== 0 };
+      return { lsb: info.pocType === 0 ? r.u(info.pocLsbBits) : null, idr: type === NAL_IDR, reference: (nal[0] & 0x60) !== 0, field };
     } catch (err) {
       if (err instanceof ParseError) return null;
       throw err;

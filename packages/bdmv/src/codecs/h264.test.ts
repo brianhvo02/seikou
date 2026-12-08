@@ -6,7 +6,7 @@ import { splitAccessUnits } from '../../../../tests/helpers/annexb';
 import { fixtureDiscFiles } from '../../../../tests/helpers/fixture-disc';
 import { PesAssembler } from '../demux/pes-assembler';
 import { parseSourcePacket } from '../demux/ts-packet';
-import { analyzeAvc, avcCodecString, avcIsInterlaced, avcPicStruct, avcPpsId, avcTiming } from './h264';
+import { analyzeAvc, avcCodecString, avcIsInterlaced, avcPicStruct, avcPictureOrder, avcPpsId, avcTiming, type AvcOrderInfo } from './h264';
 import { splitAnnexB } from './nal';
 
 describe('H.264 analysis', () => {
@@ -132,5 +132,28 @@ describe('H.264 picture structure', () => {
     const timing = avcTiming(analyzeAvc(aus[0]).sps as Uint8Array);
     expect(timing.hrdPresent).toBe(true);
     expect(picStructs(aus)).toEqual(Array(aus.length).fill(3));
+  });
+});
+
+describe('H.264 field pictures', () => {
+  /** A non-IDR slice header's bits (first_mb 0, slice_type 7, pps 0, frame_num 3, then `tail`), padded and wrapped as an access unit. */
+  function slice(tail: string): Uint8Array {
+    let bits = '1' + '0001000' + '1' + '0011' + tail;
+    while (bits.length % 8) bits += '0';
+    const bytes = [0x41];
+    for (let i = 0; i < bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+    return new Uint8Array([0, 0, 0, 1, ...bytes, 0x80]);
+  }
+  const interlaced: AvcOrderInfo = { separateColourPlane: false, frameNumBits: 4, pocType: 0, pocLsbBits: 4, frameMbsOnly: false };
+  const progressive: AvcOrderInfo = { ...interlaced, frameMbsOnly: true };
+
+  it('reports the field of a field picture', () => {
+    expect(avcPictureOrder(slice('1' + '0' + '0101'), interlaced)).toMatchObject({ field: 'top', lsb: 5 });
+    expect(avcPictureOrder(slice('1' + '1' + '0110'), interlaced)).toMatchObject({ field: 'bottom', lsb: 6 });
+  });
+
+  it('reports no field for a frame picture, interlaced stream or not', () => {
+    expect(avcPictureOrder(slice('0' + '0101'), interlaced)).toMatchObject({ field: null, lsb: 5 });
+    expect(avcPictureOrder(slice('0101'), progressive)).toMatchObject({ field: null, lsb: 5 });
   });
 });
