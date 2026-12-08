@@ -227,7 +227,8 @@ export type MkvVideoPacket = VideoPacket & {
 export interface MkvInput {
   /**
    * The EBML DocType (RFC 8794 §11.2.6), `matroska` by default. `webm` follows the WebM container
-   * guidelines: no subtitle tracks and no attachments (`writeMatroska` throws when given any), and
+   * guidelines: no subtitle tracks, no attachments and no codecs but `V_AV1`, `V_VP8`, `V_VP9`,
+   * `A_OPUS` and `A_VORBIS` (`writeMatroska` throws when given any), and
    * chapters without EditionUID, EditionFlagDefault or ChapterFlagEnabled, which WebM does not
    * list. The Opus elements WebM's table predates (CodecDelay, SeekPreRoll, DiscardPadding) are kept,
    * since the Matroska Opus mapping needs them and WebM players read them.
@@ -505,17 +506,31 @@ function checkSubtitleBlocks(subtitles: readonly MkvSubtitleTrack[]): void {
   }
 }
 
+/** The codecs a WebM file may carry (the WebM container guidelines' codec list). */
+const WEBM_CODECS: ReadonlySet<string> = new Set(['V_AV1', 'V_VP8', 'V_VP9', 'A_OPUS', 'A_VORBIS']);
+
 /**
  * Checks what `writeMatroska` can check without reading packets: a `webm` input has no subtitle
- * tracks or attachments, and every subtitle block has a whole, non-negative time and duration and
- * comes in time order. Throws the same errors `writeMatroska` does (RangeError for a bad time or
- * duration). A caller that opens a file for `writeMatroska` runs it first, so a bad input leaves
- * an existing file alone.
+ * tracks or attachments and, of the `video` and `audio` it is given, only the WebM codecs (`V_AV1`,
+ * `V_VP8`, `V_VP9`, `A_OPUS`, `A_VORBIS`), and every subtitle block has a whole, non-negative time and
+ * duration and comes in time order. Throws the same errors `writeMatroska` does (RangeError for a
+ * bad time or duration). A caller that opens a file for `writeMatroska` runs it first, so a bad
+ * input leaves an existing file alone.
  * @example ../examples/check-matroska-input.ts
  */
-export function checkMatroskaInput(input: Pick<MkvInput, 'docType' | 'subtitles' | 'attachments'>): void {
-  if (input.docType === 'webm' && (input.subtitles.length > 0 || input.attachments.length > 0)) {
-    throw new Error('a WebM file carries no subtitle tracks and no attachments');
+export function checkMatroskaInput(
+  input: Pick<MkvInput, 'docType' | 'subtitles' | 'attachments'> & Partial<Pick<MkvInput, 'video' | 'audio'>>,
+): void {
+  if (input.docType === 'webm') {
+    if (input.subtitles.length > 0 || input.attachments.length > 0) {
+      throw new Error('a WebM file carries no subtitle tracks and no attachments');
+    }
+    const codecs = [
+      ...(input.video === undefined ? [] : [input.video.codecId ?? 'V_AV1']),
+      ...(input.audio ?? []).map((a) => a.codecId ?? OPUS),
+    ];
+    const other = codecs.find((c) => !WEBM_CODECS.has(c));
+    if (other !== undefined) throw new Error(`a WebM file carries no ${other} track`);
   }
   checkSubtitleBlocks(input.subtitles);
 }
@@ -620,8 +635,8 @@ interface SubtitleState {
  * `sink` is closed when writing ends, also on an error, and then holds a partial file (the caller
  * deletes it). Throws before anything is written when a subtitle block's time is negative or not a whole number
  * of milliseconds (RangeError: the caller drops or clamps events before the first video frame) or
- * a track's blocks are out of time order, and when a `webm` input has subtitle tracks or
- * attachments; throws while writing when there are no video packets, the first video packet is
+ * a track's blocks are out of time order, and when a `webm` input has subtitle tracks,
+ * attachments or a codec WebM does not list; throws while writing when there are no video packets, the first video packet is
  * not a key frame, or a video or audio packet's `timeMs` is negative or not a whole number of
  * milliseconds (RangeError, naming the track).
  * @example ../examples/write-matroska.ts

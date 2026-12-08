@@ -108,6 +108,17 @@ describe('writeMatroska and readMatroska', () => {
     expect(() => checkMatroskaInput(input())).not.toThrow();
   });
 
+  it('refuses a codec WebM does not list under docType webm', async () => {
+    const plain = input({ docType: 'webm' as const, subtitles: [], attachments: [] });
+    expect(() => checkMatroskaInput(plain)).not.toThrow();
+    const h264 = { ...plain, video: { ...plain.video, codecId: 'V_MPEG4/ISO/AVC' } };
+    expect(() => checkMatroskaInput(h264)).toThrow(/V_MPEG4\/ISO\/AVC/);
+    const flac = { ...plain, audio: plain.audio.map((a) => ({ ...a, codecId: 'A_FLAC' })) };
+    expect(() => checkMatroskaInput(flac)).toThrow(/A_FLAC/);
+    expect(() => checkMatroskaInput({ ...h264, docType: 'matroska' })).not.toThrow();
+    await expect(writeMatroska(memorySink(), flac)).rejects.toThrow(/WebM/);
+  });
+
   it('blocks come back in timestamp order with their data and flags', async () => {
     const blocks = await allBlocks(await written());
     expect(blocks).toHaveLength(32);
