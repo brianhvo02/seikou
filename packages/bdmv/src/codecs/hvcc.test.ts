@@ -24,11 +24,11 @@ function firstAccessUnit(): Uint8Array {
 const u16 = (v: number): number[] => [(v >>> 8) & 0xff, v & 0xff];
 
 /** The body of the `hvcC` box as the element path's writer built it before the builder moved here. */
-function formerBody(vps: Uint8Array[], sps: Uint8Array[], pps: Uint8Array[]): number[] {
+function formerBody(vps: readonly Uint8Array[], sps: readonly Uint8Array[], pps: readonly Uint8Array[]): number[] {
   const info = readHevcSps(sps[0]);
   const layers = ((sps[0][2] >> 1) & 7) + 1;
   const nested = sps[0][2] & 1;
-  const groups: [number, Uint8Array[]][] = [[32, vps], [33, sps], [34, pps]];
+  const groups: [number, readonly Uint8Array[]][] = [[32, vps], [33, sps], [34, pps]];
   const arrays = groups
     .filter(([, units]) => units.length > 0)
     .flatMap(([type, units]) => [0x80 | type, ...u16(units.length), ...units.flatMap((n) => [...u16(n.length), ...n])]);
@@ -46,14 +46,31 @@ describe('hevcDecoderConfig', () => {
   it('builds the same hvcC the element path built', () => {
     const sets = findParameterSets(firstAccessUnit(), 'hevc');
     expect(sets.vps.length).toBeGreaterThan(0);
-    expect(Array.from(hevcDecoderConfig(sets.vps[0], sets.sps[0], sets.pps))).toEqual(formerBody(sets.vps, sets.sps, sets.pps));
+    expect(Array.from(hevcDecoderConfig(sets.vps, sets.sps, sets.pps))).toEqual(formerBody(sets.vps, sets.sps, sets.pps));
+  });
+
+  it('writes every array the element path wrote, for any mix of parameter sets', () => {
+    const sets = findParameterSets(firstAccessUnit(), 'hevc');
+    const other = Uint8Array.from(sets.sps[0]);
+    other[other.length - 1] ^= 0x01;
+    const cases = [
+      { vps: sets.vps, sps: [sets.sps[0], other], pps: sets.pps },
+      { vps: [], sps: sets.sps, pps: sets.pps },
+      { vps: sets.vps, sps: sets.sps, pps: [] },
+      { vps: sets.vps, sps: sets.sps, pps: [...sets.pps, sets.pps[0]] },
+    ];
+    for (const { vps, sps, pps } of cases) {
+      expect(Array.from(hevcDecoderConfig(vps, sps, pps))).toEqual(formerBody(vps, sps, pps));
+      const withSei = hevcDecoderConfig(vps, sps, pps, [Uint8Array.from([0x4e, 0x01, 0x05])]);
+      expect(Array.from(withSei.subarray(0, 22))).toEqual(Array.from(hevcDecoderConfig(vps, sps, pps).subarray(0, 22)));
+    }
   });
 
   it('appends prefix SEI units as a fourth array', () => {
     const sets = findParameterSets(firstAccessUnit(), 'hevc');
     const sei = Uint8Array.from([0x4e, 0x01, 0x05, 0x00]);
-    const plain = hevcDecoderConfig(sets.vps[0], sets.sps[0], sets.pps);
-    const withSei = hevcDecoderConfig(sets.vps[0], sets.sps[0], sets.pps, [sei]);
+    const plain = hevcDecoderConfig(sets.vps, sets.sps, sets.pps);
+    const withSei = hevcDecoderConfig(sets.vps, sets.sps, sets.pps, [sei]);
     expect(withSei[22]).toBe(4);
     expect(Array.from(withSei.subarray(plain.length))).toEqual([39, 0, 1, 0, sei.length, ...sei]);
   });

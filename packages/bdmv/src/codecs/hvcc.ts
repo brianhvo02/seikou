@@ -14,25 +14,26 @@ function nalType(nal: Uint8Array): number {
 }
 
 /**
- * The HEVCDecoderConfigurationRecord (ISO/IEC 14496-15 §8.3.3.1) for one VPS, one SPS and its PPS NAL units, each
+ * The HEVCDecoderConfigurationRecord (ISO/IEC 14496-15 §8.3.3.1) for a stream's VPS, SPS and PPS NAL units, each
  * given with its NAL unit header and no start code: the CodecPrivate of a Matroska `V_MPEGH/ISO/HEVC` track and the
- * body of an `hvcC` box. The arrays come in the order VPS, SPS, PPS, then prefix SEI when `sei` has units; sample
- * lengths are 4 bytes (`hevcSample`). The profile, tier, level, chroma format and bit depths are read from the SPS.
- * Throws a ParseError when the SPS is malformed.
+ * body of an `hvcC` box. The arrays come in the order VPS, SPS, PPS, then prefix SEI, and an array with no units is
+ * left out; sample lengths are 4 bytes (`hevcSample`). The profile, tier, level, chroma format and bit depths are
+ * read from the first SPS, which must be given. Throws a ParseError when that SPS is malformed.
  * @internal
  */
 export function hevcDecoderConfig(
-  vps: Uint8Array,
-  sps: Uint8Array,
+  vps: readonly Uint8Array[],
+  sps: readonly Uint8Array[],
   pps: readonly Uint8Array[],
   sei: readonly Uint8Array[] = [],
 ): Uint8Array {
-  const info = readHevcSps(sps);
-  const layers = ((sps[2] >> 1) & 7) + 1;
-  const nested = sps[2] & 1;
+  const first = sps[0];
+  const info = readHevcSps(first);
+  const layers = ((first[2] >> 1) & 7) + 1;
+  const nested = first[2] & 1;
   const groups: [number, readonly Uint8Array[], number][] = [
-    [32, [vps], 0x80],
-    [33, [sps], 0x80],
+    [32, vps, 0x80],
+    [33, sps, 0x80],
     [34, pps, 0x80],
     [NAL_PREFIX_SEI, sei, 0],
   ];

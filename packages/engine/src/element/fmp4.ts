@@ -146,7 +146,7 @@ function avcC(params: ParameterSets): Uint8Array {
 }
 
 function hvcC(params: ParameterSets): Uint8Array {
-  return box('hvcC', hevcDecoderConfig(params.vps[0], params.sps[0], params.pps));
+  return box('hvcC', hevcDecoderConfig(params.vps, params.sps, params.pps));
 }
 
 /**
