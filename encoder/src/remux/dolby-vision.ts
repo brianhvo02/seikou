@@ -4,6 +4,7 @@
  * and the `dvcC` configuration record the track carries as a block addition mapping.
  */
 import { joinAnnexB, splitAnnexB } from '@seikou/bdmv/codecs/nal';
+import { foldPts } from '../plan/timing';
 import { RemuxUnsupportedError } from './cut';
 
 // The layout is the one Dolby's "Dolby Vision Streams Within the ISO Base Media File Format" describes for a dual-layer
@@ -26,19 +27,11 @@ const EL_WRAP_TYPE = 63;
 const EL_WRAP_HEADER = [(EL_WRAP_TYPE << 1) & 0x7e, 0x01] as const;
 /** H.265 access unit delimiter. */
 const NAL_AUD = 35;
-/** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
-const PTS_WRAP = 2 ** 33;
 
 /** The `BlockAddIDType` of a `dvcC` block addition mapping: the four characters `dvcC`. */
 export const DVCC_ID_TYPE = 0x64766343;
 
 const nalType = (nal: Uint8Array): number => (nal[0]! >> 1) & 0x3f;
-
-/** `d` folded into (-2^32, 2^32], the nearest way round the 33-bit PTS clock. */
-function foldPts(d: number): number {
-  const m = ((d % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
-  return m > PTS_WRAP / 2 ? m - PTS_WRAP : m;
-}
 
 /** One access unit of a base layer as `mergeEnhancement` reads it: its Annex B bytes and its 90 kHz times. */
 export interface BaseLayerUnit {
@@ -142,45 +135,61 @@ function joinUnit(data: Uint8Array, nals: readonly Uint8Array[]): Uint8Array {
 }
 
 /**
- * Dolby Vision levels by the highest pixel rate (luma samples a second) each allows, from Dolby's "Dolby Vision
- * Profiles and Levels" table: level 1 is 1280x720 at 24 fps, 3 is 1920x1080 at 24, 5 1920x1080 at 60, 6 3840x2160 at
- * 24, 9 3840x2160 at 60, 10 3840x2160 at 120, and 11 to 13 double the rate each from 7680x4320 at 60.
+ * Dolby's "Dolby Vision Profiles and Levels" table: each level's highest pixel rate (luma samples a second) and widest
+ * picture. Level 1 is 1280x720 at 24 fps, 3 1920x1080 at 24, 5 1920x1080 at 60, 6 3840x2160 at 24, 9 3840x2160 at
+ * 60, 10 3840x2160 at 120; 11 is 7680x4320 at 30, the same rate as 10 told apart by its width, 12 7680x4320 at 60 and
+ * 13 7680x4320 at 120.
  */
-const LEVEL_PIXEL_RATES: readonly (readonly [level: number, maxPixelRate: number])[] = [
-  [1, 22_118_400],
-  [2, 27_648_000],
-  [3, 49_766_400],
-  [4, 62_208_000],
-  [5, 124_416_000],
-  [6, 199_065_600],
-  [7, 248_832_000],
-  [8, 398_131_200],
-  [9, 497_664_000],
-  [10, 995_328_000],
-  [11, 995_328_000 * 2],
-  [12, 995_328_000 * 4],
-  [13, 995_328_000 * 8],
+const LEVELS: readonly (readonly [level: number, maxPixelRate: number, maxWidth: number])[] = [
+  [1, 22_118_400, 3840],
+  [2, 27_648_000, 3840],
+  [3, 49_766_400, 3840],
+  [4, 62_208_000, 3840],
+  [5, 124_416_000, 3840],
+  [6, 199_065_600, 3840],
+  [7, 248_832_000, 3840],
+  [8, 398_131_200, 3840],
+  [9, 497_664_000, 3840],
+  [10, 995_328_000, 3840],
+  [11, 995_328_000, 7680],
+  [12, 1_990_656_000, 7680],
+  [13, 3_981_312_000, 7680],
 ];
 
-/** The lowest Dolby Vision level whose pixel rate holds `width` × `height` at `fpsNum`/`fpsDen` frames a second (13 above every level). */
+/**
+ * The lowest Dolby Vision level whose pixel rate and width hold `width` × `height` at `fpsNum`/`fpsDen` frames a
+ * second; 13 for a picture beyond every level. Below level 11 the table's width limits are read as 3840, the widest
+ * picture those levels' examples have.
+ */
 function dolbyVisionLevel(width: number, height: number, fpsNum: number, fpsDen: number): number {
   const rate = (width * height * fpsNum) / fpsDen;
-  return LEVEL_PIXEL_RATES.find(([, max]) => rate <= max)?.[0] ?? 13;
+  return LEVELS.find(([, maxRate, maxWidth]) => rate <= maxRate && width <= maxWidth)?.[0] ?? 13;
 }
+
+/** H.273 transfer characteristics of a profile 8 base layer, by the `dv_bl_signal_compatibility_id` that says it. */
+const PROFILE_8_COMPATIBILITY: Readonly<Record<number, number>> = {
+  /** SMPTE ST 2084 (PQ): HDR10, profile 8.1. */
+  16: 1,
+  /** BT.709: SDR, profile 8.2. */
+  1: 2,
+  /** ARIB STD-B67 (HLG): profile 8.4. */
+  18: 4,
+};
 
 /**
  * The 24-byte `dvcC` record (Dolby's `DOVIDecoderConfigurationRecord`): `dv_version_major` 1, `dv_version_minor` 0,
- * `dv_profile` (7 bits), `dv_level` (6 bits, the lowest level of Dolby's table whose pixel rate holds the picture),
- * `rpu_present_flag` 1, `el_present_flag` from `el`, `bl_present_flag` 1, `dv_bl_signal_compatibility_id` (4 bits: 6,
- * the Blu-ray base layer, for profile 7; 1, HDR10, for profile 8), then 28 reserved bits and four reserved 32-bit
- * words, all zero.
+ * `dv_profile` (7 bits), `dv_level` (6 bits, the lowest level of Dolby's table whose pixel rate and width hold the
+ * picture), `rpu_present_flag` 1, `el_present_flag` from `el`, `bl_present_flag` 1, `dv_bl_signal_compatibility_id`
+ * (4 bits: 6, the Blu-ray base layer, for profile 7; for profile 8 from the base layer's H.273 `transfer`, 1 for PQ
+ * (16), 2 for BT.709 (1) and 4 for HLG (18), 0, none, for any other or none given), then 28 reserved bits and four
+ * reserved 32-bit words, all zero.
  */
-export function dolbyVisionConfig(o: { profile: 7 | 8; width: number; height: number; fpsNum: number; fpsDen: number; el: boolean }): Uint8Array {
+export function dolbyVisionConfig(o: { profile: 7 | 8; width: number; height: number; fpsNum: number; fpsDen: number; el: boolean; transfer?: number }): Uint8Array {
   const out = new Uint8Array(24);
   out[0] = 1;
   out[1] = 0;
   const level = dolbyVisionLevel(o.width, o.height, o.fpsNum, o.fpsDen);
-  const compatibility = o.profile === 7 ? 6 : 1;
+  const compatibility = o.profile === 7 ? 6 : (o.transfer === undefined ? undefined : PROFILE_8_COMPATIBILITY[o.transfer]) ?? 0;
   // 7 + 6 + 1 + 1 + 1 + 4 = 20 bits, then 4 of the 28 reserved bits, in bytes 2 to 4.
   const bits = (o.profile << 13) | (level << 7) | (1 << 6) | ((o.el ? 1 : 0) << 5) | (1 << 4) | compatibility;
   out[2] = (bits >> 12) & 0xff;

@@ -23,3 +23,12 @@ export function sampleAt(t45: number, origin: { firstPts90: number; sampleRate: 
 }
 
 export { frameDurationNs, framesToNs, videoMs } from '@seikou/matroska/timing';
+
+/** PTS and DTS are 33 bits (ISO/IEC 13818-1 §2.4.3.7), so they wrap after 2^33 ticks. */
+export const PTS_WRAP = 2 ** 33;
+
+/** A difference of two 90 kHz timestamps folded into (-2^32, 2^32], the nearest way round the 33-bit clock. */
+export function foldPts(d: number): number {
+  const m = ((d % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
+  return m > PTS_WRAP / 2 ? m - PTS_WRAP : m;
+}

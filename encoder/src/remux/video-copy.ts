@@ -14,7 +14,7 @@ import type { MkvColour, MkvVideoPacket, VideoTrackInfo } from '@seikou/matroska
 import { openClip, segmentSpnRange } from '../disc/clip-range';
 import type { EnhancementLayer } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
-import { videoMs } from '../plan/timing';
+import { foldPts, videoMs } from '../plan/timing';
 import { cutDecodeOrder, RemuxUnsupportedError, type CutUnit } from './cut';
 import { dolbyVisionConfig, DVCC_ID_TYPE, hasRpu, mergeEnhancement, type EnhancementUnit } from './dolby-vision';
 
@@ -33,8 +33,6 @@ const TRANSFER_PQ = 16;
 const CHROMA_STEPS = 50_000;
 /** The mastering display SEI codes luminance in steps of 0.0001 cd/m² (H.265 §D.3.28). */
 const LUMINANCE_STEPS = 10_000;
-/** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
-const PTS_WRAP = 2 ** 33;
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s): the EP entry after the end, plus a margin. */
 const TAIL_45 = 45_000;
 /**
@@ -43,12 +41,6 @@ const TAIL_45 = 45_000;
  * skipped by the merge.
  */
 const EL_MARGIN_45 = 45_000;
-
-/** `d` folded into (-2^32, 2^32], the nearest way round the 33-bit PTS clock. */
-function foldPts(d: number): number {
-  const m = ((d % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
-  return m > PTS_WRAP / 2 ? m - PTS_WRAP : m;
-}
 
 /** `ms` as `h:mm:ss.mmm`. */
 function clockText(ms: number): string {
@@ -126,14 +118,25 @@ function hevcAnalyzer(): Analyze {
 /** The access units of one segment's part of its clip, in stream order, with their frames and times. */
 async function* readUnits(segment: Segment, frame90: number, analyze: Analyze): AsyncGenerator<RawUnit> {
   const { item } = segment;
-  const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, 0, TAIL_45);
-  const clip = await openClip(item.m2tsPath);
+  const range = segmentSpnRange(segment, frame90, 0, TAIL_45);
+  for await (const pes of readVideoPes(item.m2tsPath, item.clipId, item.videoPid, range)) {
+    yield { frame: frameOf(segment, frame90, pes.pts90), pts90: pes.pts90, dts90: pes.dts90, ...analyze(pes.data) };
+  }
+}
+
+/**
+ * Each PES of video PID `pid` in clip `clipId` (at `m2tsPath`) over source packets `fromSpn` to `toSpn`, in stream
+ * order, as an `EnhancementUnit` has them: its payload and its 90 kHz PTS and DTS (the PTS when it carries none). Throws
+ * for a PES with no PTS. The clip is closed when the PES run out or the generator is returned.
+ */
+async function* readVideoPes(m2tsPath: string, clipId: string, pid: number, { fromSpn, toSpn }: { fromSpn: number; toSpn: number }): AsyncGenerator<EnhancementUnit> {
+  const clip = await openClip(m2tsPath);
   try {
-    const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([item.videoPid]) });
+    const reader = new M2tsReader({ source: clip.source, path: m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([pid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
       for (const pes of batch) {
-        if (pes.pts === undefined) throw new Error(`Clip ${item.clipId}: a video PES on PID ${item.videoPid} has no PTS`);
-        yield { frame: frameOf(segment, frame90, pes.pts), pts90: pes.pts, dts90: pes.dts ?? pes.pts, ...analyze(pes.payload) };
+        if (pes.pts === undefined) throw new Error(`Clip ${clipId}: a video PES on PID ${pid} has no PTS`);
+        yield { pts90: pes.pts, dts90: pes.dts ?? pes.pts, data: pes.payload };
       }
     }
   } finally {
@@ -151,20 +154,9 @@ function frameOf(segment: Segment, frame90: number, pts90: number): number {
  * segment's stretch of time, found in that clip's own EP map (the layer's pictures carry the base layer's PTS), a
  * little wider than the base layer's at each end.
  */
-async function* readEnhancement(segment: Segment, el: EnhancementLayer, frame90: number): AsyncGenerator<EnhancementUnit> {
-  const { fromSpn, toSpn } = segmentSpnRange({ ...segment, item: { ...segment.item, clpi: el.clpi, stcId: el.stcId } }, frame90, EL_MARGIN_45, TAIL_45 + EL_MARGIN_45);
-  const clip = await openClip(el.m2tsPath);
-  try {
-    const reader = new M2tsReader({ source: clip.source, path: el.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([el.pid]) });
-    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
-      for (const pes of batch) {
-        if (pes.pts === undefined) throw new Error(`Clip ${el.clipId}: a video PES on PID ${el.pid} has no PTS`);
-        yield { pts90: pes.pts, dts90: pes.dts ?? pes.pts, data: pes.payload };
-      }
-    }
-  } finally {
-    await clip.close();
-  }
+function readEnhancement(segment: Segment, el: EnhancementLayer, frame90: number): AsyncGenerator<EnhancementUnit> {
+  const range = segmentSpnRange({ ...segment, item: { ...segment.item, clpi: el.clpi, stcId: el.stcId } }, frame90, EL_MARGIN_45, TAIL_45 + EL_MARGIN_45);
+  return readVideoPes(el.m2tsPath, el.clipId, el.pid, range);
 }
 
 /**
@@ -373,7 +365,8 @@ export async function copyVideo(
     const profile = layered ? 7 : hevc && hasRpu(head.unit.data) ? 8 : null;
     if (profile !== null) {
       const { width, height } = made.track;
-      const dvcC = dolbyVisionConfig({ profile, width, height, fpsNum: video.fpsNum, fpsDen: video.fpsDen, el: profile === 7 });
+      const transfer = made.track.colour?.transferCharacteristics;
+      const dvcC = dolbyVisionConfig({ profile, width, height, fpsNum: video.fpsNum, fpsDen: video.fpsDen, el: profile === 7, ...(transfer === undefined ? {} : { transfer }) });
       made = { track: { ...made.track, blockAdditionMappings: [{ idType: DVCC_ID_TYPE, extraData: dvcC }] }, hdr: 'dv' };
     }
   } catch (err) {

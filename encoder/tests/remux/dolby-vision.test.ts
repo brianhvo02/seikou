@@ -153,12 +153,29 @@ describe('dolbyVisionConfig', () => {
   });
 
   it('writes a dvcC for profile 8 and takes the level by pixel rate', () => {
-    expect([...dolbyVisionConfig({ profile: 8, width: 1920, height: 1080, fpsNum: 24000, fpsDen: 1001, el: false })].slice(0, 5)).toEqual([0x01, 0x00, 0x10, 0x1d, 0x10]);
+    expect([...dolbyVisionConfig({ profile: 8, width: 1920, height: 1080, fpsNum: 24000, fpsDen: 1001, el: false, transfer: 16 })].slice(0, 5)).toEqual([0x01, 0x00, 0x10, 0x1d, 0x10]);
     // dv_level straddles bytes 2 and 3. 3840x2160 at 24 fps is level 6, at 60 fps level 9.
     const level = (b: Uint8Array): number => ((b[2]! & 1) << 5) | (b[3]! >> 3);
     expect(level(dolbyVisionConfig({ profile: 7, width: 3840, height: 2160, fpsNum: 24, fpsDen: 1, el: true }))).toBe(6);
     expect(level(dolbyVisionConfig({ profile: 7, width: 3840, height: 2160, fpsNum: 60, fpsDen: 1, el: true }))).toBe(9);
     expect(dolbyVisionConfig({ profile: 7, width: 1280, height: 720, fpsNum: 24, fpsDen: 1, el: true })).toHaveLength(24);
+    // 7680x4320 at 30 fps has level 10's rate but not its width: level 11. At 60 fps level 12, at 120 level 13.
+    expect(level(dolbyVisionConfig({ profile: 8, width: 7680, height: 4320, fpsNum: 30, fpsDen: 1, el: false }))).toBe(11);
+    expect(level(dolbyVisionConfig({ profile: 8, width: 7680, height: 4320, fpsNum: 60, fpsDen: 1, el: false }))).toBe(12);
+    expect(level(dolbyVisionConfig({ profile: 8, width: 7680, height: 4320, fpsNum: 120, fpsDen: 1, el: false }))).toBe(13);
+    expect(level(dolbyVisionConfig({ profile: 7, width: 3840, height: 2160, fpsNum: 120, fpsDen: 1, el: true }))).toBe(10);
+  });
+
+  it('takes profile 8\'s compatibility from the base layer\'s transfer', () => {
+    const compatibility = (transfer?: number): number =>
+      dolbyVisionConfig({ profile: 8, width: 1920, height: 1080, fpsNum: 24, fpsDen: 1, el: false, ...(transfer === undefined ? {} : { transfer }) })[4]! >> 4;
+    expect(compatibility(16)).toBe(1);
+    expect(compatibility(1)).toBe(2);
+    expect(compatibility(18)).toBe(4);
+    expect(compatibility(14)).toBe(0);
+    expect(compatibility()).toBe(0);
+    // Profile 7 is the Blu-ray base layer whatever its transfer.
+    expect(dolbyVisionConfig({ profile: 7, width: 1920, height: 1080, fpsNum: 24, fpsDen: 1, el: true, transfer: 1 })[4]! >> 4).toBe(6);
   });
 });
 
@@ -306,8 +323,10 @@ describe('copyVideo with Dolby Vision', () => {
     const plan = plans[0]!;
     const video = await copyVideo(plan, firstFramePlaylistUs(playlist, plan));
     expect(video.hdr).toBe('dv');
+    // The base layer is PQ, so the dvcC says HDR10 compatibility (8.1).
+    expect(video.track.blockAdditionMappings?.[0]?.extraData[4]! >> 4).toBe(1);
     expect(video.track.blockAdditionMappings).toEqual([
-      { idType: DVCC, extraData: dolbyVisionConfig({ profile: 8, width: 1920, height: 1080, fpsNum: plan.video.fpsNum, fpsDen: plan.video.fpsDen, el: false }) },
+      { idType: DVCC, extraData: dolbyVisionConfig({ profile: 8, width: 1920, height: 1080, fpsNum: plan.video.fpsNum, fpsDen: plan.video.fpsDen, el: false, transfer: 16 }) },
     ]);
     const out = await collect(video.packets);
     expect(out).toHaveLength(plan.frameCount);
