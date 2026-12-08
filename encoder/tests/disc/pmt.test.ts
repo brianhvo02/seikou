@@ -133,3 +133,34 @@ describe.skipIf(!haveTools)('with BestSource', () => {
     expect([0x1100, 0x1101, 0x1102, 0x1103].map(channels)).toEqual([2, 6, 2, 6]);
   }, 120000);
 });
+
+describe('disc-remux-hd', () => {
+  const hd = fx('../fixtures/synthetic/disc-remux-hd');
+  const mainStreams = [
+    { pid: 0x1011, streamType: 0x24 },
+    { pid: 0x1015, streamType: 0x24 },
+    { pid: 0x1100, streamType: 0x83 },
+    { pid: 0x1101, streamType: 0x86 },
+    { pid: 0x1102, streamType: 0x82 },
+  ];
+
+  it("reads every played clip's PMT with its PIDs and stream types", async () => {
+    const pmts = new Map([
+      ...(await readPlaylistPmts(await loadPlaylist(hd, '00000'))),
+      ...(await readPlaylistPmts(await loadPlaylist(hd, '00001'))),
+    ]);
+    expect([...pmts.keys()].sort()).toEqual(['00001', '00002', '00003']);
+    expect(pmts.get('00001')!.streams).toEqual(mainStreams);
+    expect(pmts.get('00002')!.streams).toEqual(mainStreams);
+    expect(pmts.get('00003')!.streams).toEqual(mainStreams.filter((s) => s.pid !== 0x1015));
+    for (const pmt of pmts.values()) {
+      expect(pmt.pmtPid).toBe(0x100);
+      expect(pmt.hdmv).toBe(true);
+    }
+  });
+
+  it('lists the enhancement layer on 0x1015 in the PMT of clip 00004', async () => {
+    const pmt = await readPmt(join(hd, 'BDMV/STREAM/00004.m2ts'));
+    expect(pmt.streams).toEqual([{ pid: 0x1015, streamType: 0x24 }]);
+  });
+});

@@ -30,6 +30,9 @@ if (!outDir) {
 //   0x1102 DTS 5.1 (0x82), core only.
 // Playlist 00001: clip 00003 (the same streams without the enhancement layer), whose enhancement layer is in clip
 // 00004 alone, named by a type 10 sub-path covering the play item.
+//
+// Every clip starts with a PAT (program 1 on PID 0x0100) and a PMT (PCR on its video PID, an "HDMV" registration
+// descriptor, each stream with its coding type as stream_type: 0x24, 0x83, 0x86, 0x82), repeated every 100 ms.
 
 const SECONDS = 2;
 const FRAMES = SECONDS * 24;
@@ -88,6 +91,7 @@ const third = clip('00003', 'testsrc2', false);
 
 const files = buildSyntheticDisc({
   clips: [first.spec, second.spec, third.spec],
+  psi: true,
   enhancementClips: [{ clipId: '00004', units: third.el, keyIndices: third.keyIndices }],
   playlists: [
     { id: '00000', clipIds: ['00001', '00002'], chapterEverySeconds: 1, videoCodingType: CodingType.HEVC },

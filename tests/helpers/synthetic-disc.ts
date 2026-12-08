@@ -3,6 +3,7 @@ import { FileSource } from '@seikou/engine/disc/file-source';
 import { normalizeDiscPaths } from '@seikou/engine/disc/paths';
 import { buildClpi, buildIndex, buildMpls, type MarkSpec, type StreamSpec, type SubPathSpec } from './bdmv-builders';
 import { avcAu } from './h264-units';
+import { withPsi } from './psi';
 import { muxM2ts, type MuxUnit } from './ts-muxer';
 
 export const VIDEO_PID = 0x1011;
@@ -147,6 +148,11 @@ export interface SyntheticDiscSpec {
   clips: SyntheticClipSpec[];
   /** The IG streams of the play items become entries of stream_type 2 pointing at this sub-path clip (STN subpath 0, subclip 0). */
   subPathIg?: SyntheticSubPathIg;
+  /**
+   * Writes a PAT and PMT at the start of every clip and again every 100 ms, the PMT listing each elementary stream
+   * with its coding type as `stream_type` and the clip's video as PCR PID (see psi.ts). Off by default.
+   */
+  psi?: boolean;
   /** Clips that hold only a Dolby Vision enhancement layer (see SyntheticPlaylistSpec.enhancementLayer). */
   enhancementClips?: SyntheticEnhancementClip[];
   playlists: SyntheticPlaylistSpec[];
@@ -241,11 +247,6 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const isAudio = (u: MuxUnit): boolean => u.pid !== VIDEO_PID && !(clip.enhancementLayer && u.pid === EL_PID);
     const muxKey = (u: MuxUnit): number => (u.dts ?? u.pts) + (isAudio(u) ? lag : 0);
     units.sort((a, b) => muxKey(a) - muxKey(b) || (isAudio(a) === isAudio(b) ? a.pid - b.pid : isAudio(a) ? -1 : 1));
-    const { bytes, unitSpns } = muxM2ts(units);
-    const keySet = new Set(clip.keyIndices);
-    const entries = units.flatMap((u, i) =>
-      u.videoIndex !== undefined && keySet.has(u.videoIndex) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i], angleChange: clip.angleChangePoints }] : [],
-    );
     const audioSpecs = audioStreams.map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
     const secondaryAudio = (clip.secondaryAudio ?? []).map((s) => ({ pid: s.pid, codingType: s.codingType, format: s.format, lang: s.lang }));
     const videoCodingType = clip.videoCodingType ?? CodingType.AVC;
@@ -259,6 +260,12 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       ...igStreams.map((g) => ({ pid: g.pid, codingType: CodingType.IG })),
       ...pgStreams.map((g) => ({ pid: g.pid, codingType: CodingType.PG })),
     ];
+    const muxed = spec.psi ? withPsi(units, streams.map((t) => ({ pid: t.pid, streamType: t.codingType })), VIDEO_PID, muxKey) : units;
+    const { bytes, unitSpns } = muxM2ts(muxed);
+    const keySet = new Set(clip.keyIndices);
+    const entries = muxed.flatMap((u, i) =>
+      'videoIndex' in u && u.videoIndex !== undefined && keySet.has(u.videoIndex) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i], angleChange: clip.angleChangePoints }] : [],
+    );
     files.set(`BDMV/STREAM/${clip.clipId}.m2ts`, bytes);
     files.set(
       `BDMV/CLIPINF/${clip.clipId}.clpi`,
@@ -282,9 +289,10 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
   for (const el of spec.enhancementClips ?? []) {
     const units = el.units.map((u, i) => ({ pid: EL_PID, streamId: 0xe1, pts: u.pts, dts: u.dts, payload: u.payload, index: i }));
     units.sort((a, b) => (a.dts ?? a.pts) - (b.dts ?? b.pts));
-    const { bytes, unitSpns } = muxM2ts(units);
+    const muxed = spec.psi ? withPsi(units, [{ pid: EL_PID, streamType: CodingType.HEVC }], EL_PID, (u) => u.dts ?? u.pts) : units;
+    const { bytes, unitSpns } = muxM2ts(muxed);
     const keySet = new Set(el.keyIndices);
-    const entries = units.flatMap((u, i) => (keySet.has(u.index) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i] }] : []));
+    const entries = muxed.flatMap((u, i) => ('index' in u && keySet.has(u.index) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i] }] : []));
     const start = Math.min(...el.units.map((u) => u.pts));
     const end = Math.max(...el.units.map((u) => u.pts)) + FRAME_TICKS_90K;
     files.set(`BDMV/STREAM/${el.clipId}.m2ts`, bytes);
