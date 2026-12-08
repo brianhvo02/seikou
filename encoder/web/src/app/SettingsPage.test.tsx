@@ -9,9 +9,10 @@ import { exampleName, SettingsPage } from './SettingsPage';
 
 afterEach(cleanup);
 
-const defaults: EncodeSettings = { crf: 25, preset: 4, filmGrain: 4, extraSvtArgs: [], opusBitrate: null, pgs: true, web: false, namePattern: 'episode-{n}', destination: 'folder' };
+const defaults: EncodeSettings = { kind: 'encode', crf: 25, preset: 4, filmGrain: 4, extraSvtArgs: [], opusBitrate: null, pgs: true, web: false, namePattern: 'episode-{n}', destination: 'folder' };
 const standard: Profile = { id: 'default', name: 'Default', builtIn: true, settings: defaults };
-const small: Profile = { id: 'ab12', name: 'Small files', builtIn: false, settings: { ...defaults, crf: 32, opusBitrate: 96, extraSvtArgs: ['--lookahead', '40'] } };
+const smallSettings: EncodeSettings = { ...defaults, crf: 32, opusBitrate: 96, extraSvtArgs: ['--lookahead', '40'] };
+const small: Profile = { id: 'ab12', name: 'Small files', builtIn: false, settings: smallSettings };
 
 function fakeApi(profiles: Profile[] = [standard, small], overrides: Partial<AppApi> = {}): AppApi {
   return {
@@ -63,7 +64,7 @@ describe('SettingsPage', () => {
   });
 
   it('a profile can send its episodes to the NAS by default, which turns the web package off', async () => {
-    const api = fakeApi([standard, { ...small, settings: { ...small.settings, web: true } }]);
+    const api = fakeApi([standard, { ...small, settings: { ...smallSettings, web: true } }]);
     render(<SettingsPage api={api} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Small files' }));
     expect((screen.getByLabelText('A folder on this Mac') as HTMLInputElement).checked).toBe(true);
@@ -161,6 +162,44 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Yes, unpair' }));
     await waitFor(() => expect(api.unpairNas).toHaveBeenCalledTimes(1));
     expect(await screen.findByLabelText('Pairing code')).toBeTruthy();
+  });
+
+  it('creates a remux profile', async () => {
+    const api = fakeApi();
+    render(<SettingsPage api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New profile' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Remux grp' } });
+    fireEvent.click(screen.getByLabelText("Remuxes (the disc's streams)"));
+    expect(screen.queryByLabelText('CRF')).toBeNull();
+    expect(screen.queryByLabelText('Output name pattern')).toBeNull();
+    expect(screen.queryByLabelText('The NAS (Encodes library)')).toBeNull();
+    expect(screen.getByText('Tokens: {res}, {audio}, {video}. The folder and files start with the release base you give when queueing.')).toBeTruthy();
+    const tail = screen.getByLabelText('Release tail') as HTMLInputElement;
+    expect(tail.value).toBe('{res}.BluRay.Remux.{audio}.{video}');
+    fireEvent.change(tail, { target: { value: '{res}.BluRay.Remux.{audio}.{video}-grp' } });
+    expect((screen.getByLabelText("Include the disc's PGS subtitles") as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith('Remux grp', { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', pgs: true }));
+    expect(await screen.findByText('Remux · {res}.BluRay.Remux.{audio}.{video}-grp')).toBeTruthy();
+  });
+
+  it('shows a tail error beside the field', async () => {
+    const remux: Profile = { id: 'ef56', name: 'Remux', builtIn: false, settings: { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: false } };
+    const api = fakeApi([standard, remux], {
+      updateProfile: vi.fn(async () => {
+        throw new ApiError(400, 'bad-setting', 'A release tail has no dots at its ends.', { field: 'tail' });
+      }),
+    });
+    render(<SettingsPage api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Remux' }));
+    expect((screen.getByLabelText("Remuxes (the disc's streams)") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Include the disc's PGS subtitles") as HTMLInputElement).checked).toBe(false);
+    fireEvent.change(screen.getByLabelText('Release tail'), { target: { value: '.bad.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const message = await screen.findByText('A release tail has no dots at its ends.');
+    expect(message.classList.contains('field-error')).toBe(true);
+    expect(screen.getByLabelText('Release tail').getAttribute('aria-describedby')).toContain(message.id);
+    expect(api.updateProfile).toHaveBeenCalledWith('ef56', 'Remux', { kind: 'remux', tail: '.bad.', pgs: false });
   });
 
   it('shows the file name a pattern gives', () => {

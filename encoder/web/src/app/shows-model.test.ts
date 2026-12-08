@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
 import type { Job, NasSeason, NasSeasonDisc } from '../api-types';
-import { makeJob } from './job-test-support';
+import { DEFAULT_TEST_SETTINGS, makeJob } from './job-test-support';
 import { checkTarget, discChecked, discsPhrase, groupsOf, queueBlock, queuedKeys, resolvedSpec, seasonCounts, seasonState } from './shows-model';
 import { checked3, disc, ep, groups, KEY, played, season } from './shows-test-support';
 
@@ -23,7 +23,7 @@ function ownSeason(disc2: Parameters<typeof disc>[1] = {}): NasSeason {
 /** A NAS job of the app's queue. */
 function nasJob(over: Partial<Job>): Job {
   const base = makeJob(over);
-  return { ...base, settings: { ...base.settings, destination: 'nas' } };
+  return { ...base, settings: { ...DEFAULT_TEST_SETTINGS, destination: 'nas' } };
 }
 
 /**

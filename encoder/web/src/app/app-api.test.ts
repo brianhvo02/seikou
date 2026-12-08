@@ -26,6 +26,18 @@ describe('createAppApi episode info', () => {
   });
 });
 
+describe('createAppApi remux preview', () => {
+  it('asks for the names with the episodes, base, tail and folder', async () => {
+    const answer = { folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: null };
+    const { fetch, urls } = recorder(answer);
+    const q = { episodes: '1-3,4-6', base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', out: '/out' };
+    expect(await createAppApi('', 'secret', fetch).remuxPreview('d.abc', '00001', q)).toEqual(answer);
+    expect(urls).toEqual([
+      '/api/discs/d.abc/playlists/00001/remux-preview?episodes=1-3%2C4-6&base=Lantern.Road.S01&tail=%7Bres%7D.BluRay.Remux.%7Baudio%7D.%7Bvideo%7D-grp&out=%2Fout',
+    ]);
+  });
+});
+
 describe('createAppApi AniList calls', () => {
   it('searches and gives each cover the token', async () => {
     const { fetch, urls } = recorder({ candidates: [hit(990010, '/api/anilist/990010/cover'), hit(990011, null)] });

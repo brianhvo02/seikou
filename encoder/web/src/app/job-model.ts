@@ -52,14 +52,14 @@ export function formatLeft(seconds: number): string {
   return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min left`;
 }
 
-/** What a state is called on screen. */
-export function stateLabel(state: JobState, paused = false): string {
+/** What a state is called on screen; a running remux (`remux`) is Remuxing. */
+export function stateLabel(state: JobState, paused = false, remux = false): string {
   if (state === 'queued' && paused) return 'Paused';
   switch (state) {
     case 'queued':
       return 'Waiting';
     case 'running':
-      return 'Encoding';
+      return remux ? 'Remuxing' : 'Encoding';
     case 'done':
       return 'Done';
     case 'failed':
@@ -105,7 +105,7 @@ export function episodeStatus(job: Job, episode: JobEpisode): string {
         const percent = episode.stepTotal > 0 ? Math.floor((Math.min(episode.stepDone, episode.stepTotal) / episode.stepTotal) * 100) : 0;
         return `Uploading episode ${episode.index} of ${job.episodes.length} · ${percent}%`;
       }
-      return 'Encoding';
+      return isRemux(job) ? 'Remuxing' : 'Encoding';
   }
 }
 
@@ -114,9 +114,25 @@ export function waitingText(job: Job): string | null {
   return job.waiting === null ? null : `${job.waiting}. Trying again every minute.`;
 }
 
-/** Whether the job sends its episodes to the NAS rather than a folder. */
+/** Whether the job sends its episodes to the NAS rather than a folder; a remux never does. */
 export function sendsToNas(job: Job): boolean {
-  return job.settings.destination === 'nas';
+  return job.settings.kind !== 'remux' && job.settings.destination === 'nas';
+}
+
+/** Whether the job remuxes (copies the disc's streams) rather than encodes. */
+export function isRemux(job: Job): boolean {
+  return job.settings.kind === 'remux';
+}
+
+/**
+ * A remux job's release folder, from the first file whose path is known (an extra's sits in the folder's `Extras/`);
+ * null before the run has named one.
+ */
+export function remuxFolderOf(job: Job): string | null {
+  const path = job.episodes.find((e) => e.path !== undefined)?.path;
+  if (path === undefined) return null;
+  const dir = path.slice(0, path.lastIndexOf('/'));
+  return dir.endsWith('/Extras') ? dir.slice(0, -'/Extras'.length) : dir;
 }
 
 /** Whether a job has stopped for good (it can be removed, and retried unless it is done). */

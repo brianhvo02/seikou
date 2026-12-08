@@ -99,6 +99,7 @@ export const UNUSED_NAS_API: Pick<AppApi, 'build' | 'nas' | 'pairNas' | 'unpairN
 
 /** The default profile's settings. */
 export const DEFAULT_TEST_SETTINGS: EncodeSettings = {
+  kind: 'encode',
   crf: 25,
   preset: 4,
   filmGrain: 4,

@@ -2400,9 +2400,10 @@ button.quiet.danger {
   align-items: center;
 }
 
-/* Queue dialog and profile editor: where the episodes go, two radio rows under a legend */
+/* Queue dialog and profile editor: where the episodes go (and what a profile makes), two radio rows under a legend */
 .queue-destination,
-.profile-destination {
+.profile-destination,
+.profile-kind {
   border: 0;
   padding: 0;
   margin-inline: 0;
@@ -2410,22 +2411,58 @@ button.quiet.danger {
 }
 
 .queue-destination legend,
-.profile-destination legend {
+.profile-destination legend,
+.profile-kind legend {
   padding: 0;
   margin-bottom: 2px;
 }
 
 .queue-destination input[type='radio'],
-.profile-destination input[type='radio'] {
+.profile-destination input[type='radio'],
+.profile-kind input[type='radio'] {
   width: auto;
   flex: none;
 }
 
 .queue-destination .check,
-.profile-destination .check {
+.profile-destination .check,
+.profile-kind .check {
   flex-wrap: nowrap;
   align-items: center;
   margin-top: 2px;
+}
+
+/* the names a remux will write: its release folder, then each file inside it (an extra under Extras/) */
+.remux-names h2 {
+  font-size: inherit;
+  margin: 0;
+}
+
+.remux-folder {
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.remux-files {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0 0 0 14px;
+  border-left: 2px solid var(--rule);
+}
+
+.remux-files li {
+  padding: 2px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.remux-names .warn,
+.remux-names .hint {
+  margin-top: 6px;
+}
+
+.job-remux {
+  overflow-wrap: anywhere;
 }
 
 /* what a NAS encode lacks: the same amber rule as the record mismatch, a plain list of the episodes to fix */

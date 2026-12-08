@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { encodedCount, episodeFraction, episodeStatus, formatBytesOf, overallPercent, secondsLeft, waitingText } from './job-model';
+import { encodedCount, episodeFraction, episodeStatus, formatBytesOf, overallPercent, remuxFolderOf, secondsLeft, sendsToNas, stateLabel, waitingText } from './job-model';
 import { DEFAULT_TEST_SETTINGS, makeEpisode, makeJob } from './job-test-support';
 
 const nasJob = (episodes = 6) =>
@@ -95,5 +95,26 @@ describe('a job queued for only some of its episodes', () => {
     const progress = { jobId: job.id, episode: 2, framesDone: 500, frames: 1000, fps: 10, etaSeconds: 50 };
     // 50 s for the running episode plus one waiting episode of 1000 frames at 10 fps
     expect(secondsLeft(job, progress)).toBe(150);
+  });
+});
+
+describe('remux jobs', () => {
+  const settings = { kind: 'remux' as const, tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true };
+  const folder = '/out/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264';
+
+  it('is never a NAS job, and running says Remuxing', () => {
+    const job = makeJob({ settings });
+    expect(sendsToNas(job)).toBe(false);
+    expect(stateLabel('running', false, true)).toBe('Remuxing');
+    expect(stateLabel('running')).toBe('Encoding');
+    expect(episodeStatus(job, makeEpisode(2, { state: 'running', step: null }))).toBe('Remuxing');
+  });
+
+  it("finds the release folder from the files, past an extra's Extras folder", () => {
+    const job = (paths: (string | undefined)[]) =>
+      makeJob({ settings, outDir: '/out', episodes: paths.map((path, i) => makeEpisode(i + 1, path === undefined ? {} : { path })) });
+    expect(remuxFolderOf(job([undefined, `${folder}/Lantern.Road.S01E02.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
+    expect(remuxFolderOf(job([`${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
+    expect(remuxFolderOf(job([undefined]))).toBeNull();
   });
 });

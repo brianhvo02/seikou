@@ -384,6 +384,8 @@ export interface LibraryAnswer {
 
 /** The settings of an encode that a profile holds. */
 export interface EncodeSettings {
+  /** An encode. */
+  readonly kind: 'encode';
   /** SVT-AV1 constant rate factor, an integer 0 to 63; lower is better quality and bigger files. */
   readonly crf: number;
   /** SVT-AV1 preset, an integer -1 to 13; lower is slower and better. */
@@ -407,6 +409,55 @@ export interface EncodeSettings {
 /** Where a job's episodes go. */
 export type EncodeDestination = 'folder' | 'nas';
 
+/** The settings of a remux that a profile holds; a remux is written to a folder only. */
+export interface RemuxSettings {
+  /** A remux, which copies the disc's streams. */
+  readonly kind: 'remux';
+  /** The release tail each name ends in; it may hold `{res}`, `{audio}` and `{video}`. */
+  readonly tail: string;
+  /** Whether the disc's PGS subtitle tracks go into the MKV. */
+  readonly pgs: boolean;
+}
+
+/** The settings a profile holds: an encode's or a remux's. */
+export type ProfileSettings = EncodeSettings | RemuxSettings;
+
+/** One file a remux will write, as the name preview gives it. */
+export interface RemuxPreviewFile {
+  /** The 1-based episode of the job's list. */
+  readonly episode: number;
+  /** The file's absolute path. */
+  readonly path: string;
+  /** The extra's label, or null for an episode. */
+  readonly extra: string | null;
+}
+
+/** What `GET …/remux-preview` answers: the names a remux will write, and the release base remembered for the show. */
+export interface RemuxPreview {
+  /** The release folder, absolute; null while there is no release base to name it with. */
+  readonly folder: string | null;
+  /** Whether the folder is there already, so the remux adds to it. */
+  readonly folderExists: boolean;
+  /** The files in episode order. */
+  readonly files: readonly RemuxPreviewFile[];
+  /** The tail's tokens left as written because the bytes read did not fill them, as in `['{audio}']`. */
+  readonly unfilled: readonly string[];
+  /** The release base last used for the disc's show, or null. */
+  readonly rememberedBase: string | null;
+}
+
+/** What the remux name preview is asked with. */
+export interface RemuxPreviewQuery {
+  /** The episode list. */
+  readonly episodes: string;
+  /** The release base; empty asks for the remembered one. */
+  readonly base: string;
+  /** The profile's release tail. */
+  readonly tail: string;
+  /** The absolute output folder. */
+  readonly out: string;
+}
+
 /** A named set of encode settings (`GET /api/profiles`). */
 export interface Profile {
   /** `default` for the built-in profile, else a short URL-safe id. */
@@ -416,7 +467,7 @@ export interface Profile {
   /** True for the built-in profile, which cannot be changed or deleted. */
   readonly builtIn: boolean;
   /** The settings. */
-  readonly settings: EncodeSettings;
+  readonly settings: ProfileSettings;
 }
 
 /** One chapter of a playlist: its 1-based number, where it starts and how long it is. */
@@ -577,9 +628,11 @@ export interface Job {
   readonly episodeSpec: string;
   /** The 1-based episodes of the list this job encodes, when it was queued for only some of them. */
   readonly only?: readonly number[];
-  /** The settings the job was queued with. */
-  readonly settings: EncodeSettings;
-  /** The absolute folder the episodes are written to. */
+  /** The settings the job was queued with: an encode's, or a remux's. */
+  readonly settings: ProfileSettings;
+  /** A remux job's release base and tail; absent on an encode or a test. */
+  readonly remux?: { readonly base: string; readonly tail: string };
+  /** The absolute folder the episodes are written to (a remux's release folder is made inside it). */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle choices out. */
   readonly noSubtitles: boolean;
@@ -688,11 +741,13 @@ export interface NewJob {
   /** The 1-based episodes of the list to encode; the rest are skipped. Every episode when left out. */
   readonly only?: readonly number[];
   /** The settings: a copy of a profile's. */
-  readonly settings: EncodeSettings;
+  readonly settings: ProfileSettings;
   /** The absolute output folder. */
   readonly outDir: string;
-  /** Leave the saved subtitle choices out. */
+  /** Leave the saved subtitle choices out (a remux ignores it). */
   readonly noSubtitles: boolean;
+  /** A remux's release base, such as `Lantern.Road.S01`; needed with remux settings. */
+  readonly release?: string;
 }
 
 /**

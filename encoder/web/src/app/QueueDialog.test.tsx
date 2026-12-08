@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
-import type { EpisodeInfo, LibraryAnswer, NasStatus, PlaylistDetail, Profile } from '../api-types';
+import type { EncodeSettings, EpisodeInfo, LibraryAnswer, NasStatus, PlaylistDetail, Profile, RemuxPreview, RemuxPreviewQuery } from '../api-types';
 import type { AppApi } from './app-api';
 import { takeReplacesFilesNotice } from './job-model';
 import { makeJob, DEFAULT_TEST_SETTINGS } from './job-test-support';
@@ -16,7 +16,8 @@ afterEach(() => {
 
 const key = `f.${'a'.repeat(32)}`;
 const standard: Profile = { id: 'default', name: 'Default', builtIn: true, settings: DEFAULT_TEST_SETTINGS };
-const small: Profile = { id: 'ab12', name: 'Small files', builtIn: false, settings: { ...DEFAULT_TEST_SETTINGS, crf: 32, web: true } };
+const smallSettings: EncodeSettings = { ...DEFAULT_TEST_SETTINGS, crf: 32, web: true };
+const small: Profile = { id: 'ab12', name: 'Small files', builtIn: false, settings: smallSettings };
 const library: LibraryAnswer = {
   roots: ['/discs'],
   savedRoots: ['/discs'],
@@ -256,7 +257,7 @@ describe('QueueDialog', () => {
     });
 
     it('a profile that sends to the NAS starts the dialog on the NAS', async () => {
-      const toNas: Profile = { ...small, settings: { ...small.settings, destination: 'nas' } };
+      const toNas: Profile = { ...small, settings: { ...smallSettings, destination: 'nas' } };
       const api = fakeApi({ nas: vi.fn(async () => paired), episodeInfo: vi.fn(async () => both), profiles: vi.fn(async () => [standard, toNas]) });
       render(<QueueDialog api={api} {...props} profile="ab12" />);
       await waitFor(() => expect(nasRadio().checked).toBe(true));
@@ -265,7 +266,7 @@ describe('QueueDialog', () => {
     });
 
     it('a profile that sends to the NAS starts on the folder while unpaired', async () => {
-      const toNas: Profile = { ...small, settings: { ...small.settings, destination: 'nas' } };
+      const toNas: Profile = { ...small, settings: { ...smallSettings, destination: 'nas' } };
       render(<QueueDialog api={fakeApi({ profiles: vi.fn(async () => [toNas]) })} {...props} />);
       await screen.findByLabelText('Output folder');
       expect((screen.getByLabelText('A folder on this Mac') as HTMLInputElement).checked).toBe(true);
@@ -337,6 +338,134 @@ describe('QueueDialog', () => {
   });
 });
 
+describe('QueueDialog with a remux profile', () => {
+  const tail = '{res}.BluRay.Remux.{audio}.{video}-grp';
+  const remux: Profile = { id: 'rm01', name: 'Remux grp', builtIn: false, settings: { kind: 'remux', tail, pgs: true } };
+  const out = '/data/output/LANTERN_HARBOR_D1/00001';
+  const folder = `${out}/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp`;
+  const named: RemuxPreview = {
+    folder,
+    folderExists: false,
+    files: [
+      { episode: 1, path: `${folder}/Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: null },
+      { episode: 2, path: `${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: 'NCOP1' },
+    ],
+    unfilled: [],
+    rememberedBase: 'Lantern.Road.S01',
+  };
+  const preview = (answer: Partial<RemuxPreview> = {}) =>
+    vi.fn(async (_d: string, _p: string, q: RemuxPreviewQuery): Promise<RemuxPreview> => (q.base === '' && answer.rememberedBase === null ? { ...named, folder: null, files: [], rememberedBase: null } : { ...named, ...answer }));
+  const remuxApi = (over: Partial<AppApi> = {}) => fakeApi({ profiles: vi.fn(async () => [standard, remux]), remuxPreview: preview(), ...over });
+
+  it('queues a remux with the remembered release', async () => {
+    const api = remuxApi();
+    render(<QueueDialog api={api} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+    expect(api.remuxPreview).toHaveBeenCalledWith(key, '00001', { episodes: '1-3,4-6', base: '', tail, out });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+    await waitFor(() =>
+      expect(api.createJob).toHaveBeenCalledWith({
+        discKey: key,
+        playlistId: '00001',
+        episodeSpec: '1-3,4-6',
+        settings: remux.settings,
+        outDir: out,
+        noSubtitles: false,
+        release: 'Lantern.Road.S01',
+      }),
+    );
+  });
+
+  it('lists the files the remux will write', async () => {
+    const api = remuxApi();
+    render(<QueueDialog api={api} {...props} profile="rm01" />);
+    const list = await screen.findByRole('list', { name: 'Files the remux writes' });
+    expect(within(list).getByText('Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv')).toBeTruthy();
+    expect(within(list).getByText('Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv')).toBeTruthy();
+    expect(screen.getByText(folder)).toBeTruthy();
+    expect(screen.queryByText('This folder exists; the remux adds to it.')).toBeNull();
+    // a new release asks again
+    fireEvent.change(screen.getByLabelText('Release'), { target: { value: 'Lantern.Road.S02' } });
+    await waitFor(() => expect(api.remuxPreview).toHaveBeenLastCalledWith(key, '00001', { episodes: '1-3,4-6', base: 'Lantern.Road.S02', tail, out }));
+  });
+
+  it('asks for a release while none is remembered', async () => {
+    render(<QueueDialog api={remuxApi({ remuxPreview: preview({ rememberedBase: null }) })} {...props} profile="rm01" />);
+    expect(await screen.findByText('Type a release to see the names.')).toBeTruthy();
+    expect((screen.getByLabelText('Release') as HTMLInputElement).value).toBe('');
+  });
+
+  it('says the folder exists', async () => {
+    render(<QueueDialog api={remuxApi({ remuxPreview: preview({ folderExists: true }) })} {...props} profile="rm01" />);
+    expect(await screen.findByText('This folder exists; the remux adds to it.')).toBeTruthy();
+  });
+
+  it('names unfilled tokens', async () => {
+    render(<QueueDialog api={remuxApi({ remuxPreview: preview({ unfilled: ['{audio}', '{video}'] }) })} {...props} profile="rm01" />);
+    expect(await screen.findByText('{audio} and {video} are filled in when the remux reads the streams.')).toBeTruthy();
+  });
+
+  it('hides the NAS destination for a remux profile', async () => {
+    const paired: NasStatus = { paired: true, host: 'nas.example', personName: 'Mika', reachable: true, encodes: 'ready' };
+    const api = remuxApi({ nas: vi.fn(async () => paired) });
+    render(<QueueDialog api={api} {...props} profile="rm01" />);
+    await screen.findByLabelText('Release');
+    expect(screen.queryByLabelText('The NAS (Encodes library)')).toBeNull();
+    expect(screen.queryByLabelText('Encode without subtitles')).toBeNull();
+    expect(screen.getByLabelText('Output folder')).toBeTruthy();
+    // the test encode offers encode profiles only
+    const group = screen.getByRole('group', { name: 'Run a test encode first' });
+    expect(within(group).queryByLabelText('Remux grp')).toBeNull();
+    // back to an encode profile, the choices come back
+    fireEvent.change(screen.getByLabelText('Settings profile'), { target: { value: 'default' } });
+    expect(screen.getByLabelText('The NAS (Encodes library)')).toBeTruthy();
+    expect(screen.queryByLabelText('Release')).toBeNull();
+  });
+
+  it('shows bad-release beside the release', async () => {
+    const createJob = vi.fn(async () => {
+      throw new ApiError(400, 'bad-release', 'A release has no slashes.', { field: 'release' });
+    });
+    render(<QueueDialog api={remuxApi({ createJob })} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+    fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+    const message = await screen.findByText('A release has no slashes.');
+    expect(message.classList.contains('field-error')).toBe(true);
+    expect(release.getAttribute('aria-invalid')).toBe('true');
+    expect(release.getAttribute('aria-describedby')).toContain(message.id);
+  });
+
+  it("shows the preview's bad-release beside the release and remux-unsupported in the alert", async () => {
+    const remuxPreview = vi.fn(async (_d: string, _p: string, q: RemuxPreviewQuery): Promise<RemuxPreview> => {
+      if (q.base === 'Bad/Name') throw new ApiError(400, 'bad-release', 'A release has no slashes.', { field: 'base' });
+      if (q.base === 'Lantern.Road.S03') throw new ApiError(400, 'remux-unsupported', 'The remux does not copy VC-1 video.');
+      return named;
+    });
+    render(<QueueDialog api={remuxApi({ remuxPreview })} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+    fireEvent.change(release, { target: { value: 'Bad/Name' } });
+    const message = await screen.findByText('A release has no slashes.');
+    expect(message.classList.contains('field-error')).toBe(true);
+    fireEvent.change(release, { target: { value: 'Lantern.Road.S03' } });
+    expect((await screen.findByRole('alert')).textContent).toBe('The remux does not copy VC-1 video.');
+    expect(screen.queryByText('A release has no slashes.')).toBeNull();
+  });
+
+  it('shows remux-unsupported from the queue in the alert', async () => {
+    const createJob = vi.fn(async () => {
+      throw new ApiError(400, 'remux-unsupported', 'The remux does not copy VC-1 video.');
+    });
+    render(<QueueDialog api={remuxApi({ createJob })} {...props} profile="rm01" />);
+    await waitFor(() => expect((screen.getByLabelText('Release') as HTMLInputElement).value).toBe('Lantern.Road.S01'));
+    await screen.findByRole('list', { name: 'Files the remux writes' });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('The remux does not copy VC-1 video.');
+  });
+});
+
 describe('QueueDialog with a batch', () => {
   const keyB = `f.${'b'.repeat(32)}`;
   const withTwo: LibraryAnswer = {
@@ -376,6 +505,16 @@ describe('QueueDialog with a batch', () => {
     await screen.findByText('LANTERN_HARBOR_D1');
     fireEvent.click(screen.getByRole('button', { name: 'Queue 2 encodes' }));
     await waitFor(() => expect(location.pathname).toBe('/queue'));
+  });
+
+  it('leaves remux profiles out of the batch dialog', async () => {
+    const remux: Profile = { id: 'rm01', name: 'Remux grp', builtIn: false, settings: { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true } };
+    const api = fakeApi({ library: vi.fn(async () => withTwo), nas: vi.fn(async () => paired), profiles: vi.fn(async () => [remux, standard, small]) });
+    render(<QueueDialog api={api} batch={batch} profile="rm01" />);
+    await screen.findByText('LANTERN_HARBOR_D1');
+    const select = screen.getByLabelText('Settings profile') as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Default', 'Small files']);
+    expect(select.value).toBe('default');
   });
 
   it('cannot queue without a pairing', async () => {

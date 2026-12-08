@@ -7,7 +7,7 @@ import type { Job, LibraryAnswer, NasSeason, NasShowAnswer } from '../api-types'
 import type { AppApi } from './app-api';
 import type { JobsStore } from './job-events';
 import { JobsProvider } from './jobs-context';
-import { makeJob, UNUSED_ANILIST_API, UNUSED_JOB_API, UNUSED_NAS_API } from './job-test-support';
+import { DEFAULT_TEST_SETTINGS, makeJob, UNUSED_ANILIST_API, UNUSED_JOB_API, UNUSED_NAS_API } from './job-test-support';
 import { ApiError } from '../api';
 import { QUEUE_WAIT_MS, SeasonPage, SeasonQueue, ShowPage } from './ShowPage';
 import { checked3, disc, groups, KEY, played, season } from './shows-test-support';
@@ -67,6 +67,7 @@ function fakeApi(show: NasShowAnswer | Error): AppApi {
     playlists: vi.fn(),
     playlist: vi.fn(),
     createSession: vi.fn(),
+    remuxPreview: vi.fn(),
     episodeInfo: vi.fn(),
     saveEpisodeInfo: vi.fn(),
     profiles: vi.fn(async () => []),
@@ -124,7 +125,7 @@ describe('SeasonPage', () => {
 
   it('marks what a NAS job in the queue already encodes as Queued and leaves it out', async () => {
     const job = makeJob({ disc: { key: KEY(3), label: 'D3', dir: '/x' }, playlist: '00001', episodeSpec: '1-2,3-4,5-6,7-', state: 'queued' });
-    const nasJob: Job = { ...job, settings: { ...job.settings, destination: 'nas' } };
+    const nasJob: Job = { ...job, settings: { ...DEFAULT_TEST_SETTINGS, destination: 'nas' } };
     render(<SeasonPage api={fakeApi(answer([season({}, checked3)]))} titleId={TITLE} seasonId="anilist:990001#season" />, [nasJob]);
     await screen.findByRole('heading', { name: 'Season 2' });
     expect(within(screen.getByRole('region', { name: 'Disc 3' })).getAllByText('Queued')).toHaveLength(4);
@@ -211,7 +212,7 @@ describe('SeasonQueue', () => {
   it('leaves out of the batch what a NAS job in the queue already encodes', async () => {
     const job = makeJob({ disc: { key: KEY(3), label: 'D3', dir: '/x' }, playlist: '00001', episodeSpec: '1-2,3-4,5-6,7-', only: [1, 2], state: 'running' });
     render(<SeasonQueue api={fakeApi(answer([season({}, checked3)]))} titleId={TITLE} seasonId="anilist:990001#season" />, [
-      { ...job, settings: { ...job.settings, destination: 'nas' } },
+      { ...job, settings: { ...DEFAULT_TEST_SETTINGS, destination: 'nas' } },
     ]);
     const items = within(await screen.findByRole('list', { name: 'Encodes to queue' })).getAllByRole('listitem');
     expect(items[1]!.textContent).toContain('Episodes 3 and 4');

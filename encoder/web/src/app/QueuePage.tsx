@@ -11,8 +11,10 @@ import {
   formatLeft,
   hasReplacesFilesNotice,
   isFinished,
+  isRemux,
   orderJobs,
   overallPercent,
+  remuxFolderOf,
   sendsToNas,
   stateLabel,
   takeReplacesFilesNotice,
@@ -42,7 +44,7 @@ const episodesText = (n: number): string => `${n} ${n === 1 ? 'episode' : 'episo
 
 /** The state of a job as a small mark beside its name. */
 function StateMark({ job }: { readonly job: Job }) {
-  return <span className={`job-state job-state-${job.state}${job.paused ? ' job-state-paused' : ''}`}>{stateLabel(job.state, job.paused)}</span>;
+  return <span className={`job-state job-state-${job.state}${job.paused ? ' job-state-paused' : ''}`}>{stateLabel(job.state, job.paused, isRemux(job))}</span>;
 }
 
 /** A job's row in the list. */
@@ -54,7 +56,7 @@ function JobRow({ job, progress }: { readonly job: Job; readonly progress: JobPr
         <span className="job-name">{job.disc.label}</span>
         <StateMark job={job} />
         <span className="muted job-meta">
-          {test ? 'Test encode' : `Playlist ${job.playlist}, ${episodesText(encodedCount(job))}`}
+          {test ? 'Test encode' : `${isRemux(job) ? 'Remux · ' : ''}Playlist ${job.playlist}, ${episodesText(encodedCount(job))}`}
           {job.state === 'running' && !test && <> , {overallPercent(job, progress)}%</>}
           {job.waiting !== null && <span className="warn">, {job.waiting.charAt(0).toLowerCase() + job.waiting.slice(1)}</span>}
         </span>
@@ -153,7 +155,7 @@ function CliBox({ cli }: { readonly cli: string }) {
   return (
     <section aria-labelledby="job-cli-heading" className="job-section">
       <h2 id="job-cli-heading">Command</h2>
-      <p className="muted">Run this in a terminal to do the same encode without the app.</p>
+      <p className="muted">Run this in a terminal to do the same job without the app.</p>
       <pre className="job-cli">
         <code>{cli}</code>
       </pre>
@@ -169,7 +171,10 @@ function CliBox({ cli }: { readonly cli: string }) {
   );
 }
 
-/** The files a job wrote: each finished episode's MKV, and its web package's `episode.json` when the web package is on. */
+/**
+ * The files a job wrote: each finished episode's MKV, and its web package's `episode.json` when the web package is on.
+ * A remux's files are linked by their path in the output folder (its release folder, and `Extras/` for an extra).
+ */
 function OutputFiles({ api, job }: { readonly api: AppApi; readonly job: Job }) {
   // a NAS job's MKVs are removed once the NAS has them; an upload-failed one stays, but in the app's own folder
   if (sendsToNas(job)) return null;
@@ -182,10 +187,11 @@ function OutputFiles({ api, job }: { readonly api: AppApi; readonly job: Job }) 
         {files.map((e) => {
           const name = fileNameOf(e.path!);
           const base = name.replace(/\.mkv$/i, '');
+          const inOut = e.path!.startsWith(`${job.outDir}/`) ? e.path!.slice(job.outDir.length + 1) : name;
           return (
             <li key={e.index}>
-              <a href={api.outputUrl(job.id, name)}>{name}</a>
-              {job.settings.web && e.state === 'done' && (
+              <a href={api.outputUrl(job.id, job.settings.kind === 'remux' ? inOut : name)}>{name}</a>
+              {job.settings.kind === 'encode' && job.settings.web && e.state === 'done' && (
                 <a href={api.outputUrl(job.id, `web/${base}/episode.json`)} title={`The web package of episode ${e.index}`}>
                   episode.json
                 </a>
@@ -213,7 +219,7 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
   useEffect(() => {
     takeReplacesFilesNotice(job.id);
   }, [job.id]);
-  useDocumentTitle(`${job.disc.label} · encode`);
+  useDocumentTitle(`${job.disc.label} · ${isRemux(job) ? 'remux' : 'encode'}`);
   const test = job.kind === 'test';
   const live = progress[job.id];
   const active = job.state === 'queued' || job.state === 'running';
@@ -245,6 +251,11 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
         {job.noSubtitles && !test && ', without subtitles'}
         {sendsToNas(job) && !test && ', to the NAS (Encodes library)'}
       </p>
+      {isRemux(job) && (
+        <p className="muted job-remux">
+          Remux to <span className="num">{remuxFolderOf(job) ?? job.outDir}</span>
+        </p>
+      )}
 
       {replaces && (
         <p className="warn" role="status">

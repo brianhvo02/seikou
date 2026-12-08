@@ -3,7 +3,7 @@ import type { BuildInfo } from '@seikou/nas/build-info';
 import { ApiError, episodeInfoCalls, errorOf, type FetchLike } from '../api';
 import type { RemoteDiscSpec } from '@seikou/engine';
 import type { DiscManifest, OwnTitle, TitleSummary } from '@seikou/nas/nas-api';
-import type { AniListEntry, CheckAnswer, NasPrefill, EncodeSettings, EpisodeInfo, Job, LibraryAnswer, NasPairingRequest, NasShowAnswer, NasShowsAnswer, NasStatus, NewJob, NewTest, PlaylistDetail, PlaylistSummary, Profile, QueuedJob, TitleHit } from '../api-types';
+import type { AniListEntry, CheckAnswer, NasPrefill, EpisodeInfo, Job, LibraryAnswer, NasPairingRequest, NasShowAnswer, NasShowsAnswer, NasStatus, NewJob, NewTest, PlaylistDetail, PlaylistSummary, Profile, ProfileSettings, QueuedJob, RemuxPreview, RemuxPreviewQuery, TitleHit } from '../api-types';
 
 // The app pages' client for the backend's library routes, carrying the run's token.
 
@@ -27,6 +27,11 @@ export interface AppApi {
   nasPrefill(discKey: string, playlistId: string): Promise<NasPrefill>;
   /** Marks a playlist checked for the episode list; rejects with `ApiError` `needs-title` while an episode has no title. */
   checkPlaylist(discKey: string, playlistId: string, episodeSpec: string): Promise<CheckAnswer>;
+  /**
+   * The folder and files a remux of a disc's playlist would write, and the release base remembered for its show;
+   * rejects with `ApiError` (`bad-release` with `details.field` `base` or `tail`, `remux-unsupported` and the like).
+   */
+  remuxPreview(discKey: string, playlistId: string, q: RemuxPreviewQuery): Promise<RemuxPreview>;
   /** Opens (or finds) the subtitle helper's session for a disc, playlist and episode list; resolves with its id. */
   createSession(discKey: string, playlistId: string, episodeSpec: string): Promise<string>;
   /** What the engine needs to read a library disc: the disc API's base address, the token and the manifest. */
@@ -34,9 +39,9 @@ export interface AppApi {
   /** The settings profiles, the built-in default first. */
   profiles(): Promise<Profile[]>;
   /** Makes a profile; rejects with `ApiError` whose `details.field` names a bad value. */
-  createProfile(name: string, settings: EncodeSettings): Promise<Profile>;
+  createProfile(name: string, settings: ProfileSettings): Promise<Profile>;
   /** Replaces a stored profile's name and settings; rejects like `createProfile`. */
-  updateProfile(id: string, name: string, settings: EncodeSettings): Promise<Profile>;
+  updateProfile(id: string, name: string, settings: ProfileSettings): Promise<Profile>;
   /** Deletes a stored profile. */
   deleteProfile(id: string): Promise<void>;
   /** The queue, oldest first; rejects with `ApiError` code `jobs-unreadable` while the queue file is damaged, `queue-elsewhere` while another process runs it. */
@@ -151,6 +156,11 @@ export function createAppApi(base: string, token: string, fetchImpl: FetchLike =
     nasPrefill: (discKey, playlistId) => request('GET', `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/nas-prefill`),
     checkPlaylist: (discKey, playlistId, episodeSpec) =>
       request('POST', `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/check`, { episodeSpec }),
+    remuxPreview: (discKey, playlistId, q) =>
+      request(
+        'GET',
+        `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/remux-preview?${new URLSearchParams({ episodes: q.episodes, base: q.base, tail: q.tail, out: q.out }).toString()}`,
+      ),
     async createSession(discKey, playlistId, episodeSpec) {
       return (await request<{ id: string }>('POST', '/api/sessions', { discKey, playlistId, episodeSpec })).id;
     },

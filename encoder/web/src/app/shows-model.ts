@@ -2,6 +2,7 @@
 import { sameTitle, titlePart } from '@seikou/nas/encode-title';
 import type { Job, NasCheckedGroup, NasEncodeTitle, NasSeason, NasSeasonDisc } from '../api-types';
 import type { BatchJob } from './QueueDialog';
+import { sendsToNas } from './job-model';
 
 // The Library by show, as pure functions over the backend's season answer and the app's queue: what a season has left
 // to encode, which of its discs still need checking, the jobs its Queue makes and why Queue can't be used yet.
@@ -78,7 +79,7 @@ export function queuedKey(discKey: string, title: NasEncodeTitle, episode: numbe
 export function queuedKeys(season: NasSeason, jobs: readonly Job[]): Set<string> {
   const keys = new Set<string>();
   for (const job of jobs) {
-    if (job.kind !== 'encode' || job.settings.destination !== 'nas' || (job.state !== 'queued' && job.state !== 'running')) continue;
+    if (job.kind !== 'encode' || !sendsToNas(job) || (job.state !== 'queued' && job.state !== 'running')) continue;
     const disc = season.discs.find((d) => d.key === job.disc.key);
     const grouping = disc?.checkedPlaylists.find((p) => p.id === job.playlist && resolvedSpec(job.episodeSpec, p.chapters) === p.resolvedSpec);
     if (grouping === undefined) continue;

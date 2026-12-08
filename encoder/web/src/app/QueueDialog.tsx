@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError } from '../api';
-import type { ChapterInfo, EncodeDestination, EpisodeInfo, NasStatus, Profile } from '../api-types';
+import type { ChapterInfo, EncodeDestination, EncodeSettings, EpisodeInfo, NasStatus, Profile, RemuxPreview } from '../api-types';
 import { noteReplacesFiles } from './job-model';
 import { MAX_TEST_PROFILES, testSummary } from './test-model';
 import type { AppApi } from './app-api';
@@ -105,8 +105,25 @@ const FOLDER_ERRORS: ReadonlySet<string> = new Set(['output-not-absolute', 'outp
 
 const text = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
 
+/** How long the remux name preview waits after the last change before it asks, in milliseconds. */
+export const PREVIEW_DELAY_MS = 300;
+
+/** A profile that makes encodes, with its settings known to be an encode's. */
+type EncodeProfile = Profile & { readonly settings: EncodeSettings };
+
+const makesEncodes = (p: Profile): p is EncodeProfile => p.settings.kind === 'encode';
+
+/** "{audio} is filled in…", "{audio} and {video} are filled in…": the tokens a remux fills only once it reads the streams. */
+export function unfilledNote(tokens: readonly string[]): string {
+  const list = tokens.length === 1 ? tokens[0]! : `${tokens.slice(0, -1).join(', ')} and ${tokens[tokens.length - 1]!}`;
+  return `${list} ${tokens.length === 1 ? 'is' : 'are'} filled in when the remux reads the streams.`;
+}
+
+/** A file's path as the preview lists it: from inside the release folder, so an extra reads `Extras/<name>`. */
+const inFolder = (path: string, folder: string): string => (path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path);
+
 /**
- * The page that queues an encode: the disc, playlist and episode list the route named, a settings profile (with its
+ * The page that queues an encode or a remux: the disc, playlist and episode list the route named, a settings profile (with its
  * settings in one line), where the episodes go (a folder on this Mac, the profile's choice by default, or the paired NAS's
  * Encodes library, offered only when paired), the output folder for a folder (the backend's default, editable) and
  * "Encode without subtitles". To the NAS, Queue waits until every episode has a saved AniList entry, no two share one,
@@ -116,6 +133,12 @@ const text = (v: unknown, fallback: string): string => (typeof v === 'string' ? 
  * refusal about the folder (another encode's folder among them) shows beside the folder, any other as an alert;
  * when the saved subtitle choices are for another episode list the alert says both lists and offers to encode without
  * subtitles or to open the helper for this list.
+ *
+ * With a remux profile the episodes go to a folder (no destination choice, no "Encode without subtitles"), and the
+ * dialog asks for the release base, filled in with the one remembered for the show. It shows the folder and the files
+ * the remux will write (asked again `PREVIEW_DELAY_MS` after the release, folder or episodes change), says when the
+ * folder exists and which tokens are filled in only when the remux reads the streams. A refused release shows beside
+ * the release, any other refusal of the names as an alert.
  */
 function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startNoSubtitles, profile: startProfile }: SingleQueueProps) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -132,7 +155,49 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [destination, setDestination] = useState<EncodeDestination>('folder');
   /** What the backend said a NAS encode lacks, from its last refusal. */
   const [refusedNeeds, setRefusedNeeds] = useState<NasNeeds | null>(null);
-  useDocumentTitle(loaded?.label ? `${loaded.label} · queue an encode` : 'Queue an encode · Seikou encoder');
+  /** A remux's release base; null until the first preview has offered the remembered one. */
+  const [release, setRelease] = useState<string | null>(null);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<RemuxPreview | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
+  /** The remux profile's tail, or null for an encode profile. */
+  const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
+  const what = tail === null ? 'an encode' : 'a remux';
+  useDocumentTitle(loaded?.label ? `${loaded.label} · queue ${what}` : `Queue ${what} · Seikou encoder`);
+
+  useEffect(() => {
+    const out = outDir.trim();
+    if (tail === null || out === '') {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    let live = true;
+    const timer = setTimeout(() => {
+      api.remuxPreview(discKey, playlistId, { episodes: spec, base: (release ?? '').trim(), tail, out }).then(
+        (answer) => {
+          if (!live) return;
+          setPreview(answer);
+          setPreviewError(null);
+          setReleaseError(null);
+          setRelease((r) => r ?? answer.rememberedBase ?? '');
+        },
+        (e: unknown) => {
+          if (!live) return;
+          setPreview(null);
+          const message = e instanceof Error ? e.message : String(e);
+          const onRelease = e instanceof ApiError && e.details.field === 'base';
+          setReleaseError(onRelease ? message : null);
+          setPreviewError(onRelease ? null : message);
+        },
+      );
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [api, discKey, playlistId, spec, tail, release, outDir]);
 
   useEffect(() => {
     let live = true;
@@ -170,8 +235,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         });
         const first = profiles.find((p) => p.id === startProfile) ?? profiles[0];
         setProfileId(first?.id ?? 'default');
-        setDestination(first?.settings.destination === 'nas' && nas?.paired === true ? 'nas' : 'folder');
-        setTestIds(first === undefined ? [] : [first.id]);
+        setDestination(first?.settings.kind === 'encode' && first.settings.destination === 'nas' && nas?.paired === true ? 'nas' : 'folder');
+        const firstEncode = first !== undefined && makesEncodes(first) ? first : profiles.find(makesEncodes);
+        setTestIds(firstEncode === undefined ? [] : [firstEncode.id]);
         setOutDir(suggested ?? '');
       },
       (e: unknown) => {
@@ -203,13 +269,14 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     );
   }
 
-  const profile = loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0];
+  const remux = tail !== null;
+  const encodeProfiles = loaded.profiles.filter(makesEncodes);
   const grouping = fromSpec(spec, loaded.chapters.length);
   const episodes = grouping === null ? [] : episodesOf(grouping, loaded.chapters.length);
   const lengths = episodeLengths(episodes, loaded.chapters.map((c) => c.lengthMs));
   const label = loaded.label ?? 'This disc';
   const paired = loaded.nas?.paired === true ? loaded.nas : null;
-  const toNas = destination === 'nas' && paired !== null;
+  const toNas = !remux && destination === 'nas' && paired !== null;
   const rows = loaded.info === 'unreadable' ? null : episodeRows(episodes.map((e, i) => ({ index: i + 1, first: e.from })), loaded.info, loaded.recordShow);
   const needs: NasNeeds = rows === null ? NO_NEEDS : { missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
   const encodesOff = paired?.encodes === 'not-configured';
@@ -218,7 +285,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const choose = (next: string): void => {
     setProfileId(next);
     const picked = loaded.profiles.find((p) => p.id === next);
-    if (picked !== undefined) setDestination(picked.settings.destination === 'nas' && paired !== null ? 'nas' : 'folder');
+    if (picked !== undefined) setDestination(picked.settings.kind === 'encode' && picked.settings.destination === 'nas' && paired !== null ? 'nas' : 'folder');
   };
 
   const submit = async (without: boolean): Promise<void> => {
@@ -228,9 +295,21 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     setAlertText(null);
     setMismatch(null);
     setRefusedNeeds(null);
-    const settings = toNas ? { ...profile.settings, web: false, destination: 'nas' as const } : { ...profile.settings, destination: 'folder' as const };
+    setReleaseError(null);
+    const s = profile.settings;
     try {
-      const job = await api.createJob({ discKey, playlistId, episodeSpec: spec, settings, outDir: toNas ? '' : outDir.trim(), noSubtitles: without });
+      const job = await api.createJob(
+        s.kind === 'remux'
+          ? { discKey, playlistId, episodeSpec: spec, settings: s, outDir: outDir.trim(), noSubtitles: false, release: (release ?? '').trim() }
+          : {
+              discKey,
+              playlistId,
+              episodeSpec: spec,
+              settings: toNas ? { ...s, web: false, destination: 'nas' } : { ...s, destination: 'folder' },
+              outDir: toNas ? '' : outDir.trim(),
+              noSubtitles: without,
+            },
+      );
       if (job.warning === 'replaces-files') noteReplacesFiles(job.id);
       navigate(routeHref({ kind: 'job', jobId: job.id }, location.search));
     } catch (e) {
@@ -238,6 +317,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       if (!(e instanceof ApiError)) return setAlertText(e instanceof Error ? e.message : String(e));
       if (e.code === 'record-mismatch') return setMismatch({ recordSpec: text(e.details.recordEpisodeSpec, '?'), spec: text(e.details.episodeSpec, spec) });
       if (FOLDER_ERRORS.has(e.code)) return setFolderError(e.message);
+      if (e.code === 'bad-release' && e.details.field === 'release') return setReleaseError(e.message);
       if (e.code === 'nas-needs-title') return setRefusedNeeds({ ...NO_NEEDS, missing: numbers(e.details.episodes) });
       if (e.code === 'nas-duplicate-episodes') return setRefusedNeeds({ ...NO_NEEDS, shared: [numbers(e.details.episodes)] });
       setAlertText(e.message);
@@ -259,7 +339,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     setTestIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : ids.length < MAX_TEST_PROFILES ? [...ids, id] : ids));
 
   const runTest = async (): Promise<void> => {
-    const chosen = loaded.profiles.filter((p) => testIds.includes(p.id));
+    const chosen = encodeProfiles.filter((p) => testIds.includes(p.id));
     if (chosen.length === 0) return;
     setBusy(true);
     setTestError(null);
@@ -289,7 +369,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         <Link to={{ kind: 'library' }}>Library</Link> / <Link to={{ kind: 'disc', discKey }}>{label}</Link> /{' '}
         <Link to={{ kind: 'episodes', discKey, playlistId }}>Episodes</Link>
       </p>
-      <h1 className="page-title disc-title">Queue an encode</h1>
+      <h1 className="page-title disc-title">{remux ? 'Queue a remux' : 'Queue an encode'}</h1>
       <p className="queue-disc">{label}</p>
       <p className="muted">
         Playlist <span className="num">{playlistId}</span>, {episodes.length} {episodes.length === 1 ? 'episode' : 'episodes'} (
@@ -322,80 +402,114 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           {profile !== undefined && <span className="hint">{profileSummary(profile.settings)}</span>}
         </div>
 
-        <fieldset className="field queue-test" aria-labelledby="queue-test-legend">
-          <legend className="field-label" id="queue-test-legend">
-            Run a test encode first
-          </legend>
-          <span className="hint">
-            Encodes five short stretches of the first episode with each ticked profile (up to {MAX_TEST_PROFILES}), so you can watch them side by side
-            and compare the size each would make.
-          </span>
-          <div className="queue-test-profiles">
-            {loaded.profiles.map((p) => {
-              const ticked = testIds.includes(p.id);
-              return (
-                <div key={p.id} className="queue-test-profile">
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={ticked}
-                      disabled={busy || (!ticked && testIds.length >= MAX_TEST_PROFILES)}
-                      aria-describedby={`queue-test-${p.id}`}
-                      onChange={() => toggleTest(p.id)}
-                    />
-                    <span>{p.name}</span>
-                  </label>
-                  <span className="hint" id={`queue-test-${p.id}`}>
-                    {testSummary(p.settings)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-          {testError !== null && (
-            <span className="error field-error" role="alert">
-              {testError}
+        {encodeProfiles.length > 0 && (
+          <fieldset className="field queue-test" aria-labelledby="queue-test-legend">
+            <legend className="field-label" id="queue-test-legend">
+              Run a test encode first
+            </legend>
+            <span className="hint">
+              Encodes five short stretches of the first episode with each ticked profile (up to {MAX_TEST_PROFILES}), so you can watch them side by side
+              and compare the size each would make.
             </span>
-          )}
-          <div className="actions">
-            <button type="button" className="quiet" disabled={busy || testIds.length === 0} onClick={() => void runTest()}>
-              Run test encode
-            </button>
-          </div>
-        </fieldset>
-
-        <fieldset className="field queue-destination" aria-labelledby="queue-destination-legend">
-          <legend className="field-label" id="queue-destination-legend">
-            Where the episodes go
-          </legend>
-          <label className="check">
-            <input type="radio" name="queue-destination" checked={!toNas} disabled={busy} onChange={() => setDestination('folder')} />
-            <span>A folder on this Mac</span>
-          </label>
-          <label className="check">
-            <input
-              type="radio"
-              name="queue-destination"
-              checked={toNas}
-              disabled={busy || paired === null}
-              aria-describedby="queue-nas-hint"
-              onChange={() => setDestination('nas')}
-            />
-            <span>The NAS (Encodes library)</span>
-          </label>
-          <span className="hint queue-destination-hint" id="queue-nas-hint">
-            {paired === null ? (
-              <>
-                Pair with your NAS in <Link to={{ kind: 'settings' }}>Settings</Link>
-              </>
-            ) : (
-              <>
-                Each episode is uploaded to <span className="num">{paired.host}</span> as {paired.personName} once it is encoded, then removed from this
-                Mac. No web package is made.
-              </>
+            <div className="queue-test-profiles">
+              {encodeProfiles.map((p) => {
+                const ticked = testIds.includes(p.id);
+                return (
+                  <div key={p.id} className="queue-test-profile">
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={ticked}
+                        disabled={busy || (!ticked && testIds.length >= MAX_TEST_PROFILES)}
+                        aria-describedby={`queue-test-${p.id}`}
+                        onChange={() => toggleTest(p.id)}
+                      />
+                      <span>{p.name}</span>
+                    </label>
+                    <span className="hint" id={`queue-test-${p.id}`}>
+                      {testSummary(p.settings)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {testError !== null && (
+              <span className="error field-error" role="alert">
+                {testError}
+              </span>
             )}
-          </span>
-        </fieldset>
+            <div className="actions">
+              <button type="button" className="quiet" disabled={busy || testIds.length === 0} onClick={() => void runTest()}>
+                Run test encode
+              </button>
+            </div>
+          </fieldset>
+        )}
+
+        {remux ? (
+          <div className="field">
+            <label className="field-label" htmlFor="queue-release">
+              Release
+            </label>
+            <input
+              id="queue-release"
+              type="text"
+              className="num"
+              value={release ?? ''}
+              spellCheck={false}
+              autoComplete="off"
+              disabled={busy}
+              aria-invalid={releaseError !== null}
+              aria-describedby={releaseError !== null ? 'queue-release-error' : 'queue-release-hint'}
+              onChange={(e) => {
+                setRelease(e.target.value);
+                setReleaseError(null);
+              }}
+            />
+            {releaseError !== null ? (
+              <span className="error field-error" id="queue-release-error" role="alert">
+                {releaseError}
+              </span>
+            ) : (
+              <span className="hint" id="queue-release-hint">
+                The show and season, such as <span className="num">Lantern.Road.S01</span>. The folder and the files start with it.
+              </span>
+            )}
+          </div>
+        ) : (
+          <fieldset className="field queue-destination" aria-labelledby="queue-destination-legend">
+            <legend className="field-label" id="queue-destination-legend">
+              Where the episodes go
+            </legend>
+            <label className="check">
+              <input type="radio" name="queue-destination" checked={!toNas} disabled={busy} onChange={() => setDestination('folder')} />
+              <span>A folder on this Mac</span>
+            </label>
+            <label className="check">
+              <input
+                type="radio"
+                name="queue-destination"
+                checked={toNas}
+                disabled={busy || paired === null}
+                aria-describedby="queue-nas-hint"
+                onChange={() => setDestination('nas')}
+              />
+              <span>The NAS (Encodes library)</span>
+            </label>
+            <span className="hint queue-destination-hint" id="queue-nas-hint">
+              {paired === null ? (
+                <>
+                  Pair with your NAS in <Link to={{ kind: 'settings' }}>Settings</Link>
+                </>
+              ) : (
+                <>
+                  Each episode is uploaded to <span className="num">{paired.host}</span> as {paired.personName} once it is encoded, then removed from this
+                  Mac. No web package is made.
+                </>
+              )}
+            </span>
+          </fieldset>
+        )}
 
         {toNas ? (
           <>
@@ -449,24 +563,60 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           </div>
         )}
 
-        <div className="field">
-          <label className="check">
-            <input type="checkbox" checked={noSubtitles} disabled={busy} onChange={(e) => setNoSubtitles(e.target.checked)} />
-            <span>Encode without subtitles</span>
-          </label>
-          <span className="hint">Leave out the subtitle choices saved for this playlist. The disc's own picture subtitles follow the profile.</span>
-        </div>
+        {remux && (
+          <section className="field remux-names" aria-labelledby="queue-names-heading">
+            <h2 className="field-label" id="queue-names-heading">
+              What the remux writes
+            </h2>
+            {previewError !== null ? (
+              <p className="error" role="alert">
+                {previewError}
+              </p>
+            ) : outDir.trim() === '' ? (
+              <p className="muted">Type an output folder to see the names.</p>
+            ) : preview === null ? (
+              <p className="muted">Reading the names…</p>
+            ) : preview.folder === null ? (
+              <p className="muted">Type a release to see the names.</p>
+            ) : (
+              <>
+                <p className="num remux-folder">{preview.folder}</p>
+                <ul className="remux-files" aria-label="Files the remux writes">
+                  {preview.files.map((f) => (
+                    <li key={f.episode} className="num">
+                      {inFolder(f.path, preview.folder!)}
+                    </li>
+                  ))}
+                </ul>
+                {preview.folderExists && <p className="warn">This folder exists; the remux adds to it.</p>}
+                {preview.unfilled.length > 0 && <p className="hint">{unfilledNote(preview.unfilled)}</p>}
+              </>
+            )}
+          </section>
+        )}
+
+        {!remux && (
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={noSubtitles} disabled={busy} onChange={(e) => setNoSubtitles(e.target.checked)} />
+              <span>Encode without subtitles</span>
+            </label>
+            <span className="hint">Leave out the subtitle choices saved for this playlist. The disc's own picture subtitles follow the profile.</span>
+          </div>
+        )}
 
         {mismatch !== null && (
           <div className="queue-mismatch" role="alert">
             <p>
-              The saved subtitle choices are for episodes <span className="num">{mismatch.recordSpec}</span>, and this encode is for{' '}
+              The saved subtitle choices are for episodes <span className="num">{mismatch.recordSpec}</span>, and this {remux ? 'remux' : 'encode'} is for{' '}
               <span className="num">{mismatch.spec}</span>.
             </p>
             <div className="actions">
-              <button type="button" className="quiet" disabled={busy} onClick={() => void submit(true)}>
-                Encode without subtitles
-              </button>
+              {!remux && (
+                <button type="button" className="quiet" disabled={busy} onClick={() => void submit(true)}>
+                  Encode without subtitles
+                </button>
+              )}
               <button type="button" className="quiet" disabled={busy} onClick={openHelper}>
                 Open the helper
               </button>
@@ -492,8 +642,12 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         )}
 
         <div className="form-actions">
-          <button type="submit" className="primary" disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked}>
-            {busy ? 'Queueing…' : 'Queue encode'}
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked || (remux && (release ?? '').trim() === '')}
+          >
+            {busy ? 'Queueing…' : remux ? 'Queue remux' : 'Queue encode'}
           </button>
           <Link to={{ kind: 'episodes', discKey, playlistId }} className="quiet-link">
             Back to the episodes
@@ -508,14 +662,15 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
 type BatchResult = { readonly state: 'queued' } | { readonly state: 'refused'; readonly message: string };
 
 /**
- * Queues a batch of jobs, one per disc, with one settings profile and the NAS's Encodes library as the destination.
+ * Queues a batch of jobs, one per disc, with one encode profile (a remux profile is not offered: a remux goes to a
+ * folder) and the NAS's Encodes library as the destination.
  * The jobs go in order; a refusal is shown beside the disc it belongs to and the rest are still queued. What was
  * refused can be tried again once its cause is fixed.
  */
 function BatchQueueDialog({ api, batch, profile: startProfile, from }: BatchQueueProps) {
   const back: Route = from !== undefined ? { kind: 'season', ...from } : { kind: 'library' };
   const backText = from !== undefined ? 'Back to the season' : 'Back to the library';
-  const [loaded, setLoaded] = useState<{ profiles: readonly Profile[]; labels: ReadonlyMap<string, string>; nas: NasStatus | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ profiles: readonly EncodeProfile[]; labels: ReadonlyMap<string, string>; nas: NasStatus | null } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [profileId, setProfileId] = useState('default');
   const [results, setResults] = useState<ReadonlyMap<number, BatchResult>>(new Map());
@@ -537,8 +692,10 @@ function BatchQueueDialog({ api, batch, profile: startProfile, from }: BatchQueu
     ]).then(
       ([library, profiles, nas]) => {
         if (!live) return;
-        setLoaded({ profiles, labels: new Map(library.discs.map((d) => [d.key, d.label])), nas });
-        setProfileId((profiles.find((p) => p.id === startProfile) ?? profiles[0])?.id ?? 'default');
+        // a remux goes to a folder only, so the NAS batch offers encode profiles alone
+        const encodes = profiles.filter(makesEncodes);
+        setLoaded({ profiles: encodes, labels: new Map(library.discs.map((d) => [d.key, d.label])), nas });
+        setProfileId((encodes.find((p) => p.id === startProfile) ?? encodes[0])?.id ?? 'default');
       },
       (e: unknown) => {
         if (live) setLoadError(e instanceof Error ? e.message : String(e));

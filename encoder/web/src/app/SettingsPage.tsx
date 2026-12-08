@@ -2,7 +2,7 @@
 import { formatBuild, type BuildInfo } from '@seikou/nas/build-info';
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError } from '../api';
-import type { EncodeSettings, Profile } from '../api-types';
+import type { EncodeSettings, Profile, ProfileSettings, RemuxSettings } from '../api-types';
 import type { AppApi } from './app-api';
 import { NasPairing } from './NasPairing';
 import { useDocumentTitle } from './place';
@@ -20,6 +20,7 @@ export function exampleName(pattern: string): string {
 
 /** The settings of the built-in profile, which a new profile starts from. */
 export const STARTING_SETTINGS: EncodeSettings = {
+  kind: 'encode',
   crf: 25,
   preset: 4,
   filmGrain: 4,
@@ -31,8 +32,12 @@ export const STARTING_SETTINGS: EncodeSettings = {
   destination: 'folder',
 };
 
-/** The settings as one line of plain words, for a profile's row. */
-export function profileSummary(s: EncodeSettings): string {
+/** The release tail a new remux profile starts with: no release group. */
+export const STARTING_TAIL = '{res}.BluRay.Remux.{audio}.{video}';
+
+/** The settings as one line of plain words, for a profile's row: "Remux · <tail>" for a remux. */
+export function profileSummary(s: ProfileSettings): string {
+  if (s.kind === 'remux') return `Remux · ${s.tail}`;
   const parts = [
     `CRF ${s.crf}`,
     `preset ${s.preset}`,
@@ -51,6 +56,10 @@ const numberOf = (text: string): number => (text.trim() === '' ? Number.NaN : Nu
 
 interface Draft {
   name: string;
+  /** What the profile makes. */
+  kind: ProfileSettings['kind'];
+  /** A remux's release tail. */
+  tail: string;
   crf: string;
   preset: string;
   filmGrain: string;
@@ -63,9 +72,13 @@ interface Draft {
   destination: EncodeSettings['destination'];
 }
 
-function draftOf(name: string, s: EncodeSettings): Draft {
+function draftOf(name: string, settings: ProfileSettings): Draft {
+  // a remux's draft keeps the starting encode fields, so switching to Encodes shows them filled in
+  const s = settings.kind === 'encode' ? settings : { ...STARTING_SETTINGS, pgs: settings.pgs };
   return {
     name,
+    kind: settings.kind,
+    tail: settings.kind === 'remux' ? settings.tail : STARTING_TAIL,
     crf: String(s.crf),
     preset: String(s.preset),
     filmGrain: String(s.filmGrain),
@@ -78,8 +91,10 @@ function draftOf(name: string, s: EncodeSettings): Draft {
   };
 }
 
-function settingsOf(d: Draft): EncodeSettings {
+function settingsOf(d: Draft): ProfileSettings {
+  if (d.kind === 'remux') return { kind: 'remux', tail: d.tail, pgs: d.pgs } satisfies RemuxSettings;
   return {
+    kind: 'encode',
     crf: numberOf(d.crf),
     preset: numberOf(d.preset),
     filmGrain: numberOf(d.filmGrain),
@@ -97,7 +112,7 @@ function settingsOf(d: Draft): EncodeSettings {
 interface FormProps {
   /** The profile being edited, or null for a new one. */
   readonly profile: Profile | null;
-  readonly onSave: (name: string, settings: EncodeSettings) => Promise<void>;
+  readonly onSave: (name: string, settings: ProfileSettings) => Promise<void>;
   readonly onCancel: () => void;
 }
 
@@ -157,62 +172,97 @@ function ProfileForm({ profile, onSave, onCancel }: FormProps) {
     );
   };
 
+  const remux = draft.kind === 'remux';
   return (
     <form className="profile-form" onSubmit={(e) => void submit(e)}>
-      {field('name', 'Name', 'Shown when you queue an encode.', 'text')}
-      <div className="field-pair">
-        {field('crf', 'CRF', '0 to 63. Lower is better quality and bigger files.', 'number')}
-        {field('preset', 'Preset', '-1 to 13. Lower is slower and better.', 'number')}
-        {field('filmGrain', 'Film grain', '0 to 50. Grain the player adds back; 0 is none.', 'number')}
-        {field('opusBitrate', 'Opus bitrate (kb/s)', '6 to 512 for each audio track. Blank lets opusenc choose.', 'number', { placeholder: "opusenc's default" })}
-      </div>
-      <div className="field">
-        <label className="check">
-          <input type="checkbox" checked={draft.pgs} onChange={(e) => set('pgs', e.target.checked)} />
-          <span>PGS subtitles</span>
-        </label>
-        <span className="hint">Keep the disc's picture subtitles in each episode.</span>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={draft.web && draft.destination !== 'nas'}
-            disabled={draft.destination === 'nas'}
-            onChange={(e) => set('web', e.target.checked)}
-          />
-          <span>Web package</span>
-        </label>
-        <span className="hint">
-          {draft.destination === 'nas' ? 'Not made for the NAS, which plays the MKV itself.' : 'Also write each episode as a folder for the web player.'}
-        </span>
-      </div>
-      <fieldset className="field profile-destination" aria-labelledby={`${id}-destination`}>
-        <legend className="field-label" id={`${id}-destination`}>
-          Where the episodes go
+      {field('name', 'Name', remux ? 'Shown when you queue a remux.' : 'Shown when you queue an encode.', 'text')}
+      <fieldset className="field profile-kind" aria-labelledby={`${id}-kind`}>
+        <legend className="field-label" id={`${id}-kind`}>
+          Makes
         </legend>
         <label className="check">
-          <input type="radio" name={`${id}-destination`} checked={draft.destination === 'folder'} onChange={() => set('destination', 'folder')} />
-          <span>A folder on this Mac</span>
+          <input type="radio" name={`${id}-kind`} checked={!remux} onChange={() => set('kind', 'encode')} />
+          <span>Encodes (AV1)</span>
         </label>
         <label className="check">
-          <input type="radio" name={`${id}-destination`} checked={draft.destination === 'nas'} onChange={() => set('destination', 'nas')} />
-          <span>The NAS (Encodes library)</span>
+          <input type="radio" name={`${id}-kind`} checked={remux} onChange={() => set('kind', 'remux')} />
+          <span>Remuxes (the disc's streams)</span>
         </label>
-        <span className="hint">The queue dialog starts on this choice. The NAS needs pairing in Your NAS below.</span>
+        {fieldErrors.kind !== undefined && (
+          <span className="error field-error" role="alert">
+            {fieldErrors.kind}
+          </span>
+        )}
       </fieldset>
-      {field(
-        'namePattern',
-        'Output name pattern',
+      {remux ? (
         <>
-          {'{n}'} is the episode number. Episode 3 is saved as <span className="num">{exampleName(draft.namePattern)}</span>.
-        </>,
-        'text',
-      )}
-      {field(
-        'extraSvtArgs',
-        'Extra SVT-AV1 arguments',
-        "Separated by spaces and added after the encoder's own, so a value that contains a space isn't supported. Options set by the fields above are refused.",
-        'text',
-        { placeholder: '--lookahead 40', spellCheck: false },
+          {field('tail', 'Release tail', 'Tokens: {res}, {audio}, {video}. The folder and files start with the release base you give when queueing.', 'text', {
+            spellCheck: false,
+          })}
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={draft.pgs} onChange={(e) => set('pgs', e.target.checked)} />
+              <span>Include the disc's PGS subtitles</span>
+            </label>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="field-pair">
+            {field('crf', 'CRF', '0 to 63. Lower is better quality and bigger files.', 'number')}
+            {field('preset', 'Preset', '-1 to 13. Lower is slower and better.', 'number')}
+            {field('filmGrain', 'Film grain', '0 to 50. Grain the player adds back; 0 is none.', 'number')}
+            {field('opusBitrate', 'Opus bitrate (kb/s)', '6 to 512 for each audio track. Blank lets opusenc choose.', 'number', { placeholder: "opusenc's default" })}
+          </div>
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={draft.pgs} onChange={(e) => set('pgs', e.target.checked)} />
+              <span>PGS subtitles</span>
+            </label>
+            <span className="hint">Keep the disc's picture subtitles in each episode.</span>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={draft.web && draft.destination !== 'nas'}
+                disabled={draft.destination === 'nas'}
+                onChange={(e) => set('web', e.target.checked)}
+              />
+              <span>Web package</span>
+            </label>
+            <span className="hint">
+              {draft.destination === 'nas' ? 'Not made for the NAS, which plays the MKV itself.' : 'Also write each episode as a folder for the web player.'}
+            </span>
+          </div>
+          <fieldset className="field profile-destination" aria-labelledby={`${id}-destination`}>
+            <legend className="field-label" id={`${id}-destination`}>
+              Where the episodes go
+            </legend>
+            <label className="check">
+              <input type="radio" name={`${id}-destination`} checked={draft.destination === 'folder'} onChange={() => set('destination', 'folder')} />
+              <span>A folder on this Mac</span>
+            </label>
+            <label className="check">
+              <input type="radio" name={`${id}-destination`} checked={draft.destination === 'nas'} onChange={() => set('destination', 'nas')} />
+              <span>The NAS (Encodes library)</span>
+            </label>
+            <span className="hint">The queue dialog starts on this choice. The NAS needs pairing in Your NAS below.</span>
+          </fieldset>
+          {field(
+            'namePattern',
+            'Output name pattern',
+            <>
+              {'{n}'} is the episode number. Episode 3 is saved as <span className="num">{exampleName(draft.namePattern)}</span>.
+            </>,
+            'text',
+          )}
+          {field(
+            'extraSvtArgs',
+            'Extra SVT-AV1 arguments',
+            "Separated by spaces and added after the encoder's own, so a value that contains a space isn't supported. Options set by the fields above are refused.",
+            'text',
+            { placeholder: '--lookahead 40', spellCheck: false },
+          )}
+        </>
       )}
       {problem !== null && (
         <p className="error" role="alert">
@@ -236,7 +286,7 @@ interface RowProps {
   readonly editing: boolean;
   readonly onEdit: () => void;
   readonly onCancel: () => void;
-  readonly onSave: (name: string, settings: EncodeSettings) => Promise<void>;
+  readonly onSave: (name: string, settings: ProfileSettings) => Promise<void>;
   readonly onDuplicate: () => Promise<void>;
   readonly onDelete: () => Promise<void>;
 }
@@ -318,9 +368,10 @@ function ProfileRow({ profile, editing, onEdit, onCancel, onSave, onDuplicate, o
 }
 
 /**
- * The Settings page: the encode settings profiles. The built-in Default comes first and is only duplicated; the others
- * are edited in place (CRF, preset, film grain, Opus bitrate, PGS, web package, where the episodes go by default,
- * output name pattern, extra SVT-AV1 arguments), duplicated and deleted after a confirmation. A refused value is shown beside its field. Under them, "Your
+ * The Settings page: the settings profiles. The built-in Default comes first and is only duplicated; the others
+ * are edited in place, duplicated and deleted after a confirmation. A profile makes encodes (CRF, preset, film grain,
+ * Opus bitrate, PGS, web package, where the episodes go by default, output name pattern, extra SVT-AV1 arguments) or
+ * remuxes (the release tail and whether the disc's PGS go in; a remux goes to a folder). A refused value is shown beside its field. Under them, "Your
  * NAS" pairs the encoder with the NAS (`NasPairing`).
  */
 export function SettingsPage({ api }: SettingsPageProps) {
@@ -357,8 +408,8 @@ export function SettingsPage({ api }: SettingsPageProps) {
         </button>
       </div>
       <p className="muted content-lead">
-        A profile is a named set of encode settings. Queuing an encode copies the profile you pick into the job, so changing a profile later
-        leaves queued and finished jobs as they were.
+        A profile is a named set of settings for encodes or remuxes. Queuing copies the profile you pick into the job, so changing a profile
+        later leaves queued and finished jobs as they were.
       </p>
       {loadError !== null && (
         <p className="error" role="alert">

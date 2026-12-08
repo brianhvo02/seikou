@@ -7,7 +7,7 @@ import type { Job } from '../api-types';
 import type { AppApi } from './app-api';
 import { createJobsStore, type EventSourceCtor } from './job-events';
 import { noteReplacesFiles } from './job-model';
-import { FakeEventSource, makeEpisode, makeJob } from './job-test-support';
+import { DEFAULT_TEST_SETTINGS, FakeEventSource, makeEpisode, makeJob } from './job-test-support';
 import { JobsProvider } from './jobs-context';
 import { QueuePage } from './QueuePage';
 
@@ -56,7 +56,7 @@ describe('QueuePage', () => {
 
   it('follows a NAS job: its fetch, upload, failed upload and wait for the NAS, with no Files section', () => {
     const job = makeJob({
-      settings: { ...makeJob().settings, destination: 'nas' },
+      settings: { ...DEFAULT_TEST_SETTINGS, destination: 'nas' },
       waiting: 'Waiting for the NAS',
       episodes: [
         makeEpisode(1, { state: 'done', encoded: true, frames: 1000, framesDone: 1000, encodeId: '990001-1', path: '/data/nas-out/a/episode-01.mkv' }),
@@ -122,7 +122,7 @@ describe('QueuePage', () => {
   it('links the finished episodes files and the web package', () => {
     const done = makeJob({
       state: 'done',
-      settings: { ...makeJob().settings, web: true },
+      settings: { ...DEFAULT_TEST_SETTINGS, web: true },
       episodes: [makeEpisode(1, { state: 'done', framesDone: 5, frames: 5, encoded: true, path: '/out/lantern/episode-1.mkv' }), makeEpisode(2, { state: 'queued' })],
     });
     setup(fakeApi(), [done], done.id);
@@ -138,6 +138,32 @@ describe('QueuePage', () => {
     expect(within(items[0]!).getByText('LANTERN_HARBOR_D1')).toBeTruthy();
     expect(within(items[1]!).getByText('WAITING_DISC')).toBeTruthy();
     expect(within(items[2]!).getByRole('link', { name: /TEST_DISC/ }).getAttribute('href')).toMatch(/^\/test\/cccccccccccccccc/);
+  });
+
+  it("says Remux on a remux job's line", () => {
+    const cli = "seikou-encode encode /discs/LANTERN_HARBOR_D1 --playlist 00001 --episodes '1-3,4-6' --remux --release Lantern.Road.S01 --tail '{res}.BluRay.Remux.{audio}.{video}' --out /out";
+    const remux = makeJob({
+      settings: { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true },
+      remux: { base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}' },
+      outDir: '/out',
+      cli,
+      episodes: [
+        makeEpisode(1, { state: 'done', encoded: true, frames: 5, framesDone: 5, path: '/out/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264/Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264.mkv' }),
+        makeEpisode(2, { state: 'running', frames: 1000, framesDone: 250 }),
+      ],
+    });
+    setup(fakeApi(), [remux]);
+    expect(within(screen.getByRole('listitem')).getByText(/^Remux · Playlist 00001, 2 episodes/)).toBeTruthy();
+    cleanup();
+    FakeEventSource.reset();
+    setup(fakeApi(), [remux], remux.id);
+    const folder = '/out/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264';
+    expect(screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === `Remux to ${folder}`)).toBeTruthy();
+    expect(screen.getByText(cli)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264.mkv' }).getAttribute('href')).toBe(
+      `/api/outputs/${remux.id}/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264/Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264.mkv?t=tok`,
+    );
+    expect(screen.queryByRole('link', { name: 'episode.json' })).toBeNull();
   });
 
   it("keeps NAS upper-case in a row's wait", () => {
