@@ -5,6 +5,7 @@ import { splitAnnexB, unescapeRbsp } from './nal';
 const NAL_SPS = 33;
 const IRAP_FIRST = 16;
 const IRAP_LAST = 21;
+const IRAP_RESERVED_LAST = 23;
 const IDR_W_RADL = 19;
 const IDR_N_LP = 20;
 
@@ -103,7 +104,7 @@ const MAX_VCL_TYPE = 31;
  * Classifies one H.265 access unit (Annex B) from its first VCL NAL unit (H.265 Table 7-1) and collects its parameter
  * sets and prefix SEI. A picture counts as a non-reference only when its type is a sub-layer non-reference type
  * (even types 0 to 14) at the highest temporal layer, which is `topTemporalId` when given and otherwise the unit's
- * own SPS's `sps_max_sub_layers_minus1`; with neither, only temporal layer 0 qualifies.
+ * own SPS's `sps_max_sub_layers_minus1`; with neither the top layer is unknown and the unit counts as a reference.
  * @internal
  */
 export function hevcUnitInfo(annexB: Uint8Array, topTemporalId?: number): HevcUnitInfo {
@@ -121,12 +122,12 @@ export function hevcUnitInfo(annexB: Uint8Array, topTemporalId?: number): HevcUn
     else if (type === NAL_PREFIX_SEI) prefixSei.push(nal);
   }
   const type = first?.type ?? -1;
-  const top = topTemporalId ?? (sps && sps.length > 2 ? (sps[2] >> 1) & 7 : 0);
+  const top = topTemporalId ?? (sps && sps.length > 2 ? (sps[2] >> 1) & 7 : null);
   const subLayerNonReference = type >= 0 && type <= 14 && type % 2 === 0;
   return {
-    key: type >= IRAP_FIRST && type <= 23,
+    key: type >= IRAP_FIRST && type <= IRAP_RESERVED_LAST,
     leading: type === 8 || type === 9 ? 'rasl' : type === 6 || type === 7 ? 'radl' : null,
-    reference: !(subLayerNonReference && first !== null && first.temporalId === top),
+    reference: !(subLayerNonReference && first !== null && top !== null && first.temporalId === top),
     vps,
     sps,
     pps,

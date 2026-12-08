@@ -54,7 +54,7 @@ function hdrUnits(count: number): Uint8Array[] {
 
 describe('HEVC unit info', () => {
   it('marks IRAP units as keys', () => {
-    const units = hdrUnits(12).map(hevcUnitInfo);
+    const units = hdrUnits(12).map((unit) => hevcUnitInfo(unit));
     expect(units[0]).toMatchObject({ key: true, leading: null, reference: true });
     expect(units[0].vps).not.toBeNull();
     expect(units[0].sps).not.toBeNull();
@@ -69,11 +69,12 @@ describe('HEVC unit info', () => {
     expect(hevcUnitInfo(au([0x2a, 0x01, 0xaf])).leading).toBeNull();
     expect(hevcUnitInfo(au([0x10, 0x01, 0xaf])).leading).toBe('rasl');
     expect(hevcUnitInfo(au([0x0c, 0x01, 0xaf])).leading).toBe('radl');
-    for (const u of hdrUnits(48).map(hevcUnitInfo)) expect(u.leading).toBeNull();
+    for (const u of hdrUnits(48).map((unit) => hevcUnitInfo(unit))) expect(u.leading).toBeNull();
   });
 
   it('treats only sub-layer non-reference pictures at the top layer as non-references', () => {
-    expect(hevcUnitInfo(au([0x00, 0x01, 0xd0])).reference).toBe(false); // TRAIL_N, temporal id 0
+    expect(hevcUnitInfo(au([0x00, 0x01, 0xd0]), 0).reference).toBe(false); // TRAIL_N, temporal id 0, top layer 0
+    expect(hevcUnitInfo(au([0x00, 0x01, 0xd0])).reference).toBe(true); // TRAIL_N, temporal id 0, top layer unknown
     expect(hevcUnitInfo(au([0x00, 0x03, 0xd0])).reference).toBe(true); // TRAIL_N, temporal id 2, top layer unknown
     expect(hevcUnitInfo(au([0x00, 0x03, 0xd0]), 2).reference).toBe(false);
     expect(hevcUnitInfo(au([0x00, 0x03, 0xd0]), 3).reference).toBe(true);
