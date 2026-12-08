@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EpisodePlan } from '../../src/plan/episodes';
-import type { SelectedAudio } from '../../src/plan/audio-streams';
-import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type ReleaseTokens } from '../../src/remux/release';
+import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type FirstAudio, type ReleaseTokens } from '../../src/remux/release';
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const tokens: ReleaseTokens = { e: 1, res: '1080p', video: 'H.264', audio: 'FLAC2.0' };
@@ -19,8 +18,8 @@ afterEach(() => rmSync(outDir, { recursive: true, force: true }));
 function plan(height: number, interlaced: boolean): EpisodePlan {
   return { video: { height, interlaced } } as unknown as EpisodePlan;
 }
-function audio(codingType: number, channels: number): SelectedAudio {
-  return { codingType, channels } as unknown as SelectedAudio;
+function audio(codingType: number, channels: number, lfe = 0): FirstAudio {
+  return { codingType, layout: { channels, lfe } };
 }
 
 describe('release names', () => {
@@ -60,11 +59,13 @@ describe('release names', () => {
   });
 
   it('names 1080i and 5.1', () => {
-    expect(releaseTokens(plan(1080, true), [audio(0x81, 6)], 3)).toEqual({ e: 3, res: '1080i', video: 'H.264', audio: 'DD5.1' });
-    expect(releaseTokens(plan(720, false), [audio(0x84, 8)], null)).toMatchObject({ res: '720p', audio: 'DDP7.1' });
-    expect(releaseTokens(plan(2160, false), [audio(0x80, 2)], 1)).toMatchObject({ res: '2160p', audio: 'FLAC2.0' });
-    expect(releaseTokens(plan(576, false), [audio(0x82, 1)], 1)).toMatchObject({ res: '576p', audio: 'DTS1.0' });
-    expect(releaseTokens(plan(480, true), [audio(0x82, 6)], 1)).toMatchObject({ res: '480i' });
+    expect(releaseTokens(plan(1080, true), audio(0x81, 6, 1), 3)).toEqual({ e: 3, res: '1080i', video: 'H.264', audio: 'DD5.1' });
+    expect(releaseTokens(plan(720, false), audio(0x84, 8, 1), null)).toMatchObject({ res: '720p', audio: 'DDP7.1' });
+    expect(releaseTokens(plan(2160, false), audio(0x80, 2), 1)).toMatchObject({ res: '2160p', audio: 'FLAC2.0' });
+    expect(releaseTokens(plan(576, false), audio(0x82, 1), 1)).toMatchObject({ res: '576p', audio: 'DTS1.0' });
+    expect(releaseTokens(plan(480, true), audio(0x82, 6, 1), 1)).toMatchObject({ res: '480i' });
+    expect(releaseTokens(plan(1080, false), audio(0x80, 3), 1)).toMatchObject({ audio: 'FLAC3.0' });
+    expect(releaseTokens(plan(1080, false), audio(0x80, 8, 1), 1)).toMatchObject({ audio: 'FLAC7.1' });
     expect(fillTail(TAIL, { e: 1, res: '1080i', video: 'H.264', audio: 'DD5.1' })).toBe('1080i.BluRay.Remux.DD5.1.H.264-grp');
   });
 
@@ -77,7 +78,22 @@ describe('release names', () => {
 
   it('refuses a label of one dot and a coding type it has no name for', () => {
     expect(() => checkReleasePart('.', 'label')).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), [audio(0x83, 6)], 1)).toThrow(/0x83/);
+    expect(() => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1)).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1)).toThrow(/0x83/);
+    expect(() => releaseTokens(plan(1080, false), undefined, 1)).toThrow(RemuxNameError);
+  });
+
+  it('adds to an existing folder only when it differs in {audio} alone', async () => {
+    const other = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.DD2.0.H.264-grp');
+    mkdirSync(other);
+    const reused = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(reused.folder).toBe(other);
+    rmSync(other, { recursive: true });
+    mkdirSync(join(outDir, 'Lantern.Road.S02.720p.BluRay.Remux.FLAC2.0.H.264-grp'));
+    mkdirSync(join(outDir, 'Lantern.Road.S02.1080i.BluRay.Remux.FLAC2.0.H.264-grp'));
+    mkdirSync(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.HEVC-grp'));
+    const fresh = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(fresh.folder).toBe(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp'));
   });
 
   it('refuses an episode without a number', async () => {

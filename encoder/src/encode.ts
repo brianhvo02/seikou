@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { episodePgsTracks } from './disc/pgs';
 import { loadPlaylist } from './disc/playlist';
@@ -148,6 +148,22 @@ export function episodeName(pattern: string, index: number): string {
   return pattern.replaceAll('{n}', String(index).padStart(2, '0'));
 }
 
+/**
+ * Removes `from` and each folder above it up to and including `upTo` while they are empty; the first that is not
+ * empty, or cannot be removed, ends it.
+ */
+async function removeEmptyFolders(from: string, upTo: string): Promise<void> {
+  const stop = resolve(upTo);
+  for (let dir = resolve(from); ; dir = dirname(dir)) {
+    try {
+      await rmdir(dir);
+    } catch {
+      return;
+    }
+    if (dir === stop || dirname(dir) === dir) return;
+  }
+}
+
 /** `tools` as an encode's, or an error when they are a remux's. */
 function encodeToolsOf(tools: ToolPaths | RemuxToolPaths): ToolPaths {
   if ('svt' in tools) return tools;
@@ -273,7 +289,8 @@ export async function encodePlan(o: PlanEncodeOptions, onEvent: (e: EncodeEvent)
  * With `remux`, each episode is remuxed instead (`remuxPlan`): every episode is checked and its file named by
  * `releaseFiles` before the first is written, which throws `RemuxUnsupportedError` or `RemuxNameError` with nothing
  * created; the episodes go to the release folder (extras under `Extras/`), are tagged `SEIKOU_REMUX=1`, and their
- * paths are returned. `tools` must then be the remux's, else the encode's; the other kind throws before anything is
+ * paths are returned. A folder an episode's remux created is removed again when its failure leaves it empty; one that
+ * was there before is never removed. `tools` must then be the remux's, else the encode's; the other kind throws before anything is
  * written.
  */
 export async function encodeEpisodes(
@@ -335,6 +352,8 @@ export async function encodeEpisodes(
   // A remux settles every file's name, and refuses what it can't write, before anything is written.
   const remux = o.remux;
   const run = remux === undefined ? { kind: 'encode' as const, tools: encodeToolsOf(o.tools) } : { kind: 'remux' as const, tools: remuxToolsOf(o.tools) };
+  // A name reads each episode's first audio stream for its layout; on a NAS disc's mirror its clips must be fetched.
+  if (remux !== undefined) for (const { plan } of episodes) await assertPlanFetched(plan);
   const remuxFiles = remux === undefined ? null : await releaseFiles({ outDir: o.outDir, ...remux, info, episodes });
 
   if (isAborted()) throw abortError();
@@ -376,8 +395,14 @@ export async function encodeEpisodes(
       attachments: ass.attachments,
     };
     if (run.kind === 'remux') {
-      await mkdir(dirname(outPath), { recursive: true });
-      await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs }, onEvent);
+      // The first folder this episode creates (the release folder or its Extras), removed again if a failure leaves it empty.
+      const created = await mkdir(dirname(outPath), { recursive: true });
+      try {
+        await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs }, onEvent);
+      } catch (err) {
+        if (created !== undefined) await removeEmptyFolders(dirname(outPath), created);
+        throw err;
+      }
       if (isAborted()) throw abortError();
       outputs.push(outPath);
       onEvent({ kind: 'episode-done', episode: plan.index, message: `Finished episode ${plan.index}`, path: outPath });

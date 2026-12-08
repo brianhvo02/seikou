@@ -9,13 +9,13 @@ import type { MkvAudioTrack, TrackLabel } from '@seikou/matroska';
 import type { EncodeEvent } from '../encode';
 import { pidHex } from '../disc/pmt';
 import { readOggFlac } from '../mux/ogg-flac';
-import { abortError, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
+import { abortError, closePackets, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
 import { flacChain, type Chain, type RemuxToolPaths } from '../pipeline/chain';
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
 import type { EpisodePlan } from '../plan/episodes';
-import { COPIED_AUDIO, copyAudio } from './audio-copy';
+import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type ReleaseTokens } from './release';
 import { copyH264 } from './video-copy';
 
@@ -62,7 +62,7 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
 /**
  * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyH264`, each of `o.audio` that is LPCM
  * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth), and each
- * AC-3, DTS or E-AC-3 stream copied by `copyAudio`, in `o.audio`'s order. `checkRemuxable` runs first, and the video's
+ * AC-3, DTS or E-AC-3 stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
  * first segment is read before any tool starts, so a refused stream or a cut that is not on a key frame
  * (`RemuxCutError`) throws with nothing running and no partial file. Otherwise as `muxPlan`: written as
  * `<outPath>.partial` and renamed when complete, the chain's own error when one fails, an `AbortError` on abort.
@@ -76,23 +76,33 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
       const scripts = audio.map((a, i) => (a.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
       for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(plan, { cacheDir }, i));
       if (o.signal?.aborted === true) throw abortError();
-      // The copies are checked first: they open nothing, while the video holds its first clip open from here on.
+      // The copies are checked first: each reads its layout and closes its clip, while the video holds its first clip open from here on.
       const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
       // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
       const video = await copyH264(plan, o.firstFramePlaylistUs);
-      // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
-      const chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
+      // From here the video holds its first clip open: a failure before `muxPlan` has the packets closes them here.
+      let chains: (Chain | null)[];
+      try {
+        // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
+        chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
+      } catch (err) {
+        await closePackets(video.packets);
+        throw err;
+      }
       return {
         chains: chains.filter((c): c is Chain => c !== null),
         tracks: async () => {
-          const flacs = await Promise.all(chains.map((c) => (c === null ? null : readOggFlac(c.stream))));
+          const flacs = await Promise.all(chains.map((c) => (c === null ? null : readOggFlac(c.stream)))).catch(async (err: unknown) => {
+            await closePackets(video.packets);
+            throw err;
+          });
           const tracks = audio.map((a, i): Omit<MkvAudioTrack, keyof TrackLabel> => {
             const flac = flacs[i];
             if (flac) {
               return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, packets: flac.packets };
             }
             const copy = copies[i]!;
-            return { codecId: copy.codecId, channels: a.channels, sampleRate: a.sampleRate, packets: copy.packets };
+            return { codecId: copy.codecId, channels: copy.channels, sampleRate: a.sampleRate, packets: copy.packets };
           });
           return { video: video.track, videoPackets: video.packets, audio: tracks };
         },
@@ -115,7 +125,8 @@ export interface RemuxEpisode {
  * in the list) or `info.extras` (by its first playlist chapter) gives it a label; otherwise its number is the one
  * `info.titles` gives its first playlist chapter, and an episode with none is refused (`RemuxNameError`). Every file
  * goes into one release folder, named from the tokens of the run's first episode that is not an extra (else its
- * first episode); see `releasePaths`. Two episodes named the same file are refused.
+ * first episode); see `releasePaths`. Two episodes named the same file are refused. `{audio}`'s layout is read from
+ * each episode's first audio stream (`readAudioLayout`), so the clips it starts in must be readable.
  */
 export async function releaseFiles(o: {
   outDir: string;
@@ -127,7 +138,8 @@ export async function releaseFiles(o: {
 }): Promise<Map<number, string>> {
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
-  const named = o.episodes.map(({ plan, audio }) => {
+  const named: { index: number; extra: string | null; tokens: ReleaseTokens }[] = [];
+  for (const { plan, audio } of o.episodes) {
     checkRemuxable(plan, audio);
     const first = plan.chapters[0]?.playlistChapter;
     const key = first === undefined ? undefined : String(first);
@@ -137,8 +149,10 @@ export async function releaseFiles(o: {
       if (!EXTRA_LABEL.test(extra)) throw new RemuxNameError(`The label "${extra}" of episode ${plan.index} is not 1 to 32 letters, digits, underscores or hyphens.`);
     }
     const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
-    return { index: plan.index, extra, tokens: releaseTokens(plan, audio, number) };
-  });
+    const lead = audio[0];
+    const firstAudio = lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
+    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, firstAudio, number) });
+  }
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();
   const folderTokens: ReleaseTokens = head.tokens;

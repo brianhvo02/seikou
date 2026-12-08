@@ -5,8 +5,8 @@
  */
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { SelectedAudio } from '../plan/audio-streams';
 import type { EpisodePlan } from '../plan/episodes';
+import { layoutName, type AudioLayout } from './audio-layout';
 
 /** A name part that cannot be used; the command line reports it as a usage error (exit 2). */
 export class RemuxNameError extends Error {
@@ -28,38 +28,32 @@ export interface ReleaseTokens {
 
 const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x80: 'FLAC', 0x81: 'DD', 0x82: 'DTS', 0x84: 'DDP' };
 
-function channelName(channels: number): string {
-  switch (channels) {
-    case 1:
-      return '1.0';
-    case 2:
-      return '2.0';
-    case 6:
-      return '5.1';
-    case 8:
-      return '7.1';
-    default:
-      throw new Error(`No release name for ${channels} audio channels`);
-  }
-}
-
 /** The size name of a picture `height` lines high: the standard size at or below it, so an unlisted height takes the next one down (under 576 is 480). */
 function resolution(height: number): string {
   for (const h of [2160, 1080, 720, 576]) if (height >= h) return String(h);
   return '480';
 }
 
-/** The tokens of an episode's file: its picture, its first audio stream and its number (null when it has none). */
-export function releaseTokens(plan: EpisodePlan, audio: readonly SelectedAudio[], episodeNumber: number | null): ReleaseTokens {
-  const first = audio[0];
-  if (first === undefined) throw new Error('A release name needs an audio stream');
+/** A file's first audio stream as its name tells it: its CLPI coding type and the layout read from the stream (`readAudioLayout`). */
+export interface FirstAudio {
+  codingType: number;
+  layout: AudioLayout;
+}
+
+/**
+ * The tokens of an episode's file: its picture, its first audio stream (undefined when it has none) and its number
+ * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`).
+ * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
+ */
+export function releaseTokens(plan: EpisodePlan, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
+  if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
   const codec = AUDIO_NAMES[first.codingType];
-  if (codec === undefined) throw new Error(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
+  if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
   return {
     e: episodeNumber,
     res: `${resolution(plan.video.height)}${plan.video.interlaced ? 'i' : 'p'}`,
     video: 'H.264',
-    audio: `${codec}${channelName(first.channels)}`,
+    audio: `${codec}${layoutName(first.layout)}`,
   };
 }
 
@@ -85,11 +79,17 @@ export function fillTail(tail: string, t: ReleaseTokens): string {
   return tail.replaceAll('{res}', t.res).replaceAll('{video}', t.video).replaceAll('{audio}', t.audio);
 }
 
+/** `text` with the characters a regular expression gives meaning to escaped. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * The release folder and the file inside it. The folder is `<outDir>/<base>.<tail filled with folderTokens>`, unless
- * that does not exist and exactly one folder of `outDir` starts with `<base>.`, which is then the release to add to.
- * An episode is `<base>E<nn>.<tail>.mkv`; an extra goes to `Extras/<base>.<label>.<tail>.mkv`. `episode`, when given,
- * is named in the error for an episode without a number.
+ * that does not exist and exactly one folder of `outDir` differs from it only in what `{audio}` fills (an extras job
+ * with other audio than the episodes'), which is then the release to add to; a folder of another resolution or video
+ * is never taken. An episode is `<base>E<nn>.<tail>.mkv`; an extra goes to `Extras/<base>.<label>.<tail>.mkv`.
+ * `episode`, when given, is named in the error for an episode without a number.
  */
 export async function releasePaths(o: {
   outDir: string;
@@ -107,8 +107,14 @@ export async function releasePaths(o: {
   let folder = join(o.outDir, wanted);
   const entries = await readdir(o.outDir, { withFileTypes: true }).catch(() => []);
   const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-  if (!dirs.includes(wanted)) {
-    const same = dirs.filter((d) => d.startsWith(`${o.base}.`));
+  if (!dirs.includes(wanted) && o.tail.includes('{audio}')) {
+    const t = o.folderTokens;
+    const pattern = escapeRegExp(`${o.base}.${o.tail}`)
+      .replaceAll(escapeRegExp('{res}'), escapeRegExp(t.res))
+      .replaceAll(escapeRegExp('{video}'), escapeRegExp(t.video))
+      .replaceAll(escapeRegExp('{audio}'), '[^/\\\\]+');
+    const re = new RegExp(`^${pattern}$`);
+    const same = dirs.filter((d) => re.test(d));
     if (same.length === 1) folder = join(o.outDir, same[0]!);
   }
   const tail = fillTail(o.tail, o.tokens);

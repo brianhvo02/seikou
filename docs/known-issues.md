@@ -76,10 +76,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   screens, or a title the NAS matched meanwhile, shows in a show's page only after Rescan, which reads every show's
   detail again (`?refresh=1`); a check made here refreshes the titles it changed. *Revisit if* the delay confuses: ask
   the NAS for a catalogue version.
-- **A remux's copied AC-3, E-AC-3 and DTS tracks take their channel count from the playlist.** The track's Channels
-  is the STN entry's audio format code (`SelectedAudio.channels`: 1, 2, or 6 for any multi-channel layout), which can't
-  tell 5.1 from 7.1, so a 7.1 stream is labelled 6 channels; the frames themselves are copied whole and decode as they
-  are. *Revisit if* a player trusts the label over the stream: read the channel layout from the first frame's header.
+- **A remux counts a DTS stream's channels from its core header and the XCh extension only.** The layout in `{audio}`
+  and the track's Channels is read from each stream's own headers (LPCM's channel assignment, AC-3 and E-AC-3's
+  `acmod`, `lfeon` and `chanmap`, DTS's `AMODE`, `LFF` and XCh), but a DTS core carrying an XXCH extension (more than
+  6.1 channels without DTS-HD) is counted as its core; the frames are copied whole and decode as they are. *Revisit if*
+  such a stream turns up: read the XXCH header's channel mask.
 
 ## Video
 

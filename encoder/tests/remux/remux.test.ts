@@ -87,6 +87,32 @@ async function disc3Record(pids: readonly number[] = [0x1100, 0x1101, 0x1103]): 
   };
 }
 
+/** The length in ms of a FLAC frame at 48 kHz, from its header's block size (RFC 9639 §9.1.1). */
+function flacBlockMs(frame: Uint8Array): number {
+  const code = frame[2]! >> 4;
+  let samples: number;
+  if (code === 1) samples = 192;
+  else if (code >= 2 && code <= 5) samples = 576 << (code - 2);
+  else if (code >= 8) samples = 256 << (code - 8);
+  else {
+    // The coded frame number's length is its first byte's leading ones (one byte when there are none).
+    const lead = frame[4]!;
+    let numberBytes = 1;
+    if (lead >= 0x80) while ((lead << numberBytes) & 0x80) numberBytes++;
+    const at = 4 + numberBytes;
+    samples = (code === 6 ? frame[at]! : (frame[at]! << 8) | frame[at + 1]!) + 1;
+  }
+  return (samples * 1000) / 48_000;
+}
+
+/** disc3's playlist planned as one episode, with no audio. */
+async function disc3Plans(): Promise<ReturnType<typeof planEpisodes>> {
+  const playlist = await loadPlaylist(fx('fixtures/disc3'), '00000');
+  const probes = new Map<string, ClipProbe>();
+  for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+  return planEpisodes(playlist, probes, parseEpisodeSpec('1-', playlist.chapters.length), [], await readPlaylistPmts(playlist));
+}
+
 describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
   it('remuxes disc1 into a release folder', async () => {
     const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
@@ -126,6 +152,23 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
       ['A_AC3', 'English', 'eng'],
       ['A_DTS', 'French', 'fra'],
     ]);
+    // Every track starts at the first video frame, and the tracks end together, within one video frame.
+    const plan = (await disc3Plans())[0]!;
+    const frameMs = (plan.video.fpsDen * 1000) / plan.video.fpsNum;
+    // A block's length: one video frame, a FLAC frame's block size, 1536 samples of AC-3, 512 of DTS.
+    const lengthMs = [() => frameMs, flacBlockMs, () => 32, () => 512 / 48];
+    const first = new Map<number, number>();
+    const end = new Map<number, number>();
+    for await (const b of mkv.blocks()) {
+      if (!first.has(b.track)) first.set(b.track, b.timeMs);
+      end.set(b.track, Math.max(end.get(b.track) ?? -Infinity, b.timeMs + lengthMs[b.track - 1]!(b.data)));
+    }
+    expect([...first.values()]).toEqual([0, 0, 0, 0]);
+    const ends = [...end.values()];
+    expect(Math.max(...ends) - Math.min(...ends)).toBeLessThanOrEqual(frameMs);
+    // The Segment lasts to the end of the last video frame.
+    expect(mkv.durationMs).toBeCloseTo(end.get(1)!, 3);
+    expect(mkv.durationMs).toBeCloseTo(Number(plan.durationNs) / 1e6, 0);
   }, 600_000);
 
   it('refuses streams a remux does not copy', async () => {
@@ -148,6 +191,18 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
     await expect(run).rejects.toMatchObject({ name: 'AbortError' });
     expect(controller.signal.aborted).toBe(true);
     expect(readdirSync(out, { recursive: true }).filter((n) => String(n).endsWith('.mkv') || String(n).endsWith('.partial'))).toEqual([]);
+  }, 600_000);
+
+  it('removes the folders a failed remux created, and only those', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const tools = { ...remuxToolPaths()!, flac: fx('tests/fake-bin/flac') };
+    const extras = { base: 'Lantern.Road.S01', tail: TAIL, extras: { 1: 'NCOP1' } };
+    await expect(encodeEpisodes(options(fx('fixtures/disc1'), '1-2', out, { tools, remux: extras }), () => {})).rejects.toBeInstanceOf(ChainError);
+    expect(readdirSync(out)).toEqual([]);
+    // A release folder that was there before stays, though the failure leaves it empty; its new Extras folder goes.
+    mkdirSync(join(out, FOLDER));
+    await expect(encodeEpisodes(options(fx('fixtures/disc1'), '1-2', out, { tools, remux: extras }), () => {})).rejects.toBeInstanceOf(ChainError);
+    expect(readdirSync(out, { recursive: true })).toEqual([FOLDER]);
   }, 600_000);
 
   it('keeps an earlier remux when one fails', async () => {

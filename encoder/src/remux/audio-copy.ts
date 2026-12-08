@@ -5,6 +5,7 @@ import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvAudioPacket } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
 import type { EpisodePlan, Segment } from '../plan/episodes';
+import { ac3Layout, dtsLayout, eac3Layout, lpcmLayout, type AudioLayout } from './audio-layout';
 
 // Every AC-3, E-AC-3 and DTS frame is a decoder start point, so a copy can't be cut inside a frame: a segment takes the
 // frames whose start falls inside its planned span, and the track is at most one frame off at each end. A frame's time
@@ -18,6 +19,13 @@ export const COPIED_AUDIO: ReadonlyMap<number, { kind: FramerKind; codecId: stri
   // The `dts` framer drops DTS-HD extension substreams, so only DTS without an extension (0x82) is copied.
   [0x82, { kind: 'dts', codecId: 'A_DTS' }],
 ]);
+
+/** CLPI stream coding type of LPCM audio. */
+const LPCM = 0x80;
+/** Reads the layout of one frame of each copied kind. */
+const FRAME_LAYOUT: Readonly<Partial<Record<FramerKind, (frame: Uint8Array) => AudioLayout>>> = { ac3: ac3Layout, eac3: eac3Layout, dts: dtsLayout };
+/** How many PES of a stream are read for its layout before giving up. */
+const LAYOUT_PES = 64;
 
 /** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
 const PTS_WRAP = 2 ** 33;
@@ -103,8 +111,41 @@ export async function* dropOverlaps(frames: AsyncIterable<PlacedFrame>): AsyncGe
 }
 
 /**
- * An episode's audio stream copied from the disc: its Matroska codec id and its packets, one per frame (an E-AC-3
- * access unit is one frame). `trackIndex` picks the stream among the plan's audio (`plan.audio` and each segment's
+ * The channel layout of the plan's audio stream `trackIndex`, whose CLPI coding type is `codingType` (LPCM or one of
+ * `COPIED_AUDIO`'s), read from the stream itself where the plan's first segment with frames starts: an LPCM PES's
+ * header, or the first AC-3, E-AC-3 or DTS frame (`audio-layout.ts`). Only the first PES are read, and the clip is
+ * closed after. Rejects for another coding type, a plan without that stream, a clip that cannot be read, or no
+ * readable header in the first 64 PES.
+ */
+export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, codingType: number): Promise<AudioLayout> {
+  const kind = COPIED_AUDIO.get(codingType)?.kind;
+  if (codingType !== LPCM && kind === undefined) throw new Error(`Episode ${plan.index}: no channel layout is read for audio coding type 0x${codingType.toString(16)}`);
+  const segment = plan.segments.find((s) => s.videoFrames[1] > s.videoFrames[0]) ?? plan.segments[0];
+  const track = segment?.audioTracks[trackIndex];
+  if (segment === undefined || track === undefined) throw new Error(`Episode ${plan.index} has no audio stream ${trackIndex}`);
+  const frame90 = (plan.video.fpsDen * 90000) / plan.video.fpsNum;
+  const where = `Clip ${segment.item.clipId}, PID 0x${track.pid.toString(16)}`;
+  const framer = kind === undefined ? null : new AudioFramer(kind);
+  const layoutOf = (frame: AudioFrame): AudioLayout => FRAME_LAYOUT[kind!]!(frame.data);
+  let read = 0;
+  // Leaving the loop closes the reader, and with it the clip.
+  for await (const p of readPes(segment, track.pid, frame90)) {
+    if (framer === null) {
+      if (p.payload.length >= 4) return lpcmLayout(p.payload);
+    } else {
+      const [first] = framer.push(p.payload, 0);
+      if (first !== undefined) return layoutOf(first);
+    }
+    if (++read >= LAYOUT_PES) break;
+  }
+  const [last] = framer?.flush() ?? [];
+  if (last !== undefined) return layoutOf(last);
+  throw new Error(`${where}: no audio header found to read the channel layout from`);
+}
+
+/**
+ * An episode's audio stream copied from the disc: its Matroska codec id, its channel count (`readAudioLayout`) and
+ * its packets, one per frame (an E-AC-3 access unit is one frame). `trackIndex` picks the stream among the plan's audio (`plan.audio` and each segment's
  * `audioTracks`), `codingType` is its CLPI coding type, one of `COPIED_AUDIO`'s.
  *
  * Each segment is read on the stream's PID over `segmentSpnRange`, from 1 s before its first frame to 1 s after its
@@ -114,14 +155,14 @@ export async function* dropOverlaps(frames: AsyncIterable<PlacedFrame>): AsyncGe
  * packet's `timeMs` is its time rounded to the nearest millisecond; its `durationNs` is its sample count over 48 kHz,
  * as the difference of floored cumulative nanoseconds so the durations add up exactly.
  *
- * Rejects when `codingType` is not copied or the plan has no stream `trackIndex`; iterating the packets rejects when a
- * clip cannot be read or a PES has no PTS.
+ * Rejects when `codingType` is not copied, the plan has no stream `trackIndex` or its layout can't be read; iterating
+ * the packets rejects when a clip cannot be read or a PES has no PTS.
  */
 export async function copyAudio(
   plan: EpisodePlan,
   trackIndex: number,
   codingType: number,
-): Promise<{ codecId: string; packets: AsyncIterable<MkvAudioPacket> }> {
+): Promise<{ codecId: string; channels: number; packets: AsyncIterable<MkvAudioPacket> }> {
   const copied = COPIED_AUDIO.get(codingType);
   if (!copied) throw new Error(`Episode ${plan.index}: audio coding type 0x${codingType.toString(16)} is not copied`);
   const { video } = plan;
@@ -159,5 +200,6 @@ export async function copyAudio(
       samplesBefore += samples;
     }
   }
-  return { codecId, packets: packets() };
+  const { channels } = await readAudioLayout(plan, trackIndex, codingType);
+  return { codecId, channels, packets: packets() };
 }

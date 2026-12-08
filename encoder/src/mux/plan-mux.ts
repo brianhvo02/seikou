@@ -38,6 +38,16 @@ async function* counting<T>(packets: AsyncIterable<T>, onPacket: () => void, isA
   }
 }
 
+/**
+ * Closes `packets` when it is its own iterator (an async generator): its `finally` blocks run, so a clip it reads is
+ * closed. An error in closing is ignored, since the mux is failing anyway.
+ */
+export async function closePackets(packets: AsyncIterable<unknown>): Promise<void> {
+  const it = packets as Partial<AsyncIterator<unknown>> & AsyncIterable<unknown>;
+  if (typeof it.return !== 'function' || packets[Symbol.asyncIterator]() !== it) return;
+  await it.return(undefined).catch(() => undefined);
+}
+
 /** A chain's own failure: a tool's `ChainError` or the audio guard's `WavGuardError`, not a reader's symptom of one. */
 function isChainFailure(e: unknown): e is ChainError | WavGuardError {
   return e instanceof ChainError || e instanceof WavGuardError;
@@ -123,7 +133,8 @@ export interface PlanSources {
  * a closing one at 100% follows the rename. When any chain fails the others are stopped, every tool has exited and the
  * partial file is removed before the error is thrown: the chain's own (`ChainError`, `WavGuardError`) when there is
  * one, since a downstream parse error is usually its symptom. `o.signal` aborts the same way and rejects with an
- * `AbortError`. On a NAS disc's mirror every clip of the plan must have been fetched whole, else it throws
+ * `AbortError`. After a failure the video's and each audio track's packets are closed (`return()`), so a source read from the
+ * disc closes its clips. On a NAS disc's mirror every clip of the plan must have been fetched whole, else it throws
  * (`assertPlanFetched`) before `start` is called. The temporary folder is removed in every case.
  */
 export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise<PlanSources>, onEvent: (e: EncodeEvent) => void): Promise<void> {
@@ -142,6 +153,7 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
   const onAbort = (): void => {
     for (const c of chains) c.abort(abortError());
   };
+  let tracks: Awaited<ReturnType<PlanSources['tracks']>> | null = null;
   try {
     const sources = await start(tmp);
     chains.push(...sources.chains);
@@ -156,7 +168,7 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
     o.signal?.addEventListener('abort', onAbort, { once: true });
     if (isAborted()) onAbort();
 
-    const tracks = await sources.tracks();
+    tracks = await sources.tracks();
     let framesDone = 0;
     let lastProgress = now();
     await writeMkv(partialPath, {
@@ -199,6 +211,8 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
     await Promise.all(chains.map((c) => c.exited));
     // The tools are gone; closing the pipes' read ends frees their descriptors.
     for (const c of chains) c.stream.destroy();
+    // A source read straight from the disc holds its clip open until its packets are closed.
+    if (tracks !== null) await Promise.all([tracks.videoPackets, ...tracks.audio.map((a) => a.packets)].map(closePackets));
     await unlink(partialPath).catch(() => {});
     await rm(tmp, { recursive: true, force: true });
     throw wasAborted ? abortError() : toolError ?? err;

@@ -89,7 +89,7 @@ const USAGE = `Usage:
   seikou-encode encode <disc | nas:KEY> --playlist ID --episodes SPEC [--only LIST] (--out DIR | --nas [--out DIR])
       [--name PATTERN] [--crf N] [--preset N] [--film-grain N] [--svt-args "..."] [--opus-bitrate N] [--title T] [--cache DIR]
       [--no-subtitles] [--no-pgs] [--web DIR]
-  seikou-encode encode <disc> --playlist ID --episodes SPEC --remux --release BASE [--tail TAIL] [--extras N=LABEL,...]
+  seikou-encode encode <disc | nas:KEY> --playlist ID --episodes SPEC --remux --release BASE [--tail TAIL] [--extras N=LABEL,...]
       --out DIR [--only LIST] [--title T] [--cache DIR] [--no-subtitles] [--no-pgs]
   seikou-encode nas pair (--code CODE --base URL | --link URL)
   seikou-encode nas status

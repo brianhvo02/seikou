@@ -150,8 +150,8 @@ function colourOf(sps: Uint8Array): MkvColour | undefined {
  * and frame rate, interlacing from the SPS, a display width from the sample aspect ratio (the height kept) and the
  * VUI's colour when it has one. Resolves once that unit is read; rejects when the plan's video is not H.264, the
  * first unit carries no SPS or PPS, or the first segment cannot be cut or read. Iterating the packets rejects when a
- * later segment cannot be. The first segment's clip stays open until the packets are read to the end or their
- * iterator is returned.
+ * later segment cannot be. The first segment's clip stays open until the packets are read to the end or `return()`
+ * is called on them (the packets are their own iterator), also before the first packet is taken.
  */
 export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket> }> {
   const { video } = plan;
@@ -209,5 +209,18 @@ export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise
     yield toPacket(head);
     for await (const u of source) yield toPacket(u);
   }
-  return { track, packets: packets() };
+  // Returning the packets closes the units too, also before the first packet is taken, when the generator alone would not.
+  const gen = packets();
+  const iterator: AsyncIterator<MkvVideoPacket> & AsyncIterable<MkvVideoPacket> = {
+    next: () => gen.next(),
+    return: async (value?: unknown) => {
+      try {
+        return await gen.return(value as undefined);
+      } finally {
+        await source.return(undefined);
+      }
+    },
+    [Symbol.asyncIterator]: () => iterator,
+  };
+  return { track, packets: iterator };
 }
