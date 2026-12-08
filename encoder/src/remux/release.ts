@@ -21,6 +21,7 @@ export interface ReleaseTokens {
   e: number | null;
   /** `1080p`, or `1080i` for an interlaced picture. */
   res: string;
+  /** `H.264`, or for HEVC `HEVC`, `HDR10.HEVC`, `HLG.HEVC`, `DV.HEVC`, `DV.HDR10.HEVC` or `DV.HLG.HEVC` (see `releaseTokens`). */
   video: string;
   /** Codec and channels of the first audio stream, as in `FLAC2.0`, with `.Atmos` after the channels of an Atmos stream (`TrueHD7.1.Atmos`). */
   audio: string;
@@ -46,6 +47,36 @@ function resolution(height: number): string {
   return '480';
 }
 
+/** H.273 transfer characteristics of SMPTE ST 2084 (PQ). */
+const TRANSFER_PQ = 16;
+/** H.273 transfer characteristics of ARIB STD-B67 (HLG). */
+const TRANSFER_HLG = 18;
+/** CLPI stream coding type of HEVC video. */
+const HEVC = 0x24;
+
+/**
+ * A file's video as its name tells it: its CLPI coding type, and what `copyVideo` read of the picture, `hdr` and the
+ * H.273 transfer of its colour (left out when the stream describes none).
+ */
+export interface VideoPicture {
+  codingType: number;
+  hdr: 'sdr' | 'hdr10' | 'dv';
+  transfer?: number | undefined;
+}
+
+/** The picture `releaseTokens` names when it is given none: H.264, which reads the same whatever its picture. */
+const H264_PICTURE: VideoPicture = { codingType: 0x1b, hdr: 'sdr' };
+
+/**
+ * `{video}` of a picture: `H.264` for anything but HEVC; for HEVC, `DV.` before a Dolby Vision stream, then `HDR10.`
+ * for a PQ base layer or `HLG.` for an HLG one, then `HEVC`. A profile 8 stream on a BT.709 base is `DV.HEVC`.
+ */
+function videoToken(picture: VideoPicture): string {
+  if (picture.codingType !== HEVC) return 'H.264';
+  const range = picture.transfer === TRANSFER_PQ ? 'HDR10.' : picture.transfer === TRANSFER_HLG ? 'HLG.' : '';
+  return `${picture.hdr === 'dv' ? 'DV.' : ''}${range}HEVC`;
+}
+
 /** A file's first audio stream as its name tells it: its CLPI coding type and the layout read from the stream (`readAudioLayout`). */
 export interface FirstAudio {
   codingType: number;
@@ -53,20 +84,27 @@ export interface FirstAudio {
 }
 
 /**
- * The tokens of an episode's file: its picture, its first audio stream (undefined when it has none) and its number
- * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
+ * The tokens of an episode's file: its picture's size, its first audio stream (undefined when it has none), its
+ * number (null when it has none) and its video (`picture`, H.264 when left out). `{video}` is `H.264`, or for HEVC
+ * `HEVC`, with `HDR10.` before it for a PQ picture or `HLG.` for an HLG one, and `DV.` before those for Dolby Vision
+ * (`DV.HDR10.HEVC`; a Dolby Vision stream on a BT.709 base is `DV.HEVC`). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
  * `TrueHD5.1`, `DTS-HD.MA7.1`, `DTS-X7.1`), and `.Atmos` after the channels when the layout says the stream carries
  * Atmos (`TrueHD7.1.Atmos`).
  * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
-export function releaseTokens(plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> }, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
+export function releaseTokens(
+  plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> },
+  first: FirstAudio | undefined,
+  episodeNumber: number | null,
+  picture: VideoPicture = H264_PICTURE,
+): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
   const codec = codecName(first.codingType, first.layout);
   if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
   return {
     e: episodeNumber,
     res: `${resolution(plan.video.height)}${plan.video.interlaced ? 'i' : 'p'}`,
-    video: 'H.264',
+    video: videoToken(picture),
     audio: `${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`,
   };
 }

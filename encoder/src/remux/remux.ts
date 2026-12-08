@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
- * Remuxing an episode: the disc's H.264 video and its AC-3, E-AC-3, DTS, DTS-HD and TrueHD audio copied, its LPCM
+ * Remuxing an episode: the disc's H.264 or HEVC video (with a Dolby Vision enhancement layer in the one track) and its
+ * AC-3, E-AC-3, DTS, DTS-HD and TrueHD audio copied, its LPCM
  * encoded to FLAC, muxed into one MKV through `muxPlan`; and the release names of a run's episodes, settled before the
  * first is written.
  */
@@ -15,19 +16,19 @@ import { flacChain, type FlacChain, type RemuxToolPaths } from '../pipeline/chai
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
-import type { EpisodeChapter, EpisodePlan } from '../plan/episodes';
+import type { EpisodeChapter, EpisodePlan, Segment } from '../plan/episodes';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
-import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens } from './release';
+import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
 import { RemuxUnsupportedError } from './cut';
-import { copyVideo } from './video-copy';
+import { copyVideo, readVideoPicture } from './video-copy';
 
-/** CLPI stream coding type of H.264 video, the one video a remux copies. */
-const H264 = 0x1b;
+/** CLPI stream coding types of the video a remux copies: H.264 and HEVC. */
+const COPIED_VIDEO: ReadonlySet<number> = new Set([0x1b, 0x24]);
 /** CLPI stream coding type of LPCM audio, which a remux encodes to FLAC. */
 const LPCM = 0x80;
 
-const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0x24: 'HEVC', 0xea: 'VC-1' };
+const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0xea: 'VC-1' };
 const AUDIO_NAMES: Readonly<Record<number, string>> = { 0xa1: 'secondary Dolby Digital Plus', 0xa2: 'DTS Express' };
 
 /** The video track's name in a remux with no saved record. */
@@ -37,14 +38,23 @@ export const REMUX_VIDEO_NAME = 'Video';
 export { RemuxUnsupportedError } from './cut';
 
 /**
- * Throws `RemuxUnsupportedError` when `plan`'s video is not H.264 (`Remux doesn't support HEVC video yet.`) or one of
- * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy DTS Express audio yet (stream
- * PID 0x1101).`). It reads nothing, so it runs before anything is written.
+ * Throws `RemuxUnsupportedError` when `plan`'s video is neither H.264 nor HEVC (`Remux doesn't support MPEG-2 video
+ * yet.`, or VC-1), when some of the play items it plays frames of have a Dolby Vision enhancement layer and others
+ * don't (`Remux doesn't support episode 2 yet: some of the episode's play items have a Dolby Vision enhancement layer
+ * and others don't.`), or when one of `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't
+ * copy DTS Express audio yet (stream PID 0x1101).`). It reads nothing but the plan, which the playlist and its CLPIs
+ * give, so it runs before anything is written and, on a NAS disc, before any clip is fetched.
  */
-export function checkRemuxable(plan: Pick<RemuxShape, 'video'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
+export function checkRemuxable(plan: Pick<RemuxShape, 'index' | 'video' | 'segments'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
   const video = plan.video.codingType;
-  if (video !== H264) {
+  if (!COPIED_VIDEO.has(video)) {
     throw new RemuxUnsupportedError(`Remux doesn't support ${VIDEO_NAMES[video] ?? `coding type 0x${video.toString(16)}`} video yet.`);
+  }
+  // A segment the plan plays no frame of is not read, so its layer does not count.
+  const played = plan.segments.filter((s) => s.videoFrames === undefined || s.videoFrames[1] > s.videoFrames[0]);
+  const layered = played.filter((s) => s.enhancementLayer);
+  if (layered.length > 0 && layered.length < played.length) {
+    throw new RemuxUnsupportedError(`Remux doesn't support episode ${plan.index} yet: some of the episode's play items have a Dolby Vision enhancement layer and others don't.`);
   }
   for (const a of audio) {
     if (a.codingType === LPCM || COPIED_AUDIO.has(a.codingType)) continue;
@@ -142,12 +152,19 @@ export interface RemuxShape {
   /** Its chapters; only the first one's playlist chapter is read. */
   chapters: readonly Pick<EpisodeChapter, 'playlistChapter'>[];
   video: Pick<VideoProbe, 'codingType' | 'height' | 'interlaced'>;
+  /**
+   * Its segments, one per play item, in order: each one's Dolby Vision enhancement layer (null or left out when it
+   * has none) and, once planned, the frames it plays (a segment with none is not read).
+   */
+  segments: readonly (Pick<Segment, 'enhancementLayer'> & Partial<Pick<Segment, 'videoFrames'>>)[];
 }
 
 /** What `releaseFiles` names: a run's episodes as planned, each with its chosen audio. */
 export interface RemuxEpisode {
   plan: EpisodePlan;
   audio: readonly SelectedAudio[];
+  /** The playlist time of the plan's first frame in microseconds (`firstFramePlaylistUs`), which a refused cut names. */
+  firstFramePlaylistUs: number;
 }
 
 /** What `checkReleaseNames` checks: a run's episodes as their playlist describes them, each with its chosen audio. */
@@ -173,12 +190,15 @@ interface ReleaseNaming {
  * `info.titles` gives its first playlist chapter, and an episode with none is refused (`RemuxNameError`). Every file
  * goes into one release folder, named from the tokens of the run's first episode that is not an extra (else its
  * first episode); see `releasePaths`. Two episodes named the same file are refused. `{audio}`'s layout is read from
- * each episode's first audio stream (`readAudioLayout`), so the clips it starts in must be readable.
+ * each episode's first audio stream (`readAudioLayout`), and an HEVC episode's `{video}` from its first picture
+ * (`readVideoPicture`, which refuses a first segment that does not start on a key frame as the remux would), so the
+ * clips it starts in must be readable.
  */
 export async function releaseFiles(o: ReleaseNaming & { episodes: readonly RemuxEpisode[] }): Promise<Map<number, string>> {
-  return nameEpisodes(o, async ({ plan, audio }) => {
+  return nameEpisodes(o, async ({ plan, audio, firstFramePlaylistUs }) => {
     const lead = audio[0];
-    return lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
+    const first = lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
+    return { first, picture: await readVideoPicture(plan, firstFramePlaylistUs) };
   });
 }
 
@@ -187,21 +207,25 @@ const UNREAD_LAYOUT = { channels: 0, lfe: 0 };
 
 /**
  * What `releaseFiles` checks, reading no clip: the same refusals (`RemuxUnsupportedError`, `RemuxNameError`), with
- * every first audio stream's layout taken as one and the same, so two episodes are refused as one file when their
- * names would differ only in `{audio}`'s channels. A run over a NAS disc calls it before fetching any clip.
+ * every first audio stream's layout taken as one and the same, and every HEVC picture as SDR, so two episodes are
+ * refused as one file when their names would differ only in `{audio}`'s channels or `{video}`'s HDR. A run over a NAS
+ * disc calls it before fetching any clip, and a local run before reading one.
  */
 export async function checkReleaseNames(o: ReleaseNaming & { episodes: readonly RemuxEpisodeShape[] }): Promise<void> {
-  await nameEpisodes(o, async ({ audio }) => {
+  await nameEpisodes(o, async ({ plan, audio }) => {
     const lead = audio[0];
-    return lead === undefined ? undefined : { codingType: lead.codingType, layout: UNREAD_LAYOUT };
+    return { first: lead === undefined ? undefined : { codingType: lead.codingType, layout: UNREAD_LAYOUT }, picture: { codingType: plan.video.codingType, hdr: 'sdr' } };
   }, false);
 }
 
-/** `releaseFiles` with `firstAudio` giving each episode's first audio stream as its name tells it; `layoutsRead` false says in a duplicate's refusal that the layouts are not read yet. */
+/**
+ * `releaseFiles` with `read` giving each episode's first audio stream and its picture as its name tells them;
+ * `streamsRead` false says in a duplicate's refusal that the layouts and pictures are not read yet.
+ */
 async function nameEpisodes<E extends RemuxEpisodeShape>(
   o: ReleaseNaming & { episodes: readonly E[] },
-  firstAudio: (episode: E) => Promise<FirstAudio | undefined>,
-  layoutsRead = true,
+  read: (episode: E) => Promise<{ first: FirstAudio | undefined; picture: VideoPicture }>,
+  streamsRead = true,
 ): Promise<Map<number, string>> {
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
@@ -217,7 +241,8 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
       if (!EXTRA_LABEL.test(extra)) throw new RemuxNameError(`The label "${extra}" of episode ${plan.index} is not 1 to 32 letters, digits, underscores or hyphens.`);
     }
     const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
-    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, await firstAudio(episode), number) });
+    const { first: lead, picture } = await read(episode);
+    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, lead, number, picture) });
   }
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();
@@ -228,7 +253,7 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
     const { file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
     const other = byFile.get(file);
     if (other !== undefined) {
-      const unread = layoutsRead ? '' : ' (their audio layouts are not read yet, so names that differ only in them count as one)';
+      const unread = streamsRead ? '' : ' (their audio layouts and HDR are not read yet, so names that differ only in them count as one)';
       throw new RemuxNameError(`Episodes ${other} and ${n.index} would both be written to ${file}${unread}.`);
     }
     byFile.set(file, n.index);

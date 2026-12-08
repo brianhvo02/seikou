@@ -6,7 +6,7 @@ import { loadPlaylist, type Playlist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
 import { clipVideo, probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
-import { checkReleaseNames, releaseFiles, remuxPlan } from './remux/remux';
+import { checkReleaseNames, checkRemuxable, releaseFiles, remuxPlan, type RemuxEpisodeShape } from './remux/remux';
 import { assertPlanFetched } from './nas/fetch';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
@@ -253,14 +253,17 @@ export async function encodePlan(o: PlanEncodeOptions, onEvent: (e: EncodeEvent)
 }
 
 /** What a run reads before it plans: the playlist, its episodes, the saved record and the Episodes page's choices. */
-async function runInputs(o: Omit<EncodeOptions, 'tools'>): Promise<{
+interface RunInputs {
   playlist: Playlist;
   specs: EpisodeSpec[];
   wanted: (index: number) => boolean;
   record: SubtitleRecord | null;
   discKey: string;
   info: EpisodeInfo | null;
-}> {
+}
+
+/** Reads a run's `RunInputs`. */
+async function runInputs(o: Omit<EncodeOptions, 'tools'>): Promise<RunInputs> {
   const playlist = await loadPlaylist(resolve(o.discDir), o.playlistId);
   const specs = parseEpisodeSpec(o.episodes, playlist.chapters.length);
   if (o.onlyEpisodes?.length === 0) throw new EpisodeSpecError('onlyEpisodes is empty; leave it out to encode every episode');
@@ -302,20 +305,28 @@ function episodeAudio(
  * Checks a remux run as `encodeEpisodes` with `remux` does before writing (`checkReleaseNames`: the streams it can't
  * copy, the names and labels, an episode with no number, two episodes in one file) from the playlist, its CLPIs, the
  * saved record and the Episodes page alone, reading no clip: a run over a NAS disc calls it before fetching any, so a
- * refusal comes before the first clip is fetched. The channels in `{audio}`, which need the clips, are not compared;
- * the run checks the names again once they are read. Throws as `encodeEpisodes` does for these; nothing is written.
+ * refusal comes before the first clip is fetched. The channels in `{audio}` and the HDR in `{video}`, which need the
+ * clips, are not compared; the run checks the names again once they are read. A play item's Dolby Vision enhancement
+ * layer is known from the playlist and its CLPIs, so an episode with one on only some of its play items is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
 export async function checkRemuxRun(o: Omit<EncodeOptions, 'tools' | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
-  const { playlist, specs, wanted, record, info } = await runInputs(o);
-  const episodes = specs.flatMap((spec, i) => {
+  const inputs = await runInputs(o);
+  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs) });
+}
+
+/** The wanted episodes of a run as its playlist, its CLPIs and the saved record describe them, for `checkReleaseNames`. */
+function remuxShapes(o: Pick<EncodeOptions, 'onlyFirstAudio'>, inputs: Pick<RunInputs, 'playlist' | 'specs' | 'wanted' | 'record'>): RemuxEpisodeShape[] {
+  const { playlist, specs, wanted, record } = inputs;
+  return specs.flatMap((spec, i) => {
     const index = i + 1;
     if (!wanted(index)) return [];
     const audio = episodeAudio(o, playlist, record, index, () => {});
-    const first = episodeItems(playlist, spec)[0];
+    const items = episodeItems(playlist, spec);
+    const first = items[0];
     if (first === undefined) throw new Error(`Episode ${index} covers no playlist items`);
-    return [{ plan: { index, chapters: [{ playlistChapter: spec.from }], video: clipVideo(first) }, audio }];
+    const segments = items.map((item) => ({ enhancementLayer: item.enhancementLayer ?? null }));
+    return [{ plan: { index, chapters: [{ playlistChapter: spec.from }], video: clipVideo(first), segments }, audio }];
   });
-  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info, episodes });
 }
 
 /**
@@ -352,8 +363,8 @@ export async function checkRemuxRun(o: Omit<EncodeOptions, 'tools' | 'remux'> & 
  * NAS disc's mirror those must have been fetched whole (a job holds them) before an episode's PG streams are read, and
  * it throws `Clip <name> is not fetched from the NAS yet` otherwise; the other clips need not be there at all.
  *
- * With `remux`, each episode is remuxed instead (`remuxPlan`): every episode is checked and its file named by
- * `releaseFiles` before the first is written, which throws `RemuxUnsupportedError` or `RemuxNameError` with nothing
+ * With `remux`, each episode is remuxed instead (`remuxPlan`): every episode's streams are checked (`checkRemuxable`)
+ * before any clip is read, and its file named by `releaseFiles` before the first is written, which throws `RemuxUnsupportedError` or `RemuxNameError` with nothing
  * created; the episodes go to the release folder (extras under `Extras/`), are tagged `SEIKOU_REMUX=1`, and their
  * paths are returned. A folder an episode's remux created is removed again when its failure leaves it empty; one that
  * was there before is never removed. `tools` must then be the remux's, else the encode's; the other kind throws before anything is
@@ -366,7 +377,10 @@ export async function encodeEpisodes(
   const isAborted = (): boolean => o.signal?.aborted === true;
   if (isAborted()) throw abortError();
   const now = o.now ?? Date.now;
-  const { playlist, specs, wanted, record, discKey, info } = await runInputs(o);
+  const inputs = await runInputs(o);
+  const { playlist, specs, wanted, record, discKey, info } = inputs;
+  // A remux refuses what it can't copy before any clip is read (a disc whose clips the planner can't read included).
+  if (o.remux !== undefined) for (const { plan, audio } of remuxShapes(o, inputs)) checkRemuxable(plan, audio);
   // Only the clips the wanted episodes play are probed and their PMTs read: on a NAS disc's mirror the others may be
   // only heads, or the episodes may be all a job fetched.
   const items = [...new Map(specs.flatMap((spec, i) => (wanted(i + 1) ? episodeItems(playlist, spec) : [])).map((item) => [item.clipId, item])).values()];
@@ -398,7 +412,8 @@ export async function encodeEpisodes(
   const run = remux === undefined ? { kind: 'encode' as const, tools: encodeToolsOf(o.tools) } : { kind: 'remux' as const, tools: remuxToolsOf(o.tools) };
   // A name reads each episode's first audio stream for its layout; on a NAS disc's mirror its clips must be fetched.
   if (remux !== undefined) for (const { plan } of episodes) await assertPlanFetched(plan);
-  const remuxFiles = remux === undefined ? null : await releaseFiles({ outDir: o.outDir, ...remux, info, episodes });
+  const remuxFiles =
+    remux === undefined ? null : await releaseFiles({ outDir: o.outDir, ...remux, info, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
 
   if (isAborted()) throw abortError();
   await mkdir(o.outDir, { recursive: true });

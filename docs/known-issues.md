@@ -83,6 +83,22 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   A DTS-HD stream (Master Audio, High Resolution, DTS:X) is not affected: its layout is read from the extension
   substream's asset descriptor (the total channel count and the speaker activity mask). *Revisit if* a core-only
   stream with XXCH turns up: read the XXCH header's channel mask.
+- **A remux's TrueHD leaves a short gap at a non-seamless clip join.** A TrueHD decoder can start only at a major
+  sync, so after a join that is not seamless the next clip's TrueHD starts at its first major sync, and the units
+  before it are left out: a gap of up to one major-sync interval, about 13 ms typically and at most about 107 ms. The
+  other tracks, and the TrueHD after the gap, stay on the video's timeline. A seamless join runs on with no gap.
+  *Revisit if* the gap is heard on a real disc.
+- **A remux names a DTS-HD Master Audio stream by its first frame.** A stream on coding type 0x86 is named
+  `DTS-HD.MA` when its first frame's extension substream carries an XLL (lossless) extension, and `DTS-HD.HRA` when
+  it does not, so a Master Audio stream whose first frame has no XLL is named HRA; the frames are copied whole either
+  way. *Revisit if* such a stream turns up: look for XLL over the first few frames, as DTS:X is looked for.
+- **A remux names DTS Headphone:X tracks `DTS-HD.MA2.0`.** A Headphone:X track is a stereo Master Audio stream that
+  carries no mark of its own in the stream, so nothing tells it from any other stereo Master Audio track. *Revisit if*
+  a mark turns up on a disc: name it from there.
+- **A remux names an E-AC-3 stream with Atmos `DDP5.1`, not `DDP5.1.Atmos`.** Atmos in Dolby Digital Plus is signalled
+  by joint object coding metadata, which ETSI TS 103 420 defines and ETSI TS 102 366's own E-AC-3 syntax does not; the
+  remux reads only the latter. The frames are copied whole, so the Atmos is kept; only the name leaves it out.
+  *Revisit if* the owner's discs carry E-AC-3 Atmos as the first audio track: read the JOC flag from TS 103 420.
 
 ## Video
 

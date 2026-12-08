@@ -14,10 +14,13 @@ import { readMkv } from '../../src/mux/mkv-file';
 import { nodeRangeReader } from '../../src/mux/node-io';
 import { ChainError } from '../../src/pipeline/chain';
 import type { EpisodeInfo } from '../../src/plan/episode-info';
-import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
+import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
+import { Id } from '@seikou/matroska/ids';
+import { dolbyVisionConfig, DVCC_ID_TYPE } from '../../src/remux/dolby-vision';
 import { RemuxNameError } from '../../src/remux/release';
 import { RemuxUnsupportedError } from '../../src/remux/remux';
 import type { SubtitleRecord } from '../../src/subs/record';
+import { find, findAll, parseMkv, uintOf } from '../helpers/ebml-reader';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
 import { wavBytes } from '../helpers/wav';
 import { fx } from '../paths';
@@ -46,6 +49,9 @@ function disc3WithDtsExpress(): string {
   relabel('CLIPINF/00001.clpi', [0x11, 0x02, 0x05]);
   return dir;
 }
+
+/** The HD remux disc: HEVC HDR10 with a Dolby Vision enhancement layer, TrueHD 5.1, DTS-HD MA 5.1 and DTS 5.1. */
+const HD = '../fixtures/synthetic/disc-remux-hd';
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const FOLDER = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
@@ -166,6 +172,30 @@ describe('checkRemuxRun, reading no clip', () => {
     await expect(checked(disc3WithDtsExpress(), '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't copy DTS Express audio yet (stream PID 0x1102)."));
     // disc3's own TrueHD stream is copied.
     await expect(checked('fixtures/disc3', '1-')).resolves.toBeUndefined();
+  });
+
+  it('passes HEVC with Dolby Vision, and refuses an episode whose play items have the enhancement layer only in part', async () => {
+    const info: EpisodeInfo = { ...INFO, titles: { ...INFO.titles, '3': { ...INFO.titles['1']!, episode: 2 } } };
+    await expect(checked(HD, '1-2,3-4', { episodeInfo: info })).resolves.toBeUndefined();
+    // Playlist 00000 with its second play item on clip 00003, whose CLPI lists no layer, and no sub-path names one.
+    const mixed = copyWithoutClips(fx(HD));
+    const mpls = join(mixed, 'BDMV/PLAYLIST/00000.mpls');
+    const bytes = readFileSync(mpls);
+    const at = bytes.indexOf(Buffer.from('00002M2TS'));
+    expect(at).toBeGreaterThan(0);
+    bytes.write('00003', at, 'latin1');
+    writeFileSync(mpls, bytes);
+    const { tools: _tools, remux, ...rest } = options(mixed, '1-4', mkdtempSync(join(tmpdir(), 'remux-out-')));
+    await expect(checkRemuxRun({ ...rest, remux: remux! })).rejects.toThrow(
+      new RemuxUnsupportedError("Remux doesn't support episode 1 yet: some of the episode's play items have a Dolby Vision enhancement layer and others don't."),
+    );
+    // Episodes that each play only one kind are fine.
+    await expect(checkRemuxRun({ ...rest, episodes: '1-2,3-4', episodeInfo: info, remux: remux! })).resolves.toBeUndefined();
+  });
+
+  it('refuses MPEG-2 and VC-1 video', async () => {
+    await expect(checked('../fixtures/synthetic/disc-mpeg2', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't support MPEG-2 video yet."));
+    await expect(checked('../fixtures/synthetic/disc-vc1', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't support VC-1 video yet."));
   });
 });
 
@@ -331,4 +361,81 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
     expect(readFileSync(file, 'utf8')).toBe('an earlier remux');
     expect(existsSync(`${file}.partial`)).toBe(false);
   }, 600_000);
+});
+
+/** Tools a remux with no LPCM never starts. */
+const NO_TOOLS = { vspipe: '/nonexistent/vspipe', flac: '/nonexistent/flac' };
+
+/** The units of a block of TrueHD access units, each 1/1200 s: an access unit's first 16 bits are a check nibble and its length in 16-bit words. */
+function trueHdBlockMs(data: Uint8Array): number {
+  let units = 0;
+  for (let at = 0; at + 2 <= data.length; units++) {
+    const words = ((data[at]! & 0x0f) << 8) | data[at + 1]!;
+    if (words === 0) throw new Error('a TrueHD access unit of length 0');
+    at += words * 2;
+  }
+  return (units * 1000) / 1200;
+}
+
+describe('remuxing the HD disc', () => {
+  /** Episode info numbering the episodes that start at playlist chapters 1 and 3. */
+  const info: EpisodeInfo = { ...INFO, titles: { ...INFO.titles, '3': { ...INFO.titles['1']!, episode: 2 } } };
+  const RELEASE = 'Lantern.Road.S01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp';
+
+  /** Checks one remuxed episode of disc-remux-hd: its tracks, the video's Dolby Vision mapping and PQ colour, and its blocks' bounds. */
+  async function expectHdEpisode(path: string, plan: EpisodePlan): Promise<void> {
+    const mkv = await readMkv(path);
+    expect(mkv.tracks.map((t) => t.codecId)).toEqual(['V_MPEGH/ISO/HEVC', 'A_TRUEHD', 'A_DTS', 'A_DTS']);
+    const entry = findAll(parseMkv(readFileSync(path)), Id.TrackEntry)[0]!;
+    const mapping = find(entry, Id.BlockAdditionMapping);
+    expect(uintOf(find(mapping, Id.BlockAddIdType))).toBe(BigInt(DVCC_ID_TYPE));
+    expect([...find(mapping, Id.BlockAddIdExtraData).bytes!]).toEqual([
+      ...dolbyVisionConfig({ profile: 7, width: 1920, height: 1080, fpsNum: plan.video.fpsNum, fpsDen: plan.video.fpsDen, el: true }),
+    ]);
+    expect(uintOf(find(find(entry, Id.Colour), Id.TransferCharacteristics))).toBe(16n);
+
+    const frameMs = (plan.video.fpsDen * 1000) / plan.video.fpsNum;
+    const dtsFrameMs = 512 / 48;
+    // A block's length: one video frame, its TrueHD units, 512 samples of DTS (the DTS-HD core's frame too).
+    const lengthMs = [() => frameMs, trueHdBlockMs, () => dtsFrameMs, () => dtsFrameMs];
+    const first = new Map<number, number>();
+    const end = new Map<number, number>();
+    for await (const b of mkv.blocks()) {
+      if (!first.has(b.track)) first.set(b.track, b.timeMs);
+      end.set(b.track, Math.max(end.get(b.track) ?? -Infinity, b.timeMs + lengthMs[b.track - 1]!(b.data)));
+    }
+    expect([...first.keys()].sort()).toEqual([1, 2, 3, 4]);
+    for (const t of first.values()) expect(t).toBeGreaterThanOrEqual(0);
+    // Each of the fixture's clips holds 2.002 s of video (48 frames at 24000/1001) but 2.000 s of audio, so the audio
+    // ends up to 2 ms early in every clip the episode plays, beyond one video frame and one audio frame.
+    const clipShortfallMs = 2 * plan.segments.length;
+    const ends = [...end.values()];
+    expect(Math.max(...ends) - Math.min(...ends)).toBeLessThanOrEqual(frameMs + dtsFrameMs + clipShortfallMs);
+  }
+
+  async function hdPlans(playlistId: string, spec: string): Promise<EpisodePlan[]> {
+    const playlist = await loadPlaylist(fx(HD), playlistId);
+    const probes = new Map<string, ClipProbe>();
+    for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+    return planEpisodes(playlist, probes, parseEpisodeSpec(spec, playlist.chapters.length), [], await readPlaylistPmts(playlist));
+  }
+
+  it('remuxes the HD disc into a release folder', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    // Chapters 1-2 are clip 00001 and chapters 3-4 clip 00002: two episodes, each starting on its clip's IDR.
+    const paths = await encodeEpisodes(options(fx(HD), '1-2,3-4', out, { tools: NO_TOOLS, episodeInfo: info }), () => {});
+    expect(paths.map((p) => relative(out, p))).toEqual([
+      join(RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+      join(RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
+    ]);
+    const plans = await hdPlans('00000', '1-2,3-4');
+    for (const [i, path] of paths.entries()) await expectHdEpisode(path, plans[i]!);
+  }, 120_000);
+
+  it('remuxes an enhancement layer on a sub-path', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const [path] = await encodeEpisodes(options(fx(HD), '1-2', out, { playlistId: '00001', tools: NO_TOOLS }), () => {});
+    expect(relative(out, path!)).toBe(join(RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'));
+    await expectHdEpisode(path!, (await hdPlans('00001', '1-2'))[0]!);
+  }, 120_000);
 });

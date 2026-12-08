@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -16,6 +16,7 @@ import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
 import { RemuxUnsupportedError } from '../../src/remux/cut';
 import { dolbyVisionConfig, mergeEnhancement } from '../../src/remux/dolby-vision';
+import { remuxPlan } from '../../src/remux/remux';
 import { copyVideo, type RawUnit } from '../../src/remux/video-copy';
 import { fx } from '../paths';
 
@@ -291,6 +292,21 @@ describe('copyVideo with Dolby Vision', () => {
     expect(err).toBeInstanceOf(RemuxUnsupportedError);
     // The extra picture is half a picture after base picture 30, so it is named at the frame it rounds to.
     expect((err as Error).message).toBe(`Dolby Vision enhancement layer has a picture with no base picture at ${whereIn00003(base[30]!.pts + 1875, firstPts, plan.video)}.`);
+  });
+
+  it.skipIf(!haveX265)('remuxPlan writes nothing for a broken enhancement layer', async () => {
+    const { dir } = await brokenLayer({ missing: [30] });
+    const { playlist, plans } = await plansOf(dir, '00001', '1-');
+    const plan = plans[0]!;
+    const out = await mkdtemp(join(tmpdir(), 'seikou-dv-out-'));
+    temps.push(out);
+    const run = remuxPlan(
+      { plan, audio: [], outPath: join(out, 'episode.mkv'), cacheDir: out, tools: { vspipe: '/nonexistent/vspipe', flac: '/nonexistent/flac' }, firstFramePlaylistUs: firstFramePlaylistUs(playlist, plan) },
+      () => {},
+    );
+    await expect(run).rejects.toThrow(/^Dolby Vision enhancement layer is missing a picture at /);
+    await expect(run).rejects.toBeInstanceOf(RemuxUnsupportedError);
+    expect(await readdir(out)).toEqual([]);
   });
 
   it('marks a single-layer stream profile 8', async () => {

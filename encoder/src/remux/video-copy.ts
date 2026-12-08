@@ -16,6 +16,7 @@ import type { EnhancementLayer } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { foldPts, videoMs } from '../plan/timing';
 import { cutDecodeOrder, RemuxUnsupportedError, type CutUnit } from './cut';
+import type { VideoPicture } from './release';
 import { dolbyVisionConfig, DVCC_ID_TYPE, hasRpu, mergeEnhancement, type EnhancementUnit } from './dolby-vision';
 
 // On a Blu-ray each PES of the video PID holds one H.264 or HEVC access unit, Annex B, stamped with its PTS (and a DTS
@@ -399,4 +400,18 @@ export async function copyVideo(
     [Symbol.asyncIterator]: () => iterator,
   };
   return { track: made.track, packets: iterator, hdr: made.hdr };
+}
+
+/**
+ * What a release name reads of an episode's video (`VideoPicture`): its coding type, and for HEVC the `hdr` and
+ * colour transfer `copyVideo` finds in its first unit, read the same way (a cut that is not on a key frame, or a first
+ * unit with no parameter sets, rejects as there); the clip is closed again before it resolves. H.264 is named the same
+ * whatever its picture, so nothing is read for it.
+ */
+export async function readVideoPicture(plan: EpisodePlan, firstFrameUs: number): Promise<VideoPicture> {
+  if (plan.video.codingType !== HEVC_CODING_TYPE) return { codingType: plan.video.codingType, hdr: 'sdr' };
+  const { track, packets, hdr } = await copyVideo(plan, firstFrameUs);
+  // The packets are their own iterator: returning them closes the clip.
+  await packets[Symbol.asyncIterator]().return?.(undefined);
+  return { codingType: plan.video.codingType, hdr, transfer: track.colour?.transferCharacteristics };
 }

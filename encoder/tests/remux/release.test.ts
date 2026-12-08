@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EpisodePlan } from '../../src/plan/episodes';
-import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type FirstAudio, type ReleaseTokens } from '../../src/remux/release';
+import type { DtsHdLayout } from '../../src/remux/audio-layout';
+import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type FirstAudio, type ReleaseTokens, type VideoPicture } from '../../src/remux/release';
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const tokens: ReleaseTokens = { e: 1, res: '1080p', video: 'H.264', audio: 'FLAC2.0' };
@@ -20,6 +21,9 @@ function plan(height: number, interlaced: boolean): EpisodePlan {
 }
 function audio(codingType: number, channels: number, lfe = 0): FirstAudio {
   return { codingType, layout: { channels, lfe } };
+}
+function dtsHd(codingType: number, layout: DtsHdLayout): FirstAudio {
+  return { codingType, layout };
 }
 
 describe('release names', () => {
@@ -74,6 +78,41 @@ describe('release names', () => {
     expect(releaseTokens(plan(1080, false), { codingType: 0x83, layout: { channels: 6, lfe: 1, atmos: false } }, 1).audio).toBe('TrueHD5.1');
     expect(releaseTokens(plan(1080, false), audio(0x83, 8, 1), 1).audio).toBe('TrueHD7.1');
     expect(fillTail(TAIL, { e: 1, res: '2160p', video: 'HEVC', audio: 'TrueHD7.1.Atmos' })).toBe('2160p.BluRay.Remux.TrueHD7.1.Atmos.HEVC-grp');
+  });
+
+  it('names HEVC, HDR10 and Dolby Vision', () => {
+    const video = (picture: VideoPicture | undefined): string => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1, picture).video;
+    // H.264 is H.264 whatever its picture; it is what a plan with no picture read is named.
+    expect(video(undefined)).toBe('H.264');
+    expect(video({ codingType: 0x1b, hdr: 'sdr', transfer: 1 })).toBe('H.264');
+    // HEVC by its transfer (H.273: 1 BT.709, 16 PQ, 18 HLG) and whether it carries Dolby Vision.
+    expect(video({ codingType: 0x24, hdr: 'sdr', transfer: 1 })).toBe('HEVC');
+    expect(video({ codingType: 0x24, hdr: 'sdr' })).toBe('HEVC');
+    expect(video({ codingType: 0x24, hdr: 'hdr10', transfer: 16 })).toBe('HDR10.HEVC');
+    expect(video({ codingType: 0x24, hdr: 'sdr', transfer: 18 })).toBe('HLG.HEVC');
+    expect(video({ codingType: 0x24, hdr: 'dv', transfer: 16 })).toBe('DV.HDR10.HEVC');
+    // Profile 8 on an SDR or an HLG base layer.
+    expect(video({ codingType: 0x24, hdr: 'dv', transfer: 1 })).toBe('DV.HEVC');
+    expect(video({ codingType: 0x24, hdr: 'dv' })).toBe('DV.HEVC');
+    expect(video({ codingType: 0x24, hdr: 'dv', transfer: 18 })).toBe('DV.HLG.HEVC');
+    const tokens = releaseTokens(plan(2160, false), { codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: true } }, 1, { codingType: 0x24, hdr: 'dv', transfer: 16 });
+    expect(fillTail(TAIL, tokens)).toBe('2160p.BluRay.Remux.TrueHD7.1.Atmos.DV.HDR10.HEVC-grp');
+  });
+
+  it('writes audio tags in the owner\'s style', () => {
+    const tag = (first: FirstAudio): string => releaseTokens(plan(1080, false), first, 1).audio;
+    expect(tag(audio(0x80, 2))).toBe('FLAC2.0');
+    expect(tag(audio(0x81, 2))).toBe('DD2.0');
+    expect(tag(audio(0x81, 6, 1))).toBe('DD5.1');
+    expect(tag(audio(0x82, 6, 1))).toBe('DTS5.1');
+    expect(tag(audio(0x84, 6, 1))).toBe('DDP5.1');
+    expect(tag({ codingType: 0x83, layout: { channels: 6, lfe: 1, atmos: false } })).toBe('TrueHD5.1');
+    expect(tag({ codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: false } })).toBe('TrueHD7.1');
+    expect(tag({ codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: true } })).toBe('TrueHD7.1.Atmos');
+    expect(tag(dtsHd(0x86, { channels: 6, lfe: 1, kind: 'ma', dtsx: false }))).toBe('DTS-HD.MA5.1');
+    expect(tag(dtsHd(0x86, { channels: 6, lfe: 1, kind: 'hra', dtsx: false }))).toBe('DTS-HD.HRA5.1');
+    expect(tag(dtsHd(0x85, { channels: 6, lfe: 1, kind: 'hra', dtsx: false }))).toBe('DTS-HD.HRA5.1');
+    expect(tag(dtsHd(0x86, { channels: 8, lfe: 1, kind: 'ma', dtsx: true }))).toBe('DTS-X7.1');
   });
 
   it('does not reuse a folder when two start with the base', async () => {

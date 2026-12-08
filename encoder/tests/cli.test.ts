@@ -134,6 +134,21 @@ describe('--remux', () => {
     }
   }, 120_000);
 
+  it('still refuses MPEG-2 and VC-1', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'et-cli-remux-mpeg2-'));
+    try {
+      // Tools that are found, so the refusal, not a missing tool, answers.
+      const env = { ...process.env, ENCODING_TOOLS_VSPIPE: '/bin/sh', ENCODING_TOOLS_FLAC: '/bin/sh', SEIKOU_ENCODE_DATA: join(dir, 'data') };
+      const args = ['tsx', fx('src/cli.ts'), 'encode', fx('../fixtures/synthetic/disc-mpeg2'), '--playlist', '00000', '--episodes', '1-', '--remux', '--release', 'Lantern.Road.S01', '--out', join(dir, 'out'), '--cache', join(dir, 'bs')];
+      const r = spawnSync('npx', args, { env });
+      expect(r.status).toBe(2);
+      expect(r.stderr.toString()).toContain("Remux doesn't support MPEG-2 video yet.");
+      expect(existsSync(join(dir, 'out'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.skipIf(!haveRemuxTools)('remuxes disc1 into a release folder and prints each path it wrote', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'et-cli-remux-'));
     try {
