@@ -7,6 +7,7 @@ import type { MkvAudioPacket } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
 import { SEAMLESS_CONNECTIONS } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
+import { foldPts } from '../plan/timing';
 import { ac3Layout, dtsHdLayout, dtsLayout, eac3Layout, lpcmLayout, trueHdLayout, type AudioLayout, type DtsHdLayout } from './audio-layout';
 
 // Every AC-3, E-AC-3, DTS and DTS-HD frame (a core with its extension substream) is a decoder start point, so a copy can't be cut inside a frame: a segment takes the
@@ -51,8 +52,6 @@ const DTSX_FRAMES = 3;
 /** How many PES of a stream are read for its layout before giving up. */
 const LAYOUT_PES = 64;
 
-/** PTS is 33 bits (ISO/IEC 13818-1 §2.4.3.7), so it wraps after 2^33 ticks. */
-const PTS_WRAP = 2 ** 33;
 /** How far before a segment's first frame the read starts, in 45 kHz ticks (1 s), for audio muxed ahead of the video. */
 const LEAD_45 = 45_000;
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s). */
@@ -77,12 +76,6 @@ const TRUEHD_OVERLAP_UNITS = TRUEHD_TAIL_UNITS - 2;
 const TRUEHD_GAP_MS = 1 / 90;
 /** Slack when comparing a frame's start with the previous frame's end, in ms: their PTS round to 90 kHz ticks. */
 const EPSILON_MS = 0.001;
-
-/** `d` folded into (-2^32, 2^32], the nearest way round the 33-bit PTS clock. */
-function foldPts(d: number): number {
-  const m = ((d % PTS_WRAP) + PTS_WRAP) % PTS_WRAP;
-  return m > PTS_WRAP / 2 ? m - PTS_WRAP : m;
-}
 
 /**
  * One copied frame placed on the episode's timeline.

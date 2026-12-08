@@ -162,8 +162,27 @@ describe('copyVideo on HEVC', () => {
       const first = packetNals(out[0]!.data);
       const of = (type: number): Uint8Array[] => first.filter((nal) => nalType(nal) === type);
       expect(of(33)).toHaveLength(1);
-      expect([...track.codecPrivate]).toEqual([...hevcDecoderConfig(of(32), of(33), of(34), of(39))]);
+      // x265's prefix SEI: content light level (144), mastering display (137) and its own user data (5), each in a NAL
+      // of its own; hvcC takes only the two declarative HDR ones.
+      expect(of(39).map((nal) => nal[2])).toEqual([144, 137, 5]);
+      expect([...track.codecPrivate]).toEqual([...hevcDecoderConfig(of(32), of(33), of(34), of(39).slice(0, 2))]);
     }
+  });
+
+  it('gives hvcC only the prefix SEI NAL units whose every payload is mastering display, content light level or alternative transfer', async () => {
+    const { playlist, plans } = await hevcPlans('disc-hdr', '1-');
+    const plan = plans[0]!;
+    const [head] = await collect((await copyVideo(plan, firstFramePlaylistUs(playlist, plan))).packets);
+    const unit = hevcUnitInfo(annexB(packetNals(head!.data)));
+    const [light, mastering, userData] = unit.prefixSei;
+    // Mastering display with a user data payload after it, in one NAL unit: the trailing bits moved to the end.
+    const mixed = new Uint8Array([...mastering!.subarray(0, -1), 0x05, 0x01, 0x55, 0x80]);
+    // Alternative transfer characteristics (147), preferred transfer 18 (HLG).
+    const transfer = new Uint8Array([0x4e, 0x01, 147, 0x01, 18, 0x80]);
+    const { track } = hevcTrack({ ...unit, prefixSei: [light!, mixed, userData!, transfer] }, plan.video);
+    expect([...track.codecPrivate]).toEqual([...hevcDecoderConfig([unit.vps!], [unit.sps!], unit.pps, [light!, transfer])]);
+    // The colour is still read from every prefix SEI.
+    expect(track.colour!.mastering?.maxLuminance).toBe(1000);
   });
 
   it('tags HDR10 from the VUI', async () => {

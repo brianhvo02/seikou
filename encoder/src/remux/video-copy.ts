@@ -8,6 +8,7 @@ import { analyzeAvc, avcIsInterlaced, avcOrderInfo, avcPictureOrder, type AvcOrd
 import { readHdrSei } from '@seikou/bdmv/codecs/hdr-sei';
 import { hevcUnitInfo } from '@seikou/bdmv/codecs/hevc';
 import { hevcDecoderConfig, hevcSample } from '@seikou/bdmv/codecs/hvcc';
+import { unescapeRbsp } from '@seikou/bdmv/codecs/nal';
 import { readAvcSps, readHevcSps, type ColourDescription } from '@seikou/bdmv/codecs/param-sets';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvColour, MkvVideoPacket, VideoTrackInfo } from '@seikou/matroska';
@@ -34,6 +35,11 @@ const TRANSFER_PQ = 16;
 const CHROMA_STEPS = 50_000;
 /** The mastering display SEI codes luminance in steps of 0.0001 cd/m² (H.265 §D.3.28). */
 const LUMINANCE_STEPS = 10_000;
+/**
+ * The SEI payload types hvcC carries (H.265 §D.2.1): mastering display colour volume (137), content light level (144)
+ * and alternative transfer characteristics (147), which describe the whole stream rather than one picture.
+ */
+const DECLARATIVE_SEI: ReadonlySet<number> = new Set([137, 144, 147]);
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s): the EP entry after the end, plus a margin. */
 const TAIL_45 = 45_000;
 /**
@@ -234,8 +240,40 @@ function avcTrack(unit: VideoUnit, video: EpisodePlan['video']): VideoTrackInfo 
 }
 
 /**
+ * Whether every payload of `nal`, a prefix SEI NAL unit with its header, is one of `DECLARATIVE_SEI`'s: payloads are
+ * read after removing emulation prevention bytes, up to the RBSP trailing bits (H.265 §7.3.5). One that is malformed
+ * or holds no payload counts as not.
+ */
+function declarativeSei(nal: Uint8Array): boolean {
+  const d = unescapeRbsp(nal.subarray(2));
+  let o = 0;
+  let payloads = 0;
+  while (o < d.length && !(o === d.length - 1 && d[o] === 0x80)) {
+    let type = 0;
+    while (d[o] === 0xff) {
+      type += 255;
+      o++;
+    }
+    if (o >= d.length) return false;
+    type += d[o++]!;
+    let size = 0;
+    while (d[o] === 0xff) {
+      size += 255;
+      o++;
+    }
+    if (o >= d.length) return false;
+    size += d[o++]!;
+    if (o + size > d.length || !DECLARATIVE_SEI.has(type)) return false;
+    o += size;
+    payloads++;
+  }
+  return payloads > 0;
+}
+
+/**
  * The HEVC track of an episode from its first unit's parameter sets and prefix SEI: `V_MPEGH/ISO/HEVC` with the `hvcC`
- * record of the unit's VPS, SPS, PPS and prefix SEI, the SPS's picture size after its conformance window, `video`'s
+ * record of the unit's VPS, SPS, PPS and those prefix SEI NAL units whose every payload is mastering display, content
+ * light level or alternative transfer characteristics (a NAL unit that also holds any other payload is left out), the SPS's picture size after its conformance window, `video`'s
  * frame rate, progressive, a display width from the SPS's sample aspect ratio (the height kept), and the colour of
  * the SPS's VUI, left out when the VUI describes none. With a colour, the unit's mastering display and content light
  * level SEI become its `mastering`, `maxCll` and `maxFall`, converted to CIE xy and cd/m²; one the unit lacks or
@@ -270,7 +308,7 @@ export function hevcTrack(
   }
   const track: VideoTrackInfo = {
     codecId: 'V_MPEGH/ISO/HEVC',
-    codecPrivate: hevcDecoderConfig([vps], [sps], pps, sei),
+    codecPrivate: hevcDecoderConfig([vps], [sps], pps, sei.filter(declarativeSei)),
     width,
     height,
     fpsNum: video.fpsNum,
