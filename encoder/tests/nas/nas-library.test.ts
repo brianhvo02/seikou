@@ -39,7 +39,7 @@ async function pairedApp(server: NasTestServer): Promise<AppContext> {
   const dir = mkdtempSync(join(tmpdir(), 'nas-library-'));
   await pairWithNas(dir, { code: await server.ownerCode(), base: server.base }, 'Seikou encoder on test');
   const client = (await NasClient.load(dir, counting))!;
-  return { dataDir: dir, token: 't', webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [], nas: { client } };
+  return { dataDir: dir, token: 't', webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client } };
 }
 
 beforeAll(async () => {

@@ -60,7 +60,7 @@ beforeEach(async () => {
     if (init?.method === 'PUT' && /\/admin\/discs\/[^/]+\/choice/.test(String(input))) putChoices.push(String(init.body));
     return realFetch(input, init);
   });
-  app = { dataDir: mkdtempSync(join(tmpdir(), 'episode-nas-')), token: TOKEN, webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
+  app = { dataDir: mkdtempSync(join(tmpdir(), 'episode-nas-')), token: TOKEN, webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
   server = await startHelperServer(app);
   const res = await fetch(`http://127.0.0.1:${server.port}/api/nas/pair`, {
     method: 'POST',

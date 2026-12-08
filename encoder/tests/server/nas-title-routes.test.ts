@@ -80,7 +80,7 @@ beforeEach(async () => {
     }
     return realFetch(input, init);
   });
-  app = { dataDir: mkdtempSync(join(tmpdir(), 'nas-titles-')), token: TOKEN, webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
+  app = { dataDir: mkdtempSync(join(tmpdir(), 'nas-titles-')), token: TOKEN, webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
   server = await startHelperServer(app);
 });
 afterEach(async () => {

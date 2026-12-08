@@ -13,7 +13,10 @@ import { episodeTitles, checkNasDestination, NasDestinationError, uploadNameOf }
 import { ClipFetcher, clipsOfEpisode, releaseHolder, sweepUnheld } from '../nas/fetch';
 import { defaultSleep, FetchError, isMirror } from '../nas/mirror';
 import { abandonUpload, UPLOAD_CHUNK_BYTES, uploadEpisode, UploadError, type UploadState } from '../nas/upload';
-import { encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from '../encode';
+import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from '../encode';
+import { EpisodeInfoStore } from '../plan/episode-info';
+import { previewRemux } from '../remux/preview';
+import { checkReleasePart } from '../remux/release';
 import { packageEpisode } from '../package/package';
 import { EpisodeSpecError, parseEpisodeSpec, sameEpisodeList } from '../plan/episodes';
 import { loadEncodeRecord, MissingSubtitleFilesError, NoAudioChosenError, RecordMismatchError } from '../subs/encode-record';
@@ -22,11 +25,14 @@ import type { AppContext } from './http';
 import { libraryOf } from './library';
 import { takeJobsLock, type JobsLock } from './jobs-lock';
 import { parseSettings, ProfileError, type EncodeSettings, type ProfileSettings } from './profiles';
+import { releasesOf, showKeyOf } from './releases';
+import { remuxRefusalOf } from './remux-refusals';
 import { discOf, sessionsOf } from './sessions';
 import { parseTestProfiles, planTest, runTestEncode, testDirOf, TestInputError, type TestOutcome, type TestPlan } from './test-encode';
 
-// The encode queue: jobs kept in `<data>/jobs.json`, run one at a time in this process. A job encodes one disc
-// playlist's episodes into one output folder with a copy of the settings it was queued with. The runner encodes one
+// The encode queue: jobs kept in `<data>/jobs.json`, run one at a time in this process. A job encodes (or, with a remux
+// profile's settings, remuxes) one disc playlist's episodes into one output folder with a copy of the settings it was
+// queued with. The runner encodes one
 // episode per `encodeEpisodes` call, so it can stop between episodes (for a test job, which goes first) and so an
 // episode counts as done only once the runner has seen it finish.
 
@@ -59,7 +65,7 @@ export interface JobEpisode {
   frames: number;
   /** Whether the runner saw the episode's MKV completed (its closing progress or its `episode-done`). */
   encoded: boolean;
-  /** The episode's MKV, once known. */
+  /** The episode's MKV, once known (a remux's from the run's `episode-start`, as its name comes from the disc). */
   path?: string;
   /** Why the episode failed. */
   error?: string;
@@ -97,8 +103,10 @@ export interface Job {
    * `skipped`); absent when it encodes them all. The subtitle record still covers the whole `episodeSpec`.
    */
   readonly only?: readonly number[];
-  /** The job's own copy of the settings it was queued with. */
-  readonly settings: EncodeSettings;
+  /** The job's own copy of the settings it was queued with: an encode's, or a remux's (a test's are always an encode's). */
+  readonly settings: ProfileSettings;
+  /** A remux job's release base (`--release`) and the tail of its settings (`--tail`); absent on an encode or a test. */
+  readonly remux?: { readonly base: string; readonly tail: string };
   /** The absolute folder the episodes are written to (for a test, `<data>/tests/<id>`; for the NAS, `<data>/nas-out/<id>`). */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle record out. */
@@ -157,8 +165,10 @@ export interface JobInput {
   readonly profiles?: unknown;
   /** An absolute folder; ignored for a test job. */
   readonly outDir?: unknown;
-  /** Leave the saved subtitle record out (and skip its check). */
+  /** Leave the saved subtitle record out (and skip its check); ignored for a remux, which always follows the record. */
   readonly noSubtitles?: unknown;
+  /** A remux job's release base, such as `Lantern.Road.S01` (see `checkReleasePart`); required with remux settings. */
+  readonly release?: unknown;
 }
 
 /** A progress report: at most one a second per episode, plus each episode's first and closing 100% reports. */
@@ -201,10 +211,22 @@ export class JobError extends Error {
  */
 export type TestRunner = (job: Job, signal: AbortSignal, onEvent: (e: EncodeEvent) => void) => Promise<TestOutcome>;
 
+/** The options of `encodeEpisodes` that only an encode takes, which a remux run leaves out. */
+type EncodeOnly = 'namePattern' | 'crf' | 'preset' | 'filmGrain' | 'extraSvtArgs' | 'opusBitrate' | 'webDir';
+
+/** What a remux job's run is given: `encodeEpisodes`'s options with `remux` and without what only an encode takes. */
+export type RemuxRunOptions = Omit<EncodeOptions, EncodeOnly | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> };
+
+/** The settings `encodeEpisodes` ignores with `remux`, filled in by the default `encode` so its options are whole. */
+const REMUX_IGNORED: Pick<EncodeOptions, EncodeOnly> = { namePattern: 'episode-{n}', crf: 0, preset: 0, filmGrain: 0, extraSvtArgs: [] };
+
 /** What the runner does its work with; tests replace them. */
 export interface JobRunnerDeps {
-  /** Encodes episodes; the runner always passes one episode in `onlyEpisodes`. Default `encodeEpisodes`. */
-  readonly encode: (options: EncodeOptions, onEvent: (e: EncodeEvent) => void) => Promise<string[]>;
+  /**
+   * Encodes or remuxes episodes; the runner always passes one episode in `onlyEpisodes`, and for a remux job
+   * `RemuxRunOptions`. Default `encodeEpisodes`.
+   */
+  readonly encode: (options: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void) => Promise<string[]>;
   /** Packages a finished MKV for the web player, for an episode whose packaging failed. Default `packageEpisode`. */
   readonly packageEpisode: (mkvPath: string, outDir: string) => Promise<unknown>;
   /** Runs a test job. Default `runTestEncode` with the app's data folder and tools. */
@@ -269,8 +291,10 @@ function shellWord(text: string): string {
  * The `seikou-encode encode …` command that encodes what a job with these values does: the disc folder (`nas:<key>`
  * for a NAS disc, given its key as `nasKey`), playlist, episode list and output folder (`--nas` instead for the NAS
  * destination), then the name pattern, CRF, preset and film grain, and the flags the other settings imply
- * (`--svt-args`, `--opus-bitrate`, `--no-subtitles`, `--no-pgs`, `--web <outDir>/web`). Every word is quoted for a
- * POSIX shell, so the command can be pasted.
+ * (`--svt-args`, `--opus-bitrate`, `--no-subtitles`, `--no-pgs`, `--web <outDir>/web`). With remux settings it is the
+ * remux command instead: the disc, playlist and episode list, then `--remux --release <release> --tail <tail> --out
+ * <outDir>`, `--only` and `--no-pgs` (no encode-only flag, and no `--no-subtitles`, which a remux job ignores). Every
+ * word is quoted for a POSIX shell, so the command can be pasted.
  */
 export function jobCli(o: {
   discDir: string;
@@ -279,11 +303,20 @@ export function jobCli(o: {
   episodeSpec: string;
   outDir: string;
   noSubtitles: boolean;
-  settings: EncodeSettings;
+  settings: ProfileSettings;
   /** The episodes the job encodes when not all, as `--only`. */
   only?: readonly number[];
+  /** A remux job's release base, as `--release`. */
+  release?: string;
 }): string {
   const s = o.settings;
+  if (s.kind === 'remux') {
+    const disc = o.nasKey ? `nas:${o.nasKey}` : o.discDir;
+    const words = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, '--remux', '--release', o.release ?? '', '--tail', s.tail, '--out', o.outDir];
+    if (o.only !== undefined) words.push('--only', o.only.join(','));
+    if (!s.pgs) words.push('--no-pgs');
+    return words.map(shellWord).join(' ');
+  }
   const nas = s.destination === 'nas';
   const disc = o.nasKey ? `nas:${o.nasKey}` : o.discDir;
   const words = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, ...(nas ? ['--nas'] : ['--out', o.outDir])];
@@ -358,10 +391,21 @@ async function holdsDisc(dir: string): Promise<boolean> {
   }
 }
 
-/** `settings` as an encode's; a remux's is refused with 400 `bad-setting` (field `settings`), as the queue takes only encodes. */
-function encodeSettingsOf(settings: ProfileSettings): EncodeSettings {
-  if (settings.kind !== 'encode') throw new ProfileError(400, 'bad-setting', 'Remux jobs are not supported yet', 'settings');
-  return settings;
+/** A job's settings when they are an encode's; null for a remux job. */
+function encodeSettingsOf(job: Job): EncodeSettings | null {
+  return job.settings.kind === 'encode' ? job.settings : null;
+}
+
+/** Whether a job makes a web package of each episode. */
+function webOf(job: Job): boolean {
+  return encodeSettingsOf(job)?.web === true;
+}
+
+/** Checks a stored job's remux part; throws on anything but `{ base, tail }` of text. */
+function parseStoredRemux(value: unknown): { base: string; tail: string } {
+  const r = value as Record<string, unknown> | null;
+  if (typeof r !== 'object' || r === null || typeof r.base !== 'string' || typeof r.tail !== 'string') throw new Error('bad job remux');
+  return { base: r.base, tail: r.tail };
 }
 
 /** Checks one stored job's shape; throws on anything that is not a job this runner wrote. */
@@ -415,6 +459,9 @@ function parseStoredJob(value: unknown): Job {
     if (ep.upload !== undefined) out.upload = parseUploadState(ep.upload);
     return out;
   });
+  // A job stored before remuxes has settings with no kind: an encode's.
+  const settings = parseSettings(j.settings);
+  if (settings.kind === 'remux' && j.remux === undefined) throw new Error('a remux job has no release');
   const job: Job = {
     id,
     kind: j.kind,
@@ -422,7 +469,8 @@ function parseStoredJob(value: unknown): Job {
     playlist: str(j.playlist, 'playlist'),
     episodeSpec: str(j.episodeSpec, 'episodeSpec'),
     ...(j.only === undefined ? {} : { only: parseStoredOnly(j.only) }),
-    settings: encodeSettingsOf(parseSettings(j.settings)),
+    settings,
+    ...(j.remux === undefined ? {} : { remux: parseStoredRemux(j.remux) }),
     outDir,
     noSubtitles: j.noSubtitles === true,
     state: j.state as JobState,
@@ -575,6 +623,10 @@ interface Current {
  * again, so one job's episodes never mix two sets of subtitle choices. Every log event and state change is appended to
  * `<data>/jobs/<id>.log`.
  *
+ * A remux job (remux settings) runs the same way with `remux` (its release base and tail; the extras' labels the run
+ * reads from the Episodes page), the app's `remuxTools`, `noPgs` from its settings and no encode settings; each
+ * episode's file is the path its `episode-start` names. Without `remuxTools` it fails.
+ *
  * `events` emits `jobs` (the whole list, after every state change) and `progress` (a `JobProgress`, at most once a
  * second per episode, except that an episode's first report and its closing 100% report are always sent).
  */
@@ -609,7 +661,7 @@ export class JobRunner {
   ) {
     this.store = new JobStore(app.dataDir);
     this.deps = {
-      encode: encodeEpisodes,
+      encode: (options, onEvent) => encodeEpisodes('remux' in options && options.remux !== undefined ? { ...REMUX_IGNORED, ...options } : (options as EncodeOptions), onEvent),
       packageEpisode,
       runTest: (job, signal, onEvent) => {
         if (job.test === undefined) return Promise.reject(new Error('The job is not a test.'));
@@ -702,6 +754,15 @@ export class JobRunner {
    * `info-unreadable`. A disc that is a NAS mirror needs the pairing too (409 `nas-not-paired`), and a test of one is
    * refused with 409 `nas-test-unsupported`. A job for the same disc, playlist and episode list as the job whose folder
    * and names it shares is a re-encode, not a refusal: it is queued and answered with `warning: 'replaces-files'`.
+   *
+   * With remux settings the job remuxes: it needs `release` (400 `bad-release` with `field: 'release'`, also for a base
+   * `checkReleasePart` refuses), goes to a folder only (400 `bad-setting` with `field: 'destination'` for the NAS),
+   * ignores `noSubtitles`, and is checked as the run checks it before writing (`checkRemuxRun`, reading no clip), then
+   * named as the preview names it (`previewRemux`, a NAS disc's mirror only as far as its clips are here): its
+   * refusals are 400 `bad-release`, `remux-unsupported`, `remux-cut`, `clip-unreadable` and `bad-record` (see
+   * `remuxRefusalOf`). It is 409 `output-in-use` only when one of its files is a file of a queued or running remux
+   * job, compared by real path; sharing a release folder is not. The release base is remembered for the disc's show
+   * (`showKeyOf`).
    */
   async add(input: JobInput): Promise<QueuedJob> {
     await this.ready;
@@ -715,14 +776,14 @@ export class JobRunner {
     if (!/^\d{5}$/.test(playlistId)) throw new JobError(400, 'bad-request', 'A playlist id is five digits.');
     const noSubtitles = input.noSubtitles ?? false;
     if (typeof noSubtitles !== 'boolean') throw new JobError(400, 'bad-request', 'noSubtitles must be true or false.');
-    let settings: EncodeSettings;
+    let settings: ProfileSettings;
     let profiles: TestPlan['profiles'] = [];
     try {
       if (kind === 'test') {
         profiles = parseTestProfiles(input.profiles);
         settings = profiles[0]!.settings;
       } else {
-        settings = encodeSettingsOf(parseSettings(input.settings));
+        settings = parseSettings(input.settings);
       }
     } catch (e) {
       if (e instanceof ProfileError) throw new JobError(e.status, e.code, e.message, e.field === undefined ? {} : { field: e.field });
@@ -732,14 +793,28 @@ export class JobRunner {
       }
       throw e;
     }
+    let release: string | null = null;
+    if (settings.kind === 'remux') {
+      // A remux settings object keeps no destination, so the one asked for is read from the body.
+      const destination = (input.settings as Record<string, unknown>).destination;
+      if (destination !== undefined && destination !== 'folder') throw new JobError(400, 'bad-setting', 'A remux is written to a folder only.', { field: 'destination' });
+      if (typeof input.release !== 'string') throw new JobError(400, 'bad-release', 'A remux needs a release name, such as Lantern.Road.S01.', { field: 'release' });
+      release = input.release;
+      try {
+        checkReleasePart(release, 'release');
+      } catch (e) {
+        throw this.remuxRefusal(e);
+      }
+    }
+    const remuxing = settings.kind === 'remux' ? { settings, release: release! } : null;
     const dir = await sessionsOf(this.app).discDirOf(discKey);
     if (dir === null) throw new JobError(404, 'not-found', 'No disc the app knows has that key.');
     const disc = await discOf(this.app, dir);
     const onNas = await isMirror(disc.root);
     if (onNas && kind === 'test') throw new JobError(409, 'nas-test-unsupported', 'Test encodes need the disc on this Mac.');
-    const toNas = kind === 'encode' && settings.destination === 'nas';
+    const toNas = kind === 'encode' && settings.kind === 'encode' && settings.destination === 'nas';
     // The web package is for a folder; the NAS's Encodes library plays the MKV itself.
-    if (toNas) settings = { ...settings, web: false };
+    if (toNas && settings.kind === 'encode') settings = { ...settings, web: false };
     if ((onNas || toNas) && this.app.nas.client === null) {
       throw new JobError(409, 'nas-not-paired', 'This app is not paired with a NAS. Pair it in Settings first.');
     }
@@ -782,9 +857,20 @@ export class JobRunner {
     } else if (toNas) {
       outDir = nasOutDirOf(this.app.dataDir, id);
       if (!noSubtitles) await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
-    } else {
+    } else if (remuxing !== null) {
       outDir = await this.checkOutputFolder(input.outDir, disc.root);
-      warning = await this.checkOutputInUse({ outDir, discKey: disc.key, playlistId, episodeSpec, chapters, namePattern: settings.namePattern, only });
+      await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
+      const remux = { base: remuxing.release, tail: remuxing.settings.tail, extras: {} };
+      try {
+        await checkRemuxRun({ discDir: disc.root, playlistId, episodes: episodeSpec, outDir, dataDir: this.app.dataDir, noSubtitles: false, onlyEpisodes: only, remux });
+      } catch (e) {
+        throw this.remuxRefusal(e);
+      }
+      await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only });
+    } else {
+      const namePattern = (settings as EncodeSettings).namePattern;
+      outDir = await this.checkOutputFolder(input.outDir, disc.root);
+      warning = await this.checkOutputInUse({ outDir, discKey: disc.key, playlistId, episodeSpec, chapters, namePattern, only });
       if (!noSubtitles) await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
     }
     await mkdir(outDir, { recursive: true });
@@ -797,8 +883,9 @@ export class JobRunner {
       episodeSpec,
       ...(only === undefined ? {} : { only }),
       settings,
+      ...(remuxing === null ? {} : { remux: { base: remuxing.release, tail: remuxing.settings.tail } }),
       outDir,
-      noSubtitles,
+      noSubtitles: remuxing === null ? noSubtitles : false,
       state: 'queued',
       waiting: null,
       paused: false,
@@ -811,7 +898,10 @@ export class JobRunner {
             : { index: i + 1, state: 'queued', framesDone: 0, frames: 0, encoded: false, step: null, stepDone: 0, stepTotal: 0 },
       ),
       recordSavedAt: null,
-      cli: kind === 'test' ? '' : jobCli({ discDir: disc.root, nasKey: onNas ? disc.key : null, playlistId, episodeSpec, outDir, noSubtitles, settings, only }),
+      cli:
+        kind === 'test'
+          ? ''
+          : jobCli({ discDir: disc.root, nasKey: onNas ? disc.key : null, playlistId, episodeSpec, outDir, noSubtitles, settings, only, ...(remuxing === null ? {} : { release: remuxing.release }) }),
     };
     if (test !== undefined) job.test = test;
     this.jobs.push(job);
@@ -819,6 +909,7 @@ export class JobRunner {
     if (warning === 'replaces-files') this.appendLog(job, `Its files replace those of an earlier encode of the same episodes in ${outDir}.`);
     this.persist();
     this.pump();
+    if (remuxing !== null) await this.rememberRelease(job, remuxing.release);
     const answer = structuredClone(job);
     return warning === undefined ? answer : { ...answer, warning };
   }
@@ -938,7 +1029,17 @@ export class JobRunner {
     job.disc = { ...job.disc, dir: found };
     if (job.kind === 'encode') {
       const nasKey = (await isMirror(found)) ? job.disc.key : null;
-      job.cli = jobCli({ discDir: found, nasKey, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, noSubtitles: job.noSubtitles, settings: job.settings, only: job.only });
+      job.cli = jobCli({
+        discDir: found,
+        nasKey,
+        playlistId: job.playlist,
+        episodeSpec: job.episodeSpec,
+        outDir: job.outDir,
+        noSubtitles: job.noSubtitles,
+        settings: job.settings,
+        only: job.only,
+        ...(job.remux === undefined ? {} : { release: job.remux.base }),
+      });
     }
     this.appendLog(job, `The disc is now at ${found} (it was at ${from}).`);
   }
@@ -996,7 +1097,7 @@ export class JobRunner {
     const ep = job.episodes.find((e) => e.state === 'running');
     if (ep?.step === 'fetching') return `the fetch of episode ${ep.index} from the NAS`;
     if (ep?.step === 'uploading') return `the upload of episode ${ep.index} to the NAS`;
-    if (job.kind === 'encode' && ep !== undefined && ep.encoded && job.settings.web) return `packaging episode ${ep.index}`;
+    if (job.kind === 'encode' && ep !== undefined && ep.encoded && webOf(job)) return `packaging episode ${ep.index}`;
     return 'the tool chain';
   }
 
@@ -1092,11 +1193,12 @@ export class JobRunner {
   }): Promise<QueuedJob['warning']> {
     const real = await realPathOf(o.outDir);
     const usedFolders = new Set<string>();
-    for (const other of this.jobs) if (other.kind === 'encode') usedFolders.add(await realPathOf(other.outDir));
+    for (const other of this.jobs) if (other.kind === 'encode' && other.settings.kind === 'encode') usedFolders.add(await realPathOf(other.outDir));
     if (!usedFolders.has(real)) return undefined;
     let warning: QueuedJob['warning'];
     for (const other of this.jobs) {
-      if (other.kind !== 'encode' || !namesCollide(other.settings.namePattern, o.namePattern)) continue;
+      const otherSettings = encodeSettingsOf(other);
+      if (other.kind !== 'encode' || otherSettings === null || !namesCollide(otherSettings.namePattern, o.namePattern)) continue;
       if ((await realPathOf(other.outDir)) !== real) continue;
       const sameList = other.disc.key === o.discKey && other.playlist === o.playlistId && sameListOrFalse(other.episodeSpec, o.episodeSpec, o.chapters);
       // names are made from the episode's number in its list, so the same list's different episodes never meet
@@ -1118,6 +1220,75 @@ export class JobRunner {
       );
     }
     return warning;
+  }
+
+  /** A remux's refusal (`remuxRefusalOf`) as a 400 `JobError`, the release base's field named `release`; anything else as it is. */
+  private remuxRefusal(e: unknown): unknown {
+    const refusal = remuxRefusalOf(e, { release: 'release', tail: 'tail' });
+    if (refusal === null) return e;
+    return new JobError(400, refusal.code, refusal.message, refusal.field === undefined ? {} : { field: refusal.field });
+  }
+
+  /**
+   * The files a remux of these episodes writes, as `previewRemux` names them (a NAS disc's mirror read only as far as
+   * its clips are here), those of episodes left out by `only` dropped. A tail token the bytes at hand did not fill is
+   * left as written, and the path compared as it is.
+   */
+  private async remuxFiles(o: { discDir: string; playlistId: string; episodeSpec: string; outDir: string; base: string; tail: string; only?: readonly number[] }): Promise<string[]> {
+    const preview = await previewRemux({
+      discDir: o.discDir,
+      playlistId: o.playlistId,
+      episodes: o.episodeSpec,
+      outDir: o.outDir,
+      base: o.base,
+      tail: o.tail,
+      dataDir: this.app.dataDir,
+      headsOnly: await isMirror(o.discDir),
+    });
+    return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => f.path);
+  }
+
+  /**
+   * Refuses (409 `output-in-use`) a remux one of whose files, by real path, is a file of a queued or running remux job;
+   * a release folder the two share is no refusal. Another job's files are named as its run names them, or, when its
+   * disc can no longer be read, taken from the paths its episodes recorded.
+   */
+  private async checkRemuxFilesInUse(o: { discDir: string; playlistId: string; episodeSpec: string; outDir: string; base: string; tail: string; only?: readonly number[] }): Promise<void> {
+    let mine: string[];
+    try {
+      mine = await this.remuxFiles(o);
+    } catch (e) {
+      throw this.remuxRefusal(e);
+    }
+    const wanted = new Set(await Promise.all(mine.map(realPathOf)));
+    for (const other of this.jobs) {
+      if (other.remux === undefined || (other.state !== 'queued' && other.state !== 'running')) continue;
+      let theirs: string[];
+      try {
+        theirs = await this.remuxFiles({ discDir: other.disc.dir, playlistId: other.playlist, episodeSpec: other.episodeSpec, outDir: other.outDir, ...other.remux, only: other.only });
+      } catch {
+        theirs = other.episodes.flatMap((ep) => (ep.path === undefined || ep.skipped === true ? [] : [ep.path]));
+      }
+      for (const path of theirs) {
+        if (!wanted.has(await realPathOf(path))) continue;
+        throw new JobError(
+          409,
+          'output-in-use',
+          `${path} is a file of another remux (${other.disc.label}, playlist ${other.playlist}, ${other.state}). Choose another release name or folder.`,
+          { jobId: other.id },
+        );
+      }
+    }
+  }
+
+  /** Remembers a remux job's release base for its disc's show (`showKeyOf`); a failure is logged, never fatal. */
+  private async rememberRelease(job: Job, base: string): Promise<void> {
+    try {
+      const info = await new EpisodeInfoStore(this.app.dataDir).read(job.disc.key, job.playlist);
+      await releasesOf(this.app).remember(showKeyOf(job.disc.key, info), base);
+    } catch (e) {
+      this.deps.log(`The release base of job ${job.id} could not be remembered: ${message(e)}`);
+    }
   }
 
   /** Checks the saved subtitle record against the job's playlist and episodes, as the encode will. */
@@ -1207,7 +1378,7 @@ export class JobRunner {
 
   /** Whether `job` sends its episodes to the NAS. */
   private toNas(job: Job): boolean {
-    return job.kind === 'encode' && job.settings.destination === 'nas';
+    return job.kind === 'encode' && job.settings.kind === 'encode' && job.settings.destination === 'nas';
   }
 
   /**
@@ -1220,7 +1391,7 @@ export class JobRunner {
     if (ep.encoded && this.toNas(job)) {
       ep.state = 'upload-failed';
       ep.error = `${who} before this episode was uploaded.`;
-    } else if (ep.encoded && job.settings.web) {
+    } else if (ep.encoded && webOf(job)) {
       ep.state = 'packaging-failed';
       ep.error = `${who} before this episode was packaged.`;
     } else if (ep.encoded) {
@@ -1233,9 +1404,12 @@ export class JobRunner {
   /** Removes `<name>.mkv.partial` of each of the job's episodes from its own folder; nothing else. */
   private async removePartials(job: Job): Promise<void> {
     if (job.kind !== 'encode') return;
+    const s = encodeSettingsOf(job);
     for (const ep of job.episodes) {
       if (ep.state === 'done') continue;
-      await unlink(join(job.outDir, `${episodeName(job.settings.namePattern, ep.index)}.mkv.partial`)).catch(() => undefined);
+      // a remux's file is named by its run, which said where
+      const mkv = s === null ? ep.path : join(job.outDir, `${episodeName(s.namePattern, ep.index)}.mkv`);
+      if (mkv !== undefined) await unlink(`${mkv}.partial`).catch(() => undefined);
     }
   }
 
@@ -1343,8 +1517,14 @@ export class JobRunner {
 
   /** Encodes the episodes a job still needs, one per call; 'paused' when it stopped early for a test job. */
   private async runEncode(job: Job, signal: AbortSignal, firstRun: boolean): Promise<'paused' | void> {
-    const tools = this.app.tools;
-    if (tools === null) throw new Error('The encoding tools (vspipe with BestSource, SvtAv1EncApp and opusenc) were not found when the app started.');
+    const tools = job.settings.kind === 'remux' ? this.app.remuxTools : this.app.tools;
+    if (tools === null) {
+      throw new Error(
+        job.settings.kind === 'remux'
+          ? 'A remux needs vspipe and flac, which were not found when the app started.'
+          : 'The encoding tools (vspipe with BestSource, SvtAv1EncApp and opusenc) were not found when the app started.',
+      );
+    }
     const record = job.noSubtitles
       ? null
       : await loadEncodeRecord({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, dataDir: this.app.dataDir, noSubtitles: false });
@@ -1614,40 +1794,22 @@ export class JobRunner {
     this.persist();
   }
 
-  private async encodeEpisode(job: Job, ep: JobEpisode, record: SubtitleRecord | null, tools: NonNullable<AppContext['tools']>, signal: AbortSignal): Promise<void> {
+  private async encodeEpisode(
+    job: Job,
+    ep: JobEpisode,
+    record: SubtitleRecord | null,
+    tools: NonNullable<AppContext['tools'] | AppContext['remuxTools']>,
+    signal: AbortSignal,
+  ): Promise<void> {
     this.resetEpisode(ep);
     ep.state = 'running';
     ep.step = 'encoding';
-    this.appendLog(job, `Episode ${ep.index}: encoding.`);
+    this.appendLog(job, `Episode ${ep.index}: ${job.remux === undefined ? 'encoding' : 'remuxing'}.`);
     this.persist();
-    const s = job.settings;
     const key = `${job.id}:${ep.index}`;
     this.episodeStarts.set(key, this.deps.now());
     try {
-      await this.deps.encode(
-        {
-          discDir: job.disc.dir,
-          playlistId: job.playlist,
-          episodes: job.episodeSpec,
-          outDir: job.outDir,
-          namePattern: s.namePattern,
-          crf: s.crf,
-          preset: s.preset,
-          filmGrain: s.filmGrain,
-          extraSvtArgs: [...s.extraSvtArgs],
-          opusBitrate: s.opusBitrate ?? undefined,
-          cacheDir: join(this.app.dataDir, 'bestsource'),
-          tools,
-          dataDir: this.app.dataDir,
-          noSubtitles: job.noSubtitles,
-          record,
-          noPgs: !s.pgs,
-          webDir: s.web ? webDirOf(job.outDir) : undefined,
-          signal,
-          onlyEpisodes: [ep.index],
-        },
-        (e) => this.onEvent(job, e),
-      );
+      await this.deps.encode(this.runOptions(job, ep, record, tools, signal), (e) => this.onEvent(job, e));
     } catch (e) {
       if (ep.state === 'running' && !ep.encoded && !signal.aborted && !this.stopping) {
         ep.state = 'failed';
@@ -1660,6 +1822,45 @@ export class JobRunner {
     }
     // The encode resolved, so the episode is complete even if its closing events were not seen.
     if (ep.state === 'running') this.markEncoded(job, ep, ep.path ?? this.mkvPath(job, ep));
+  }
+
+  /**
+   * The options of one episode's run: a remux job's with `remux` (its labels read by the run from the Episodes page,
+   * so `extras` is empty) and no encode settings, an encode job's with its settings.
+   */
+  private runOptions(
+    job: Job,
+    ep: JobEpisode,
+    record: SubtitleRecord | null,
+    tools: NonNullable<AppContext['tools'] | AppContext['remuxTools']>,
+    signal: AbortSignal,
+  ): EncodeOptions | RemuxRunOptions {
+    const common = {
+      discDir: job.disc.dir,
+      playlistId: job.playlist,
+      episodes: job.episodeSpec,
+      outDir: job.outDir,
+      cacheDir: join(this.app.dataDir, 'bestsource'),
+      tools,
+      dataDir: this.app.dataDir,
+      noSubtitles: job.noSubtitles,
+      record,
+      noPgs: !job.settings.pgs,
+      signal,
+      onlyEpisodes: [ep.index],
+    };
+    const s = job.settings;
+    if (s.kind === 'remux') return { ...common, remux: { base: job.remux?.base ?? '', tail: s.tail, extras: {} } };
+    return {
+      ...common,
+      namePattern: s.namePattern,
+      crf: s.crf,
+      preset: s.preset,
+      filmGrain: s.filmGrain,
+      extraSvtArgs: [...s.extraSvtArgs],
+      opusBitrate: s.opusBitrate ?? undefined,
+      webDir: s.web ? webDirOf(job.outDir) : undefined,
+    };
   }
 
   /** An episode whose MKV is complete: done, or, for the NAS, encoded and waiting for its upload. */
@@ -1675,7 +1876,7 @@ export class JobRunner {
   /** Packages an episode's finished MKV again; the episode is encoded only once. */
   private async repackage(job: Job, ep: JobEpisode): Promise<void> {
     const mkv = ep.path ?? this.mkvPath(job, ep);
-    const out = join(webDirOf(job.outDir), episodeName(job.settings.namePattern, ep.index));
+    const out = join(webDirOf(job.outDir), episodeName(encodeSettingsOf(job)?.namePattern ?? '', ep.index));
     ep.state = 'running';
     this.appendLog(job, `Episode ${ep.index}: packaging ${mkv} again.`);
     this.persist();
@@ -1690,8 +1891,12 @@ export class JobRunner {
     this.markDone(job, ep, mkv);
   }
 
+  /** An episode's MKV: an encode's from its name pattern, a remux's as its run said at the episode's start. */
   private mkvPath(job: Job, ep: JobEpisode): string {
-    return join(job.outDir, `${episodeName(job.settings.namePattern, ep.index)}.mkv`);
+    const s = encodeSettingsOf(job);
+    if (s !== null) return join(job.outDir, `${episodeName(s.namePattern, ep.index)}.mkv`);
+    if (ep.path === undefined) throw new Error(`The remux of episode ${ep.index} did not say where it writes its file.`);
+    return ep.path;
   }
 
   private markDone(job: Job, ep: JobEpisode, path: string): void {
@@ -1756,7 +1961,7 @@ export class JobRunner {
         // The closing event comes after the rename: the MKV is complete.
         ep.encoded = true;
         ep.path ??= this.mkvPath(job, ep);
-        if (job.settings.web) {
+        if (webOf(job)) {
           this.appendLog(job, `Episode ${ep.index}: encoded; packaging.`);
           this.persist();
         } else {

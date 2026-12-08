@@ -39,7 +39,7 @@ import { createSources } from './server/sources';
 import { appDataDir } from './subs/app-data';
 import { appSettings } from './subs/app-settings';
 import { findTools, ToolsError } from './tools';
-import type { ToolPaths } from './pipeline/chain';
+import type { RemuxToolPaths, ToolPaths } from './pipeline/chain';
 
 class UsageError extends Error {}
 
@@ -224,6 +224,17 @@ function toolsOrNull(): ToolPaths | null {
   }
 }
 
+/** The remux's tools, or null (with a note printed) when some are missing. */
+function remuxToolsOrNull(): RemuxToolPaths | null {
+  try {
+    return findTools(process.env, { remux: true });
+  } catch (err) {
+    if (!(err instanceof ToolsError)) throw err;
+    console.log(`Remux jobs are unavailable: ${err.message.split('\n')[0]}`);
+    return null;
+  }
+}
+
 /**
  * Starts the app on the library `roots` with no session and its encode queue, prints its address and runs until
  * stopped. It refuses to start (`QueueElsewhereError`) while another process holds the data folder's queue lock.
@@ -246,7 +257,7 @@ async function app(roots: readonly string[], port: number, open: boolean): Promi
     if (real.length === 0 && (await appSettings(dataDir).read()).roots.length === 0) {
       console.log('No library folders are set. Add one in the app, or start with --root DIR.');
     }
-    context = { dataDir, token, webDir, tools: toolsOrNull(), sources: createSources(process.env, fetch), roots: real, nas: { client: await NasClient.load(dataDir) } };
+    context = { dataDir, token, webDir, tools: toolsOrNull(), remuxTools: remuxToolsOrNull(), sources: createSources(process.env, fetch), roots: real, nas: { client: await NasClient.load(dataDir) } };
     server = await startHelperServer(context, port);
   } catch (err) {
     attempt.lock.release();
@@ -295,7 +306,7 @@ async function serve(
   const tools = toolsOrNull();
   const token = randomBytes(32).toString('hex');
   const dataDir = appDataDir();
-  const context: AppContext = { dataDir, token, webDir, tools, sources: createSources(process.env, fetch), roots: [], nas: { client: await NasClient.load(dataDir) } };
+  const context: AppContext = { dataDir, token, webDir, tools, remuxTools: remuxToolsOrNull(), sources: createSources(process.env, fetch), roots: [], nas: { client: await NasClient.load(dataDir) } };
   const server = await startHelperServer(context, port);
   const runner = startJobRunner(context);
   await runner.ready;

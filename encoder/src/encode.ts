@@ -314,7 +314,7 @@ function episodeAudio(
  * layer is known from the playlist and its CLPIs, so an episode with one on only some of its play items, or with one
  * named that a play item doesn't get, is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
-export async function checkRemuxRun(o: Omit<EncodeOptions, 'tools' | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
+export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
   const inputs = await runInputs(o);
   await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs) });
 }

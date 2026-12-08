@@ -10,7 +10,7 @@ import { HEAD_BYTES } from '../../src/nas/mirror';
 import { nasLibraryOf } from '../../src/nas/nas-library';
 import { pairWithNas } from '../../src/nas/pairing';
 import { EpisodeInfoStore, type EpisodeTitle } from '../../src/plan/episode-info';
-import { JobError, JobRunner, startJobRunner, type Job, type JobRunnerDeps } from '../../src/server/jobs';
+import { JobError, JobRunner, startJobRunner, type Job, type JobRunnerDeps, type RemuxRunOptions } from '../../src/server/jobs';
 import { DEFAULT_SETTINGS, type EncodeSettings } from '../../src/server/profiles';
 import { sessionsOf } from '../../src/server/sessions';
 import { startNasTestServer, type NasTestServer } from '../nas/nas-test-server';
@@ -76,7 +76,9 @@ function mirrorState(): { whole: string[]; bytes: Record<string, number> } {
   return { whole, bytes };
 }
 
-const encode = async (options: EncodeOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> => {
+const encode = async (given: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> => {
+  // these jobs are encodes
+  const options = given as EncodeOptions;
   const episode = options.onlyEpisodes![0]!;
   seen.push({ episode, whole: mirrorState().whole });
   await gates.get(episode)?.promise;
@@ -156,7 +158,7 @@ describe('a NAS job', () => {
     await runner.ready;
     const job = await runner.add(input());
     expect(job.outDir).toBe(join(fx.dataDir, 'nas-out', job.id));
-    expect(job.settings.web).toBe(false);
+    expect(job.settings).toMatchObject({ kind: 'encode', web: false });
     expect(job.cli).toContain(`nas:${nasKey}`);
     expect(job.cli).toContain('--nas');
     expect(job.cli).not.toContain('--out');
@@ -487,7 +489,7 @@ describe('a NAS job', () => {
       const runner = startJobRunner(fx.app, deps());
       await runner.ready;
       const job: Job = runner.get(old.id)!;
-      expect(job.settings.destination).toBe('folder');
+      expect(job.settings).toMatchObject({ kind: 'encode', destination: 'folder' });
       expect(job.waiting).toBeNull();
       expect(job.episodes[0]!.step).toBeNull();
       expect(job.episodes[0]!.stepDone).toBe(0);

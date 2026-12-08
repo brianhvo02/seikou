@@ -69,7 +69,7 @@ describe('NAS discs in the library', () => {
     // A local copy of disc3, which the NAS has too.
     shelf = mkdtempSync(join(tmpdir(), 'library-routes-shelf-'));
     cpSync(fx('../fixtures/synthetic/disc3'), join(shelf, 'disc3-here'), { recursive: true });
-    app = { dataDir, token: TOKEN, webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [shelf], nas: { client: await NasClient.load(dataDir) } };
+    app = { dataDir, token: TOKEN, webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [shelf], nas: { client: await NasClient.load(dataDir) } };
     server = await startHelperServer(app);
     let answer = json<{ scanning: boolean; discs: Disc[]; nas: { scanning: boolean } }>(await get('/api/library'));
     while (answer.scanning || answer.nas.scanning) {

@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseRange } from '../../../server/src/ranges';
 import type { NasClient } from '../nas/client';
-import type { ToolPaths } from '../pipeline/chain';
+import type { RemuxToolPaths, ToolPaths } from '../pipeline/chain';
 import type { SeaDex } from '@seikou/fansubs/seadex';
 import type { Tosho } from '@seikou/fansubs/tosho';
 import type { MetadataSource } from '@seikou/titles/sources';
@@ -50,6 +50,8 @@ export interface AppContext {
   readonly webDir: string | null;
   /** The external tools alignment needs, or null when they are not installed. */
   readonly tools: ToolPaths | null;
+  /** The external tools a remux job needs (vspipe and flac), or null when they are not installed. */
+  readonly remuxTools: RemuxToolPaths | null;
   /** The outside services. */
   readonly sources: HelperSources;
   /** The library folders the backend may read discs from; a disc opened by `serve` needs none. */

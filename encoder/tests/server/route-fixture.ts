@@ -74,6 +74,7 @@ export async function startRouteFixture(
     token: TOKEN,
     webDir,
     tools,
+    remuxTools: null,
     sources: { seadex: fansubs.seadex, tosho: fansubs.tosho, anilist: anilist.source, episodes: anilist.episodes, covers: anilist.covers, ...sources },
     roots: [],
     nas: { client: null },

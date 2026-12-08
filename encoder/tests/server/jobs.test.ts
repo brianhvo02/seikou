@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { episodeName, type EncodeEvent, type EncodeOptions } from '../../src/encode';
 import { DEFAULT_SETTINGS, type EncodeSettings } from '../../src/server/profiles';
-import { JobError, JobRunner, jobCli, startJobRunner, type Job, type JobProgress, type JobRunnerDeps } from '../../src/server/jobs';
+import { JobError, JobRunner, jobCli, startJobRunner, type Job, type JobProgress, type JobRunnerDeps, type RemuxRunOptions } from '../../src/server/jobs';
 import { safePathSegment } from '../../src/server/job-routes';
 import type { TestOutcome } from '../../src/server/test-encode';
 import { sessionsOf } from '../../src/server/sessions';
@@ -18,12 +18,16 @@ import { pairWithNas } from '../../src/nas/pairing';
 import { startNasTestServer } from '../nas/nas-test-server';
 import { appSettings } from '../../src/subs/app-settings';
 import { RecordStore, type SubtitleRecord } from '../../src/subs/record';
+import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
+import { releasesOf } from '../../src/server/releases';
 import { haveTools, toolPaths } from '../helpers/tools';
 import { fx as fixturePath } from '../paths';
 import { jsonOf, startRouteFixture, type RouteFixture } from './route-fixture';
 
 /** Tool paths the fake encoder never runs; the runner only needs to know some are there. */
 const DUMMY_TOOLS = { vspipe: '/nonexistent/vspipe', svt: '/nonexistent/SvtAv1EncApp', opusenc: '/nonexistent/opusenc' };
+/** Remux tool paths the fake never runs. */
+const DUMMY_REMUX_TOOLS = { vspipe: '/nonexistent/vspipe', flac: '/nonexistent/flac' };
 
 /** Waits until `cond` holds, polling; fails after five seconds. */
 async function until(cond: () => boolean, what = 'condition'): Promise<void> {
@@ -50,11 +54,13 @@ class FakeEncoder {
   readonly calls: Call[] = [];
   private taken = 0;
 
-  readonly encode = (options: EncodeOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> =>
+  readonly encode = (given: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> =>
     new Promise((resolve, reject) => {
+      // A remux's options carry no encode settings; the tests read them through the one type.
+      const options = given as EncodeOptions;
       const episode = options.onlyEpisodes?.[0] ?? 0;
       mkdirSync(options.outDir, { recursive: true });
-      writeFileSync(`${nameOf(options, episode)}.partial`, 'partial');
+      if (options.remux === undefined) writeFileSync(`${nameOf(options, episode)}.partial`, 'partial');
       this.calls.push({ options, onEvent, episode, resolve, reject });
       options.signal?.addEventListener('abort', () => reject(new DOMException('The encode was aborted', 'AbortError')), { once: true });
     });
@@ -612,7 +618,7 @@ describe('the job routes', () => {
     const bad = await post({ ...body, outDir: join(outRoot, 'x'), settings: { ...settings(), crf: 99 } });
     expect(jsonOf(bad)).toMatchObject({ error: 'bad-setting', field: 'crf' });
     const remux = await post({ ...body, outDir: join(outRoot, 'x'), settings: { kind: 'remux', pgs: true } });
-    expect(jsonOf(remux)).toMatchObject({ error: 'bad-setting', field: 'settings' });
+    expect(jsonOf(remux)).toMatchObject({ error: 'bad-release', field: 'release' });
     const missing = await post({ ...body, outDir: join(outRoot, 'x'), discKey: 'f.0000000000000000000000000000000000000000000000000000000000000000' });
     expect(missing.status).toBe(404);
     const spec = await post({ ...body, outDir: join(outRoot, 'x'), episodeSpec: '1-9' });
@@ -902,5 +908,149 @@ describe('a job for only some of the episodes', () => {
     // another disc's episodes with the same names are refused
     await expect(runner.add(input({ episodeSpec: '1-2,3-5', only: [1] }))).rejects.toMatchObject({ code: 'output-in-use' });
     expect(a.id).not.toBe(b.id);
+  });
+});
+
+describe('remux jobs', () => {
+  const HD = fixturePath('../fixtures/synthetic/disc-remux-hd');
+  const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
+  const RELEASE = 'Lantern.Road.S01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp';
+  const SHOW = { source: 'anilist', anilistId: 4242 } as const;
+  const remux = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ kind: 'remux', tail: TAIL, pgs: true, ...over });
+
+  /** A session on disc-remux-hd's `playlistId`, its groups numbered or labelled by `info`; resolves to the disc's key. */
+  async function hdDisc(playlistId: string, episodeSpec: string, info: { titles?: Record<string, unknown>; extras?: Record<string, string> }): Promise<string> {
+    const session = await fx.server.sessions.create({ discDir: HD, playlistId, episodeSpec });
+    await new EpisodeInfoStore(fx.dataDir).save(session.discKey, playlistId, { chapterNames: {}, titles: (info.titles ?? {}) as EpisodeInfo['titles'], ...(info.extras ? { extras: info.extras } : {}) });
+    return session.discKey;
+  }
+
+  /** A remux job's input for disc-remux-hd's playlist 00000, episodes 1-2 (chapters 1 and 2) numbered as episode 1. */
+  async function hdInput(over: Partial<Parameters<JobRunner['add']>[0]> = {}): Promise<Parameters<JobRunner['add']>[0]> {
+    const discKey = await hdDisc('00000', '1-2', { titles: { '1': { title: SHOW, episode: 1, name: null } } });
+    return { kind: 'encode', discKey, playlistId: '00000', episodeSpec: '1-2', settings: remux(), outDir: join(outRoot, 'r'), release: 'Lantern.Road.S01', ...over };
+  }
+
+  beforeEach(() => {
+    Object.assign(fx.app, { remuxTools: DUMMY_REMUX_TOOLS });
+  });
+
+  it('queues a remux job and runs it with remux options', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(await hdInput());
+    expect(job.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true });
+    expect(job.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
+    expect(job.cli).toBe(`seikou-encode encode ${realpathSync(HD)} --playlist 00000 --episodes 1-2 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out ${join(outRoot, 'r')}`);
+    const call = await fake.next();
+    expect(call.options.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL, extras: {} });
+    expect(call.options.tools).toBe(DUMMY_REMUX_TOOLS);
+    expect(call.options).toMatchObject({ outDir: join(outRoot, 'r'), noPgs: false, onlyEpisodes: [1] });
+    expect('crf' in call.options).toBe(false);
+    expect(call.options.webDir).toBeUndefined();
+  });
+
+  it('refuses a remux job without a release', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await expect(runner.add(await hdInput({ release: undefined }))).rejects.toMatchObject({ status: 400, code: 'bad-release', extra: { field: 'release' } });
+    await expect(runner.add(await hdInput({ release: 'Lantern/Road' }))).rejects.toMatchObject({ status: 400, code: 'bad-release', extra: { field: 'release' } });
+    expect(runner.list()).toEqual([]);
+  });
+
+  it('refuses a remux job to the NAS', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await expect(runner.add(await hdInput({ settings: remux({ destination: 'nas' }) }))).rejects.toMatchObject({ status: 400, code: 'bad-setting', extra: { field: 'destination' } });
+  });
+
+  it("refuses a remux job the disc can't give", async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const session = await fx.server.sessions.create({ discDir: fixturePath('../fixtures/synthetic/disc-mpeg2'), playlistId: '00000', episodeSpec: '1-' });
+    const refused = runner.add({ kind: 'encode', discKey: session.discKey, playlistId: '00000', episodeSpec: '1-', settings: remux(), outDir: join(outRoot, 'm'), release: 'Lantern.Road.S01' });
+    await expect(refused).rejects.toMatchObject({ status: 400, code: 'remux-unsupported' });
+    expect(runner.list()).toEqual([]);
+  });
+
+  it('a second remux job into the same release folder is accepted when its files differ', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await runner.add(await hdInput());
+    const extrasKey = await hdDisc('00001', '1-2', { extras: { '1': 'NCOP1' } });
+    const extras = await runner.add({ kind: 'encode', discKey: extrasKey, playlistId: '00001', episodeSpec: '1-2', settings: remux(), outDir: join(outRoot, 'r'), release: 'Lantern.Road.S01' });
+    expect(extras.state).toBe('queued');
+  });
+
+  it('refuses a second remux job that would write the same file', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const first = await runner.add(await hdInput());
+    await expect(runner.add(await hdInput())).rejects.toMatchObject({ status: 409, code: 'output-in-use', extra: { jobId: first.id } });
+    // another release base writes other files
+    expect((await runner.add(await hdInput({ release: 'Lantern.Road.S02' }))).state).toBe('queued');
+  });
+
+  it('remembers the release base for the show', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await runner.add(await hdInput());
+    expect(await releasesOf(fx.app).baseFor('anilist:4242')).toBe('Lantern.Road.S01');
+  });
+
+  it('loads a stored job with no remux part', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(input());
+    await runner.cancel(job.id);
+    await runner.shutdown();
+    // a job written before remuxes: settings with no kind
+    const stored = JSON.parse(readFileSync(join(fx.dataDir, 'jobs.json'), 'utf8')) as { jobs: Record<string, unknown>[] };
+    const { kind: _, ...old } = stored.jobs[0]!.settings as Record<string, unknown>;
+    stored.jobs[0]!.settings = old;
+    writeFileSync(join(fx.dataDir, 'jobs.json'), JSON.stringify(stored));
+    const again = new JobRunner(fx.app, deps());
+    await again.start();
+    const loaded = again.get(job.id)!;
+    expect(loaded.settings.kind).toBe('encode');
+    expect(loaded.remux).toBeUndefined();
+    await again.shutdown();
+  });
+
+  it("stores the remux file path from the run's events", async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(await hdInput());
+    const call = await fake.next();
+    const path = join(outRoot, 'r', RELEASE, `Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv`);
+    call.onEvent({ kind: 'episode-start', episode: 1, message: 'Remuxing episode 1', path });
+    expect(runner.get(job.id)!.episodes[0]!.path).toBe(path);
+    call.onEvent({ kind: 'episode-done', episode: 1, message: '', path });
+    call.resolve([path]);
+    await until(() => runner.get(job.id)!.state === 'done', 'remux done');
+    expect(runner.get(job.id)!.episodes[0]).toMatchObject({ state: 'done', path });
+  });
+
+  it('fails a remux job when vspipe or flac is missing', async () => {
+    Object.assign(fx.app, { remuxTools: null });
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(await hdInput());
+    await until(() => runner.get(job.id)!.state === 'failed', 'remux failed');
+    expect(runner.get(job.id)!.error).toMatch(/^A remux needs vspipe and flac/);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it('the route passes the release through', async () => {
+    await startJobRunner(fx.app, deps()).ready;
+    const res = await post(await hdInput());
+    expect(res.status).toBe(201);
+    expect(jsonOf<Job>(res).remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
+  });
+
+  it('the command line is the remux command, quoted to paste', () => {
+    expect(
+      jobCli({ discDir: '/d', nasKey: 'k1', playlistId: '00001', episodeSpec: '1-2,3-4', outDir: '/o', noSubtitles: true, settings: { kind: 'remux', tail: TAIL, pgs: false }, only: [2], release: 'Lantern.Road.S01' }),
+    ).toBe(`seikou-encode encode nas:k1 --playlist 00001 --episodes 1-2,3-4 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --only 2 --no-pgs`);
   });
 });

@@ -227,6 +227,7 @@ describe('the line-up on a NAS disc', () => {
       token,
       webDir: null,
       tools: missing,
+      remuxTools: null,
       sources: { seadex: fansubs.seadex, tosho: fansubs.tosho, anilist: anilist.source, episodes: anilist.episodes, covers: anilist.covers },
       roots: [],
       nas: { client },

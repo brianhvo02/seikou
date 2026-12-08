@@ -111,7 +111,7 @@ describe('NasTitles reading the NAS', () => {
       if (path === 'titles' || path.startsWith('titles/') || path === 'encodes/ids') requests.push(decodeURIComponent(path));
       return fetch(input, init);
     }))!;
-    app = { dataDir: dir, token: 't', webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [], nas: { client } };
+    app = { dataDir: dir, token: 't', webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client } };
     titles = new NasTitles(app, () => clock);
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));

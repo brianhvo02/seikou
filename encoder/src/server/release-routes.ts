@@ -4,26 +4,15 @@ import { isMirror } from '../nas/mirror';
 import { EpisodeInfoError, EpisodeInfoStore, type EpisodeInfo } from '../plan/episode-info';
 import { EpisodeSpecError } from '../plan/episodes';
 import { previewRemux, type RemuxPreview } from '../remux/preview';
-import { RemuxNameError } from '../remux/release';
-import { RemuxCutError } from '../remux/cut';
-import { RemuxUnsupportedError } from '../remux/remux';
-import { PmtError } from '../disc/pmt';
-import { ProbeError } from '../disc/probe';
-import { MissingSubtitleFilesError, NoAudioChosenError, RecordMismatchError } from '../subs/encode-record';
-import { RecordError } from '../subs/record';
 import { knownDisc } from './disc-routes';
 import { httpError, json, type RouteTable } from './http';
 import { releasesOf, showKeyOf } from './releases';
+import { remuxRefusalOf } from './remux-refusals';
 
 // The remux name preview and the release bases it remembers.
 
 /** `/api/discs/<discKey>/playlists/<id>/remux-preview`, still percent-encoded. */
 const PREVIEW_PATH = /^\/api\/discs\/([^/]+)\/playlists\/(\d{5})\/remux-preview$/;
-
-/** The field of the query a refused name part was given in: the release base, the tail, or none for an extra's label. */
-function fieldOf(e: RemuxNameError): { field: string } | Record<string, never> {
-  return e.part === 'release' ? { field: 'base' } : e.part === 'tail' ? { field: 'tail' } : {};
-}
 
 /**
  * The remux name preview:
@@ -82,14 +71,9 @@ export const releaseRoutes: RouteTable = [
         json(res, 200, { ...preview, rememberedBase });
       } catch (e) {
         if (e instanceof EpisodeSpecError) return json(res, 400, { error: 'bad-episodes', message: e.message });
-        if (e instanceof RemuxNameError) return json(res, 400, { error: 'bad-release', message: e.message, ...fieldOf(e) });
-        if (e instanceof RemuxUnsupportedError) return json(res, 400, { error: 'remux-unsupported', message: e.message });
-        if (e instanceof RemuxCutError) return json(res, 400, { error: 'remux-cut', message: e.message });
-        if (e instanceof ProbeError || e instanceof PmtError) return json(res, 400, { error: 'clip-unreadable', message: e.message });
-        if (e instanceof RecordMismatchError || e instanceof NoAudioChosenError || e instanceof MissingSubtitleFilesError || e instanceof RecordError) {
-          return json(res, 400, { error: 'bad-record', message: e.message });
-        }
-        throw e;
+        const refusal = remuxRefusalOf(e, { release: 'base', tail: 'tail' });
+        if (refusal === null) throw e;
+        json(res, 400, { error: refusal.code, message: refusal.message, ...(refusal.field === undefined ? {} : { field: refusal.field }) });
       }
     },
   ],

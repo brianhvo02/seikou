@@ -125,7 +125,7 @@ const badSegment = (s: string): boolean => s === '' || s === '.' || s === '..' |
 
 /**
  * Whether `segments`, a path under the job's output folder, names one of the job's own files: an episode's recorded
- * MKV, or a file of the web package (`web/<episode name>/…`) of an episode whose package is done.
+ * MKV (a remux's in its release folder or its `Extras`), or a file of the web package (`web/<episode name>/…`) of an episode whose package is done.
  */
 export function isJobFile(job: Job, segments: readonly string[]): boolean {
   for (const ep of job.episodes) {
@@ -133,7 +133,8 @@ export function isJobFile(job: Job, segments: readonly string[]): boolean {
       const rel = relative(job.outDir, ep.path).split(sep);
       if (rel.length === segments.length && rel.every((s, i) => s === segments[i])) return true;
     }
-    if (job.settings.web && ep.state === 'done' && segments.length >= 3 && segments[0] === 'web' && segments[1] === episodeName(job.settings.namePattern, ep.index)) {
+    const s = job.settings;
+    if (s.kind === 'encode' && s.web && ep.state === 'done' && segments.length >= 3 && segments[0] === 'web' && segments[1] === episodeName(s.namePattern, ep.index)) {
       return true;
     }
   }
@@ -208,8 +209,9 @@ const serveSample: Route = async (req, res, match, app) => {
  * The job routes:
  *
  *   GET /api/jobs                    `{ jobs: Job[] }`, oldest first
- *   POST /api/jobs                   body `{ kind?, discKey, playlistId, episodeSpec, only?, settings, outDir, noSubtitles? }`
- *                                    (`outDir` ignored when `settings.destination` is `nas`), or
+ *   POST /api/jobs                   body `{ kind?, discKey, playlistId, episodeSpec, only?, settings, outDir, noSubtitles?,
+ *                                    release? }` (`outDir` ignored when `settings.destination` is `nas`; `release`, the
+ *                                    release base, needed with remux settings), or
  *                                    for a test `{ kind: 'test', discKey, playlistId, episodeSpec, profiles }` with one to
  *                                    three `{ id, name, settings }`; 201 with the Job, or 200 with the Job and
  *                                    `warning: 'replaces-files'` for a re-encode into the folder of an earlier one
@@ -259,6 +261,7 @@ export const jobRoutes: RouteTable = [
           profiles: body.profiles,
           outDir: body.outDir,
           noSubtitles: body.noSubtitles,
+          release: body.release,
         });
         json(res, job.warning === undefined ? 201 : 200, job);
       });

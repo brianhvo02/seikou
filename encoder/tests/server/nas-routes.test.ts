@@ -41,7 +41,7 @@ beforeEach(async () => {
     if (String(input).endsWith('/api/session') && res.ok) tokens.push(((await res.clone().json()) as { token: string }).token);
     return res;
   });
-  app = { dataDir: mkdtempSync(join(tmpdir(), 'nas-routes-')), token: TOKEN, webDir: null, tools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
+  app = { dataDir: mkdtempSync(join(tmpdir(), 'nas-routes-')), token: TOKEN, webDir: null, tools: null, remuxTools: null, sources: {} as AppContext['sources'], roots: [], nas: { client: null } };
   server = await startHelperServer(app);
 });
 afterEach(async () => {

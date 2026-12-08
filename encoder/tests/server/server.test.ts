@@ -60,6 +60,7 @@ function appContext(data: string, web: string | null): AppContext {
     token: TOKEN,
     webDir: web,
     tools: null,
+    remuxTools: null,
     sources: { seadex: fansubs.seadex, tosho: fansubs.tosho, anilist: anilist.source, episodes: anilist.episodes, covers: anilist.covers },
     roots: [],
     nas: { client: null },
