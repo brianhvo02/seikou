@@ -143,16 +143,19 @@ export const episodeInfoRoutes: RouteTable = [
       }
       const store = new EpisodeInfoStore(app.dataDir);
       const stored = await store.locked(disc.key, playlistId, async () => {
-        // the page sends names and titles only: a mark already saved stays (it holds only while the titles are as it saw them)
-        let kept: EpisodeInfo['checked'];
-        if (parsed.checked === undefined) {
+        // the page sends names and titles only: a mark already saved stays (it holds only while the titles are as it saw them), and so do the extra labels
+        let kept: Pick<EpisodeInfo, 'checked' | 'extras'> = {};
+        if (parsed.checked === undefined || parsed.extras === undefined) {
           try {
-            kept = (await store.read(disc.key, playlistId))?.checked;
+            const old = await store.read(disc.key, playlistId);
+            kept = { checked: old?.checked, extras: old?.extras };
           } catch (e) {
             if (!(e instanceof EpisodeInfoError)) throw e;
           }
         }
-        return store.save(disc.key, playlistId, kept === undefined ? parsed : { ...parsed, checked: kept });
+        const checked = parsed.checked ?? kept.checked;
+        const extras = parsed.extras ?? kept.extras;
+        return store.save(disc.key, playlistId, { ...parsed, ...(checked === undefined ? {} : { checked }), ...(extras === undefined ? {} : { extras }) });
       });
       json(res, 200, { info: stored });
     },
@@ -232,8 +235,8 @@ export const episodeInfoRoutes: RouteTable = [
         const saved = await store.read(disc.key, playlistId);
         const titles = firsts.map((n) => saved?.titles[String(n)]);
         if (saved === null || firsts.length === 0 || titles.some((t) => t === undefined)) return null;
-        const { chapterNames, titles: all } = saved;
-        const info = await store.save(disc.key, playlistId, { chapterNames, titles: all, checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() } });
+        const { chapterNames, titles: all, extras } = saved;
+        const info = await store.save(disc.key, playlistId, { chapterNames, titles: all, ...(extras === undefined ? {} : { extras }), checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() } });
         return { info, titles: titles.map((t) => t!.title) };
       }).catch((e: unknown) => {
         if (e instanceof EpisodeInfoError) return e;

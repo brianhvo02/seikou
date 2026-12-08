@@ -171,6 +171,20 @@ describe('episode info routes', () => {
       expect(isChecked(saved, '1-3,4-5', 5)).toBe(true);
     });
 
+    it('keeps the extra labels through a PUT without them and through check; a PUT with them replaces them', async () => {
+      const file = join(fixture.dataDir, 'chapters', fixture.discKey, '00000.json');
+      const saved = (): EpisodeInfo => JSON.parse(readFileSync(file, 'utf8')) as EpisodeInfo;
+      await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) }, extras: { '5': 'NCOP1' } });
+      expect(saved().extras).toEqual({ '5': 'NCOP1' });
+      await put({ chapterNames: { '1': 'Avant' }, titles: { '1': title(1), '4': title(2) } });
+      expect(saved().extras).toEqual({ '5': 'NCOP1' });
+      expect((await check('1-3,4-5')).status).toBe(200);
+      expect(saved().extras).toEqual({ '5': 'NCOP1' });
+      expect(saved().checked).toBeDefined();
+      await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) }, extras: { '5': 'NCED1' } });
+      expect(saved().extras).toEqual({ '5': 'NCED1' });
+    });
+
     it('a save and a check fired together both survive', async () => {
       await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) } });
       const [saved, checked] = await Promise.all([put({ chapterNames: { '2': 'Opening' }, titles: { '1': title(1), '4': title(2) } }), check('1-3,4-5')]);

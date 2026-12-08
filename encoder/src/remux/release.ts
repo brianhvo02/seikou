@@ -43,6 +43,7 @@ function channelName(channels: number): string {
   }
 }
 
+/** The size name of a picture `height` lines high: the standard size at or below it, so an unlisted height takes the next one down (under 576 is 480). */
 function resolution(height: number): string {
   for (const h of [2160, 1080, 720, 576]) if (height >= h) return String(h);
   return '480';
@@ -71,6 +72,7 @@ const FORBIDDEN = /[\\/:*?"<>|]|\.\./;
 export function checkReleasePart(text: string, what: 'release' | 'tail' | 'label'): void {
   if (text === '') throw new RemuxNameError(`The ${what} name is empty.`);
   if (FORBIDDEN.test(text)) throw new RemuxNameError(`The ${what} name "${text}" holds a character or sequence a file name cannot (/ \\ .. : * ? " < > |).`);
+  if (what === 'label' && text === '.') throw new RemuxNameError('The label name "." is not a file name.');
   if (what === 'tail') {
     for (const [token] of text.matchAll(/[{}][^{}]*[{}]?/g)) {
       if (!['{res}', '{video}', '{audio}'].includes(token)) throw new RemuxNameError(`The tail holds ${token}; only {res}, {video} and {audio} are known.`);

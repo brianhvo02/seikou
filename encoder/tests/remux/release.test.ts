@@ -68,6 +68,18 @@ describe('release names', () => {
     expect(fillTail(TAIL, { e: 1, res: '1080i', video: 'H.264', audio: 'DD5.1' })).toBe('1080i.BluRay.Remux.DD5.1.H.264-grp');
   });
 
+  it('does not reuse a folder when two start with the base', async () => {
+    mkdirSync(join(outDir, 'Lantern.Road.S02.720p.WEB-grp'));
+    mkdirSync(join(outDir, 'Lantern.Road.S02.480p.DVD-grp'));
+    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(ex.folder).toBe(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp'));
+  });
+
+  it('refuses a label of one dot and a coding type it has no name for', () => {
+    expect(() => checkReleasePart('.', 'label')).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), [audio(0x83, 6)], 1)).toThrow(/0x83/);
+  });
+
   it('refuses an episode without a number', async () => {
     await expect(
       releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens: { ...tokens, e: null }, extra: null, folderTokens: tokens }),
