@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
  * The channel layout an audio stream really carries, read from its own headers: the Blu-ray LPCM header's channel
- * assignment, AC-3's and E-AC-3's `acmod`, `lfeon` and `chanmap`, and the DTS core header's `AMODE`, `LFF` and channel
- * extension. The playlist's STN entry can't give it: its format code says 1, 2 or "multi-channel".
+ * assignment, AC-3's and E-AC-3's `acmod`, `lfeon` and `chanmap`, the DTS core header's `AMODE`, `LFF` and channel
+ * extension, and the channel assignments and substreams of a TrueHD major sync. The playlist's STN entry can't give it: its format code says 1, 2 or "multi-channel".
  */
 
 /** How many channels a stream carries, `lfe` of them low-frequency effects channels. */
 export interface AudioLayout {
   channels: number;
   lfe: number;
+  /** True for a stream that carries Atmos objects over its `channels`-channel bed; absent or false otherwise. */
+  atmos?: boolean;
 }
 
 /** The layout as release names write it: full-range channels, a dot, LFE channels (`5.1`, `7.1`, `2.0`). */
@@ -177,4 +179,47 @@ export function dtsLayout(frame: Uint8Array): AudioLayout {
   const lff = bits(frame, 85, 2);
   const lfe = lff === 1 || lff === 2 ? 1 : 0;
   return { channels: channels + (extAudio === 1 && extAudioId === 0 ? 1 : 0) + lfe, lfe };
+}
+
+/** TrueHD's major sync word, at byte 4 of an access unit that carries one. */
+const TRUEHD_MAJOR_SYNC = 0xf8726fba;
+/** The signature word after a TrueHD major sync's format info. */
+const TRUEHD_SIGNATURE = 0xb752;
+/** Channels of each bit of the 6-channel presentation's assignment, bit 0 first: L/R, C, LFE, Ls/Rs, Tfl/Tfr. */
+const THD_6CH_CHANNELS = [2, 1, 1, 2, 2];
+/**
+ * Channels of each bit of the 8-channel presentation's assignment, bit 0 first: L/R, C, LFE, Ls/Rs, Tfl/Tfr, Lsc/Rsc,
+ * Lb/Rb, Cb, Tc, Lsd/Rsd, Lw/Rw, Tfc, LFE2.
+ */
+const THD_8CH_CHANNELS = [2, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1];
+/** The LFE bits of the 6-channel assignment (LFE) and of the 8-channel one (LFE, LFE2). */
+const THD_6CH_LFE = 1 << 2;
+const THD_8CH_LFE = (1 << 2) | (1 << 12);
+
+function assignmentLayout(assignment: number, channelsPerBit: readonly number[], lfeBits: number): AudioLayout {
+  let channels = 0;
+  for (const [bit, n] of channelsPerBit.entries()) if ((assignment >> bit) & 1) channels += n;
+  return { channels, lfe: popcount(assignment & lfeBits) };
+}
+
+/**
+ * The layout of a TrueHD access unit that carries a major sync, read from the major sync (Dolby's MLP/TrueHD bitstream
+ * format): after the unit's 4-byte header come the sync word 0xF8726FBA, the 32-bit format info (sampling frequency,
+ * the 6- and 8-channel multichannel types, the presentations' channel modifiers, the 5-bit 6-channel assignment and the
+ * 13-bit 8-channel assignment), the signature 0xB752, flags, a reserved word, the peak data rate, then the substream
+ * count (4 bits) and the substream info byte. Channels and LFE come from the 8-channel assignment when it names any
+ * speaker, else from the 6-channel one. `atmos` is set when the stream has a fourth substream and the substream info's
+ * top bit announces the 16-channel presentation it carries. Throws for a unit with no major sync or one with no
+ * channels assigned.
+ */
+export function trueHdLayout(frame: Uint8Array): AudioLayout & { atmos: boolean } {
+  if (frame.length < 22 || bits(frame, 32, 32) !== TRUEHD_MAJOR_SYNC) throw new Error('A TrueHD unit carries no major sync');
+  if (bits(frame, 96, 16) !== TRUEHD_SIGNATURE) throw new Error('A TrueHD major sync has the wrong signature');
+  const assign6 = bits(frame, 76, 5);
+  const assign8 = bits(frame, 83, 13);
+  const layout = assign8 !== 0 ? assignmentLayout(assign8, THD_8CH_CHANNELS, THD_8CH_LFE) : assignmentLayout(assign6, THD_6CH_CHANNELS, THD_6CH_LFE);
+  if (layout.channels === 0) throw new Error('A TrueHD major sync assigns no channels');
+  const substreams = bits(frame, 160, 4);
+  const sixteenChannel = bits(frame, 168, 1) === 1;
+  return { ...layout, atmos: substreams === 4 && sixteenChannel };
 }

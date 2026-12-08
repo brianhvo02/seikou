@@ -69,6 +69,13 @@ describe('release names', () => {
     expect(fillTail(TAIL, { e: 1, res: '1080i', video: 'H.264', audio: 'DD5.1' })).toBe('1080i.BluRay.Remux.DD5.1.H.264-grp');
   });
 
+  it('names TrueHD7.1.Atmos and TrueHD5.1', () => {
+    expect(releaseTokens(plan(2160, false), { codingType: 0x83, layout: { channels: 8, lfe: 1, atmos: true } }, 1).audio).toBe('TrueHD7.1.Atmos');
+    expect(releaseTokens(plan(1080, false), { codingType: 0x83, layout: { channels: 6, lfe: 1, atmos: false } }, 1).audio).toBe('TrueHD5.1');
+    expect(releaseTokens(plan(1080, false), audio(0x83, 8, 1), 1).audio).toBe('TrueHD7.1');
+    expect(fillTail(TAIL, { e: 1, res: '2160p', video: 'HEVC', audio: 'TrueHD7.1.Atmos' })).toBe('2160p.BluRay.Remux.TrueHD7.1.Atmos.HEVC-grp');
+  });
+
   it('does not reuse a folder when two start with the base', async () => {
     mkdirSync(join(outDir, 'Lantern.Road.S02.720p.WEB-grp'));
     mkdirSync(join(outDir, 'Lantern.Road.S02.480p.DVD-grp'));
@@ -78,8 +85,8 @@ describe('release names', () => {
 
   it('refuses a label of one dot and a coding type it has no name for', () => {
     expect(() => checkReleasePart('.', 'label')).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1)).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0x83, 6, 1), 1)).toThrow(/0x83/);
+    expect(() => releaseTokens(plan(1080, false), audio(0x86, 6, 1), 1)).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), audio(0x86, 6, 1), 1)).toThrow(/0x86/);
     expect(() => releaseTokens(plan(1080, false), undefined, 1)).toThrow(RemuxNameError);
   });
 

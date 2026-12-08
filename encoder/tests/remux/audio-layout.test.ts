@@ -7,7 +7,7 @@ import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
 import { copyAudio, readAudioLayout } from '../../src/remux/audio-copy';
-import { ac3Layout, dtsLayout, eac3Layout, layoutName, lpcmLayout } from '../../src/remux/audio-layout';
+import { ac3Layout, dtsLayout, eac3Layout, layoutName, lpcmLayout, trueHdLayout } from '../../src/remux/audio-layout';
 import { releaseTokens } from '../../src/remux/release';
 import { fx } from '../paths';
 
@@ -64,6 +64,32 @@ describe('audio layouts', () => {
     expect(layout).toEqual({ channels: 8, lfe: 1 });
     expect(releaseTokens(plan1080, { codingType: 0x84, layout }, 1).audio).toBe('DDP7.1');
   });
+
+  it('reads TrueHD 5.1 and Atmos from the major sync', () => {
+    const surround = firstFrame('truehd-51.thd', 'truehd');
+    expect(trueHdLayout(surround)).toEqual({ channels: 6, lfe: 1, atmos: false });
+    expect(trueHdLayout(firstFrame('truehd-stereo.thd', 'truehd'))).toEqual({ channels: 2, lfe: 0, atmos: false });
+    expect(trueHdLayout(firstFrame('truehd-51-96k.thd', 'truehd'))).toEqual({ channels: 6, lfe: 1, atmos: false });
+    // The same major sync made a 7.1 bed with Atmos objects: the 8-channel assignment names L/R, C, LFE, Ls/Rs and
+    // Lb/Rb, the stream announces four substreams, and the substream info flags the 16-channel presentation.
+    const atmos = surround.slice();
+    atmos[10] = atmos[10]! & 0xe0;
+    atmos[11] = 0x4f;
+    atmos[20] = (4 << 4) | (atmos[20]! & 0x0f);
+    atmos[21] = atmos[21]! | 0x80;
+    const layout = trueHdLayout(atmos);
+    expect(layout).toEqual({ channels: 8, lfe: 1, atmos: true });
+    expect(releaseTokens(plan1080, { codingType: 0x83, layout }, 1).audio).toBe('TrueHD7.1.Atmos');
+    // Three substreams with the flag, or four without it, are no Atmos stream.
+    const three = atmos.slice();
+    three[20] = (3 << 4) | (three[20]! & 0x0f);
+    expect(trueHdLayout(three).atmos).toBe(false);
+    const unflagged = atmos.slice();
+    unflagged[21] = unflagged[21]! & 0x7f;
+    expect(trueHdLayout(unflagged).atmos).toBe(false);
+    // A unit with no major sync has no layout to read.
+    expect(() => trueHdLayout(surround.slice(0, 4))).toThrow(/major sync/);
+  });
 });
 
 describe('readAudioLayout', () => {
@@ -72,7 +98,7 @@ describe('readAudioLayout', () => {
     const probes = new Map<string, ClipProbe>();
     for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
     const pmts = await readPlaylistPmts(playlist);
-    const audio = [0x1100, 0x1101, 0x1103].map((pid) => ({ pid, sampleRate: 48_000 }));
+    const audio = [0x1100, 0x1101, 0x1103, 0x1102].map((pid) => ({ pid, sampleRate: 48_000 }));
     return planEpisodes(playlist, probes, parseEpisodeSpec('1-2', playlist.chapters.length), audio, pmts)[0]!;
   }
 
@@ -90,6 +116,9 @@ describe('readAudioLayout', () => {
       expect(layout).toEqual(layoutOf(first!));
       expect(copy.channels).toBe(layout.channels);
     }
-    await expect(readAudioLayout(plan, 0, 0x83)).rejects.toThrow(/0x83/);
+    // The TrueHD stream's layout comes from its major sync, never from the AC-3 stream on its PID.
+    expect(await readAudioLayout(plan, 3, 0x83)).toEqual({ channels: 2, lfe: 0, atmos: false });
+    expect((await copyAudio(plan, 3, 0x83)).channels).toBe(2);
+    await expect(readAudioLayout(plan, 0, 0x86)).rejects.toThrow(/0x86/);
   });
 });

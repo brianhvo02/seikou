@@ -22,11 +22,11 @@ export interface ReleaseTokens {
   /** `1080p`, or `1080i` for an interlaced picture. */
   res: string;
   video: string;
-  /** Codec and channels of the first audio stream, as in `FLAC2.0`. */
+  /** Codec and channels of the first audio stream, as in `FLAC2.0`, with `.Atmos` after the channels of an Atmos stream (`TrueHD7.1.Atmos`). */
   audio: string;
 }
 
-const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x80: 'FLAC', 0x81: 'DD', 0x82: 'DTS', 0x84: 'DDP' };
+const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x80: 'FLAC', 0x81: 'DD', 0x82: 'DTS', 0x83: 'TrueHD', 0x84: 'DDP' };
 
 /** The size name of a picture `height` lines high: the standard size at or below it, so an unlisted height takes the next one down (under 576 is 480). */
 function resolution(height: number): string {
@@ -42,7 +42,8 @@ export interface FirstAudio {
 
 /**
  * The tokens of an episode's file: its picture, its first audio stream (undefined when it has none) and its number
- * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`).
+ * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
+ * `TrueHD5.1`), and `.Atmos` after the channels when the layout says the stream carries Atmos (`TrueHD7.1.Atmos`).
  * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
 export function releaseTokens(plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> }, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
@@ -53,7 +54,7 @@ export function releaseTokens(plan: { video: Pick<EpisodePlan['video'], 'height'
     e: episodeNumber,
     res: `${resolution(plan.video.height)}${plan.video.interlaced ? 'i' : 'p'}`,
     video: 'H.264',
-    audio: `${codec}${layoutName(first.layout)}`,
+    audio: `${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`,
   };
 }
 

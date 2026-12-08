@@ -27,7 +27,7 @@ const H264 = 0x1b;
 const LPCM = 0x80;
 
 const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0x24: 'HEVC', 0xea: 'VC-1' };
-const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x83: 'Dolby TrueHD', 0x85: 'DTS-HD', 0x86: 'DTS-HD' };
+const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x85: 'DTS-HD', 0x86: 'DTS-HD' };
 
 /** The video track's name in a remux with no saved record. */
 export const REMUX_VIDEO_NAME = 'Video';
@@ -37,8 +37,8 @@ export { RemuxUnsupportedError } from './cut';
 
 /**
  * Throws `RemuxUnsupportedError` when `plan`'s video is not H.264 (`Remux doesn't support HEVC video yet.`) or one of
- * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy Dolby TrueHD audio yet (stream
- * PID 0x1102).`). It reads nothing, so it runs before anything is written.
+ * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy DTS-HD audio yet (stream PID
+ * 0x1101).`). It reads nothing, so it runs before anything is written.
  */
 export function checkRemuxable(plan: Pick<RemuxShape, 'video'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
   const video = plan.video.codingType;
@@ -63,7 +63,7 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
  * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyVideo`, each of `o.audio` that is LPCM
  * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth, its
  * STREAMINFO's total samples and MD5 set once its frames are written), and each
- * AC-3, DTS or E-AC-3 stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
+ * AC-3, DTS, E-AC-3 or Dolby TrueHD stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
  * first segment is read before any tool starts, so a refused stream or a cut that is not on a key frame
  * (`RemuxCutError`) throws with nothing running and no partial file. Without a record the video track is named
  * `REMUX_VIDEO_NAME` (`Video`) unless `o.defaultVideoName` says otherwise; with one it takes the record's name, as an encode does. Otherwise as `muxPlan`: written as

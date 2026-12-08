@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +24,28 @@ import { fx } from '../paths';
 
 // disc1: two 4 s H.264 clips (1920x1080, 24000/1001 fps), stereo LPCM, chapters every 2 s on key frames.
 // disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103.
+
+/**
+ * A copy of disc3 in a temporary folder whose PID 0x1102 is listed as DTS-HD Master Audio (coding type 0x86) in its
+ * playlist's STN and its clip's CLPI, a stream a remux does not copy.
+ */
+function disc3WithDtsHd(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'remux-dtshd-'));
+  cpSync(fx('fixtures/disc3'), dir, { recursive: true, dereference: true });
+  const relabel = (file: string, pattern: number[]): void => {
+    const path = join(dir, 'BDMV', file);
+    const bytes = readFileSync(path);
+    const at = bytes.indexOf(Buffer.from(pattern));
+    if (at < 0 || bytes[at + pattern.length] !== 0x83) throw new Error(`${file}: no TrueHD entry for PID 0x1102`);
+    bytes[at + pattern.length] = 0x86;
+    writeFileSync(path, bytes);
+  };
+  // STN: stream_entry (length 9, type 1, PID 0x1102, reserved), then stream_attributes (length 5, coding type).
+  relabel('PLAYLIST/00000.mpls', [0x09, 0x01, 0x11, 0x02, 0, 0, 0, 0, 0, 0, 0x05]);
+  // ProgramInfo: PID 0x1102, then StreamCodingInfo (length 5, coding type).
+  relabel('CLIPINF/00001.clpi', [0x11, 0x02, 0x05]);
+  return dir;
+}
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const FOLDER = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
@@ -141,7 +163,9 @@ describe('checkRemuxRun, reading no clip', () => {
   it('refuses an episode with no number, two episodes in one file and a stream it does not copy', async () => {
     await expect(checked('fixtures/disc1', '1-2,3-')).rejects.toThrow(new RemuxNameError('Episode 2 has no episode number on the Episodes page.'));
     await expect(checked('fixtures/disc1', '1-2,3-', { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 1: 'NCOP1', 2: 'NCOP1' } } })).rejects.toThrow(/Episodes 1 and 2 would both be written to/);
-    await expect(checked('fixtures/disc3', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't copy Dolby TrueHD audio yet (stream PID 0x1102)."));
+    await expect(checked(disc3WithDtsHd(), '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't copy DTS-HD audio yet (stream PID 0x1102)."));
+    // disc3's own TrueHD stream is copied.
+    await expect(checked('fixtures/disc3', '1-')).resolves.toBeUndefined();
   });
 });
 
@@ -248,9 +272,9 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
 
   it('refuses streams a remux does not copy', async () => {
     const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
-    const run = encodeEpisodes(options(fx('fixtures/disc3'), '1-', out), () => {});
+    const run = encodeEpisodes(options(disc3WithDtsHd(), '1-', out), () => {});
     await expect(run).rejects.toBeInstanceOf(RemuxUnsupportedError);
-    await expect(run).rejects.toThrow("Remux doesn't copy Dolby TrueHD audio yet (stream PID 0x1102).");
+    await expect(run).rejects.toThrow("Remux doesn't copy DTS-HD audio yet (stream PID 0x1102).");
     expect(readdirSync(out)).toEqual([]);
   });
 

@@ -8,7 +8,8 @@ import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { copyAudio, dropOverlaps, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import { copyAudio, dropOverlaps, joinTrueHd, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import type { PmtInfo } from '../../src/disc/pmt';
 import { fx } from '../paths';
 
 // disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103, all at 48 kHz. Its audio
@@ -16,13 +17,16 @@ import { fx } from '../paths';
 
 const AC3 = { pid: 0x1101, sampleRate: 48_000 };
 const DTS = { pid: 0x1103, sampleRate: 48_000 };
+const TRUEHD = { pid: 0x1102, sampleRate: 48_000 };
+/** One TrueHD access unit lasts 1/1200 s. */
+const THD_MS = 1000 / 1200;
 
-async function disc3Plans(spec: string): Promise<EpisodePlan[]> {
+async function disc3Plans(spec: string, audio = [AC3, DTS]): Promise<EpisodePlan[]> {
   const playlist = await loadPlaylist(fx('fixtures/disc3'), '00000');
   const probes = new Map<string, ClipProbe>();
   for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
   const pmts = await readPlaylistPmts(playlist);
-  return planEpisodes(playlist, probes, parseEpisodeSpec(spec, playlist.chapters.length), [AC3, DTS], pmts);
+  return planEpisodes(playlist, probes, parseEpisodeSpec(spec, playlist.chapters.length), audio, pmts);
 }
 
 type TimedPacket = MkvAudioPacket & { timeMs: number; durationNs: bigint };
@@ -38,6 +42,52 @@ async function collect(packets: AsyncIterable<MkvAudioPacket>): Promise<TimedPac
 
 const durationMs = (plan: EpisodePlan): number => Number(plan.durationNs) / 1e6;
 
+/** True when the TrueHD access unit carries a major sync (0xF8726FBA after its 4-byte header). */
+const isMajor = (unit: Uint8Array): boolean => unit[4] === 0xf8 && unit[5] === 0x72 && unit[6] === 0x6f && unit[7] === 0xba;
+
+/**
+ * The access units of a TrueHD block, cut by their own lengths, after checking the block is whole units with no AC-3
+ * frame among them, at most 24 of them (20 ms), and a major sync only as its first unit.
+ */
+function expectTrueHdBlock(p: TimedPacket): Uint8Array[] {
+  const units: Uint8Array[] = [];
+  for (let at = 0; at < p.data.length; ) {
+    expect([p.data[at], p.data[at + 1]]).not.toEqual([0x0b, 0x77]);
+    const size = (((p.data[at]! & 0x0f) << 8) | p.data[at + 1]!) * 2;
+    expect(size).toBeGreaterThanOrEqual(4);
+    units.push(p.data.subarray(at, at + size));
+    at += size;
+    expect(at).toBeLessThanOrEqual(p.data.length);
+  }
+  expect(units.length).toBeGreaterThan(0);
+  expect(units.length).toBeLessThanOrEqual(24);
+  expect(units.slice(1).some(isMajor)).toBe(false);
+  // The block lasts its units' time, to within the nanosecond the summed durations round away.
+  expect(p.durationNs).toBeGreaterThanOrEqual(BigInt(Math.floor((units.length * 40 * 1e9) / 48_000)));
+  expect(p.durationNs).toBeLessThanOrEqual(BigInt(Math.ceil((units.length * 40 * 1e9) / 48_000)));
+  return units;
+}
+
+/** Every TrueHD unit of a one-clip plan's stream `pid` with its start in ms from the clip's first video frame, the AC-3 PES left out. */
+async function clipUnits(plan: EpisodePlan, pid: number): Promise<{ data: Uint8Array; ms: number }[]> {
+  const { item, videoFirstPts90 } = plan.segments[0]!;
+  const clip = await openClip(item.m2tsPath);
+  const framer = new AudioFramer('truehd');
+  const out: { data: Uint8Array; ms: number }[] = [];
+  try {
+    const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: 0, endSpn: item.clpi.numSourcePackets, pids: new Set([pid]) });
+    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
+      for (const pes of batch) {
+        if (pes.streamIdExtension === 0x76) continue;
+        for (const f of framer.push(pes.payload, ((pes.pts! - videoFirstPts90) * 1000) / 90)) out.push({ data: f.data, ms: f.ptsUs / 1000 });
+      }
+    }
+  } finally {
+    await clip.close();
+  }
+  return out;
+}
+
 /** Where a one-clip plan's stream `pid` ends, in ms from the clip's first video frame, read from the whole clip. */
 async function streamEndMs(plan: EpisodePlan, pid: number, kind: FramerKind): Promise<number> {
   const { item, videoFirstPts90 } = plan.segments[0]!;
@@ -48,6 +98,7 @@ async function streamEndMs(plan: EpisodePlan, pid: number, kind: FramerKind): Pr
     const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: 0, endSpn: item.clpi.numSourcePackets, pids: new Set([pid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
       for (const pes of batch) {
+        if (pes.streamIdExtension === 0x76) continue;
         for (const f of framer.push(pes.payload, ((pes.pts! - videoFirstPts90) * 1000) / 90)) endUs = f.ptsUs + (f.samples * 1e6) / 48_000;
       }
     }
@@ -140,10 +191,110 @@ describe('copyAudio', () => {
     }
   });
 
+  it('copies TrueHD without its AC-3 stream', async () => {
+    const [plan] = await disc3Plans('1-', [TRUEHD]);
+    const { codecId, channels, packets } = await copyAudio(plan!, 0, 0x83);
+    expect([codecId, channels]).toEqual(['A_TRUEHD', 2]);
+    const out = await collect(packets);
+    const units = out.map((p) => expectTrueHdBlock(p));
+    // disc3's TrueHD stream starts on a major sync with the first video frame and runs to 12.000 s.
+    expect(out[0]!.timeMs).toBe(0);
+    expect(units.reduce((n, u) => n + u.length, 0)).toBe(14_400);
+    const last = out.at(-1)!;
+    expect(Math.abs(last.timeMs + Number(last.durationNs) / 1e6 - (await streamEndMs(plan!, TRUEHD.pid, 'truehd')))).toBeLessThanOrEqual(0.5);
+    for (let i = 1; i < out.length; i++) expect(out[i]!.timeMs).toBeGreaterThan(out[i - 1]!.timeMs);
+    // The durations add up to the units' time exactly, to the nanosecond.
+    expect(out.reduce((n, p) => n + p.durationNs, 0n)).toBe(12_000_000_000n);
+  });
+
+  it('starts at the first major sync', async () => {
+    const [plan] = await disc3Plans('1-', [TRUEHD]);
+    const [segment] = plan!.segments;
+    const [start, end] = segment!.videoFrames;
+    const frame90 = (plan!.video.fpsDen * 90000) / plan!.video.fpsNum;
+    // Every major sync of the clip, in ms from the clip's first video frame: one every 16 units (13.3 ms).
+    const majors = (await clipUnits(plan!, TRUEHD.pid)).filter((u) => isMajor(u.data)).map((u) => u.ms);
+    for (const skip of [1, 5, 7]) {
+      const plannedMs = ((start + skip) * frame90) / 90;
+      // These starts fall between two major syncs.
+      expect(majors.some((m) => Math.abs(m - plannedMs) < 0.01)).toBe(false);
+      const late: EpisodePlan = { ...plan!, segments: [{ ...segment!, videoFrames: [start + skip, end] }] };
+      const out = await collect((await copyAudio(late, 0, 0x83)).packets);
+      const firstMajor = majors.find((m) => m >= plannedMs)!;
+      expect(isMajor(out[0]!.data)).toBe(true);
+      expect(out[0]!.timeMs).toBe(Math.round(firstMajor - plannedMs));
+      expect(out[0]!.timeMs).toBeGreaterThanOrEqual(0);
+      expect(out[0]!.timeMs).toBeLessThan(14);
+    }
+  });
+
+  it('joins two clips without dropping a major sync', async () => {
+    // disc-remux-hd 00000: two 2.002 s clips, each with 2.000 s of TrueHD 5.1 (150 major syncs, 2400 units) and its
+    // AC-3 stream on PID 0x1100. Its clips carry no PAT, so the plan is given a PMT.
+    const playlist = await loadPlaylist(fx('../fixtures/synthetic/disc-remux-hd'), '00000');
+    const probes = new Map<string, ClipProbe>();
+    for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+    const pmt: PmtInfo = { pmtPid: 0x100, streams: [{ pid: 0x1100, streamType: 0x83 }], hdmv: true };
+    const pmts = new Map(playlist.items.map((item) => [item.clipId, pmt]));
+    const [plan] = planEpisodes(playlist, probes, parseEpisodeSpec('1-', playlist.chapters.length), [{ pid: 0x1100, sampleRate: 48_000 }], pmts);
+    expect(plan!.segments).toHaveLength(2);
+    const { codecId, channels, packets } = await copyAudio(plan!, 0, 0x83);
+    expect([codecId, channels]).toEqual(['A_TRUEHD', 6]);
+    const out = await collect(packets);
+    const units = out.flatMap((p) => expectTrueHdBlock(p));
+    expect(units.filter(isMajor)).toHaveLength(300);
+    expect(units).toHaveLength(4800);
+    for (let i = 1; i < out.length; i++) expect(out[i]!.timeMs).toBeGreaterThan(out[i - 1]!.timeMs);
+    // The second clip's audio starts with its own first video frame, at 2.002 s: no drift across the join.
+    const secondMs = (plan!.segments[0]!.videoFrames[1] * plan!.video.fpsDen * 1000) / plan!.video.fpsNum;
+    expect(out.some((p) => p.timeMs === Math.round(secondMs) && isMajor(p.data))).toBe(true);
+    // The track ends where the second clip's stream does, within one unit; that is 2 ms before the video's end.
+    const last = out.at(-1)!;
+    const endMs = last.timeMs + Number(last.durationNs) / 1e6;
+    const streamEnd = secondMs + (await streamEndMs({ ...plan!, segments: [plan!.segments[1]!] }, 0x1100, 'truehd'));
+    expect(Math.abs(endMs - streamEnd)).toBeLessThanOrEqual(THD_MS);
+    expect(durationMs(plan!) - endMs).toBeLessThan(2.5);
+  });
+
   it('refuses a coding type it does not copy', async () => {
     const [plan] = await disc3Plans('1-');
-    await expect(copyAudio(plan!, 0, 0x83)).rejects.toThrow(/not copied/);
+    await expect(copyAudio(plan!, 0, 0x86)).rejects.toThrow(/not copied/);
     await expect(copyAudio(plan!, 5, 0x81)).rejects.toThrow(/no audio stream 5/);
+  });
+});
+
+describe('joinTrueHd', () => {
+  async function* frames(list: PlacedFrame[]): AsyncGenerator<PlacedFrame> {
+    yield* list;
+  }
+  /** A unit of `segment` starting at `startMs`, 40 samples (5/6 ms) long; `major` when it carries a major sync. */
+  const u = (startMs: number, segment: number, major = false): PlacedFrame => ({ data: new Uint8Array(0), startMs, samples: 40, segment, major });
+  const kept = async (list: PlacedFrame[]): Promise<string[]> => {
+    const out: string[] = [];
+    for await (const f of joinTrueHd(frames(list))) out.push(`${f.segment}@${f.startMs.toFixed(3)}${f.major ? '*' : ''}`);
+    return out;
+  };
+  const unit = 1000 / 1200;
+
+  it("drops the earlier clip's minor unit that overlaps the next clip's first unit", async () => {
+    // Segment 0 runs to 4 units; segment 1 starts half a unit before that.
+    const list = [u(0, 0, true), u(unit, 0), u(2 * unit, 0), u(3 * unit, 0), u(3.5 * unit, 1), u(4.5 * unit, 1, true)];
+    expect(await kept(list)).toEqual(['0@0.000*', '0@0.833', '0@1.667', '1@2.917', '1@3.750*']);
+  });
+
+  it("keeps the earlier clip's major sync and drops the next clip's overlapping minor unit instead", async () => {
+    const list = [u(0, 0), u(unit, 0), u(2 * unit, 0, true), u(2.5 * unit, 1), u(3.5 * unit, 1), u(4.5 * unit, 1, true)];
+    expect(await kept(list)).toEqual(['0@0.000', '0@0.833', '0@1.667*', '1@2.917', '1@3.750*']);
+  });
+
+  it("keeps the next clip's major sync over an earlier one that overlaps it", async () => {
+    const list = [u(0, 0, true), u(unit, 0, true), u(1.5 * unit, 1, true), u(2.5 * unit, 1)];
+    expect(await kept(list)).toEqual(['0@0.000*', '1@1.250*', '1@2.083']);
+  });
+
+  it('keeps a gap and every unit of one segment', async () => {
+    const list = [u(0, 0, true), u(unit, 0), u(5 * unit, 1, true), u(6 * unit, 1)];
+    expect(await kept(list)).toHaveLength(4);
   });
 });
 
