@@ -4,10 +4,9 @@ import { PassThrough, Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { MkvAudioPacket } from '@seikou/matroska';
 import { flacFrameSamples, readOggFlac } from '../../src/mux/ogg-flac';
-import { remuxToolPaths } from '../helpers/tools';
+import { flacPath } from '../helpers/tools';
 import { wavBytes } from '../helpers/wav';
 
-const tools = remuxToolPaths();
 
 /** Runs `flac --ogg` on `wav` and returns its stdout as a stream. */
 function flacOgg(flac: string, wav: Buffer): Readable {
@@ -53,8 +52,29 @@ describe('readOggFlac', () => {
     await expect(readOggFlac(Readable.from([page]))).rejects.toThrow(/Ogg FLAC/);
   });
 
-  it.skipIf(tools === null)("reads STREAMINFO and frames from flac's Ogg output", async () => {
-    const flac = await readOggFlac(flacOgg(tools!.flac, wavBytes(2, 48000, 48000)));
+  /** One Ogg page holding the Ogg FLAC first packet, with `edit` applied to the packet. */
+  function firstPage(edit: (packet: Buffer) => void): Buffer {
+    const packet = Buffer.alloc(13 + 4 + 34);
+    packet.set([0x7f, 0x46, 0x4c, 0x41, 0x43, 1, 0, 0, 0, 0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 34], 0);
+    edit(packet);
+    const page = Buffer.alloc(27 + 1);
+    page.write('OggS', 0, 'latin1');
+    page[5] = 2;
+    page[26] = 1;
+    page[27] = packet.length;
+    return Buffer.concat([page, packet]);
+  }
+
+  it('refuses a first packet without the fLaC signature', async () => {
+    await expect(readOggFlac(Readable.from([firstPage((p) => p.write('fLaX', 9, 'latin1'))]))).rejects.toThrow(/fLaC/);
+  });
+
+  it('refuses a STREAMINFO block that is not 34 bytes long', async () => {
+    await expect(readOggFlac(Readable.from([firstPage((p) => (p[16] = 33))]))).rejects.toThrow(/STREAMINFO is 33 bytes/);
+  });
+
+  it.skipIf(flacPath === null)("reads STREAMINFO and frames from flac's Ogg output", async () => {
+    const flac = await readOggFlac(flacOgg(flacPath!, wavBytes(2, 48000, 48000)));
     expect(flac.sampleRate).toBe(48000);
     expect(flac.channels).toBe(2);
     expect(flac.bitDepth).toBe(16);

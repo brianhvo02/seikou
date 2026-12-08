@@ -34,6 +34,9 @@ export function toolPaths(): ToolPaths | null {
   return { vspipe, svt, opusenc };
 }
 
+/** Resolved `flac` path, or null when absent. */
+export const flacPath: string | null = findOnPath('flac', process.env.ENCODING_TOOLS_FLAC);
+
 /** `vspipe` and `flac`, the tools a remux needs, or null when either is missing. */
 export function remuxToolPaths(): RemuxToolPaths | null {
   const vspipe = findOnPath('vspipe', process.env.ENCODING_TOOLS_VSPIPE);

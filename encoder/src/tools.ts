@@ -52,10 +52,10 @@ export interface FindToolsOptions {
  * candidate. Throws `ToolsError` listing every missing tool and the `brew install` line for them.
  */
 export function findTools(env?: NodeJS.ProcessEnv, opts?: { remux?: false }): ToolPaths;
-/** With `{ remux: true }`: locates `vspipe` and `flac`, as the overload above describes. */
-export function findTools(env: NodeJS.ProcessEnv, opts: { remux: true }): RemuxToolPaths;
+/** With `{ remux: true }`: locates `vspipe` and `flac`, as the overload above describes; `env` undefined means `process.env`. */
+export function findTools(env: NodeJS.ProcessEnv | undefined, opts: { remux: true }): RemuxToolPaths;
 /** Both overloads above: the encode's tools by default, the remux's with `{ remux: true }`. */
-export function findTools(env: NodeJS.ProcessEnv = process.env, opts: FindToolsOptions = {}): ToolPaths | RemuxToolPaths {
+export function findTools(env: NodeJS.ProcessEnv | undefined = process.env, opts: FindToolsOptions = {}): ToolPaths | RemuxToolPaths {
   const vspipe = findOnPath('vspipe', env.ENCODING_TOOLS_VSPIPE, env);
   if (opts.remux === true) {
     const flac = findOnPath('flac', env.ENCODING_TOOLS_FLAC, env);

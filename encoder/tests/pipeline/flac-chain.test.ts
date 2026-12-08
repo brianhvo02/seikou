@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
@@ -10,6 +12,7 @@ import { flacFrameSamples, readOggFlac } from '../../src/mux/ogg-flac';
 import { flacChain } from '../../src/pipeline/chain';
 import { buildAudioScript } from '../../src/pipeline/vpy';
 import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
+import { collect } from '../helpers/streams';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
 import { fx } from '../paths';
 
@@ -30,7 +33,30 @@ function lpcmBitDepth(m2tsPath: string, pid: number): number {
   throw new Error(`no LPCM PES on PID ${pid} in ${m2tsPath}`);
 }
 
-async function firstEpisodeThroughFlac(disc: string, episodes: string): Promise<{ bitDepth: number; samples: number; planned: number; lpcmBits: number }> {
+/** The bytes of a WAV file's `data` chunk (RIFF chunks walked from the header; the last chunk may run to the end). */
+function wavData(wav: Buffer): Buffer {
+  let at = 12;
+  while (at + 8 <= wav.length) {
+    const id = wav.toString('latin1', at, at + 4);
+    const size = wav.readUInt32LE(at + 4);
+    if (id === 'data') return wav.subarray(at + 8, Math.min(wav.length, at + 8 + size));
+    at += 8 + size + (size % 2);
+  }
+  throw new Error('WAV has no data chunk');
+}
+
+interface FlacRun {
+  bitDepth: number;
+  samples: number;
+  planned: number;
+  lpcmBits: number;
+  /** flac's decoding of the chain's output, as little-endian signed samples. */
+  decoded: Buffer;
+  /** vspipe's WAV samples of the same script. */
+  source: Buffer;
+}
+
+async function firstEpisodeThroughFlac(disc: string, episodes: string): Promise<FlacRun> {
   const playlist = await loadPlaylist(fx(disc), '00000');
   const probes = new Map(await Promise.all(playlist.items.map(async (item) => [item.clipId, await probeClip(item)] as const)));
   const [plan] = planEpisodes(playlist, probes, parseEpisodeSpec(episodes, playlist.chapters.length), [{ pid: AUDIO_PID, sampleRate: 48000 }], await readPlaylistPmts(playlist));
@@ -40,13 +66,17 @@ async function firstEpisodeThroughFlac(disc: string, episodes: string): Promise<
   try {
     const script = path.join(dir, 'audio.vpy');
     fs.writeFileSync(script, buildAudioScript(plan!, { cacheDir }, 0));
-    const chain = flacChain(remuxToolPaths()!, script, { pid: AUDIO_PID, channels: 2, sampleRate: 48000 });
-    const flac = await readOggFlac(chain.stream);
+    const tools = remuxToolPaths()!;
+    const chain = flacChain(tools, script, { pid: AUDIO_PID, channels: 2, sampleRate: 48000 });
+    const ogg = Buffer.concat(await collect(chain.stream));
+    await chain.done;
+    const flac = await readOggFlac(Readable.from([ogg]));
     let samples = 0;
     for await (const p of flac.packets) samples += flacFrameSamples(p.data);
-    await chain.done;
+    const decoded = execFileSync(tools.flac, ['-d', '--ogg', '--force-raw-format', '--endian=little', '--sign=signed', '--silent', '-o', '-', '-'], { input: ogg, maxBuffer: 1 << 28 });
+    const source = wavData(execFileSync(tools.vspipe, [script, '-', '-c', 'wav'], { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }));
     const planned = plan!.segments.reduce((sum, s) => sum + s.audioTracks[0]!.samples[1] - s.audioTracks[0]!.samples[0], 0);
-    return { bitDepth: flac.bitDepth, samples, planned, lpcmBits: lpcmBitDepth(plan!.segments[0]!.item.m2tsPath, AUDIO_PID) };
+    return { bitDepth: flac.bitDepth, samples, planned, lpcmBits: lpcmBitDepth(plan!.segments[0]!.item.m2tsPath, AUDIO_PID), decoded, source };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -58,6 +88,10 @@ describe.skipIf(!haveRemuxTools)('flacChain with vspipe, BestSource and flac', (
     expect(r.lpcmBits).toBe(24);
     expect(r.bitDepth).toBe(r.lpcmBits);
     expect(r.samples).toBe(r.planned);
+    // Three bytes per sample, two channels, and every byte back: a lost or zeroed low byte fails here.
+    expect(r.source.length).toBe(r.planned * 2 * 3);
+    expect(r.source.some((b, i) => i % 3 === 0 && b !== 0)).toBe(true);
+    expect(r.decoded.equals(r.source)).toBe(true);
   }, 60000);
 
   it('keeps 16-bit depth', async () => {
@@ -65,5 +99,6 @@ describe.skipIf(!haveRemuxTools)('flacChain with vspipe, BestSource and flac', (
     expect(r.lpcmBits).toBe(16);
     expect(r.bitDepth).toBe(r.lpcmBits);
     expect(r.samples).toBe(r.planned);
+    expect(r.decoded.equals(r.source)).toBe(true);
   }, 60000);
 });

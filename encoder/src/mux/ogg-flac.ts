@@ -77,7 +77,7 @@ export function flacFrameSamples(frame: Uint8Array): number {
  * one FLAC frame per packet. Each packet is stamped `timeMs` = round(samples before it × 1000 / rate) and lasts
  * `durationNs`, the difference of its end and start on a nanosecond axis (floor of samples × 10⁹ / rate), so the
  * durations add up to the whole stream's length exactly. Only the first logical stream is read. Rejects when the
- * first packet is not the Ogg FLAC mapping's (version 1) or holds no STREAMINFO, and when the stream ends before a
+ * first packet is not the Ogg FLAC mapping's (version 1), lacks the `fLaC` signature, or holds no 34-byte STREAMINFO, and when the stream ends before a
  * frame; `packets` fails on a malformed page or frame header.
  */
 export async function readOggFlac(stream: Readable): Promise<OggFlacStream> {
@@ -90,8 +90,12 @@ export async function readOggFlac(stream: Readable): Promise<OggFlacStream> {
     throw new Error('Ogg: first packet is not an Ogg FLAC header');
   }
   if (head[5] !== 1) throw new Error(`Ogg FLAC: unsupported mapping version ${head[5]}.${head[6]}`);
+  const fLaC = [0x66, 0x4c, 0x61, 0x43];
+  if (fLaC.some((b, i) => head[FIRST_PACKET_PREFIX - 4 + i] !== b)) throw new Error('Ogg FLAC: the first packet has no fLaC signature after its header count');
   const blockHeader = head[FIRST_PACKET_PREFIX]!;
   if ((blockHeader & 0x7f) !== STREAMINFO_TYPE) throw new Error('Ogg FLAC: first metadata block is not STREAMINFO');
+  const blockLength = (head[FIRST_PACKET_PREFIX + 1]! << 16) | (head[FIRST_PACKET_PREFIX + 2]! << 8) | head[FIRST_PACKET_PREFIX + 3]!;
+  if (blockLength !== STREAMINFO_SIZE) throw new Error(`Ogg FLAC: STREAMINFO is ${blockLength} bytes long, not ${STREAMINFO_SIZE}`);
   const info = head.subarray(FIRST_PACKET_PREFIX + 4, FIRST_PACKET_PREFIX + 4 + STREAMINFO_SIZE);
   const sampleRate = (info[10]! << 12) | (info[11]! << 4) | (info[12]! >> 4);
   const channels = ((info[12]! >> 1) & 0x07) + 1;
