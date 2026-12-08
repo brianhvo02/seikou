@@ -85,8 +85,8 @@ describe('release names', () => {
 
   it('refuses a label of one dot and a coding type it has no name for', () => {
     expect(() => checkReleasePart('.', 'label')).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0x86, 6, 1), 1)).toThrow(RemuxNameError);
-    expect(() => releaseTokens(plan(1080, false), audio(0x86, 6, 1), 1)).toThrow(/0x86/);
+    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1)).toThrow(RemuxNameError);
+    expect(() => releaseTokens(plan(1080, false), audio(0xa2, 6, 1), 1)).toThrow(/0xa2/);
     expect(() => releaseTokens(plan(1080, false), undefined, 1)).toThrow(RemuxNameError);
   });
 

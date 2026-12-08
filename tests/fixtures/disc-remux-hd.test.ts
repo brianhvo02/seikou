@@ -8,7 +8,7 @@ import { PesAssembler, type PesPacket } from '@seikou/bdmv/demux/pes-assembler';
 import { parseSourcePacket } from '@seikou/bdmv/demux/ts-packet';
 import { parseMpls } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { DTSX_ASSET_TYPE, EXSS_SYNC, dtsHdUnits } from '../helpers/dts-hd-units';
+import { DTSX_MARKER, EXSS_SYNC, dtsHdUnits } from '../helpers/dts-hd-units';
 import { fixtureDiscFiles } from '../helpers/fixture-disc';
 import { EL_PID, VIDEO_PID } from '../helpers/synthetic-disc';
 
@@ -66,7 +66,7 @@ describe('dtsHdUnits', () => {
     });
   }
 
-  it('describes the asset: DTS:X type, channel count and speaker mask', () => {
+  it('describes the asset: no asset type, channel count and speaker mask; DTS:X as a word inside the XLL extension', () => {
     const [core] = coreFrames();
     const bit = (b: Uint8Array, at: number, n: number): number => {
       let v = 0;
@@ -74,19 +74,30 @@ describe('dtsHdUnits', () => {
       return v;
     };
     /** The asset descriptor's fields after nuAssetDescriptFsize and nuAssetIndex, from the descriptor's first bit. */
-    const assetOf = (u: Uint8Array): { type: number | null; channels: number; mask: number } => {
+    const assetOf = (u: Uint8Array): { typed: number; channels: number; mask: number } => {
       // sync 32, UserDefinedBits 8, nExtSSIndex 2, bHeaderSizeType 1, sizes 8 + 16, static fields 1+2+3+1+3+3+1+8+1, nuAssetFsize 16
       let at = core.length * 8 + 106 + 12;
       const typed = bit(u, at++, 1);
-      const type = typed ? bit(u, at, 4) : null;
-      at += typed ? 4 : 0;
       at += 1 + 1 + 5 + 4; // language, info text, bit resolution, sample rate
       const channels = bit(u, at, 8) + 1;
       at += 8 + 1 + (channels > 2 ? 1 : 0) + (channels > 6 ? 1 : 0) + 1 + 2;
-      return { type, channels, mask: bit(u, at, 16) };
+      return { typed, channels, mask: bit(u, at, 16) };
     };
-    expect(assetOf(dtsHdUnits([core], { lossless: true, channels: 6, lfe: true })[0])).toEqual({ type: null, channels: 6, mask: 0x000f });
-    expect(assetOf(dtsHdUnits([core], { lossless: true, channels: 8, lfe: true, dtsx: true })[0])).toEqual({ type: DTSX_ASSET_TYPE, channels: 8, mask: 0x004f });
+    /** Where the word `w` is in `u` after the core, or -1. */
+    const find = (u: Uint8Array, w: number): number => {
+      for (let i = core.length; i + 4 <= u.length; i++) if (u32(u, i) === w) return i;
+      return -1;
+    };
+    const ma = dtsHdUnits([core], { lossless: true, channels: 6, lfe: true })[0];
+    const x = dtsHdUnits([core], { lossless: true, channels: 8, lfe: true, dtsx: true })[0];
+    expect(assetOf(ma)).toEqual({ typed: 0, channels: 6, mask: 0x000f });
+    expect(assetOf(x)).toEqual({ typed: 0, channels: 8, mask: 0x004f });
+    expect(find(ma, DTSX_MARKER)).toBe(-1);
+    // The XLL extension fills the asset, which starts at the header's end (nuExtSSHeaderSize, byte 5 after the sync).
+    const xll = core.length + bit(x, core.length * 8 + 43, 8) + 1;
+    expect(u32(x, xll)).toBe(0x41a29547);
+    expect(find(x, DTSX_MARKER)).toBeGreaterThan(xll);
+    expect(() => dtsHdUnits([core], { lossless: false, channels: 8, lfe: true, dtsx: true })).toThrow(/lossless/);
   });
 });
 

@@ -8,7 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
-- **Encoder remuxes:** the encoder can make remuxes, the disc's video and audio copied (LPCM as FLAC, Dolby TrueHD as it is, Atmos included) with the chosen subtitles, fonts and chapter names, named and laid out as a release folder with its extras.
+- **Encoder remuxes:** the encoder can make remuxes, the disc's video and audio copied (LPCM as FLAC, Dolby TrueHD as it is, Atmos included, and DTS-HD Master Audio, High Resolution and DTS:X as they are) with the chosen subtitles, fonts and chapter names, named and laid out as a release folder with its extras.
 - **Colour keys for Java menus:** the red, green, yellow and blue keys of a remote, as four buttons on the on-screen remote and as `R`, `G`, `Y` and `B` on the keyboard while a Java-menu disc plays (there `G` is green, not the next angle).
 - **Fast forward and fast reverse:** the ⏪ and ⏩ buttons (or `<` and `>`) run through a disc at 2 times the speed, and each further press doubles it up to 32 times. Pictures are shown in turn with no sound; Play or Space goes back to normal speed. A disc can forbid it, as on a player.
 - **Next and previous frame:** while paused, the ▮▶ and ◀▮ buttons (or `.` and `,`) show the next picture or the one before.

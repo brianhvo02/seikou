@@ -76,11 +76,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   screens, or a title the NAS matched meanwhile, shows in a show's page only after Rescan, which reads every show's
   detail again (`?refresh=1`); a check made here refreshes the titles it changed. *Revisit if* the delay confuses: ask
   the NAS for a catalogue version.
-- **A remux counts a DTS stream's channels from its core header and the XCh extension only.** The layout in `{audio}`
-  and the track's Channels is read from each stream's own headers (LPCM's channel assignment, AC-3 and E-AC-3's
-  `acmod`, `lfeon` and `chanmap`, DTS's `AMODE`, `LFF` and XCh), but a DTS core carrying an XXCH extension (more than
-  6.1 channels without DTS-HD) is counted as its core; the frames are copied whole and decode as they are. *Revisit if*
-  such a stream turns up: read the XXCH header's channel mask.
+- **A remux counts a core-only DTS stream's channels from its core header and the XCh extension only.** The layout in
+  `{audio}` and the track's Channels is read from each stream's own headers (LPCM's channel assignment, AC-3 and
+  E-AC-3's `acmod`, `lfeon` and `chanmap`, DTS's `AMODE`, `LFF` and XCh), but a DTS core carrying an XXCH extension
+  (more than 6.1 channels without DTS-HD) is counted as its core; the frames are copied whole and decode as they are.
+  A DTS-HD stream (Master Audio, High Resolution, DTS:X) is not affected: its layout is read from the extension
+  substream's asset descriptor (the total channel count and the speaker activity mask). *Revisit if* a core-only
+  stream with XXCH turns up: read the XXCH header's channel mask.
 
 ## Video
 

@@ -15,11 +15,13 @@ const COMPONENT_XBR = 0x020;
 const COMPONENT_XLL = 0x200;
 
 /**
- * The asset type the builder writes for DTS:X: `bAssetTypeDescrPresent` set and `nuAssetTypeDescriptor` 15 in the
- * asset descriptor (ETSI TS 102 114, asset descriptor syntax). ETSI TS 102 114 does not define DTS:X, so this is a
- * stand-in a reader can find right before the channel count; 15 is not one of the defined asset types.
+ * The 32-bit word a DTS:X stream carries inside its XLL extension. ETSI TS 102 114 does not define DTS:X; this was
+ * measured on a disc's DTS:X 7.1 track, where every frame's XLL holds the word and the disc's plain DTS tracks never
+ * do. The asset descriptor of that track has no asset type.
  */
-export const DTSX_ASSET_TYPE = 15;
+export const DTSX_MARKER = 0x02000850;
+/** Where the builder puts `DTSX_MARKER`, in bytes from the start of the XLL extension (after its sync word and some filler). */
+const DTSX_MARKER_AT = 32;
 
 /** `nuSpkrActivityMask` bits: C, L+R, Ls+Rs, LFE1, Lsr+Rsr. */
 const SPEAKERS_C = 0x0001;
@@ -36,10 +38,12 @@ const XBR_BYTES = 128;
  * DTS-HD frames: each core frame (`coreFrames`, as ffmpeg's `dca` encoder writes them) followed by a hand-built
  * extension substream with one audio presentation and one asset. The asset descriptor gives `channels` (with the
  * LFE) as `nuTotalNumChs`, the speaker activity mask for that layout, and an XLL extension (`lossless`, DTS-HD Master
- * Audio) or an XBR extension (High Resolution) beside the core in the core substream. `dtsx` marks the asset with
- * `DTSX_ASSET_TYPE`. The extension payloads are their sync word then filler: nothing decodes them.
+ * Audio) or an XBR extension (High Resolution) beside the core in the core substream. `dtsx` puts `DTSX_MARKER` inside
+ * the XLL extension's bytes, as real DTS:X frames carry it (it needs `lossless`). The extension payloads are their
+ * sync word then filler: nothing decodes them.
  */
 export function dtsHdUnits(coreFrames: readonly Uint8Array[], o: { lossless: boolean; channels: number; lfe: boolean; dtsx?: boolean }): Uint8Array[] {
+  if (o.dtsx && !o.lossless) throw new Error('dtsHdUnits: DTS:X is carried in an XLL extension, so it needs lossless');
   const exss = extensionSubstream(o);
   return coreFrames.map((core) => {
     if (core.length % 4 !== 0) throw new Error(`dtsHdUnits: a core frame of ${core.length} bytes is not a whole number of 32-bit words`);
@@ -97,6 +101,7 @@ function extensionSubstream(o: { lossless: boolean; channels: number; lfe: boole
   const sync = o.lossless ? XLL_SYNC : XBR_SYNC;
   out.set([sync >>> 24, (sync >>> 16) & 0xff, (sync >>> 8) & 0xff, sync & 0xff], headerBytes);
   out.fill(0x55, headerBytes + 4);
+  if (o.dtsx) out.set([DTSX_MARKER >>> 24, (DTSX_MARKER >>> 16) & 0xff, (DTSX_MARKER >>> 8) & 0xff, DTSX_MARKER & 0xff], headerBytes + DTSX_MARKER_AT);
   return out;
 }
 
@@ -105,13 +110,11 @@ function extensionSubstream(o: { lossless: boolean; channels: number; lfe: boole
  * from UserDefinedBits to the byte alignment before the CRC, with one presentation and one asset whose only
  * extension, XLL or XBR, fills the asset's `assetBytes`.
  */
-function header(o: { lossless: boolean; channels: number; lfe: boolean; dtsx?: boolean }, frameBytes: number, headerBytes: number, assetBytes: number): number[] {
+function header(o: { lossless: boolean; channels: number; lfe: boolean }, frameBytes: number, headerBytes: number, assetBytes: number): number[] {
   // The asset descriptor, with its own size (nuAssetDescriptFsize) filled in once its length is known.
   const fields = new Bits()
     .u(3, 0) // nuAssetIndex
-    .u(1, o.dtsx ? 1 : 0); // bAssetTypeDescrPresent
-  if (o.dtsx) fields.u(4, DTSX_ASSET_TYPE); // nuAssetTypeDescriptor
-  fields
+    .u(1, 0) // bAssetTypeDescrPresent
     .u(1, 0) // bLanguageDescrPresent
     .u(1, 0) // bInfoTextPresent
     .u(5, 24 - 1) // nuBitResolution - 1

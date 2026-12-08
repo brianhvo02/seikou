@@ -8,7 +8,7 @@ import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { copyAudio, dropOverlaps, joinTrueHd, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
+import { copyAudio, dropOverlaps, joinTrueHd, readAudioLayout, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
 import { fx } from '../paths';
 
 // disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103, all at 48 kHz. Its audio
@@ -254,6 +254,61 @@ describe('copyAudio', () => {
     expect(durationMs(plan!) - endMs).toBeLessThan(2.5);
   });
 
+  /** disc-remux-hd's playlist 00000 (two 2.002 s clips) planned as one episode with the one audio stream `pid`. */
+  async function remuxHdPlan(pid: number): Promise<EpisodePlan> {
+    const playlist = await loadPlaylist(fx('../fixtures/synthetic/disc-remux-hd'), '00000');
+    const probes = new Map<string, ClipProbe>();
+    for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+    const pmts = await readPlaylistPmts(playlist);
+    return planEpisodes(playlist, probes, parseEpisodeSpec('1-', playlist.chapters.length), [{ pid, sampleRate: 48_000 }], pmts)[0]!;
+  }
+
+  const u32 = (b: Uint8Array, at: number): number => ((b[at]! << 24) | (b[at + 1]! << 16) | (b[at + 2]! << 8) | b[at + 3]!) >>> 0;
+
+  it('copies DTS-HD MA with its extension', async () => {
+    const plan = await remuxHdPlan(0x1101);
+    const { codecId, channels, packets } = await copyAudio(plan, 0, 0x86);
+    expect([codecId, channels]).toEqual(['A_DTS', 6]);
+    // The layout comes from the extension substream's asset: 5.1 with an XLL extension, no DTS:X.
+    expect(await readAudioLayout(plan, 0, 0x86)).toEqual({ channels: 6, lfe: 1, kind: 'ma', dtsx: false });
+    const out = await collect(packets);
+    expect(out.length).toBeGreaterThan(0);
+    for (const p of out) {
+      // One block is one frame: the core, then its extension substream.
+      expect(u32(p.data, 0)).toBe(0x7ffe8001);
+      let exss = -1;
+      for (let i = 4; i + 4 <= p.data.length; i++) if (u32(p.data, i) === 0x64582025) exss = i;
+      expect(exss).toBeGreaterThan(0);
+      // 512 samples at 48 kHz.
+      expect([10_666_666n, 10_666_667n]).toContain(p.durationNs);
+    }
+  });
+
+  it('joins two clips by PTS', async () => {
+    const plan = await remuxHdPlan(0x1101);
+    expect(plan.segments).toHaveLength(2);
+    const out = await collect((await copyAudio(plan, 0, 0x86)).packets);
+    const frameMs = 512 / 48;
+    for (let i = 1; i < out.length; i++) {
+      expect(out[i]!.timeMs).toBeGreaterThan(out[i - 1]!.timeMs);
+      const prevEnd = out[i - 1]!.timeMs + Number(out[i - 1]!.durationNs) / 1e6;
+      expect(out[i]!.timeMs).toBeGreaterThanOrEqual(Math.floor(prevEnd));
+    }
+    // The second clip's frames sit on its own first video frame's time, 2.002 s, plus whole frames: its first frame
+    // there starts before the first clip's last one ends (each clip holds 2.000 s, 188 frames), so it is dropped.
+    const secondMs = (plan.segments[0]!.videoFrames[1] * plan.video.fpsDen * 1000) / plan.video.fpsNum;
+    const second = out.filter((p) => p.timeMs >= secondMs);
+    expect(second[0]!.timeMs).toBe(Math.round(secondMs + frameMs));
+    for (const p of second) expect(Math.abs((p.timeMs - secondMs) / frameMs - Math.round((p.timeMs - secondMs) / frameMs)) * frameMs).toBeLessThanOrEqual(0.5);
+    // The same placement as the core-only DTS stream beside it, frame for frame.
+    const core = await collect((await copyAudio(await remuxHdPlan(0x1102), 0, 0x82)).packets);
+    expect(out.map((p) => [p.timeMs, p.durationNs])).toEqual(core.map((p) => [p.timeMs, p.durationNs]));
+    // Each clip holds 2.000 s of audio, so the track ends within one frame of the video's end.
+    const last = out.at(-1)!;
+    const endMs = last.timeMs + Number(last.durationNs) / 1e6;
+    expect(Math.abs(durationMs(plan) - endMs)).toBeLessThanOrEqual(frameMs);
+  });
+
   describe('TrueHD at a join', () => {
     /** disc3's one clip split into `[0, mid)` and `[from, end)`, the second joined by `connectionCondition`. */
     async function split(mid: number, from: number, connectionCondition: number): Promise<{ plan: EpisodePlan; units: { data: Uint8Array; ms: number }[]; frameMs: number }> {
@@ -322,7 +377,7 @@ describe('copyAudio', () => {
 
   it('refuses a coding type it does not copy', async () => {
     const [plan] = await disc3Plans('1-');
-    await expect(copyAudio(plan!, 0, 0x86)).rejects.toThrow(/not copied/);
+    await expect(copyAudio(plan!, 0, 0xa2)).rejects.toThrow(/not copied/);
     await expect(copyAudio(plan!, 5, 0x81)).rejects.toThrow(/no audio stream 5/);
   });
 });

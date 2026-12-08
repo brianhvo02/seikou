@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
- * Remuxing an episode: the disc's H.264 video and its AC-3, E-AC-3 and DTS audio copied, its LPCM encoded to FLAC,
- * muxed into one MKV through `muxPlan`; and the release names of a run's episodes, settled before the first is written.
+ * Remuxing an episode: the disc's H.264 video and its AC-3, E-AC-3, DTS, DTS-HD and TrueHD audio copied, its LPCM
+ * encoded to FLAC, muxed into one MKV through `muxPlan`; and the release names of a run's episodes, settled before the
+ * first is written.
  */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -27,7 +28,7 @@ const H264 = 0x1b;
 const LPCM = 0x80;
 
 const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0x24: 'HEVC', 0xea: 'VC-1' };
-const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x85: 'DTS-HD', 0x86: 'DTS-HD' };
+const AUDIO_NAMES: Readonly<Record<number, string>> = { 0xa1: 'secondary Dolby Digital Plus', 0xa2: 'DTS Express' };
 
 /** The video track's name in a remux with no saved record. */
 export const REMUX_VIDEO_NAME = 'Video';
@@ -37,8 +38,8 @@ export { RemuxUnsupportedError } from './cut';
 
 /**
  * Throws `RemuxUnsupportedError` when `plan`'s video is not H.264 (`Remux doesn't support HEVC video yet.`) or one of
- * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy DTS-HD audio yet (stream PID
- * 0x1101).`). It reads nothing, so it runs before anything is written.
+ * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy DTS Express audio yet (stream
+ * PID 0x1101).`). It reads nothing, so it runs before anything is written.
  */
 export function checkRemuxable(plan: Pick<RemuxShape, 'video'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
   const video = plan.video.codingType;

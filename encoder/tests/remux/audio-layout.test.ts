@@ -7,8 +7,9 @@ import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
 import { copyAudio, readAudioLayout } from '../../src/remux/audio-copy';
-import { ac3Layout, dtsLayout, eac3Layout, layoutName, lpcmLayout, trueHdLayout } from '../../src/remux/audio-layout';
+import { ac3Layout, dtsHdLayout, dtsLayout, eac3Layout, layoutName, lpcmLayout, trueHdLayout } from '../../src/remux/audio-layout';
 import { releaseTokens } from '../../src/remux/release';
+import { dtsHdUnits } from '../../../tests/helpers/dts-hd-units';
 import { fx } from '../paths';
 
 /** The first frame `kind`'s framer cuts from one of the repository's audio fixtures (`scripts/make-audio-fixtures.ts`). */
@@ -92,6 +93,44 @@ describe('audio layouts', () => {
   });
 });
 
+describe('DTS-HD layouts', () => {
+  const core = (): Uint8Array => firstFrame('tone-dts-51.dts', 'dts');
+
+  it('reads MA, HRA and DTS:X layouts', () => {
+    // The channels and LFE come from the extension substream's asset (its channel count and speaker mask), so a 7.1
+    // asset over a 5.1 core is 7.1.
+    expect(dtsHdLayout(dtsHdUnits([core()], { lossless: true, channels: 6, lfe: true })[0]!)).toEqual({ channels: 6, lfe: 1, kind: 'ma', dtsx: false });
+    expect(dtsHdLayout(dtsHdUnits([core()], { lossless: false, channels: 6, lfe: true })[0]!)).toEqual({ channels: 6, lfe: 1, kind: 'hra', dtsx: false });
+    expect(dtsHdLayout(dtsHdUnits([core()], { lossless: true, channels: 8, lfe: true })[0]!)).toEqual({ channels: 8, lfe: 1, kind: 'ma', dtsx: false });
+    // DTS:X is the word 0x02000850 inside the XLL extension, as a disc's DTS:X frames carry it.
+    expect(dtsHdLayout(dtsHdUnits([core()], { lossless: true, channels: 8, lfe: true, dtsx: true })[0]!)).toEqual({ channels: 8, lfe: 1, kind: 'ma', dtsx: true });
+    expect(dtsHdLayout(dtsHdUnits([core()], { lossless: false, channels: 2, lfe: false })[0]!)).toEqual({ channels: 2, lfe: 0, kind: 'hra', dtsx: false });
+    // A core with no extension substream has no DTS-HD layout to read.
+    expect(() => dtsHdLayout(core())).toThrow(/extension substream/);
+  });
+
+  it('finds DTS:X only inside the XLL extension', () => {
+    // The word in the core, before the extension substream, names no stream.
+    const unit = dtsHdUnits([core()], { lossless: true, channels: 8, lfe: true })[0]!;
+    unit.set([0x02, 0x00, 0x08, 0x50], 100);
+    expect(dtsHdLayout(unit).dtsx).toBe(false);
+  });
+
+  it('names DTS-HD.MA5.1, DTS-HD.HRA5.1 and DTS-X7.1', () => {
+    const name = (codingType: number, o: { lossless: boolean; channels: number; dtsx?: boolean }): string =>
+      releaseTokens(plan1080, { codingType, layout: dtsHdLayout(dtsHdUnits([core()], { ...o, lfe: true })[0]!) }, 1).audio;
+    expect(name(0x86, { lossless: true, channels: 6 })).toBe('DTS-HD.MA5.1');
+    expect(name(0x86, { lossless: true, channels: 8 })).toBe('DTS-HD.MA7.1');
+    expect(name(0x85, { lossless: false, channels: 6 })).toBe('DTS-HD.HRA5.1');
+    expect(name(0x86, { lossless: true, channels: 8, dtsx: true })).toBe('DTS-X7.1');
+    // Plain DTS is unchanged.
+    expect(releaseTokens(plan1080, { codingType: 0x82, layout: dtsLayout(core()) }, 1).audio).toBe('DTS5.1');
+    // Before any stream is read, the coding type names the codec.
+    expect(releaseTokens(plan1080, { codingType: 0x86, layout: { channels: 0, lfe: 0 } }, 1).audio).toBe('DTS-HD.MA0.0');
+    expect(releaseTokens(plan1080, { codingType: 0x85, layout: { channels: 0, lfe: 0 } }, 1).audio).toBe('DTS-HD.HRA0.0');
+  });
+});
+
 describe('readAudioLayout', () => {
   async function disc3Plan(): Promise<EpisodePlan> {
     const playlist = await loadPlaylist(fx('fixtures/disc3'), '00000');
@@ -119,6 +158,6 @@ describe('readAudioLayout', () => {
     // The TrueHD stream's layout comes from its major sync, never from the AC-3 stream on its PID.
     expect(await readAudioLayout(plan, 3, 0x83)).toEqual({ channels: 2, lfe: 0, atmos: false });
     expect((await copyAudio(plan, 3, 0x83)).channels).toBe(2);
-    await expect(readAudioLayout(plan, 0, 0x86)).rejects.toThrow(/0x86/);
+    await expect(readAudioLayout(plan, 0, 0xa2)).rejects.toThrow(/0xa2/);
   });
 });

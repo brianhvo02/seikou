@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/** An episode's AC-3, E-AC-3, DTS or Dolby TrueHD audio copied from the disc's clips into a Matroska track. */
+/** An episode's AC-3, E-AC-3, DTS, DTS-HD or Dolby TrueHD audio copied from the disc's clips into a Matroska track. */
 import { AudioFramer, isTrueHdMajorSync, isTrueHdPes, type AudioFrame, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { PesPacket } from '@seikou/bdmv/demux/pes-assembler';
@@ -7,9 +7,9 @@ import type { MkvAudioPacket } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
 import { SEAMLESS_CONNECTIONS } from '../disc/playlist';
 import type { EpisodePlan, Segment } from '../plan/episodes';
-import { ac3Layout, dtsLayout, eac3Layout, lpcmLayout, trueHdLayout, type AudioLayout } from './audio-layout';
+import { ac3Layout, dtsHdLayout, dtsLayout, eac3Layout, lpcmLayout, trueHdLayout, type AudioLayout, type DtsHdLayout } from './audio-layout';
 
-// Every AC-3, E-AC-3 and DTS frame is a decoder start point, so a copy can't be cut inside a frame: a segment takes the
+// Every AC-3, E-AC-3, DTS and DTS-HD frame (a core with its extension substream) is a decoder start point, so a copy can't be cut inside a frame: a segment takes the
 // frames whose start falls inside its planned span, and the track is at most one frame off at each end. A frame's time
 // on the episode is its PTS measured from the segment's first video frame, plus the planned length of the segments
 // before it, the same timeline the video's blocks are on.
@@ -25,8 +25,12 @@ import { ac3Layout, dtsLayout, eac3Layout, lpcmLayout, trueHdLayout, type AudioL
 export const COPIED_AUDIO: ReadonlyMap<number, { kind: FramerKind; codecId: string }> = new Map([
   [0x81, { kind: 'ac3', codecId: 'A_AC3' }],
   [0x84, { kind: 'eac3', codecId: 'A_EAC3' }],
-  // The `dts` framer drops DTS-HD extension substreams, so only DTS without an extension (0x82) is copied.
+  // The `dts` framer drops DTS-HD extension substreams, so it cuts only DTS without an extension (0x82).
   [0x82, { kind: 'dts', codecId: 'A_DTS' }],
+  // DTS-HD High Resolution (0x85) and Master Audio (0x86), DTS:X among them: the `dtshd` framer keeps each core and
+  // its extension substream together as one frame.
+  [0x85, { kind: 'dtshd', codecId: 'A_DTS' }],
+  [0x86, { kind: 'dtshd', codecId: 'A_DTS' }],
   // The PID's AC-3 version of the audio (PES stream_id_extension 0x76) is left out before framing.
   [0x83, { kind: 'truehd', codecId: 'A_TRUEHD' }],
 ]);
@@ -34,7 +38,15 @@ export const COPIED_AUDIO: ReadonlyMap<number, { kind: FramerKind; codecId: stri
 /** CLPI stream coding type of LPCM audio. */
 const LPCM = 0x80;
 /** Reads the layout of one frame of each copied kind. */
-const FRAME_LAYOUT: Readonly<Partial<Record<FramerKind, (frame: Uint8Array) => AudioLayout>>> = { ac3: ac3Layout, eac3: eac3Layout, dts: dtsLayout, truehd: trueHdLayout };
+const FRAME_LAYOUT: Readonly<Partial<Record<FramerKind, (frame: Uint8Array) => AudioLayout>>> = {
+  ac3: ac3Layout,
+  eac3: eac3Layout,
+  dts: dtsLayout,
+  dtshd: dtsHdLayout,
+  truehd: trueHdLayout,
+};
+/** How many DTS-HD frames must each carry the DTS:X word for a stream to be named DTS:X, so a chance match names none. */
+const DTSX_FRAMES = 3;
 /** How many PES of a stream are read for its layout before giving up. */
 const LAYOUT_PES = 64;
 
@@ -45,7 +57,7 @@ const LEAD_45 = 45_000;
 /** How far after a segment's end the read goes, in 45 kHz ticks (1 s). */
 const TAIL_45 = 45_000;
 /**
- * The rate frames' sample counts are at: every AC-3, E-AC-3 and DTS stream runs at 48 kHz on a Blu-ray, and the
+ * The rate frames' sample counts are at: every AC-3, E-AC-3, DTS and DTS-HD core runs at 48 kHz on a Blu-ray, and the
  * framer counts a TrueHD unit as 40 samples, its 1/1200 s at 48 kHz, whatever the stream's own rate.
  */
 const SAMPLE_RATE = 48_000;
@@ -201,9 +213,10 @@ export async function* trueHdBlocks(frames: AsyncIterable<PlacedFrame>): AsyncGe
 /**
  * The channel layout of the plan's audio stream `trackIndex`, whose CLPI coding type is `codingType` (LPCM or one of
  * `COPIED_AUDIO`'s), read from the stream itself where the plan's first segment with frames starts: an LPCM PES's
- * header, or the first AC-3, E-AC-3 or DTS frame or TrueHD major sync (`audio-layout.ts`). Only the first PES are read, and the clip is
- * closed after. Rejects for another coding type, a plan without that stream, a clip that cannot be read, or no
- * readable header in the first 64 PES.
+ * header, or the first AC-3, E-AC-3, DTS or DTS-HD frame or TrueHD major sync (`audio-layout.ts`). A DTS-HD stream is
+ * DTS:X only when each of its first three frames carries the DTS:X word (fewer when the stream has fewer). Only the
+ * first PES are read, and the clip is closed after. Rejects for another coding type, a plan without that stream, a
+ * clip that cannot be read, or no readable header in the first 64 PES.
  */
 export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, codingType: number): Promise<AudioLayout> {
   const kind = COPIED_AUDIO.get(codingType)?.kind;
@@ -215,25 +228,38 @@ export async function readAudioLayout(plan: EpisodePlan, trackIndex: number, cod
   const where = `Clip ${segment.item.clipId}, PID 0x${track.pid.toString(16)}`;
   const framer = kind === undefined ? null : new AudioFramer(kind);
   const layoutOf = (frame: AudioFrame): AudioLayout => FRAME_LAYOUT[kind!]!(frame.data);
+  // The frames whose layouts are read: the first, and for DTS-HD the first three, which must all say DTS:X.
+  const wanted = kind === 'dtshd' ? DTSX_FRAMES : 1;
+  const frames: AudioFrame[] = [];
+  const layout = (): AudioLayout => {
+    const layouts = frames.map(layoutOf);
+    const first = layouts[0]!;
+    if (kind !== 'dtshd') return first;
+    const dtsHd: DtsHdLayout = { ...(first as DtsHdLayout), dtsx: layouts.every((l) => (l as DtsHdLayout).dtsx) };
+    return dtsHd;
+  };
   let read = 0;
   // Leaving the loop closes the reader, and with it the clip.
   for await (const p of readPes(segment, track.pid, frame90, kind ?? null)) {
     if (framer === null) {
       if (p.payload.length >= 4) return lpcmLayout(p.payload);
     } else {
-      const [first] = framer.push(p.payload, 0);
-      if (first !== undefined) return layoutOf(first);
+      frames.push(...framer.push(p.payload, 0));
+      if (frames.length >= wanted) {
+        frames.length = wanted;
+        return layout();
+      }
     }
     if (++read >= LAYOUT_PES) break;
   }
-  const [last] = framer?.flush() ?? [];
-  if (last !== undefined) return layoutOf(last);
+  frames.push(...(framer?.flush() ?? []));
+  if (frames.length > 0) return layout();
   throw new Error(`${where}: no audio header found to read the channel layout from`);
 }
 
 /**
  * An episode's audio stream copied from the disc: its Matroska codec id, its channel count (`readAudioLayout`) and
- * its packets, one per frame (an E-AC-3 access unit is one frame), or for TrueHD one per block of units
+ * its packets, one per frame (an E-AC-3 access unit is one frame, a DTS-HD core with its extension substream another), or for TrueHD one per block of units
  * (`trueHdBlocks`). `trackIndex` picks the stream among the plan's audio (`plan.audio` and each segment's
  * `audioTracks`), `codingType` is its CLPI coding type, one of `COPIED_AUDIO`'s.
  *

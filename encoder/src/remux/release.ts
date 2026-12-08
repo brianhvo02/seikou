@@ -6,7 +6,7 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EpisodePlan } from '../plan/episodes';
-import { layoutName, type AudioLayout } from './audio-layout';
+import { layoutName, type AudioLayout, type DtsHdLayout } from './audio-layout';
 
 /** A name part that cannot be used; the command line reports it as a usage error (exit 2). */
 export class RemuxNameError extends Error {
@@ -26,7 +26,19 @@ export interface ReleaseTokens {
   audio: string;
 }
 
-const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x80: 'FLAC', 0x81: 'DD', 0x82: 'DTS', 0x83: 'TrueHD', 0x84: 'DDP' };
+const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x80: 'FLAC', 0x81: 'DD', 0x82: 'DTS', 0x83: 'TrueHD', 0x84: 'DDP', 0x85: 'DTS-HD.HRA', 0x86: 'DTS-HD.MA' };
+
+/**
+ * The codec's release name: DTS-HD by what its layout read from the stream says (`DTS-X` for DTS:X, `DTS-HD.MA` with an
+ * XLL extension, else `DTS-HD.HRA`), by its coding type before the stream is read; every other codec by its coding type.
+ */
+function codecName(codingType: number, layout: AudioLayout): string | undefined {
+  if ((codingType === 0x85 || codingType === 0x86) && 'kind' in layout) {
+    const hd = layout as DtsHdLayout;
+    return hd.dtsx ? 'DTS-X' : hd.kind === 'ma' ? 'DTS-HD.MA' : 'DTS-HD.HRA';
+  }
+  return AUDIO_NAMES[codingType];
+}
 
 /** The size name of a picture `height` lines high: the standard size at or below it, so an unlisted height takes the next one down (under 576 is 480). */
 function resolution(height: number): string {
@@ -43,12 +55,13 @@ export interface FirstAudio {
 /**
  * The tokens of an episode's file: its picture, its first audio stream (undefined when it has none) and its number
  * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
- * `TrueHD5.1`), and `.Atmos` after the channels when the layout says the stream carries Atmos (`TrueHD7.1.Atmos`).
+ * `TrueHD5.1`, `DTS-HD.MA7.1`, `DTS-X7.1`), and `.Atmos` after the channels when the layout says the stream carries
+ * Atmos (`TrueHD7.1.Atmos`).
  * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
 export function releaseTokens(plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> }, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
-  const codec = AUDIO_NAMES[first.codingType];
+  const codec = codecName(first.codingType, first.layout);
   if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
   return {
     e: episodeNumber,
