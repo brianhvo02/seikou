@@ -84,6 +84,14 @@ export interface PlaylistItem {
   connectionCondition: number;
   /** The item's Dolby Vision enhancement layer, or null when it has none (absent where an item is made by hand). */
   enhancementLayer?: EnhancementLayer | null;
+  /**
+   * Whether the playlist or the item's clip says there is a Dolby Vision enhancement layer: the playlist has a type 10
+   * sub-path, or the clip's CLPI lists `ENHANCEMENT_LAYER_PID` in any coding type. An item it is true of with no
+   * `enhancementLayer` has one that could not be placed (absent where an item is made by hand).
+   */
+  signalsEnhancementLayer?: boolean;
+  /** Five-digit name of the playlist the item is in (absent where an item is made by hand). */
+  playlistId?: string;
 }
 
 /**
@@ -217,9 +225,9 @@ export function chaptersFromMarks(
   return chapters.map((c, i) => ({ index: i + 1, ...c }));
 }
 
-/** Whether a clip's CLPI lists HEVC on `ENHANCEMENT_LAYER_PID`. */
-function listsEnhancementLayer(clpi: Clpi): boolean {
-  return clpi.programs.some((prog) => prog.streams.some((st) => st.pid === ENHANCEMENT_LAYER_PID && st.codingType === HEVC_CODING_TYPE));
+/** Whether a clip's CLPI lists HEVC on `ENHANCEMENT_LAYER_PID`, or with `anyCoding` any stream on it. */
+function listsEnhancementLayer(clpi: Clpi, anyCoding = false): boolean {
+  return clpi.programs.some((prog) => prog.streams.some((st) => st.pid === ENHANCEMENT_LAYER_PID && (anyCoding || st.codingType === HEVC_CODING_TYPE)));
 }
 
 /**
@@ -251,7 +259,7 @@ async function enhancementLayerOf(
 /**
  * Reads one playlist and the clip-info file of each of its play items. Only main-path streams are
  * used (sub-path streams belong to other clips), except a Dolby Vision enhancement layer's sub-path, whose clip-info
- * file is read too (`enhancementLayer`). Rejects when a play item has no main-path video
+ * file is read too (`enhancementLayer`, and `signalsEnhancementLayer` when a layer is named that may not be placed). Rejects when a play item has no main-path video
  * stream, or when a file is missing or does not parse.
  */
 export async function loadPlaylist(discDir: string, playlistId: string): Promise<Playlist> {
@@ -265,6 +273,7 @@ export async function loadPlaylist(discDir: string, playlistId: string): Promise
     return clpi;
   };
   const items: PlaylistItem[] = [];
+  const dolbyVisionSubPath = mpls.subPaths.some((sub) => sub.type === DOLBY_VISION_SUB_PATH);
   for (const [index, p] of mpls.playItems.entries()) {
     const video = p.stn.video.find((e) => !e.subPath);
     if (video === undefined) {
@@ -290,6 +299,8 @@ export async function loadPlaylist(discDir: string, playlistId: string): Promise
       stcId: p.stcId,
       connectionCondition: p.connectionCondition,
       enhancementLayer: await enhancementLayerOf(root, mpls, index, p, clpi, clpiOf),
+      signalsEnhancementLayer: dolbyVisionSubPath || listsEnhancementLayer(clpi, true),
+      playlistId,
     });
   }
 

@@ -193,6 +193,48 @@ describe('checkRemuxRun, reading no clip', () => {
     await expect(checkRemuxRun({ ...rest, episodes: '1-2,3-4', episodeInfo: info, remux: remux! })).resolves.toBeUndefined();
   });
 
+  /** A copy of disc-remux-hd's navigation files with `patch` applied to the bytes of `file` (under BDMV). */
+  function patchedHd(file: string, patch: (bytes: Buffer) => void): string {
+    const dir = copyWithoutClips(fx(HD));
+    const path = join(dir, 'BDMV', file);
+    const bytes = readFileSync(path);
+    patch(bytes);
+    writeFileSync(path, bytes);
+    return dir;
+  }
+  /** Where playlist 00001's sub play item starts: its clip name, then 5 bytes of flags and STC id, IN_time, OUT_time and sync_PlayItem_id. */
+  const subItemAt = (bytes: Buffer): number => {
+    const at = bytes.indexOf(Buffer.from('00004M2TS'));
+    expect(at).toBeGreaterThan(0);
+    return at;
+  };
+  const checkedIn = (dir: string, playlistId: string, episodes: string): Promise<void> => {
+    const { tools: _tools, remux, ...rest } = options(dir, episodes, mkdtempSync(join(tmpdir(), 'remux-out-')), { playlistId });
+    return checkRemuxRun({ ...rest, remux: remux! });
+  };
+  const unplaced = (item: number, playlist: string): RemuxUnsupportedError =>
+    new RemuxUnsupportedError(`Play item ${item} of playlist ${playlist} has a Dolby Vision enhancement layer the remux can't place.`);
+
+  it("refuses a Dolby Vision enhancement layer it can't place on a play item, rather than writing HDR10", async () => {
+    // The sub play item ends one tick before the play item does.
+    const short = patchedHd('PLAYLIST/00001.mpls', (b) => b.writeUInt32BE(b.readUInt32BE(subItemAt(b) + 18) - 1, subItemAt(b) + 18));
+    await expect(checkedIn(short, '00001', '1-2')).rejects.toThrow(unplaced(0, '00001'));
+    // The sub play item names another play item as the one it syncs to.
+    const elsewhere = patchedHd('PLAYLIST/00001.mpls', (b) => b.writeUInt16BE(1, subItemAt(b) + 22));
+    await expect(checkedIn(elsewhere, '00001', '1-2')).rejects.toThrow(unplaced(0, '00001'));
+    // Clip 00001's CLPI lists PID 0x1015 as H.264 (0x1b), not HEVC: PID, StreamCodingInfo length, coding type.
+    const avc = patchedHd('CLIPINF/00001.clpi', (b) => {
+      const at = b.indexOf(Buffer.from([0x10, 0x15]));
+      expect(b[at + 3]).toBe(0x24);
+      b[at + 3] = 0x1b;
+    });
+    await expect(checkedIn(avc, '00000', '1-2')).rejects.toThrow(unplaced(0, '00000'));
+    // Unpatched, both playlists pass, and so does a disc with no layer anywhere.
+    await expect(checkedIn(copyWithoutClips(fx(HD)), '00001', '1-2')).resolves.toBeUndefined();
+    await expect(checkedIn(copyWithoutClips(fx(HD)), '00000', '1-2')).resolves.toBeUndefined();
+    await expect(checked('fixtures/disc1', '1-2,3-', { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } } })).resolves.toBeUndefined();
+  });
+
   it('refuses MPEG-2 and VC-1 video', async () => {
     await expect(checked('../fixtures/synthetic/disc-mpeg2', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't support MPEG-2 video yet."));
     await expect(checked('../fixtures/synthetic/disc-vc1', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't support VC-1 video yet."));

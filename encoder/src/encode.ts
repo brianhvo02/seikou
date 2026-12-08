@@ -307,7 +307,8 @@ function episodeAudio(
  * saved record and the Episodes page alone, reading no clip: a run over a NAS disc calls it before fetching any, so a
  * refusal comes before the first clip is fetched. The channels in `{audio}` and the HDR in `{video}`, which need the
  * clips, are not compared; the run checks the names again once they are read. A play item's Dolby Vision enhancement
- * layer is known from the playlist and its CLPIs, so an episode with one on only some of its play items is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
+ * layer is known from the playlist and its CLPIs, so an episode with one on only some of its play items, or with one
+ * named that a play item doesn't get, is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
 export async function checkRemuxRun(o: Omit<EncodeOptions, 'tools' | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
   const inputs = await runInputs(o);
@@ -324,7 +325,7 @@ function remuxShapes(o: Pick<EncodeOptions, 'onlyFirstAudio'>, inputs: Pick<RunI
     const items = episodeItems(playlist, spec);
     const first = items[0];
     if (first === undefined) throw new Error(`Episode ${index} covers no playlist items`);
-    const segments = items.map((item) => ({ enhancementLayer: item.enhancementLayer ?? null }));
+    const segments = items.map((item) => ({ enhancementLayer: item.enhancementLayer ?? null, item }));
     return [{ plan: { index, chapters: [{ playlistChapter: spec.from }], video: clipVideo(first), segments }, audio }];
   });
 }

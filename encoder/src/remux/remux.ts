@@ -17,6 +17,7 @@ import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
 import type { EpisodeChapter, EpisodePlan, Segment } from '../plan/episodes';
+import type { PlaylistItem } from '../disc/playlist';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
@@ -41,7 +42,9 @@ export { RemuxUnsupportedError } from './cut';
  * Throws `RemuxUnsupportedError` when `plan`'s video is neither H.264 nor HEVC (`Remux doesn't support MPEG-2 video
  * yet.`, or VC-1), when some of the play items it plays frames of have a Dolby Vision enhancement layer and others
  * don't (`Remux doesn't support episode 2 yet: some of the episode's play items have a Dolby Vision enhancement layer
- * and others don't.`), or when one of `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't
+ * and others don't.`), when the playlist has a type 10 sub-path or a played item's clip lists PID 0x1015
+ * (`PlaylistItem.signalsEnhancementLayer`) but a played item got no layer (`Play item 0 of playlist 00001 has a Dolby
+ * Vision enhancement layer the remux can't place.`, rather than writing the episode as HDR10), or when one of `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't
  * copy DTS Express audio yet (stream PID 0x1101).`). It reads nothing but the plan, which the playlist and its CLPIs
  * give, so it runs before anything is written and, on a NAS disc, before any clip is fetched.
  *
@@ -60,6 +63,15 @@ export function checkRemuxable(plan: Pick<RemuxShape, 'index' | 'video' | 'segme
   const layered = played.filter((s) => s.enhancementLayer);
   if (layered.length > 0 && layered.length < played.length) {
     throw new RemuxUnsupportedError(`Remux doesn't support episode ${plan.index} yet: some of the episode's play items have a Dolby Vision enhancement layer and others don't.`);
+  }
+  // A layer the playlist or a clip names but no play item got: written without it, the episode would pass as HDR10.
+  if (played.some((s) => s.item?.signalsEnhancementLayer === true)) {
+    const missing = played.find((s) => !s.enhancementLayer);
+    if (missing !== undefined) {
+      const item = missing.item;
+      const where = item === undefined ? `A play item of episode ${plan.index}` : `Play item ${item.index}${item.playlistId === undefined ? '' : ` of playlist ${item.playlistId}`}`;
+      throw new RemuxUnsupportedError(`${where} has a Dolby Vision enhancement layer the remux can't place.`);
+    }
   }
   for (const a of audio) {
     if (a.codingType === LPCM || COPIED_AUDIO.has(a.codingType)) continue;
@@ -159,9 +171,10 @@ export interface RemuxShape {
   video: Pick<VideoProbe, 'codingType' | 'height' | 'interlaced'>;
   /**
    * Its segments, one per play item, in order: each one's Dolby Vision enhancement layer (null or left out when it
-   * has none) and, once planned, the frames it plays (a segment with none is not read).
+   * has none), its play item's number, playlist and whether a layer is named for it (left out where a plan is made
+   * by hand) and, once planned, the frames it plays (a segment with none is not read).
    */
-  segments: readonly (Pick<Segment, 'enhancementLayer'> & Partial<Pick<Segment, 'videoFrames'>>)[];
+  segments: readonly (Pick<Segment, 'enhancementLayer'> & { item?: Pick<PlaylistItem, 'index' | 'playlistId' | 'signalsEnhancementLayer'> } & Partial<Pick<Segment, 'videoFrames'>>)[];
 }
 
 /** What `releaseFiles` names: a run's episodes as planned, each with its chosen audio. */
