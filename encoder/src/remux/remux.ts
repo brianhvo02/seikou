@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/**
+ * Remuxing an episode: the disc's H.264 video and its AC-3, E-AC-3 and DTS audio copied, its LPCM encoded to FLAC,
+ * muxed into one MKV through `muxPlan`; and the release names of a run's episodes, settled before the first is written.
+ */
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { MkvAudioTrack, TrackLabel } from '@seikou/matroska';
+import type { EncodeEvent } from '../encode';
+import { pidHex } from '../disc/pmt';
+import { readOggFlac } from '../mux/ogg-flac';
+import { abortError, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
+import { flacChain, type Chain, type RemuxToolPaths } from '../pipeline/chain';
+import { buildAudioScript } from '../pipeline/vpy';
+import type { SelectedAudio } from '../plan/audio-streams';
+import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
+import type { EpisodePlan } from '../plan/episodes';
+import { COPIED_AUDIO, copyAudio } from './audio-copy';
+import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type ReleaseTokens } from './release';
+import { copyH264 } from './video-copy';
+
+/** CLPI stream coding type of H.264 video, the one video a remux copies. */
+const H264 = 0x1b;
+/** CLPI stream coding type of LPCM audio, which a remux encodes to FLAC. */
+const LPCM = 0x80;
+
+const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0x24: 'HEVC', 0xea: 'VC-1' };
+const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x83: 'Dolby TrueHD', 0x85: 'DTS-HD', 0x86: 'DTS-HD' };
+
+/** A stream a remux can't write yet; the command line reports it as refused input (exit 2). */
+export class RemuxUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RemuxUnsupportedError';
+  }
+}
+
+/**
+ * Throws `RemuxUnsupportedError` when `plan`'s video is not H.264 (`Remux doesn't support HEVC video yet.`) or one of
+ * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy Dolby TrueHD audio yet (stream
+ * PID 0x1102).`). It reads nothing, so it runs before anything is written.
+ */
+export function checkRemuxable(plan: EpisodePlan, audio: readonly SelectedAudio[]): void {
+  const video = plan.video.codingType;
+  if (video !== H264) {
+    throw new RemuxUnsupportedError(`Remux doesn't support ${VIDEO_NAMES[video] ?? `coding type 0x${video.toString(16)}`} video yet.`);
+  }
+  for (const a of audio) {
+    if (a.codingType === LPCM || COPIED_AUDIO.has(a.codingType)) continue;
+    const name = AUDIO_NAMES[a.codingType] ?? `coding type 0x${a.codingType.toString(16)}`;
+    throw new RemuxUnsupportedError(`Remux doesn't copy ${name} audio yet (stream PID ${pidHex(a.pid)}).`);
+  }
+}
+
+/** One plan to remux into one MKV, as `remuxPlan` takes it: `muxPlan`'s options, the remux's tools and where the plan starts. */
+export interface PlanRemuxOptions extends PlanMuxOptions {
+  tools: RemuxToolPaths;
+  /** The playlist time of the plan's first frame in microseconds (`firstFramePlaylistUs`), which a refused cut names. */
+  firstFramePlaylistUs: number;
+}
+
+/**
+ * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyH264`, each of `o.audio` that is LPCM
+ * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth), and each
+ * AC-3, DTS or E-AC-3 stream copied by `copyAudio`, in `o.audio`'s order. `checkRemuxable` runs first, and the video's
+ * first segment is read before any tool starts, so a refused stream or a cut that is not on a key frame
+ * (`RemuxCutError`) throws with nothing running and no partial file. Otherwise as `muxPlan`: written as
+ * `<outPath>.partial` and renamed when complete, the chain's own error when one fails, an `AbortError` on abort.
+ */
+export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) => void): Promise<void> {
+  const { plan, audio, cacheDir } = o;
+  checkRemuxable(plan, audio);
+  await muxPlan(
+    o,
+    async (tmp) => {
+      const scripts = audio.map((a, i) => (a.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
+      for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(plan, { cacheDir }, i));
+      if (o.signal?.aborted === true) throw abortError();
+      // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
+      const video = await copyH264(plan, o.firstFramePlaylistUs);
+      const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
+      // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
+      const chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
+      return {
+        chains: chains.filter((c): c is Chain => c !== null),
+        tracks: async () => {
+          const flacs = await Promise.all(chains.map((c) => (c === null ? null : readOggFlac(c.stream))));
+          const tracks = audio.map((a, i): Omit<MkvAudioTrack, keyof TrackLabel> => {
+            const flac = flacs[i];
+            if (flac) {
+              return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, packets: flac.packets };
+            }
+            const copy = copies[i]!;
+            return { codecId: copy.codecId, channels: a.channels, sampleRate: a.sampleRate, packets: copy.packets };
+          });
+          return { video: video.track, videoPackets: video.packets, audio: tracks };
+        },
+      };
+    },
+    onEvent,
+  );
+}
+
+/** What `releaseFiles` names: a run's episodes as planned, each with its chosen audio. */
+export interface RemuxEpisode {
+  plan: EpisodePlan;
+  audio: readonly SelectedAudio[];
+}
+
+/**
+ * The file each of `episodes` is remuxed to, by episode number in the list, all settled before anything is written:
+ * every episode is checked with `checkRemuxable`, `base` and `tail` with `checkReleasePart`, and each extra's label
+ * with `checkReleasePart` and the Episodes page's label rule. An episode is an extra when `extras` (by episode number
+ * in the list) or `info.extras` (by its first playlist chapter) gives it a label; otherwise its number is the one
+ * `info.titles` gives its first playlist chapter, and an episode with none is refused (`RemuxNameError`). Every file
+ * goes into one release folder, named from the tokens of the run's first episode that is not an extra (else its
+ * first episode); see `releasePaths`. Two episodes named the same file are refused.
+ */
+export async function releaseFiles(o: {
+  outDir: string;
+  base: string;
+  tail: string;
+  extras: Readonly<Record<number, string>>;
+  info: EpisodeInfo | null;
+  episodes: readonly RemuxEpisode[];
+}): Promise<Map<number, string>> {
+  checkReleasePart(o.base, 'release');
+  checkReleasePart(o.tail, 'tail');
+  const named = o.episodes.map(({ plan, audio }) => {
+    checkRemuxable(plan, audio);
+    const first = plan.chapters[0]?.playlistChapter;
+    const key = first === undefined ? undefined : String(first);
+    const extra = o.extras[plan.index] ?? (key === undefined ? undefined : o.info?.extras?.[key]) ?? null;
+    if (extra !== null) {
+      checkReleasePart(extra, 'label');
+      if (!EXTRA_LABEL.test(extra)) throw new RemuxNameError(`The label "${extra}" of episode ${plan.index} is not 1 to 32 letters, digits, underscores or hyphens.`);
+    }
+    const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
+    return { index: plan.index, extra, tokens: releaseTokens(plan, audio, number) };
+  });
+  const head = named.find((n) => n.extra === null) ?? named[0];
+  if (head === undefined) return new Map();
+  const folderTokens: ReleaseTokens = head.tokens;
+  const files = new Map<number, string>();
+  const byFile = new Map<string, number>();
+  for (const n of named) {
+    const { file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
+    const other = byFile.get(file);
+    if (other !== undefined) throw new RemuxNameError(`Episodes ${other} and ${n.index} would both be written to ${file}.`);
+    byFile.set(file, n.index);
+    files.set(n.index, file);
+  }
+  return files;
+}

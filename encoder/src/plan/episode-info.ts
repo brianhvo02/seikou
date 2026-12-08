@@ -68,7 +68,8 @@ const MAX_NAME = 100;
 const MAX_TITLE = 300;
 /** C0 and C1 control characters and DEL. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-const EXTRA_LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+/** What an extra's label may be: 1 to 32 letters, digits, underscores or hyphens, starting with a letter or digit. */
+export const EXTRA_LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 /** The encoder's own chapter name, which counts as no name. */
 const DEFAULT_NAME = /^Chapter \d+$/;
 

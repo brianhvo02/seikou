@@ -113,14 +113,18 @@ export async function* joinFields(units: AsyncIterable<RawUnit>): AsyncGenerator
   if (pending) yield pending;
 }
 
-/** What `where()` names when `segment` does not start on a key frame: the chapter, else the episode or play item, and the time in the play item. */
-function startText(plan: EpisodePlan, s: number, frame90: number): string {
-  const segment = plan.segments[s]!;
-  const { item, videoFrames, videoFirstPts90 } = segment;
-  const ms = foldPts(videoFirstPts90 + videoFrames[0] * frame90 - item.inTime45 * 2) / 90;
-  const chapter = s === 0 && plan.chapters[0]?.startNs === 0n ? plan.chapters[0] : undefined;
-  const name = chapter ? `Chapter ${chapter.playlistChapter}` : s === 0 ? `Episode ${plan.index}` : `Play item ${item.index} (clip ${item.clipId})`;
-  return `${name} at ${clockText(ms)}`;
+/**
+ * What `where()` names when segment `s` does not start on a key frame: the playlist chapter the segment starts in (the
+ * plan's last chapter at or before it), else the episode, and the segment's start on the playlist, `firstFrameUs`
+ * being the playlist time of the plan's first frame.
+ */
+function startText(plan: EpisodePlan, s: number, firstFrameUs: number): string {
+  const { video } = plan;
+  const framesBefore = plan.segments.slice(0, s).reduce((n, seg) => n + seg.videoFrames[1] - seg.videoFrames[0], 0);
+  const atNs = BigInt(videoMs(framesBefore, video)) * 1_000_000n;
+  const chapter = plan.chapters.filter((c) => c.startNs <= atNs).at(-1);
+  const ms = firstFrameUs / 1000 + (framesBefore * video.fpsDen * 1000) / video.fpsNum;
+  return `${chapter ? `Chapter ${chapter.playlistChapter}` : `Episode ${plan.index}`} at ${clockText(ms)}`;
 }
 
 /** The Matroska colour of an SPS's VUI colour description. */
@@ -135,7 +139,8 @@ function colourOf(sps: Uint8Array): MkvColour | undefined {
  * Each segment is read from the EP map entry at or before its first frame to the one after its end, on its play
  * item's video PID; each PES is one access unit, and a field-coded frame's two fields become one packet. The units
  * are cut by `cutDecodeOrder` to the segment's planned frames, so the episode starts on a key frame (else a
- * `RemuxCutError` naming the chapter and its time in the play item) and leading pictures of that key frame are
+ * `RemuxCutError` naming the playlist chapter and the time on the playlist, `firstFrameUs` being the playlist time of
+ * the plan's first frame, `firstFramePlaylistUs`) and leading pictures of that key frame are
  * dropped; only the episode's last segment keeps a trailing reference picture, so no block of one segment is timed on
  * a frame of the next. Packets are numbered in decode order across segments and timed at `videoMs` of their frame on the
  * episode's timeline (a later segment's frames after the frames before it), so blocks share the grid of chapters,
@@ -148,7 +153,7 @@ function colourOf(sps: Uint8Array): MkvColour | undefined {
  * later segment cannot be. The first segment's clip stays open until the packets are read to the end or their
  * iterator is returned.
  */
-export async function copyH264(plan: EpisodePlan): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket> }> {
+export async function copyH264(plan: EpisodePlan, firstFrameUs: number): Promise<{ track: VideoTrackInfo; packets: AsyncIterable<MkvVideoPacket> }> {
   const { video } = plan;
   if (video.codingType !== H264_CODING_TYPE) {
     throw new Error(`Episode ${plan.index}: the video's coding type is 0x${video.codingType.toString(16)}, not H.264`);
@@ -162,7 +167,7 @@ export async function copyH264(plan: EpisodePlan): Promise<{ track: VideoTrackIn
       if (end > start) {
         // A held reference at the end of a segment would be timed on frames of the next one, so only the last holds it.
         const last = s === plan.segments.length - 1;
-        const cut = cutDecodeOrder(joinFields(readUnits(segment, frame90)), start, end, () => startText(plan, s, frame90), last);
+        const cut = cutDecodeOrder(joinFields(readUnits(segment, frame90)), start, end, () => startText(plan, s, firstFrameUs), last);
         for await (const unit of cut) yield { unit, frame: framesBefore + unit.frame - start };
       }
       framesBefore += end - start;

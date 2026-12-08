@@ -1,24 +1,27 @@
 # remux/: copying a disc's streams into Matroska without re-encoding
 
-A remux is an episode cut from the disc on the same frames as an encode, with the disc's video copied as it is. This area reads the coded pictures of each planned segment from the clips, cuts them to the episode's frames in decode order and hands them to the Matroska writer with their codec headers. The design is the remux spec (§5.2 for video).
+A remux is an episode cut from the disc on the same frames as an encode, with the disc's video copied as it is. This area reads the coded pictures of each planned segment from the clips, cuts them to the episode's frames in decode order and hands them to the Matroska writer with their codec headers, copies AC-3, E-AC-3 and DTS frames the same way, encodes LPCM to FLAC, and names the release folder and files. `encodeEpisodes` with `remux` runs it for each episode. The design is the remux spec (§5 for the streams, §6 for the names).
 
 ## Uses
 
-`disc/` (the clip reader and its packet range), `plan/` (the episode plan and the millisecond grid), `@seikou/bdmv` (the transport-stream demuxer, H.264 access-unit analysis, the `avcC` record and length-prefixed samples) and `@seikou/matroska` (the track and packet types).
+`disc/` (the clip reader and its packet range), `plan/` (the episode plan, the millisecond grid and the Episodes page's numbers and extras), `pipeline/` (the audio script and the FLAC chain), `mux/` (`muxPlan`, which an encode shares, and the Ogg FLAC reader), `@seikou/bdmv` (the transport-stream demuxer, H.264 access-unit analysis, the `avcC` record and length-prefixed samples) and `@seikou/matroska` (the track and packet types).
 
 ## Concepts
 
 - Access units. On a Blu-ray each PES of the video PID holds one H.264 access unit, Annex B, with its PTS. A unit's frame is its PTS measured from the clip's first video frame, rounded to the nearest frame, as the planner counts frames. A field-coded (PAFF) frame's top and bottom field are two units; they are joined into one, at the first field's PTS, so there is one block per frame.
 - Decode order. Units arrive in decode order, which differs from the order frames are shown (B pictures). The cut works in decode order: a segment starts at the unit showing its first frame, which must be a key frame (an IDR, or an I picture with a recovery point), and ends at the first key frame showing its end or later. Pictures shown before the start key frame (leading pictures of an open GOP) are dropped; a reference picture shown after the end is kept only when a kept picture comes after it in decode order, since that picture may refer to it.
-- Refusals. An episode whose first frame is not a key frame is refused with `RemuxCutError`, naming the chapter (else the episode, or for a later segment the play item) and the time in the play item. The command line exits with code 2.
+- Refusals. An episode whose first frame (or a later segment's first frame) is not a key frame is refused with `RemuxCutError`, naming the playlist chapter it starts in (else the episode) and its time on the playlist, as in `Chapter 3 at 0:00:04.004`; it is found before any tool starts. Video other than H.264, and audio other than LPCM, AC-3, E-AC-3 and DTS without an extension, is refused with `RemuxUnsupportedError` (`checkRemuxable`) before anything is written. The command line exits with code 2 for both.
+- A run. `encodeEpisodes` with `remux` plans every episode, then settles every file's name with `releaseFiles` before writing the first: each episode is checked, an extra's label comes from the run's own list or the Episodes page and must be a file name and fit the page's label rule, an episode needs its number from the Episodes page, and one release folder (named from the run's first episode that is not an extra) holds them all. Each episode is then written through `remuxPlan` to `<name>.mkv.partial` and renamed, so an earlier remux of the same name survives a failure, and tagged `SEIKOU_REMUX=1` beside the usual tags.
 - Timestamps. Packets are numbered in decode order and timed at `videoMs` of their frame on the episode's timeline, a later clip's frames placed after the frames before them, so video blocks, chapters and subtitles share one millisecond grid. A block's time can be less than the one before it (B pictures), which Matroska allows.
 - Copied audio. AC-3, E-AC-3 and DTS (coding type 0x82, no DTS-HD extension) are cut into frames by `AudioFramer` and copied one frame per block. Every frame is a decoder start point, so a segment keeps the frames whose PTS, measured from its first video frame, falls inside its planned span; the track is at most one frame off at each end (32 ms for AC-3, about 11 ms for DTS). A frame's time is the segment's start on the episode (the planned length of the segments before it) plus that PTS, rounded to the millisecond; a later segment's frame that starts before the end of the last one kept (audio of an earlier clip running past a boundary) is dropped, and a gap is left as a gap. A segment's audio is read over `segmentSpnRange` from 1 s before its first frame to 1 s after its end; at a clip's start that reaches back to the clip's first packet, where its first audio packets can lie.
 - Codec headers. The track is `V_MPEG4/ISO/AVC` with the `avcC` record from the first unit's SPS and PPS; each block holds the unit's NAL units behind 4-byte lengths, without access unit delimiters, filler data and MVC units. Display size comes from the SPS's sample aspect ratio, colour from its VUI.
 
 ## API
 
-- `copyH264(plan)` resolves to `{ track, packets }`: the `VideoTrackInfo` and the `MkvVideoPacket`s of an episode planned by `planEpisodes` or `planRanges` on an H.264 playlist.
+- `copyH264(plan, firstFrameUs)` resolves to `{ track, packets }`: the `VideoTrackInfo` and the `MkvVideoPacket`s of an episode planned by `planEpisodes` or `planRanges` on an H.264 playlist.
 - `copyAudio(plan, trackIndex, codingType)` resolves to `{ codecId, packets }` for the plan's audio stream `trackIndex` when `COPIED_AUDIO` holds its coding type (`A_AC3`, `A_EAC3`, `A_DTS`).
+- `remuxPlan(o, onEvent)` writes one plan's remux to `o.outPath` through `muxPlan`, with `o.tools` (`vspipe` and `flac`) for the LPCM streams; `checkRemuxable(plan, audio)` throws `RemuxUnsupportedError` for what it can't write.
+- `releaseFiles({ outDir, base, tail, extras, info, episodes })` resolves to each episode's file by its number in the list; `releaseTokens`, `releasePaths`, `checkReleasePart` and `fillTail` (`release.ts`) are its parts, and `RemuxNameError` its refusal.
 - `cutDecodeOrder(units, start, end, where)` is the cut rule over any units with a frame, a key flag and a reference flag; `RemuxCutError` is its refusal.
 
 ## Files
@@ -26,7 +29,9 @@ A remux is an episode cut from the disc on the same frames as an encode, with th
 - `cut.ts`: the decode-order cut and `RemuxCutError`.
 - `video-copy.ts`: reading, joining fields, cutting and timing an episode's H.264.
 - `audio-copy.ts`: reading, keeping and timing an episode's AC-3, E-AC-3 and DTS frames.
-- Tests: `encoder/tests/remux/`, on `encoder/fixtures/disc1` (video) and `disc3` (audio).
+- `release.ts`: the release name's tokens, its parts' checks and the folder and file of an episode or an extra.
+- `remux.ts`: one plan's remux (`remuxPlan`), the streams it refuses and a run's file names.
+- Tests: `encoder/tests/remux/`, on `encoder/fixtures/disc1` (video) and `disc3` (audio); `remux.test.ts` runs whole remuxes and skips without `vspipe`, BestSource or `flac`.
 
 ## Documentation
 

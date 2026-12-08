@@ -4,7 +4,7 @@ import type { MkvVideoPacket } from '@seikou/matroska';
 import { loadPlaylist, type Playlist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
-import { parseEpisodeSpec, planEpisodes, planRanges, type EpisodePlan } from '../../src/plan/episodes';
+import { firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, planRanges, type EpisodePlan } from '../../src/plan/episodes';
 import { videoMs } from '../../src/plan/timing';
 import { RemuxCutError } from '../../src/remux/cut';
 import { copyH264 } from '../../src/remux/video-copy';
@@ -34,7 +34,7 @@ describe('copyH264', () => {
     const plans: EpisodePlan[] = planEpisodes(playlist, probes, parseEpisodeSpec('1-2,3-', playlist.chapters.length), [], pmts);
     expect(plans).toHaveLength(2);
     for (const plan of plans) {
-      const { track, packets } = await copyH264(plan);
+      const { track, packets } = await copyH264(plan, firstFramePlaylistUs(playlist, plan));
       expect(track.codecId).toBe('V_MPEG4/ISO/AVC');
       expect([track.width, track.height, track.fpsNum, track.fpsDen]).toEqual([1920, 1080, 24000, 1001]);
       expect(track.codecPrivate[0]).toBe(1);
@@ -64,7 +64,7 @@ describe('copyH264', () => {
     const probes = new Map([[playlist.items[0]!.clipId, await probeClip(playlist.items[0]!)]]);
     const plans = planEpisodes(playlist, probes, parseEpisodeSpec('1,2,3', playlist.chapters.length), [], new Map());
     for (const plan of plans) {
-      const out = await collect((await copyH264(plan)).packets);
+      const out = await collect((await copyH264(plan, firstFramePlaylistUs(playlist, plan))).packets);
       expect(out[0]!.keyframe).toBe(true);
       expect(out[0]!.timeMs).toBe(0);
       const times = out.map((p) => p.timeMs!);
@@ -83,8 +83,19 @@ describe('copyH264', () => {
     // Frame 1 of the first clip (41.7 ms); its key frames are frames 0, 24, 48 and 72.
     const [plan] = planRanges(playlist, probes, [{ startMs: 42, endMs: 2000 }], [], pmts);
     expect(plan!.segments[0]!.videoFrames[0]).toBe(1);
-    const run = async (): Promise<unknown> => collect((await copyH264(plan!)).packets);
+    const run = async (): Promise<unknown> => collect((await copyH264(plan!, firstFramePlaylistUs(playlist, plan!))).packets);
     await expect(run()).rejects.toThrow(RemuxCutError);
     await expect(run()).rejects.toThrow("Episode 1 at 0:00:00.042 does not start on a key frame, so it can't be cut without re-encoding.");
+  });
+
+  it('names the playlist chapter and the time on the playlist', async () => {
+    const { playlist, probes, pmts } = await disc1();
+    // The second episode starts at chapter 3, frame 0 of the second clip; moved one frame later it starts on a P picture.
+    const [, second] = planEpisodes(playlist, probes, parseEpisodeSpec('1-2,3-', playlist.chapters.length), [], pmts);
+    const [segment] = second!.segments;
+    const plan: EpisodePlan = { ...second!, segments: [{ ...segment!, videoFrames: [segment!.videoFrames[0] + 1, segment!.videoFrames[1]] }] };
+    const startUs = firstFramePlaylistUs(playlist, plan);
+    expect(Math.round(startUs / 1000)).toBe(4042);
+    await expect(copyH264(plan, startUs)).rejects.toThrow("Chapter 3 at 0:00:04.042 does not start on a key frame, so it can't be cut without re-encoding.");
   });
 });

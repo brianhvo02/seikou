@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { episodePgsTracks } from './disc/pgs';
 import { loadPlaylist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
 import { probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
+import { releaseFiles, remuxPlan } from './remux/remux';
 import { assertPlanFetched } from './nas/fetch';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
 import { readOggOpus } from './mux/ogg';
-import { audioChain, videoChain, type ToolPaths } from './pipeline/chain';
+import { audioChain, videoChain, type RemuxToolPaths, type ToolPaths } from './pipeline/chain';
 import { buildAudioScript, buildVideoScript } from './pipeline/vpy';
 import { loadEncodeRecord, NoAudioChosenError } from './subs/encode-record';
 import { episodeSubtitleTracks, recordFontLoader } from './subs/episode-subtitles';
@@ -45,7 +46,15 @@ export interface EncodeOptions {
   opusBitrate?: number;
   /** Where BestSource keeps its index files; created if missing and reused between runs. */
   cacheDir: string;
-  tools: ToolPaths;
+  /** The encode's tools (`findTools()`), or with `remux` the remux's (`findTools(env, { remux: true })`). */
+  tools: ToolPaths | RemuxToolPaths;
+  /**
+   * Remux instead of encode: the disc's streams are copied (LPCM encoded to FLAC) into a release folder named from
+   * `base` (`Lantern.Road.S01`) and `tail` (`{res}.BluRay.Remux.{audio}.{video}-grp`), see `releaseFiles`. `extras`
+   * maps an episode's number in the list to its extra's label, over the Episodes page's labels. `crf`, `preset`,
+   * `filmGrain`, `extraSvtArgs`, `opusBitrate`, `namePattern` and `webDir` are then ignored.
+   */
+  remux?: { base: string; tail: string; extras: Readonly<Record<number, string>> };
   /** Written to the MKV's Info element as the segment title when the record names none for the episode. */
   title?: string;
   /** The app data directory, where the helper's saved subtitle records and fetched files live. */
@@ -137,6 +146,18 @@ export function opusArgs(channels: number, bitrate?: number): string[] {
 /** An episode's output name without its extension: every `{n}` in `pattern` becomes `index` zero-padded to two digits. */
 export function episodeName(pattern: string, index: number): string {
   return pattern.replaceAll('{n}', String(index).padStart(2, '0'));
+}
+
+/** `tools` as an encode's, or an error when they are a remux's. */
+function encodeToolsOf(tools: ToolPaths | RemuxToolPaths): ToolPaths {
+  if ('svt' in tools) return tools;
+  throw new Error('An encode needs the encoding tools (vspipe, SvtAv1EncApp and opusenc)');
+}
+
+/** `tools` as a remux's, or an error when they are an encode's. */
+function remuxToolsOf(tools: ToolPaths | RemuxToolPaths): RemuxToolPaths {
+  if ('flac' in tools) return tools;
+  throw new Error('A remux needs the remux tools (vspipe and flac)');
 }
 
 /** One stretch of a playlist to encode into one MKV, as `encodePlan` takes it: `muxPlan`'s options with the SVT-AV1, Opus and tool settings. */
@@ -233,6 +254,12 @@ export async function encodePlan(o: PlanEncodeOptions, onEvent: (e: EncodeEvent)
  * Only the clips the encoded episodes play are read: probed and their PMTs read while planning, then read whole. On a
  * NAS disc's mirror those must have been fetched whole (a job holds them) before an episode's PG streams are read, and
  * it throws `Clip <name> is not fetched from the NAS yet` otherwise; the other clips need not be there at all.
+ *
+ * With `remux`, each episode is remuxed instead (`remuxPlan`): every episode is checked and its file named by
+ * `releaseFiles` before the first is written, which throws `RemuxUnsupportedError` or `RemuxNameError` with nothing
+ * created; the episodes go to the release folder (extras under `Extras/`), are tagged `SEIKOU_REMUX=1`, and their
+ * paths are returned. `tools` must then be the remux's, else the encode's; the other kind throws before anything is
+ * written.
  */
 export async function encodeEpisodes(
   o: EncodeOptions,
@@ -290,6 +317,11 @@ export async function encodeEpisodes(
     for (const { plan } of episodes) subtitles.set(plan.index, await episodeSubtitleTracks(record, plan.index, Number(plan.durationNs / 1_000_000n), o.dataDir, fonts));
   }
 
+  // A remux settles every file's name, and refuses what it can't write, before anything is written.
+  const remux = o.remux;
+  const run = remux === undefined ? { kind: 'encode' as const, tools: encodeToolsOf(o.tools) } : { kind: 'remux' as const, tools: remuxToolsOf(o.tools) };
+  const remuxFiles = remux === undefined ? null : await releaseFiles({ outDir: o.outDir, ...remux, info, episodes });
+
   if (isAborted()) throw abortError();
   await mkdir(o.outDir, { recursive: true });
   const cacheDir = resolve(o.cacheDir);
@@ -298,9 +330,9 @@ export async function encodeEpisodes(
   const outputs: string[] = [];
   for (const { plan, audio, metadata } of episodes) {
     const name = episodeName(o.namePattern, plan.index);
-    const outPath = join(o.outDir, `${name}.mkv`);
+    const outPath = remuxFiles?.get(plan.index) ?? join(o.outDir, `${name}.mkv`);
     if (isAborted()) throw abortError();
-    onEvent({ kind: 'episode-start', episode: plan.index, message: `Encoding episode ${plan.index}`, path: outPath });
+    onEvent({ kind: 'episode-start', episode: plan.index, message: `${run.kind === 'remux' ? 'Remuxing' : 'Encoding'} episode ${plan.index}`, path: outPath });
 
     // Read before any tool starts: the PG streams come straight from the disc and need no cleanup when they fail.
     // ASS tracks come first, then the disc's PGS tracks.
@@ -308,30 +340,42 @@ export async function encodeEpisodes(
     // The PG reader and BestSource read the episode's clips whole; on a mirror they must have been fetched.
     await assertPlanFetched(plan);
     const pgs = o.noPgs ? [] : await episodePgsTracks(plan, playlist, (message) => onEvent({ kind: 'log', episode: plan.index, message }));
+    const firstUs = firstFramePlaylistUs(playlist, plan);
+    const common = {
+      plan,
+      audio,
+      outPath,
+      cacheDir,
+      signal: o.signal,
+      now,
+      title: metadata?.title || o.title,
+      metadata,
+      tags: episodeTags({
+        discKey,
+        playlistId: o.playlistId,
+        startMs: Math.round(firstUs / 1000),
+        title: plan.chapters[0] === undefined ? null : (info?.titles[String(plan.chapters[0].playlistChapter)] ?? null),
+        remux: run.kind === 'remux',
+      }),
+      subtitles: [...ass.tracks, ...pgs],
+      attachments: ass.attachments,
+    };
+    if (run.kind === 'remux') {
+      await mkdir(dirname(outPath), { recursive: true });
+      await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs }, onEvent);
+      outputs.push(outPath);
+      onEvent({ kind: 'episode-done', episode: plan.index, message: `Finished episode ${plan.index}`, path: outPath });
+      continue;
+    }
     await encodePlan(
       {
-        plan,
-        audio,
-        outPath,
+        ...common,
         crf: o.crf,
         preset: o.preset,
         filmGrain: o.filmGrain,
         extraSvtArgs: o.extraSvtArgs,
         opusBitrate: o.opusBitrate,
-        cacheDir,
-        tools: o.tools,
-        signal: o.signal,
-        now,
-        title: metadata?.title || o.title,
-        metadata,
-        tags: episodeTags({
-          discKey,
-          playlistId: o.playlistId,
-          startMs: Math.round(firstFramePlaylistUs(playlist, plan) / 1000),
-          title: plan.chapters[0] === undefined ? null : (info?.titles[String(plan.chapters[0].playlistChapter)] ?? null),
-        }),
-        subtitles: [...ass.tracks, ...pgs],
-        attachments: ass.attachments,
+        tools: run.tools,
       },
       onEvent,
     );

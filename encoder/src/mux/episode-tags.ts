@@ -19,15 +19,17 @@ export const ENCODER_TAG = `seikou-encode ${version}`;
  * An episode's tags: always `SEIKOU_DISC_KEY`, `SEIKOU_PLAYLIST`, `SEIKOU_EPISODE_START_MS` (the playlist time of the
  * episode's first frame, whole milliseconds) and `ENCODER`; with `title`, the title's tags (`titleTags`: `ANILIST_ID`
  * for AniList, else `SEIKOU_TITLE` and `SEASON` when it has one), `EPISODE`, `EPISODE_TITLE` when the episode has a
- * non-empty name, and for a title that is not AniList `TITLE_NAME`, the show's name, when the choice has one.
+ * non-empty name, and for a title that is not AniList `TITLE_NAME`, the show's name, when the choice has one. With
+ * `remux`, `SEIKOU_REMUX` is `1`: the file holds the disc's streams copied, not encoded.
  */
-export function episodeTags(o: { discKey: string; playlistId: string; startMs: number; title: EpisodeTitle | null }): Record<string, string> {
+export function episodeTags(o: { discKey: string; playlistId: string; startMs: number; title: EpisodeTitle | null; remux?: boolean }): Record<string, string> {
   const tags: Record<string, string> = {
     SEIKOU_DISC_KEY: o.discKey,
     SEIKOU_PLAYLIST: o.playlistId,
     SEIKOU_EPISODE_START_MS: String(o.startMs),
     ENCODER: ENCODER_TAG,
   };
+  if (o.remux === true) tags.SEIKOU_REMUX = '1';
   if (o.title !== null) {
     Object.assign(tags, titleTags(o.title.title));
     tags.EPISODE = String(o.title.episode);

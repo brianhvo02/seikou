@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { openMatroska } from '@seikou/matroska';
+import { discKeyOfFolder } from '../../src/disc/disc-key';
+import { loadPlaylist } from '../../src/disc/playlist';
+import { readPlaylistPmts } from '../../src/disc/pmt';
+import { probeClip, type ClipProbe } from '../../src/disc/probe';
+import { encodeEpisodes, type EncodeOptions } from '../../src/encode';
+import { readMkv } from '../../src/mux/mkv-file';
+import { nodeRangeReader } from '../../src/mux/node-io';
+import { ChainError } from '../../src/pipeline/chain';
+import type { EpisodeInfo } from '../../src/plan/episode-info';
+import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
+import { RemuxUnsupportedError } from '../../src/remux/remux';
+import type { SubtitleRecord } from '../../src/subs/record';
+import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
+import { fx } from '../paths';
+
+// disc1: two 4 s H.264 clips (1920x1080, 24000/1001 fps), stereo LPCM, chapters every 2 s on key frames.
+// disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103.
+
+const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
+const FOLDER = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
+
+/** Episode info naming the episode that starts at playlist chapter 1 as episode 1 of a made-up own title. */
+const INFO: EpisodeInfo = {
+  chapterNames: {},
+  titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } },
+  savedAt: '2026-12-07T00:00:00Z',
+};
+
+function options(discDir: string, episodes: string, out: string, extra: Partial<EncodeOptions> = {}): EncodeOptions {
+  const work = mkdtempSync(join(tmpdir(), 'remux-work-'));
+  return {
+    discDir,
+    playlistId: '00000',
+    episodes,
+    outDir: out,
+    namePattern: 'ignored-{n}',
+    crf: 0,
+    preset: 0,
+    filmGrain: 0,
+    extraSvtArgs: [],
+    cacheDir: join(work, 'cache'),
+    tools: remuxToolPaths()!,
+    dataDir: join(work, 'data'),
+    noSubtitles: false,
+    noPgs: false,
+    record: null,
+    episodeInfo: INFO,
+    remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: {} },
+    ...extra,
+  };
+}
+
+/** A record for disc3 that keeps the LPCM, AC-3 and DTS streams and leaves the TrueHD one out. */
+async function disc3Record(): Promise<SubtitleRecord> {
+  const { key, label } = await discKeyOfFolder(fx('fixtures/disc3'));
+  return {
+    disc: { key, label },
+    playlist: '00000',
+    episodeSpec: '1-',
+    anilist: null,
+    releases: [],
+    fonts: [],
+    episodes: [
+      {
+        index: 1,
+        title: '',
+        tracks: [],
+        metadata: {
+          title: '',
+          video: { name: '', language: 'jpn' },
+          audio: [
+            { pid: 0x1100, name: 'Original', language: 'jpn', included: true },
+            { pid: 0x1101, name: 'English', language: 'eng', included: true },
+            { pid: 0x1103, name: 'French', language: 'fra', included: true },
+          ],
+          chapters: [],
+        },
+      },
+    ],
+    savedAt: '2026-12-07T00:00:00Z',
+  };
+}
+
+describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
+  it('remuxes disc1 into a release folder', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const discDir = fx('fixtures/disc1');
+    const paths = await encodeEpisodes(options(discDir, '1-2,3-', out, { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } } }), () => {});
+    expect(paths.map((p) => relative(out, p))).toEqual([
+      join(FOLDER, 'Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'),
+      join(FOLDER, 'Extras', 'Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'),
+    ]);
+
+    const playlist = await loadPlaylist(discDir, '00000');
+    const probes = new Map<string, ClipProbe>();
+    for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
+    const plans = planEpisodes(playlist, probes, parseEpisodeSpec('1-2,3-', playlist.chapters.length), [], await readPlaylistPmts(playlist));
+    const discKey = (await discKeyOfFolder(discDir)).key;
+    for (const [i, path] of paths.entries()) {
+      const plan = plans[i]!;
+      const mkv = await readMkv(path);
+      expect(mkv.tracks.map((t) => t.codecId)).toEqual(['V_MPEG4/ISO/AVC', 'A_FLAC']);
+      let videoBlocks = 0;
+      for await (const b of mkv.blocks()) if (b.track === 1) videoBlocks += 1;
+      expect(videoBlocks).toBe(plan.frameCount);
+      expect(mkv.chapters.map((c) => c.startNs)).toEqual(plan.chapters.map((c) => c.startNs));
+      const { tags } = await openMatroska(await nodeRangeReader(path));
+      expect(tags).toMatchObject({ SEIKOU_REMUX: '1', SEIKOU_DISC_KEY: discKey });
+    }
+    expect(readdirSync(join(out, FOLDER), { recursive: true }).filter((n) => String(n).endsWith('.partial'))).toEqual([]);
+  }, 600_000);
+
+  it('copies AC-3 and DTS beside FLAC', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const [path] = await encodeEpisodes(options(fx('fixtures/disc3'), '1-', out, { record: await disc3Record() }), () => {});
+    const mkv = await readMkv(path!);
+    expect(mkv.tracks.map((t) => [t.codecId, t.name, t.language])).toEqual([
+      ['V_MPEG4/ISO/AVC', '', 'jpn'],
+      ['A_FLAC', 'Original', 'jpn'],
+      ['A_AC3', 'English', 'eng'],
+      ['A_DTS', 'French', 'fra'],
+    ]);
+  }, 600_000);
+
+  it('refuses streams stage 1 does not copy', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const run = encodeEpisodes(options(fx('fixtures/disc3'), '1-', out), () => {});
+    await expect(run).rejects.toBeInstanceOf(RemuxUnsupportedError);
+    await expect(run).rejects.toThrow("Remux doesn't copy Dolby TrueHD audio yet (stream PID 0x1102).");
+    expect(readdirSync(out)).toEqual([]);
+  });
+
+  it('keeps an earlier remux when one fails', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const file = join(out, FOLDER, 'Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv');
+    mkdirSync(join(out, FOLDER));
+    writeFileSync(file, 'an earlier remux');
+    const tools = { ...remuxToolPaths()!, flac: fx('tests/fake-bin/flac') };
+    const run = encodeEpisodes(options(fx('fixtures/disc1'), '1-2', out, { tools }), () => {});
+    await expect(run).rejects.toBeInstanceOf(ChainError);
+    await expect(run).rejects.toMatchObject({ tool: 'flac', code: 1 });
+    expect(readFileSync(file, 'utf8')).toBe('an earlier remux');
+    expect(existsSync(`${file}.partial`)).toBe(false);
+  }, 600_000);
+});

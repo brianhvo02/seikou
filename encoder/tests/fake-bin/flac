@@ -1,0 +1,5 @@
+#!/bin/sh
+# Reads its input to the end, then fails as an encoder would.
+cat > /dev/null
+echo "fake flac failure" >&2
+exit 1
