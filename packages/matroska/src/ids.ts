@@ -78,16 +78,34 @@ export const Id = {
   Language: 0x22b59c,
   /** RFC 9559 §5.1.4.1.28: master element with video settings. */
   Video: 0xe0,
+  /** RFC 9559 §5.1.4.1.28.1 (inside Video): 1 when the picture is interlaced, 2 when it is progressive, 0 (the default) when unknown. */
+  FlagInterlaced: 0x9a,
   /** RFC 9559 §5.1.4.1.28.6: width of the coded picture in pixels. */
   PixelWidth: 0xb0,
   /** RFC 9559 §5.1.4.1.28.7: height of the coded picture in pixels. */
   PixelHeight: 0xba,
+  /** RFC 9559, inside Video: width to show the picture at, in DisplayUnit (pixels by default); with DisplayHeight it gives the display aspect ratio. */
+  DisplayWidth: 0x54b0,
+  /** RFC 9559, inside Video: height to show the picture at, in DisplayUnit (pixels by default). */
+  DisplayHeight: 0x54ba,
+  /** RFC 9559, inside Video: master element describing the picture's colour (the codes of ITU-T H.273). */
+  Colour: 0x55b0,
+  /** RFC 9559, inside Colour: the matrix coefficients code of ITU-T H.273 (1 is BT.709). */
+  MatrixCoefficients: 0x55b1,
+  /** RFC 9559, inside Colour: 1 for broadcast (limited) range, 2 for full range, 0 (the default) when unknown. */
+  Range: 0x55b9,
+  /** RFC 9559, inside Colour: the transfer characteristics code of ITU-T H.273 (1 is BT.709, 16 PQ). */
+  TransferCharacteristics: 0x55ba,
+  /** RFC 9559, inside Colour: the colour primaries code of ITU-T H.273 (1 is BT.709, 9 BT.2020). */
+  Primaries: 0x55bb,
   /** RFC 9559 §5.1.4.1.29: master element with audio settings. */
   Audio: 0xe1,
   /** RFC 9559 §5.1.4.1.29.1: sampling frequency in Hz, as a float. */
   SamplingFrequency: 0xb5,
   /** RFC 9559 §5.1.4.1.29.3: number of audio channels. */
   Channels: 0x9f,
+  /** RFC 9559, inside Audio: bits per sample, mostly for PCM and lossless codecs such as FLAC. */
+  BitDepth: 0x6264,
   /** RFC 9559 §5.1.6: master element holding the files attached to the Segment, such as fonts for ASS subtitles. */
   Attachments: 0x1941a469,
   /** RFC 9559 §5.1.6.1: one attached file. */

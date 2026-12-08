@@ -13,6 +13,8 @@ MkvSubtitleTrack
 MkvVideoPacket
 VideoPacket
 AudioPacket
+MkvAudioPacket
+MkvColour
 SubtitleBlock
 MkvAttachment
 MkvChapter

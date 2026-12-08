@@ -15,6 +15,8 @@ export {
   type MkvVideoPacket,
   type VideoPacket,
   type AudioPacket,
+  type MkvAudioPacket,
+  type MkvColour,
   type SubtitleBlock,
   type MkvAttachment,
   type MkvChapter,

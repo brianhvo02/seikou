@@ -179,6 +179,112 @@ describe('writeMatroska and readMatroska', () => {
     expect(blocksInOrder(tree)).toHaveLength(32);
   });
 
+  it('writes an H.264 track with its codec id, private data and colour', async () => {
+    const avcC = new Uint8Array([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 0]);
+    const bytes = await written({
+      video: {
+        name: 'Video',
+        language: 'und',
+        isDefault: true,
+        width: 1920,
+        height: 1080,
+        fpsNum: 24000,
+        fpsDen: 1001,
+        codecId: 'V_MPEG4/ISO/AVC',
+        codecPrivate: avcC,
+        interlaced: false,
+        displayWidth: 1920,
+        displayHeight: 1080,
+        colour: { matrixCoefficients: 1, transferCharacteristics: 1, primaries: 1, range: 1 },
+      },
+    });
+    const mkv = await readMatroska(memoryReader(bytes));
+    expect(mkv.tracks[0]!.codecId).toBe('V_MPEG4/ISO/AVC');
+    expect(mkv.tracks[0]!.codecPrivate).toEqual(avcC);
+    const tree = parseMkv(bytes);
+    expect(uintOf(find(tree, Id.FlagInterlaced))).toBe(2n);
+    expect(uintOf(find(tree, Id.DisplayWidth))).toBe(1920n);
+    expect(uintOf(find(tree, Id.DisplayHeight))).toBe(1080n);
+    const colour = find(tree, Id.Colour);
+    expect([Id.MatrixCoefficients, Id.TransferCharacteristics, Id.Primaries, Id.Range].map((id) => uintOf(find(colour, id)))).toEqual([1n, 1n, 1n, 1n]);
+  });
+
+  it('keeps decode-order timestamps', async () => {
+    const frames = [
+      { timeMs: 0, keyframe: true },
+      { timeMs: 125, keyframe: false },
+      { timeMs: 42, keyframe: false },
+      { timeMs: 83, keyframe: false },
+    ];
+    const sink = memorySink();
+    const result = await writeMatroska(
+      sink,
+      input({
+        video: { ...input().video, codecId: 'V_MPEG4/ISO/AVC', fpsNum: 24, fpsDen: 1 },
+        videoPackets: of(frames.map((f, index) => ({ index, data: new Uint8Array([index]), ...f }))),
+        audio: [
+          {
+            name: 'Japanese',
+            language: 'jpn',
+            isDefault: true,
+            codecId: 'A_AC3',
+            sampleRate: 48000,
+            channels: 6,
+            packets: of(Array.from({ length: 5 }, (_, i) => ({ data: new Uint8Array([0xac]), timeMs: i * 32, durationNs: 32_000_000n }))),
+            end: Promise.resolve({ discardPadding48: 0 }),
+          },
+        ],
+        subtitles: [],
+      }),
+    );
+    expect(result.clusters).toBe(1);
+    const blocks = await allBlocks(sink.bytes());
+    expect(blocks.filter((b) => b.track === 1).map((b) => [b.timeMs, b.keyframe, b.data[0]])).toEqual([
+      [0, true, 0],
+      [125, false, 1],
+      [42, false, 2],
+      [83, false, 3],
+    ]);
+    // Each audio block goes before the next video block in decode order whose time is later.
+    expect(blocks.map((b) => `${b.track}@${b.timeMs}`)).toEqual(['1@0', '2@0', '2@32', '2@64', '2@96', '1@125', '1@42', '1@83', '2@128']);
+    expect(result.durationNs).toBe(125_000_000n + 41_666_667n);
+  });
+
+  it('writes FLAC and AC-3 tracks timed by timeMs', async () => {
+    const fLaC = enc.encode('fLaC\0\0\0\x22');
+    const frames = (n: number, stepMs: number, byte: number) =>
+      of(Array.from({ length: n }, (_, i) => ({ data: new Uint8Array([byte, i]), timeMs: i * stepMs, durationNs: BigInt(stepMs) * 1_000_000n })));
+    const sink = memorySink();
+    const result = await writeMatroska(
+      sink,
+      input({
+        audio: [
+          { name: 'Japanese', language: 'jpn', isDefault: true, codecId: 'A_FLAC', codecPrivate: fLaC, bitDepth: 24, sampleRate: 48000, channels: 2, packets: frames(5, 85, 0xf1), end: Promise.resolve({ discardPadding48: 0 }) },
+          { name: 'English', language: 'eng', isDefault: false, codecId: 'A_AC3', sampleRate: 48000, channels: 6, packets: frames(16, 32, 0xac), end: Promise.resolve({ discardPadding48: 0 }) },
+        ],
+        subtitles: [],
+      }),
+    );
+    expect(result.audioPackets).toEqual([5, 16]);
+    const bytes = sink.bytes();
+    const tree = parseMkv(bytes);
+    expect(findAll(tree, Id.CodecDelay)).toHaveLength(0);
+    expect(findAll(tree, Id.SeekPreRoll)).toHaveLength(0);
+    expect(findAll(tree, Id.BitDepth).map((n) => uintOf(n))).toEqual([24n]);
+    const mkv = await readMatroska(memoryReader(bytes));
+    expect(mkv.tracks.map((t) => t.codecId)).toEqual(['V_AV1', 'A_FLAC', 'A_AC3']);
+    expect(mkv.tracks[1]!.codecPrivate).toEqual(fLaC);
+    expect(mkv.tracks[2]!.codecPrivate).toBeUndefined();
+    const blocks = await allBlocks(bytes);
+    for (let i = 1; i < blocks.length; i++) expect(blocks[i]!.timeMs).toBeGreaterThanOrEqual(blocks[i - 1]!.timeMs);
+    expect(blocks.filter((b) => b.track === 2).map((b) => b.timeMs)).toEqual([0, 85, 170, 255, 340]);
+    expect(blocks.filter((b) => b.track === 3).map((b) => b.timeMs)).toEqual(Array.from({ length: 16 }, (_, i) => i * 32));
+    expect(blocks.filter((b) => b.track !== 1).every((b) => b.keyframe && b.discardPaddingNs === undefined)).toBe(true);
+    // Video ends at 400 ms, FLAC at 425 ms, AC-3 at 512 ms.
+    expect(result.durationNs).toBe(512_000_000n);
+    expect(mkv.durationMs).toBeCloseTo(512, 3);
+  });
+
   it('refuses what is not Matroska, or is cut short', async () => {
     await expect(readMatroska(memoryReader(enc.encode('not a matroska file at all')))).rejects.toThrow(NotMatroskaError);
     await expect(readMatroska(memoryReader(new Uint8Array(0)))).rejects.toThrow(NotMatroskaError);

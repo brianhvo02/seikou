@@ -38,10 +38,12 @@ import { frameDurationNs, framesToNs, videoMs } from './timing';
 //
 // Timestamps: TimestampScale is 1,000,000, so every timestamp is a whole millisecond (RFC 9559
 // §11.1). Block timestamps are 16-bit signed millisecond offsets from their cluster's Timestamp
-// (§10.1, §11.2). Blocks are written in timestamp order, so an offset is never negative; a block
-// more than 32,767 ms after its cluster's timestamp (a subtitle long after the last key frame, for
-// example) opens a new cluster at its own timestamp. Such a cluster gets no video Cue, because a
-// player cannot start decoding video there.
+// (§10.1, §11.2). Blocks are written in timestamp order, except video given in decode order (a
+// B-frame comes after the later frame it refers to, and the pictures that lead an open GOP come
+// after its key frame), whose offsets can be negative, which the format allows. A block whose
+// offset would not fit (a subtitle long after the last key frame, for example) opens a new cluster
+// at its own timestamp. Such a cluster gets no video Cue, because a player cannot start decoding
+// video there.
 //
 // Subtitle cues: a player that seeks to time t starts reading at the cluster of the video cue
 // before t, so an event that began in an earlier cluster and is still on screen at t would be
@@ -82,37 +84,72 @@ export interface TrackLabel {
   isDefault: boolean;
 }
 
-/** Video track settings. The MKV's video codec is always AV1 (`V_AV1`). */
+/**
+ * The picture's colour, written as the Colour element inside Video (RFC 9559 §5.1.4.1.28). The
+ * three codes are those of ITU-T H.273, as an H.264 or HEVC stream's VUI carries them.
+ */
+export interface MkvColour {
+  /** MatrixCoefficients: 1 for BT.709, 9 for BT.2020 non-constant luminance. */
+  matrixCoefficients: number;
+  /** TransferCharacteristics: 1 for BT.709, 16 for PQ, 18 for HLG. */
+  transferCharacteristics: number;
+  /** Primaries: 1 for BT.709, 9 for BT.2020. */
+  primaries: number;
+  /** Range: 1 for broadcast (limited) range, 2 for full range. */
+  range: 1 | 2;
+}
+
+/** Video track settings. */
 export interface VideoTrackInfo {
+  /** Written as CodecID, such as `V_MPEG4/ISO/AVC`; `V_AV1` by default. */
+  codecId?: string;
   /** Coded picture size in pixels. */
   width: number;
   height: number;
-  /** Frame rate as a fraction; becomes DefaultDuration and fixes each frame's timestamp. */
+  /** Frame rate as a fraction; becomes DefaultDuration and fixes each frame's timestamp unless the packets carry their own. */
   fpsNum: number;
   fpsDen: number;
-  /** The `av1C` record (see `buildAv1C`), stored as CodecPrivate. */
+  /** Stored as CodecPrivate: the `av1C` record for AV1 (see `buildAv1C`), the `avcC` record for H.264. */
   codecPrivate: Uint8Array;
+  /** When given, written as FlagInterlaced: 1 for interlaced, 2 for progressive. Left out (unknown) otherwise. */
+  interlaced?: boolean;
+  /** When given, written as DisplayWidth and DisplayHeight in pixels: the size to show the picture at, which sets its aspect ratio. */
+  displayWidth?: number;
+  displayHeight?: number;
+  /** When given, written as the Colour element. */
+  colour?: MkvColour;
 }
 
-/** Audio track settings. The MKV's audio codec is always Opus (`A_OPUS`). */
+/** Audio track settings. */
 export interface AudioTrackInfo {
+  /** Written as CodecID, such as `A_FLAC`, `A_AC3` or `A_DTS`; `A_OPUS` by default. */
+  codecId?: string;
   channels: number;
-  /** Written as SamplingFrequency in Hz; the encode passes 48000, the rate Opus decodes at (the encoder's input rate lives only in the OpusHead). */
+  /** Written as SamplingFrequency in Hz. For Opus the encode passes 48000, the rate Opus decodes at (the encoder's input rate lives only in the OpusHead). */
   sampleRate: number;
-  /** The complete OpusHead packet, stored as CodecPrivate. */
-  codecPrivate: Uint8Array;
-  /** The Opus pre-skip as nanoseconds (RFC 9559 §5.1.4.1.25). */
-  codecDelayNs: bigint;
-  /** Nanoseconds a decoder must decode after a seek (80 ms for Opus, RFC 7845 §4.6). */
-  seekPreRollNs: bigint;
+  /** Written as BitDepth when given: bits per sample, for lossless audio such as FLAC. */
+  bitDepth?: number;
+  /** Stored as CodecPrivate when given: the complete OpusHead packet for Opus, the `fLaC` marker and metadata blocks for FLAC. */
+  codecPrivate?: Uint8Array;
+  /** Written as CodecDelay when given: the Opus pre-skip as nanoseconds (RFC 9559 §5.1.4.1.25). */
+  codecDelayNs?: bigint;
+  /** Written as SeekPreRoll when given: nanoseconds a decoder must decode after a seek (80 ms for Opus, RFC 7845 §4.6). */
+  seekPreRollNs?: bigint;
 }
 
-/** One audio track to mux: its settings, its label and its Opus packets. */
+/**
+ * One audio packet to mux: an Opus packet placed by its 48 kHz sample position (`AudioPacket`), or
+ * any codec's frame placed by its own time in milliseconds and its length in nanoseconds.
+ * @example ../examples/write-matroska-remux.ts
+ */
+export type MkvAudioPacket = { data: Uint8Array } & ({ pts48: number; durationSamples: number } | { timeMs: number; durationNs: bigint });
+
+/** One audio track to mux: its settings, its label and its packets. */
 export type MkvAudioTrack = AudioTrackInfo &
   TrackLabel & {
-    /** Packets in order; each is stamped from its 48 kHz sample position. */
-    packets: AsyncIterable<AudioPacket>;
-    /** Resolves after `packets` is consumed; its `discardPadding48` samples at the end of the last packet are marked as DiscardPadding. */
+    /** Packets in time order; each is stamped from its `timeMs`, else from its 48 kHz sample position. */
+    packets: AsyncIterable<MkvAudioPacket>;
+    /** Resolves after `packets` is consumed. For Opus, its `discardPadding48` samples at the end of the last packet are marked as DiscardPadding; other codecs ignore it. */
     end: Promise<{ discardPadding48: number }>;
   };
 
@@ -166,8 +203,9 @@ export interface MkvChapter {
 }
 
 /**
- * One video packet to mux: an AV1 temporal unit, timed by its index and the frame rate unless
- * `timeMs` gives its timestamp directly (a remux copies the source's timestamps this way).
+ * One video packet to mux (an AV1 temporal unit, or an H.264 access unit), timed by its index and
+ * the frame rate unless `timeMs` gives its timestamp directly (a remux copies the source's
+ * presentation timestamps this way).
  */
 export type MkvVideoPacket = VideoPacket & {
   /** Whole milliseconds from the Segment's start, in place of `videoMs(index)`. */
@@ -197,9 +235,14 @@ export interface MkvInput {
    */
   tags?: Readonly<Record<string, string>>;
   video: VideoTrackInfo & TrackLabel;
-  /** Video packets, one temporal unit per shown frame, in presentation order (AV1 temporal units already are). The first must be a key frame. Packet i gets timestamp `videoMs(i)`, or its own `timeMs`. */
+  /**
+   * Video packets, one per frame. The first must be a key frame. Packet i gets timestamp
+   * `videoMs(i)`, or its own `timeMs`. Packets come in decode order, so with `timeMs` the times
+   * need not increase (an H.264 B-frame comes after the frame it refers to); AV1 temporal units
+   * are in presentation order already.
+   */
   videoPackets: AsyncIterable<MkvVideoPacket>;
-  /** Any number of Opus tracks, none included. Every track's packets are read concurrently with the video's. */
+  /** Any number of audio tracks, none included. Every track's packets are read concurrently with the video's. */
   audio: MkvAudioTrack[];
   /** Any number of subtitle tracks, none included. */
   subtitles: MkvSubtitleTrack[];
@@ -211,7 +254,7 @@ export interface MkvInput {
 
 /** What `writeMatroska` reports about the file it wrote. */
 export interface MkvResult {
-  /** The Segment duration: the latest of the video's end (the last frame's time plus one frame) and each audio track's end (pre-skip and end padding excluded). Subtitle blocks do not extend it. */
+  /** The Segment duration: the latest of the video's end (the latest frame's time plus one frame) and each audio track's end (the last packet's time plus its length; for Opus, pre-skip and end padding excluded). Subtitle blocks do not extend it. */
   durationNs: bigint;
   videoPackets: number;
   /** Packets written per audio track, in input order. */
@@ -231,6 +274,7 @@ const TRACK_TYPE_AUDIO = 2;
 const TRACK_TYPE_SUBTITLE = 17;
 const MAX_REL_TS = 32767;
 const MIN_REL_TS = -32768;
+const OPUS = 'A_OPUS';
 
 interface OpenCluster {
   startPos: number;
@@ -273,6 +317,11 @@ function audioMs(pts48: number): number {
   return Math.round(pts48 / 48);
 }
 
+/** An audio packet's block timestamp in milliseconds. */
+function audioPacketMs(p: MkvAudioPacket): number {
+  return 'timeMs' in p ? p.timeMs : audioMs(p.pts48);
+}
+
 function labelElements(label: TrackLabel): Uint8Array[] {
   return [
     uint(Id.FlagDefault, label.isDefault ? 1 : 0),
@@ -289,6 +338,31 @@ function subtitleTrackNumber(input: MkvInput, j: number): number {
   return VIDEO_TRACK + 1 + input.audio.length + j;
 }
 
+function videoElement(video: VideoTrackInfo): Uint8Array {
+  const { colour } = video;
+  return master(Id.Video, [
+    ...(video.interlaced !== undefined ? [uint(Id.FlagInterlaced, video.interlaced ? 1 : 2)] : []),
+    uint(Id.PixelWidth, video.width),
+    uint(Id.PixelHeight, video.height),
+    ...(video.displayWidth !== undefined ? [uint(Id.DisplayWidth, video.displayWidth)] : []),
+    ...(video.displayHeight !== undefined ? [uint(Id.DisplayHeight, video.displayHeight)] : []),
+    ...(colour !== undefined
+      ? [
+          master(Id.Colour, [
+            uint(Id.MatrixCoefficients, colour.matrixCoefficients),
+            uint(Id.Range, colour.range),
+            uint(Id.TransferCharacteristics, colour.transferCharacteristics),
+            uint(Id.Primaries, colour.primaries),
+          ]),
+        ]
+      : []),
+  ]);
+}
+
+function isOpus(audio: AudioTrackInfo): boolean {
+  return (audio.codecId ?? OPUS) === OPUS;
+}
+
 function trackEntries(input: MkvInput): Uint8Array {
   const { video } = input;
   return master(Id.Tracks, [
@@ -297,10 +371,10 @@ function trackEntries(input: MkvInput): Uint8Array {
       uint(Id.TrackUID, VIDEO_TRACK),
       uint(Id.TrackType, TRACK_TYPE_VIDEO),
       ...labelElements(video),
-      ascii(Id.CodecID, 'V_AV1'),
+      ascii(Id.CodecID, video.codecId ?? 'V_AV1'),
       binary(Id.CodecPrivate, video.codecPrivate),
       uint(Id.DefaultDuration, frameDurationNs(video)),
-      master(Id.Video, [uint(Id.PixelWidth, video.width), uint(Id.PixelHeight, video.height)]),
+      videoElement(video),
     ]),
     ...input.audio.map((audio, i) =>
       master(Id.TrackEntry, [
@@ -308,11 +382,15 @@ function trackEntries(input: MkvInput): Uint8Array {
         uint(Id.TrackUID, audioTrackNumber(i)),
         uint(Id.TrackType, TRACK_TYPE_AUDIO),
         ...labelElements(audio),
-        ascii(Id.CodecID, 'A_OPUS'),
-        binary(Id.CodecPrivate, audio.codecPrivate),
-        uint(Id.CodecDelay, audio.codecDelayNs),
-        uint(Id.SeekPreRoll, audio.seekPreRollNs),
-        master(Id.Audio, [float64(Id.SamplingFrequency, audio.sampleRate), uint(Id.Channels, audio.channels)]),
+        ascii(Id.CodecID, audio.codecId ?? OPUS),
+        ...(audio.codecPrivate !== undefined ? [binary(Id.CodecPrivate, audio.codecPrivate)] : []),
+        ...(audio.codecDelayNs !== undefined ? [uint(Id.CodecDelay, audio.codecDelayNs)] : []),
+        ...(audio.seekPreRollNs !== undefined ? [uint(Id.SeekPreRoll, audio.seekPreRollNs)] : []),
+        master(Id.Audio, [
+          float64(Id.SamplingFrequency, audio.sampleRate),
+          uint(Id.Channels, audio.channels),
+          ...(audio.bitDepth !== undefined ? [uint(Id.BitDepth, audio.bitDepth)] : []),
+        ]),
       ]),
     ),
     ...input.subtitles.map((sub, j) =>
@@ -461,7 +539,8 @@ class Lookahead<T> {
 interface AudioState {
   track: MkvAudioTrack;
   number: number;
-  look: Lookahead<AudioPacket>;
+  opus: boolean;
+  look: Lookahead<MkvAudioPacket>;
   count: number;
   endNs: bigint;
 }
@@ -517,9 +596,11 @@ interface SubtitleState {
  * whose offset from its cluster's timestamp would not fit the block's signed 16-bit field.
  * The Cues hold one point per cluster that opens with a video key frame and one per subtitle block,
  * so a player that seeks finds subtitle events that started before the seek point.
- * Audio blocks are SimpleBlocks (every Opus packet decodes independently, so each carries the
- * key-frame flag), except a last packet that needs end trimming, which becomes a BlockGroup so it
- * can carry DiscardPadding. Subtitle blocks with a duration are BlockGroups with BlockDuration;
+ * Video given in decode order with its own times is written in that order: each block of the other
+ * tracks goes before the first video block whose time is later than its own.
+ * Audio blocks are SimpleBlocks with the key-frame flag (every Opus packet, FLAC frame and copied
+ * AC-3 or DTS frame decodes on its own), except an Opus track's last packet when it needs end
+ * trimming, which becomes a BlockGroup so it can carry DiscardPadding. Subtitle blocks with a duration are BlockGroups with BlockDuration;
  * those without are SimpleBlocks with the key-frame flag.
  * `sink` is closed when writing ends, also on an error, and then holds a partial file (the caller
  * deletes it). Throws before anything is written when a subtitle block's time is negative or not a whole number
@@ -605,7 +686,8 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
     // The cluster a block at `ms` goes into: the open one, or a new one when the offset would not fit.
     const clusterFor = async (ms: number): Promise<OpenCluster> => {
       if (cluster === null) throw new Error('no video packets to anchor the other tracks to');
-      if (ms - cluster.timestamp > MAX_REL_TS) return openCluster(ms, false);
+      const rel = ms - cluster.timestamp;
+      if (rel > MAX_REL_TS || rel < MIN_REL_TS) return openCluster(ms, false);
       return cluster;
     };
     const addToCluster = (c: OpenCluster, el: Uint8Array): void => {
@@ -617,6 +699,7 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
     const audios: AudioState[] = input.audio.map((track, i) => ({
       track,
       number: audioTrackNumber(i),
+      opus: isOpus(track),
       look: new Lookahead(track.packets),
       count: 0,
       endNs: 0n,
@@ -638,8 +721,8 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
       if (cluster !== null || v === null) {
         for (const a of audios) {
           const p = a.look.current;
-          if (p !== null && audioMs(p.pts48) < bestMs) {
-            bestMs = audioMs(p.pts48);
+          if (p !== null && audioPacketMs(p) < bestMs) {
+            bestMs = audioPacketMs(p);
             pick = { kind: 'audio', a };
           }
         }
@@ -670,18 +753,22 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
         const p = a.look.current!;
         const c = await clusterFor(bestMs);
         let discard = 0;
-        if (a.look.currentIsLast) discard = (await a.track.end).discardPadding48;
+        if (a.opus && a.look.currentIsLast) discard = (await a.track.end).discardPadding48;
         if (discard > 0) {
           const block = binary(Id.Block, blockPayload(a.number, bestMs - c.timestamp, 0x00, p.data));
           const paddingNs = (BigInt(discard) * 1_000_000_000n) / 48000n;
           addToCluster(c, master(Id.BlockGroup, [block, sint(Id.DiscardPadding, paddingNs)]));
         } else {
-          // Every Opus packet is independently decodable, so SimpleBlocks carry the keyframe flag.
+          // Every Opus packet, copied AC-3 or DTS frame and FLAC frame decodes on its own, so SimpleBlocks carry the keyframe flag.
           addToCluster(c, binary(Id.SimpleBlock, blockPayload(a.number, bestMs - c.timestamp, 0x80, p.data)));
         }
-        const endSamples = p.pts48 + p.durationSamples - Math.max(discard, 0);
-        // Playback drops the first CodecDelay of decoded audio (the Opus pre-skip), so it is not part of the duration.
-        a.endNs = (BigInt(endSamples) * 1_000_000_000n) / 48000n - a.track.codecDelayNs;
+        if ('timeMs' in p) {
+          a.endNs = BigInt(p.timeMs) * 1_000_000n + p.durationNs;
+        } else {
+          const endSamples = p.pts48 + p.durationSamples - Math.max(discard, 0);
+          // Playback drops the first CodecDelay of decoded audio (the Opus pre-skip), so it is not part of the duration.
+          a.endNs = (BigInt(endSamples) * 1_000_000_000n) / 48000n - (a.track.codecDelayNs ?? 0n);
+        }
         a.count++;
         await a.look.advance();
       } else {
