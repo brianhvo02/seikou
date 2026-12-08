@@ -29,6 +29,9 @@ const LPCM = 0x80;
 const VIDEO_NAMES: Readonly<Record<number, string>> = { 0x02: 'MPEG-2', 0x24: 'HEVC', 0xea: 'VC-1' };
 const AUDIO_NAMES: Readonly<Record<number, string>> = { 0x83: 'Dolby TrueHD', 0x85: 'DTS-HD', 0x86: 'DTS-HD' };
 
+/** The video track's name in a remux with no saved record. */
+export const REMUX_VIDEO_NAME = 'Video';
+
 /** A stream a remux can't write yet; the command line reports it as refused input (exit 2). */
 export class RemuxUnsupportedError extends Error {
   constructor(message: string) {
@@ -67,14 +70,15 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
  * STREAMINFO's total samples and MD5 set once its frames are written), and each
  * AC-3, DTS or E-AC-3 stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
  * first segment is read before any tool starts, so a refused stream or a cut that is not on a key frame
- * (`RemuxCutError`) throws with nothing running and no partial file. Otherwise as `muxPlan`: written as
+ * (`RemuxCutError`) throws with nothing running and no partial file. Without a record the video track is named
+ * `REMUX_VIDEO_NAME` (`Video`) unless `o.defaultVideoName` says otherwise; with one it takes the record's name, as an encode does. Otherwise as `muxPlan`: written as
  * `<outPath>.partial` and renamed when complete, the chain's own error when one fails, an `AbortError` on abort.
  */
 export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) => void): Promise<void> {
   const { plan, audio, cacheDir } = o;
   checkRemuxable(plan, audio);
   await muxPlan(
-    o,
+    { ...o, defaultVideoName: o.defaultVideoName ?? REMUX_VIDEO_NAME },
     async (tmp) => {
       const scripts = audio.map((a, i) => (a.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
       for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(plan, { cacheDir }, i));

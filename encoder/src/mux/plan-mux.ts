@@ -105,6 +105,8 @@ export interface PlanMuxOptions {
   title?: string | undefined;
   /** The helper record's labels for this episode: the video track's name and language. Chapter titles are the plan's. */
   metadata?: RecordMetadata | null;
+  /** The video track's name when there is no record (`metadata` null or left out); empty by default. */
+  defaultVideoName?: string;
   /** Segment-level tags written to the MKV (see `episodeTags`); none when left out. */
   tags?: Readonly<Record<string, string>>;
   /** Subtitle tracks muxed after the audio. */
@@ -175,7 +177,7 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
       title: o.title,
       video: {
         ...tracks.video,
-        name: metadata?.video.name ?? '',
+        name: metadata?.video.name ?? o.defaultVideoName ?? '',
         language: metadata?.video.language || 'und',
         isDefault: true,
       },

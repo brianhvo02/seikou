@@ -63,7 +63,7 @@ Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp/
 
 ### 4.2 Tracks, in order
 
-1. The video track, copied (§5.2), named and tagged from the record as an encode's is.
+1. The video track, copied (§5.2), named and tagged from the record as an encode's is; without a record it is named `Video`.
 2. One audio track per stream the record keeps (every stream without a record), in the record's order: FLAC (`A_FLAC`) for LPCM; the stream's own codec for the rest (`A_TRUEHD`, `A_DTS` for DTS-HD MA, HR and plain DTS, `A_AC3`, `A_EAC3`).
 3. ASS tracks, fonts and PGS exactly as an encode writes them (the encoder README's "What each MKV carries").
 

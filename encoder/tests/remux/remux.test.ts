@@ -164,6 +164,8 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
       const plan = plans[i]!;
       const mkv = await readMkv(path);
       expect(mkv.tracks.map((t) => t.codecId)).toEqual(['V_MPEG4/ISO/AVC', 'A_FLAC']);
+      // No record: the video track has the remux's default name.
+      expect(mkv.tracks[0]!.name).toBe('Video');
       let videoBlocks = 0;
       for await (const b of mkv.blocks()) if (b.track === 1) videoBlocks += 1;
       expect(videoBlocks).toBe(plan.frameCount);
