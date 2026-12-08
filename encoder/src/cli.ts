@@ -33,6 +33,7 @@ import { EpisodeSpecError, parseEpisodeSpec, parseOnly } from './plan/episodes';
 import { startJobRunner } from './server/jobs';
 import { takeJobsLock, type JobsLock } from './server/jobs-lock';
 import { encoderDeviceName } from './server/nas-routes';
+import { DEFAULT_REMUX_TAIL } from './server/profiles';
 import { startHelperServer, type AppContext } from './server/server';
 import { createSources } from './server/sources';
 import { appDataDir } from './subs/app-data';
@@ -99,8 +100,6 @@ const USAGE = `Usage:
   seikou-encode app [--root DIR]... [--port N] [--no-open]
   seikou-encode --version`;
 
-/** The tail a remux's name ends in when `--tail` is not given: no release group. */
-const DEFAULT_TAIL = '{res}.BluRay.Remux.{audio}.{video}';
 /** The options of an encode that a remux has no use for; each is refused beside `--remux`. */
 const ENCODE_ONLY_OPTIONS = ['crf', 'preset', 'film-grain', 'svt-args', 'opus-bitrate', 'name', 'nas', 'web'] as const;
 
@@ -149,7 +148,7 @@ function remuxArguments(values: {
   for (const name of ENCODE_ONLY_OPTIONS) if (values[name] !== undefined) throw new UsageError(`--remux refuses --${name}`);
   if (values.release === undefined) throw new UsageError('--remux needs --release');
   if (values.out === undefined) throw new UsageError('--out is required with --remux');
-  const tail = values.tail ?? DEFAULT_TAIL;
+  const tail = values.tail ?? DEFAULT_REMUX_TAIL;
   checkReleasePart(values.release, 'release');
   checkReleasePart(tail, 'tail');
   return { base: values.release, tail, extras: values.extras === undefined ? {} : parseExtras(values.extras) };

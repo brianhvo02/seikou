@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, ProfileStore, type Profile } from '../../src/server/profiles';
+import { DEFAULT_REMUX_TAIL, DEFAULT_SETTINGS, ProfileStore, type Profile } from '../../src/server/profiles';
 import { jsonOf, startRouteFixture, type RouteFixture } from './route-fixture';
 
 let fx: RouteFixture;
@@ -102,6 +102,49 @@ describe('profiles', () => {
     await post(mine);
     expect(jsonOf(await post({ ...mine, name: 'SMALL FILES' }))).toMatchObject({ field: 'name' });
     expect(jsonOf(await post({ ...mine, name: 'default' }))).toMatchObject({ field: 'name' });
+  });
+});
+
+describe('remux profiles', () => {
+  it('loads a stored profile with no kind as an encode', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'profiles-old-'));
+    try {
+      const old: Record<string, unknown> = { ...DEFAULT_SETTINGS, crf: 30, namePattern: 'Lantern Road {n}' };
+      delete old.kind;
+      writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ profiles: [{ id: 'abc123', name: 'Old', settings: old }] }));
+      const [, loaded] = await new ProfileStore(dir).list();
+      expect(loaded!.settings).toEqual({ ...old, kind: 'encode' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('creates a remux profile with only a tail and pgs', async () => {
+    const tail = '{res}.BluRay.Remux.{audio}.{video}-grp';
+    const res = await post({ name: 'Remux', settings: { kind: 'remux', tail, pgs: true, crf: 20 } });
+    expect(res.status).toBe(201);
+    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail, pgs: true });
+    const listed = jsonOf<{ profiles: Profile[] }>(await fx.send('/api/profiles')).profiles;
+    expect(listed[1]!.settings).toEqual({ kind: 'remux', tail, pgs: true });
+  });
+
+  it('refuses a tail no file name can have', async () => {
+    const res = await post({ name: 'Remux', settings: { kind: 'remux', tail: 'a/b', pgs: true } });
+    expect(res.status).toBe(400);
+    expect(jsonOf(res)).toMatchObject({ error: 'bad-setting', field: 'tail' });
+  });
+
+  it('takes the default tail when none is given', async () => {
+    const res = await post({ name: 'Remux', settings: { kind: 'remux', pgs: false } });
+    expect(res.status).toBe(201);
+    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail: DEFAULT_REMUX_TAIL, pgs: false });
+    expect(DEFAULT_REMUX_TAIL).toBe('{res}.BluRay.Remux.{audio}.{video}');
+  });
+
+  it('refuses an unknown kind', async () => {
+    const res = await post({ name: 'Odd', settings: { ...DEFAULT_SETTINGS, kind: 'transcode' } });
+    expect(res.status).toBe(400);
+    expect(jsonOf(res)).toMatchObject({ error: 'bad-setting', field: 'kind' });
   });
 });
 

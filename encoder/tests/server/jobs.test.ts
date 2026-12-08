@@ -611,6 +611,8 @@ describe('the job routes', () => {
     expect(existsSync(join(fx.dataDir, 'output', 'Lantern Harbor', '00000'))).toBe(true);
     const bad = await post({ ...body, outDir: join(outRoot, 'x'), settings: { ...settings(), crf: 99 } });
     expect(jsonOf(bad)).toMatchObject({ error: 'bad-setting', field: 'crf' });
+    const remux = await post({ ...body, outDir: join(outRoot, 'x'), settings: { kind: 'remux', pgs: true } });
+    expect(jsonOf(remux)).toMatchObject({ error: 'bad-setting', field: 'settings' });
     const missing = await post({ ...body, outDir: join(outRoot, 'x'), discKey: 'f.0000000000000000000000000000000000000000000000000000000000000000' });
     expect(missing.status).toBe(404);
     const spec = await post({ ...body, outDir: join(outRoot, 'x'), episodeSpec: '1-9' });

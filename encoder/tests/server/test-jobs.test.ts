@@ -141,6 +141,21 @@ describe('test stretches', () => {
     const bad = await post({ ...base, profiles: [profile('a', { crf: 99 })] });
     expect(jsonOf(bad)).toMatchObject({ error: 'bad-setting', field: 'crf' });
   });
+
+  it('a test refuses a remux profile', async () => {
+    const res = await fx.send('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        kind: 'test',
+        discKey: fx.discKey,
+        playlistId: '00000',
+        episodeSpec: '1-3,4-5',
+        profiles: [profile('a'), { id: 'b', name: 'Remux', settings: { kind: 'remux', pgs: true } }],
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(jsonOf(res)).toMatchObject({ error: 'bad-setting', field: 'profiles', message: 'A test encode needs encode profiles' });
+  });
 });
 
 describe('a test run', () => {

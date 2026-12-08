@@ -47,8 +47,8 @@ async function bodyOf(req: IncomingMessage, res: ServerResponse): Promise<unknow
  *   PUT /api/profiles/<id>     body `{ name, settings }`; the changed `Profile`; 404 `not-found`
  *   DELETE /api/profiles/<id>  `{ deleted: true }`; 404 `not-found`
  *
- * A bad value answers 400 `bad-setting` with `field` naming it (`name`, `crf`, `preset`, `filmGrain`, `opusBitrate`,
- * `namePattern`, `extraSvtArgs`, `pgs`, `web`); changing or deleting `default` answers 400 `built-in`; a damaged
+ * A bad value answers 400 `bad-setting` with `field` naming it (`name`, `kind`, `crf`, `preset`, `filmGrain`,
+ * `opusBitrate`, `namePattern`, `extraSvtArgs`, `pgs`, `web`, `destination`, or a remux's `tail`); changing or deleting `default` answers 400 `built-in`; a damaged
  * `profiles.json` answers writes with 500 `profiles-unreadable`.
  */
 export const profileRoutes: RouteTable = [

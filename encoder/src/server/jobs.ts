@@ -21,7 +21,7 @@ import { RecordError, RecordStore, type SubtitleRecord } from '../subs/record';
 import type { AppContext } from './http';
 import { libraryOf } from './library';
 import { takeJobsLock, type JobsLock } from './jobs-lock';
-import { parseSettings, ProfileError, type EncodeSettings } from './profiles';
+import { parseSettings, ProfileError, type EncodeSettings, type ProfileSettings } from './profiles';
 import { discOf, sessionsOf } from './sessions';
 import { parseTestProfiles, planTest, runTestEncode, testDirOf, TestInputError, type TestOutcome, type TestPlan } from './test-encode';
 
@@ -358,6 +358,12 @@ async function holdsDisc(dir: string): Promise<boolean> {
   }
 }
 
+/** `settings` as an encode's; a remux's is refused with 400 `bad-setting` (field `settings`), as the queue takes only encodes. */
+function encodeSettingsOf(settings: ProfileSettings): EncodeSettings {
+  if (settings.kind !== 'encode') throw new ProfileError(400, 'bad-setting', 'Remux jobs are not supported yet', 'settings');
+  return settings;
+}
+
 /** Checks one stored job's shape; throws on anything that is not a job this runner wrote. */
 function parseStoredJob(value: unknown): Job {
   if (typeof value !== 'object' || value === null) throw new Error('a job is not an object');
@@ -416,7 +422,7 @@ function parseStoredJob(value: unknown): Job {
     playlist: str(j.playlist, 'playlist'),
     episodeSpec: str(j.episodeSpec, 'episodeSpec'),
     ...(j.only === undefined ? {} : { only: parseStoredOnly(j.only) }),
-    settings: parseSettings(j.settings),
+    settings: encodeSettingsOf(parseSettings(j.settings)),
     outDir,
     noSubtitles: j.noSubtitles === true,
     state: j.state as JobState,
@@ -716,7 +722,7 @@ export class JobRunner {
         profiles = parseTestProfiles(input.profiles);
         settings = profiles[0]!.settings;
       } else {
-        settings = parseSettings(input.settings);
+        settings = encodeSettingsOf(parseSettings(input.settings));
       }
     } catch (e) {
       if (e instanceof ProfileError) throw new JobError(e.status, e.code, e.message, e.field === undefined ? {} : { field: e.field });

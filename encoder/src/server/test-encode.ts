@@ -12,7 +12,7 @@ import { selectAudio } from '../plan/audio-streams';
 import { parseEpisodeSpec, planRanges, type TimeRange } from '../plan/episodes';
 import type { ToolPaths } from '../pipeline/chain';
 import { loadEncodeRecord } from '../subs/encode-record';
-import { parseSettings, ProfileError, type EncodeSettings } from './profiles';
+import { parseSettings, ProfileError, type EncodeSettings, type ProfileSettings } from './profiles';
 
 // A test encode: short stretches of a playlist's first episode, each encoded with one to three settings profiles, so
 // the person can watch the samples side by side and compare each profile's projected size before a long encode. The
@@ -137,7 +137,10 @@ export function planTest(playlist: Pick<Playlist, 'chapters' | 'duration45'>, ep
   return { stretches: testStretches(ranges[0]!), episodeSeconds: ranges.map((r) => (r.endMs - r.startMs) / 1000) };
 }
 
-/** Checks a test's profiles: a list of one to three `{ id, name, settings }` with distinct ids. Throws `TestInputError`. */
+/**
+ * Checks a test's profiles: a list of one to three `{ id, name, settings }` with distinct ids, each an encode's. Throws
+ * `TestInputError`, or `ProfileError` 400 `bad-setting` (field `profiles`) for a remux profile.
+ */
 export function parseTestProfiles(value: unknown): TestProfile[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_TEST_PROFILES) {
     throw new TestInputError(`A test compares one to ${MAX_TEST_PROFILES} profiles.`, 'profiles');
@@ -150,12 +153,15 @@ export function parseTestProfiles(value: unknown): TestProfile[] {
     if (seen.has(p.id)) throw new TestInputError('A test names each profile once.', 'profiles');
     seen.add(p.id);
     if (typeof p.name !== 'string' || p.name.trim() === '' || p.name.length > 80) throw new TestInputError('Each profile of a test needs a name.', 'profiles');
+    let settings: ProfileSettings;
     try {
-      return { id: p.id, name: p.name.trim(), settings: parseSettings(p.settings) };
+      settings = parseSettings(p.settings);
     } catch (e) {
       if (e instanceof ProfileError) throw new TestInputError(`${p.name.trim()}: ${e.message}`, e.field);
       throw e;
     }
+    if (settings.kind !== 'encode') throw new ProfileError(400, 'bad-setting', 'A test encode needs encode profiles', 'profiles');
+    return { id: p.id, name: p.name.trim(), settings };
   });
 }
 

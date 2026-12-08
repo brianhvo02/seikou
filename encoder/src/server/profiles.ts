@@ -3,12 +3,18 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { replaceAtomically } from '@seikou/titles';
+import { checkReleasePart, RemuxNameError } from '../remux/release';
 
-// Named encode settings, kept in `<data>/profiles.json`. A job copies the settings of the profile it was queued with, so
+// Named encode or remux settings, kept in `<data>/profiles.json`. A job copies the settings of the profile it was queued with, so
 // editing or deleting a profile later never changes a job that exists.
+
+/** What a profile makes: an AV1 encode, or a remux that copies the disc's streams. */
+export type OutputKind = 'encode' | 'remux';
 
 /** The settings of an encode that a profile holds. */
 export interface EncodeSettings {
+  /** An encode. Settings saved before there was a choice read as one. */
+  readonly kind: 'encode';
   /** SVT-AV1 constant rate factor, an integer 0 to 63; lower is better quality and bigger files. */
   readonly crf: number;
   /** SVT-AV1 preset, an integer -1 to 13; lower is slower and better. */
@@ -32,6 +38,22 @@ export interface EncodeSettings {
   readonly destination: EncodeDestination;
 }
 
+/** The settings of a remux that a profile holds. A remux is written to a folder only. */
+export interface RemuxSettings {
+  /** A remux. */
+  readonly kind: 'remux';
+  /** The release tail each file name ends in; it may hold `{res}`, `{video}` and `{audio}` (see `checkReleasePart`). */
+  readonly tail: string;
+  /** Whether the disc's PGS subtitle tracks go into the MKV. */
+  readonly pgs: boolean;
+}
+
+/** The settings a profile holds: an encode's or a remux's. */
+export type ProfileSettings = EncodeSettings | RemuxSettings;
+
+/** The tail a remux profile's names end in when it gives none: no release group. */
+export const DEFAULT_REMUX_TAIL = '{res}.BluRay.Remux.{audio}.{video}';
+
 /** Where a job's episodes go. */
 export type EncodeDestination = 'folder' | 'nas';
 
@@ -44,7 +66,7 @@ export interface Profile {
   /** True for the profile that is part of the app: it is not stored, and it cannot be changed or deleted. */
   readonly builtIn: boolean;
   /** The settings. */
-  readonly settings: EncodeSettings;
+  readonly settings: ProfileSettings;
 }
 
 /** The id of the built-in profile. */
@@ -52,6 +74,7 @@ export const DEFAULT_PROFILE_ID = 'default';
 
 /** The settings of the built-in profile. */
 export const DEFAULT_SETTINGS: EncodeSettings = {
+  kind: 'encode',
   crf: 25,
   preset: 4,
   filmGrain: 4,
@@ -112,12 +135,16 @@ function intInRange(value: unknown, field: string, label: string, min: number, m
 }
 
 /**
- * Checks `value` as the settings of a profile and returns them in their canonical form.
+ * Checks `value` as the settings of a profile and returns them in their canonical form. A missing `kind` is an encode.
+ * A remux keeps only its `tail` (`DEFAULT_REMUX_TAIL` when missing) and `pgs`; an encode's fields beside it are dropped.
  * @throws ProfileError 400 `bad-setting` naming the first field that is wrong.
  */
-export function parseSettings(value: unknown): EncodeSettings {
+export function parseSettings(value: unknown): ProfileSettings {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw bad('settings', 'The settings must be an object.');
   const s = value as Record<string, unknown>;
+  const kind = s.kind ?? 'encode';
+  if (kind === 'remux') return parseRemuxSettings(s);
+  if (kind !== 'encode') throw bad('kind', 'A profile makes an "encode" or a "remux".');
   const crf = intInRange(s.crf, 'crf', 'CRF', 0, 63);
   const preset = intInRange(s.preset, 'preset', 'Preset', -1, 13);
   const filmGrain = intInRange(s.filmGrain, 'filmGrain', 'Film grain', 0, 50);
@@ -146,7 +173,20 @@ export function parseSettings(value: unknown): EncodeSettings {
   }
   const destination = s.destination ?? 'folder';
   if (destination !== 'folder' && destination !== 'nas') throw bad('destination', 'The destination must be "folder" or "nas".');
-  return { crf, preset, filmGrain, extraSvtArgs: [...(args as string[])], opusBitrate, pgs: s.pgs, web: s.web, namePattern, destination };
+  return { kind: 'encode', crf, preset, filmGrain, extraSvtArgs: [...(args as string[])], opusBitrate, pgs: s.pgs, web: s.web, namePattern, destination };
+}
+
+function parseRemuxSettings(s: Record<string, unknown>): RemuxSettings {
+  const tail = s.tail ?? DEFAULT_REMUX_TAIL;
+  if (typeof tail !== 'string') throw bad('tail', 'The release tail must be text.');
+  try {
+    checkReleasePart(tail, 'tail');
+  } catch (e) {
+    if (e instanceof RemuxNameError) throw bad('tail', e.message);
+    throw e;
+  }
+  if (typeof s.pgs !== 'boolean') throw bad('pgs', 'PGS subtitles must be on or off.');
+  return { kind: 'remux', tail, pgs: s.pgs };
 }
 
 function parseName(value: unknown): string {
@@ -283,7 +323,7 @@ export class ProfileStore {
     });
   }
 
-  private static fields(input: unknown): { name: string; settings: EncodeSettings } {
+  private static fields(input: unknown): { name: string; settings: ProfileSettings } {
     if (typeof input !== 'object' || input === null) throw new ProfileError(400, 'bad-request', 'The body must be { "name": …, "settings": {…} }.');
     const body = input as { name?: unknown; settings?: unknown };
     return { name: parseName(body.name), settings: parseSettings(body.settings) };
