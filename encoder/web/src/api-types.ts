@@ -465,6 +465,8 @@ export interface EpisodeInfo {
   readonly chapterNames: Readonly<Record<string, string>>;
   /** First playlist chapter of an episode (as a string key) → its title and number. */
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
+  /** First playlist chapter of an episode marked as an extra (as a string key) → its label (`NCOP1`, `PV`); a remux names it `<base>.<label>.<tail>`. Left out of a save, the saved labels stay. */
+  readonly extras?: Readonly<Record<string, string>>;
   /** Set when the user marked the playlist checked: the episode list confirmed and the signature of `titles` at that moment. */
   readonly checked?: { readonly episodeSpec: string; readonly signature: string; readonly at: string };
   /** When it was saved (ISO 8601), set by the backend. */

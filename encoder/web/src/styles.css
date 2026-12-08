@@ -1603,6 +1603,25 @@ a {
   gap: 0 14px;
 }
 
+/* an episode's Extra box and its label, on one line when there is room */
+.episode-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 6px;
+}
+
+.episode-extra .episode-extra-label {
+  flex: 1;
+  min-width: 12rem;
+  margin-top: 0;
+}
+
+.episode-extra-label input {
+  max-width: 16rem;
+}
+
 /* an episode's AniList entry under its name: a small cover, the show, the number field and AniList's title */
 .episode-anilist {
   margin-top: 6px;

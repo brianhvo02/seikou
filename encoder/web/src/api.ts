@@ -116,8 +116,10 @@ export function episodeInfoCalls(
       return (await request<{ info: EpisodeInfo | null }>('GET', episodeInfoPath(discKey, playlistId))).info;
     },
     async saveEpisodeInfo(discKey, playlistId, info) {
-      const { chapterNames, titles } = info;
-      return (await request<{ info: EpisodeInfo }>('PUT', episodeInfoPath(discKey, playlistId), { chapterNames, titles })).info;
+      const { chapterNames, titles, extras } = info;
+      // with no extras the backend keeps the saved labels
+      const body = extras === undefined ? { chapterNames, titles } : { chapterNames, titles, extras };
+      return (await request<{ info: EpisodeInfo }>('PUT', episodeInfoPath(discKey, playlistId), body)).info;
     },
   };
 }

@@ -4,10 +4,12 @@ import type { EpisodeTitle } from '../api-types';
 import type { AppApi } from './app-api';
 import { toInfo } from './episode-info-model';
 
-/** The Episodes page's chapter names (as typed, untrimmed) and episode titles, keyed by playlist chapter. */
+/** The Episodes page's chapter names (as typed, untrimmed), episode titles and extra labels (as typed), keyed by playlist chapter. */
 export interface InfoDraft {
   readonly chapterNames: Readonly<Record<string, string>>;
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
+  /** First chapter of an episode marked as an extra → its label as typed; a label the rule refuses is not saved. */
+  readonly extras: Readonly<Record<string, string>>;
 }
 
 /** Where the saving stands: nothing changed yet, a change waiting or being sent, the last one stored, or the last one refused. */
@@ -32,7 +34,7 @@ export interface InfoDraftState {
 /** How long the page waits after a change before it saves. */
 export const SAVE_DELAY_MS = 500;
 
-const EMPTY: InfoDraft = { chapterNames: {}, titles: {} };
+const EMPTY: InfoDraft = { chapterNames: {}, titles: {}, extras: {} };
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -64,7 +66,7 @@ export function useInfoDraft(api: AppApi, discKey: string, playlistId: string): 
       .then(
         (info) => {
           if (!current) return;
-          const loaded: InfoDraft = info === null ? EMPTY : { chapterNames: info.chapterNames, titles: info.titles };
+          const loaded: InfoDraft = info === null ? EMPTY : { chapterNames: info.chapterNames, titles: info.titles, extras: info.extras ?? {} };
           latest.current = loaded;
           ready.current = true;
           setDraft(loaded);
@@ -92,7 +94,7 @@ export function useInfoDraft(api: AppApi, discKey: string, playlistId: string): 
     again.current = false;
     const d = latest.current;
     Promise.resolve()
-      .then(() => api.saveEpisodeInfo(discKey, playlistId, toInfo([], d.chapterNames, d.titles)))
+      .then(() => api.saveEpisodeInfo(discKey, playlistId, toInfo([], d.chapterNames, d.titles, d.extras)))
       .then(
         () => {
           failure.current = null;

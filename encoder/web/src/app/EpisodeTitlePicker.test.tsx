@@ -30,7 +30,7 @@ const LOOKUPS: Record<string, TitleSummary[]> = {
   own: [summary('own:0b7a1f4e-3c52-4d0a-9a55-2f6e8c1d7b90', 'Lantern Notes', { own: true, names: { english: null, romaji: null, native: null, synonyms: [], display: 'Lantern Notes' } })],
 };
 
-const emptyRow: EpisodeRow = { index: 2, firstChapter: 4, title: null, prefilled: false };
+const emptyRow: EpisodeRow = { index: 2, firstChapter: 4, title: null, prefilled: false, extra: null };
 
 function setup(over: { api?: Partial<AppApi>; props?: Partial<EpisodeTitlePickerProps> } = {}) {
   const api = {
@@ -225,7 +225,7 @@ describe('EpisodeTitlePicker showing a title of another source', () => {
   it('names a TMDB season by its show name and season', () => {
     setup({
       props: {
-        row: { index: 2, firstChapter: 4, title: { title: { source: 'tmdb-tv', tmdbId: 990101, season: 2 }, episode: 3, name: null, showName: 'Lantern Harbour' }, prefilled: false },
+        row: { index: 2, firstChapter: 4, title: { title: { source: 'tmdb-tv', tmdbId: 990101, season: 2 }, episode: 3, name: null, showName: 'Lantern Harbour' }, prefilled: false, extra: null },
       },
     });
     expect(screen.getByText('Lantern Harbour, season 2')).toBeTruthy();

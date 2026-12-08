@@ -9,7 +9,7 @@ import type { AppApi } from './app-api';
 import { ChapterList } from './ChapterList';
 import { formatLength, NotInLibrary, ScanningLibrary } from './DiscPage';
 import { EpisodeTitlePicker } from './EpisodeTitlePicker';
-import { aniListIdOf, episodeRows, missingTitles, firstNumberFor, renumberFrom, toInfo, withTitles, type EpisodeRow } from './episode-info-model';
+import { aniListIdOf, episodeRows, EXTRA_LABEL, FIRST_EXTRA_LABEL, missingTitles, firstNumberFor, renumberFrom, toInfo, withTitles, type EpisodeRow } from './episode-info-model';
 import { episodeLengths, episodesOf, fromSpec, normalize, toSpec, type Grouping } from './grouping';
 import { SCAN_POLL_MS, useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type SeasonRef } from './router';
@@ -101,6 +101,42 @@ function SaveLine({ state }: { readonly state: InfoDraftState }) {
   );
 }
 
+/** An episode's Extra box and, when ticked, its label (a remux names the file by it), with the label rule's error beside it. */
+function ExtraControl({ row, disabled, onToggle, onLabel }: { readonly row: EpisodeRow; readonly disabled: boolean; readonly onToggle: () => void; readonly onLabel: (label: string) => void }) {
+  const refused = row.extra !== null && row.extra !== '' && !EXTRA_LABEL.test(row.extra);
+  const errorId = `extra-error-${row.index}`;
+  return (
+    <div className="episode-extra">
+      <label className="check">
+        <input type="checkbox" checked={row.extra !== null} disabled={disabled} aria-label={`Episode ${row.index} is an extra`} onChange={onToggle} />
+        <span>Extra</span>
+      </label>
+      {row.extra !== null && (
+        <div className="field episode-extra-label">
+          <input
+            type="text"
+            className="filter"
+            value={row.extra}
+            disabled={disabled}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="NCED1, PV, Menu"
+            aria-label={`Extra label for episode ${row.index}`}
+            aria-invalid={refused}
+            aria-describedby={refused ? errorId : undefined}
+            onChange={(e) => onLabel(e.target.value)}
+          />
+          {refused && (
+            <span className="error field-error" id={errorId} role="alert">
+              Letters, digits, - and _, up to 32, starting with a letter or digit
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * The Episodes page: a playlist's chapters grouped into episodes while the playlist plays. The player and the chapter
  * list sit side by side on a wide screen (a click on a chapter shows the playlist from there), with a toggle between
@@ -109,7 +145,8 @@ function SaveLine({ state }: { readonly state: InfoDraftState }) {
  * helper for the grouping, "Queue encode" the queue dialog and "Queue without subtitles" the same dialog with that box ticked. When the playlist has saved subtitle choices
  * for another episode list, a warning says they won't match until the subtitles are chosen again. Each chapter has a
  * name picker and each episode its AniList entry and number (`EpisodeTitlePicker`), saved as the playlist's episode info
- * as they change (`useInfoDraft`); with none saved, the record's show is suggested, numbered from 1.
+ * as they change (`useInfoDraft`); with none saved, the record's show is suggested, numbered from 1. An episode can be
+ * marked as an extra with a label, which a remux names it by; an extra needs no title.
  */
 export function EpisodesPage({ api, discKey, playlistId, controller, from }: EpisodesPageProps) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -355,8 +392,21 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
       const chapterNames = { ...d.chapterNames };
       if (name === '') delete chapterNames[String(n)];
       else chapterNames[String(n)] = name;
-      return { chapterNames, titles: toInfo(rows, {}, d.titles).titles };
+      return { ...d, chapterNames, titles: toInfo(rows, {}, d.titles).titles };
     });
+  };
+  /** Marks a row as an extra (the playlist's first extra offered `NCOP1`, a later one no label) or unmarks it. */
+  const toggleExtra = (row: EpisodeRow): void => {
+    update((d) => {
+      const extras = { ...d.extras };
+      const key = String(row.firstChapter);
+      if (key in extras) delete extras[key];
+      else extras[key] = rows.some((r) => String(r.firstChapter) in d.extras) ? '' : FIRST_EXTRA_LABEL;
+      return { ...d, extras };
+    });
+  };
+  const labelExtra = (row: EpisodeRow, label: string): void => {
+    update((d) => ({ ...d, extras: { ...d.extras, [String(row.firstChapter)]: label } }));
   };
   const pickEntry = (i: number, hit: TitleHit): void => {
     setHits((m) => ({ ...m, [hit.alId]: hit }));
@@ -477,13 +527,15 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
                         <span className="num">{formatLength(lengths[i] ?? 0)}</span>
                         <span className="muted">{chaptersText(e.from, e.to)}</span>
                       </div>
+                      {row !== undefined && <ExtraControl row={row} disabled={!editable} onToggle={() => toggleExtra(row)} onLabel={(label) => labelExtra(row, label)} />}
+                      {row !== undefined && row.extra !== null && <p className="hint">An extra needs no episode number</p>}
                       {row !== undefined && (
                         <EpisodeTitlePicker
                           api={api}
                           row={row}
                           show={aniListIdOf(row.title) === null ? null : showOf(aniListIdOf(row.title)!)}
                           sequel={sequelFor(i)}
-                          disabled={!editable}
+                          disabled={!editable || row.extra !== null}
                           nasPaired={nasPaired}
                           onPick={(hit) => pickEntry(i, hit)}
                           onPickTitle={(title, showName) => pickTitle(i, title, showName)}

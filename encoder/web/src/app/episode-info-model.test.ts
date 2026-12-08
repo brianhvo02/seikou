@@ -30,9 +30,15 @@ const row = (index: number, firstChapter: number, anilistId: number | null, epis
   firstChapter,
   title: anilistId === null ? null : { title: { source: 'anilist', anilistId }, episode, name: null },
   prefilled: false,
+  extra: null,
 });
 
 describe('episodeRows', () => {
+  it("gives each row its first chapter's extra label", () => {
+    const rows = episodeRows(EPISODES, { ...info({}), extras: { '4': 'NCOP1', '5': 'PV' } }, null);
+    expect(rows.map((r) => r.extra)).toEqual([null, 'NCOP1', null, null]);
+  });
+
   it('prefills from the record show, numbered 1 to n, marked prefilled', () => {
     const rows = episodeRows(EPISODES, null, { id: 990010 });
     expect(rows.map((r) => [r.index, r.firstChapter, aniListIdOf(r.title), r.title?.episode, r.prefilled])).toEqual([
@@ -51,7 +57,7 @@ describe('episodeRows', () => {
   it('keeps a saved choice and does not prefill beside it', () => {
     const saved = info({ '4': { title: { source: 'anilist', anilistId: 990020 }, episode: 7, name: 'The Lantern' } });
     const rows = episodeRows(EPISODES, saved, { id: 990010 });
-    expect(rows[1]).toEqual({ index: 2, firstChapter: 4, title: { title: { source: 'anilist', anilistId: 990020 }, episode: 7, name: 'The Lantern' }, prefilled: false });
+    expect(rows[1]).toEqual({ index: 2, firstChapter: 4, title: { title: { source: 'anilist', anilistId: 990020 }, episode: 7, name: 'The Lantern' }, prefilled: false, extra: null });
     expect(rows.filter((r) => r.index !== 2).every((r) => r.title === null && !r.prefilled)).toBe(true);
   });
 });
@@ -120,6 +126,7 @@ describe('renumberFrom with a title of another source', () => {
     firstChapter: index * 3 - 2,
     title: { title: harbour, episode, name, showName: 'Lantern Harbour' },
     prefilled: false,
+    extra: null,
   });
 
   it('keeps the title and show name of a TMDB run it renumbers', () => {
@@ -167,11 +174,19 @@ describe('missingTitles', () => {
   it('lists the episodes with no entry', () => {
     expect(missingTitles([row(1, 1, 990010), row(2, 4, null), row(3, 7, 990010), row(4, 10, null)])).toEqual([2, 4]);
   });
+
+  it('an extra row needs no title', () => {
+    expect(missingTitles([row(1, 1, 990010), { ...row(2, 4, null), extra: 'NCOP1' }])).toEqual([]);
+  });
 });
 
 describe('suggestedTitles', () => {
   it('lists the episodes whose entry is a suggestion never saved', () => {
     expect(suggestedTitles([row(1, 1, 990010), { ...row(2, 4, 990010), prefilled: true }])).toEqual([2]);
+  });
+
+  it('leaves extras out', () => {
+    expect(suggestedTitles([{ ...row(1, 1, 990010), prefilled: true, extra: 'PV' }])).toEqual([]);
   });
 });
 
@@ -183,6 +198,10 @@ describe('sharedTitles', () => {
 
   it('leaves suggestions out', () => {
     expect(sharedTitles([row(1, 1, 990010, 1), { ...row(2, 4, 990010, 1), prefilled: true }])).toEqual([]);
+  });
+
+  it('leaves extras out', () => {
+    expect(sharedTitles([row(1, 1, 990010, 1), { ...row(2, 4, 990010, 1), extra: 'NCED1' }])).toEqual([]);
   });
 });
 
@@ -207,5 +226,14 @@ describe('toInfo', () => {
     const kept: Record<string, EpisodeTitle> = { '4': { title: { source: 'anilist', anilistId: 990010 }, episode: 9, name: null }, '7': { title: { source: 'anilist', anilistId: 990010 }, episode: 9, name: null } };
     const out = toInfo([row(1, 1, 990010), row(2, 7, null)], {}, kept);
     expect(out.titles).toEqual({ '1': { title: { source: 'anilist', anilistId: 990010 }, episode: 1, name: null }, '4': kept['4'] });
+  });
+
+  it('sends the extras given, leaving out labels the rule refuses', () => {
+    const out = toInfo([row(1, 1, 990010)], {}, {}, { '1': 'NCOP1', '4': 'NC.OP', '7': '', '9': 'Menu' });
+    expect(out.extras).toEqual({ '1': 'NCOP1', '9': 'Menu' });
+  });
+
+  it('sends no extras when none are given', () => {
+    expect(toInfo([row(1, 1, 990010)], {}).extras).toBeUndefined();
   });
 });

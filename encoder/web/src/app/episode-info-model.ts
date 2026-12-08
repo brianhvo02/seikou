@@ -10,6 +10,12 @@ import type { EpisodeInfo, EpisodeTitle } from '../api-types';
 /** The names the chapter picker offers besides "No name" and a custom one; the backend's `CHAPTER_NAMES`, repeated because the page never imports the backend. */
 export const CHAPTER_NAMES = ['Avant', 'Opening', 'Part A', 'Part B', 'Ending', 'Part C', 'Preview'] as const;
 
+/** What an extra's label may be: 1 to 32 letters, digits, underscores or hyphens, starting with a letter or digit; the backend's `EXTRA_LABEL`, repeated because the page never imports the backend. */
+export const EXTRA_LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+
+/** The label the page offers for the playlist's first extra. */
+export const FIRST_EXTRA_LABEL = 'NCOP1';
+
 /** One episode of the grouping with its title and number. */
 export interface EpisodeRow {
   /** 1-based position in the episode list. */
@@ -20,6 +26,8 @@ export interface EpisodeRow {
   readonly title: EpisodeTitle | null;
   /** True for a suggestion the user has not confirmed (from the saved subtitle record's show); false once saved. */
   readonly prefilled: boolean;
+  /** The extra's label as typed (empty while none is typed), or null for an episode that is not an extra. */
+  readonly extra: string | null;
 }
 
 /** What the NAS lists for the disc, as a suggestion for rows with no saved choice. */
@@ -40,19 +48,21 @@ export function episodeRows(
   nas: NasSuggestion | null = null,
 ): EpisodeRow[] {
   const saved = info?.titles ?? {};
+  const extras = info?.extras ?? {};
   const anySaved = episodes.some((e) => saved[String(e.first)] !== undefined);
   return episodes.map((e, i): EpisodeRow => {
+    const extra = extras[String(e.first)] ?? null;
     const choice = saved[String(e.first)];
-    if (choice !== undefined) return { index: e.index, firstChapter: e.first, title: choice, prefilled: false };
+    if (choice !== undefined) return { index: e.index, firstChapter: e.first, title: choice, prefilled: false, extra };
     if (!anySaved && recordShow !== null) {
-      return { index: e.index, firstChapter: e.first, title: { title: { source: 'anilist', anilistId: recordShow.id }, episode: i + 1, name: null }, prefilled: true };
+      return { index: e.index, firstChapter: e.first, title: { title: { source: 'anilist', anilistId: recordShow.id }, episode: i + 1, name: null }, prefilled: true, extra };
     }
     if (!anySaved && nas !== null && nas.episodes.length > 0) {
       const exact = nas.episodes.length === episodes.length ? nas.episodes[i] : undefined;
       const title: EpisodeTitle = { title: nas.title, episode: exact?.number ?? nas.episodes[0]!.number + i, name: exact?.name ?? null };
-      return { index: e.index, firstChapter: e.first, title, prefilled: true };
+      return { index: e.index, firstChapter: e.first, title, prefilled: true, extra };
     }
-    return { index: e.index, firstChapter: e.first, title: null, prefilled: false };
+    return { index: e.index, firstChapter: e.first, title: null, prefilled: false, extra };
   });
 }
 
@@ -102,21 +112,21 @@ export function withTitles(rows: readonly EpisodeRow[], entryId: number, titles:
   return rows.map((r) => (r.title === null || aniListIdOf(r.title) !== entryId ? r : { ...r, title: { ...r.title, name: titles[r.title.episode] ?? null } }));
 }
 
-/** What a NAS encode lacks: the episode indices with no title and number. */
+/** What a NAS encode lacks: the episode indices with no title and number. An extra needs none. */
 export function missingTitles(rows: readonly EpisodeRow[]): number[] {
-  return rows.filter((r) => r.title === null).map((r) => r.index);
+  return rows.filter((r) => r.title === null && r.extra === null).map((r) => r.index);
 }
 
-/** The episode indices whose entry is only a suggestion: the backend reads saved choices only, so a NAS encode lacks these too. */
+/** The episode indices whose entry is only a suggestion: the backend reads saved choices only, so a NAS encode lacks these too. Extras are left out. */
 export function suggestedTitles(rows: readonly EpisodeRow[]): number[] {
-  return rows.filter((r) => r.title !== null && r.prefilled).map((r) => r.index);
+  return rows.filter((r) => r.title !== null && r.prefilled && r.extra === null).map((r) => r.index);
 }
 
-/** The saved episodes that share one title and number (one encode id), in groups of indices; the NAS keeps one file per id. */
+/** The saved episodes that share one title and number (one encode id), in groups of indices; the NAS keeps one file per id. Extras are left out. */
 export function sharedTitles(rows: readonly EpisodeRow[]): number[][] {
   const byPair = new Map<string, number[]>();
   for (const r of rows) {
-    if (r.title === null || r.prefilled) continue;
+    if (r.title === null || r.prefilled || r.extra !== null) continue;
     const pair = encodeId(r.title.title, r.title.episode);
     byPair.set(pair, [...(byPair.get(pair) ?? []), r.index]);
   }
@@ -138,11 +148,13 @@ function cleanName(name: string): string | null {
 /**
  * The info to save: the chapter names trimmed (empty ones left out) and each row's title keyed by its first chapter.
  * `kept` holds earlier choices; those of chapters that start no row now are kept, so a regrouping loses nothing.
+ * `extras`, when given, is sent whole (chapters that start no row now included), less the labels `EXTRA_LABEL` refuses.
  */
 export function toInfo(
   rows: readonly EpisodeRow[],
   chapterNames: Readonly<Record<string, string>>,
   kept: Readonly<Record<string, EpisodeTitle>> = {},
+  extras?: Readonly<Record<string, string>>,
 ): Omit<EpisodeInfo, 'savedAt'> {
   const names: Record<string, string> = {};
   for (const [key, name] of Object.entries(chapterNames)) {
@@ -153,5 +165,6 @@ export function toInfo(
   const titles: Record<string, EpisodeTitle> = {};
   for (const [key, choice] of Object.entries(kept)) if (!starts.has(key)) titles[key] = choice;
   for (const r of rows) if (r.title !== null) titles[String(r.firstChapter)] = r.title;
-  return { chapterNames: names, titles };
+  if (extras === undefined) return { chapterNames: names, titles };
+  return { chapterNames: names, titles, extras: Object.fromEntries(Object.entries(extras).filter(([, label]) => EXTRA_LABEL.test(label))) };
 }

@@ -256,7 +256,7 @@ describe('EpisodesPage chapter names and AniList', () => {
     await ready('Name of chapter 1');
     fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalledTimes(1));
-    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {} });
+    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {}, extras: {} });
     expect(await screen.findByText('Saved')).toBeTruthy();
   });
 
@@ -389,7 +389,83 @@ describe('EpisodesPage chapter names and AniList', () => {
     expect(screen.getByText('Low Tide')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Avant' } });
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
-    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Avant', '3': 'Cold open' }, titles: saved.titles });
+    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Avant', '3': 'Cold open' }, titles: saved.titles, extras: {} });
+  });
+});
+
+describe('EpisodesPage extras', () => {
+  const extraBox = (n: number) => screen.getByRole('checkbox', { name: `Episode ${n} is an extra` });
+  const ready = async () => waitFor(() => expect((extraBox(1) as HTMLInputElement).disabled).toBe(false));
+
+  it('marks a group as an extra', async () => {
+    const { api, saveEpisodeInfo } = infoApi(RECORD);
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(2));
+    const label = screen.getByLabelText('Extra label for episode 2') as HTMLInputElement;
+    expect(label.value).toBe('NCOP1');
+    fireEvent.change(label, { target: { value: 'NCED1' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].extras).toEqual({ '3': 'NCED1' });
+    expect(screen.getByText('An extra needs no episode number')).toBeTruthy();
+    expect((screen.getByRole('button', { name: /AniList entry of episode 2/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('prefills only the first extra of the playlist, and unchecking removes the entry', async () => {
+    const { api, saveEpisodeInfo } = infoApi(RECORD);
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(2));
+    fireEvent.click(extraBox(3));
+    expect((screen.getByLabelText('Extra label for episode 3') as HTMLInputElement).value).toBe('');
+    fireEvent.click(extraBox(2));
+    expect(screen.queryByLabelText('Extra label for episode 2')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Extra label for episode 3'), { target: { value: 'PV' } });
+    await waitFor(() => expect(saveEpisodeInfo.mock.lastCall?.[2].extras).toEqual({ '5': 'PV' }));
+  });
+
+  it('keeps extras through a name save', async () => {
+    const { api, saveEpisodeInfo } = infoApi(RECORD);
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '5': 'NCED1' }, savedAt: '2026-11-09T10:00:00.000Z' }));
+    await show(api);
+    await ready();
+    expect((extraBox(3) as HTMLInputElement).checked).toBe(true);
+    fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2]).toMatchObject({ chapterNames: { '1': 'Opening' }, extras: { '5': 'NCED1' } });
+  });
+
+  it('keeps a label whose chapter no longer starts a group', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' }));
+    await show(api);
+    await ready();
+    expect(spec()).toBe('1-');
+    fireEvent.change(screen.getByLabelText('Name of chapter 2'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].extras).toEqual({ '3': 'NCOP1' });
+  });
+
+  it('refuses a label with a dot', async () => {
+    const { api, saveEpisodeInfo } = infoApi(RECORD);
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(1));
+    fireEvent.change(screen.getByLabelText('Extra label for episode 1'), { target: { value: 'NC.OP' } });
+    expect(screen.getByRole('alert').textContent).toBe('Letters, digits, - and _, up to 32, starting with a letter or digit');
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    for (const call of saveEpisodeInfo.mock.calls) expect(Object.values(call[2].extras ?? {})).not.toContain('NC.OP');
+  });
+
+  it('an extra needs no title before Mark checked', async () => {
+    const { api } = infoApi();
+    api.library = vi.fn(async () => ({ roots: [], savedRoots: [], runRoots: [], unreadableRoots: [], scanning: false, discs: [{ key: KEY, label: 'LANTERN_HARBOR_D1', relPath: 'LANTERN_HARBOR_D1', root: '/media/discs', source: 'nas' as const, playlistCount: 1, recordPlaylists: [], otherPaths: [] }], nas: { paired: true, scanning: false, reachable: true } }));
+    api.nasPrefill = vi.fn(async (): Promise<NasPrefill> => ({ title: null, episodes: [], episodeSpec: null }));
+    await show(api);
+    await ready();
+    expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(extraBox(1));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(false));
   });
 });
 
