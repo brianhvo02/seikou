@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** An episode's AC-3, E-AC-3 or DTS audio copied frame by frame from the disc's clips into a Matroska track. */
 import { AudioFramer, type AudioFrame, type FramerKind } from '@seikou/bdmv/codecs/audio-frames';
-import { stcSpnRange } from '@seikou/bdmv/clpi-parser';
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvAudioPacket } from '@seikou/matroska';
 import { openClip, segmentSpnRange } from '../disc/clip-range';
@@ -47,61 +46,57 @@ export interface PlacedFrame {
   startMs: number;
   /** Length in sample frames at 48 kHz. */
   samples: number;
+  /** The index of the segment (clip part) the frame was read from. */
+  segment: number;
 }
 
 /**
- * The source packets (half-open) to read for `segment`'s audio: `segmentSpnRange`'s with a 1 s lead and tail, except
- * that when the lead reaches before the STC sequence's first EP map entry the read starts at the sequence's start,
- * since a clip's first audio packets can come before the packet its first EP entry points at.
+ * The frames `kind`'s framer cuts from `pes` (one stream's PES, in stream order), each with its start in milliseconds
+ * from `videoStart90` (90 kHz ticks, the segment's first video frame), rounded to a 90 kHz tick. A PTS goes into the
+ * framer measured from `videoStart90`, folded across the 33-bit wrap, so frames timed from the one before them
+ * (several in one PES) are measured the same way. Rejects on a PES with no PTS, naming `where`.
+ * @internal
  */
-function audioSpnRange(segment: Segment, frame90: number): { fromSpn: number; toSpn: number } {
-  const { item, videoFrames, videoFirstPts90 } = segment;
-  const range = segmentSpnRange(segment, frame90, LEAD_45, TAIL_45);
-  const stc = stcSpnRange(item.clpi, item.stcId);
-  const firstEp = item.clpi.epMaps[0]?.entries.find((e) => e.spn >= stc.startSpn && e.spn < stc.endSpn);
-  const lead45 = ((videoFirstPts90 + videoFrames[0] * frame90) % PTS_WRAP) / 2 - LEAD_45;
-  if (!firstEp || lead45 >= firstEp.pts) return range;
-  const fromSpn = Number.isFinite(stc.startSpn) ? stc.startSpn : 0;
-  return { fromSpn: Math.min(fromSpn, range.fromSpn), toSpn: range.toSpn };
-}
-
-/**
- * The frames of one segment's part of its clip on stream `pid`, timed from the segment's first frame (`videoStart`) in
- * milliseconds, in stream order.
- */
-async function* readFrames(segment: Segment, pid: number, kind: FramerKind, frame90: number): AsyncGenerator<AudioFrame & { relMs: number }> {
-  const { item, videoFrames, videoFirstPts90 } = segment;
-  const videoStart = videoFirstPts90 + videoFrames[0] * frame90;
-  const { fromSpn, toSpn } = audioSpnRange(segment, frame90);
-  const clip = await openClip(item.m2tsPath);
+export async function* segmentFrames(
+  pes: AsyncIterable<{ pts?: number; payload: Uint8Array }>,
+  kind: FramerKind,
+  videoStart90: number,
+  where: string,
+): AsyncGenerator<AudioFrame & { relMs: number }> {
   const framer = new AudioFramer(kind);
-  // A frame's PTS goes into the framer measured from the segment's first frame, so frames timed from the one before
-  // (several frames in one PES) are measured the same way and no 33-bit wrap is crossed.
   const timed = (f: AudioFrame): AudioFrame & { relMs: number } => ({ ...f, relMs: Math.round(f.ptsUs * 0.09) / 90 });
+  for await (const p of pes) {
+    if (p.pts === undefined) throw new Error(`${where}: an audio PES has no PTS`);
+    for (const f of framer.push(p.payload, (foldPts(p.pts - videoStart90) * 1000) / 90)) yield timed(f);
+  }
+  for (const f of framer.flush()) yield timed(f);
+}
+
+/** The PES of stream `pid` in the part of its clip `segment` plays, read over `segmentSpnRange` with a 1 s lead and tail. */
+async function* readPes(segment: Segment, pid: number, frame90: number): AsyncGenerator<{ pts?: number; payload: Uint8Array }> {
+  const { item } = segment;
+  const { fromSpn, toSpn } = segmentSpnRange(segment, frame90, LEAD_45, TAIL_45);
+  const clip = await openClip(item.m2tsPath);
   try {
     const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: fromSpn, endSpn: toSpn, pids: new Set([pid]) });
-    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
-      for (const pes of batch) {
-        if (pes.pts === undefined) throw new Error(`Clip ${item.clipId}: an audio PES on PID 0x${pid.toString(16)} has no PTS`);
-        const ptsUs = (foldPts(pes.pts - videoStart) * 1000) / 90;
-        for (const f of framer.push(pes.payload, ptsUs)) yield timed(f);
-      }
-    }
-    for (const f of framer.flush()) yield timed(f);
+    for (let batch = await reader.next(); batch !== null; batch = await reader.next()) yield* batch;
   } finally {
     await clip.close();
   }
 }
 
 /**
- * `frames` without each frame that starts before the end of the last one kept: where a clip's audio runs past a clip
- * boundary, the next clip's frames it covers are dropped. A gap is left as it is.
+ * `frames` without each frame of a new segment that starts before the end of the last one kept: where a clip's audio
+ * runs past a clip boundary, the next clip's frames it covers are dropped. A gap is left as it is, and frames within
+ * one segment are all kept.
  * @internal
  */
 export async function* dropOverlaps(frames: AsyncIterable<PlacedFrame>): AsyncGenerator<PlacedFrame> {
   let endMs = -Infinity;
+  let segment: number | null = null;
   for await (const frame of frames) {
-    if (frame.startMs < endMs - EPSILON_MS) continue;
+    if (frame.segment !== segment && frame.startMs < endMs - EPSILON_MS) continue;
+    segment = frame.segment;
     endMs = frame.startMs + (frame.samples * 1000) / SAMPLE_RATE;
     yield frame;
   }
@@ -112,17 +107,21 @@ export async function* dropOverlaps(frames: AsyncIterable<PlacedFrame>): AsyncGe
  * access unit is one frame). `trackIndex` picks the stream among the plan's audio (`plan.audio` and each segment's
  * `audioTracks`), `codingType` is its CLPI coding type, one of `COPIED_AUDIO`'s.
  *
- * Each segment is read on the stream's PID from the EP map entry 1 s before its first frame (or the STC sequence's
- * start, when that is before its first entry) to the one 1 s after its end. A frame's time on the episode is the segment's start (the planned length of the segments before it) plus its
+ * Each segment is read on the stream's PID over `segmentSpnRange`, from 1 s before its first frame to 1 s after its
+ * end. A frame's time on the episode is the segment's start (the planned length of the segments before it) plus its
  * PTS measured from the segment's first video frame; it is kept when that PTS falls in the segment's planned span, and
- * dropped when it starts before the end of the last frame kept (`dropOverlaps`). A packet's `timeMs` is its time
- * rounded to the nearest millisecond; its `durationNs` is its sample count over 48 kHz, as the difference of floored
- * cumulative nanoseconds so the durations add up exactly.
+ * a later segment's frame is dropped when it starts before the end of the last frame kept (`dropOverlaps`). A
+ * packet's `timeMs` is its time rounded to the nearest millisecond; its `durationNs` is its sample count over 48 kHz,
+ * as the difference of floored cumulative nanoseconds so the durations add up exactly.
  *
  * Rejects when `codingType` is not copied or the plan has no stream `trackIndex`; iterating the packets rejects when a
  * clip cannot be read or a PES has no PTS.
  */
-export async function copyAudio(plan: EpisodePlan, trackIndex: number, codingType: number): Promise<{ codecId: string; packets: AsyncIterable<MkvAudioPacket> }> {
+export async function copyAudio(
+  plan: EpisodePlan,
+  trackIndex: number,
+  codingType: number,
+): Promise<{ codecId: string; packets: AsyncIterable<MkvAudioPacket> }> {
   const copied = COPIED_AUDIO.get(codingType);
   if (!copied) throw new Error(`Episode ${plan.index}: audio coding type 0x${codingType.toString(16)} is not copied`);
   const { video } = plan;
@@ -130,16 +129,21 @@ export async function copyAudio(plan: EpisodePlan, trackIndex: number, codingTyp
     throw new Error(`Episode ${plan.index} has no audio stream ${trackIndex}`);
   }
   const frame90 = (video.fpsDen * 90000) / video.fpsNum;
+  const { kind, codecId } = copied;
 
   async function* placed(): AsyncGenerator<PlacedFrame> {
     let framesBefore = 0;
-    for (const segment of plan.segments) {
-      const [start, end] = segment.videoFrames;
+    for (const [s, segment] of plan.segments.entries()) {
+      const { item, videoFrames, videoFirstPts90 } = segment;
+      const [start, end] = videoFrames;
       const startMs = (framesBefore * frame90) / 90;
       const spanMs = ((end - start) * frame90) / 90;
       if (end > start) {
-        for await (const f of readFrames(segment, segment.audioTracks[trackIndex]!.pid, copied!.kind, frame90)) {
-          if (f.relMs >= 0 && f.relMs < spanMs) yield { data: f.data, startMs: startMs + f.relMs, samples: f.samples };
+        const pid = segment.audioTracks[trackIndex]!.pid;
+        const where = `Clip ${item.clipId}, PID 0x${pid.toString(16)}`;
+        const frames = segmentFrames(readPes(segment, pid, frame90), kind, videoFirstPts90 + start * frame90, where);
+        for await (const f of frames) {
+          if (f.relMs >= 0 && f.relMs < spanMs) yield { data: f.data, startMs: startMs + f.relMs, samples: f.samples, segment: s };
         }
       }
       framesBefore += end - start;
@@ -155,5 +159,5 @@ export async function copyAudio(plan: EpisodePlan, trackIndex: number, codingTyp
       samplesBefore += samples;
     }
   }
-  return { codecId: copied.codecId, packets: packets() };
+  return { codecId, packets: packets() };
 }

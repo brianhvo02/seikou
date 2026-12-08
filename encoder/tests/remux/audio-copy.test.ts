@@ -8,7 +8,7 @@ import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { copyAudio, dropOverlaps, type PlacedFrame } from '../../src/remux/audio-copy';
+import { copyAudio, dropOverlaps, segmentFrames, type PlacedFrame } from '../../src/remux/audio-copy';
 import { fx } from '../paths';
 
 // disc3: one 12 s H.264 clip with LPCM 0x1100, AC-3 0x1101, TrueHD 0x1102 and DTS 0x1103, all at 48 kHz. Its audio
@@ -47,7 +47,9 @@ async function streamEndMs(plan: EpisodePlan, pid: number, kind: FramerKind): Pr
   try {
     const reader = new M2tsReader({ source: clip.source, path: item.m2tsPath, startSpn: 0, endSpn: item.clpi.numSourcePackets, pids: new Set([pid]) });
     for (let batch = await reader.next(); batch !== null; batch = await reader.next()) {
-      for (const pes of batch) for (const f of framer.push(pes.payload, ((pes.pts! - videoFirstPts90) * 1000) / 90)) endUs = f.ptsUs + (f.samples * 1e6) / 48_000;
+      for (const pes of batch) {
+        for (const f of framer.push(pes.payload, ((pes.pts! - videoFirstPts90) * 1000) / 90)) endUs = f.ptsUs + (f.samples * 1e6) / 48_000;
+      }
     }
   } finally {
     await clip.close();
@@ -149,18 +151,68 @@ describe('dropOverlaps', () => {
   async function* frames(list: PlacedFrame[]): AsyncGenerator<PlacedFrame> {
     yield* list;
   }
-  const f = (startMs: number, samples = 1536): PlacedFrame => ({ data: new Uint8Array(0), startMs, samples });
-
-  it('drops a frame that starts before the last kept frame ends, and keeps a gap', async () => {
-    // Clip 1's frames end at 96 ms; clip 2's first frame starts at 80 ms (overlapping), its next at 112 ms.
+  const f = (startMs: number, segment: number, samples = 1536): PlacedFrame => ({ data: new Uint8Array(0), startMs, samples, segment });
+  const starts = async (list: PlacedFrame[]): Promise<number[]> => {
     const out: number[] = [];
-    for await (const kept of dropOverlaps(frames([f(0), f(32), f(64), f(80), f(112), f(150)]))) out.push(kept.startMs);
-    expect(out).toEqual([0, 32, 64, 112, 150]);
+    for await (const kept of dropOverlaps(frames(list))) out.push(kept.startMs);
+    return out;
+  };
+
+  it('drops a frame of the next segment that starts before the last kept frame ends, and keeps a gap', async () => {
+    // Segment 0's frames end at 96 ms; segment 1's first frame starts at 80 ms (overlapping), its next at 112 ms.
+    expect(await starts([f(0, 0), f(32, 0), f(64, 0), f(80, 1), f(112, 1), f(150, 1)])).toEqual([0, 32, 64, 112, 150]);
+  });
+
+  it('keeps every frame within one segment', async () => {
+    expect(await starts([f(0, 0), f(20, 0), f(52, 0)])).toEqual([0, 20, 52]);
   });
 
   it('keeps frames that touch within a microsecond', async () => {
-    const out: number[] = [];
-    for await (const kept of dropOverlaps(frames([f(0, 512), f(10.6666, 512), f(21.3333, 512)]))) out.push(kept.startMs);
-    expect(out).toHaveLength(3);
+    expect(await starts([f(0, 0, 512), f(10.6666, 1, 512), f(21.3333, 2, 512)])).toHaveLength(3);
+  });
+});
+
+describe('segmentFrames', () => {
+  /** E-AC-3 frame: strmtyp 0 independent / 1 dependent, 6 blocks (1536 samples), 48 kHz. */
+  function eac3Frame(strmtyp: number, bytes: number, fill: number): Uint8Array {
+    const frmsiz = bytes / 2 - 1;
+    const frame = new Uint8Array(bytes).fill(fill);
+    frame.set([0x0b, 0x77, (strmtyp << 6) | (frmsiz >> 8), frmsiz & 0xff, 3 << 4, 16 << 3]);
+    return frame;
+  }
+  const cat = (...parts: Uint8Array[]): Uint8Array => {
+    const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
+
+  it('copies an E-AC-3 access unit, independent and dependent substreams, as one frame timed from the first video frame', async () => {
+    const video = 2 ** 33 - 1800; // the segment's first frame, 20 ms before the PTS wraps
+    async function* pes(): AsyncGenerator<{ pts?: number; payload: Uint8Array }> {
+      yield { pts: video, payload: cat(eac3Frame(0, 200, 1), eac3Frame(1, 100, 2)) };
+      yield { pts: video + 2880 - 2 ** 33, payload: cat(eac3Frame(0, 200, 3), eac3Frame(1, 100, 4)) };
+    }
+    const out = [];
+    for await (const frame of segmentFrames(pes(), 'eac3', video, 'test')) out.push(frame);
+    expect(out.map((frame) => [frame.relMs, frame.samples, frame.data.length])).toEqual([
+      [0, 1536, 300],
+      [32, 1536, 300],
+    ]);
+    for (const [i, frame] of out.entries()) {
+      // The independent substream, then the dependent one (strmtyp 1) right after it.
+      expect([frame.data[0], frame.data[1], frame.data[2]! >> 6, frame.data[199]]).toEqual([0x0b, 0x77, 0, 2 * i + 1]);
+      expect([frame.data[200], frame.data[201], frame.data[202]! >> 6, frame.data[299]]).toEqual([0x0b, 0x77, 1, 2 * i + 2]);
+    }
+  });
+
+  it('refuses a PES without a PTS', async () => {
+    async function* pes(): AsyncGenerator<{ pts?: number; payload: Uint8Array }> {
+      yield { payload: new Uint8Array(4) };
+    }
+    await expect(segmentFrames(pes(), 'ac3', 0, 'Clip 00001, PID 0x1101').next()).rejects.toThrow(/Clip 00001, PID 0x1101: an audio PES has no PTS/);
   });
 });

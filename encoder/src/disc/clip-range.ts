@@ -29,8 +29,10 @@ export async function openClip(path: string): Promise<{ source: ByteSource; clos
 /**
  * The source packets (half-open, `fromSpn` to `toSpn`) to read for `segment`: from the EP map entry at or before
  * `lead45` ticks (45 kHz) ahead of its first frame to the first entry more than `tail45` ticks after its end, within
- * the play item's STC sequence. With no EP map, or no entry after the end, the range runs to the sequence's (or the
- * clip's) start or end. `frame90` is one frame's length in 90 kHz ticks.
+ * the play item's STC sequence. When that lead reaches before the sequence's first entry, the range starts at the
+ * sequence's start: a clip's first audio and subtitle packets can come before the packet its first entry points at.
+ * With no EP map, or no entry after the end, the range runs to the sequence's (or the clip's) start or end. `frame90`
+ * is one frame's length in 90 kHz ticks.
  */
 export function segmentSpnRange(segment: Segment, frame90: number, lead45: number, tail45: number): { fromSpn: number; toSpn: number } {
   const { item, videoFrames, videoFirstPts90 } = segment;
@@ -40,7 +42,8 @@ export function segmentSpnRange(segment: Segment, frame90: number, lead45: numbe
   const end45 = ((videoFirstPts90 + videoFrames[1] * frame90) % PTS_WRAP) / 2 + tail45;
   const fromEp = map && findEpBefore(map, start45, range);
   const toEp = map && findEpAfter(map, end45, range);
-  const fromSpn = fromEp?.spn ?? (Number.isFinite(range.startSpn) ? range.startSpn : 0);
+  // findEpBefore answers the first entry for a time before every entry; the packets before that entry are wanted too.
+  const fromSpn = fromEp && fromEp.pts <= start45 ? fromEp.spn : Number.isFinite(range.startSpn) ? range.startSpn : 0;
   const toSpn = toEp?.spn ?? Math.min(range.endSpn, item.clpi.numSourcePackets);
   return { fromSpn, toSpn: Math.max(fromSpn, toSpn) };
 }
