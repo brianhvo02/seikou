@@ -5,7 +5,7 @@ import type { MkvSubtitleTrack, SubtitleBlock } from '@seikou/matroska';
 import { languageName } from '../plan/audio-streams';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { openClip, segmentSpnRange } from './clip-range';
-import type { Playlist, PlaylistItem } from './playlist';
+import { SEAMLESS_CONNECTIONS, type Playlist, type PlaylistItem } from './playlist';
 
 // A Blu-ray PG stream is a run of PES packets (ISO/IEC 13818-1 §2.4.3.6) on one PID, each holding whole PG
 // segments. A segment is `segment_type` (8 bits), `segment_length` (16 bits) and that many bytes (libbluray
@@ -41,8 +41,6 @@ const PTS_WRAP = 2 ** 33;
 const LEAD_45 = 450_000;
 /** How far after the part's end the read goes, in 45 kHz ticks (1 s): the EP entry after the end, plus a margin. */
 const TAIL_45 = 45_000;
-/** PlayItem connection_condition values of a seamless join, across which a PG decoder keeps its epoch. */
-const SEAMLESS_CONNECTIONS = new Set([5, 6]);
 
 /** `d` folded into (-2^32, 2^32], the nearest way round the 33-bit PTS clock. */
 function foldPts(d: number): number {

@@ -44,6 +44,27 @@ const EXSS_SYNC = 0x64582025;
 const DTS_EXPRESS_SAMPLES = 4096;
 /** TrueHD's major sync word, at byte 4 of an access unit that carries one. */
 const TRUEHD_MAJOR_SYNC = 0xf8726fba;
+/** PES stream_id_extension of the AC-3 stream that shares a Blu-ray TrueHD stream's PID (TrueHD's own is 0x72). */
+const TRUEHD_AC3_EXTENSION = 0x76;
+
+/**
+ * True when a TrueHD access unit carries a major sync, its sync word 0xF8726FBA right after the unit's 4-byte header:
+ * a unit a decoder can start at.
+ * @internal
+ */
+export function isTrueHdMajorSync(unit: Uint8Array): boolean {
+  return unit.length >= 8 && ((unit[4] << 24) | (unit[5] << 16) | (unit[6] << 8) | unit[7]) >>> 0 === TRUEHD_MAJOR_SYNC;
+}
+
+/**
+ * False for a PES of the AC-3 stream that shares a Blu-ray TrueHD stream's PID: stream_id_extension 0x76, or, when the
+ * header has no extension, a payload that starts with the AC-3 sync word. A TrueHD framer takes only the others.
+ * @internal
+ */
+export function isTrueHdPes(pes: { readonly streamIdExtension?: number; readonly payload: Uint8Array }): boolean {
+  if (pes.streamIdExtension === undefined) return !(pes.payload[0] === 0x0b && pes.payload[1] === 0x77);
+  return pes.streamIdExtension !== TRUEHD_AC3_EXTENSION;
+}
 /** One MLP access unit lasts 1/1200 s: 40 sample frames at 48 kHz (80 at 96, 160 at 192). */
 const TRUEHD_UNIT_SAMPLES = 40;
 /** MPEG-1 Layer II bit rates in kbit/s by the header's index (ISO/IEC 11172-3); 0 is the free format, 15 is forbidden. */

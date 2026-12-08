@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AudioFramer } from './audio-frames';
+import { AudioFramer, isTrueHdMajorSync, isTrueHdPes } from './audio-frames';
 
 const FRAME_US = (1536 * 1e6) / 48_000; // 32 000
 
@@ -263,3 +263,20 @@ function mlpUnit(bytes: number, mark: number, majorSync = false): Uint8Array {
   f[8] = mark;
   return f;
 }
+
+describe('TrueHD unit tests', () => {
+  it('tells a unit with a major sync from one without', () => {
+    expect(isTrueHdMajorSync(new Uint8Array([0x80, 0x10, 0xff, 0xd8, 0xf8, 0x72, 0x6f, 0xba]))).toBe(true);
+    expect(isTrueHdMajorSync(new Uint8Array([0x80, 0x10, 0xff, 0xd8, 0xf8, 0x72, 0x6f, 0xbb]))).toBe(false);
+    expect(isTrueHdMajorSync(new Uint8Array([0x80, 0x10, 0xff, 0xd8, 0xf8, 0x72]))).toBe(false);
+  });
+
+  it("tells a TrueHD PES from its PID's AC-3 PES", () => {
+    const ac3 = new Uint8Array([0x0b, 0x77, 0, 0]);
+    const mlp = new Uint8Array([0x80, 0x10, 0xff, 0xd8]);
+    expect(isTrueHdPes({ streamIdExtension: 0x72, payload: mlp })).toBe(true);
+    expect(isTrueHdPes({ streamIdExtension: 0x76, payload: ac3 })).toBe(false);
+    expect(isTrueHdPes({ payload: mlp })).toBe(true);
+    expect(isTrueHdPes({ payload: ac3 })).toBe(false);
+  });
+});

@@ -86,6 +86,12 @@ export interface PlaylistItem {
   enhancementLayer?: EnhancementLayer | null;
 }
 
+/**
+ * PlayItem `connection_condition` values of a seamless join (5 and 6), across which the streams run on as one: a PG
+ * decoder keeps its epoch and an audio decoder its state. Any other value is a plain join.
+ */
+export const SEAMLESS_CONNECTIONS: ReadonlySet<number> = new Set([5, 6]);
+
 /** A chapter: an ENTRY playlist mark that lies inside its play item. */
 export interface Chapter {
   /** 1-based. */
