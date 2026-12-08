@@ -148,7 +148,7 @@ Tokens (filled per file, so an extra with PCM audio says so in its own name):
 - `{video}`: `H.264` or `HEVC`, with `DV.HDR10` or `HDR10` before it for HDR (`DV.HDR10.HEVC`), as release names write it.
 - `{audio}`: the first audio track, as in §5.3.
 
-The folder takes its tokens from the job's first episode. A job whose folder already exists in `<out>` adds to it (an extras job after the episodes, or the next disc of the season). A file of the same name is replaced only after the new one is complete, as now.
+The folder takes its tokens from the job's first episode that is not an extra (else its first episode). A job whose folder already exists in `<out>` adds to it (an extras job after the episodes, or the next disc of the season). A file of the same name is replaced only after the new one is complete, as now.
 
 **Extras.** On the Episodes page, an episode group can be marked as an extra with a label (NCOP1, NCED2, PV, Menu, or any other short word without dots or slashes). A marked group is named `<base>.<label>.<tail>` and goes in `Extras/`; it needs no episode number. Creditless openings and endings usually sit on their own playlists, so an extras job is typically its own playlist with one group per extra.
 

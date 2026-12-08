@@ -549,7 +549,6 @@ async function run(argv: string[]): Promise<void> {
     if (values.playlist === undefined) throw new UsageError('--playlist is required');
     if (values.episodes === undefined) throw new UsageError('--episodes is required');
     const remux = remuxArguments(values);
-    if (remux !== null && onNas) throw new UsageError('--remux needs a disc folder on this machine, not a NAS disc');
     const toNas = values.nas === true;
     if (!toNas && values.out === undefined) throw new UsageError('--out (or --nas) is required');
     // the NAS's Encodes library plays the MKV itself
@@ -638,7 +637,10 @@ export function printEncodeEvent(e: EncodeEvent): void {
  * process runs the data folder's encode queue; a NAS that does not answer, a failed fetch or upload, a stop with
  * Ctrl-C), 2 usage error, bad episode list or a saved record that does not fit the encode (another playlist or episode
  * list, or an episode with no audio stream ticked), not paired or a refused pairing, an unknown `nas:` key, or an
- * encode the NAS can't take (see `checkNasDestination`), a remux option that is wrong (an encode-only option beside `--remux`, no `--release`, a name part or extras label that is no file name, an extras number outside the list) or a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`), 3 required tools missing (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
+ * encode the NAS can't take (see `checkNasDestination`), a remux option that is wrong (an encode-only option beside
+ * `--remux`, no `--release`, a name part or extras label that is no file name, an extras number outside the list), or
+ * a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`), 3 required tools missing
+ * (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
  * is thrown.
  */
 export async function main(argv: string[]): Promise<number> {

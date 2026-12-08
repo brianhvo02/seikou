@@ -119,12 +119,19 @@ describe('--remux', () => {
 
   it('looks for flac, not SvtAv1EncApp: with vspipe and flac found the tools are not missing (exit 3), without flac they are', () => {
     const present = { ...process.env, ENCODING_TOOLS_VSPIPE: '/bin/sh', ENCODING_TOOLS_FLAC: '/bin/sh', ENCODING_TOOLS_SVT: '/nonexistent/svt', ENCODING_TOOLS_OPUSENC: '/nonexistent/opusenc' };
-    const r = spawnSync('npx', [...base, '--release', 'Lantern.Road.S01', '--out', out], { env: present });
-    expect(r.status).not.toBe(3);
-    const missing = spawnSync('npx', [...base, '--release', 'Lantern.Road.S01', '--out', out], { env: { ...present, ENCODING_TOOLS_FLAC: '/nonexistent/flac' } });
-    expect(missing.status).toBe(3);
-    expect(missing.stderr.toString()).toContain('flac');
-    expect(missing.stderr.toString()).not.toContain('SvtAv1EncApp');
+    const dir = mkdtempSync(join(tmpdir(), 'et-cli-remux-tools-'));
+    try {
+      const args = [...base, '--release', 'Lantern.Road.S01', '--out', join(dir, 'out'), '--cache', join(dir, 'bs')];
+      const env = { ...present, SEIKOU_ENCODE_DATA: join(dir, 'data') };
+      const r = spawnSync('npx', args, { env });
+      expect(r.status).not.toBe(3);
+      const missing = spawnSync('npx', args, { env: { ...env, ENCODING_TOOLS_FLAC: '/nonexistent/flac' } });
+      expect(missing.status).toBe(3);
+      expect(missing.stderr.toString()).toContain('flac');
+      expect(missing.stderr.toString()).not.toContain('SvtAv1EncApp');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }, 120_000);
 
   it.skipIf(!haveRemuxTools)('remuxes disc1 into a release folder and prints each path it wrote', async () => {
@@ -638,6 +645,26 @@ describe('the NAS on the command line', () => {
       await nas.resume();
     }
   });
+
+  it.skipIf(!haveRemuxTools)('encode nas:<key> … --remux reads the NAS disc and writes one release folder here, the extra in Extras', async () => {
+    await pair();
+    await new EpisodeInfoStore(dataDir).save(disc1Key, '00000', {
+      chapterNames: {},
+      titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } },
+    });
+    const dest = mkdtempSync(join(tmpdir(), 'et-cli-nas-remux-'));
+    try {
+      const code = await cli('encode', `nas:${disc1Key}`, '--playlist', '00000', '--episodes', '1-2,3-4', '--no-subtitles', '--remux', '--release', 'Lantern.Road.S01', '--extras', '2=NCOP1', '--out', dest);
+      expect([code, code === 0 ? '' : err.join('\n')]).toEqual([0, '']);
+      const folders = readdirSync(dest);
+      expect(folders).toHaveLength(1);
+      expect(folders[0]).toMatch(/^Lantern\.Road\.S01\./);
+      expect(readdirSync(join(dest, folders[0]!)).sort()).toEqual(['Extras', expect.stringMatching(/^Lantern\.Road\.S01E01\..*\.mkv$/)]);
+      expect(readdirSync(join(dest, folders[0]!, 'Extras'))).toEqual([expect.stringMatching(/^Lantern\.Road\.S01\.NCOP1\..*\.mkv$/)]);
+    } finally {
+      rmSync(dest, { recursive: true, force: true });
+    }
+  }, 300_000);
 
   it.skipIf(!haveTools)('encode nas:<key> … --nas fetches, encodes and uploads each episode, and leaves nothing behind', async () => {
     await pair();

@@ -173,7 +173,7 @@ The encoder keeps what it learns and downloads in one directory: saved subtitle 
 
 `encode … --remux --release BASE --out DIR` makes remuxes instead of encodes: the disc's video and audio are copied, with the chosen subtitles, fonts and chapter names, and the episodes are named and laid out as a release folder. The options:
 
-- `--remux`: remux instead of encode. It needs `--release` and `--out`, and refuses `--crf`, `--preset`, `--film-grain`, `--svt-args`, `--opus-bitrate`, `--name`, `--nas` and `--web` (exit code 2, the message naming the option), and a `nas:` disc.
+- `--remux`: remux instead of encode. It needs `--release` and `--out`, and refuses `--crf`, `--preset`, `--film-grain`, `--svt-args`, `--opus-bitrate`, `--name`, `--nas` and `--web` (exit code 2, the message naming the option).
 - `--release BASE`: the release's name before the episode, such as `Lantern.Road.S01`.
 - `--tail TAIL`: the name's end after the episode, with the tokens `{res}`, `{video}` and `{audio}` filled from the episode's own streams (default `{res}.BluRay.Remux.{audio}.{video}`, with no group; add the release group yourself, as in `…{video}-grp`).
 - `--extras N=LABEL,…`: marks episodes of `--episodes` (by their number in the list, `2=NCOP1,3=NCED1`) as extras with that label, over the labels the Episodes page saved for this disc. A label is 1 to 32 letters, digits, underscores or hyphens, so `NC.OP` is refused.
@@ -192,7 +192,7 @@ Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp/
 
 The folder is `<BASE>.<tail>` with the tokens of the run's first episode that is not an extra, and an episode is `<BASE>E<nn>.<tail>.mkv`, its number from the Episodes page. An extra is `<BASE>.<label>.<tail>.mkv` in `Extras/` and needs no number. A folder that already exists is added to (an extras run after the episodes, or the next disc of the season). Every file's name is settled, and every episode checked, before the first is written; a file is written under a `.partial` name and renamed, so an earlier remux of the same name survives a failure.
 
-Not copied yet: TrueHD, DTS-HD, HEVC and Dolby Vision, MPEG-2 and VC-1. An episode with one of them is refused (exit code 2) before anything is written. Sending a remux to the NAS through Seikou's server is a later addition; for now point `--out` at the NAS's share mounted over SMB (`--out /Volumes/<share>/Remux`), which puts the files there as they are written.
+A `nas:<disc key>` disc is read from the NAS as for an encode, and its remuxes still go to `--out`. It is remuxed one episode at a time, as its clips are fetched, so each episode is checked and named when its turn comes and not all before the first is written, and the release folder is the one of the first episode written (later episodes join the one folder that starts with `BASE.`). Not copied yet: TrueHD, DTS-HD, HEVC and Dolby Vision, MPEG-2 and VC-1. On a disc folder an episode with one of them is refused (exit code 2) before anything is written. Sending a remux to the NAS through Seikou's server is a later addition; for now point `--out` at the NAS's share mounted over SMB (`--out /Volumes/<share>/Remux`), which puts the files there as they are written.
 
 ### Offline mode
 
