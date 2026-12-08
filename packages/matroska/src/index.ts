@@ -17,6 +17,8 @@ export {
   type AudioPacket,
   type MkvAudioPacket,
   type MkvColour,
+  type MkvMasteringDisplay,
+  type MkvBlockAdditionMapping,
   type SubtitleBlock,
   type MkvAttachment,
   type MkvChapter,

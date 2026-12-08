@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { blocksInOrder, find, findAll, parseMkv, stringOf, uintOf } from './ebml-reader';
+import { blocksInOrder, childOf, find, findAll, floatOf, parseMkv, stringOf, uintOf } from './ebml-reader';
 import { Id } from './ids';
 import { MkvReadError, NotMatroskaError, readMatroska, type MkvBlock } from './reader';
 import { memoryReader, memorySink } from './test-io';
@@ -218,6 +218,55 @@ describe('writeMatroska and readMatroska', () => {
     expect(uintOf(find(tree, Id.DisplayHeight))).toBe(1080n);
     const colour = find(tree, Id.Colour);
     expect([Id.MatrixCoefficients, Id.TransferCharacteristics, Id.Primaries, Id.Range].map((id) => uintOf(find(colour, id)))).toEqual([1n, 1n, 1n, 1n]);
+  });
+
+  it('writes mastering metadata and light levels', async () => {
+    const mastering = {
+      primaries: { rx: 0.68, ry: 0.32, gx: 0.265, gy: 0.69, bx: 0.15, by: 0.06, wx: 0.3127, wy: 0.329 },
+      maxLuminance: 1000,
+      minLuminance: 0.005,
+    };
+    const bytes = await written({
+      video: { ...input().video, codecId: 'V_MPEGH/ISO/HEVC', colour: { matrixCoefficients: 9, transferCharacteristics: 16, primaries: 9, range: 1, mastering, maxCll: 1000, maxFall: 400 } },
+    });
+    const tree = parseMkv(bytes);
+    const colour = find(tree, Id.Colour);
+    expect(uintOf(find(colour, Id.MaxCll))).toBe(1000n);
+    expect(uintOf(find(colour, Id.MaxFall))).toBe(400n);
+    const meta = find(colour, Id.MasteringMetadata);
+    const ids = [Id.PrimaryRChromaticityX, Id.PrimaryRChromaticityY, Id.PrimaryGChromaticityX, Id.PrimaryGChromaticityY, Id.PrimaryBChromaticityX, Id.PrimaryBChromaticityY, Id.WhitePointChromaticityX, Id.WhitePointChromaticityY, Id.LuminanceMax, Id.LuminanceMin];
+    const want = [0.68, 0.32, 0.265, 0.69, 0.15, 0.06, 0.3127, 0.329, 1000, 0.005];
+    ids.forEach((id, i) => {
+      const node = find(meta, id);
+      expect(node.bytes!.length).toBe(4);
+      expect(floatOf(node)).toBeCloseTo(want[i]!, 6);
+    });
+  });
+
+  it('writes a dvcC block addition mapping', async () => {
+    const extra = new Uint8Array([1, 0, 0x2c, 0x01, 0, 0, 0, 0]);
+    const bytes = await written({
+      video: { ...input().video, codecId: 'V_MPEGH/ISO/HEVC', blockAdditionMappings: [{ idType: 0x64766343, idName: 'Dolby Vision configuration', extraData: extra }] },
+    });
+    const entry = findAll(parseMkv(bytes), Id.TrackEntry)[0]!;
+    expect(uintOf(find(entry, Id.MaxBlockAdditionId))).toBe(0n);
+    const mapping = find(entry, Id.BlockAdditionMapping);
+    expect(uintOf(find(mapping, Id.BlockAddIdType))).toBe(0x64766343n);
+    expect(stringOf(find(mapping, Id.BlockAddIdName))).toBe('Dolby Vision configuration');
+    expect(find(mapping, Id.BlockAddIdExtraData).bytes).toEqual(extra);
+    expect(childOf(mapping, Id.BlockAddIdValue)).toBeUndefined();
+  });
+
+  it('leaves both out when not given', async () => {
+    const tree = parseMkv(await written());
+    const entry = findAll(tree, Id.TrackEntry)[0]!;
+    expect(childOf(entry, Id.BlockAdditionMapping)).toBeUndefined();
+    expect(childOf(entry, Id.MaxBlockAdditionId)).toBeUndefined();
+    const withColour = parseMkv(await written({ video: { ...input().video, colour: { matrixCoefficients: 1, transferCharacteristics: 1, primaries: 1, range: 1 } } }));
+    const colour = find(withColour, Id.Colour);
+    expect(childOf(colour, Id.MasteringMetadata)).toBeUndefined();
+    expect(childOf(colour, Id.MaxCll)).toBeUndefined();
+    expect(childOf(colour, Id.MaxFall)).toBeUndefined();
   });
 
   it('keeps decode-order timestamps', async () => {

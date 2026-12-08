@@ -98,6 +98,44 @@ export const Id = {
   TransferCharacteristics: 0x55ba,
   /** RFC 9559, inside Colour: the colour primaries code of ITU-T H.273 (1 is BT.709, 9 BT.2020). */
   Primaries: 0x55bb,
+  /** RFC 9559, inside Colour: the maximum content light level in cd/m2, an unsigned integer. */
+  MaxCll: 0x55bc,
+  /** RFC 9559, inside Colour: the maximum frame-average light level in cd/m2, an unsigned integer. */
+  MaxFall: 0x55bd,
+  /** RFC 9559, inside Colour: master element with the SMPTE ST 2086 mastering display metadata. */
+  MasteringMetadata: 0x55d0,
+  /** RFC 9559, inside MasteringMetadata: red primary x chromaticity (CIE 1931), a float. */
+  PrimaryRChromaticityX: 0x55d1,
+  /** RFC 9559, inside MasteringMetadata: red primary y chromaticity, a float. */
+  PrimaryRChromaticityY: 0x55d2,
+  /** RFC 9559, inside MasteringMetadata: green primary x chromaticity, a float. */
+  PrimaryGChromaticityX: 0x55d3,
+  /** RFC 9559, inside MasteringMetadata: green primary y chromaticity, a float. */
+  PrimaryGChromaticityY: 0x55d4,
+  /** RFC 9559, inside MasteringMetadata: blue primary x chromaticity, a float. */
+  PrimaryBChromaticityX: 0x55d5,
+  /** RFC 9559, inside MasteringMetadata: blue primary y chromaticity, a float. */
+  PrimaryBChromaticityY: 0x55d6,
+  /** RFC 9559, inside MasteringMetadata: white point x chromaticity, a float. */
+  WhitePointChromaticityX: 0x55d7,
+  /** RFC 9559, inside MasteringMetadata: white point y chromaticity, a float. */
+  WhitePointChromaticityY: 0x55d8,
+  /** RFC 9559, inside MasteringMetadata: maximum luminance in cd/m2, a float. */
+  LuminanceMax: 0x55d9,
+  /** RFC 9559, inside MasteringMetadata: minimum luminance in cd/m2, a float. */
+  LuminanceMin: 0x55da,
+  /** RFC 9559, inside TrackEntry: the highest BlockAdditionID used by the track's blocks (0 when additions are in-band only). */
+  MaxBlockAdditionId: 0x55ee,
+  /** RFC 9559, inside TrackEntry: master element describing one kind of block addition. */
+  BlockAdditionMapping: 0x41e4,
+  /** RFC 9559, inside BlockAdditionMapping: the BlockAddID value the mapping applies to. */
+  BlockAddIdValue: 0x41f0,
+  /** RFC 9559, inside BlockAdditionMapping: a human-readable name of the addition. */
+  BlockAddIdName: 0x41a4,
+  /** RFC 9559, inside BlockAdditionMapping: the type of the addition, such as the FourCC of a configuration record. */
+  BlockAddIdType: 0x41e7,
+  /** RFC 9559, inside BlockAdditionMapping: the configuration record that goes with the type. */
+  BlockAddIdExtraData: 0x41ed,
   /** RFC 9559 §5.1.4.1.29: master element with audio settings. */
   Audio: 0xe1,
   /** RFC 9559 §5.1.4.1.29.1: sampling frequency in Hz, as a float. */

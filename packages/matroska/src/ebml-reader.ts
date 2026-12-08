@@ -83,6 +83,8 @@ const MASTERS = new Set<number>([
   Id.TrackEntry,
   Id.Video,
   Id.Colour,
+  Id.MasteringMetadata,
+  Id.BlockAdditionMapping,
   Id.Audio,
   Id.Attachments,
   Id.AttachedFile,

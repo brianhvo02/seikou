@@ -97,6 +97,32 @@ export interface MkvColour {
   primaries: number;
   /** Range: 1 for broadcast (limited) range, 2 for full range. */
   range: 1 | 2;
+  /** When given, written as MasteringMetadata (RFC 9559 §5.1.4.1.28.13 to 28.23): the SMPTE ST 2086 mastering display. */
+  mastering?: MkvMasteringDisplay;
+  /** When given, written as MaxCLL: the maximum content light level in cd/m2. */
+  maxCll?: number;
+  /** When given, written as MaxFALL: the maximum frame-average light level in cd/m2. */
+  maxFall?: number;
+}
+
+/** The mastering display of an HDR picture: CIE 1931 xy chromaticities as floats and luminance in cd/m2. */
+export interface MkvMasteringDisplay {
+  /** Red, green and blue primaries and the white point, each as CIE 1931 x and y. */
+  primaries: { rx: number; ry: number; gx: number; gy: number; bx: number; by: number; wx: number; wy: number };
+  /** The display's maximum luminance in cd/m2. */
+  maxLuminance: number;
+  /** The display's minimum luminance in cd/m2. */
+  minLuminance: number;
+}
+
+/** One BlockAdditionMapping of a video track (RFC 9559 §5.1.4.1.17): a kind of side data carried with its blocks. */
+export interface MkvBlockAdditionMapping {
+  /** Written as BlockAddIDType: the FourCC as a number, such as `0x64766343` for `dvcC`. */
+  idType: number;
+  /** When given, written as BlockAddIDName. */
+  idName?: string;
+  /** Written as BlockAddIDExtraData: the configuration record the type names. */
+  extraData: Uint8Array;
 }
 
 /** Video track settings. */
@@ -118,6 +144,8 @@ export interface VideoTrackInfo {
   displayHeight?: number;
   /** When given, written as the Colour element. */
   colour?: MkvColour;
+  /** When given, written as BlockAdditionMapping elements in the TrackEntry, with MaxBlockAdditionID 0 (the additions are in-band). */
+  blockAdditionMappings?: readonly MkvBlockAdditionMapping[];
 }
 
 /** Audio track settings. */
@@ -360,6 +388,43 @@ function subtitleTrackNumber(input: MkvInput, j: number): number {
   return VIDEO_TRACK + 1 + input.audio.length + j;
 }
 
+function float32(id: number, v: number): Uint8Array {
+  const payload = new Uint8Array(4);
+  new DataView(payload.buffer).setFloat32(0, v, false);
+  return binary(id, payload);
+}
+
+function masteringElement(m: MkvMasteringDisplay): Uint8Array {
+  const p = m.primaries;
+  return master(Id.MasteringMetadata, [
+    float32(Id.PrimaryRChromaticityX, p.rx),
+    float32(Id.PrimaryRChromaticityY, p.ry),
+    float32(Id.PrimaryGChromaticityX, p.gx),
+    float32(Id.PrimaryGChromaticityY, p.gy),
+    float32(Id.PrimaryBChromaticityX, p.bx),
+    float32(Id.PrimaryBChromaticityY, p.by),
+    float32(Id.WhitePointChromaticityX, p.wx),
+    float32(Id.WhitePointChromaticityY, p.wy),
+    float32(Id.LuminanceMax, m.maxLuminance),
+    float32(Id.LuminanceMin, m.minLuminance),
+  ]);
+}
+
+function blockAdditionElements(video: VideoTrackInfo): Uint8Array[] {
+  const mappings = video.blockAdditionMappings;
+  if (mappings === undefined || mappings.length === 0) return [];
+  return [
+    uint(Id.MaxBlockAdditionId, 0),
+    ...mappings.map((m) =>
+      master(Id.BlockAdditionMapping, [
+        ...(m.idName !== undefined ? [utf8(Id.BlockAddIdName, m.idName)] : []),
+        uint(Id.BlockAddIdType, m.idType),
+        binary(Id.BlockAddIdExtraData, m.extraData),
+      ]),
+    ),
+  ];
+}
+
 function videoElement(video: VideoTrackInfo): Uint8Array {
   const { colour } = video;
   return master(Id.Video, [
@@ -375,6 +440,9 @@ function videoElement(video: VideoTrackInfo): Uint8Array {
             uint(Id.Range, colour.range),
             uint(Id.TransferCharacteristics, colour.transferCharacteristics),
             uint(Id.Primaries, colour.primaries),
+            ...(colour.maxCll !== undefined ? [uint(Id.MaxCll, colour.maxCll)] : []),
+            ...(colour.maxFall !== undefined ? [uint(Id.MaxFall, colour.maxFall)] : []),
+            ...(colour.mastering !== undefined ? [masteringElement(colour.mastering)] : []),
           ]),
         ]
       : []),
@@ -405,6 +473,7 @@ function trackEntries(input: MkvInput): { bytes: Uint8Array; audioCodecPrivateAt
     binary(Id.CodecPrivate, video.codecPrivate),
     uint(Id.DefaultDuration, frameDurationNs(video)),
     videoElement(video),
+    ...blockAdditionElements(video),
   ]);
   // Each audio entry's CodecPrivate payload, as an offset from the start of that entry.
   const audioAt: (number | null)[] = [];

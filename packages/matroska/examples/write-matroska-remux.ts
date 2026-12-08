@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Write a remux into memory: an H.264 track with its colour and one key frame, and a FLAC track
+// Write a remux into memory: an H.264 track with its HDR colour, mastering display, light levels and a `dvcC` block addition mapping, and one key frame, and a FLAC track
 // whose one packet is placed by its time in milliseconds, and whose CodecPrivate is replaced once the
 // packets are written (as a FLAC STREAMINFO's length and checksum are known only at the end).
 import { concat, readMatroska, writeMatroska, type MkvSink, type RangeReader } from '@seikou/matroska';
@@ -36,7 +36,20 @@ export default async function example(): Promise<void> {
       interlaced: false,
       displayWidth: 1920,
       displayHeight: 1080,
-      colour: { matrixCoefficients: 1, transferCharacteristics: 1, primaries: 1, range: 1 }, // BT.709, broadcast range
+      colour: {
+        matrixCoefficients: 9,
+        transferCharacteristics: 16,
+        primaries: 9,
+        range: 1, // BT.2020 with PQ, broadcast range
+        mastering: {
+          primaries: { rx: 0.708, ry: 0.292, gx: 0.17, gy: 0.797, bx: 0.131, by: 0.046, wx: 0.3127, wy: 0.329 },
+          maxLuminance: 1000,
+          minLuminance: 0.0001,
+        },
+        maxCll: 1000,
+        maxFall: 400,
+      },
+      blockAdditionMappings: [{ idType: 0x64766343, idName: 'Dolby Vision configuration', extraData: new Uint8Array(24) }], // `dvcC`
     },
     videoPackets: video(),
     audio: [
