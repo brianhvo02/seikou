@@ -1,13 +1,17 @@
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { FileSource } from '@seikou/engine/disc/file-source';
 import { normalizeDiscPaths } from '@seikou/engine/disc/paths';
-import { buildClpi, buildIndex, buildMpls, type MarkSpec, type StreamSpec } from './bdmv-builders';
+import { buildClpi, buildIndex, buildMpls, type MarkSpec, type StreamSpec, type SubPathSpec } from './bdmv-builders';
 import { avcAu } from './h264-units';
 import { muxM2ts, type MuxUnit } from './ts-muxer';
 
 export const VIDEO_PID = 0x1011;
 export const AUDIO_PID = 0x1100;
 export const IG_PID = 0x1400;
+/** The PID of a UHD disc's Dolby Vision enhancement layer, in the base layer's clip or in a sub-path clip of its own. */
+export const EL_PID = 0x1015;
+/** The CLPI `dynamic_range_type` of a Dolby Vision enhancement layer. */
+const DYNAMIC_RANGE_DOLBY_VISION = 2;
 /** 24 fps in 90 kHz ticks. */
 export const FRAME_TICKS_90K = 3750;
 /** 5 ms of 48 kHz audio per LPCM PES (450 ticks at 90 kHz). */
@@ -66,6 +70,11 @@ export interface SyntheticClipSpec {
   corruptAudioPesIndex?: number;
   /** Multiplex audio this many 90 kHz ticks later than its PTS (video leads audio in the stream), as some discs do. */
   audioMuxLag90k?: number;
+  /**
+   * A Dolby Vision enhancement layer multiplexed beside the primary video, on EL_PID (stream_id 0xE1): listed in the
+   * CLPI as HEVC with `dynamic_range_type` 2, and not in the playlists' STN, as on a UHD disc. Units in decode order.
+   */
+  enhancementLayer?: SyntheticVideoUnit[];
   /** Interactive graphics PES payloads (segments, see ig-builders) multiplexed on IG_PID; the playlists get an IG stream entry. */
   igUnits?: Array<{ pts: number; payload: Uint8Array }>;
   /** Several IG streams, each on its own PID, in STN order; replaces `igUnits`. */
@@ -74,6 +83,23 @@ export interface SyntheticClipSpec {
   audioStreams?: SyntheticAudioStream[];
   /** PG streams (segments, see pg-builders), each on its own PID, listed in this order in the CLPI and the STN pg table. */
   pgStreams?: SyntheticPgStream[];
+}
+
+/** A video access unit with its own 90 kHz times. */
+export interface SyntheticVideoUnit {
+  pts: number;
+  dts?: number;
+  payload: Uint8Array;
+}
+
+/**
+ * A clip holding only a Dolby Vision enhancement layer on EL_PID, for a playlist to name through a sub-path (type 10)
+ * beside the play item whose base layer it belongs to. `keyIndices` (units in decode order) become its EP-map entries.
+ */
+export interface SyntheticEnhancementClip {
+  clipId: string;
+  units: SyntheticVideoUnit[];
+  keyIndices: number[];
 }
 
 export interface SyntheticPgStream {
@@ -106,6 +132,8 @@ export interface SyntheticPlaylistSpec {
    * item's end) and metadata placing the window at `x`, `y` (`scale` default 1, `lumaKey` the key's upper limit).
    */
   pip?: Record<number, { x: number; y: number; scale?: number; lumaKey?: number; fromSeconds?: number; seconds?: number }>;
+  /** Play item index → the enhancement-layer clip (from `enhancementClips`) of a type 10 sub-path covering the item. */
+  enhancementLayer?: Record<number, string>;
 }
 
 /** An IG stream carried in a sub-path clip (an m2ts of its own with only the IG PID); every playlist references it from its first sub-path. */
@@ -119,6 +147,8 @@ export interface SyntheticDiscSpec {
   clips: SyntheticClipSpec[];
   /** The IG streams of the play items become entries of stream_type 2 pointing at this sub-path clip (STN subpath 0, subclip 0). */
   subPathIg?: SyntheticSubPathIg;
+  /** Clips that hold only a Dolby Vision enhancement layer (see SyntheticPlaylistSpec.enhancementLayer). */
+  enhancementClips?: SyntheticEnhancementClip[];
   playlists: SyntheticPlaylistSpec[];
   /** Adds BDMV/MovieObject.bdmv (see buildMovieObjects) and, optionally, a replacement index. */
   movieObjects?: Uint8Array<ArrayBuffer>;
@@ -193,6 +223,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
       payload,
       videoIndex: i,
     }));
+    for (const u of clip.enhancementLayer ?? []) units.push({ pid: EL_PID, streamId: 0xe1, pts: u.pts, dts: u.dts, payload: u.payload });
     for (const sv of clip.secondaryVideo ?? []) {
       sv.videoAus.forEach((payload, i) => units.push({ pid: sv.pid, streamId: 0xe1, pts: clip.startPts + i * frameTicks, payload }));
     }
@@ -207,7 +238,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const pgStreams = clip.pgStreams ?? [];
     for (const stream of pgStreams) for (const u of stream.units) units.push({ pid: stream.pid, streamId: 0xbd, pts: u.pts, payload: u.payload });
     const lag = clip.audioMuxLag90k ?? 0;
-    const isAudio = (u: MuxUnit): boolean => u.pid !== VIDEO_PID;
+    const isAudio = (u: MuxUnit): boolean => u.pid !== VIDEO_PID && !(clip.enhancementLayer && u.pid === EL_PID);
     const muxKey = (u: MuxUnit): number => (u.dts ?? u.pts) + (isAudio(u) ? lag : 0);
     units.sort((a, b) => muxKey(a) - muxKey(b) || (isAudio(a) === isAudio(b) ? a.pid - b.pid : isAudio(a) ? -1 : 1));
     const { bytes, unitSpns } = muxM2ts(units);
@@ -221,6 +252,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     const secondaryVideo = (clip.secondaryVideo ?? []).map(({ pid }) => ({ pid, codingType: CodingType.AVC, format: clip.videoFormat, rate: clip.videoRate }));
     const streams: Array<{ pid: number; codingType: number; format?: number; rate?: number; dynamicRange?: number; colorSpace?: number }> = [
       { pid: VIDEO_PID, codingType: videoCodingType, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: clip.videoDynamicRange, colorSpace: clip.videoColorSpace },
+      ...(clip.enhancementLayer ? [{ pid: EL_PID, codingType: CodingType.HEVC, format: clip.videoFormat, rate: clip.videoRate, dynamicRange: DYNAMIC_RANGE_DOLBY_VISION, colorSpace: clip.videoColorSpace }] : []),
       ...secondaryVideo,
       ...audioSpecs.map(({ pid, codingType }) => ({ pid, codingType })),
       ...secondaryAudio.map(({ pid, codingType }) => ({ pid, codingType })),
@@ -244,6 +276,27 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     files.set(
       `BDMV/CLIPINF/${subIg.clipId}.clpi`,
       buildClpi({ numSourcePackets: bytes.length / 192, streams: [{ pid: subIgPid, codingType: CodingType.IG }], presentationStart: start / 2, presentationEnd: start / 2 + 45_000, epMaps: [] }),
+    );
+  }
+
+  for (const el of spec.enhancementClips ?? []) {
+    const units = el.units.map((u, i) => ({ pid: EL_PID, streamId: 0xe1, pts: u.pts, dts: u.dts, payload: u.payload, index: i }));
+    units.sort((a, b) => (a.dts ?? a.pts) - (b.dts ?? b.pts));
+    const { bytes, unitSpns } = muxM2ts(units);
+    const keySet = new Set(el.keyIndices);
+    const entries = units.flatMap((u, i) => (keySet.has(u.index) ? [{ pts: Math.floor(u.pts / 2), spn: unitSpns[i] }] : []));
+    const start = Math.min(...el.units.map((u) => u.pts));
+    const end = Math.max(...el.units.map((u) => u.pts)) + FRAME_TICKS_90K;
+    files.set(`BDMV/STREAM/${el.clipId}.m2ts`, bytes);
+    files.set(
+      `BDMV/CLIPINF/${el.clipId}.clpi`,
+      buildClpi({
+        numSourcePackets: bytes.length / 192,
+        streams: [{ pid: EL_PID, codingType: CodingType.HEVC, dynamicRange: DYNAMIC_RANGE_DOLBY_VISION, colorSpace: 2 }],
+        presentationStart: start / 2,
+        presentationEnd: end / 2,
+        epMaps: [{ pid: EL_PID, entries }],
+      }),
     );
   }
 
@@ -274,7 +327,7 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
     });
     const pip = Object.entries(playlist.pip ?? {}).map(([index, w]) => ({ index: Number(index), w, item: playItems[Number(index)]! }));
     const pipStart = (p: (typeof pip)[number]): number => p.item.inTime + Math.round((p.w.fromSeconds ?? 0) * 45_000);
-    const subPaths = [
+    const subPaths: SubPathSpec[] = [
       ...(subIg ? [{ type: 3, items: [{ clipId: subIg.clipId, inTime: 0, outTime: 45_000 }] }] : []),
       ...(pip.length > 0
         ? [{
@@ -289,6 +342,11 @@ export function buildSyntheticDisc(spec: SyntheticDiscSpec): Map<string, Uint8Ar
           }]
         : []),
     ];
+    for (const [index, clipId] of Object.entries(playlist.enhancementLayer ?? {})) {
+      if (!spec.enhancementClips?.some((c) => c.clipId === clipId)) throw new Error(`unknown enhancement-layer clip ${clipId}`);
+      const item = playItems[Number(index)]!;
+      subPaths.push({ type: 10, items: [{ clipId, inTime: item.inTime, outTime: item.outTime, syncPlayItemId: Number(index), syncPts: item.inTime }] });
+    }
     const pipMetadata = pip.map((p) => ({ clipRef: p.index, lumaKey: p.w.lumaKey, positions: [{ time: pipStart(p), x: p.w.x, y: p.w.y, scale: p.w.scale }] }));
     files.set(`BDMV/PLAYLIST/${playlist.id}.mpls`, buildMpls({ playItems, marks, uoMask: playlist.uoMask, subPaths: subPaths.length > 0 ? subPaths : undefined, pipMetadata: pipMetadata.length > 0 ? pipMetadata : undefined }));
   }
