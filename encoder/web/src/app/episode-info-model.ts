@@ -112,21 +112,24 @@ export function withTitles(rows: readonly EpisodeRow[], entryId: number, titles:
   return rows.map((r) => (r.title === null || aniListIdOf(r.title) !== entryId ? r : { ...r, title: { ...r.title, name: titles[r.title.episode] ?? null } }));
 }
 
-/** What a NAS encode lacks: the episode indices with no title and number. An extra needs none. */
+/** Whether a row is an extra that will be saved as one: marked, with a label the rule takes. A marked row with no such label is not saved as an extra, so it still needs a title. */
+const savedExtra = (r: EpisodeRow): boolean => r.extra !== null && EXTRA_LABEL.test(r.extra);
+
+/** What a NAS encode lacks: the episode indices with no title and number. An extra with a label needs none. */
 export function missingTitles(rows: readonly EpisodeRow[]): number[] {
-  return rows.filter((r) => r.title === null && r.extra === null).map((r) => r.index);
+  return rows.filter((r) => r.title === null && !savedExtra(r)).map((r) => r.index);
 }
 
-/** The episode indices whose entry is only a suggestion: the backend reads saved choices only, so a NAS encode lacks these too. Extras are left out. */
+/** The episode indices whose entry is only a suggestion: the backend reads saved choices only, so a NAS encode lacks these too. Extras with a label are left out. */
 export function suggestedTitles(rows: readonly EpisodeRow[]): number[] {
-  return rows.filter((r) => r.title !== null && r.prefilled && r.extra === null).map((r) => r.index);
+  return rows.filter((r) => r.title !== null && r.prefilled && !savedExtra(r)).map((r) => r.index);
 }
 
-/** The saved episodes that share one title and number (one encode id), in groups of indices; the NAS keeps one file per id. Extras are left out. */
+/** The saved episodes that share one title and number (one encode id), in groups of indices; the NAS keeps one file per id. Extras with a label are left out. */
 export function sharedTitles(rows: readonly EpisodeRow[]): number[][] {
   const byPair = new Map<string, number[]>();
   for (const r of rows) {
-    if (r.title === null || r.prefilled || r.extra !== null) continue;
+    if (r.title === null || r.prefilled || savedExtra(r)) continue;
     const pair = encodeId(r.title.title, r.title.episode);
     byPair.set(pair, [...(byPair.get(pair) ?? []), r.index]);
   }

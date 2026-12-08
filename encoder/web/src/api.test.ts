@@ -112,6 +112,14 @@ describe('createApi', () => {
     expect(JSON.parse(calls[1]!.body as string)).toEqual({ chapterNames: { '2': 'Opening' }, titles: {} });
   });
 
+  it('leaves extras out of the body when the info has none, so the saved labels stay', async () => {
+    const info = { chapterNames: {}, titles: {}, savedAt: '2026-11-09T10:00:00.000Z' };
+    const { fetch, calls } = recorder(() => ok({ info }));
+    const api = createApi('', 'secret', SID, fetch);
+    await api.saveEpisodeInfo('f.ab', '00800', info);
+    expect(JSON.parse(calls[0]!.body as string)).not.toHaveProperty('extras');
+  });
+
   it('sends the extra labels when the info carries them', async () => {
     const info = { chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' };
     const { fetch, calls } = recorder(() => ok({ info }));

@@ -178,6 +178,10 @@ describe('missingTitles', () => {
   it('an extra row needs no title', () => {
     expect(missingTitles([row(1, 1, 990010), { ...row(2, 4, null), extra: 'NCOP1' }])).toEqual([]);
   });
+
+  it('an extra with no label, or one the rule refuses, still needs a title', () => {
+    expect(missingTitles([{ ...row(1, 1, null), extra: '' }, { ...row(2, 4, null), extra: 'NC.OP' }])).toEqual([1, 2]);
+  });
 });
 
 describe('suggestedTitles', () => {
@@ -231,6 +235,11 @@ describe('toInfo', () => {
   it('sends the extras given, leaving out labels the rule refuses', () => {
     const out = toInfo([row(1, 1, 990010)], {}, {}, { '1': 'NCOP1', '4': 'NC.OP', '7': '', '9': 'Menu' });
     expect(out.extras).toEqual({ '1': 'NCOP1', '9': 'Menu' });
+  });
+
+  it('keeps every valid label and drops each refused one', () => {
+    const out = toInfo([], {}, {}, { '2': 'NC/ED', '3': 'NCED_2', '4': '-PV', '5': 'x'.repeat(33), '6': 'Menu-1' });
+    expect(out.extras).toEqual({ '3': 'NCED_2', '6': 'Menu-1' });
   });
 
   it('sends no extras when none are given', () => {

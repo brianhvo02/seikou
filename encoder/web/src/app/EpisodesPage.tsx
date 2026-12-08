@@ -123,12 +123,17 @@ function ExtraControl({ row, disabled, onToggle, onLabel }: { readonly row: Epis
             placeholder="NCED1, PV, Menu"
             aria-label={`Extra label for episode ${row.index}`}
             aria-invalid={refused}
-            aria-describedby={refused ? errorId : undefined}
+            aria-describedby={refused || row.extra === '' ? errorId : undefined}
             onChange={(e) => onLabel(e.target.value)}
           />
           {refused && (
             <span className="error field-error" id={errorId} role="alert">
               Letters, digits, - and _, up to 32, starting with a letter or digit
+            </span>
+          )}
+          {row.extra === '' && (
+            <span className="hint" id={errorId}>
+              Type a label, such as NCOP1.
             </span>
           )}
         </div>
@@ -395,13 +400,13 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
       return { ...d, chapterNames, titles: toInfo(rows, {}, d.titles).titles };
     });
   };
-  /** Marks a row as an extra (the playlist's first extra offered `NCOP1`, a later one no label) or unmarks it. */
+  /** Marks a row as an extra (the playlist's first extra offered `NCOP1`; with any label already held, kept ones of other groupings included, no label) or unmarks it. */
   const toggleExtra = (row: EpisodeRow): void => {
     update((d) => {
       const extras = { ...d.extras };
       const key = String(row.firstChapter);
       if (key in extras) delete extras[key];
-      else extras[key] = rows.some((r) => String(r.firstChapter) in d.extras) ? '' : FIRST_EXTRA_LABEL;
+      else extras[key] = Object.keys(d.extras).length > 0 ? '' : FIRST_EXTRA_LABEL;
       return { ...d, extras };
     });
   };
@@ -528,7 +533,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
                         <span className="muted">{chaptersText(e.from, e.to)}</span>
                       </div>
                       {row !== undefined && <ExtraControl row={row} disabled={!editable} onToggle={() => toggleExtra(row)} onLabel={(label) => labelExtra(row, label)} />}
-                      {row !== undefined && row.extra !== null && <p className="hint">An extra needs no episode number</p>}
+                      {row !== undefined && row.extra !== null && EXTRA_LABEL.test(row.extra) && <p className="hint">An extra needs no episode number</p>}
                       {row !== undefined && (
                         <EpisodeTitlePicker
                           api={api}

@@ -457,6 +457,29 @@ describe('EpisodesPage extras', () => {
     for (const call of saveEpisodeInfo.mock.calls) expect(Object.values(call[2].extras ?? {})).not.toContain('NC.OP');
   });
 
+  it('an extra with no label still needs a title before Mark checked', async () => {
+    const { api } = infoApi();
+    api.library = vi.fn(async () => ({ roots: [], savedRoots: [], runRoots: [], unreadableRoots: [], scanning: false, discs: [{ key: KEY, label: 'LANTERN_HARBOR_D1', relPath: 'LANTERN_HARBOR_D1', root: '/media/discs', source: 'nas' as const, playlistCount: 1, recordPlaylists: [], otherPaths: [] }], nas: { paired: true, scanning: false, reachable: true } }));
+    api.nasPrefill = vi.fn(async (): Promise<NasPrefill> => ({ title: null, episodes: [], episodeSpec: null }));
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(1));
+    fireEvent.change(screen.getByLabelText('Extra label for episode 1'), { target: { value: '' } });
+    expect(screen.getByText('Type a label, such as NCOP1.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Extra label for episode 1'), { target: { value: 'PV' } });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('offers no label to a new extra while a kept label of another grouping is held', async () => {
+    const { api } = infoApi();
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' }));
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(1));
+    expect((screen.getByLabelText('Extra label for episode 1') as HTMLInputElement).value).toBe('');
+  });
+
   it('an extra needs no title before Mark checked', async () => {
     const { api } = infoApi();
     api.library = vi.fn(async () => ({ roots: [], savedRoots: [], runRoots: [], unreadableRoots: [], scanning: false, discs: [{ key: KEY, label: 'LANTERN_HARBOR_D1', relPath: 'LANTERN_HARBOR_D1', root: '/media/discs', source: 'nas' as const, playlistCount: 1, recordPlaylists: [], otherPaths: [] }], nas: { paired: true, scanning: false, reachable: true } }));
