@@ -13,9 +13,9 @@ async function* stream<U>(items: U[]): AsyncGenerator<U> {
   yield* items;
 }
 
-async function cut(text: string, start: number, end: number): Promise<string> {
+async function cut(text: string, start: number, end: number, holdTrailing = true): Promise<string> {
   const out: string[] = [];
-  for await (const u of cutDecodeOrder(stream(units(text)), start, end, () => 'Chapter 2 at 0:00:02.002')) out.push(u.name);
+  for await (const u of cutDecodeOrder(stream(units(text)), start, end, () => 'Chapter 2 at 0:00:02.002', holdTrailing)) out.push(u.name);
   return out.join(' ');
 }
 
@@ -30,6 +30,15 @@ describe('cutDecodeOrder', () => {
 
   it('keeps a trailing reference a kept picture needs', async () => {
     expect(await cut('I0 P3 B1 B2 P6 B4 B5 I9', 0, 5)).toBe('I0 P3 B1 B2 P6 B4');
+  });
+
+  it('holds only reference pictures past the end', async () => {
+    expect(await cut('I0 P3 B1 B2 P6 B5 B4', 0, 5)).toBe('I0 P3 B1 B2 P6 B4');
+  });
+
+  it('ends at the first trailing reference when another segment follows', async () => {
+    expect(await cut('I0 P3 B1 B2 P6 B4 B5 I9', 0, 5, false)).toBe('I0 P3 B1 B2');
+    expect(await cut('I0 P3 B1 B2 B5 P4 I9', 0, 5, false)).toBe('I0 P3 B1 B2 P4');
   });
 
   it('drops trailing pictures nothing kept needs', async () => {

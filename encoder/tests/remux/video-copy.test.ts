@@ -27,6 +27,8 @@ async function collect(packets: AsyncIterable<MkvVideoPacket>): Promise<MkvVideo
 }
 
 describe('copyH264', () => {
+  // Exact counts and the whole grid hold because disc1 is I and P pictures only, with chapters on key frames; disc2
+  // below has B pictures and open GOPs.
   it('copies every planned frame on the planned grid', async () => {
     const { playlist, probes, pmts } = await disc1();
     const plans: EpisodePlan[] = planEpisodes(playlist, probes, parseEpisodeSpec('1-2,3-', playlist.chapters.length), [], pmts);
@@ -51,6 +53,28 @@ describe('copyH264', () => {
         expect(first).toBeGreaterThan(1);
         expect(first + 4).toBeLessThanOrEqual(p.data.length);
       }
+    }
+  });
+
+  it('copies B pictures and open GOPs on the grid', async () => {
+    // fixtures/synthetic/disc2: one 6 s clip of I, P and B pictures (key frames at frames 0, 48 and 96, each with
+    // leading pictures of the GOP before it) and chapters at those key frames. An episode ending at an open GOP loses
+    // the pictures decoded after the next key frame; the next drops them as leading pictures.
+    const playlist = await loadPlaylist(fx('../fixtures/synthetic/disc2'), '00000');
+    const probes = new Map([[playlist.items[0]!.clipId, await probeClip(playlist.items[0]!)]]);
+    const plans = planEpisodes(playlist, probes, parseEpisodeSpec('1,2,3', playlist.chapters.length), [], new Map());
+    for (const plan of plans) {
+      const out = await collect((await copyH264(plan)).packets);
+      expect(out[0]!.keyframe).toBe(true);
+      expect(out[0]!.timeMs).toBe(0);
+      const times = out.map((p) => p.timeMs!);
+      for (const t of times) expect(Number.isInteger(t) && t >= 0).toBe(true);
+      const sorted = [...times].sort((a, b) => a - b);
+      expect(new Set(sorted).size).toBe(sorted.length);
+      const grid = new Set(Array.from({ length: plan.frameCount }, (_, i) => videoMs(i, plan.video)));
+      for (const t of sorted) expect(grid.has(t)).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(plan.frameCount);
+      expect(out.length).toBeGreaterThanOrEqual(plan.frameCount - 3);
     }
   });
 

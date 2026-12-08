@@ -37,8 +37,11 @@ function clockText(ms: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(whole % 1000).padStart(3, '0')}`;
 }
 
-/** One access unit (or one frame's two fields) of a segment, in decode order. */
-interface VideoUnit extends CutUnit {
+/**
+ * One access unit (or one frame's two fields) of a segment, in decode order.
+ * @internal
+ */
+export interface VideoUnit extends CutUnit {
   /** Annex B bytes, MVC units removed. */
   data: Uint8Array;
   /** The SPS and PPS NAL units the unit carries (the first field's, for a field pair). */
@@ -46,8 +49,11 @@ interface VideoUnit extends CutUnit {
   pps: readonly Uint8Array[];
 }
 
-/** One access unit as read, before field pairs are joined. */
-interface RawUnit extends VideoUnit {
+/**
+ * One access unit as read, before field pairs are joined.
+ * @internal
+ */
+export interface RawUnit extends VideoUnit {
   field: 'top' | 'bottom' | null;
 }
 
@@ -82,8 +88,13 @@ async function* readUnits(segment: Segment, frame90: number): AsyncGenerator<Raw
   }
 }
 
-/** `units` with each top field and the bottom field right after it (or the other way round) joined into one unit. */
-async function* joinFields(units: AsyncIterable<RawUnit>): AsyncGenerator<VideoUnit> {
+/**
+ * `units` with each field and the opposite field right after it (top then bottom, or bottom then top) joined into
+ * one unit: the bytes in order, the first field's frame, key flag, SPS and PPS, a reference when either field is. A
+ * field with no opposite field after it is passed on alone.
+ * @internal
+ */
+export async function* joinFields(units: AsyncIterable<RawUnit>): AsyncGenerator<VideoUnit> {
   let pending: RawUnit | null = null;
   for await (const unit of units) {
     if (pending && unit.field !== null && unit.field !== pending.field) {
@@ -125,7 +136,8 @@ function colourOf(sps: Uint8Array): MkvColour | undefined {
  * item's video PID; each PES is one access unit, and a field-coded frame's two fields become one packet. The units
  * are cut by `cutDecodeOrder` to the segment's planned frames, so the episode starts on a key frame (else a
  * `RemuxCutError` naming the chapter and its time in the play item) and leading pictures of that key frame are
- * dropped. Packets are numbered in decode order across segments and timed at `videoMs` of their frame on the
+ * dropped; only the episode's last segment keeps a trailing reference picture, so no block of one segment is timed on
+ * a frame of the next. Packets are numbered in decode order across segments and timed at `videoMs` of their frame on the
  * episode's timeline (a later segment's frames after the frames before it), so blocks share the grid of chapters,
  * subtitles and an encode's frames. Each packet holds the unit's NAL units length-prefixed (`avcSample`).
  *
@@ -148,7 +160,9 @@ export async function copyH264(plan: EpisodePlan): Promise<{ track: VideoTrackIn
     for (const [s, segment] of plan.segments.entries()) {
       const [start, end] = segment.videoFrames;
       if (end > start) {
-        const cut = cutDecodeOrder(joinFields(readUnits(segment, frame90)), start, end, () => startText(plan, s, frame90));
+        // A held reference at the end of a segment would be timed on frames of the next one, so only the last holds it.
+        const last = s === plan.segments.length - 1;
+        const cut = cutDecodeOrder(joinFields(readUnits(segment, frame90)), start, end, () => startText(plan, s, frame90), last);
         for await (const unit of cut) yield { unit, frame: framesBefore + unit.frame - start };
       }
       framesBefore += end - start;
