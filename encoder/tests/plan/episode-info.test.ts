@@ -84,6 +84,21 @@ describe('EpisodeInfoStore', () => {
   });
 });
 
+describe('extra labels', () => {
+  it('keeps extra labels', () => {
+    const info = parseEpisodeInfo({ chapterNames: {}, titles: {}, extras: { '7': 'NCOP1', '9': 'PV_2-b' } });
+    expect(info.extras).toEqual({ '7': 'NCOP1', '9': 'PV_2-b' });
+    expect(parseEpisodeInfo({ chapterNames: {}, titles: {} })).not.toHaveProperty('extras');
+  });
+
+  it('refuses a label with a dot', () => {
+    for (const label of ['NC.OP', '', '-x', 'a/b', 'x'.repeat(33), 5]) {
+      expect(() => parseEpisodeInfo({ chapterNames: {}, titles: {}, extras: { '7': label } })).toThrow(EpisodeInfoError);
+    }
+    expect(() => parseEpisodeInfo({ chapterNames: {}, titles: {}, extras: { '0': 'NCOP' } })).toThrow(EpisodeInfoError);
+  });
+});
+
 describe('older info files', () => {
   it('reads the AniList form as AniList titles and saves it in the new form', async () => {
     const dir = join(dataDir, 'chapters', KEY);

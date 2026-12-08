@@ -41,6 +41,8 @@ export interface EpisodeInfo {
   readonly chapterNames: Readonly<Record<string, string>>;
   /** First playlist chapter of an episode (as a string key) → its title and number. */
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
+  /** First playlist chapter of a group (as a string key) → the label of the extra it is (`NCOP1`); a group with no entry is an episode. */
+  readonly extras?: Readonly<Record<string, string>>;
   /** Set when the user marked the playlist checked; it holds only while `isChecked` says so. */
   readonly checked?: CheckedMark;
   /** ISO 8601, set by the store on save. */
@@ -66,6 +68,7 @@ const MAX_NAME = 100;
 const MAX_TITLE = 300;
 /** C0 and C1 control characters and DEL. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const EXTRA_LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 /** The encoder's own chapter name, which counts as no name. */
 const DEFAULT_NAME = /^Chapter \d+$/;
 
@@ -139,8 +142,16 @@ export function parseEpisodeInfo(value: unknown): Omit<EpisodeInfo, 'savedAt'> {
       ...(showName === null ? {} : { showName }),
     };
   }
+  let extras: Record<string, string> | undefined;
+  if (o.extras !== undefined) {
+    extras = {};
+    for (const [key, label] of chapterKeys(plainObject(o.extras, 'extras'), 'extras')) {
+      if (typeof label !== 'string' || !EXTRA_LABEL.test(label)) bad(`extras.${key}: a label is 1 to 32 letters, digits, underscores or hyphens`);
+      extras[key] = label;
+    }
+  }
   const checked = o.checked === undefined ? undefined : parseChecked(o.checked);
-  return { chapterNames, titles, ...(checked === undefined ? {} : { checked }) };
+  return { chapterNames, titles, ...(extras === undefined ? {} : { extras }), ...(checked === undefined ? {} : { checked }) };
 }
 
 function parseChecked(value: unknown): CheckedMark {
@@ -303,5 +314,5 @@ export function migrateRecordChapters(
       moved = true;
     });
   }
-  return moved ? { chapterNames, titles: { ...info?.titles }, ...(info?.checked === undefined ? {} : { checked: info.checked }) } : null;
+  return moved ? { chapterNames, titles: { ...info?.titles }, ...(info?.extras === undefined ? {} : { extras: info.extras }), ...(info?.checked === undefined ? {} : { checked: info.checked }) } : null;
 }

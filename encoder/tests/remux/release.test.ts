@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { EpisodePlan } from '../../src/plan/episodes';
+import type { SelectedAudio } from '../../src/plan/audio-streams';
+import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type ReleaseTokens } from '../../src/remux/release';
+
+const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
+const tokens: ReleaseTokens = { e: 1, res: '1080p', video: 'H.264', audio: 'FLAC2.0' };
+
+let outDir: string;
+beforeEach(() => {
+  outDir = mkdtempSync(join(tmpdir(), 'release-'));
+});
+afterEach(() => rmSync(outDir, { recursive: true, force: true }));
+
+function plan(height: number, interlaced: boolean): EpisodePlan {
+  return { video: { height, interlaced } } as unknown as EpisodePlan;
+}
+function audio(codingType: number, channels: number): SelectedAudio {
+  return { codingType, channels } as unknown as SelectedAudio;
+}
+
+describe('release names', () => {
+  it('names an episode, an extra and the folder', async () => {
+    const folder = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
+    const ep = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(ep).toEqual({
+      folder,
+      file: join(folder, 'Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'),
+    });
+    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: 'NCOP1', folderTokens: tokens });
+    expect(ex.file).toBe(join(folder, 'Extras', 'Lantern.Road.S02.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'));
+  });
+
+  it('adds extras to the existing release folder', async () => {
+    const folder = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
+    mkdirSync(folder);
+    const episode = join(folder, 'Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv');
+    writeFileSync(episode, 'x');
+    const own = { ...tokens, audio: 'DD2.0' };
+    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens: own, extra: 'NCED1', folderTokens: own });
+    expect(ex.folder).toBe(folder);
+    expect(ex.file).toBe(join(folder, 'Extras', 'Lantern.Road.S02.NCED1.1080p.BluRay.Remux.DD2.0.H.264-grp.mkv'));
+    expect(readdirSync(folder)).toEqual(['Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv']);
+  });
+
+  it('refuses an unknown tail token', () => {
+    expect(() => checkReleasePart('{res}.{n}-grp', 'tail')).toThrow(RemuxNameError);
+    expect(() => checkReleasePart(TAIL, 'tail')).not.toThrow();
+  });
+
+  it('refuses a slash in the release base', () => {
+    for (const bad of ['a/b', 'a\\b', 'a..b', '', 'a:b', 'a*b', 'a?b', 'a"b', 'a<b', 'a>b', 'a|b']) {
+      expect(() => checkReleasePart(bad, 'release')).toThrow(/release/);
+    }
+    expect(() => checkReleasePart('Lantern.Road.S02', 'release')).not.toThrow();
+  });
+
+  it('names 1080i and 5.1', () => {
+    expect(releaseTokens(plan(1080, true), [audio(0x81, 6)], 3)).toEqual({ e: 3, res: '1080i', video: 'H.264', audio: 'DD5.1' });
+    expect(releaseTokens(plan(720, false), [audio(0x84, 8)], null)).toMatchObject({ res: '720p', audio: 'DDP7.1' });
+    expect(releaseTokens(plan(2160, false), [audio(0x80, 2)], 1)).toMatchObject({ res: '2160p', audio: 'FLAC2.0' });
+    expect(releaseTokens(plan(576, false), [audio(0x82, 1)], 1)).toMatchObject({ res: '576p', audio: 'DTS1.0' });
+    expect(releaseTokens(plan(480, true), [audio(0x82, 6)], 1)).toMatchObject({ res: '480i' });
+    expect(fillTail(TAIL, { e: 1, res: '1080i', video: 'H.264', audio: 'DD5.1' })).toBe('1080i.BluRay.Remux.DD5.1.H.264-grp');
+  });
+
+  it('refuses an episode without a number', async () => {
+    await expect(
+      releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens: { ...tokens, e: null }, extra: null, folderTokens: tokens }),
+    ).rejects.toThrow('has no episode number on the Episodes page');
+  });
+});
