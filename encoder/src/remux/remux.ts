@@ -8,9 +8,10 @@ import { join } from 'node:path';
 import type { MkvAudioTrack, TrackLabel } from '@seikou/matroska';
 import type { EncodeEvent } from '../encode';
 import { pidHex } from '../disc/pmt';
-import { readOggFlac } from '../mux/ogg-flac';
+import { readOggFlac, withStreamInfoTotals, type OggFlacStream } from '../mux/ogg-flac';
 import { abortError, closePackets, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
-import { flacChain, type Chain, type RemuxToolPaths } from '../pipeline/chain';
+import { flacChain, type FlacChain, type RemuxToolPaths } from '../pipeline/chain';
+import type { PcmDigest } from '../pipeline/pcm-digest';
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
@@ -61,7 +62,8 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
 
 /**
  * Remuxes one plan into one MKV through `muxPlan`: the video copied by `copyH264`, each of `o.audio` that is LPCM
- * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth), and each
+ * decoded by the audio script and encoded by `flacChain` (an `A_FLAC` track at the stream's own bit depth, its
+ * STREAMINFO's total samples and MD5 set once its frames are written), and each
  * AC-3, DTS or E-AC-3 stream copied by `copyAudio` (its Channels the count its own headers give), in `o.audio`'s order. `checkRemuxable` runs first, and the video's
  * first segment is read before any tool starts, so a refused stream or a cut that is not on a key frame
  * (`RemuxCutError`) throws with nothing running and no partial file. Otherwise as `muxPlan`: written as
@@ -81,7 +83,7 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
       // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
       const video = await copyH264(plan, o.firstFramePlaylistUs);
       // From here the video holds its first clip open: a failure before `muxPlan` has the packets closes them here.
-      let chains: (Chain | null)[];
+      let chains: (FlacChain | null)[];
       try {
         // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
         chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
@@ -90,7 +92,7 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
         throw err;
       }
       return {
-        chains: chains.filter((c): c is Chain => c !== null),
+        chains: chains.filter((c): c is FlacChain => c !== null),
         tracks: async () => {
           const flacs = await Promise.all(chains.map((c) => (c === null ? null : readOggFlac(c.stream)))).catch(async (err: unknown) => {
             await closePackets(video.packets);
@@ -99,7 +101,8 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
           const tracks = audio.map((a, i): Omit<MkvAudioTrack, keyof TrackLabel> => {
             const flac = flacs[i];
             if (flac) {
-              return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, packets: flac.packets };
+              const finalCodecPrivate = streamInfoTotals(flac, chains[i]!.pcm);
+              return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, finalCodecPrivate, packets: flac.packets };
             }
             const copy = copies[i]!;
             return { codecId: copy.codecId, channels: copy.channels, sampleRate: a.sampleRate, packets: copy.packets };
@@ -110,6 +113,22 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
     },
     onEvent,
   );
+}
+
+/**
+ * The FLAC track's CodecPrivate with STREAMINFO's total samples and MD5 set, once its frames are read: the samples flac
+ * encoded, which must be as many as the WAV's (`pcm`), and the WAV's MD5 when its samples are the FLAC's (integers of
+ * the same bits per sample), else an MD5 of 0 (unknown), as STREAMINFO allows. Rejects when the counts differ.
+ */
+function streamInfoTotals(flac: OggFlacStream, pcm: Promise<PcmDigest>): Promise<Uint8Array> {
+  const final = Promise.all([flac.totalSamples, pcm]).then(([samples, wav]) => {
+    if (samples !== wav.frames) throw new Error(`flac encoded ${samples} samples of the ${wav.frames} it was given`);
+    const same = !wav.float && wav.bitsPerSample === flac.bitDepth;
+    return withStreamInfoTotals(flac.codecPrivate, samples, same ? wav.md5 : new Uint8Array(16));
+  });
+  // Awaited by the writer only once every frame is written; a mux that fails before then never asks.
+  final.catch(() => undefined);
+  return final;
 }
 
 /** What `releaseFiles` names: a run's episodes as planned, each with its chosen audio. */

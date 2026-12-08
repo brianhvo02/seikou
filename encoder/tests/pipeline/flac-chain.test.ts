@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip } from '../../src/disc/probe';
 import { flacFrameSamples, readOggFlac } from '../../src/mux/ogg-flac';
 import { flacChain } from '../../src/pipeline/chain';
+import type { PcmDigest } from '../../src/pipeline/pcm-digest';
 import { buildAudioScript } from '../../src/pipeline/vpy';
 import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
 import { collect } from '../helpers/streams';
@@ -54,6 +56,8 @@ interface FlacRun {
   decoded: Buffer;
   /** vspipe's WAV samples of the same script. */
   source: Buffer;
+  /** The chain's own count and MD5 of the samples it gave flac. */
+  pcm: PcmDigest;
 }
 
 async function firstEpisodeThroughFlac(disc: string, episodes: string): Promise<FlacRun> {
@@ -76,7 +80,7 @@ async function firstEpisodeThroughFlac(disc: string, episodes: string): Promise<
     const decoded = execFileSync(tools.flac, ['-d', '--ogg', '--force-raw-format', '--endian=little', '--sign=signed', '--silent', '-o', '-', '-'], { input: ogg, maxBuffer: 1 << 28 });
     const source = wavData(execFileSync(tools.vspipe, [script, '-', '-c', 'wav'], { maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }));
     const planned = plan!.segments.reduce((sum, s) => sum + s.audioTracks[0]!.samples[1] - s.audioTracks[0]!.samples[0], 0);
-    return { bitDepth: flac.bitDepth, samples, planned, lpcmBits: lpcmBitDepth(plan!.segments[0]!.item.m2tsPath, AUDIO_PID), decoded, source };
+    return { bitDepth: flac.bitDepth, samples, planned, lpcmBits: lpcmBitDepth(plan!.segments[0]!.item.m2tsPath, AUDIO_PID), decoded, source, pcm: await chain.pcm };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -92,6 +96,9 @@ describe.skipIf(!haveRemuxTools)('flacChain with vspipe, BestSource and flac', (
     expect(r.source.length).toBe(r.planned * 2 * 3);
     expect(r.source.some((b, i) => i % 3 === 0 && b !== 0)).toBe(true);
     expect(r.decoded.equals(r.source)).toBe(true);
+    // STREAMINFO's MD5 is over the decoded samples, signed little-endian in 3 bytes: what flac -d gives back.
+    expect(r.pcm.frames).toBe(r.planned);
+    expect(Buffer.from(r.pcm.md5).toString('hex')).toBe(createHash('md5').update(r.decoded).digest('hex'));
   }, 60000);
 
   it('keeps 16-bit depth', async () => {

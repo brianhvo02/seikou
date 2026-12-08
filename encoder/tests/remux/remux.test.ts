@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -140,6 +141,35 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
       expect(tags).toMatchObject({ SEIKOU_REMUX: '1', SEIKOU_DISC_KEY: discKey });
     }
     expect(readdirSync(join(out, FOLDER), { recursive: true }).filter((n) => String(n).endsWith('.partial'))).toEqual([]);
+  }, 600_000);
+
+  it('writes a 24-bit FLAC track whose STREAMINFO gives its length and MD5, which flac -t checks', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const [path] = await encodeEpisodes(options(fx('fixtures/disc-lpcm24'), '1-2', out), () => {});
+    const mkv = await readMkv(path!);
+    const track = mkv.tracks.find((t) => t.codecId === 'A_FLAC')!;
+    const frames: Uint8Array[] = [];
+    let samples = 0;
+    for await (const b of mkv.blocks()) {
+      if (b.track !== track.number) continue;
+      frames.push(b.data);
+      samples += (flacBlockMs(b.data) * 48_000) / 1000;
+    }
+    // A native FLAC file: `fLaC`, STREAMINFO (the last metadata block), then the frames.
+    const info = track.codecPrivate!.subarray(8);
+    expect(((info[12]! >> 1) & 0x07) + 1).toBe(2);
+    expect((((info[12]! & 0x01) << 4) | (info[13]! >> 4)) + 1).toBe(24);
+    expect((info[13]! & 0x0f) * 2 ** 32 + Buffer.from(info).readUInt32BE(14)).toBe(samples);
+    expect(info.subarray(18, 34).some((b) => b !== 0)).toBe(true);
+    const file = join(out, 'extracted.flac');
+    writeFileSync(file, Buffer.concat([track.codecPrivate!, ...frames]));
+    const flac = remuxToolPaths()!.flac;
+    execFileSync(flac, ['-t', '--silent', file]);
+    // flac -t compares the MD5: a wrong one fails it.
+    const wrong = Buffer.concat([track.codecPrivate!, ...frames]);
+    wrong[8 + 18] = wrong[8 + 18]! ^ 0xff;
+    writeFileSync(file, wrong);
+    expect(() => execFileSync(flac, ['-t', '--silent', file], { stdio: 'pipe' })).toThrow(/MD5/);
   }, 600_000);
 
   it('copies AC-3 and DTS beside FLAC', async () => {

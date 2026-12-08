@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type { Readable } from 'node:stream';
+import { digestWav, type PcmDigest } from './pcm-digest';
 import { guardWav, type WavExpectation } from './wav-guard';
 
 // Video and audio travel through two-process pipelines with no intermediate files: `vspipe` runs
@@ -228,17 +229,34 @@ export function audioChain(tools: ToolPaths, scriptPath: string, opusArgs: strin
   );
 }
 
+/** The remux's audio chain: a `Chain` whose WAV samples are also counted and hashed on their way into flac. */
+export interface FlacChain extends Chain {
+  /**
+   * Resolves once vspipe's WAV has ended with its sample count and MD5 (`digestWav`), which flac, writing to a pipe,
+   * leaves out of STREAMINFO. Rejects when the WAV is cut short; it never settles when the chain stops before then.
+   */
+  pcm: Promise<PcmDigest>;
+}
+
 /**
- * `vspipe script.vpy - -c wav | guardWav | flac --ogg --best --ignore-chunk-sizes --silent -o - -`: the script's audio
+ * `vspipe script.vpy - -c wav | guardWav | digestWav | flac --ogg --best --ignore-chunk-sizes --silent -o - -`: the script's audio
  * as WAV into flac, whose stdout is an Ogg FLAC stream (read it with `readOggFlac`). flac encodes at the WAV's own
  * bit depth: vspipe writes BestSource's 24-bit output as 24-bit samples in 3 bytes (WAVE_FORMAT_EXTENSIBLE), so
  * 24-bit LPCM stays 24-bit and 16-bit stays 16. `--ignore-chunk-sizes` reads samples to the end of the pipe whatever
- * the `data` chunk's size says. The WAV passes through `guardWav` with `expected`, as in `audioChain`.
+ * the `data` chunk's size says. The WAV passes through `guardWav` with `expected`, as in `audioChain`, then through
+ * `digestWav`, whose count and MD5 `pcm` gives.
  */
-export function flacChain(tools: RemuxToolPaths, scriptPath: string, expected: WavExpectation): Chain {
-  return runChain(
+export function flacChain(tools: RemuxToolPaths, scriptPath: string, expected: WavExpectation): FlacChain {
+  const wav: { pcm?: Promise<PcmDigest> } = {};
+  const chain = runChain(
     { name: 'vspipe', cmd: tools.vspipe, args: [scriptPath, '-', '-c', 'wav'] },
     { name: 'flac', cmd: tools.flac, args: ['--ogg', '--best', '--ignore-chunk-sizes', '--silent', '-o', '-', '-'] },
-    (out) => guardWav(out, expected),
+    (out) => {
+      const digested = digestWav(guardWav(out, expected));
+      wav.pcm = digested.digest;
+      return digested.stream;
+    },
   );
+  // runChain calls `between` before it returns.
+  return { ...chain, pcm: wav.pcm! };
 }

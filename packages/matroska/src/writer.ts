@@ -159,6 +159,12 @@ export type MkvAudioTrack = AudioTrackInfo &
     packets: AsyncIterable<MkvAudioPacket>;
     /** Opus only: resolves after `packets` is consumed, and its `discardPadding48` samples at the end of the last packet are marked as DiscardPadding. Without it no padding is marked; other codecs ignore it. */
     end?: Promise<{ discardPadding48: number }>;
+    /**
+     * Resolves once `packets` is consumed with the track's final CodecPrivate, written over `codecPrivate` in place:
+     * what only the end of the stream tells, such as a FLAC STREAMINFO's total samples and MD5. It must be exactly as
+     * long as `codecPrivate`, which it needs (`writeMatroska` throws otherwise); a rejection fails the write.
+     */
+    finalCodecPrivate?: Promise<Uint8Array>;
   };
 
 /** One subtitle event or display set, placed on the MKV's timeline. */
@@ -379,49 +385,80 @@ function isOpus(audio: AudioTrackInfo): boolean {
   return (audio.codecId ?? OPUS) === OPUS;
 }
 
-function trackEntries(input: MkvInput): Uint8Array {
+/** Where `master(id, children)` puts its children: the bytes of its id and size. */
+function headerLength(element: Uint8Array, children: readonly Uint8Array[]): number {
+  return element.length - children.reduce((n, c) => n + c.length, 0);
+}
+
+/**
+ * The Tracks element, and where each audio track's CodecPrivate payload starts within it (null for a track with
+ * none), so a final CodecPrivate can be written over it.
+ */
+function trackEntries(input: MkvInput): { bytes: Uint8Array; audioCodecPrivateAt: (number | null)[] } {
   const { video } = input;
-  return master(Id.Tracks, [
-    master(Id.TrackEntry, [
-      uint(Id.TrackNumber, VIDEO_TRACK),
-      uint(Id.TrackUID, VIDEO_TRACK),
-      uint(Id.TrackType, TRACK_TYPE_VIDEO),
-      ...labelElements(video),
-      ascii(Id.CodecID, video.codecId ?? 'V_AV1'),
-      binary(Id.CodecPrivate, video.codecPrivate),
-      uint(Id.DefaultDuration, frameDurationNs(video)),
-      videoElement(video),
-    ]),
-    ...input.audio.map((audio, i) =>
-      master(Id.TrackEntry, [
-        uint(Id.TrackNumber, audioTrackNumber(i)),
-        uint(Id.TrackUID, audioTrackNumber(i)),
-        uint(Id.TrackType, TRACK_TYPE_AUDIO),
-        ...labelElements(audio),
-        ascii(Id.CodecID, audio.codecId ?? OPUS),
-        ...(audio.codecPrivate !== undefined ? [binary(Id.CodecPrivate, audio.codecPrivate)] : []),
-        ...(audio.codecDelayNs !== undefined ? [uint(Id.CodecDelay, audio.codecDelayNs)] : []),
-        ...(audio.seekPreRollNs !== undefined ? [uint(Id.SeekPreRoll, audio.seekPreRollNs)] : []),
-        master(Id.Audio, [
-          float64(Id.SamplingFrequency, audio.sampleRate),
-          uint(Id.Channels, audio.channels),
-          ...(audio.bitDepth !== undefined ? [uint(Id.BitDepth, audio.bitDepth)] : []),
-        ]),
-      ]),
-    ),
-    ...input.subtitles.map((sub, j) =>
-      master(Id.TrackEntry, [
-        uint(Id.TrackNumber, subtitleTrackNumber(input, j)),
-        uint(Id.TrackUID, subtitleTrackNumber(input, j)),
-        uint(Id.TrackType, TRACK_TYPE_SUBTITLE),
-        ...labelElements(sub),
-        ...(sub.isForced === true ? [uint(Id.FlagForced, 1)] : []),
-        uint(Id.FlagLacing, 0),
-        ascii(Id.CodecID, sub.codecId),
-        ...(sub.codecPrivate !== undefined ? [binary(Id.CodecPrivate, sub.codecPrivate)] : []),
-      ]),
-    ),
+  const videoEntry = master(Id.TrackEntry, [
+    uint(Id.TrackNumber, VIDEO_TRACK),
+    uint(Id.TrackUID, VIDEO_TRACK),
+    uint(Id.TrackType, TRACK_TYPE_VIDEO),
+    ...labelElements(video),
+    ascii(Id.CodecID, video.codecId ?? 'V_AV1'),
+    binary(Id.CodecPrivate, video.codecPrivate),
+    uint(Id.DefaultDuration, frameDurationNs(video)),
+    videoElement(video),
   ]);
+  // Each audio entry's CodecPrivate payload, as an offset from the start of that entry.
+  const audioAt: (number | null)[] = [];
+  const audioEntries = input.audio.map((audio, i) => {
+    const before = [
+      uint(Id.TrackNumber, audioTrackNumber(i)),
+      uint(Id.TrackUID, audioTrackNumber(i)),
+      uint(Id.TrackType, TRACK_TYPE_AUDIO),
+      ...labelElements(audio),
+      ascii(Id.CodecID, audio.codecId ?? OPUS),
+    ];
+    const codecPrivate = audio.codecPrivate !== undefined ? [binary(Id.CodecPrivate, audio.codecPrivate)] : [];
+    const children = [
+      ...before,
+      ...codecPrivate,
+      ...(audio.codecDelayNs !== undefined ? [uint(Id.CodecDelay, audio.codecDelayNs)] : []),
+      ...(audio.seekPreRollNs !== undefined ? [uint(Id.SeekPreRoll, audio.seekPreRollNs)] : []),
+      master(Id.Audio, [
+        float64(Id.SamplingFrequency, audio.sampleRate),
+        uint(Id.Channels, audio.channels),
+        ...(audio.bitDepth !== undefined ? [uint(Id.BitDepth, audio.bitDepth)] : []),
+      ]),
+    ];
+    const entry = master(Id.TrackEntry, children);
+    const element = codecPrivate[0];
+    audioAt.push(
+      element === undefined
+        ? null
+        : headerLength(entry, children) + before.reduce((n, c) => n + c.length, 0) + element.length - audio.codecPrivate!.length,
+    );
+    return entry;
+  });
+  const subtitleEntries = input.subtitles.map((sub, j) =>
+    master(Id.TrackEntry, [
+      uint(Id.TrackNumber, subtitleTrackNumber(input, j)),
+      uint(Id.TrackUID, subtitleTrackNumber(input, j)),
+      uint(Id.TrackType, TRACK_TYPE_SUBTITLE),
+      ...labelElements(sub),
+      ...(sub.isForced === true ? [uint(Id.FlagForced, 1)] : []),
+      uint(Id.FlagLacing, 0),
+      ascii(Id.CodecID, sub.codecId),
+      ...(sub.codecPrivate !== undefined ? [binary(Id.CodecPrivate, sub.codecPrivate)] : []),
+    ]),
+  );
+  const entries = [videoEntry, ...audioEntries, ...subtitleEntries];
+  const bytes = master(Id.Tracks, entries);
+  let at = headerLength(bytes, entries) + videoEntry.length;
+  const audioCodecPrivateAt = audioEntries.map((entry, i) => {
+    const offset = audioAt[i]!;
+    const start = at;
+    at += entry.length;
+    return offset === null ? null : start + offset;
+  });
+  return { bytes, audioCodecPrivateAt };
 }
 
 function randomUid(taken: Set<bigint>): bigint {
@@ -513,8 +550,8 @@ const WEBM_CODECS: ReadonlySet<string> = new Set(['V_AV1', 'V_VP8', 'V_VP9', 'A_
  * Checks what `writeMatroska` can check without reading packets: a `webm` input has no subtitle
  * tracks or attachments and, of the `video` and `audio` it is given, only the WebM codecs (`V_AV1`,
  * `V_VP8`, `V_VP9`, `A_OPUS`, `A_VORBIS`), and every subtitle block has a whole, non-negative time and
- * duration and comes in time order. Throws the same errors `writeMatroska` does (RangeError for a
- * bad time or duration). A caller that opens a file for `writeMatroska` runs it first, so a bad
+ * duration and comes in time order, and an audio track with a `finalCodecPrivate` has a `codecPrivate`. Throws the
+ * same errors `writeMatroska` does (RangeError for a bad time or duration). A caller that opens a file for `writeMatroska` runs it first, so a bad
  * input leaves an existing file alone.
  * @example ../examples/check-matroska-input.ts
  */
@@ -531,6 +568,9 @@ export function checkMatroskaInput(
     ];
     const other = codecs.find((c) => !WEBM_CODECS.has(c));
     if (other !== undefined) throw new Error(`a WebM file carries no ${other} track`);
+  }
+  for (const a of input.audio ?? []) {
+    if (a.finalCodecPrivate !== undefined && a.codecPrivate === undefined) throw new Error(`audio track "${a.name}" has a final CodecPrivate but no CodecPrivate to write it over`);
   }
   checkSubtitleBlocks(input.subtitles);
 }
@@ -638,7 +678,9 @@ interface SubtitleState {
  * a track's blocks are out of time order, and when a `webm` input has subtitle tracks,
  * attachments or a codec WebM does not list; throws while writing when there are no video packets, the first video packet is
  * not a key frame, or a video or audio packet's `timeMs` is negative or not a whole number of
- * milliseconds (RangeError, naming the track).
+ * milliseconds (RangeError, naming the track), or an audio track's `finalCodecPrivate` is not as long as its
+ * `codecPrivate`. An audio track's `finalCodecPrivate` is awaited after every packet is written and put in place of
+ * its `codecPrivate`, before the size, SeekHead and duration are.
  * @example ../examples/write-matroska.ts
  */
 export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<MkvResult> {
@@ -672,7 +714,9 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
     await w.append(info);
 
     const tracksPos = w.pos - base;
-    await w.append(trackEntries(input));
+    const tracks = trackEntries(input);
+    const tracksStart = w.pos;
+    await w.append(tracks.bytes);
 
     let attachmentsPos: number | null = null;
     if (input.attachments.length > 0) {
@@ -829,6 +873,16 @@ export async function writeMatroska(sink: MkvSink, input: MkvInput): Promise<Mkv
 
     const cuesPos = w.pos - base;
     await w.append(cuesElement(cues));
+
+    // Final CodecPrivates, known once every packet is written, over the ones written at the start.
+    for (const [i, a] of input.audio.entries()) {
+      if (a.finalCodecPrivate === undefined) continue;
+      const final = await a.finalCodecPrivate;
+      if (final.length !== a.codecPrivate!.length) {
+        throw new Error(`audio track "${a.name}": its final CodecPrivate is ${final.length} bytes, not the ${a.codecPrivate!.length} written`);
+      }
+      await w.writeAt(final, tracksStart + tracks.audioCodecPrivateAt[i]!);
+    }
 
     let durationNs = videoEndNs;
     for (const a of audios) if (a.endNs > durationNs) durationNs = a.endNs;

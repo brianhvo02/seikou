@@ -11,6 +11,8 @@ import { readOggPackets } from './ogg';
 //
 // STREAMINFO's body: minimum and maximum block size (2 bytes each), minimum and maximum frame size (3 each), then 20
 // bits of sample rate, 3 of channels minus 1, 5 of bits per sample minus 1, 36 of total samples, and a 16-byte MD5.
+// flac writing to a pipe can't seek back, so it leaves total samples and the MD5 at 0 (unknown); `withStreamInfoTotals`
+// sets them.
 //
 // A frame header (FLAC format §9.1): a 15-bit sync code 0b111111111111100 and the blocking-strategy bit (so the
 // first two bytes are 0xFF 0xF8 or 0xF9), the block-size code (4 bits) and sample-rate code (4), channels (4), bit
@@ -27,6 +29,8 @@ export interface OggFlacStream {
   bitDepth: number;
   /** One FLAC frame per packet, stamped from the samples before it. Single-use; reading it drives the stream. */
   packets: AsyncIterable<MkvAudioPacket>;
+  /** Resolves once `packets` has given its last frame, with the samples (per channel) of every frame; never before. */
+  totalSamples: Promise<number>;
 }
 
 const STREAMINFO_TYPE = 0;
@@ -115,6 +119,11 @@ export async function readOggFlac(stream: Readable): Promise<OggFlacStream> {
   const rate = BigInt(sampleRate);
   const nsAt = (samples: bigint): bigint => (samples * 1_000_000_000n) / rate;
 
+  let resolveTotal!: (samples: number) => void;
+  const totalSamples = new Promise<number>((res) => {
+    resolveTotal = res;
+  });
+
   async function* packets(): AsyncGenerator<MkvAudioPacket> {
     let samplesBefore = 0n;
     let frame: Uint8Array | null = firstFrame;
@@ -127,7 +136,32 @@ export async function readOggFlac(stream: Readable): Promise<OggFlacStream> {
       const more = await source.next();
       frame = more.done === true ? null : more.value.data;
     }
+    resolveTotal(Number(samplesBefore));
   }
 
-  return { codecPrivate, sampleRate, channels, bitDepth, packets: packets() };
+  return { codecPrivate, sampleRate, channels, bitDepth, packets: packets(), totalSamples };
+}
+
+/** STREAMINFO's total samples field holds 36 bits. */
+const MAX_TOTAL_SAMPLES = 2 ** 36 - 1;
+
+/**
+ * A copy of `codecPrivate` (`fLaC` and STREAMINFO, as `readOggFlac` gives it) with STREAMINFO's total samples (36
+ * bits) and MD5 of the unencoded samples (16 bytes) set, which flac leaves at 0 when it writes to a pipe. Throws when
+ * `codecPrivate` is no `fLaC` and STREAMINFO, `totalSamples` does not fit 36 bits or `md5` is not 16 bytes.
+ */
+export function withStreamInfoTotals(codecPrivate: Uint8Array, totalSamples: number, md5: Uint8Array): Uint8Array {
+  const body = 8; // `fLaC` and the 4-byte block header
+  if (codecPrivate.length < body + STREAMINFO_SIZE || codecPrivate[0] !== 0x66 || codecPrivate[1] !== 0x4c || codecPrivate[2] !== 0x61 || codecPrivate[3] !== 0x43 || (codecPrivate[4]! & 0x7f) !== STREAMINFO_TYPE) {
+    throw new Error('FLAC: the CodecPrivate does not start with fLaC and STREAMINFO');
+  }
+  if (!Number.isInteger(totalSamples) || totalSamples < 0 || totalSamples > MAX_TOTAL_SAMPLES) throw new Error(`FLAC: ${totalSamples} samples do not fit STREAMINFO`);
+  if (md5.length !== 16) throw new Error(`FLAC: an MD5 is 16 bytes, not ${md5.length}`);
+  const out = codecPrivate.slice();
+  // Bits 108 to 143 of the body: the low four bits of byte 13, then bytes 14 to 17.
+  const high = Math.floor(totalSamples / 2 ** 32);
+  out[body + 13] = (out[body + 13]! & 0xf0) | high;
+  new DataView(out.buffer, out.byteOffset).setUint32(body + 14, totalSamples >>> 0, false);
+  out.set(md5, body + 18);
+  return out;
 }

@@ -295,6 +295,45 @@ describe('writeMatroska and readMatroska', () => {
     expect(mkv.durationMs).toBeCloseTo(512, 3);
   });
 
+  it('writes a final CodecPrivate over the first once the packets are written, and nothing else changes', async () => {
+    const first = enc.encode('fLaC-first-0000');
+    const final = enc.encode('fLaC-final-1234');
+    const flac = (finalCodecPrivate?: Promise<Uint8Array>) => ({
+      name: 'Japanese',
+      language: 'jpn',
+      isDefault: true,
+      codecId: 'A_FLAC',
+      codecPrivate: first,
+      sampleRate: 48000,
+      channels: 2,
+      packets: of(Array.from({ length: 4 }, (_, i) => ({ data: new Uint8Array([0xf1, i]), timeMs: i * 85, durationNs: 85_000_000n }))),
+      ...(finalCodecPrivate !== undefined ? { finalCodecPrivate } : {}),
+    });
+    const ac3 = { name: 'English', language: 'eng', isDefault: false, codecId: 'A_AC3', sampleRate: 48000, channels: 6, packets: of([{ data: new Uint8Array([0xac]), timeMs: 0, durationNs: 32_000_000n }]) };
+    const plain = memorySink();
+    await writeMatroska(plain, input({ audio: [ac3, flac()], subtitles: [], attachments: [] }));
+    const patched = memorySink();
+    await writeMatroska(patched, input({ audio: [{ ...ac3, packets: of([{ data: new Uint8Array([0xac]), timeMs: 0, durationNs: 32_000_000n }]) }, flac(Promise.resolve(final))], subtitles: [], attachments: [] }));
+    const a = plain.bytes();
+    const b = patched.bytes();
+    const mkv = await readMatroska(memoryReader(b));
+    expect(mkv.tracks[2]!.codecPrivate).toEqual(final);
+    // Only the CodecPrivate's bytes differ (the attachment UIDs are random, so this input has none).
+    const differ = [...a.keys()].filter((i) => a[i] !== b[i]);
+    expect(a.length).toBe(b.length);
+    const at = [...a.keys()].find((i) => first.every((byte, k) => a[i + k] === byte))!;
+    expect(differ.every((i) => i >= at && i < at + first.length)).toBe(true);
+    expect(differ.length).toBeGreaterThan(0);
+  });
+
+  it('refuses a final CodecPrivate of another length, or with no CodecPrivate', async () => {
+    const flac = { name: 'Japanese', language: 'jpn', isDefault: true, codecId: 'A_FLAC', sampleRate: 48000, channels: 2, packets: of([{ data: new Uint8Array([0xf1]), timeMs: 0, durationNs: 85_000_000n }]) };
+    await expect(writeMatroska(memorySink(), input({ audio: [{ ...flac, codecPrivate: enc.encode('fLaC'), finalCodecPrivate: Promise.resolve(enc.encode('fLaC!')) }] }))).rejects.toThrow(
+      'audio track "Japanese": its final CodecPrivate is 5 bytes, not the 4 written',
+    );
+    expect(() => checkMatroskaInput({ subtitles: [], attachments: [], audio: [{ ...flac, finalCodecPrivate: Promise.resolve(enc.encode('fLaC')) }] })).toThrow(/no CodecPrivate/);
+  });
+
   it('refuses an audio or video time that is not whole milliseconds at or after 0, naming the track', async () => {
     const ac3 = (timeMs: number) =>
       input({
