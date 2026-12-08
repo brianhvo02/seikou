@@ -646,6 +646,34 @@ describe('the NAS on the command line', () => {
     }
   });
 
+  it('encode nas:<key> … --remux with an episode the Episodes page gives no number exits 2 before fetching any clip, even with a tool missing', async () => {
+    await pair();
+    // The episode at chapter 1 has its number; the one at chapter 3 has none.
+    await new EpisodeInfoStore(dataDir).save(disc1Key, '00000', {
+      chapterNames: {},
+      titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } },
+    });
+    const dest = mkdtempSync(join(tmpdir(), 'et-cli-nas-remux-'));
+    try {
+      err.length = 0;
+      out.length = 0;
+      expect(await cli('encode', `nas:${disc1Key}`, '--playlist', '00000', '--episodes', '1-2,3-4', '--no-subtitles', '--remux', '--release', 'Lantern.Road.S01', '--out', dest)).toBe(2);
+      expect(err).toEqual(['Episode 2 has no episode number on the Episodes page.']);
+      expect(out.filter((l) => l.includes('fetching'))).toEqual([]);
+      const state = JSON.parse(readFileSync(join(mirrorDirOf(dataDir, disc1Key), 'fetch.json'), 'utf8')) as { ranges: Record<string, [number, number][]> };
+      const clipBytes = Object.entries(state.ranges).filter(([path]) => path.endsWith('.m2ts')).reduce((n, [, ranges]) => n + ranges.reduce((m, [a, b]) => m + b - a, 0), 0);
+      expect(clipBytes).toBe(0);
+      expect(readdirSync(dest)).toEqual([]);
+      // A missing tool does not hide the refusal.
+      vi.stubEnv('ENCODING_TOOLS_FLAC', '/nonexistent/flac');
+      err.length = 0;
+      expect(await cli('encode', `nas:${disc1Key}`, '--playlist', '00000', '--episodes', '1-2,3-4', '--no-subtitles', '--remux', '--release', 'Lantern.Road.S01', '--out', dest)).toBe(2);
+      expect(err).toEqual(['Episode 2 has no episode number on the Episodes page.']);
+    } finally {
+      rmSync(dest, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(!haveRemuxTools)('encode nas:<key> … --remux reads the NAS disc and writes one release folder here, the extra in Extras', async () => {
     await pair();
     await new EpisodeInfoStore(dataDir).save(disc1Key, '00000', {

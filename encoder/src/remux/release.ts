@@ -45,7 +45,7 @@ export interface FirstAudio {
  * (null when it has none). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`).
  * Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
-export function releaseTokens(plan: EpisodePlan, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
+export function releaseTokens(plan: { video: Pick<EpisodePlan['video'], 'height' | 'interlaced'> }, first: FirstAudio | undefined, episodeNumber: number | null): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
   const codec = AUDIO_NAMES[first.codingType];
   if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);

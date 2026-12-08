@@ -15,9 +15,10 @@ import type { PcmDigest } from '../pipeline/pcm-digest';
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
 import { EXTRA_LABEL, type EpisodeInfo } from '../plan/episode-info';
-import type { EpisodePlan } from '../plan/episodes';
+import type { EpisodeChapter, EpisodePlan } from '../plan/episodes';
+import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
-import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type ReleaseTokens } from './release';
+import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens } from './release';
 import { copyH264 } from './video-copy';
 
 /** CLPI stream coding type of H.264 video, the one video a remux copies. */
@@ -41,7 +42,7 @@ export class RemuxUnsupportedError extends Error {
  * `audio` is neither LPCM nor a coding type `COPIED_AUDIO` holds (`Remux doesn't copy Dolby TrueHD audio yet (stream
  * PID 0x1102).`). It reads nothing, so it runs before anything is written.
  */
-export function checkRemuxable(plan: EpisodePlan, audio: readonly SelectedAudio[]): void {
+export function checkRemuxable(plan: Pick<RemuxShape, 'video'>, audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[]): void {
   const video = plan.video.codingType;
   if (video !== H264) {
     throw new RemuxUnsupportedError(`Remux doesn't support ${VIDEO_NAMES[video] ?? `coding type 0x${video.toString(16)}`} video yet.`);
@@ -131,10 +132,34 @@ function streamInfoTotals(flac: OggFlacStream, pcm: Promise<PcmDigest>): Promise
   return final;
 }
 
+/** What naming and checking an episode's remux reads of its plan, all of it from the playlist and its CLPIs. */
+export interface RemuxShape {
+  /** The episode's number in the run's list. */
+  index: number;
+  /** Its chapters; only the first one's playlist chapter is read. */
+  chapters: readonly Pick<EpisodeChapter, 'playlistChapter'>[];
+  video: Pick<VideoProbe, 'codingType' | 'height' | 'interlaced'>;
+}
+
 /** What `releaseFiles` names: a run's episodes as planned, each with its chosen audio. */
 export interface RemuxEpisode {
   plan: EpisodePlan;
   audio: readonly SelectedAudio[];
+}
+
+/** What `checkReleaseNames` checks: a run's episodes as their playlist describes them, each with its chosen audio. */
+export interface RemuxEpisodeShape {
+  plan: RemuxShape;
+  audio: readonly Pick<SelectedAudio, 'pid' | 'codingType'>[];
+}
+
+/** What naming a run's episodes takes besides the episodes. */
+interface ReleaseNaming {
+  outDir: string;
+  base: string;
+  tail: string;
+  extras: Readonly<Record<number, string>>;
+  info: EpisodeInfo | null;
 }
 
 /**
@@ -147,18 +172,38 @@ export interface RemuxEpisode {
  * first episode); see `releasePaths`. Two episodes named the same file are refused. `{audio}`'s layout is read from
  * each episode's first audio stream (`readAudioLayout`), so the clips it starts in must be readable.
  */
-export async function releaseFiles(o: {
-  outDir: string;
-  base: string;
-  tail: string;
-  extras: Readonly<Record<number, string>>;
-  info: EpisodeInfo | null;
-  episodes: readonly RemuxEpisode[];
-}): Promise<Map<number, string>> {
+export async function releaseFiles(o: ReleaseNaming & { episodes: readonly RemuxEpisode[] }): Promise<Map<number, string>> {
+  return nameEpisodes(o, async ({ plan, audio }) => {
+    const lead = audio[0];
+    return lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
+  });
+}
+
+/** The layout `checkReleaseNames` names every first audio stream with: one for all, since no stream is read. */
+const UNREAD_LAYOUT = { channels: 0, lfe: 0 };
+
+/**
+ * What `releaseFiles` checks, reading no clip: the same refusals (`RemuxUnsupportedError`, `RemuxNameError`), with
+ * every first audio stream's layout taken as one and the same, so two episodes are refused as one file when their
+ * names would differ only in `{audio}`'s channels. A run over a NAS disc calls it before fetching any clip.
+ */
+export async function checkReleaseNames(o: ReleaseNaming & { episodes: readonly RemuxEpisodeShape[] }): Promise<void> {
+  await nameEpisodes(o, async ({ audio }) => {
+    const lead = audio[0];
+    return lead === undefined ? undefined : { codingType: lead.codingType, layout: UNREAD_LAYOUT };
+  });
+}
+
+/** `releaseFiles` with `firstAudio` giving each episode's first audio stream as its name tells it. */
+async function nameEpisodes<E extends RemuxEpisodeShape>(
+  o: ReleaseNaming & { episodes: readonly E[] },
+  firstAudio: (episode: E) => Promise<FirstAudio | undefined>,
+): Promise<Map<number, string>> {
   checkReleasePart(o.base, 'release');
   checkReleasePart(o.tail, 'tail');
   const named: { index: number; extra: string | null; tokens: ReleaseTokens }[] = [];
-  for (const { plan, audio } of o.episodes) {
+  for (const episode of o.episodes) {
+    const { plan, audio } = episode;
     checkRemuxable(plan, audio);
     const first = plan.chapters[0]?.playlistChapter;
     const key = first === undefined ? undefined : String(first);
@@ -168,9 +213,7 @@ export async function releaseFiles(o: {
       if (!EXTRA_LABEL.test(extra)) throw new RemuxNameError(`The label "${extra}" of episode ${plan.index} is not 1 to 32 letters, digits, underscores or hyphens.`);
     }
     const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
-    const lead = audio[0];
-    const firstAudio = lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType) };
-    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, firstAudio, number) });
+    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, await firstAudio(episode), number) });
   }
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();

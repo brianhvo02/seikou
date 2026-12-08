@@ -9,12 +9,13 @@ import { discKeyOfFolder } from '../../src/disc/disc-key';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { readPlaylistPmts } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
-import { encodeEpisodes, type EncodeOptions } from '../../src/encode';
+import { checkRemuxRun, encodeEpisodes, type EncodeOptions } from '../../src/encode';
 import { readMkv } from '../../src/mux/mkv-file';
 import { nodeRangeReader } from '../../src/mux/node-io';
 import { ChainError } from '../../src/pipeline/chain';
 import type { EpisodeInfo } from '../../src/plan/episode-info';
 import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
+import { RemuxNameError } from '../../src/remux/release';
 import { RemuxUnsupportedError } from '../../src/remux/remux';
 import type { SubtitleRecord } from '../../src/subs/record';
 import { haveRemuxTools, remuxToolPaths } from '../helpers/tools';
@@ -112,6 +113,36 @@ async function disc3Plans(): Promise<ReturnType<typeof planEpisodes>> {
   const probes = new Map<string, ClipProbe>();
   for (const item of playlist.items) probes.set(item.clipId, await probeClip(item));
   return planEpisodes(playlist, probes, parseEpisodeSpec('1-', playlist.chapters.length), [], await readPlaylistPmts(playlist));
+}
+
+describe('checkRemuxRun, reading no clip', () => {
+  /** `options` without tools, and a disc whose clips are hidden, so a read of one fails. */
+  function checked(disc: string, episodes: string, extra: Partial<EncodeOptions> = {}): Promise<void> {
+    const { tools: _tools, remux, ...rest } = options(fx(disc), episodes, mkdtempSync(join(tmpdir(), 'remux-out-')), extra);
+    return checkRemuxRun({ ...rest, remux: remux!, discDir: copyWithoutClips(fx(disc)) });
+  }
+
+  it('passes a run it would write', async () => {
+    await expect(checked('fixtures/disc1', '1-2,3-', { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } } })).resolves.toBeUndefined();
+  });
+
+  it('refuses an episode with no number, two episodes in one file and a stream it does not copy', async () => {
+    await expect(checked('fixtures/disc1', '1-2,3-')).rejects.toThrow(new RemuxNameError('Episode 2 has no episode number on the Episodes page.'));
+    await expect(checked('fixtures/disc1', '1-2,3-', { remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 1: 'NCOP1', 2: 'NCOP1' } } })).rejects.toThrow(/Episodes 1 and 2 would both be written to/);
+    await expect(checked('fixtures/disc3', '1-')).rejects.toThrow(new RemuxUnsupportedError("Remux doesn't copy Dolby TrueHD audio yet (stream PID 0x1102)."));
+  });
+});
+
+/** A copy of `disc`'s navigation files (BDMV, its PLAYLIST and CLIPINF), with every clip left out. */
+function copyWithoutClips(disc: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'remux-noclips-'));
+  for (const sub of ['', 'PLAYLIST', 'CLIPINF', 'STREAM']) mkdirSync(join(dir, 'BDMV', sub), { recursive: true });
+  for (const sub of ['', 'PLAYLIST', 'CLIPINF']) {
+    for (const entry of readdirSync(join(disc, 'BDMV', sub), { withFileTypes: true })) {
+      if (entry.isFile()) writeFileSync(join(dir, 'BDMV', sub, entry.name), readFileSync(join(disc, 'BDMV', sub, entry.name)));
+    }
+  }
+  return dir;
 }
 
 describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {

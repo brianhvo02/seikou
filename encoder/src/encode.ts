@@ -2,11 +2,11 @@
 import { mkdir, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { episodePgsTracks } from './disc/pgs';
-import { loadPlaylist } from './disc/playlist';
+import { loadPlaylist, type Playlist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
-import { probeClip, type ClipProbe } from './disc/probe';
+import { clipVideo, probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
-import { releaseFiles, remuxPlan } from './remux/remux';
+import { checkReleaseNames, releaseFiles, remuxPlan } from './remux/remux';
 import { assertPlanFetched } from './nas/fetch';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
@@ -16,7 +16,7 @@ import { buildAudioScript, buildVideoScript } from './pipeline/vpy';
 import { loadEncodeRecord, NoAudioChosenError } from './subs/encode-record';
 import { episodeSubtitleTracks, recordFontLoader } from './subs/episode-subtitles';
 import { selectAudio, type SelectedAudio } from './plan/audio-streams';
-import { episodeItems, EpisodeSpecError, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan } from './plan/episodes';
+import { episodeItems, EpisodeSpecError, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from './plan/episodes';
 import { chapterName, EpisodeInfoStore, type EpisodeInfo } from './plan/episode-info';
 import { discKeyOfFolder } from './disc/disc-key';
 import { episodeTags } from './mux/episode-tags';
@@ -252,6 +252,72 @@ export async function encodePlan(o: PlanEncodeOptions, onEvent: (e: EncodeEvent)
   );
 }
 
+/** What a run reads before it plans: the playlist, its episodes, the saved record and the Episodes page's choices. */
+async function runInputs(o: Omit<EncodeOptions, 'tools'>): Promise<{
+  playlist: Playlist;
+  specs: EpisodeSpec[];
+  wanted: (index: number) => boolean;
+  record: SubtitleRecord | null;
+  discKey: string;
+  info: EpisodeInfo | null;
+}> {
+  const playlist = await loadPlaylist(resolve(o.discDir), o.playlistId);
+  const specs = parseEpisodeSpec(o.episodes, playlist.chapters.length);
+  if (o.onlyEpisodes?.length === 0) throw new EpisodeSpecError('onlyEpisodes is empty; leave it out to encode every episode');
+  for (const n of o.onlyEpisodes ?? []) {
+    if (!Number.isInteger(n) || n < 1 || n > specs.length) throw new EpisodeSpecError(`Episode ${String(n)} is not in the episode list, which has ${specs.length}`);
+  }
+  const wanted = (index: number): boolean => o.onlyEpisodes === undefined || o.onlyEpisodes.includes(index);
+  // The record is checked before anything is planned; later steps read the subtitle choices from it, and only from this one read.
+  const record =
+    o.record !== undefined
+      ? o.record
+      : await loadEncodeRecord({
+          discDir: resolve(o.discDir),
+          playlistId: o.playlistId,
+          episodeSpec: o.episodes,
+          dataDir: o.dataDir,
+          noSubtitles: o.noSubtitles,
+        });
+  const discKey = (await discKeyOfFolder(resolve(o.discDir))).key;
+  const info = o.episodeInfo !== undefined ? o.episodeInfo : await new EpisodeInfoStore(o.dataDir).read(discKey, o.playlistId);
+  return { playlist, specs, wanted, record, discKey, info };
+}
+
+/** Episode `index`'s audio streams: the record's ticked ones (refusing an episode with none), only the first with `onlyFirstAudio`. */
+function episodeAudio(
+  o: Pick<EncodeOptions, 'onlyFirstAudio'>,
+  playlist: Playlist,
+  record: SubtitleRecord | null,
+  index: number,
+  onEvent: (e: EncodeEvent) => void,
+): SelectedAudio[] {
+  const chosen = selectAudio(playlist, record, index, (message) => onEvent({ kind: 'log', episode: index, message }));
+  // The record's ticked streams may all be missing from the playlist; an episode is never encoded without sound.
+  if (record !== null && chosen.length === 0) throw new NoAudioChosenError(index);
+  return o.onlyFirstAudio === true ? chosen.slice(0, 1) : chosen;
+}
+
+/**
+ * Checks a remux run as `encodeEpisodes` with `remux` does before writing (`checkReleaseNames`: the streams it can't
+ * copy, the names and labels, an episode with no number, two episodes in one file) from the playlist, its CLPIs, the
+ * saved record and the Episodes page alone, reading no clip: a run over a NAS disc calls it before fetching any, so a
+ * refusal comes before the first clip is fetched. The channels in `{audio}`, which need the clips, are not compared;
+ * the run checks the names again once they are read. Throws as `encodeEpisodes` does for these; nothing is written.
+ */
+export async function checkRemuxRun(o: Omit<EncodeOptions, 'tools' | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
+  const { playlist, specs, wanted, record, info } = await runInputs(o);
+  const episodes = specs.flatMap((spec, i) => {
+    const index = i + 1;
+    if (!wanted(index)) return [];
+    const audio = episodeAudio(o, playlist, record, index, () => {});
+    const first = episodeItems(playlist, spec)[0];
+    if (first === undefined) throw new Error(`Episode ${index} covers no playlist items`);
+    return [{ plan: { index, chapters: [{ playlistChapter: spec.from }], video: clipVideo(first) }, audio }];
+  });
+  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info, episodes });
+}
+
 /**
  * Cuts and encodes each requested episode of a playlist into `<outDir>/<name>.mkv`, one at a time,
  * and returns the output paths. Video and every chosen audio stream are encoded through pipes (see
@@ -300,26 +366,7 @@ export async function encodeEpisodes(
   const isAborted = (): boolean => o.signal?.aborted === true;
   if (isAborted()) throw abortError();
   const now = o.now ?? Date.now;
-  const playlist = await loadPlaylist(resolve(o.discDir), o.playlistId);
-  const specs = parseEpisodeSpec(o.episodes, playlist.chapters.length);
-  if (o.onlyEpisodes?.length === 0) throw new EpisodeSpecError('onlyEpisodes is empty; leave it out to encode every episode');
-  for (const n of o.onlyEpisodes ?? []) {
-    if (!Number.isInteger(n) || n < 1 || n > specs.length) throw new EpisodeSpecError(`Episode ${String(n)} is not in the episode list, which has ${specs.length}`);
-  }
-  const wanted = (index: number): boolean => o.onlyEpisodes === undefined || o.onlyEpisodes.includes(index);
-  // The record is checked before anything is planned; later steps read the subtitle choices from it, and only from this one read.
-  const record =
-    o.record !== undefined
-      ? o.record
-      : await loadEncodeRecord({
-          discDir: resolve(o.discDir),
-          playlistId: o.playlistId,
-          episodeSpec: o.episodes,
-          dataDir: o.dataDir,
-          noSubtitles: o.noSubtitles,
-        });
-  const discKey = (await discKeyOfFolder(resolve(o.discDir))).key;
-  const info = o.episodeInfo !== undefined ? o.episodeInfo : await new EpisodeInfoStore(o.dataDir).read(discKey, o.playlistId);
+  const { playlist, specs, wanted, record, discKey, info } = await runInputs(o);
   // Only the clips the wanted episodes play are probed and their PMTs read: on a NAS disc's mirror the others may be
   // only heads, or the episodes may be all a job fetched.
   const items = [...new Map(specs.flatMap((spec, i) => (wanted(i + 1) ? episodeItems(playlist, spec) : [])).map((item) => [item.clipId, item])).values()];
@@ -330,10 +377,7 @@ export async function encodeEpisodes(
   const episodes = specs.flatMap((spec, i): { plan: EpisodePlan; audio: SelectedAudio[]; metadata: RecordMetadata | null }[] => {
     const index = i + 1;
     if (!wanted(index)) return [];
-    const chosen = selectAudio(playlist, record, index, (message) => onEvent({ kind: 'log', episode: index, message }));
-    // The record's ticked streams may all be missing from the playlist; an episode is never encoded without sound.
-    if (record !== null && chosen.length === 0) throw new NoAudioChosenError(index);
-    const audio = o.onlyFirstAudio === true ? chosen.slice(0, 1) : chosen;
+    const audio = episodeAudio(o, playlist, record, index, onEvent);
     const [plan] = planEpisodes(playlist, probes, [spec], audio, pmts);
     const metadata = record?.episodes.find((e) => e.index === index)?.metadata ?? null;
     // The saved name of a playlist chapter, else the record's (one not yet moved into the chapter file), else `Chapter n`.

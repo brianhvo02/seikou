@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { discKeyOfFolder } from './disc/disc-key';
 import { listPlaylists, loadPlaylist } from './disc/playlist';
-import { encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from './encode';
+import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from './encode';
 import { hostOf, NasClient, NasError } from './nas/client';
 import { checkNasDestination, NasDestinationError, uploadNameOf } from './nas/destination';
 import { ensureMirror, FetchError } from './nas/mirror';
@@ -582,8 +582,8 @@ async function run(argv: string[]): Promise<void> {
       }
       const noSubtitles = values['no-subtitles'] === true;
       const record = await loadEncodeRecord({ discDir, playlistId: values.playlist, episodeSpec: values.episodes, dataDir, noSubtitles });
-      const tools = remux === null ? findTools() : findTools(process.env, { remux: true });
-      const options: NasEncodeOptions = {
+      const outDir = values.out === undefined ? undefined : resolve(values.out);
+      const settings = {
         discDir,
         playlistId: values.playlist,
         episodes: values.episodes,
@@ -594,7 +594,6 @@ async function run(argv: string[]): Promise<void> {
         extraSvtArgs: (values['svt-args'] ?? '').split(/\s+/).filter((a) => a !== ''),
         opusBitrate,
         cacheDir,
-        tools,
         title: values.title,
         dataDir,
         noSubtitles,
@@ -603,7 +602,10 @@ async function run(argv: string[]): Promise<void> {
         webDir: values.web === undefined ? undefined : resolve(values.web),
         ...(remux === null ? {} : { remux }),
       };
-      const outDir = values.out === undefined ? undefined : resolve(values.out);
+      // A remux of a NAS disc is refused for what needs no clip before the first clip is fetched.
+      if (remux !== null && onNas) await checkRemuxRun({ ...settings, remux, outDir: outDir!, onlyEpisodes: only });
+      const tools = remux === null ? findTools() : findTools(process.env, { remux: true });
+      const options: NasEncodeOptions = { ...settings, tools };
       if (client === null) await encodeEpisodes({ ...options, outDir: outDir!, onlyEpisodes: only }, printEncodeEvent);
       else await encodeWithNas({ options, outDir, dataDir, client, discKey, fromNas: onNas, uploadNames, episodeCount, only });
     } finally {

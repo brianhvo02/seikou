@@ -62,6 +62,15 @@ function findStream(item: PlaylistItem, pid: number): ProgramStream {
   throw new ProbeError(`Clip ${item.clipId}: PID ${pid} has no stream entry in the CLPI`);
 }
 
+/**
+ * What `item`'s CLPI says about its video, with no clip read: everything of `probeClip`'s `video` but the first PTS.
+ * Throws `ProbeError` when the video PID has no CLPI entry, and on a rate or format code the tables lack.
+ */
+export function clipVideo(item: PlaylistItem): Omit<VideoProbe, 'firstPts90'> {
+  const stream = findStream(item, item.videoPid);
+  return { pid: item.videoPid, ...videoRate(stream.rate), ...videoFormat(stream.format), codingType: stream.codingType };
+}
+
 /** Reads the m2ts just far enough to get the first PTS of each wanted PID. */
 async function firstPtsByPid(item: PlaylistItem, pids: readonly number[], chunkPackets: number): Promise<Map<number, number>> {
   const wanted = new Set(pids);
@@ -107,7 +116,7 @@ async function firstPtsByPid(item: PlaylistItem, pids: readonly number[], chunkP
  * with `ProbeError` when a stream has no CLPI entry or never shows a PTS before the file ends.
  */
 export async function probeClip(item: PlaylistItem, chunkPackets = 512): Promise<ClipProbe> {
-  const videoStream = findStream(item, item.videoPid);
+  const video0 = clipVideo(item);
   const audioStreams = item.audioPids.map((pid) => findStream(item, pid));
   const firstPts = await firstPtsByPid(item, [item.videoPid, ...item.audioPids], chunkPackets);
   const ptsOf = (pid: number): number => {
@@ -116,13 +125,9 @@ export async function probeClip(item: PlaylistItem, chunkPackets = 512): Promise
     return pts;
   };
 
-  const video: VideoProbe = {
-    pid: item.videoPid,
-    firstPts90: ptsOf(item.videoPid),
-    ...videoRate(videoStream.rate),
-    ...videoFormat(videoStream.format),
-    codingType: videoStream.codingType,
-  };
+  // Keys in the order they have always come in, for anything that prints a probe.
+  const { pid, codingType, ...shape } = video0;
+  const video: VideoProbe = { pid, firstPts90: ptsOf(item.videoPid), ...shape, codingType };
   const audio: AudioProbe[] = audioStreams.map((s) => ({
     pid: s.pid,
     firstPts90: ptsOf(s.pid),
