@@ -11,7 +11,7 @@ import { assertPlanFetched } from './nas/fetch';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
 import { readOggOpus } from './mux/ogg';
-import { audioChain, videoChain, type RemuxToolPaths, type ToolPaths } from './pipeline/chain';
+import { audioChain, videoChain, type Chain, type RemuxToolPaths, type ToolPaths } from './pipeline/chain';
 import { buildAudioScript, buildVideoScript } from './pipeline/vpy';
 import { loadEncodeRecord, NoAudioChosenError } from './subs/encode-record';
 import { episodeSubtitleTracks, recordFontLoader } from './subs/episode-subtitles';
@@ -192,10 +192,25 @@ export async function encodePlan(o: PlanEncodeOptions, onEvent: (e: EncodeEvent)
       // Every chain starts before any reader awaits, and each audio stream has its own: the writer pulls
       // the tracks in timestamp order, and one producer feeding several pipes would stall on whichever
       // pipe the writer is not reading.
-      const video = videoChain(o.tools, videoScript, svtArgs(o));
-      const audioChains = audio.map((a, i) => audioChain(o.tools, audioScripts[i]!, opusArgs(a.channels, o.opusBitrate), a));
+      const chains: Chain[] = [];
+      let video: Chain;
+      let audioChains: Chain[];
+      try {
+        video = videoChain(o.tools, videoScript, svtArgs(o));
+        chains.push(video);
+        audioChains = audio.map((a, i) => {
+          const chain = audioChain(o.tools, audioScripts[i]!, opusArgs(a.channels, o.opusBitrate), a);
+          chains.push(chain);
+          return chain;
+        });
+      } catch (err) {
+        // A chain that could not be made leaves none of those made before it running.
+        for (const c of chains) c.abort(err instanceof Error ? err : new Error(String(err)));
+        await Promise.all(chains.map((c) => c.exited));
+        throw err;
+      }
       return {
-        chains: [video, ...audioChains],
+        chains,
         tracks: async () => {
           // Every reader must attach before any await: Node discards the unread stdout of a child that
           // exits while nobody is reading, which would lose a short audio stream while video starts up.
@@ -363,6 +378,7 @@ export async function encodeEpisodes(
     if (run.kind === 'remux') {
       await mkdir(dirname(outPath), { recursive: true });
       await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs }, onEvent);
+      if (isAborted()) throw abortError();
       outputs.push(outPath);
       onEvent({ kind: 'episode-done', episode: plan.index, message: `Finished episode ${plan.index}`, path: outPath });
       continue;

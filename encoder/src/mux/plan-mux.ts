@@ -25,9 +25,14 @@ export function abortError(): Error {
   return new DOMException('The encode was aborted', 'AbortError');
 }
 
-/** `packets` as they are, calling `onPacket` after each one has been taken by the consumer. */
-async function* counting<T>(packets: AsyncIterable<T>, onPacket: () => void): AsyncGenerator<T> {
+/**
+ * `packets` as they are, calling `onPacket` after each one has been taken by the consumer. Once `isAborted()` is true
+ * it throws `abortError()` instead of passing on another packet, which stops a mux whose sources are not chains (a
+ * copy read straight from the disc) and closes the source.
+ */
+async function* counting<T>(packets: AsyncIterable<T>, onPacket: () => void, isAborted: () => boolean): AsyncGenerator<T> {
   for await (const packet of packets) {
+    if (isAborted()) throw abortError();
     yield packet;
     onPacket();
   }
@@ -82,7 +87,7 @@ export interface PlanMuxOptions {
   outPath: string;
   /** Where BestSource keeps its index files; must exist. */
   cacheDir: string;
-  /** Aborts the mux: every chain is stopped and has exited, the partial file is removed, and it rejects with an `AbortError`. */
+  /** Aborts the mux: every chain is stopped and has exited, no further video packet is written, the partial file is removed, and it rejects with an `AbortError`. */
   signal?: AbortSignal | undefined;
   /** The clock, in milliseconds, that paces `progress` events. Default `Date.now`. */
   now?: (() => number) | undefined;
@@ -169,7 +174,7 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
         if (t - lastProgress < PROGRESS_INTERVAL_MS || framesDone >= plan.frameCount) return;
         lastProgress = t;
         onEvent({ kind: 'progress', episode: plan.index, message: `Episode ${plan.index}: ${framesDone} of ${plan.frameCount} frames`, framesDone, frames: plan.frameCount });
-      }),
+      }, isAborted),
       audio: tracks.audio.map((track, i) => ({
         ...track,
         name: audio[i]!.name,
@@ -182,6 +187,8 @@ export async function muxPlan(o: PlanMuxOptions, start: (tmp: string) => Promise
       ...(o.tags !== undefined ? { tags: o.tags } : {}),
     });
     await Promise.all(chains.map((c) => c.done));
+    // An abort after the last packet (or of a mux with no chain to stop) still keeps the file from its name.
+    if (isAborted()) throw abortError();
     // A finished file of the same name is replaced only now, by the rename.
     await rename(partialPath, outPath);
   } catch (err) {

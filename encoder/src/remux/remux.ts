@@ -76,9 +76,10 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
       const scripts = audio.map((a, i) => (a.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
       for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(plan, { cacheDir }, i));
       if (o.signal?.aborted === true) throw abortError();
+      // The copies are checked first: they open nothing, while the video holds its first clip open from here on.
+      const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
       // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
       const video = await copyH264(plan, o.firstFramePlaylistUs);
-      const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
       // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
       const chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
       return {

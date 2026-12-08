@@ -56,8 +56,8 @@ function options(discDir: string, episodes: string, out: string, extra: Partial<
   };
 }
 
-/** A record for disc3 that keeps the LPCM, AC-3 and DTS streams and leaves the TrueHD one out. */
-async function disc3Record(): Promise<SubtitleRecord> {
+/** A record for disc3 that keeps the LPCM, AC-3 and DTS streams (or `pids`, in order) and leaves the others out. */
+async function disc3Record(pids: readonly number[] = [0x1100, 0x1101, 0x1103]): Promise<SubtitleRecord> {
   const { key, label } = await discKeyOfFolder(fx('fixtures/disc3'));
   return {
     disc: { key, label },
@@ -78,7 +78,7 @@ async function disc3Record(): Promise<SubtitleRecord> {
             { pid: 0x1100, name: 'Original', language: 'jpn', included: true },
             { pid: 0x1101, name: 'English', language: 'eng', included: true },
             { pid: 0x1103, name: 'French', language: 'fra', included: true },
-          ],
+          ].filter((a) => pids.includes(a.pid)),
           chapters: [],
         },
       },
@@ -128,13 +128,27 @@ describe.skipIf(!haveRemuxTools)('remuxing episodes', () => {
     ]);
   }, 600_000);
 
-  it('refuses streams stage 1 does not copy', async () => {
+  it('refuses streams a remux does not copy', async () => {
     const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
     const run = encodeEpisodes(options(fx('fixtures/disc3'), '1-', out), () => {});
     await expect(run).rejects.toBeInstanceOf(RemuxUnsupportedError);
     await expect(run).rejects.toThrow("Remux doesn't copy Dolby TrueHD audio yet (stream PID 0x1102).");
     expect(readdirSync(out)).toEqual([]);
   });
+
+  it('aborts a remux whose streams are all copied', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
+    const controller = new AbortController();
+    // A clock a second on at every reading, so a progress event follows the first video packets written.
+    let clock = 0;
+    const now = (): number => (clock += 1000);
+    const run = encodeEpisodes(options(fx('fixtures/disc3'), '1-', out, { record: await disc3Record([0x1101, 0x1103]), signal: controller.signal, now }), (e) => {
+      if (e.kind === 'progress' && e.framesDone! < e.frames!) controller.abort();
+    });
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+    expect(controller.signal.aborted).toBe(true);
+    expect(readdirSync(out, { recursive: true }).filter((n) => String(n).endsWith('.mkv') || String(n).endsWith('.partial'))).toEqual([]);
+  }, 600_000);
 
   it('keeps an earlier remux when one fails', async () => {
     const out = mkdtempSync(join(tmpdir(), 'remux-out-'));
