@@ -115,7 +115,7 @@ docker buildx build --platform linux/amd64 --load \
 echo "==> Shipping the image to $HOST"
 docker save "bluray-server:$TAG" bluray-server:latest | gzip | ssh -- "$HOST" 'gunzip | docker load'
 
-echo "==> Writing $REMOTE_DIR/compose.yaml and compose.gpu.yaml (and compose.encodes.yaml when ENCODES_MOUNT is set) and starting the service"
+echo "==> Writing $REMOTE_DIR/compose.yaml and compose.gpu.yaml (and compose.encodes.yaml or compose.remux.yaml when ENCODES_MOUNT or REMUX_MOUNT is set) and starting the service"
 ssh -- "$HOST" "mkdir -p $REMOTE_DIR && cat > $REMOTE_DIR/compose.yaml" < server/deploy/compose.yaml
 ssh -- "$HOST" "cat > $REMOTE_DIR/compose.gpu.yaml" < server/deploy/compose.gpu.yaml
 # The GPU override only when the render node exists: a missing device would stop the container from starting, while
@@ -135,6 +135,14 @@ if printf '%s\n' "$ENV_KEYS" | grep -qx 'ENCODES_MOUNT'; then
   echo "    ENCODES_MOUNT set: with compose.encodes.yaml (the Encodes library)"
 else
   echo "    no ENCODES_MOUNT in .env: without compose.encodes.yaml (no Encodes library)"
+fi
+# The remux folder (a writable bind) only when the NAS's .env sets REMUX_MOUNT: without it remux uploads are off.
+if printf '%s\n' "$ENV_KEYS" | grep -qx 'REMUX_MOUNT'; then
+  ssh -- "$HOST" "cat > $REMOTE_DIR/compose.remux.yaml" < server/deploy/compose.remux.yaml
+  COMPOSE_FILES="$COMPOSE_FILES -f compose.remux.yaml"
+  echo "    REMUX_MOUNT set: with compose.remux.yaml (remux uploads)"
+else
+  echo "    no REMUX_MOUNT in .env: without compose.remux.yaml (no remux uploads)"
 fi
 # The NAS's own drive mounts and networks. With -f, Compose no longer picks it up by itself, so name it.
 if ssh -- "$HOST" "test -e $REMOTE_DIR/compose.override.yaml"; then

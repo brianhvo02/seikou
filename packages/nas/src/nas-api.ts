@@ -1121,6 +1121,66 @@ export interface EncodesStatus {
   readonly scanError?: string;
 }
 
+/* The remux folder (`/api/remuxes/…`): the owner's finished remuxes, uploaded into release folders. Owner devices only. */
+
+/**
+ * `GET remuxes/status`. `available` is false while the remux folder (`REMUX_DIR`) is missing, and `freeBytes` then null.
+ * @internal
+ */
+export interface RemuxesStatus {
+  readonly configured: true;
+  readonly available: boolean;
+  /** Free bytes on the folder's disk, or null when they can't be read. */
+  readonly freeBytes: number | null;
+}
+
+/**
+ * A release folder of `GET remuxes/folders`: its name and its `.mkv` files, relative to it (`Extras/<name>.mkv` included).
+ * @internal
+ */
+export interface RemuxFolder {
+  readonly name: string;
+  readonly files: readonly string[];
+}
+
+/**
+ * `GET remuxes/folders`: the release folders at the top of the remux folder, by name.
+ * @internal
+ */
+export interface RemuxFolderList {
+  readonly folders: readonly RemuxFolder[];
+}
+
+/**
+ * `POST remuxes/uploads`: a remux's size and SHA-256 (hex), its release folder (one path segment) and its file
+ * (`<name>.mkv` or `Extras/<name>.mkv`); `replace` lets it replace a file already there.
+ * @internal
+ */
+export interface RemuxUploadOpen {
+  readonly size: number;
+  readonly sha256: string;
+  readonly folder: string;
+  readonly file: string;
+  readonly replace?: boolean;
+}
+
+/**
+ * The answer to `POST remuxes/uploads`: the upload's id and the byte ranges it already holds (inclusive).
+ * @internal
+ */
+export interface RemuxUploadOpened {
+  readonly id: string;
+  readonly ranges: readonly (readonly [number, number])[];
+}
+
+/**
+ * The answer to `POST remuxes/uploads/<id>/complete`: where the remux was filed, `<folder>/<file>`.
+ * @internal
+ */
+export interface RemuxUploadFiled {
+  readonly path: string;
+}
+
 /**
  * A show of `GET encodes/shows`.
  * @internal

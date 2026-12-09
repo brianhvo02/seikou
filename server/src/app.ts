@@ -21,6 +21,8 @@ import { bdjStoreRoutes } from './routes/bdj-store';
 import type { DiscActivity } from './disc-activity';
 import { discRoutes } from './routes/discs';
 import { encodeRoutes } from './routes/encodes';
+import { remuxRoutes } from './routes/remuxes';
+import type { RemuxStore } from './remuxes/store';
 import type { EncodeIndex } from './encodes/index-store';
 import type { UploadStore } from './encodes/uploads';
 import { hideUnannounced } from './hidden-formats';
@@ -78,6 +80,8 @@ export interface AppOptions {
   encodesWaitMs?: number;
   /** The owner's resumable uploads into the encodes folder. */
   encodeUploads?: UploadStore;
+  /** The owner's resumable uploads into the remux folder (`REMUX_DIR`); without it the remux routes say it is not configured. */
+  remuxes?: RemuxStore;
   /** The parsed ISO trees, shared with the quality levels' disc sources. */
   isoTrees?: IsoTrees;
   /** Told of every disc file read, so background work can wait while someone watches. */
@@ -108,6 +112,7 @@ export function appHandlers(opts: AppOptions): Handler[] {
     bdjStoreRoutes(auth, opts.bdjStore),
     ...(opts.playerSettingsStore ? [playerSettingsRoutes(auth, opts.playerSettingsStore)] : []),
     ...(opts.fansubs ? [fansubRoutes(auth, opts.fansubs, opts.titles)] : []),
+    remuxRoutes(auth, opts.remuxes),
     ...(opts.subtitleStore ? [subtitleRoutes(auth, opts.subtitleStore, { titles: opts.titles, library: opts.library, fansubs: fansubService, ...(fansubService ? { onReleaseFile: (id: string) => fansubService.lineUpRelease(id, { urgent: true }) } : {}) })] : []),
     // every answer that names discs passes through the filter for clients that don't open HD DVDs
     hideUnannounced(opts.library, [

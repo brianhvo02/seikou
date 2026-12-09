@@ -1,0 +1,16 @@
+# Used with compose.yaml only when .env sets REMUX_MOUNT, the host folder the encoder's remuxes are uploaded into:
+#   docker compose -f compose.yaml -f compose.remux.yaml up -d
+# (with compose.encodes.yaml too when ENCODES_MOUNT is set). This is a writable bind besides the data volume and the
+# encodes folder: an owner's upload adds a release folder and its MKVs here, replacing a file only when the upload asks
+# to. Nothing indexes it or deletes what is filed in it. create_host_path: false means Docker never makes a missing folder, so
+# an unmounted drive stays missing instead of being replaced by an empty one, and the server refuses uploads while it
+# is missing.
+services:
+  bluray-server:
+    environment:
+      REMUX_DIR: /remux
+    volumes:
+      - type: bind
+        source: ${REMUX_MOUNT}
+        target: /remux
+        bind: { create_host_path: false }

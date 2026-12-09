@@ -1,6 +1,6 @@
 # NAS server
 
-The NAS server is a Node program that serves a Blu-ray library to the Seikou player. It scans disc folders and ISO images, reads byte ranges for playback, groups discs into titles, and keeps per-person data such as resume points and BD-J saved data. It can also re-encode a disc at a lower quality on the GPU and file encoded episodes into an Encodes library. It has no native dependencies: `server/build.mjs` bundles it into one `server/dist/server.mjs` that runs on plain Node.js.
+The NAS server is a Node program that serves a Blu-ray library to the Seikou player. It scans disc folders and ISO images, reads byte ranges for playback, groups discs into titles, and keeps per-person data such as resume points and BD-J saved data. It can also re-encode a disc at a lower quality on the GPU and file encoded episodes into an Encodes library, and it takes the encoder's finished remuxes into a remux folder. It has no native dependencies: `server/build.mjs` bundles it into one `server/dist/server.mjs` that runs on plain Node.js.
 
 The player pairs with the server by code, QR code or link, over HTTPS or over a WebRTC data channel (through the [rendezvous Worker](../rendezvous/README.md)). Disc files are never copied elsewhere, and the library mounts are read-only.
 
@@ -16,7 +16,7 @@ npm run server:deploy   # the owner's deploy: build the image, ship it over ssh,
 
 `server:deploy` runs [`deploy/deploy.sh`](deploy/deploy.sh). The ssh host and Caddy site come from `BLURAY_NAS_HOST` and `BLURAY_CADDY_SITE` in the environment or a gitignored `.env.local`. `deploy.sh --owner-code` prints a fresh owner pairing code, and `deploy.sh --nas-id` prints the NAS's rendezvous id.
 
-Other people run the published image `ghcr.io/brianhvo02/bluray-server` (linux/amd64) with [`deploy/compose.yaml`](deploy/compose.yaml) and [`deploy/.env.example`](deploy/.env.example). The [`Dockerfile`](Dockerfile) builds it from Debian 13's Node image with Debian's own ffmpeg and Intel's media driver. [`deploy/compose.gpu.yaml`](deploy/compose.gpu.yaml) adds the render node for hardware encoding, and [`deploy/compose.encodes.yaml`](deploy/compose.encodes.yaml) adds the writable Encodes folder.
+Other people run the published image `ghcr.io/brianhvo02/bluray-server` (linux/amd64) with [`deploy/compose.yaml`](deploy/compose.yaml) and [`deploy/.env.example`](deploy/.env.example). The [`Dockerfile`](Dockerfile) builds it from Debian 13's Node image with Debian's own ffmpeg and Intel's media driver. [`deploy/compose.gpu.yaml`](deploy/compose.gpu.yaml) adds the render node for hardware encoding, and [`deploy/compose.encodes.yaml`](deploy/compose.encodes.yaml) adds the writable Encodes folder, and [`deploy/compose.remux.yaml`](deploy/compose.remux.yaml) the writable remux folder.
 
 ## Settings
 
@@ -39,10 +39,12 @@ Settings come from environment variables, read in [`src/config.ts`](src/config.t
 
 Folders:
 
-- [`src/routes/`](src/routes): the HTTP routes under `/api/`: pairing, library and folders, discs (manifest, file ranges, probe, quality levels), titles and art, admin actions, resume points, player settings, BD-J saved data, subtitles, Encodes and fansubs.
+- [`src/routes/`](src/routes): the HTTP routes under `/api/`: pairing, library and folders, discs (manifest, file ranges, probe, quality levels), titles and art, admin actions, resume points, player settings, BD-J saved data, subtitles, Encodes, remux uploads and fansubs.
 - [`src/titles/`](src/titles): the title service, which matches discs to titles after each scan, with the disc evidence it reads (`evidence.ts`) and release folder covers (`folder-cover.ts`). The matching rules live in `@seikou/titles`.
 - [`src/levels/`](src/levels): quality levels. Level definitions and the byte plan, CLPI and MPLS writers, the ffmpeg encoder and re-muxer, the segment cache, GPU capacity leases and the backend self-test.
-- [`src/encodes/`](src/encodes): the Encodes library. The folder index (`index-store.ts`) with its Matroska tag reader, and resumable uploads (`uploads.ts`).
+- [`src/encodes/`](src/encodes): the Encodes library. The folder index (`index-store.ts`) with its Matroska tag reader, and its uploads (`uploads.ts`).
+- [`src/uploads/`](src/uploads): the resumable upload both the Encodes and the remux folder take (`resumable.ts`): partial files under the folder's `.uploads/`, ranges, room and the stale sweep.
+- [`src/remuxes/`](src/remuxes): the remux folder (`REMUX_DIR`): uploads filed by a checked relative path (`store.ts`), and its release folders listed.
 - [`src/fansubs/`](src/fansubs): finding fansub subtitles for a title and lining them up with the owner's discs. It includes the ffmpeg-backed audio decoder the `@seikou/fansubs` package takes as an injected dependency.
 - [`src/rtc/`](src/rtc): the WebRTC route: request dispatch from a data channel, peers (werift), one UDP port for every peer, public address discovery, the Worker signalling client and the optional TURN relay switch.
 
