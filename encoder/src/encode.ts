@@ -376,6 +376,13 @@ export interface RemuxSecondCandidates {
   readonly extra: boolean;
   /** The other discs holding the episode, in the order found. */
   readonly candidates: readonly SecondSource[];
+  /** The playlist chapter the episode starts at, which keys its saved choice. */
+  readonly firstChapter: number;
+  /**
+   * With several candidates, the index of the one the owner picked last time (`EpisodeInfo.secondChoices`), or null
+   * when none was saved or the saved one is no longer a candidate; null with fewer than two.
+   */
+  readonly savedChoice: number | null;
 }
 
 /**
@@ -390,11 +397,18 @@ export async function remuxSecondCandidates(
   const inputs = await runInputs(o);
   const episodes = pairedEpisodes(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
   const found = await secondCandidatesOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes, second: o.second });
-  return episodes.map((e) => ({
-    index: e.index,
-    extra: e.extra === true || inputs.info?.extras?.[String(e.spec.from)] !== undefined,
-    candidates: found.get(e.index) ?? [],
-  }));
+  return episodes.map((e) => {
+    const candidates = found.get(e.index) ?? [];
+    const saved = inputs.info?.secondChoices?.[String(e.spec.from)];
+    const at = saved === undefined || candidates.length < 2 ? -1 : candidates.findIndex((c) => c.discKey === saved.discKey && c.playlistId === saved.playlistId);
+    return {
+      index: e.index,
+      extra: e.extra === true || inputs.info?.extras?.[String(e.spec.from)] !== undefined,
+      candidates,
+      firstChapter: e.spec.from,
+      savedChoice: at < 0 ? null : at,
+    };
+  });
 }
 
 /** The wanted episodes of a run as its playlist, its CLPIs and the saved record describe them, for `checkReleaseNames`. */

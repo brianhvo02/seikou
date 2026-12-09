@@ -492,7 +492,10 @@ export interface EpisodeSources {
   readonly episode: number;
   /** The discs that hold the episode with English audio; none when no second release has it. */
   readonly candidates: readonly SecondCandidate[];
-  /** The index in `candidates` of the one used without asking: 0 when there is exactly one, else null (none, or a choice to make). */
+  /**
+   * The index in `candidates` of the one offered: 0 when there is exactly one; with several, the one picked last time
+   * while it is still a candidate (the dialog's select starts on it); else null (none, or a choice to make).
+   */
   readonly chosen: number | null;
 }
 

@@ -13,8 +13,8 @@ import { episodeTitles, checkNasDestination, NasDestinationError, uploadNameOf }
 import { ClipFetcher, clipsOfEpisode, releaseHolder, sweepUnheld } from '../nas/fetch';
 import { defaultSleep, FetchError, isMirror } from '../nas/mirror';
 import { abandonUpload, UPLOAD_CHUNK_BYTES, uploadEpisode, UploadError, type UploadState } from '../nas/upload';
-import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from '../encode';
-import { EpisodeInfoStore } from '../plan/episode-info';
+import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions, type RemuxSecondCandidates } from '../encode';
+import { EpisodeInfoStore, type SecondChoiceRef } from '../plan/episode-info';
 import { previewRemux } from '../remux/preview';
 import { checkReleasePart } from '../remux/release';
 import { SecondDiscError, secondDiscUnavailable } from '../remux/second-tracks';
@@ -907,6 +907,7 @@ export class JobRunner {
     let outDir: string;
     let warning: QueuedJob['warning'];
     let second: Record<string, SecondSource> = {};
+    let secondFound: readonly RemuxSecondCandidates[] = [];
     if (kind === 'test') {
       outDir = testDirOf(this.app.dataDir, id);
     } else if (toNas) {
@@ -916,7 +917,8 @@ export class JobRunner {
       outDir = await this.checkOutputFolder(input.outDir, disc.root);
       await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
       const remux = { base: remuxing.release, tail: remuxing.settings.tail, extras: {} };
-      second = await this.settleSecond({ discDir: disc.root, playlistId, episodeSpec, only, enabled: remuxing.settings.second, choice: input.second });
+      let found: readonly RemuxSecondCandidates[];
+      ({ pairing: second, found } = await this.settleSecond({ discDir: disc.root, playlistId, episodeSpec, only, enabled: remuxing.settings.second, choice: input.second }));
       try {
         await checkRemuxRun({ discDir: disc.root, playlistId, episodes: episodeSpec, outDir, dataDir: this.app.dataDir, noSubtitles: false, onlyEpisodes: only, remux, second: this.secondOptions(second) });
       } catch (e) {
@@ -928,6 +930,7 @@ export class JobRunner {
       // A file of the same name already there (a finished remux's, or any other) is replaced once the new one is
       // complete, as the run does: a warning, not a refusal.
       if (files.some((f) => f.exists)) warning = 'replaces-files';
+      secondFound = found;
     } else {
       const namePattern = (settings as EncodeSettings).namePattern;
       outDir = await this.checkOutputFolder(input.outDir, disc.root);
@@ -983,6 +986,7 @@ export class JobRunner {
     this.persist();
     this.pump();
     if (remuxing !== null) await this.rememberRelease(job, remuxing.release);
+    await this.rememberSecondChoices(disc.key, playlistId, secondFound, second);
     const answer = structuredClone(job);
     return warning === undefined ? answer : { ...answer, warning };
   }
@@ -1406,13 +1410,50 @@ export class JobRunner {
    * the settings add none), the queue's `choice` for an episode with several. Refuses as `settlePairing` does, as a
    * `JobError` with the same status, code and fields; and what reading the run refuses, as `remuxRefusal` answers it.
    */
-  private async settleSecond(o: { discDir: string; playlistId: string; episodeSpec: string; only: readonly number[] | undefined; enabled: boolean; choice: unknown }): Promise<Record<string, SecondSource>> {
-    if (!o.enabled) return {};
+  private async settleSecond(o: {
+    discDir: string;
+    playlistId: string;
+    episodeSpec: string;
+    only: readonly number[] | undefined;
+    enabled: boolean;
+    choice: unknown;
+  }): Promise<{ pairing: Record<string, SecondSource>; found: readonly RemuxSecondCandidates[] }> {
+    if (!o.enabled) return { pairing: {}, found: [] };
     try {
-      return settlePairing(await remuxSourcesOf(this.app, { discDir: o.discDir, playlistId: o.playlistId, episodeSpec: o.episodeSpec, only: o.only, enabled: true }), o.choice);
+      const found = await remuxSourcesOf(this.app, { discDir: o.discDir, playlistId: o.playlistId, episodeSpec: o.episodeSpec, only: o.only, enabled: true });
+      return { pairing: settlePairing(found, o.choice), found };
     } catch (e) {
       if (e instanceof PairingError) throw new JobError(e.status, e.code, e.message, e.extra);
       throw this.remuxRefusal(e);
+    }
+  }
+
+  /**
+   * Keeps the second disc picked for each episode of `found` that had several in the first disc's episode info
+   * (`EpisodeInfo.secondChoices`, by the episode's first chapter), so the queue dialog offers it next time; an episode
+   * queued with none drops its saved pick. Episodes with one candidate or none are left as saved. A failure to read or
+   * write the info is logged: the job is queued all the same.
+   */
+  private async rememberSecondChoices(discKey: string, playlistId: string, found: readonly RemuxSecondCandidates[], pairing: Readonly<Record<string, SecondSource>>): Promise<void> {
+    const asked = found.filter((e) => !e.extra && e.candidates.length > 1);
+    if (asked.length === 0) return;
+    const store = new EpisodeInfoStore(this.app.dataDir);
+    try {
+      await store.locked(discKey, playlistId, async () => {
+        const info = await store.read(discKey, playlistId);
+        if (info === null) return;
+        const choices: Record<string, SecondChoiceRef> = { ...info.secondChoices };
+        for (const e of asked) {
+          const picked = pairing[String(e.index)];
+          if (picked === undefined) delete choices[String(e.firstChapter)];
+          else choices[String(e.firstChapter)] = { discKey: picked.discKey, playlistId: picked.playlistId };
+        }
+        if (JSON.stringify(choices) === JSON.stringify(info.secondChoices ?? {})) return;
+        const { savedAt: _savedAt, secondChoices: _old, ...rest } = info;
+        await store.save(discKey, playlistId, { ...rest, ...(Object.keys(choices).length === 0 ? {} : { secondChoices: choices }) });
+      });
+    } catch (e) {
+      this.deps.log(`The second discs picked for ${discKey} playlist ${playlistId} could not be kept: ${message(e)}`);
     }
   }
 

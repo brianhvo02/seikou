@@ -655,6 +655,19 @@ describe('QueueDialog with a remux profile', () => {
       expect((api.createJob as ReturnType<typeof vi.fn>).mock.calls[0]![0].second).toEqual({ '1': { discKey: `f.${'e'.repeat(32)}`, playlistId: '00003' } });
     });
 
+    it('offers the release picked last time, and sends it unless the owner changes it', async () => {
+      const two = [usbd(1, 'LANTERN_ROAD_US_D1', 'USBD'), { ...usbd(1, 'LANTERN_ROAD_US_ED_D1', 'USED'), discKey: `f.${'e'.repeat(32)}`, playlistId: '00003' }];
+      const api = withSources([{ episode: 1, candidates: two, chosen: 1 }]);
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      const select = (await screen.findByLabelText('Second release for episode 1')) as HTMLSelectElement;
+      await waitFor(() => expect(select.value).toBe('1'));
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect((screen.getByRole('button', { name: 'Queue remux' }) as HTMLButtonElement).disabled).toBe(false);
+      queue();
+      await waitFor(() => expect(api.createJob).toHaveBeenCalled());
+      expect((api.createJob as ReturnType<typeof vi.fn>).mock.calls[0]![0].second).toEqual({ '1': { discKey: `f.${'e'.repeat(32)}`, playlistId: '00003' } });
+    });
+
     it('sends null when the owner takes no second release for an episode', async () => {
       const two = [usbd(1), { ...usbd(1, 'LANTERN_ROAD_US_ED_D1', 'USED'), discKey: `f.${'e'.repeat(32)}` }];
       const api = withSources([{ episode: 1, candidates: two, chosen: null }]);

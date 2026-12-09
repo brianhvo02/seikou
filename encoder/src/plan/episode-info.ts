@@ -52,8 +52,19 @@ export interface EpisodeInfo {
   readonly groups?: string;
   /** Set when the user marked the playlist checked; it holds only while `isChecked` says so. */
   readonly checked?: CheckedMark;
+  /**
+   * First playlist chapter of an episode (as a string key) → the second disc the owner picked for a remux's English
+   * tracks when several hold the episode, offered again the next time (only while it is still a candidate).
+   */
+  readonly secondChoices?: Readonly<Record<string, SecondChoiceRef>>;
   /** ISO 8601, set by the store on save. */
   readonly savedAt: string;
+}
+
+/** A second disc picked for an episode: the disc and its playlist holding the episode. */
+export interface SecondChoiceRef {
+  readonly discKey: string;
+  readonly playlistId: string;
 }
 
 /** `bad-info`: a value that fails validation; `info-unreadable`: a saved file that is not valid JSON or not valid info. */
@@ -183,7 +194,34 @@ export function parseEpisodeInfo(value: unknown): Omit<EpisodeInfo, 'savedAt'> {
     groups = o.groups;
   }
   const checked = o.checked === undefined ? undefined : parseChecked(o.checked);
-  return { chapterNames, titles, ...(extras === undefined ? {} : { extras }), ...(groups === undefined ? {} : { groups }), ...(checked === undefined ? {} : { checked }) };
+  let secondChoices: Record<string, SecondChoiceRef> | undefined;
+  if (o.secondChoices !== undefined) {
+    secondChoices = {};
+    for (const [key, entry] of chapterKeys(plainObject(o.secondChoices, 'secondChoices'), 'secondChoices')) {
+      const c = plainObject(entry, `secondChoices.${key}`);
+      if (typeof c.discKey !== 'string' || !parseDiscKey(c.discKey)) bad(`secondChoices.${key}.discKey: expected a disc key`);
+      if (typeof c.playlistId !== 'string' || !/^\d{5}$/.test(c.playlistId)) bad(`secondChoices.${key}.playlistId: expected a five-digit playlist id`);
+      secondChoices[key] = { discKey: c.discKey, playlistId: c.playlistId };
+    }
+  }
+  return {
+    chapterNames,
+    titles,
+    ...(extras === undefined ? {} : { extras }),
+    ...(groups === undefined ? {} : { groups }),
+    ...(checked === undefined ? {} : { checked }),
+    ...(secondChoices === undefined ? {} : { secondChoices }),
+  };
+}
+
+/** `info`'s fields besides the chapter names and titles (extras, groups, the checked mark, the second-disc choices), for a save that keeps them. */
+export function keptFields(info: EpisodeInfo | null | undefined): Pick<EpisodeInfo, 'extras' | 'groups' | 'checked' | 'secondChoices'> {
+  return {
+    ...(info?.extras === undefined ? {} : { extras: info.extras }),
+    ...(info?.groups === undefined ? {} : { groups: info.groups }),
+    ...(info?.checked === undefined ? {} : { checked: info.checked }),
+    ...(info?.secondChoices === undefined ? {} : { secondChoices: info.secondChoices }),
+  };
 }
 
 function parseChecked(value: unknown): CheckedMark {
@@ -346,5 +384,5 @@ export function migrateRecordChapters(
       moved = true;
     });
   }
-  return moved ? { chapterNames, titles: { ...info?.titles }, ...(info?.extras === undefined ? {} : { extras: info.extras }), ...(info?.groups === undefined ? {} : { groups: info.groups }), ...(info?.checked === undefined ? {} : { checked: info.checked }) } : null;
+  return moved ? { chapterNames, titles: { ...info?.titles }, ...keptFields(info) } : null;
 }

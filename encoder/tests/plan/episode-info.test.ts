@@ -262,3 +262,23 @@ describe('groups', () => {
     expect((await store.read(KEY, '00001'))?.groups).toBe('1-2');
   });
 });
+
+describe('secondChoices', () => {
+  const base = { chapterNames: {}, titles: {} };
+  const pick = { discKey: `f.${'CD'.repeat(16)}`, playlistId: '00002' };
+
+  it('keeps valid choices by first chapter and refuses others', () => {
+    expect(parseEpisodeInfo({ ...base, secondChoices: { '3': pick } }).secondChoices).toEqual({ '3': pick });
+    expect(parseEpisodeInfo(base).secondChoices).toBeUndefined();
+    expect(() => parseEpisodeInfo({ ...base, secondChoices: { '3': { ...pick, discKey: '../x' } } })).toThrow(EpisodeInfoError);
+    expect(() => parseEpisodeInfo({ ...base, secondChoices: { '3': { ...pick, playlistId: '2' } } })).toThrow(EpisodeInfoError);
+    expect(() => parseEpisodeInfo({ ...base, secondChoices: { '03': pick } })).toThrow(EpisodeInfoError);
+    expect(() => parseEpisodeInfo({ ...base, secondChoices: [] })).toThrow(EpisodeInfoError);
+  });
+
+  it('round-trips through the store, without extra fields', async () => {
+    const store = new EpisodeInfoStore(dataDir);
+    await store.save(KEY, '00002', { ...base, secondChoices: { '1': { ...pick, extra: 1 } as typeof pick } });
+    expect((await store.read(KEY, '00002'))?.secondChoices).toEqual({ '1': pick });
+  });
+});

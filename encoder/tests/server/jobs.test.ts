@@ -21,6 +21,7 @@ import { RecordStore, type SubtitleRecord } from '../../src/subs/record';
 import { DiscLabelStore } from '../../src/plan/disc-label';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { releasesOf } from '../../src/server/releases';
+import { remuxSourcesOf, sourcesAnswer } from '../../src/server/second-discs';
 import { previewRemux } from '../../src/remux/preview';
 import { haveTools, toolPaths } from '../helpers/tools';
 import { fx as fixturePath } from '../paths';
@@ -1236,6 +1237,33 @@ describe('remux jobs with a second disc', () => {
       `${head} --only 1 --second ${realpathSync(US)} --second-playlist 00000`,
       `${head} --only 2 --second ${realpathSync(CUT)} --second-playlist 00000`,
     ]);
+  });
+
+  it('keeps the disc picked for an episode on two with the first disc, offers it next time, and drops a stale one', async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    const usKey = await disc(US, 'USBD');
+    const cutKey = await disc(CUT, 'USBD2');
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const offered = async () =>
+      (await sourcesAnswer(fx.app, await remuxSourcesOf(fx.app, { discDir: JP, playlistId: '00000', episodeSpec: '1-2,3-4', enabled: true }))).map((e) => [e.episode, e.chosen === null ? null : e.candidates[e.chosen]!.discKey]);
+    expect(await offered()).toEqual([[1, null], [2, null]]);
+    await runner.add(pairInput(jpKey, { second: { '1': { discKey: cutKey, playlistId: '00000' }, '2': { discKey: usKey, playlistId: '00000' } } }));
+    const infos = new EpisodeInfoStore(fx.dataDir);
+    expect((await infos.read(jpKey, '00000'))?.secondChoices).toEqual({ '1': { discKey: cutKey, playlistId: '00000' }, '3': { discKey: usKey, playlistId: '00000' } });
+    expect(await offered()).toEqual([[1, cutKey], [2, usKey]]);
+    // the Episodes page's saves keep it
+    const saved = (await infos.read(jpKey, '00000'))!;
+    const put = await fx.send(`/api/discs/${encodeURIComponent(jpKey)}/playlists/00000/info`, { method: 'PUT', body: JSON.stringify({ chapterNames: { '1': 'Opening' }, titles: saved.titles }) });
+    expect(put.status).toBe(200);
+    expect((await infos.read(jpKey, '00000'))?.secondChoices?.['1']).toEqual({ discKey: cutKey, playlistId: '00000' });
+    // a pick that is no longer a candidate (a disc gone from the data folder, say) is not offered
+    const { savedAt: _at, ...rest } = saved;
+    await infos.save(jpKey, '00000', { ...rest, secondChoices: { '1': { discKey: `f.${'9'.repeat(32)}`, playlistId: '00000' }, '3': { discKey: usKey, playlistId: '00000' } } });
+    expect(await offered()).toEqual([[1, null], [2, usKey]]);
+    // an episode queued with none drops its pick
+    await runner.add(pairInput(jpKey, { second: { '1': null, '2': null }, outDir: join(outRoot, 'r2') }));
+    expect((await infos.read(jpKey, '00000'))?.secondChoices).toBeUndefined();
   });
 
   it("fails an episode whose second disc can't be opened when it runs, and never remuxes it without the dub", async () => {

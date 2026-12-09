@@ -352,12 +352,14 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const isExtra = (i: number): boolean => rows?.[i] !== undefined && savedExtra(rows[i]!);
   /** The episodes (1-based) that have several second releases to pick from. */
   const asked = !remux || noSecond ? [] : sources.filter((src) => src.candidates.length > 1 && src.episode >= 1 && src.episode <= episodes.length && !isExtra(src.episode - 1));
-  const unchosen = asked.some((src) => (choices[src.episode] ?? '') === '');
+  /** The pick for an episode with several second releases: the owner's in this dialog, else the one the preview offers (the pick saved last time). */
+  const choiceOf = (src: EpisodeSources): string => choices[src.episode] ?? (src.chosen === null ? '' : String(src.chosen));
+  const unchosen = asked.some((src) => choiceOf(src) === '');
   /** The picks made in the selects, as the queue takes them; nothing when no select was used. */
   const secondChoices = (): NewJob['second'] => {
     const picked: Record<string, { discKey: string; playlistId: string } | null> = {};
     for (const src of asked) {
-      const choice = choices[src.episode] ?? '';
+      const choice = choiceOf(src);
       if (choice === 'none') picked[String(src.episode)] = null;
       else {
         const c = src.candidates[Number(choice)];
@@ -470,7 +472,14 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               <span className="num">{formatLength(lengths[i] ?? 0)}</span>
               <span className="muted">{ep.from === ep.to ? `chapter ${ep.from}` : `chapters ${ep.from} to ${ep.to}`}</span>
               {remux && !noSecond && !isExtra(i) && (
-                <SecondRelease source={sources.find((src) => src.episode === i + 1)} labelled={loaded.discLabel !== null} episode={i + 1} choice={choices[i + 1] ?? ''} disabled={busy} onChoose={(value) => setChoices((c) => ({ ...c, [i + 1]: value }))} />
+                <SecondRelease
+                  source={sources.find((src) => src.episode === i + 1)}
+                  labelled={loaded.discLabel !== null}
+                  episode={i + 1}
+                  choice={((src) => (src === undefined ? '' : choiceOf(src)))(sources.find((src) => src.episode === i + 1))}
+                  disabled={busy}
+                  onChoose={(value) => setChoices((c) => ({ ...c, [i + 1]: value }))}
+                />
               )}
             </li>
           ))}

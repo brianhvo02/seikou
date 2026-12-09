@@ -71,7 +71,10 @@ export interface EpisodeSources {
   /** The episode's number in the list. */
   readonly episode: number;
   readonly candidates: readonly SecondCandidate[];
-  /** The index in `candidates` of the one used without asking: 0 when there is exactly one, else null. */
+  /**
+   * The index in `candidates` of the one offered: 0 when there is exactly one; with several, the one the owner picked
+   * last time while it is still a candidate (`EpisodeInfo.secondChoices`), else null.
+   */
   readonly chosen: number | null;
 }
 
@@ -92,7 +95,7 @@ export async function sourcesAnswer(app: AppContext, found: readonly RemuxSecond
   for (const e of found) {
     const candidates: SecondCandidate[] = [];
     for (const c of e.candidates) candidates.push({ discKey: c.discKey, playlistId: c.playlistId, label: c.label, discLabel: await nameOf(c.discKey), episodeSpec: c.episodeSpec });
-    out.push({ episode: e.index, candidates, chosen: candidates.length === 1 ? 0 : null });
+    out.push({ episode: e.index, candidates, chosen: candidates.length === 1 ? 0 : e.savedChoice });
   }
   return out;
 }
@@ -186,8 +189,8 @@ function withNth<T extends { language: string }>(list: readonly T[]): (T & { nth
 }
 
 /**
- * The streams of the disc each episode of a session would pair with (the first candidate, as the remux preview's single
- * candidate), by episode index: null for an extra, a disc with no release label, no candidate, a candidate whose folder
+ * The streams of the disc each episode of a session would pair with (the candidate the owner picked last time, else
+ * the first), by episode index: null for an extra, a disc with no release label, no candidate, a candidate whose folder
  * is not at hand within `SECOND_FOLDER_WAIT_MS` (a NAS mirror is never waited for), or any trouble reading it. Never
  * rejects, so a page load does not depend on the second disc.
  */
@@ -206,7 +209,7 @@ export async function secondStreamsOf(app: AppContext, o: { discDir: string; pla
   try {
     const found = await remuxSourcesOf(app, { ...o, enabled: true, folderOf });
     for (const e of found) {
-      const c = e.extra ? undefined : e.candidates[0];
+      const c = e.extra ? undefined : e.candidates[e.savedChoice ?? 0];
       if (c === undefined) continue;
       const dir = await folderOf(c.discKey);
       if (dir === null) continue;

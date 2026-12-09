@@ -5,7 +5,7 @@ import { readBody } from '../../../server/src/http';
 import { loadPlaylist } from '../disc/playlist';
 import { errorOfBody, NasError, type NasClient } from '../nas/client';
 import type { AnilistPlace, NasTitles } from '../nas/nas-titles';
-import { EpisodeInfoError, EpisodeInfoStore, hasChapterNames, migrateRecordChapters, parseEpisodeInfo, titlesSignature, type EpisodeInfo } from '../plan/episode-info';
+import { EpisodeInfoError, EpisodeInfoStore, hasChapterNames, keptFields, migrateRecordChapters, parseEpisodeInfo, titlesSignature, type EpisodeInfo } from '../plan/episode-info';
 import { DiscLabelStore, RELEASE_LABEL } from '../plan/disc-label';
 import { EpisodeSpecError, parseEpisodeSpec, sameEpisodeList } from '../plan/episodes';
 import { RecordError, RecordStore, withoutChapterNames } from '../subs/record';
@@ -149,12 +149,12 @@ export const episodeInfoRoutes: RouteTable = [
       }
       const store = new EpisodeInfoStore(app.dataDir);
       const stored = await store.locked(disc.key, playlistId, async () => {
-        // what the page leaves out of the body stays as saved: a mark (it holds only while the titles are as it saw them), the extra labels and the episode groups
-        let kept: Pick<EpisodeInfo, 'checked' | 'extras' | 'groups'> = {};
-        if (parsed.checked === undefined || parsed.extras === undefined || parsed.groups === undefined) {
+        // what the page leaves out of the body stays as saved: a mark (it holds only while the titles are as it saw them), the extra labels, the episode groups and the second-disc choices
+        let kept: Pick<EpisodeInfo, 'checked' | 'extras' | 'groups' | 'secondChoices'> = {};
+        if (parsed.checked === undefined || parsed.extras === undefined || parsed.groups === undefined || parsed.secondChoices === undefined) {
           try {
             const old = await store.read(disc.key, playlistId);
-            kept = { checked: old?.checked, extras: old?.extras, groups: old?.groups };
+            kept = { checked: old?.checked, extras: old?.extras, groups: old?.groups, secondChoices: old?.secondChoices };
           } catch (e) {
             if (!(e instanceof EpisodeInfoError)) throw e;
           }
@@ -162,11 +162,13 @@ export const episodeInfoRoutes: RouteTable = [
         const checked = parsed.checked ?? kept.checked;
         const extras = parsed.extras ?? kept.extras;
         const groups = parsed.groups ?? kept.groups;
+        const secondChoices = parsed.secondChoices ?? kept.secondChoices;
         return store.save(disc.key, playlistId, {
           ...parsed,
           ...(checked === undefined ? {} : { checked }),
           ...(extras === undefined ? {} : { extras }),
           ...(groups === undefined ? {} : { groups }),
+          ...(secondChoices === undefined ? {} : { secondChoices }),
         });
       });
       json(res, 200, { info: stored });
@@ -250,12 +252,11 @@ export const episodeInfoRoutes: RouteTable = [
         if (filed.length === 0) return 'only-extras' as const;
         const titles = filed.map((n) => saved?.titles[String(n)]);
         if (saved === null || titles.some((t) => t === undefined)) return null;
-        const { chapterNames, titles: all, extras, groups } = saved;
+        const { chapterNames, titles: all } = saved;
         const info = await store.save(disc.key, playlistId, {
           chapterNames,
           titles: all,
-          ...(extras === undefined ? {} : { extras }),
-          ...(groups === undefined ? {} : { groups }),
+          ...keptFields(saved),
           checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() },
         });
         return { info, titles: titles.map((t) => t!.title) };
