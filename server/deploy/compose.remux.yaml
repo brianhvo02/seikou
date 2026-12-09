@@ -7,6 +7,7 @@
 # Docker never makes it, so the server refuses uploads. If it is the mountpoint, an unmount leaves an empty folder on
 # the system disk; the server tells that apart by the .seikou-remux file its first upload writes there (remembered in
 # its data volume) and refuses uploads while that file is missing, but uploads made before that first one can't be.
+# To point REMUX_MOUNT at a new folder after first use, copy .seikou-remux into it (or delete remux-folder.json from the data volume).
 services:
   bluray-server:
     environment:
