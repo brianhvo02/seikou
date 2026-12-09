@@ -78,9 +78,9 @@ describe.skipIf(!haveRemuxTools)('fingerprints of the pair discs', () => {
     }
     expect(error).toBeInstanceOf(LineUpError);
     expect((error as LineUpError).code).toBe('differs');
-    // The cut is at JP frame 3612 (about 2:31); the window holding it starts where the first two minutes end.
+    // The cut is at JP frame 3612 (about 2:31), inside the one window between the excused edges.
     expect(Math.abs((error as LineUpError).atMs! - (3612 * 1001) / 24)).toBeLessThanOrEqual(60_000);
-    expect((error as LineUpError).message).toMatch(/^The USBD episode differs from the JPBD one around [12]:\d\d\.$/);
+    expect((error as LineUpError).message).toMatch(/^The USBD episode differs from the JPBD one around \d:\d\d\.$/);
   }, 240_000);
 
   it('rejects a decode shorter than the plan, naming both counts', async () => {

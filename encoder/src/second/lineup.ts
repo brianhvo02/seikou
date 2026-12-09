@@ -217,13 +217,31 @@ function closenessOf(first: Fingerprints, second: Fingerprints, from: number, to
 }
 
 /**
+ * The frame to name in a refusal: where the pictures part. The coarse offset follows the larger piece of a cut
+ * episode, so the windows on the cut's other side all disagree; what's named is the edge between a refusable window
+ * and an agreeing neighbour (excused or not): its start when the window before agrees, its end when the window after
+ * does. With no such window, the first refusable window's start; null when none is refusable.
+ */
+function partingFrame(windows: readonly LineUpWindow[], refusable: readonly boolean[]): number | null {
+  let first: number | null = null;
+  for (let i = 0; i < windows.length; i++) {
+    if (!refusable[i]) continue;
+    const w = windows[i]!;
+    first ??= w.fromFrame;
+    if (windows[i - 1]?.agrees === true) return w.fromFrame;
+    if (windows[i + 1]?.agrees === true) return w.toFrame;
+  }
+  return first;
+}
+
+/**
  * Lines `second` up with `first`. The coarse offset comes from `coarseOffset`; then the first episode is cut into
  * windows of about 60 s (never across the edge of an excused stretch), and each window's scene-change signal is
  * lined up again within 2 s of the coarse offset: it agrees when its own peak is within a frame of it and correlates
  * at least 0.7, or when the window holds no scene change. The first and last `EXCUSED_EDGE_MS` and the `excused`
  * ranges (the opening and ending chapters' frames, in the first episode) may disagree. Throws `LineUpError`:
- * `frame-rate` when the rates differ, `no-match` when the peak correlation is under 0.3, and `differs`, with the
- * first disagreeing window's start as `atMs`, when any other window disagrees. `labels` name the discs in messages.
+ * `frame-rate` when the rates differ, `no-match` when the peak correlation is under 0.3, and `differs`, when any other window disagrees, with
+ * the edge where the pictures part (`partingFrame`) as `atMs`. `labels` name the discs in messages.
  */
 export function lineUp(
   first: Fingerprints,
@@ -253,7 +271,7 @@ export function lineUp(
   const windowFrames = Math.max(1, framesIn(WINDOW_MS, first));
   const search = framesIn(WINDOW_SEARCH_MS, first);
   const windows: LineUpWindow[] = [];
-  let refusal: LineUpWindow | null = null;
+  const refusable: boolean[] = [];
   for (const stretch of stretches(n, [{ fromFrame: 0, toFrame: edge }, { fromFrame: n - edge, toFrame: n }, ...o.excused])) {
     const count = Math.max(1, Math.round((stretch.to - stretch.from) / windowFrames));
     for (let w = 0; w < count; w++) {
@@ -268,11 +286,12 @@ export function lineUp(
       }
       const window = { fromFrame: from, toFrame: to, agrees, closeness: closenessOf(first, second, from, to, offset) };
       windows.push(window);
-      if (!agrees && !stretch.excused && refusal === null) refusal = window;
+      refusable.push(!agrees && !stretch.excused);
     }
   }
-  if (refusal !== null) {
-    const atMs = msAt(refusal.fromFrame, first);
+  const parting = partingFrame(windows, refusable);
+  if (parting !== null) {
+    const atMs = msAt(parting, first);
     throw new LineUpError('differs', `The ${labels.second} episode differs from the ${labels.first} one around ${clock(atMs)}.`, atMs);
   }
   return { offsetFrames: offset, windows };

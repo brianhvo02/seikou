@@ -116,6 +116,16 @@ describe('lineUp', () => {
     expect(e.message).toBe(`The USBD episode differs from the JPBD one around ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}.`);
   });
 
+  for (const share of [0.3, 0.7]) {
+    it(`names where the pictures part for a cut ${share * 100}% into the episode`, () => {
+      const cutAt = Math.round(FRAMES * share);
+      const second = [...first.slice(0, cutAt), ...first.slice(cutAt + 96)];
+      const e = errorOf(() => lineUp(firstPrints, fingerprints(second), NONE));
+      expect(e.code).toBe('differs');
+      expect(Math.abs(e.atMs! - (cutAt * 1000 * FPS_DEN) / FPS_NUM)).toBeLessThanOrEqual(60_000);
+    });
+  }
+
   it('excuses a cut inside an excused range', () => {
     const cutAt = FRAMES / 2;
     const second = [...first.slice(0, cutAt), ...first.slice(cutAt + 96)];
