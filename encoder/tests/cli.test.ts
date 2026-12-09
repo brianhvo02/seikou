@@ -18,7 +18,8 @@ import { readMkv } from '../src/mux/mkv-file';
 import { jobCli } from '../src/server/jobs';
 import { takeJobsLock } from '../src/server/jobs-lock';
 import { DEFAULT_SETTINGS } from '../src/server/profiles';
-import { haveRemuxTools, haveTools } from './helpers/tools';
+import { haveRemuxTools, haveTools, remuxToolPaths } from './helpers/tools';
+import { encodeEpisodes } from '../src/encode';
 import { startNasTestServer, type NasTestServer } from './nas/nas-test-server';
 import { RecordStore } from '../src/subs/record';
 import { writeEpisodeMkv } from './package/episode-mkv';
@@ -879,6 +880,75 @@ describe('the NAS on the command line', () => {
       for (const f of readdirSync(nas.remuxDir!)) if (!f.startsWith('.')) rmSync(join(nas.remuxDir!, f), { recursive: true, force: true });
     }
   }, 600_000);
+
+  it.skipIf(!haveRemuxTools)('encode … --remux --nas whose upload fails exits 1 and keeps the staged file, saying where', async () => {
+    await pair();
+    await numberEpisodeOne((await discKeyOfFolder(fx('fixtures/disc1'))).key);
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if ((init?.method ?? 'GET') === 'POST' && url.endsWith('/remuxes/uploads')) return Response.json({ error: 'no-room' }, { status: 507 });
+      return real(input, init);
+    });
+    expect(await remuxToNas(fx('fixtures/disc1'), '--only', '1')).toBe(1);
+    const kept = /The MKV of episode 1 is kept at (.*)\.$/.exec(err.at(-1) ?? '');
+    expect(kept, err.join('\n')).not.toBeNull();
+    expect(kept![1]!.startsWith(join(dataDir, 'remux-staging'))).toBe(true);
+    expect(existsSync(kept![1]!)).toBe(true);
+    expect(filesUnder(nas.remuxDir!)).toEqual([]);
+  }, 300_000);
+
+  it.skipIf(!haveRemuxTools)('a remux to the NAS stopped during an upload deletes the staged file and drops the NAS upload', async () => {
+    await pair();
+    const staging = join(dataDir, 'remux-staging', 'stopped');
+    const controller = new AbortController();
+    const real = globalThis.fetch;
+    const requests: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remuxes/')) requests.push(`${method} ${new URL(url).pathname.replace(/^\/api\//, '')}`);
+      if (method === 'PUT') controller.abort();
+      return real(input, init);
+    });
+    // loaded after the spy, which it then sends through
+    const client = (await NasClient.load(dataDir))!;
+    try {
+      await expect(
+        encodeEpisodes(
+          {
+            discDir: fx('fixtures/disc1'),
+            playlistId: '00000',
+            episodes: '1-2,3-4',
+            onlyEpisodes: [1],
+            outDir: staging,
+            namePattern: 'ignored-{n}',
+            crf: 0,
+            preset: 0,
+            filmGrain: 0,
+            extraSvtArgs: [],
+            cacheDir: fx('../.cache/bestsource'),
+            tools: remuxToolPaths()!,
+            dataDir,
+            noSubtitles: true,
+            noPgs: false,
+            record: null,
+            episodeInfo: { chapterNames: {}, titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } }, savedAt: '2026-12-09T00:00:00Z' },
+            remux: { base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', extras: {}, nas: { client, replace: false } },
+            signal: controller.signal,
+          },
+          () => {},
+        ),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      const id = requests.find((r) => r.startsWith('PUT '))!.split('/')[2];
+      expect(requests).toContain(`DELETE remuxes/uploads/${id}`);
+      expect((await client.request(`remuxes/uploads/${id}`)).status).toBe(404);
+      expect(existsSync(staging) ? filesUnder(staging) : []).toEqual([]);
+      expect(filesUnder(nas.remuxDir!)).toEqual([]);
+    } finally {
+      client.close();
+    }
+  }, 300_000);
 
   it.skipIf(!haveTools)('encode nas:<key> … --nas fetches, encodes and uploads each episode, and leaves nothing behind', async () => {
     await pair();

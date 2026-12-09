@@ -13,7 +13,7 @@ import { assertPlanFetched } from './nas/fetch';
 import type { NasClient } from './nas/client';
 import { NasUploadFailed } from './nas/nas-episodes';
 import { checkNoRemuxReplaced, checkRemuxFolder } from './nas/remux-folder';
-import { uploadFile, type UploadState } from './nas/upload';
+import { abandonUpload, uploadFile, type UploadState } from './nas/upload';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
 import { readOggOpus } from './mux/ogg';
@@ -511,9 +511,27 @@ export async function readRemuxRun(o: RemuxRunOptions): Promise<{
   return { info: inputs.info, shapes: remuxShapes(o, inputs), plan };
 }
 
+/** How long a stopped remux upload waits for the NAS to drop it, at most. */
+const ABANDON_TIMEOUT_MS = 5_000;
+
+/** Deletes a staged remux at `path` and the staging folders it leaves empty below `root`; whether the file is gone. */
+async function removeStaged(path: string, root: string, onError: (message: string) => void): Promise<boolean> {
+  const gone = await unlink(path).then(
+    () => true,
+    (e: unknown) => {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      onError(`${path} could not be deleted: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    },
+  );
+  await removeEmptyBelow(dirname(path), root);
+  return gone;
+}
+
 /**
  * Uploads a finished remux staged at `path` to `relative` (`<folder>/<file>`) in the NAS's remux folder, then deletes
- * it and the staging folders it leaves empty. A failed or stopped upload throws `NasUploadFailed`, the file kept.
+ * it and the staging folders it leaves empty. A failed upload throws `NasUploadFailed`, the file kept. A stopped one
+ * drops the NAS's upload (best effort, for a few seconds at most), deletes the staged file and throws an `AbortError`.
  */
 async function uploadRemux(
   nas: RemuxToNas,
@@ -528,16 +546,17 @@ async function uploadRemux(
   onEvent({ kind: 'log', episode, message: `Episode ${episode}: uploading to the NAS's remux folder as ${relative}.` });
   const state: UploadState = { id: null, sha256: null, size: 0, sent: 0 };
   let filed: string;
+  const log = (message: string): void => onEvent({ kind: 'log', episode, message });
   try {
     filed = await uploadFile(nas.client, path, target, state, { signal: o.signal, sleep: nas.sleep, chunkBytes: nas.chunkBytes });
   } catch (err) {
-    throw new NasUploadFailed(episode, path, err);
+    if (o.signal?.aborted !== true) throw new NasUploadFailed(episode, path, err);
+    if (state.id !== null) await abandonUpload(nas.client, state.id, 'remux', ABANDON_TIMEOUT_MS);
+    await removeStaged(path, o.outDir, log);
+    throw abortError();
   }
-  await unlink(path).catch((e: unknown) => {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') onEvent({ kind: 'log', episode, message: `${path} is on the NAS but could not be deleted here: ${e instanceof Error ? e.message : String(e)}` });
-  });
-  await removeEmptyBelow(dirname(path), o.outDir);
-  onEvent({ kind: 'uploaded', episode, message: `Episode ${episode}: on the NAS as ${filed}; the staged file is deleted.`, path: filed });
+  const gone = await removeStaged(path, o.outDir, (message) => log(`${message} (it is on the NAS)`));
+  onEvent({ kind: 'uploaded', episode, message: `Episode ${episode}: on the NAS as ${filed}${gone ? '; the staged file is deleted' : ''}.`, path: filed });
 }
 
 /**
@@ -589,8 +608,8 @@ async function uploadRemux(
  * is read the folder must be set up and there (`checkRemuxFolder`), and without `replace` no file the run names may be
  * there already (`checkNoRemuxReplaced`); each throws `RemuxFolderRefusal` with nothing written. Each episode is
  * written under `outDir` (the staging folder), uploaded once complete (`uploadFile`) and deleted, with the folders it
- * leaves empty, once the NAS has filed it (an `uploaded` event); the next episode starts after. A failed or stopped
- * upload throws `NasUploadFailed` with the staged file kept.
+ * leaves empty, once the NAS has filed it (an `uploaded` event); the next episode starts after. A failed upload throws
+ * `NasUploadFailed` with the staged file kept; a stop deletes the staged file and drops the NAS's upload.
  */
 export async function encodeEpisodes(
   o: EncodeOptions,
@@ -711,7 +730,11 @@ export async function encodeEpisodes(
         if (created !== undefined) await removeEmptyFolders(dirname(outPath), created);
         throw err;
       }
-      if (isAborted()) throw abortError();
+      if (isAborted()) {
+        // a stop before its upload leaves nothing staged
+        if (toNas !== undefined) await removeStaged(outPath, o.outDir, (message) => onEvent({ kind: 'log', episode: plan.index, message }));
+        throw abortError();
+      }
       outputs.push(outPath);
       onEvent({ kind: 'episode-done', episode: plan.index, message: `Finished episode ${plan.index}`, path: outPath });
       if (toNas !== undefined && relative !== undefined) await uploadRemux(toNas, plan.index, outPath, relative, o, onEvent);

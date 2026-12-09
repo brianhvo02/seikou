@@ -773,6 +773,10 @@ export async function main(argv: string[]): Promise<number> {
       console.error(err.message);
       return 2;
     }
+    if (err instanceof RemuxFolderRefusal && err.existing !== null) {
+      console.error(`The NAS's remux folder already has ${err.existing}; --replace replaces it.`);
+      return 2;
+    }
     if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError || err instanceof SecondDiscError || err instanceof RemuxFolderRefusal) {
       console.error(err.message);
       return 2;

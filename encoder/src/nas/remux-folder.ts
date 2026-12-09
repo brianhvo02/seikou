@@ -35,9 +35,18 @@ export async function remuxFolders(client: NasClient, signal?: AbortSignal): Pro
   return body.folders.map((f) => ({ name: f.name, files: [...f.files] }));
 }
 
-/** A remux to the NAS refused before anything is remuxed: its remux folder is not set up or away, or a file is there already. */
+/**
+ * A remux to the NAS refused before anything is remuxed: its remux folder is not set up or away, or a file is there
+ * already (`existing`, its `<folder>/<file>`; null for the other refusals).
+ */
 export class RemuxFolderRefusal extends Error {
   override name = 'RemuxFolderRefusal';
+  constructor(
+    message: string,
+    readonly existing: string | null = null,
+  ) {
+    super(message);
+  }
 }
 
 /** Throws `RemuxFolderRefusal` unless the NAS has a remux folder and it is there now (`remuxFolderStatus`). */
@@ -53,6 +62,6 @@ export async function checkRemuxFolder(client: NasClient, signal?: AbortSignal):
  */
 export async function checkNoRemuxReplaced(paths: Iterable<string>, exists: (path: string) => Promise<boolean>): Promise<void> {
   for (const path of paths) {
-    if (await exists(path)) throw new RemuxFolderRefusal(`The NAS's remux folder already has ${path}; --replace replaces it.`);
+    if (await exists(path)) throw new RemuxFolderRefusal(`The NAS's remux folder already has ${path}.`, path);
   }
 }

@@ -406,10 +406,13 @@ export async function uploadFile(client: NasClient, path: string, target: Upload
   }
 }
 
-/** Drops upload `id` on the NAS (an encode's, or with `kind` `remux` a remux's), best effort: an upload a job no longer resumes. */
-export async function abandonUpload(client: NasClient, id: string, kind: UploadTarget['kind'] = 'encode'): Promise<void> {
+/**
+ * Drops upload `id` on the NAS (an encode's, or with `kind` `remux` a remux's), best effort: an upload a job no longer
+ * resumes. It gives up after `timeoutMs` (60 s by default).
+ */
+export async function abandonUpload(client: NasClient, id: string, kind: UploadTarget['kind'] = 'encode', timeoutMs = REQUEST_TIMEOUT_MS): Promise<void> {
   try {
-    const res = await client.request(`${kind === 'encode' ? 'encodes' : 'remuxes'}/uploads/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const res = await client.request(`${kind === 'encode' ? 'encodes' : 'remuxes'}/uploads/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(timeoutMs) });
     await res.body?.cancel();
   } catch {
     // the NAS drops an upload left 24 hours unused anyway
