@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import type { EpisodesAnswer, RecordAudio } from '../api-types';
+import type { EpisodesAnswer, RecordAudio, SecondChoice } from '../api-types';
 import type { HelperAction, HelperState } from '../helper-model';
 import { clock } from '../steps/lineup-model';
-import { defaultChapterName, languageCode, languageName, move, withUserEdit, type EpisodeDraft, type TrackDraft } from './metadata-model';
+import { defaultChapterName, languageCode, languageName, move, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
 
 /** What the Details sheet needs. */
 export interface MetadataPanelProps {
@@ -247,6 +247,94 @@ function ChapterFields({
   );
 }
 
+/** What a second-disc subtitle row's empty name stands for: the remux names the streams from their display sets. */
+const AUTOMATIC_NAME = 'Automatic (Full Subtitles or Signs & Songs)';
+
+/** A forced checkbox that shows no tick and a dash while the row holds no value (the remux decides). */
+function ForcedBox({ label, forced, onChange }: { label: string; forced: boolean | undefined; onChange: (forced: boolean) => void }) {
+  return (
+    <label className="check forced-box">
+      <input
+        type="checkbox"
+        aria-label={label}
+        checked={forced === true}
+        ref={(el) => {
+          if (el !== null) el.indeterminate = forced === undefined;
+        }}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>Forced</span>
+    </label>
+  );
+}
+
+/** One kept-or-left-out stream: a tick, the name field and what the stream is. Rows keep the disc's order. */
+function StreamRow({ tick, name, children }: { tick: ReactNode; name: ReactNode; children?: ReactNode }) {
+  return (
+    <li className="track-row stream-row">
+      {tick}
+      <div className="track-fields">
+        {name}
+        {children}
+      </div>
+    </li>
+  );
+}
+
+/** The first disc's PG streams, by PID. */
+function PgsRows({ rows, onChange }: { rows: readonly RecordAudio[]; onChange: (next: RecordAudio[]) => void }) {
+  const update = (i: number, next: RecordAudio) => onChange(rows.map((r, j) => (j === i ? next : r)));
+  return (
+    <ul className="reorder" aria-label="Subtitle streams of this disc">
+      {rows.map((g, i) => (
+        <StreamRow
+          key={g.pid}
+          tick={<input type="checkbox" className="tick" aria-label={`Include PGS stream ${i + 1}`} checked={g.included} onChange={(e) => update(i, { ...g, included: e.target.checked })} />}
+          name={<input type="text" className="track-name" aria-label={`Name of PGS stream ${i + 1}`} value={g.name} placeholder="No name" onChange={(e) => update(i, { ...g, name: e.target.value })} />}
+        >
+          <LanguageField label={`Language of PGS stream ${i + 1}`} value={g.language} onChange={(language) => update(i, { ...g, language })} />
+        </StreamRow>
+      ))}
+    </ul>
+  );
+}
+
+/** The second disc's audio and PG streams, by language and place; its audio names default to the remux's. */
+function SecondRows({ second, onChange }: { second: SecondDraft; onChange: (next: SecondDraft) => void }) {
+  const audio = (i: number, next: SecondDraft['audio'][number]) => onChange({ ...second, audio: second.audio.map((r, j) => (j === i ? next : r)) });
+  const pgs = (i: number, next: SecondChoice) => onChange({ ...second, pgs: second.pgs.map((r, j) => (j === i ? next : r)) });
+  const place = (r: { language: string; nth: number }) => `${languageName(r.language) || 'Undetermined'} ${r.nth}`;
+  return (
+    <>
+      <h4>Audio from {second.label}</h4>
+      <ul className="reorder" aria-label="Audio streams of the second disc">
+        {second.audio.map((a, i) => (
+          <StreamRow
+            key={`${a.language}/${a.nth}`}
+            tick={<input type="checkbox" className="tick" aria-label={`Include second disc audio ${place(a)}`} checked={a.included} onChange={(e) => audio(i, { ...a, included: e.target.checked })} />}
+            name={<input type="text" className="track-name" aria-label={`Name of second disc audio ${place(a)}`} value={a.name} placeholder="Automatic" onChange={(e) => audio(i, { ...a, name: e.target.value })} />}
+          >
+            <span className="track-kind muted">{place(a)}</span>
+          </StreamRow>
+        ))}
+      </ul>
+      <h4>Subtitles from {second.label}</h4>
+      <ul className="reorder" aria-label="Subtitle streams of the second disc">
+        {second.pgs.map((g, i) => (
+          <StreamRow
+            key={`${g.language}/${g.nth}`}
+            tick={<input type="checkbox" className="tick" aria-label={`Include second disc subtitles ${place(g)}`} checked={g.included} onChange={(e) => pgs(i, { ...g, included: e.target.checked })} />}
+            name={<input type="text" className="track-name" aria-label={`Name of second disc subtitles ${place(g)}`} value={g.name} placeholder={AUTOMATIC_NAME} onChange={(e) => pgs(i, { ...g, name: e.target.value })} />}
+          >
+            <span className="track-kind muted">{place(g)}</span>
+            <ForcedBox label={`Forced second disc subtitles ${place(g)}`} forced={g.forced} onChange={(forced) => pgs(i, { ...g, forced })} />
+          </StreamRow>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 /** The fields of one episode. */
 function EpisodeFields({
   draft,
@@ -305,6 +393,20 @@ function EpisodeFields({
           <p className="muted">The playlist has no audio streams.</p>
         )}
       </section>
+
+      {draft.pgs.length > 0 && (
+        <section aria-labelledby="details-pgs">
+          <h3 id="details-pgs">Subtitle streams</h3>
+          <PgsRows rows={draft.pgs} onChange={(next) => edit('pgs', next)} />
+        </section>
+      )}
+
+      {draft.second !== null && (
+        <section aria-labelledby="details-second">
+          <h3 id="details-second">Second release</h3>
+          <SecondRows second={draft.second} onChange={(next) => edit('second', next)} />
+        </section>
+      )}
 
       <section aria-labelledby="details-subtitles">
         <h3 id="details-subtitles">Subtitles</h3>

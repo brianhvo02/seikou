@@ -25,6 +25,7 @@ import {
   type DefaultTrackInput,
   type EpisodeDraft,
   type MetadataDraft,
+  type SecondDraft,
   type TrackDraft,
 } from './metadata/metadata-model';
 
@@ -130,7 +131,7 @@ export type HelperAction =
    * choices and timings, and the metadata the user edited. An episode whose saved tracks are not in the fetched release
    * keeps what it had. `disc` is the run's episodes answer, as `fromRecord` takes it.
    */
-  | { readonly type: 'restoreRelease'; readonly record: SubtitleRecord; readonly release: ReleaseAnswer; readonly disc: Pick<EpisodesAnswer, 'audio'> | null }
+  | { readonly type: 'restoreRelease'; readonly record: SubtitleRecord; readonly release: ReleaseAnswer; readonly disc: DiscStreams | null }
   /** Removes a release from the pool; the episodes that used it lose their file, timing and drafted tracks. */
   | { readonly type: 'removeRelease'; readonly key: string }
   /**
@@ -331,7 +332,7 @@ function addRelease(state: HelperState, release: ReleaseAnswer, from: ReleaseSou
 }
 
 /** The `restoreRelease` action: see its description. */
-function restoreRelease(state: HelperState, record: SubtitleRecord, release: ReleaseAnswer, disc: Pick<EpisodesAnswer, 'audio'> | null): HelperState {
+function restoreRelease(state: HelperState, record: SubtitleRecord, release: ReleaseAnswer, disc: DiscStreams | null): HelperState {
   const source = record.releases.find((r) => r.id === release.key)?.source ?? 'local';
   const old = releaseOf(state, release.key);
   const pooled: PooledRelease = { release, source };
@@ -471,9 +472,11 @@ export function metadataDefaults(
       number: e.index + state.episodeOffset,
       title: titleOf(e.index),
       chapterCount: e.chapters.length,
+      second: e.second ?? null,
       ...(chapters?.firstChapters[e.index - 1] !== undefined && { firstChapter: chapters.firstChapters[e.index - 1] }),
     })),
     audio: episodes.audio,
+    pgs: episodes.episodes[0]?.pgs ?? [],
     tracks,
     ...(chapters !== null && { chapterNames: chapters.names }),
   });
@@ -549,6 +552,13 @@ export function toRecord(state: HelperState, session: SessionInfo, episodes: Epi
         title: meta.title,
         video: { ...meta.video, language: languageCode(meta.video.language) },
         audio: meta.audio.map((a) => ({ ...a, language: languageCode(a.language) })),
+        ...(meta.pgs.length > 0 && { pgs: meta.pgs.map((g) => ({ ...g, language: languageCode(g.language) })) }),
+        ...(meta.second !== null && {
+          second: {
+            audio: meta.second.audio.map(({ language, nth, name, included }) => ({ language, nth, name, included })),
+            pgs: meta.second.pgs.map(({ language, nth, name, included, forced }) => ({ language, nth, name, included, ...(forced !== undefined && { forced }) })),
+          },
+        }),
         chapters: [],
       },
     };
@@ -587,17 +597,31 @@ function differs(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) !== JSON.stringify(b);
 }
 
+/** `T` with its fields writable. */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/** The coding type and channels the disc gave a saved second-disc audio row's stream, to show beside it. */
+function extrasOf(second: SecondDraft | null, row: { readonly language: string; readonly nth: number }): { codingType?: number; channels?: number } {
+  const found = second?.audio.find((a) => a.language === row.language && a.nth === row.nth);
+  return found === undefined || found.codingType === undefined || found.channels === undefined ? {} : { codingType: found.codingType, channels: found.channels };
+}
+
+/** What `fromRecord` compares a record with: the run's episodes answer's audio streams and, when known, its episodes with their PG streams and second disc. */
+type DiscStreams = Pick<EpisodesAnswer, 'audio'> & { readonly episodes?: EpisodesAnswer['episodes'] };
+
 /**
  * The metadata the page would have proposed for a record episode: the defaults built from the record's show, episode
  * offset and episode title, the disc's audio streams (the record's own, in its order, when `disc` is not known) and
  * the given tracks, without chapters (the page names them from the episode info).
  */
-function recordDefaults(record: SubtitleRecord, e: RecordEpisode, disc: Pick<EpisodesAnswer, 'audio'> | null, tracks: readonly DefaultTrackInput[]): EpisodeDraft {
+function recordDefaults(record: SubtitleRecord, e: RecordEpisode, disc: DiscStreams | null, tracks: readonly DefaultTrackInput[]): EpisodeDraft {
   const audio = disc?.audio ?? e.metadata.audio.map((a) => ({ pid: a.pid, language: a.language }));
+  const here = disc?.episodes?.find((x) => x.index === e.index);
   const draft = defaultMetadata({
     show: record.anilist?.title ?? null,
-    episodes: [{ index: e.index, number: e.index + (record.anilist?.episodeOffset ?? 0), title: savedEpisodeTitle(record, e) || null, chapterCount: 0 }],
+    episodes: [{ index: e.index, number: e.index + (record.anilist?.episodeOffset ?? 0), title: savedEpisodeTitle(record, e) || null, chapterCount: 0, second: here?.second ?? null }],
     audio,
+    pgs: disc === null ? (e.metadata.pgs ?? []).map((g) => ({ pid: g.pid, language: g.language })) : (here?.pgs ?? disc.episodes?.[0]?.pgs ?? []),
     tracks: { [e.index]: tracks },
   });
   return draft.episodes[e.index]!;
@@ -628,7 +652,7 @@ export function currentForm(record: SubtitleRecord | SingleReleaseRecord): Subti
  * stream languages stand in. A track list is compared only when its file is found in its release, and counts as
  * edited otherwise.
  */
-export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases: readonly ReleaseAnswer[] = [], disc: Pick<EpisodesAnswer, 'audio'> | null = null): HelperState {
+export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases: readonly ReleaseAnswer[] = [], disc: DiscStreams | null = null): HelperState {
   const record = currentForm(saved);
   const base = initialState();
   const title: TitleHit | null = record.anilist
@@ -650,17 +674,18 @@ export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases
       timing[e.index] = { alignment: restoredAlignment(first), nudgeMs: first.nudgeMs, accepted: true };
     }
     const tracks: TrackDraft[] = e.tracks.map((t) => ({ key: t.file, kind: t.kind, name: t.name, language: t.language, included: t.included }));
-    const draft: EpisodeDraft = {
+    const draft: Mutable<EpisodeDraft> = {
       index: e.index,
       episodeTitle: savedEpisodeTitle(record, e),
       title: e.metadata.title,
       video: { ...e.metadata.video },
       audio: e.metadata.audio.map((a) => ({ ...a })),
+      pgs: (e.metadata.pgs ?? []).map((g) => ({ ...g })),
+      second: null,
       // the record's chapter names, if an older page saved any, have been moved to the episode info
       chapters: [],
       tracks,
     };
-    episodes[e.index] = draft;
 
     const pooled = first === undefined ? null : (pool.find((p) => p.release.key === first.release) ?? null);
     const paths = new Set(e.tracks.filter((t) => t.release === pooled?.release.key).map((t) => t.file));
@@ -668,6 +693,17 @@ export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases
     const group = pooled?.release.group ?? '';
     const fileTracks = file === null ? null : file.tracks.filter((t) => paths.has(t.path)).map((t) => ({ ...t, group, key: t.path }));
     const defaults = recordDefaults(record, e, disc, fileTracks ?? []);
+    // streams the record does not list are the defaults (every PG stream kept under its default name; the second disc's default rows)
+    const saved = e.metadata.second;
+    const second: SecondDraft | null =
+      saved === undefined
+        ? defaults.second
+        : { label: defaults.second?.label ?? '', audio: saved.audio.map((a) => ({ ...a, ...extrasOf(defaults.second, a) })), pgs: saved.pgs.map((g) => ({ ...g })) };
+    if (e.metadata.pgs === undefined) draft.pgs = defaults.pgs;
+    draft.second = second;
+    episodes[e.index] = draft;
+    if (differs(draft.pgs, defaults.pgs)) edited.add(`episodes.${e.index}.pgs`);
+    if (differs(draft.second, defaults.second)) edited.add(`episodes.${e.index}.second`);
     if (draft.title !== defaults.title) edited.add(`episodes.${e.index}.title`);
     if (differs(draft.video, defaults.video)) edited.add(`episodes.${e.index}.video`);
     if (differs(draft.audio, defaults.audio)) edited.add(`episodes.${e.index}.audio`);

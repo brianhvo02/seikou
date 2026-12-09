@@ -100,6 +100,23 @@ describe('secondPgsTracks', () => {
     ]);
   });
 
+  it('takes the default name and the default forced flag for a choice with an empty name and no forced value', () => {
+    const got = secondPgsTracks(
+      [pgs('English (disc)', 'eng', 150), pgs('English (disc)', 'eng', 6), pgs('Japanese (disc)', 'jpn', 100)],
+      [
+        { language: 'eng', nth: 1, name: '', included: true },
+        { language: 'eng', nth: 2, name: '', included: true },
+        { language: 'jpn', nth: 1, name: '', included: true },
+      ],
+      'USBD',
+    );
+    expect(got.map((t) => [t.name, t.isForced === true])).toEqual([
+      ['[USBD] Full Subtitles', false],
+      ['[USBD] Signs & Songs', true],
+      ['Japanese (disc)', false],
+    ]);
+  });
+
   it('names one English stream Subtitles', () => {
     expect(secondPgsTracks([pgs('English (disc)', 'eng', 6)], undefined, 'USBD').map((t) => t.name)).toEqual(['[USBD] Subtitles']);
   });

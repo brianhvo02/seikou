@@ -137,7 +137,7 @@ export function selectAudio(
 /**
  * The second disc's audio streams an episode takes, in MKV order, none of them default. Without a choice the first
  * `eng` stream, named `[<label>] English Dub`. With one, the kept entries: each found by its language and `nth`
- * (1-based among that language's streams in STN order) and named as the choice names it. Throws an `Error` naming the
+ * (1-based among that language's streams in STN order) and named as the choice names it (an empty name is the default name). Throws an `Error` naming the
  * disc `label` when a wanted stream is not in the playlist or nothing is chosen.
  */
 export function selectSecondAudio(playlist: Playlist, choice: SecondChoice[] | undefined, label: string): SelectedAudio[] {
@@ -151,7 +151,9 @@ export function selectSecondAudio(playlist: Playlist, choice: SecondChoice[] | u
   const out = wanted.map((w) => {
     const found = pick(w.language, w.nth);
     if (!streams || !found) throw new Error(`${label}: the playlist has no ${languageName(w.language)} audio stream ${w.nth}`);
-    return { ...streams.select(found.pid, w.name, w.language, 1), isDefault: false };
+    // an empty name is the default: `English Dub` for the first English stream, else the language and the stream's place
+    const name = w.name !== '' ? w.name : w.language === 'eng' && w.nth === 1 ? `[${label}] English Dub` : `[${label}] ${languageName(w.language)} Audio${w.nth > 1 ? ` ${w.nth}` : ''}`;
+    return { ...streams.select(found.pid, name, w.language, 1), isDefault: false };
   });
   if (out.length === 0) throw new Error(`${label}: no audio stream of this disc is kept`);
   return out;

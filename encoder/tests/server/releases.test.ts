@@ -173,6 +173,54 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
     }
   }, 60_000);
 
+  it("lists the first disc's PG streams and the paired disc's streams with each episode of a session", async () => {
+    const f = await startRouteFixture();
+    try {
+      const jp = fx('../fixtures/synthetic/disc-pair-jp');
+      const us = fx('../fixtures/synthetic/disc-pair-us');
+      const jpSession = await f.server.sessions.create({ discDir: jp, playlistId: '00000', episodeSpec: '1-2,3-4' });
+      const usKey = (await f.server.sessions.create({ discDir: us, playlistId: '00000', episodeSpec: '1-2,3-4' })).discKey;
+      const jpKey = jpSession.discKey;
+      const show = (episode: number) => ({ title: { source: 'anilist', anilistId: 990_125 }, episode, name: null }) as const;
+      const infos = new EpisodeInfoStore(f.dataDir);
+      for (const key of [jpKey, usKey]) await infos.save(key, '00000', { chapterNames: {}, titles: { '1': show(1), '3': show(2) }, groups: '1-2,3-4' });
+      const label = (key: string, l: string) => f.send(`/api/discs/${encodeURIComponent(key)}/label`, { method: 'PUT', body: JSON.stringify({ label: l }) });
+      type Answer = { episodes: { index: number; pgs: { pid: number; language: string }[]; second: null | { label: string; discLabel: string; audio: { language: string; nth: number; codingType: number; channels: number }[]; pgs: { language: string; nth: number }[] } }[] };
+      const episodes = async () => jsonOf<Answer>(await f.send(`/api/sessions/${jpSession.id}/episodes`));
+
+      // No labels: the PG streams are listed, and no episode has a second disc.
+      const bare = await episodes();
+      expect(bare.episodes.map((e) => e.pgs.map((g) => g.language))).toEqual([['jpn'], ['jpn']]);
+      expect(bare.episodes.every((e) => e.second === null)).toBe(true);
+
+      await label(jpKey, 'JPBD');
+      await label(usKey, 'USBD');
+      const paired = await episodes();
+      for (const e of paired.episodes) {
+        expect(e.second).toEqual({
+          label: 'USBD',
+          discLabel: 'disc-pair-us',
+          audio: [
+            { language: 'eng', nth: 1, codingType: 0x81, channels: 2 },
+            { language: 'jpn', nth: 1, codingType: 0x81, channels: 2 },
+          ],
+          pgs: [
+            { language: 'eng', nth: 1 },
+            { language: 'eng', nth: 2 },
+          ],
+        });
+      }
+
+      // The paired disc is gone from this computer: its episodes are listed without a second disc, and the page still loads.
+      await infos.save(`f.${'9'.repeat(32)}`, '00000', { chapterNames: {}, titles: { '1': show(1), '3': show(2) }, groups: '1-2,3-4' });
+      await label(`f.${'9'.repeat(32)}`, 'GONE').catch(() => undefined);
+      const stillLoads = await f.send(`/api/sessions/${jpSession.id}/episodes`);
+      expect(stillLoads.status).toBe(200);
+    } finally {
+      await f.stop();
+    }
+  }, 60_000);
+
   it("answers the run's refusals: a stream it does not copy, and an episode that does not start on a key frame", async () => {
     const f = await startRouteFixture();
     try {

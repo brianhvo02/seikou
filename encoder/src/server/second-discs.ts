@@ -5,6 +5,8 @@
  */
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readMpls } from '../disc/playlist';
+import { audioChannels } from '../disc/stream-codes';
 import { remuxSecondCandidates, type RemuxSecondCandidates } from '../encode';
 import type { SecondSource } from '../second/pairing';
 import type { AppContext } from './http';
@@ -38,7 +40,7 @@ export function secondFolderOf(app: AppContext): (discKey: string) => Promise<st
  */
 export async function remuxSourcesOf(
   app: AppContext,
-  o: { discDir: string; playlistId: string; episodeSpec: string; only?: readonly number[] | undefined; enabled: boolean },
+  o: { discDir: string; playlistId: string; episodeSpec: string; only?: readonly number[] | undefined; enabled: boolean; folderOf?: (discKey: string) => Promise<string | null> },
 ): Promise<RemuxSecondCandidates[]> {
   const found = await remuxSecondCandidates({
     discDir: o.discDir,
@@ -47,7 +49,7 @@ export async function remuxSourcesOf(
     dataDir: app.dataDir,
     noSubtitles: false,
     ...(o.only === undefined ? {} : { onlyEpisodes: o.only }),
-    second: { folderOf: secondFolderOf(app) },
+    second: { folderOf: o.folderOf ?? secondFolderOf(app) },
   });
   return o.enabled ? found : found.map((e) => ({ ...e, candidates: [] }));
 }
@@ -148,6 +150,77 @@ export function settlePairing(found: readonly RemuxSecondCandidates[], second: u
     throw new PairingError(409, 'second-mixed', `${list} no second disc, while the others of this job do; queue them in a job of their own, or turn off "Add a second release's tracks" in the profile.`, {
       episodes: without,
     });
+  }
+  return out;
+}
+
+/** One stream of the second disc's playlist, found by its language and its 1-based place among that language's streams. */
+export interface SecondStreamEntry {
+  readonly language: string;
+  readonly nth: number;
+}
+
+/** The streams of the disc an episode would pair with, as the Details sheet lists them. */
+export interface SecondStreams {
+  /** The second disc's release label. */
+  readonly label: string;
+  /** The library's name for the disc. */
+  readonly discLabel: string;
+  /** Its main-path audio streams in STN order; `codingType` is the STN coding type and `channels` the count the format code gives. */
+  readonly audio: readonly (SecondStreamEntry & { readonly codingType: number; readonly channels: number })[];
+  /** Its main-path PG streams in STN order. */
+  readonly pgs: readonly SecondStreamEntry[];
+}
+
+/** How long a page load waits for a second disc's folder before answering without it, in milliseconds. */
+export const SECOND_FOLDER_WAIT_MS = 1500;
+
+/** `list` with each item's `nth`: its 1-based place among the items of its language. */
+function withNth<T extends { language: string }>(list: readonly T[]): (T & { nth: number })[] {
+  const seen = new Map<string, number>();
+  return list.map((item) => {
+    const nth = (seen.get(item.language) ?? 0) + 1;
+    seen.set(item.language, nth);
+    return { ...item, nth };
+  });
+}
+
+/**
+ * The streams of the disc each episode of a session would pair with (the first candidate, as the remux preview's single
+ * candidate), by episode index: null for an extra, a disc with no release label, no candidate, a candidate whose folder
+ * is not at hand within `SECOND_FOLDER_WAIT_MS` (a NAS mirror is never waited for), or any trouble reading it. Never
+ * rejects, so a page load does not depend on the second disc.
+ */
+export async function secondStreamsOf(app: AppContext, o: { discDir: string; playlistId: string; episodeSpec: string }): Promise<Map<number, SecondStreams>> {
+  const out = new Map<number, SecondStreams>();
+  const open = secondFolderOf(app);
+  const folders = new Map<string, Promise<string | null>>();
+  const folderOf = (key: string): Promise<string | null> => {
+    let found = folders.get(key);
+    if (found === undefined) {
+      found = Promise.race([open(key), new Promise<null>((resolve) => setTimeout(() => resolve(null), SECOND_FOLDER_WAIT_MS).unref())]);
+      folders.set(key, found);
+    }
+    return found;
+  };
+  try {
+    const found = await remuxSourcesOf(app, { ...o, enabled: true, folderOf });
+    for (const e of found) {
+      const c = e.extra ? undefined : e.candidates[0];
+      if (c === undefined) continue;
+      const dir = await folderOf(c.discKey);
+      if (dir === null) continue;
+      try {
+        const stn = (await readMpls(dir, c.playlistId)).playItems[0]!.stn;
+        const audio = withNth(stn.audio.filter((a) => !a.subPath).map((a) => ({ language: a.lang || 'und', codingType: a.codingType, channels: audioChannels(a.format) })));
+        const pgs = withNth(stn.pg.filter((g) => !g.subPath).map((g) => ({ language: g.lang || 'und' })));
+        out.set(e.index, { label: c.label, discLabel: (await discOf(app, dir)).label, audio, pgs });
+      } catch {
+        // this episode's streams can't be read: it is listed without a second disc
+      }
+    }
+  } catch {
+    // the pairing can't be looked up now (a saved record that doesn't fit, say): no episode has a second disc here
   }
   return out;
 }

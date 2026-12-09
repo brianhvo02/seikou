@@ -376,7 +376,7 @@ describe('QueueDialog with a remux profile', () => {
   };
   const preview = (answer: Partial<RemuxPreview> = {}) =>
     vi.fn(async (_d: string, _p: string, q: RemuxPreviewQuery): Promise<RemuxPreview> => (q.base === '' && answer.rememberedBase === null ? { ...named, folder: null, files: [], rememberedBase: null } : { ...named, ...answer }));
-  const remuxApi = (over: Partial<AppApi> = {}) => fakeApi({ profiles: vi.fn(async () => [standard, remux]), remuxPreview: preview(), ...over });
+  const remuxApi = (over: Partial<AppApi> = {}) => fakeApi({ profiles: vi.fn(async () => [standard, remux]), remuxPreview: preview(), discLabel: vi.fn(async () => 'JPBD'), ...over });
 
   it('queues a remux with the remembered release', async () => {
     const api = remuxApi();
@@ -615,6 +615,13 @@ describe('QueueDialog with a remux profile', () => {
       render(<QueueDialog api={api} {...props} profile="rm01" />);
       expect(await screen.findByText('English tracks from LANTERN_ROAD_US_D1 (USBD), episode 1')).toBeTruthy();
       expect(screen.getByText('No second release has this episode')).toBeTruthy();
+    });
+
+    it('says nothing about a missing second release for a disc with no release label', async () => {
+      const api = remuxApi({ discLabel: vi.fn(async () => null), remuxPreview: preview({ sources: [{ episode: 1, candidates: [], chosen: null }] }) });
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect(screen.queryByText('No second release has this episode')).toBeNull();
     });
 
     it('says nothing for an extra', async () => {

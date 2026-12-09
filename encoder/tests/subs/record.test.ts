@@ -262,6 +262,13 @@ describe('record second-disc rows', () => {
     expect(md).not.toHaveProperty('pgs');
     expect(md).not.toHaveProperty('second');
   });
+  it('keeps an empty name, which means the default, and an absent forced value', () => {
+    const rec = withRows();
+    rec.episodes[0]!.metadata.second = { audio: [{ language: 'eng', nth: 1, name: '', included: true }], pgs: [{ language: 'eng', nth: 1, name: '', included: true }] };
+    const back = parseRecord(JSON.parse(JSON.stringify(rec))).episodes[0]!.metadata.second!;
+    expect(back.audio[0]!.name).toBe('');
+    expect(back.pgs[0]).toEqual({ language: 'eng', nth: 1, name: '', included: true });
+  });
   it('refuses nth 0', () => {
     expect(() => parseRecord(JSON.parse(JSON.stringify(withRows(0))))).toThrow(/second\.audio\[0\]\.nth/);
   });

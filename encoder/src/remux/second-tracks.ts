@@ -101,7 +101,7 @@ export function secondPgsTracks(tracks: readonly MkvSubtitleTrack[], choice: rea
   return placed.flatMap(({ track, n }) => {
     const c = choice?.find((x) => x.language === track.language && x.nth === n);
     const d = defaults.get(track);
-    if (c !== undefined) return c.included ? [{ ...track, name: c.name, isForced: c.forced ?? d?.forced ?? false }] : [];
+    if (c !== undefined) return c.included ? [{ ...track, name: c.name !== '' ? c.name : (d?.name ?? track.name), isForced: c.forced ?? d?.forced ?? false }] : [];
     return d === undefined ? [] : [{ ...track, name: d.name, isForced: d.forced }];
   });
 }

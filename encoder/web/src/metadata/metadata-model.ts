@@ -5,7 +5,7 @@
  * are not the record's: they come from the disc playlist's episode info (`EpisodeInfo.chapterNames`, keyed by playlist
  * chapter) and the panel saves them there, so the draft only shows them.
  */
-import type { RecordAudio, TrackKind } from '../api-types';
+import type { RecordAudio, SecondChoice, SecondStreams, TrackKind } from '../api-types';
 
 /** One subtitle track as the metadata panel shows it. List order is the MKV track order. */
 export interface TrackDraft {
@@ -21,6 +21,24 @@ export interface TrackDraft {
   readonly included: boolean;
 }
 
+/** One audio stream of the second disc as the panel shows it: the record's choice, with what the stream table says about it. */
+export interface SecondAudioRow extends SecondChoice {
+  /** The stream table's coding type, for the row's note; absent on a row restored without the disc. */
+  readonly codingType?: number;
+  /** The channel count, for the row's note. */
+  readonly channels?: number;
+}
+
+/** The second disc's streams in an episode's draft. */
+export interface SecondDraft {
+  /** The second disc's release label, for the default names. */
+  readonly label: string;
+  /** Its audio streams in stream order. */
+  readonly audio: readonly SecondAudioRow[];
+  /** Its PG streams in stream order; an empty name and no `forced` mean the remux decides. */
+  readonly pgs: readonly SecondChoice[];
+}
+
 /** One episode's metadata: the saved record's fields plus the subtitle tracks' panel state. */
 export interface EpisodeDraft {
   /** 1-based position in the run's episode list. */
@@ -33,6 +51,10 @@ export interface EpisodeDraft {
   readonly video: { readonly name: string; readonly language: string };
   /** Audio streams in MKV order; the panel marks the first ticked one as the default. */
   readonly audio: readonly RecordAudio[];
+  /** The first disc's PG streams in stream order, by PID (the same shape as an audio row). */
+  readonly pgs: readonly RecordAudio[];
+  /** The second disc's streams, when this episode pairs with one; null otherwise. */
+  readonly second: SecondDraft | null;
   /** Chapter names in chapter order, from the episode info (`Chapter n` for a chapter it does not name). */
   readonly chapters: readonly string[];
   /** Subtitle tracks in MKV order; the panel marks the first ticked one as the default. */
@@ -79,11 +101,15 @@ export interface DefaultMetadataInput {
     readonly title: string | null;
     readonly chapterCount: number;
     readonly firstChapter?: number;
+    /** The streams of the disc the episode would pair with; absent or null for none. */
+    readonly second?: SecondStreams | null;
   }[];
   /** The saved chapter names, keyed by playlist chapter (`EpisodeInfo.chapterNames`); none when absent. */
   readonly chapterNames?: Readonly<Record<string, string>>;
   /** The playlist's audio streams with their stream-table language (empty when the disc names none). */
   readonly audio: readonly { readonly pid: number; readonly language: string }[];
+  /** The playlist's PG streams (empty when the disc names none or the backend does not say). */
+  readonly pgs?: readonly { readonly pid: number; readonly language: string }[];
   /** The chosen subtitle tracks of each episode, keyed by episode index, in the order to offer them. */
   readonly tracks: Readonly<Record<number, readonly DefaultTrackInput[]>>;
 }
@@ -180,6 +206,34 @@ export function defaultTrack(track: DefaultTrackInput, position: number): TrackD
   };
 }
 
+/** The name a first-disc PG stream starts with: the encoder's own default, which a remux of a labelled disc replaces by `[<label>] Subtitles`. */
+export function defaultPgsName(language: string): string {
+  return `${languageName(language) || 'Undetermined'} (disc)`;
+}
+
+/** The name the remux gives a second-disc audio stream whose choice has an empty name: `[<label>] English Dub` for the first English stream, else the language and the stream's place. */
+export function defaultSecondAudioName(label: string, language: string, nth: number): string {
+  return language === 'eng' && nth === 1 ? `[${label}] English Dub` : `[${label}] ${languageName(language) || 'Undetermined'} Audio${nth > 1 ? ` ${nth}` : ''}`;
+}
+
+/** The default draft of the second disc's streams: its first English audio stream kept (the others unticked) and its English PG streams kept, names automatic. */
+export function defaultSecond(streams: SecondStreams | null | undefined): SecondDraft | null {
+  if (streams === null || streams === undefined) return null;
+  const firstEnglish = streams.audio.find((a) => a.language === 'eng' && a.nth === 1);
+  return {
+    label: streams.label,
+    audio: streams.audio.map((a) => ({
+      language: languageCode(a.language),
+      nth: a.nth,
+      name: defaultSecondAudioName(streams.label, a.language, a.nth),
+      included: a === firstEnglish,
+      codingType: a.codingType,
+      channels: a.channels,
+    })),
+    pgs: streams.pgs.map((g) => ({ language: languageCode(g.language), nth: g.nth, name: '', included: g.language === 'eng' })),
+  };
+}
+
 /**
  * The metadata the page proposes before the user edits anything: the MKV title from the show and AniList's episode
  * title, an unnamed video track in `und`, each audio stream named after its stream-table language (`und` and unnamed
@@ -199,6 +253,11 @@ export function defaultMetadata(input: DefaultMetadataInput): MetadataDraft {
         const language = languageCode(a.language);
         return { pid: a.pid, name: languageName(language), language, included: true };
       }),
+      pgs: (input.pgs ?? []).map((g) => {
+        const language = languageCode(g.language);
+        return { pid: g.pid, name: defaultPgsName(language), language, included: true };
+      }),
+      second: defaultSecond(e.second),
       chapters: episodeChapterNames(e.firstChapter === undefined ? {} : (input.chapterNames ?? {}), e.firstChapter ?? 1, e.chapterCount),
       tracks: (input.tracks[e.index] ?? []).map(defaultTrack),
     };
@@ -223,7 +282,7 @@ export function move<T>(list: readonly T[], from: number, to: number): T[] {
  * The fields of an episode draft that a path can name, each tracked as one unit in `MetadataDraft.edited`. Chapters
  * are not among them: the panel saves their names to the episode info, and the draft takes them from there.
  */
-const EDITABLE_FIELDS = new Set(['title', 'video', 'audio', 'tracks']);
+const EDITABLE_FIELDS = new Set(['title', 'video', 'audio', 'pgs', 'second', 'tracks']);
 
 /** `target` with `value` at `keys`, copying every object and array on the way; `target` is never changed. */
 function setIn(target: unknown, keys: readonly string[], value: unknown): unknown {
@@ -244,7 +303,7 @@ function setIn(target: unknown, keys: readonly string[], value: unknown): unknow
 /**
  * The draft with `value` set at `path` by the user, such as `episodes.1.title`, `episodes.1.video.name` or
  * `episodes.2.tracks` (a whole list, for a reorder or a tick). The episode's field the path falls in
- * (`episodes.<n>.<field>`, one of title, video, audio, tracks) is marked edited, so `mergeDefaults` keeps
+ * (`episodes.<n>.<field>`, one of title, video, audio, pgs, second, tracks) is marked edited, so `mergeDefaults` keeps
  * it from then on. Throws for a path that names no field of the draft; `draft` is never changed.
  */
 export function withUserEdit(draft: MetadataDraft, path: string, value: unknown): MetadataDraft {
@@ -274,6 +333,13 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** The second disc's draft after new defaults: the edited rows kept for the streams the defaults still list; the defaults when nothing was edited or the disc changed. */
+function mergeSecond(draft: SecondDraft | null, defaults: SecondDraft | null, edited: boolean): SecondDraft | null {
+  if (defaults === null || draft === null || !edited || draft.label !== defaults.label) return defaults;
+  const key = (r: SecondChoice): string => `${r.language}/${r.nth}`;
+  return { label: defaults.label, audio: reconcile(draft.audio, defaults.audio, key), pgs: reconcile(draft.pgs, defaults.pgs, key) };
+}
+
 /** One episode's draft after `mergeDefaults`. */
 function mergeEpisode(draft: EpisodeDraft | undefined, defaults: EpisodeDraft, edited: ReadonlySet<string>): EpisodeDraft {
   if (draft === undefined) return defaults;
@@ -284,6 +350,8 @@ function mergeEpisode(draft: EpisodeDraft | undefined, defaults: EpisodeDraft, e
     title: isEdited('title') ? draft.title : defaults.title,
     video: isEdited('video') ? draft.video : defaults.video,
     audio: isEdited('audio') ? reconcile(draft.audio, defaults.audio, (a) => a.pid) : defaults.audio,
+    pgs: isEdited('pgs') ? reconcile(draft.pgs, defaults.pgs, (g) => g.pid) : defaults.pgs,
+    second: mergeSecond(draft.second, defaults.second, isEdited('second')),
     chapters: defaults.chapters,
     tracks: isEdited('tracks') ? reconcile(draft.tracks, defaults.tracks, (t) => t.key) : defaults.tracks,
   };

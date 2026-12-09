@@ -14,6 +14,7 @@ import { probeClip, type ClipProbe } from '../disc/probe';
 import { firstStnAudio } from '../plan/audio-streams';
 import { episodeItems, EpisodeSpecError, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from '../plan/episodes';
 import { httpError, json, sendFile, sessionRoute, type AppContext, type HelperSession, type Route, type RouteTable } from './http';
+import { secondStreamsOf, type SecondStreams } from './second-discs';
 import { discOf, sessionsOf, type DiscInfo } from './sessions';
 
 // The disc half of the helper's API: the NAS disc API (manifest with inlined metadata, range reads) for every disc a
@@ -47,6 +48,10 @@ export interface EpisodeTimes {
   readonly durationUs: number;
   /** Microseconds of playlist time, on the episode's frame grid; the first equals `startUs`. */
   readonly chapters: readonly { readonly startUs: number }[];
+  /** The playlist's main-path PG streams in STN order, with their languages (`und` when the disc names none). */
+  readonly pgs: readonly { readonly pid: number; readonly language: string }[];
+  /** The streams of the disc this episode would pair with in a remux; null for an extra, an unlabelled disc, no candidate, or a disc not at hand quickly. */
+  readonly second: SecondStreams | null;
 }
 
 /** A main-path audio stream of the playlist's first play item, in the order players number them. */
@@ -117,6 +122,11 @@ async function planTimes(session: HelperSession): Promise<PlannedEpisodes> {
   const firstAudio = first === null ? [] : [first];
   const plans = planEpisodes(playlist, probes, specs, firstAudio, await readPlaylistPmts({ items }));
 
+  // Languages and PG streams come from the playlist's STN table: the clip-info file lists every stream of the clip,
+  // the STN only the ones a player offers, in its numbering.
+  const mpls = await readMpls(root, session.playlistId);
+  const stn = mpls.playItems[0]!.stn;
+  const pgs = stn.pg.filter((e) => !e.subPath).map((e) => ({ pid: e.pid, language: e.lang || 'und' }));
   const episodes = plans.map((plan): EpisodeTimes => {
     const startUs = firstFramePlaylistUs(playlist, plan);
     return {
@@ -124,13 +134,11 @@ async function planTimes(session: HelperSession): Promise<PlannedEpisodes> {
       startUs,
       durationUs: Number(plan.durationNs / 1000n),
       chapters: plan.chapters.map((c) => ({ startUs: startUs + Number(c.startNs / 1000n) })),
+      pgs,
+      second: null,
     };
   });
 
-  // Languages and PG streams come from the playlist's STN table: the clip-info file lists every stream of the clip,
-  // the STN only the ones a player offers, in its numbering.
-  const mpls = await readMpls(root, session.playlistId);
-  const stn = mpls.playItems[0]!.stn;
   const audio = stn.audio.filter((e) => !e.subPath).map((e) => ({ pid: e.pid, codingType: e.codingType, language: e.lang }));
   return { plans, answer: { episodes, audio, pgCount: stn.pg.filter((e) => !e.subPath).length } };
 }
@@ -296,7 +304,7 @@ export const discRoutes: RouteTable = [
  *
  *   GET (the session itself)   SessionInfo
  *   GET /playlists             every playlist of the session's disc with its length (45 kHz) and clips
- *   GET /episodes              EpisodesAnswer; 422 `bad-episode-spec` or `no-audio`
+ *   GET /episodes              EpisodesAnswer (each episode with the playlist's PG streams and, for a labelled disc, the streams of the disc it would pair with); 422 `bad-episode-spec` or `no-audio`
  */
 export const discSessionRoutes: RouteTable = [
   ['GET', /^$/, sessionRoute(async (_req, res, _match, app, session) => json(res, 200, await sessionInfo(app, session)))],
@@ -304,9 +312,12 @@ export const discSessionRoutes: RouteTable = [
   [
     'GET',
     /^\/episodes$/,
-    sessionRoute(async (_req, res, _match, _app, session) => {
+    sessionRoute(async (_req, res, _match, app, session) => {
       try {
-        json(res, 200, (await plannedEpisodes(session)).answer);
+        const { answer } = await plannedEpisodes(session);
+        // the second disc's streams are looked up on each load: its label or folder may have changed since the plan
+        const second = await secondStreamsOf(app, { discDir: session.discDir, playlistId: session.playlistId, episodeSpec: session.episodeSpec });
+        json(res, 200, { ...answer, episodes: answer.episodes.map((e) => ({ ...e, second: second.get(e.index) ?? null })) });
       } catch (e) {
         if (e instanceof DiscRequestError) return httpError(res, e.status, e.code, e.message);
         throw e;

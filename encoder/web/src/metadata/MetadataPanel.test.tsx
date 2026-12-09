@@ -51,10 +51,10 @@ const release: ReleaseAnswer = {
   },
 };
 
-function start(): HelperState {
+function start(answer: EpisodesAnswer = episodes): HelperState {
   let s = reduce(initialState(), { type: 'setTitle', title: hit });
   s = reduce(s, { type: 'addRelease', release, from: 'tosho' });
-  return reduce(s, { type: 'fillDefaults', defaults: metadataDefaults(s, episodes, { 1: 'Arrival' }) });
+  return reduce(s, { type: 'fillDefaults', defaults: metadataDefaults(s, answer, { 1: 'Arrival' }) });
 }
 
 const savedInfo = (chapterNames: Record<string, string>): EpisodeInfo => ({
@@ -95,12 +95,12 @@ function infoApi(info: EpisodeInfo | null | 'failed' = null): HelperApi {
 }
 
 /** The panel with the page's state and its episode info (`useEpisodeInfo`), whose names refill the draft's defaults as the page does. */
-function Harness({ onState, api }: { onState: (s: HelperState) => void; api: HelperApi }) {
-  const [state, dispatch] = useReducer(reduce, undefined, start);
+function Harness({ onState, api, answer }: { onState: (s: HelperState) => void; api: HelperApi; answer: EpisodesAnswer }) {
+  const [state, dispatch] = useReducer(reduce, answer, start);
   const { info, status, saveChapterNames } = useEpisodeInfo(api, session);
   useEffect(() => {
     const chapters = { names: info?.chapterNames ?? {}, firstChapters: firstChapters(session.episodeSpec) };
-    dispatch({ type: 'fillDefaults', defaults: metadataDefaults(state, episodes, { 1: 'Arrival' }, chapters) });
+    dispatch({ type: 'fillDefaults', defaults: metadataDefaults(state, answer, { 1: 'Arrival' }, chapters) });
     // the page refills on its own triggers; here only the info does
   }, [info]);
   onState(state);
@@ -108,7 +108,7 @@ function Harness({ onState, api }: { onState: (s: HelperState) => void; api: Hel
     <MetadataPanel
       state={state}
       dispatch={dispatch}
-      episodes={episodes}
+      episodes={answer}
       chaptersLocked={status === 'ready' ? null : status === 'loading' ? 'Loading.' : 'The saved chapter names could not be loaded, so they cannot be changed here.'}
       onChapterNames={saveChapterNames}
       onClose={() => undefined}
@@ -117,9 +117,9 @@ function Harness({ onState, api }: { onState: (s: HelperState) => void; api: Hel
 }
 
 /** Renders the panel over `api` once its episode info has loaded (or failed to). */
-async function renderPanel(api: HelperApi = infoApi()) {
-  let latest: HelperState = start();
-  render(<Harness onState={(s) => (latest = s)} api={api} />);
+async function renderPanel(api: HelperApi = infoApi(), answer: EpisodesAnswer = episodes) {
+  let latest: HelperState = start(answer);
+  render(<Harness onState={(s) => (latest = s)} api={api} answer={answer} />);
   await waitFor(() => expect(screen.queryByText('Loading.')).toBeNull());
   return () => latest;
 }
@@ -318,5 +318,83 @@ describe('MetadataPanel chapter titles', () => {
     await renderPanel(infoApi('failed'));
     expect(chapterField(1).disabled).toBe(true);
     expect(screen.getByText('The saved chapter names could not be loaded, so they cannot be changed here.')).toBeTruthy();
+  });
+});
+
+describe('MetadataPanel streams of both discs', () => {
+  const second = {
+    label: 'USBD',
+    discLabel: 'LANTERN_US_D1',
+    audio: [
+      { language: 'eng', nth: 1, codingType: 0x81, channels: 2 },
+      { language: 'eng', nth: 2, codingType: 0x81, channels: 2 },
+      { language: 'jpn', nth: 1, codingType: 0x80, channels: 2 },
+    ],
+    pgs: [
+      { language: 'eng', nth: 1 },
+      { language: 'eng', nth: 2 },
+      { language: 'jpn', nth: 1 },
+    ],
+  };
+  const withStreams: EpisodesAnswer = {
+    ...episodes,
+    episodes: episodes.episodes.map((e) => ({ ...e, pgs: [{ pid: 4608, language: 'jpn' }, { pid: 4609, language: 'jpn' }], second })),
+  };
+  const saved = (state: () => HelperState) => toRecord(state(), session, withStreams).episodes[0]!.metadata;
+
+  it("lists the first disc's PG streams and saves their names and ticks by PID", async () => {
+    const state = await renderPanel(infoApi(), withStreams);
+    const list = rows('Subtitle streams of this disc');
+    expect(list).toHaveLength(2);
+    expect((screen.getByLabelText('Name of PGS stream 1') as HTMLInputElement).value).toBe('Japanese (disc)');
+    fireEvent.change(screen.getByLabelText('Name of PGS stream 2'), { target: { value: 'Signs' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include PGS stream 1' }));
+    expect(saved(state).pgs).toEqual([
+      { pid: 4608, name: 'Japanese (disc)', language: 'jpn', included: false },
+      { pid: 4609, name: 'Signs', language: 'jpn', included: true },
+    ]);
+  });
+
+  it("lists the second disc's audio with the first English stream ticked and the rest unticked, named by default", async () => {
+    const state = await renderPanel(infoApi(), withStreams);
+    const checked = (name: string) => (screen.getByRole('checkbox', { name }) as HTMLInputElement).checked;
+    expect(checked('Include second disc audio English 1')).toBe(true);
+    expect(checked('Include second disc audio English 2')).toBe(false);
+    expect(checked('Include second disc audio Japanese 1')).toBe(false);
+    expect((screen.getByLabelText('Name of second disc audio English 1') as HTMLInputElement).value).toBe('[USBD] English Dub');
+    expect(saved(state).second!.audio).toEqual([
+      { language: 'eng', nth: 1, name: '[USBD] English Dub', included: true },
+      { language: 'eng', nth: 2, name: '[USBD] English Audio 2', included: false },
+      { language: 'jpn', nth: 1, name: '[USBD] Japanese Audio', included: false },
+    ]);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Include second disc audio English 2' }));
+    fireEvent.change(screen.getByLabelText('Name of second disc audio English 2'), { target: { value: 'Commentary' } });
+    expect(saved(state).second!.audio[1]).toEqual({ language: 'eng', nth: 2, name: 'Commentary', included: true });
+  });
+
+  it("leaves a second disc's subtitle name and forced value automatic until the owner changes them", async () => {
+    const state = await renderPanel(infoApi(), withStreams);
+    const name = screen.getByLabelText('Name of second disc subtitles English 1') as HTMLInputElement;
+    expect(name.value).toBe('');
+    expect(name.placeholder).toBe('Automatic (Full Subtitles or Signs & Songs)');
+    expect(saved(state).second!.pgs).toEqual([
+      { language: 'eng', nth: 1, name: '', included: true },
+      { language: 'eng', nth: 2, name: '', included: true },
+      { language: 'jpn', nth: 1, name: '', included: false },
+    ]);
+    expect(saved(state).second!.pgs[0]).not.toHaveProperty('forced');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Forced second disc subtitles English 2' }));
+    fireEvent.change(name, { target: { value: 'Dialogue' } });
+    const pgs = saved(state).second!.pgs;
+    expect(pgs[1]).toEqual({ language: 'eng', nth: 2, name: '', included: true, forced: true });
+    expect(pgs[0]).toEqual({ language: 'eng', nth: 1, name: 'Dialogue', included: true });
+  });
+
+  it('shows no second disc section for an episode with none, and writes no pgs or second then', async () => {
+    const state = await renderPanel();
+    expect(screen.queryByText('Second release')).toBeNull();
+    const md = toRecord(state(), session, episodes).episodes[0]!.metadata;
+    expect(md).not.toHaveProperty('pgs');
+    expect(md).not.toHaveProperty('second');
   });
 });

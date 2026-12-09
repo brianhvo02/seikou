@@ -61,6 +61,8 @@ interface Loaded {
   readonly nas: NasStatus | null;
   /** The saved episode info (null when none is saved), or `unreadable` when it could not be read. */
   readonly info: EpisodeInfo | null | 'unreadable';
+  /** The disc's release label; null when it has none (or it could not be read), and an unlabelled disc never pairs. */
+  readonly discLabel: string | null;
   /** The show of the saved subtitle record, which the Episodes page suggests for every episode. */
   readonly recordShow: { readonly id: number } | null;
 }
@@ -130,13 +132,13 @@ const inFolder = (path: string, folder: string): string => (path.startsWith(`${f
 
 /**
  * One episode's second release: where its English tracks come from (`English tracks from <disc> (<label>), episode <n>`),
- * that no second release has it, or a select to pick one when several do. Nothing until the preview has answered for it.
+ * that no second release has it (said only for a disc with a release label, since an unlabelled disc never pairs), or a select to pick one when several do. Nothing until the preview has answered for it.
  */
-function SecondRelease({ source, episode, choice, disabled, onChoose }: { readonly source: EpisodeSources | undefined; readonly episode: number; readonly choice: string; readonly disabled: boolean; readonly onChoose: (value: string) => void }) {
+function SecondRelease({ source, labelled, episode, choice, disabled, onChoose }: { readonly source: EpisodeSources | undefined; readonly labelled: boolean; readonly episode: number; readonly choice: string; readonly disabled: boolean; readonly onChoose: (value: string) => void }) {
   const id = useId();
   if (source === undefined) return null;
   const { candidates } = source;
-  if (candidates.length === 0) return <span className="hint remux-second">No second release has this episode</span>;
+  if (candidates.length === 0) return !labelled ? null : <span className="hint remux-second">No second release has this episode</span>;
   const [only] = candidates;
   if (candidates.length === 1) return <span className="hint remux-second">{`English tracks from ${only!.discLabel} (${only!.label}), episode ${episode}`}</span>;
   return (
@@ -279,8 +281,14 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         (i): EpisodeInfo | null | 'unreadable' => i,
         () => 'unreadable' as const,
       ),
+      Promise.resolve()
+        .then(() => api.discLabel(discKey))
+        .then(
+          (l): string | null => l,
+          () => null,
+        ),
     ]).then(
-      ([library, playlist, profiles, suggested, nas, info]) => {
+      ([library, playlist, profiles, suggested, nas, info, discLabel]) => {
         if (!live) return;
         setLoaded({
           label: library.discs.find((d) => d.key === discKey)?.label ?? null,
@@ -289,6 +297,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           folderSuggested: suggested !== null,
           nas,
           info,
+          discLabel,
           recordShow: playlist.record?.anilist ?? null,
         });
         const first = profiles.find((p) => p.id === startProfile) ?? profiles[0];
@@ -461,7 +470,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               <span className="num">{formatLength(lengths[i] ?? 0)}</span>
               <span className="muted">{ep.from === ep.to ? `chapter ${ep.from}` : `chapters ${ep.from} to ${ep.to}`}</span>
               {remux && !noSecond && !isExtra(i) && (
-                <SecondRelease source={sources.find((src) => src.episode === i + 1)} episode={i + 1} choice={choices[i + 1] ?? ''} disabled={busy} onChoose={(value) => setChoices((c) => ({ ...c, [i + 1]: value }))} />
+                <SecondRelease source={sources.find((src) => src.episode === i + 1)} labelled={loaded.discLabel !== null} episode={i + 1} choice={choices[i + 1] ?? ''} disabled={busy} onChoose={(value) => setChoices((c) => ({ ...c, [i + 1]: value }))} />
               )}
             </li>
           ))}

@@ -36,6 +36,22 @@ export interface EpisodeTimes {
   readonly durationUs: number;
   /** Chapter starts in microseconds of playlist time; the first equals `startUs`. */
   readonly chapters: readonly { readonly startUs: number }[];
+  /** The playlist's PG (picture subtitle) streams in stream order; absent from an older backend. */
+  readonly pgs?: readonly { readonly pid: number; readonly language: string }[];
+  /** The streams of the disc this episode would pair with in a remux; null for an extra, an unlabelled disc, no candidate or a disc not at hand; absent from an older backend. */
+  readonly second?: SecondStreams | null;
+}
+
+/** The streams of a remux's second disc, as the episodes answer lists them; `nth` is the 1-based place among the streams of the same language. */
+export interface SecondStreams {
+  /** The second disc's release label. */
+  readonly label: string;
+  /** The library's name for the disc. */
+  readonly discLabel: string;
+  /** Its audio streams in stream order; `codingType` is the stream table's coding type. */
+  readonly audio: readonly { readonly language: string; readonly nth: number; readonly codingType: number; readonly channels: number }[];
+  /** Its PG streams in stream order. */
+  readonly pgs: readonly { readonly language: string; readonly nth: number }[];
 }
 
 /** An audio stream of the playlist's first play item. */
@@ -274,6 +290,20 @@ export interface RecordAudio {
   readonly included: boolean;
 }
 
+/** A choice about one stream of the second disc, found by its language and its place among that language's streams. */
+export interface SecondChoice {
+  /** ISO 639-2 code of the stream. */
+  readonly language: string;
+  /** 1-based position among the second disc's streams of that language. */
+  readonly nth: number;
+  /** Track name; empty means the default name. */
+  readonly name: string;
+  /** False when the owner left the stream out. */
+  readonly included: boolean;
+  /** Set on a subtitle stream the owner marked (or unmarked) as forced; left out, the remux decides from the streams. */
+  readonly forced?: boolean;
+}
+
 /** The container metadata of one episode in the saved record. */
 export interface RecordMetadata {
   /** Title of the MKV. */
@@ -282,6 +312,10 @@ export interface RecordMetadata {
   readonly video: { readonly name: string; readonly language: string };
   /** Audio streams in MKV order; the first carries the default flag. */
   readonly audio: readonly RecordAudio[];
+  /** The first disc's PG streams by PID, with the names and ticks the Details sheet gave them; absent means every one kept under its default name. */
+  readonly pgs?: readonly RecordAudio[];
+  /** The second disc's audio and PG choices by language and place; absent means the English dub and English subtitles under default names. */
+  readonly second?: { readonly audio: readonly SecondChoice[]; readonly pgs: readonly SecondChoice[] };
   /** Chapter names in chapter order, as older pages saved them; the page now sends `[]` and the backend saves `[]` (names live in `EpisodeInfo`). */
   readonly chapters: readonly string[];
 }

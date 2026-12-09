@@ -422,6 +422,29 @@ describe('toRecord and fromRecord', () => {
     expect(restored.metadata.episodes[1]!.tracks.map((t) => t.name)).toEqual(['Songs only', 'GroupA full']);
   });
 
+  it("saves the first disc's PG rows and the second disc's rows, and restores them, marking only what differs from the defaults as edited", () => {
+    const second = { label: 'USBD', discLabel: 'LANTERN_US_D1', audio: [{ language: 'eng', nth: 1, codingType: 0x81, channels: 2 }], pgs: [{ language: 'eng', nth: 1 }, { language: 'eng', nth: 2 }] };
+    const answer: EpisodesAnswer = { ...episodes, episodes: episodes.episodes.map((e) => ({ ...e, pgs: [{ pid: 4608, language: 'jpn' }], second })) };
+    const state = run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), answer, null) });
+    const record = toRecord(state, session, answer);
+    expect(record.episodes[0]!.metadata.pgs).toEqual([{ pid: 4608, name: 'Japanese (disc)', language: 'jpn', included: true }]);
+    expect(record.episodes[0]!.metadata.second).toEqual({
+      audio: [{ language: 'eng', nth: 1, name: '[USBD] English Dub', included: true }],
+      pgs: [
+        { language: 'eng', nth: 1, name: '', included: true },
+        { language: 'eng', nth: 2, name: '', included: true },
+      ],
+    });
+    // a record with a changed name and a forced value comes back as edited, one that matches the defaults does not
+    const changed = { ...record, episodes: record.episodes.map((e, i) => (i === 0 ? { ...e, metadata: { ...e.metadata, second: { audio: e.metadata.second!.audio, pgs: [{ language: 'eng', nth: 1, name: '', included: true }, { language: 'eng', nth: 2, name: 'Songs', included: true, forced: true }] } } } : e)) };
+    const restored = fromRecord(changed, [release], answer);
+    expect(restored.metadata.edited.has('episodes.1.second')).toBe(true);
+    expect(restored.metadata.edited.has('episodes.2.second')).toBe(false);
+    expect(restored.metadata.edited.has('episodes.1.pgs')).toBe(false);
+    expect(restored.metadata.episodes[1]!.second!.pgs[1]).toEqual({ language: 'eng', nth: 2, name: 'Songs', included: true, forced: true });
+    expect(restored.metadata.episodes[1]!.second!.audio[0]).toMatchObject({ codingType: 0x81, channels: 2 });
+  });
+
   it('toRecord writes shiftMs 0 and split null for alignment none and original', () => {
     const state = run(
       withRelease(),
