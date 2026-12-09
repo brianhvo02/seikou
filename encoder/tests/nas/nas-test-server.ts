@@ -10,6 +10,7 @@ import { BdjStore } from '../../../server/src/bdj-store';
 import { EncodeIndex } from '../../../server/src/encodes/index-store';
 import { UploadStore } from '../../../server/src/encodes/uploads';
 import { createServer } from '../../../server/src/http';
+import { RemuxStore } from '../../../server/src/remuxes/store';
 import { Library } from '../../../server/src/library';
 import type { TitleLibrary } from '../../../server/src/routes/titles';
 import { Store } from '../../../server/src/store';
@@ -42,6 +43,8 @@ export interface NasTestServer {
   guestCode(name?: string): Promise<string>;
   /** The encodes folder (`ENCODES_DIR`), holding episode 1 of AniList 990001; null when started without one. */
   readonly encodesDir: string | null;
+  /** The remux folder (`REMUX_DIR`), empty; null when started without one. */
+  readonly remuxDir: string | null;
   /** The library root `syn`, a copy of fixtures/synthetic; null when started without discs. */
   readonly discsDir: string | null;
   /** The NAS's data folder. */
@@ -60,6 +63,8 @@ export interface NasTestServer {
 export interface NasTestServerOptions {
   readonly encodes?: boolean;
   readonly discs?: boolean;
+  /** Whether the NAS has a remux folder, empty (off by default); `remuxDir` then names it. */
+  readonly remuxes?: boolean;
   /**
    * A real title library (`TitleService` with an `OwnerStore` in the data folder) over the recorded entries of
    * `fixtures/nas-titles.json` in place of the stub: `admin/lookup` finds AniList and TMDB entries and the owner's own
@@ -127,6 +132,14 @@ export async function startNasTestServer(opts: NasTestServerOptions = {}): Promi
     encodeUploads = new UploadStore({ dir: encodesDir, index: encodes, log: () => {} });
   }
 
+  let remuxDir: string | null = null;
+  let remuxStore: RemuxStore | undefined;
+  if (opts.remuxes === true) {
+    remuxDir = join(tmp, 'remux');
+    mkdirSync(remuxDir);
+    remuxStore = new RemuxStore({ dir: remuxDir, dataDir, log: () => {} });
+  }
+
   let titleService: TitleService | null = null;
   let titles: TitleLibrary;
   if (opts.titles === true) {
@@ -163,6 +176,7 @@ export async function startNasTestServer(opts: NasTestServerOptions = {}): Promi
       now,
       ...(encodes ? { encodes } : {}),
       ...(encodeUploads ? { encodeUploads } : {}),
+      ...(remuxStore ? { remuxes: remuxStore } : {}),
     }),
   );
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -181,6 +195,7 @@ export async function startNasTestServer(opts: NasTestServerOptions = {}): Promi
     ownerCode: (name = 'Mika Owner') => code(name, true),
     guestCode: (name = 'Sora Guest') => code(name, false),
     encodesDir,
+    remuxDir,
     discsDir,
     dataDir,
     expireSessions() {

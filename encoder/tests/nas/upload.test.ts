@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NasClient } from '../../src/nas/client';
 import { pairWithNas } from '../../src/nas/pairing';
-import { completionTimeoutMs, uploadEpisode, UploadError, type UploadState } from '../../src/nas/upload';
+import { completionTimeoutMs, uploadEpisode, uploadFile, UploadError, type UploadState, type UploadTarget } from '../../src/nas/upload';
 import { startNasTestServer, type NasTestServer } from './nas-test-server';
 import { retagged } from './retag';
 
@@ -225,6 +225,144 @@ describe('uploadEpisode', () => {
       expect((failure as UploadError).code).toBe('not-configured');
     } finally {
       await bare.close();
+    }
+  });
+});
+
+describe('uploadFile to a remux folder', () => {
+  let nas: NasTestServer;
+  let dataDir: string;
+  let file: string;
+  let client: NasClient;
+  let requests: string[];
+  let bodies: unknown[];
+  let dropAnswer: (method: string, path: string) => boolean;
+
+  const target = (over: { folder?: string; file?: string; replace?: boolean } = {}): UploadTarget => ({
+    kind: 'remux',
+    folder: 'Lantern Road grp',
+    file: 'Lantern Road - 01.mkv',
+    replace: false,
+    ...over,
+  });
+
+  beforeAll(async () => {
+    nas = await startNasTestServer({ discs: false, encodes: false, remuxes: true });
+  });
+  afterAll(async () => {
+    await nas.close();
+  });
+  beforeEach(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), 'encoder-upload-remux-'));
+    file = join(dataDir, 'remux.mkv');
+    writeFileSync(file, retagged(990002, 1));
+    requests = [];
+    bodies = [];
+    dropAnswer = () => false;
+    await pairWithNas(dataDir, { code: await nas.ownerCode(), base: nas.base }, 'Seikou encoder on test');
+    client = (await NasClient.load(dataDir, async (input, init) => {
+      const path = new URL(String(input)).pathname.replace(/^\/api\//, '');
+      const method = init?.method ?? 'GET';
+      requests.push(`${method} ${path}`);
+      if (method === 'POST' && path === 'remuxes/uploads') bodies.push(JSON.parse(String(init?.body)));
+      const res = await fetch(input, init);
+      if (dropAnswer(method, path)) {
+        await res.body?.cancel();
+        throw new TypeError('fetch failed');
+      }
+      return res;
+    }))!;
+  });
+  afterEach(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+    for (const f of readdirSync(nas.remuxDir!, { withFileTypes: true })) if (!f.name.startsWith('.seikou')) rmSync(join(nas.remuxDir!, f.name), { recursive: true, force: true });
+    rmSync(join(nas.remuxDir!, '.uploads'), { recursive: true, force: true });
+  });
+
+  it('opens with size, hash, folder, file and replace, and resolves with the filed path', async () => {
+    const state = fresh();
+    expect(await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+    expect(bodies).toEqual([{ size: state.size, sha256: state.sha256, folder: 'Lantern Road grp', file: 'Lantern Road - 01.mkv', replace: false }]);
+    expect(requests.filter((r) => r.startsWith('PUT remuxes/uploads/'))).toHaveLength(3);
+    expect(requests.some((r) => r.includes('encodes'))).toBe(false);
+    expect(existsSync(join(nas.remuxDir!, 'Lantern Road grp/Lantern Road - 01.mkv'))).toBe(true);
+    expect(state.id).toBeNull();
+  });
+
+  it('files an extra under Extras', async () => {
+    expect(await uploadFile(client, file, target({ file: 'Extras/Creditless OP.mkv' }), fresh(), { sleep: noWait })).toBe('Lantern Road grp/Extras/Creditless OP.mkv');
+  });
+
+  it('a file already there is exists, and replace sends it again', async () => {
+    await uploadFile(client, file, target(), fresh(), { sleep: noWait });
+    const failure = await uploadFile(client, file, target(), fresh(), { sleep: noWait }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(UploadError);
+    expect((failure as UploadError).code).toBe('exists');
+    expect(await uploadFile(client, file, target({ replace: true }), fresh(), { sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+  });
+
+  it('a path the NAS will not take is refused with its message', async () => {
+    const failure = await uploadFile(client, file, target({ folder: '..' }), fresh(), { sleep: noWait }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(UploadError);
+    expect((failure as UploadError).code).toBe('refused');
+  });
+
+  it('bytes that are no Matroska file are refused as a bad file, and nothing is filed', async () => {
+    writeFileSync(file, Buffer.alloc(2000, 7));
+    const failure = await uploadFile(client, file, target(), fresh(), { sleep: noWait }).catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(UploadError);
+    expect((failure as UploadError).code).toBe('refused');
+    expect(existsSync(join(nas.remuxDir!, 'Lantern Road grp/Lantern Road - 01.mkv'))).toBe(false);
+  });
+
+  it('a completion whose answer was lost counts as done once the folder lists the file, sending nothing again', async () => {
+    let lost = false;
+    dropAnswer = (method, path) => {
+      if (method !== 'POST' || !path.endsWith('/complete') || lost) return false;
+      lost = true;
+      return true;
+    };
+    const state = fresh();
+    expect(await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+    expect(requests.filter((r) => r === 'POST remuxes/uploads')).toHaveLength(1);
+    expect(requests).toContain('GET remuxes/folders');
+    expect([state.id, state.completing]).toEqual([null, undefined]);
+  });
+
+  it('a lost completion of a replacing upload is sent again, since the listing cannot tell the new file from the old', async () => {
+    await uploadFile(client, file, target(), fresh(), { sleep: noWait });
+    let lost = false;
+    dropAnswer = (method, path) => {
+      if (method !== 'POST' || !path.endsWith('/complete') || lost) return false;
+      lost = true;
+      return true;
+    };
+    requests = [];
+    expect(await uploadFile(client, file, target({ replace: true }), fresh(), { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+    expect(requests).not.toContain('GET remuxes/folders');
+  });
+
+  it('a NAS with no remux folder is not-configured', async () => {
+    const bare = await startNasTestServer({ discs: false, encodes: false });
+    try {
+      await pairWithNas(dataDir, { code: await bare.ownerCode(), base: bare.base }, 'Seikou encoder on test');
+      const other = (await NasClient.load(dataDir))!;
+      const failure = await uploadFile(other, file, target(), fresh(), { sleep: noWait }).catch((e: unknown) => e);
+      expect((failure as UploadError).code).toBe('not-configured');
+    } finally {
+      await bare.close();
+    }
+  });
+
+  it('a folder that is away is folder-unavailable', async () => {
+    const aside = `${nas.remuxDir!}-away`;
+    renameSync(nas.remuxDir!, aside);
+    try {
+      const failure = await uploadFile(client, file, target(), fresh(), { sleep: noWait }).catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(UploadError);
+      expect((failure as UploadError).code).toBe('folder-unavailable');
+    } finally {
+      renameSync(aside, nas.remuxDir!);
     }
   });
 });

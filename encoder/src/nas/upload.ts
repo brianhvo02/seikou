@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { errorOfBody, hostOf, jsonPost, NasError, type NasClient } from './client';
 import { defaultSleep, RETRY_DELAYS_MS } from './mirror';
+import { remuxFolders } from './remux-folder';
 
 // Uploading an episode's MKV into the NAS's Encodes library, through Seikou's resumable upload (`server/src/routes/
 // encodes.ts`): `POST encodes/uploads { size, sha256, name }` opens an upload, `PUT encodes/uploads/<id>` stores one
@@ -27,12 +28,13 @@ export interface UploadState {
 }
 
 /** Why an upload failed. */
-export type UploadErrorCode = 'unreachable' | 'no-room' | 'bad-tags' | 'folder-unavailable' | 'not-configured' | 'refused';
+export type UploadErrorCode = 'unreachable' | 'no-room' | 'bad-tags' | 'folder-unavailable' | 'not-configured' | 'exists' | 'refused';
 
 /**
  * An upload the NAS did not take: `unreachable` (no answer, or a 5xx, after the retries), `no-room`, `bad-tags` (the MKV
  * lacks its `ANILIST_ID` and `EPISODE` tags), `folder-unavailable` (the NAS's encodes folder is missing for now),
- * `not-configured` (the NAS has no encodes folder) or `refused` (any other refusal).
+ * `not-configured` (the NAS has no encodes or remux folder), `exists` (a remux is already filed at that path and the upload
+ * was not to replace it) or `refused` (any other refusal, with the NAS's message for a path or file it will not take).
  */
 export class UploadError extends Error {
   override name = 'UploadError';
@@ -44,7 +46,14 @@ export class UploadError extends Error {
   }
 }
 
-/** What `uploadEpisode` takes besides the file. */
+/**
+ * What an upload files: an episode into the Encodes library under `name` (`<encode id>.mkv`), or a remux into the NAS's
+ * remux folder as `<folder>/<file>` (`file` is `<name>.mkv` or `Extras/<name>.mkv`), `replace` letting it replace a file
+ * already there.
+ */
+export type UploadTarget = { kind: 'encode'; name: string } | { kind: 'remux'; folder: string; file: string; replace: boolean };
+
+/** What `uploadFile` and `uploadEpisode` take besides the file. */
 export interface UploadOptions {
   /** Stops the upload; it then rejects with the signal's reason. */
   readonly signal?: AbortSignal;
@@ -121,15 +130,26 @@ function pause(ms: number, sleep: (ms: number) => Promise<void>, signal?: AbortS
 }
 
 /**
- * Uploads `path` as `name` (`<encode id>.mkv`): hashes once (kept in `state`), creates or resumes the upload
- * (a stored id whose GET is 404 starts over), PUTs the missing ranges in order, completes. Resolves with the NAS's
- * encode id (`entry.id`, or `filed`'s id when `entry` is null). `state` is changed in place, and `onState` hears each
- * change. Each request is tried again after 1, 2, 4 and 8 s on a network error, a 5xx or 60 s without an answer, then
- * fails `unreachable`. The NAS answers a POST of a file this device already has open with that upload's id, so a lost
- * answer to it is resumed. A
- * closed client or a session the NAS refuses throws `NasError('unauthorized')`.
+ * Uploads an episode: `uploadFile` with the target `{ kind: 'encode', name }`. Resolves with the NAS's encode id.
  */
-export async function uploadEpisode(client: NasClient, path: string, name: string, state: UploadState, o: UploadOptions = {}): Promise<string> {
+export function uploadEpisode(client: NasClient, path: string, name: string, state: UploadState, o: UploadOptions = {}): Promise<string> {
+  return uploadFile(client, path, { kind: 'encode', name }, state, o);
+}
+
+/**
+ * Uploads `path` to `target`: hashes once (kept in `state`), creates or resumes the upload (a stored id whose GET is 404
+ * starts over), PUTs the missing ranges in order, completes. Resolves with the NAS's encode id for an encode (`entry.id`,
+ * or `filed`'s id when `entry` is null) and with the filed path (`<folder>/<file>`) for a remux. `state` is changed in
+ * place, and `onState` hears each change. Each request is tried again after 1, 2, 4 and 8 s on a network error, a 5xx or
+ * 60 s without an answer, then fails `unreachable`. The NAS answers a POST of a file this device already has open with
+ * that upload's id, so a lost answer to it is resumed. A completion whose answer was lost is found filed afterwards: an
+ * encode by its entry, a remux (not meant to replace a file) by its place in the folder's listing. A closed client or a
+ * session the NAS refuses throws `NasError('unauthorized')`.
+ */
+export async function uploadFile(client: NasClient, path: string, target: UploadTarget, state: UploadState, o: UploadOptions = {}): Promise<string> {
+  const route = target.kind === 'encode' ? 'encodes' : 'remuxes';
+  const name = target.kind === 'encode' ? target.name : `${target.folder}/${target.file}`;
+  const noun = target.kind === 'encode' ? 'episode' : 'remux';
   const host = hostOf(client.base);
   const sleep = o.sleep ?? defaultSleep;
   const chunkBytes = o.chunkBytes ?? UPLOAD_CHUNK_BYTES;
@@ -149,7 +169,7 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
           if (res.status !== 503) return res;
           // 503 is either the folder's (an answer) or a busy server (another try)
           const body = await res.clone().json().catch(() => null) as { error?: unknown } | null;
-          if (body?.error === 'encodes-folder-unavailable') return res;
+          if (body?.error === (target.kind === 'encode' ? 'encodes-folder-unavailable' : 'folder-unavailable')) return res;
         }
         await res.body?.cancel();
         throw new Retryable();
@@ -174,15 +194,23 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
     const error = typeof body?.error === 'string' ? body.error : null;
     const nasMessage = typeof body?.message === 'string' ? body.message : null;
     if (res.status === 401) return new NasError('unauthorized', 401, `${host} refused the encoder's session. Pair it again.`, error);
-    if (res.status === 404 && error === 'not-configured') return new UploadError('not-configured', `${host} has no encodes folder set up, so it takes no encodes.`);
-    if (res.status === 503 && error === 'encodes-folder-unavailable') {
-      return new UploadError('folder-unavailable', nasMessage ?? `The encodes folder on ${host} is not available right now.`);
+    if (res.status === 404 && error === 'not-configured') {
+      return new UploadError('not-configured', `${host} has no ${target.kind === 'encode' ? 'encodes' : 'remux'} folder set up, so it takes no ${target.kind === 'encode' ? 'encodes' : 'remuxes'}.`);
     }
-    if (res.status === 507) return new UploadError('no-room', nasMessage ?? `${host} has no room for this episode.`);
+    if (res.status === 503 && error === (target.kind === 'encode' ? 'encodes-folder-unavailable' : 'folder-unavailable')) {
+      return new UploadError('folder-unavailable', nasMessage ?? `The ${target.kind === 'encode' ? 'encodes' : 'remux'} folder on ${host} is not available right now.`);
+    }
+    if (res.status === 507) return new UploadError('no-room', nasMessage ?? `${host} has no room for this ${noun}.`);
+    if (target.kind === 'remux' && res.status === 409 && error === 'exists') {
+      return new UploadError('exists', nasMessage ?? `${host} already has ${name}.`);
+    }
+    if (target.kind === 'remux' && ((res.status === 400 && error === 'bad-path') || (res.status === 422 && error === 'bad-file'))) {
+      return new UploadError('refused', nasMessage ?? `${host} refused ${name} (${error}).`);
+    }
     if (res.status === 403 && error === 'https-only') return new UploadError('refused', `${host} takes uploads over HTTPS only.`);
     if (res.status === 403) return new UploadError('refused', `${host} refused the upload: the encoder's person is not an owner.`);
     if (res.status === 429) return new UploadError('refused', `${host} has too many uploads open from this encoder; they are removed after 24 hours unused.`);
-    if (res.status === 409 && error === 'bad-folder') return new UploadError('refused', `${host} cannot file the episode: its show's folder there is not a folder.`);
+    if (res.status === 409 && error === 'bad-folder') return new UploadError('refused', `${host} cannot file the ${noun}: its show's folder there is not a folder.`);
     return new UploadError('refused', `${host} answered ${res.status}${error === null ? '' : ` (${error})`} for ${what}.`);
   };
 
@@ -207,9 +235,18 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
   };
   let hashMismatches = 0;
 
-  /** The episode's encode id when the NAS lists it with this file's size: a completion it filed whose answer was lost. */
-  const encodeId = name.replace(/\.mkv$/, '');
+  /**
+   * What the NAS filed when it lists it: an encode's id when its entry has this file's size, a remux's path when its
+   * folder lists the file and the upload was not to replace one (a listed file is then this one). A completion it filed
+   * whose answer was lost.
+   */
+  const encodeId = target.kind === 'encode' ? target.name.replace(/\.mkv$/, '') : '';
   const filedAlready = async (): Promise<string | null> => {
+    if (target.kind === 'remux') {
+      if (target.replace) return null;
+      const folders = await remuxFolders(client, o.signal);
+      return folders.find((f) => f.name === target.folder)?.files.includes(target.file) === true ? name : null;
+    }
     const res = await send('the episode', (s) => client.request(`encodes/${encodeId}`, { signal: s }));
     if (!res.ok) {
       await res.body?.cancel();
@@ -243,7 +280,7 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
     let ranges: Ranges = [];
     if (state.id !== null) {
       const id = state.id;
-      const res = await send('an upload', (s) => client.request(`encodes/uploads/${id}`, { signal: s }));
+      const res = await send('an upload', (s) => client.request(`${route}/uploads/${id}`, { signal: s }));
       if (res.status === 404 && (await errorOfBody(res.clone())) !== 'not-configured') {
         await res.body?.cancel();
         const filed = await lostUpload();
@@ -258,8 +295,8 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
       }
       ranges = body.ranges as Ranges;
     } else {
-      const body = { size, sha256: state.sha256, name };
-      const res = await send('a new upload', (s) => client.request('encodes/uploads', jsonPost(body, s)));
+      const body = target.kind === 'encode' ? { size, sha256: state.sha256, name } : { size, sha256: state.sha256, folder: target.folder, file: target.file, replace: target.replace };
+      const res = await send('a new upload', (s) => client.request(`${route}/uploads`, jsonPost(body, s)));
       if (res.status === 409 && (await errorOfBody(res.clone())) === 'in-progress') {
         await res.body?.cancel();
         throw new UploadError('refused', 'Another upload of this episode is open on the NAS; it is removed after 24 hours unused.');
@@ -287,7 +324,7 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
           const { bytesRead } = await fh.read(bytes, 0, bytes.length, a);
           if (bytesRead !== bytes.length) throw new UploadError('refused', `${path} changed while it was being uploaded.`);
           const res = await send('a piece of an upload', (s) =>
-            client.request(`encodes/uploads/${id}`, { method: 'PUT', headers: { 'Content-Range': `bytes ${a}-${b}/${size}` }, body: bytes, signal: s }),
+            client.request(`${route}/uploads/${id}`, { method: 'PUT', headers: { 'Content-Range': `bytes ${a}-${b}/${size}` }, body: bytes, signal: s }),
           );
           if (res.status === 404 && (await errorOfBody(res.clone())) !== 'not-configured') {
             await res.body?.cancel();
@@ -315,13 +352,16 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
     changed();
     const res = await send(
       'completing an upload',
-      (s) => client.request(`encodes/uploads/${id}/complete`, { method: 'POST', signal: s }),
+      (s) => client.request(`${route}/uploads/${id}/complete`, { method: 'POST', signal: s }),
       completionTimeoutMs(size),
     );
     if (res.ok) {
-      const done = (await res.json()) as { entry?: { id?: unknown } | null; filed?: unknown };
-      const filedId = typeof done.entry?.id === 'string' ? done.entry.id : typeof done.filed === 'string' ? done.filed : null;
-      if (filedId === null) throw new UploadError('refused', `${host} filed the episode but gave no id the encoder can read.`);
+      const done = (await res.json()) as { entry?: { id?: unknown } | null; filed?: unknown; path?: unknown };
+      const filedId =
+        target.kind === 'remux'
+          ? typeof done.path === 'string' ? done.path : null
+          : typeof done.entry?.id === 'string' ? done.entry.id : typeof done.filed === 'string' ? done.filed : null;
+      if (filedId === null) throw new UploadError('refused', `${host} filed the ${noun} but gave no ${target.kind === 'remux' ? 'path' : 'id'} the encoder can read.`);
       return finished(filedId);
     }
     const error = await errorOfBody(res.clone());
@@ -339,7 +379,7 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
       continue;
     }
     if (res.status === 422 && error === 'hash-mismatch') {
-      // the NAS removed the upload; the file is hashed again, and the episode sent again once
+      // the NAS removed the upload; the file is hashed again, and the file sent again once
       await res.body?.cancel();
       if (++hashMismatches > 1) {
         state.id = null;
@@ -349,7 +389,7 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
       await startOver(true);
       continue;
     }
-    if (res.status === 422 && error === 'bad-tags') {
+    if (target.kind === 'encode' && res.status === 422 && error === 'bad-tags') {
       // the NAS keeps such an upload; it is dropped, so a corrected file can be sent under the same name
       await res.body?.cancel();
       await abandonUpload(client, id);
@@ -361,10 +401,10 @@ export async function uploadEpisode(client: NasClient, path: string, name: strin
   }
 }
 
-/** Drops upload `id` on the NAS, best effort: an upload a job no longer resumes. */
-export async function abandonUpload(client: NasClient, id: string): Promise<void> {
+/** Drops upload `id` on the NAS (an encode's, or with `kind` `remux` a remux's), best effort: an upload a job no longer resumes. */
+export async function abandonUpload(client: NasClient, id: string, kind: UploadTarget['kind'] = 'encode'): Promise<void> {
   try {
-    const res = await client.request(`encodes/uploads/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const res = await client.request(`${kind === 'encode' ? 'encodes' : 'remuxes'}/uploads/${id}`, { method: 'DELETE', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
     await res.body?.cancel();
   } catch {
     // the NAS drops an upload left 24 hours unused anyway
