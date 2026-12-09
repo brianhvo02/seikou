@@ -43,7 +43,7 @@ A remux is an episode cut from the disc on the same frames as an encode, with th
 - `release.ts`: the release name's tokens, its parts' checks and the folder and file of an episode or an extra.
 - `remux.ts`: one plan's remux (`remuxPlan`), the streams it refuses and a run's file names.
 - `preview.ts`: the names a remux run will write, before it is queued.
-- Tests: `encoder/tests/remux/`, on `encoder/fixtures/disc1` (video), `fixtures/synthetic/disc-hdr` and `disc-hevc-sdr` (HEVC), `disc-remux-hd` (Dolby Vision, TrueHD and DTS-HD; `dolby-vision.test.ts` builds broken layers and a single-layer stream from it in a temporary folder, the broken layers with x265, skipping without it), `disc-mpeg2` and `disc-vc1` (refused) and `disc3` (audio); `remux.test.ts` runs whole remuxes, the ones with LPCM skipping without `vspipe`, BestSource or `flac`, and disc-remux-hd's (no LPCM) needing no tool.
+- Tests: `encoder/tests/remux/`, on `encoder/fixtures/disc1` (video), `fixtures/synthetic/disc-hdr` and `disc-hevc-sdr` (HEVC), `disc-remux-hd` (Dolby Vision, TrueHD and DTS-HD; `dolby-vision.test.ts` builds broken layers and a single-layer stream from it in a temporary folder, the broken layers with x265, skipping without it), `disc-mpeg2` and `disc-vc1` (refused) and `disc3` (audio); `disc-pair-jp`, `disc-pair-us` and `disc-pair-us-cut` (the same two made-up episodes on a Japanese and a US disc, for lining up a second disc; `scripts/make-remux-pair-discs.ts` header says what each holds); `remux.test.ts` runs whole remuxes, the ones with LPCM skipping without `vspipe`, BestSource or `flac`, and disc-remux-hd's (no LPCM) needing no tool.
 
 ## Documentation
 
