@@ -173,6 +173,42 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
     }
   }, 60_000);
 
+  it("previews a job of some episodes only (only=) with their pairing alone, as the job's run names them", async () => {
+    const f = await startRouteFixture();
+    try {
+      const jp = fx('../fixtures/synthetic/disc-pair-jp');
+      const us = fx('../fixtures/synthetic/disc-pair-us');
+      const jpKey = (await f.server.sessions.create({ discDir: jp, playlistId: '00000', episodeSpec: '1-2,3-4' })).discKey;
+      const usKey = (await f.server.sessions.create({ discDir: us, playlistId: '00000', episodeSpec: '1-2,3-4' })).discKey;
+      const show = (episode: number) => ({ title: { source: 'anilist', anilistId: 990_126 }, episode, name: null }) as const;
+      const infos = new EpisodeInfoStore(f.dataDir);
+      await infos.save(jpKey, '00000', { chapterNames: {}, titles: { '1': show(1), '3': show(2) }, groups: '1-2,3-4' });
+      // The US disc holds episode 2 only.
+      await infos.save(usKey, '00000', { chapterNames: {}, titles: { '3': show(2) }, groups: '1-2,3-4' });
+      const label = (key: string, l: string) => f.send(`/api/discs/${encodeURIComponent(key)}/label`, { method: 'PUT', body: JSON.stringify({ label: l }) });
+      await label(jpKey, 'JPBD');
+      await label(usKey, 'USBD');
+      const out = mkdtempSync(join(tmpdir(), 'preview-only-'));
+      const preview = async (extra: Record<string, string>) =>
+        f.send(
+          `/api/discs/${encodeURIComponent(jpKey)}/playlists/00000/remux-preview?${new URLSearchParams({ episodes: '1-2,3-4', base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', out, ...extra }).toString()}`,
+        );
+      const one = jsonOf<{ files: { episode: number; path: string }[]; sources: { episode: number; candidates: unknown[] }[] }>(await preview({ only: '1' }));
+      expect(one.sources.map((x) => [x.episode, x.candidates.length])).toEqual([[1, 0]]);
+      expect(one.files.map((x) => x.episode)).toEqual([1]);
+      expect(one.files[0]!.path).not.toContain('Dual-Audio');
+      const two = jsonOf<{ files: { episode: number; path: string }[]; sources: { episode: number; candidates: unknown[] }[] }>(await preview({ only: '2' }));
+      expect(two.sources.map((x) => [x.episode, x.candidates.length])).toEqual([[2, 1]]);
+      expect(two.files.map((x) => x.episode)).toEqual([2]);
+      expect(two.files[0]!.path).toContain('Dual-Audio');
+      const bad = await preview({ only: '3' });
+      expect(bad.status).toBe(400);
+      expect(jsonOf<{ error: string }>(bad).error).toBe('bad-episodes');
+    } finally {
+      await f.stop();
+    }
+  }, 60_000);
+
   it("lists the first disc's PG streams and the paired disc's streams with each episode of a session", async () => {
     const f = await startRouteFixture();
     try {
