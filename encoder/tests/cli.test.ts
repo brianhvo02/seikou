@@ -823,6 +823,20 @@ describe('the NAS on the command line', () => {
     }
   });
 
+  it('encode … --remux --nas refuses a release name the NAS would refuse, before anything is remuxed, even with a tool missing', async () => {
+    await pair();
+    await numberEpisodeOne((await discKeyOfFolder(fx('fixtures/disc1'))).key);
+    vi.stubEnv('ENCODING_TOOLS_FLAC', '/nonexistent/flac');
+    const withRelease = (release: string): Promise<number> =>
+      cli('encode', fx('fixtures/disc1'), '--playlist', '00000', '--episodes', '1-2,3-4', '--no-subtitles', '--remux', '--release', release, '--nas', '--cache', fx('../.cache/bestsource'));
+    expect(await withRelease('.Lantern.Road.S01')).toBe(2);
+    expect(err.join('\n')).toMatch(/".Lantern.Road.S01" can't be a folder on the NAS: it starts with a dot/);
+    err.length = 0;
+    expect(await withRelease('灯'.repeat(81))).toBe(2);
+    expect(err.join('\n')).toMatch(/243 bytes/);
+    expect(existsSync(join(dataDir, 'remux-staging')) ? readdirSync(join(dataDir, 'remux-staging')) : []).toEqual([]);
+  });
+
   it.skipIf(!haveRemuxTools)('encode … --remux --nas files each episode and the extra on the NAS, resuming a dropped piece, and keeps nothing here; a rerun refuses what is there unless --replace', async () => {
     await pair();
     const { key } = await discKeyOfFolder(fx('fixtures/disc1'));
@@ -865,7 +879,7 @@ describe('the NAS on the command line', () => {
       err.length = 0;
       out.length = 0;
       expect(await remuxToNas(fx('fixtures/disc1'))).toBe(2);
-      expect(err).toEqual([`The NAS's remux folder already has ${filed[1]!}; --replace replaces it.`]);
+      expect(err).toEqual([`The NAS's remux folder already has ${filed[1]!}; --replace replaces it, and --only LIST remuxes just the episodes it does not have yet.`]);
       expect(out.filter((l) => l.startsWith('Remuxing'))).toEqual([]);
       expect(readdirSync(join(dataDir, 'remux-staging'))).toEqual([]);
 
@@ -896,6 +910,25 @@ describe('the NAS on the command line', () => {
     expect(kept![1]!.startsWith(join(dataDir, 'remux-staging'))).toBe(true);
     expect(existsSync(kept![1]!)).toBe(true);
     expect(filesUnder(nas.remuxDir!)).toEqual([]);
+  }, 300_000);
+
+  it.skipIf(!haveRemuxTools)('encode … --remux --nas whose upload fails drops its open upload on the NAS and keeps the staged file', async () => {
+    await pair();
+    await numberEpisodeOne((await discKeyOfFolder(fx('fixtures/disc1'))).key);
+    const real = globalThis.fetch;
+    const deleted: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? 'GET';
+      if (method === 'PUT' && url.includes('/remuxes/uploads/')) return Response.json({ error: 'no-room' }, { status: 507 });
+      if (method === 'DELETE' && url.includes('/remuxes/uploads/')) deleted.push(url);
+      return real(input, init);
+    });
+    expect(await remuxToNas(fx('fixtures/disc1'), '--only', '1')).toBe(1);
+    expect(deleted).toHaveLength(1);
+    const kept = /The MKV of episode 1 is kept at (.*)\.$/.exec(err.at(-1) ?? '');
+    expect(kept, err.join('\n')).not.toBeNull();
+    expect(existsSync(kept![1]!)).toBe(true);
   }, 300_000);
 
   it.skipIf(!haveRemuxTools)('a remux to the NAS stopped during an upload deletes the staged file and drops the NAS upload', async () => {

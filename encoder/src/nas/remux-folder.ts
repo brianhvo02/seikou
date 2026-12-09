@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import type { RemuxFolderList } from '@seikou/nas/nas-api';
+import { remuxSegmentProblem } from '@seikou/nas/remux-name';
 import { NasError, type NasClient } from './client';
 
 /** What the NAS says of its remux folder: whether it is set up, whether it is there now, and its free bytes. */
@@ -46,6 +47,39 @@ export class RemuxFolderRefusal extends Error {
     readonly existing: string | null = null,
   ) {
     super(message);
+  }
+}
+
+/** A remux to the NAS refused before anything is remuxed because the NAS would refuse a folder or file name (`checkRemuxBase`, `checkRemuxNames`). */
+export class RemuxNameRefusal extends RemuxFolderRefusal {
+  override name = 'RemuxNameRefusal';
+}
+
+/**
+ * Throws `RemuxNameRefusal` when `base`, which every release folder begins with, can't begin a folder name the NAS
+ * takes (empty is left to the naming's own check): it starts with a dot, holds a control character, or is already too long.
+ */
+export function checkRemuxBase(base: string): void {
+  const why = base === '' ? null : remuxSegmentProblem(base);
+  if (why !== null) throw new RemuxNameRefusal(`The release name "${base}" can't be a folder on the NAS: it ${why}.`);
+}
+
+/**
+ * Throws `RemuxNameRefusal` naming the first of `paths` (`<folder>/<file>` or `<folder>/Extras/<file>`) whose folder
+ * or file name the NAS would refuse (400 `bad-path`: 1 to 240 UTF-8 bytes, no slash, backslash or control character,
+ * not starting with a dot), so the refusal comes before the remux and not after it.
+ */
+export function checkRemuxNames(paths: Iterable<string>): void {
+  for (const path of paths) {
+    const slash = path.indexOf('/');
+    const folder = path.slice(0, slash);
+    const file = path.slice(slash + 1);
+    const name = file.startsWith('Extras/') ? file.slice('Extras/'.length) : file;
+    for (const [what, part] of [['folder', folder], ['file', name]] as const) {
+      const why = remuxSegmentProblem(part);
+      if (why !== null) throw new RemuxNameRefusal(`The NAS would refuse the ${what} name "${part}" (${path}): it ${why}. Change the release name, tail or label.`);
+    }
+    if (!name.endsWith('.mkv')) throw new RemuxNameRefusal(`The NAS only takes .mkv files, and ${path} is not one.`);
   }
 }
 

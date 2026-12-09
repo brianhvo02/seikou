@@ -12,7 +12,7 @@ import type { ClipBytes } from './disc/clip-range';
 import { assertPlanFetched } from './nas/fetch';
 import type { NasClient } from './nas/client';
 import { NasUploadFailed } from './nas/nas-episodes';
-import { checkNoRemuxReplaced, checkRemuxFolder } from './nas/remux-folder';
+import { checkNoRemuxReplaced, checkRemuxBase, checkRemuxFolder, checkRemuxNames } from './nas/remux-folder';
 import { abandonUpload, uploadFile, type UploadState } from './nas/upload';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
@@ -367,7 +367,10 @@ function episodeAudio(
  * named that a play item doesn't get, is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
 export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir' | 'second'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
-  if (o.remux.nas !== undefined) await checkRemuxFolder(o.remux.nas.client);
+  if (o.remux.nas !== undefined) {
+    checkRemuxBase(o.remux.base);
+    await checkRemuxFolder(o.remux.nas.client);
+  }
   const inputs = await runInputs(o);
   const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
   await checkReleaseNames({ ...o.remux, folders: remuxFoldersOf(o), info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
@@ -533,7 +536,7 @@ export async function removeStaged(path: string, root: string, onError: (message
 
 /**
  * Uploads a finished remux staged at `path` to `relative` (`<folder>/<file>`) in the NAS's remux folder, then deletes
- * it and the staging folders it leaves empty. A failed upload throws `NasUploadFailed`, the file kept. A stopped one
+ * it and the staging folders it leaves empty. A failed upload drops the NAS's open upload (best effort, for a few seconds at most) and throws `NasUploadFailed`, the file kept. A stopped one
  * drops the NAS's upload (best effort, for a few seconds at most), deletes the staged file and throws an `AbortError`.
  */
 async function uploadRemux(
@@ -553,7 +556,11 @@ async function uploadRemux(
   try {
     filed = await uploadFile(nas.client, path, target, state, { signal: o.signal, sleep: nas.sleep, chunkBytes: nas.chunkBytes });
   } catch (err) {
-    if (o.signal?.aborted !== true) throw new NasUploadFailed(episode, path, err);
+    if (o.signal?.aborted !== true) {
+      // the run never resumes this upload, so the NAS's open upload (8 to a device, kept 24 h) is let go; the staged file stays
+      if (state.id !== null) await abandonUpload(nas.client, state.id, 'remux', ABANDON_TIMEOUT_MS).catch(() => undefined);
+      throw new NasUploadFailed(episode, path, err);
+    }
     if (state.id !== null) await abandonUpload(nas.client, state.id, 'remux', ABANDON_TIMEOUT_MS);
     await removeStaged(path, o.outDir, log);
     throw abortError();
@@ -609,7 +616,8 @@ async function uploadRemux(
  *
  * With `remux.nas`, the names are settled against the NAS's remux folder (`nasReleaseFolders`), and before anything
  * is read the folder must be set up and there (`checkRemuxFolder`), and without `replace` no file the run names may be
- * there already (`checkNoRemuxReplaced`); each throws `RemuxFolderRefusal` with nothing written. Each episode is
+ * there already (`checkNoRemuxReplaced`); each throws `RemuxFolderRefusal` with nothing written, and so does a folder or file name the NAS
+ * would refuse (`checkRemuxNames`, a `RemuxNameRefusal`). Each episode is
  * written under `outDir` (the staging folder), uploaded once complete (`uploadFile`) and deleted, with the folders it
  * leaves empty, once the NAS has filed it (an `uploaded` event); the next episode starts after. A failed upload throws
  * `NasUploadFailed` with the staged file kept; a stop deletes the staged file and drops the NAS's upload.
@@ -622,7 +630,10 @@ export async function encodeEpisodes(
   if (isAborted()) throw abortError();
   const now = o.now ?? Date.now;
   const toNas = o.remux?.nas;
-  if (toNas !== undefined) await checkRemuxFolder(toNas.client, o.signal);
+  if (toNas !== undefined) {
+    checkRemuxBase(o.remux!.base);
+    await checkRemuxFolder(toNas.client, o.signal);
+  }
   const inputs = await runInputs(o);
   const { playlist, record, discKey, info } = inputs;
   // A remux refuses what it can't copy before any clip is read (a disc whose clips the planner can't read included).
@@ -656,6 +667,7 @@ export async function encodeEpisodes(
     remux === undefined
       ? null
       : await releaseFiles({ ...remux, folders, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+  if (toNas !== undefined && remuxFiles !== null) checkRemuxNames(remuxFiles.values());
   if (toNas !== undefined && !toNas.replace && remuxFiles !== null) await checkNoRemuxReplaced(remuxFiles.values(), (path) => folders.exists(path));
 
   if (isAborted()) throw abortError();

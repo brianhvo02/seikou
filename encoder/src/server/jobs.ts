@@ -12,7 +12,7 @@ import type { EpisodeTitle } from '../plan/episode-info';
 import { episodeTitles, checkNasDestination, NasDestinationError, uploadNameOf } from '../nas/destination';
 import { ClipFetcher, clipsOfEpisode, releaseHolder, sweepUnheld } from '../nas/fetch';
 import { defaultSleep, FetchError, isMirror } from '../nas/mirror';
-import { checkRemuxFolder, RemuxFolderRefusal, remuxToNasRefusal } from '../nas/remux-folder';
+import { checkRemuxBase, checkRemuxFolder, checkRemuxNames, RemuxFolderRefusal, RemuxNameRefusal, remuxToNasRefusal } from '../nas/remux-folder';
 import { abandonUpload, UPLOAD_CHUNK_BYTES, uploadEpisode, UploadError, uploadFile, type UploadState } from '../nas/upload';
 import { checkRemuxRun, encodeEpisodes, episodeName, removeStaged, type EncodeEvent, type EncodeOptions, type RemuxSecondCandidates } from '../encode';
 import { EpisodeInfoStore, type SecondChoiceRef } from '../plan/episode-info';
@@ -847,7 +847,7 @@ export class JobRunner {
    * A remux with `settings.destination: 'nas'` goes to the paired NAS's remux folder: the output folder is ignored (the
    * job stages each episode in `<data>/remux-staging/<id>` and uploads it before the next is remuxed), and the NAS must
    * take it now, else 409 `nas-remux-off` saying why (`remuxToNasRefusal`: not paired, no remux folder, the folder
-   * away, or no answer). Its names are made against the NAS's folders, and compared for `output-in-use` with those of
+   * away, or no answer), or 409 `nas-remux-name` when the release folder or a file's name is one the NAS would refuse (`checkRemuxNames`). Its names are made against the NAS's folders, and compared for `output-in-use` with those of
    * the other remux jobs to the NAS. A file the NAS has already refuses it with 409 `nas-remux-exists` (with `files`,
    * each `<folder>/<file>`) unless `replace` is true, which queues it with `warning: 'replaces-files'`.
    */
@@ -895,7 +895,14 @@ export class JobRunner {
     const replace = input.replace ?? false;
     if (typeof replace !== 'boolean') throw new JobError(400, 'bad-request', 'replace must be true or false.');
     // what the NAS can't take is said before anything about the disc
-    if (remuxToNas) await this.checkRemuxNas();
+    if (remuxToNas) {
+      try {
+        checkRemuxBase(release!);
+      } catch (e) {
+        throw this.nasRemuxOff(e);
+      }
+      await this.checkRemuxNas();
+    }
     const dir = await sessionsOf(this.app).discDirOf(discKey);
     if (dir === null) throw new JobError(404, 'not-found', 'No disc the app knows has that key.');
     const disc = await discOf(this.app, dir);
@@ -970,6 +977,13 @@ export class JobRunner {
       } catch (e) {
         if (remuxToNas && (e instanceof NasError || e instanceof RemuxFolderRefusal)) throw this.nasRemuxOff(e);
         throw e;
+      }
+      if (remuxToNas) {
+        try {
+          checkRemuxNames(files.map((f) => relative(outDir, f.path).split(sep).join('/')));
+        } catch (e) {
+          throw this.nasRemuxOff(e);
+        }
       }
       const there = files.filter((f) => f.exists);
       // on the NAS only with the Replace tick: the NAS keeps a file unless it is asked to replace it
@@ -1621,6 +1635,7 @@ export class JobRunner {
 
   /** A failure asking the NAS about its remux folder, as 409 `nas-remux-off`; anything else as it is. */
   private nasRemuxOff(e: unknown): unknown {
+    if (e instanceof RemuxNameRefusal) return new JobError(409, 'nas-remux-name', e.message);
     if (e instanceof RemuxFolderRefusal) return new JobError(409, 'nas-remux-off', e.message);
     if (e instanceof NasError || e instanceof UploadError) return new JobError(409, 'nas-remux-off', `The NAS can't be asked about its remux folder now: ${message(e)}`);
     return e;
@@ -1913,16 +1928,17 @@ export class JobRunner {
     try {
       const client = this.nasClient();
       await checkRemuxFolder(client, signal);
+      let files: { episode: number; path: string; exists: boolean }[] = [];
+      try {
+        const { base, tail, second } = job.remux!;
+        const folders = nasReleaseFolders(client);
+        files = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: [ep.index], dualAudio: Object.keys(second ?? {}).length > 0, folders });
+      } catch (e) {
+        // the run refuses what the naming refuses, with its own message; only the NAS's trouble stops it here
+        if (e instanceof NasError) throw e;
+      }
+      checkRemuxNames(files.map((f) => relative(job.outDir, f.path).split(sep).join('/')));
       if (job.remux?.replace !== true) {
-        let files: { episode: number; path: string; exists: boolean }[] = [];
-        try {
-          const { base, tail, second } = job.remux!;
-          const folders = nasReleaseFolders(client);
-          files = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: [ep.index], dualAudio: Object.keys(second ?? {}).length > 0, folders });
-        } catch (e) {
-          // the run refuses what the naming refuses, with its own message; only the NAS's trouble stops it here
-          if (e instanceof NasError) throw e;
-        }
         for (const f of files) {
           const place = relative(job.outDir, f.path).split(sep).join('/');
           if (f.exists && place !== ep.nasFile) {

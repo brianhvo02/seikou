@@ -263,6 +263,16 @@ describe('a remux job to the NAS', () => {
     expect(runner.list()).toEqual([]);
   });
 
+  it.each([
+    ['a release base that starts with a dot', '.Lantern.Road.S01', /starts with a dot/],
+    ['a release base over 240 bytes in Japanese characters', '灯'.repeat(81), /243 bytes/],
+  ])('refuses %s at queue time with nas-remux-name, before the disc is read', async (_what, release, message) => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await expect(runner.add({ ...(await input()), release })).rejects.toMatchObject({ status: 409, code: 'nas-remux-name', message: expect.stringMatching(message) });
+    expect(runner.list()).toEqual([]);
+  });
+
   it('a file already on the NAS needs Replace, which the job then sends', async () => {
     mkdirSync(join(nas.remuxDir!, RELEASE), { recursive: true });
     writeFileSync(join(nas.remuxDir!, RELEASE, fileOf(1)), mkvBytes(10));

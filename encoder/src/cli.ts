@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { discKeyOfFolder } from './disc/disc-key';
 import { listPlaylists, loadPlaylist } from './disc/playlist';
 import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from './encode';
-import { checkRemuxFolder, RemuxFolderRefusal } from './nas/remux-folder';
+import { checkRemuxBase, checkRemuxFolder, RemuxFolderRefusal } from './nas/remux-folder';
 import { hostOf, NasClient, NasError } from './nas/client';
 import { checkNasDestination, NasDestinationError, uploadNameOf } from './nas/destination';
 import { ensureMirror, FetchError } from './nas/mirror';
@@ -671,7 +671,10 @@ async function run(argv: string[]): Promise<void> {
       let uploadNames: string[] | null = null;
       const discKey = client === null ? '' : (await discKeyOfFolder(discDir)).key;
       // A remux to the NAS needs its remux folder, there now.
-      if (remux !== null && toNas) await checkRemuxFolder(client!);
+      if (remux !== null && toNas) {
+        checkRemuxBase(remux.base);
+        await checkRemuxFolder(client!);
+      }
       if (toNas && remux === null) {
         const checked = await checkNasDestination({ dataDir, client, discKey, playlistId: values.playlist, episodeSpec: values.episodes, chapters: playlist.chapters.length, only });
         if (!checked.reachable) throw new NasError('unreachable', null, NAS_UNREACHABLE);
@@ -774,7 +777,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     if (err instanceof RemuxFolderRefusal && err.existing !== null) {
-      console.error(`The NAS's remux folder already has ${err.existing}; --replace replaces it.`);
+      console.error(`The NAS's remux folder already has ${err.existing}; --replace replaces it, and --only LIST remuxes just the episodes it does not have yet.`);
       return 2;
     }
     if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError || err instanceof SecondDiscError || err instanceof RemuxFolderRefusal) {

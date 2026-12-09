@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NasClient } from '../../src/nas/client';
 import { pairWithNas } from '../../src/nas/pairing';
-import { remuxFolders, remuxFolderStatus } from '../../src/nas/remux-folder';
+import { checkRemuxBase, checkRemuxNames, RemuxFolderRefusal, remuxFolders, remuxFolderStatus } from '../../src/nas/remux-folder';
 import { startNasTestServer, type NasTestServer } from './nas-test-server';
 
 describe('remux folder', () => {
@@ -60,5 +60,28 @@ describe('remux folder', () => {
     } finally {
       renameSync(aside, nas.remuxDir!);
     }
+  });
+
+  describe('names the NAS would refuse', () => {
+    it('takes ordinary release names, with Extras and Japanese characters', () => {
+      expect(() => checkRemuxBase('Lantern.Road.S01')).not.toThrow();
+      expect(() => checkRemuxNames(['Lantern Road [grp]/Lantern Road - 01.mkv', 'Lantern Road [grp]/Extras/Lantern Road - NCOP.mkv', `${'灯'.repeat(70)}/a.mkv`])).not.toThrow();
+    });
+
+    it('refuses a base that starts with a dot, naming why', () => {
+      expect(() => checkRemuxBase('.Lantern.Road')).toThrow(RemuxFolderRefusal);
+      expect(() => checkRemuxBase('.Lantern.Road')).toThrow(/starts with a dot/);
+    });
+
+    it('counts bytes: 81 Japanese characters are 243 bytes', () => {
+      expect(() => checkRemuxBase('灯'.repeat(81))).toThrow(/243 bytes/);
+      expect(() => checkRemuxNames([`Lantern/${'灯'.repeat(80)}.mkv`])).toThrow(/file name .* 244 bytes/);
+      expect(() => checkRemuxNames([`${'灯'.repeat(81)}/a.mkv`])).toThrow(/folder name/);
+    });
+
+    it('refuses a file name an Extras file or a control character would make bad', () => {
+      expect(() => checkRemuxNames(['Release/Extras/.hidden.mkv'])).toThrow(/starts with a dot/);
+      expect(() => checkRemuxNames(['Release/a\u0007b.mkv'])).toThrow(/control character/);
+    });
   });
 });
