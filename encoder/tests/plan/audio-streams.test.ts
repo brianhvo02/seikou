@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadPlaylist, type Playlist } from '../../src/disc/playlist';
-import { selectAudio } from '../../src/plan/audio-streams';
+import { selectAudio, selectSecondAudio } from '../../src/plan/audio-streams';
 import type { RecordMetadata, SubtitleRecord } from '../../src/subs/record';
 import { fx } from '../paths';
 
@@ -78,5 +78,24 @@ describe('selectAudio', () => {
   it('a playlist with no audio selects nothing', () => {
     const silent = { ...playlist, items: playlist.items.map((i) => ({ ...i, audioPids: [], audioLanguages: [] })) };
     expect(selectAudio(silent, null, 1)).toEqual([]);
+  });
+});
+
+describe('selectSecondAudio', () => {
+  it('takes the first English stream, named for its disc and never default', async () => {
+    const us = await loadPlaylist(fx('../fixtures/synthetic/disc-pair-us'), '00000');
+    const got = selectSecondAudio(us, undefined, 'USBD');
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ pid: 0x1100, name: '[USBD] English Dub', language: 'eng', isDefault: false, codingType: 0x81 });
+  });
+  it('follows a choice by language and place', async () => {
+    const us = await loadPlaylist(fx('../fixtures/synthetic/disc-pair-us'), '00000');
+    const got = selectSecondAudio(us, [{ language: 'jpn', nth: 1, name: 'Kept', included: true }, { language: 'eng', nth: 1, name: 'Off', included: false }], 'USBD');
+    expect(got.map((a) => [a.pid, a.name, a.isDefault])).toEqual([[0x1101, 'Kept', false]]);
+  });
+  it('refuses, naming the disc, when the stream is missing', async () => {
+    const us = await loadPlaylist(fx('../fixtures/synthetic/disc-pair-us'), '00000');
+    expect(() => selectSecondAudio(us, [{ language: 'fra', nth: 1, name: 'x', included: true }], 'USBD')).toThrow(/USBD/);
+    expect(() => selectSecondAudio(us, [], 'USBD')).toThrow(/USBD/);
   });
 });

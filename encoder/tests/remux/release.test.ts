@@ -150,3 +150,10 @@ describe('release names', () => {
     ).rejects.toThrow('has no episode number on the Episodes page');
   });
 });
+
+describe('releaseTokens with a second disc', () => {
+  it('puts Dual-Audio before the first audio', () => {
+    expect(releaseTokens(plan(1080, false), audio(0x80, 2), 1, H264, { dualAudio: true }).audio).toBe('Dual-Audio.FLAC2.0');
+    expect(releaseTokens(plan(1080, false), audio(0x80, 2), 1, H264).audio).toBe('FLAC2.0');
+  });
+});

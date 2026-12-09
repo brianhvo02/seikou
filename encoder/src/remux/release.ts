@@ -92,7 +92,7 @@ export interface FirstAudio {
  * `HEVC`, with `HDR10.` before it for a PQ picture or `HLG.` for an HLG one, and `DV.` before those for Dolby Vision
  * (`DV.HDR10.HEVC`; a Dolby Vision stream on a BT.709 base is `DV.HEVC`). `{audio}` is the codec's release name and the stream's real layout (`FLAC7.1`, `DD2.0`,
  * `TrueHD5.1`, `DTS-HD.MA7.1`, `DTS-X7.1`), and `.Atmos` after the channels when the layout says the stream carries
- * Atmos (`TrueHD7.1.Atmos`).
+ * Atmos (`TrueHD7.1.Atmos`). With `dualAudio` (a second disc's dub is in the file) `Dual-Audio.` comes first (`Dual-Audio.FLAC2.0`).
  * A stream not read (`null`: the audio's layout or the picture are not at hand) leaves its token as written, `{audio}`
  * or `{video}`. Throws `RemuxNameError` for no audio stream or a coding type with no release name.
  */
@@ -101,13 +101,14 @@ export function releaseTokens(
   first: FirstAudio | undefined | null,
   episodeNumber: number | null,
   picture: VideoPicture | null,
+  o?: { dualAudio?: boolean },
 ): ReleaseTokens {
   if (first === undefined) throw new RemuxNameError('A release name needs an audio stream');
   let audio = '{audio}';
   if (first !== null) {
     const codec = codecName(first.codingType, first.layout);
     if (codec === undefined) throw new RemuxNameError(`No release name for audio coding type 0x${first.codingType.toString(16)}`);
-    audio = `${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`;
+    audio = `${o?.dualAudio === true ? 'Dual-Audio.' : ''}${codec}${layoutName(first.layout)}${first.layout.atmos === true ? '.Atmos' : ''}`;
   }
   return {
     e: episodeNumber,

@@ -236,3 +236,33 @@ describe('parseRecord', () => {
     expect(() => parseRecord(nan)).toThrow(/nudgeMs/);
   });
 });
+
+describe('record second-disc rows', () => {
+  const withRows = (nth = 1): SubtitleRecord => {
+    const rec = sample();
+    rec.episodes[0]!.metadata.pgs = [{ pid: 0x1200, name: '[JPBD] Japanese', language: 'jpn', included: true }];
+    rec.episodes[0]!.metadata.second = {
+      audio: [{ language: 'eng', nth, name: '[USBD] English Dub', included: true }],
+      pgs: [{ language: 'eng', nth: 2, name: '[USBD] Signs & Songs', included: false, forced: true }],
+    };
+    return rec;
+  };
+  it('round-trips pgs and second through the store', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'record-'));
+    try {
+      const store = new RecordStore(dir);
+      await store.write(withRows());
+      expect(await store.read(KEY, '00000')).toEqual(withRows());
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('leaves them out of a record without them', () => {
+    const md = parseRecord(JSON.parse(JSON.stringify(sample()))).episodes[0]!.metadata;
+    expect(md).not.toHaveProperty('pgs');
+    expect(md).not.toHaveProperty('second');
+  });
+  it('refuses nth 0', () => {
+    expect(() => parseRecord(JSON.parse(JSON.stringify(withRows(0))))).toThrow(/second\.audio\[0\]\.nth/);
+  });
+});

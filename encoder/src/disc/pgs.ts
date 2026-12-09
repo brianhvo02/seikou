@@ -188,6 +188,7 @@ export async function episodePgsTracks(
   plan: EpisodePlan,
   playlist: Playlist,
   log: (message: string) => void = (message) => console.warn(message),
+  saved?: readonly { pid: number; name: string; included: boolean }[],
 ): Promise<MkvSubtitleTrack[]> {
   const first = playlist.items[0];
   if (first === undefined || first.pgPids.length === 0) return [];
@@ -222,11 +223,18 @@ export async function episodePgsTracks(
     }
     framesBefore += videoFrames[1] - videoFrames[0];
   }
-  return first.pgPids.map((_, i) => {
+  const tracks: MkvSubtitleTrack[] = first.pgPids.map((_, i) => {
     const language = first.pgLanguages[i] || 'und';
     // Display sets come in presentation order on any sound stream; the stable sort keeps one that does not from
     // failing the whole episode in the writer, and moves whole display sets, never their segments.
     const sorted = [...blocks[i]!].sort((a, b) => a.timeMs - b.timeMs);
     return { codecId: 'S_HDMV/PGS', name: `${languageName(language)} (disc)`, language, isDefault: false, blocks: sorted };
+  });
+  if (saved === undefined) return tracks;
+  // The saved choices: a stream the record lists takes its name and tick; one it does not list stays as the disc has it.
+  return tracks.flatMap((track, i) => {
+    const choice = saved.find((c) => c.pid === first.pgPids[i]);
+    if (choice === undefined) return [track];
+    return choice.included ? [{ ...track, name: choice.name }] : [];
   });
 }

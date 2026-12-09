@@ -2,7 +2,7 @@
 import { pidHex } from '../disc/pmt';
 import { audioChannels, audioRate } from '../disc/stream-codes';
 import type { Playlist } from '../disc/playlist';
-import type { SubtitleRecord } from '../subs/record';
+import type { SecondChoice, SubtitleRecord } from '../subs/record';
 
 // Which audio streams of a playlist an episode keeps, in MKV order, with their names, languages and default flag.
 // Streams are named by PID throughout: the STN table (the order a player numbers them), the CLPI (their attributes),
@@ -132,4 +132,27 @@ export function selectAudio(
   return episode.metadata.audio
     .filter((a) => a.included && inPlaylist.has(a.pid))
     .map((a, i) => select(a.pid, a.name, a.language || 'und', i));
+}
+
+/**
+ * The second disc's audio streams an episode takes, in MKV order, none of them default. Without a choice the first
+ * `eng` stream, named `[<label>] English Dub`. With one, the kept entries: each found by its language and `nth`
+ * (1-based among that language's streams in STN order) and named as the choice names it. Throws an `Error` naming the
+ * disc `label` when a wanted stream is not in the playlist or nothing is chosen.
+ */
+export function selectSecondAudio(playlist: Playlist, choice: SecondChoice[] | undefined, label: string): SelectedAudio[] {
+  const streams = stnStreams(playlist);
+  const pick = (language: string, nth: number): { pid: number; language: string } | undefined =>
+    streams?.stn.filter((s) => s.language === language)[nth - 1];
+  const wanted =
+    choice === undefined
+      ? [{ language: 'eng', nth: 1, name: `[${label}] English Dub` }]
+      : choice.filter((c) => c.included);
+  const out = wanted.map((w) => {
+    const found = pick(w.language, w.nth);
+    if (!streams || !found) throw new Error(`${label}: the playlist has no ${languageName(w.language)} audio stream ${w.nth}`);
+    return { ...streams.select(found.pid, w.name, w.language, 1), isDefault: false };
+  });
+  if (out.length === 0) throw new Error(`${label}: no audio stream of this disc is kept`);
+  return out;
 }

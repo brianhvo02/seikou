@@ -41,6 +41,20 @@ export interface RecordRelease {
   label: string;
 }
 
+/** A choice about one stream of the second disc, found by its language and its place among that language's streams. */
+export interface SecondChoice {
+  /** ISO 639-2 code of the stream. */
+  language: string;
+  /** 1-based position among the second disc's streams of that language, in STN order. */
+  nth: number;
+  /** Track name for players. */
+  name: string;
+  /** The metadata panel's tick. */
+  included: boolean;
+  /** Set on a subtitle stream the player shows only for foreign speech. */
+  forced?: boolean;
+}
+
 /** The container-level metadata the user edited for one episode. */
 export interface RecordMetadata {
   /** Title of the MKV. */
@@ -49,6 +63,10 @@ export interface RecordMetadata {
   video: { name: string; language: string };
   /** Audio streams in MKV order, keyed by the playlist's PID. */
   audio: { pid: number; name: string; language: string; included: boolean }[];
+  /** The first disc's PGS streams in stream order, keyed by PID; absent means every one kept under its default name. */
+  pgs?: { pid: number; name: string; language: string; included: boolean }[];
+  /** The second disc's audio and PGS choices; absent means the English dub and its full subtitles, default names. */
+  second?: { audio: SecondChoice[]; pgs: SecondChoice[] };
   /**
    * Chapter names, in chapter order, as older encoders wrote them. The backend now saves `[]` here (`withoutChapterNames`);
    * the names live in the episode info file (`plan/episode-info.ts`), and an older record's are moved there when it is
@@ -179,10 +197,24 @@ function parseTrack(v: unknown, path: string, release: string | undefined): Reco
   };
 }
 
+function parseSecondChoice(v: unknown, path: string): SecondChoice {
+  const o = obj(v, path);
+  const nth = num(o.nth, `${path}.nth`);
+  if (!Number.isInteger(nth) || nth < 1) bad(`${path}.nth`, 'expected a 1-based integer');
+  const choice: SecondChoice = {
+    language: lang(o.language, `${path}.language`),
+    nth,
+    name: str(o.name, `${path}.name`),
+    included: bool(o.included, `${path}.included`),
+  };
+  if (o.forced !== undefined) choice.forced = bool(o.forced, `${path}.forced`);
+  return choice;
+}
+
 function parseMetadata(v: unknown, path: string): RecordMetadata {
   const o = obj(v, path);
   const video = obj(o.video, `${path}.video`);
-  return {
+  const metadata: RecordMetadata = {
     title: str(o.title, `${path}.title`),
     video: { name: str(video.name, `${path}.video.name`), language: lang(video.language, `${path}.video.language`) },
     audio: arr(o.audio, `${path}.audio`).map((a, i) => {
@@ -197,6 +229,26 @@ function parseMetadata(v: unknown, path: string): RecordMetadata {
     }),
     chapters: arr(o.chapters, `${path}.chapters`).map((c, i) => str(c, `${path}.chapters[${i}]`)),
   };
+  if (o.pgs !== undefined) {
+    metadata.pgs = arr(o.pgs, `${path}.pgs`).map((a, i) => {
+      const p = `${path}.pgs[${i}]`;
+      const ao = obj(a, p);
+      return {
+        pid: num(ao.pid, `${p}.pid`),
+        name: str(ao.name, `${p}.name`),
+        language: lang(ao.language, `${p}.language`),
+        included: bool(ao.included, `${p}.included`),
+      };
+    });
+  }
+  if (o.second !== undefined) {
+    const so = obj(o.second, `${path}.second`);
+    metadata.second = {
+      audio: arr(so.audio, `${path}.second.audio`).map((c, i) => parseSecondChoice(c, `${path}.second.audio[${i}]`)),
+      pgs: arr(so.pgs, `${path}.second.pgs`).map((c, i) => parseSecondChoice(c, `${path}.second.pgs[${i}]`)),
+    };
+  }
+  return metadata;
 }
 
 /**
