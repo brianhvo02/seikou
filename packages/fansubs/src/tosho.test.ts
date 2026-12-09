@@ -40,6 +40,20 @@ describe('Anime Tosho', () => {
     expect(f.tracks[0]!.format).toBe('ASS');
   });
 
+  it("reads a single-file release's tracks from the release when its file lists none", async () => {
+    const single = { ...TORRENT, attachments: [{ type: 'other', url: 'pack.7z' }, sub('eng', 'Full'), sub('eng', 'SDH')], files: [{ id: 22226, filename: 'ep1.mkv', size: 9 }] };
+    const r = await make(async () => json(single)).byId(1);
+    const f = r!.files[0]!;
+    expect(f.tracks.map((x) => x.name)).toEqual(['Full', 'SDH']);
+    expect(f.tracks.map((x) => x.track)).toEqual([0, 1]);
+  });
+
+  it("never gives a batch's files the release-level tracks", async () => {
+    const batch = { ...TORRENT, attachments: [sub('eng', 'Full')], files: [{ id: 1, filename: 'ep1.mkv' }, { id: 2, filename: 'ep2.mkv' }] };
+    const r = await make(async () => json(batch)).byId(1);
+    expect(r!.files.map((f) => f.tracks.length)).toEqual([0, 0]);
+  });
+
   it('byId asks by id', async () => {
     const seen: string[] = [];
     await make(async (u: string) => (seen.push(u), json(TORRENT))).byId(628331);

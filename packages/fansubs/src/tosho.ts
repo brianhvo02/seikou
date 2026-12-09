@@ -98,10 +98,12 @@ interface RawRelease {
   readonly is_seadex?: boolean | null;
   readonly timestamp?: number | null;
   readonly files?: readonly RawFile[] | null;
+  /** A single-file release's attachments: the feed now lists them here rather than on its one file. */
+  readonly attachments?: readonly RawAttachment[] | null;
 }
 
-function toFile(f: RawFile): ToshoFile {
-  const tracks = (f.attachments ?? [])
+function toFile(f: RawFile, releaseAttachments: readonly RawAttachment[] = []): ToshoFile {
+  const tracks = (f.attachments ?? releaseAttachments)
     .filter((a) => a.type === 'subtitle' && typeof a.url === 'string')
     .map((a, track): ToshoTrack => ({
       track,
@@ -123,7 +125,8 @@ function toRelease(r: RawRelease): ToshoRelease {
     status: r.status ?? '',
     isSeadex: r.is_seadex === true,
     date: r.timestamp ?? 0,
-    files: (r.files ?? []).map(toFile),
+    // A single-file release's tracks sit on the release; a batch's stay on each file, so only a lone file borrows them.
+    files: (r.files ?? []).map((f, _, all) => toFile(f, all.length === 1 ? (r.attachments ?? []) : [])),
   };
 }
 
