@@ -28,3 +28,7 @@ On the pair fixtures (`fixtures/synthetic/disc-pair-*`, 7193 frames an episode, 
 | JP 1 / US 2, JP 2 / US 1 (unrelated) | – | 0.068, 0.080 | – | – | refused: `no-match` |
 
 Lags other than the true one correlate at most 0.12 in a window. The opening's closeness is higher because of the US disc's caption plate; its scene timing still agrees. Times on an M-series Mac: fingerprinting one fixture episode took 1.7 s (the BestSource index already made); `lineUp` takes about 40 ms on a fixture pair and 0.3 s on synthetic 34,000-frame episodes, the size of a real one. The thresholds (0.3 peak, 0.7 window, 0.3 scene evidence) are set from these fixtures; check them against a real pair before relying on them, and record what that pair measures here.
+
+## Tests
+
+The unit tests run on the pair fixtures above. The app end to end (`encoder/tests/e2e/app.spec.ts`, project `app`) labels `disc-pair-jp` and `disc-pair-us` JPBD and USBD, titles their episodes alike, queues a remux of the Japanese disc, and checks the preview line, the `Dual-Audio.` file names and the job page's `Lined up with USBD:` line. It skips without `vspipe` and `flac`.

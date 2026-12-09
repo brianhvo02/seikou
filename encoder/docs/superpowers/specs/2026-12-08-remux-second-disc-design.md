@@ -1,6 +1,6 @@
 # Encoder remux: a second disc's English tracks — Design
 
-Date: 2026-12-08. Status: designed, not built. Follows `2026-12-07-remux-design.md` (§8 there).
+Date: 2026-12-08. Status: built. Follows `2026-12-07-remux-design.md` (§8 there).
 
 ## 1. Intent
 
@@ -68,12 +68,12 @@ Flags (my call): the first Japanese audio is default, as today; the English audi
 
 - **Release label.** A disc gets a short label the owner types once on its Episodes page (`JPBD`, `USBD`; letters and digits, up to 8), stored once per disc (not per playlist) beside the disc's episode info. It names its tracks (§4) and says which disc is which.
 - **Episode ranges are saved.** Episode info today keys an episode by its first chapter only; the chapter ranges live in the subtitle record, which a US disc rarely has. Episode info gains the group ranges, written whenever the Episodes page saves. An older file without them is read as each titled chapter running to the next titled chapter or the playlist's end. (My call.)
-- **Pairing.** The US disc is grouped on its Episodes page as any disc: chapter ranges into episodes, AniList title and episode number. When a disc's episode is remuxed, the encoder looks for an episode with the same AniList id and episode number on another disc that (a) has a release label different from this disc's, and (b) has English audio, while this disc's kept audio has none. So remuxing the US disc itself finds nothing (the Japanese disc has no English audio), and a second Japanese release (`JPUHD` beside `JPBD`) is never a candidate. The search covers every saved episode info in the data directory (`<data>/chapters/<discKey>/<playlist>.json`), local and `nas:` discs alike, through a small index rebuilt from those files (they are small). Extras are never paired. (My call on (b): it fixes the direction without a second setting.)
+- **Pairing.** The US disc is grouped on its Episodes page as any disc: chapter ranges into episodes, AniList title and episode number. When a disc's episode is remuxed, the encoder looks for an episode with the same AniList id and episode number on another disc that (a) has a release label different from this disc's, and (b) has English audio, while this disc's kept audio has none. So remuxing the US disc itself finds nothing (the Japanese disc has no English audio), and a second Japanese release (`JPUHD` beside `JPBD`) is never a candidate. The search covers every saved episode info in the data directory (`<data>/chapters/<discKey>/<playlist>.json`), local and `nas:` discs alike, through a small index rebuilt from those files (they are small). Extras are never paired, and are left out of the check that every episode of a run agrees (an extra's file name has no `Dual-Audio.`; the release folder keeps it). (My call on (b): it fixes the direction without a second setting.)
 - **One candidate per disc.** A US disc often has a play-all playlist and one playlist per episode, both titled. Playlists of one disc count as one candidate; the one holding the most titled episodes wins (the play-all), as its clips are the same.
-- Zero candidates: the remux is as today, no second disc. One: it is used. More than one (two US discs or editions hold the episode): the queue dialog asks which, and the choice is saved with the first disc's episode info.
+- Zero candidates: the remux is as today, no second disc. One: it is used. More than one (two US discs or editions hold the episode): the queue dialog asks which. As built, the choice is kept with the queued job only, not with the first disc's episode info; saving it there is open and will be fixed separately.
 - A disc with no label is never paired, either way. Labelling is the owner's opt-in.
 - The remux profile gains a switch, **Add a second release's tracks** (default on), so a profile can make single-disc remuxes on purpose. (My call on the name.)
-- **Pairing is fixed when the job is queued.** The job stores each episode's second disc (disc key and playlist), and its command line carries it as `--second <disc> --second-playlist <id>`. If at run time that disc can't be opened (not under a root, the NAS unreachable), the episode fails with a message; it is never written without the dub. On the command line, pairing runs the same way for `nas:` second discs; a local one is named with `--second`, since the command line has no library roots. `--no-second` turns pairing off. (My call.)
+- **Pairing is fixed when the job is queued.** The job stores each episode's second disc (disc key and playlist), and its command line carries it as `--second <disc> --second-playlist <id>`. If at run time that disc can't be opened (not under a root), the episode fails with a message; it is never written without the dub. A queued job keeps its pairing, and with the NAS away the run waits for it rather than failing. It is never written without the dub. On the command line, pairing runs the same way for `nas:` second discs; a local one is named with `--second`, since the command line has no library roots. `--no-second` turns pairing off. (My call.)
 - The queue dialog's name preview shows, per episode, where its English tracks come from (`USBD disc 1, episode 5`) or that none was found.
 
 ### 5.2 Which streams the second disc gives
@@ -113,7 +113,7 @@ The release name's `{audio}` token describes the first audio track today. When a
 - Episodes page: the disc's release label field.
 - Remux profile: the second-release switch.
 - Queue dialog: the per-episode source line in the preview; a picker when an episode has more than one candidate.
-- Details: PGS rows for both discs; the second disc's audio rows; names default from the labels.
+- Details: PGS rows for both discs; the second disc's audio rows; names default from the labels. The second disc's subtitle rows read "Automatic" until the owner sets them, because the page has no display-set counts when it loads (the run counts them).
 - Job page: per episode, the line-up result (offset, logo trim) or the refusal.
 - Command line: pairing runs the same way; `--second <disc> [--second-playlist <id>]` names the second disc, `--no-second` turns it off.
 
@@ -126,5 +126,5 @@ As the remux design's §7: no ffmpeg or MKVToolNix; discs read with `@seikou/bdm
 - The fingerprint script's exact resize and output format, and the raw-frame reader.
 - The cross-correlation and window comparison's thresholds, measured on synthetic pairs and the owner's real discs.
 - The episode index's shape and when it is rebuilt.
-- Test fixtures: a synthetic pair built from one source, the second with a logo card prepended, a lower bitrate, different text over the "opening", and an English audio track; and a pair with a cut in the middle for the refusal.
+- Test fixtures (built: `fixtures/synthetic/disc-pair-jp`, `disc-pair-us` and `disc-pair-us-cut`, `scripts/make-remux-pair-discs.ts`; the audio is AC-3 and the episodes 300 s, because LPCM would not fit the size budget): a synthetic pair built from one source, the second with a logo card prepended, a lower bitrate, different text over the "opening", and an English audio track; and a pair with a cut in the middle for the refusal.
 
