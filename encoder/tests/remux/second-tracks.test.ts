@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { MkvAudioPacket, MkvSubtitleTrack } from '@seikou/matroska';
 import { episodePgsTracks } from '../../src/disc/pgs';
@@ -6,7 +9,20 @@ import { loadPlaylist, type Playlist } from '../../src/disc/playlist';
 import { readPlaylistPmts, type PmtInfo } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
-import { excusedRanges, secondPgsTracks, shiftAudioPackets, shiftPgsTrack } from '../../src/remux/second-tracks';
+import { discKeyOfFolder } from '../../src/disc/disc-key';
+import { DiscLabelStore } from '../../src/plan/disc-label';
+import { EpisodeInfoStore, type EpisodeInfo, type EpisodeTitle } from '../../src/plan/episode-info';
+import type { EpisodeSpec } from '../../src/plan/episodes';
+import {
+  excusedRanges,
+  secondCandidatesOf,
+  SecondDiscError,
+  secondDiscsOf,
+  secondPgsTracks,
+  shiftAudioPackets,
+  shiftPgsTrack,
+  type PairedEpisode,
+} from '../../src/remux/second-tracks';
 import { planSecond } from '../../src/second/second-plan';
 import { fx } from '../paths';
 
@@ -191,5 +207,55 @@ describe("episodePgsTracks' saved choices", () => {
     expect(tracks.map((t) => t.name)).toEqual(['English (disc)']);
     const renamed = await episodePgsTracks(us.plan, us.playlist, () => {}, [{ pid: 0x1201, name: 'Signs', included: true }]);
     expect(renamed.map((t) => t.name)).toEqual(['English (disc)', 'Signs']);
+  });
+});
+
+describe('pairing a run settled when it was queued', () => {
+  const JP = fx('../fixtures/synthetic/disc-pair-jp');
+  const US = fx('../fixtures/synthetic/disc-pair-us');
+  const title = (episode: number): EpisodeTitle => ({ title: { source: 'anilist', anilistId: 990_124 }, episode, name: null });
+  let dataDir: string;
+  let jpKey: string;
+  let usKey: string;
+  let jpInfo: EpisodeInfo | null;
+  const episodes = (specs: EpisodeSpec[]): PairedEpisode[] => specs.map((spec, i) => ({ index: i + 1, spec, audioLanguages: ['jpn'] }));
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), 'second-fixed-'));
+    jpKey = (await discKeyOfFolder(JP)).key;
+    usKey = (await discKeyOfFolder(US)).key;
+    const labels = new DiscLabelStore(dataDir);
+    const info = new EpisodeInfoStore(dataDir);
+    await labels.save(jpKey, 'JPBD');
+    await labels.save(usKey, 'USBD');
+    for (const key of [jpKey, usKey]) await info.save(key, '00000', { chapterNames: {}, titles: { '1': title(1), '3': title(2) }, groups: '1-2,3-4' });
+    jpInfo = await info.read(jpKey, '00000');
+  });
+
+  it('lists each episode\'s candidates without refusing anything', async () => {
+    const found = await secondCandidatesOf({ dataDir, discKey: jpKey, info: jpInfo, episodes: episodes(parseEpisodeSpec('1-2,3-4', 4)), second: { folderOf: async (k) => (k === usKey ? US : null) } });
+    expect(found.get(1)).toEqual([{ discKey: usKey, playlistId: '00000', episodeSpec: '1-2', label: 'USBD' }]);
+    expect(found.get(2)).toEqual([{ discKey: usKey, playlistId: '00000', episodeSpec: '3-4', label: 'USBD' }]);
+  });
+
+  it('takes the pairing as given, looking nothing up, and leaves out an episode it gives none', async () => {
+    const fixed = { '1': { discKey: usKey, playlistId: '00000', episodeSpec: '1-2', label: 'USBD' } };
+    const asked: string[] = [];
+    const out = await secondDiscsOf({
+      dataDir: mkdtempSync(join(tmpdir(), 'second-fixed-empty-')),
+      discKey: jpKey,
+      info: jpInfo,
+      episodes: episodes(parseEpisodeSpec('1-2,3-4', 4)).slice(0, 1),
+      second: { fixed, folderOf: async (k) => (asked.push(k), k === usKey ? US : null) },
+    });
+    expect(out.get(1)).toEqual({ ...fixed['1'], discDir: US });
+    expect(asked).toEqual([usKey]);
+  });
+
+  it("refuses a disc given that can't be opened, in the app's words", async () => {
+    const fixed = { '2': { discKey: usKey, playlistId: '00000', episodeSpec: '3-4', label: 'USBD' } };
+    const refused = secondDiscsOf({ dataDir, discKey: jpKey, info: jpInfo, episodes: episodes(parseEpisodeSpec('1-2,3-4', 4)).slice(1), second: { fixed, folderOf: async () => null } });
+    await expect(refused).rejects.toBeInstanceOf(SecondDiscError);
+    await expect(refused).rejects.toThrow(`The USBD disc can't be opened. Put it back, or turn off "Add a second release's tracks" in the profile.`);
   });
 });

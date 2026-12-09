@@ -141,6 +141,8 @@ export async function previewRemux(o: {
   headsOnly: boolean;
   /** How much a local disc's clips are read at each place (16 MiB); tests make it smaller than their clips. */
   windowBytes?: number;
+  /** The run carries a second disc's dub: names get `Dual-Audio.` as the run's do (an extra's file excepted). */
+  dualAudio?: boolean;
 }): Promise<RemuxPreview> {
   // The parts are checked before anything is read; the naming checks them again with the rest.
   checkReleasePart(o.base, 'release');
@@ -160,7 +162,7 @@ export async function previewRemux(o: {
     const picture = episode === null ? null : await orUnread(held, (bytes) => readVideoPicture(episode.plan, episode.firstFramePlaylistUs, bytes));
     episodes.push({ ...shape, streams: { first, picture } });
   }
-  const names = await releaseNames({ outDir, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes });
+  const names = await releaseNames({ outDir, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes, dualAudio: o.dualAudio === true });
   const files = await Promise.all(
     [...names].sort(([a], [b]) => a - b).map(async ([episode, n]): Promise<RemuxPreviewFile> => ({ episode, path: n.file, extra: n.extra, exists: await fileThere(n.file) })),
   );

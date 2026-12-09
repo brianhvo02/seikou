@@ -89,7 +89,9 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       // Nothing remembered and no base: no names yet.
       const none = await f.send(path({ ...q, base: '' }));
       expect(none.status).toBe(200);
-      expect(jsonOf(none)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: null });
+      // The disc has no release label, so no episode has a second disc.
+      const unpaired = [1, 2].map((episode) => ({ episode, candidates: [], chosen: null }));
+      expect(jsonOf(none)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: null, sources: unpaired });
 
       await releasesOf(f.app).remember('anilist:4242', 'Lantern.Road.S01');
       const remembered = await f.send(path({ ...q, base: '' }));
@@ -116,7 +118,7 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       // No folder yet: only the remembered base, so the dialog can fill in the release; a relative folder is refused.
       const noOut = await f.send(path({ ...q, base: 'Lantern.Road.S02', out: '' }));
       expect(noOut.status).toBe(200);
-      expect(jsonOf(noOut)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: 'Lantern.Road.S01' });
+      expect(jsonOf(noOut)).toEqual({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: 'Lantern.Road.S01', sources: unpaired });
       const relative = await f.send(path({ ...q, base: 'Lantern.Road.S01', out: 'out' }));
       expect(relative.status).toBe(400);
       expect(jsonOf(relative)).toMatchObject({ error: 'bad-request', field: 'out' });
@@ -130,6 +132,42 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       const badSpec = await f.send(path({ ...q, base: 'Lantern.Road.S01', episodes: '9-12' }));
       expect(badSpec.status).toBe(400);
       expect(jsonOf(badSpec)).toMatchObject({ error: 'bad-episodes' });
+    } finally {
+      await f.stop();
+    }
+  }, 60_000);
+
+  it("lists where each episode's English tracks come from, and names the files Dual-Audio", async () => {
+    const f = await startRouteFixture();
+    try {
+      const jp = fx('../fixtures/synthetic/disc-pair-jp');
+      const us = fx('../fixtures/synthetic/disc-pair-us');
+      const jpKey = (await f.server.sessions.create({ discDir: jp, playlistId: '00000', episodeSpec: '1-2,3-4' })).discKey;
+      const usKey = (await f.server.sessions.create({ discDir: us, playlistId: '00000', episodeSpec: '1-2,3-4' })).discKey;
+      const show = (episode: number) => ({ title: { source: 'anilist', anilistId: 990_125 }, episode, name: null }) as const;
+      const infos = new EpisodeInfoStore(f.dataDir);
+      for (const key of [jpKey, usKey]) await infos.save(key, '00000', { chapterNames: {}, titles: { '1': show(1), '3': show(2) }, groups: '1-2,3-4' });
+      const label = (key: string, l: string) => f.send(`/api/discs/${encodeURIComponent(key)}/label`, { method: 'PUT', body: JSON.stringify({ label: l }) });
+      await label(jpKey, 'JPBD');
+      await label(usKey, 'USBD');
+      const out = mkdtempSync(join(tmpdir(), 'preview-pair-'));
+      const preview = async (extra: Record<string, string> = {}) =>
+        jsonOf<{ files: { path: string }[]; sources: unknown }>(
+          await f.send(
+            `/api/discs/${encodeURIComponent(jpKey)}/playlists/00000/remux-preview?${new URLSearchParams({ episodes: '1-2,3-4', base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', out, ...extra }).toString()}`,
+          ),
+        );
+      const body = await preview();
+      const candidate = (episodeSpec: string) => ({ discKey: usKey, playlistId: '00000', label: 'USBD', discLabel: 'disc-pair-us', episodeSpec });
+      expect(body.sources).toEqual([
+        { episode: 1, candidates: [candidate('1-2')], chosen: 0 },
+        { episode: 2, candidates: [candidate('3-4')], chosen: 0 },
+      ]);
+      expect(body.files.map((x) => x.path)[0]).toMatch(/Lantern\.Road\.S01\.1080p\.BluRay\.Remux\.Dual-Audio\.DD2\.0\.H\.264-grp\/Lantern\.Road\.S01E01\.1080p\.BluRay\.Remux\.Dual-Audio\.DD2\.0\.H\.264-grp\.mkv$/);
+      // A profile that adds no second release's tracks: no sources, no Dual-Audio.
+      const off = await preview({ second: '0' });
+      expect(off.sources).toEqual([1, 2].map((episode) => ({ episode, candidates: [], chosen: null })));
+      expect(off.files.map((x) => x.path)[0]).not.toContain('Dual-Audio');
     } finally {
       await f.stop();
     }

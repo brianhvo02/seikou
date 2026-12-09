@@ -165,6 +165,30 @@ describe.skipIf(!haveRemuxTools)('a remux with a second disc', () => {
     expect((await trackList(paths[1]!)).tracks.map((t) => t[1])).toEqual(['[JPBD] Video', '[JPBD] Original Audio', '[JPBD] Cast Commentary', '[JPBD] Subtitles']);
   }, 900_000);
 
+  it("runs as an app job does: one episode a call, paired as the job was queued, an extra's call naming the job's Dual-Audio folder", async () => {
+    const { dataDir, keys } = await dataFolder([US]);
+    const usKey = [...keys].find(([, disc]) => disc === US)![0];
+    const out = mkdtempSync(join(tmpdir(), 'remux-second-fixed-'));
+    const fixed = { '1': { discKey: usKey, playlistId: '00000', episodeSpec: '1-2', label: 'USBD' } };
+    const second = { fixed, folderOf: async (key: string) => keys.get(key) ?? null };
+    const remux = { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } };
+    // the pairing is the job's: nothing in the data folder is looked up again
+    const [episode] = await encodeEpisodes(options(dataDir, out, { second, remux, onlyEpisodes: [1] }), () => {});
+    const [extra] = await encodeEpisodes(options(dataDir, out, { second, remux, onlyEpisodes: [2] }), () => {});
+    const folder = 'Lantern.Road.S01.1080p.BluRay.Remux.Dual-Audio.DD2.0.H.264-grp';
+    expect([relative(out, episode!), relative(out, extra!)]).toEqual([
+      join(folder, 'Lantern.Road.S01E01.1080p.BluRay.Remux.Dual-Audio.DD2.0.H.264-grp.mkv'),
+      join(folder, 'Extras', 'Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.DD2.0.H.264-grp.mkv'),
+    ]);
+    expect((await trackList(episode!)).tracks.map((t) => t[1])).toContain('[USBD] English Dub');
+    // the disc gone: refused in the app's words, nothing written
+    const gone = mkdtempSync(join(tmpdir(), 'remux-second-gone-'));
+    await expect(encodeEpisodes(options(dataDir, gone, { second: { fixed, folderOf: async () => null }, remux, onlyEpisodes: [1] }), () => {})).rejects.toThrow(
+      `The USBD disc can't be opened. Put it back, or turn off "Add a second release's tracks" in the profile.`,
+    );
+    expect(readdirSync(gone)).toEqual([]);
+  }, 900_000);
+
   it('refuses an episode whose second disc it cannot open, rather than writing it without the dub', async () => {
     const { dataDir } = await dataFolder([US]);
     const out = mkdtempSync(join(tmpdir(), 'remux-second-closed-'));

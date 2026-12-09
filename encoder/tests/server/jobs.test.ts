@@ -18,6 +18,7 @@ import { pairWithNas } from '../../src/nas/pairing';
 import { startNasTestServer } from '../nas/nas-test-server';
 import { appSettings } from '../../src/subs/app-settings';
 import { RecordStore, type SubtitleRecord } from '../../src/subs/record';
+import { DiscLabelStore } from '../../src/plan/disc-label';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { releasesOf } from '../../src/server/releases';
 import { previewRemux } from '../../src/remux/preview';
@@ -940,7 +941,7 @@ describe('remux jobs', () => {
     const runner = startJobRunner(fx.app, deps());
     await runner.ready;
     const job = await runner.add(await hdInput());
-    expect(job.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true });
+    expect(job.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true });
     expect(job.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
     expect(job.cli).toBe(`seikou-encode encode ${realpathSync(HD)} --playlist 00000 --episodes 1-2 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out ${join(outRoot, 'r')}`);
     const call = await fake.next();
@@ -1012,7 +1013,7 @@ describe('remux jobs', () => {
     const after = new JobRunner(fx.app, deps());
     await after.start();
     const loaded = after.get(job.id)!;
-    expect(loaded.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true });
+    expect(loaded.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true });
     expect(loaded.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
     expect(loaded.cli).toBe(job.cli);
     await after.shutdown();
@@ -1133,7 +1134,157 @@ describe('remux jobs', () => {
 
   it('the command line is the remux command, quoted to paste', () => {
     expect(
-      jobCli({ discDir: '/d', nasKey: 'k1', playlistId: '00001', episodeSpec: '1-2,3-4', outDir: '/o', noSubtitles: true, settings: { kind: 'remux', tail: TAIL, pgs: false }, only: [2], release: 'Lantern.Road.S01' }),
+      jobCli({ discDir: '/d', nasKey: 'k1', playlistId: '00001', episodeSpec: '1-2,3-4', outDir: '/o', noSubtitles: true, settings: { kind: 'remux', tail: TAIL, pgs: false, second: true }, only: [2], release: 'Lantern.Road.S01' }),
     ).toBe(`seikou-encode encode nas:k1 --playlist 00001 --episodes 1-2,3-4 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --only 2 --no-pgs`);
+  });
+});
+
+describe('remux jobs with a second disc', () => {
+  const JP = fixturePath('../fixtures/synthetic/disc-pair-jp');
+  const US = fixturePath('../fixtures/synthetic/disc-pair-us');
+  const CUT = fixturePath('../fixtures/synthetic/disc-pair-us-cut');
+  const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
+  const title = (episode: number) => ({ title: { source: 'anilist', anilistId: 990_126 }, episode, name: null }) as const;
+  const remux = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ kind: 'remux', tail: TAIL, pgs: true, ...over });
+
+  /** A session on `dir`'s playlist 00000, labelled `label`, its two episodes titled as `titled` says; resolves to its key. */
+  async function disc(dir: string, label: string, titled: Record<string, ReturnType<typeof title>> = { '1': title(1), '3': title(2) }): Promise<string> {
+    const session = await fx.server.sessions.create({ discDir: dir, playlistId: '00000', episodeSpec: '1-2,3-4' });
+    await new EpisodeInfoStore(fx.dataDir).save(session.discKey, '00000', { chapterNames: {}, titles: titled as EpisodeInfo['titles'], groups: '1-2,3-4' });
+    await new DiscLabelStore(fx.dataDir).save(session.discKey, label);
+    return session.discKey;
+  }
+
+  const pairInput = (discKey: string, over: Partial<Parameters<JobRunner['add']>[0]> = {}): Parameters<JobRunner['add']>[0] => ({
+    kind: 'encode',
+    discKey,
+    playlistId: '00000',
+    episodeSpec: '1-2,3-4',
+    settings: remux(),
+    outDir: join(outRoot, 'r'),
+    release: 'Lantern.Road.S01',
+    ...over,
+  });
+
+  beforeEach(() => {
+    Object.assign(fx.app, { remuxTools: DUMMY_REMUX_TOOLS });
+  });
+
+  it('pairs each episode with the US disc when it is queued, prints it on the command line and runs with it', async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    const usKey = await disc(US, 'USBD');
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(pairInput(jpKey));
+    const second = {
+      '1': { discKey: usKey, playlistId: '00000', episodeSpec: '1-2', label: 'USBD' },
+      '2': { discKey: usKey, playlistId: '00000', episodeSpec: '3-4', label: 'USBD' },
+    };
+    expect(job.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL, second });
+    expect(job.cli).toBe(
+      `seikou-encode encode ${realpathSync(JP)} --playlist 00000 --episodes 1-2,3-4 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out ${join(outRoot, 'r')} --second ${realpathSync(US)} --second-playlist 00000`,
+    );
+    const call = await fake.next();
+    const given = (call.options as RemuxJobRunOptions).second;
+    expect(given?.fixed).toEqual(second);
+    expect(await given?.folderOf?.(usKey)).toBe(realpathSync(US));
+    // the line-up is kept with its episode
+    call.onEvent({ kind: 'second-lined-up', episode: 1, message: 'Episode 1: lined up', offsetMs: 3003, trimmedStartMs: 3003, leadMs: 0 });
+    expect(runner.get(job.id)!.episodes[0]!.lineUp).toEqual({ offsetMs: 3003, trimmedStartMs: 3003, leadMs: 0 });
+    expect((await runner.logTail(job.id, 50)).join('\n')).toContain('Episode 1: lined up');
+  });
+
+  it("pairs nothing when the profile doesn't add a second release's tracks", async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    await disc(US, 'USBD');
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const job = await runner.add(pairInput(jpKey, { settings: remux({ second: false }) }));
+    expect(job.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
+    expect(job.cli).toMatch(/ --no-second$/);
+    const call = await fake.next();
+    expect((call.options as RemuxJobRunOptions).second).toBeNull();
+  });
+
+  it('refuses a job some of whose episodes have a second disc and some not, naming those without', async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    await disc(US, 'USBD', { '1': title(1) });
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await expect(runner.add(pairInput(jpKey))).rejects.toMatchObject({ status: 409, code: 'second-mixed', extra: { episodes: [2] } });
+    // the route says it the same way
+    const res = await post(pairInput(jpKey));
+    expect([res.status, jsonOf(res)]).toMatchObject([409, { error: 'second-mixed', episodes: [2] }]);
+    expect(runner.list()).toEqual([]);
+  });
+
+  it('asks which disc when an episode is on two, and prints one command per disc', async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    const usKey = await disc(US, 'USBD');
+    const cutKey = await disc(CUT, 'USBD2');
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    await expect(runner.add(pairInput(jpKey))).rejects.toMatchObject({ status: 400, code: 'second-choice', extra: { field: 'second' } });
+    await expect(runner.add(pairInput(jpKey, { second: { '1': { discKey: jpKey, playlistId: '00000' }, '2': null } }))).rejects.toMatchObject({ status: 400, code: 'second-choice' });
+    const job = await runner.add(pairInput(jpKey, { second: { '1': { discKey: usKey, playlistId: '00000' }, '2': { discKey: cutKey, playlistId: '00000' } } }));
+    expect(job.remux?.second).toEqual({
+      '1': { discKey: usKey, playlistId: '00000', episodeSpec: '1-2', label: 'USBD' },
+      '2': { discKey: cutKey, playlistId: '00000', episodeSpec: '3-4', label: 'USBD2' },
+    });
+    const head = `seikou-encode encode ${realpathSync(JP)} --playlist 00000 --episodes 1-2,3-4 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out ${join(outRoot, 'r')}`;
+    expect(job.cli.split('\n')).toEqual([
+      `${head} --only 1 --second ${realpathSync(US)} --second-playlist 00000`,
+      `${head} --only 2 --second ${realpathSync(CUT)} --second-playlist 00000`,
+    ]);
+  });
+
+  it("fails an episode whose second disc can't be opened when it runs, and never remuxes it without the dub", async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    const copy = join(mkdtempSync(join(tmpdir(), 'jobs-us-')), 'disc-pair-us');
+    cpSync(US, copy, { recursive: true });
+    await disc(copy, 'USBD');
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    // an encode runs first, so the remux waits in the queue while its US disc goes away
+    const first = await runner.add(input());
+    const job = await runner.add(pairInput(jpKey));
+    rmSync(copy, { recursive: true, force: true });
+    FakeEncoder.complete(await fake.next());
+    FakeEncoder.complete(await fake.next());
+    await until(() => runner.get(first.id)!.state === 'done', 'the encode done');
+    await until(() => runner.get(job.id)!.state === 'failed', 'the remux failed');
+    const failed = runner.get(job.id)!;
+    expect(failed.episodes[0]).toMatchObject({ state: 'failed', error: `The USBD disc can't be opened. Put it back, or turn off "Add a second release's tracks" in the profile.` });
+    expect(failed.error).toMatch(/^The USBD disc can't be opened/);
+    expect(fake.calls.map((c) => c.options.discDir)).not.toContain(failed.disc.dir);
+    expect(fake.calls).toHaveLength(2);
+  });
+
+  it('keeps the pairing through a restart', async () => {
+    const jpKey = await disc(JP, 'JPBD');
+    await disc(US, 'USBD');
+    const before = startJobRunner(fx.app, deps());
+    await before.ready;
+    const job = await before.add(pairInput(jpKey));
+    await before.cancel(job.id);
+    await before.shutdown();
+    const after = new JobRunner(fx.app, deps());
+    await after.start();
+    expect(after.get(job.id)!.remux).toEqual(job.remux);
+    await after.shutdown();
+  });
+
+  it('the command line of a paired job names the second disc, a NAS one by its key', () => {
+    const settings = { kind: 'remux', tail: TAIL, pgs: true, second: true } as const;
+    const base = { discDir: '/jp', playlistId: '00000', episodeSpec: '1-2,3-4,5-6', outDir: '/o', noSubtitles: false, settings, release: 'Lantern.Road.S01' };
+    expect(jobCli({ ...base, second: [{ disc: 'nas:k2', playlistId: '00001', episodes: [1, 2] }] })).toBe(
+      `seikou-encode encode /jp --playlist 00000 --episodes 1-2,3-4,5-6 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --second nas:k2 --second-playlist 00001`,
+    );
+    // two discs: one command per disc, an episode without one (an extra) going with the first
+    expect(jobCli({ ...base, second: [{ disc: '/us2', playlistId: '00000', episodes: [2] }, { disc: '/us1', playlistId: '00000', episodes: [1] }] }).split('\n')).toEqual([
+      `seikou-encode encode /jp --playlist 00000 --episodes 1-2,3-4,5-6 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --only 1,3 --second /us1 --second-playlist 00000`,
+      `seikou-encode encode /jp --playlist 00000 --episodes 1-2,3-4,5-6 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --only 2 --second /us2 --second-playlist 00000`,
+    ]);
+    expect(jobCli({ ...base, settings: { ...settings, second: false } })).toMatch(/ --no-second$/);
   });
 });

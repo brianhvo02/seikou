@@ -8,7 +8,7 @@ import { extname, join, sep } from 'node:path';
 import { alignRoutes } from './align-routes';
 import { aniListRoutes } from './anilist-routes';
 import { discRoutes, discSessionRoutes } from './disc-routes';
-import { episodeInfoRoutes } from './episode-info-routes';
+import { discLabelRoutes, episodeInfoRoutes } from './episode-info-routes';
 import { fansubRoutes } from './fansub-routes';
 import { httpError, sendFile, type AppContext, type HelperSession, type RouteTable } from './http';
 import { jobRoutes } from './job-routes';
@@ -30,7 +30,7 @@ export type { SessionStore } from './sessions';
 // 127.0.0.1 (DNS rebinding) from reading the answers.
 
 /** The app's routes, matched on the whole path, in match order. */
-const APP_ROUTES: RouteTable = [...buildRoutes, ...sessionStoreRoutes, ...discRoutes, ...libraryRoutes, ...episodeInfoRoutes, ...releaseRoutes, ...profileRoutes, ...jobRoutes, ...aniListRoutes, ...nasRoutes, ...nasTitleRoutes];
+const APP_ROUTES: RouteTable = [...buildRoutes, ...sessionStoreRoutes, ...discRoutes, ...libraryRoutes, ...episodeInfoRoutes, ...discLabelRoutes, ...releaseRoutes, ...profileRoutes, ...jobRoutes, ...aniListRoutes, ...nasRoutes, ...nasTitleRoutes];
 
 /** A helper session's routes, matched on what follows `/api/sessions/<id>`, in match order. */
 const SESSION_ROUTES: RouteTable = [...discSessionRoutes, ...titleRoutes, ...fansubRoutes, ...alignRoutes, ...recordRoutes];

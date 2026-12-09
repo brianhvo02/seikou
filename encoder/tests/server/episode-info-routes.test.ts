@@ -201,6 +201,21 @@ describe('episode info routes', () => {
       expect(saved().extras).toEqual({ '5': 'NCED1' });
     });
 
+    it('saves the episode groups the page sends, and keeps them through a PUT without them and through check', async () => {
+      const file = join(fixture.dataDir, 'chapters', fixture.discKey, '00000.json');
+      const saved = (): EpisodeInfo => JSON.parse(readFileSync(file, 'utf8')) as EpisodeInfo;
+      const reply = await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) }, groups: '1-3,4-5' });
+      expect(jsonOf<{ info: EpisodeInfo }>(reply).info.groups).toBe('1-3,4-5');
+      await put({ chapterNames: { '1': 'Avant' }, titles: { '1': title(1), '4': title(2) } });
+      expect(saved().groups).toBe('1-3,4-5');
+      expect((await check('1-3,4-5')).status).toBe(200);
+      expect(saved().groups).toBe('1-3,4-5');
+      await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) }, groups: '1-2,3-5' });
+      expect(saved().groups).toBe('1-2,3-5');
+      const bad = await put({ chapterNames: {}, titles: {}, groups: '3-1' });
+      expect([bad.status, jsonOf<{ error: string }>(bad).error]).toEqual([400, 'bad-info']);
+    });
+
     it('a save and a check fired together both survive', async () => {
       await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) } });
       const [saved, checked] = await Promise.all([put({ chapterNames: { '2': 'Opening' }, titles: { '1': title(1), '4': title(2) } }), check('1-3,4-5')]);
@@ -213,6 +228,33 @@ describe('episode info routes', () => {
     it('check answers 400 for a body that is not an episode list', async () => {
       expect((await check('x')).status).toBe(400);
       expect((await fixture.send(`${base()}/check`, { method: 'POST', body: '{}' })).status).toBe(400);
+    });
+  });
+
+  describe('the release label', () => {
+    const label = (key = fixture.discKey): string => `/api/discs/${encodeURIComponent(key)}/label`;
+    const putLabel = (body: unknown) => fixture.send(label(), { method: 'PUT', body: typeof body === 'string' ? body : JSON.stringify(body) });
+
+    it('answers null before one is saved, then round-trips and clears', async () => {
+      expect(jsonOf(await fixture.send(label()))).toEqual({ label: null });
+      const saved = await putLabel({ label: 'USBD' });
+      expect([saved.status, jsonOf(saved)]).toEqual([200, { label: 'USBD' }]);
+      expect(jsonOf(await fixture.send(label()))).toEqual({ label: 'USBD' });
+      expect(readFileSync(join(fixture.dataDir, 'chapters', fixture.discKey, 'disc.json'), 'utf8')).toContain('USBD');
+      expect(jsonOf(await putLabel({ label: null }))).toEqual({ label: null });
+      expect(jsonOf(await fixture.send(label()))).toEqual({ label: null });
+    });
+
+    it('refuses a label that is not 1 to 8 letters or digits, and a body without one', async () => {
+      for (const body of [{ label: 'US BD' }, { label: 'TOOLONGLABEL' }, { label: '' }, { label: 7 }, {}, 'not json']) {
+        const reply = await putLabel(body);
+        expect([reply.status, jsonOf<{ error: string; field?: string }>(reply)]).toMatchObject([400, { error: 'bad-info', field: 'label' }]);
+      }
+    });
+
+    it('an unknown disc key answers 404 disc-changed', async () => {
+      const reply = await fixture.send(label(`f.${'0'.repeat(32)}`));
+      expect([reply.status, jsonOf<{ error: string }>(reply).error]).toEqual([404, 'disc-changed']);
     });
   });
 

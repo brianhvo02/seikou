@@ -10,7 +10,7 @@ import { probeClip, type ClipProbe } from '../../src/disc/probe';
 import { parseEpisodeSpec, planEpisodes } from '../../src/plan/episodes';
 import { NasClient } from '../../src/nas/client';
 import { assertFetched, ClipFetcher, clipsOfEpisode, readMirrorRange, sweepUnheld } from '../../src/nas/fetch';
-import { CHUNK_BYTES, ensureMirror, FetchError, HEAD_BYTES, locked, mirrorEntry } from '../../src/nas/mirror';
+import { CHUNK_BYTES, ensureMirror, FetchError, HEAD_BYTES, locked, mirrorEntry, ROOM_MARGIN_BYTES } from '../../src/nas/mirror';
 import { pairWithNas } from '../../src/nas/pairing';
 import { startNasTestServer, type NasTestServer } from './nas-test-server';
 
@@ -325,6 +325,22 @@ describe('ClipFetcher', () => {
     expect(err).toMatchObject({ code: 'no-room' });
     expect((err as Error).message).toContain(String(src('00001.m2ts').length));
     expect(rangeRequests).toEqual([]);
+  });
+
+  it("counts another disc's clips the job will hold at the same time in the room check", async () => {
+    const missing = await fetcher().missingBytes(['00001.M2TS']);
+    // nothing of it is here yet
+    expect(missing).toBe(src('00001.m2ts').length);
+    // Room for this disc's clip alone, but not for it and 1 MiB of the other disc's.
+    const free = missing + ROOM_MARGIN_BYTES + 1000;
+    const err = await fetcher({ freeBytes: () => Promise.resolve(free) })
+      .hold('job-1', ['00001.M2TS'], { alsoNeeded: 1024 * 1024 })
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: 'no-room' });
+    expect((err as Error).message).toContain(String(missing + 1024 * 1024));
+    expect(rangeRequests).toEqual([]);
+    await fetcher({ freeBytes: () => Promise.resolve(free) }).hold('job-1', ['00001.M2TS']);
+    expect(await fetcher().missingBytes(['00001.M2TS'])).toBe(0);
   });
 
   it('is unreachable after four retries of a dropped connection', async () => {

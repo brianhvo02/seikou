@@ -6,6 +6,7 @@ import { loadPlaylist } from '../disc/playlist';
 import { errorOfBody, NasError, type NasClient } from '../nas/client';
 import type { AnilistPlace, NasTitles } from '../nas/nas-titles';
 import { EpisodeInfoError, EpisodeInfoStore, hasChapterNames, migrateRecordChapters, parseEpisodeInfo, titlesSignature, type EpisodeInfo } from '../plan/episode-info';
+import { DiscLabelStore, RELEASE_LABEL } from '../plan/disc-label';
 import { EpisodeSpecError, parseEpisodeSpec, sameEpisodeList } from '../plan/episodes';
 import { RecordError, RecordStore, withoutChapterNames } from '../subs/record';
 import { readdir } from 'node:fs/promises';
@@ -58,6 +59,10 @@ export async function migrateChapterNames(dataDir: string, discDir: string, disc
 const INFO_PATH = /^\/api\/discs\/([^/]+)\/playlists\/([^/]+)\/info$/;
 const PREFILL_PATH = /^\/api\/discs\/([^/]+)\/playlists\/([^/]+)\/nas-prefill$/;
 const CHECK_PATH = /^\/api\/discs\/([^/]+)\/playlists\/([^/]+)\/check$/;
+/** `/api/discs/<discKey>/label`, still percent-encoded. */
+const LABEL_PATH = /^\/api\/discs\/([^/]+)\/label$/;
+/** Largest label body accepted. */
+const MAX_LABEL_BYTES = 1024;
 /** Largest check body accepted. */
 const MAX_CHECK_BYTES = 4 * 1024;
 
@@ -89,7 +94,8 @@ function playlistOf(res: ServerResponse, captured: string): string | null {
  * `EpisodeInfoStore`.
  *
  *   GET /api/discs/<discKey>/playlists/<id>/info   `{ info }`, null when nothing was saved
- *   PUT /api/discs/<discKey>/playlists/<id>/info   body `{ chapterNames, titles }`; `{ info }` as stored, `savedAt` set
+ *   PUT /api/discs/<discKey>/playlists/<id>/info   body `{ chapterNames, titles, extras?, groups? }`; `{ info }` as
+ *                                                  stored, `savedAt` set; the mark, extras and groups left out stay
  *
  * Before answering, GET moves an older record's chapter names into the info (`migrateChapterNames`).
  *
@@ -143,19 +149,25 @@ export const episodeInfoRoutes: RouteTable = [
       }
       const store = new EpisodeInfoStore(app.dataDir);
       const stored = await store.locked(disc.key, playlistId, async () => {
-        // the page sends names and titles only: a mark already saved stays (it holds only while the titles are as it saw them), and so do the extra labels
-        let kept: Pick<EpisodeInfo, 'checked' | 'extras'> = {};
-        if (parsed.checked === undefined || parsed.extras === undefined) {
+        // what the page leaves out of the body stays as saved: a mark (it holds only while the titles are as it saw them), the extra labels and the episode groups
+        let kept: Pick<EpisodeInfo, 'checked' | 'extras' | 'groups'> = {};
+        if (parsed.checked === undefined || parsed.extras === undefined || parsed.groups === undefined) {
           try {
             const old = await store.read(disc.key, playlistId);
-            kept = { checked: old?.checked, extras: old?.extras };
+            kept = { checked: old?.checked, extras: old?.extras, groups: old?.groups };
           } catch (e) {
             if (!(e instanceof EpisodeInfoError)) throw e;
           }
         }
         const checked = parsed.checked ?? kept.checked;
         const extras = parsed.extras ?? kept.extras;
-        return store.save(disc.key, playlistId, { ...parsed, ...(checked === undefined ? {} : { checked }), ...(extras === undefined ? {} : { extras }) });
+        const groups = parsed.groups ?? kept.groups;
+        return store.save(disc.key, playlistId, {
+          ...parsed,
+          ...(checked === undefined ? {} : { checked }),
+          ...(extras === undefined ? {} : { extras }),
+          ...(groups === undefined ? {} : { groups }),
+        });
       });
       json(res, 200, { info: stored });
     },
@@ -238,8 +250,14 @@ export const episodeInfoRoutes: RouteTable = [
         if (filed.length === 0) return 'only-extras' as const;
         const titles = filed.map((n) => saved?.titles[String(n)]);
         if (saved === null || titles.some((t) => t === undefined)) return null;
-        const { chapterNames, titles: all, extras } = saved;
-        const info = await store.save(disc.key, playlistId, { chapterNames, titles: all, ...(extras === undefined ? {} : { extras }), checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() } });
+        const { chapterNames, titles: all, extras, groups } = saved;
+        const info = await store.save(disc.key, playlistId, {
+          chapterNames,
+          titles: all,
+          ...(extras === undefined ? {} : { extras }),
+          ...(groups === undefined ? {} : { groups }),
+          checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() },
+        });
         return { info, titles: titles.map((t) => t!.title) };
       }).catch((e: unknown) => {
         if (e instanceof EpisodeInfoError) return e;
@@ -251,6 +269,58 @@ export const episodeInfoRoutes: RouteTable = [
       // the disc's other playlists with saved titles count too: all of them must be under one show
       const others = await otherTitles(app.dataDir, disc.key, playlistId);
       json(res, 200, { info: done.info, ...(await fileOnNas(app, disc.key, [...done.titles, ...others])) });
+    },
+  ],
+];
+
+/**
+ * A disc's release label (`DiscLabelStore`), kept in the app's data folder by disc key, for a disc of this computer
+ * or of the NAS alike:
+ *
+ *   GET /api/discs/<discKey>/label   `{ label }`, null when it has none
+ *   PUT /api/discs/<discKey>/label   body `{ label }` (1 to 8 letters or digits, or null to remove it); `{ label }`
+ *
+ * Errors: 404 `disc-changed` for a disc key no session or library holds, 400 `bad-info` with `field: 'label'` for a
+ * body without a valid label, 413 `too-large` over 1 KiB, 500 `info-unreadable` for a saved label that cannot be read
+ * (a PUT replaces it).
+ */
+export const discLabelRoutes: RouteTable = [
+  [
+    'GET',
+    LABEL_PATH,
+    async (_req, res, match, app) => {
+      const disc = await knownDisc(app, res, match[1]!);
+      if (!disc) return;
+      try {
+        json(res, 200, { label: await new DiscLabelStore(app.dataDir).read(disc.key) });
+      } catch (e) {
+        if (!(e instanceof EpisodeInfoError)) throw e;
+        httpError(res, 500, 'info-unreadable', e.message);
+      }
+    },
+  ],
+  [
+    'PUT',
+    LABEL_PATH,
+    async (req, res, match, app) => {
+      const disc = await knownDisc(app, res, match[1]!);
+      if (!disc) return;
+      const bytes = await readBody(req, MAX_LABEL_BYTES);
+      if (bytes === null) {
+        res.setHeader('Connection', 'close');
+        return httpError(res, 413, 'too-large', 'That is too much to save.');
+      }
+      let label: unknown;
+      try {
+        label = (JSON.parse(bytes.toString('utf8')) as { label?: unknown } | null)?.label;
+      } catch {
+        label = undefined;
+      }
+      if (label !== null && (typeof label !== 'string' || !RELEASE_LABEL.test(label))) {
+        return json(res, 400, { error: 'bad-info', message: 'A release label is 1 to 8 letters or digits.', field: 'label' });
+      }
+      await new DiscLabelStore(app.dataDir).save(disc.key, label);
+      json(res, 200, { label });
     },
   ],
 ];

@@ -23,7 +23,8 @@ import { discKeyOfFolder } from './disc/disc-key';
 import { episodeTags } from './mux/episode-tags';
 import type { SubtitleRecord } from './subs/record';
 import { DiscLabelStore } from './plan/disc-label';
-import { prepareSecondTracks, secondDiscsOf, type SecondDisc, type SecondDiscOptions } from './remux/second-tracks';
+import { prepareSecondTracks, secondCandidatesOf, secondDiscsOf, type PairedEpisode, type SecondDisc, type SecondDiscOptions } from './remux/second-tracks';
+import type { SecondSource } from './second/pairing';
 import { labelFirstDisc } from './remux/track-names';
 
 /** Everything `encodeEpisodes` needs. */
@@ -331,7 +332,7 @@ function episodeAudio(
 export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir' | 'second'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
   const inputs = await runInputs(o);
   const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
-  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: [...seconds.values()].some((s) => s !== null) });
+  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
 }
 
 /**
@@ -344,10 +345,56 @@ async function runSeconds(
   inputs: Pick<RunInputs, 'specs' | 'wanted' | 'discKey' | 'info'>,
   audioOf: (index: number) => readonly Pick<SelectedAudio, 'language'>[],
 ): Promise<Map<number, SecondDisc | null>> {
-  const episodes = inputs.specs.flatMap((spec, i) =>
+  return secondDiscsOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes: pairedEpisodes(o, inputs, audioOf), second: o.second });
+}
+
+/** The wanted episodes of a run as pairing takes them. */
+function pairedEpisodes(
+  o: Pick<EncodeOptions, 'remux'>,
+  inputs: Pick<RunInputs, 'specs' | 'wanted'>,
+  audioOf: (index: number) => readonly Pick<SelectedAudio, 'language'>[],
+): PairedEpisode[] {
+  return inputs.specs.flatMap((spec, i) =>
     inputs.wanted(i + 1) ? [{ index: i + 1, spec, audioLanguages: audioOf(i + 1).map((a) => a.language), extra: o.remux?.extras[i + 1] !== undefined }] : [],
-  )
-  return secondDiscsOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes, second: o.second });
+  );
+}
+
+/**
+ * Whether a remux run's files are named `Dual-Audio.`: some episode has a second disc, or the run's pairing was
+ * settled when it was queued (`SecondDiscOptions.fixed`) with one, so a run of one extra of that job names its folder
+ * as the job's episodes do.
+ */
+function isDualAudio(o: Pick<EncodeOptions, 'second'>, seconds: ReadonlyMap<number, SecondDisc | null>): boolean {
+  return [...seconds.values()].some((s) => s !== null) || Object.keys(o.second?.fixed ?? {}).length > 0;
+}
+
+/** One episode of a remux run with its second-disc candidates (`secondCandidatesOf`); an extra has none. */
+export interface RemuxSecondCandidates {
+  /** The episode's number in the list. */
+  readonly index: number;
+  /** Whether it is an extra (by the Episodes page or the run's `extras`), never paired. */
+  readonly extra: boolean;
+  /** The other discs holding the episode, in the order found. */
+  readonly candidates: readonly SecondSource[];
+}
+
+/**
+ * Each wanted episode of a remux run with the discs its English tracks could come from, as the run reads its
+ * episodes (the playlist, the saved record for the audio each keeps, the Episodes page) and as `secondDiscsOf` looks
+ * for them (`secondCandidatesOf`), refusing nothing. `second.folderOf` opens the candidates' discs; one that can't be
+ * opened is listed. Throws as `runInputs` does.
+ */
+export async function remuxSecondCandidates(
+  o: RemuxRunOptions & { remux?: EncodeOptions['remux']; second: Pick<SecondDiscOptions, 'folderOf'> },
+): Promise<RemuxSecondCandidates[]> {
+  const inputs = await runInputs(o);
+  const episodes = pairedEpisodes(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
+  const found = await secondCandidatesOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes, second: o.second });
+  return episodes.map((e) => ({
+    index: e.index,
+    extra: e.extra === true || inputs.info?.extras?.[String(e.spec.from)] !== undefined,
+    candidates: found.get(e.index) ?? [],
+  }));
 }
 
 /** The wanted episodes of a run as its playlist, its CLPIs and the saved record describe them, for `checkReleaseNames`. */
@@ -491,7 +538,7 @@ export async function encodeEpisodes(
   const run = remux === undefined ? { kind: 'encode' as const, tools: encodeToolsOf(o.tools) } : { kind: 'remux' as const, tools: remuxToolsOf(o.tools) };
   // A remux's second disc is settled for every episode before anything is written, and so is its label.
   const seconds = remux === undefined ? new Map<number, SecondDisc | null>() : await runSeconds(o, inputs, (index) => episodes.find((e) => e.plan.index === index)?.audio ?? []);
-  const dualAudio = [...seconds.values()].some((s) => s !== null);
+  const dualAudio = isDualAudio(o, seconds);
   const label = remux === undefined ? null : await new DiscLabelStore(o.dataDir).read(discKey);
   // A name reads each episode's first audio stream for its layout; on a NAS disc's mirror its clips must be fetched.
   if (remux !== undefined) for (const { plan } of episodes) await assertPlanFetched(plan);

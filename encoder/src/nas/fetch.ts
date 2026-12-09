@@ -94,19 +94,30 @@ export class ClipFetcher {
 
   /**
    * Fetches `clips` (stream file names such as '00001.M2TS') whole for `holder`; resumes from `fetch.json`; checks room
-   * first (throws `no-room` naming the bytes needed). The claim is made before anything is fetched and stays when the
-   * hold fails, so the caller always `release`s it.
+   * first (throws `no-room` naming the bytes needed), counting `alsoNeeded` bytes besides: what another disc's clips
+   * the same job holds at once still need (`missingBytes`), fetched after these. The claim is made before anything is
+   * fetched and stays when the hold fails, so the caller always `release`s it.
    */
-  async hold(holder: string, clips: readonly string[]): Promise<void> {
+  async hold(holder: string, clips: readonly string[], o: { alsoNeeded?: number } = {}): Promise<void> {
     const state = await loadState(this.dataDir, this.key, this.entry);
-    const paths = [...new Set(clips.map(streamPathOf))];
-    const wants = paths.map((path) => ({ path, end: this.sizeOf(state.files, path) }));
+    const wants = this.wantsOf(state.files, clips);
     for (const { path } of wants) {
       let set = this.entry.holders.get(path);
       if (!set) this.entry.holders.set(path, (set = new Set()));
       set.add(holder);
     }
-    await this.fetchAll(wants);
+    await this.fetchAll(wants, o.alsoNeeded ?? 0);
+  }
+
+  /** The bytes of `clips` (stream file names) not here yet: what holding them whole still fetches. */
+  async missingBytes(clips: readonly string[]): Promise<number> {
+    const state = await loadState(this.dataDir, this.key, this.entry);
+    return this.wantsOf(state.files, clips).reduce((sum, w) => sum + bytesIn(gapsIn(state.ranges[w.path] ?? [], 0, w.end)), 0);
+  }
+
+  /** Each of `clips` once, whole. */
+  private wantsOf(files: Record<string, number>, clips: readonly string[]): Want[] {
+    return [...new Set(clips.map(streamPathOf))].map((path) => ({ path, end: this.sizeOf(files, path) }));
   }
 
   /** Drops `holder`'s claim; a clip no holder claims is emptied back to a sparse file keeping its head. */
@@ -120,17 +131,20 @@ export class ClipFetcher {
     return size;
   }
 
-  /** Has each want here: checks room for what is missing, then fetches it, sharing a download already running. */
-  private async fetchAll(wants: readonly Want[]): Promise<void> {
+  /**
+   * Has each want here: checks room for what is missing (and `alsoNeeded` more bytes to come), then fetches it,
+   * sharing a download already running.
+   */
+  private async fetchAll(wants: readonly Want[], alsoNeeded = 0): Promise<void> {
     this.signal?.throwIfAborted();
     const state = await loadState(this.dataDir, this.key, this.entry);
     const bytes = wants.reduce((sum, w) => sum + bytesIn(gapsIn(state.ranges[w.path] ?? [], 0, w.end)), 0);
     if (bytes === 0) return;
     const free = await this.freeBytes(this.dir);
-    if (bytes + ROOM_MARGIN_BYTES > free) {
+    if (bytes + alsoNeeded + ROOM_MARGIN_BYTES > free) {
       throw new FetchError(
         'no-room',
-        `Fetching from the NAS needs ${bytes} bytes plus ${ROOM_MARGIN_BYTES} bytes kept free, and the drive has ${Math.max(0, free)} bytes free.`,
+        `Fetching from the NAS needs ${bytes + alsoNeeded} bytes plus ${ROOM_MARGIN_BYTES} bytes kept free, and the drive has ${Math.max(0, free)} bytes free.`,
       );
     }
     let done = 0;

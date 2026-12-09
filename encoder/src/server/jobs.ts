@@ -17,6 +17,8 @@ import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type Enco
 import { EpisodeInfoStore } from '../plan/episode-info';
 import { previewRemux } from '../remux/preview';
 import { checkReleasePart } from '../remux/release';
+import { SecondDiscError, secondDiscUnavailable } from '../remux/second-tracks';
+import type { SecondSource } from '../second/pairing';
 import { packageEpisode } from '../package/package';
 import { EpisodeSpecError, parseEpisodeSpec, sameEpisodeList } from '../plan/episodes';
 import { loadEncodeRecord, MissingSubtitleFilesError, NoAudioChosenError, RecordMismatchError } from '../subs/encode-record';
@@ -27,6 +29,7 @@ import { takeJobsLock, type JobsLock } from './jobs-lock';
 import { parseSettings, ProfileError, type EncodeSettings, type ProfileSettings } from './profiles';
 import { releasesOf, rememberForDisc } from './releases';
 import { remuxRefusalOf } from './remux-refusals';
+import { PairingError, remuxSourcesOf, secondFolderOf, settlePairing } from './second-discs';
 import { discOf, sessionsOf } from './sessions';
 import { parseTestProfiles, planTest, runTestEncode, testDirOf, TestInputError, type TestOutcome, type TestPlan } from './test-encode';
 
@@ -81,6 +84,11 @@ export interface JobEpisode {
   encodeId?: string;
   /** True for an episode the job was queued without (`Job.only`): created `done`, never fetched, encoded or uploaded. */
   skipped?: true;
+  /**
+   * A remux episode's line-up with its second disc, from its run's `second-lined-up` event, in milliseconds: how far
+   * apart the two episodes are, how much of the second's start is left out, and how far in its tracks start.
+   */
+  lineUp?: { offsetMs: number; trimmedStartMs: number; leadMs: number };
 }
 
 /** One queued encode or test, as `jobs.json` keeps it and the job routes answer it. */
@@ -105,8 +113,12 @@ export interface Job {
   readonly only?: readonly number[];
   /** The job's own copy of the settings it was queued with: an encode's, or a remux's (a test's are always an encode's). */
   readonly settings: ProfileSettings;
-  /** A remux job's release base (`--release`) and the tail of its settings (`--tail`); absent on an encode or a test. */
-  readonly remux?: { readonly base: string; readonly tail: string };
+  /**
+   * A remux job's release base (`--release`), the tail of its settings (`--tail`) and, when its episodes take a
+   * second disc's English tracks, each episode's second disc by its number in the list (as text), settled when it was
+   * queued so a later label or rescan changes nothing; absent on an encode or a test.
+   */
+  readonly remux?: { readonly base: string; readonly tail: string; readonly second?: Readonly<Record<string, SecondSource>> };
   /** The absolute folder the episodes are written to (for a test, `<data>/tests/<id>`; for the NAS, `<data>/nas-out/<id>`). */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle record out. */
@@ -170,6 +182,11 @@ export interface JobInput {
   readonly noSubtitles?: unknown;
   /** A remux job's release base, such as `Lantern.Road.S01` (see `checkReleasePart`); required with remux settings. */
   readonly release?: unknown;
+  /**
+   * A remux's choice of second disc for an episode with several candidates: `{ "<episode>": { discKey, playlistId } |
+   * null }` (see `settlePairing`); an episode with one candidate takes it unasked.
+   */
+  readonly second?: unknown;
 }
 
 /** A progress report: at most one a second per episode, plus each episode's first and closing 100% reports. */
@@ -294,8 +311,11 @@ function shellWord(text: string): string {
  * destination), then the name pattern, CRF, preset and film grain, and the flags the other settings imply
  * (`--svt-args`, `--opus-bitrate`, `--no-subtitles`, `--no-pgs`, `--web <outDir>/web`). With remux settings it is the
  * remux command instead: the disc, playlist and episode list, then `--remux --release <release> --tail <tail> --out
- * <outDir>`, `--only` and `--no-pgs` (no encode-only flag, and no `--no-subtitles`, which a remux job ignores). Every
- * word is quoted for a POSIX shell, so the command can be pasted.
+ * <outDir>`, `--only`, `--no-pgs`, `--second <disc> --second-playlist <id>` for the second disc its episodes take
+ * (`second`, the disc's folder or `nas:<key>`) and `--no-second` when the settings add none (no encode-only flag, and
+ * no `--no-subtitles`, which a remux job ignores). When its episodes take their English tracks from more than one
+ * disc, it is one command per disc, each with `--only` its episodes (the first also those of none, its extras), on
+ * lines of their own. Every word is quoted for a POSIX shell, so the command can be pasted.
  */
 export function jobCli(o: {
   discDir: string;
@@ -309,14 +329,28 @@ export function jobCli(o: {
   only?: readonly number[];
   /** A remux job's release base, as `--release`. */
   release?: string;
+  /** A remux job's second discs: each disc (its folder, or `nas:<key>`), its playlist and the episodes taken from it. */
+  second?: readonly { disc: string; playlistId: string; episodes: readonly number[] }[];
 }): string {
   const s = o.settings;
   if (s.kind === 'remux') {
     const disc = o.nasKey ? `nas:${o.nasKey}` : o.discDir;
-    const words = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, '--remux', '--release', o.release ?? '', '--tail', s.tail, '--out', o.outDir];
-    if (o.only !== undefined) words.push('--only', o.only.join(','));
-    if (!s.pgs) words.push('--no-pgs');
-    return words.map(shellWord).join(' ');
+    const head = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, '--remux', '--release', o.release ?? '', '--tail', s.tail, '--out', o.outDir];
+    const line = (only: readonly number[] | undefined, second: { disc: string; playlistId: string } | undefined): string => {
+      const words = [...head];
+      if (only !== undefined) words.push('--only', only.join(','));
+      if (!s.pgs) words.push('--no-pgs');
+      if (second !== undefined) words.push('--second', second.disc, '--second-playlist', second.playlistId);
+      if (!s.second) words.push('--no-second');
+      return words.map(shellWord).join(' ');
+    };
+    const discs = [...(o.second ?? [])].sort((a, b) => Math.min(...a.episodes) - Math.min(...b.episodes));
+    if (discs.length <= 1) return line(o.only, discs[0]);
+    // one command per second disc; the job's episodes of none (its extras) go with the first
+    const all = o.only ?? Array.from({ length: o.episodeSpec.split(',').length }, (_, i) => i + 1);
+    const paired = new Set(discs.flatMap((d) => d.episodes));
+    const rest = all.filter((n) => !paired.has(n));
+    return discs.map((d, i) => line([...d.episodes, ...(i === 0 ? rest : [])].sort((a, b) => a - b), d)).join('\n');
   }
   const nas = s.destination === 'nas';
   const disc = o.nasKey ? `nas:${o.nasKey}` : o.discDir;
@@ -402,11 +436,28 @@ function webOf(job: Job): boolean {
   return encodeSettingsOf(job)?.web === true;
 }
 
-/** Checks a stored job's remux part; throws on anything but `{ base, tail }` of text. */
-function parseStoredRemux(value: unknown): { base: string; tail: string } {
+/** Checks a stored job's remux part; throws on anything but `{ base, tail }` of text with an optional pairing. */
+function parseStoredRemux(value: unknown): NonNullable<Job['remux']> {
   const r = value as Record<string, unknown> | null;
   if (typeof r !== 'object' || r === null || typeof r.base !== 'string' || typeof r.tail !== 'string') throw new Error('bad job remux');
-  return { base: r.base, tail: r.tail };
+  if (r.second === undefined) return { base: r.base, tail: r.tail };
+  if (typeof r.second !== 'object' || r.second === null) throw new Error('bad job remux second');
+  const second: Record<string, SecondSource> = {};
+  for (const [episode, v] of Object.entries(r.second)) {
+    const d = v as Record<string, unknown> | null;
+    if (!/^\d+$/.test(episode) || typeof d !== 'object' || d === null || ![d.discKey, d.playlistId, d.episodeSpec, d.label].every((x) => typeof x === 'string')) {
+      throw new Error('bad job remux second');
+    }
+    second[episode] = { discKey: d.discKey as string, playlistId: d.playlistId as string, episodeSpec: d.episodeSpec as string, label: d.label as string };
+  }
+  return { base: r.base, tail: r.tail, second };
+}
+
+/** Checks a stored episode's line-up; throws on anything but three numbers. */
+function parseStoredLineUp(value: unknown): NonNullable<JobEpisode['lineUp']> {
+  const l = value as Record<string, unknown> | null;
+  if (typeof l !== 'object' || l === null || ![l.offsetMs, l.trimmedStartMs, l.leadMs].every((x) => typeof x === 'number' && Number.isFinite(x))) throw new Error('bad episode lineUp');
+  return { offsetMs: l.offsetMs as number, trimmedStartMs: l.trimmedStartMs as number, leadMs: l.leadMs as number };
 }
 
 /** Checks one stored job's shape; throws on anything that is not a job this runner wrote. */
@@ -458,6 +509,7 @@ function parseStoredJob(value: unknown): Job {
     if (encodeId !== undefined) out.encodeId = encodeId;
     if (ep.skipped === true) out.skipped = true;
     if (ep.upload !== undefined) out.upload = parseUploadState(ep.upload);
+    if (ep.lineUp !== undefined) out.lineUp = parseStoredLineUp(ep.lineUp);
     return out;
   });
   // A job stored before remuxes has settings with no kind: an encode's.
@@ -854,6 +906,7 @@ export class JobRunner {
     const id = randomBytes(8).toString('hex');
     let outDir: string;
     let warning: QueuedJob['warning'];
+    let second: Record<string, SecondSource> = {};
     if (kind === 'test') {
       outDir = testDirOf(this.app.dataDir, id);
     } else if (toNas) {
@@ -863,12 +916,15 @@ export class JobRunner {
       outDir = await this.checkOutputFolder(input.outDir, disc.root);
       await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
       const remux = { base: remuxing.release, tail: remuxing.settings.tail, extras: {} };
+      second = await this.settleSecond({ discDir: disc.root, playlistId, episodeSpec, only, enabled: remuxing.settings.second, choice: input.second });
       try {
-        await checkRemuxRun({ discDir: disc.root, playlistId, episodes: episodeSpec, outDir, dataDir: this.app.dataDir, noSubtitles: false, onlyEpisodes: only, remux });
+        await checkRemuxRun({ discDir: disc.root, playlistId, episodes: episodeSpec, outDir, dataDir: this.app.dataDir, noSubtitles: false, onlyEpisodes: only, remux, second: this.secondOptions(second) });
       } catch (e) {
+        if (e instanceof SecondDiscError) throw new JobError(409, 'second-unavailable', e.message);
         throw this.remuxRefusal(e);
       }
-      const files = await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only });
+      const dualAudio = Object.keys(second).length > 0;
+      const files = await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only, dualAudio });
       // A file of the same name already there (a finished remux's, or any other) is replaced once the new one is
       // complete, as the run does: a warning, not a refusal.
       if (files.some((f) => f.exists)) warning = 'replaces-files';
@@ -888,7 +944,7 @@ export class JobRunner {
       episodeSpec,
       ...(only === undefined ? {} : { only }),
       settings,
-      ...(remuxing === null ? {} : { remux: { base: remuxing.release, tail: remuxing.settings.tail } }),
+      ...(remuxing === null ? {} : { remux: { base: remuxing.release, tail: remuxing.settings.tail, ...(Object.keys(second).length === 0 ? {} : { second }) } }),
       outDir,
       noSubtitles: remuxing === null ? noSubtitles : false,
       state: 'queued',
@@ -906,7 +962,17 @@ export class JobRunner {
       cli:
         kind === 'test'
           ? ''
-          : jobCli({ discDir: disc.root, nasKey: onNas ? disc.key : null, playlistId, episodeSpec, outDir, noSubtitles, settings, only, ...(remuxing === null ? {} : { release: remuxing.release }) }),
+          : jobCli({
+              discDir: disc.root,
+              nasKey: onNas ? disc.key : null,
+              playlistId,
+              episodeSpec,
+              outDir,
+              noSubtitles,
+              settings,
+              only,
+              ...(remuxing === null ? {} : { release: remuxing.release, second: await this.secondCli(second) }),
+            }),
     };
     if (test !== undefined) job.test = test;
     this.jobs.push(job);
@@ -1045,7 +1111,7 @@ export class JobRunner {
         noSubtitles: job.noSubtitles,
         settings: job.settings,
         only: job.only,
-        ...(job.remux === undefined ? {} : { release: job.remux.base }),
+        ...(job.remux === undefined ? {} : { release: job.remux.base, second: await this.secondCli(job.remux.second ?? {}) }),
       });
     }
     this.appendLog(job, `The disc is now at ${found} (it was at ${from}).`);
@@ -1248,7 +1314,8 @@ export class JobRunner {
     outDir: string;
     base: string;
     tail: string;
-    only?: readonly number[];
+    only?: readonly number[] | undefined;
+    dualAudio?: boolean;
   }): Promise<{ episode: number; path: string; exists: boolean }[]> {
     const preview = await previewRemux({
       discDir: o.discDir,
@@ -1259,6 +1326,7 @@ export class JobRunner {
       tail: o.tail,
       dataDir: this.app.dataDir,
       headsOnly: await isMirror(o.discDir),
+      dualAudio: o.dualAudio === true,
     });
     return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => ({ episode: f.episode, path: f.path, exists: f.exists }));
   }
@@ -1278,7 +1346,8 @@ export class JobRunner {
     for (const ep of job.episodes) if (ep.skipped !== true && ep.state !== 'queued' && ep.path !== undefined) ran.set(ep.index, ep.path);
     let named: { episode: number; path: string }[];
     try {
-      named = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, ...job.remux, only: job.only });
+      const { base, tail, second } = job.remux;
+      named = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: job.only, dualAudio: Object.keys(second ?? {}).length > 0 });
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       const gone = code === 'ENOENT' || code === 'ENOTDIR';
@@ -1306,7 +1375,8 @@ export class JobRunner {
     outDir: string;
     base: string;
     tail: string;
-    only?: readonly number[];
+    only?: readonly number[] | undefined;
+    dualAudio?: boolean;
   }): Promise<{ episode: number; path: string; exists: boolean }[]> {
     let mine: { episode: number; path: string; exists: boolean }[];
     try {
@@ -1329,6 +1399,46 @@ export class JobRunner {
       }
     }
     return mine;
+  }
+
+  /**
+   * The pairing a remux job keeps (`settlePairing`): each episode's second-disc candidates (`remuxSourcesOf`, none when
+   * the settings add none), the queue's `choice` for an episode with several. Refuses as `settlePairing` does, as a
+   * `JobError` with the same status, code and fields; and what reading the run refuses, as `remuxRefusal` answers it.
+   */
+  private async settleSecond(o: { discDir: string; playlistId: string; episodeSpec: string; only: readonly number[] | undefined; enabled: boolean; choice: unknown }): Promise<Record<string, SecondSource>> {
+    if (!o.enabled) return {};
+    try {
+      return settlePairing(await remuxSourcesOf(this.app, { discDir: o.discDir, playlistId: o.playlistId, episodeSpec: o.episodeSpec, only: o.only, enabled: true }), o.choice);
+    } catch (e) {
+      if (e instanceof PairingError) throw new JobError(e.status, e.code, e.message, e.extra);
+      throw this.remuxRefusal(e);
+    }
+  }
+
+  /** What a remux run is told of its second discs: the job's pairing and how the app opens them, or null for none. */
+  private secondOptions(second: Readonly<Record<string, SecondSource>> | undefined): RemuxJobRunOptions['second'] {
+    return second === undefined || Object.keys(second).length === 0 ? null : { fixed: second, folderOf: secondFolderOf(this.app) };
+  }
+
+  /**
+   * A remux job's second discs as `jobCli` prints them: each disc and playlist with its episodes, the disc as its
+   * folder or `nas:<key>` for a NAS disc's mirror (by its key when it can't be opened now).
+   */
+  private async secondCli(second: Readonly<Record<string, SecondSource>>): Promise<{ disc: string; playlistId: string; episodes: number[] }[]> {
+    const folderOf = secondFolderOf(this.app);
+    const discs = new Map<string, { disc: string; playlistId: string; episodes: number[] }>();
+    for (const [episode, source] of Object.entries(second)) {
+      const key = `${source.discKey}/${source.playlistId}`;
+      let entry = discs.get(key);
+      if (entry === undefined) {
+        const dir = await folderOf(source.discKey);
+        const disc = dir === null ? source.discKey : (await isMirror(dir)) ? `nas:${source.discKey}` : dir;
+        discs.set(key, (entry = { disc, playlistId: source.playlistId, episodes: [] }));
+      }
+      entry.episodes.push(Number(episode));
+    }
+    return [...discs.values()].map((d) => ({ ...d, episodes: d.episodes.sort((a, b) => a - b) }));
   }
 
   /** Remembers a remux job's release base for its disc's show and for the disc (`rememberForDisc`); a failure is logged, never fatal. */
@@ -1420,6 +1530,7 @@ export class JobRunner {
     ep.stepTotal = 0;
     delete ep.error;
     delete ep.encodeId;
+    delete ep.lineUp;
     const uploadId = ep.upload?.id;
     delete ep.upload;
     const client = this.app.nas.client;
@@ -1605,10 +1716,14 @@ export class JobRunner {
           await this.uploadPending(job, signal, false);
           continue;
         }
-        // a NAS disc's fetch still waits for the NAS when the clips are not here yet
-        if (onNas) await this.fetchEpisode(job, ep, signal, ahead.signal, fetches);
+        // a remux episode's second disc must open, or the episode fails: it is never written without its dub
+        const second = await this.secondOf(job, ep);
+        // a NAS disc's fetch still waits for the NAS when the clips are not here yet; its room check counts the second disc's too
+        if (onNas) await this.fetchEpisode(job, ep, signal, ahead.signal, fetches, second?.missing ?? 0);
+        if (second?.clips) await this.fetchSecond(job, ep, second, signal);
         await this.encodeEpisode(job, ep, record, tools, signal);
         if (onNas) await this.releaseEncoded(job, ep);
+        if (second?.clips) await this.releaseSecond(job, ep, second);
         if (this.toNas(job)) {
           // pending until an upload pass takes it, which goes in episode order
           ep.state = 'upload-waiting';
@@ -1692,10 +1807,11 @@ export class JobRunner {
 
   /**
    * Has the clips of a NAS disc's episode here, whole, held for the job (`job:<id>`): it waits for the fetch of them
-   * that ran while the episode before encoded (whose failure is this step's), then fetches what is missing, then starts
-   * fetching the next episode's clips in the background.
+   * that ran while the episode before encoded (whose failure is this step's), then fetches what is missing (its room
+   * check counting `alsoNeeded` bytes more: the second disc's clips still to fetch), then starts fetching the next
+   * episode's clips in the background.
    */
-  private async fetchEpisode(job: Job, ep: JobEpisode, signal: AbortSignal, ahead: AbortSignal, fetches: Map<number, Promise<void>>): Promise<void> {
+  private async fetchEpisode(job: Job, ep: JobEpisode, signal: AbortSignal, ahead: AbortSignal, fetches: Map<number, Promise<void>>, alsoNeeded = 0): Promise<void> {
     const holder = `job:${job.id}`;
     const clips = await clipsOfEpisode(job.disc.dir, job.playlist, job.episodeSpec, ep.index);
     this.resetEpisode(ep);
@@ -1718,7 +1834,7 @@ export class JobRunner {
           sleep: this.deps.nasSleep,
           onProgress: (p) => this.onStep(job, ep, p.bytesDone, p.bytes),
         });
-        await fetcher.hold(holder, clips);
+        await fetcher.hold(holder, clips, { alsoNeeded });
       });
     } catch (e) {
       // A retry would meet the same change, so the job says how to go on.
@@ -1741,6 +1857,76 @@ export class JobRunner {
     fetches.set(next.index, fetching);
   }
 
+  /**
+   * A remux episode's second disc, as the job paired it when it was queued: its source, its folder, and on a NAS disc's
+   * mirror the clips the episode reads there with the bytes of them still to fetch; null for an episode with none.
+   * When the disc can't be opened (not under a root any more, the NAS away) the episode fails with
+   * `secondDiscUnavailable`'s message and so does the job: the episode is never remuxed without its dub.
+   */
+  private async secondOf(job: Job, ep: JobEpisode): Promise<{ source: SecondSource; dir: string; clips: string[] | null; missing: number } | null> {
+    const source = job.remux?.second?.[String(ep.index)];
+    if (source === undefined) return null;
+    const dir = await secondFolderOf(this.app)(source.discKey);
+    if (dir === null) {
+      const why = secondDiscUnavailable(source.label);
+      ep.state = 'failed';
+      ep.step = null;
+      ep.error = why;
+      this.appendLog(job, `Episode ${ep.index}: ${why}`);
+      this.persist();
+      throw new Error(why);
+    }
+    if (!(await isMirror(dir))) return { source, dir, clips: null, missing: 0 };
+    const clips = await clipsOfEpisode(dir, source.playlistId, source.episodeSpec, 1);
+    const missing = await new ClipFetcher({ dataDir: this.app.dataDir, client: this.nasClient(), key: source.discKey }).missingBytes(clips);
+    return { source, dir, clips, missing };
+  }
+
+  /** Has the clips a remux episode reads on its second disc, a NAS disc's mirror, here whole, held for the job as its own disc's are. */
+  private async fetchSecond(job: Job, ep: JobEpisode, second: { source: SecondSource; clips: string[] | null }, signal: AbortSignal): Promise<void> {
+    const clips = second.clips ?? [];
+    ep.state = 'running';
+    ep.step = 'fetching';
+    this.appendLog(job, `Episode ${ep.index}: fetching ${clips.join(', ')} of the ${second.source.label} disc from the NAS.`);
+    this.persist();
+    try {
+      await this.untilNas(job, signal, async () => {
+        const fetcher = new ClipFetcher({
+          dataDir: this.app.dataDir,
+          client: this.nasClient(),
+          key: second.source.discKey,
+          signal,
+          sleep: this.deps.nasSleep,
+          onProgress: (p) => this.onStep(job, ep, p.bytesDone, p.bytes),
+        });
+        await fetcher.hold(`job:${job.id}`, clips);
+      });
+    } catch (e) {
+      const failure = e instanceof FetchError && e.code === 'disc-changed' ? new Error(discChangedMessage(second.source.label)) : e;
+      if (!signal.aborted && !this.stopping) {
+        ep.state = 'failed';
+        ep.step = null;
+        ep.error = message(failure);
+      }
+      throw failure;
+    } finally {
+      this.lastProgress.delete(`${job.id}:${ep.index}:step`);
+    }
+  }
+
+  /** Lets go of the second disc's clips of a remuxed episode that no later episode of the job reads from that disc. */
+  private async releaseSecond(job: Job, ep: JobEpisode, second: { source: SecondSource; dir: string; clips: string[] | null }): Promise<void> {
+    const later = new Set<string>();
+    for (const e of job.episodes) {
+      if (e.index <= ep.index || e.encoded || e.state === 'done') continue;
+      const other = job.remux?.second?.[String(e.index)];
+      if (other === undefined || other.discKey !== second.source.discKey) continue;
+      for (const clip of await clipsOfEpisode(second.dir, other.playlistId, other.episodeSpec, 1)) later.add(clip);
+    }
+    const free = (second.clips ?? []).filter((c) => !later.has(c));
+    if (free.length > 0) await releaseHolder(this.app.dataDir, second.source.discKey, `job:${job.id}`, free);
+  }
+
   /** Lets go of the clips of a NAS disc's encoded episode that no later episode of the job still needs. */
   private async releaseEncoded(job: Job, ep: JobEpisode): Promise<void> {
     const mine = await clipsOfEpisode(job.disc.dir, job.playlist, job.episodeSpec, ep.index);
@@ -1753,10 +1939,13 @@ export class JobRunner {
     if (free.length > 0) await releaseHolder(this.app.dataDir, job.disc.key, `job:${job.id}`, free);
   }
 
-  /** Lets go of every clip the job holds (none for a job on a local disc). */
+  /** Lets go of every clip the job holds, of its disc and of its second discs (none for discs of this computer). */
   private async releaseClips(job: Job): Promise<void> {
     if (job.kind !== 'encode') return;
-    await releaseHolder(this.app.dataDir, job.disc.key, `job:${job.id}`).catch((e: unknown) => this.deps.log(`The NAS clips of job ${job.id} could not be emptied: ${message(e)}`));
+    const keys = new Set([job.disc.key, ...Object.values(job.remux?.second ?? {}).map((s) => s.discKey)]);
+    for (const key of keys) {
+      await releaseHolder(this.app.dataDir, key, `job:${job.id}`).catch((e: unknown) => this.deps.log(`The NAS clips of job ${job.id} could not be emptied: ${message(e)}`));
+    }
   }
 
   /** The file name the NAS gets an episode under, `<encode id>.mkv`, from the episode info saved now. */
@@ -1900,7 +2089,7 @@ export class JobRunner {
       onlyEpisodes: [ep.index],
     };
     const s = job.settings;
-    if (s.kind === 'remux') return { ...common, remux: { base: job.remux?.base ?? '', tail: s.tail, extras: {} } };
+    if (s.kind === 'remux') return { ...common, remux: { base: job.remux?.base ?? '', tail: s.tail, extras: {} }, second: this.secondOptions(job.remux?.second) };
     return {
       ...common,
       namePattern: s.namePattern,
@@ -1984,6 +2173,10 @@ export class JobRunner {
         this.onProgress(job, ep, e);
         return;
       case 'second-lined-up':
+        if (ep && e.offsetMs !== undefined && e.trimmedStartMs !== undefined && e.leadMs !== undefined) {
+          ep.lineUp = { offsetMs: e.offsetMs, trimmedStartMs: e.trimmedStartMs, leadMs: e.leadMs };
+          this.persist();
+        }
         this.appendLog(job, e.message);
         return;
       case 'episode-done':

@@ -139,6 +139,17 @@ export interface SecondDiscOptions {
   folderOf?: (discKey: string) => Promise<string | null>;
   /** Makes the stream files (`00001.M2TS`) of the disc in `discDir` readable before they are read: fetches a NAS disc's. */
   fetchClips?: (discKey: string, discDir: string, clips: readonly string[], signal?: AbortSignal) => Promise<void>;
+  /**
+   * The pairing settled already, as the app settles it when a job is queued: each episode's second disc by its number
+   * in the list (as text); an episode it does not give has none. Nothing is looked for in the data folder, and a disc
+   * whose folder `folderOf` can't give is refused in the app's words (`secondDiscUnavailable`).
+   */
+  fixed?: Readonly<Record<string, SecondSource>>;
+}
+
+/** Why an app job's episode fails when its second disc can't be opened: the remux is never written without its dub. */
+export function secondDiscUnavailable(label: string): string {
+  return `The ${label} disc can't be opened. Put it back, or turn off "Add a second release's tracks" in the profile.`;
 }
 
 /** One episode of a run, as pairing it needs it. */
@@ -156,43 +167,44 @@ export interface SecondDisc extends SecondSource {
   discDir: string;
 }
 
-/**
- * Each of `episodes`' second disc by index, or null for none, settled before anything is written. With `second` null
- * none is paired. Otherwise `findSecondSources` over `dataDir` finds the candidates (nothing when the first disc has no
- * label or keeps English audio); with `second.named` only that disc (and its playlist when named) is a candidate. A
- * candidate's English audio is looked for in its playlist when its folder opens; one that doesn't open is kept, and
- * refused below. Throws `SecondDiscError` when an episode has more than one candidate, when a candidate's disc can't
- * be opened (naming `--second`), when some of the episodes have a second disc and others don't (naming those without;
- * extras, never paired, don't count),
- * and when `named` holds none of them.
- */
-export async function secondDiscsOf(o: {
+/** Whether `e` is an extra: the run's own label, or the Episodes page's by its first chapter. */
+function isExtra(e: PairedEpisode, info: EpisodeInfo | null): boolean {
+  return e.extra === true || info?.extras?.[String(e.spec.from)] !== undefined;
+}
+
+/** The folder of each disc key, `named`'s first and then `folderOf`'s, asked once per key. */
+function folderLookup(second: SecondDiscOptions | undefined, namedKey: string | null): (key: string) => Promise<string | null> {
+  const folders = new Map<string, Promise<string | null>>();
+  return (key) => {
+    let dir = folders.get(key);
+    if (dir === undefined) folders.set(key, (dir = key === namedKey ? Promise.resolve(second!.named!.discDir) : second?.folderOf?.(key).then((d) => d ?? null) ?? Promise.resolve(null)));
+    return dir;
+  };
+}
+
+/** What `secondCandidatesOf` and `secondDiscsOf` take. */
+interface PairingInput {
   dataDir: string;
   discKey: string;
   info: EpisodeInfo | null;
   episodes: readonly PairedEpisode[];
-  second: SecondDiscOptions | null | undefined;
-}): Promise<Map<number, SecondDisc | null>> {
-  const out = new Map<number, SecondDisc | null>(o.episodes.map((e) => [e.index, null]));
-  if (o.second === null) return out;
+  second: SecondDiscOptions | undefined;
+}
+
+/** `findSecondSources` for `o`, with the folder lookup it used. */
+async function candidatesWith(o: PairingInput, namedKey: string | null, folderOf: (key: string) => Promise<string | null>): Promise<Map<number, SecondSource[]>> {
   const named = o.second?.named;
-  const namedKey = named === undefined ? null : (await discKeyOfFolder(named.discDir)).key;
-  const folders = new Map<string, string | null>();
-  const folderOf = async (key: string): Promise<string | null> => {
-    if (!folders.has(key)) folders.set(key, key === namedKey ? named!.discDir : ((await o.second?.folderOf?.(key)) ?? null));
-    return folders.get(key)!;
-  };
   const playlistOf = async (key: string, playlistId: string): Promise<Playlist | null> => {
     const dir = await folderOf(key);
     return dir === null ? null : loadPlaylist(dir, playlistId);
   };
   const wanted = (key: string, playlistId: string): boolean => namedKey === null || (key === namedKey && (named?.playlistId === undefined || playlistId === named.playlistId));
-  const found = await findSecondSources({
+  return findSecondSources({
     dataDir: o.dataDir,
     discKey: o.discKey,
     episodes: o.episodes.map((e) => {
       const t = o.info?.titles[String(e.spec.from)];
-      return { index: e.index, anilistId: aniListIdOf(t), episode: t?.episode ?? null, extra: e.extra === true || o.info?.extras?.[String(e.spec.from)] !== undefined };
+      return { index: e.index, anilistId: aniListIdOf(t), episode: t?.episode ?? null, extra: isExtra(e, o.info) };
     }),
     firstHasEnglish: o.episodes.some((e) => e.audioLanguages.includes('eng')),
     hasEnglishAudio: async (key, playlistId) => {
@@ -202,6 +214,50 @@ export async function secondDiscsOf(o: {
     },
     chapterCount: async (key, playlistId) => (wanted(key, playlistId) ? ((await playlistOf(key, playlistId))?.chapters.length ?? null) : null),
   });
+}
+
+/**
+ * Each of `episodes`' second-disc candidates by index, as `secondDiscsOf` finds them (`findSecondSources` over
+ * `dataDir`, only `second.named`'s disc when it names one), refusing nothing: an episode may have none, one or
+ * several, and a candidate whose folder can't be opened is listed. Extras have none. The app shows these when a job is
+ * queued and settles the pairing from them (`SecondDiscOptions.fixed`).
+ */
+export async function secondCandidatesOf(o: PairingInput): Promise<Map<number, SecondSource[]>> {
+  const namedKey = o.second?.named === undefined ? null : (await discKeyOfFolder(o.second.named.discDir)).key;
+  return candidatesWith(o, namedKey, folderLookup(o.second, namedKey));
+}
+
+/**
+ * Each of `episodes`' second disc by index, or null for none, settled before anything is written. With `second` null
+ * none is paired. With `second.fixed` (an app job's pairing) each episode it gives is paired with that disc, which
+ * must open (`folderOf`), else `SecondDiscError` with `secondDiscUnavailable`'s words; extras never are. Otherwise
+ * `findSecondSources` over `dataDir` finds the candidates (`secondCandidatesOf`: nothing when the first disc has no
+ * label or keeps English audio); with `second.named` only that disc (and its playlist when named) is a candidate. A
+ * candidate's English audio is looked for in its playlist when its folder opens; one that doesn't open is kept, and
+ * refused below. Throws `SecondDiscError` when an episode has more than one candidate, when a candidate's disc can't
+ * be opened (naming `--second`), when some of the episodes have a second disc and others don't (naming those without;
+ * extras, never paired, don't count), and when `named` holds none of them.
+ */
+export async function secondDiscsOf(o: Omit<PairingInput, 'second'> & { second: SecondDiscOptions | null | undefined }): Promise<Map<number, SecondDisc | null>> {
+  const out = new Map<number, SecondDisc | null>(o.episodes.map((e) => [e.index, null]));
+  if (o.second === null) return out;
+  const second = o.second;
+  const fixed = second?.fixed;
+  if (fixed !== undefined) {
+    const folderOf = folderLookup(second, null);
+    for (const e of o.episodes) {
+      const source = fixed[String(e.index)];
+      if (source === undefined || isExtra(e, o.info)) continue;
+      const discDir = await folderOf(source.discKey);
+      if (discDir === null) throw new SecondDiscError(secondDiscUnavailable(source.label));
+      out.set(e.index, { ...source, discDir });
+    }
+    return out;
+  }
+  const named = second?.named;
+  const namedKey = named === undefined ? null : (await discKeyOfFolder(named.discDir)).key;
+  const folderOf = folderLookup(second, namedKey);
+  const found = await candidatesWith({ ...o, second }, namedKey, folderOf);
   for (const e of o.episodes) {
     const candidates = found.get(e.index) ?? [];
     if (candidates.length > 1) {
@@ -216,7 +272,7 @@ export async function secondDiscsOf(o: {
     out.set(e.index, { ...source, discDir });
   }
   // Extras are never paired, so they don't count for or against the run's agreement.
-  const episodes = o.episodes.filter((e) => e.extra !== true && o.info?.extras?.[String(e.spec.from)] === undefined);
+  const episodes = o.episodes.filter((e) => !isExtra(e, o.info));
   const without = episodes.filter((e) => out.get(e.index) === null).map((e) => e.index);
   if (named !== undefined && without.length === episodes.length && episodes.length > 0) {
     throw new SecondDiscError(`The disc named by --second holds none of these episodes: its Episodes page must title them as this disc's are, and give it a release label.`);

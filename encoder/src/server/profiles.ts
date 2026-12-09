@@ -46,6 +46,11 @@ export interface RemuxSettings {
   readonly tail: string;
   /** Whether the disc's PGS subtitle tracks go into the MKV. */
   readonly pgs: boolean;
+  /**
+   * Add a second release's tracks: whether an episode found on another labelled disc with English audio gets that
+   * disc's English dub and PGS (paired when the job is queued). Off makes a single-disc remux. Default on.
+   */
+  readonly second: boolean;
 }
 
 /** The settings a profile holds: an encode's or a remux's. */
@@ -136,7 +141,8 @@ function intInRange(value: unknown, field: string, label: string, min: number, m
 
 /**
  * Checks `value` as the settings of a profile and returns them in their canonical form. A missing `kind` is an encode.
- * A remux keeps only its `tail` (`DEFAULT_REMUX_TAIL` when missing) and `pgs`; an encode's fields beside it are dropped.
+ * A remux keeps only its `tail` (`DEFAULT_REMUX_TAIL` when missing), `pgs` and `second` (true when missing); an
+ * encode's fields beside it are dropped.
  * @throws ProfileError 400 `bad-setting` naming the first field that is wrong.
  */
 export function parseSettings(value: unknown): ProfileSettings {
@@ -186,7 +192,9 @@ function parseRemuxSettings(s: Record<string, unknown>): RemuxSettings {
     throw e;
   }
   if (typeof s.pgs !== 'boolean') throw bad('pgs', 'PGS subtitles must be on or off.');
-  return { kind: 'remux', tail, pgs: s.pgs };
+  const second = s.second ?? true;
+  if (typeof second !== 'boolean') throw bad('second', "Adding a second release's tracks must be on or off.");
+  return { kind: 'remux', tail, pgs: s.pgs, second };
 }
 
 function parseName(value: unknown): string {
