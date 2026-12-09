@@ -15,12 +15,14 @@ const NAS_APP_PORT = 4199;
 // process's environment, so they all see the directory made here and the test can read the saved record from it.
 process.env.SEIKOU_ENCODE_E2E_DATA ??= mkdtempSync(join(tmpdir(), 'seikou-encode-e2e-'));
 
-// The app's library folder holds copies of two fixture discs (the library does not follow a link out of its folder),
+// The app's library folder holds copies of four fixture discs (the library does not follow a link out of its folder),
 // and its encodes go to a folder of their own, outside the library and the data directories. The global teardown
 // removes all of these; it runs in this process, so it sees the variables set here.
 if (process.env.SEIKOU_ENCODE_E2E_LIBRARY === undefined) {
   const library = mkdtempSync(join(tmpdir(), 'seikou-encode-e2e-library-'));
   for (const name of ['disc-speech', 'disc1']) cpSync(join('encoder', 'fixtures', name), join(library, name), { recursive: true });
+  // The remux's second disc: a Japanese disc and the US disc of the same two made-up episodes.
+  for (const name of ['disc-pair-jp', 'disc-pair-us']) cpSync(join('fixtures', 'synthetic', name), join(library, name), { recursive: true });
   process.env.SEIKOU_ENCODE_E2E_LIBRARY = library;
 }
 process.env.SEIKOU_ENCODE_E2E_APP_DATA ??= mkdtempSync(join(tmpdir(), 'seikou-encode-e2e-app-data-'));
@@ -34,7 +36,7 @@ process.env.SEIKOU_ENCODE_E2E_NAS_APP_DATA ??= mkdtempSync(join(tmpdir(), 'seiko
  * AniList answers, driven in installed Chrome. The helper's address carries a token that is new on every run, so it
  * is read from the server's output (`process.env.HELPER_URL`) and a running server is never reused.
  *
- * The app end to end is the second project: `seikou-encode app` over a library of the speech disc and disc1, whose
+ * The app end to end is the second project: `seikou-encode app` over a library of the speech disc, disc1 and the pair discs (disc-pair-jp, disc-pair-us), whose
  * address with its token is `process.env.APP_URL`.
  *
  * The NAS end to end is the third: Seikou's NAS server on 4198 (built afresh by `npm run server:build` every run, a

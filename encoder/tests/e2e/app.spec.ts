@@ -5,7 +5,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import { findTools } from '../../src/tools';
 
 // The encoder app from the library to finished encodes, against `seikou-encode app` as playwright.encoder.config.ts
-// starts it: a library of the speech disc and disc1, recorded answers for the made-up show Lantern Harbor, and an
+// starts it: a library of the speech disc, disc1 and the pair discs, recorded answers for the made-up show Lantern Harbor, and an
 // output folder of the test's own. The tests run in order and share the app's queue.
 
 /** The app's address with this run's token, from the server's output. */
@@ -264,6 +264,68 @@ test.describe.serial('the app', () => {
     // The files are where the preview said
     for (const name of names) expect(existsSync(join(folder, name)), name).toBe(true);
     expect(readdirSync(folder, { recursive: true }).filter((f) => String(f).endsWith('.partial'))).toEqual([]);
+    expect(problems).toEqual([]);
+  });
+
+  test('a remux takes the English dub and PGS of a second disc, lined up by picture', async ({ page, request }) => {
+    test.setTimeout(300_000);
+    test.skip(!remuxToolsReady(), 'needs vspipe and flac');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+
+    // Each disc: its release label, and its two episodes titled alike from the same made-up show (the Japanese disc's
+    // playlist and the US disc's play-all playlist hold both episodes, chapters 1-2 and 3-4)
+    for (const [name, label] of [['disc-pair-jp', 'JPBD'], ['disc-pair-us', 'USBD']] as const) {
+      const key = await discKey(page, name);
+      await page.goto(at(`/disc/${key}/00000`));
+      await page.getByRole('textbox', { name: 'Episodes' }).fill('1-2,3-');
+      await expect(page.getByRole('list', { name: 'Episodes made' }).getByRole('listitem')).toHaveCount(2);
+      await page.getByRole('button', { name: 'Choose the AniList entry of episode 1' }).click();
+      const search = page.getByRole('searchbox', { name: 'Search AniList for episode 1' });
+      await search.fill('lantern');
+      await search.press('Enter');
+      await page.getByRole('button', { name: /Lantern Harbor/ }).first().click();
+      await expect(page.getByRole('spinbutton', { name: 'AniList episode number of episode 2' })).toHaveValue('2');
+      await page.getByLabel('Release label').fill(label);
+      await expect(page.getByRole('status').filter({ hasText: /^Saved$/ })).toBeVisible();
+      // The save is delayed a moment after typing, so wait for the label to reach the backend before leaving
+      await expect.poll(async () => {
+        await page.waitForTimeout(500);
+        return page.getByRole('status').filter({ hasText: /^Saved$/ }).count();
+      }).toBe(1);
+    }
+
+    // The queue dialog of the Japanese disc: the second release is found, and the names carry Dual-Audio
+    const jp = await discKey(page, 'disc-pair-jp');
+    await page.goto(at(`/disc/${jp}/00000`));
+    await page.getByRole('textbox', { name: 'Episodes' }).fill('1-2,3-');
+    await expect(page.getByRole('list', { name: 'Episodes made' }).getByRole('listitem')).toHaveCount(2);
+    await page.getByRole('button', { name: 'Queue encode' }).click();
+    await page.getByLabel('Settings profile').selectOption({ label: 'Remux' });
+    await expect(page.getByRole('heading', { name: 'Queue a remux' })).toBeVisible();
+    const out = join(outputRoot(), 'pair');
+    await page.getByLabel('Output folder').fill(out);
+    await page.getByLabel('Release').fill('Lantern.Road.S01');
+    await expect(page.getByText('English tracks from disc-pair-us (USBD), episode 1')).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText('English tracks from disc-pair-us (USBD), episode 2')).toBeVisible();
+    await expect(page.locator('.remux-folder')).toContainText('Dual-Audio');
+
+    // Queue it and wait for it to finish
+    const before = new Set((await jobs(request)).map((j) => j.id));
+    await page.getByRole('button', { name: 'Queue remux' }).click();
+    await expect(page).toHaveURL(/\/queue(\/|$)/);
+    await expect
+      .poll(async () => (await jobs(request)).find((j) => !before.has(j.id))?.state, { timeout: 240_000, intervals: [250] })
+      .toBe('done');
+
+    // The job page says how each episode was lined up, and the files are named Dual-Audio
+    await expect(page.locator('.episode-row.episode-done')).toHaveCount(2);
+    await expect(page.getByText(/^Lined up with USBD: /)).toHaveCount(2);
+    const files = readdirSync(out, { recursive: true }).map(String);
+    const mkvs = files.filter((f) => f.endsWith('.mkv'));
+    expect(mkvs).toHaveLength(2);
+    for (const f of mkvs) expect(f).toContain('Dual-Audio.');
+    expect(files.filter((f) => f.endsWith('.partial'))).toEqual([]);
     expect(problems).toEqual([]);
   });
 });
