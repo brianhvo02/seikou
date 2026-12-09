@@ -10,6 +10,7 @@ import { ChapterList } from './ChapterList';
 import { formatLength, NotInLibrary, ScanningLibrary } from './DiscPage';
 import { EpisodeTitlePicker } from './EpisodeTitlePicker';
 import { aniListIdOf, episodeRows, EXTRA_LABEL, FIRST_EXTRA_LABEL, missingTitles, firstNumberFor, ONLY_EXTRAS_LINE, onlyExtras, renumberFrom, savedExtra, toInfo, withTitles, type EpisodeRow } from './episode-info-model';
+import { startGroups } from '../../../src/plan/episode-groups';
 import { episodeLengths, episodesOf, fromSpec, normalize, toSpec, type Grouping } from './grouping';
 import { SCAN_POLL_MS, useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type SeasonRef } from './router';
@@ -336,16 +337,23 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
     };
   }, [api, discKey, playlistId, tick]);
 
-  // with no record and nothing touched, the grouping the info saved is the page's, once both have loaded
+  // with no record and nothing touched, the grouping the info saved is the page's, once both have loaded; info saved
+  // without groups (or with groups that no longer fit) opens on the grouping pairing reads from it, each titled or extra
+  // chapter running to the next (`startGroups`), and with none of those the page waits for the user's grouping
   const infoReady = info.status === 'ready';
   const savedGroups = infoReady ? info.draft.groups : undefined;
   useEffect(() => {
     if (loaded === null || !infoReady || groupingSettled.current) return;
-    groupingSettled.current = true;
-    if (loaded.playlist.record !== null || groupingTouched.current || savedGroups === undefined) return;
+    if (loaded.playlist.record !== null || groupingTouched.current) {
+      groupingSettled.current = true;
+      return;
+    }
     const count = loaded.playlist.chapters.length;
-    const next = fromSpec(savedGroups, count);
+    const saved = savedGroups === undefined ? null : fromSpec(savedGroups, count);
+    const starts = startGroups([...Object.keys(info.draft.titles), ...Object.keys(info.draft.extras)], count);
+    const next = saved ?? (starts.length === 0 ? null : fromSpec(toSpec(starts, count), count));
     if (next === null) return;
+    groupingSettled.current = true;
     groupsFromInfo.current = true;
     setGrouping(next);
     setText(toSpec(episodesOf(next, count), count));

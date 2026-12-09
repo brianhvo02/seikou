@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { startGroups } from '../../src/plan/episode-groups';
 import {
   chapterName,
   episodeGroupsOf,
@@ -280,5 +281,12 @@ describe('secondChoices', () => {
     const store = new EpisodeInfoStore(dataDir);
     await store.save(KEY, '00002', { ...base, secondChoices: { '1': { ...pick, extra: 1 } as typeof pick } });
     expect((await store.read(KEY, '00002'))?.secondChoices).toEqual({ '1': pick });
+  });
+});
+
+describe('startGroups', () => {
+  it('runs each start to the next within the playlist, ignoring starts outside it', () => {
+    expect(startGroups(['4', 2, '2', '9', '0', 'x'], 6)).toEqual([{ from: 2, to: 3 }, { from: 4, to: 6 }]);
+    expect(startGroups([], 6)).toEqual([]);
   });
 });

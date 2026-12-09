@@ -10,6 +10,7 @@ import { parseDiscKey } from '@seikou/nas/disc-key';
 import type { EncodeTitle } from '@seikou/nas/encode-title';
 import { replaceAtomically } from '@seikou/titles';
 import type { SubtitleRecord } from '../subs/record';
+import { startGroups } from './episode-groups';
 import { parseEpisodeSpec, sameEpisodeList, type EpisodeSpec } from './episodes';
 
 /** The names the Episodes page offers for a chapter, besides a custom one. */
@@ -135,14 +136,12 @@ function parseTitle(value: unknown, what: string): EncodeTitle {
 
 /**
  * The episode groups of a playlist of `chapterCount` chapters: the saved `groups` when there are some, else one group
- * for each chapter that has a title or an extra label, running to the next such chapter or the playlist's end.
+ * for each chapter that has a title or an extra label, running to the next such chapter or the playlist's end
+ * (`startGroups`, which the Episodes page opens on too).
  */
 export function episodeGroupsOf(info: EpisodeInfo, chapterCount: number): EpisodeSpec[] {
   if (info.groups !== undefined) return parseEpisodeSpec(info.groups, chapterCount);
-  const starts = [...new Set([...Object.keys(info.titles), ...Object.keys(info.extras ?? {})].map(Number))]
-    .filter((n) => n >= 1 && n <= chapterCount)
-    .sort((a, b) => a - b);
-  return starts.map((from, i) => ({ from, to: (starts[i + 1] ?? chapterCount + 1) - 1 }));
+  return startGroups([...Object.keys(info.titles), ...Object.keys(info.extras ?? {})], chapterCount);
 }
 
 /** A chapter name trimmed, or null when it is not one the file may hold (empty, too long, control characters). */

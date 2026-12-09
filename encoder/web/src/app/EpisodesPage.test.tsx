@@ -259,7 +259,9 @@ describe('EpisodesPage chapter names and AniList', () => {
     await ready('Name of chapter 1');
     fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalledTimes(1));
-    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {}, extras: {}, groups: '1-' });
+    // nothing titled and no groups saved: the groups stay unsaved until the grouping is set
+    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {}, extras: {} });
+    expect(saveEpisodeInfo.mock.calls[0]![2].groups).toBeUndefined();
     expect(await screen.findByText('Saved')).toBeTruthy();
   });
 
@@ -384,6 +386,7 @@ describe('EpisodesPage chapter names and AniList', () => {
     const saved: EpisodeInfo = {
       chapterNames: { '3': 'Cold open' },
       titles: { '1': { title: { source: 'anilist', anilistId: 990010 }, episode: 4, name: 'Low Tide' }, '4': { title: { source: 'anilist', anilistId: 990010 }, episode: 5, name: null } },
+      groups: '1-',
       savedAt: '2026-11-08T10:00:00.000Z',
     };
     api.episodeInfo = vi.fn(async () => saved);
@@ -440,7 +443,7 @@ describe('EpisodesPage extras', () => {
 
   it('keeps a label whose chapter no longer starts a group', async () => {
     const { api, saveEpisodeInfo } = infoApi();
-    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' }));
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, groups: '1-', savedAt: '2026-11-09T10:00:00.000Z' }));
     await show(api);
     await ready();
     expect(spec()).toBe('1-');
@@ -484,7 +487,7 @@ describe('EpisodesPage extras', () => {
 
   it('offers no label to a new extra while a kept label of another grouping is held', async () => {
     const { api } = infoApi();
-    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' }));
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' }, groups: '1-', savedAt: '2026-11-09T10:00:00.000Z' }));
     await show(api);
     await ready();
     fireEvent.click(extraBox(1));
@@ -671,6 +674,41 @@ describe('EpisodesPage groups and release label', () => {
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
     expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-3,4-');
     expect(saveEpisodeInfo.mock.lastCall![2].chapterNames).toEqual({ '1': 'Opening' });
+  });
+
+  it('reopens info saved without groups on the grouping pairing reads from it, and saves those ranges with an edit', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    const title = { title: { source: 'anilist' as const, anilistId: 990010 }, episode: 1, name: null };
+    // titled chapters 2 and 4 and an extra at 6: each runs to the next, as episodeGroupsOf reads the file (startGroups)
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: { '2': title, '4': { ...title, episode: 2 } }, extras: { '6': 'NCOP1' }, savedAt: '2026-12-01T00:00:00.000Z' }));
+    await show(api);
+    await ready('Name of chapter 1');
+    await waitFor(() => expect(spec()).toBe('2-3,4-5,6-'));
+    fireEvent.change(screen.getByLabelText('Name of chapter 2'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('2-3,4-5,6-');
+  });
+
+  it('reads saved groups that no longer fit the playlist as none', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    const title = { title: { source: 'anilist' as const, anilistId: 990010 }, episode: 1, name: null };
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: { '1': title, '3': { ...title, episode: 2 } }, groups: '1-3,9-', savedAt: '2026-12-08T00:00:00.000Z' }));
+    await show(api);
+    await ready('Name of chapter 1');
+    await waitFor(() => expect(spec()).toBe('1-2,3-'));
+    fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-2,3-');
+  });
+
+  it('leaves the groups unsaved for info with no groups, titles or extras until the grouping is set', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, savedAt: '2026-12-01T00:00:00.000Z' }));
+    await show(api);
+    await ready('Name of chapter 1');
+    fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBeUndefined();
   });
 
   it("keeps the record's grouping over the saved groups", async () => {
