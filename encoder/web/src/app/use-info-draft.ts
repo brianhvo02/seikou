@@ -10,6 +10,8 @@ export interface InfoDraft {
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
   /** First chapter of an episode marked as an extra → its label as typed; a label the rule refuses is not saved. */
   readonly extras: Readonly<Record<string, string>>;
+  /** The episode list (`1-4,5-8`) the page held at the last change; undefined for info saved before groups were kept, until the page changes something. */
+  readonly groups?: string | undefined;
 }
 
 /** Where the saving stands: nothing changed yet, a change waiting or being sent, the last one stored, or the last one refused. */
@@ -66,7 +68,7 @@ export function useInfoDraft(api: AppApi, discKey: string, playlistId: string): 
       .then(
         (info) => {
           if (!current) return;
-          const loaded: InfoDraft = info === null ? EMPTY : { chapterNames: info.chapterNames, titles: info.titles, extras: info.extras ?? {} };
+          const loaded: InfoDraft = info === null ? EMPTY : { chapterNames: info.chapterNames, titles: info.titles, extras: info.extras ?? {}, groups: info.groups };
           latest.current = loaded;
           ready.current = true;
           setDraft(loaded);
@@ -94,7 +96,7 @@ export function useInfoDraft(api: AppApi, discKey: string, playlistId: string): 
     again.current = false;
     const d = latest.current;
     Promise.resolve()
-      .then(() => api.saveEpisodeInfo(discKey, playlistId, toInfo([], d.chapterNames, d.titles, d.extras)))
+      .then(() => api.saveEpisodeInfo(discKey, playlistId, toInfo([], d.chapterNames, d.titles, d.extras, d.groups)))
       .then(
         () => {
           failure.current = null;

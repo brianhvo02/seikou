@@ -77,6 +77,25 @@ export function formatBytesOf(done: number, total: number): string {
   return `${Math.round(done / 1e6)} of ${Math.round(total / 1e6)} MB`;
 }
 
+/** Seconds as text for a millisecond count: at most three decimals, none when whole (`1.043`, `5.5`, `0`). */
+const secondsText = (ms: number): string => String(Number((ms / 1000).toFixed(3)));
+
+/**
+ * How a remux episode's second release was lined up, once the run has found it: `Lined up with USBD: 1.043 s`, then
+ * `, 4 s cut at the start` when part of the second release's start was left out and `, starts 2 s in` when its tracks
+ * begin after the episode does. Null before the run has lined it up, or for an episode that has no second release.
+ */
+export function lineUpLine(job: Job, episode: JobEpisode): string | null {
+  const second = job.remux?.second?.[String(episode.index)];
+  const found = episode.lineUp;
+  if (second === undefined || found === undefined) return null;
+  return [
+    `Lined up with ${second.label}: ${secondsText(found.offsetMs)} s`,
+    ...(found.trimmedStartMs > 0 ? [`, ${secondsText(found.trimmedStartMs)} s cut at the start`] : []),
+    ...(found.leadMs > 0 ? [`, starts ${secondsText(found.leadMs)} s in`] : []),
+  ].join('');
+}
+
 /**
  * What an episode of the open job is doing, in a line: "Fetching from the NAS · 1.2 of 4.0 GB", "Encoding",
  * "Uploading episode 2 of 6 · 45%", "Uploaded" (the NAS took it; its `encodeId` stays on the episode for a later link),

@@ -6,6 +6,7 @@ import {
   encodedCount,
   episodeFraction,
   episodeStatus,
+  lineUpLine,
   fileNameOf,
   formatFps,
   formatLeft,
@@ -86,6 +87,7 @@ function EpisodeRow({ job, episode, progress }: { readonly job: Job; readonly ep
           {live.etaSeconds !== null && formatLeft(live.etaSeconds)}
         </p>
       )}
+      {lineUpLine(job, episode) !== null && <p className="muted episode-lineup">{lineUpLine(job, episode)}</p>}
       {episode.error !== undefined && episode.state !== 'upload-failed' && <p className="error">{episode.error}</p>}
     </li>
   );

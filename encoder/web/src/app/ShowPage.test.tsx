@@ -7,7 +7,7 @@ import type { Job, LibraryAnswer, NasSeason, NasShowAnswer } from '../api-types'
 import type { AppApi } from './app-api';
 import type { JobsStore } from './job-events';
 import { JobsProvider } from './jobs-context';
-import { DEFAULT_TEST_SETTINGS, makeJob, UNUSED_ANILIST_API, UNUSED_JOB_API, UNUSED_NAS_API } from './job-test-support';
+import { DEFAULT_TEST_SETTINGS, makeJob, UNUSED_ANILIST_API, UNUSED_JOB_API, UNUSED_LABEL_API, UNUSED_NAS_API } from './job-test-support';
 import { ApiError } from '../api';
 import { QUEUE_WAIT_MS, SeasonPage, SeasonQueue, ShowPage } from './ShowPage';
 import { checked3, disc, groups, KEY, played, season } from './shows-test-support';
@@ -77,6 +77,7 @@ function fakeApi(show: NasShowAnswer | Error): AppApi {
     remoteDisc: vi.fn(),
     ...UNUSED_JOB_API,
     ...UNUSED_ANILIST_API,
+    ...UNUSED_LABEL_API,
     ...UNUSED_NAS_API,
     nas: vi.fn(async () => ({
       paired: true as const,

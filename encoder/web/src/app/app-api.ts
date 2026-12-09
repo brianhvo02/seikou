@@ -32,6 +32,10 @@ export interface AppApi {
    * rejects with `ApiError` (`bad-release` with `details.field` `base` or `tail`, `remux-unsupported` and the like).
    */
   remuxPreview(discKey: string, playlistId: string, q: RemuxPreviewQuery): Promise<RemuxPreview>;
+  /** The disc's release label (`JPBD`, `USBD`), or null when it has none. */
+  discLabel(discKey: string): Promise<string | null>;
+  /** Saves the disc's release label, or removes it with null; rejects with `ApiError` (`bad-info`, `details.field` `label`) for a label that is not 1 to 8 letters or digits. */
+  saveDiscLabel(discKey: string, label: string | null): Promise<string | null>;
   /** Opens (or finds) the subtitle helper's session for a disc, playlist and episode list; resolves with its id. */
   createSession(discKey: string, playlistId: string, episodeSpec: string): Promise<string>;
   /** What the engine needs to read a library disc: the disc API's base address, the token and the manifest. */
@@ -159,8 +163,14 @@ export function createAppApi(base: string, token: string, fetchImpl: FetchLike =
     remuxPreview: (discKey, playlistId, q) =>
       request(
         'GET',
-        `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/remux-preview?${new URLSearchParams({ episodes: q.episodes, base: q.base, tail: q.tail, out: q.out }).toString()}`,
+        `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/remux-preview?${new URLSearchParams({ episodes: q.episodes, base: q.base, tail: q.tail, out: q.out, ...(q.second === false ? { second: '0' } : {}) }).toString()}`,
       ),
+    async discLabel(discKey) {
+      return (await request<{ label: string | null }>('GET', `/api/discs/${encodeURIComponent(discKey)}/label`)).label;
+    },
+    async saveDiscLabel(discKey, label) {
+      return (await request<{ label: string | null }>('PUT', `/api/discs/${encodeURIComponent(discKey)}/label`, { label })).label;
+    },
     async createSession(discKey, playlistId, episodeSpec) {
       return (await request<{ id: string }>('POST', '/api/sessions', { discKey, playlistId, episodeSpec })).id;
     },

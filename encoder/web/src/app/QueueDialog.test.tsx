@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
-import type { EncodeSettings, EpisodeInfo, LibraryAnswer, NasStatus, PlaylistDetail, Profile, RemuxPreview, RemuxPreviewQuery } from '../api-types';
+import type { EncodeSettings, EpisodeInfo, EpisodeSources, SecondCandidate, LibraryAnswer, NasStatus, PlaylistDetail, Profile, RemuxPreview, RemuxPreviewQuery } from '../api-types';
 import type { AppApi } from './app-api';
 import { hasReplacesFilesNotice, takeReplacesFilesNotice } from './job-model';
 import { makeJob, DEFAULT_TEST_SETTINGS } from './job-test-support';
@@ -600,6 +600,95 @@ describe('QueueDialog with a remux profile', () => {
     await screen.findByRole('list', { name: 'Files the remux writes' });
     fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
     expect((await screen.findByRole('alert')).textContent).toBe('The remux does not copy VC-1 video.');
+  });
+
+  describe('with a second release', () => {
+    const usbd = (n: number, discLabel = 'LANTERN_ROAD_US_D1', label = 'USBD'): SecondCandidate => ({ discKey: `f.${'d'.repeat(32)}`, playlistId: '00002', label, discLabel, episodeSpec: `${n}-${n + 1}` });
+    const withSources = (sources: EpisodeSources[]) => remuxApi({ remuxPreview: preview({ sources }) });
+    const queue = () => fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+
+    it('says where each episode takes its English tracks from, and that none was found', async () => {
+      const api = withSources([
+        { episode: 1, candidates: [usbd(1)], chosen: 0 },
+        { episode: 2, candidates: [], chosen: null },
+      ]);
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      expect(await screen.findByText('English tracks from LANTERN_ROAD_US_D1 (USBD), episode 1')).toBeTruthy();
+      expect(screen.getByText('No second release has this episode')).toBeTruthy();
+    });
+
+    it('says nothing for an extra', async () => {
+      const info: EpisodeInfo = { chapterNames: {}, titles: {}, extras: { '4': 'NCOP1' }, savedAt: '2026-11-09T10:00:00.000Z' };
+      const api = remuxApi({ episodeInfo: vi.fn(async () => info), remuxPreview: preview({ sources: [{ episode: 1, candidates: [usbd(1)], chosen: 0 }, { episode: 2, candidates: [], chosen: null }] }) });
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      await screen.findByText('English tracks from LANTERN_ROAD_US_D1 (USBD), episode 1');
+      expect(screen.queryByText('No second release has this episode')).toBeNull();
+    });
+
+    it('sends no choice for an episode with one candidate', async () => {
+      const api = withSources([{ episode: 1, candidates: [usbd(1)], chosen: 0 }]);
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      await screen.findByText('English tracks from LANTERN_ROAD_US_D1 (USBD), episode 1');
+      queue();
+      await waitFor(() => expect(api.createJob).toHaveBeenCalled());
+      expect(api.createJob).toHaveBeenCalledWith(expect.not.objectContaining({ second: expect.anything() }));
+    });
+
+    it('asks which release when an episode has several, and sends the choice', async () => {
+      const two = [usbd(1, 'LANTERN_ROAD_US_D1', 'USBD'), { ...usbd(1, 'LANTERN_ROAD_US_ED_D1', 'USED'), discKey: `f.${'e'.repeat(32)}`, playlistId: '00003' }];
+      const api = withSources([{ episode: 1, candidates: two, chosen: null }]);
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      const select = (await screen.findByLabelText('Second release for episode 1')) as HTMLSelectElement;
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect((screen.getByRole('button', { name: 'Queue remux' }) as HTMLButtonElement).disabled).toBe(true);
+      expect([...select.options].map((o) => o.textContent)).toEqual(['Choose a release', 'LANTERN_ROAD_US_D1 (USBD)', 'LANTERN_ROAD_US_ED_D1 (USED)', 'No second release']);
+      fireEvent.change(select, { target: { value: '1' } });
+      queue();
+      await waitFor(() => expect(api.createJob).toHaveBeenCalled());
+      expect((api.createJob as ReturnType<typeof vi.fn>).mock.calls[0]![0].second).toEqual({ '1': { discKey: `f.${'e'.repeat(32)}`, playlistId: '00003' } });
+    });
+
+    it('sends null when the owner takes no second release for an episode', async () => {
+      const two = [usbd(1), { ...usbd(1, 'LANTERN_ROAD_US_ED_D1', 'USED'), discKey: `f.${'e'.repeat(32)}` }];
+      const api = withSources([{ episode: 1, candidates: two, chosen: null }]);
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      fireEvent.change(await screen.findByLabelText('Second release for episode 1'), { target: { value: 'none' } });
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      queue();
+      await waitFor(() => expect(api.createJob).toHaveBeenCalled());
+      expect((api.createJob as ReturnType<typeof vi.fn>).mock.calls[0]![0].second).toEqual({ '1': null });
+    });
+
+    it("shows the queue's refusals of a pairing in the alert", async () => {
+      const createJob = vi.fn(async () => {
+        throw new ApiError(409, 'second-mixed', 'Episodes 2 have no second release while the others do.', { episodes: [2] });
+      });
+      const api = remuxApi({ createJob, remuxPreview: preview({ sources: [{ episode: 1, candidates: [usbd(1)], chosen: 0 }, { episode: 2, candidates: [], chosen: null }] }) });
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      queue();
+      expect((await screen.findByRole('alert')).textContent).toBe('Episodes 2 have no second release while the others do.');
+    });
+
+    it('turns pairing off in the preview, and shows no lines, for a profile without the switch', async () => {
+      const off: Profile = { ...remux, settings: { kind: 'remux', tail, pgs: true, second: false } };
+      const api = remuxApi({ profiles: vi.fn(async () => [standard, off]), remuxPreview: preview({ sources: [] }) });
+      render(<QueueDialog api={api} {...props} profile="rm01" />);
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect(api.remuxPreview).toHaveBeenCalledWith(key, '00001', { episodes: '1-3,4-6', base: '', tail, out, second: false });
+      expect(screen.queryByText('No second release has this episode')).toBeNull();
+    });
+
+    it('still offers the remembered release when the names are refused', async () => {
+      const remuxPreview = vi.fn(async (_d: string, _p: string, q: RemuxPreviewQuery): Promise<RemuxPreview> => {
+        if (q.episodes !== '') throw new ApiError(400, 'bad-record', 'The saved subtitle choices are for another episode list.');
+        return { ...named, folder: null, files: [], rememberedBase: 'Lantern.Road.S01' };
+      });
+      render(<QueueDialog api={remuxApi({ remuxPreview })} {...props} profile="rm01" />);
+      const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+      await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+      expect((await screen.findByRole('alert')).textContent).toBe('The saved subtitle choices are for another episode list.');
+    });
   });
 });
 

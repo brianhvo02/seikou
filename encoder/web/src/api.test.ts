@@ -128,6 +128,15 @@ describe('createApi', () => {
     expect(JSON.parse(calls[0]!.body as string)).toEqual({ chapterNames: {}, titles: {}, extras: { '3': 'NCOP1' } });
   });
 
+  it('sends the episode groups when the info carries them, and leaves them out when it has none', async () => {
+    const { fetch, calls } = recorder(() => ok({ info: {} }));
+    const api = createApi('', 'secret', SID, fetch);
+    await api.saveEpisodeInfo('f.ab', '00800', { chapterNames: {}, titles: {}, groups: '1-3,4-' });
+    await api.saveEpisodeInfo('f.ab', '00800', { chapterNames: {}, titles: {} });
+    expect(JSON.parse(calls[0]!.body as string)).toEqual({ chapterNames: {}, titles: {}, groups: '1-3,4-' });
+    expect(JSON.parse(calls[1]!.body as string)).not.toHaveProperty('groups');
+  });
+
   it('encodes timing as unpadded base64url JSON', () => {
     const text = base64UrlJson({ kind: 'split', parts: [{ fromMs: 0, offsetMs: -500 }], confidence: 0.5 });
     expect(text).toMatch(/^[A-Za-z0-9_-]+$/);

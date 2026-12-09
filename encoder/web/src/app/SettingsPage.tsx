@@ -65,6 +65,8 @@ interface Draft {
   filmGrain: string;
   opusBitrate: string;
   pgs: boolean;
+  /** A remux's switch for a second release's tracks. */
+  second: boolean;
   web: boolean;
   namePattern: string;
   extraSvtArgs: string;
@@ -84,6 +86,7 @@ function draftOf(name: string, settings: ProfileSettings): Draft {
     filmGrain: String(s.filmGrain),
     opusBitrate: s.opusBitrate === null ? '' : String(s.opusBitrate),
     pgs: s.pgs,
+    second: settings.kind === 'remux' ? settings.second !== false : true,
     web: s.web,
     namePattern: s.namePattern,
     extraSvtArgs: s.extraSvtArgs.join(' '),
@@ -92,7 +95,7 @@ function draftOf(name: string, settings: ProfileSettings): Draft {
 }
 
 function settingsOf(d: Draft): ProfileSettings {
-  if (d.kind === 'remux') return { kind: 'remux', tail: d.tail, pgs: d.pgs } satisfies RemuxSettings;
+  if (d.kind === 'remux') return { kind: 'remux', tail: d.tail, pgs: d.pgs, second: d.second } satisfies RemuxSettings;
   return {
     kind: 'encode',
     crf: numberOf(d.crf),
@@ -204,6 +207,13 @@ function ProfileForm({ profile, onSave, onCancel }: FormProps) {
               <input type="checkbox" checked={draft.pgs} onChange={(e) => set('pgs', e.target.checked)} />
               <span>Include the disc's PGS subtitles</span>
             </label>
+          </div>
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={draft.second} onChange={(e) => set('second', e.target.checked)} />
+              <span>Add a second release's tracks</span>
+            </label>
+            <span className="hint">A Japanese disc's remux also takes the English dub and English subtitles of the same episode from a US disc.</span>
           </div>
         </>
       ) : (

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { titlePart, type EncodeTitle } from '@seikou/nas/encode-title';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError } from '../api';
 import type { AniListEntry, ChapterInfo, CheckAnswer, EpisodeTitle, NasPrefill, EpisodeTimes, LibraryDiscInfo, PlaylistDetail, TitleHit } from '../api-types';
 import { Player } from '../player/Player';
@@ -13,7 +13,7 @@ import { aniListIdOf, episodeRows, EXTRA_LABEL, FIRST_EXTRA_LABEL, missingTitles
 import { episodeLengths, episodesOf, fromSpec, normalize, toSpec, type Grouping } from './grouping';
 import { SCAN_POLL_MS, useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type SeasonRef } from './router';
-import { useInfoDraft, type InfoDraftState } from './use-info-draft';
+import { SAVE_DELAY_MS, useInfoDraft, type InfoDraft, type InfoDraftState } from './use-info-draft';
 
 /** What the page needs: the backend client, the engine and the playlist to group. */
 export interface EpisodesPageProps {
@@ -142,6 +142,107 @@ function ExtraControl({ row, disabled, onToggle, onLabel }: { readonly row: Epis
   );
 }
 
+/** What a release label may be: 1 to 8 letters or digits; the backend's `RELEASE_LABEL`, repeated because the page never imports the backend. */
+const RELEASE_LABEL = /^[A-Za-z0-9]{1,8}$/;
+
+/**
+ * The disc's release label (`JPBD`, `USBD`): read when the page opens and saved `SAVE_DELAY_MS` after typing stops
+ * (an empty field removes it; text that is not 1 to 8 letters or digits is refused beside the field and not saved;
+ * a change still waiting when the page goes is sent then).
+ */
+function ReleaseLabelField({ api, discKey }: { readonly api: AppApi; readonly discKey: string }) {
+  const id = useId();
+  const [text, setText] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const waiting = useRef<string | null>(null);
+  const refused = text !== '' && !RELEASE_LABEL.test(text);
+  const send = useCallback(
+    (value: string): void => {
+      api.saveDiscLabel(discKey, value === '' ? null : value).then(
+        () => setFailure(null),
+        (e: unknown) => setFailure(e instanceof Error ? e.message : String(e)),
+      );
+    },
+    [api, discKey],
+  );
+  useEffect(() => {
+    let live = true;
+    Promise.resolve()
+      .then(() => api.discLabel(discKey))
+      .then(
+        (label) => {
+          if (!live) return;
+          setText((t) => (waiting.current === null && t === '' ? (label ?? '') : t));
+          setLoaded(true);
+        },
+        (e: unknown) => {
+          if (!live) return;
+          setFailure(e instanceof Error ? e.message : String(e));
+          setLoaded(true);
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [api, discKey]);
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      if (waiting.current !== null) send(waiting.current);
+    },
+    [send],
+  );
+  const change = (value: string): void => {
+    setText(value);
+    clearTimeout(timer.current);
+    if (value !== '' && !RELEASE_LABEL.test(value)) {
+      waiting.current = null;
+      return;
+    }
+    waiting.current = value;
+    timer.current = setTimeout(() => {
+      waiting.current = null;
+      send(value);
+    }, SAVE_DELAY_MS);
+  };
+  return (
+    <div className="field release-label">
+      <label className="field-label" htmlFor={`${id}-label`}>
+        Release label
+      </label>
+      <input
+        id={`${id}-label`}
+        type="text"
+        className="filter num"
+        value={text}
+        disabled={!loaded}
+        spellCheck={false}
+        autoComplete="off"
+        placeholder="JPBD"
+        aria-invalid={refused}
+        aria-describedby={refused ? `${id}-error` : `${id}-hint`}
+        onChange={(e) => change(e.target.value)}
+      />
+      {refused ? (
+        <span className="error field-error" id={`${id}-error`} role="alert">
+          Letters and digits, up to 8
+        </span>
+      ) : (
+        <span className="hint" id={`${id}-hint`}>
+          Names this disc's tracks, such as JPBD or USBD. A disc with a label can take another release's English tracks.
+        </span>
+      )}
+      {failure !== null && (
+        <span className="error field-error" role="alert">
+          {failure}
+        </span>
+      )}
+    </div>
+  );
+}
+
 /**
  * The Episodes page: a playlist's chapters grouped into episodes while the playlist plays. The player and the chapter
  * list sit side by side on a wide screen (a click on a chapter shows the playlist from there), with a toggle between
@@ -151,7 +252,8 @@ function ExtraControl({ row, disabled, onToggle, onLabel }: { readonly row: Epis
  * for another episode list, a warning says they won't match until the subtitles are chosen again. Each chapter has a
  * name picker and each episode its AniList entry and number (`EpisodeTitlePicker`), saved as the playlist's episode info
  * as they change (`useInfoDraft`); with none saved, the record's show is suggested, numbered from 1. An episode can be
- * marked as an extra with a label, which a remux names it by; an extra needs no title.
+ * marked as an extra with a label, which a remux names it by; an extra needs no title. The disc's release label is
+ * typed here too, and every save carries the episode groups the page holds.
  */
 export function EpisodesPage({ api, discKey, playlistId, controller, from }: EpisodesPageProps) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -171,6 +273,8 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   const groupingTouched = useRef(false);
   const playing = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const info = useInfoDraft(api, discKey, playlistId);
+  // the episode list the page holds, which every save of the info carries
+  const groupsRef = useRef('');
   // AniList's answers for the entries on the page: entries (with their next season) and shows picked from a search
   const [entries, setEntries] = useState<Readonly<Record<number, AniListEntry | null>>>({});
   const [hits, setHits] = useState<Readonly<Record<number, TitleHit>>>({});
@@ -262,6 +366,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   loadedCount.current = chapterCount;
   const nasSuggestion = useMemo(() => (prefill !== null && prefill.title !== null && prefill.episodes.length > 0 ? { title: prefill.title, episodes: prefill.episodes } : null), [prefill]);
   const recordShow = loaded?.playlist.record?.anilist ?? null;
+  groupsRef.current = toSpec(episodesOf(grouping, chapterCount), chapterCount);
   const rows = useMemo(() => {
     const starts = episodesOf(grouping, chapterCount).map((e, i) => ({ index: i + 1, first: e.from }));
     const saved = info.status === 'ready' ? { ...info.draft, savedAt: '' } : null;
@@ -296,7 +401,8 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   }, [api, ids]);
 
   // titles that arrive for an entry picked here go into the saved choices
-  const { update } = info;
+  const { update: updateDraft } = info;
+  const update = useCallback((change: (draft: InfoDraft) => InfoDraft): void => updateDraft((d) => ({ ...change(d), groups: groupsRef.current })), [updateDraft]);
   useEffect(() => {
     for (const id of [...titlesWanted.current]) {
       const known = titles[id];
@@ -363,6 +469,8 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
     setGrouping(clean);
     setText(toSpec(episodesOf(clean, count), count));
     setTextError(false);
+    groupsRef.current = toSpec(episodesOf(clean, count), count);
+    update((d) => d);
   };
   const toggle = (set: ReadonlySet<number>, n: number): Set<number> => {
     const next = new Set(set);
@@ -379,6 +487,8 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
     }
     setTextError(false);
     setGrouping(parsed);
+    groupsRef.current = toSpec(episodesOf(parsed, count), count);
+    update((d) => d);
   };
   const seek = (c: ChapterInfo): void => {
     showAt(controller, api, shown, c.startMs * 1000).catch(fail);
@@ -494,6 +604,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
         Playlist <span className="num">{playlistId}</span>, <span className="num">{formatLength(playlist.durationMs)}</span>, {count}{' '}
         {count === 1 ? 'chapter' : 'chapters'}
       </p>
+      <ReleaseLabelField api={api} discKey={discKey} />
       <div className="episodes-layout">
         <div className="episodes-watch">
           <Player controller={controller} episode={whole} label={`Playlist ${playlistId} preview`} />

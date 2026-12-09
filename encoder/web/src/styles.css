@@ -3047,3 +3047,21 @@ button.quiet.danger {
     width: 100%;
   }
 }
+
+.release-label {
+  margin: 0.5rem 0 1rem;
+  max-width: 24rem;
+}
+
+.release-label input {
+  max-width: 10rem;
+}
+
+.remux-second {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.episode-lineup {
+  margin: 0.15rem 0 0;
+}

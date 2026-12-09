@@ -417,6 +417,8 @@ export interface RemuxSettings {
   readonly tail: string;
   /** Whether the disc's PGS subtitle tracks go into the MKV. */
   readonly pgs: boolean;
+  /** Whether a Japanese disc's remux also takes the English dub and English PGS of the same episode from a US disc; settings saved before this read as on. */
+  readonly second?: boolean;
 }
 
 /** The settings a profile holds: an encode's or a remux's. */
@@ -434,6 +436,30 @@ export interface RemuxPreviewFile {
   readonly exists: boolean;
 }
 
+/** One disc an episode's English tracks could come from, as the remux preview lists it. */
+export interface SecondCandidate {
+  /** The disc's key. */
+  readonly discKey: string;
+  /** Five-digit name of the playlist holding the episode. */
+  readonly playlistId: string;
+  /** The disc's release label. */
+  readonly label: string;
+  /** The library's name for the disc; its key when it can't be opened now. */
+  readonly discLabel: string;
+  /** The episode's chapters on that disc, `a-b`. */
+  readonly episodeSpec: string;
+}
+
+/** Where one episode's English tracks come from: its candidates, and the one used unasked. */
+export interface EpisodeSources {
+  /** The episode's 1-based number in the job's list. */
+  readonly episode: number;
+  /** The discs that hold the episode with English audio; none when no second release has it. */
+  readonly candidates: readonly SecondCandidate[];
+  /** The index in `candidates` of the one used without asking: 0 when there is exactly one, else null (none, or a choice to make). */
+  readonly chosen: number | null;
+}
+
 /** What `GET …/remux-preview` answers: the names a remux will write, and the release base remembered for the show. */
 export interface RemuxPreview {
   /** The release folder, absolute; null while there is no release base to name it with. */
@@ -446,6 +472,8 @@ export interface RemuxPreview {
   readonly unfilled: readonly string[];
   /** The release base last used for the disc's show, or null. */
   readonly rememberedBase: string | null;
+  /** Each episode of the list with the second releases its English tracks could come from; empty when the query gave no episodes or turned pairing off. */
+  readonly sources?: readonly EpisodeSources[];
 }
 
 /** What the remux name preview is asked with. */
@@ -458,6 +486,8 @@ export interface RemuxPreviewQuery {
   readonly tail: string;
   /** The absolute output folder. */
   readonly out: string;
+  /** False when the profile has no second release's tracks (`second=0`); left out otherwise. */
+  readonly second?: false;
 }
 
 /** A named set of encode settings (`GET /api/profiles`). */
@@ -518,6 +548,8 @@ export interface EpisodeInfo {
   readonly chapterNames: Readonly<Record<string, string>>;
   /** First playlist chapter of an episode (as a string key) → its title and number. */
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
+  /** The episode groups the Episodes page held when it saved, as an `--episodes` list (`1-4,5-8`); a disc saved before this has none. */
+  readonly groups?: string;
   /** First playlist chapter of an episode marked as an extra (as a string key) → its label (`NCOP1`, `PV`); a remux names it `<base>.<label>.<tail>`. Left out of a save, the saved labels stay. */
   readonly extras?: Readonly<Record<string, string>>;
   /** Set when the user marked the playlist checked: the episode list confirmed and the signature of `titles` at that moment. */
@@ -614,6 +646,18 @@ export interface JobEpisode {
   readonly encodeId?: string;
   /** True for an episode the job was queued without (`Job.only`): already encoded elsewhere, never fetched or encoded. */
   readonly skipped?: true;
+  /** How the second release's tracks were lined up with this episode, once the run has found it. */
+  readonly lineUp?: JobLineUp;
+}
+
+/** How a second release's episode lined up with the first disc's. */
+export interface JobLineUp {
+  /** Milliseconds the second release's tracks are shifted by (positive: later). */
+  readonly offsetMs: number;
+  /** Milliseconds of the second release's start that were cut off (its logos). */
+  readonly trimmedStartMs: number;
+  /** Milliseconds the second release's tracks start after the first disc's start. */
+  readonly leadMs: number;
 }
 
 /** A queued encode or test, as `GET /api/jobs` answers it. */
@@ -633,7 +677,12 @@ export interface Job {
   /** The settings the job was queued with: an encode's, or a remux's. */
   readonly settings: ProfileSettings;
   /** A remux job's release base and tail; absent on an encode or a test. */
-  readonly remux?: { readonly base: string; readonly tail: string };
+  readonly remux?: {
+    readonly base: string;
+    readonly tail: string;
+    /** The second release each episode's English tracks come from (keyed by the episode's number in the list); absent when nothing is paired. */
+    readonly second?: Readonly<Record<string, { readonly discKey: string; readonly playlistId: string; readonly episodeSpec: string; readonly label: string }>>;
+  };
   /** The absolute folder the episodes are written to (a remux's release folder is made inside it). */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle choices out. */
@@ -751,6 +800,8 @@ export interface NewJob {
   readonly noSubtitles: boolean;
   /** A remux's release base, such as `Lantern.Road.S01`; needed with remux settings. */
   readonly release?: string;
+  /** A remux's choice of second release for the episodes (keyed by the episode's number in the list) that had several to pick from; `null` takes none. */
+  readonly second?: Readonly<Record<string, { readonly discKey: string; readonly playlistId: string } | null>>;
 }
 
 /**

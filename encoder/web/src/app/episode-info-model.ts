@@ -164,13 +164,14 @@ function cleanName(name: string): string | null {
 /**
  * The info to save: the chapter names trimmed (empty ones left out) and each row's title keyed by its first chapter.
  * `kept` holds earlier choices; those of chapters that start no row now are kept, so a regrouping loses nothing.
- * `extras`, when given, is sent whole (chapters that start no row now included), less the labels `EXTRA_LABEL` refuses.
+ * `groups`, when given, is the episode list the page holds. `extras`, when given, is sent whole (chapters that start no row now included), less the labels `EXTRA_LABEL` refuses.
  */
 export function toInfo(
   rows: readonly EpisodeRow[],
   chapterNames: Readonly<Record<string, string>>,
   kept: Readonly<Record<string, EpisodeTitle>> = {},
   extras?: Readonly<Record<string, string>>,
+  groups?: string,
 ): Omit<EpisodeInfo, 'savedAt'> {
   const names: Record<string, string> = {};
   for (const [key, name] of Object.entries(chapterNames)) {
@@ -181,6 +182,7 @@ export function toInfo(
   const titles: Record<string, EpisodeTitle> = {};
   for (const [key, choice] of Object.entries(kept)) if (!starts.has(key)) titles[key] = choice;
   for (const r of rows) if (r.title !== null) titles[String(r.firstChapter)] = r.title;
-  if (extras === undefined) return { chapterNames: names, titles };
-  return { chapterNames: names, titles, extras: Object.fromEntries(Object.entries(extras).filter(([, label]) => EXTRA_LABEL.test(label))) };
+  const grouped = groups === undefined ? {} : { groups };
+  if (extras === undefined) return { chapterNames: names, titles, ...grouped };
+  return { chapterNames: names, titles, extras: Object.fromEntries(Object.entries(extras).filter(([, label]) => EXTRA_LABEL.test(label))), ...grouped };
 }

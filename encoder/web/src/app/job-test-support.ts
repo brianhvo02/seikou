@@ -83,6 +83,12 @@ export const UNUSED_ANILIST_API: Pick<AppApi, 'searchAniList' | 'aniListEntry' |
   aniListEpisodes: unused,
 };
 
+/** The disc label calls, for fakes of pages that never ask for a disc's release label. */
+export const UNUSED_LABEL_API: Pick<AppApi, 'discLabel' | 'saveDiscLabel'> = {
+  discLabel: unused,
+  saveDiscLabel: unused,
+};
+
 /** The NAS calls (and the build, which only Settings asks), for fakes of pages that never pair. */
 export const UNUSED_NAS_API: Pick<AppApi, 'build' | 'nas' | 'pairNas' | 'unpairNas' | 'lookupTitles' | 'createOwnTitle' | 'nasShows' | 'nasShow' | 'nasPrefill' | 'checkPlaylist'> = {
   build: unused,

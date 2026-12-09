@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { encodedCount, episodeFraction, episodeStatus, formatBytesOf, overallPercent, remuxFolderOf, secondsLeft, sendsToNas, stateLabel, waitingText } from './job-model';
+import { encodedCount, episodeFraction, episodeStatus, lineUpLine, formatBytesOf, overallPercent, remuxFolderOf, secondsLeft, sendsToNas, stateLabel, waitingText } from './job-model';
 import { DEFAULT_TEST_SETTINGS, makeEpisode, makeJob } from './job-test-support';
 
 const nasJob = (episodes = 6) =>
@@ -116,5 +116,38 @@ describe('remux jobs', () => {
     expect(remuxFolderOf(job([undefined, `${folder}/Lantern.Road.S01E02.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
     expect(remuxFolderOf(job([`${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
     expect(remuxFolderOf(job([undefined]))).toBeNull();
+  });
+});
+
+describe('lineUpLine', () => {
+  const second = { '1': { discKey: `f.${'d'.repeat(32)}`, playlistId: '00002', episodeSpec: '1-3', label: 'USBD' } };
+  const remuxJob = (lineUp?: { offsetMs: number; trimmedStartMs: number; leadMs: number }) =>
+    makeJob({ remux: { base: 'Lantern.Road.S01', tail: 't', second }, episodes: [makeEpisode(1, lineUp === undefined ? {} : { lineUp })] });
+
+  it('says how far the second release was moved', () => {
+    const job = remuxJob({ offsetMs: 1043, trimmedStartMs: 0, leadMs: 0 });
+    expect(lineUpLine(job, job.episodes[0]!)).toBe('Lined up with USBD: 1.043 s');
+  });
+
+  it('adds what was cut at the start', () => {
+    const job = remuxJob({ offsetMs: 1000, trimmedStartMs: 5500, leadMs: 0 });
+    expect(lineUpLine(job, job.episodes[0]!)).toBe('Lined up with USBD: 1 s, 5.5 s cut at the start');
+  });
+
+  it('adds when the second release starts later', () => {
+    const job = remuxJob({ offsetMs: -2000, trimmedStartMs: 0, leadMs: 2000 });
+    expect(lineUpLine(job, job.episodes[0]!)).toBe('Lined up with USBD: -2 s, starts 2 s in');
+  });
+
+  it('says both when it cuts and starts later', () => {
+    const job = remuxJob({ offsetMs: 0, trimmedStartMs: 1500, leadMs: 250 });
+    expect(lineUpLine(job, job.episodes[0]!)).toBe('Lined up with USBD: 0 s, 1.5 s cut at the start, starts 0.25 s in');
+  });
+
+  it('says nothing before the run has lined the episode up, or for an episode with no second release', () => {
+    const job = remuxJob();
+    expect(lineUpLine(job, job.episodes[0]!)).toBeNull();
+    const other = makeEpisode(2, { lineUp: { offsetMs: 1, trimmedStartMs: 0, leadMs: 0 } });
+    expect(lineUpLine(job, other)).toBeNull();
   });
 });

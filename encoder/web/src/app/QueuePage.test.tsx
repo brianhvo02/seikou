@@ -40,6 +40,16 @@ function setup(api: AppApi, jobs: Job[], jobId?: string) {
 }
 
 describe('QueuePage', () => {
+  it('shows where a remux lined its second release up, for the episode it was found for', () => {
+    const job = makeJob({
+      remux: { base: 'Lantern.Road.S01', tail: 't', second: { '1': { discKey: `f.${'d'.repeat(32)}`, playlistId: '00002', episodeSpec: '1-3', label: 'USBD' } } },
+      episodes: [makeEpisode(1, { state: 'running', lineUp: { offsetMs: 1043, trimmedStartMs: 4000, leadMs: 0 } }), makeEpisode(2, { state: 'queued' })],
+    });
+    setup(fakeApi(), [job], job.id);
+    expect(screen.getByText('Lined up with USBD: 1.043 s, 4 s cut at the start')).toBeTruthy();
+    expect(screen.getAllByText(/Lined up with/)).toHaveLength(1);
+  });
+
   it('the queue page shows per-episode progress and the CLI command', async () => {
     const job = makeJob();
     const { source } = setup(fakeApi(), [job], job.id);

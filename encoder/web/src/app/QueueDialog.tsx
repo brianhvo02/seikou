@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { ApiError } from '../api';
-import type { ChapterInfo, EncodeDestination, EncodeSettings, EpisodeInfo, NasStatus, Profile, RemuxPreview } from '../api-types';
+import type { ChapterInfo, EncodeDestination, EncodeSettings, EpisodeInfo, EpisodeSources, NasStatus, NewJob, Profile, RemuxPreview } from '../api-types';
 import { noteReplacesFiles } from './job-model';
 import { MAX_TEST_PROFILES, testSummary } from './test-model';
 import type { AppApi } from './app-api';
 import { formatLength } from './DiscPage';
-import { episodeRows, episodesPhrase, extraEpisodes, missingTitles, sharedTitles, suggestedTitles } from './episode-info-model';
+import { episodeRows, episodesPhrase, extraEpisodes, missingTitles, savedExtra, sharedTitles, suggestedTitles } from './episode-info-model';
 import { episodeLengths, episodesOf, fromSpec } from './grouping';
 import { useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type Route, type SeasonRef } from './router';
@@ -129,6 +129,33 @@ export function unfilledNote(tokens: readonly string[]): string {
 const inFolder = (path: string, folder: string): string => (path.startsWith(`${folder}/`) ? path.slice(folder.length + 1) : path);
 
 /**
+ * One episode's second release: where its English tracks come from (`English tracks from <disc> (<label>), episode <n>`),
+ * that no second release has it, or a select to pick one when several do. Nothing until the preview has answered for it.
+ */
+function SecondRelease({ source, episode, choice, disabled, onChoose }: { readonly source: EpisodeSources | undefined; readonly episode: number; readonly choice: string; readonly disabled: boolean; readonly onChoose: (value: string) => void }) {
+  const id = useId();
+  if (source === undefined) return null;
+  const { candidates } = source;
+  if (candidates.length === 0) return <span className="hint remux-second">No second release has this episode</span>;
+  const [only] = candidates;
+  if (candidates.length === 1) return <span className="hint remux-second">{`English tracks from ${only!.discLabel} (${only!.label}), episode ${episode}`}</span>;
+  return (
+    <span className="remux-second">
+      <label className="visually-hidden" htmlFor={id}>{`Second release for episode ${episode}`}</label>
+      <select id={id} value={choice} disabled={disabled} onChange={(e) => onChoose(e.target.value)}>
+        <option value="">Choose a release</option>
+        {candidates.map((c, i) => (
+          <option key={`${c.discKey}/${c.playlistId}`} value={String(i)}>
+            {`${c.discLabel} (${c.label})`}
+          </option>
+        ))}
+        <option value="none">No second release</option>
+      </select>
+    </span>
+  );
+}
+
+/**
  * The page that queues an encode or a remux: the disc, playlist and episode list the route named, a settings profile (with its
  * settings in one line), where the episodes go (a folder on this Mac, the profile's choice by default, or the paired NAS's
  * Encodes library, offered only when paired), the output folder for a folder (the backend's default, editable) and
@@ -144,7 +171,9 @@ const inFolder = (path: string, folder: string): string => (path.startsWith(`${f
  * dialog asks for the release base, filled in with the one remembered for the show. It shows the folder and the files
  * the remux will write (asked again `PREVIEW_DELAY_MS` after the release, folder or episodes change), says when the
  * folder exists and which tokens are filled in only when the remux reads the streams. A refused release shows beside
- * the release, any other refusal of the names as an alert.
+ * the release, any other refusal of the names as an alert. Under each episode that is not an extra it says where the
+ * remux takes the episode's English tracks from, or lets the owner pick a second release when several have it (Queue
+ * waits for the pick, and the picks go to the queue). A profile without a second release's tracks shows none.
  */
 function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startNoSubtitles, profile: startProfile }: SingleQueueProps) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -166,12 +195,18 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [preview, setPreview] = useState<RemuxPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  /** Where each episode's English tracks could come from, from the last preview that gave them. */
+  const [sources, setSources] = useState<readonly EpisodeSources[]>([]);
+  /** The second release picked for an episode that has several: a candidate's index, `none`, or nothing yet. */
+  const [choices, setChoices] = useState<Readonly<Record<number, string>>>({});
   /** The preview's refusal of the output folder (a folder that is not a full path yet), shown beside the folder. */
   const [previewFolderError, setPreviewFolderError] = useState<string | null>(null);
   const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
   /** The remux profile's tail, or null for an encode profile. */
   const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
   const what = tail === null ? 'an encode' : 'a remux';
+  /** Whether the remux profile has "Add a second release's tracks" off. */
+  const noSecond = profile?.settings.kind === 'remux' && profile.settings.second === false;
   useDocumentTitle(loaded?.label ? `${loaded.label} · queue ${what}` : `Queue ${what} · Seikou encoder`);
 
   // The preview follows what was typed: none while the release is cleared, and none without a folder once the release
@@ -184,19 +219,30 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     setPreviewFolderError(null);
     if (tail === null || release === '' || (out === '' && release !== null)) {
       setPreview(null);
+      if (tail === null) setSources([]);
       return;
     }
     let live = true;
     const timer = setTimeout(() => {
-      api.remuxPreview(discKey, playlistId, { episodes: spec, base: (release ?? '').trim(), tail, out }).then(
+      const pairing = noSecond ? { second: false as const } : {};
+      api.remuxPreview(discKey, playlistId, { episodes: spec, base: (release ?? '').trim(), tail, out, ...pairing }).then(
         (answer) => {
           if (!live) return;
           setPreview(answer);
+          setSources(answer.sources ?? []);
           setRelease((r) => r ?? answer.rememberedBase ?? '');
         },
         (e: unknown) => {
           if (!live) return;
           setPreview(null);
+          setSources([]);
+          // A refusal of the names carries no remembered release, so it is asked for on its own (no episodes to refuse).
+          if (release === null) {
+            api.remuxPreview(discKey, playlistId, { episodes: '', base: '', tail, out: '', ...pairing }).then(
+              (answer) => live && setRelease((r) => r ?? answer.rememberedBase ?? ''),
+              () => live && setRelease((r) => r ?? ''),
+            );
+          }
           const message = e instanceof Error ? e.message : String(e);
           const field = e instanceof ApiError ? e.details.field : undefined;
           if (field === 'base') setReleaseError(message);
@@ -209,7 +255,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       live = false;
       clearTimeout(timer);
     };
-  }, [api, discKey, playlistId, spec, tail, release, outDir]);
+  }, [api, discKey, playlistId, spec, tail, release, outDir, noSecond]);
 
   useEffect(() => {
     let live = true;
@@ -294,6 +340,23 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const needs: NasNeeds = rows === null ? NO_NEEDS : { extras: extraEpisodes(rows), missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
   const encodesOff = paired?.encodes === 'not-configured';
   const nasBlocked = toNas && (hasNeeds(needs) || encodesOff);
+  const isExtra = (i: number): boolean => rows?.[i] !== undefined && savedExtra(rows[i]!);
+  /** The episodes (1-based) that have several second releases to pick from. */
+  const asked = !remux || noSecond ? [] : sources.filter((src) => src.candidates.length > 1 && src.episode >= 1 && src.episode <= episodes.length && !isExtra(src.episode - 1));
+  const unchosen = asked.some((src) => (choices[src.episode] ?? '') === '');
+  /** The picks made in the selects, as the queue takes them; nothing when no select was used. */
+  const secondChoices = (): NewJob['second'] => {
+    const picked: Record<string, { discKey: string; playlistId: string } | null> = {};
+    for (const src of asked) {
+      const choice = choices[src.episode] ?? '';
+      if (choice === 'none') picked[String(src.episode)] = null;
+      else {
+        const c = src.candidates[Number(choice)];
+        if (c !== undefined) picked[String(src.episode)] = { discKey: c.discKey, playlistId: c.playlistId };
+      }
+    }
+    return Object.keys(picked).length === 0 ? undefined : picked;
+  };
 
   const choose = (next: string): void => {
     setProfileId(next);
@@ -311,9 +374,10 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     setReleaseError(null);
     const s = profile.settings;
     try {
+      const second = s.kind === 'remux' ? secondChoices() : undefined;
       const job = await api.createJob(
         s.kind === 'remux'
-          ? { discKey, playlistId, episodeSpec: spec, settings: s, outDir: outDir.trim(), noSubtitles: false, release: (release ?? '').trim() }
+          ? { discKey, playlistId, episodeSpec: spec, settings: s, outDir: outDir.trim(), noSubtitles: false, release: (release ?? '').trim(), ...(second === undefined ? {} : { second }) }
           : {
               discKey,
               playlistId,
@@ -396,6 +460,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               <span className="episode-name">Episode {i + 1}</span>
               <span className="num">{formatLength(lengths[i] ?? 0)}</span>
               <span className="muted">{ep.from === ep.to ? `chapter ${ep.from}` : `chapters ${ep.from} to ${ep.to}`}</span>
+              {remux && !noSecond && !isExtra(i) && (
+                <SecondRelease source={sources.find((src) => src.episode === i + 1)} episode={i + 1} choice={choices[i + 1] ?? ''} disabled={busy} onChoose={(value) => setChoices((c) => ({ ...c, [i + 1]: value }))} />
+              )}
             </li>
           ))}
         </ol>
@@ -670,7 +737,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           <button
             type="submit"
             className="primary"
-            disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked || (remux && (release ?? '').trim() === '')}
+            disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked || (remux && ((release ?? '').trim() === '' || unchosen))}
           >
             {busy ? 'Queueing…' : remux ? 'Queue remux' : 'Queue encode'}
           </button>

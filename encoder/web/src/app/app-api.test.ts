@@ -38,6 +38,31 @@ describe('createAppApi remux preview', () => {
   });
 });
 
+describe('createAppApi remux second release', () => {
+  it('turns pairing off in the preview with second=0 only when asked', async () => {
+    const { fetch, urls } = recorder({ folder: null, folderExists: false, files: [], unfilled: [], rememberedBase: null, sources: [] });
+    const api = createAppApi('', 'secret', fetch);
+    const q = { episodes: '1', base: '', tail: 't', out: '' };
+    await api.remuxPreview('d.abc', '00001', { ...q, second: false });
+    await api.remuxPreview('d.abc', '00001', q);
+    expect(urls[0]).toContain('&second=0');
+    expect(urls[1]).not.toContain('second');
+  });
+
+  it("reads and saves a disc's release label", async () => {
+    const calls: { method?: string; url: string; body?: unknown }[] = [];
+    const fetch: FetchLike = async (url, init) => {
+      calls.push({ url, method: init?.method, body: init?.body });
+      return ok({ label: 'JPBD' });
+    };
+    const api = createAppApi('', 'secret', fetch);
+    expect(await api.discLabel('d.abc')).toBe('JPBD');
+    expect(await api.saveDiscLabel('d.abc', null)).toBe('JPBD');
+    expect(calls.map((c) => `${c.method ?? 'GET'} ${c.url}`)).toEqual(['GET /api/discs/d.abc/label', 'PUT /api/discs/d.abc/label']);
+    expect(JSON.parse(calls[1]!.body as string)).toEqual({ label: null });
+  });
+});
+
 describe('createAppApi AniList calls', () => {
   it('searches and gives each cover the token', async () => {
     const { fetch, urls } = recorder({ candidates: [hit(990010, '/api/anilist/990010/cover'), hit(990011, null)] });

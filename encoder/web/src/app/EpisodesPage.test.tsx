@@ -43,6 +43,8 @@ function fakeApi(playlist: PlaylistDetail = detail(), discs: LibraryAnswer['disc
     ...UNUSED_JOB_API,
     ...UNUSED_ANILIST_API,
     ...UNUSED_NAS_API,
+    discLabel: vi.fn(async () => null),
+    saveDiscLabel: vi.fn(async (_k: string, label: string | null) => label),
     remoteDisc: vi.fn(async () => ({ kind: 'remote', base: 'http://x/', token: 't', manifest: {} }) as never),
   };
 }
@@ -257,7 +259,7 @@ describe('EpisodesPage chapter names and AniList', () => {
     await ready('Name of chapter 1');
     fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalledTimes(1));
-    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {}, extras: {} });
+    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Opening' }, titles: {}, extras: {}, groups: '1-' });
     expect(await screen.findByText('Saved')).toBeTruthy();
   });
 
@@ -390,7 +392,7 @@ describe('EpisodesPage chapter names and AniList', () => {
     expect(screen.getByText('Low Tide')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Avant' } });
     await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
-    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Avant', '3': 'Cold open' }, titles: saved.titles, extras: {} });
+    expect(saveEpisodeInfo.mock.calls[0]![2]).toEqual({ chapterNames: { '1': 'Avant', '3': 'Cold open' }, titles: saved.titles, extras: {}, groups: '1-' });
   });
 });
 
@@ -639,5 +641,55 @@ describe('EpisodesPage NAS prefill and Mark checked', () => {
     expect(screen.getByText('The saved subtitles were made for episodes grouped as 1-3,4-. Group them that way, or line up the subtitles again.', { selector: '#check-result' })).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(true);
     expect(checkPlaylist).not.toHaveBeenCalled();
+  });
+});
+
+describe('EpisodesPage groups and release label', () => {
+  const ready = async (label: string) => waitFor(() => expect((screen.getByLabelText(label) as HTMLSelectElement).disabled).toBe(false));
+
+  it('saves the episode groups with every save', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    await show(api);
+    await ready('Name of chapter 1');
+    fireEvent.change(screen.getByLabelText('Episodes'), { target: { value: '1-3,4-6' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-3,4-');
+    fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo.mock.lastCall![2].chapterNames).toEqual({ '1': 'Opening' }));
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-3,4-');
+  });
+
+  it('shows the disc\'s release label and saves a new one', async () => {
+    const api = fakeApi();
+    api.discLabel = vi.fn(async () => 'JPBD');
+    await show(api);
+    const field = (await screen.findByLabelText('Release label')) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('JPBD'));
+    expect(screen.getByText("Names this disc's tracks, such as JPBD or USBD. A disc with a label can take another release's English tracks.")).toBeTruthy();
+    fireEvent.change(field, { target: { value: 'USBD' } });
+    await waitFor(() => expect(api.saveDiscLabel).toHaveBeenCalledWith(KEY, 'USBD'));
+  });
+
+  it('refuses a label that is not letters and digits, up to 8, and saves none', async () => {
+    const api = fakeApi();
+    await show(api);
+    const field = (await screen.findByLabelText('Release label')) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'US BD' } });
+    const message = await screen.findByText('Letters and digits, up to 8');
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(field.getAttribute('aria-describedby')).toContain(message.id);
+    fireEvent.change(field, { target: { value: 'ABCDEFGHI' } });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(api.saveDiscLabel).not.toHaveBeenCalled();
+  });
+
+  it('removes the label when the field is emptied', async () => {
+    const api = fakeApi();
+    api.discLabel = vi.fn(async () => 'JPBD');
+    await show(api);
+    const field = (await screen.findByLabelText('Release label')) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('JPBD'));
+    fireEvent.change(field, { target: { value: '' } });
+    await waitFor(() => expect(api.saveDiscLabel).toHaveBeenCalledWith(KEY, null));
   });
 });
