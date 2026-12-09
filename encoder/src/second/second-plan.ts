@@ -8,12 +8,15 @@ import { planRanges, type EpisodePlan } from '../plan/episodes';
 
 /**
  * Plans the part of the second disc's episode that overlaps `first`: the second episode's frames from
- * `max(0, offsetFrames)` to `min(secondFrameCount, offsetFrames + first.frameCount)`, cut by `planRanges`. The second
- * episode's own frame 0 is at `secondEpisodeStartMs` in its playlist, and `offsetFrames` is the second frame that shows
- * the first episode's frame 0 (negative when the second starts later). `leadMs` is the silence a track from the second
- * disc starts with when its episode begins after the first's picture, `max(0, -offsetFrames)` frames rounded to the
- * millisecond. The ranges are laid on the episode's own frame grid from its start time, so each end falls on the frame
- * meant and never a frame off; an end past the playlist's last tick (a last frame that runs a few milliseconds over) is held at it. Throws a `RangeError` when the two episodes share no frame.
+ * `max(0, offsetFrames)` to `min(secondFrameCount, offsetFrames + first.frameCount)`, cut by `planRanges`.
+ * `secondEpisodeStartMs` is the playlist time of the second episode's frame 0 (`firstFramePlaylistUs` over 1000), not
+ * a chapter mark, and `offsetFrames` is the second frame that shows the first episode's frame 0 (negative when the
+ * second starts later). `leadMs` is the silence a track from the second disc starts with when its episode begins after
+ * the first's picture, `max(0, -offsetFrames)` frames rounded to the millisecond. The ranges are laid on the frame grid
+ * from that start; an end past the playlist's last tick (a last frame that runs a few milliseconds over) is held at it.
+ * Throws a `RangeError` when the two episodes share no frame, and an `Error` when the planned stretch does not hold
+ * exactly the intended frames (a `secondFrameCount` longer than the episode, play items that are not a whole number of
+ * frames, a start between two frames), so a dub is never cut a frame short or shifted.
  */
 export function planSecond(o: {
   first: EpisodePlan;
@@ -37,5 +40,8 @@ export function planSecond(o: {
     o.audio,
     o.secondPmts,
   );
+  if (plan!.frameCount !== to - from) {
+    throw new Error(`The second disc's episode ${o.first.index} can't be cut frame-exactly: planned ${plan!.frameCount} frames, wanted ${to - from} from frame ${from}.`);
+  }
   return { plan: plan!, leadMs: Math.round(Math.max(0, -o.offsetFrames) * frameMs) };
 }

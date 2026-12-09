@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { loadPlaylist, type Playlist } from '../../src/disc/playlist';
 import { readPlaylistPmts, type PmtInfo } from '../../src/disc/pmt';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
-import { parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
+import { firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan } from '../../src/plan/episodes';
 import { planSecond } from '../../src/second/second-plan';
 import { fx } from '../paths';
 
@@ -35,7 +35,7 @@ const second = (n: number, offsetFrames: number, secondFrameCount = usEpisodes[n
     secondPlaylist: us.playlist,
     secondProbes: us.probes,
     secondPmts: us.pmts,
-    secondEpisodeStartMs: us.playlist.chapters[n * 2]!.start45 / 45,
+    secondEpisodeStartMs: firstFramePlaylistUs(us.playlist, usEpisodes[n]!) / 1000,
     secondFrameCount,
     offsetFrames,
     audio,
@@ -63,6 +63,10 @@ describe('planSecond', () => {
   it('stops at the end of the second episode and never exceeds the first', () => {
     expect(second(0, 0, 1000).plan.frameCount).toBe(1000);
     expect(second(0, 0).plan.frameCount).toBeLessThanOrEqual(jp[0]!.frameCount);
+  });
+
+  it('refuses a frame count longer than the episode instead of cutting it short', () => {
+    expect(() => second(1, 100, usEpisodes[1]!.frameCount + 500)).toThrow(/frame-exactly/);
   });
 
   it('refuses episodes that share no frame', () => {
