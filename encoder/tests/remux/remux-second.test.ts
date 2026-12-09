@@ -105,11 +105,12 @@ describe.skipIf(!haveRemuxTools)('a remux with a second disc', () => {
         ['S_HDMV/PGS', '[JPBD] Subtitles', 'jpn', false, false],
       ]);
       expect(firstMs.get(2)!).toBeLessThan(32);
-      // The dub is copied in whole AC-3 frames (32 ms): its first is the first that starts inside the US stretch, at
-      // most a frame after the lead (0 ms for episode 1, 501 ms for episode 2).
-      const lead = i === 0 ? 0 : 501;
-      expect(firstMs.get(3)!).toBeGreaterThanOrEqual(lead);
-      expect(firstMs.get(3)!).toBeLessThan(lead + 32);
+      // The dub is copied in whole AC-3 frames of 32 ms, cut on their own boundaries: its first block is the first
+      // frame whose PTS lies inside the US stretch, timed against the stretch's first video frame, plus the lead.
+      // Episode 1 (lead 0): the stretch starts 72 frames (3003 ms) into the US disc's clip, and the next AC-3 frame
+      // starts at 3008 ms (94 × 32), so 5 ms. Episode 2 (lead 501): its first AC-3 frame starts 29 ms after the
+      // stretch's first video frame, so 501 + 29 = 530 ms.
+      expect(Math.abs(firstMs.get(3)! - (i === 0 ? 5 : 530))).toBeLessThanOrEqual(1);
     }
     // Each line-up is kept in the data folder, so a rerun fingerprints nothing.
     expect(readdirSync(join(dataDir, 'lineups'))).toHaveLength(2);
@@ -148,6 +149,22 @@ describe.skipIf(!haveRemuxTools)('a remux with a second disc', () => {
     expect(readdirSync(out)).toEqual([]);
   }, 120_000);
 
+  it('writes an extra without a second disc beside paired episodes, in the Dual-Audio folder', async () => {
+    const { dataDir, keys } = await dataFolder([US]);
+    const out = mkdtempSync(join(tmpdir(), 'remux-second-extra-'));
+    const paths = await encodeEpisodes(
+      options(dataDir, out, { second: { folderOf: async (key) => keys.get(key) ?? null }, remux: { base: 'Lantern.Road.S01', tail: TAIL, extras: { 2: 'NCOP1' } } }),
+      () => {},
+    );
+    const folder = 'Lantern.Road.S01.1080p.BluRay.Remux.Dual-Audio.DD2.0.H.264-grp';
+    expect(paths.map((p) => relative(out, p))).toEqual([
+      join(folder, 'Lantern.Road.S01E01.1080p.BluRay.Remux.Dual-Audio.DD2.0.H.264-grp.mkv'),
+      join(folder, 'Extras', 'Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.DD2.0.H.264-grp.mkv'),
+    ]);
+    expect((await trackList(paths[0]!)).tracks.map((t) => t[1])).toContain('[USBD] English Dub');
+    expect((await trackList(paths[1]!)).tracks.map((t) => t[1])).toEqual(['[JPBD] Video', '[JPBD] Original Audio', '[JPBD] Cast Commentary', '[JPBD] Subtitles']);
+  }, 900_000);
+
   it('refuses an episode whose second disc it cannot open, rather than writing it without the dub', async () => {
     const { dataDir } = await dataFolder([US]);
     const out = mkdtempSync(join(tmpdir(), 'remux-second-closed-'));
@@ -157,7 +174,22 @@ describe.skipIf(!haveRemuxTools)('a remux with a second disc', () => {
 });
 
 // No pair fixture has LPCM: the second disc's LPCM goes to FLAC here, with a fixed lead and no line-up, through
-// remuxPlan's second tracks directly. disc1 is the first disc (two 4 s clips, LPCM), disc3 the second (LPCM 0x1100).
+// remuxPlan's second tracks directly. disc1 (two 4 s clips, LPCM) is both discs: the second's stretch is the first's
+// episode, so it ends where the first does.
+
+/** The samples in a FLAC frame at 48 kHz, from its header's block size (RFC 9639 §9.1.1). */
+function flacBlockSamples(frame: Uint8Array): number {
+  const code = frame[2]! >> 4;
+  if (code === 1) return 192;
+  if (code >= 2 && code <= 5) return 576 << (code - 2);
+  if (code >= 8) return 256 << (code - 8);
+  // The coded frame number's length is its first byte's leading ones (one byte when there are none).
+  const lead = frame[4]!;
+  let numberBytes = 1;
+  if (lead >= 0x80) while ((lead << numberBytes) & 0x80) numberBytes++;
+  const at = 4 + numberBytes;
+  return (code === 6 ? frame[at]! : (frame[at]! << 8) | frame[at + 1]!) + 1;
+}
 describe.skipIf(!haveRemuxTools)("a second disc's LPCM", () => {
   let first: Awaited<ReturnType<typeof planned>>;
   let second: Awaited<ReturnType<typeof planned>>;
@@ -171,12 +203,12 @@ describe.skipIf(!haveRemuxTools)("a second disc's LPCM", () => {
   }
   beforeAll(async () => {
     first = await planned('fixtures/disc1', '1-2');
-    second = await planned('fixtures/disc3', '1-');
+    second = await planned('fixtures/disc1', '1-2');
   });
 
-  it('is encoded to FLAC and starts at the lead', async () => {
+  /** Remuxes disc1's episode with disc1's same stretch as the second disc's LPCM, `leadMs` in; the second FLAC track's blocks and STREAMINFO. */
+  async function remuxWithLead(leadMs: number) {
     const out = join(mkdtempSync(join(tmpdir(), 'remux-second-lpcm-')), 'episode.mkv');
-    const endMs = Number(first.plan.durationNs / 1_000_000n);
     await remuxPlan(
       {
         plan: first.plan,
@@ -189,22 +221,38 @@ describe.skipIf(!haveRemuxTools)("a second disc's LPCM", () => {
           plan: second.plan,
           audio: [{ ...second.audio[0]!, name: '[USBD] English Dub', language: 'eng', isDefault: false }],
           pgs: [],
-          leadMs: 500,
-          endMs,
+          leadMs,
+          endMs: Number(first.plan.durationNs / 1_000_000n),
           label: 'USBD',
         },
       },
       () => {},
     );
     const mkv = await readMkv(out);
-    expect(mkv.tracks.map((t) => [t.codecId, t.name])).toEqual([
+    const track = mkv.tracks[2]!;
+    const blocks: { timeMs: number; data: Uint8Array }[] = [];
+    for await (const b of mkv.blocks()) if (b.track === track.number) blocks.push({ timeMs: b.timeMs, data: b.data });
+    const info = track.codecPrivate!.subarray(8);
+    const totalSamples = (info[13]! & 0x0f) * 2 ** 32 + Buffer.from(info).readUInt32BE(14);
+    return { mkv, track, blocks, totalSamples, samples: blocks.reduce((n, b) => n + flacBlockSamples(b.data), 0) };
+  }
+
+  it('is encoded to FLAC, and a stretch that ends at the episode\'s end keeps its last frame', async () => {
+    const whole = await remuxWithLead(0);
+    expect(whole.mkv.tracks.map((t) => [t.codecId, t.name])).toEqual([
       ['V_MPEG4/ISO/AVC', 'Video'],
       ['A_FLAC', 'English'],
       ['A_FLAC', '[USBD] English Dub'],
     ]);
-    const times: number[] = [];
-    for await (const b of mkv.blocks()) if (b.track === 3) times.push(b.timeMs);
-    expect(times[0]).toBe(500);
-    expect(Math.max(...times)).toBeLessThan(endMs);
+    expect(whole.blocks[0]!.timeMs).toBe(0);
+    expect(whole.totalSamples).toBe(whole.samples);
+    // A lead that puts the last FLAC frame's start exactly at the first episode's end: the frame is kept, so the
+    // track still holds every sample its STREAMINFO counts (and its MD5 covers).
+    const endMs = Number(first.plan.durationNs / 1_000_000n);
+    const lead = endMs - whole.blocks[whole.blocks.length - 1]!.timeMs;
+    const late = await remuxWithLead(lead);
+    expect(late.blocks[0]!.timeMs).toBe(lead);
+    expect(late.blocks).toHaveLength(whole.blocks.length);
+    expect(late.totalSamples).toBe(late.samples);
   }, 600_000);
 });

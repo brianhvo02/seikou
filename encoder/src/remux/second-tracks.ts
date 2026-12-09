@@ -33,7 +33,7 @@ export interface SecondTracks {
   pgs: readonly MkvSubtitleTrack[];
   /** How far after the first disc's first frame the second disc's tracks start, in milliseconds. */
   leadMs: number;
-  /** The first disc's episode length in milliseconds: nothing of the second disc starts at or after it. */
+  /** The first disc's episode length in milliseconds: no copied audio frame or PGS set of the second disc starts at or after it (a FLAC track is not cut). */
   endMs: number;
   /** The second disc's release label. */
   label: string;
@@ -147,6 +147,8 @@ export interface PairedEpisode {
   spec: EpisodeSpec;
   /** The languages of the first disc's audio the episode keeps. */
   audioLanguages: readonly string[];
+  /** An extra (the run's own label, or the Episodes page's): never paired, and left out of the run's agreement. */
+  extra?: boolean;
 }
 
 /** An episode's second disc: where it is, and its folder. */
@@ -160,7 +162,8 @@ export interface SecondDisc extends SecondSource {
  * label or keeps English audio); with `second.named` only that disc (and its playlist when named) is a candidate. A
  * candidate's English audio is looked for in its playlist when its folder opens; one that doesn't open is kept, and
  * refused below. Throws `SecondDiscError` when an episode has more than one candidate, when a candidate's disc can't
- * be opened (naming `--second`), when some of the episodes have a second disc and others don't (naming those without),
+ * be opened (naming `--second`), when some of the episodes have a second disc and others don't (naming those without;
+ * extras, never paired, don't count),
  * and when `named` holds none of them.
  */
 export async function secondDiscsOf(o: {
@@ -189,7 +192,7 @@ export async function secondDiscsOf(o: {
     discKey: o.discKey,
     episodes: o.episodes.map((e) => {
       const t = o.info?.titles[String(e.spec.from)];
-      return { index: e.index, anilistId: aniListIdOf(t), episode: t?.episode ?? null, extra: o.info?.extras?.[String(e.spec.from)] !== undefined };
+      return { index: e.index, anilistId: aniListIdOf(t), episode: t?.episode ?? null, extra: e.extra === true || o.info?.extras?.[String(e.spec.from)] !== undefined };
     }),
     firstHasEnglish: o.episodes.some((e) => e.audioLanguages.includes('eng')),
     hasEnglishAudio: async (key, playlistId) => {
@@ -212,11 +215,13 @@ export async function secondDiscsOf(o: {
     }
     out.set(e.index, { ...source, discDir });
   }
-  const without = o.episodes.filter((e) => out.get(e.index) === null).map((e) => e.index);
-  if (named !== undefined && without.length === o.episodes.length && o.episodes.length > 0) {
+  // Extras are never paired, so they don't count for or against the run's agreement.
+  const episodes = o.episodes.filter((e) => e.extra !== true && o.info?.extras?.[String(e.spec.from)] === undefined);
+  const without = episodes.filter((e) => out.get(e.index) === null).map((e) => e.index);
+  if (named !== undefined && without.length === episodes.length && episodes.length > 0) {
     throw new SecondDiscError(`The disc named by --second holds none of these episodes: its Episodes page must title them as this disc's are, and give it a release label.`);
   }
-  if (without.length > 0 && without.length < o.episodes.length) {
+  if (without.length > 0 && without.length < episodes.length) {
     const list = without.length === 1 ? `Episode ${without[0]} has` : `Episodes ${without.slice(0, -1).join(', ')} and ${without[without.length - 1]} have`;
     throw new SecondDiscError(`${list} no second disc, while the others of this run do; remux them in a run of their own, or pass --no-second.`);
   }

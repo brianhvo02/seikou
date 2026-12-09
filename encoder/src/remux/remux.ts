@@ -112,7 +112,8 @@ interface RemuxAudio {
  * `<outPath>.partial` and renamed when complete, the chain's own error when one fails, an `AbortError` on abort.
  *
  * With `o.second`, its audio streams are cut from its plan the same way (LPCM to FLAC, the rest copied), moved
- * `leadMs` later and cut at `endMs` (`shiftAudioPackets`), and written after the first of `o.audio` and before the rest
+ * `leadMs` later and, when copied, cut at `endMs` (`shiftAudioPackets`; a FLAC track keeps every frame, so its
+ * STREAMINFO's count and MD5 hold), and written after the first of `o.audio` and before the rest
  * (the first disc's original audio, the dub, then its commentaries); its PGS tracks, moved the same way
  * (`shiftPgsTrack`), go before the first of `o.subtitles`' `S_HDMV/PGS` tracks (after the ASS tracks, before the first
  * disc's PGS). Its plan's clips must be fetched as the first's.
@@ -125,7 +126,14 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
     await assertPlanFetched(second.plan);
   }
   const firsts: RemuxAudio[] = o.audio.map((selected, index) => ({ plan, index, selected, shift: null }));
-  const seconds: RemuxAudio[] = (second?.audio ?? []).map((selected, index) => ({ plan: second!.plan, index, selected, shift: { leadMs: second!.leadMs, endMs: second!.endMs } }));
+  // A FLAC track is never cut at the end: its STREAMINFO counts every sample flac encoded, and `planSecond` already
+  // ends the stretch with the first episode; a copied stream's whole frames may run past it.
+  const seconds: RemuxAudio[] = (second?.audio ?? []).map((selected, index) => ({
+    plan: second!.plan,
+    index,
+    selected,
+    shift: { leadMs: second!.leadMs, endMs: selected.codingType === LPCM ? Infinity : second!.endMs },
+  }));
   const audio = [...firsts.slice(0, 1), ...seconds, ...firsts.slice(1)];
   const firstPgs = (o.subtitles ?? []).findIndex((t) => t.codecId === 'S_HDMV/PGS');
   const subtitles =
@@ -236,7 +244,7 @@ interface ReleaseNaming {
   tail: string;
   extras: Readonly<Record<number, string>>;
   info: EpisodeInfo | null;
-  /** Every episode carries a second disc's dub: `{audio}` starts `Dual-Audio.` (see `releaseTokens`). */
+  /** Every episode carries a second disc's dub: `{audio}` starts `Dual-Audio.` (see `releaseTokens`), in the folder and each episode's file but not an extra's, which has no dub. */
   dualAudio?: boolean;
 }
 
@@ -325,7 +333,7 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
     }
     const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
     const { first: lead, picture } = await read(episode);
-    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, lead, number, picture, { dualAudio: o.dualAudio === true }) });
+    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, lead, number, picture, { dualAudio: o.dualAudio === true && extra === null }) });
   }
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();

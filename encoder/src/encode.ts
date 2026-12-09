@@ -336,14 +336,17 @@ export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'ou
 
 /**
  * Each wanted episode's second disc in a remux run (`secondDiscsOf`), by its number in the list: the run's disc and
- * Episodes page, each episode's spec and the languages of the audio it keeps (`audioOf`).
+ * Episodes page, each episode's spec, the languages of the audio it keeps (`audioOf`) and whether the run's own
+ * `extras` make it an extra (the Episodes page's are read there).
  */
 async function runSeconds(
-  o: Pick<EncodeOptions, 'dataDir' | 'second'>,
+  o: Pick<EncodeOptions, 'dataDir' | 'second' | 'remux'>,
   inputs: Pick<RunInputs, 'specs' | 'wanted' | 'discKey' | 'info'>,
   audioOf: (index: number) => readonly Pick<SelectedAudio, 'language'>[],
 ): Promise<Map<number, SecondDisc | null>> {
-  const episodes = inputs.specs.flatMap((spec, i) => (inputs.wanted(i + 1) ? [{ index: i + 1, spec, audioLanguages: audioOf(i + 1).map((a) => a.language) }] : []));
+  const episodes = inputs.specs.flatMap((spec, i) =>
+    inputs.wanted(i + 1) ? [{ index: i + 1, spec, audioLanguages: audioOf(i + 1).map((a) => a.language), extra: o.remux?.extras[i + 1] !== undefined }] : [],
+  )
   return secondDiscsOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes, second: o.second });
 }
 
