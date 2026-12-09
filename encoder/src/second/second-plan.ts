@@ -4,7 +4,7 @@ import type { Playlist } from '../disc/playlist';
 import type { ClipProbe } from '../disc/probe';
 import type { PmtInfo } from '../disc/pmt';
 import type { SelectedAudio } from '../plan/audio-streams';
-import { planRanges, type EpisodePlan } from '../plan/episodes';
+import { firstFramePlaylistUs, planRanges, type EpisodePlan } from '../plan/episodes';
 
 /**
  * Plans the part of the second disc's episode that overlaps `first`: the second episode's frames from
@@ -16,7 +16,7 @@ import { planRanges, type EpisodePlan } from '../plan/episodes';
  * from that start; an end past the playlist's last tick (a last frame that runs a few milliseconds over) is held at it.
  * Throws a `RangeError` when the two episodes share no frame, and an `Error` when the planned stretch does not hold
  * exactly the intended frames (a `secondFrameCount` longer than the episode, play items that are not a whole number of
- * frames, a start between two frames), so a dub is never cut a frame short or shifted.
+ * frames, a start between two frames, which moves the first frame), so a dub is never cut a frame short or longer, and a stretch whose first frame lies more than 2 ms from the intended time is refused too.
  */
 export function planSecond(o: {
   first: EpisodePlan;
@@ -42,6 +42,11 @@ export function planSecond(o: {
   );
   if (plan!.frameCount !== to - from) {
     throw new Error(`The second disc's episode ${o.first.index} can't be cut frame-exactly: planned ${plan!.frameCount} frames, wanted ${to - from} from frame ${from}.`);
+  }
+  const got = firstFramePlaylistUs(o.secondPlaylist, plan!) / 1000;
+  const want = o.secondEpisodeStartMs + from * frameMs;
+  if (Math.abs(got - want) > 2) {
+    throw new Error(`The second disc's episode ${o.first.index} can't be cut frame-exactly: the stretch starts at ${got.toFixed(1)} ms, wanted ${want.toFixed(1)} ms.`);
   }
   return { plan: plan!, leadMs: Math.round(Math.max(0, -o.offsetFrames) * frameMs) };
 }

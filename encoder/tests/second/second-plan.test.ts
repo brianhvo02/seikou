@@ -29,13 +29,13 @@ beforeAll(async () => {
   usEpisodes = planEpisodes(us.playlist, us.probes, parseEpisodeSpec('1-2,3-4', 4), audio, us.pmts);
 });
 
-const second = (n: number, offsetFrames: number, secondFrameCount = usEpisodes[n]!.frameCount) =>
+const second = (n: number, offsetFrames: number, secondFrameCount = usEpisodes[n]!.frameCount, startShiftMs = 0) =>
   planSecond({
     first: jp[n]!,
     secondPlaylist: us.playlist,
     secondProbes: us.probes,
     secondPmts: us.pmts,
-    secondEpisodeStartMs: firstFramePlaylistUs(us.playlist, usEpisodes[n]!) / 1000,
+    secondEpisodeStartMs: firstFramePlaylistUs(us.playlist, usEpisodes[n]!) / 1000 + startShiftMs,
     secondFrameCount,
     offsetFrames,
     audio,
@@ -67,6 +67,12 @@ describe('planSecond', () => {
 
   it('refuses a frame count longer than the episode instead of cutting it short', () => {
     expect(() => second(1, 100, usEpisodes[1]!.frameCount + 500)).toThrow(/frame-exactly/);
+  });
+
+  it('refuses a start that falls half a frame off the grid', () => {
+    const frameMs = (usEpisodes[0]!.video.fpsDen * 1000) / usEpisodes[0]!.video.fpsNum;
+    expect(() => second(0, 72, undefined, frameMs / 2 + 1)).toThrow(/frame-exactly/);
+    expect(() => second(0, 72, undefined, -(frameMs / 2 + 1))).toThrow(/frame-exactly/);
   });
 
   it('refuses episodes that share no frame', () => {
