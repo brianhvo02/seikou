@@ -318,14 +318,15 @@ export async function prepareSecondTracks(o: {
   const [whole] = planEpisodes(playlist, probes, [spec!], audio, pmts);
 
   const cache = new LineUpCache(o.dataDir);
-  const key = lineUpKey(o.firstSide, { discKey: second.discKey, playlistId: second.playlistId, spec: spec! });
+  const excused = excusedRanges(first);
+  const key = lineUpKey(o.firstSide, { discKey: second.discKey, playlistId: second.playlistId, spec: spec! }, excused);
   let line: LineUp | null = await cache.get(key);
   if (line === null) {
     checkLineUpLength(first);
     checkLineUpLength(whole!);
     const firstPrints = await fingerprintEpisode(first, o.tools, o.cacheDir, o.signal);
     const secondPrints = await fingerprintEpisode(whole!, o.tools, o.cacheDir, o.signal);
-    line = await lineUp(firstPrints, secondPrints, { excused: excusedRanges(first), labels: { first: o.firstLabel, second: second.label } });
+    line = await lineUp(firstPrints, secondPrints, { excused, labels: { first: o.firstLabel, second: second.label } });
     await cache.put(key, line);
   }
 

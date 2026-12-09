@@ -5,6 +5,12 @@
  */
 import { FINGERPRINT_SCALE, type Fingerprints } from './fingerprint';
 
+/**
+ * The line-up's version, part of every cache key (`lineUpKey`): raise it whenever the fingerprints, the search or a
+ * threshold changes, so a line-up made the old way is never reused.
+ */
+export const LINE_UP_VERSION = 2;
+
 /** The first and last this many milliseconds of an episode may disagree: logo cards and credits sit there. */
 export const EXCUSED_EDGE_MS = 120_000;
 /** Episodes longer than this are not lined up: their fingerprints would take more memory than the app should hold. */

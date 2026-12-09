@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FINGERPRINT_SCALE, normaliseFingerprint, type Fingerprints } from '../../src/second/fingerprint';
 import { LineUpCache, lineUpKey } from '../../src/second/lineup-cache';
-import { checkLineUpLength, EXCUSED_EDGE_MS, lineUp, LineUpError, type LineUp } from '../../src/second/lineup';
+import { checkLineUpLength, EXCUSED_EDGE_MS, LINE_UP_VERSION, lineUp, LineUpError, type LineUp } from '../../src/second/lineup';
 
 // Synthetic episodes: still scenes of 12 to 72 frames, each a random picture with a little noise from frame to frame,
 // as decoded stills look. Fingerprints are 64 values long here; lineUp takes any length, as long as both agree.
@@ -214,17 +215,27 @@ describe('LineUpCache', () => {
   const b = { discKey: 'disc-b', playlistId: '00001', spec: { from: 3, to: null } };
 
   it('keys a pair of episodes by a sha1 that changes with either side', () => {
-    expect(lineUpKey(a, b)).toMatch(/^[0-9a-f]{40}$/);
-    expect(lineUpKey(a, b)).toBe(lineUpKey({ ...a }, { ...b }));
-    expect(lineUpKey(a, b)).not.toBe(lineUpKey(b, a));
-    expect(lineUpKey(a, b)).not.toBe(lineUpKey(a, { ...b, spec: { from: 3, to: 4 } }));
+    expect(lineUpKey(a, b, [])).toMatch(/^[0-9a-f]{40}$/);
+    expect(lineUpKey(a, b, [])).toBe(lineUpKey({ ...a }, { ...b }, []));
+    expect(lineUpKey(a, b, [])).not.toBe(lineUpKey(b, a, []));
+    expect(lineUpKey(a, b, [])).not.toBe(lineUpKey(a, { ...b, spec: { from: 3, to: 4 } }, []));
+  });
+
+  it('changes the key with the excused ranges and the line-up version', () => {
+    const opening = [{ fromFrame: 0, toFrame: 2158 }];
+    expect(lineUpKey(a, b, opening)).not.toBe(lineUpKey(a, b, []));
+    expect(lineUpKey(a, b, opening)).not.toBe(lineUpKey(a, b, [{ fromFrame: 0, toFrame: 2159 }]));
+    expect(LINE_UP_VERSION).toBeGreaterThanOrEqual(2);
+    const sides = (s: { discKey: string; playlistId: string; spec: { from: number; to: number | null } }): unknown[] => [s.discKey, s.playlistId, s.spec.from, s.spec.to];
+    const unversioned = createHash('sha1').update(JSON.stringify([sides(a), sides(b)])).digest('hex');
+    expect(lineUpKey(a, b, [])).not.toBe(unversioned);
   });
 
   it('keeps a line-up under <data>/lineups/<key>.json', async () => {
     const data = await mkdtemp(join(tmpdir(), 'lineup-cache-'));
     try {
       const cache = new LineUpCache(data);
-      const key = lineUpKey(a, b);
+      const key = lineUpKey(a, b, []);
       expect(await cache.get(key)).toBeNull();
       const l: LineUp = { offsetFrames: -12, windows: [{ fromFrame: 0, toFrame: 1439, agrees: true, closeness: 0.25 }] };
       await cache.put(key, l);
@@ -238,7 +249,7 @@ describe('LineUpCache', () => {
   it('reads an unreadable file as no line-up', async () => {
     const data = await mkdtemp(join(tmpdir(), 'lineup-cache-'));
     try {
-      const key = lineUpKey(a, b);
+      const key = lineUpKey(a, b, []);
       await mkdir(join(data, 'lineups'));
       await writeFile(join(data, 'lineups', `${key}.json`), '{"offsetFrames":');
       expect(await new LineUpCache(data).get(key)).toBeNull();

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EpisodeSpec } from '../plan/episodes';
-import type { LineUp } from './lineup';
+import { LINE_UP_VERSION, type FrameRange, type LineUp } from './lineup';
 
 /** One side of a pair: the disc, its playlist and the episode's chapters on it. */
 export interface LineUpSide {
@@ -16,10 +16,15 @@ export interface LineUpSide {
   spec: EpisodeSpec;
 }
 
-/** The cache key of a line-up of `second`'s episode against `first`'s: the sha1, in hex, of both sides in order. */
-export function lineUpKey(first: LineUpSide, second: LineUpSide): string {
+/**
+ * The cache key of a line-up of `second`'s episode against `first`'s with the first's `excused` ranges: the sha1, in
+ * hex, of `LINE_UP_VERSION`, both sides in order and the excused ranges, so new thresholds or renamed opening and
+ * ending chapters line the pair up again.
+ */
+export function lineUpKey(first: LineUpSide, second: LineUpSide, excused: readonly FrameRange[]): string {
   const side = (s: LineUpSide): unknown[] => [s.discKey, s.playlistId, s.spec.from, s.spec.to];
-  return createHash('sha1').update(JSON.stringify([side(first), side(second)])).digest('hex');
+  const ranges = excused.map((r) => [r.fromFrame, r.toFrame]);
+  return createHash('sha1').update(JSON.stringify([LINE_UP_VERSION, side(first), side(second), ranges])).digest('hex');
 }
 
 function isLineUp(v: unknown): v is LineUp {
