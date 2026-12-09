@@ -112,8 +112,6 @@ export interface DefaultMetadataInput {
   readonly pgs?: readonly { readonly pid: number; readonly language: string }[];
   /** The chosen subtitle tracks of each episode, keyed by episode index, in the order to offer them. */
   readonly tracks: Readonly<Record<number, readonly DefaultTrackInput[]>>;
-  /** The disc's release label, which names its tracks' defaults as the remux does; absent or null for none. */
-  readonly label?: string | null;
 }
 
 /** An ISO 639-2 code as the record stores it: three lowercase letters, else `und` (undetermined). */
@@ -284,6 +282,56 @@ export function defaultSecondAudioName(label: string, language: string, nth: num
   return labelledName(label, secondAudioPart(language, nth));
 }
 
+/** A name in the labelled form, `[<label>] <part>`, the label being 1 to 8 letters or digits. */
+const LABELLED_NAME = /^\[[A-Za-z0-9]{1,8}\] (.+)$/;
+/** The first disc's default audio names without their label (`firstAudioParts`'s forms). */
+const FIRST_AUDIO_PART = /^(Original Audio|Cast Commentary|Staff Commentary|Commentary \d+|.+ Audio( \d+)?)$/;
+/** The first disc's default PGS names without their label (`firstPgsParts`'s forms). */
+const FIRST_PGS_PART = /^Subtitles( \d+)?$/;
+
+/**
+ * Whether a saved name of the first disc's track of `kind` is one of the remux's labelled defaults under any label
+ * (`[JPBD] Video`, `[JPBD] Original Audio`, `[JPBD] Subtitles 2`): the backend reads such a name as the unlabelled
+ * default in an encode, and the page does too. A name typed in exactly that form counts as a default.
+ */
+export function isLabelledFirstDiscDefault(name: string, kind: 'video' | 'audio' | 'pgs'): boolean {
+  const part = LABELLED_NAME.exec(name)?.[1];
+  if (part === undefined) return false;
+  return kind === 'video' ? part === 'Video' : (kind === 'audio' ? FIRST_AUDIO_PART : FIRST_PGS_PART).test(part);
+}
+
+/** The names a remux of a disc labelled `label` gives the first disc's tracks where the draft's name is untyped, by PID (video under `video`); null where the name is kept as typed. */
+export interface RemuxFirstDiscNames {
+  readonly video: string | null;
+  readonly audio: ReadonlyMap<number, string>;
+  readonly pgs: ReadonlyMap<number, string>;
+}
+
+/**
+ * What a remux of a disc labelled `label` names the first disc's tracks of `draft`, as the backend's `labelFirstDisc`
+ * does: the video `[<label>] Video`, the kept audio streams in order `firstAudioParts`'s names, the kept PG streams
+ * `firstPgsParts`'s, each under the label, only where the saved name is untyped (no name or `Video` for video; no name
+ * or the language's name for audio; `<Language> (disc)` for PGS; or a labelled default under any label). The panel
+ * shows them beside the fields; the record keeps the unlabelled names, so an encode never carries a label.
+ */
+export function remuxFirstDiscNames(label: string, draft: Pick<EpisodeDraft, 'video' | 'audio' | 'pgs'>): RemuxFirstDiscNames {
+  const untyped = (name: string, language: string, kind: 'video' | 'audio' | 'pgs', part: string): boolean => {
+    if (LABELLED_NAME.exec(name)?.[1] === part) return true;
+    if (kind === 'video') return name === '' || name === 'Video';
+    if (kind === 'audio') return name === '' || name === trackLanguageName(language);
+    return name === defaultPgsName(language);
+  };
+  const audio = draft.audio.filter((a) => a.included);
+  const pgs = draft.pgs.filter((g) => g.included);
+  const audioParts = firstAudioParts(audio);
+  const pgsParts = firstPgsParts(pgs);
+  return {
+    video: untyped(draft.video.name, draft.video.language, 'video', 'Video') ? labelledName(label, 'Video') : null,
+    audio: new Map(audio.flatMap((a, i) => (untyped(a.name, a.language, 'audio', audioParts[i]!) ? [[a.pid, labelledName(label, audioParts[i]!)] as const] : []))),
+    pgs: new Map(pgs.flatMap((g, i) => (untyped(g.name, g.language, 'pgs', pgsParts[i]!) ? [[g.pid, labelledName(label, pgsParts[i]!)] as const] : []))),
+  };
+}
+
 /**
  * Whether a saved second-disc audio name is that stream's default under some label (`[OLD] English Dub` for the first
  * English stream), so the page reads it as no name: the remux names it under the disc's current label.
@@ -318,27 +366,24 @@ export function defaultSecond(streams: SecondStreams | null | undefined): Second
 /**
  * The metadata the page proposes before the user edits anything: the MKV title from the show and AniList's episode
  * title, an unnamed video track in `und`, each audio stream named after its stream-table language (`und` and unnamed
- * when the disc gives none), each PG stream `<Language> (disc)`, or on a disc with a release label (`label`) the
- * remux's labelled names: `[<label>] Video`, `[<label>] Original Audio` and the commentaries (`firstAudioParts`),
- * `[<label>] Subtitles` (`firstPgsParts`); each subtitle track named after its group and kind in the release's language, and
+ * when the disc gives none), each PG stream `<Language> (disc)`, whether or not the disc has a release label (the record
+ * is shared by encodes and remuxes; a remux labels these names when it runs, and the panel shows those names beside
+ * them, `remuxFirstDiscNames`); each subtitle track named after its group and kind in the release's language, and
  * chapters named from `chapterNames` by the episode's `firstChapter`, else `Chapter n`. Every track is ticked; nothing
  * is marked edited.
  */
 export function defaultMetadata(input: DefaultMetadataInput): MetadataDraft {
   const episodes: Record<number, EpisodeDraft> = {};
-  const label = input.label ?? null;
   const audio = input.audio.map((a) => ({ pid: a.pid, language: languageCode(a.language) }));
   const pgs = (input.pgs ?? []).map((g) => ({ pid: g.pid, language: languageCode(g.language) }));
-  const audioParts = firstAudioParts(audio);
-  const pgsParts = firstPgsParts(pgs);
   for (const e of input.episodes) {
     episodes[e.index] = {
       index: e.index,
       episodeTitle: e.title ?? '',
       title: defaultTitle(input.show, e.number ?? e.index, e.title),
-      video: { name: label === null ? '' : labelledName(label, 'Video'), language: 'und' },
-      audio: audio.map((a, i) => ({ pid: a.pid, name: label === null ? languageName(a.language) : labelledName(label, audioParts[i]!), language: a.language, included: true })),
-      pgs: pgs.map((g, i) => ({ pid: g.pid, name: label === null ? defaultPgsName(g.language) : labelledName(label, pgsParts[i]!), language: g.language, included: true })),
+      video: { name: '', language: 'und' },
+      audio: audio.map((a) => ({ pid: a.pid, name: languageName(a.language), language: a.language, included: true })),
+      pgs: pgs.map((g) => ({ pid: g.pid, name: defaultPgsName(g.language), language: g.language, included: true })),
       second: defaultSecond(e.second),
       chapters: episodeChapterNames(e.firstChapter === undefined ? {} : (input.chapterNames ?? {}), e.firstChapter ?? 1, e.chapterCount),
       tracks: (input.tracks[e.index] ?? []).map(defaultTrack),

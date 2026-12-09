@@ -1133,6 +1133,12 @@ input.language-code {
   font-size: 13px;
 }
 
+/* the name a remux of a labelled disc gives an untyped track, on its own line under the fields */
+.track-fields .remux-name {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+
 .track-order {
   display: flex;
   align-items: center;

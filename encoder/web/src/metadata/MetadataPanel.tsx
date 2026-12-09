@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent as React
 import type { EpisodesAnswer, RecordAudio, SecondChoice } from '../api-types';
 import type { HelperAction, HelperState } from '../helper-model';
 import { clock } from '../steps/lineup-model';
-import { defaultChapterName, defaultSecondAudioName, languageCode, languageName, move, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
+import { defaultChapterName, defaultSecondAudioName, languageCode, languageName, move, remuxFirstDiscNames, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
 
 /** What the Details sheet needs. */
 export interface MetadataPanelProps {
@@ -290,8 +290,13 @@ function StreamRow({ tick, name, children }: { tick: ReactNode; name: ReactNode;
   );
 }
 
+/** The name a remux of a labelled disc gives a track whose name is untyped, beside its field; nothing without one. */
+function RemuxName({ name }: { name: string | null | undefined }) {
+  return name === null || name === undefined ? null : <span className="hint remux-name">{`In a remux: ${name}`}</span>;
+}
+
 /** The first disc's PG streams, by PID. */
-function PgsRows({ rows, onChange }: { rows: readonly RecordAudio[]; onChange: (next: RecordAudio[]) => void }) {
+function PgsRows({ rows, remux, onChange }: { rows: readonly RecordAudio[]; remux: ReadonlyMap<number, string> | null; onChange: (next: RecordAudio[]) => void }) {
   const update = (i: number, next: RecordAudio) => onChange(rows.map((r, j) => (j === i ? next : r)));
   return (
     <ul className="reorder" aria-label="Subtitle streams of this disc">
@@ -302,6 +307,7 @@ function PgsRows({ rows, onChange }: { rows: readonly RecordAudio[]; onChange: (
           name={<input type="text" className="track-name" aria-label={`Name of PGS stream ${i + 1}`} value={g.name} placeholder="No name" onChange={(e) => update(i, { ...g, name: e.target.value })} />}
         >
           <LanguageField label={`Language of PGS stream ${i + 1}`} value={g.language} onChange={(language) => update(i, { ...g, language })} />
+          <RemuxName name={remux?.get(g.pid)} />
         </StreamRow>
       ))}
     </ul>
@@ -358,23 +364,28 @@ function SecondRows({ second, onChange }: { second: SecondDraft; onChange: (next
 /** The fields of one episode. */
 function EpisodeFields({
   draft,
+  releaseLabel,
   chapterStartsUs,
   chaptersLocked,
   edit,
   saveChapters,
 }: {
   draft: EpisodeDraft;
+  releaseLabel: string | null;
   chapterStartsUs: readonly number[];
   chaptersLocked: string | null;
   edit: (field: string, value: unknown) => void;
   saveChapters: (fields: readonly string[]) => void;
 }) {
+  // on a labelled disc, the names a remux gives the tracks left untyped; the record keeps the plain ones for encodes
+  const remux = releaseLabel === null ? null : remuxFirstDiscNames(releaseLabel, draft);
   const audioView: RowView<RecordAudio> = {
     describe: (a) => `${languageName(a.language) || 'Undetermined'} audio`,
     fields: (a, i, update) => (
       <>
         <input type="text" className="track-name" aria-label={`Name of audio stream ${i + 1}`} value={a.name} placeholder="No name" onChange={(e) => update({ ...a, name: e.target.value })} />
         <LanguageField label={`Language of audio stream ${i + 1}`} value={a.language} onChange={(language) => update({ ...a, language })} />
+        <RemuxName name={remux?.audio.get(a.pid)} />
       </>
     ),
   };
@@ -401,6 +412,7 @@ function EpisodeFields({
           <div className="track-fields">
             <input type="text" className="track-name" aria-label="Video name" value={draft.video.name} placeholder="No name" onChange={(e) => edit('video', { ...draft.video, name: e.target.value })} />
             <LanguageField label="Video language" value={draft.video.language} onChange={(language) => edit('video', { ...draft.video, language })} />
+            <RemuxName name={remux?.video} />
           </div>
         </div>
       </section>
@@ -417,7 +429,7 @@ function EpisodeFields({
       {draft.pgs.length > 0 && (
         <section aria-labelledby="details-pgs">
           <h3 id="details-pgs">Subtitle streams</h3>
-          <PgsRows rows={draft.pgs} onChange={(next) => edit('pgs', next)} />
+          <PgsRows rows={draft.pgs} remux={remux?.pgs ?? null} onChange={(next) => edit('pgs', next)} />
         </section>
       )}
 
@@ -519,6 +531,7 @@ export function MetadataPanel({ state, dispatch, episodes, chaptersLocked, onCha
             <EpisodeFields
               key={shown.index}
               draft={shown}
+              releaseLabel={episodes.releaseLabel ?? null}
               chapterStartsUs={times?.chapters.map((c) => c.startUs) ?? []}
               chaptersLocked={chaptersLocked}
               edit={edit(shown.index)}

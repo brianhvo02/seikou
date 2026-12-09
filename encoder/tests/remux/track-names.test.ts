@@ -10,6 +10,7 @@ import {
   relabelSecondPgsName,
   secondAudioName,
   signsStreamIndex,
+  unlabelFirstDisc,
 } from '../../src/remux/track-names';
 import { fx } from '../paths';
 
@@ -95,5 +96,30 @@ describe('track names', () => {
     expect(signsStreamIndex([3, 22])).toBe(0);
     expect(signsStreamIndex([10, 8])).toBeNull();
     expect(signsStreamIndex([10])).toBeNull();
+  });
+});
+
+describe('unlabelFirstDisc', () => {
+  it("reads a labelled default as the unlabelled disc's default and keeps every other name", () => {
+    const out = unlabelFirstDisc({
+      videoName: '[JPBD] Video',
+      audio: [
+        { name: '[JPBD] Original Audio', language: 'jpn' },
+        { name: '[JPBD] Commentary 3', language: 'jpn' },
+        { name: '[JPBD] English Audio 2', language: 'eng' },
+        { name: '[JPBD] Original Audio', language: 'und' },
+        { name: '[JPBD] Starfall', language: 'eng' },
+        { name: 'Japanese', language: 'jpn' },
+      ],
+      pgs: [
+        { name: '[JPBD] Subtitles 2', language: 'jpn' },
+        { name: '[JPBD] Signs', language: 'eng' },
+      ],
+    });
+    expect(out.videoName).toBe('');
+    expect(out.audio.map((a) => a.name)).toEqual(['Japanese', 'Japanese', 'English', '', '[JPBD] Starfall', 'Japanese']);
+    expect(out.pgs.map((g) => g.name)).toEqual(['Japanese (disc)', '[JPBD] Signs']);
+    expect(unlabelFirstDisc({ videoName: null, audio: [], pgs: [] }).videoName).toBeNull();
+    expect(unlabelFirstDisc({ videoName: 'Video', audio: [], pgs: [] }).videoName).toBe('Video');
   });
 });

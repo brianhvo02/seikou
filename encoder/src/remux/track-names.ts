@@ -4,7 +4,7 @@
  * untouched. The app's Details page shows the same defaults (`encoder/web/src/metadata/metadata-model.ts`), and
  * `encoder/tests/remux/default-names-agree.test.ts` keeps the two in step.
  */
-import { languageName } from '../plan/language-name';
+import { detailsLanguageName, languageName } from '../plan/language-name';
 
 /** `name` with the disc's `label` in front: `[USBD] English Dub`. */
 export function labelledName(label: string, name: string): string {
@@ -105,6 +105,34 @@ export function isOldDefaultName(name: string, language: string, kind: 'video' |
  */
 function isUntyped(name: string, language: string, kind: 'video' | 'audio' | 'pgs', part: string): boolean {
   return isOldDefaultName(name, language, kind) || labelledPart(name) === part;
+}
+
+/** The first disc's default audio names without their label: `Original Audio`, the commentaries, `<Language> Audio[ n]`. */
+const FIRST_AUDIO_PART = /^(Original Audio|Cast Commentary|Staff Commentary|Commentary \d+|.+ Audio( \d+)?)$/;
+/** The first disc's default PGS names without their label: `Subtitles`, `Subtitles 2` and on. */
+const FIRST_PGS_PART = /^Subtitles( \d+)?$/;
+
+/**
+ * The first disc's track names in an encode, or a remux of a disc with no release label: a name in the labelled form
+ * whose part is one of the remux's defaults (`[JPBD] Video`, `[JPBD] Original Audio`, `[JPBD] Commentary 3`, `[JPBD]
+ * Subtitles 2`) is taken for the default an unlabelled disc's Details page saves (no video name, the audio's language
+ * name or nothing, `<Language> (disc)`), so a label never reaches an encode; every other name as it is. A name typed
+ * in exactly that form counts as a default too.
+ */
+export function unlabelFirstDisc<A extends { name: string; language: string }, P extends { name: string; language: string }>(o: {
+  videoName: string | null;
+  audio: readonly A[];
+  pgs: readonly P[];
+}): { videoName: string | null; audio: A[]; pgs: P[] } {
+  const part = (name: string, pattern: RegExp): boolean => {
+    const p = labelledPart(name);
+    return p !== null && pattern.test(p);
+  };
+  return {
+    videoName: o.videoName !== null && labelledPart(o.videoName) === 'Video' ? '' : o.videoName,
+    audio: o.audio.map((a) => (part(a.name, FIRST_AUDIO_PART) ? { ...a, name: detailsLanguageName(a.language) } : a)),
+    pgs: o.pgs.map((t) => (part(t.name, FIRST_PGS_PART) ? { ...t, name: `${languageName(t.language)} (disc)` } : t)),
+  };
 }
 
 /**

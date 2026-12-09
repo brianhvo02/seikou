@@ -13,6 +13,7 @@ import { readPlaylistPmts } from '../src/disc/pmt';
 import { readMkv } from '../src/mux/mkv-file';
 import { nodeRangeReader } from '../src/mux/node-io';
 import { NoAudioChosenError } from '../src/subs/encode-record';
+import { DiscLabelStore } from '../src/plan/disc-label';
 import { RecordStore, type SubtitleRecord } from '../src/subs/record';
 import { ReleaseCache } from '../src/subs/release-cache';
 import { Id, openMatroska } from '@seikou/matroska';
@@ -356,6 +357,48 @@ describe.skipIf(!haveTools)('end to end on disc3', () => {
       ['Original', 'jpn', 0n],
     ]);
     expect(events.filter((e) => e.kind === 'log').map((e) => e.message)).toEqual([expect.stringContaining('audio PID 0x1102 is not in the saved record')]);
+  }, 600_000);
+
+  it("names an encode of a labelled disc as an unlabelled one, reading a record's labelled defaults as the plain ones", async () => {
+    const out = mkdtempSync(join(tmpdir(), 'et-'));
+    const opts: EncodeOptions = { discDir: fx('fixtures/disc3'), playlistId: '00000', episodes: '1-', outDir: out, namePattern: 'ep-{n}', crf: 50, preset: 10, extraSvtArgs: [], filmGrain: 4, cacheDir: join(out, 'cache'), tools: toolPaths()!, dataDir: join(out, 'data'), noSubtitles: false, noPgs: false };
+    const { key, label } = await discKeyOfFolder(opts.discDir);
+    await new DiscLabelStore(opts.dataDir).save(key, 'JPBD');
+    await new RecordStore(opts.dataDir).write({
+      disc: { key, label },
+      playlist: '00000',
+      episodeSpec: '1-',
+      anilist: null,
+      releases: [],
+      fonts: [],
+      episodes: [
+        {
+          index: 1,
+          title: 'Starfall Wanderer 1',
+          tracks: [],
+          metadata: {
+            title: 'Starfall Wanderer 1',
+            video: { name: '[JPBD] Video', language: 'und' },
+            audio: [
+              { pid: 0x1100, name: '[JPBD] Original Audio', language: 'jpn', included: true },
+              { pid: 0x1101, name: '[JPBD] English Audio', language: 'eng', included: true },
+              { pid: 0x1102, name: '[OLD] Starfall', language: 'eng', included: true },
+              { pid: 0x1103, name: 'French', language: 'fra', included: false },
+            ],
+            chapters: [],
+          },
+        },
+      ],
+      savedAt: '2026-11-07T00:00:00Z',
+    });
+    const [p] = await encodeEpisodes(opts, () => {});
+    const tracks = findAll(parseMkv(readFileSync(p!)), Id.TrackEntry).map((t) => [stringOf(find(t, Id.CodecID)), stringOf(find(t, Id.Name))]);
+    expect(tracks).toEqual([
+      ['V_AV1', ''],
+      ['A_OPUS', 'Japanese'],
+      ['A_OPUS', 'English'],
+      ['A_OPUS', '[OLD] Starfall'],
+    ]);
   }, 600_000);
 });
 

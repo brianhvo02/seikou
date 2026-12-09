@@ -411,15 +411,26 @@ describe('MetadataPanel streams of both discs', () => {
     expect(box().indeterminate).toBe(true);
   });
 
-  it("shows a labelled disc's own tracks under the remux's labelled names", async () => {
-    const state = await renderPanel(infoApi(), { ...withStreams, releaseLabel: 'JPBD' });
-    expect((screen.getByLabelText('Video name') as HTMLInputElement).value).toBe('[JPBD] Video');
-    expect((screen.getByLabelText('Name of PGS stream 1') as HTMLInputElement).value).toBe('[JPBD] Subtitles');
-    expect((screen.getByLabelText('Name of PGS stream 2') as HTMLInputElement).value).toBe('[JPBD] Subtitles 2');
-    const md = toRecord(state(), session, { ...withStreams, releaseLabel: 'JPBD' }).episodes[0]!.metadata;
+  it("shows a labelled disc's remux names beside its tracks and saves the plain names, which encodes use", async () => {
+    const labelled = { ...withStreams, releaseLabel: 'JPBD' };
+    const state = await renderPanel(infoApi(), labelled);
+    expect((screen.getByLabelText('Video name') as HTMLInputElement).value).toBe('');
+    expect(screen.getByText('In a remux: [JPBD] Video')).toBeTruthy();
+    expect((screen.getByLabelText('Name of PGS stream 1') as HTMLInputElement).value).toBe('Japanese (disc)');
+    expect(screen.getByText('In a remux: [JPBD] Subtitles')).toBeTruthy();
+    expect(screen.getByText('In a remux: [JPBD] Subtitles 2')).toBeTruthy();
     // The second stream is English, not the first's language: named by its language, not as a commentary.
-    expect(md.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', '[JPBD] English Audio']);
-    expect(md.video.name).toBe('[JPBD] Video');
+    expect(screen.getByText('In a remux: [JPBD] Original Audio')).toBeTruthy();
+    expect(screen.getByText('In a remux: [JPBD] English Audio')).toBeTruthy();
+    const plain = toRecord(state(), session, withStreams).episodes[0]!.metadata;
+    const md = toRecord(state(), session, labelled).episodes[0]!.metadata;
+    expect(md).toEqual(plain);
+    expect(md.audio.map((a) => a.name)).toEqual(['Japanese', 'English']);
+    expect(md.video.name).toBe('');
+    expect(md.pgs!.map((g) => g.name)).toEqual(['Japanese (disc)', 'Japanese (disc)']);
+    // a typed name is kept in a remux too, so no remux name shows beside it
+    fireEvent.change(screen.getByLabelText('Video name'), { target: { value: 'Main feature' } });
+    expect(screen.queryByText('In a remux: [JPBD] Video')).toBeNull();
   });
 
   it('shows no second disc section for an episode with none, and writes no pgs or second then', async () => {

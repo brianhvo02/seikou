@@ -25,7 +25,7 @@ import type { SubtitleRecord } from './subs/record';
 import { DiscLabelStore } from './plan/disc-label';
 import { prepareSecondTracks, secondCandidatesOf, secondDiscsOf, type PairedEpisode, type SecondDisc, type SecondDiscOptions } from './remux/second-tracks';
 import type { SecondSource } from './second/pairing';
-import { labelFirstDisc } from './remux/track-names';
+import { labelFirstDisc, unlabelFirstDisc } from './remux/track-names';
 
 /** Everything `encodeEpisodes` needs. */
 export interface EncodeOptions {
@@ -585,15 +585,17 @@ export async function encodeEpisodes(
       run.kind === 'remux' && label !== null
         ? labelFirstDisc(label, { videoName: metadata?.video.name ?? null, videoLanguage: metadata?.video.language ?? 'und', audio, pgs })
         : null;
+    // Anything else never carries a label: a labelled default saved in the record reads as the unlabelled one.
+    const plain = named === null ? unlabelFirstDisc({ videoName: metadata?.video.name ?? null, audio, pgs }) : null;
     const common = {
       plan,
-      audio: named?.audio ?? audio,
+      audio: named?.audio ?? plain?.audio ?? audio,
       outPath,
       cacheDir,
       signal: o.signal,
       now,
       title: metadata?.title || o.title,
-      metadata: named === null || metadata === null ? metadata : { ...metadata, video: { ...metadata.video, name: named.videoName } },
+      metadata: metadata === null ? metadata : { ...metadata, video: { ...metadata.video, name: named?.videoName ?? plain?.videoName ?? metadata.video.name } },
       ...(named === null ? {} : { defaultVideoName: named.videoName }),
       tags: episodeTags({
         discKey,
@@ -602,7 +604,7 @@ export async function encodeEpisodes(
         title: plan.chapters[0] === undefined ? null : (info?.titles[String(plan.chapters[0].playlistChapter)] ?? null),
         remux: run.kind === 'remux',
       }),
-      subtitles: [...ass.tracks, ...(named?.pgs ?? pgs)],
+      subtitles: [...ass.tracks, ...(named?.pgs ?? plain?.pgs ?? pgs)],
       attachments: ass.attachments,
     };
     if (run.kind === 'remux') {

@@ -462,7 +462,7 @@ describe('toRecord and fromRecord', () => {
     expect(fromRecord(plain, [release], answer).metadata.edited.has('episodes.1.second')).toBe(false);
   });
 
-  it("restores a labelled disc's names the encoder wrote on its own as the labelled defaults, keeping typed ones", () => {
+  it("keeps a labelled disc's record names plain, reading labelled defaults an earlier page saved as the plain ones", () => {
     const answer: EpisodesAnswer = {
       ...episodes,
       releaseLabel: 'JPBD',
@@ -473,17 +473,31 @@ describe('toRecord and fromRecord', () => {
       episodes: episodes.episodes.map((e) => ({ ...e, pgs: [{ pid: 0x1200, language: 'jpn' }] })),
     };
     const unlabelled = { ...answer, releaseLabel: null };
-    // A record saved before the disc had its label: the old defaults throughout, one typed audio name.
-    const record = toRecord(run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), unlabelled, null) }), session, unlabelled);
+    // The labelled disc's defaults are the unlabelled disc's: the record is shared with encodes.
+    const record = toRecord(run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), answer, null) }), session, answer);
+    const plainRecord = toRecord(run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), unlabelled, null) }), session, unlabelled);
+    expect(record.episodes).toEqual(plainRecord.episodes);
     expect(record.episodes[0]!.metadata.audio.map((a) => a.name)).toEqual(['Japanese', 'Japanese']);
-    const typed = { ...record, episodes: record.episodes.map((e, i) => (i === 1 ? { ...e, metadata: { ...e.metadata, audio: [e.metadata.audio[0]!, { ...e.metadata.audio[1]!, name: 'Director' }] } } : e)) };
-    const restored = fromRecord(typed, [release], answer);
+    // A record an earlier page saved with the labelled defaults, one audio name typed.
+    const saved = {
+      ...record,
+      episodes: record.episodes.map((e, i) => ({
+        ...e,
+        metadata: {
+          ...e.metadata,
+          video: { ...e.metadata.video, name: '[JPBD] Video' },
+          audio: [{ ...e.metadata.audio[0]!, name: '[JPBD] Original Audio' }, { ...e.metadata.audio[1]!, name: i === 1 ? 'Director' : '[OLD] Cast Commentary' }],
+          pgs: e.metadata.pgs!.map((g) => ({ ...g, name: '[JPBD] Subtitles' })),
+        },
+      })),
+    };
+    const restored = fromRecord(saved, [release], answer);
     const one = restored.metadata.episodes[1]!;
-    expect(one.video.name).toBe('[JPBD] Video');
-    expect(one.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', '[JPBD] Cast Commentary']);
-    expect(one.pgs.map((g) => g.name)).toEqual(['[JPBD] Subtitles']);
+    expect(one.video.name).toBe('');
+    expect(one.audio.map((a) => a.name)).toEqual(['Japanese', 'Japanese']);
+    expect(one.pgs.map((g) => g.name)).toEqual(['Japanese (disc)']);
     for (const field of ['video', 'audio', 'pgs']) expect(restored.metadata.edited.has(`episodes.1.${field}`)).toBe(false);
-    expect(restored.metadata.episodes[2]!.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', 'Director']);
+    expect(restored.metadata.episodes[2]!.audio.map((a) => a.name)).toEqual(['Japanese', 'Director']);
     expect(restored.metadata.edited.has('episodes.2.audio')).toBe(true);
   });
 
