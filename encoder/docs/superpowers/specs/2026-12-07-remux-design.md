@@ -1,6 +1,6 @@
 # Encoder remux: Design
 
-Date: 2026-12-07. Status: draft for the owner's review.
+Date: 2026-12-07. Status: the command line (§6.1 to §6.3) and the app stage (§6.4) are built; the two-disc follow-up (§8) is not.
 
 ## 1. Intent
 

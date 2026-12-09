@@ -84,7 +84,9 @@ async function mirrorWindows(discDir: string): Promise<Held> {
 
 /**
  * `read` through `held`, answering null when it rejects after wanting bytes `held` did not give (the stream is not
- * read for want of bytes) and rejecting as it does otherwise, so a refusal the run would make comes through.
+ * read for want of bytes) and rejecting as it does otherwise, so a refusal the run would make comes through. Running
+ * out is tracked for the whole call, so a read past a window anywhere in it leaves the tokens unfilled, even when the
+ * rejection came from something else.
  */
 async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): Promise<T | null> {
   let ranOut = false;
@@ -107,8 +109,9 @@ async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): 
  * NAS mirror) only what its `fetch.json` says is here, never fetching. A token that runs out of bytes is left as
  * written and listed in `unfilled`, for that episode alone. Throws what the run throws for these inputs: before
  * reading a clip `EpisodeSpecError`, `RemuxNameError`, `RemuxUnsupportedError` and the record's errors, and from the
- * bytes it reads `RemuxCutError` (an episode that does not start on a key frame), `ProbeError`, `PmtError` and any
- * other failure that did not come from running out of bytes.
+ * bytes it reads `RemuxCutError` (an HEVC episode that does not start on a key frame: an H.264 episode's picture is
+ * not read, so its cut is checked only when the run writes it), `ProbeError`, `PmtError` and any other failure that
+ * did not come from running out of bytes.
  */
 export async function previewRemux(o: {
   discDir: string;
