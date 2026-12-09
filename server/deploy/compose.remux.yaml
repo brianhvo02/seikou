@@ -2,9 +2,11 @@
 #   docker compose -f compose.yaml -f compose.remux.yaml up -d
 # (with compose.encodes.yaml too when ENCODES_MOUNT is set). This is a writable bind besides the data volume and the
 # encodes folder: an owner's upload adds a release folder and its MKVs here, replacing a file only when the upload asks
-# to. Nothing indexes it or deletes what is filed in it. create_host_path: false means Docker never makes a missing folder, so
-# an unmounted drive stays missing instead of being replaced by an empty one, and the server refuses uploads while it
-# is missing.
+# to. Nothing indexes it or deletes what is filed in it. Point REMUX_MOUNT at a folder inside the drive (/mnt/drive/remux),
+# not at the drive's mountpoint: then an unmounted drive leaves the folder missing, and create_host_path: false means
+# Docker never makes it, so the server refuses uploads. If it is the mountpoint, an unmount leaves an empty folder on
+# the system disk; the server tells that apart by the .seikou-remux file its first upload writes there (remembered in
+# its data volume) and refuses uploads while that file is missing, but uploads made before that first one can't be.
 services:
   bluray-server:
     environment:

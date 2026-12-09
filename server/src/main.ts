@@ -259,7 +259,7 @@ async function serve(config: Config): Promise<void> {
   });
   const encodes = config.encodesDir === null ? undefined : new EncodeIndex({ dir: config.encodesDir, dataDir: config.dataDir, log: console.log });
   const encodeUploads = encodes && config.encodesDir !== null ? new UploadStore({ dir: config.encodesDir, index: encodes, log: console.log }) : undefined;
-  const remuxes = config.remuxDir === null ? undefined : new RemuxStore({ dir: config.remuxDir, log: console.log });
+  const remuxes = config.remuxDir === null ? undefined : new RemuxStore({ dir: config.remuxDir, dataDir: config.dataDir, log: console.log });
   const handlers = appHandlers({ auth, library, ...(encodes ? { encodes } : {}), ...(encodeUploads ? { encodeUploads } : {}), ...(remuxes ? { remuxes } : {}), bdjStore: new BdjStore(config.dataDir), playbackStore: new PlaybackStore(config.dataDir), playerSettingsStore: new PlayerSettingsStore(config.dataDir), subtitleStore, publicBase: config.publicBase, appUrl: config.appUrl, ...(config.rendezvousUrl !== undefined ? { rendezvousUrl: config.rendezvousUrl } : {}), registrar: rendezvous, ...(issueTicket ? { issueTicket } : {}), trustProxy, titles: { service: titles, owner }, relay, nasId, isoTrees, ...(levels ? { levels } : {}), activity, fansubs: { service: fansubs, state: fansubState, seadex, tosho, picks, lookup } });
   console.log(`Seikou server ${formatBuild(SERVER_BUILD)}`);
   const server = createServer(handlers);

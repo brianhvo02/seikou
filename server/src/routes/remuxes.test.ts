@@ -29,7 +29,7 @@ async function start(configured = true): Promise<void> {
   mkdirSync(dir, { recursive: true });
   auth = new Auth(new Store(data), Date.now);
   const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
-  const remuxes = new RemuxStore({ dir, log: () => {}, freeBytes: async () => free });
+  const remuxes = new RemuxStore({ dir, dataDir: data, log: () => {}, freeBytes: async () => free });
   handlers = appHandlers({ auth, library, bdjStore: new BdjStore(data), publicBase: 'https://nas.example/bluray/api/', ...(configured ? { remuxes } : {}) });
   const server = createServer(handlers);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { lstat, mkdir, open, readdir, rename, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { isCode } from '@seikou/titles/atomic-json';
+import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import { ResumableUploads, UploadError } from '../uploads/resumable';
 import type { ByteRange } from '../uploads/resumable';
 
@@ -9,6 +9,8 @@ import type { ByteRange } from '../uploads/resumable';
 export interface RemuxStoreOptions {
   /** The remux folder (`REMUX_DIR`); never made here. */
   dir: string;
+  /** The server's data folder, where `remux-folder.json` records that the remux folder has been used. */
+  dataDir: string;
   /** Receives one line for each event worth keeping (a stale upload removed). */
   log: (message: string) => void;
   /** The clock in milliseconds since the epoch; default `Date.now`. */
@@ -30,6 +32,10 @@ export const REMUX_FOLDER_UNAVAILABLE_MESSAGE = "The remux folder isn't availabl
 const NAME_MAX = 240;
 const EXTRAS = 'Extras';
 const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
+/** The file the store leaves in the remux folder on its first upload, so an emptied mountpoint is told from the drive. */
+export const REMUX_SENTINEL = '.seikou-remux';
+/** The record in the data folder that the sentinel was written, so its absence later means the drive is gone. */
+const MARKER = 'remux-folder.json';
 
 interface RemuxTarget {
   folder: string;
@@ -61,7 +67,9 @@ export function remuxPath(folder: unknown, file: unknown): string[] {
  * rename. A file already at the path is refused with 409 `exists` unless the upload was opened with `replace: true`.
  * The release folder and `Extras` are made when missing and refused (400 `bad-path`) when they are anything but real
  * directories, so a symlink can't carry a file out of the folder. Every call refuses with 503 `folder-unavailable`
- * while the remux folder is missing.
+ * while the remux folder is missing, or, once an upload has been opened, while it lacks the `.seikou-remux` sentinel
+ * that first upload left there (`<dataDir>/remux-folder.json` records it): when `REMUX_MOUNT` is the drive's own
+ * mountpoint, an unmounted drive leaves an empty folder on the system disk, and nothing must be written there.
  */
 export class RemuxStore {
   private readonly core: ResumableUploads<RemuxTarget, { path: string }>;
@@ -77,7 +85,9 @@ export class RemuxStore {
         const parts = remuxPath(input.folder, input.file);
         if (input.replace !== undefined && typeof input.replace !== 'boolean') throw new UploadError(400, 'bad replace');
         const target = { folder: parts[0]!, file: parts.slice(1).join('/'), replace: input.replace === true };
+        // before the core's own check: placeFor's lstat answers mean nothing on an absent drive, so 503 wins over exists
         await this.checkFolder();
+        await this.markUsed();
         await this.placeFor(target);
         return { name: `${target.folder}/${target.file}`, extra: target };
       },
@@ -95,6 +105,35 @@ export class RemuxStore {
       if (isCode(err, 'ENOENT') || isCode(err, 'ENOTDIR')) throw refuse();
       throw err;
     }
+    if (!(await this.used())) return;
+    try {
+      await stat(join(this.opts.dir, REMUX_SENTINEL));
+    } catch (err) {
+      if (isCode(err, 'ENOENT') || isCode(err, 'ENOTDIR')) throw refuse();
+      throw err;
+    }
+  }
+
+  private seen = false;
+
+  /** Whether the folder has held an upload before (and so must hold the sentinel). */
+  private async used(): Promise<boolean> {
+    if (this.seen) return true;
+    try {
+      this.seen = (JSON.parse(await readFile(join(this.opts.dataDir, MARKER), 'utf8')) as { seen?: unknown }).seen === true;
+    } catch (err) {
+      if (!isCode(err, 'ENOENT') && !(err instanceof SyntaxError)) throw err;
+    }
+    return this.seen;
+  }
+
+  /** Writes the sentinel into the folder, then the record that it is there; once only. */
+  private async markUsed(): Promise<void> {
+    if (await this.used()) return;
+    await writeFile(join(this.opts.dir, REMUX_SENTINEL), 'Seikou files remux uploads here. Keep this file: without it the server takes the folder for an unmounted drive.\n');
+    await mkdir(this.opts.dataDir, { recursive: true });
+    replaceAtomically(join(this.opts.dataDir, MARKER), JSON.stringify({ seen: true }));
+    this.seen = true;
   }
 
   /**
@@ -150,6 +189,8 @@ export class RemuxStore {
     }
     // the folders now exist: check again that none of them is a link out
     const final = await this.placeFor(meta);
+    // a link swapped in between this check and the rename would be followed; accepted: only the server and the
+    // owner write in the folder, and the owner could place any file there anyway
     await rename(partial, final);
     await forget();
     return { path: `${meta.folder}/${meta.file}` };
@@ -160,7 +201,7 @@ export class RemuxStore {
    * checked here and again at completion. The same device opening the same path with the same size and hash gets its
    * open upload back.
    */
-  async create(deviceId: string, input: Record<string, unknown>): Promise<string> {
+  create(deviceId: string, input: Record<string, unknown>): Promise<string> {
     return this.core.create(deviceId, input);
   }
 

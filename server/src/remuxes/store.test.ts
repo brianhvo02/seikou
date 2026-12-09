@@ -24,7 +24,7 @@ beforeEach(() => {
   dir = join(tmp, 'remux');
   mkdirSync(dir);
   free = 1e15;
-  store = new RemuxStore({ dir, log: () => {}, freeBytes: async () => free });
+  store = new RemuxStore({ dir, dataDir: join(tmp, 'data'), log: () => {}, freeBytes: async () => free });
 });
 afterEach(() => rmSync(tmp, { recursive: true, force: true }));
 
@@ -145,6 +145,40 @@ describe('RemuxStore', () => {
     expect(existsSync(dir)).toBe(false);
     renameSync(aside, dir);
     expect(await store.complete(id)).toEqual({ path: 'Rel/a.mkv' });
+  });
+
+  it('after a first upload, refuses an emptied folder (an unmounted mountpoint) everywhere, and resumes once its contents are back', async () => {
+    await send(mkv('first'), 'Rel', 'a.mkv');
+    expect(existsSync(join(dir, '.seikou-remux'))).toBe(true);
+    const bytes = mkv('second');
+    const id = await store.create('dev1', { size: bytes.length, sha256: sha(bytes), folder: 'Rel', file: 'b.mkv' });
+    await store.put(id, 0, 3, bytes.length, body(bytes.subarray(0, 4)));
+    // the drive unmounted: its contents gone, an empty mountpoint left behind
+    const aside = join(tmp, 'drive');
+    renameSync(dir, aside);
+    mkdirSync(dir);
+    const unavailable = { status: 503, message: 'folder-unavailable' };
+    expect(await refusal(store.create('dev1', { size: bytes.length, sha256: sha(bytes), folder: 'Rel', file: 'c.mkv' }))).toEqual(unavailable);
+    expect(await refusal(store.put(id, 4, bytes.length - 1, bytes.length, body(bytes.subarray(4))))).toEqual(unavailable);
+    expect(await refusal(store.status(id))).toEqual(unavailable);
+    expect(await refusal(store.complete(id))).toEqual(unavailable);
+    expect(await refusal(store.folders())).toEqual(unavailable);
+    await expect(store.state()).resolves.toEqual({ available: false, freeBytes: null });
+    expect(readdirSync(dir)).toEqual([]);
+    // a restarted server remembers too
+    const fresh = new RemuxStore({ dir, dataDir: join(tmp, 'data'), log: () => {}, freeBytes: async () => free });
+    expect(await refusal(fresh.status(id))).toEqual(unavailable);
+    // mounted again
+    rmSync(dir, { recursive: true });
+    renameSync(aside, dir);
+    expect((await store.status(id)).ranges).toEqual([[0, 3]]);
+    await store.put(id, 4, bytes.length - 1, bytes.length, body(bytes.subarray(4)));
+    expect(await store.complete(id)).toEqual({ path: 'Rel/b.mkv' });
+  });
+
+  it('takes an empty folder that has never held an upload', async () => {
+    await expect(store.state()).resolves.toMatchObject({ available: true });
+    expect((await send(mkv('x'), 'Rel', 'a.mkv')).path).toBe('Rel/a.mkv');
   });
 
   it('refuses when there is no room (507)', async () => {
