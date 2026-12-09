@@ -6,8 +6,10 @@ import {
   aniListIdOf,
   episodeRows,
   episodesPhrase,
+  extraEpisodes,
   firstNumberFor,
   missingTitles,
+  onlyExtras,
   renumberFrom,
   sharedTitles,
   suggestedTitles,
@@ -181,6 +183,16 @@ describe('missingTitles', () => {
 
   it('an extra with no label, or one the rule refuses, still needs a title', () => {
     expect(missingTitles([{ ...row(1, 1, null), extra: '' }, { ...row(2, 4, null), extra: 'NC.OP' }])).toEqual([1, 2]);
+  });
+});
+
+describe('extraEpisodes and onlyExtras', () => {
+  it('lists the episodes saved as extras, and tells when every episode is one', () => {
+    const rows = [row(1, 1, 990010), { ...row(2, 4, null), extra: 'NCOP1' }, { ...row(3, 7, null), extra: 'NC.OP' }];
+    expect(extraEpisodes(rows)).toEqual([2]);
+    expect(onlyExtras(rows)).toBe(false);
+    expect(onlyExtras([{ ...row(1, 1, 990010), extra: 'PV' }, { ...row(2, 4, null), extra: 'NCED1' }])).toBe(true);
+    expect(onlyExtras([])).toBe(false);
   });
 });
 

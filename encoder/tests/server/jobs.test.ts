@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { episodeName, type EncodeEvent, type EncodeOptions } from '../../src/encode';
 import { DEFAULT_SETTINGS, type EncodeSettings } from '../../src/server/profiles';
-import { JobError, JobRunner, jobCli, startJobRunner, type Job, type JobProgress, type JobRunnerDeps, type RemuxRunOptions } from '../../src/server/jobs';
+import { JobError, JobRunner, jobCli, startJobRunner, type Job, type JobProgress, type JobRunnerDeps, type RemuxJobRunOptions } from '../../src/server/jobs';
 import { safePathSegment } from '../../src/server/job-routes';
 import type { TestOutcome } from '../../src/server/test-encode';
 import { sessionsOf } from '../../src/server/sessions';
@@ -55,7 +55,7 @@ class FakeEncoder {
   readonly calls: Call[] = [];
   private taken = 0;
 
-  readonly encode = (given: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> =>
+  readonly encode = (given: EncodeOptions | RemuxJobRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> =>
     new Promise((resolve, reject) => {
       // A remux's options carry no encode settings; the tests read them through the one type.
       const options = given as EncodeOptions;
@@ -1047,11 +1047,38 @@ describe('remux jobs', () => {
     expect((await runner.add(await hdInput({ release: 'Lantern.Road.S02' }))).state).toBe('queued');
   });
 
+  it("logs another remux job's unexpected naming failure and compares the paths it recorded", async () => {
+    const logged: string[] = [];
+    const runner = startJobRunner(fx.app, deps({ log: (m) => logged.push(m) }));
+    await runner.ready;
+    const first = await runner.add(await hdInput());
+    // the first job's episode info turns unreadable: not a refusal its run would make, and no missing disc
+    writeFileSync(join(fx.dataDir, 'chapters', first.disc.key, '00000.json'), '{ not json');
+    const extrasKey = await hdDisc('00001', '1-2', { extras: { '1': 'NCOP1' } });
+    const extras = await runner.add({ kind: 'encode', discKey: extrasKey, playlistId: '00001', episodeSpec: '1-2', settings: remux(), outDir: join(outRoot, 'r'), release: 'Lantern.Road.S01' });
+    expect(extras.state).toBe('queued');
+    expect(logged.join('\n')).toMatch(new RegExp(`The files of remux job ${first.id} could not be named`));
+  });
+
+  it('queues a remux whose file is there already, with a warning', async () => {
+    const runner = startJobRunner(fx.app, deps());
+    await runner.ready;
+    const path = join(outRoot, 'r', RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'an earlier remux');
+    const job = await runner.add(await hdInput());
+    expect(job.warning).toBe('replaces-files');
+    // a remux into a fresh folder says nothing
+    expect((await runner.add(await hdInput({ release: 'Lantern.Road.S02' }))).warning).toBeUndefined();
+  });
+
   it('remembers the release base for the show', async () => {
     const runner = startJobRunner(fx.app, deps());
     await runner.ready;
-    await runner.add(await hdInput());
+    const job = await runner.add(await hdInput());
     expect(await releasesOf(fx.app).baseFor('anilist:4242')).toBe('Lantern.Road.S01');
+    // and for the disc, which its extras playlist finds
+    expect(await releasesOf(fx.app).baseFor(`disc:${job.disc.key}`)).toBe('Lantern.Road.S01');
   });
 
   it('loads a stored job with no remux part', async () => {

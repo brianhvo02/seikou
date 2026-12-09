@@ -10,7 +10,7 @@ import { HEAD_BYTES } from '../../src/nas/mirror';
 import { nasLibraryOf } from '../../src/nas/nas-library';
 import { pairWithNas } from '../../src/nas/pairing';
 import { EpisodeInfoStore, type EpisodeTitle } from '../../src/plan/episode-info';
-import { JobError, JobRunner, startJobRunner, type Job, type JobRunnerDeps, type RemuxRunOptions } from '../../src/server/jobs';
+import { JobError, JobRunner, startJobRunner, type Job, type JobRunnerDeps, type RemuxJobRunOptions } from '../../src/server/jobs';
 import { DEFAULT_SETTINGS, type EncodeSettings } from '../../src/server/profiles';
 import { sessionsOf } from '../../src/server/sessions';
 import { startNasTestServer, type NasTestServer } from '../nas/nas-test-server';
@@ -76,7 +76,7 @@ function mirrorState(): { whole: string[]; bytes: Record<string, number> } {
   return { whole, bytes };
 }
 
-const encode = async (given: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> => {
+const encode = async (given: EncodeOptions | RemuxJobRunOptions, onEvent: (e: EncodeEvent) => void): Promise<string[]> => {
   // these jobs are encodes
   const options = given as EncodeOptions;
   const episode = options.onlyEpisodes![0]!;
@@ -412,6 +412,14 @@ describe('a NAS job', () => {
     });
     const twice = await runner.add(input()).catch((e: unknown) => e);
     expect([(twice as JobError).code, (twice as JobError).extra.episodes]).toEqual(['nas-duplicate-episodes', [1, 2]]);
+
+    await new EpisodeInfoStore(fx.dataDir).save(nasKey, '00000', {
+      chapterNames: {},
+      titles: { '1': { title: { source: 'anilist', anilistId: SHOW }, episode: 1, name: null } },
+      extras: { '4': 'NCOP1' },
+    });
+    const extra = await runner.add(input()).catch((e: unknown) => e);
+    expect([(extra as JobError).status, (extra as JobError).code, (extra as JobError).extra.episodes]).toEqual([409, 'nas-extra', [2]]);
 
     const test = await runner.add(input({ kind: 'test', profiles: [{ id: 'a', name: 'A', settings: settings() }] })).catch((e: unknown) => e);
     expect((test as JobError).code).toBe('nas-test-unsupported');

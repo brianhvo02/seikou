@@ -6,7 +6,7 @@ import { noteReplacesFiles } from './job-model';
 import { MAX_TEST_PROFILES, testSummary } from './test-model';
 import type { AppApi } from './app-api';
 import { formatLength } from './DiscPage';
-import { episodeRows, episodesPhrase, missingTitles, sharedTitles, suggestedTitles } from './episode-info-model';
+import { episodeRows, episodesPhrase, extraEpisodes, missingTitles, sharedTitles, suggestedTitles } from './episode-info-model';
 import { episodeLengths, episodesOf, fromSpec } from './grouping';
 import { useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type Route, type SeasonRef } from './router';
@@ -67,6 +67,8 @@ interface Loaded {
 
 /** What a NAS encode lacks before it can be queued, or what the backend said it lacks. */
 interface NasNeeds {
+  /** Episodes marked as extras, which the NAS's Encodes library does not keep. */
+  readonly extras: readonly number[];
   /** Episodes with no AniList entry. */
   readonly missing: readonly number[];
   /** Episodes whose entry is only a suggestion the Episodes page has not saved. */
@@ -75,9 +77,9 @@ interface NasNeeds {
   readonly shared: readonly (readonly number[])[];
 }
 
-const NO_NEEDS: NasNeeds = { missing: [], suggested: [], shared: [] };
+const NO_NEEDS: NasNeeds = { extras: [], missing: [], suggested: [], shared: [] };
 
-const hasNeeds = (n: NasNeeds): boolean => n.missing.length > 0 || n.suggested.length > 0 || n.shared.length > 0;
+const hasNeeds = (n: NasNeeds): boolean => n.extras.length > 0 || n.missing.length > 0 || n.suggested.length > 0 || n.shared.length > 0;
 
 const numbers = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number') : []);
 
@@ -85,6 +87,7 @@ const numbers = (v: unknown): number[] => (Array.isArray(v) ? v.filter((x): x is
 function needLines(n: NasNeeds): string[] {
   const has = (list: readonly number[]): string => (list.length === 1 ? 'has' : 'have');
   return [
+    ...(n.extras.length > 0 ? [`${episodesPhrase(n.extras)} ${n.extras.length === 1 ? 'is an extra' : 'are extras'}; the NAS's Encodes library keeps episodes.`] : []),
     ...(n.missing.length > 0 ? [`${episodesPhrase(n.missing)} ${has(n.missing)} no AniList entry`] : []),
     ...(n.suggested.length > 0 ? [`${episodesPhrase(n.suggested)} ${has(n.suggested)} a suggested AniList entry. Confirm on the Episodes page.`] : []),
     ...n.shared.filter((g) => g.length > 0).map((g) => `${episodesPhrase(g)} ${g.length === 1 ? 'shares' : 'are'} the same AniList episode. The NAS keeps one file for each.`),
@@ -104,6 +107,9 @@ interface Mismatch {
 const FOLDER_ERRORS: ReadonlySet<string> = new Set(['output-not-absolute', 'output-not-allowed', 'output-in-use']);
 
 const text = (v: unknown, fallback: string): string => (typeof v === 'string' ? v : fallback);
+
+/** What the dialog says above Queue remux when a file it writes is there already, as an encode's page says it for a re-encode. */
+export const REPLACES_LINE = 'Some of these files are there already, so the remux replaces them with its files.';
 
 /** How long the remux name preview waits after the last change before it asks, in milliseconds. */
 export const PREVIEW_DELAY_MS = 300;
@@ -126,9 +132,9 @@ const inFolder = (path: string, folder: string): string => (path.startsWith(`${f
  * The page that queues an encode or a remux: the disc, playlist and episode list the route named, a settings profile (with its
  * settings in one line), where the episodes go (a folder on this Mac, the profile's choice by default, or the paired NAS's
  * Encodes library, offered only when paired), the output folder for a folder (the backend's default, editable) and
- * "Encode without subtitles". To the NAS, Queue waits until every episode has a saved AniList entry, no two share one,
- * and the NAS keeps encodes, saying what is missing with a link to the Episodes page; the backend's 409
- * `nas-needs-title` and `nas-duplicate-episodes` are shown the same way. Queue
+ * "Encode without subtitles". To the NAS, Queue waits until no episode is an extra, every episode has a saved AniList
+ * entry, no two share one, and the NAS keeps encodes, saying what is missing with a link to the Episodes page; the
+ * backend's 409 `nas-extra`, `nas-needs-title` and `nas-duplicate-episodes` are shown the same way. Queue
  * encode makes the job and goes to its page (which says once when the job re-encodes into an earlier encode's files). A
  * refusal about the folder (another encode's folder among them) shows beside the folder, any other as an alert;
  * when the saved subtitle choices are for another episode list the alert says both lists and offers to encode without
@@ -285,7 +291,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const paired = loaded.nas?.paired === true ? loaded.nas : null;
   const toNas = !remux && destination === 'nas' && paired !== null;
   const rows = loaded.info === 'unreadable' ? null : episodeRows(episodes.map((e, i) => ({ index: i + 1, first: e.from })), loaded.info, loaded.recordShow);
-  const needs: NasNeeds = rows === null ? NO_NEEDS : { missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
+  const needs: NasNeeds = rows === null ? NO_NEEDS : { extras: extraEpisodes(rows), missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
   const encodesOff = paired?.encodes === 'not-configured';
   const nasBlocked = toNas && (hasNeeds(needs) || encodesOff);
 
@@ -325,6 +331,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       if (e.code === 'record-mismatch') return setMismatch({ recordSpec: text(e.details.recordEpisodeSpec, '?'), spec: text(e.details.episodeSpec, spec) });
       if (FOLDER_ERRORS.has(e.code)) return setFolderError(e.message);
       if (e.code === 'bad-release' && e.details.field === 'release') return setReleaseError(e.message);
+      if (e.code === 'nas-extra') return setRefusedNeeds({ ...NO_NEEDS, extras: numbers(e.details.episodes) });
       if (e.code === 'nas-needs-title') return setRefusedNeeds({ ...NO_NEEDS, missing: numbers(e.details.episodes) });
       if (e.code === 'nas-duplicate-episodes') return setRefusedNeeds({ ...NO_NEEDS, shared: [numbers(e.details.episodes)] });
       setAlertText(e.message);
@@ -409,7 +416,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           {profile !== undefined && <span className="hint">{profileSummary(profile.settings)}</span>}
         </div>
 
-        {encodeProfiles.length > 0 && (
+        {!remux && encodeProfiles.length > 0 && (
           <fieldset className="field queue-test" aria-labelledby="queue-test-legend">
             <legend className="field-label" id="queue-test-legend">
               Run a test encode first
@@ -595,8 +602,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
                 <p className="num remux-folder">{preview.folder}</p>
                 <ul className="remux-files" aria-label="Files the remux writes">
                   {preview.files.map((f) => (
-                    <li key={f.episode} className="num">
-                      {inFolder(f.path, preview.folder!)}
+                    <li key={f.episode}>
+                      <span className="num">{inFolder(f.path, preview.folder!)}</span>
+                      {f.exists && <span className="hint remux-replaces">replaces an existing file</span>}
                     </li>
                   ))}
                 </ul>
@@ -606,6 +614,8 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
             )}
           </section>
         )}
+
+        {remux && noSubtitles && <p className="hint">A remux keeps the disc's subtitles; the profile's PGS setting decides them.</p>}
 
         {!remux && (
           <div className="field">
@@ -653,6 +663,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           </p>
         )}
 
+        {remux && preview !== null && preview.files.some((f) => f.exists) && (
+          <p className="warn">{REPLACES_LINE}</p>
+        )}
         <div className="form-actions">
           <button
             type="submit"

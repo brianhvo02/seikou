@@ -5,13 +5,13 @@ import { parseEpisodeSpec } from '../plan/episodes';
 import { errorOfBody, NasError, type NasClient } from './client';
 
 // What an encode to the NAS needs before it starts, shared by the queue (`src/server/jobs.ts`) and the command line:
-// every episode has a title and number, no two episodes share one, and the NAS takes encodes.
+// no episode is an extra, every episode has a title and number, no two episodes share one, and the NAS takes encodes.
 
 /** How long the check waits for the NAS's `encodes/status`. */
 const STATUS_TIMEOUT_MS = 10_000;
 
 /** Why an encode cannot go to the NAS. */
-export type NasDestinationCode = 'nas-needs-title' | 'nas-duplicate-episodes' | 'nas-encodes-off' | 'nas-not-paired' | 'info-unreadable';
+export type NasDestinationCode = 'nas-extra' | 'nas-needs-title' | 'nas-duplicate-episodes' | 'nas-encodes-off' | 'nas-not-paired' | 'info-unreadable';
 
 /** An encode that cannot go to the NAS; `episodes` (1-based) names the episodes at fault, when some are. */
 export class NasDestinationError extends Error {
@@ -36,6 +36,11 @@ export function uploadNameOf(pair: EpisodeTitle): string {
  * `NasDestinationError('info-unreadable')`.
  */
 export async function episodeTitles(dataDir: string, discKey: string, playlistId: string, episodeSpec: string, chapters: number): Promise<(EpisodeTitle | null)[]> {
+  return (await episodeEntries(dataDir, discKey, playlistId, episodeSpec, chapters)).map((e) => e.title);
+}
+
+/** Each episode's title and number (null for none) and whether it is marked as an extra, as `episodeTitles` reads them. */
+async function episodeEntries(dataDir: string, discKey: string, playlistId: string, episodeSpec: string, chapters: number): Promise<{ title: EpisodeTitle | null; extra: boolean }[]> {
   let info: Awaited<ReturnType<EpisodeInfoStore['read']>>;
   try {
     info = await new EpisodeInfoStore(dataDir).read(discKey, playlistId);
@@ -43,13 +48,15 @@ export async function episodeTitles(dataDir: string, discKey: string, playlistId
     if (e instanceof EpisodeInfoError) throw new NasDestinationError('info-unreadable', e.message);
     throw e;
   }
-  return parseEpisodeSpec(episodeSpec, chapters).map((spec) => {
-    return info?.titles[String(spec.from)] ?? null;
-  });
+  return parseEpisodeSpec(episodeSpec, chapters).map((spec) => ({
+    title: info?.titles[String(spec.from)] ?? null,
+    extra: info?.extras?.[String(spec.from)] !== undefined,
+  }));
 }
 
 /**
  * Checks what an encode to the NAS needs and answers each episode's title and number. Throws `NasDestinationError`:
+ * `nas-extra` (with the episodes marked as extras on the Episodes page: the NAS's Encodes library keeps episodes only),
  * `nas-needs-title` (with the episodes that lack a title and number), `nas-duplicate-episodes` (with every episode
  * of a shared pair, since the NAS keeps one file per pair), `nas-encodes-off` (`encodes/status` says the NAS has no
  * encodes folder), `nas-not-paired` (no client, or the NAS no longer knows it) and `info-unreadable`. `reachable` is
@@ -66,9 +73,14 @@ export async function checkNasDestination(o: {
   /** The 1-based episodes to encode, when not all: the others are not checked and not in `pairs`. */
   only?: readonly number[];
 }): Promise<{ pairs: EpisodeTitle[]; reachable: boolean }> {
-  const all = await episodeTitles(o.dataDir, o.discKey, o.playlistId, o.episodeSpec, o.chapters);
-  const numbers = all.map((_, i) => i + 1).filter((n) => o.only === undefined || o.only.includes(n));
-  const found = numbers.map((n) => all[n - 1]!);
+  const entries = await episodeEntries(o.dataDir, o.discKey, o.playlistId, o.episodeSpec, o.chapters);
+  const numbers = entries.map((_, i) => i + 1).filter((n) => o.only === undefined || o.only.includes(n));
+  const extras = numbers.filter((n) => entries[n - 1]!.extra);
+  if (extras.length > 0) {
+    const who = extras.length === 1 ? `Episode ${extras[0]!} is an extra` : `Episodes ${extras.join(', ')} are extras`;
+    throw new NasDestinationError('nas-extra', `${who}; the NAS's Encodes library keeps episodes.`, extras);
+  }
+  const found = numbers.map((n) => entries[n - 1]!.title);
   const missing = found.flatMap((p, i) => (p === null ? [numbers[i]!] : []));
   if (missing.length > 0) {
     const who = missing.length === 1 ? `Episode ${missing[0]!} needs` : `Episodes ${missing.join(', ')} need`;

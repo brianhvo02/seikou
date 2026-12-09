@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api';
 import type { EncodeSettings, EpisodeInfo, LibraryAnswer, NasStatus, PlaylistDetail, Profile, RemuxPreview, RemuxPreviewQuery } from '../api-types';
 import type { AppApi } from './app-api';
-import { takeReplacesFilesNotice } from './job-model';
+import { hasReplacesFilesNotice, takeReplacesFilesNotice } from './job-model';
 import { makeJob, DEFAULT_TEST_SETTINGS } from './job-test-support';
 import { QueueDialog } from './QueueDialog';
 
@@ -305,6 +305,27 @@ describe('QueueDialog', () => {
       expect(queueButton().disabled).toBe(true);
     });
 
+    it('holds Queue back while an episode is an extra, which the NAS does not keep', async () => {
+      const withExtra: EpisodeInfo = { ...info({ '1': { title: { source: 'anilist', anilistId: 990001 }, episode: 1, name: null } }), extras: { '4': 'NCOP1' } };
+      render(<QueueDialog api={fakeApi({ nas: vi.fn(async () => paired), episodeInfo: vi.fn(async () => withExtra) })} {...props} />);
+      await screen.findByLabelText('Output folder');
+      fireEvent.click(nasRadio());
+      expect(screen.getByText("Episode 2 is an extra; the NAS's Encodes library keeps episodes.")).toBeTruthy();
+      expect(screen.queryByText(/has no AniList entry/)).toBeNull();
+      expect(queueButton().disabled).toBe(true);
+    });
+
+    it('shows a 409 nas-extra from the backend the same way', async () => {
+      const createJob = vi.fn(async () => {
+        throw new ApiError(409, 'nas-extra', "Episode 2 is an extra; the NAS's Encodes library keeps episodes.", { episodes: [2] });
+      });
+      render(<QueueDialog api={fakeApi({ nas: vi.fn(async () => paired), episodeInfo: vi.fn(async () => both), createJob })} {...props} />);
+      await screen.findByLabelText('Output folder');
+      fireEvent.click(nasRadio());
+      fireEvent.click(queueButton());
+      expect((await screen.findByRole('alert')).textContent).toContain("Episode 2 is an extra; the NAS's Encodes library keeps episodes.");
+    });
+
     it('holds Queue back while encodes are not set up on the NAS', async () => {
       const off: NasStatus = { ...paired, encodes: 'not-configured' };
       render(<QueueDialog api={fakeApi({ nas: vi.fn(async () => off), episodeInfo: vi.fn(async () => both) })} {...props} />);
@@ -347,8 +368,8 @@ describe('QueueDialog with a remux profile', () => {
     folder,
     folderExists: false,
     files: [
-      { episode: 1, path: `${folder}/Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: null },
-      { episode: 2, path: `${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: 'NCOP1' },
+      { episode: 1, path: `${folder}/Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: null, exists: false },
+      { episode: 2, path: `${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`, extra: 'NCOP1', exists: false },
     ],
     unfilled: [],
     rememberedBase: 'Lantern.Road.S01',
@@ -401,6 +422,43 @@ describe('QueueDialog with a remux profile', () => {
     expect(await screen.findByText('This folder exists; the remux adds to it.')).toBeTruthy();
   });
 
+  it('marks the files that are there already and says the remux replaces them', async () => {
+    const [first, second] = named.files;
+    render(<QueueDialog api={remuxApi({ remuxPreview: preview({ files: [{ ...first!, exists: true }, second!] }) })} {...props} profile="rm01" />);
+    const list = await screen.findByRole('list', { name: 'Files the remux writes' });
+    const items = within(list).getAllByRole('listitem');
+    expect(within(items[0]!).getByText('replaces an existing file')).toBeTruthy();
+    expect(within(items[1]!).queryByText('replaces an existing file')).toBeNull();
+    expect(screen.getByText('Some of these files are there already, so the remux replaces them with its files.')).toBeTruthy();
+  });
+
+  it('says nothing of replacing while no file is there', async () => {
+    render(<QueueDialog api={remuxApi()} {...props} profile="rm01" />);
+    await screen.findByRole('list', { name: 'Files the remux writes' });
+    expect(screen.queryByText('replaces an existing file')).toBeNull();
+    expect(screen.queryByText(/Some of these files are there already/)).toBeNull();
+  });
+
+  it('notes a replacing remux for its page, as a re-encode', async () => {
+    const createJob = vi.fn(async () => ({ ...makeJob({ id: 'rjob' }), warning: 'replaces-files' as const }));
+    render(<QueueDialog api={remuxApi({ createJob })} {...props} profile="rm01" />);
+    const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+    await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+    fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+    await waitFor(() => expect(hasReplacesFilesNotice('rjob')).toBe(true));
+  });
+
+  it('says a remux keeps the disc subtitles when opened to queue without them', async () => {
+    render(<QueueDialog api={remuxApi()} {...props} noSubtitles profile="rm01" />);
+    expect(await screen.findByText("A remux keeps the disc's subtitles; the profile's PGS setting decides them.")).toBeTruthy();
+  });
+
+  it('says nothing of subtitles for a remux opened the usual way', async () => {
+    render(<QueueDialog api={remuxApi()} {...props} profile="rm01" />);
+    await screen.findByLabelText('Release');
+    expect(screen.queryByText(/A remux keeps the disc's subtitles/)).toBeNull();
+  });
+
   it('names unfilled tokens', async () => {
     render(<QueueDialog api={remuxApi({ remuxPreview: preview({ unfilled: ['{audio}', '{video}'] }) })} {...props} profile="rm01" />);
     expect(await screen.findByText('{audio} and {video} are filled in when the remux reads the streams.')).toBeTruthy();
@@ -414,9 +472,8 @@ describe('QueueDialog with a remux profile', () => {
     expect(screen.queryByLabelText('The NAS (Encodes library)')).toBeNull();
     expect(screen.queryByLabelText('Encode without subtitles')).toBeNull();
     expect(screen.getByLabelText('Output folder')).toBeTruthy();
-    // the test encode offers encode profiles only
-    const group = screen.getByRole('group', { name: 'Run a test encode first' });
-    expect(within(group).queryByLabelText('Remux grp')).toBeNull();
+    // a remux has no test encode
+    expect(screen.queryByRole('group', { name: 'Run a test encode first' })).toBeNull();
     // back to an encode profile, the choices come back
     fireEvent.change(screen.getByLabelText('Settings profile'), { target: { value: 'default' } });
     expect(screen.getByLabelText('The NAS (Encodes library)')).toBeTruthy();

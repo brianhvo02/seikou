@@ -48,8 +48,8 @@ export interface AppApi {
   jobs(): Promise<Job[]>;
   /**
    * Queues an encode; rejects with `ApiError` (`record-mismatch` carries `recordEpisodeSpec` and `episodeSpec` in
-   * `details`, `output-in-use` a `suggestedOutDir`). A re-encode into an earlier encode's files resolves with
-   * `warning: 'replaces-files'`.
+   * `details`, `output-in-use` a `suggestedOutDir`). A re-encode into an earlier encode's files, or a remux one of
+   * whose files is there already, resolves with `warning: 'replaces-files'`.
    */
   createJob(job: NewJob): Promise<QueuedJob>;
   /** Queues a test encode of one to three profiles; it runs ahead of the encodes. */

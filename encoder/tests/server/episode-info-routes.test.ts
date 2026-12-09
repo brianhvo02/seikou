@@ -144,6 +144,22 @@ describe('episode info routes', () => {
       expect(jsonOf<{ info: EpisodeInfo | null }>(await fixture.send(path())).info?.checked).toBeUndefined();
     });
 
+    it('check passes over an extra, which needs no title and is not filed', async () => {
+      await put({ chapterNames: {}, titles: { '1': title(1) }, extras: { '4': 'NCOP1' } });
+      const reply = await check('1-3,4-5');
+      expect(reply.status).toBe(200);
+      expect(isChecked(jsonOf<{ info: EpisodeInfo }>(reply).info, '1-3,4-5', 5)).toBe(true);
+      await put({ chapterNames: {}, titles: {}, extras: {} });
+    });
+
+    it('check refuses with needs-title when every episode is an extra', async () => {
+      await put({ chapterNames: {}, titles: { '1': title(1) }, extras: { '1': 'NCOP1', '4': 'NCED1' } });
+      const reply = await check('1-3,4-5');
+      expect([reply.status, jsonOf<{ error: string }>(reply).error]).toEqual([409, 'needs-title']);
+      expect(jsonOf<{ message: string }>(reply).message).toBe('Mark checked needs at least one episode; extras aren\'t filed.');
+      await put({ chapterNames: {}, titles: {}, extras: {} });
+    });
+
     it('check marks the playlist checked and leaves the NAS alone for a disc it does not hold; regrouping clears it', async () => {
       await put({ chapterNames: {}, titles: { '1': title(1), '4': title(2) } });
       const reply = await check('1-3,4-5');

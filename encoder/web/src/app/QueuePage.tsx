@@ -214,7 +214,7 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Said once, on the page the queue dialog opens after queueing a re-encode.
+  // Said once, on the page the queue dialog opens after queueing a re-encode or a remux that replaces files.
   const [replaces] = useState(() => hasReplacesFilesNotice(job.id));
   useEffect(() => {
     takeReplacesFilesNotice(job.id);
@@ -259,7 +259,9 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
 
       {replaces && (
         <p className="warn" role="status">
-          This encode writes the same episodes into the same folder as an earlier one, so its files replace the files of the earlier encode.
+          {isRemux(job)
+            ? 'This remux writes files that are there already, so its files replace them.'
+            : 'This encode writes the same episodes into the same folder as an earlier one, so its files replace the files of the earlier encode.'}
         </p>
       )}
       {job.waiting !== null && (

@@ -430,6 +430,8 @@ export interface RemuxPreviewFile {
   readonly path: string;
   /** The extra's label, or null for an episode. */
   readonly extra: string | null;
+  /** Whether a file is at that path already, which the remux replaces; false while the name has a token to fill. */
+  readonly exists: boolean;
 }
 
 /** What `GET …/remux-preview` answers: the names a remux will write, and the release base remembered for the show. */
@@ -661,8 +663,9 @@ export interface Job {
 }
 
 /**
- * What `POST /api/jobs` answers for an encode: the Job, with `warning: 'replaces-files'` when it re-encodes the same
- * disc, playlist and episodes into a folder where an earlier job's files have the same names, so its files replace them.
+ * What `POST /api/jobs` answers for an encode or a remux: the Job, with `warning: 'replaces-files'` when it re-encodes
+ * the same disc, playlist and episodes into a folder where an earlier job's files have the same names, or remuxes into
+ * a file that is there already, so its files replace them.
  */
 export type QueuedJob = Job & { readonly warning?: 'replaces-files' };
 

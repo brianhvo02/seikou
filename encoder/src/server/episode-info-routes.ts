@@ -233,8 +233,11 @@ export const episodeInfoRoutes: RouteTable = [
       const store = new EpisodeInfoStore(app.dataDir);
       const done = await store.locked(disc.key, playlistId, async () => {
         const saved = await store.read(disc.key, playlistId);
-        const titles = firsts.map((n) => saved?.titles[String(n)]);
-        if (saved === null || firsts.length === 0 || titles.some((t) => t === undefined)) return null;
+        // an extra is not filed, so it needs no title; at least one episode must be left to file
+        const filed = firsts.filter((n) => saved?.extras?.[String(n)] === undefined);
+        if (filed.length === 0) return 'only-extras' as const;
+        const titles = filed.map((n) => saved?.titles[String(n)]);
+        if (saved === null || titles.some((t) => t === undefined)) return null;
         const { chapterNames, titles: all, extras } = saved;
         const info = await store.save(disc.key, playlistId, { chapterNames, titles: all, ...(extras === undefined ? {} : { extras }), checked: { episodeSpec, signature: titlesSignature(all), at: new Date().toISOString() } });
         return { info, titles: titles.map((t) => t!.title) };
@@ -243,6 +246,7 @@ export const episodeInfoRoutes: RouteTable = [
         throw e;
       });
       if (done instanceof EpisodeInfoError) return httpError(res, 500, 'info-unreadable', done.message);
+      if (done === 'only-extras') return httpError(res, 409, 'needs-title', "Mark checked needs at least one episode; extras aren't filed.");
       if (done === null) return httpError(res, 409, 'needs-title', 'Every episode needs a title and a number before the disc can be checked.');
       // the disc's other playlists with saved titles count too: all of them must be under one show
       const others = await otherTitles(app.dataDir, disc.key, playlistId);
@@ -251,7 +255,7 @@ export const episodeInfoRoutes: RouteTable = [
   ],
 ];
 
-/** The titles saved for the disc's playlists other than `playlistId`; a file that cannot be read counts for none. */
+/** The titles saved for the disc's playlists other than `playlistId`, leaving out extras' (they are not filed); a file that cannot be read counts for none. */
 async function otherTitles(dataDir: string, key: string, playlistId: string): Promise<EncodeTitle[]> {
   let names: string[];
   try {
@@ -265,7 +269,8 @@ async function otherTitles(dataDir: string, key: string, playlistId: string): Pr
     const m = /^(\d{5})\.json$/.exec(n);
     if (!m || m[1] === playlistId) continue;
     try {
-      for (const t of Object.values((await store.read(key, m[1]))?.titles ?? {})) out.push(t.title);
+      const info = await store.read(key, m[1]);
+      for (const [first, t] of Object.entries(info?.titles ?? {})) if (info?.extras?.[first] === undefined) out.push(t.title);
     } catch (e) {
       if (!(e instanceof EpisodeInfoError)) throw e;
     }

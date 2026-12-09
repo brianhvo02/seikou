@@ -9,7 +9,7 @@ import type { AppApi } from './app-api';
 import { ChapterList } from './ChapterList';
 import { formatLength, NotInLibrary, ScanningLibrary } from './DiscPage';
 import { EpisodeTitlePicker } from './EpisodeTitlePicker';
-import { aniListIdOf, episodeRows, EXTRA_LABEL, FIRST_EXTRA_LABEL, missingTitles, firstNumberFor, renumberFrom, toInfo, withTitles, type EpisodeRow } from './episode-info-model';
+import { aniListIdOf, episodeRows, EXTRA_LABEL, FIRST_EXTRA_LABEL, missingTitles, firstNumberFor, ONLY_EXTRAS_LINE, onlyExtras, renumberFrom, savedExtra, toInfo, withTitles, type EpisodeRow } from './episode-info-model';
 import { episodeLengths, episodesOf, fromSpec, normalize, toSpec, type Grouping } from './grouping';
 import { SCAN_POLL_MS, useDocumentTitle } from './place';
 import { Link, navigate, routeHref, type SeasonRef } from './router';
@@ -433,13 +433,13 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
 
   /** What the page holds now, so a result line for an earlier state is not shown for a changed one. */
   const stateKey = checkKey(spec, info.draft.titles);
-  const canCheck = episodes.length > 0 && editable && !mismatch && missingTitles(rows).length === 0 && check?.kind !== 'checking';
+  const canCheck = episodes.length > 0 && editable && !mismatch && missingTitles(rows).length === 0 && !onlyExtras(rows) && check?.kind !== 'checking';
   const markChecked = (): void => {
     setCheck({ kind: 'checking' });
     const at = checkKey(spec, toInfo(rows, {}, info.draft.titles).titles);
     // every row is saved first, a suggestion included: the backend checks the titles it holds
     saveRows(rows);
-    const firstRow = rows.find((r) => r.title !== null)?.title ?? null;
+    const firstRow = rows.find((r) => r.title !== null && !savedExtra(r))?.title ?? null;
     const id = aniListIdOf(firstRow);
     const show = firstRow === null ? null : (firstRow.showName ?? (id === null ? null : showOf(id)?.title ?? null));
     info
@@ -566,7 +566,9 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
                   {mismatch
                     ? `The saved subtitles were made for episodes grouped as ${recordSpec}. Group them that way, or line up the subtitles again.`
                     : check === null || check.kind === 'checking'
-                    ? missingTitles(rows).length > 0
+                    ? onlyExtras(rows)
+                      ? ONLY_EXTRAS_LINE
+                      : missingTitles(rows).length > 0
                       ? 'Every episode needs a title and a number first.'
                       : 'Confirms these episodes and titles, and files the disc under them on the NAS when they differ.'
                     : check.at !== stateKey

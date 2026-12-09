@@ -25,7 +25,9 @@ export interface ClipBytes {
  * A `ByteSource` over one open file, all `M2tsReader` needs, and the way to close the file. With `bytes`, only the
  * ranges it holds of the file are read: a read gets its bytes up to the end of the last range, with zeros (which no
  * reader takes for a packet) where the ranges leave gaps, and nothing past that end; when a read wanted bytes of the
- * file it was not given, `bytes.ranOut` hears of it.
+ * file it was not given, `bytes.ranOut` hears of it. A reader that scans from the start (`probeClip`'s first PTS)
+ * walks a gap's zeros a chunk at a time: on a large NAS mirror clip with its head and a far window held, that is
+ * bounded by the last range's end but slow, since every chunk of zeros up to the window is read and parsed.
  */
 export async function openClip(path: string, bytes?: ClipBytes): Promise<{ source: ByteSource; close: () => Promise<void> }> {
   const file = await open(path, 'r');

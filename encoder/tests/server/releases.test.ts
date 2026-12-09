@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { discKeyOfFolder } from '../../src/disc/disc-key';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
-import { releasesOf, showKeyOf } from '../../src/server/releases';
+import { baseForDisc, rememberForDisc, releasesOf, showKeyOf, showKeysOf } from '../../src/server/releases';
 import { fx } from '../paths';
 import { jsonOf, startRouteFixture } from './route-fixture';
 
@@ -33,6 +33,36 @@ describe('the release store', () => {
     expect(showKeyOf('disc-key', withAniList)).toBe('anilist:4242');
     expect(showKeyOf('disc-key', info({ '1': { title: OWN, episode: 1, name: null } }))).toBe('disc:disc-key');
     expect(showKeyOf('disc-key', null)).toBe('disc:disc-key');
+  });
+
+  it('keys a show with several AniList entries by the entry of its first chapter', () => {
+    const two = info({
+      '5': { title: { source: 'anilist', anilistId: 202 }, episode: 1, name: null },
+      '10': { title: { source: 'anilist', anilistId: 303 }, episode: 1, name: null },
+      '1': { title: { source: 'anilist', anilistId: 101 }, episode: 1, name: null },
+    });
+    // by chapter number, not by the order the keys were written in or by text ('10' before '5')
+    expect(showKeyOf('disc-key', two)).toBe('anilist:101');
+    expect(showKeyOf('disc-key', info({ '10': two.titles['10']!, '5': two.titles['5']! }))).toBe('anilist:202');
+  });
+
+  it("keys a disc by its show and by itself, so its other playlists find the base", () => {
+    expect(showKeysOf('disc-key', info({ '1': { title: { source: 'anilist', anilistId: 4242 }, episode: 1, name: null } }))).toEqual(['anilist:4242', 'disc:disc-key']);
+    expect(showKeysOf('disc-key', null)).toEqual(['disc:disc-key']);
+  });
+
+  it("offers an episodes playlist's base to the same disc's extras playlist, and the show's before the disc's", async () => {
+    const store = releasesOf({ dataDir: mkdtempSync(join(tmpdir(), 'releases-')) });
+    const episodes = info({ '1': { title: { source: 'anilist', anilistId: 4242 }, episode: 1, name: null } });
+    const extras: EpisodeInfo = { ...info({}), extras: { '1': 'NCOP1' } };
+    await rememberForDisc(store, 'disc-a', episodes, 'Lantern.Road.S01');
+    expect(await baseForDisc(store, 'disc-a', extras)).toBe('Lantern.Road.S01');
+    expect(await baseForDisc(store, 'disc-b', extras)).toBeNull();
+    // the season's next disc: its episodes take the show's base, its extras the disc's own once it has one
+    await rememberForDisc(store, 'disc-b', episodes, 'Lantern.Road.S01.Part2');
+    await store.remember('disc:disc-a', 'Lantern.Road.S01.Extras');
+    expect(await baseForDisc(store, 'disc-a', episodes)).toBe('Lantern.Road.S01.Part2');
+    expect(await baseForDisc(store, 'disc-a', extras)).toBe('Lantern.Road.S01.Extras');
   });
 
   it('survives a restart', async () => {
@@ -90,6 +120,12 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       const relative = await f.send(path({ ...q, base: 'Lantern.Road.S01', out: 'out' }));
       expect(relative.status).toBe(400);
       expect(jsonOf(relative)).toMatchObject({ error: 'bad-request', field: 'out' });
+
+      // The same disc's extras playlist has no AniList title, and is offered the base remembered for the disc.
+      await new EpisodeInfoStore(f.dataDir).save(key, '00001', { chapterNames: {}, titles: {}, extras: { '1': 'NCOP1' } });
+      await rememberForDisc(releasesOf(f.app), key, info(titles), 'Lantern.Road.S01');
+      const extrasPath = `/api/discs/${encodeURIComponent(key)}/playlists/00001/remux-preview?${new URLSearchParams({ ...q, episodes: '1-2', base: '', out: '' }).toString()}`;
+      expect(jsonOf<{ rememberedBase: string | null }>(await f.send(extrasPath)).rememberedBase).toBe('Lantern.Road.S01');
 
       const badSpec = await f.send(path({ ...q, base: 'Lantern.Road.S01', episodes: '9-12' }));
       expect(badSpec.status).toBe(400);

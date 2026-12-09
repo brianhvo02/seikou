@@ -74,8 +74,8 @@ describe('previewRemux', () => {
     expect(preview.folderExists).toBe(false);
     expect(preview.unfilled).toEqual([]);
     expect(preview.files).toEqual([
-      { episode: 1, path: join(s.outDir, RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'), extra: null },
-      { episode: 2, path: join(s.outDir, RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'), extra: null },
+      { episode: 1, path: join(s.outDir, RELEASE, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'), extra: null, exists: false },
+      { episode: 2, path: join(s.outDir, RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'), extra: null, exists: false },
     ]);
     // The run itself writes exactly those files (the disc has no LPCM, so no tool is needed).
     const written = await encodeEpisodes(
@@ -108,6 +108,7 @@ describe('previewRemux', () => {
       episode: 2,
       path: join(s.outDir, RELEASE, 'Extras', 'Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'),
       extra: 'NCOP1',
+      exists: false,
     });
   });
 
@@ -117,6 +118,23 @@ describe('previewRemux', () => {
     const preview = await previewRemux(options(s));
     expect(preview.folderExists).toBe(true);
     expect(preview.folder).toBe(join(s.outDir, RELEASE));
+  });
+
+  it('says which files are there already', async () => {
+    const s = await setUp();
+    mkdirSync(join(s.outDir, RELEASE));
+    writeFileSync(join(s.outDir, RELEASE, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'), 'old');
+    const preview = await previewRemux(options(s));
+    expect(preview.files.map((f) => f.exists)).toEqual([false, true]);
+  });
+
+  it('counts a name with a token still to fill as not there, even when a file of that name is', async () => {
+    const s = await mirror(() => []);
+    const folder = join(s.outDir, 'Lantern.Road.S01.1080p.BluRay.Remux.{audio}.{video}-grp');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'Lantern.Road.S01E01.1080p.BluRay.Remux.{audio}.{video}-grp.mkv'), 'old');
+    const preview = await previewRemux(options(s, true));
+    expect(preview.files.map((f) => f.exists)).toEqual([false, false]);
   });
 
   it('fills from clip heads only', async () => {

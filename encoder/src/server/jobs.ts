@@ -25,7 +25,7 @@ import type { AppContext } from './http';
 import { libraryOf } from './library';
 import { takeJobsLock, type JobsLock } from './jobs-lock';
 import { parseSettings, ProfileError, type EncodeSettings, type ProfileSettings } from './profiles';
-import { releasesOf, showKeyOf } from './releases';
+import { releasesOf, rememberForDisc } from './releases';
 import { remuxRefusalOf } from './remux-refusals';
 import { discOf, sessionsOf } from './sessions';
 import { parseTestProfiles, planTest, runTestEncode, testDirOf, TestInputError, type TestOutcome, type TestPlan } from './test-encode';
@@ -140,7 +140,8 @@ export interface Job {
 
 /**
  * A job as `JobRunner.add` answers it. `warning: 'replaces-files'` says the job re-encodes the same disc, playlist and
- * episodes into a folder where another job wrote (or will write) the same file names, so its files replace those.
+ * episodes into a folder where another job wrote (or will write) the same file names, or is a remux one of whose files
+ * is there already, so its files replace those.
  */
 export type QueuedJob = Job & { readonly warning?: 'replaces-files' };
 
@@ -215,7 +216,7 @@ export type TestRunner = (job: Job, signal: AbortSignal, onEvent: (e: EncodeEven
 type EncodeOnly = 'namePattern' | 'crf' | 'preset' | 'filmGrain' | 'extraSvtArgs' | 'opusBitrate' | 'webDir';
 
 /** What a remux job's run is given: `encodeEpisodes`'s options with `remux` and without what only an encode takes. */
-export type RemuxRunOptions = Omit<EncodeOptions, EncodeOnly | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> };
+export type RemuxJobRunOptions = Omit<EncodeOptions, EncodeOnly | 'remux'> & { remux: NonNullable<EncodeOptions['remux']> };
 
 /** The settings `encodeEpisodes` ignores with `remux`, filled in by the default `encode` so its options are whole. */
 const REMUX_IGNORED: Pick<EncodeOptions, EncodeOnly> = { namePattern: 'episode-{n}', crf: 0, preset: 0, filmGrain: 0, extraSvtArgs: [] };
@@ -224,9 +225,9 @@ const REMUX_IGNORED: Pick<EncodeOptions, EncodeOnly> = { namePattern: 'episode-{
 export interface JobRunnerDeps {
   /**
    * Encodes or remuxes episodes; the runner always passes one episode in `onlyEpisodes`, and for a remux job
-   * `RemuxRunOptions`. Default `encodeEpisodes`.
+   * `RemuxJobRunOptions`. Default `encodeEpisodes`.
    */
-  readonly encode: (options: EncodeOptions | RemuxRunOptions, onEvent: (e: EncodeEvent) => void) => Promise<string[]>;
+  readonly encode: (options: EncodeOptions | RemuxJobRunOptions, onEvent: (e: EncodeEvent) => void) => Promise<string[]>;
   /** Packages a finished MKV for the web player, for an episode whose packaging failed. Default `packageEpisode`. */
   readonly packageEpisode: (mkvPath: string, outDir: string) => Promise<unknown>;
   /** Runs a test job. Default `runTestEncode` with the app's data folder and tools. */
@@ -761,8 +762,9 @@ export class JobRunner {
    * named as the preview names it (`previewRemux`, a NAS disc's mirror only as far as its clips are here): its
    * refusals are 400 `bad-release`, `remux-unsupported`, `remux-cut`, `clip-unreadable` and `bad-record` (see
    * `remuxRefusalOf`). It is 409 `output-in-use` only when one of its files is a file of a queued or running remux
-   * job, compared by real path; sharing a release folder is not. The release base is remembered for the disc's show
-   * (`showKeyOf`).
+   * job, compared by real path; sharing a release folder is not. When a file it will write is there already (a
+   * finished remux's or any other), it is queued and answered with `warning: 'replaces-files'`. The release base is
+   * remembered for the disc's show and for the disc (`showKeysOf`).
    */
   async add(input: JobInput): Promise<QueuedJob> {
     await this.ready;
@@ -866,7 +868,10 @@ export class JobRunner {
       } catch (e) {
         throw this.remuxRefusal(e);
       }
-      await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only });
+      const files = await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only });
+      // A file of the same name already there (a finished remux's, or any other) is replaced once the new one is
+      // complete, as the run does: a warning, not a refusal.
+      if (files.some((f) => f.exists)) warning = 'replaces-files';
     } else {
       const namePattern = (settings as EncodeSettings).namePattern;
       outDir = await this.checkOutputFolder(input.outDir, disc.root);
@@ -906,7 +911,9 @@ export class JobRunner {
     if (test !== undefined) job.test = test;
     this.jobs.push(job);
     this.appendLog(job, `Queued: ${test !== undefined ? `test of ${test.profiles.map((p) => p.name).join(', ')}` : job.cli}`);
-    if (warning === 'replaces-files') this.appendLog(job, `Its files replace those of an earlier encode of the same episodes in ${outDir}.`);
+    if (warning === 'replaces-files') {
+      this.appendLog(job, remuxing === null ? `Its files replace those of an earlier encode of the same episodes in ${outDir}.` : `Some of its files are there already in ${outDir}; it replaces them.`);
+    }
     this.persist();
     this.pump();
     if (remuxing !== null) await this.rememberRelease(job, remuxing.release);
@@ -1231,8 +1238,8 @@ export class JobRunner {
 
   /**
    * The files a remux of these episodes writes, as `previewRemux` names them (a NAS disc's mirror read only as far as
-   * its clips are here), each with its episode's number, those of episodes left out by `only` dropped. A tail token the
-   * bytes at hand did not fill is left as written, and the path compared as it is.
+   * its clips are here), each with its episode's number and whether a file is there already, those of episodes left
+   * out by `only` dropped. A tail token the bytes at hand did not fill is left as written, and the path compared as it is.
    */
   private async remuxFiles(o: {
     discDir: string;
@@ -1242,7 +1249,7 @@ export class JobRunner {
     base: string;
     tail: string;
     only?: readonly number[];
-  }): Promise<{ episode: number; path: string }[]> {
+  }): Promise<{ episode: number; path: string; exists: boolean }[]> {
     const preview = await previewRemux({
       discDir: o.discDir,
       playlistId: o.playlistId,
@@ -1253,13 +1260,18 @@ export class JobRunner {
       dataDir: this.app.dataDir,
       headsOnly: await isMirror(o.discDir),
     });
-    return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => ({ episode: f.episode, path: f.path }));
+    return preview.files.filter((f) => o.only === undefined || o.only.includes(f.episode)).map((f) => ({ episode: f.episode, path: f.path, exists: f.exists }));
   }
 
   /**
    * The files a queued or running remux job writes: an episode that ran (or runs) at the path its run named, and every
    * other as the preview names it now. When its disc is no longer there, or the preview refuses it, only the paths its
-   * episodes recorded.
+   * episodes recorded; any other failure of the preview is logged and those paths are used too.
+   *
+   * The names given at queue time can differ from the ones its run makes when another job of the same release has not
+   * started yet: the run adopts a release folder already there that differs only in `{audio}`, which may not exist at
+   * queue time. Files of the two jobs still differ by name (an episode number or an extra's label), so neither
+   * overwrites the other's.
    */
   private async remuxFilesOfJob(job: Job & { remux: NonNullable<Job['remux']> }): Promise<string[]> {
     const ran = new Map<number, string>();
@@ -1272,7 +1284,11 @@ export class JobRunner {
       const gone = code === 'ENOENT' || code === 'ENOTDIR';
       // A refusal is safe to pass over: the job's run refuses the same way before writing, so it writes no file beyond
       // those its episodes already recorded (a cut refused at one episode keeps the files of the episodes before it).
-      if (!gone && remuxRefusalOf(e, { release: 'release', tail: 'tail' }) === null) throw e;
+      // Anything else (an unreadable clip, a bug) is another job's trouble: it must not refuse this one, so it is
+      // logged and the comparison goes on with the paths that job recorded.
+      if (!gone && remuxRefusalOf(e, { release: 'release', tail: 'tail' }) === null) {
+        this.deps.log(`The files of remux job ${job.id} could not be named (${message(e)}); comparing the paths it recorded.`);
+      }
       named = [];
     }
     for (const f of named) if (!ran.has(f.episode)) ran.set(f.episode, f.path);
@@ -1281,10 +1297,18 @@ export class JobRunner {
 
   /**
    * Refuses (409 `output-in-use`) a remux one of whose files, by real path, is a file of a queued or running remux job
-   * (see `remuxFilesOfJob`); a release folder the two share is no refusal.
+   * (see `remuxFilesOfJob`); a release folder the two share is no refusal. Resolves with the remux's files (`remuxFiles`).
    */
-  private async checkRemuxFilesInUse(o: { discDir: string; playlistId: string; episodeSpec: string; outDir: string; base: string; tail: string; only?: readonly number[] }): Promise<void> {
-    let mine: { episode: number; path: string }[];
+  private async checkRemuxFilesInUse(o: {
+    discDir: string;
+    playlistId: string;
+    episodeSpec: string;
+    outDir: string;
+    base: string;
+    tail: string;
+    only?: readonly number[];
+  }): Promise<{ episode: number; path: string; exists: boolean }[]> {
+    let mine: { episode: number; path: string; exists: boolean }[];
     try {
       mine = await this.remuxFiles(o);
     } catch (e) {
@@ -1304,13 +1328,14 @@ export class JobRunner {
         );
       }
     }
+    return mine;
   }
 
-  /** Remembers a remux job's release base for its disc's show (`showKeyOf`); a failure is logged, never fatal. */
+  /** Remembers a remux job's release base for its disc's show and for the disc (`rememberForDisc`); a failure is logged, never fatal. */
   private async rememberRelease(job: Job, base: string): Promise<void> {
     try {
       const info = await new EpisodeInfoStore(this.app.dataDir).read(job.disc.key, job.playlist);
-      await releasesOf(this.app).remember(showKeyOf(job.disc.key, info), base);
+      await rememberForDisc(releasesOf(this.app), job.disc.key, info, base);
     } catch (e) {
       this.deps.log(`The release base of job ${job.id} could not be remembered: ${message(e)}`);
     }
@@ -1859,7 +1884,7 @@ export class JobRunner {
     record: SubtitleRecord | null,
     tools: NonNullable<AppContext['tools'] | AppContext['remuxTools']>,
     signal: AbortSignal,
-  ): EncodeOptions | RemuxRunOptions {
+  ): EncodeOptions | RemuxJobRunOptions {
     const common = {
       discDir: job.disc.dir,
       playlistId: job.playlist,

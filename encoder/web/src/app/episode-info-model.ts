@@ -113,7 +113,20 @@ export function withTitles(rows: readonly EpisodeRow[], entryId: number, titles:
 }
 
 /** Whether a row is an extra that will be saved as one: marked, with a label the rule takes. A marked row with no such label is not saved as an extra, so it still needs a title. */
-const savedExtra = (r: EpisodeRow): boolean => r.extra !== null && EXTRA_LABEL.test(r.extra);
+export const savedExtra = (r: EpisodeRow): boolean => r.extra !== null && EXTRA_LABEL.test(r.extra);
+
+/** The episode indices saved as extras: the NAS's Encodes library keeps episodes, so a NAS encode cannot hold these. */
+export function extraEpisodes(rows: readonly EpisodeRow[]): number[] {
+  return rows.filter(savedExtra).map((r) => r.index);
+}
+
+/** Whether every episode is saved as an extra: Mark checked files episodes, and extras are not filed, so it needs one that is not. */
+export function onlyExtras(rows: readonly EpisodeRow[]): boolean {
+  return rows.length > 0 && rows.every(savedExtra);
+}
+
+/** Why Mark checked can't run while every episode is an extra; the backend's `/check` answers the same. */
+export const ONLY_EXTRAS_LINE = "Mark checked needs at least one episode; extras aren't filed.";
 
 /** What a NAS encode lacks: the episode indices with no title and number. An extra with a label needs none. */
 export function missingTitles(rows: readonly EpisodeRow[]): number[] {

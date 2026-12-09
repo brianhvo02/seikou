@@ -458,10 +458,18 @@ describe('EpisodesPage extras', () => {
     for (const call of saveEpisodeInfo.mock.calls) expect(Object.values(call[2].extras ?? {})).not.toContain('NC.OP');
   });
 
-  it('an extra with no label still needs a title before Mark checked', async () => {
-    const { api } = infoApi();
+  /** Episodes 2 and 3 of the three hold saved titles; episode 1 has none. */
+  const titledApi = () => {
+    const { api } = infoApi(RECORD);
+    const t = (episode: number) => ({ title: { source: 'anilist' as const, anilistId: 990010 }, episode, name: null });
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: { '3': t(2), '5': t(3) }, savedAt: '2026-11-09T10:00:00.000Z' }));
     api.library = vi.fn(async () => ({ roots: [], savedRoots: [], runRoots: [], unreadableRoots: [], scanning: false, discs: [{ key: KEY, label: 'LANTERN_HARBOR_D1', relPath: 'LANTERN_HARBOR_D1', root: '/media/discs', source: 'nas' as const, playlistCount: 1, recordPlaylists: [], otherPaths: [] }], nas: { paired: true, scanning: false, reachable: true } }));
     api.nasPrefill = vi.fn(async (): Promise<NasPrefill> => ({ title: null, episodes: [], episodeSpec: null }));
+    return api;
+  };
+
+  it('an extra with no label still needs a title before Mark checked', async () => {
+    const api = titledApi();
     await show(api);
     await ready();
     fireEvent.click(extraBox(1));
@@ -482,14 +490,26 @@ describe('EpisodesPage extras', () => {
   });
 
   it('an extra needs no title before Mark checked', async () => {
-    const { api } = infoApi();
-    api.library = vi.fn(async () => ({ roots: [], savedRoots: [], runRoots: [], unreadableRoots: [], scanning: false, discs: [{ key: KEY, label: 'LANTERN_HARBOR_D1', relPath: 'LANTERN_HARBOR_D1', root: '/media/discs', source: 'nas' as const, playlistCount: 1, recordPlaylists: [], otherPaths: [] }], nas: { paired: true, scanning: false, reachable: true } }));
-    api.nasPrefill = vi.fn(async (): Promise<NasPrefill> => ({ title: null, episodes: [], episodeSpec: null }));
+    const api = titledApi();
     await show(api);
     await ready();
     expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(extraBox(1));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('Mark checked needs an episode that is not an extra, and says so', async () => {
+    const api = titledApi();
+    await show(api);
+    await ready();
+    fireEvent.click(extraBox(1));
+    fireEvent.click(extraBox(2));
+    fireEvent.change(screen.getByLabelText('Extra label for episode 2'), { target: { value: 'NCED1' } });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(extraBox(3));
+    fireEvent.change(screen.getByLabelText('Extra label for episode 3'), { target: { value: 'PV' } });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Mark checked' }) as HTMLButtonElement).disabled).toBe(true));
+    expect(document.getElementById('check-result')!.textContent).toBe("Mark checked needs at least one episode; extras aren't filed.");
   });
 });
 

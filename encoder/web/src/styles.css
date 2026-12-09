@@ -2461,6 +2461,12 @@ button.quiet.danger {
   margin-top: 6px;
 }
 
+.remux-files .remux-replaces {
+  display: block;
+  margin-top: 0;
+  font-size: 12px;
+}
+
 .job-remux {
   overflow-wrap: anywhere;
 }

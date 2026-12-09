@@ -6,7 +6,7 @@ import { EpisodeSpecError } from '../plan/episodes';
 import { previewRemux, type RemuxPreview } from '../remux/preview';
 import { knownDisc } from './disc-routes';
 import { httpError, json, type RouteTable } from './http';
-import { releasesOf, showKeyOf } from './releases';
+import { baseForDisc, releasesOf } from './releases';
 import { remuxRefusalOf } from './remux-refusals';
 
 // The remux name preview and the release bases it remembers.
@@ -20,7 +20,7 @@ const PREVIEW_PATH = /^\/api\/discs\/([^/]+)\/playlists\/(\d{5})\/remux-preview$
  *   GET /api/discs/<discKey>/playlists/<id>/remux-preview?episodes=SPEC&base=B&tail=T&out=DIR
  *
  * answers `RemuxPreview & { rememberedBase }` (`previewRemux`): the folder and files the remux would write to `out`
- * (an absolute folder), with `rememberedBase` the base last remembered for the disc's show (`showKeyOf`), or null.
+ * (an absolute folder), with `rememberedBase` the base last remembered for the disc's show, else for the disc (`baseForDisc`), or null.
  * With `base` empty the names are made with the remembered base, and with none remembered the answer names nothing
  * yet: `folder` null and `files` empty. With `out` empty it names nothing either and only gives `rememberedBase`. A NAS disc's mirror is read only as far as its clips are already here.
  *
@@ -51,7 +51,7 @@ export const releaseRoutes: RouteTable = [
         if (e instanceof EpisodeInfoError) return httpError(res, 500, 'info-unreadable', e.message);
         throw e;
       }
-      const rememberedBase = await releasesOf(app).baseFor(showKeyOf(disc.key, info));
+      const rememberedBase = await baseForDisc(releasesOf(app), disc.key, info);
       const base = q.get('base') || rememberedBase;
       if (base === null || out === '') {
         const none: RemuxPreview = { folder: null, folderExists: false, files: [], unfilled: [] };

@@ -38,3 +38,15 @@ it('does not take an AniList episode and a TMDB episode of the same number for d
   const e = (await check().catch((x: unknown) => x)) as NasDestinationError;
   expect(e.code).toBe('nas-not-paired');
 });
+
+it('refuses an extra as nas-extra, since the NAS keeps episodes', async () => {
+  await new EpisodeInfoStore(dataDir).save(KEY, '00000', { chapterNames: {}, titles: { '1': tv(1) }, extras: { '4': 'NCOP1' } });
+  const e = (await check().catch((x: unknown) => x)) as NasDestinationError;
+  expect([e.code, e.episodes, e.message]).toEqual(['nas-extra', [2], "Episode 2 is an extra; the NAS's Encodes library keeps episodes."]);
+});
+
+it('checks only the episodes asked for, so an extra left out is no refusal', async () => {
+  await new EpisodeInfoStore(dataDir).save(KEY, '00000', { chapterNames: {}, titles: { '1': tv(1) }, extras: { '4': 'NCOP1' } });
+  const e = (await checkNasDestination({ dataDir, client: null, discKey: KEY, playlistId: '00000', episodeSpec: '1-3,4-6', chapters: 6, only: [1] }).catch((x: unknown) => x)) as NasDestinationError;
+  expect(e.code).toBe('nas-not-paired');
+});

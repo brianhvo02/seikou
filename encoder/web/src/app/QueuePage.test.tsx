@@ -78,6 +78,14 @@ describe('QueuePage', () => {
     expect(screen.getByText(/to the NAS \(Encodes library\)/)).toBeTruthy();
   });
 
+  it('says that a remux replaces files that were there', () => {
+    const job = makeJob({ id: 'remuxreplaces000', settings: { kind: 'remux', tail: '{res}.BluRay.Remux', pgs: true }, remux: { base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux' } });
+    noteReplacesFiles(job.id);
+    setup(fakeApi(), [job], job.id);
+    expect(screen.getByText('This remux writes files that are there already, so its files replace them.')).toBeTruthy();
+    expect(screen.queryByText(/earlier encode/)).toBeNull();
+  });
+
   it('says once that a re-encode replaces the earlier files', () => {
     const job = makeJob();
     noteReplacesFiles(job.id);

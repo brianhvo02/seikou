@@ -15,11 +15,15 @@ import { checkReleasePart } from './release';
 import { checkRemuxable, readFirstAudio, releaseNames } from './remux';
 import { readVideoPicture } from './video-copy';
 
-/** One file of a previewed remux: the episode's number in the list, its absolute path, and its extra's label (null for an episode). */
+/**
+ * One file of a previewed remux: the episode's number in the list, its absolute path, its extra's label (null for an
+ * episode), and whether a file is at that path already (the run replaces it; false for a name with a token still to fill).
+ */
 export interface RemuxPreviewFile {
   readonly episode: number;
   readonly path: string;
   readonly extra: string | null;
+  readonly exists: boolean;
 }
 
 /** The names a remux run will write. */
@@ -98,6 +102,18 @@ async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): 
   }
 }
 
+/** A token the naming leaves as written when the bytes at hand do not fill it. */
+const UNFILLED_TOKEN = /\{(?:audio|video)\}/;
+
+/** Whether a file is at `path`; a name with a token still to fill names no file the run writes, so it is never there. */
+async function fileThere(path: string): Promise<boolean> {
+  if (UNFILLED_TOKEN.test(path)) return false;
+  return stat(path).then(
+    (s) => s.isFile(),
+    () => false,
+  );
+}
+
 /**
  * The names `encodeEpisodes` with `remux` writes for these options (`base` and `tail` as `--release` and `--tail`
  * take them, the extras from the Episodes page), through the same naming (`releaseNames`, `releasePaths`): a folder
@@ -107,7 +123,8 @@ async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): 
  * `readVideoPicture`) from the bytes at hand only: on a local disc at most `windowBytes` (16 MiB) from the start of
  * each clip, each play item's in-point and each episode's first chapter (see `localWindows`), and with `headsOnly` (a
  * NAS mirror) only what its `fetch.json` says is here, never fetching. A token that runs out of bytes is left as
- * written and listed in `unfilled`, for that episode alone. Throws what the run throws for these inputs: before
+ * written and listed in `unfilled`, for that episode alone. Each file says whether it is there already (`exists`), so
+ * the run would replace it. Throws what the run throws for these inputs: before
  * reading a clip `EpisodeSpecError`, `RemuxNameError`, `RemuxUnsupportedError` and the record's errors, and from the
  * bytes it reads `RemuxCutError` (an HEVC episode that does not start on a key frame: an H.264 episode's picture is
  * not read, so its cut is checked only when the run writes it), `ProbeError`, `PmtError` and any other failure that
@@ -144,7 +161,9 @@ export async function previewRemux(o: {
     episodes.push({ ...shape, streams: { first, picture } });
   }
   const names = await releaseNames({ outDir, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes });
-  const files = [...names].sort(([a], [b]) => a - b).map(([episode, n]): RemuxPreviewFile => ({ episode, path: n.file, extra: n.extra }));
+  const files = await Promise.all(
+    [...names].sort(([a], [b]) => a - b).map(async ([episode, n]): Promise<RemuxPreviewFile> => ({ episode, path: n.file, extra: n.extra, exists: await fileThere(n.file) })),
+  );
   const folder = names.values().next().value?.folder ?? resolve(outDir, `${o.base}.${o.tail}`);
   const folderExists = await stat(folder).then(
     (s) => s.isDirectory(),

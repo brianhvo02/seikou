@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { replaceAtomically } from '@seikou/titles';
 import { aniListIdOf, type EpisodeInfo } from '../plan/episode-info';
 
-// The release base last used for each show, kept in `<data>/releases.json`, so a season's next disc offers it.
+// The release base last used for each show and each disc, kept in `<data>/releases.json`, so a season's next disc
+// offers it, and so does the same disc's extras playlist.
 
-/** The release bases the app remembers, one per show (`showKeyOf`). */
+/** The release bases the app remembers, one per show or disc (`showKeysOf`). */
 export interface ReleaseStore {
   /** The base last remembered for `show`, or null. */
   baseFor(show: string): Promise<string | null>;
@@ -15,8 +16,9 @@ export interface ReleaseStore {
 }
 
 /**
- * A show's key: `anilist:<id>` from the first of the Episodes page's titles (by playlist chapter) that is an AniList
- * entry, else `disc:<discKey>`, so a disc whose episodes have no AniList title remembers its own base.
+ * A show's key: `anilist:<id>` from the first of the Episodes page's titles (by playlist chapter number) that is an
+ * AniList entry, so a playlist whose episodes span several entries is keyed by its first chapter's; else
+ * `disc:<discKey>`, so a disc whose episodes have no AniList title remembers its own base.
  */
 export function showKeyOf(discKey: string, info: EpisodeInfo | null): string {
   const chapters = Object.keys(info?.titles ?? {}).sort((a, b) => Number(a) - Number(b));
@@ -25,6 +27,31 @@ export function showKeyOf(discKey: string, info: EpisodeInfo | null): string {
     if (id !== null) return `anilist:${id}`;
   }
   return `disc:${discKey}`;
+}
+
+/**
+ * The keys a disc's playlist remembers its base under, in the order they are tried: its show's AniList key
+ * (`showKeyOf`) when it has one, then `disc:<discKey>`. Kept under the disc too, an extras playlist with no AniList
+ * title finds the base of the same disc's episodes.
+ */
+export function showKeysOf(discKey: string, info: EpisodeInfo | null): string[] {
+  const show = showKeyOf(discKey, info);
+  const disc = `disc:${discKey}`;
+  return show === disc ? [disc] : [show, disc];
+}
+
+/** The base remembered for a disc's playlist: under the first of its keys (`showKeysOf`) that has one, or null. */
+export async function baseForDisc(store: ReleaseStore, discKey: string, info: EpisodeInfo | null): Promise<string | null> {
+  for (const key of showKeysOf(discKey, info)) {
+    const base = await store.baseFor(key);
+    if (base !== null) return base;
+  }
+  return null;
+}
+
+/** Remembers `base` for a disc's playlist under each of its keys (`showKeysOf`). */
+export async function rememberForDisc(store: ReleaseStore, discKey: string, info: EpisodeInfo | null, base: string): Promise<void> {
+  for (const key of showKeysOf(discKey, info)) await store.remember(key, base);
 }
 
 /**
