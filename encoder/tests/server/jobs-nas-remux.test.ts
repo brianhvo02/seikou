@@ -9,6 +9,7 @@ import { pairWithNas } from '../../src/nas/pairing';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { JobRunner, startJobRunner, remuxStagingDirOf, type JobRunnerDeps, type RemuxJobRunOptions } from '../../src/server/jobs';
 import { DEFAULT_SETTINGS } from '../../src/server/profiles';
+import { RecordStore } from '../../src/subs/record';
 import { startNasTestServer, type NasTestServer } from '../nas/nas-test-server';
 import { retagged } from '../nas/retag';
 import { fx as fixturePath } from '../paths';
@@ -295,5 +296,75 @@ describe('a remux job to the NAS', () => {
     expect(requests.filter((r) => r === 'POST remuxes/uploads')).toHaveLength(2);
     expect(existsSync(join(realpathSync(nas.encodesDir!), String(SHOW), '1.mkv'))).toBe(true);
     expect(existsSync(join(nas.remuxDir!, RELEASE, fileOf(2)))).toBe(true);
+  });
+
+  it("replaces its own file when the record changed since, without the job's Replace", async () => {
+    let failSecond = true;
+    const runner = startJobRunner(
+      fx.app,
+      deps({
+        encode: async (o, onEvent) => {
+          if (o.onlyEpisodes![0] === 2 && failSecond) {
+            failSecond = false;
+            throw new Error('vspipe failed');
+          }
+          return encode(o, onEvent);
+        },
+      }),
+    );
+    await runner.ready;
+    const job = await runner.add(await input());
+    expect(job.remux?.replace).toBeUndefined();
+    await until(ended(runner, job.id), 'the job to fail');
+    const failed = runner.get(job.id)!;
+    expect(failed.episodes.map((e) => [e.state, e.nasFile])).toEqual([
+      ['done', `${RELEASE}/${fileOf(1)}`],
+      ['failed', undefined],
+    ]);
+    // the subtitle choices saved since: every episode is made again
+    await new RecordStore(fx.dataDir).write({
+      disc: { key: job.disc.key, label: job.disc.label },
+      playlist: '00000',
+      episodeSpec: '1,2',
+      anilist: null,
+      releases: [],
+      fonts: [],
+      episodes: [1, 2].map((index) => ({
+        index,
+        title: `Part ${index}`,
+        tracks: [],
+        metadata: { title: `Part ${index}`, video: { name: '', language: 'jpn' }, audio: [{ pid: 0x1100, name: 'Main', language: 'jpn', included: true }], chapters: [] },
+      })),
+      savedAt: '2026-12-09T10:00:00.000Z',
+    });
+    await runner.retry(job.id);
+    await until(ended(runner, job.id), 'the retry to end');
+    const done = runner.get(job.id)!;
+    expect([done.state, done.error]).toEqual(['done', undefined]);
+    expect(remuxed).toEqual([1, 1, 2]);
+    expect(done.episodes.map((e) => e.nasFile)).toEqual([`${RELEASE}/${fileOf(1)}`, `${RELEASE}/${fileOf(2)}`]);
+  });
+
+  it('refuses a file that appeared on the NAS before remuxing that episode', async () => {
+    const runner = startJobRunner(
+      fx.app,
+      deps({
+        encode: async (o, onEvent) => {
+          if (o.onlyEpisodes![0] === 1) {
+            mkdirSync(join(nas.remuxDir!, RELEASE), { recursive: true });
+            writeFileSync(join(nas.remuxDir!, RELEASE, fileOf(2)), mkvBytes(10));
+          }
+          return encode(o, onEvent);
+        },
+      }),
+    );
+    await runner.ready;
+    const job = await runner.add(await input());
+    await until(ended(runner, job.id), 'the job to fail');
+    const failed = runner.get(job.id)!;
+    expect(failed.state).toBe('failed');
+    expect(failed.episodes.map((e) => e.state)).toEqual(['done', 'failed']);
+    expect(failed.episodes[1]!.error).toContain(`already has ${RELEASE}/${fileOf(2)}`);
+    expect(remuxed).toEqual([1]);
   });
 });

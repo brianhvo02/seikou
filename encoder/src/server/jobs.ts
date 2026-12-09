@@ -83,7 +83,10 @@ export interface JobEpisode {
   upload?: UploadState;
   /** The NAS's id of the uploaded episode (`<encode id>`). */
   encodeId?: string;
-  /** A remux episode uploaded to the NAS: where its remux folder filed it, `<folder>/<file>`. */
+  /**
+   * A remux episode uploaded to the NAS: where its remux folder filed it, `<folder>/<file>`. Kept when the episode is
+   * made again, so a new upload to the same place replaces the job's own file without the job's Replace.
+   */
   nasFile?: string;
   /** True for an episode the job was queued without (`Job.only`): created `done`, never fetched, encoded or uploaded. */
   skipped?: true;
@@ -1663,7 +1666,6 @@ export class JobRunner {
     ep.stepTotal = 0;
     delete ep.error;
     delete ep.encodeId;
-    delete ep.nasFile;
     delete ep.lineUp;
     const uploadId = ep.upload?.id;
     delete ep.upload;
@@ -1878,7 +1880,7 @@ export class JobRunner {
         if (onNas) await this.fetchEpisode(job, ep, signal, ahead.signal, fetches, second?.missing ?? 0);
         if (second?.clips) await this.fetchSecond(job, ep, second, signal);
         // a remux to the NAS is not made while the NAS's remux folder can't take it
-        if (this.remuxToNas(job)) await this.checkRemuxFolderNow(job, ep, signal);
+        if (this.remuxToNas(job)) await this.checkRemuxTarget(job, ep, signal);
         await this.encodeEpisode(job, ep, record, tools, signal);
         if (onNas) await this.releaseEncoded(job, ep);
         if (second?.clips) await this.releaseSecond(job, ep, second);
@@ -1902,10 +1904,32 @@ export class JobRunner {
     }
   }
 
-  /** Fails `ep` (and so the job) unless the NAS's remux folder is set up and there now (`checkRemuxFolder`). */
-  private async checkRemuxFolderNow(job: Job, ep: JobEpisode, signal: AbortSignal): Promise<void> {
+  /**
+   * Fails `ep` (and so the job) unless the NAS's remux folder is set up and there now (`checkRemuxFolder`) and, for a
+   * job without Replace, the file the episode is named to (against a fresh listing of the folder) is not there, or is
+   * the one this job filed for it before (`nasFile`): a file there is refused before the remux, not after it.
+   */
+  private async checkRemuxTarget(job: Job, ep: JobEpisode, signal: AbortSignal): Promise<void> {
     try {
-      await checkRemuxFolder(this.nasClient(), signal);
+      const client = this.nasClient();
+      await checkRemuxFolder(client, signal);
+      if (job.remux?.replace !== true) {
+        let files: { episode: number; path: string; exists: boolean }[] = [];
+        try {
+          const { base, tail, second } = job.remux!;
+          const folders = nasReleaseFolders(client);
+          files = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: [ep.index], dualAudio: Object.keys(second ?? {}).length > 0, folders });
+        } catch (e) {
+          // the run refuses what the naming refuses, with its own message; only the NAS's trouble stops it here
+          if (e instanceof NasError) throw e;
+        }
+        for (const f of files) {
+          const place = relative(job.outDir, f.path).split(sep).join('/');
+          if (f.exists && place !== ep.nasFile) {
+            throw new RemuxFolderRefusal(`The NAS's remux folder already has ${place}; queue the remux again with Replace ticked to replace it.`, place);
+          }
+        }
+      }
     } catch (e) {
       if (!signal.aborted && !this.stopping) {
         this.resetEpisode(job, ep);
@@ -2186,7 +2210,8 @@ export class JobRunner {
         const place = relative(job.outDir, path).split(sep).join('/');
         const slash = place.indexOf('/');
         if (slash <= 0 || place.startsWith('..')) throw new Error(`${path} is not in a release folder of ${job.outDir}.`);
-        const target = { kind: 'remux' as const, folder: place.slice(0, slash), file: place.slice(slash + 1), replace: job.remux?.replace === true };
+        // the file this job filed for the episode before is its own to replace
+        const target = { kind: 'remux' as const, folder: place.slice(0, slash), file: place.slice(slash + 1), replace: job.remux?.replace === true || ep.nasFile === place };
         encodeId = await this.untilNas(job, signal, () => uploadFile(this.nasClient(), path, target, state, options), false);
       } else {
         const name = await this.uploadName(job, ep);
@@ -2210,13 +2235,14 @@ export class JobRunner {
       this.lastProgress.delete(`${job.id}:${ep.index}:step`);
     }
     if (remux) {
-      const gone = await removeStaged(path, job.outDir, (text) => this.deps.log(`${text} (it is on the NAS)`));
+      // saved before the staged file goes, so no saved upload is left pointing at a file that is gone
       ep.state = 'done';
       ep.step = null;
       ep.nasFile = encodeId;
       delete ep.upload;
-      this.appendLog(job, `Episode ${ep.index}: on the NAS as ${encodeId}${gone ? `; ${path} deleted` : ''}.`);
       this.persist();
+      const gone = await removeStaged(path, job.outDir, (text) => this.deps.log(`${text} (it is on the NAS)`));
+      this.appendLog(job, `Episode ${ep.index}: on the NAS as ${encodeId}${gone ? `; ${path} deleted` : ''}.`);
       return;
     }
     await unlink(path).catch((e: unknown) => {
