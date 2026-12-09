@@ -62,7 +62,7 @@ describe('RemuxStore', () => {
   it.each([
     ['', 'a.mkv'], ['.', 'a.mkv'], ['..', 'a.mkv'], ['.hidden', 'a.mkv'], ['a/b', 'a.mkv'], ['a\\b', 'a.mkv'], ['a\0b', 'a.mkv'], ['a\nb', 'a.mkv'],
     ['x'.repeat(241), 'a.mkv'], ['/abs', 'a.mkv'], ['ok', ''], ['ok', 'a.mp4'], ['ok', '.mkv'], ['ok', '../a.mkv'], ['ok', '/a.mkv'], ['ok', 'Other/a.mkv'],
-    ['ok', 'Extras/../a.mkv'], ['ok', 'Extras/Deeper/a.mkv'], ['ok', 'a\\b.mkv'], ['ok', `${'x'.repeat(237)}.mkv`], ['ok', 'a\u0007.mkv'], [3, 'a.mkv'], ['ok', null],
+    ['ok', 'Extras/../a.mkv'], ['ok', 'Extras/Deeper/a.mkv'], ['ok', 'a\\b.mkv'], ['ok', `${'x'.repeat(237)}.mkv`], ['ok', 'a\u0007.mkv'], [3, 'a.mkv'], ['ok', null], ['灯'.repeat(81), 'a.mkv'], ['ok', `${'灯'.repeat(79)}.mkv`],
   ])('refuses the folder %j with the file %j as bad-path', async (folder, file) => {
     const bytes = mkv('x');
     expect(await refusal(store.create('dev1', { size: bytes.length, sha256: sha(bytes), folder, file }))).toEqual({ status: 400, message: 'bad-path' });

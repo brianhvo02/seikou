@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { lstat, mkdir, open, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { remuxSegmentProblem } from '@seikou/nas/remux-name';
 import { isCode, replaceAtomically } from '@seikou/titles/atomic-json';
 import { ResumableUploads, UploadError } from '../uploads/resumable';
 import type { ByteRange } from '../uploads/resumable';
@@ -28,8 +29,6 @@ export interface RemuxFolderListing {
 /** Why an upload is refused while the remux folder is missing (the drive not mounted, say). */
 export const REMUX_FOLDER_UNAVAILABLE_MESSAGE = "The remux folder isn't available. Check that the drive is mounted, then try again.";
 
-/** The longest folder or file name taken. */
-const NAME_MAX = 240;
 const EXTRAS = 'Extras';
 const EBML_MAGIC = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
 /** The file the store leaves in the remux folder on its first upload, so an emptied mountpoint is told from the drive. */
@@ -43,9 +42,9 @@ interface RemuxTarget {
   replace: boolean;
 }
 
-/** One path segment: 1–240 characters, no separator, NUL or control character, not starting with `.` (so never `.` or `..`). */
+/** One path segment (see `remuxSegmentProblem`). */
 function segment(value: unknown): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= NAME_MAX && !value.startsWith('.') && !/[/\\\u0000-\u001f\u007f]/.test(value);
+  return typeof value === 'string' && remuxSegmentProblem(value) === null;
 }
 
 const badPath = (): UploadError => new UploadError(400, 'bad-path');
