@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { mkdir, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { episodePgsTracks } from './disc/pgs';
 import { loadPlaylist, type Playlist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
 import { clipVideo, probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
-import { localReleaseFolders } from './remux/release';
+import { localReleaseFolders, nasReleaseFolders, type ReleaseFolders } from './remux/release';
 import { checkReleaseNames, checkRemuxable, releaseFiles, remuxPlan, type RemuxEpisode, type RemuxEpisodeShape } from './remux/remux';
 import type { ClipBytes } from './disc/clip-range';
 import { assertPlanFetched } from './nas/fetch';
+import type { NasClient } from './nas/client';
+import { NasUploadFailed } from './nas/nas-episodes';
+import { checkNoRemuxReplaced, checkRemuxFolder } from './nas/remux-folder';
+import { uploadFile, type UploadState } from './nas/upload';
 import { packageEpisode } from './package/package';
 import { readIvf } from './mux/ivf';
 import { readOggOpus } from './mux/ogg';
@@ -58,9 +62,10 @@ export interface EncodeOptions {
    * Remux instead of encode: the disc's streams are copied (LPCM encoded to FLAC) into a release folder named from
    * `base` (`Lantern.Road.S01`) and `tail` (`{res}.BluRay.Remux.{audio}.{video}-grp`), see `releaseFiles`. `extras`
    * maps an episode's number in the list to its extra's label, over the Episodes page's labels. `crf`, `preset`,
-   * `filmGrain`, `extraSvtArgs`, `opusBitrate`, `namePattern` and `webDir` are then ignored.
+   * `filmGrain`, `extraSvtArgs`, `opusBitrate`, `namePattern` and `webDir` are then ignored. With `nas`, the release
+   * goes to the NAS's remux folder instead (see `encodeEpisodes`), `outDir` being where each episode is staged.
    */
-  remux?: { base: string; tail: string; extras: Readonly<Record<number, string>> };
+  remux?: { base: string; tail: string; extras: Readonly<Record<number, string>>; nas?: RemuxToNas };
   /**
    * With `remux`, where each episode's second disc (its English dub and PGS) comes from: null pairs none; left out,
    * the candidates `secondDiscsOf` finds in `dataDir` are paired, and only discs `folderOf` (or `named`) opens can be.
@@ -98,14 +103,42 @@ export interface EncodeOptions {
   now?: () => number;
 }
 
+/**
+ * Where a remux goes on the NAS: `client`'s remux folder, a file already there replaced only with `replace`. `sleep`
+ * and `chunkBytes` are the uploader's (`UploadOptions`), for tests.
+ */
+export interface RemuxToNas {
+  client: NasClient;
+  replace: boolean;
+  sleep?: (ms: number) => Promise<void>;
+  chunkBytes?: number;
+}
+
+/** The release folders a remux run names its files against: the NAS's with `nas`, else those under `outDir`. */
+function remuxFoldersOf(o: Pick<EncodeOptions, 'outDir' | 'remux'>): ReleaseFolders {
+  return o.remux?.nas === undefined ? localReleaseFolders(o.outDir) : nasReleaseFolders(o.remux.nas.client);
+}
+
+/** Removes the empty folders from `from` up to, but not including, `root`. */
+async function removeEmptyBelow(from: string, root: string): Promise<void> {
+  const stop = resolve(root);
+  for (let dir = resolve(from); dir !== stop && dirname(dir) !== dir; dir = dirname(dir)) {
+    try {
+      await rmdir(dir);
+    } catch {
+      return;
+    }
+  }
+}
+
 /** Progress notification passed to the callback of `encodeEpisodes`. */
 export interface EncodeEvent {
-  kind: 'episode-start' | 'episode-done' | 'log' | 'progress' | 'packaged' | 'package-failed' | 'second-lined-up';
+  kind: 'episode-start' | 'episode-done' | 'log' | 'progress' | 'packaged' | 'package-failed' | 'second-lined-up' | 'uploaded';
   /** 1-based episode number. */
   episode: number;
   /** For `package-failed`, the error's message. */
   message: string;
-  /** The episode's output file, for `episode-start` and `episode-done`; the package directory for `packaged`. */
+  /** The episode's output file, for `episode-start` and `episode-done`; the package directory for `packaged`; the filed `<folder>/<file>` in the NAS's remux folder for `uploaded`. */
   path?: string;
   /** For `progress`: video frames written so far. At most one event a second per episode, and a last one with `framesDone` equal to `frames` when the episode is complete. */
   framesDone?: number;
@@ -331,9 +364,10 @@ function episodeAudio(
  * named that a play item doesn't get, is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
 export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir' | 'second'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
+  if (o.remux.nas !== undefined) await checkRemuxFolder(o.remux.nas.client);
   const inputs = await runInputs(o);
   const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
-  await checkReleaseNames({ folders: localReleaseFolders(o.outDir), ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
+  await checkReleaseNames({ folders: remuxFoldersOf(o), ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
 }
 
 /**
@@ -478,6 +512,35 @@ export async function readRemuxRun(o: RemuxRunOptions): Promise<{
 }
 
 /**
+ * Uploads a finished remux staged at `path` to `relative` (`<folder>/<file>`) in the NAS's remux folder, then deletes
+ * it and the staging folders it leaves empty. A failed or stopped upload throws `NasUploadFailed`, the file kept.
+ */
+async function uploadRemux(
+  nas: RemuxToNas,
+  episode: number,
+  path: string,
+  relative: string,
+  o: Pick<EncodeOptions, 'outDir' | 'signal'>,
+  onEvent: (e: EncodeEvent) => void,
+): Promise<void> {
+  const slash = relative.indexOf('/');
+  const target = { kind: 'remux' as const, folder: relative.slice(0, slash), file: relative.slice(slash + 1), replace: nas.replace };
+  onEvent({ kind: 'log', episode, message: `Episode ${episode}: uploading to the NAS's remux folder as ${relative}.` });
+  const state: UploadState = { id: null, sha256: null, size: 0, sent: 0 };
+  let filed: string;
+  try {
+    filed = await uploadFile(nas.client, path, target, state, { signal: o.signal, sleep: nas.sleep, chunkBytes: nas.chunkBytes });
+  } catch (err) {
+    throw new NasUploadFailed(episode, path, err);
+  }
+  await unlink(path).catch((e: unknown) => {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') onEvent({ kind: 'log', episode, message: `${path} is on the NAS but could not be deleted here: ${e instanceof Error ? e.message : String(e)}` });
+  });
+  await removeEmptyBelow(dirname(path), o.outDir);
+  onEvent({ kind: 'uploaded', episode, message: `Episode ${episode}: on the NAS as ${filed}; the staged file is deleted.`, path: filed });
+}
+
+/**
  * Cuts and encodes each requested episode of a playlist into `<outDir>/<name>.mkv`, one at a time,
  * and returns the output paths. Video and every chosen audio stream are encoded through pipes (see
  * `pipeline/chain`), one independent chain per stream, and muxed as they arrive, so no intermediate
@@ -521,6 +584,13 @@ export async function readRemuxRun(o: RemuxRunOptions): Promise<{
  * lined up and its share planned (`prepareSecondTracks`, which sends `second-lined-up`) before its folder is made, and
  * its line-up's `LineUpError` fails it there, the episodes before it kept. A remux of a disc with a release label names
  * its tracks after it (`labelFirstDisc`). The record's PGS rows name and tick the disc's PG streams.
+ *
+ * With `remux.nas`, the names are settled against the NAS's remux folder (`nasReleaseFolders`), and before anything
+ * is read the folder must be set up and there (`checkRemuxFolder`), and without `replace` no file the run names may be
+ * there already (`checkNoRemuxReplaced`); each throws `RemuxFolderRefusal` with nothing written. Each episode is
+ * written under `outDir` (the staging folder), uploaded once complete (`uploadFile`) and deleted, with the folders it
+ * leaves empty, once the NAS has filed it (an `uploaded` event); the next episode starts after. A failed or stopped
+ * upload throws `NasUploadFailed` with the staged file kept.
  */
 export async function encodeEpisodes(
   o: EncodeOptions,
@@ -529,6 +599,8 @@ export async function encodeEpisodes(
   const isAborted = (): boolean => o.signal?.aborted === true;
   if (isAborted()) throw abortError();
   const now = o.now ?? Date.now;
+  const toNas = o.remux?.nas;
+  if (toNas !== undefined) await checkRemuxFolder(toNas.client, o.signal);
   const inputs = await runInputs(o);
   const { playlist, record, discKey, info } = inputs;
   // A remux refuses what it can't copy before any clip is read (a disc whose clips the planner can't read included).
@@ -557,10 +629,12 @@ export async function encodeEpisodes(
   const label = remux === undefined ? null : await new DiscLabelStore(o.dataDir).read(discKey);
   // A name reads each episode's first audio stream for its layout; on a NAS disc's mirror its clips must be fetched.
   if (remux !== undefined) for (const { plan } of episodes) await assertPlanFetched(plan);
+  const folders = remuxFoldersOf(o);
   const remuxFiles =
     remux === undefined
       ? null
-      : await releaseFiles({ folders: localReleaseFolders(o.outDir), ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+      : await releaseFiles({ folders, ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+  if (toNas !== undefined && !toNas.replace && remuxFiles !== null) await checkNoRemuxReplaced(remuxFiles.values(), (path) => folders.exists(path));
 
   if (isAborted()) throw abortError();
   await mkdir(o.outDir, { recursive: true });
@@ -640,6 +714,7 @@ export async function encodeEpisodes(
       if (isAborted()) throw abortError();
       outputs.push(outPath);
       onEvent({ kind: 'episode-done', episode: plan.index, message: `Finished episode ${plan.index}`, path: outPath });
+      if (toNas !== undefined && relative !== undefined) await uploadRemux(toNas, plan.index, outPath, relative, o, onEvent);
       continue;
     }
     await encodePlan(

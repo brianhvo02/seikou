@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import { discKeyOfFolder } from './disc/disc-key';
 import { listPlaylists, loadPlaylist } from './disc/playlist';
 import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions } from './encode';
+import { checkRemuxFolder, RemuxFolderRefusal } from './nas/remux-folder';
 import { hostOf, NasClient, NasError } from './nas/client';
 import { checkNasDestination, NasDestinationError, uploadNameOf } from './nas/destination';
 import { ensureMirror, FetchError } from './nas/mirror';
@@ -93,7 +94,7 @@ const USAGE = `Usage:
       [--name PATTERN] [--crf N] [--preset N] [--film-grain N] [--svt-args "..."] [--opus-bitrate N] [--title T] [--cache DIR]
       [--no-subtitles] [--no-pgs] [--web DIR]
   seikou-encode encode <disc | nas:KEY> --playlist ID --episodes SPEC --remux --release BASE [--tail TAIL] [--extras N=LABEL,...]
-      --out DIR [--only LIST] [--title T] [--cache DIR] [--no-subtitles] [--no-pgs]
+      (--out DIR | --nas [--replace]) [--only LIST] [--title T] [--cache DIR] [--no-subtitles] [--no-pgs]
       [--second <disc | nas:KEY> [--second-playlist ID] | --no-second]
   seikou-encode nas pair (--code CODE --base URL | --link URL)
   seikou-encode nas status
@@ -104,7 +105,7 @@ const USAGE = `Usage:
   seikou-encode --version`;
 
 /** The options of an encode that a remux has no use for; each is refused beside `--remux`. */
-const ENCODE_ONLY_OPTIONS = ['crf', 'preset', 'film-grain', 'svt-args', 'opus-bitrate', 'name', 'nas', 'web'] as const;
+const ENCODE_ONLY_OPTIONS = ['crf', 'preset', 'film-grain', 'svt-args', 'opus-bitrate', 'name', 'web'] as const;
 
 /**
  * The extras of `--extras N=LABEL,...` as episode number to label. Malformed text, a number that is not a whole
@@ -134,8 +135,9 @@ interface RemuxArguments {
 
 /**
  * Reads and checks the remux options of `encode`: null without `--remux` (which then refuses `--release`, `--tail` and
- * `--extras`), else the release base, the tail and the extras. An encode-only option, a missing `--release` or
- * `--out`, or a name part that cannot be used is refused before anything else is looked at.
+ * `--extras`), else the release base, the tail and the extras. An encode-only option, a missing `--release`, neither
+ * or both of `--out` and `--nas`, `--replace` without `--remux --nas`, or a name part that cannot be used is refused
+ * before anything else is looked at.
  */
 function remuxArguments(values: {
   remux?: boolean;
@@ -143,14 +145,19 @@ function remuxArguments(values: {
   tail?: string;
   extras?: string;
   out?: string;
+  nas?: boolean;
+  replace?: boolean;
 } & Partial<Record<(typeof ENCODE_ONLY_OPTIONS)[number], string | boolean>>): RemuxArguments | null {
   if (values.remux !== true) {
     for (const name of ['release', 'tail', 'extras'] as const) if (values[name] !== undefined) throw new UsageError(`--${name} goes with --remux`);
+    if (values.replace !== undefined) throw new UsageError('--replace goes with --remux --nas');
     return null;
   }
   for (const name of ENCODE_ONLY_OPTIONS) if (values[name] !== undefined) throw new UsageError(`--remux refuses --${name}`);
   if (values.release === undefined) throw new UsageError('--remux needs --release');
-  if (values.out === undefined) throw new UsageError('--out is required with --remux');
+  if (values.out === undefined && values.nas !== true) throw new UsageError('--remux needs --out or --nas');
+  if (values.out !== undefined && values.nas === true) throw new UsageError('--remux takes --out or --nas, not both');
+  if (values.replace !== undefined && values.nas !== true) throw new UsageError('--replace goes with --remux --nas');
   const tail = values.tail ?? DEFAULT_REMUX_TAIL;
   checkReleasePart(values.release, 'release');
   checkReleasePart(tail, 'tail');
@@ -576,6 +583,7 @@ async function run(argv: string[]): Promise<void> {
       'second-playlist': { type: 'string' },
       'no-second': { type: 'boolean' },
       nas: { type: 'boolean' },
+      replace: { type: 'boolean' },
       code: { type: 'string' },
       base: { type: 'string' },
       link: { type: 'string' },
@@ -662,14 +670,19 @@ async function run(argv: string[]): Promise<void> {
       // So are missing episode titles for the NAS, and a saved record that does not fit this encode.
       let uploadNames: string[] | null = null;
       const discKey = client === null ? '' : (await discKeyOfFolder(discDir)).key;
-      if (toNas) {
+      // A remux to the NAS needs its remux folder, there now.
+      if (remux !== null && toNas) await checkRemuxFolder(client!);
+      if (toNas && remux === null) {
         const checked = await checkNasDestination({ dataDir, client, discKey, playlistId: values.playlist, episodeSpec: values.episodes, chapters: playlist.chapters.length, only });
         if (!checked.reachable) throw new NasError('unreachable', null, NAS_UNREACHABLE);
         uploadNames = checked.pairs.map(uploadNameOf);
       }
       const noSubtitles = values['no-subtitles'] === true;
       const record = await loadEncodeRecord({ discDir, playlistId: values.playlist, episodeSpec: values.episodes, dataDir, noSubtitles });
-      const outDir = values.out === undefined ? undefined : resolve(values.out);
+      // A remux to the NAS stages each episode in the data folder until the NAS has it.
+      const staging = remux !== null && toNas ? join(dataDir, 'remux-staging', randomBytes(4).toString('hex')) : undefined;
+      const outDir = values.out === undefined ? staging : resolve(values.out);
+      const remuxOption = remux === null ? null : { ...remux, ...(toNas ? { nas: { client: client!, replace: values.replace === true } } : {}) };
       const settings = {
         discDir,
         playlistId: values.playlist,
@@ -687,14 +700,21 @@ async function run(argv: string[]): Promise<void> {
         record,
         noPgs: values['no-pgs'] === true,
         webDir: values.web === undefined ? undefined : resolve(values.web),
-        ...(remux === null ? {} : { remux, second: await seconds.options() }),
+        ...(remuxOption === null ? {} : { remux: remuxOption, second: await seconds.options() }),
       };
       // A remux of a NAS disc is refused for what needs no clip before the first clip is fetched.
-      if (remux !== null && onNas) await checkRemuxRun({ ...settings, remux, outDir: outDir!, onlyEpisodes: only });
+      if (remuxOption !== null && onNas) await checkRemuxRun({ ...settings, remux: remuxOption, outDir: outDir!, onlyEpisodes: only });
       const tools = remux === null ? findTools() : findTools(process.env, { remux: true });
       const options: NasEncodeOptions = { ...settings, tools };
-      if (client === null) await encodeEpisodes({ ...options, outDir: outDir!, onlyEpisodes: only }, printEncodeEvent);
-      else await encodeWithNas({ options, outDir, dataDir, client, discKey, fromNas: onNas, uploadNames, episodeCount, only });
+      try {
+        if (client === null) await encodeEpisodes({ ...options, outDir: outDir!, onlyEpisodes: only }, printEncodeEvent);
+        // A disc here remuxed to the NAS is one run, so every name is checked against the NAS before the first is written.
+        else if (staging !== undefined && !onNas) await stoppable((signal) => encodeEpisodes({ ...options, outDir: staging, signal, onlyEpisodes: only }, printEncodeEvent));
+        else await encodeWithNas({ options, outDir, dataDir, client, discKey, fromNas: onNas, uploadNames, episodeCount, only });
+      } finally {
+        // an episode whose upload failed keeps its staged file, and with it the folder
+        if (staging !== undefined) await rmdir(staging).catch(() => undefined);
+      }
     } finally {
       await seconds.close();
       (lock as JobsLock | null)?.release();
@@ -717,7 +737,7 @@ async function run(argv: string[]): Promise<void> {
 /** Prints what the `encode` command shows of an event: starts, line-ups and finishes on stdout, log lines on stderr, nothing for progress or packaging events. */
 export function printEncodeEvent(e: EncodeEvent): void {
   if (e.kind === 'episode-done') console.log(`Episode ${e.episode} done: ${e.path ?? ''}`);
-  else if (e.kind === 'episode-start' || e.kind === 'second-lined-up') console.log(e.message);
+  else if (e.kind === 'episode-start' || e.kind === 'second-lined-up' || e.kind === 'uploaded') console.log(e.message);
   else if (e.kind === 'log') console.error(e.message);
 }
 
@@ -730,7 +750,9 @@ export function printEncodeEvent(e: EncodeEvent): void {
  * encode the NAS can't take (see `checkNasDestination`), a remux option that is wrong (an encode-only option beside
  * `--remux`, no `--release`, a name part or extras label that is no file name, an extras number outside the list), or
  * a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`) or whose second disc can't be
- * settled (`SecondDiscError`: more than one, one that can't be opened, a run whose episodes don't agree), 3 required tools missing
+ * settled (`SecondDiscError`: more than one, one that can't be opened, a run whose episodes don't agree), or a remux to
+ * the NAS whose remux folder is not set up or not there, or that would replace a file without `--replace`
+ * (`RemuxFolderRefusal`), 3 required tools missing
  * (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
  * is thrown.
  */
@@ -751,7 +773,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(err.message);
       return 2;
     }
-    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError || err instanceof SecondDiscError) {
+    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError || err instanceof SecondDiscError || err instanceof RemuxFolderRefusal) {
       console.error(err.message);
       return 2;
     }

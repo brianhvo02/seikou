@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, type Dirent } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -81,16 +81,20 @@ describe('--remux', () => {
     expect(run('--out', out)).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux needs --release') });
   }, 60_000);
 
-  it('needs --out', () => {
-    expect(run('--release', 'Lantern.Road.S01')).toMatchObject({ status: 2, stderr: expect.stringContaining('--out') });
+  it('needs --out or --nas, and not both', () => {
+    expect(run('--release', 'Lantern.Road.S01')).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux needs --out or --nas') });
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--nas')).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux takes --out or --nas, not both') });
+  }, 60_000);
+
+  it('takes --replace only beside --remux --nas', () => {
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--replace')).toMatchObject({ status: 2, stderr: expect.stringContaining('--replace goes with --remux --nas') });
+    const plain = spawnSync('npx', ['tsx', fx('src/cli.ts'), 'encode', fx('fixtures/disc1'), '--playlist', '00000', '--episodes', '1-2,3-4', '--out', out, '--replace']);
+    expect(plain.status).toBe(2);
+    expect(plain.stderr.toString()).toContain('--replace goes with --remux --nas');
   }, 60_000);
 
   it.each([['--crf', '30'], ['--preset', '6'], ['--film-grain', '4'], ['--svt-args', 'x'], ['--opus-bitrate', '128'], ['--name', 'x'], ['--web', 'w']])('refuses %s', (option, value) => {
     expect(run('--release', 'Lantern.Road.S01', '--out', out, option!, value!)).toMatchObject({ status: 2, stderr: expect.stringContaining(`--remux refuses ${option}`) });
-  }, 60_000);
-
-  it('refuses --nas', () => {
-    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--nas')).toMatchObject({ status: 2, stderr: expect.stringContaining('--remux refuses --nas') });
   }, 60_000);
 
   it('refuses --release without --remux', () => {
@@ -580,6 +584,7 @@ describe('the NAS on the command line', () => {
   beforeAll(async () => {
     // the encoder's disc1 in place of the library's (which has no PAT, and shares its key as its clips have the same sizes)
     nas = await startNasTestServer({
+      remuxes: true,
       prepare: (dir) => {
         rmSync(join(dir, 'disc1'), { recursive: true });
         rmSync(join(dir, 'disc1.iso'));
@@ -772,6 +777,108 @@ describe('the NAS on the command line', () => {
       rmSync(dest, { recursive: true, force: true });
     }
   }, 300_000);
+
+  /** Episode 1 numbered on the Episodes page of `key`; the episode at chapter 3 goes as the extra NCOP1. */
+  const numberEpisodeOne = async (key: string): Promise<unknown> =>
+    new EpisodeInfoStore(dataDir).save(key, '00000', {
+      chapterNames: {},
+      titles: { '1': { title: { source: 'own', ownId: '00000000-0000-4000-8000-000000000001', season: 1 }, episode: 1, name: null } },
+    });
+  /** The remux of disc1 (here, or `disc`) to the NAS's remux folder, with `more` options after. */
+  const remuxToNas = (disc: string, ...more: string[]): Promise<number> =>
+    cli('encode', disc, '--playlist', '00000', '--episodes', '1-2,3-4', '--no-subtitles', '--remux', '--release', 'Lantern.Road.S01', '--extras', '2=NCOP1', '--nas', '--cache', fx('../.cache/bestsource'), ...more);
+  /** Every file under `dir`, relative to it, sorted, but the NAS's own (`.seikou-remux/…`). */
+  const filesUnder = (dir: string): string[] =>
+    (readdirSync(dir, { recursive: true, withFileTypes: true }) as Dirent[])
+      .filter((e) => e.isFile())
+      .map((e) => join(e.parentPath, e.name).slice(dir.length + 1))
+      .filter((f) => !f.startsWith('.'))
+      .sort();
+
+  it('encode … --remux --nas refuses a NAS whose remux folder is away or not set up, before anything is remuxed, even with a tool missing', async () => {
+    await pair();
+    await numberEpisodeOne((await discKeyOfFolder(fx('fixtures/disc1'))).key);
+    vi.stubEnv('ENCODING_TOOLS_FLAC', '/nonexistent/flac');
+    const away = `${nas.remuxDir!}-away`;
+    renameSync(nas.remuxDir!, away);
+    try {
+      expect(await remuxToNas(fx('fixtures/disc1'))).toBe(2);
+      expect(err).toEqual(["The NAS's remux folder is not there now (is its drive mounted?)."]);
+    } finally {
+      renameSync(away, nas.remuxDir!);
+    }
+    expect(existsSync(join(dataDir, 'remux-staging')) ? readdirSync(join(dataDir, 'remux-staging')) : []).toEqual([]);
+
+    const bare = await startNasTestServer({ discs: false, encodes: false });
+    try {
+      const other = mkdtempSync(join(tmpdir(), 'et-cli-nas-bare-'));
+      vi.stubEnv('SEIKOU_ENCODE_DATA', other);
+      expect(await cli('nas', 'pair', '--code', await bare.ownerCode(), '--base', bare.base)).toBe(0);
+      err.length = 0;
+      expect(await remuxToNas(fx('fixtures/disc1'))).toBe(2);
+      expect(err).toEqual(['The NAS has no remux folder; set REMUX_MOUNT on it first.']);
+    } finally {
+      await bare.close();
+    }
+  });
+
+  it.skipIf(!haveRemuxTools)('encode … --remux --nas files each episode and the extra on the NAS, resuming a dropped piece, and keeps nothing here; a rerun refuses what is there unless --replace', async () => {
+    await pair();
+    const { key } = await discKeyOfFolder(fx('fixtures/disc1'));
+    await numberEpisodeOne(key);
+    await numberEpisodeOne(disc1Key);
+    const real = globalThis.fetch;
+    const requests: string[] = [];
+    let dropped = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = init?.method ?? 'GET';
+      if (url.includes('/remuxes/')) requests.push(`${method} ${new URL(url).pathname.replace(/^\/api\//, '')}`);
+      // the first piece of the first file is lost on the way, as a dropped connection loses it
+      if (method === 'PUT' && url.includes('/remuxes/uploads/') && dropped === 0) {
+        dropped++;
+        throw new TypeError('fetch failed');
+      }
+      return real(input, init);
+    });
+    try {
+      const code = await remuxToNas(fx('fixtures/disc1'));
+      expect([code, code === 0 ? '' : err.join('\n')]).toEqual([0, '']);
+      const filed = filesUnder(nas.remuxDir!);
+      expect(filed).toEqual([
+        expect.stringMatching(/^Lantern\.Road\.S01\.[^/]+\/Extras\/Lantern\.Road\.S01\.NCOP1\..*\.mkv$/),
+        expect.stringMatching(/^Lantern\.Road\.S01\.[^/]+\/Lantern\.Road\.S01E01\..*\.mkv$/),
+      ]);
+      // one upload opened per file; the dropped piece was sent again to the same upload
+      expect(requests.filter((r) => r === 'POST remuxes/uploads')).toHaveLength(2);
+      const puts = requests.filter((r) => r.startsWith('PUT '));
+      expect(puts[0]).toBe(puts[1]);
+      expect(requests.filter((r) => r.endsWith('/complete'))).toHaveLength(2);
+      expect(out.filter((l) => l.includes('on the NAS as'))).toEqual(filed.slice().reverse().map((f) => expect.stringContaining(f)));
+      // the staged files left this computer with their folders
+      expect(readdirSync(join(dataDir, 'remux-staging'))).toEqual([]);
+
+      // A rerun refuses the files the NAS has before anything is remuxed, naming one.
+      const before = readFileSync(join(nas.remuxDir!, filed[1]!));
+      writeFileSync(join(nas.remuxDir!, filed[1]!), 'an older remux');
+      err.length = 0;
+      out.length = 0;
+      expect(await remuxToNas(fx('fixtures/disc1'))).toBe(2);
+      expect(err).toEqual([`The NAS's remux folder already has ${filed[1]!}; --replace replaces it.`]);
+      expect(out.filter((l) => l.startsWith('Remuxing'))).toEqual([]);
+      expect(readdirSync(join(dataDir, 'remux-staging'))).toEqual([]);
+
+      // With --replace it is replaced, here from the NAS's copy of the disc.
+      err.length = 0;
+      const again = await remuxToNas(`nas:${disc1Key}`, '--replace');
+      expect([again, again === 0 ? '' : err.join('\n')]).toEqual([0, '']);
+      expect(filesUnder(nas.remuxDir!)).toEqual(filed);
+      expect(readFileSync(join(nas.remuxDir!, filed[1]!)).length).toBe(before.length);
+      expect(readdirSync(join(dataDir, 'remux-staging'))).toEqual([]);
+    } finally {
+      for (const f of readdirSync(nas.remuxDir!)) if (!f.startsWith('.')) rmSync(join(nas.remuxDir!, f), { recursive: true, force: true });
+    }
+  }, 600_000);
 
   it.skipIf(!haveTools)('encode nas:<key> … --nas fetches, encodes and uploads each episode, and leaves nothing behind', async () => {
     await pair();
