@@ -173,7 +173,8 @@ function SecondRelease({ source, labelled, episode, choice, disabled, onChoose }
  * folder (the profile's choice by default), and the dialog asks for the release base, filled in with the one remembered
  * for the show. To the NAS it asks for no folder, names the files against the NAS's remux folder, marks those the NAS
  * has already and holds Queue until "Replace them on the NAS" is ticked (sent as `replace`); the NAS's refusal
- * (`nas-remux-off`) shows as the preview's alert. It shows the folder and the files
+ * (`nas-remux-off`) shows as the preview's alert, and the queue's `nas-remux-exists` (the NAS took a file since the
+ * preview) as an alert with the Replace tick offered. It shows the folder and the files
  * the remux will write (asked again `PREVIEW_DELAY_MS` after the release, folder or episodes change), says when the
  * folder exists and which tokens are filled in only when the remux reads the streams. A refused release shows beside
  * the release, any other refusal of the names as an alert. Under each episode that is not an extra it says where the
@@ -208,6 +209,8 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [previewFolderError, setPreviewFolderError] = useState<string | null>(null);
   /** The Replace tick of a remux to the NAS some of whose files the NAS has already. */
   const [replace, setReplace] = useState(false);
+  /** Whether the queue refused the remux for files the NAS has (`nas-remux-exists`), which the preview may not have shown yet. */
+  const [refusedExisting, setRefusedExisting] = useState(false);
   const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
   /** The remux profile's tail, or null for an encode profile. */
   const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
@@ -355,7 +358,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const paired = loaded.nas?.paired === true ? loaded.nas : null;
   const toNas = !remux && destination === 'nas' && paired !== null;
   /** Whether the NAS has some of the remux's files already, which needs the Replace tick. */
-  const onNasAlready = remuxToNas && preview !== null && preview.files.some((f) => f.exists);
+  const onNasAlready = remuxToNas && (refusedExisting || (preview !== null && preview.files.some((f) => f.exists)));
   const rows = loaded.info === 'unreadable' ? null : episodeRows(episodes.map((e, i) => ({ index: i + 1, first: e.from })), loaded.info, loaded.recordShow);
   const needs: NasNeeds = rows === null ? NO_NEEDS : { extras: extraEpisodes(rows), missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
   const encodesOff = paired?.encodes === 'not-configured';
@@ -427,6 +430,8 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       if (e.code === 'record-mismatch') return setMismatch({ recordSpec: text(e.details.recordEpisodeSpec, '?'), spec: text(e.details.episodeSpec, spec) });
       if (FOLDER_ERRORS.has(e.code)) return setFolderError(e.message);
       if (e.code === 'bad-release' && e.details.field === 'release') return setReleaseError(e.message);
+      // the NAS took files since the preview: the alert names them and the Replace tick is offered
+      if (e.code === 'nas-remux-exists') setRefusedExisting(true);
       if (e.code === 'nas-extra') return setRefusedNeeds({ ...NO_NEEDS, extras: numbers(e.details.episodes) });
       if (e.code === 'nas-needs-title') return setRefusedNeeds({ ...NO_NEEDS, missing: numbers(e.details.episodes) });
       if (e.code === 'nas-duplicate-episodes') return setRefusedNeeds({ ...NO_NEEDS, shared: [numbers(e.details.episodes)] });
@@ -751,15 +756,6 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
                   ))}
                 </ul>
                 {preview.folderExists && <p className="warn">{remuxToNas ? 'This folder is on the NAS; the remux adds to it.' : 'This folder exists; the remux adds to it.'}</p>}
-                {onNasAlready && (
-                  <div className="field">
-                    <label className="check">
-                      <input type="checkbox" checked={replace} disabled={busy} onChange={(e) => setReplace(e.target.checked)} />
-                      <span>Replace them on the NAS</span>
-                    </label>
-                    <span className="hint">The NAS keeps the files it has unless you tick this.</span>
-                  </div>
-                )}
                 {preview.unfilled.length > 0 && <p className="hint">{unfilledNote(preview.unfilled)}</p>}
               </>
             )}
@@ -814,6 +810,15 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           </p>
         )}
 
+        {onNasAlready && (
+          <div className="field">
+            <label className="check">
+              <input type="checkbox" checked={replace} disabled={busy} onChange={(e) => setReplace(e.target.checked)} />
+              <span>Replace them on the NAS</span>
+            </label>
+            <span className="hint">The NAS keeps the files it has unless you tick this.</span>
+          </div>
+        )}
         {remux && !remuxToNas && preview !== null && preview.files.some((f) => f.exists) && (
           <p className="warn">{REPLACES_LINE}</p>
         )}

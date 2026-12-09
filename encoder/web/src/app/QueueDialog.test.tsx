@@ -535,6 +535,28 @@ describe('QueueDialog with a remux profile', () => {
       await waitFor(() => expect(api.createJob).toHaveBeenCalledWith(expect.objectContaining({ replace: true, settings: { ...toNas.settings, destination: 'nas' } })));
     });
 
+    it("shows the queue's nas-remux-exists and offers Replace", async () => {
+      let refuse = true;
+      const createJob = vi.fn(async () => {
+        if (refuse) {
+          refuse = false;
+          throw new ApiError(409, 'nas-remux-exists', "The NAS's remux folder already has x.mkv. Tick Replace to replace it.", { files: ['x.mkv'] });
+        }
+        return makeJob({ id: 'rjob' });
+      });
+      const api = nasApi({ createJob });
+      render(<QueueDialog api={api} {...props} profile="rm02" />);
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect(screen.queryByLabelText('Replace them on the NAS')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+      expect(await screen.findByText("The NAS's remux folder already has x.mkv. Tick Replace to replace it.")).toBeTruthy();
+      const queue = screen.getByRole('button', { name: 'Queue remux' }) as HTMLButtonElement;
+      expect(queue.disabled).toBe(true);
+      fireEvent.click(screen.getByLabelText('Replace them on the NAS'));
+      fireEvent.click(queue);
+      await waitFor(() => expect(createJob).toHaveBeenLastCalledWith(expect.objectContaining({ replace: true })));
+    });
+
     it("shows why the NAS can't take a remux", async () => {
       const remuxPreview = vi.fn(async (): Promise<RemuxPreview> => {
         throw new ApiError(409, 'nas-remux-off', 'The NAS has no remux folder; set REMUX_MOUNT on it first.');
