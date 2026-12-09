@@ -329,6 +329,55 @@ describe('uploadFile to a remux folder', () => {
     expect([state.id, state.completing]).toEqual([null, undefined]);
   });
 
+  it('a dropped answer to the folder listing is tried again', async () => {
+    let completions = 0;
+    let listings = 0;
+    dropAnswer = (method, path) => {
+      if (method === 'POST' && path.endsWith('/complete')) return ++completions === 1;
+      return path === 'remuxes/folders' && ++listings === 1;
+    };
+    expect(await uploadFile(client, file, target(), fresh(), { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+    expect(requests.filter((r) => r === 'GET remuxes/folders')).toHaveLength(2);
+  });
+
+  it('a completion that never answered is checked by the next call, which finds the file through the listing', async () => {
+    dropAnswer = (method, path) => method === 'POST' && path.endsWith('/complete');
+    const state = fresh();
+    const failure = await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait }).catch((e: unknown) => e);
+    expect((failure as UploadError).code).toBe('unreachable');
+    expect(state.completing).toBe(true);
+    const uploadId = state.id!;
+    dropAnswer = () => false;
+    requests = [];
+    expect(await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+    expect(requests).toEqual([`GET remuxes/uploads/${uploadId}`, 'GET remuxes/folders']);
+  });
+
+  it('a folder that goes away mid-upload fails folder-unavailable without retries, keeping the state for a retry', async () => {
+    const aside = `${nas.remuxDir!}-away`;
+    const state = fresh();
+    const controller = new AbortController();
+    dropAnswer = (method) => {
+      if (method === 'PUT') controller.abort();
+      return false;
+    };
+    await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait, signal: controller.signal }).catch(() => {});
+    dropAnswer = () => false;
+    expect(state.id).not.toBeNull();
+    const id = state.id!;
+    renameSync(nas.remuxDir!, aside);
+    requests = [];
+    try {
+      const failure = await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait }).catch((e: unknown) => e);
+      expect((failure as UploadError).code).toBe('folder-unavailable');
+      expect(requests).toEqual([`GET remuxes/uploads/${id}`]);
+      expect(state.id).toBe(id);
+    } finally {
+      renameSync(aside, nas.remuxDir!);
+    }
+    expect(await uploadFile(client, file, target(), state, { chunkBytes: CHUNK, sleep: noWait })).toBe('Lantern Road grp/Lantern Road - 01.mkv');
+  });
+
   it('a lost completion of a replacing upload is sent again, since the listing cannot tell the new file from the old', async () => {
     await uploadFile(client, file, target(), fresh(), { sleep: noWait });
     let lost = false;

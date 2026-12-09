@@ -4,7 +4,7 @@ import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { errorOfBody, hostOf, jsonPost, NasError, type NasClient } from './client';
 import { defaultSleep, RETRY_DELAYS_MS } from './mirror';
-import { remuxFolders } from './remux-folder';
+import type { RemuxFolderList } from '@seikou/nas/nas-api';
 
 // Uploading an episode's MKV into the NAS's Encodes library, through Seikou's resumable upload (`server/src/routes/
 // encodes.ts`): `POST encodes/uploads { size, sha256, name }` opens an upload, `PUT encodes/uploads/<id>` stores one
@@ -210,7 +210,9 @@ export async function uploadFile(client: NasClient, path: string, target: Upload
     if (res.status === 403 && error === 'https-only') return new UploadError('refused', `${host} takes uploads over HTTPS only.`);
     if (res.status === 403) return new UploadError('refused', `${host} refused the upload: the encoder's person is not an owner.`);
     if (res.status === 429) return new UploadError('refused', `${host} has too many uploads open from this encoder; they are removed after 24 hours unused.`);
-    if (res.status === 409 && error === 'bad-folder') return new UploadError('refused', `${host} cannot file the ${noun}: its show's folder there is not a folder.`);
+    if (res.status === 409 && error === 'bad-folder') {
+      return new UploadError('refused', target.kind === 'encode' ? `${host} cannot file the episode: its show's folder there is not a folder.` : `${host} cannot file the remux: its release folder there is not a folder.`);
+    }
     return new UploadError('refused', `${host} answered ${res.status}${error === null ? '' : ` (${error})`} for ${what}.`);
   };
 
@@ -237,15 +239,18 @@ export async function uploadFile(client: NasClient, path: string, target: Upload
 
   /**
    * What the NAS filed when it lists it: an encode's id when its entry has this file's size, a remux's path when its
-   * folder lists the file and the upload was not to replace one (a listed file is then this one). A completion it filed
-   * whose answer was lost.
+   * folder lists the file and the upload was not to replace one. That assumes a listed file is this one: an expired upload
+   * id with a same-named file filed from elsewhere meanwhile would be taken as ours, which `replace: false` makes narrow.
+   * A completion it filed whose answer was lost.
    */
   const encodeId = target.kind === 'encode' ? target.name.replace(/\.mkv$/, '') : '';
   const filedAlready = async (): Promise<string | null> => {
     if (target.kind === 'remux') {
       if (target.replace) return null;
-      const folders = await remuxFolders(client, o.signal);
-      return folders.find((f) => f.name === target.folder)?.files.includes(target.file) === true ? name : null;
+      const res = await send('the folder listing', (s) => client.request('remuxes/folders', { signal: s }));
+      if (!res.ok) throw await refusal(res, 'the folder listing');
+      const listed = ((await res.json().catch(() => null)) as RemuxFolderList | null)?.folders ?? [];
+      return listed.find((f) => f.name === target.folder)?.files.includes(target.file) === true ? name : null;
     }
     const res = await send('the episode', (s) => client.request(`encodes/${encodeId}`, { signal: s }));
     if (!res.ok) {
