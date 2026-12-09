@@ -126,6 +126,13 @@ export interface CheckedGroup {
   readonly episode: number | null;
   /** The Encodes library holds `encodeId(title, episode)`; false without a title and number. */
   readonly encoded: boolean;
+  /** Marked as an extra on the Episodes page: never sent to the NAS, so never to encode there and never in a job's `only`. */
+  readonly extra: boolean;
+}
+
+/** The groups of a checked playlist that are episodes, its extras left out: what the NAS's Encodes library can hold. */
+export function episodeGroups(p: CheckedPlaylist): CheckedGroup[] {
+  return p.groups.filter((g) => !g.extra);
 }
 
 /** A checked playlist of a disc: its episode list and its groups. */
@@ -147,7 +154,7 @@ export interface CheckedPlaylist {
  */
 export function discChecked(listed: readonly { readonly episodes: readonly NasEpisode[] }[], title: EncodeTitle | null, checkedPlaylists: readonly CheckedPlaylist[]): boolean {
   if (checkedPlaylists.length === 0) return false;
-  const groups = checkedPlaylists.flatMap((p) => p.groups);
+  const groups = checkedPlaylists.flatMap(episodeGroups);
   return listed
     .flatMap((p) => p.episodes)
     .filter((e) => !e.encoded)
@@ -529,7 +536,7 @@ export class NasTitles {
           // no episode list on the NAS: count the groups of the discs checked here (an unchecked disc is not known)
           for (const slot of s.discs) {
             const disc = await this.discOf(slot, s.episodes, mirror, title, ids, infos, records);
-            for (const g of disc.checkedPlaylists.flatMap((p) => p.groups)) {
+            for (const g of disc.checkedPlaylists.flatMap(episodeGroups)) {
               if (g.encoded) encoded++;
               else toEncode++;
             }
@@ -642,7 +649,8 @@ export class NasTitles {
    * Playlist `id` of the disc when it is checked, else null: its saved info has a mark that holds (`isChecked`) for
    * the saved subtitle record's episode list (the mark's own without a record), on the playlist's real chapter count.
    * A playlist whose chapters cannot be read is not checked. The answer carries that episode list and, per episode of
-   * it, the title and number the saved info gives it and whether the Encodes library (`ids`) holds that episode.
+   * it, the title and number the saved info gives it, whether it is an extra, and whether the Encodes library (`ids`)
+   * holds that episode (never, for an extra).
    */
   private async playlistChecked(key: string, id: string, infos: EpisodeInfoStore, records: RecordStore, ids: ReadonlySet<string>): Promise<CheckedPlaylist | null> {
     try {
@@ -660,7 +668,8 @@ export class NasTitles {
         const t = info.titles[String(e.from)];
         const title = t?.title ?? null;
         const episode = t?.episode ?? null;
-        return { index: i + 1, title, episode, encoded: title !== null && episode !== null && ids.has(encodeId(title, episode)) };
+        const extra = info.extras?.[String(e.from)] !== undefined;
+        return { index: i + 1, title, episode, encoded: !extra && title !== null && episode !== null && ids.has(encodeId(title, episode)), extra };
       });
       return { id, episodeSpec: spec, chapters, resolvedSpec: resolvedSpec(spec, chapters) ?? spec, groups };
     } catch (e) {

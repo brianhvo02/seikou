@@ -18,7 +18,7 @@ export const TITLE: NasEncodeTitle = { source: 'anilist', anilistId: 990001 };
 
 /** Checked groups numbered `numbers` (null for a group with no title) under `title`, encoded where `encoded` holds. */
 export function groups(numbers: readonly (number | null)[], encoded: readonly number[] = [], title: NasEncodeTitle = TITLE): NasCheckedGroup[] {
-  return numbers.map((n, i) => ({ index: i + 1, title: n === null ? null : title, episode: n, encoded: n !== null && encoded.includes(n) }));
+  return numbers.map((n, i) => ({ index: i + 1, title: n === null ? null : title, episode: n, encoded: n !== null && encoded.includes(n), extra: false }));
 }
 
 /** A checked playlist `id` of `chapters` chapters grouped as `episodeSpec`. */

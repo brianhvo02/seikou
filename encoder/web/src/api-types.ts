@@ -850,6 +850,8 @@ export interface NasCheckedGroup {
   readonly title: NasEncodeTitle | null;
   readonly episode: number | null;
   readonly encoded: boolean;
+  /** Marked as an extra on the Episodes page: the NAS's Encodes library keeps episodes, so it is never queued there. */
+  readonly extra: boolean;
 }
 
 /** One season, or with `number: null` a film or disc-only group. */

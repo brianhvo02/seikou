@@ -9,6 +9,7 @@ import { Link, navigate, routeHref, type SeasonRef } from './router';
 import { useJobs } from './jobs-context';
 import {
   checkTarget,
+  episodeGroups,
   groupsOf,
   isGroupQueued,
   isQueued,
@@ -301,7 +302,7 @@ function DiscBlock({ season, disc, from, reachable, queued, unmapped }: DiscBloc
           {listed.length > 0
             ? listed.map((p) => `playlist ${p.id}, ${episodesWords(p.episodes.map((e) => e.number))}`).join('; ')
             : checkedGroups.length > 0
-              ? checkedGroups.map((p) => `playlist ${p.id}, ${countOf(groupsOf(p.episodeSpec), 'episode', 'episodes')}`).join('; ')
+              ? checkedGroups.map((p) => `playlist ${p.id}, ${countOf(episodeGroups(p).length, 'episode', 'episodes')}`).join('; ')
               : 'no episode list on the NAS'}
         </span>
         {state}
@@ -327,7 +328,7 @@ function DiscBlock({ season, disc, from, reachable, queued, unmapped }: DiscBloc
       ) : checkedGroups.length > 0 ? (
         <ol className="season-episodes">
           {checkedGroups.flatMap((p) =>
-            p.groups.map((g) => (
+            episodeGroups(p).map((g) => (
               <EpisodeRow
                 key={`${p.id}:${g.index}`}
                 number={g.episode}

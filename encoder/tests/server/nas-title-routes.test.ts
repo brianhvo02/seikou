@@ -185,10 +185,32 @@ describe('the NAS catalogue routes', () => {
         chapters: expect.any(Number),
         resolvedSpec: expect.stringMatching(/^\[\[1,1\],\[2,\d+\]\]$/),
         groups: [
-          { index: 1, title: own, episode: 1, encoded: true },
-          { index: 2, title: own, episode: 2, encoded: false },
+          { index: 1, title: own, episode: 1, encoded: true, extra: false },
+          { index: 2, title: own, episode: 2, encoded: false, extra: false },
         ],
       },
+    ]);
+    const listed = (await get('/api/nas/shows')).body.shows.find((s: { titleId: string }) => s.titleId === ownTitleId);
+    expect(listed).toMatchObject({ encoded: 1, toEncode: 1 });
+  });
+
+  it("mark an extra of a checked disc's groups, and count it neither encoded nor to encode", async () => {
+    await pair();
+    const before = (await show(ownTitleId)).body.seasons[0].discs[0];
+    const own = { source: 'own', ownId: ownTitleId.slice('own:'.length), season: 1 } as const;
+    const titles = { '1': { title: own, episode: 1, name: null }, '2': { title: own, episode: 2, name: null } };
+    const file = join(app.dataDir, 'chapters', before.key, '00000.json');
+    mkdirSync(join(app.dataDir, 'chapters', before.key), { recursive: true });
+    writeFileSync(
+      file,
+      JSON.stringify({ chapterNames: {}, titles, extras: { '3': 'NCOP1' }, checked: { episodeSpec: '1,2,3', signature: titlesSignature(titles), at: '2026-11-10T01:00:00.000Z' }, savedAt: '2026-11-10T00:00:00.000Z' }),
+    );
+    const disc = (await show(ownTitleId)).body.seasons[0].discs[0];
+    expect(disc.checked).toBe(true);
+    expect(disc.checkedPlaylists[0].groups).toEqual([
+      { index: 1, title: own, episode: 1, encoded: true, extra: false },
+      { index: 2, title: own, episode: 2, encoded: false, extra: false },
+      { index: 3, title: null, episode: null, encoded: false, extra: true },
     ]);
     const listed = (await get('/api/nas/shows')).body.shows.find((s: { titleId: string }) => s.titleId === ownTitleId);
     expect(listed).toMatchObject({ encoded: 1, toEncode: 1 });
@@ -254,8 +276,8 @@ describe('the NAS catalogue routes', () => {
       expect((await disc()).checkedPlaylists).toEqual([]);
       writeInfo(mark('1-2,3-4'));
       const groups = [
-        { index: 1, title: { source: 'anilist', anilistId: 990001 }, episode: 2, encoded: false },
-        { index: 2, title: null, episode: null, encoded: false },
+        { index: 1, title: { source: 'anilist', anilistId: 990001 }, episode: 2, encoded: false, extra: false },
+        { index: 2, title: null, episode: null, encoded: false, extra: false },
       ];
       const resolvedSpec = '[[1,2],[3,4]]';
       expect((await disc()).checkedPlaylists).toEqual([{ id: '00001', episodeSpec: '1-2,3-4', chapters: 4, resolvedSpec, groups }]);
@@ -277,7 +299,7 @@ describe('the NAS catalogue routes', () => {
       expect(disc.playlists.map((p: { id: string }) => p.id)).toEqual(['00001']);
       expect(disc.checked).toBe(true);
       expect(disc.checkedPlaylists).toEqual([
-        { id: '00002', episodeSpec: '1-', chapters: other.chapters, resolvedSpec: `[[1,${other.chapters}]]`, groups: [{ index: 1, title: { source: 'anilist', anilistId: 990001 }, episode: 2, encoded: false }] },
+        { id: '00002', episodeSpec: '1-', chapters: other.chapters, resolvedSpec: `[[1,${other.chapters}]]`, groups: [{ index: 1, title: { source: 'anilist', anilistId: 990001 }, episode: 2, encoded: false, extra: false }] },
       ]);
       writeInfo(mark('1-2,3-4'));
       expect((await show('anilist:990001')).body.seasons[0].discs[1].checkedPlaylists.map((p: { id: string }) => p.id)).toEqual(['00001', '00002']);

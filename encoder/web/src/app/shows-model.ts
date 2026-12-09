@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { sameTitle, titlePart } from '@seikou/nas/encode-title';
-import type { Job, NasCheckedGroup, NasEncodeTitle, NasSeason, NasSeasonDisc } from '../api-types';
+import type { Job, NasCheckedGroup, NasCheckedPlaylist, NasEncodeTitle, NasSeason, NasSeasonDisc } from '../api-types';
 import type { BatchJob } from './QueueDialog';
 import { sendsToNas } from './job-model';
 
@@ -94,6 +94,11 @@ export function queuedKeys(season: NasSeason, jobs: readonly Job[]): Set<string>
   return keys;
 }
 
+/** The groups of a checked playlist that are episodes, its extras left out: what a NAS job may hold. */
+export function episodeGroups(p: NasCheckedPlaylist): NasCheckedGroup[] {
+  return p.groups.filter((g) => !g.extra);
+}
+
 /**
  * The checked group of `disc` that is episode `number` of the season's title, in any of its checked playlists (the
  * first that has it), with that playlist's id; undefined when none gives it.
@@ -102,7 +107,7 @@ function groupFor(season: NasSeason, disc: NasSeasonDisc, number: number): { rea
   const title = season.title;
   if (title === null) return undefined;
   for (const p of disc.checkedPlaylists) {
-    const group = p.groups.find((g) => g.title !== null && sameTitle(g.title, title) && g.episode === number);
+    const group = episodeGroups(p).find((g) => g.title !== null && sameTitle(g.title, title) && g.episode === number);
     if (group !== undefined) return { playlistId: p.id, group };
   }
   return undefined;
@@ -134,7 +139,7 @@ export function isGroupQueued(disc: NasSeasonDisc, g: NasCheckedGroup, queued: R
  * the season's title and its number, in any checked playlist of the disc; a job is made per checked playlist that
  * holds such groups, `only` those groups. One no group gives is `unmapped`, never dropped. In a season the NAS lists
  * no episodes for, each checked disc makes a job per checked playlist with groups neither encoded nor queued, `only`
- * those. A disc with nothing left, or with no episodes in a season that lists some on its other discs (an extras
+ * those; an extra is never one of them (`episodeGroups`), so a playlist of extras alone makes no job. A disc with nothing left, or with no episodes in a season that lists some on its other discs (an extras
  * disc), makes no job and blocks nothing.
  */
 export function seasonState(season: NasSeason, queued: ReadonlySet<string> = new Set()): SeasonState {
@@ -154,7 +159,7 @@ export function seasonState(season: NasSeason, queued: ReadonlySet<string> = new
       }
       if (disc.key === null) continue;
       for (const p of disc.checkedPlaylists) {
-        const left = p.groups.filter((g) => !g.encoded);
+        const left = episodeGroups(p).filter((g) => !g.encoded);
         const waiting = left.filter((g) => isGroupQueued(disc, g, queued));
         queuedCount += waiting.length;
         const only = left.filter((g) => !waiting.includes(g)).map((g) => g.index);
@@ -209,7 +214,7 @@ export function needsCheck(season: NasSeason, disc: NasSeasonDisc): boolean {
  */
 export function seasonCounts(season: NasSeason): { readonly encoded: number; readonly toEncode: number; readonly episodes: number; readonly known: boolean } {
   if (listsNone(season)) {
-    const groups = season.discs.flatMap((d) => (d.checked ? d.checkedPlaylists.flatMap((p) => p.groups) : []));
+    const groups = season.discs.flatMap((d) => (d.checked ? d.checkedPlaylists.flatMap(episodeGroups) : []));
     const encoded = groups.filter((g) => g.encoded).length;
     return { encoded, toEncode: groups.length - encoded, episodes: groups.length, known: season.discs.every((d) => !needsCheck(season, d)) };
   }

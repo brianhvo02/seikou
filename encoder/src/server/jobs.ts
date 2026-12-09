@@ -751,7 +751,7 @@ export class JobRunner {
    * 409 `record-unreadable`, and 500 `jobs-unreadable`. The record is not checked with `noSubtitles` or for a test job.
    * The output folder is made when missing. With `settings.destination: 'nas'` the output folder is ignored (the job
    * writes to `<data>/nas-out/<id>`), `web` is turned off, and the NAS checks apply (see `checkNasDestination`): 409
-   * `nas-not-paired`, `nas-needs-title` and `nas-duplicate-episodes` (each with `episodes`), `nas-encodes-off` and
+   * `nas-not-paired`, `nas-extra`, `nas-needs-title` and `nas-duplicate-episodes` (each with `episodes`), `nas-encodes-off` and
    * `info-unreadable`. A disc that is a NAS mirror needs the pairing too (409 `nas-not-paired`), and a test of one is
    * refused with 409 `nas-test-unsupported`. A job for the same disc, playlist and episode list as the job whose folder
    * and names it shares is a re-encode, not a refusal: it is queued and answered with `warning: 'replaces-files'`.

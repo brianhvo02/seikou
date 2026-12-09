@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Job, NasSeason, NasSeasonDisc } from '../api-types';
 import { DEFAULT_TEST_SETTINGS, makeJob } from './job-test-support';
 import { checkTarget, discChecked, discsPhrase, groupsOf, queueBlock, queuedKeys, resolvedSpec, seasonCounts, seasonState } from './shows-model';
-import { checked3, disc, ep, groups, KEY, played, season } from './shows-test-support';
+import { checked3, disc, ep, groups, KEY, played, season, TITLE } from './shows-test-support';
 
 const OWN = { source: 'own', ownId: '5f0c2a1e-0000-4000-8000-000000000001', season: 1 } as const;
 /** A NAS that answers, its encodes list read now. */
@@ -191,6 +191,33 @@ describe('seasonState', () => {
     const s = ruled(season({}, perEpisode([playAll])));
     const queued = queuedKeys(s, [nasJob({ disc: { key: KEY(3), label: 'D3', dir: '/x' }, playlist: '00010', episodeSpec: '1-2,3-4,5-6,7-8', only: [2, 3], state: 'queued' })]);
     expect(seasonState(s, queued)).toMatchObject({ queued: 2, jobs: [expect.anything(), { playlistId: '00010', only: [4] }] });
+  });
+});
+
+describe('extras in a season batch', () => {
+  /** Two episodes and an extra (its first chapter's title left over from before it was marked). */
+  const withExtra = (title: typeof OWN | typeof TITLE, numbers: [number, number, number]) => {
+    const [a, b, c] = groups(numbers, [], title);
+    return [a!, b!, { ...c!, extra: true }];
+  };
+
+  it('leaves an extra out of the NAS job and the counts of a season the NAS lists no episodes for', () => {
+    const extrasOnly = played('00004', '1,2', groups([3, 4], [], OWN).map((g) => ({ ...g, extra: true })), 2);
+    const s: NasSeason = {
+      ...ownSeason(),
+      discs: [disc(1, { checked: true, checkedPlaylists: [played('00003', '1,2,3', withExtra(OWN, [1, 2, 3]), 3), extrasOnly] })],
+    };
+    const state = seasonState(s);
+    expect(state.jobs).toEqual([{ discKey: KEY(1), playlistId: '00003', episodeSpec: '1,2,3', only: [1, 2] }]);
+    expect(state.toEncode).toBe(2);
+    expect(seasonCounts(s)).toEqual({ encoded: 0, toEncode: 2, episodes: 2, known: true });
+  });
+
+  it('never maps a NAS episode onto an extra of a season the NAS lists', () => {
+    const s = season({}, { checked: false, checkedPlaylists: [played('00001', '1-2,3-4,5-6,7-', [...withExtra(TITLE, [9, 10, 11]), groups([12], [], TITLE).map((g) => ({ ...g, index: 4 }))[0]!], 8)] });
+    const state = seasonState(s);
+    expect(state.unmapped).toEqual([{ disc: 'Disc 3', discId: 'id3', playlistId: '00001', numbers: [11] }]);
+    expect(state.jobs[1]).toEqual({ discKey: KEY(3), playlistId: '00001', episodeSpec: '1-2,3-4,5-6,7-', only: [1, 2, 4] });
   });
 });
 
