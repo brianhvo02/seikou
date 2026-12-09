@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { clearSegments, subtitleSegments } from '../tests/helpers/pg-builders';
 import { CLIP_START_PTS, buildSyntheticDisc, type SyntheticAudioStream, type SyntheticPgStream } from '../tests/helpers/synthetic-disc';
 import { framed } from './audio-units';
 import { writeFixture } from './fixture-dir';
-import { execFileSync } from 'node:child_process';
 import { splitAccessUnits } from './x264';
 
 const outDir = process.argv[2];
@@ -17,8 +16,8 @@ if (!outDir) {
 // Three discs of the same two made-up episodes ("Lantern Road", 300 s each), for the remux's second disc: a Japanese
 // disc, the US disc of the same footage, and a US disc with a piece cut out. Each is one clip of H.264 1080p 23.976
 // (block scenes of 0.5 to 3 s, seeded, drawn at 480x270 and scaled up; an IDR at every scene change, at every chapter
-// start and at least every 2 s), AC-3 2.0 audio at 32 kbit/s (one transport packet per frame) (a tone per stream; the size budget leaves no room for
-// LPCM), and PG. The footage of an episode is the same on every disc; only what is added or removed differs.
+// start and at least every 2 s), AC-3 2.0 audio at 32 kbit/s (a tone per stream; one
+// transport packet per frame, and the size budget leaves no room for LPCM), and PG, with a PAT and a PMT. The footage of an episode is the same on every disc; only what is added or removed differs.
 //
 // disc-pair-jp, playlist 00000 (600 s): chapters 1 and 2 are episode 1 (at 0 s and 30 s), 3 and 4 episode 2 (at 300 s
 //   and 330 s); chapters 1 and 3 are each episode's 30 s "opening". Audio 0x1100 AC-3 jpn (main), 0x1101 AC-3 jpn
@@ -227,6 +226,7 @@ async function build(name: string, disc: 'jp' | 'us' | 'cut'): Promise<void> {
   const files = buildSyntheticDisc({
     clips: [{ clipId: '00001', videoAus: aus, keyIndices, startPts: CLIP_START_PTS, audioStreams, pgStreams }],
     playlists,
+    psi: true,
   });
   writeFixture(`${outDir}/${name}`, files);
   const bytes = [...files.values()].reduce((n, b) => n + b.length, 0);
