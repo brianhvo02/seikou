@@ -40,6 +40,16 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   (`<data>/fetch/<disc key>/`) until the app stops, so a disc changed on the NAS meanwhile (replaced, re-ripped) shows
   only as failed stream reads in that session's player and line-up. *Revisit if* NAS discs change while people work on
   them: check the NAS's manifest when a session is reopened.
+- **Staged files of a failed command-line remux to the NAS are never cleaned up automatically.** `encode … --remux --nas`
+  writes each episode to `remux-staging/<run>/` in the data directory and, when an upload fails, keeps the file and names
+  it; a rerun starts a fresh remux and upload, so the kept file (and the folders of old runs) stay until someone deletes
+  them. The app's jobs delete theirs on Cancel. *Revisit if* staging folders pile up: prune those of runs older
+  than a few days at start.
+- **The remux folder's guard can't protect the first upload, or a reset data volume.** The NAS notices a remux folder
+  emptied by an unmounted drive through the `.seikou-remux` file it wrote on first use and `remux-folder.json` in its
+  data. Before the first upload has completed nothing is there to check, and after the data volume is reset while the
+  drive is away the server has no record to compare the empty mount with and takes it for the folder. *Revisit
+  if* either happens: make the owner confirm the folder once in the owner screens.
 - **Test encodes of NAS discs are refused** (409 `nas-test-unsupported`). A test reads stretches spread over the first
   episode, which would mean fetching its clips whole for samples that are thrown away. *Revisit if* testing profiles on
   NAS discs is wanted: fetch the episode's clips for the test as a job does.

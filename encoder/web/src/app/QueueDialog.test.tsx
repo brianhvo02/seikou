@@ -557,6 +557,19 @@ describe('QueueDialog with a remux profile', () => {
       await waitFor(() => expect(createJob).toHaveBeenLastCalledWith(expect.objectContaining({ replace: true })));
     });
 
+    it("forgets the queue's nas-remux-exists and the Replace tick when the release changes", async () => {
+      const createJob = vi.fn(async () => {
+        throw new ApiError(409, 'nas-remux-exists', "The NAS's remux folder already has x.mkv. Tick Replace to replace it.", { files: ['x.mkv'] });
+      });
+      render(<QueueDialog api={nasApi({ createJob })} {...props} profile="rm02" />);
+      await screen.findByRole('list', { name: 'Files the remux writes' });
+      fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+      fireEvent.click(await screen.findByLabelText('Replace them on the NAS'));
+      fireEvent.change(screen.getByLabelText('Release'), { target: { value: 'Lantern.Road.S02' } });
+      await waitFor(() => expect(screen.queryByLabelText('Replace them on the NAS')).toBeNull());
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Queue remux' }) as HTMLButtonElement).disabled).toBe(false));
+    });
+
     it("shows why the NAS can't take a remux", async () => {
       const remuxPreview = vi.fn(async (): Promise<RemuxPreview> => {
         throw new ApiError(409, 'nas-remux-off', 'The NAS has no remux folder; set REMUX_MOUNT on it first.');

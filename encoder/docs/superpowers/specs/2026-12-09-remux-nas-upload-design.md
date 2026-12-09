@@ -1,6 +1,6 @@
 # Encoder remux: remuxes uploaded to the NAS — Design
 
-Date: 2026-12-09. Status: designed, not built. Follows `2026-12-07-remux-design.md` §8.1. The owner was away and asked for the remux roadmap to be finished on Claude's judgment, so every decision below not quoted from §8.1 is marked "(my call)" for the owner to check.
+Date: 2026-12-09. Status: built (2026-12-09); see Corrections at the end for where the build differs. Follows `2026-12-07-remux-design.md` §8.1. The owner was away and asked for the remux roadmap to be finished on Claude's judgment, so every decision below not quoted from §8.1 is marked "(my call)" for the owner to check.
 
 ## 1. Why
 
@@ -71,3 +71,18 @@ Anti-goals: anything that writes outside the remux folder; anything that lets a 
 - Server: the store's path rules, `exists`/`replace`, the folder missing, owner-only, folders listing, a completed file landing at the path, encodes' tests unchanged.
 - Encoder: the uploader with both prefixes; `releasePaths` with a lister; a CLI remux to an in-process NAS server (the server's routes started in the test, as the encoder's NAS tests do) that files episodes and an extra, removes the staged files, resumes after a dropped PUT, and refuses `exists` without `--replace`; the app's queue checks and job runner.
 - The owner's check: one season remuxed to the real NAS after the server is deployed with `REMUX_MOUNT`.
+
+## Corrections (2026-12-09)
+
+Where the build differs from the design above:
+
+- The status route answers 404 `not-configured` when the remux folder is not set up, not `configured: false`.
+- A sentinel file `.seikou-remux` in the remux folder, with `<data>/remux-folder.json` on the server, guards against an emptied folder (a drive that is away and leaves its mount point empty): the folder counts as there only when the sentinel is.
+- `exists` is checked when an upload is opened and again at completion, so a file that appeared meanwhile is not replaced without `replace`.
+- For a `nas:` disc the command line checks the existing files per episode, as each one's turn comes, not all before the first.
+- The command line does not resume uploads across runs: a failed run keeps its staged file and names it; a stop deletes it and drops the NAS's unfinished upload.
+- The app's job runner has its own upload step, and refuses to queue unless the NAS answers.
+- A NAS that goes away mid-run fails the episode with its staged file kept; Retry resumes the upload.
+- A job replaces its own earlier file (from an earlier try of the same job) without the Replace tick.
+- Staging folders (`remux-staging/`) are not pruned automatically.
+- A replacing upload whose completion answer is lost is sent again.

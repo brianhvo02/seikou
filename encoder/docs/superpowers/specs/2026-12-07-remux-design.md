@@ -183,6 +183,8 @@ The follow-up adds audio and PGS streams from a second disc of the same episodes
 
 ### 8.1 Later: remuxes uploaded to the NAS
 
+Built (2026-12-09): see `2026-12-09-remux-nas-upload-design.md`. What follows is the original outline.
+
 After the app stage, a remux can go to the NAS as an encode does: a writable bind of the owner's remux folder into the container (`REMUX_MOUNT`, alongside `ENCODES_MOUNT` and its compose file; the library roots stay read-only), an owner-only resumable upload route that files each upload under its release folder and `Extras/`, and the encoder uploading each finished remux and deleting it locally, so this machine holds about one episode at a time. The NAS lists nothing from it: the player does not play remuxes. Its own spec.
 
 ## 9. Left to the builder

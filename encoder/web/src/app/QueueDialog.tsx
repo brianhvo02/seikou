@@ -230,6 +230,9 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     const out = remuxToNas ? '' : outDir.trim();
     setPreviewError(null);
     setPreviewFolderError(null);
+    // a refusal for files the NAS has, and the tick that answers it, belong to the names they were given for
+    setRefusedExisting(false);
+    setReplace(false);
     if (tail === null || release === '' || (out === '' && release !== null && !remuxToNas)) {
       setPreview(null);
       if (tail === null) setSources([]);
