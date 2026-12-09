@@ -19,9 +19,13 @@ import type {
 } from './api-types';
 import {
   defaultMetadata,
+  defaultPgsName,
   defaultTrack,
+  isDefaultSecondAudioName,
   languageCode,
+  languageName,
   mergeDefaults,
+  trackLanguageName,
   type DefaultTrackInput,
   type EpisodeDraft,
   type MetadataDraft,
@@ -478,6 +482,7 @@ export function metadataDefaults(
     audio: episodes.audio,
     pgs: episodes.episodes[0]?.pgs ?? [],
     tracks,
+    label: episodes.releaseLabel ?? null,
     ...(chapters !== null && { chapterNames: chapters.names }),
   });
   const kept: Record<number, EpisodeDraft> = {};
@@ -607,7 +612,7 @@ function extrasOf(second: SecondDraft | null, row: { readonly language: string; 
 }
 
 /** What `fromRecord` compares a record with: the run's episodes answer's audio streams and, when known, its episodes with their PG streams and second disc. */
-type DiscStreams = Pick<EpisodesAnswer, 'audio'> & { readonly episodes?: EpisodesAnswer['episodes'] };
+type DiscStreams = Pick<EpisodesAnswer, 'audio' | 'releaseLabel'> & { readonly episodes?: EpisodesAnswer['episodes'] };
 
 /**
  * The metadata the page would have proposed for a record episode: the defaults built from the record's show, episode
@@ -623,8 +628,37 @@ function recordDefaults(record: SubtitleRecord, e: RecordEpisode, disc: DiscStre
     audio,
     pgs: disc === null ? (e.metadata.pgs ?? []).map((g) => ({ pid: g.pid, language: g.language })) : (here?.pgs ?? disc.episodes?.[0]?.pgs ?? []),
     tracks: { [e.index]: tracks },
+    label: disc?.releaseLabel ?? null,
   });
   return draft.episodes[e.index]!;
+}
+
+/** A name in the labelled form, `[<label>] <part>`. */
+const LABELLED_NAME = /^\[[A-Za-z0-9]{1,8}\] (.+)$/;
+
+/**
+ * A saved name as the restored draft shows it: on a labelled disc (`fallback`, the page's default, is labelled), a
+ * name the encoder wrote on its own (one of `oldDefaults`) or the same default under another label is the default, as
+ * the remux reads it; any other name, and every name on an unlabelled disc, as saved.
+ */
+function restoredName(saved: string, fallback: string, oldDefaults: readonly string[]): string {
+  const part = LABELLED_NAME.exec(fallback)?.[1];
+  if (saved === fallback || part === undefined) return saved;
+  return oldDefaults.includes(saved) || LABELLED_NAME.exec(saved)?.[1] === part ? fallback : saved;
+}
+
+/** `draft`'s video, audio and PG names read through `restoredName` against `defaults`, by PID. */
+function restoreDefaultNames(draft: Mutable<EpisodeDraft>, defaults: EpisodeDraft): void {
+  draft.video = { ...draft.video, name: restoredName(draft.video.name, defaults.video.name, ['', 'Video']) };
+  const byPid = <T extends { readonly pid: number }>(list: readonly T[], pid: number): T | undefined => list.find((x) => x.pid === pid);
+  draft.audio = draft.audio.map((a) => {
+    const d = byPid(defaults.audio, a.pid);
+    return d === undefined ? a : { ...a, name: restoredName(a.name, d.name, ['', languageName(a.language), trackLanguageName(a.language)]) };
+  });
+  draft.pgs = draft.pgs.map((g) => {
+    const d = byPid(defaults.pgs, g.pid);
+    return d === undefined ? g : { ...g, name: restoredName(g.name, d.name, [defaultPgsName(g.language), `${languageName(g.language) || 'Undetermined'} (disc)`]) };
+  });
 }
 
 /** A record in the current form (a page that gets either form from the server reads it through this): a single-release record becomes one with that release (or none) and tracks naming it. */
@@ -698,8 +732,14 @@ export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases
     const second: SecondDraft | null =
       saved === undefined
         ? defaults.second
-        : { label: defaults.second?.label ?? '', audio: saved.audio.map((a) => ({ ...a, ...extrasOf(defaults.second, a) })), pgs: saved.pgs.map((g) => ({ ...g })) };
+        : {
+            label: defaults.second?.label ?? '',
+            // a name saved as the default under some label is no name: the remux names it under the disc's label now
+            audio: saved.audio.map((a) => ({ ...a, name: isDefaultSecondAudioName(a.name, a.language, a.nth) ? '' : a.name, ...extrasOf(defaults.second, a) })),
+            pgs: saved.pgs.map((g) => ({ ...g })),
+          };
     if (e.metadata.pgs === undefined) draft.pgs = defaults.pgs;
+    restoreDefaultNames(draft, defaults);
     draft.second = second;
     episodes[e.index] = draft;
     if (differs(draft.pgs, defaults.pgs)) edited.add(`episodes.${e.index}.pgs`);

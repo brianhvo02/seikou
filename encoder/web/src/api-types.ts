@@ -72,6 +72,8 @@ export interface EpisodesAnswer {
   readonly audio: readonly AudioStreamInfo[];
   /** How many PG (picture subtitle) streams the playlist has. */
   readonly pgCount: number;
+  /** The disc's release label, which names the defaults Details shows as the remux names the tracks; null for none, absent from an older backend. */
+  readonly releaseLabel?: string | null;
 }
 
 /** One AniList search result. */

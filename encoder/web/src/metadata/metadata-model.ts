@@ -112,6 +112,8 @@ export interface DefaultMetadataInput {
   readonly pgs?: readonly { readonly pid: number; readonly language: string }[];
   /** The chosen subtitle tracks of each episode, keyed by episode index, in the order to offer them. */
   readonly tracks: Readonly<Record<number, readonly DefaultTrackInput[]>>;
+  /** The disc's release label, which names its tracks' defaults as the remux does; absent or null for none. */
+  readonly label?: string | null;
 }
 
 /** An ISO 639-2 code as the record stores it: three lowercase letters, else `und` (undetermined). */
@@ -206,17 +208,96 @@ export function defaultTrack(track: DefaultTrackInput, position: number): TrackD
   };
 }
 
-/** The name a first-disc PG stream starts with: the encoder's own default, which a remux of a labelled disc replaces by `[<label>] Subtitles`. */
+// The default names of a remux's tracks. These mirror the backend's (`encoder/src/remux/track-names.ts` and
+// `encoder/src/plan/language-name.ts`), which the page can't import (it needs Node);
+// `encoder/tests/remux/default-names-agree.test.ts` keeps the two giving the same strings.
+
+const trackNames = (() => {
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
+  } catch {
+    return null;
+  }
+})();
+
+/**
+ * A language's English name as the encoder writes it into track names: `Unknown` for `und`, the code itself when it
+ * has no name (unlike `languageName`, which shows nothing for those).
+ */
+export function trackLanguageName(code: string): string {
+  if (code === 'und') return 'Unknown';
+  try {
+    return trackNames?.of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** `name` with a disc's release label in front: `[USBD] English Dub`. */
+export function labelledName(label: string, name: string): string {
+  return `[${label}] ${name}`;
+}
+
+/**
+ * The default names of the first disc's audio streams without their label, one per stream in order: `Original Audio`,
+ * then each further stream in the first's language a commentary (`Cast Commentary`, `Staff Commentary`, `Commentary
+ * 3` and on), and a stream in another language `<Language> Audio` (`Audio 2` and on).
+ */
+export function firstAudioParts(audio: readonly { readonly language: string }[]): string[] {
+  const lead = audio[0]?.language;
+  let commentaries = 0;
+  const others = new Map<string, number>();
+  return audio.map((a, i) => {
+    if (i === 0) return 'Original Audio';
+    if (a.language === lead) {
+      commentaries++;
+      return commentaries === 1 ? 'Cast Commentary' : commentaries === 2 ? 'Staff Commentary' : `Commentary ${commentaries}`;
+    }
+    const n = (others.get(a.language) ?? 0) + 1;
+    others.set(a.language, n);
+    return `${trackLanguageName(a.language)} Audio${n > 1 ? ` ${n}` : ''}`;
+  });
+}
+
+/** The default names of the first disc's PG streams without their label: `Subtitles`, `Subtitles 2` and on within a language. */
+export function firstPgsParts(pgs: readonly { readonly language: string }[]): string[] {
+  const seen = new Map<string, number>();
+  return pgs.map((g) => {
+    const n = (seen.get(g.language) ?? 0) + 1;
+    seen.set(g.language, n);
+    return n === 1 ? 'Subtitles' : `Subtitles ${n}`;
+  });
+}
+
+/** The default name of the second disc's audio stream without its label: `English Dub` for the first English one, else `<Language> Audio` (`Audio 2` and on). */
+export function secondAudioPart(language: string, nth: number): string {
+  return language === 'eng' && nth === 1 ? 'English Dub' : `${trackLanguageName(language)} Audio${nth > 1 ? ` ${nth}` : ''}`;
+}
+
+/** The name a first-disc PG stream starts with on a disc with no release label: `<Language> (disc)`. */
 export function defaultPgsName(language: string): string {
-  return `${languageName(language) || 'Undetermined'} (disc)`;
+  return `${trackLanguageName(language)} (disc)`;
 }
 
 /** The name the remux gives a second-disc audio stream whose choice has an empty name: `[<label>] English Dub` for the first English stream, else the language and the stream's place. */
 export function defaultSecondAudioName(label: string, language: string, nth: number): string {
-  return language === 'eng' && nth === 1 ? `[${label}] English Dub` : `[${label}] ${languageName(language) || 'Undetermined'} Audio${nth > 1 ? ` ${nth}` : ''}`;
+  return labelledName(label, secondAudioPart(language, nth));
 }
 
-/** The default draft of the second disc's streams: its first English audio stream kept (the others unticked) and its English PG streams kept, names automatic. */
+/**
+ * Whether a saved second-disc audio name is that stream's default under some label (`[OLD] English Dub` for the first
+ * English stream), so the page reads it as no name: the remux names it under the disc's current label.
+ */
+export function isDefaultSecondAudioName(name: string, language: string, nth: number): boolean {
+  const m = /^\[[A-Za-z0-9]{1,8}\] (.+)$/.exec(name);
+  return m !== null && m[1] === secondAudioPart(language, nth);
+}
+
+/**
+ * The default draft of the second disc's streams: its first English audio stream kept (the others unticked) and its
+ * English PG streams kept, every name empty (the remux names them, `defaultSecondAudioName` for audio; the panel shows
+ * that as the placeholder).
+ */
 export function defaultSecond(streams: SecondStreams | null | undefined): SecondDraft | null {
   if (streams === null || streams === undefined) return null;
   const firstEnglish = streams.audio.find((a) => a.language === 'eng' && a.nth === 1);
@@ -225,7 +306,7 @@ export function defaultSecond(streams: SecondStreams | null | undefined): Second
     audio: streams.audio.map((a) => ({
       language: languageCode(a.language),
       nth: a.nth,
-      name: defaultSecondAudioName(streams.label, a.language, a.nth),
+      name: '',
       included: a === firstEnglish,
       codingType: a.codingType,
       channels: a.channels,
@@ -237,26 +318,27 @@ export function defaultSecond(streams: SecondStreams | null | undefined): Second
 /**
  * The metadata the page proposes before the user edits anything: the MKV title from the show and AniList's episode
  * title, an unnamed video track in `und`, each audio stream named after its stream-table language (`und` and unnamed
- * when the disc gives none), each subtitle track named after its group and kind in the release's language, and
+ * when the disc gives none), each PG stream `<Language> (disc)`, or on a disc with a release label (`label`) the
+ * remux's labelled names: `[<label>] Video`, `[<label>] Original Audio` and the commentaries (`firstAudioParts`),
+ * `[<label>] Subtitles` (`firstPgsParts`); each subtitle track named after its group and kind in the release's language, and
  * chapters named from `chapterNames` by the episode's `firstChapter`, else `Chapter n`. Every track is ticked; nothing
  * is marked edited.
  */
 export function defaultMetadata(input: DefaultMetadataInput): MetadataDraft {
   const episodes: Record<number, EpisodeDraft> = {};
+  const label = input.label ?? null;
+  const audio = input.audio.map((a) => ({ pid: a.pid, language: languageCode(a.language) }));
+  const pgs = (input.pgs ?? []).map((g) => ({ pid: g.pid, language: languageCode(g.language) }));
+  const audioParts = firstAudioParts(audio);
+  const pgsParts = firstPgsParts(pgs);
   for (const e of input.episodes) {
     episodes[e.index] = {
       index: e.index,
       episodeTitle: e.title ?? '',
       title: defaultTitle(input.show, e.number ?? e.index, e.title),
-      video: { name: '', language: 'und' },
-      audio: input.audio.map((a) => {
-        const language = languageCode(a.language);
-        return { pid: a.pid, name: languageName(language), language, included: true };
-      }),
-      pgs: (input.pgs ?? []).map((g) => {
-        const language = languageCode(g.language);
-        return { pid: g.pid, name: defaultPgsName(language), language, included: true };
-      }),
+      video: { name: label === null ? '' : labelledName(label, 'Video'), language: 'und' },
+      audio: audio.map((a, i) => ({ pid: a.pid, name: label === null ? languageName(a.language) : labelledName(label, audioParts[i]!), language: a.language, included: true })),
+      pgs: pgs.map((g, i) => ({ pid: g.pid, name: label === null ? defaultPgsName(g.language) : labelledName(label, pgsParts[i]!), language: g.language, included: true })),
       second: defaultSecond(e.second),
       chapters: episodeChapterNames(e.firstChapter === undefined ? {} : (input.chapterNames ?? {}), e.firstChapter ?? 1, e.chapterCount),
       tracks: (input.tracks[e.index] ?? []).map(defaultTrack),

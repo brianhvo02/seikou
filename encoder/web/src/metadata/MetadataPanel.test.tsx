@@ -361,11 +361,16 @@ describe('MetadataPanel streams of both discs', () => {
     expect(checked('Include second disc audio English 1')).toBe(true);
     expect(checked('Include second disc audio English 2')).toBe(false);
     expect(checked('Include second disc audio Japanese 1')).toBe(false);
-    expect((screen.getByLabelText('Name of second disc audio English 1') as HTMLInputElement).value).toBe('[USBD] English Dub');
+    // The default name is the placeholder, not a value: the record saves no name, so a relabelled disc names it anew.
+    const dub = screen.getByLabelText('Name of second disc audio English 1') as HTMLInputElement;
+    expect(dub.value).toBe('');
+    expect(dub.placeholder).toBe('[USBD] English Dub');
+    expect((screen.getByLabelText('Name of second disc audio English 2') as HTMLInputElement).placeholder).toBe('[USBD] English Audio 2');
+    expect((screen.getByLabelText('Name of second disc audio Japanese 1') as HTMLInputElement).placeholder).toBe('[USBD] Japanese Audio');
     expect(saved(state).second!.audio).toEqual([
-      { language: 'eng', nth: 1, name: '[USBD] English Dub', included: true },
-      { language: 'eng', nth: 2, name: '[USBD] English Audio 2', included: false },
-      { language: 'jpn', nth: 1, name: '[USBD] Japanese Audio', included: false },
+      { language: 'eng', nth: 1, name: '', included: true },
+      { language: 'eng', nth: 2, name: '', included: false },
+      { language: 'jpn', nth: 1, name: '', included: false },
     ]);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Include second disc audio English 2' }));
     fireEvent.change(screen.getByLabelText('Name of second disc audio English 2'), { target: { value: 'Commentary' } });
@@ -388,6 +393,17 @@ describe('MetadataPanel streams of both discs', () => {
     const pgs = saved(state).second!.pgs;
     expect(pgs[1]).toEqual({ language: 'eng', nth: 2, name: '', included: true, forced: true });
     expect(pgs[0]).toEqual({ language: 'eng', nth: 1, name: 'Dialogue', included: true });
+  });
+
+  it("shows a labelled disc's own tracks under the remux's labelled names", async () => {
+    const state = await renderPanel(infoApi(), { ...withStreams, releaseLabel: 'JPBD' });
+    expect((screen.getByLabelText('Video name') as HTMLInputElement).value).toBe('[JPBD] Video');
+    expect((screen.getByLabelText('Name of PGS stream 1') as HTMLInputElement).value).toBe('[JPBD] Subtitles');
+    expect((screen.getByLabelText('Name of PGS stream 2') as HTMLInputElement).value).toBe('[JPBD] Subtitles 2');
+    const md = toRecord(state(), session, { ...withStreams, releaseLabel: 'JPBD' }).episodes[0]!.metadata;
+    // The second stream is English, not the first's language: named by its language, not as a commentary.
+    expect(md.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', '[JPBD] English Audio']);
+    expect(md.video.name).toBe('[JPBD] Video');
   });
 
   it('shows no second disc section for an episode with none, and writes no pgs or second then', async () => {

@@ -429,7 +429,7 @@ describe('toRecord and fromRecord', () => {
     const record = toRecord(state, session, answer);
     expect(record.episodes[0]!.metadata.pgs).toEqual([{ pid: 4608, name: 'Japanese (disc)', language: 'jpn', included: true }]);
     expect(record.episodes[0]!.metadata.second).toEqual({
-      audio: [{ language: 'eng', nth: 1, name: '[USBD] English Dub', included: true }],
+      audio: [{ language: 'eng', nth: 1, name: '', included: true }],
       pgs: [
         { language: 'eng', nth: 1, name: '', included: true },
         { language: 'eng', nth: 2, name: '', included: true },
@@ -443,6 +443,48 @@ describe('toRecord and fromRecord', () => {
     expect(restored.metadata.edited.has('episodes.1.pgs')).toBe(false);
     expect(restored.metadata.episodes[1]!.second!.pgs[1]).toEqual({ language: 'eng', nth: 2, name: 'Songs', included: true, forced: true });
     expect(restored.metadata.episodes[1]!.second!.audio[0]).toMatchObject({ codingType: 0x81, channels: 2 });
+  });
+
+  it("reads a second disc's audio name saved as the default under an old label as no name", () => {
+    const second = { label: 'USBD', discLabel: 'LANTERN_US_D1', audio: [{ language: 'eng', nth: 1, codingType: 0x81, channels: 2 }, { language: 'eng', nth: 2, codingType: 0x81, channels: 2 }], pgs: [] };
+    const answer: EpisodesAnswer = { ...episodes, episodes: episodes.episodes.map((e) => ({ ...e, second })) };
+    const record = toRecord(run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), answer, null) }), session, answer);
+    const old = {
+      ...record,
+      episodes: record.episodes.map((e) => ({
+        ...e,
+        metadata: { ...e.metadata, second: { audio: [{ language: 'eng', nth: 1, name: '[OLD] English Dub', included: true }, { language: 'eng', nth: 2, name: '[OLD] Typed', included: false }], pgs: [] } },
+      })),
+    };
+    const restored = fromRecord(old, [release], answer);
+    expect(restored.metadata.episodes[1]!.second!.audio.map((a) => a.name)).toEqual(['', '[OLD] Typed']);
+    const plain = { ...old, episodes: old.episodes.map((e) => ({ ...e, metadata: { ...e.metadata, second: { audio: [{ language: 'eng', nth: 1, name: '[OLD] English Dub', included: true }, { language: 'eng', nth: 2, name: '', included: false }], pgs: [] } } })) };
+    expect(fromRecord(plain, [release], answer).metadata.edited.has('episodes.1.second')).toBe(false);
+  });
+
+  it("restores a labelled disc's names the encoder wrote on its own as the labelled defaults, keeping typed ones", () => {
+    const answer: EpisodesAnswer = {
+      ...episodes,
+      releaseLabel: 'JPBD',
+      audio: [
+        { pid: 0x1100, codingType: 0x80, language: 'jpn' },
+        { pid: 0x1101, codingType: 0x81, language: 'jpn' },
+      ],
+      episodes: episodes.episodes.map((e) => ({ ...e, pgs: [{ pid: 0x1200, language: 'jpn' }] })),
+    };
+    const unlabelled = { ...answer, releaseLabel: null };
+    // A record saved before the disc had its label: the old defaults throughout, one typed audio name.
+    const record = toRecord(run(withRelease(), { type: 'fillDefaults', defaults: metadataDefaults(withRelease(), unlabelled, null) }), session, unlabelled);
+    expect(record.episodes[0]!.metadata.audio.map((a) => a.name)).toEqual(['Japanese', 'Japanese']);
+    const typed = { ...record, episodes: record.episodes.map((e, i) => (i === 1 ? { ...e, metadata: { ...e.metadata, audio: [e.metadata.audio[0]!, { ...e.metadata.audio[1]!, name: 'Director' }] } } : e)) };
+    const restored = fromRecord(typed, [release], answer);
+    const one = restored.metadata.episodes[1]!;
+    expect(one.video.name).toBe('[JPBD] Video');
+    expect(one.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', '[JPBD] Cast Commentary']);
+    expect(one.pgs.map((g) => g.name)).toEqual(['[JPBD] Subtitles']);
+    for (const field of ['video', 'audio', 'pgs']) expect(restored.metadata.edited.has(`episodes.1.${field}`)).toBe(false);
+    expect(restored.metadata.episodes[2]!.audio.map((a) => a.name)).toEqual(['[JPBD] Original Audio', 'Director']);
+    expect(restored.metadata.edited.has('episodes.2.audio')).toBe(true);
   });
 
   it('toRecord writes shiftMs 0 and split null for alignment none and original', () => {

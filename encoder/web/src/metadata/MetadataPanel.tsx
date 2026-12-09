@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent as React
 import type { EpisodesAnswer, RecordAudio, SecondChoice } from '../api-types';
 import type { HelperAction, HelperState } from '../helper-model';
 import { clock } from '../steps/lineup-model';
-import { defaultChapterName, languageCode, languageName, move, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
+import { defaultChapterName, defaultSecondAudioName, languageCode, languageName, move, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
 
 /** What the Details sheet needs. */
 export interface MetadataPanelProps {
@@ -299,7 +299,11 @@ function PgsRows({ rows, onChange }: { rows: readonly RecordAudio[]; onChange: (
   );
 }
 
-/** The second disc's audio and PG streams, by language and place; its audio names default to the remux's. */
+/**
+ * The second disc's audio and PG streams, by language and place. A name left empty is the remux's default under the
+ * disc's label at the time it runs, shown as the placeholder (`defaultSecondAudioName`; for subtitles "Automatic"), so
+ * a relabelled disc never keeps an old label.
+ */
 function SecondRows({ second, onChange }: { second: SecondDraft; onChange: (next: SecondDraft) => void }) {
   const audio = (i: number, next: SecondDraft['audio'][number]) => onChange({ ...second, audio: second.audio.map((r, j) => (j === i ? next : r)) });
   const pgs = (i: number, next: SecondChoice) => onChange({ ...second, pgs: second.pgs.map((r, j) => (j === i ? next : r)) });
@@ -312,7 +316,7 @@ function SecondRows({ second, onChange }: { second: SecondDraft; onChange: (next
           <StreamRow
             key={`${a.language}/${a.nth}`}
             tick={<input type="checkbox" className="tick" aria-label={`Include second disc audio ${place(a)}`} checked={a.included} onChange={(e) => audio(i, { ...a, included: e.target.checked })} />}
-            name={<input type="text" className="track-name" aria-label={`Name of second disc audio ${place(a)}`} value={a.name} placeholder="Automatic" onChange={(e) => audio(i, { ...a, name: e.target.value })} />}
+            name={<input type="text" className="track-name" aria-label={`Name of second disc audio ${place(a)}`} value={a.name} placeholder={defaultSecondAudioName(second.label, a.language, a.nth)} onChange={(e) => audio(i, { ...a, name: e.target.value })} />}
           >
             <span className="track-kind muted">{place(a)}</span>
           </StreamRow>
