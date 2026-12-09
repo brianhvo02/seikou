@@ -250,10 +250,19 @@ function ChapterFields({
 /** What a second-disc subtitle row's empty name stands for: the remux names the streams from their display sets. */
 const AUTOMATIC_NAME = 'Automatic (Full Subtitles or Signs & Songs)';
 
-/** A forced checkbox that shows no tick and a dash while the row holds no value (the remux decides). */
-function ForcedBox({ label, forced, onChange }: { label: string; forced: boolean | undefined; onChange: (forced: boolean) => void }) {
+/** The value a forced box goes to on a click: from automatic to forced, to not forced, and back to automatic. */
+export function nextForced(forced: boolean | undefined): boolean | undefined {
+  return forced === undefined ? true : forced ? false : undefined;
+}
+
+/**
+ * A forced checkbox with three states: a dash while the row holds no value (the remux decides, "Automatic"), a tick
+ * for forced, empty for not forced. Each click moves to the next (`nextForced`), so the third goes back to automatic.
+ */
+function ForcedBox({ label, forced, onChange }: { label: string; forced: boolean | undefined; onChange: (forced: boolean | undefined) => void }) {
+  const state = forced === undefined ? 'Automatic' : forced ? 'Forced' : 'Not forced';
   return (
-    <label className="check forced-box">
+    <label className="check forced-box" title={`${state}: click to change`}>
       <input
         type="checkbox"
         aria-label={label}
@@ -261,9 +270,9 @@ function ForcedBox({ label, forced, onChange }: { label: string; forced: boolean
         ref={(el) => {
           if (el !== null) el.indeterminate = forced === undefined;
         }}
-        onChange={(e) => onChange(e.target.checked)}
+        onChange={() => onChange(nextForced(forced))}
       />
-      <span>Forced</span>
+      <span>{forced === undefined ? 'Forced (automatic)' : 'Forced'}</span>
     </label>
   );
 }
@@ -331,7 +340,14 @@ function SecondRows({ second, onChange }: { second: SecondDraft; onChange: (next
             name={<input type="text" className="track-name" aria-label={`Name of second disc subtitles ${place(g)}`} value={g.name} placeholder={AUTOMATIC_NAME} onChange={(e) => pgs(i, { ...g, name: e.target.value })} />}
           >
             <span className="track-kind muted">{place(g)}</span>
-            <ForcedBox label={`Forced second disc subtitles ${place(g)}`} forced={g.forced} onChange={(forced) => pgs(i, { ...g, forced })} />
+            <ForcedBox
+              label={`Forced second disc subtitles ${place(g)}`}
+              forced={g.forced}
+              onChange={(forced) => {
+                const { forced: _old, ...rest } = g;
+                pgs(i, forced === undefined ? rest : { ...rest, forced });
+              }}
+            />
           </StreamRow>
         ))}
       </ul>

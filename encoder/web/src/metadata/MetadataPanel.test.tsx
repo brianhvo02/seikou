@@ -395,6 +395,22 @@ describe('MetadataPanel streams of both discs', () => {
     expect(pgs[0]).toEqual({ language: 'eng', nth: 1, name: 'Dialogue', included: true });
   });
 
+  it('takes a forced box from automatic to forced, to not forced, and back to automatic', async () => {
+    const state = await renderPanel(infoApi(), withStreams);
+    const box = () => screen.getByRole('checkbox', { name: 'Forced second disc subtitles English 1' }) as HTMLInputElement;
+    expect(box().indeterminate).toBe(true);
+    fireEvent.click(box());
+    expect(saved(state).second!.pgs[0]).toEqual({ language: 'eng', nth: 1, name: '', included: true, forced: true });
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect(saved(state).second!.pgs[0]).toEqual({ language: 'eng', nth: 1, name: '', included: true, forced: false });
+    expect(box().checked).toBe(false);
+    expect(box().indeterminate).toBe(false);
+    fireEvent.click(box());
+    expect(saved(state).second!.pgs[0]).toEqual({ language: 'eng', nth: 1, name: '', included: true });
+    expect(box().indeterminate).toBe(true);
+  });
+
   it("shows a labelled disc's own tracks under the remux's labelled names", async () => {
     const state = await renderPanel(infoApi(), { ...withStreams, releaseLabel: 'JPBD' });
     expect((screen.getByLabelText('Video name') as HTMLInputElement).value).toBe('[JPBD] Video');
