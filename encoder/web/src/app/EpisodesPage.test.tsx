@@ -659,6 +659,29 @@ describe('EpisodesPage groups and release label', () => {
     expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-3,4-');
   });
 
+  it('reopens with the saved groups when there is no record, and keeps them through an edit', async () => {
+    const { api, saveEpisodeInfo } = infoApi();
+    const title = { title: { source: 'anilist' as const, anilistId: 990010 }, episode: 1, name: null };
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: { '1': title, '4': { ...title, episode: 2 } }, groups: '1-3,4-', savedAt: '2026-12-08T00:00:00.000Z' }));
+    await show(api);
+    await ready('Name of chapter 1');
+    await waitFor(() => expect(spec()).toBe('1-3,4-'));
+    expect(screen.getByRole('list', { name: 'Episodes made' }).children).toHaveLength(2);
+    fireEvent.change(screen.getByLabelText('Name of chapter 1'), { target: { value: 'Opening' } });
+    await waitFor(() => expect(saveEpisodeInfo).toHaveBeenCalled());
+    expect(saveEpisodeInfo.mock.lastCall![2].groups).toBe('1-3,4-');
+    expect(saveEpisodeInfo.mock.lastCall![2].chapterNames).toEqual({ '1': 'Opening' });
+  });
+
+  it("keeps the record's grouping over the saved groups", async () => {
+    const { api } = infoApi(RECORD);
+    api.episodeInfo = vi.fn(async () => ({ chapterNames: {}, titles: {}, groups: '1-3,4-', savedAt: '2026-12-08T00:00:00.000Z' }));
+    await show(api);
+    await ready('Name of chapter 1');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spec()).toBe('1-2,3-4,5-');
+  });
+
   it('shows the disc\'s release label and saves a new one', async () => {
     const api = fakeApi();
     api.discLabel = vi.fn(async () => 'JPBD');

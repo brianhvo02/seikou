@@ -298,7 +298,8 @@ test.describe.serial('the app', () => {
     // The queue dialog of the Japanese disc: the second release is found, and the names carry Dual-Audio
     const jp = await discKey(page, 'disc-pair-jp');
     await page.goto(at(`/disc/${jp}/00000`));
-    await page.getByRole('textbox', { name: 'Episodes' }).fill('1-2,3-');
+    // The page comes back with the groups it saved (the disc has no subtitle record to take them from)
+    await expect(page.getByRole('textbox', { name: 'Episodes' })).toHaveValue('1-2,3-');
     await expect(page.getByRole('list', { name: 'Episodes made' }).getByRole('listitem')).toHaveCount(2);
     await page.getByRole('button', { name: 'Queue encode' }).click();
     await page.getByLabel('Settings profile').selectOption({ label: 'Remux' });

@@ -253,7 +253,9 @@ function ReleaseLabelField({ api, discKey }: { readonly api: AppApi; readonly di
  * name picker and each episode its AniList entry and number (`EpisodeTitlePicker`), saved as the playlist's episode info
  * as they change (`useInfoDraft`); with none saved, the record's show is suggested, numbered from 1. An episode can be
  * marked as an extra with a label, which a remux names it by; an extra needs no title. The disc's release label is
- * typed here too, and every save carries the episode groups the page holds.
+ * typed here too, and every save carries the episode groups the page holds. With no record, the grouping the info
+ * saved comes back (before the NAS's suggestion); until the page's grouping is settled (the record's, the saved one,
+ * or one the user made), a save keeps the saved groups.
  */
 export function EpisodesPage({ api, discKey, playlistId, controller, from }: EpisodesPageProps) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -273,8 +275,13 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   const groupingTouched = useRef(false);
   const playing = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const info = useInfoDraft(api, discKey, playlistId);
-  // the episode list the page holds, which every save of the info carries
+  // the episode list the page holds, which every save of the info carries once the grouping is settled
   const groupsRef = useRef('');
+  // whether the page's grouping is the one to save: the record's, the info's saved groups, or the user's own; until
+  // then a save keeps the groups the info was loaded with
+  const groupingSettled = useRef(false);
+  // whether the grouping came from the info's saved groups, which the NAS's suggestion must not replace
+  const groupsFromInfo = useRef(false);
   // AniList's answers for the entries on the page: entries (with their next season) and shows picked from a search
   const [entries, setEntries] = useState<Readonly<Record<number, AniListEntry | null>>>({});
   const [hits, setHits] = useState<Readonly<Record<number, TitleHit>>>({});
@@ -304,6 +311,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
         if (disc === null && library.scanning) return again();
         setScanning(false);
         const start = initialGrouping(playlist.record, playlist.chapters.length);
+        if (playlist.record !== null) groupingSettled.current = true;
         setGrouping(start);
         setText(toSpec(episodesOf(start, playlist.chapters.length), playlist.chapters.length));
         setLoaded({ disc, playlist });
@@ -328,8 +336,23 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
     };
   }, [api, discKey, playlistId, tick]);
 
-  // a NAS disc with no saved titles: suggest what the NAS lists for it (never saved until the user changes or checks)
+  // with no record and nothing touched, the grouping the info saved is the page's, once both have loaded
   const infoReady = info.status === 'ready';
+  const savedGroups = infoReady ? info.draft.groups : undefined;
+  useEffect(() => {
+    if (loaded === null || !infoReady || groupingSettled.current) return;
+    groupingSettled.current = true;
+    if (loaded.playlist.record !== null || groupingTouched.current || savedGroups === undefined) return;
+    const count = loaded.playlist.chapters.length;
+    const next = fromSpec(savedGroups, count);
+    if (next === null) return;
+    groupsFromInfo.current = true;
+    setGrouping(next);
+    setText(toSpec(episodesOf(next, count), count));
+    groupsRef.current = toSpec(episodesOf(next, count), count);
+  }, [loaded, infoReady, savedGroups]);
+
+  // a NAS disc with no saved titles: suggest what the NAS lists for it (never saved until the user changes or checks)
   const noTitlesSaved = Object.keys(info.draft.titles).length === 0;
   const savedRecord = loaded?.playlist.record != null;
   const asking = loaded !== null && nasPaired && infoReady && noTitlesSaved;
@@ -343,7 +366,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
           if (!live) return;
           setPrefill(got);
           // the grouping of the NAS's episode count, when nothing else has set one
-          if (got.episodeSpec !== null && !savedRecord && !groupingTouched.current) {
+          if (got.episodeSpec !== null && !savedRecord && !groupingTouched.current && !groupsFromInfo.current) {
             const count = loadedCount.current;
             const next = fromSpec(got.episodeSpec, count);
             if (next !== null) {
@@ -402,7 +425,10 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
 
   // titles that arrive for an entry picked here go into the saved choices
   const { update: updateDraft } = info;
-  const update = useCallback((change: (draft: InfoDraft) => InfoDraft): void => updateDraft((d) => ({ ...change(d), groups: groupsRef.current })), [updateDraft]);
+  const update = useCallback(
+    (change: (draft: InfoDraft) => InfoDraft): void => updateDraft((d) => ({ ...change(d), groups: groupingSettled.current ? groupsRef.current : d.groups })),
+    [updateDraft],
+  );
   useEffect(() => {
     for (const id of [...titlesWanted.current]) {
       const known = titles[id];
@@ -465,6 +491,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
 
   const apply = (next: Grouping): void => {
     groupingTouched.current = true;
+    groupingSettled.current = true;
     const clean = normalize(next, count);
     setGrouping(clean);
     setText(toSpec(episodesOf(clean, count), count));
@@ -479,6 +506,7 @@ export function EpisodesPage({ api, discKey, playlistId, controller, from }: Epi
   };
   const type = (value: string): void => {
     groupingTouched.current = true;
+    groupingSettled.current = true;
     setText(value);
     const parsed = fromSpec(value, count);
     if (parsed === null) {
