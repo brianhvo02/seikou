@@ -2,6 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { findTools } from '../../src/tools';
 
 // The encoder app from the library to finished encodes, against `seikou-encode app` as playwright.encoder.config.ts
 // starts it: a library of the speech disc and disc1, recorded answers for the made-up show Lantern Harbor, and an
@@ -48,6 +49,16 @@ async function discKey(page: Page, name: string): Promise<string> {
 }
 
 const NO_TOOLS = 'needs VapourSynth with BestSource, SvtAv1EncApp and opusenc';
+
+/** Whether a remux's tools (`vspipe` and `flac`) are here, looked up as the app looks them up. */
+function remuxToolsReady(): boolean {
+  try {
+    findTools(process.env, { remux: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Whether the app found the encoder's tools, as a helper session on the disc reports it. */
 async function toolsReady(request: APIRequestContext, key: string): Promise<boolean> {
@@ -186,5 +197,73 @@ test.describe.serial('the app', () => {
     const video = page.locator('video').first();
     await expect(video).toBeAttached();
     await expect.poll(() => video.evaluate((v) => (v as unknown as { readyState: number }).readyState), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+  });
+
+  test('remuxes a disc from the app', async ({ page, request }) => {
+    test.setTimeout(240_000);
+    // The app queues a remux only with vspipe and flac, as the command line runs one.
+    test.skip(!remuxToolsReady(), 'needs vspipe and flac');
+    const problems: string[] = [];
+    page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+
+    // Settings: a Remux profile with a group in its tail
+    await page.goto(at('/settings'));
+    await page.getByRole('button', { name: 'New profile' }).click();
+    const form = page.locator('.profile-new');
+    await form.getByLabel('Name', { exact: true }).fill('Remux');
+    await form.getByRole('radio', { name: "Remuxes (the disc's streams)" }).check();
+    await form.getByLabel('Release tail').fill('{res}.BluRay.Remux.{audio}.{video}-grp');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByText('Remux · {res}.BluRay.Remux.{audio}.{video}-grp')).toBeVisible();
+
+    // Episodes: disc1's chapters 1, 2 and 3-4 as three groups, numbered 1 to 3 from a made-up show, the third an extra
+    const key = await discKey(page, 'disc1');
+    await page.goto(at(`/disc/${key}/00000`));
+    await page.getByRole('textbox', { name: 'Episodes' }).fill('1,2,3-');
+    const made = page.getByRole('list', { name: 'Episodes made' }).getByRole('listitem');
+    await expect(made).toHaveCount(3);
+    await page.getByRole('button', { name: 'Choose the AniList entry of episode 1' }).click();
+    const search = page.getByRole('searchbox', { name: 'Search AniList for episode 1' });
+    await search.fill('lantern');
+    await search.press('Enter');
+    await page.getByRole('button', { name: /Lantern Harbor/ }).first().click();
+    await expect(page.getByRole('spinbutton', { name: 'AniList episode number of episode 1' })).toHaveValue('1');
+    await expect(page.getByRole('spinbutton', { name: 'AniList episode number of episode 2' })).toHaveValue('2');
+    await page.getByRole('checkbox', { name: 'Episode 3 is an extra' }).check();
+    await page.getByRole('textbox', { name: 'Extra label for episode 3' }).fill('NCOP1');
+    await expect(page.getByRole('status').filter({ hasText: /^Saved$/ })).toBeVisible();
+
+    // The queue dialog: the profile, the release, and the names it previews
+    const out = join(outputRoot(), 'remux');
+    await page.getByRole('button', { name: 'Queue encode' }).click();
+    await page.getByLabel('Settings profile').selectOption({ label: 'Remux' });
+    await expect(page.getByRole('heading', { name: 'Queue a remux' })).toBeVisible();
+    await page.getByLabel('Output folder').fill(out);
+    await page.getByLabel('Release').fill('Lantern.Road.S01');
+    const folder = join(out, 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
+    const names = [
+      'Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv',
+      'Lantern.Road.S01E02.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv',
+      'Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv',
+    ];
+    await expect(page.locator('.remux-folder')).toHaveText(folder);
+    await expect(page.getByRole('list', { name: 'Files the remux writes' }).getByRole('listitem')).toHaveText(names);
+
+    // Queue it and wait for it to finish
+    const before = new Set((await jobs(request)).map((j) => j.id));
+    await page.getByRole('button', { name: 'Queue remux' }).click();
+    await expect(page).toHaveURL(/\/queue(\/|$)/);
+    await expect
+      .poll(async () => (await jobs(request)).find((j) => !before.has(j.id))?.state, { timeout: 180_000, intervals: [250] })
+      .toBe('done');
+    await expect(page.locator('.episode-row.episode-done')).toHaveCount(3);
+    await expect(page.getByText(`Remux to ${folder}`)).toBeVisible();
+    await page.getByRole('link', { name: 'Queue', exact: true }).first().click();
+    await expect(page.getByRole('link', { name: /disc1/ }).filter({ hasText: 'Remux · Playlist 00000, 3 episodes' })).toBeVisible();
+
+    // The files are where the preview said
+    for (const name of names) expect(existsSync(join(folder, name)), name).toBe(true);
+    expect(readdirSync(folder, { recursive: true }).filter((f) => String(f).endsWith('.partial'))).toEqual([]);
+    expect(problems).toEqual([]);
   });
 });
