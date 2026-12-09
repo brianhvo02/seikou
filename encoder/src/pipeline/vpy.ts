@@ -44,6 +44,16 @@ const JOIN = ['clip = parts[0]', 'for p in parts[1:]:', '    clip = clip + p'];
  * be embedded in a Python raw string.
  */
 export function buildVideoScript(plan: EpisodePlan, opts: VpyOptions): string {
+  return [...videoSourceLines(plan, opts), 'clip = core.resize.Point(clip, format=vs.YUV420P10)', 'clip.set_output(0)', ''].join('\n');
+}
+
+/**
+ * The lines of a video script up to the joined episode in `clip`, at the source's own format: each segment's clip
+ * through BestSource, its frame slice (raising when the clip is shorter than planned), all joined. `buildVideoScript`
+ * and the remux's fingerprint script both start with these, so both see the same frames. Throws when a path cannot be
+ * embedded in a Python raw string.
+ */
+export function videoSourceLines(plan: EpisodePlan, opts: VpyOptions): string[] {
   rawPath(opts.cacheDir);
   const lines = [...HEADER];
   for (const seg of plan.segments) {
@@ -53,8 +63,8 @@ export function buildVideoScript(plan: EpisodePlan, opts: VpyOptions): string {
     lines.push(`if c.num_frames < ${end}: raise RuntimeError('${pyText(seg.item.clipId)}: expected at least ${end} frames, got %d' % c.num_frames)`);
     lines.push(`parts.append(c[${start}:${end}])`);
   }
-  lines.push(...JOIN, 'clip = core.resize.Point(clip, format=vs.YUV420P10)', 'clip.set_output(0)', '');
-  return lines.join('\n');
+  lines.push(...JOIN);
+  return lines;
 }
 
 /**

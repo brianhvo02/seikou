@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { normaliseFingerprint, type Fingerprints } from '../../src/second/fingerprint';
+import { LineUpCache, lineUpKey } from '../../src/second/lineup-cache';
+import { EXCUSED_EDGE_MS, lineUp, LineUpError, type LineUp } from '../../src/second/lineup';
+
+// Synthetic episodes: still scenes of 12 to 72 frames, each a random picture with a little noise from frame to frame,
+// as decoded stills look. Fingerprints are 64 values long here; lineUp takes any length, as long as both agree.
+
+const FPS_NUM = 24000;
+const FPS_DEN = 1001;
+const LENGTH = 64;
+const FRAMES = 14_400; // about 10 minutes
+
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Raw (not yet normalised) pictures: values on a 0 to 255 scale. */
+function rawEpisode(seed: number, frames = FRAMES): Float32Array[] {
+  const r = rng(seed);
+  const out: Float32Array[] = [];
+  while (out.length < frames) {
+    const scene = Float32Array.from({ length: LENGTH }, () => 16 + r() * 220);
+    const len = 12 + Math.floor(r() * 61);
+    for (let i = 0; i < len && out.length < frames; i++) out.push(scene.map((v) => v + (r() - 0.5) * 2));
+  }
+  return out;
+}
+
+function fingerprints(raw: Float32Array[], fpsDen = FPS_DEN): Fingerprints {
+  return { fpsNum: FPS_NUM, fpsDen, frames: raw.map((f) => normaliseFingerprint(f)) };
+}
+
+/** A logo card: one picture, held. */
+function logo(count: number): Float32Array[] {
+  const card = Float32Array.from({ length: LENGTH }, (_, i) => (i % 8 < 4 ? 40 : 200));
+  return Array.from({ length: count }, () => card.slice());
+}
+
+const LABELS = { first: 'JPBD', second: 'USBD' };
+const NONE = { excused: [], labels: LABELS };
+
+const first = rawEpisode(1);
+const firstPrints = fingerprints(first);
+
+function allAgree(l: LineUp): void {
+  expect(l.windows.length).toBeGreaterThan(0);
+  expect(l.windows.filter((w) => !w.agrees)).toEqual([]);
+}
+
+function errorOf(fn: () => unknown): LineUpError {
+  try {
+    fn();
+  } catch (e) {
+    expect(e).toBeInstanceOf(LineUpError);
+    return e as LineUpError;
+  }
+  throw new Error('expected a LineUpError');
+}
+
+describe('lineUp', () => {
+  it('finds 72 logo frames before the second episode', () => {
+    const l = lineUp(firstPrints, fingerprints([...logo(72), ...first]), NONE);
+    expect(l.offsetFrames).toBe(72);
+    allAgree(l);
+  });
+
+  it('gives a negative offset when the second episode starts 12 frames later', () => {
+    const l = lineUp(firstPrints, fingerprints(first.slice(12)), NONE);
+    expect(l.offsetFrames).toBe(-12);
+    allAgree(l);
+  });
+
+  it('lines up a darker, noisier picture', () => {
+    const r = rng(7);
+    const second = first.map((f) => f.map((v) => v * 0.8 + (r() - 0.5) * 16));
+    const l = lineUp(firstPrints, fingerprints([...logo(72), ...second]), NONE);
+    expect(l.offsetFrames).toBe(72);
+    allAgree(l);
+  });
+
+  it('lines up an opening with text over it, on scene timing', () => {
+    const second = first.map((f, i) => {
+      if (i > 720) return f;
+      const g = f.slice();
+      for (let k = 40; k < 56; k++) g[k] = k % 2 === 0 ? 235 : 20;
+      return g;
+    });
+    const l = lineUp(firstPrints, fingerprints(second), NONE);
+    expect(l.offsetFrames).toBe(0);
+    allAgree(l);
+    // Closeness is recorded and shows the text: the opening's windows are less close than the rest.
+    expect(l.windows[0]!.closeness).toBeGreaterThan(l.windows[l.windows.length - 1]!.closeness);
+  });
+
+  it('refuses a second episode with 96 frames cut out of the middle, naming the time', () => {
+    const cutAt = FRAMES / 2;
+    const second = [...first.slice(0, cutAt), ...first.slice(cutAt + 96)];
+    const e = errorOf(() => lineUp(firstPrints, fingerprints(second), NONE));
+    expect(e.code).toBe('differs');
+    const cutMs = (cutAt * 1000 * FPS_DEN) / FPS_NUM;
+    expect(e.atMs).toBeDefined();
+    expect(Math.abs(e.atMs! - cutMs)).toBeLessThanOrEqual(60_000);
+    const s = Math.floor(e.atMs! / 1000);
+    expect(e.message).toBe(`The USBD episode differs from the JPBD one around ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}.`);
+  });
+
+  it('excuses a cut inside an excused range', () => {
+    const cutAt = FRAMES / 2;
+    const second = [...first.slice(0, cutAt), ...first.slice(cutAt + 96)];
+    const l = lineUp(firstPrints, fingerprints(second), { excused: [{ fromFrame: cutAt - 60, toFrame: FRAMES }], labels: LABELS });
+    expect(l.offsetFrames).toBe(0);
+    expect(l.windows.some((w) => !w.agrees)).toBe(true);
+  });
+
+  it('excuses the first and last two minutes', () => {
+    expect(EXCUSED_EDGE_MS).toBe(120_000);
+    // A different picture over the last 100 s only: those windows disagree, nothing is refused.
+    const tail = Math.round((100_000 * FPS_NUM) / FPS_DEN / 1000);
+    const second = [...first.slice(0, FRAMES - tail), ...rawEpisode(99, tail)];
+    const l = lineUp(firstPrints, fingerprints(second), NONE);
+    expect(l.offsetFrames).toBe(0);
+    expect(l.windows[l.windows.length - 1]!.agrees).toBe(false);
+  });
+
+  it('windows cover the whole first episode in order', () => {
+    const l = lineUp(firstPrints, fingerprints(first), NONE);
+    expect(l.windows[0]!.fromFrame).toBe(0);
+    expect(l.windows[l.windows.length - 1]!.toFrame).toBe(FRAMES);
+    for (let i = 1; i < l.windows.length; i++) expect(l.windows[i]!.fromFrame).toBe(l.windows[i - 1]!.toFrame);
+  });
+
+  it('refuses another frame rate', () => {
+    const e = errorOf(() => lineUp(firstPrints, fingerprints(first, 1000), NONE));
+    expect(e.code).toBe('frame-rate');
+    expect(e.message).toContain('USBD');
+  });
+
+  it('refuses an unrelated picture', () => {
+    const e = errorOf(() => lineUp(firstPrints, fingerprints(rawEpisode(2)), NONE));
+    expect(e.code).toBe('no-match');
+    expect(e.message).toContain('USBD');
+    expect(e.message).toContain('JPBD');
+  });
+});
+
+describe('normaliseFingerprint', () => {
+  it('subtracts the mean and divides by the spread', () => {
+    const f = normaliseFingerprint(Uint8Array.from([10, 20, 30, 40]));
+    const mean = f.reduce((a, b) => a + b, 0) / f.length;
+    const variance = f.reduce((a, b) => a + b * b, 0) / f.length;
+    expect(mean).toBeCloseTo(0, 6);
+    expect(variance).toBeCloseTo(1, 5);
+  });
+
+  it('leaves a flat frame all zeros', () => {
+    expect([...normaliseFingerprint(new Uint8Array(16).fill(16))]).toEqual(new Array(16).fill(0));
+  });
+});
+
+describe('LineUpCache', () => {
+  const a = { discKey: 'disc-a', playlistId: '00000', spec: { from: 1, to: 2 } };
+  const b = { discKey: 'disc-b', playlistId: '00001', spec: { from: 3, to: null } };
+
+  it('keys a pair of episodes by a sha1 that changes with either side', () => {
+    expect(lineUpKey(a, b)).toMatch(/^[0-9a-f]{40}$/);
+    expect(lineUpKey(a, b)).toBe(lineUpKey({ ...a }, { ...b }));
+    expect(lineUpKey(a, b)).not.toBe(lineUpKey(b, a));
+    expect(lineUpKey(a, b)).not.toBe(lineUpKey(a, { ...b, spec: { from: 3, to: 4 } }));
+  });
+
+  it('keeps a line-up under <data>/lineups/<key>.json', async () => {
+    const data = await mkdtemp(join(tmpdir(), 'lineup-cache-'));
+    try {
+      const cache = new LineUpCache(data);
+      const key = lineUpKey(a, b);
+      expect(await cache.get(key)).toBeNull();
+      const l: LineUp = { offsetFrames: -12, windows: [{ fromFrame: 0, toFrame: 1439, agrees: true, closeness: 0.25 }] };
+      await cache.put(key, l);
+      expect(await cache.get(key)).toEqual(l);
+      expect(JSON.parse(await readFile(join(data, 'lineups', `${key}.json`), 'utf8'))).toEqual(l);
+    } finally {
+      await rm(data, { recursive: true, force: true });
+    }
+  });
+
+  it('reads an unreadable file as no line-up', async () => {
+    const data = await mkdtemp(join(tmpdir(), 'lineup-cache-'));
+    try {
+      const key = lineUpKey(a, b);
+      await mkdir(join(data, 'lineups'));
+      await writeFile(join(data, 'lineups', `${key}.json`), '{"offsetFrames":');
+      expect(await new LineUpCache(data).get(key)).toBeNull();
+    } finally {
+      await rm(data, { recursive: true, force: true });
+    }
+  });
+});
