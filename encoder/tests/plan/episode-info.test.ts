@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   chapterName,
+  episodeGroupsOf,
   EpisodeInfoError,
   EpisodeInfoStore,
   isChecked,
@@ -230,5 +231,34 @@ describe('checked mark', () => {
     expect(saved.checked).toEqual(mark('1-3'));
     expect(() => parseEpisodeInfo({ chapterNames: {}, titles: {}, checked: { episodeSpec: '', signature: '', at: 'x' } })).toThrow(EpisodeInfoError);
     expect(() => parseEpisodeInfo({ chapterNames: {}, titles: {}, checked: 3 })).toThrow(EpisodeInfoError);
+  });
+});
+
+describe('groups', () => {
+  const base = { chapterNames: {}, titles: {} };
+  const t = (episode: number) => ({ title: { source: 'anilist', anilistId: 990001 } as const, episode, name: null });
+
+  it('keeps a valid groups value and refuses a descending one', () => {
+    expect(parseEpisodeInfo({ ...base, groups: '1-2,3-4' }).groups).toBe('1-2,3-4');
+    expect(parseEpisodeInfo(base).groups).toBeUndefined();
+    expect(() => parseEpisodeInfo({ ...base, groups: '3-1' })).toThrow(EpisodeInfoError);
+    expect(() => parseEpisodeInfo({ ...base, groups: 7 })).toThrow(EpisodeInfoError);
+  });
+
+  it('inferred groups', () => {
+    const info: EpisodeInfo = { chapterNames: {}, titles: { '1': t(1), '3': t(2) }, savedAt: '2026-12-08T00:00:00Z' };
+    expect(episodeGroupsOf(info, 5)).toEqual([{ from: 1, to: 2 }, { from: 3, to: 5 }]);
+    expect(episodeGroupsOf({ ...info, extras: { '5': 'NCED1' } }, 6)).toEqual([{ from: 1, to: 2 }, { from: 3, to: 4 }, { from: 5, to: 6 }]);
+  });
+
+  it('prefers saved groups', () => {
+    const info: EpisodeInfo = { chapterNames: {}, titles: { '1': t(1) }, groups: '1,2-5', savedAt: '2026-12-08T00:00:00Z' };
+    expect(episodeGroupsOf(info, 5)).toEqual([{ from: 1, to: 1 }, { from: 2, to: 5 }]);
+  });
+
+  it('round-trips through the store and survives migration', async () => {
+    const store = new EpisodeInfoStore(dataDir);
+    await store.save(KEY, '00001', { ...base, groups: '1-2' });
+    expect((await store.read(KEY, '00001'))?.groups).toBe('1-2');
   });
 });

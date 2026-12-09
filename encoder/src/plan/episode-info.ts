@@ -48,6 +48,8 @@ export interface EpisodeInfo {
   readonly titles: Readonly<Record<string, EpisodeTitle>>;
   /** First playlist chapter of a group (as a string key) → the label of the extra it is (`NCOP1`); a group with no entry is an episode. */
   readonly extras?: Readonly<Record<string, string>>;
+  /** The Episodes page's grouping as an episode list (`1-2,3-4`), written on every save; a file without it is read by `episodeGroupsOf` as each titled chapter running to the next. */
+  readonly groups?: string;
   /** Set when the user marked the playlist checked; it holds only while `isChecked` says so. */
   readonly checked?: CheckedMark;
   /** ISO 8601, set by the store on save. */
@@ -75,6 +77,8 @@ const MAX_TITLE = 300;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 /** What an extra's label may be: 1 to 32 letters, digits, underscores or hyphens, starting with a letter or digit. */
 export const EXTRA_LABEL = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+/** The chapter count `groups` is checked against when the playlist is not at hand: far above any playlist. */
+export const MAX_GROUP_CHAPTER = 99_999;
 /** The encoder's own chapter name, which counts as no name. */
 const DEFAULT_NAME = /^Chapter \d+$/;
 
@@ -118,6 +122,18 @@ function parseTitle(value: unknown, what: string): EncodeTitle {
   }
 }
 
+/**
+ * The episode groups of a playlist of `chapterCount` chapters: the saved `groups` when there are some, else one group
+ * for each chapter that has a title or an extra label, running to the next such chapter or the playlist's end.
+ */
+export function episodeGroupsOf(info: EpisodeInfo, chapterCount: number): EpisodeSpec[] {
+  if (info.groups !== undefined) return parseEpisodeSpec(info.groups, chapterCount);
+  const starts = [...new Set([...Object.keys(info.titles), ...Object.keys(info.extras ?? {})].map(Number))]
+    .filter((n) => n >= 1 && n <= chapterCount)
+    .sort((a, b) => a - b);
+  return starts.map((from, i) => ({ from, to: (starts[i + 1] ?? chapterCount + 1) - 1 }));
+}
+
 /** A chapter name trimmed, or null when it is not one the file may hold (empty, too long, control characters). */
 function cleanName(value: string): string | null {
   const name = value.trim();
@@ -156,8 +172,18 @@ export function parseEpisodeInfo(value: unknown): Omit<EpisodeInfo, 'savedAt'> {
       extras[key] = label;
     }
   }
+  let groups: string | undefined;
+  if (o.groups !== undefined) {
+    if (typeof o.groups !== 'string' || o.groups.length > MAX_TITLE) return bad('groups: expected an episode list');
+    try {
+      parseEpisodeSpec(o.groups, MAX_GROUP_CHAPTER);
+    } catch (e) {
+      return bad(`groups: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    groups = o.groups;
+  }
   const checked = o.checked === undefined ? undefined : parseChecked(o.checked);
-  return { chapterNames, titles, ...(extras === undefined ? {} : { extras }), ...(checked === undefined ? {} : { checked }) };
+  return { chapterNames, titles, ...(extras === undefined ? {} : { extras }), ...(groups === undefined ? {} : { groups }), ...(checked === undefined ? {} : { checked }) };
 }
 
 function parseChecked(value: unknown): CheckedMark {
@@ -320,5 +346,5 @@ export function migrateRecordChapters(
       moved = true;
     });
   }
-  return moved ? { chapterNames, titles: { ...info?.titles }, ...(info?.extras === undefined ? {} : { extras: info.extras }), ...(info?.checked === undefined ? {} : { checked: info.checked }) } : null;
+  return moved ? { chapterNames, titles: { ...info?.titles }, ...(info?.extras === undefined ? {} : { extras: info.extras }), ...(info?.groups === undefined ? {} : { groups: info.groups }), ...(info?.checked === undefined ? {} : { checked: info.checked }) } : null;
 }
