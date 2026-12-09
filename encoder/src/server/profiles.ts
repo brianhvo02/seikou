@@ -38,7 +38,7 @@ export interface EncodeSettings {
   readonly destination: EncodeDestination;
 }
 
-/** The settings of a remux that a profile holds. A remux is written to a folder only. */
+/** The settings of a remux that a profile holds. */
 export interface RemuxSettings {
   /** A remux. */
   readonly kind: 'remux';
@@ -51,6 +51,11 @@ export interface RemuxSettings {
    * disc's English dub and PGS (paired when the job is queued). Off makes a single-disc remux. Default on.
    */
   readonly second: boolean;
+  /**
+   * Where the release goes: `folder`, an output folder on this machine, or `nas`, the paired NAS's remux folder (each
+   * episode staged here, uploaded once remuxed, then deleted here). Settings saved before there was a choice read as `folder`.
+   */
+  readonly destination: EncodeDestination;
 }
 
 /** The settings a profile holds: an encode's or a remux's. */
@@ -141,8 +146,8 @@ function intInRange(value: unknown, field: string, label: string, min: number, m
 
 /**
  * Checks `value` as the settings of a profile and returns them in their canonical form. A missing `kind` is an encode.
- * A remux keeps only its `tail` (`DEFAULT_REMUX_TAIL` when missing), `pgs` and `second` (true when missing); an
- * encode's fields beside it are dropped.
+ * A remux keeps only its `tail` (`DEFAULT_REMUX_TAIL` when missing), `pgs`, `second` (true when missing) and
+ * `destination` (`folder` when missing); an encode's fields beside it are dropped.
  * @throws ProfileError 400 `bad-setting` naming the first field that is wrong.
  */
 export function parseSettings(value: unknown): ProfileSettings {
@@ -194,7 +199,9 @@ function parseRemuxSettings(s: Record<string, unknown>): RemuxSettings {
   if (typeof s.pgs !== 'boolean') throw bad('pgs', 'PGS subtitles must be on or off.');
   const second = s.second ?? true;
   if (typeof second !== 'boolean') throw bad('second', "Adding a second release's tracks must be on or off.");
-  return { kind: 'remux', tail, pgs: s.pgs, second };
+  const destination = s.destination ?? 'folder';
+  if (destination !== 'folder' && destination !== 'nas') throw bad('destination', 'The destination must be "folder" or "nas".');
+  return { kind: 'remux', tail, pgs: s.pgs, second, destination };
 }
 
 function parseName(value: unknown): string {

@@ -123,21 +123,39 @@ describe('remux profiles', () => {
     const tail = '{res}.BluRay.Remux.{audio}.{video}-grp';
     const res = await post({ name: 'Remux', settings: { kind: 'remux', tail, pgs: true, crf: 20 } });
     expect(res.status).toBe(201);
-    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail, pgs: true, second: true });
+    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail, pgs: true, second: true, destination: 'folder' });
     const listed = jsonOf<{ profiles: Profile[] }>(await fx.send('/api/profiles')).profiles;
-    expect(listed[1]!.settings).toEqual({ kind: 'remux', tail, pgs: true, second: true });
+    expect(listed[1]!.settings).toEqual({ kind: 'remux', tail, pgs: true, second: true, destination: 'folder' });
   });
 
   it("adds a second release's tracks unless the profile turns it off", async () => {
     const tail = '{res}.BluRay.Remux.{audio}.{video}-grp';
     const off = await post({ name: 'Single', settings: { kind: 'remux', tail, pgs: true, second: false } });
     expect(off.status).toBe(201);
-    expect(jsonOf<Profile>(off).settings).toEqual({ kind: 'remux', tail, pgs: true, second: false });
+    expect(jsonOf<Profile>(off).settings).toEqual({ kind: 'remux', tail, pgs: true, second: false, destination: 'folder' });
     const listed = jsonOf<{ profiles: Profile[] }>(await fx.send('/api/profiles')).profiles;
-    expect(listed[1]!.settings).toEqual({ kind: 'remux', tail, pgs: true, second: false });
+    expect(listed[1]!.settings).toEqual({ kind: 'remux', tail, pgs: true, second: false, destination: 'folder' });
     const bad = await post({ name: 'Odd', settings: { kind: 'remux', tail, pgs: true, second: 'yes' } });
     expect(bad.status).toBe(400);
     expect(jsonOf(bad)).toMatchObject({ error: 'bad-setting', field: 'second' });
+  });
+
+  it('sends a remux to the NAS when its destination says so; a profile saved without one reads as a folder', async () => {
+    const tail = '{res}.BluRay.Remux.{audio}.{video}-grp';
+    const res = await post({ name: 'To the NAS', settings: { kind: 'remux', tail, pgs: true, destination: 'nas' } });
+    expect(res.status).toBe(201);
+    expect(jsonOf<Profile>(res).settings).toMatchObject({ kind: 'remux', destination: 'nas' });
+    const bad = await post({ name: 'Odd', settings: { kind: 'remux', tail, pgs: true, destination: 'cloud' } });
+    expect(bad.status).toBe(400);
+    expect(jsonOf(bad)).toMatchObject({ error: 'bad-setting', field: 'destination' });
+    const dir = mkdtempSync(join(tmpdir(), 'profiles-old-remux-'));
+    try {
+      writeFileSync(join(dir, 'profiles.json'), JSON.stringify({ profiles: [{ id: 'abc123', name: 'Old', settings: { kind: 'remux', tail, pgs: true } }] }));
+      const [, loaded] = await new ProfileStore(dir).list();
+      expect(loaded!.settings).toEqual({ kind: 'remux', tail, pgs: true, second: true, destination: 'folder' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('refuses a tail no file name can have', async () => {
@@ -149,7 +167,7 @@ describe('remux profiles', () => {
   it('takes the default tail when none is given', async () => {
     const res = await post({ name: 'Remux', settings: { kind: 'remux', pgs: false } });
     expect(res.status).toBe(201);
-    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail: DEFAULT_REMUX_TAIL, pgs: false, second: true });
+    expect(jsonOf<Profile>(res).settings).toEqual({ kind: 'remux', tail: DEFAULT_REMUX_TAIL, pgs: false, second: true, destination: 'folder' });
     expect(DEFAULT_REMUX_TAIL).toBe('{res}.BluRay.Remux.{audio}.{video}');
   });
 

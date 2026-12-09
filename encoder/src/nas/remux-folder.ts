@@ -65,3 +65,19 @@ export async function checkNoRemuxReplaced(paths: Iterable<string>, exists: (pat
     if (await exists(path)) throw new RemuxFolderRefusal(`The NAS's remux folder already has ${path}.`, path);
   }
 }
+
+/**
+ * Why a remux can't go to the NAS now, in a sentence for the owner, or null when it can: the app is not paired
+ * (`client` null), the NAS has no remux folder or the folder is away (`checkRemuxFolder`), or the NAS can't be asked.
+ */
+export async function remuxToNasRefusal(client: NasClient | null, signal?: AbortSignal): Promise<string | null> {
+  if (client === null) return 'This app is not paired with a NAS, so the remux has nowhere to go there. Pair it in Settings first.';
+  try {
+    await checkRemuxFolder(client, signal);
+    return null;
+  } catch (e) {
+    if (e instanceof RemuxFolderRefusal) return e.message;
+    if (e instanceof NasError) return `The NAS can't be asked about its remux folder now: ${e.message}`;
+    throw e;
+  }
+}

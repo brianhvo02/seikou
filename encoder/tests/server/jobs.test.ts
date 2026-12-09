@@ -942,7 +942,7 @@ describe('remux jobs', () => {
     const runner = startJobRunner(fx.app, deps());
     await runner.ready;
     const job = await runner.add(await hdInput());
-    expect(job.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true });
+    expect(job.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true, destination: 'folder' });
     expect(job.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
     expect(job.cli).toBe(`seikou-encode encode ${realpathSync(HD)} --playlist 00000 --episodes 1-2 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out ${join(outRoot, 'r')}`);
     const call = await fake.next();
@@ -961,10 +961,11 @@ describe('remux jobs', () => {
     expect(runner.list()).toEqual([]);
   });
 
-  it('refuses a remux job to the NAS', async () => {
+  it('refuses a remux job to the NAS of an app not paired', async () => {
     const runner = startJobRunner(fx.app, deps());
     await runner.ready;
-    await expect(runner.add(await hdInput({ settings: remux({ destination: 'nas' }) }))).rejects.toMatchObject({ status: 400, code: 'bad-setting', extra: { field: 'destination' } });
+    await expect(runner.add(await hdInput({ settings: remux({ destination: 'nas' }) }))).rejects.toMatchObject({ status: 409, code: 'nas-remux-off' });
+    await expect(runner.add(await hdInput({ settings: remux({ destination: 'cloud' }) }))).rejects.toMatchObject({ status: 400, code: 'bad-setting', extra: { field: 'destination' } });
   });
 
   it("refuses a remux job the disc can't give", async () => {
@@ -1014,7 +1015,7 @@ describe('remux jobs', () => {
     const after = new JobRunner(fx.app, deps());
     await after.start();
     const loaded = after.get(job.id)!;
-    expect(loaded.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true });
+    expect(loaded.settings).toEqual({ kind: 'remux', tail: TAIL, pgs: true, second: true, destination: 'folder' });
     expect(loaded.remux).toEqual({ base: 'Lantern.Road.S01', tail: TAIL });
     expect(loaded.cli).toBe(job.cli);
     await after.shutdown();
@@ -1135,7 +1136,7 @@ describe('remux jobs', () => {
 
   it('the command line is the remux command, quoted to paste', () => {
     expect(
-      jobCli({ discDir: '/d', nasKey: 'k1', playlistId: '00001', episodeSpec: '1-2,3-4', outDir: '/o', noSubtitles: true, settings: { kind: 'remux', tail: TAIL, pgs: false, second: true }, only: [2], release: 'Lantern.Road.S01' }),
+      jobCli({ discDir: '/d', nasKey: 'k1', playlistId: '00001', episodeSpec: '1-2,3-4', outDir: '/o', noSubtitles: true, settings: { kind: 'remux', tail: TAIL, pgs: false, second: true, destination: 'folder' }, only: [2], release: 'Lantern.Road.S01' }),
     ).toBe(`seikou-encode encode nas:k1 --playlist 00001 --episodes 1-2,3-4 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --only 2 --no-pgs`);
   });
 });
@@ -1303,7 +1304,7 @@ describe('remux jobs with a second disc', () => {
   });
 
   it('the command line of a paired job names the second disc, a NAS one by its key', () => {
-    const settings = { kind: 'remux', tail: TAIL, pgs: true, second: true } as const;
+    const settings = { kind: 'remux', tail: TAIL, pgs: true, second: true, destination: 'folder' } as const;
     const base = { discDir: '/jp', playlistId: '00000', episodeSpec: '1-2,3-4,5-6', outDir: '/o', noSubtitles: false, settings, release: 'Lantern.Road.S01' };
     expect(jobCli({ ...base, second: [{ disc: 'nas:k2', playlistId: '00001', episodes: [1, 2] }] })).toBe(
       `seikou-encode encode /jp --playlist 00000 --episodes 1-2,3-4,5-6 --remux --release Lantern.Road.S01 --tail '${TAIL}' --out /o --second nas:k2 --second-playlist 00001`,

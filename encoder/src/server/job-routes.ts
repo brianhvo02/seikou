@@ -210,9 +210,10 @@ const serveSample: Route = async (req, res, match, app) => {
  *
  *   GET /api/jobs                    `{ jobs: Job[] }`, oldest first
  *   POST /api/jobs                   body `{ kind?, discKey, playlistId, episodeSpec, only?, settings, outDir, noSubtitles?,
- *                                    release?, second? }` (`outDir` ignored when `settings.destination` is `nas`;
- *                                    `release`, the release base, needed with remux settings; `second`, a remux's
- *                                    choice of second disc for an episode with several), or
+ *                                    release?, second?, replace? }` (`outDir` ignored when `settings.destination` is
+ *                                    `nas`; `release`, the release base, needed with remux settings; `second`, a
+ *                                    remux's choice of second disc for an episode with several; `replace`, a remux to
+ *                                    the NAS replacing files there), or
  *                                    for a test `{ kind: 'test', discKey, playlistId, episodeSpec, profiles }` with one to
  *                                    three `{ id, name, settings }`; 201 with the Job, or 200 with the Job and
  *                                    `warning: 'replaces-files'` for a re-encode into the folder of an earlier one
@@ -264,6 +265,7 @@ export const jobRoutes: RouteTable = [
           noSubtitles: body.noSubtitles,
           release: body.release,
           second: body.second,
+          replace: body.replace,
         });
         json(res, job.warning === undefined ? 201 : 200, job);
       });

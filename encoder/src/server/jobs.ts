@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { readFile, realpath, rm, stat, unlink, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { replaceAtomically } from '@seikou/titles';
 import { loadPlaylist } from '../disc/playlist';
 import { NasError, type NasClient } from '../nas/client';
@@ -12,11 +12,12 @@ import type { EpisodeTitle } from '../plan/episode-info';
 import { episodeTitles, checkNasDestination, NasDestinationError, uploadNameOf } from '../nas/destination';
 import { ClipFetcher, clipsOfEpisode, releaseHolder, sweepUnheld } from '../nas/fetch';
 import { defaultSleep, FetchError, isMirror } from '../nas/mirror';
-import { abandonUpload, UPLOAD_CHUNK_BYTES, uploadEpisode, UploadError, type UploadState } from '../nas/upload';
-import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type EncodeOptions, type RemuxSecondCandidates } from '../encode';
+import { checkRemuxFolder, RemuxFolderRefusal, remuxToNasRefusal } from '../nas/remux-folder';
+import { abandonUpload, UPLOAD_CHUNK_BYTES, uploadEpisode, UploadError, uploadFile, type UploadState } from '../nas/upload';
+import { checkRemuxRun, encodeEpisodes, episodeName, removeStaged, type EncodeEvent, type EncodeOptions, type RemuxSecondCandidates } from '../encode';
 import { EpisodeInfoStore, type SecondChoiceRef } from '../plan/episode-info';
 import { previewRemux } from '../remux/preview';
-import { checkReleasePart } from '../remux/release';
+import { checkReleasePart, nasReleaseFolders, type ReleaseFolders } from '../remux/release';
 import { SecondDiscError, secondDiscUnavailable } from '../remux/second-tracks';
 import type { SecondSource } from '../second/pairing';
 import { packageEpisode } from '../package/package';
@@ -82,6 +83,8 @@ export interface JobEpisode {
   upload?: UploadState;
   /** The NAS's id of the uploaded episode (`<encode id>`). */
   encodeId?: string;
+  /** A remux episode uploaded to the NAS: where its remux folder filed it, `<folder>/<file>`. */
+  nasFile?: string;
   /** True for an episode the job was queued without (`Job.only`): created `done`, never fetched, encoded or uploaded. */
   skipped?: true;
   /**
@@ -116,10 +119,14 @@ export interface Job {
   /**
    * A remux job's release base (`--release`), the tail of its settings (`--tail`) and, when its episodes take a
    * second disc's English tracks, each episode's second disc by its number in the list (as text), settled when it was
-   * queued so a later label or rescan changes nothing; absent on an encode or a test.
+   * queued so a later label or rescan changes nothing; absent on an encode or a test. `replace` is true for a remux to
+   * the NAS queued to replace files its remux folder has (`--replace`).
    */
-  readonly remux?: { readonly base: string; readonly tail: string; readonly second?: Readonly<Record<string, SecondSource>> };
-  /** The absolute folder the episodes are written to (for a test, `<data>/tests/<id>`; for the NAS, `<data>/nas-out/<id>`). */
+  readonly remux?: { readonly base: string; readonly tail: string; readonly second?: Readonly<Record<string, SecondSource>>; readonly replace?: true };
+  /**
+   * The absolute folder the episodes are written to (for a test, `<data>/tests/<id>`; for an encode to the NAS,
+   * `<data>/nas-out/<id>`; for a remux to the NAS, the staging folder `<data>/remux-staging/<id>`).
+   */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle record out. */
   readonly noSubtitles: boolean;
@@ -187,6 +194,8 @@ export interface JobInput {
    * null }` (see `settlePairing`); an episode with one candidate takes it unasked.
    */
   readonly second?: unknown;
+  /** True to let a remux to the NAS replace files its remux folder has already; ignored otherwise. */
+  readonly replace?: unknown;
 }
 
 /** A progress report: at most one a second per episode, plus each episode's first and closing 100% reports. */
@@ -311,7 +320,7 @@ function shellWord(text: string): string {
  * destination), then the name pattern, CRF, preset and film grain, and the flags the other settings imply
  * (`--svt-args`, `--opus-bitrate`, `--no-subtitles`, `--no-pgs`, `--web <outDir>/web`). With remux settings it is the
  * remux command instead: the disc, playlist and episode list, then `--remux --release <release> --tail <tail> --out
- * <outDir>`, `--only`, `--no-pgs`, `--second <disc> --second-playlist <id>` for the second disc its episodes take
+ * <outDir>` (`--nas`, with `--replace` when it replaces files, for the NAS destination), `--only`, `--no-pgs`, `--second <disc> --second-playlist <id>` for the second disc its episodes take
  * (`second`, the disc's folder or `nas:<key>`) and `--no-second` when the settings add none (no encode-only flag, and
  * no `--no-subtitles`, which a remux job ignores). When its episodes take their English tracks from more than one
  * disc, it is one command per disc, each with `--only` its episodes (the first also those of none, its extras), on
@@ -331,11 +340,14 @@ export function jobCli(o: {
   release?: string;
   /** A remux job's second discs: each disc (its folder, or `nas:<key>`), its playlist and the episodes taken from it. */
   second?: readonly { disc: string; playlistId: string; episodes: readonly number[] }[];
+  /** A remux to the NAS that replaces files there, as `--replace`. */
+  replace?: boolean;
 }): string {
   const s = o.settings;
   if (s.kind === 'remux') {
     const disc = o.nasKey ? `nas:${o.nasKey}` : o.discDir;
-    const head = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, '--remux', '--release', o.release ?? '', '--tail', s.tail, '--out', o.outDir];
+    const to = s.destination === 'nas' ? ['--nas', ...(o.replace === true ? ['--replace'] : [])] : ['--out', o.outDir];
+    const head = ['seikou-encode', 'encode', disc, '--playlist', o.playlistId, '--episodes', o.episodeSpec, '--remux', '--release', o.release ?? '', '--tail', s.tail, ...to];
     const line = (only: readonly number[] | undefined, second: { disc: string; playlistId: string } | undefined): string => {
       const words = [...head];
       if (only !== undefined) words.push('--only', only.join(','));
@@ -368,6 +380,11 @@ export function jobCli(o: {
 /** The folder a NAS job's episodes are written to until the NAS has them: `<data>/nas-out/<jobId>`. */
 export function nasOutDirOf(dataDir: string, jobId: string): string {
   return join(dataDir, 'nas-out', jobId);
+}
+
+/** The folder a remux job to the NAS stages each episode in until the NAS has it: `<data>/remux-staging/<jobId>`. */
+export function remuxStagingDirOf(dataDir: string, jobId: string): string {
+  return join(dataDir, 'remux-staging', jobId);
 }
 
 /** The folder a job's web packages go to. */
@@ -436,11 +453,16 @@ function webOf(job: Job): boolean {
   return encodeSettingsOf(job)?.web === true;
 }
 
-/** Checks a stored job's remux part; throws on anything but `{ base, tail }` of text with an optional pairing. */
+/**
+ * Checks a stored job's remux part; throws on anything but `{ base, tail }` of text with an optional pairing and an
+ * optional `replace: true`.
+ */
 function parseStoredRemux(value: unknown): NonNullable<Job['remux']> {
   const r = value as Record<string, unknown> | null;
   if (typeof r !== 'object' || r === null || typeof r.base !== 'string' || typeof r.tail !== 'string') throw new Error('bad job remux');
-  if (r.second === undefined) return { base: r.base, tail: r.tail };
+  if (r.replace !== undefined && r.replace !== true) throw new Error('bad job remux replace');
+  const replace = r.replace === true ? { replace: true as const } : {};
+  if (r.second === undefined) return { base: r.base, tail: r.tail, ...replace };
   if (typeof r.second !== 'object' || r.second === null) throw new Error('bad job remux second');
   const second: Record<string, SecondSource> = {};
   for (const [episode, v] of Object.entries(r.second)) {
@@ -450,7 +472,7 @@ function parseStoredRemux(value: unknown): NonNullable<Job['remux']> {
     }
     second[episode] = { discKey: d.discKey as string, playlistId: d.playlistId as string, episodeSpec: d.episodeSpec as string, label: d.label as string };
   }
-  return { base: r.base, tail: r.tail, second };
+  return { base: r.base, tail: r.tail, second, ...replace };
 }
 
 /** Checks a stored episode's line-up; throws on anything but three numbers. */
@@ -504,9 +526,11 @@ function parseStoredJob(value: unknown): Job {
     const path = optStr(ep.path, 'episode path');
     const error = optStr(ep.error, 'episode error');
     const encodeId = optStr(ep.encodeId, 'episode encodeId');
+    const nasFile = optStr(ep.nasFile, 'episode nasFile');
     if (path !== undefined) out.path = path;
     if (error !== undefined) out.error = error;
     if (encodeId !== undefined) out.encodeId = encodeId;
+    if (nasFile !== undefined) out.nasFile = nasFile;
     if (ep.skipped === true) out.skipped = true;
     if (ep.upload !== undefined) out.upload = parseUploadState(ep.upload);
     if (ep.lineUp !== undefined) out.lineUp = parseStoredLineUp(ep.lineUp);
@@ -809,14 +833,20 @@ export class JobRunner {
    * and names it shares is a re-encode, not a refusal: it is queued and answered with `warning: 'replaces-files'`.
    *
    * With remux settings the job remuxes: it needs `release` (400 `bad-release` with `field: 'release'`, also for a base
-   * `checkReleasePart` refuses), goes to a folder only (400 `bad-setting` with `field: 'destination'` for the NAS),
-   * ignores `noSubtitles`, and is checked as the run checks it before writing (`checkRemuxRun`, reading no clip), then
+   * `checkReleasePart` refuses), ignores `noSubtitles`, and is checked as the run checks it before writing (`checkRemuxRun`, reading no clip), then
    * named as the preview names it (`previewRemux`, a NAS disc's mirror only as far as its clips are here): its
    * refusals are 400 `bad-release`, `remux-unsupported`, `remux-cut`, `clip-unreadable` and `bad-record` (see
    * `remuxRefusalOf`). It is 409 `output-in-use` only when one of its files is a file of a queued or running remux
    * job, compared by real path; sharing a release folder is not. When a file it will write is there already (a
    * finished remux's or any other), it is queued and answered with `warning: 'replaces-files'`. The release base is
    * remembered for the disc's show and for the disc (`showKeysOf`).
+   *
+   * A remux with `settings.destination: 'nas'` goes to the paired NAS's remux folder: the output folder is ignored (the
+   * job stages each episode in `<data>/remux-staging/<id>` and uploads it before the next is remuxed), and the NAS must
+   * take it now, else 409 `nas-remux-off` saying why (`remuxToNasRefusal`: not paired, no remux folder, the folder
+   * away, or no answer). Its names are made against the NAS's folders, and compared for `output-in-use` with those of
+   * the other remux jobs to the NAS. A file the NAS has already refuses it with 409 `nas-remux-exists` (with `files`,
+   * each `<folder>/<file>`) unless `replace` is true, which queues it with `warning: 'replaces-files'`.
    */
   async add(input: JobInput): Promise<QueuedJob> {
     await this.ready;
@@ -849,9 +879,6 @@ export class JobRunner {
     }
     let release: string | null = null;
     if (settings.kind === 'remux') {
-      // A remux settings object keeps no destination, so the one asked for is read from the body.
-      const destination = (input.settings as Record<string, unknown>).destination;
-      if (destination !== undefined && destination !== 'folder') throw new JobError(400, 'bad-setting', 'A remux is written to a folder only.', { field: 'destination' });
       if (typeof input.release !== 'string') throw new JobError(400, 'bad-release', 'A remux needs a release name, such as Lantern.Road.S01.', { field: 'release' });
       release = input.release;
       try {
@@ -861,6 +888,11 @@ export class JobRunner {
       }
     }
     const remuxing = settings.kind === 'remux' ? { settings, release: release! } : null;
+    const remuxToNas = remuxing !== null && remuxing.settings.destination === 'nas';
+    const replace = input.replace ?? false;
+    if (typeof replace !== 'boolean') throw new JobError(400, 'bad-request', 'replace must be true or false.');
+    // what the NAS can't take is said before anything about the disc
+    if (remuxToNas) await this.checkRemuxNas();
     const dir = await sessionsOf(this.app).discDirOf(discKey);
     if (dir === null) throw new JobError(404, 'not-found', 'No disc the app knows has that key.');
     const disc = await discOf(this.app, dir);
@@ -914,22 +946,42 @@ export class JobRunner {
       outDir = nasOutDirOf(this.app.dataDir, id);
       if (!noSubtitles) await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
     } else if (remuxing !== null) {
-      outDir = await this.checkOutputFolder(input.outDir, disc.root);
+      outDir = remuxToNas ? remuxStagingDirOf(this.app.dataDir, id) : await this.checkOutputFolder(input.outDir, disc.root);
       await this.checkRecord(disc.root, disc.key, playlistId, episodeSpec, chapters);
-      const remux = { base: remuxing.release, tail: remuxing.settings.tail, extras: {} };
+      // a remux to the NAS is named against its remux folder, as its run will be
+      const folders = remuxToNas ? nasReleaseFolders(this.nasClient()) : undefined;
+      const remux = { base: remuxing.release, tail: remuxing.settings.tail, extras: {}, ...(folders === undefined ? {} : { folders }) };
       let found: readonly RemuxSecondCandidates[];
       ({ pairing: second, found } = await this.settleSecond({ discDir: disc.root, playlistId, episodeSpec, only, enabled: remuxing.settings.second, choice: input.second }));
       try {
         await checkRemuxRun({ discDir: disc.root, playlistId, episodes: episodeSpec, outDir, dataDir: this.app.dataDir, noSubtitles: false, onlyEpisodes: only, remux, second: this.secondOptions(second) });
       } catch (e) {
         if (e instanceof SecondDiscError) throw new JobError(409, 'second-unavailable', e.message);
+        if (remuxToNas && (e instanceof NasError || e instanceof RemuxFolderRefusal)) throw this.nasRemuxOff(e);
         throw this.remuxRefusal(e);
       }
       const dualAudio = Object.keys(second).length > 0;
-      const files = await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only, dualAudio });
+      let files: { episode: number; path: string; exists: boolean }[];
+      try {
+        files = await this.checkRemuxFilesInUse({ discDir: disc.root, playlistId, episodeSpec, outDir, base: remuxing.release, tail: remuxing.settings.tail, only, dualAudio, folders });
+      } catch (e) {
+        if (remuxToNas && (e instanceof NasError || e instanceof RemuxFolderRefusal)) throw this.nasRemuxOff(e);
+        throw e;
+      }
+      const there = files.filter((f) => f.exists);
+      // on the NAS only with the Replace tick: the NAS keeps a file unless it is asked to replace it
+      if (remuxToNas && there.length > 0 && !replace) {
+        const names = there.map((f) => relative(outDir, f.path).split(sep).join('/'));
+        throw new JobError(
+          409,
+          'nas-remux-exists',
+          `The NAS's remux folder already has ${names.length === 1 ? names[0] : `${names.length} of these files`}. Tick Replace to replace ${names.length === 1 ? 'it' : 'them'}.`,
+          { files: names },
+        );
+      }
       // A file of the same name already there (a finished remux's, or any other) is replaced once the new one is
       // complete, as the run does: a warning, not a refusal.
-      if (files.some((f) => f.exists)) warning = 'replaces-files';
+      if (there.length > 0) warning = 'replaces-files';
       secondFound = found;
     } else {
       const namePattern = (settings as EncodeSettings).namePattern;
@@ -947,7 +999,9 @@ export class JobRunner {
       episodeSpec,
       ...(only === undefined ? {} : { only }),
       settings,
-      ...(remuxing === null ? {} : { remux: { base: remuxing.release, tail: remuxing.settings.tail, ...(Object.keys(second).length === 0 ? {} : { second }) } }),
+      ...(remuxing === null
+        ? {}
+        : { remux: { base: remuxing.release, tail: remuxing.settings.tail, ...(Object.keys(second).length === 0 ? {} : { second }), ...(remuxToNas && replace ? { replace: true as const } : {}) } }),
       outDir,
       noSubtitles: remuxing === null ? noSubtitles : false,
       state: 'queued',
@@ -974,14 +1028,21 @@ export class JobRunner {
               noSubtitles,
               settings,
               only,
-              ...(remuxing === null ? {} : { release: remuxing.release, second: await this.secondCli(second) }),
+              ...(remuxing === null ? {} : { release: remuxing.release, second: await this.secondCli(second), replace: remuxToNas && replace }),
             }),
     };
     if (test !== undefined) job.test = test;
     this.jobs.push(job);
     this.appendLog(job, `Queued: ${test !== undefined ? `test of ${test.profiles.map((p) => p.name).join(', ')}` : job.cli}`);
     if (warning === 'replaces-files') {
-      this.appendLog(job, remuxing === null ? `Its files replace those of an earlier encode of the same episodes in ${outDir}.` : `Some of its files are there already in ${outDir}; it replaces them.`);
+      this.appendLog(
+        job,
+        remuxing === null
+          ? `Its files replace those of an earlier encode of the same episodes in ${outDir}.`
+          : remuxToNas
+            ? "Some of its files are in the NAS's remux folder already; it replaces them."
+            : `Some of its files are there already in ${outDir}; it replaces them.`,
+      );
     }
     this.persist();
     this.pump();
@@ -993,7 +1054,8 @@ export class JobRunner {
 
   /**
    * Cancels a job: a queued one at once, a running one by aborting its encode and waiting until every tool has exited
-   * and its partial file is gone. Resolves with the job. 404 `not-found`; 409 `not-cancellable` for a finished job.
+   * and its partial file is gone. A remux to the NAS also deletes its staged files and drops its open uploads on the
+   * NAS, its episodes not there yet reading as never run. Resolves with the job. 404 `not-found`; 409 `not-cancellable` for a finished job.
    */
   async cancel(id: string): Promise<Job> {
     await this.ready;
@@ -1010,6 +1072,8 @@ export class JobRunner {
       this.appendLog(job, 'Cancelled.');
       // a job paused for a test kept its clips for its next episode
       await this.releaseClips(job);
+      // a remux to the NAS queued again after a failed upload holds its staged file and the NAS's upload
+      if (this.remuxToNas(job)) await this.dropStaged(job);
       this.persist();
     } else {
       throw new JobError(409, 'not-cancellable', 'Only a queued or running job can be cancelled.');
@@ -1039,7 +1103,7 @@ export class JobRunner {
     delete job.error;
     delete job.finishedAt;
     for (const ep of job.episodes) {
-      if (ep.state === 'failed' || ep.state === 'running') this.resetEpisode(ep);
+      if (ep.state === 'failed' || ep.state === 'running') this.resetEpisode(job, ep);
     }
     this.appendLog(job, 'Queued again.');
     this.persist();
@@ -1049,8 +1113,8 @@ export class JobRunner {
 
   /**
    * Removes a finished job from the queue, and its log; an encode's output files stay, a test's sample folder is
-   * deleted, and so is a NAS job's `<data>/nas-out/<id>` (with any episode the NAS never took), whose open uploads on
-   * the NAS are dropped too, best effort. 404 `not-found`; 409
+   * deleted, and so is a NAS job's `<data>/nas-out/<id>` or `<data>/remux-staging/<id>` (with any episode the NAS
+   * never took), whose open uploads on the NAS are dropped too, best effort. 404 `not-found`; 409
    * `not-finished`.
    */
   async remove(id: string): Promise<void> {
@@ -1064,11 +1128,12 @@ export class JobRunner {
     await rm(this.logFile(job.id), { force: true });
     if (job.kind === 'test') await this.removeTestFolder(job);
     if (this.toNas(job)) {
-      await rm(nasOutDirOf(this.app.dataDir, job.id), { recursive: true, force: true });
+      await rm(this.nasHoldDirOf(job), { recursive: true, force: true });
       // the uploads the job leaves open on the NAS, dropped there; a NAS that does not answer drops them after 24 hours
       const client = this.app.nas.client;
       const open = job.episodes.flatMap((ep) => (ep.upload?.id ? [ep.upload.id] : []));
-      if (client !== null) await Promise.all(open.map((uploadId) => abandonUpload(client, uploadId)));
+      const kind = this.remuxToNas(job) ? 'remux' : 'encode';
+      if (client !== null) await Promise.all(open.map((uploadId) => abandonUpload(client, uploadId, kind)));
     }
   }
 
@@ -1115,7 +1180,7 @@ export class JobRunner {
         noSubtitles: job.noSubtitles,
         settings: job.settings,
         only: job.only,
-        ...(job.remux === undefined ? {} : { release: job.remux.base, second: await this.secondCli(job.remux.second ?? {}) }),
+        ...(job.remux === undefined ? {} : { release: job.remux.base, second: await this.secondCli(job.remux.second ?? {}), replace: job.remux.replace === true }),
       });
     }
     this.appendLog(job, `The disc is now at ${found} (it was at ${from}).`);
@@ -1309,7 +1374,8 @@ export class JobRunner {
   /**
    * The files a remux of these episodes writes, as `previewRemux` names them (a NAS disc's mirror read only as far as
    * its clips are here), each with its episode's number and whether a file is there already, those of episodes left
-   * out by `only` dropped. A tail token the bytes at hand did not fill is left as written, and the path compared as it is.
+   * out by `only` dropped. `folders` are the release folders named against (the NAS's for a remux to the NAS), the
+   * paths still under `outDir`. A tail token the bytes at hand did not fill is left as written, and the path compared as it is.
    */
   private async remuxFiles(o: {
     discDir: string;
@@ -1320,12 +1386,14 @@ export class JobRunner {
     tail: string;
     only?: readonly number[] | undefined;
     dualAudio?: boolean;
+    folders?: ReleaseFolders | undefined;
   }): Promise<{ episode: number; path: string; exists: boolean }[]> {
     const preview = await previewRemux({
       discDir: o.discDir,
       playlistId: o.playlistId,
       episodes: o.episodeSpec,
       outDir: o.outDir,
+      ...(o.folders === undefined ? {} : { folders: o.folders }),
       base: o.base,
       tail: o.tail,
       dataDir: this.app.dataDir,
@@ -1351,7 +1419,8 @@ export class JobRunner {
     let named: { episode: number; path: string }[];
     try {
       const { base, tail, second } = job.remux;
-      named = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: job.only, dualAudio: Object.keys(second ?? {}).length > 0 });
+      const folders = this.remuxToNas(job) ? nasReleaseFolders(this.nasClient()) : undefined;
+      named = await this.remuxFiles({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, outDir: job.outDir, base, tail, only: job.only, dualAudio: Object.keys(second ?? {}).length > 0, folders });
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       const gone = code === 'ENOENT' || code === 'ENOTDIR';
@@ -1370,7 +1439,9 @@ export class JobRunner {
 
   /**
    * Refuses (409 `output-in-use`) a remux one of whose files, by real path, is a file of a queued or running remux job
-   * (see `remuxFilesOfJob`); a release folder the two share is no refusal. Resolves with the remux's files (`remuxFiles`).
+   * (see `remuxFilesOfJob`); a release folder the two share is no refusal. With `folders` (a remux to the NAS) the
+   * files are compared by their place in the NAS's remux folder with those of the remux jobs to the NAS. Resolves with
+   * the remux's files (`remuxFiles`).
    */
   private async checkRemuxFilesInUse(o: {
     discDir: string;
@@ -1381,6 +1452,7 @@ export class JobRunner {
     tail: string;
     only?: readonly number[] | undefined;
     dualAudio?: boolean;
+    folders?: ReleaseFolders | undefined;
   }): Promise<{ episode: number; path: string; exists: boolean }[]> {
     let mine: { episode: number; path: string; exists: boolean }[];
     try {
@@ -1388,12 +1460,16 @@ export class JobRunner {
     } catch (e) {
       throw this.remuxRefusal(e);
     }
-    const wanted = new Set(await Promise.all(mine.map((f) => realPathOf(f.path))));
+    const toNas = o.folders !== undefined;
+    // a file on the NAS by its place in the remux folder, any other by its real path
+    const keyOf = (path: string, outDir: string, nas: boolean): Promise<string> => (nas ? Promise.resolve(`nas:${relative(outDir, path).split(sep).join('/')}`) : realPathOf(path));
+    const wanted = new Set(await Promise.all(mine.map((f) => keyOf(f.path, o.outDir, toNas))));
     for (const other of this.jobs) {
       const remux = other.remux;
       if (remux === undefined || (other.state !== 'queued' && other.state !== 'running')) continue;
+      if (this.remuxToNas(other) !== toNas) continue;
       for (const path of await this.remuxFilesOfJob({ ...other, remux })) {
-        if (!wanted.has(await realPathOf(path))) continue;
+        if (!wanted.has(await keyOf(path, other.outDir, toNas))) continue;
         throw new JobError(
           409,
           'output-in-use',
@@ -1531,6 +1607,22 @@ export class JobRunner {
     }
   }
 
+  /**
+   * Refuses a remux to the NAS the NAS can't take now, with 409 `nas-remux-off` saying why: the app is not paired, the
+   * NAS has no remux folder, the folder is away, or the NAS does not answer.
+   */
+  private async checkRemuxNas(): Promise<void> {
+    const refusal = await remuxToNasRefusal(this.app.nas.client);
+    if (refusal !== null) throw new JobError(409, 'nas-remux-off', refusal);
+  }
+
+  /** A failure asking the NAS about its remux folder, as 409 `nas-remux-off`; anything else as it is. */
+  private nasRemuxOff(e: unknown): unknown {
+    if (e instanceof RemuxFolderRefusal) return new JobError(409, 'nas-remux-off', e.message);
+    if (e instanceof NasError || e instanceof UploadError) return new JobError(409, 'nas-remux-off', `The NAS can't be asked about its remux folder now: ${message(e)}`);
+    return e;
+  }
+
   private iso(): string {
     return new Date(this.deps.now()).toISOString();
   }
@@ -1561,8 +1653,8 @@ export class JobRunner {
     this.events.emit('jobs', this.list());
   }
 
-  /** An episode as if never run; an upload the NAS still holds for it is dropped there, since its file is encoded again. */
-  private resetEpisode(ep: JobEpisode): void {
+  /** An episode as if never run; an upload the NAS still holds for it is dropped there, since its file is made again. */
+  private resetEpisode(job: Job, ep: JobEpisode): void {
     ep.state = 'queued';
     ep.framesDone = 0;
     ep.encoded = false;
@@ -1571,16 +1663,37 @@ export class JobRunner {
     ep.stepTotal = 0;
     delete ep.error;
     delete ep.encodeId;
+    delete ep.nasFile;
     delete ep.lineUp;
     const uploadId = ep.upload?.id;
     delete ep.upload;
     const client = this.app.nas.client;
-    if (uploadId && client !== null) void abandonUpload(client, uploadId);
+    if (uploadId && client !== null) void abandonUpload(client, uploadId, this.remuxToNas(job) ? 'remux' : 'encode');
   }
 
-  /** Whether `job` sends its episodes to the NAS. */
+  /** Whether `job` sends its episodes to the NAS: an encode to its Encodes library, or a remux to its remux folder. */
   private toNas(job: Job): boolean {
-    return job.kind === 'encode' && job.settings.kind === 'encode' && job.settings.destination === 'nas';
+    return job.kind === 'encode' && job.settings.destination === 'nas';
+  }
+
+  /** Whether `job` is a remux to the NAS's remux folder. */
+  private remuxToNas(job: Job): boolean {
+    return this.toNas(job) && job.settings.kind === 'remux';
+  }
+
+  /** The folder a NAS job's episodes wait in until the NAS has them: the encodes' `nas-out` or the remuxes' staging folder. */
+  private nasHoldDirOf(job: Job): string {
+    return this.remuxToNas(job) ? remuxStagingDirOf(this.app.dataDir, job.id) : nasOutDirOf(this.app.dataDir, job.id);
+  }
+
+  /**
+   * Drops what a cancelled or removed remux to the NAS holds: its staging folder with every staged file, and the uploads
+   * it left open on the NAS (best effort; a NAS that does not answer drops them after 24 hours); its episodes not on
+   * the NAS read as never run.
+   */
+  private async dropStaged(job: Job): Promise<void> {
+    for (const ep of job.episodes) if (ep.state !== 'done') this.resetEpisode(job, ep);
+    await rm(remuxStagingDirOf(this.app.dataDir, job.id), { recursive: true, force: true }).catch((e: unknown) => this.deps.log(`The staged files of job ${job.id} could not be removed: ${message(e)}`));
   }
 
   /**
@@ -1599,7 +1712,7 @@ export class JobRunner {
     } else if (ep.encoded) {
       ep.state = 'done';
     } else {
-      this.resetEpisode(ep);
+      this.resetEpisode(job, ep);
     }
   }
 
@@ -1667,7 +1780,7 @@ export class JobRunner {
         // the folder they were written to
         await this.releaseClips(job);
         if (this.toNas(job)) {
-          await rm(nasOutDirOf(this.app.dataDir, job.id), { recursive: true, force: true }).catch((e: unknown) => this.deps.log(`The folder of job ${job.id} could not be removed: ${message(e)}`));
+          await rm(this.nasHoldDirOf(job), { recursive: true, force: true }).catch((e: unknown) => this.deps.log(`The folder of job ${job.id} could not be removed: ${message(e)}`));
         }
         job.state = 'done';
         job.finishedAt = this.iso();
@@ -1681,6 +1794,8 @@ export class JobRunner {
         // before the runner aborts the encode.
         if (controller.signal.aborted || this.stopping) {
           job.state = this.stopping ? 'interrupted' : 'cancelled';
+          // a cancelled remux to the NAS leaves nothing staged here or open there; a stopped app keeps both for the retry
+          if (job.state === 'cancelled' && this.remuxToNas(job)) await this.dropStaged(job);
           this.appendLog(job, `State: ${job.state}.`);
         } else {
           job.state = 'failed';
@@ -1701,7 +1816,7 @@ export class JobRunner {
     await this.removeTestFolder(job);
     await mkdir(testDirOf(this.app.dataDir, job.id), { recursive: true });
     for (const ep of job.episodes) {
-      this.resetEpisode(ep);
+      this.resetEpisode(job, ep);
       ep.frames = 0;
       delete ep.path;
     }
@@ -1732,7 +1847,7 @@ export class JobRunner {
       : await loadEncodeRecord({ discDir: job.disc.dir, playlistId: job.playlist, episodeSpec: job.episodeSpec, dataDir: this.app.dataDir, noSubtitles: false });
     const savedAt = record?.savedAt ?? null;
     if (!firstRun && savedAt !== job.recordSavedAt) {
-      for (const ep of job.episodes) if (ep.skipped !== true) this.resetEpisode(ep);
+      for (const ep of job.episodes) if (ep.skipped !== true) this.resetEpisode(job, ep);
       this.appendLog(job, 'The subtitle choices were saved again since the last run, so every episode is encoded again.');
     }
     job.recordSavedAt = savedAt;
@@ -1762,10 +1877,15 @@ export class JobRunner {
         // a NAS disc's fetch still waits for the NAS when the clips are not here yet; its room check counts the second disc's too
         if (onNas) await this.fetchEpisode(job, ep, signal, ahead.signal, fetches, second?.missing ?? 0);
         if (second?.clips) await this.fetchSecond(job, ep, second, signal);
+        // a remux to the NAS is not made while the NAS's remux folder can't take it
+        if (this.remuxToNas(job)) await this.checkRemuxFolderNow(job, ep, signal);
         await this.encodeEpisode(job, ep, record, tools, signal);
         if (onNas) await this.releaseEncoded(job, ep);
         if (second?.clips) await this.releaseSecond(job, ep, second);
-        if (this.toNas(job)) {
+        if (this.remuxToNas(job)) {
+          // one episode held here at a time: the next is remuxed only once the NAS has filed this one
+          await this.upload(job, ep, signal, false);
+        } else if (this.toNas(job)) {
           // pending until an upload pass takes it, which goes in episode order
           ep.state = 'upload-waiting';
           ep.step = null;
@@ -1779,6 +1899,20 @@ export class JobRunner {
       signal.removeEventListener('abort', stopAhead);
       ahead.abort();
       await Promise.allSettled(fetches.values());
+    }
+  }
+
+  /** Fails `ep` (and so the job) unless the NAS's remux folder is set up and there now (`checkRemuxFolder`). */
+  private async checkRemuxFolderNow(job: Job, ep: JobEpisode, signal: AbortSignal): Promise<void> {
+    try {
+      await checkRemuxFolder(this.nasClient(), signal);
+    } catch (e) {
+      if (!signal.aborted && !this.stopping) {
+        this.resetEpisode(job, ep);
+        ep.state = 'failed';
+        ep.error = e instanceof NasError && e.code === 'unauthorized' ? UNPAIRED : message(e);
+      }
+      throw e;
     }
   }
 
@@ -1855,7 +1989,7 @@ export class JobRunner {
   private async fetchEpisode(job: Job, ep: JobEpisode, signal: AbortSignal, ahead: AbortSignal, fetches: Map<number, Promise<void>>, alsoNeeded = 0): Promise<void> {
     const holder = `job:${job.id}`;
     const clips = await clipsOfEpisode(job.disc.dir, job.playlist, job.episodeSpec, ep.index);
-    this.resetEpisode(ep);
+    this.resetEpisode(job, ep);
     ep.state = 'running';
     ep.step = 'fetching';
     this.appendLog(job, `Episode ${ep.index}: fetching ${clips.join(', ')} from the NAS.`);
@@ -2019,6 +2153,11 @@ export class JobRunner {
    * marks the episode done with the NAS's encode id; only the NAS's `complete` answer counts. A failed upload marks the
    * episode `upload-failed` with the MKV kept, and fails the job. Without `wait`, a NAS that is away leaves the episode
    * `upload-waiting` (its MKV and upload state kept) and answers 'away'.
+   *
+   * A remux to the NAS goes to its remux folder at the place its run named below the staging folder (`<folder>/<file>`,
+   * replacing a file there with the job's `replace`), and the staged file is deleted with the staging folders it leaves
+   * empty; the episode keeps the place as `nasFile`. It never waits: a NAS or folder that is away fails it as any
+   * other failure does, the staged file and the upload state kept for the retry.
    */
   private async upload(job: Job, ep: JobEpisode, signal: AbortSignal, wait = true): Promise<'away' | void> {
     const path = ep.path ?? this.mkvPath(job, ep);
@@ -2033,21 +2172,28 @@ export class JobRunner {
     delete ep.error;
     this.appendLog(job, `Episode ${ep.index}: uploading to the NAS${state.id === null ? '' : ', resuming its upload'}.`);
     this.persist();
+    const remux = this.remuxToNas(job);
     let encodeId: string;
     try {
-      const name = await this.uploadName(job, ep);
-      encodeId = await this.untilNas(job, signal, () =>
-        uploadEpisode(this.nasClient(), path, name, state, {
-          signal,
-          sleep: this.deps.nasSleep,
-          onProgress: (sent, size) => this.onStep(job, ep, sent, size),
-          onState: () => this.persist(),
-          chunkBytes: this.deps.uploadChunkBytes,
-        }),
-        wait,
-      );
+      const options = {
+        signal,
+        sleep: this.deps.nasSleep,
+        onProgress: (sent: number, size: number) => this.onStep(job, ep, sent, size),
+        onState: () => this.persist(),
+        chunkBytes: this.deps.uploadChunkBytes,
+      };
+      if (remux) {
+        const place = relative(job.outDir, path).split(sep).join('/');
+        const slash = place.indexOf('/');
+        if (slash <= 0 || place.startsWith('..')) throw new Error(`${path} is not in a release folder of ${job.outDir}.`);
+        const target = { kind: 'remux' as const, folder: place.slice(0, slash), file: place.slice(slash + 1), replace: job.remux?.replace === true };
+        encodeId = await this.untilNas(job, signal, () => uploadFile(this.nasClient(), path, target, state, options), false);
+      } else {
+        const name = await this.uploadName(job, ep);
+        encodeId = await this.untilNas(job, signal, () => uploadEpisode(this.nasClient(), path, name, state, options), wait);
+      }
     } catch (e) {
-      if (e instanceof NasAway) {
+      if (e instanceof NasAway && !remux) {
         ep.state = 'upload-waiting';
         ep.step = null;
         this.appendLog(job, `Episode ${ep.index}: encoded; its upload waits for the NAS (${e.message}).`);
@@ -2062,6 +2208,16 @@ export class JobRunner {
       throw e;
     } finally {
       this.lastProgress.delete(`${job.id}:${ep.index}:step`);
+    }
+    if (remux) {
+      const gone = await removeStaged(path, job.outDir, (text) => this.deps.log(`${text} (it is on the NAS)`));
+      ep.state = 'done';
+      ep.step = null;
+      ep.nasFile = encodeId;
+      delete ep.upload;
+      this.appendLog(job, `Episode ${ep.index}: on the NAS as ${encodeId}${gone ? `; ${path} deleted` : ''}.`);
+      this.persist();
+      return;
     }
     await unlink(path).catch((e: unknown) => {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.deps.log(`${path} is on the NAS but could not be deleted here: ${message(e)}`);
@@ -2081,7 +2237,7 @@ export class JobRunner {
     tools: NonNullable<AppContext['tools'] | AppContext['remuxTools']>,
     signal: AbortSignal,
   ): Promise<void> {
-    this.resetEpisode(ep);
+    this.resetEpisode(job, ep);
     ep.state = 'running';
     ep.step = 'encoding';
     this.appendLog(job, `Episode ${ep.index}: ${job.remux === undefined ? 'encoding' : 'remuxing'}.`);
@@ -2130,7 +2286,11 @@ export class JobRunner {
       onlyEpisodes: [ep.index],
     };
     const s = job.settings;
-    if (s.kind === 'remux') return { ...common, remux: { base: job.remux?.base ?? '', tail: s.tail, extras: {} }, second: this.secondOptions(job.remux?.second) };
+    if (s.kind === 'remux') {
+      // a remux to the NAS is staged in the job's folder and named against the NAS's remux folder; the runner uploads it
+      const folders = this.remuxToNas(job) ? { folders: nasReleaseFolders(this.nasClient()) } : {};
+      return { ...common, remux: { base: job.remux?.base ?? '', tail: s.tail, extras: {}, ...folders }, second: this.secondOptions(job.remux?.second) };
+    }
     return {
       ...common,
       namePattern: s.namePattern,
@@ -2204,7 +2364,7 @@ export class JobRunner {
         }
         if (ep && job.kind === 'test') {
           // A test's units start only here: the runner does not call the encoder for each of them itself.
-          this.resetEpisode(ep);
+          this.resetEpisode(job, ep);
           ep.state = 'running';
           this.persist();
         }

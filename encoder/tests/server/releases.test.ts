@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -7,6 +7,9 @@ import { discKeyOfFolder } from '../../src/disc/disc-key';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { EpisodeInfoStore, type EpisodeInfo } from '../../src/plan/episode-info';
 import { baseForDisc, rememberForDisc, releasesOf, showKeyOf, showKeysOf } from '../../src/server/releases';
+import { NasClient } from '../../src/nas/client';
+import { pairWithNas } from '../../src/nas/pairing';
+import { startNasTestServer } from '../nas/nas-test-server';
 import { fx } from '../paths';
 import { jsonOf, startRouteFixture } from './route-fixture';
 
@@ -294,6 +297,61 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       expect(jsonOf(refused)).toEqual({ error: 'remux-cut', message: "Chapter 3 at 0:00:02.042 does not start on a key frame, so it can't be cut without re-encoding." });
     } finally {
       await f.stop();
+    }
+  }, 60_000);
+});
+
+describe('the remux preview for the NAS', () => {
+  it("names against the NAS's remux folder, marks the files it has, and says when it can't take a remux", async () => {
+    const nas = await startNasTestServer({ discs: false, remuxes: true });
+    const f = await startRouteFixture();
+    try {
+      const disc = fx('../fixtures/synthetic/disc-remux-hd');
+      await f.server.sessions.create({ discDir: disc, playlistId: '00000', episodeSpec: '1-2,3-4' });
+      const key = (await discKeyOfFolder(disc)).key;
+      const titles = { '1': { title: { source: 'anilist', anilistId: 4242 }, episode: 1, name: null }, '3': { title: { source: 'anilist', anilistId: 4242 }, episode: 2, name: null } } as const;
+      await new EpisodeInfoStore(f.dataDir).save(key, '00000', { chapterNames: {}, titles });
+      const path = `/api/discs/${encodeURIComponent(key)}/playlists/00000/remux-preview?${new URLSearchParams({ episodes: '1-2,3-4', base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', out: '', destination: 'nas' }).toString()}`;
+
+      // not paired
+      const unpaired = await f.send(path);
+      expect(unpaired.status).toBe(409);
+      expect(jsonOf(unpaired)).toMatchObject({ error: 'nas-remux-off', message: expect.stringContaining('not paired') });
+
+      await pairWithNas(f.dataDir, { code: await nas.ownerCode(), base: nas.base }, 'Seikou encoder on test');
+      f.app.nas.client = await NasClient.load(f.dataDir);
+      const folder = 'Lantern.Road.S01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp';
+      const e01 = 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv';
+      mkdirSync(join(nas.remuxDir!, folder));
+      writeFileSync(join(nas.remuxDir!, folder, e01), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+      const answer = await f.send(path);
+      expect(answer.status).toBe(200);
+      const body = jsonOf<{ folder: string; folderExists: boolean; files: { path: string; exists: boolean }[] }>(answer);
+      expect(body.folder).toBe(folder);
+      expect(body.folderExists).toBe(true);
+      expect(body.files.map((x) => [x.path, x.exists])).toEqual([
+        [`${folder}/${e01}`, true],
+        [`${folder}/Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv`, false],
+      ]);
+    } finally {
+      await f.stop();
+      await nas.close();
+    }
+    // a NAS without a remux folder
+    const bare = await startNasTestServer({ discs: false });
+    const g = await startRouteFixture();
+    try {
+      const disc = fx('../fixtures/synthetic/disc-remux-hd');
+      await g.server.sessions.create({ discDir: disc, playlistId: '00000', episodeSpec: '1-2,3-4' });
+      const key = (await discKeyOfFolder(disc)).key;
+      await pairWithNas(g.dataDir, { code: await bare.ownerCode(), base: bare.base }, 'Seikou encoder on test');
+      g.app.nas.client = await NasClient.load(g.dataDir);
+      const off = await g.send(`/api/discs/${encodeURIComponent(key)}/playlists/00000/remux-preview?${new URLSearchParams({ episodes: '1-2,3-4', base: 'Lantern.Road.S01', tail: '{res}', out: '', destination: 'nas' }).toString()}`);
+      expect(off.status).toBe(409);
+      expect(jsonOf(off)).toMatchObject({ error: 'nas-remux-off', message: expect.stringContaining('REMUX_MOUNT') });
+    } finally {
+      await g.stop();
+      await bare.close();
     }
   }, 60_000);
 });

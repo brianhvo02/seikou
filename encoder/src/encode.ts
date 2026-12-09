@@ -64,8 +64,10 @@ export interface EncodeOptions {
    * maps an episode's number in the list to its extra's label, over the Episodes page's labels. `crf`, `preset`,
    * `filmGrain`, `extraSvtArgs`, `opusBitrate`, `namePattern` and `webDir` are then ignored. With `nas`, the release
    * goes to the NAS's remux folder instead (see `encodeEpisodes`), `outDir` being where each episode is staged.
+   * `folders`, when given, are the release folders the names are settled against instead of `nas`'s or `outDir`'s
+   * (the app's job runner, which stages under `outDir` and uploads itself, passes the NAS's).
    */
-  remux?: { base: string; tail: string; extras: Readonly<Record<number, string>>; nas?: RemuxToNas };
+  remux?: { base: string; tail: string; extras: Readonly<Record<number, string>>; nas?: RemuxToNas; folders?: ReleaseFolders };
   /**
    * With `remux`, where each episode's second disc (its English dub and PGS) comes from: null pairs none; left out,
    * the candidates `secondDiscsOf` finds in `dataDir` are paired, and only discs `folderOf` (or `named`) opens can be.
@@ -114,8 +116,9 @@ export interface RemuxToNas {
   chunkBytes?: number;
 }
 
-/** The release folders a remux run names its files against: the NAS's with `nas`, else those under `outDir`. */
+/** The release folders a remux run names its files against: its `folders`, else the NAS's with `nas`, else those under `outDir`. */
 function remuxFoldersOf(o: Pick<EncodeOptions, 'outDir' | 'remux'>): ReleaseFolders {
+  if (o.remux?.folders !== undefined) return o.remux.folders;
   return o.remux?.nas === undefined ? localReleaseFolders(o.outDir) : nasReleaseFolders(o.remux.nas.client);
 }
 
@@ -367,7 +370,7 @@ export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'ou
   if (o.remux.nas !== undefined) await checkRemuxFolder(o.remux.nas.client);
   const inputs = await runInputs(o);
   const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
-  await checkReleaseNames({ folders: remuxFoldersOf(o), ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
+  await checkReleaseNames({ ...o.remux, folders: remuxFoldersOf(o), info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
 }
 
 /**
@@ -515,7 +518,7 @@ export async function readRemuxRun(o: RemuxRunOptions): Promise<{
 const ABANDON_TIMEOUT_MS = 5_000;
 
 /** Deletes a staged remux at `path` and the staging folders it leaves empty below `root`; whether the file is gone. */
-async function removeStaged(path: string, root: string, onError: (message: string) => void): Promise<boolean> {
+export async function removeStaged(path: string, root: string, onError: (message: string) => void): Promise<boolean> {
   const gone = await unlink(path).then(
     () => true,
     (e: unknown) => {
@@ -652,7 +655,7 @@ export async function encodeEpisodes(
   const remuxFiles =
     remux === undefined
       ? null
-      : await releaseFiles({ folders, ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+      : await releaseFiles({ ...remux, folders, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
   if (toNas !== undefined && !toNas.replace && remuxFiles !== null) await checkNoRemuxReplaced(remuxFiles.values(), (path) => folders.exists(path));
 
   if (isAborted()) throw abortError();
