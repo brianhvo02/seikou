@@ -46,16 +46,19 @@ Owner's note: US video often has a lower bitrate than the Japanese. At the finge
 
 ## 4. What the remux holds
 
-Track order (owner's decision):
+Track order and names (owner's decision; the source label in brackets):
 
-1. `JPBD Video`
-2. The Japanese disc's audio, as today: `JPBD Japanese Audio` (one per kept stream; a second Japanese stream such as a commentary keeps its own name)
-3. `USBD English Audio`: the US disc's English audio
-4. The fansub ASS tracks with their fonts, as today
-5. The US disc's English PGS: `USBD Full Subtitles`, `USBD Signs & Songs`
-6. The Japanese disc's PGS: `JPBD Subtitles`
+1. `[JPBD] Video`
+2. `[JPBD] Original Audio`: the Japanese disc's main audio
+3. `[USBD] English Dub`: the US disc's English audio
+4. The Japanese disc's commentaries, kept: `[JPBD] Cast Commentary`, `[JPBD] Staff Commentary` (§5.2)
+5. The fansub ASS tracks with their fonts, as today
+6. The US disc's English PGS: `[USBD] Full Subtitles`, `[USBD] Signs & Songs`
+7. The Japanese disc's PGS: `[JPBD] Subtitles`
 
-Names come from each disc's **release label** (`JPBD`, `USBD`, §5.1): `<label> Video`, `<label> <Language> Audio`, `<label> Subtitles` for a disc's only PGS of a language, and for two PGS streams of one language on the second disc `<label> Full Subtitles` and `<label> Signs & Songs`. They are defaults: a name the owner typed in Details wins. Records save every name, defaults included, and don't record which the owner edited, so a saved name equal to the old default (`Video`, the stream's language name such as `Japanese`, `<Language> (disc)`) counts as untyped and takes the label name; anything else is kept. (My call.) A disc with no label keeps today's names (`Video`, the record's audio names, `<Language> (disc)` PGS), so remuxes without a second disc are unchanged.
+Names come from each disc's **release label** (`JPBD`, `USBD`, §5.1), written `[<label>] <name>`: `Video`; `Original Audio` for the first disc's first audio stream; `English Dub` for the second disc's English audio; `Subtitles` for a disc's only PGS stream of a language; and for two PGS streams of one language on the second disc `Full Subtitles` and `Signs & Songs`. Commentary names are in §5.2. They are defaults: a name the owner typed in Details wins. Records save every name, defaults included, and don't record which the owner edited, so a saved name equal to the old default (`Video`, the stream's language name such as `Japanese`, `<Language> (disc)`) counts as untyped and takes the label name; anything else is kept. (My call.) A disc with no label keeps today's names (`Video`, the record's audio names, `<Language> (disc)` PGS), so remuxes without a second disc are unchanged.
+
+Position of the commentaries (my call): after the English dub, so the two ways to watch the episode come first and the commentaries after.
 
 Flags (my call): the first Japanese audio is default, as today; the English audio is never default. Languages are tagged from the disc's stream entries. The signs-and-songs PGS track is marked forced (§5.2 says how it is told apart).
 
@@ -75,7 +78,8 @@ Flags (my call): the first Japanese audio is default, as today; the English audi
 
 ### 5.2 Which streams the second disc gives
 
-- Audio: the second disc's English audio streams. With several (a dub and a commentary), the first is ticked and the rest are listed unticked in Details.
+- Audio from the second disc: its English audio streams. With several (a dub and a commentary), the first is ticked and the rest are listed unticked in Details.
+- Audio from the first disc: every stream is kept, as today, its commentaries included (owner's decision). The first stream is the original audio; each further Japanese stream is a commentary. A disc's stream entries don't say whose commentary it is, so the defaults are `[JPBD] Cast Commentary` for the second stream and `[JPBD] Staff Commentary` for the third, with `[JPBD] Commentary 3` and so on after; the owner renames them in Details, once per playlist, when a disc has them the other way round. (My call: the owner says cast and staff are the usual two; the order is a guess the owner corrects.)
 - PGS: the second disc's English PG streams, all ticked. With two, the one with far fewer display sets over the episode is signs and songs (named and marked forced); the other is full subtitles. The owner can swap or rename them in Details. (My call; Blu-ray marks forced captions per object, not per stream, so the count is the practical sign.)
 - The record keeps the second disc's choices by language and position within that language (the first English audio, the second English PG stream), not by PID, because the episodes of one Japanese playlist can come from several US discs whose PIDs differ. A US disc whose streams don't have that shape (no English audio) is refused for that episode with a message.
 - The record's Details gains rows for both discs' PGS (today PGS are not in Details): name, language and kept, in the order of §4.
