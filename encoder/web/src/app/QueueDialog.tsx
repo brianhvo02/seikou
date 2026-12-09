@@ -169,8 +169,11 @@ function SecondRelease({ source, labelled, episode, choice, disabled, onChoose }
  * when the saved subtitle choices are for another episode list the alert says both lists and offers to encode without
  * subtitles or to open the helper for this list.
  *
- * With a remux profile the episodes go to a folder (no destination choice, no "Encode without subtitles"), and the
- * dialog asks for the release base, filled in with the one remembered for the show. It shows the folder and the files
+ * With a remux profile (no "Encode without subtitles") the release goes to a folder or, when paired, the NAS's remux
+ * folder (the profile's choice by default), and the dialog asks for the release base, filled in with the one remembered
+ * for the show. To the NAS it asks for no folder, names the files against the NAS's remux folder, marks those the NAS
+ * has already and holds Queue until "Replace them on the NAS" is ticked (sent as `replace`); the NAS's refusal
+ * (`nas-remux-off`) shows as the preview's alert. It shows the folder and the files
  * the remux will write (asked again `PREVIEW_DELAY_MS` after the release, folder or episodes change), says when the
  * folder exists and which tokens are filled in only when the remux reads the streams. A refused release shows beside
  * the release, any other refusal of the names as an alert. Under each episode that is not an extra it says where the
@@ -203,9 +206,13 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [choices, setChoices] = useState<Readonly<Record<number, string>>>({});
   /** The preview's refusal of the output folder (a folder that is not a full path yet), shown beside the folder. */
   const [previewFolderError, setPreviewFolderError] = useState<string | null>(null);
+  /** The Replace tick of a remux to the NAS some of whose files the NAS has already. */
+  const [replace, setReplace] = useState(false);
   const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
   /** The remux profile's tail, or null for an encode profile. */
   const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
+  /** Whether this is a remux to the paired NAS's remux folder. */
+  const remuxToNas = tail !== null && destination === 'nas' && loaded?.nas?.paired === true;
   const what = tail === null ? 'an encode' : 'a remux';
   /** Whether the remux profile has "Add a second release's tracks" off. */
   const noSecond = profile?.settings.kind === 'remux' && profile.settings.second === false;
@@ -216,10 +223,11 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   // until the next answer; an answer to a request made before the last change is dropped, and a success never clears
   // an error the queue answered.
   useEffect(() => {
-    const out = outDir.trim();
+    // a remux to the NAS is named against the NAS's remux folder, with no folder here
+    const out = remuxToNas ? '' : outDir.trim();
     setPreviewError(null);
     setPreviewFolderError(null);
-    if (tail === null || release === '' || (out === '' && release !== null)) {
+    if (tail === null || release === '' || (out === '' && release !== null && !remuxToNas)) {
       setPreview(null);
       if (tail === null) setSources([]);
       return;
@@ -227,7 +235,8 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
     let live = true;
     const timer = setTimeout(() => {
       const pairing = noSecond ? { second: false as const } : {};
-      api.remuxPreview(discKey, playlistId, { episodes: spec, base: (release ?? '').trim(), tail, out, ...pairing }).then(
+      const where = remuxToNas ? { destination: 'nas' as const } : {};
+      api.remuxPreview(discKey, playlistId, { episodes: spec, base: (release ?? '').trim(), tail, out, ...pairing, ...where }).then(
         (answer) => {
           if (!live) return;
           setPreview(answer);
@@ -257,7 +266,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       live = false;
       clearTimeout(timer);
     };
-  }, [api, discKey, playlistId, spec, tail, release, outDir, noSecond]);
+  }, [api, discKey, playlistId, spec, tail, release, outDir, noSecond, remuxToNas]);
 
   useEffect(() => {
     let live = true;
@@ -302,7 +311,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         });
         const first = profiles.find((p) => p.id === startProfile) ?? profiles[0];
         setProfileId(first?.id ?? 'default');
-        setDestination(first?.settings.kind === 'encode' && first.settings.destination === 'nas' && nas?.paired === true ? 'nas' : 'folder');
+        setDestination(first?.settings.destination === 'nas' && nas?.paired === true ? 'nas' : 'folder');
         const firstEncode = first !== undefined && makesEncodes(first) ? first : profiles.find(makesEncodes);
         setTestIds(firstEncode === undefined ? [] : [firstEncode.id]);
         setOutDir(suggested ?? '');
@@ -345,6 +354,8 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const label = loaded.label ?? 'This disc';
   const paired = loaded.nas?.paired === true ? loaded.nas : null;
   const toNas = !remux && destination === 'nas' && paired !== null;
+  /** Whether the NAS has some of the remux's files already, which needs the Replace tick. */
+  const onNasAlready = remuxToNas && preview !== null && preview.files.some((f) => f.exists);
   const rows = loaded.info === 'unreadable' ? null : episodeRows(episodes.map((e, i) => ({ index: i + 1, first: e.from })), loaded.info, loaded.recordShow);
   const needs: NasNeeds = rows === null ? NO_NEEDS : { extras: extraEpisodes(rows), missing: missingTitles(rows), suggested: suggestedTitles(rows), shared: sharedTitles(rows) };
   const encodesOff = paired?.encodes === 'not-configured';
@@ -372,7 +383,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const choose = (next: string): void => {
     setProfileId(next);
     const picked = loaded.profiles.find((p) => p.id === next);
-    if (picked !== undefined) setDestination(picked.settings.kind === 'encode' && picked.settings.destination === 'nas' && paired !== null ? 'nas' : 'folder');
+    if (picked !== undefined) setDestination(picked.settings.destination === 'nas' && paired !== null ? 'nas' : 'folder');
   };
 
   const submit = async (without: boolean): Promise<void> => {
@@ -388,7 +399,17 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       const second = s.kind === 'remux' ? secondChoices() : undefined;
       const job = await api.createJob(
         s.kind === 'remux'
-          ? { discKey, playlistId, episodeSpec: spec, settings: s, outDir: outDir.trim(), noSubtitles: false, release: (release ?? '').trim(), ...(second === undefined ? {} : { second }) }
+          ? {
+              discKey,
+              playlistId,
+              episodeSpec: spec,
+              settings: { ...s, destination: remuxToNas ? 'nas' : 'folder' },
+              outDir: remuxToNas ? '' : outDir.trim(),
+              noSubtitles: false,
+              release: (release ?? '').trim(),
+              ...(second === undefined ? {} : { second }),
+              ...(remuxToNas && onNasAlready && replace ? { replace: true } : {}),
+            }
           : {
               discKey,
               playlistId,
@@ -575,6 +596,41 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               </span>
             )}
           </div>
+        ) : null}
+
+        {remux ? (
+          <fieldset className="field queue-destination" aria-labelledby="queue-remux-destination-legend">
+            <legend className="field-label" id="queue-remux-destination-legend">
+              Where the remux goes
+            </legend>
+            <label className="check">
+              <input type="radio" name="queue-remux-destination" checked={!remuxToNas} disabled={busy} onChange={() => setDestination('folder')} />
+              <span>A folder on this Mac</span>
+            </label>
+            <label className="check">
+              <input
+                type="radio"
+                name="queue-remux-destination"
+                checked={remuxToNas}
+                disabled={busy || paired === null}
+                aria-describedby="queue-remux-nas-hint"
+                onChange={() => setDestination('nas')}
+              />
+              <span>The NAS (remux folder)</span>
+            </label>
+            <span className="hint queue-destination-hint" id="queue-remux-nas-hint">
+              {paired === null ? (
+                <>
+                  Pair with your NAS in <Link to={{ kind: 'settings' }}>Settings</Link>
+                </>
+              ) : (
+                <>
+                  Each episode is uploaded to <span className="num">{paired.host}</span>'s remux folder once it is remuxed, then removed from this Mac,
+                  before the next is remuxed.
+                </>
+              )}
+            </span>
+          </fieldset>
         ) : (
           <fieldset className="field queue-destination" aria-labelledby="queue-destination-legend">
             <legend className="field-label" id="queue-destination-legend">
@@ -631,7 +687,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
             )}
             {loaded.info === 'unreadable' && <p className="warn">Couldn't read the episodes' AniList choices. Queueing checks them.</p>}
           </>
-        ) : (
+        ) : remuxToNas ? null : (
           <div className="field">
             <label className="field-label" htmlFor="queue-out">
               Output folder
@@ -676,7 +732,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
               </p>
             ) : release === '' ? (
               <p className="muted">Type a release to see the names.</p>
-            ) : outDir.trim() === '' || previewFolderError !== null ? (
+            ) : !remuxToNas && (outDir.trim() === '' || previewFolderError !== null) ? (
               <p className="muted">Type an output folder to see the names.</p>
             ) : preview === null ? (
               <p className="muted">Reading the names…</p>
@@ -685,15 +741,25 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
             ) : (
               <>
                 <p className="num remux-folder">{preview.folder}</p>
+                {remuxToNas && <p className="hint">In the NAS's remux folder.</p>}
                 <ul className="remux-files" aria-label="Files the remux writes">
                   {preview.files.map((f) => (
                     <li key={f.episode}>
                       <span className="num">{inFolder(f.path, preview.folder!)}</span>
-                      {f.exists && <span className="hint remux-replaces">replaces an existing file</span>}
+                      {f.exists && <span className="hint remux-replaces">{remuxToNas ? 'on the NAS already' : 'replaces an existing file'}</span>}
                     </li>
                   ))}
                 </ul>
-                {preview.folderExists && <p className="warn">This folder exists; the remux adds to it.</p>}
+                {preview.folderExists && <p className="warn">{remuxToNas ? 'This folder is on the NAS; the remux adds to it.' : 'This folder exists; the remux adds to it.'}</p>}
+                {onNasAlready && (
+                  <div className="field">
+                    <label className="check">
+                      <input type="checkbox" checked={replace} disabled={busy} onChange={(e) => setReplace(e.target.checked)} />
+                      <span>Replace them on the NAS</span>
+                    </label>
+                    <span className="hint">The NAS keeps the files it has unless you tick this.</span>
+                  </div>
+                )}
                 {preview.unfilled.length > 0 && <p className="hint">{unfilledNote(preview.unfilled)}</p>}
               </>
             )}
@@ -748,14 +814,14 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
           </p>
         )}
 
-        {remux && preview !== null && preview.files.some((f) => f.exists) && (
+        {remux && !remuxToNas && preview !== null && preview.files.some((f) => f.exists) && (
           <p className="warn">{REPLACES_LINE}</p>
         )}
         <div className="form-actions">
           <button
             type="submit"
             className="primary"
-            disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked || (remux && ((release ?? '').trim() === '' || unchosen))}
+            disabled={busy || profile === undefined || episodes.length === 0 || nasBlocked || (remux && ((release ?? '').trim() === '' || unchosen || (onNasAlready && !replace)))}
           >
             {busy ? 'Queueing…' : remux ? 'Queue remux' : 'Queue encode'}
           </button>

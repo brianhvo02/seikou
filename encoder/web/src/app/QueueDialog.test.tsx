@@ -390,7 +390,7 @@ describe('QueueDialog with a remux profile', () => {
         discKey: key,
         playlistId: '00001',
         episodeSpec: '1-3,4-6',
-        settings: remux.settings,
+        settings: { ...remux.settings, destination: 'folder' },
         outDir: out,
         noSubtitles: false,
         release: 'Lantern.Road.S01',
@@ -464,12 +464,13 @@ describe('QueueDialog with a remux profile', () => {
     expect(await screen.findByText('{audio} and {video} are filled in when the remux reads the streams.')).toBeTruthy();
   });
 
-  it('hides the NAS destination for a remux profile', async () => {
+  it("offers the NAS's remux folder, not its Encodes library, for a remux profile", async () => {
     const paired: NasStatus = { paired: true, host: 'nas.example', personName: 'Mika', reachable: true, encodes: 'ready' };
     const api = remuxApi({ nas: vi.fn(async () => paired) });
     render(<QueueDialog api={api} {...props} profile="rm01" />);
     await screen.findByLabelText('Release');
     expect(screen.queryByLabelText('The NAS (Encodes library)')).toBeNull();
+    expect((screen.getByLabelText('The NAS (remux folder)') as HTMLInputElement).checked).toBe(false);
     expect(screen.queryByLabelText('Encode without subtitles')).toBeNull();
     expect(screen.getByLabelText('Output folder')).toBeTruthy();
     // a remux has no test encode
@@ -478,6 +479,78 @@ describe('QueueDialog with a remux profile', () => {
     fireEvent.change(screen.getByLabelText('Settings profile'), { target: { value: 'default' } });
     expect(screen.getByLabelText('The NAS (Encodes library)')).toBeTruthy();
     expect(screen.queryByLabelText('Release')).toBeNull();
+  });
+
+  describe('to the NAS', () => {
+    const paired: NasStatus = { paired: true, host: 'nas.example', personName: 'Mika', reachable: true, encodes: 'ready' };
+    const toNas: Profile = { id: 'rm02', name: 'Remux to NAS', builtIn: false, settings: { kind: 'remux', tail, pgs: true, destination: 'nas' } };
+    const nasFolder = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
+    const onNas: RemuxPreview = {
+      ...named,
+      folder: nasFolder,
+      files: named.files.map((f) => ({ ...f, path: f.path.slice(out.length + 1) })),
+    };
+    const nasApi = (over: Partial<AppApi> = {}) =>
+      remuxApi({ profiles: vi.fn(async () => [standard, remux, toNas]), nas: vi.fn(async () => paired), remuxPreview: vi.fn(async () => onNas), ...over });
+
+    it("names against the NAS's remux folder, asks for no folder and queues to the NAS", async () => {
+      const api = nasApi();
+      render(<QueueDialog api={api} {...props} profile="rm02" />);
+      const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
+      await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
+      expect((screen.getByLabelText('The NAS (remux folder)') as HTMLInputElement).checked).toBe(true);
+      expect(screen.queryByLabelText('Output folder')).toBeNull();
+      expect(api.remuxPreview).toHaveBeenCalledWith(key, '00001', { episodes: '1-3,4-6', base: '', tail, out: '', destination: 'nas' });
+      const list = await screen.findByRole('list', { name: 'Files the remux writes' });
+      expect(within(list).getByText('Lantern.Road.S01E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv')).toBeTruthy();
+      expect(screen.getByText(nasFolder)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Queue remux' }));
+      await waitFor(() =>
+        expect(api.createJob).toHaveBeenCalledWith({
+          discKey: key,
+          playlistId: '00001',
+          episodeSpec: '1-3,4-6',
+          settings: { ...toNas.settings, destination: 'nas' },
+          outDir: '',
+          noSubtitles: false,
+          release: 'Lantern.Road.S01',
+        }),
+      );
+    });
+
+    it('marks the files the NAS has and holds Queue until Replace is ticked', async () => {
+      const [first, second] = onNas.files;
+      const api = nasApi({ remuxPreview: vi.fn(async () => ({ ...onNas, files: [{ ...first!, exists: true }, second!] })) });
+      render(<QueueDialog api={api} {...props} profile="rm02" />);
+      const list = await screen.findByRole('list', { name: 'Files the remux writes' });
+      const items = within(list).getAllByRole('listitem');
+      expect(within(items[0]!).getByText('on the NAS already')).toBeTruthy();
+      expect(within(items[1]!).queryByText('on the NAS already')).toBeNull();
+      expect(screen.queryByText(/Some of these files are there already/)).toBeNull();
+      const queue = screen.getByRole('button', { name: 'Queue remux' }) as HTMLButtonElement;
+      expect(queue.disabled).toBe(true);
+      fireEvent.click(screen.getByLabelText('Replace them on the NAS'));
+      expect(queue.disabled).toBe(false);
+      fireEvent.click(queue);
+      await waitFor(() => expect(api.createJob).toHaveBeenCalledWith(expect.objectContaining({ replace: true, settings: { ...toNas.settings, destination: 'nas' } })));
+    });
+
+    it("shows why the NAS can't take a remux", async () => {
+      const remuxPreview = vi.fn(async (): Promise<RemuxPreview> => {
+        throw new ApiError(409, 'nas-remux-off', 'The NAS has no remux folder; set REMUX_MOUNT on it first.');
+      });
+      render(<QueueDialog api={nasApi({ remuxPreview })} {...props} profile="rm02" />);
+      expect(await screen.findByText('The NAS has no remux folder; set REMUX_MOUNT on it first.')).toBeTruthy();
+    });
+
+    it('starts on the folder while unpaired, with the NAS offered only once paired', async () => {
+      const api = nasApi({ nas: vi.fn(async (): Promise<NasStatus> => ({ paired: false })) });
+      render(<QueueDialog api={api} {...props} profile="rm02" />);
+      await screen.findByLabelText('Release');
+      const nas = screen.getByLabelText('The NAS (remux folder)') as HTMLInputElement;
+      expect([nas.checked, nas.disabled]).toEqual([false, true]);
+      expect(screen.getByLabelText('Output folder')).toBeTruthy();
+    });
   });
 
   it('shows bad-release beside the release', async () => {

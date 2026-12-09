@@ -35,9 +35,9 @@ export const STARTING_SETTINGS: EncodeSettings = {
 /** The release tail a new remux profile starts with: no release group. */
 export const STARTING_TAIL = '{res}.BluRay.Remux.{audio}.{video}';
 
-/** The settings as one line of plain words, for a profile's row: "Remux · <tail>" for a remux. */
+/** The settings as one line of plain words, for a profile's row: "Remux · <tail>" for a remux (", to the NAS" for one to the NAS). */
 export function profileSummary(s: ProfileSettings): string {
-  if (s.kind === 'remux') return `Remux · ${s.tail}`;
+  if (s.kind === 'remux') return `Remux · ${s.tail}${s.destination === 'nas' ? ', to the NAS' : ''}`;
   const parts = [
     `CRF ${s.crf}`,
     `preset ${s.preset}`,
@@ -90,12 +90,12 @@ function draftOf(name: string, settings: ProfileSettings): Draft {
     web: s.web,
     namePattern: s.namePattern,
     extraSvtArgs: s.extraSvtArgs.join(' '),
-    destination: s.destination,
+    destination: settings.kind === 'remux' ? (settings.destination ?? 'folder') : s.destination,
   };
 }
 
 function settingsOf(d: Draft): ProfileSettings {
-  if (d.kind === 'remux') return { kind: 'remux', tail: d.tail, pgs: d.pgs, second: d.second } satisfies RemuxSettings;
+  if (d.kind === 'remux') return { kind: 'remux', tail: d.tail, pgs: d.pgs, second: d.second, destination: d.destination } satisfies RemuxSettings;
   return {
     kind: 'encode',
     crf: numberOf(d.crf),
@@ -215,6 +215,24 @@ function ProfileForm({ profile, onSave, onCancel }: FormProps) {
             </label>
             <span className="hint">A Japanese disc's remux also takes the English dub and English subtitles of the same episode from a US disc.</span>
           </div>
+          <fieldset className="field profile-destination" aria-labelledby={`${id}-remux-destination`}>
+            <legend className="field-label" id={`${id}-remux-destination`}>
+              Where the remux goes
+            </legend>
+            <label className="check">
+              <input type="radio" name={`${id}-remux-destination`} checked={draft.destination === 'folder'} onChange={() => set('destination', 'folder')} />
+              <span>A folder on this Mac</span>
+            </label>
+            <label className="check">
+              <input type="radio" name={`${id}-remux-destination`} checked={draft.destination === 'nas'} onChange={() => set('destination', 'nas')} />
+              <span>The NAS (remux folder)</span>
+            </label>
+            <span className="hint">
+              {draft.destination === 'nas'
+                ? 'Each episode is uploaded once remuxed, then deleted here. The NAS needs pairing in Your NAS below and a remux folder (REMUX_MOUNT).'
+                : 'The queue dialog asks for the folder.'}
+            </span>
+          </fieldset>
         </>
       ) : (
         <>
@@ -381,7 +399,8 @@ function ProfileRow({ profile, editing, onEdit, onCancel, onSave, onDuplicate, o
  * The Settings page: the settings profiles. The built-in Default comes first and is only duplicated; the others
  * are edited in place, duplicated and deleted after a confirmation. A profile makes encodes (CRF, preset, film grain,
  * Opus bitrate, PGS, web package, where the episodes go by default, output name pattern, extra SVT-AV1 arguments) or
- * remuxes (the release tail and whether the disc's PGS go in; a remux goes to a folder). A refused value is shown beside its field. Under them, "Your
+ * remuxes (the release tail, whether the disc's PGS and a second release's tracks go in, and whether the release goes to a
+ * folder or the NAS's remux folder). A refused value is shown beside its field. Under them, "Your
  * NAS" pairs the encoder with the NAS (`NasPairing`).
  */
 export function SettingsPage({ api }: SettingsPageProps) {

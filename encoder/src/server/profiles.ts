@@ -52,7 +52,7 @@ export interface RemuxSettings {
    */
   readonly second: boolean;
   /**
-   * Where the release goes: `folder`, an output folder on this machine, or `nas`, the paired NAS's remux folder (each
+   * Where the remux goes: `folder`, an output folder on this machine, or `nas`, the paired NAS's remux folder (each
    * episode staged here, uploaded once remuxed, then deleted here). Settings saved before there was a choice read as `folder`.
    */
   readonly destination: EncodeDestination;

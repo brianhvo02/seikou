@@ -47,6 +47,9 @@ describe('createAppApi remux second release', () => {
     await api.remuxPreview('d.abc', '00001', q);
     expect(urls[0]).toContain('&second=0');
     expect(urls[1]).not.toContain('second');
+    await api.remuxPreview('d.abc', '00001', { ...q, out: '', destination: 'nas' });
+    expect(urls[2]).toContain('&destination=nas');
+    expect(urls[1]).not.toContain('destination');
   });
 
   it("reads and saves a disc's release label", async () => {

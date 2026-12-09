@@ -98,7 +98,7 @@ export function lineUpLine(job: Job, episode: JobEpisode): string | null {
 
 /**
  * What an episode of the open job is doing, in a line: "Fetching from the NAS · 1.2 of 4.0 GB", "Encoding",
- * "Uploading episode 2 of 6 · 45%", "Uploaded" (the NAS took it; its `encodeId` stays on the episode for a later link),
+ * "Uploading episode 2 of 6 · 45%", "Uploaded" (the NAS took it; its `encodeId`, or a remux's `nasFile`, stays on the episode),
  * "Encoded · upload waits for the NAS", "Upload failed: <reason>", or the plain states.
  */
 export function episodeStatus(job: Job, episode: JobEpisode): string {
@@ -107,7 +107,7 @@ export function episodeStatus(job: Job, episode: JobEpisode): string {
     case 'queued':
       return 'Waiting';
     case 'done':
-      return episode.encodeId !== undefined ? 'Uploaded' : 'Done';
+      return episode.encodeId !== undefined || episode.nasFile !== undefined ? 'Uploaded' : 'Done';
     case 'packaging-failed':
       return 'Encoded, web package failed';
     case 'upload-failed':
@@ -133,9 +133,9 @@ export function waitingText(job: Job): string | null {
   return job.waiting === null ? null : `${job.waiting}. Trying again every minute.`;
 }
 
-/** Whether the job sends its episodes to the NAS rather than a folder; a remux never does. */
+/** Whether the job sends its episodes to the NAS rather than a folder: an encode to its Encodes library, a remux to its remux folder. */
 export function sendsToNas(job: Job): boolean {
-  return job.settings.kind !== 'remux' && job.settings.destination === 'nas';
+  return job.settings.destination === 'nas';
 }
 
 /** Whether the job remuxes (copies the disc's streams) rather than encodes. */
@@ -145,9 +145,16 @@ export function isRemux(job: Job): boolean {
 
 /**
  * A remux job's release folder, from the first file whose path is known (an extra's sits in the folder's `Extras/`);
- * null before the run has named one.
+ * null before the run has named one. For a remux to the NAS it is the folder's name in the NAS's remux folder, from
+ * where the NAS filed an episode or where the run staged it.
  */
 export function remuxFolderOf(job: Job): string | null {
+  if (sendsToNas(job)) {
+    const filed = job.episodes.find((e) => e.nasFile !== undefined)?.nasFile;
+    if (filed !== undefined) return filed.split('/')[0]!;
+    const staged = job.episodes.find((e) => e.path?.startsWith(`${job.outDir}/`))?.path;
+    return staged === undefined ? null : staged.slice(job.outDir.length + 1).split('/')[0]!;
+  }
   const path = job.episodes.find((e) => e.path !== undefined)?.path;
   if (path === undefined) return null;
   const dir = path.slice(0, path.lastIndexOf('/'));

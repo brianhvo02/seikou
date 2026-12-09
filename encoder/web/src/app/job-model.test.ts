@@ -102,7 +102,7 @@ describe('remux jobs', () => {
   const settings = { kind: 'remux' as const, tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true };
   const folder = '/out/Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264';
 
-  it('is never a NAS job, and running says Remuxing', () => {
+  it('is not a NAS job by default, and running says Remuxing', () => {
     const job = makeJob({ settings });
     expect(sendsToNas(job)).toBe(false);
     expect(stateLabel('running', false, true)).toBe('Remuxing');
@@ -116,6 +116,23 @@ describe('remux jobs', () => {
     expect(remuxFolderOf(job([undefined, `${folder}/Lantern.Road.S01E02.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
     expect(remuxFolderOf(job([`${folder}/Extras/Lantern.Road.S01.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264.mkv`]))).toBe(folder);
     expect(remuxFolderOf(job([undefined]))).toBeNull();
+  });
+
+  it("to the NAS: sends to the NAS, an uploaded episode is Uploaded, and the folder is the NAS's release folder", () => {
+    const nasRelease = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264';
+    const job = makeJob({
+      settings: { ...settings, destination: 'nas' },
+      outDir: '/data/remux-staging/a',
+      episodes: [
+        makeEpisode(1, { state: 'done', encoded: true, nasFile: `${nasRelease}/Lantern.Road.S01E01.mkv`, path: `/data/remux-staging/a/${nasRelease}/Lantern.Road.S01E01.mkv` }),
+        makeEpisode(2, { state: 'running', step: 'uploading', stepDone: 1, stepTotal: 4 }),
+      ],
+    });
+    expect(sendsToNas(job)).toBe(true);
+    expect(episodeStatus(job, job.episodes[0]!)).toBe('Uploaded');
+    expect(episodeStatus(job, job.episodes[1]!)).toBe('Uploading episode 2 of 2 · 25%');
+    expect(remuxFolderOf(job)).toBe(nasRelease);
+    expect(remuxFolderOf({ ...job, episodes: [makeEpisode(1, { path: `/data/remux-staging/a/${nasRelease}/Extras/x.mkv` })] })).toBe(nasRelease);
   });
 });
 

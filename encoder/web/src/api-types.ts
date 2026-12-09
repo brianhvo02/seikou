@@ -445,7 +445,7 @@ export interface EncodeSettings {
 /** Where a job's episodes go. */
 export type EncodeDestination = 'folder' | 'nas';
 
-/** The settings of a remux that a profile holds; a remux is written to a folder only. */
+/** The settings of a remux that a profile holds. */
 export interface RemuxSettings {
   /** A remux, which copies the disc's streams. */
   readonly kind: 'remux';
@@ -455,6 +455,11 @@ export interface RemuxSettings {
   readonly pgs: boolean;
   /** Whether a Japanese disc's remux also takes the English dub and English PGS of the same episode from a US disc; settings saved before this read as on. */
   readonly second?: boolean;
+  /**
+   * Where the remux goes: a folder on this machine, or the paired NAS's remux folder (each episode staged here,
+   * uploaded, then deleted here); settings saved before this read as `folder`.
+   */
+  readonly destination?: EncodeDestination;
 }
 
 /** The settings a profile holds: an encode's or a remux's. */
@@ -464,11 +469,11 @@ export type ProfileSettings = EncodeSettings | RemuxSettings;
 export interface RemuxPreviewFile {
   /** The 1-based episode of the job's list. */
   readonly episode: number;
-  /** The file's absolute path. */
+  /** The file's absolute path; for the NAS, `<folder>/<file>` inside its remux folder. */
   readonly path: string;
   /** The extra's label, or null for an episode. */
   readonly extra: string | null;
-  /** Whether a file is at that path already, which the remux replaces; false while the name has a token to fill. */
+  /** Whether a file is at that path already (on the NAS, for the NAS), which the remux replaces; false while the name has a token to fill. */
   readonly exists: boolean;
 }
 
@@ -501,7 +506,7 @@ export interface EpisodeSources {
 
 /** What `GET …/remux-preview` answers: the names a remux will write, and the release base remembered for the show. */
 export interface RemuxPreview {
-  /** The release folder, absolute; null while there is no release base to name it with. */
+  /** The release folder, absolute (for the NAS, its name inside the remux folder); null while there is no release base to name it with. */
   readonly folder: string | null;
   /** Whether the folder is there already, so the remux adds to it. */
   readonly folderExists: boolean;
@@ -523,10 +528,12 @@ export interface RemuxPreviewQuery {
   readonly base: string;
   /** The profile's release tail. */
   readonly tail: string;
-  /** The absolute output folder. */
+  /** The absolute output folder; ignored for the NAS. */
   readonly out: string;
   /** False when the profile has no second release's tracks (`second=0`); left out otherwise. */
   readonly second?: false;
+  /** `nas` names against the paired NAS's remux folder (`destination=nas`); left out for a folder. */
+  readonly destination?: 'nas';
 }
 
 /** A named set of encode settings (`GET /api/profiles`). */
@@ -683,6 +690,8 @@ export interface JobEpisode {
   readonly upload?: JobUploadState;
   /** The NAS's id of the uploaded episode (`<anilistId>-<episode>`). */
   readonly encodeId?: string;
+  /** A remux episode uploaded to the NAS: where its remux folder filed it, `<folder>/<file>`. */
+  readonly nasFile?: string;
   /** True for an episode the job was queued without (`Job.only`): already encoded elsewhere, never fetched or encoded. */
   readonly skipped?: true;
   /** How the second release's tracks were lined up with this episode, once the run has found it. */
@@ -721,8 +730,10 @@ export interface Job {
     readonly tail: string;
     /** The second release each episode's English tracks come from (keyed by the episode's number in the list); absent when nothing is paired. */
     readonly second?: Readonly<Record<string, { readonly discKey: string; readonly playlistId: string; readonly episodeSpec: string; readonly label: string }>>;
+    /** True for a remux to the NAS queued to replace files its remux folder has. */
+    readonly replace?: true;
   };
-  /** The absolute folder the episodes are written to (a remux's release folder is made inside it). */
+  /** The absolute folder the episodes are written to (a remux's release folder is made inside it; for the NAS, where they wait until uploaded). */
   readonly outDir: string;
   /** Whether the encode leaves the saved subtitle choices out. */
   readonly noSubtitles: boolean;
@@ -841,6 +852,8 @@ export interface NewJob {
   readonly release?: string;
   /** A remux's choice of second release for the episodes (keyed by the episode's number in the list) that had several to pick from; `null` takes none. */
   readonly second?: Readonly<Record<string, { readonly discKey: string; readonly playlistId: string } | null>>;
+  /** A remux to the NAS: true to replace files its remux folder has already (else the queue refuses with `nas-remux-exists`). */
+  readonly replace?: boolean;
 }
 
 /**

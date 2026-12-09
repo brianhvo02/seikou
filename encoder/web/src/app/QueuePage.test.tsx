@@ -88,6 +88,25 @@ describe('QueuePage', () => {
     expect(screen.getByText(/to the NAS \(Encodes library\)/)).toBeTruthy();
   });
 
+  it("follows a remux to the NAS: where it goes, its uploads, and no Files section", () => {
+    const release = 'Lantern.Road.S01.1080p.BluRay.Remux.FLAC2.0.H.264';
+    const job = makeJob({
+      settings: { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true, destination: 'nas' },
+      remux: { base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux.{audio}.{video}' },
+      outDir: '/data/remux-staging/a',
+      episodes: [
+        makeEpisode(1, { state: 'done', encoded: true, nasFile: `${release}/Lantern.Road.S01E01.mkv`, path: `/data/remux-staging/a/${release}/Lantern.Road.S01E01.mkv` }),
+        makeEpisode(2, { state: 'running', step: 'uploading', stepDone: 45, stepTotal: 100 }),
+      ],
+    });
+    setup(fakeApi(), [job], job.id);
+    expect(screen.getByText('Uploaded')).toBeTruthy();
+    expect(screen.getByText('Uploading episode 2 of 2 · 45%')).toBeTruthy();
+    expect(screen.getByText(/to the NAS \(remux folder\)/)).toBeTruthy();
+    expect(screen.getByText(release)).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Files' })).toBeNull();
+  });
+
   it('says that a remux replaces files that were there', () => {
     const job = makeJob({ id: 'remuxreplaces000', settings: { kind: 'remux', tail: '{res}.BluRay.Remux', pgs: true }, remux: { base: 'Lantern.Road.S01', tail: '{res}.BluRay.Remux' } });
     noteReplacesFiles(job.id);

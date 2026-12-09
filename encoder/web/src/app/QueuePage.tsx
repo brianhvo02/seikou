@@ -251,7 +251,7 @@ function JobView({ api, job }: { readonly api: AppApi; readonly job: Job }) {
         {test ? 'Test encode' : <>Playlist <span className="num">{job.playlist}</span>, {episodesText(encodedCount(job))} (<span className="num">{job.episodeSpec}</span>)
             {encodedCount(job) < job.episodes.length && <>, {job.episodes.length - encodedCount(job)} already encoded</>}</>}
         {job.noSubtitles && !test && ', without subtitles'}
-        {sendsToNas(job) && !test && ', to the NAS (Encodes library)'}
+        {sendsToNas(job) && !test && (isRemux(job) ? ', to the NAS (remux folder)' : ', to the NAS (Encodes library)')}
       </p>
       {isRemux(job) && (
         <p className="muted job-remux">

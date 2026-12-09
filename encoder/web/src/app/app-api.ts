@@ -163,7 +163,7 @@ export function createAppApi(base: string, token: string, fetchImpl: FetchLike =
     remuxPreview: (discKey, playlistId, q) =>
       request(
         'GET',
-        `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/remux-preview?${new URLSearchParams({ episodes: q.episodes, base: q.base, tail: q.tail, out: q.out, ...(q.second === false ? { second: '0' } : {}) }).toString()}`,
+        `/api/discs/${encodeURIComponent(discKey)}/playlists/${encodeURIComponent(playlistId)}/remux-preview?${new URLSearchParams({ episodes: q.episodes, base: q.base, tail: q.tail, out: q.out, ...(q.second === false ? { second: '0' } : {}), ...(q.destination === 'nas' ? { destination: 'nas' } : {}) }).toString()}`,
       ),
     async discLabel(discKey) {
       return (await request<{ label: string | null }>('GET', `/api/discs/${encodeURIComponent(discKey)}/label`)).label;

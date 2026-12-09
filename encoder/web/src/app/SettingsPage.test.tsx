@@ -180,9 +180,23 @@ describe('SettingsPage', () => {
     expect((screen.getByLabelText("Include the disc's PGS subtitles") as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText("Add a second release's tracks") as HTMLInputElement).checked).toBe(true);
     expect(screen.getByText('A Japanese disc\'s remux also takes the English dub and English subtitles of the same episode from a US disc.')).toBeTruthy();
+    expect((screen.getByLabelText('A folder on this Mac') as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith('Remux grp', { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', pgs: true, second: true }));
+    await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith('Remux grp', { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}-grp', pgs: true, second: true, destination: 'folder' }));
     expect(await screen.findByText('Remux · {res}.BluRay.Remux.{audio}.{video}-grp')).toBeTruthy();
+  });
+
+  it("sends a remux profile's releases to the NAS's remux folder", async () => {
+    const api = fakeApi();
+    render(<SettingsPage api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'New profile' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Remux to NAS' } });
+    fireEvent.click(screen.getByLabelText("Remuxes (the disc's streams)"));
+    fireEvent.click(screen.getByLabelText('The NAS (remux folder)'));
+    expect(screen.getByText("Each episode is uploaded once remuxed, then deleted here. The NAS needs pairing in Your NAS below and a remux folder (REMUX_MOUNT).")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.createProfile).toHaveBeenCalledWith('Remux to NAS', { kind: 'remux', tail: '{res}.BluRay.Remux.{audio}.{video}', pgs: true, second: true, destination: 'nas' }));
+    expect(await screen.findByText('Remux · {res}.BluRay.Remux.{audio}.{video}, to the NAS')).toBeTruthy();
   });
 
   it('shows a tail error beside the field', async () => {
@@ -204,7 +218,7 @@ describe('SettingsPage', () => {
     const message = await screen.findByText('A release tail has no dots at its ends.');
     expect(message.classList.contains('field-error')).toBe(true);
     expect(screen.getByLabelText('Release tail').getAttribute('aria-describedby')).toContain(message.id);
-    expect(api.updateProfile).toHaveBeenCalledWith('ef56', 'Remux', { kind: 'remux', tail: '.bad.', pgs: false, second: false });
+    expect(api.updateProfile).toHaveBeenCalledWith('ef56', 'Remux', { kind: 'remux', tail: '.bad.', pgs: false, second: false, destination: 'folder' });
   });
 
   it('shows the file name a pattern gives', () => {
