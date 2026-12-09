@@ -1983,6 +1983,9 @@ export class JobRunner {
       case 'progress':
         this.onProgress(job, ep, e);
         return;
+      case 'second-lined-up':
+        this.appendLog(job, e.message);
+        return;
       case 'episode-done':
         if (ep && ep.state !== 'done') this.markEncoded(job, ep, e.path ?? ep.path ?? this.mkvPath(job, ep));
         return;

@@ -7,11 +7,12 @@
  */
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { MkvAudioTrack, TrackLabel } from '@seikou/matroska';
+import type { MkvAudioPacket, MkvAudioTrack, TrackLabel } from '@seikou/matroska';
 import type { EncodeEvent } from '../encode';
 import { pidHex } from '../disc/pmt';
 import { readOggFlac, withStreamInfoTotals, type OggFlacStream } from '../mux/ogg-flac';
 import { abortError, closePackets, muxPlan, type PlanMuxOptions } from '../mux/plan-mux';
+import { assertPlanFetched } from '../nas/fetch';
 import { flacChain, type FlacChain, type RemuxToolPaths } from '../pipeline/chain';
 import { buildAudioScript } from '../pipeline/vpy';
 import type { SelectedAudio } from '../plan/audio-streams';
@@ -24,6 +25,7 @@ import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
 import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
 import { RemuxUnsupportedError } from './cut';
 import { copyVideo, readVideoPicture } from './video-copy';
+import { shiftAudioPackets, shiftPgsTrack, type SecondTracks } from './second-tracks';
 
 /** CLPI stream coding types of the video a remux copies: H.264 and HEVC. */
 const COPIED_VIDEO: ReadonlySet<number> = new Set([0x1b, 0x24]);
@@ -86,6 +88,17 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
   tools: RemuxToolPaths;
   /** The playlist time of the plan's first frame in microseconds (`firstFramePlaylistUs`), which a refused cut names. */
   firstFramePlaylistUs: number;
+  /** A second disc's English tracks, written beside the first disc's (see `remuxPlan`). */
+  second?: SecondTracks | undefined;
+}
+
+/** One audio stream a remux writes: the plan it is cut from, its index among that plan's audio, its labels, and how far it moves. */
+interface RemuxAudio {
+  plan: EpisodePlan;
+  index: number;
+  selected: SelectedAudio;
+  /** 0 for the first disc's streams; a second disc's lead and end otherwise. */
+  shift: { leadMs: number; endMs: number } | null;
 }
 
 /**
@@ -97,25 +110,47 @@ export interface PlanRemuxOptions extends PlanMuxOptions {
  * (`RemuxCutError`) throws with nothing running and no partial file. Without a record the video track is named
  * `REMUX_VIDEO_NAME` (`Video`) unless `o.defaultVideoName` says otherwise; with one it takes the record's name, as an encode does. Otherwise as `muxPlan`: written as
  * `<outPath>.partial` and renamed when complete, the chain's own error when one fails, an `AbortError` on abort.
+ *
+ * With `o.second`, its audio streams are cut from its plan the same way (LPCM to FLAC, the rest copied), moved
+ * `leadMs` later and cut at `endMs` (`shiftAudioPackets`), and written after the first of `o.audio` and before the rest
+ * (the first disc's original audio, the dub, then its commentaries); its PGS tracks, moved the same way
+ * (`shiftPgsTrack`), go before the first of `o.subtitles`' `S_HDMV/PGS` tracks (after the ASS tracks, before the first
+ * disc's PGS). Its plan's clips must be fetched as the first's.
  */
 export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) => void): Promise<void> {
-  const { plan, audio, cacheDir } = o;
-  checkRemuxable(plan, audio);
+  const { plan, cacheDir, second } = o;
+  checkRemuxable(plan, o.audio);
+  if (second !== undefined) {
+    checkRemuxable(second.plan, second.audio);
+    await assertPlanFetched(second.plan);
+  }
+  const firsts: RemuxAudio[] = o.audio.map((selected, index) => ({ plan, index, selected, shift: null }));
+  const seconds: RemuxAudio[] = (second?.audio ?? []).map((selected, index) => ({ plan: second!.plan, index, selected, shift: { leadMs: second!.leadMs, endMs: second!.endMs } }));
+  const audio = [...firsts.slice(0, 1), ...seconds, ...firsts.slice(1)];
+  const firstPgs = (o.subtitles ?? []).findIndex((t) => t.codecId === 'S_HDMV/PGS');
+  const subtitles =
+    second === undefined
+      ? o.subtitles
+      : (() => {
+          const own = o.subtitles ?? [];
+          const at = firstPgs < 0 ? own.length : firstPgs;
+          return [...own.slice(0, at), ...second.pgs.map((t) => shiftPgsTrack(t, second.leadMs, second.endMs)), ...own.slice(at)];
+        })();
   await muxPlan(
-    { ...o, defaultVideoName: o.defaultVideoName ?? REMUX_VIDEO_NAME },
+    { ...o, audio: audio.map((a) => a.selected), subtitles, defaultVideoName: o.defaultVideoName ?? REMUX_VIDEO_NAME },
     async (tmp) => {
-      const scripts = audio.map((a, i) => (a.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
-      for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(plan, { cacheDir }, i));
+      const scripts = audio.map((a, i) => (a.selected.codingType === LPCM ? join(tmp, `audio-${i + 1}.vpy`) : null));
+      for (const [i, script] of scripts.entries()) if (script !== null) await writeFile(script, buildAudioScript(audio[i]!.plan, { cacheDir }, audio[i]!.index));
       if (o.signal?.aborted === true) throw abortError();
       // The copies are checked first: each reads its layout and closes its clip, while the video holds its first clip open from here on.
-      const copies = await Promise.all(audio.map((a, i) => (a.codingType === LPCM ? null : copyAudio(plan, i, a.codingType))));
+      const copies = await Promise.all(audio.map((a) => (a.selected.codingType === LPCM ? null : copyAudio(a.plan, a.index, a.selected.codingType))));
       // Read before any tool starts: a segment that does not start on a key frame refuses the episode with nothing running.
       const video = await copyVideo(plan, o.firstFramePlaylistUs);
       // From here the video holds its first clip open: a failure before `muxPlan` has the packets closes them here.
       let chains: (FlacChain | null)[];
       try {
         // One chain per LPCM stream, started together; the readers attach in `tracks` before any await.
-        chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!)));
+        chains = scripts.map((script, i) => (script === null ? null : flacChain(o.tools, script, audio[i]!.selected)));
       } catch (err) {
         await closePackets(video.packets);
         throw err;
@@ -129,12 +164,14 @@ export async function remuxPlan(o: PlanRemuxOptions, onEvent: (e: EncodeEvent) =
           });
           const tracks = audio.map((a, i): Omit<MkvAudioTrack, keyof TrackLabel> => {
             const flac = flacs[i];
+            const shifted = (packets: AsyncIterable<MkvAudioPacket>): AsyncIterable<MkvAudioPacket> =>
+              a.shift === null ? packets : shiftAudioPackets(packets, a.shift.leadMs, a.shift.endMs);
             if (flac) {
               const finalCodecPrivate = streamInfoTotals(flac, chains[i]!);
-              return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, finalCodecPrivate, packets: flac.packets };
+              return { codecId: 'A_FLAC', channels: flac.channels, sampleRate: flac.sampleRate, bitDepth: flac.bitDepth, codecPrivate: flac.codecPrivate, finalCodecPrivate, packets: shifted(flac.packets) };
             }
             const copy = copies[i]!;
-            return { codecId: copy.codecId, channels: copy.channels, sampleRate: a.sampleRate, packets: copy.packets };
+            return { codecId: copy.codecId, channels: copy.channels, sampleRate: a.selected.sampleRate, packets: shifted(copy.packets) };
           });
           return { video: video.track, videoPackets: video.packets, audio: tracks };
         },
@@ -199,6 +236,8 @@ interface ReleaseNaming {
   tail: string;
   extras: Readonly<Record<number, string>>;
   info: EpisodeInfo | null;
+  /** Every episode carries a second disc's dub: `{audio}` starts `Dual-Audio.` (see `releaseTokens`). */
+  dualAudio?: boolean;
 }
 
 /**
@@ -286,7 +325,7 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
     }
     const number = key === undefined ? null : (o.info?.titles[key]?.episode ?? null);
     const { first: lead, picture } = await read(episode);
-    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, lead, number, picture) });
+    named.push({ index: plan.index, extra, tokens: releaseTokens(plan, lead, number, picture, { dualAudio: o.dualAudio === true }) });
   }
   const head = named.find((n) => n.extra === null) ?? named[0];
   if (head === undefined) return new Map();

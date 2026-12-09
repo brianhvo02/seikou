@@ -22,6 +22,9 @@ import { chapterName, EpisodeInfoStore, type EpisodeInfo } from './plan/episode-
 import { discKeyOfFolder } from './disc/disc-key';
 import { episodeTags } from './mux/episode-tags';
 import type { SubtitleRecord } from './subs/record';
+import { DiscLabelStore } from './plan/disc-label';
+import { prepareSecondTracks, secondDiscsOf, type SecondDisc, type SecondDiscOptions } from './remux/second-tracks';
+import { labelFirstDisc } from './remux/track-names';
 
 /** Everything `encodeEpisodes` needs. */
 export interface EncodeOptions {
@@ -56,6 +59,11 @@ export interface EncodeOptions {
    * `filmGrain`, `extraSvtArgs`, `opusBitrate`, `namePattern` and `webDir` are then ignored.
    */
   remux?: { base: string; tail: string; extras: Readonly<Record<number, string>> };
+  /**
+   * With `remux`, where each episode's second disc (its English dub and PGS) comes from: null pairs none; left out,
+   * the candidates `secondDiscsOf` finds in `dataDir` are paired, and only discs `folderOf` (or `named`) opens can be.
+   */
+  second?: SecondDiscOptions | null;
   /** Written to the MKV's Info element as the segment title when the record names none for the episode. */
   title?: string;
   /** The app data directory, where the helper's saved subtitle records and fetched files live. */
@@ -90,7 +98,7 @@ export interface EncodeOptions {
 
 /** Progress notification passed to the callback of `encodeEpisodes`. */
 export interface EncodeEvent {
-  kind: 'episode-start' | 'episode-done' | 'log' | 'progress' | 'packaged' | 'package-failed';
+  kind: 'episode-start' | 'episode-done' | 'log' | 'progress' | 'packaged' | 'package-failed' | 'second-lined-up';
   /** 1-based episode number. */
   episode: number;
   /** For `package-failed`, the error's message. */
@@ -101,6 +109,12 @@ export interface EncodeEvent {
   framesDone?: number;
   /** For `progress`: the episode's video frames in all. */
   frames?: number;
+  /** For `second-lined-up`: where the second disc's episode sits against the first's, in milliseconds (negative when it starts later). */
+  offsetMs?: number;
+  /** For `second-lined-up`: how much of the second disc's episode's start is left out (logo cards), in milliseconds. */
+  trimmedStartMs?: number;
+  /** For `second-lined-up`: how far into the episode the second disc's tracks start, in milliseconds. */
+  leadMs?: number;
 }
 
 /**
@@ -314,9 +328,23 @@ function episodeAudio(
  * layer is known from the playlist and its CLPIs, so an episode with one on only some of its play items, or with one
  * named that a play item doesn't get, is refused here. Throws as `encodeEpisodes` does for these; nothing is written.
  */
-export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
+export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir' | 'second'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
   const inputs = await runInputs(o);
-  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs) });
+  const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
+  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: [...seconds.values()].some((s) => s !== null) });
+}
+
+/**
+ * Each wanted episode's second disc in a remux run (`secondDiscsOf`), by its number in the list: the run's disc and
+ * Episodes page, each episode's spec and the languages of the audio it keeps (`audioOf`).
+ */
+async function runSeconds(
+  o: Pick<EncodeOptions, 'dataDir' | 'second'>,
+  inputs: Pick<RunInputs, 'specs' | 'wanted' | 'discKey' | 'info'>,
+  audioOf: (index: number) => readonly Pick<SelectedAudio, 'language'>[],
+): Promise<Map<number, SecondDisc | null>> {
+  const episodes = inputs.specs.flatMap((spec, i) => (inputs.wanted(i + 1) ? [{ index: i + 1, spec, audioLanguages: audioOf(i + 1).map((a) => a.language) }] : []));
+  return secondDiscsOf({ dataDir: o.dataDir, discKey: inputs.discKey, info: inputs.info, episodes, second: o.second });
 }
 
 /** The wanted episodes of a run as its playlist, its CLPIs and the saved record describe them, for `checkReleaseNames`. */
@@ -423,7 +451,11 @@ export async function readRemuxRun(o: RemuxRunOptions): Promise<{
  * created; the episodes go to the release folder (extras under `Extras/`), are tagged `SEIKOU_REMUX=1`, and their
  * paths are returned. A folder an episode's remux created is removed again when its failure leaves it empty; one that
  * was there before is never removed. `tools` must then be the remux's, else the encode's; the other kind throws before anything is
- * written.
+ * written. A remux pairs each episode with its second disc (`second`, `secondDiscsOf`) before anything is written, which
+ * throws `SecondDiscError` with nothing created; a run with one names its files `Dual-Audio.`. Each paired episode is
+ * lined up and its share planned (`prepareSecondTracks`, which sends `second-lined-up`) before its folder is made, and
+ * its line-up's `LineUpError` fails it there, the episodes before it kept. A remux of a disc with a release label names
+ * its tracks after it (`labelFirstDisc`). The record's PGS rows name and tick the disc's PG streams.
  */
 export async function encodeEpisodes(
   o: EncodeOptions,
@@ -454,10 +486,16 @@ export async function encodeEpisodes(
   // A remux settles every file's name, and refuses what it can't write, before anything is written.
   const remux = o.remux;
   const run = remux === undefined ? { kind: 'encode' as const, tools: encodeToolsOf(o.tools) } : { kind: 'remux' as const, tools: remuxToolsOf(o.tools) };
+  // A remux's second disc is settled for every episode before anything is written, and so is its label.
+  const seconds = remux === undefined ? new Map<number, SecondDisc | null>() : await runSeconds(o, inputs, (index) => episodes.find((e) => e.plan.index === index)?.audio ?? []);
+  const dualAudio = [...seconds.values()].some((s) => s !== null);
+  const label = remux === undefined ? null : await new DiscLabelStore(o.dataDir).read(discKey);
   // A name reads each episode's first audio stream for its layout; on a NAS disc's mirror its clips must be fetched.
   if (remux !== undefined) for (const { plan } of episodes) await assertPlanFetched(plan);
   const remuxFiles =
-    remux === undefined ? null : await releaseFiles({ outDir: o.outDir, ...remux, info, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+    remux === undefined
+      ? null
+      : await releaseFiles({ outDir: o.outDir, ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
 
   if (isAborted()) throw abortError();
   await mkdir(o.outDir, { recursive: true });
@@ -476,17 +514,23 @@ export async function encodeEpisodes(
     const ass = subtitles.get(plan.index) ?? { tracks: [], attachments: [] };
     // The PG reader and BestSource read the episode's clips whole; on a mirror they must have been fetched.
     await assertPlanFetched(plan);
-    const pgs = o.noPgs ? [] : await episodePgsTracks(plan, playlist, (message) => onEvent({ kind: 'log', episode: plan.index, message }));
+    const pgs = o.noPgs ? [] : await episodePgsTracks(plan, playlist, (message) => onEvent({ kind: 'log', episode: plan.index, message }), metadata?.pgs);
     const firstUs = firstFramePlaylistUs(playlist, plan);
+    // A remux of a labelled disc names its tracks after the label, keeping the names the user typed.
+    const named =
+      run.kind === 'remux' && label !== null
+        ? labelFirstDisc(label, { videoName: metadata?.video.name ?? null, videoLanguage: metadata?.video.language ?? 'und', audio, pgs })
+        : null;
     const common = {
       plan,
-      audio,
+      audio: named?.audio ?? audio,
       outPath,
       cacheDir,
       signal: o.signal,
       now,
       title: metadata?.title || o.title,
-      metadata,
+      metadata: named === null || metadata === null ? metadata : { ...metadata, video: { ...metadata.video, name: named.videoName } },
+      ...(named === null ? {} : { defaultVideoName: named.videoName }),
       tags: episodeTags({
         discKey,
         playlistId: o.playlistId,
@@ -494,14 +538,33 @@ export async function encodeEpisodes(
         title: plan.chapters[0] === undefined ? null : (info?.titles[String(plan.chapters[0].playlistChapter)] ?? null),
         remux: run.kind === 'remux',
       }),
-      subtitles: [...ass.tracks, ...pgs],
+      subtitles: [...ass.tracks, ...(named?.pgs ?? pgs)],
       attachments: ass.attachments,
     };
     if (run.kind === 'remux') {
+      // The second disc is lined up before any of this episode is written: a refusal leaves nothing behind.
+      const pair = seconds.get(plan.index) ?? null;
+      const second =
+        pair === null
+          ? undefined
+          : await prepareSecondTracks({
+              first: plan,
+              firstSide: { discKey, playlistId: o.playlistId, spec: inputs.specs[plan.index - 1]! },
+              firstLabel: label ?? '',
+              second: pair,
+              choice: metadata?.second,
+              tools: run.tools,
+              cacheDir,
+              dataDir: o.dataDir,
+              signal: o.signal,
+              fetchClips: o.second?.fetchClips,
+              onEvent,
+            });
+      if (isAborted()) throw abortError();
       // The first folder this episode creates (the release folder or its Extras), removed again if a failure leaves it empty.
       const created = await mkdir(dirname(outPath), { recursive: true });
       try {
-        await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs }, onEvent);
+        await remuxPlan({ ...common, tools: run.tools, firstFramePlaylistUs: firstUs, second }, onEvent);
       } catch (err) {
         if (created !== undefined) await removeEmptyFolders(dirname(outPath), created);
         throw err;

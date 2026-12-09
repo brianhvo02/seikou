@@ -12,7 +12,9 @@ import { mirrorDirOf } from '../src/nas/mirror';
 import { NasUploadFailed } from '../src/nas/nas-episodes';
 import { NasLibrary } from '../src/nas/nas-library';
 import { UploadError } from '../src/nas/upload';
+import { DiscLabelStore } from '../src/plan/disc-label';
 import { EpisodeInfoStore } from '../src/plan/episode-info';
+import { readMkv } from '../src/mux/mkv-file';
 import { jobCli } from '../src/server/jobs';
 import { takeJobsLock } from '../src/server/jobs-lock';
 import { DEFAULT_SETTINGS } from '../src/server/profiles';
@@ -168,6 +170,68 @@ describe('--remux', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 600_000);
+  it('refuses --second and --second-playlist without --remux, --second-playlist without --second, and --second beside --no-second', () => {
+    const plain = spawnSync('npx', [...base.slice(0, -1), '--second', 'x', '--out', out]);
+    expect(plain.status).toBe(2);
+    expect(plain.stderr.toString()).toContain('--second goes with --remux');
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--second-playlist', '00000')).toMatchObject({ status: 2, stderr: expect.stringContaining('--second-playlist goes with --second') });
+    expect(run('--release', 'Lantern.Road.S01', '--out', out, '--second', 'x', '--no-second')).toMatchObject({ status: 2, stderr: expect.stringContaining('--no-second refuses --second') });
+  }, 120_000);
+});
+
+// disc-pair-jp and disc-pair-us hold the same two episodes; with both labelled and titled alike, the US disc is the JP
+// disc's second disc (scripts/make-remux-pair-discs.ts).
+describe.skipIf(!haveRemuxTools)('--remux with a second disc', () => {
+  const JP = fx('../fixtures/synthetic/disc-pair-jp');
+  const US = fx('../fixtures/synthetic/disc-pair-us');
+  let dir: string;
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'et-cli-remux-second-'));
+    const data = join(dir, 'data');
+    const title = (episode: number) => ({ title: { source: 'anilist' as const, anilistId: 990_124 }, episode, name: null });
+    for (const [disc, label] of [[JP, 'JPBD'], [US, 'USBD']] as const) {
+      const { key } = await discKeyOfFolder(disc);
+      await new DiscLabelStore(data).save(key, label);
+      await new EpisodeInfoStore(data).save(key, '00000', { chapterNames: {}, titles: { '1': title(1), '3': title(2) }, groups: '1-2,3-4' });
+    }
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const remux = (...args: string[]) =>
+    spawnSync('npx', ['tsx', fx('src/cli.ts'), 'encode', JP, '--playlist', '00000', '--episodes', '1-2,3-4', '--only', '1', '--remux', '--release', 'Lantern.Road.S01', '--out', join(dir, 'out'), '--cache', fx('../.cache/bestsource'), ...args], {
+      env: { ...process.env, SEIKOU_ENCODE_DATA: join(dir, 'data') },
+    });
+  const written = async (stdout: string): Promise<string[]> => {
+    const line = stdout.split('\n').find((l) => /^Episode 1 done: /.test(l))!;
+    return (await readMkv(line.replace(/^Episode 1 done: /, ''))).tracks.map((t) => t.name);
+  };
+
+  it('--no-second writes the first disc alone', async () => {
+    const r = remux('--no-second');
+    expect(r.status, r.stderr.toString()).toBe(0);
+    expect(await written(r.stdout.toString())).toEqual(['[JPBD] Video', '[JPBD] Original Audio', '[JPBD] Cast Commentary', '[JPBD] Subtitles']);
+  }, 600_000);
+
+  it('--second takes the dub and PGS from the disc it names', async () => {
+    const r = remux('--second', US, '--second-playlist', '00000');
+    expect(r.status, r.stderr.toString()).toBe(0);
+    expect(r.stdout.toString()).toContain('Episode 1: lined up with the USBD disc');
+    expect(await written(r.stdout.toString())).toEqual([
+      '[JPBD] Video',
+      '[JPBD] Original Audio',
+      '[USBD] English Dub',
+      '[JPBD] Cast Commentary',
+      '[USBD] Full Subtitles',
+      '[USBD] Signs & Songs',
+      '[JPBD] Subtitles',
+    ]);
+  }, 600_000);
+
+  it('without either, refuses a local second disc it was not given, naming --second', () => {
+    const r = remux();
+    expect(r.status).toBe(2);
+    expect(r.stderr.toString()).toContain('--second');
+    expect(existsSync(join(dir, 'out'))).toBe(false);
+  }, 120_000);
 });
 
 describe('encode with a saved record', () => {

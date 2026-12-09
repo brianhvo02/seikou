@@ -36,3 +36,27 @@ export function signsStreamIndex(displaySetCounts: readonly number[]): number | 
   if (b * 4 < a) return 1;
   return null;
 }
+
+/**
+ * The first disc's track names in a remux of a labelled disc: the video `[<label>] Video`, the audio
+ * `defaultFirstAudioNames`'s, and each PGS stream `[<label>] Subtitles` (`Subtitles 2` and on for a further stream of
+ * the same language), each only where the name is one the encoder wrote on its own (`isOldDefaultName`; a missing
+ * video name counts as one); a name the user typed is kept.
+ */
+export function labelFirstDisc<A extends { name: string; language: string }, P extends { name: string; language: string }>(
+  label: string,
+  o: { videoName: string | null; videoLanguage: string; audio: readonly A[]; pgs: readonly P[] },
+): { videoName: string; audio: A[]; pgs: P[] } {
+  const audioNames = defaultFirstAudioNames(label, o.audio);
+  const seen = new Map<string, number>();
+  const pgs = o.pgs.map((t) => {
+    const n = (seen.get(t.language) ?? 0) + 1;
+    seen.set(t.language, n);
+    return isOldDefaultName(t.name, t.language, 'pgs') ? { ...t, name: labelledName(label, n === 1 ? 'Subtitles' : `Subtitles ${n}`) } : t;
+  });
+  return {
+    videoName: o.videoName === null || o.videoName === '' || isOldDefaultName(o.videoName, o.videoLanguage, 'video') ? labelledName(label, 'Video') : o.videoName,
+    audio: o.audio.map((a, i) => (isOldDefaultName(a.name, a.language, 'audio') ? { ...a, name: audioNames[i]! } : a)),
+    pgs,
+  };
+}

@@ -88,9 +88,9 @@ export interface PlanMuxOptions {
   /** What to cut: from `planEpisodes` or `planRanges`. Its `index` is the episode number the events carry. */
   plan: EpisodePlan;
   /**
-   * The audio streams to write, each one track: `audio[i]` is cut from the plan's audio stream `i`, so it may be
-   * shorter than the plan's list (an empty list writes the video alone). Their names, languages and default flags
-   * label the tracks.
+   * The audio streams to write, each one track, in track order: their names, languages and default flags label the
+   * tracks `start` gives, one for one (an empty list writes the video alone). An encode cuts `audio[i]` from the plan's
+   * audio stream `i`; a remux with a second disc puts that disc's streams among them.
    */
   audio: readonly SelectedAudio[];
   /** The MKV to write; it is written as `<outPath>.partial` and renamed once complete. */

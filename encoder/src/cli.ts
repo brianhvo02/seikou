@@ -14,6 +14,8 @@ import { checkRemuxRun, encodeEpisodes, episodeName, type EncodeEvent, type Enco
 import { hostOf, NasClient, NasError } from './nas/client';
 import { checkNasDestination, NasDestinationError, uploadNameOf } from './nas/destination';
 import { ensureMirror, FetchError } from './nas/mirror';
+import { ClipFetcher, releaseHolder } from './nas/fetch';
+import { SecondDiscError, type SecondDiscOptions } from './remux/second-tracks';
 import { NasLibrary } from './nas/nas-library';
 import { NasUploadFailed, runNasEpisodes } from './nas/nas-episodes';
 import { readNasPairing, removeNasPairing } from './nas/nas-store';
@@ -92,6 +94,7 @@ const USAGE = `Usage:
       [--no-subtitles] [--no-pgs] [--web DIR]
   seikou-encode encode <disc | nas:KEY> --playlist ID --episodes SPEC --remux --release BASE [--tail TAIL] [--extras N=LABEL,...]
       --out DIR [--only LIST] [--title T] [--cache DIR] [--no-subtitles] [--no-pgs]
+      [--second <disc | nas:KEY> [--second-playlist ID] | --no-second]
   seikou-encode nas pair (--code CODE --base URL | --link URL)
   seikou-encode nas status
   seikou-encode nas unpair
@@ -152,6 +155,72 @@ function remuxArguments(values: {
   checkReleasePart(values.release, 'release');
   checkReleasePart(tail, 'tail');
   return { base: values.release, tail, extras: values.extras === undefined ? {} : parseExtras(values.extras) };
+}
+
+/**
+ * Checks `--second`, `--second-playlist` and `--no-second`: each goes with `--remux`, `--second-playlist` with
+ * `--second`, and `--no-second` refuses `--second`.
+ */
+function secondArguments(values: { second?: string; 'second-playlist'?: string; 'no-second'?: boolean }, remux: boolean): void {
+  if (!remux) {
+    for (const name of ['second', 'second-playlist', 'no-second'] as const) if (values[name] !== undefined) throw new UsageError(`--${name} goes with --remux`);
+    return;
+  }
+  if (values['second-playlist'] !== undefined && values.second === undefined) throw new UsageError('--second-playlist goes with --second');
+  if (values['no-second'] === true && values.second !== undefined) throw new UsageError('--no-second refuses --second');
+}
+
+/**
+ * Where a remux on the command line finds its second disc (`SecondDiscOptions`): none with `--no-second`; the disc
+ * `--second` names (a folder, or `nas:<key>`'s mirror) with its playlist when `--second-playlist` gives one; else the
+ * candidates the data folder's Episodes pages pair, of which only NAS discs open here (the command line has no library
+ * folders). A NAS disc's clips are fetched for the line-up under this run's hold and the queue lock (`takeLock`), and
+ * let go of by `close`, which also closes a NAS client opened for them.
+ */
+function secondDiscs(o: {
+  values: { second?: string; 'second-playlist'?: string; 'no-second'?: boolean };
+  dataDir: string;
+  client: NasClient | null;
+  takeLock: () => void;
+}): { options: () => Promise<SecondDiscOptions | null>; close: () => Promise<void> } {
+  const holder = `cli:${randomBytes(4).toString('hex')}`;
+  const onNas = new Set<string>();
+  let own: NasClient | null = null;
+  let library: NasLibrary | null = null;
+  const nas = async (): Promise<NasClient | null> => o.client ?? (own ??= await NasClient.load(o.dataDir));
+  const mirrorOf = async (key: string): Promise<string | null> => {
+    const client = await nas();
+    if (client === null) return null;
+    if (library === null) {
+      library = new NasLibrary({ dataDir: o.dataDir, nas: { client } });
+      await library.scan();
+    }
+    if (library.reachable === false) throw new NasError('unreachable', null, NAS_UNREACHABLE);
+    const disc = library.byKey(key);
+    if (disc === null) return null;
+    o.takeLock();
+    onNas.add(key);
+    return (await ensureMirror(o.dataDir, client, disc.discId, key)).dir;
+  };
+  const options = async (): Promise<SecondDiscOptions | null> => {
+    if (o.values['no-second'] === true) return null;
+    const fetchClips: SecondDiscOptions['fetchClips'] = async (key, _dir, clips, signal) => {
+      const client = await nas();
+      if (!onNas.has(key) || client === null) return;
+      await new ClipFetcher({ dataDir: o.dataDir, client, key, ...(signal === undefined ? {} : { signal }) }).hold(holder, clips);
+    };
+    const named = o.values.second;
+    if (named === undefined) return { folderOf: mirrorOf, fetchClips };
+    const playlist = o.values['second-playlist'];
+    const discDir = named.startsWith(NAS_DISC) ? await mirrorOf(named.slice(NAS_DISC.length)) : resolve(named);
+    if (discDir === null) throw new RefusedError(`The NAS has no disc with key ${named.slice(NAS_DISC.length)}, or this encoder is not paired with a NAS.`);
+    return { named: { discDir, ...(playlist === undefined ? {} : { playlistId: playlist }) }, folderOf: mirrorOf, fetchClips };
+  };
+  const close = async (): Promise<void> => {
+    for (const key of onNas) await releaseHolder(o.dataDir, key, holder).catch(() => undefined);
+    own?.close();
+  };
+  return { options, close };
 }
 
 const pad = (n: number, w: number): string => String(n).padStart(w, '0');
@@ -503,6 +572,9 @@ async function run(argv: string[]): Promise<void> {
       release: { type: 'string' },
       tail: { type: 'string' },
       extras: { type: 'string' },
+      second: { type: 'string' },
+      'second-playlist': { type: 'string' },
+      'no-second': { type: 'boolean' },
       nas: { type: 'boolean' },
       code: { type: 'string' },
       base: { type: 'string' },
@@ -559,6 +631,7 @@ async function run(argv: string[]): Promise<void> {
     if (values.playlist === undefined) throw new UsageError('--playlist is required');
     if (values.episodes === undefined) throw new UsageError('--episodes is required');
     const remux = remuxArguments(values);
+    secondArguments(values, remux !== null);
     const toNas = values.nas === true;
     if (!toNas && values.out === undefined) throw new UsageError('--out (or --nas) is required');
     // the NAS's Encodes library plays the MKV itself
@@ -572,6 +645,10 @@ async function run(argv: string[]): Promise<void> {
     const dataDir = appDataDir();
     const client = onNas || toNas ? await nasClient(dataDir) : null;
     let lock: JobsLock | null = null;
+    const takeLock = (): void => {
+      lock ??= takeQueueLock(dataDir);
+    };
+    const seconds = secondDiscs({ values, dataDir, client, takeLock });
     try {
       lock = onNas ? takeQueueLock(dataDir) : null;
       const discDir = await discOfArgument(disc, dataDir, client);
@@ -610,7 +687,7 @@ async function run(argv: string[]): Promise<void> {
         record,
         noPgs: values['no-pgs'] === true,
         webDir: values.web === undefined ? undefined : resolve(values.web),
-        ...(remux === null ? {} : { remux }),
+        ...(remux === null ? {} : { remux, second: await seconds.options() }),
       };
       // A remux of a NAS disc is refused for what needs no clip before the first clip is fetched.
       if (remux !== null && onNas) await checkRemuxRun({ ...settings, remux, outDir: outDir!, onlyEpisodes: only });
@@ -619,7 +696,8 @@ async function run(argv: string[]): Promise<void> {
       if (client === null) await encodeEpisodes({ ...options, outDir: outDir!, onlyEpisodes: only }, printEncodeEvent);
       else await encodeWithNas({ options, outDir, dataDir, client, discKey, fromNas: onNas, uploadNames, episodeCount, only });
     } finally {
-      lock?.release();
+      await seconds.close();
+      (lock as JobsLock | null)?.release();
       client?.close();
     }
     return;
@@ -636,10 +714,10 @@ async function run(argv: string[]): Promise<void> {
   throw new UsageError(`unknown command "${command ?? ''}"`);
 }
 
-/** Prints what the `encode` command shows of an event: starts and finishes on stdout, log lines on stderr, nothing for progress or packaging events. */
+/** Prints what the `encode` command shows of an event: starts, line-ups and finishes on stdout, log lines on stderr, nothing for progress or packaging events. */
 export function printEncodeEvent(e: EncodeEvent): void {
   if (e.kind === 'episode-done') console.log(`Episode ${e.episode} done: ${e.path ?? ''}`);
-  else if (e.kind === 'episode-start') console.log(e.message);
+  else if (e.kind === 'episode-start' || e.kind === 'second-lined-up') console.log(e.message);
   else if (e.kind === 'log') console.error(e.message);
 }
 
@@ -651,7 +729,8 @@ export function printEncodeEvent(e: EncodeEvent): void {
  * list, or an episode with no audio stream ticked), not paired or a refused pairing, an unknown `nas:` key, or an
  * encode the NAS can't take (see `checkNasDestination`), a remux option that is wrong (an encode-only option beside
  * `--remux`, no `--release`, a name part or extras label that is no file name, an extras number outside the list), or
- * a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`), 3 required tools missing
+ * a remux the disc can't give (`RemuxCutError`, `RemuxUnsupportedError`, `RemuxNameError`) or whose second disc can't be
+ * settled (`SecondDiscError`: more than one, one that can't be opened, a run whose episodes don't agree), 3 required tools missing
  * (or, for `serve` and `app`, the page not built). Output goes to stdout and stderr; nothing
  * is thrown.
  */
@@ -672,7 +751,7 @@ export async function main(argv: string[]): Promise<number> {
       console.error(err.message);
       return 2;
     }
-    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError) {
+    if (err instanceof RecordMismatchError || err instanceof NoAudioChosenError || err instanceof RefusedError || err instanceof NasDestinationError || err instanceof RemuxCutError || err instanceof RemuxUnsupportedError || err instanceof RemuxNameError || err instanceof SecondDiscError) {
       console.error(err.message);
       return 2;
     }
