@@ -21,7 +21,7 @@ import { checkLineUpLength, lineUp, type FrameRange, type LineUp } from '../seco
 import { LineUpCache, lineUpKey } from '../second/lineup-cache';
 import { findSecondSources, type SecondSource } from '../second/pairing';
 import { planSecond } from '../second/second-plan';
-import { labelledName, signsStreamIndex } from './track-names';
+import { labelledName, relabelSecondPgsName, signsStreamIndex } from './track-names';
 
 /** What a remux writes from its second disc for one episode, as `remuxPlan` takes it. */
 export interface SecondTracks {
@@ -81,8 +81,9 @@ export function shiftPgsTrack(track: MkvSubtitleTrack, leadMs: number, endMs: nu
  * order). Its English streams are kept under default names: one is `[<label>] Subtitles`; of two, the one with under a
  * quarter of the other's display sets (`signsStreamIndex`) is `[<label>] Signs & Songs`, marked forced, and the other
  * `[<label>] Full Subtitles`; otherwise `[<label>] Subtitles` then `Subtitles 2` and on. `choice` (the record's, by
- * language and place among that language's streams) overrides a stream's name, tick and forced flag, and can keep a
- * stream of another language; a stream it does not list keeps its default.
+ * language and place among that language's streams) overrides a stream's name (a default name saved under another
+ * label takes this one, `relabelSecondPgsName`), tick and forced flag, and can keep a stream of another language; a
+ * stream it does not list keeps its default.
  */
 export function secondPgsTracks(tracks: readonly MkvSubtitleTrack[], choice: readonly SecondChoice[] | undefined, label: string): MkvSubtitleTrack[] {
   const nth = new Map<string, number>();
@@ -101,7 +102,7 @@ export function secondPgsTracks(tracks: readonly MkvSubtitleTrack[], choice: rea
   return placed.flatMap(({ track, n }) => {
     const c = choice?.find((x) => x.language === track.language && x.nth === n);
     const d = defaults.get(track);
-    if (c !== undefined) return c.included ? [{ ...track, name: c.name !== '' ? c.name : (d?.name ?? track.name), isForced: c.forced ?? d?.forced ?? false }] : [];
+    if (c !== undefined) return c.included ? [{ ...track, name: c.name !== '' ? relabelSecondPgsName(label, c.name) : (d?.name ?? track.name), isForced: c.forced ?? d?.forced ?? false }] : [];
     return d === undefined ? [] : [{ ...track, name: d.name, isForced: d.forced }];
   });
 }

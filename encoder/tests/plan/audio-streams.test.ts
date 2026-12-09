@@ -98,6 +98,11 @@ describe('selectSecondAudio', () => {
     const got = selectSecondAudio(us, [{ language: 'eng', nth: 1, name: '', included: true }, { language: 'jpn', nth: 1, name: '', included: true }], 'USBD');
     expect(got.map((a) => a.name)).toEqual(['[USBD] English Dub', '[USBD] Japanese Audio']);
   });
+  it('names a stream saved with the default under an old label by the default under the new one', async () => {
+    const us = await loadPlaylist(fx('../fixtures/synthetic/disc-pair-us'), '00000');
+    const got = selectSecondAudio(us, [{ language: 'eng', nth: 1, name: '[OLD] English Dub', included: true }, { language: 'jpn', nth: 1, name: '[OLD] Typed', included: true }], 'USBD');
+    expect(got.map((a) => a.name)).toEqual(['[USBD] English Dub', '[OLD] Typed']);
+  });
   it('refuses, naming the disc, when the stream is missing', async () => {
     const us = await loadPlaylist(fx('../fixtures/synthetic/disc-pair-us'), '00000');
     expect(() => selectSecondAudio(us, [{ language: 'fra', nth: 1, name: 'x', included: true }], 'USBD')).toThrow(/USBD/);

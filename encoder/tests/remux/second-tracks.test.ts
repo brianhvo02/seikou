@@ -138,6 +138,18 @@ describe('secondPgsTracks', () => {
     const unticked = secondPgsTracks([pgs('English (disc)', 'eng', 150), pgs('English (disc)', 'eng', 6)], [{ language: 'eng', nth: 2, name: 'x', included: false }], 'USBD');
     expect(unticked.map((t) => t.name)).toEqual(['[USBD] Full Subtitles']);
   });
+
+  it('gives a default name saved under an old label the current label, keeping a swap', () => {
+    const got = secondPgsTracks(
+      [pgs('English (disc)', 'eng', 150), pgs('English (disc)', 'eng', 6)],
+      [
+        { language: 'eng', nth: 1, name: '[OLD] Signs & Songs', included: true },
+        { language: 'eng', nth: 2, name: '[OLD] Full Subtitles', included: true },
+      ],
+      'USBD',
+    );
+    expect(got.map((t) => t.name)).toEqual(['[USBD] Signs & Songs', '[USBD] Full Subtitles']);
+  });
 });
 
 describe('excusedRanges', () => {

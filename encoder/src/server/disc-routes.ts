@@ -12,6 +12,7 @@ import { FetchError, isMirror, isStreamPath } from '../nas/mirror';
 import { readPlaylistPmts } from '../disc/pmt';
 import { probeClip, type ClipProbe } from '../disc/probe';
 import { firstStnAudio } from '../plan/audio-streams';
+import { DiscLabelStore } from '../plan/disc-label';
 import { episodeItems, EpisodeSpecError, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from '../plan/episodes';
 import { httpError, json, sendFile, sessionRoute, type AppContext, type HelperSession, type Route, type RouteTable } from './http';
 import { secondStreamsOf, type SecondStreams } from './second-discs';
@@ -304,7 +305,7 @@ export const discRoutes: RouteTable = [
  *
  *   GET (the session itself)   SessionInfo
  *   GET /playlists             every playlist of the session's disc with its length (45 kHz) and clips
- *   GET /episodes              EpisodesAnswer (each episode with the playlist's PG streams and, for a labelled disc, the streams of the disc it would pair with); 422 `bad-episode-spec` or `no-audio`
+ *   GET /episodes              EpisodesAnswer (each episode with the playlist's PG streams and, for a labelled disc, the streams of the disc it would pair with) and `releaseLabel`, the disc's release label or null; 422 `bad-episode-spec` or `no-audio`
  */
 export const discSessionRoutes: RouteTable = [
   ['GET', /^$/, sessionRoute(async (_req, res, _match, app, session) => json(res, 200, await sessionInfo(app, session)))],
@@ -317,7 +318,9 @@ export const discSessionRoutes: RouteTable = [
         const { answer } = await plannedEpisodes(session);
         // the second disc's streams are looked up on each load: its label or folder may have changed since the plan
         const second = await secondStreamsOf(app, { discDir: session.discDir, playlistId: session.playlistId, episodeSpec: session.episodeSpec });
-        json(res, 200, { ...answer, episodes: answer.episodes.map((e) => ({ ...e, second: second.get(e.index) ?? null })) });
+        // the label names the tracks' defaults in Details; an unreadable label file reads as none here
+        const releaseLabel = await new DiscLabelStore(app.dataDir).read(session.discKey).catch(() => null);
+        json(res, 200, { ...answer, releaseLabel, episodes: answer.episodes.map((e) => ({ ...e, second: second.get(e.index) ?? null })) });
       } catch (e) {
         if (e instanceof DiscRequestError) return httpError(res, e.status, e.code, e.message);
         throw e;

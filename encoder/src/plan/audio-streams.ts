@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { pidHex } from '../disc/pmt';
+import { secondAudioName } from '../remux/track-names';
+import { languageName } from './language-name';
 import { audioChannels, audioRate } from '../disc/stream-codes';
 import type { Playlist } from '../disc/playlist';
 import type { SecondChoice, SubtitleRecord } from '../subs/record';
@@ -30,17 +32,6 @@ export interface SelectedAudio {
   sampleRate: number;
 }
 
-const languageNames = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
-
-/** The English name of an ISO 639-2 code (`jpn` is `Japanese`), `Unknown` for `und`, else the code itself. */
-export function languageName(code: string): string {
-  if (code === 'und') return 'Unknown';
-  try {
-    return languageNames.of(code) ?? code;
-  } catch {
-    return code; // not a well-formed language tag
-  }
-}
 
 interface StnStreams {
   /** The first play item's main-path STN audio entries, in STN order. */
@@ -137,7 +128,8 @@ export function selectAudio(
 /**
  * The second disc's audio streams an episode takes, in MKV order, none of them default. Without a choice the first
  * `eng` stream, named `[<label>] English Dub`. With one, the kept entries: each found by its language and `nth`
- * (1-based among that language's streams in STN order) and named as the choice names it (an empty name is the default name). Throws an `Error` naming the
+ * (1-based among that language's streams in STN order) and named as the choice names it (`secondAudioName`: an empty
+ * name, or the default under another label, is the default name under `label`). Throws an `Error` naming the
  * disc `label` when a wanted stream is not in the playlist or nothing is chosen.
  */
 export function selectSecondAudio(playlist: Playlist, choice: SecondChoice[] | undefined, label: string): SelectedAudio[] {
@@ -146,13 +138,12 @@ export function selectSecondAudio(playlist: Playlist, choice: SecondChoice[] | u
     streams?.stn.filter((s) => s.language === language)[nth - 1];
   const wanted =
     choice === undefined
-      ? [{ language: 'eng', nth: 1, name: `[${label}] English Dub` }]
+      ? [{ language: 'eng', nth: 1, name: '' }]
       : choice.filter((c) => c.included);
   const out = wanted.map((w) => {
     const found = pick(w.language, w.nth);
     if (!streams || !found) throw new Error(`${label}: the playlist has no ${languageName(w.language)} audio stream ${w.nth}`);
-    // an empty name is the default: `English Dub` for the first English stream, else the language and the stream's place
-    const name = w.name !== '' ? w.name : w.language === 'eng' && w.nth === 1 ? `[${label}] English Dub` : `[${label}] ${languageName(w.language)} Audio${w.nth > 1 ? ` ${w.nth}` : ''}`;
+    const name = secondAudioName(label, w.name, w.language, w.nth);
     return { ...streams.select(found.pid, name, w.language, 1), isDefault: false };
   });
   if (out.length === 0) throw new Error(`${label}: no audio stream of this disc is kept`);

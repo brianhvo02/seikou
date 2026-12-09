@@ -2,7 +2,7 @@
 /** The disc's bitmap subtitle (PG) streams of one episode, copied into `S_HDMV/PGS` tracks without decoding. */
 import { M2tsReader } from '@seikou/bdmv/demux/m2ts-reader';
 import type { MkvSubtitleTrack, SubtitleBlock } from '@seikou/matroska';
-import { languageName } from '../plan/audio-streams';
+import { languageName } from '../plan/language-name';
 import type { EpisodePlan, Segment } from '../plan/episodes';
 import { openClip, segmentSpnRange } from './clip-range';
 import { SEAMLESS_CONNECTIONS, type Playlist, type PlaylistItem } from './playlist';

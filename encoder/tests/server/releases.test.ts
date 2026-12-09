@@ -221,17 +221,19 @@ describe('GET /api/discs/<key>/playlists/<id>/remux-preview', () => {
       const infos = new EpisodeInfoStore(f.dataDir);
       for (const key of [jpKey, usKey]) await infos.save(key, '00000', { chapterNames: {}, titles: { '1': show(1), '3': show(2) }, groups: '1-2,3-4' });
       const label = (key: string, l: string) => f.send(`/api/discs/${encodeURIComponent(key)}/label`, { method: 'PUT', body: JSON.stringify({ label: l }) });
-      type Answer = { episodes: { index: number; pgs: { pid: number; language: string }[]; second: null | { label: string; discLabel: string; audio: { language: string; nth: number; codingType: number; channels: number }[]; pgs: { language: string; nth: number }[] } }[] };
+      type Answer = { releaseLabel: string | null; episodes: { index: number; pgs: { pid: number; language: string }[]; second: null | { label: string; discLabel: string; audio: { language: string; nth: number; codingType: number; channels: number }[]; pgs: { language: string; nth: number }[] } }[] };
       const episodes = async () => jsonOf<Answer>(await f.send(`/api/sessions/${jpSession.id}/episodes`));
 
       // No labels: the PG streams are listed, and no episode has a second disc.
       const bare = await episodes();
       expect(bare.episodes.map((e) => e.pgs.map((g) => g.language))).toEqual([['jpn'], ['jpn']]);
       expect(bare.episodes.every((e) => e.second === null)).toBe(true);
+      expect(bare.releaseLabel).toBeNull();
 
       await label(jpKey, 'JPBD');
       await label(usKey, 'USBD');
       const paired = await episodes();
+      expect(paired.releaseLabel).toBe('JPBD');
       for (const e of paired.episodes) {
         expect(e.second).toEqual({
           label: 'USBD',
