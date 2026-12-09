@@ -4,8 +4,10 @@
  * fill, and the folder and file an episode or an extra is written to.
  */
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { EpisodePlan } from '../plan/episodes';
+import type { NasClient } from '../nas/client';
+import { remuxFolders } from '../nas/remux-folder';
 import { layoutName, type AudioLayout, type DtsHdLayout } from './audio-layout';
 
 /**
@@ -145,15 +147,51 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** The release folders of a place a remux is written to: each folder's name and the files in it, as paths below it (`Extras/<file>` for an extra's). */
+export interface ReleaseFolders {
+  /** The folders now there. With `files: false` a folder's `files` may be left empty, for a caller that reads only the names. */
+  list(o?: { files?: boolean }): Promise<{ name: string; files: string[] }[]>;
+}
+
+/** The release folders under the local folder `outDir`, read from the disk at each call; an `outDir` that is not there holds none. */
+export function localReleaseFolders(outDir: string): ReleaseFolders {
+  return {
+    async list(o) {
+      const entries = await readdir(outDir, { withFileTypes: true }).catch(() => []);
+      const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+      if (o?.files === false) return dirs.map((name) => ({ name, files: [] }));
+      return Promise.all(
+        dirs.map(async (name) => {
+          const files: string[] = [];
+          for (const e of await readdir(join(outDir, name), { withFileTypes: true }).catch(() => [])) {
+            if (e.isFile()) files.push(e.name);
+            else if (e.isDirectory()) {
+              for (const f of await readdir(join(outDir, name, e.name), { withFileTypes: true }).catch(() => [])) if (f.isFile()) files.push(posix.join(e.name, f.name));
+            }
+          }
+          return { name, files };
+        }),
+      );
+    },
+  };
+}
+
+/** The release folders in the NAS's remux folder, asked once (`remuxFolders`) and kept for this lister's life. */
+export function nasReleaseFolders(client: NasClient): ReleaseFolders {
+  let asked: Promise<{ name: string; files: string[] }[]> | undefined;
+  return { list: () => (asked ??= remuxFolders(client)) };
+}
+
 /**
- * The release folder and the file inside it. The folder is `<outDir>/<base>.<tail filled with folderTokens>`, unless
- * that does not exist and exactly one folder of `outDir` differs from it only in what `{audio}` fills (an extras job
+ * The release folder and the file inside it, both below the release root `folders` lists (a caller joins its own root
+ * to write). The folder is `<base>.<tail filled with folderTokens>`, unless that does not exist and exactly one folder
+ * of `folders` differs from it only in what `{audio}` fills (an extras job
  * with other audio than the episodes'), which is then the release to add to; a folder of another resolution or video
  * is never taken. An episode is `<base>E<nn>.<tail>.mkv`; an extra goes to `Extras/<base>.<label>.<tail>.mkv`.
  * `episode`, when given, is named in the error for an episode without a number.
  */
 export async function releasePaths(o: {
-  outDir: string;
+  folders: ReleaseFolders;
   base: string;
   tail: string;
   tokens: ReleaseTokens;
@@ -165,9 +203,8 @@ export async function releasePaths(o: {
     throw new RemuxNameError(`${o.episode === undefined ? 'An episode' : `Episode ${o.episode}`} has no episode number on the Episodes page.`);
   }
   const wanted = `${o.base}.${fillTail(o.tail, o.folderTokens)}`;
-  let folder = join(o.outDir, wanted);
-  const entries = await readdir(o.outDir, { withFileTypes: true }).catch(() => []);
-  const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+  let folder = wanted;
+  const dirs = (await o.folders.list({ files: false })).map((f) => f.name);
   if (!dirs.includes(wanted) && o.tail.includes('{audio}')) {
     const t = o.folderTokens;
     const pattern = escapeRegExp(`${o.base}.${o.tail}`)
@@ -176,9 +213,9 @@ export async function releasePaths(o: {
       .replaceAll(escapeRegExp('{audio}'), '[^/\\\\]+');
     const re = new RegExp(`^${pattern}$`);
     const same = dirs.filter((d) => re.test(d));
-    if (same.length === 1) folder = join(o.outDir, same[0]!);
+    if (same.length === 1) folder = same[0]!;
   }
   const tail = fillTail(o.tail, o.tokens);
-  if (o.extra !== null) return { folder, file: join(folder, 'Extras', `${o.base}.${o.extra}.${tail}.mkv`) };
-  return { folder, file: join(folder, `${o.base}E${String(o.tokens.e).padStart(2, '0')}.${tail}.mkv`) };
+  if (o.extra !== null) return { folder, file: posix.join(folder, 'Extras', `${o.base}.${o.extra}.${tail}.mkv`) };
+  return { folder, file: posix.join(folder, `${o.base}E${String(o.tokens.e).padStart(2, '0')}.${tail}.mkv`) };
 }

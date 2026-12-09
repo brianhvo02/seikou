@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { EpisodePlan } from '../../src/plan/episodes';
 import type { DtsHdLayout } from '../../src/remux/audio-layout';
-import { checkReleasePart, fillTail, RemuxNameError, releasePaths, releaseTokens, type FirstAudio, type ReleaseTokens, type VideoPicture } from '../../src/remux/release';
+import type { NasClient } from '../../src/nas/client';
+import { checkReleasePart, fillTail, RemuxNameError, localReleaseFolders, nasReleaseFolders, releasePaths, releaseTokens, type FirstAudio, type ReleaseFolders, type ReleaseTokens, type VideoPicture } from '../../src/remux/release';
 
 const TAIL = '{res}.BluRay.Remux.{audio}.{video}-grp';
 const tokens: ReleaseTokens = { e: 1, res: '1080p', video: 'H.264', audio: 'FLAC2.0' };
@@ -30,26 +31,26 @@ function dtsHd(codingType: number, layout: DtsHdLayout): FirstAudio {
 
 describe('release names', () => {
   it('names an episode, an extra and the folder', async () => {
-    const folder = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
-    const ep = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    const folder = 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
+    const ep = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
     expect(ep).toEqual({
       folder,
       file: join(folder, 'Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'),
     });
-    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: 'NCOP1', folderTokens: tokens });
+    const ex = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: 'NCOP1', folderTokens: tokens });
     expect(ex.file).toBe(join(folder, 'Extras', 'Lantern.Road.S02.NCOP1.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv'));
   });
 
   it('adds extras to the existing release folder', async () => {
-    const folder = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
-    mkdirSync(folder);
-    const episode = join(folder, 'Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv');
+    const folder = 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp';
+    mkdirSync(join(outDir, folder));
+    const episode = join(outDir, folder, 'Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv');
     writeFileSync(episode, 'x');
     const own = { ...tokens, audio: 'DD2.0' };
-    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens: own, extra: 'NCED1', folderTokens: own });
+    const ex = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens: own, extra: 'NCED1', folderTokens: own });
     expect(ex.folder).toBe(folder);
     expect(ex.file).toBe(join(folder, 'Extras', 'Lantern.Road.S02.NCED1.1080p.BluRay.Remux.DD2.0.H.264-grp.mkv'));
-    expect(readdirSync(folder)).toEqual(['Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv']);
+    expect(readdirSync(join(outDir, folder))).toEqual(['Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv']);
   });
 
   it('refuses an unknown tail token', () => {
@@ -120,8 +121,8 @@ describe('release names', () => {
   it('does not reuse a folder when two start with the base', async () => {
     mkdirSync(join(outDir, 'Lantern.Road.S02.720p.WEB-grp'));
     mkdirSync(join(outDir, 'Lantern.Road.S02.480p.DVD-grp'));
-    const ex = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
-    expect(ex.folder).toBe(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp'));
+    const ex = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(ex.folder).toBe('Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
   });
 
   it('refuses a label of one dot and a coding type it has no name for', () => {
@@ -134,20 +135,41 @@ describe('release names', () => {
   it('adds to an existing folder only when it differs in {audio} alone', async () => {
     const other = join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.DD2.0.H.264-grp');
     mkdirSync(other);
-    const reused = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
-    expect(reused.folder).toBe(other);
+    const reused = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(reused.folder).toBe('Lantern.Road.S02.1080p.BluRay.Remux.DD2.0.H.264-grp');
     rmSync(other, { recursive: true });
     mkdirSync(join(outDir, 'Lantern.Road.S02.720p.BluRay.Remux.FLAC2.0.H.264-grp'));
     mkdirSync(join(outDir, 'Lantern.Road.S02.1080i.BluRay.Remux.FLAC2.0.H.264-grp'));
     mkdirSync(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.HEVC-grp'));
-    const fresh = await releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
-    expect(fresh.folder).toBe(join(outDir, 'Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp'));
+    const fresh = await releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(fresh.folder).toBe('Lantern.Road.S02.1080p.BluRay.Remux.FLAC2.0.H.264-grp');
   });
 
   it('refuses an episode without a number', async () => {
     await expect(
-      releasePaths({ outDir, base: 'Lantern.Road.S02', tail: TAIL, tokens: { ...tokens, e: null }, extra: null, folderTokens: tokens }),
+      releasePaths({ folders: localReleaseFolders(outDir), base: 'Lantern.Road.S02', tail: TAIL, tokens: { ...tokens, e: null }, extra: null, folderTokens: tokens }),
     ).rejects.toThrow('has no episode number on the Episodes page');
+  });
+});
+
+describe('release folders from a lister', () => {
+  const NAME = 'Lantern.Road.S02.1080p.BluRay.Remux.DD2.0.H.264-grp';
+  const lister = (folders: { name: string; files: string[] }[]): ReleaseFolders => ({ list: async () => folders });
+
+  it('joins a folder that differs only in {audio}', async () => {
+    const ep = await releasePaths({ folders: lister([{ name: NAME, files: [] }]), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    expect(ep.folder).toBe(NAME);
+    expect(ep.file).toBe(`${NAME}/Lantern.Road.S02E01.1080p.BluRay.Remux.FLAC2.0.H.264-grp.mkv`);
+  });
+
+  it('asks the NAS once for every name', async () => {
+    let calls = 0;
+    const client = { json: async () => (calls++, { folders: [{ name: NAME, files: ['a.mkv'] }] }) } as unknown as NasClient;
+    const folders = nasReleaseFolders(client);
+    await releasePaths({ folders, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });
+    await releasePaths({ folders, base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: 'NCOP1', folderTokens: tokens });
+    expect(calls).toBe(1);
+    expect(await folders.list()).toEqual([{ name: NAME, files: ['a.mkv'] }]);
   });
 });
 

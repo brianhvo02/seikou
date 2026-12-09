@@ -6,6 +6,7 @@ import { loadPlaylist, type Playlist } from './disc/playlist';
 import { readPlaylistPmts } from './disc/pmt';
 import { clipVideo, probeClip, type ClipProbe } from './disc/probe';
 import { abortError, muxPlan, type PlanMuxOptions } from './mux/plan-mux';
+import { localReleaseFolders } from './remux/release';
 import { checkReleaseNames, checkRemuxable, releaseFiles, remuxPlan, type RemuxEpisode, type RemuxEpisodeShape } from './remux/remux';
 import type { ClipBytes } from './disc/clip-range';
 import { assertPlanFetched } from './nas/fetch';
@@ -332,7 +333,7 @@ function episodeAudio(
 export async function checkRemuxRun(o: RemuxRunOptions & Pick<EncodeOptions, 'outDir' | 'second'> & { remux: NonNullable<EncodeOptions['remux']> }): Promise<void> {
   const inputs = await runInputs(o);
   const seconds = await runSeconds(o, inputs, (index) => episodeAudio(o, inputs.playlist, inputs.record, index, () => {}));
-  await checkReleaseNames({ outDir: o.outDir, ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
+  await checkReleaseNames({ folders: localReleaseFolders(o.outDir), ...o.remux, info: inputs.info, episodes: remuxShapes(o, inputs), dualAudio: isDualAudio(o, seconds) });
 }
 
 /**
@@ -559,7 +560,7 @@ export async function encodeEpisodes(
   const remuxFiles =
     remux === undefined
       ? null
-      : await releaseFiles({ outDir: o.outDir, ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
+      : await releaseFiles({ folders: localReleaseFolders(o.outDir), ...remux, info, dualAudio, episodes: episodes.map((e) => ({ ...e, firstFramePlaylistUs: firstFramePlaylistUs(playlist, e.plan) })) });
 
   if (isAborted()) throw abortError();
   await mkdir(o.outDir, { recursive: true });
@@ -569,7 +570,8 @@ export async function encodeEpisodes(
   const outputs: string[] = [];
   for (const { plan, audio, metadata } of episodes) {
     const name = episodeName(o.namePattern, plan.index);
-    const outPath = remuxFiles?.get(plan.index) ?? join(o.outDir, `${name}.mkv`);
+    const relative = remuxFiles?.get(plan.index);
+    const outPath = relative === undefined ? join(o.outDir, `${name}.mkv`) : join(o.outDir, relative);
     if (isAborted()) throw abortError();
     onEvent({ kind: 'episode-start', episode: plan.index, message: `${run.kind === 'remux' ? 'Remuxing' : 'Encoding'} episode ${plan.index}`, path: outPath });
 

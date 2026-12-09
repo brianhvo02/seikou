@@ -22,7 +22,7 @@ import type { PlaylistItem } from '../disc/playlist';
 import type { ClipBytes } from '../disc/clip-range';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
-import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
+import { checkReleasePart, releasePaths, type ReleaseFolders, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
 import { RemuxUnsupportedError } from './cut';
 import { copyVideo, readVideoPicture } from './video-copy';
 import { shiftAudioPackets, shiftPgsTrack, type SecondTracks } from './second-tracks';
@@ -239,7 +239,8 @@ export interface RemuxEpisodeShape {
 
 /** What naming a run's episodes takes besides the episodes. */
 interface ReleaseNaming {
-  outDir: string;
+  /** The folders the release goes below; every name answered is relative to them. */
+  folders: ReleaseFolders;
   base: string;
   tail: string;
   extras: Readonly<Record<number, string>>;
@@ -249,7 +250,7 @@ interface ReleaseNaming {
 }
 
 /**
- * The file each of `episodes` is remuxed to, by episode number in the list, all settled before anything is written:
+ * The file (below the release root) each of `episodes` is remuxed to, by episode number in the list, all settled before anything is written:
  * every episode is checked with `checkRemuxable`, `base` and `tail` with `checkReleasePart`, and each extra's label
  * with `checkReleasePart` and the Episodes page's label rule. An episode is an extra when `extras` (by episode number
  * in the list) or `info.extras` (by its first playlist chapter) gives it a label; otherwise its number is the one
@@ -275,7 +276,7 @@ export async function readFirstAudio({ plan, audio }: Pick<RemuxEpisode, 'plan' 
   return lead === undefined ? undefined : { codingType: lead.codingType, layout: await readAudioLayout(plan, 0, lead.codingType, bytes) };
 }
 
-/** Where `releaseNames` puts one episode: its release folder, its file, and its extra's label (null for an episode). */
+/** Where `releaseNames` puts one episode, below the release root: its release folder, its file (`<folder>/<file>`), and its extra's label (null for an episode). */
 export interface ReleaseName {
   folder: string;
   file: string;
@@ -341,7 +342,7 @@ async function nameEpisodes<E extends RemuxEpisodeShape>(
   const files = new Map<number, ReleaseName>();
   const byFile = new Map<string, number>();
   for (const n of named) {
-    const { folder, file } = await releasePaths({ outDir: o.outDir, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
+    const { folder, file } = await releasePaths({ folders: o.folders, base: o.base, tail: o.tail, tokens: n.tokens, extra: n.extra, folderTokens, episode: n.index });
     const other = byFile.get(file);
     if (other !== undefined) {
       const unread = streamsRead ? '' : ' (their audio layouts and HDR are not read yet, so names that differ only in them count as one)';

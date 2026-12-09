@@ -4,7 +4,6 @@
  * the playlist, its CLPIs, the saved record and the Episodes page, and the clips' bytes at hand for `{audio}` and
  * `{video}`.
  */
-import { stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { findEpBefore, stcSpnRange, type Clpi } from '@seikou/bdmv/clpi-parser';
 import type { ByteRanges, ClipBytes } from '../disc/clip-range';
@@ -13,6 +12,7 @@ import { readRemuxRun } from '../encode';
 import { addRange, readState, streamPathOf, type ByteRange } from '../nas/mirror';
 import { checkReleasePart } from './release';
 import { checkRemuxable, readFirstAudio, releaseNames } from './remux';
+import { localReleaseFolders, type ReleaseFolders } from './release';
 import { readVideoPicture } from './video-copy';
 
 /**
@@ -105,13 +105,11 @@ async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): 
 /** A token the naming leaves as written when the bytes at hand do not fill it. */
 const UNFILLED_TOKEN = /\{(?:audio|video)\}/;
 
-/** Whether a file is at `path`; a name with a token still to fill names no file the run writes, so it is never there. */
-async function fileThere(path: string): Promise<boolean> {
-  if (UNFILLED_TOKEN.test(path)) return false;
-  return stat(path).then(
-    (s) => s.isFile(),
-    () => false,
-  );
+/** Whether `file` (below the release root) is among the folders' files; a name with a token still to fill names no file the run writes, so it is never there. */
+function fileThere(listed: { name: string; files: string[] }[], folder: string, file: string): boolean {
+  if (UNFILLED_TOKEN.test(file)) return false;
+  const prefix = `${folder}/`;
+  return file.startsWith(prefix) && (listed.find((f) => f.name === folder)?.files.includes(file.slice(prefix.length)) ?? false);
 }
 
 /**
@@ -135,6 +133,8 @@ export async function previewRemux(o: {
   playlistId: string;
   episodes: string;
   outDir: string;
+  /** Where the release folders are read from, for the names and for which files are there; the folders of `outDir` by default. */
+  folders?: ReleaseFolders;
   base: string;
   tail: string;
   dataDir: string;
@@ -162,15 +162,14 @@ export async function previewRemux(o: {
     const picture = episode === null ? null : await orUnread(held, (bytes) => readVideoPicture(episode.plan, episode.firstFramePlaylistUs, bytes));
     episodes.push({ ...shape, streams: { first, picture } });
   }
-  const names = await releaseNames({ outDir, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes, dualAudio: o.dualAudio === true });
-  const files = await Promise.all(
-    [...names].sort(([a], [b]) => a - b).map(async ([episode, n]): Promise<RemuxPreviewFile> => ({ episode, path: n.file, extra: n.extra, exists: await fileThere(n.file) })),
-  );
-  const folder = names.values().next().value?.folder ?? resolve(outDir, `${o.base}.${o.tail}`);
-  const folderExists = await stat(folder).then(
-    (s) => s.isDirectory(),
-    () => false,
-  );
+  const folders = o.folders ?? localReleaseFolders(outDir);
+  const names = await releaseNames({ folders, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes, dualAudio: o.dualAudio === true });
+  const listed = await folders.list();
+  const files = [...names].sort(([a], [b]) => a - b).map(([episode, n]): RemuxPreviewFile => ({ episode, path: resolve(outDir, n.file), extra: n.extra, exists: fileThere(listed, n.folder, n.file) }));
+  const first = names.values().next().value;
+  const folderName = first?.folder ?? `${o.base}.${o.tail}`;
+  const folder = resolve(outDir, folderName);
+  const folderExists = listed.some((f) => f.name === folderName);
   const unfilled = [
     ...(o.tail.includes('{audio}') && episodes.some((e) => e.streams.first === null) ? ['{audio}'] : []),
     ...(o.tail.includes('{video}') && episodes.some((e) => e.streams.picture === null) ? ['{video}'] : []),

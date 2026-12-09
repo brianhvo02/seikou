@@ -120,6 +120,15 @@ describe('previewRemux', () => {
     expect(preview.folder).toBe(join(s.outDir, RELEASE));
   });
 
+  it('marks a file the lister names as one the run replaces', async () => {
+    const s = await setUp();
+    const file = 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv';
+    const folders = { list: async () => [{ name: RELEASE, files: [file] }] };
+    const preview = await previewRemux({ ...options(s), folders });
+    expect(preview.folderExists).toBe(true);
+    expect(preview.files.map((f) => f.exists)).toEqual([false, true]);
+  });
+
   it('says which files are there already', async () => {
     const s = await setUp();
     mkdirSync(join(s.outDir, RELEASE));
