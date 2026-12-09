@@ -154,7 +154,7 @@ describe('release names', () => {
 
 describe('release folders from a lister', () => {
   const NAME = 'Lantern.Road.S02.1080p.BluRay.Remux.DD2.0.H.264-grp';
-  const lister = (folders: { name: string; files: string[] }[]): ReleaseFolders => ({ list: async () => folders });
+  const lister = (folders: { name: string; files: string[] }[]): ReleaseFolders => ({ list: async () => folders, exists: async () => false });
 
   it('joins a folder that differs only in {audio}', async () => {
     const ep = await releasePaths({ folders: lister([{ name: NAME, files: [] }]), base: 'Lantern.Road.S02', tail: TAIL, tokens, extra: null, folderTokens: tokens });

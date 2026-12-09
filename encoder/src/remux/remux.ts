@@ -22,7 +22,7 @@ import type { PlaylistItem } from '../disc/playlist';
 import type { ClipBytes } from '../disc/clip-range';
 import type { VideoProbe } from '../disc/probe';
 import { COPIED_AUDIO, copyAudio, readAudioLayout } from './audio-copy';
-import { checkReleasePart, releasePaths, type ReleaseFolders, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseTokens, type VideoPicture } from './release';
+import { checkReleasePart, releasePaths, releaseTokens, RemuxNameError, type FirstAudio, type ReleaseFolders, type ReleaseTokens, type VideoPicture } from './release';
 import { RemuxUnsupportedError } from './cut';
 import { copyVideo, readVideoPicture } from './video-copy';
 import { shiftAudioPackets, shiftPgsTrack, type SecondTracks } from './second-tracks';

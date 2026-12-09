@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -123,10 +123,26 @@ describe('previewRemux', () => {
   it('marks a file the lister names as one the run replaces', async () => {
     const s = await setUp();
     const file = 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv';
-    const folders = { list: async () => [{ name: RELEASE, files: [file] }] };
+    const listing = [{ name: RELEASE, files: [file] }];
+    const folders = { list: async () => listing, exists: async (p: string) => p === RELEASE || p === `${RELEASE}/${file}` };
     const preview = await previewRemux({ ...options(s), folders });
     expect(preview.folderExists).toBe(true);
     expect(preview.files.map((f) => f.exists)).toEqual([false, true]);
+  });
+
+  it('marks a symlinked file and a differently-cased file as replaced', async () => {
+    const s = await setUp();
+    const dir = join(s.outDir, RELEASE);
+    mkdirSync(dir);
+    const target = join(s.outDir, 'elsewhere.mkv');
+    writeFileSync(target, 'x');
+    symlinkSync(target, join(dir, 'Lantern.Road.S01E01.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'));
+    const upper = join(dir, 'LANTERN.ROAD.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv');
+    writeFileSync(upper, 'x');
+    const insensitive = existsSync(join(dir, 'Lantern.Road.S01E02.1080p.BluRay.Remux.TrueHD5.1.DV.HDR10.HEVC-grp.mkv'));
+    const preview = await previewRemux(options(s));
+    expect(preview.files[0]!.exists).toBe(true);
+    if (insensitive) expect(preview.files[1]!.exists).toBe(true);
   });
 
   it('says which files are there already', async () => {

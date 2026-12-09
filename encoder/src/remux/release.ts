@@ -3,7 +3,7 @@
  * The names of a remux release: the tokens a file's own streams give (`{res}`, `{video}`, `{audio}`), the tail they
  * fill, and the folder and file an episode or an extra is written to.
  */
-import { readdir } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import type { EpisodePlan } from '../plan/episodes';
 import type { NasClient } from '../nas/client';
@@ -147,39 +147,41 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** The release folders of a place a remux is written to: each folder's name and the files in it, as paths below it (`Extras/<file>` for an extra's). */
+/** The release folders of a place a remux is written to, and whether a path below it is taken. */
 export interface ReleaseFolders {
-  /** The folders now there. With `files: false` a folder's `files` may be left empty, for a caller that reads only the names. */
-  list(o?: { files?: boolean }): Promise<{ name: string; files: string[] }[]>;
+  /** The folders now there. A place that cannot say what is in them (a local disk) leaves each `files` empty; ask `exists` of a path. */
+  list(): Promise<{ name: string; files: string[] }[]>;
+  /** Whether a file or folder is at `relativePath` (`<folder>` or `<folder>/<file>`) now, as a write to it would find it. */
+  exists(relativePath: string): Promise<boolean>;
 }
 
-/** The release folders under the local folder `outDir`, read from the disk at each call; an `outDir` that is not there holds none. */
+/** The release folders under the local folder `outDir`, read from the disk at each call; an `outDir` that is not there holds none. `exists` is a `stat` of the path, which follows symlinks and the file system's case rules. */
 export function localReleaseFolders(outDir: string): ReleaseFolders {
   return {
-    async list(o) {
+    async list() {
       const entries = await readdir(outDir, { withFileTypes: true }).catch(() => []);
-      const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-      if (o?.files === false) return dirs.map((name) => ({ name, files: [] }));
-      return Promise.all(
-        dirs.map(async (name) => {
-          const files: string[] = [];
-          for (const e of await readdir(join(outDir, name), { withFileTypes: true }).catch(() => [])) {
-            if (e.isFile()) files.push(e.name);
-            else if (e.isDirectory()) {
-              for (const f of await readdir(join(outDir, name, e.name), { withFileTypes: true }).catch(() => [])) if (f.isFile()) files.push(posix.join(e.name, f.name));
-            }
-          }
-          return { name, files };
-        }),
-      );
+      return entries.filter((e) => e.isDirectory()).map((e) => ({ name: e.name, files: [] }));
     },
+    exists: (relativePath) =>
+      stat(join(outDir, relativePath)).then(
+        () => true,
+        () => false,
+      ),
   };
 }
 
-/** The release folders in the NAS's remux folder, asked once (`remuxFolders`) and kept for this lister's life. */
+/** The release folders in the NAS's remux folder, asked once (`remuxFolders`) and kept for this lister's life; `exists` answers from that listing. */
 export function nasReleaseFolders(client: NasClient): ReleaseFolders {
   let asked: Promise<{ name: string; files: string[] }[]> | undefined;
-  return { list: () => (asked ??= remuxFolders(client)) };
+  const list = (): Promise<{ name: string; files: string[] }[]> => (asked ??= remuxFolders(client));
+  return {
+    list,
+    async exists(relativePath) {
+      const [folder, ...rest] = relativePath.split('/');
+      const found = (await list()).find((f) => f.name === folder);
+      return found !== undefined && (rest.length === 0 || found.files.includes(rest.join('/')));
+    },
+  };
 }
 
 /**
@@ -204,7 +206,7 @@ export async function releasePaths(o: {
   }
   const wanted = `${o.base}.${fillTail(o.tail, o.folderTokens)}`;
   let folder = wanted;
-  const dirs = (await o.folders.list({ files: false })).map((f) => f.name);
+  const dirs = (await o.folders.list()).map((f) => f.name);
   if (!dirs.includes(wanted) && o.tail.includes('{audio}')) {
     const t = o.folderTokens;
     const pattern = escapeRegExp(`${o.base}.${o.tail}`)

@@ -10,9 +10,8 @@ import type { ByteRanges, ClipBytes } from '../disc/clip-range';
 import { loadPlaylist, type Playlist, type PlaylistItem } from '../disc/playlist';
 import { readRemuxRun } from '../encode';
 import { addRange, readState, streamPathOf, type ByteRange } from '../nas/mirror';
-import { checkReleasePart } from './release';
+import { checkReleasePart, localReleaseFolders, type ReleaseFolders } from './release';
 import { checkRemuxable, readFirstAudio, releaseNames } from './remux';
-import { localReleaseFolders, type ReleaseFolders } from './release';
 import { readVideoPicture } from './video-copy';
 
 /**
@@ -105,11 +104,9 @@ async function orUnread<T>(held: Held, read: (bytes: ClipBytes) => Promise<T>): 
 /** A token the naming leaves as written when the bytes at hand do not fill it. */
 const UNFILLED_TOKEN = /\{(?:audio|video)\}/;
 
-/** Whether `file` (below the release root) is among the folders' files; a name with a token still to fill names no file the run writes, so it is never there. */
-function fileThere(listed: { name: string; files: string[] }[], folder: string, file: string): boolean {
-  if (UNFILLED_TOKEN.test(file)) return false;
-  const prefix = `${folder}/`;
-  return file.startsWith(prefix) && (listed.find((f) => f.name === folder)?.files.includes(file.slice(prefix.length)) ?? false);
+/** Whether `file` (below the release root) is there; a name with a token still to fill names no file the run writes, so it is never there. */
+async function fileThere(folders: ReleaseFolders, file: string): Promise<boolean> {
+  return !UNFILLED_TOKEN.test(file) && folders.exists(file);
 }
 
 /**
@@ -164,12 +161,13 @@ export async function previewRemux(o: {
   }
   const folders = o.folders ?? localReleaseFolders(outDir);
   const names = await releaseNames({ folders, base: o.base, tail: o.tail, extras: {}, info: run.info, episodes, dualAudio: o.dualAudio === true });
-  const listed = await folders.list();
-  const files = [...names].sort(([a], [b]) => a - b).map(([episode, n]): RemuxPreviewFile => ({ episode, path: resolve(outDir, n.file), extra: n.extra, exists: fileThere(listed, n.folder, n.file) }));
+  const files = await Promise.all(
+    [...names].sort(([a], [b]) => a - b).map(async ([episode, n]): Promise<RemuxPreviewFile> => ({ episode, path: resolve(outDir, n.file), extra: n.extra, exists: await fileThere(folders, n.file) })),
+  );
   const first = names.values().next().value;
   const folderName = first?.folder ?? `${o.base}.${o.tail}`;
   const folder = resolve(outDir, folderName);
-  const folderExists = listed.some((f) => f.name === folderName);
+  const folderExists = await folders.exists(folderName);
   const unfilled = [
     ...(o.tail.includes('{audio}') && episodes.some((e) => e.streams.first === null) ? ['{audio}'] : []),
     ...(o.tail.includes('{video}') && episodes.some((e) => e.streams.picture === null) ? ['{video}'] : []),
