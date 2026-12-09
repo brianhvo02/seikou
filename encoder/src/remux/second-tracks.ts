@@ -17,7 +17,7 @@ import { aniListIdOf, type EpisodeInfo } from '../plan/episode-info';
 import { episodeItems, firstFramePlaylistUs, parseEpisodeSpec, planEpisodes, type EpisodePlan, type EpisodeSpec } from '../plan/episodes';
 import type { SecondChoice } from '../subs/record';
 import { fingerprintEpisode } from '../second/fingerprint';
-import { lineUp, type FrameRange, type LineUp } from '../second/lineup';
+import { checkLineUpLength, lineUp, type FrameRange, type LineUp } from '../second/lineup';
 import { LineUpCache, lineUpKey } from '../second/lineup-cache';
 import { findSecondSources, type SecondSource } from '../second/pairing';
 import { planSecond } from '../second/second-plan';
@@ -321,9 +321,11 @@ export async function prepareSecondTracks(o: {
   const key = lineUpKey(o.firstSide, { discKey: second.discKey, playlistId: second.playlistId, spec: spec! });
   let line: LineUp | null = await cache.get(key);
   if (line === null) {
+    checkLineUpLength(first);
+    checkLineUpLength(whole!);
     const firstPrints = await fingerprintEpisode(first, o.tools, o.cacheDir, o.signal);
     const secondPrints = await fingerprintEpisode(whole!, o.tools, o.cacheDir, o.signal);
-    line = lineUp(firstPrints, secondPrints, { excused: excusedRanges(first), labels: { first: o.firstLabel, second: second.label } });
+    line = await lineUp(firstPrints, secondPrints, { excused: excusedRanges(first), labels: { first: o.firstLabel, second: second.label } });
     await cache.put(key, line);
   }
 

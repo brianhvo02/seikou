@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { loadPlaylist } from '../../src/disc/playlist';
 import { probeClip, type ClipProbe } from '../../src/disc/probe';
@@ -32,6 +35,26 @@ describe('buildFingerprintScript', () => {
   });
 });
 
+describe('fingerprintEpisode and its signal', () => {
+  it('stops vspipe at once when aborted while the script is being written', async () => {
+    const [plan] = await plans('disc-pair-jp');
+    const dir = await mkdtemp(join(tmpdir(), 'fingerprint-abort-'));
+    try {
+      const vspipe = join(dir, 'vspipe');
+      await writeFile(vspipe, '#!/bin/sh\nexec sleep 30\n');
+      await chmod(vspipe, 0o755);
+      const controller = new AbortController();
+      const started = Date.now();
+      const run = fingerprintEpisode(plan!, { vspipe }, join(dir, 'cache'), controller.signal);
+      controller.abort(new Error('stopped'));
+      await expect(run).rejects.toThrow('stopped');
+      expect(Date.now() - started).toBeLessThan(10_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
 describe.skipIf(!haveRemuxTools)('fingerprints of the pair discs', () => {
   const vspipe = { vspipe: remuxToolPaths()?.vspipe ?? 'vspipe' };
   let jp: EpisodePlan[];
@@ -58,13 +81,13 @@ describe.skipIf(!haveRemuxTools)('fingerprints of the pair discs', () => {
 
   it('lines US episode 1 up 72 frames later, after its logo', async () => {
     const [us1] = await plans('disc-pair-us');
-    const l = lineUp(await of('jp1', jp[0]!), await of('us1', us1!), { excused: [], labels: LABELS });
+    const l = await lineUp(await of('jp1', jp[0]!), await of('us1', us1!), { excused: [], labels: LABELS });
     expect(Math.abs(l.offsetFrames - 72)).toBeLessThanOrEqual(1);
   }, 240_000);
 
   it('lines US episode 2 up 12 frames earlier', async () => {
     const [, us2] = await plans('disc-pair-us');
-    const l = lineUp(await of('jp2', jp[1]!), await of('us2', us2!), { excused: [], labels: LABELS });
+    const l = await lineUp(await of('jp2', jp[1]!), await of('us2', us2!), { excused: [], labels: LABELS });
     expect(Math.abs(l.offsetFrames + 12)).toBeLessThanOrEqual(1);
   }, 240_000);
 
@@ -72,7 +95,7 @@ describe.skipIf(!haveRemuxTools)('fingerprints of the pair discs', () => {
     const [, cut2] = await plans('disc-pair-us-cut');
     let error: unknown;
     try {
-      lineUp(await of('jp2', jp[1]!), await of('cut2', cut2!), { excused: [], labels: LABELS });
+      await lineUp(await of('jp2', jp[1]!), await of('cut2', cut2!), { excused: [], labels: LABELS });
     } catch (e) {
       error = e;
     }

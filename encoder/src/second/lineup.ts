@@ -3,10 +3,12 @@
  * Lines a second disc's episode up with the first's by their pictures: the frame offset between them, found from
  * their scene-change signals and checked window by window through the episode.
  */
-import type { Fingerprints } from './fingerprint';
+import { FINGERPRINT_SCALE, type Fingerprints } from './fingerprint';
 
 /** The first and last this many milliseconds of an episode may disagree: logo cards and credits sit there. */
 export const EXCUSED_EDGE_MS = 120_000;
+/** Episodes longer than this are not lined up: their fingerprints would take more memory than the app should hold. */
+export const MAX_LINE_UP_MS = 3 * 60 * 60 * 1000;
 /** Windows are about this long. */
 const WINDOW_MS = 60_000;
 /** The coarse search looks this far for a second episode that starts later than the first. */
@@ -36,15 +38,25 @@ export class LineUpError extends Error {
   /**
    * `frame-rate`: the episodes run at different rates. `no-match`: the second's picture matches the first's nowhere
    * in the search. `differs`: they match, but not through the episode; `atMs` is where in the first episode.
+   * `too-long`: an episode is too long to fingerprint.
    */
   constructor(
-    public code: 'frame-rate' | 'no-match' | 'differs',
+    public code: 'frame-rate' | 'no-match' | 'differs' | 'too-long',
     message: string,
     public atMs?: number,
   ) {
     super(message);
     this.name = 'LineUpError';
   }
+}
+
+/**
+ * Throws `LineUpError` (`too-long`) when an episode of `frameCount` frames at `video`'s rate runs over
+ * `MAX_LINE_UP_MS`; called before anything is decoded, since its fingerprints would take more memory than the app should hold.
+ */
+export function checkLineUpLength(plan: { frameCount: number; video: { fpsNum: number; fpsDen: number } }): void {
+  const maxFrames = Math.floor((MAX_LINE_UP_MS * plan.video.fpsNum) / (plan.video.fpsDen * 1000));
+  if (plan.frameCount > maxFrames) throw new LineUpError('too-long', 'The episode is too long to line up (over 3 hours).');
 }
 
 /** One stretch of the first episode checked on its own. */
@@ -76,7 +88,10 @@ export interface FrameRange {
   toFrame: number;
 }
 
-/** The scene-change signal: per frame, the mean absolute difference of its fingerprint from the previous frame's (0 for frame 0). */
+/**
+ * The scene-change signal: per frame, the mean absolute difference of its fingerprint from the previous frame's, in
+ * standard deviations (0 for frame 0).
+ */
 export function sceneSignal(f: Fingerprints): Float64Array {
   const out = new Float64Array(f.frames.length);
   for (let i = 1; i < f.frames.length; i++) {
@@ -84,9 +99,17 @@ export function sceneSignal(f: Fingerprints): Float64Array {
     const b = f.frames[i - 1]!;
     let sum = 0;
     for (let k = 0; k < a.length; k++) sum += Math.abs(a[k]! - b[k]!);
-    out[i] = a.length === 0 ? 0 : sum / a.length;
+    out[i] = a.length === 0 ? 0 : sum / (a.length * FINGERPRINT_SCALE);
   }
   return out;
+}
+
+/** How many lags the searches try between turns given back to the event loop, so a server stays responsive. */
+const LAGS_PER_TURN = 64;
+
+/** Resolves on the event loop's next turn. */
+function nextTurn(): Promise<void> {
+  return new Promise((done) => setImmediate(done));
 }
 
 /** Prefix sums of `x` and of its squares, for the overlap's mean and variance at every lag. */
@@ -122,17 +145,18 @@ function correlationAt(a: Float64Array, as: Sums, b: Float64Array, bs: Sums, fro
 /**
  * The lag in `[minLag, maxLag]` at which `b` best matches `a` over `a[from..to)` (the overlap with `b` only), and
  * its correlation. Lags whose overlap is under `minOverlap` frames are passed over; with none left the correlation is
- * -Infinity.
+ * -Infinity. Gives the event loop a turn every `LAGS_PER_TURN` lags.
  */
-function bestLag(
+async function bestLag(
   a: Float64Array,
   as: Sums,
   b: Float64Array,
   bs: Sums,
   range: { from: number; to: number; minLag: number; maxLag: number; minOverlap: number },
-): { lag: number; correlation: number } {
+): Promise<{ lag: number; correlation: number }> {
   let best = { lag: range.minLag, correlation: -Infinity };
   for (let lag = range.minLag; lag <= range.maxLag; lag++) {
+    if ((lag - range.minLag) % LAGS_PER_TURN === LAGS_PER_TURN - 1) await nextTurn();
     const lo = Math.max(range.from, -lag);
     const hi = Math.min(range.to, b.length - lag);
     if (hi - lo < Math.max(2, range.minOverlap)) continue;
@@ -147,15 +171,15 @@ function bestLag(
  * correlation: the lag between 30 s before and 5 minutes after that maximises the normalised cross-correlation of
  * their scene-change signals over at least half the shorter episode.
  */
-export function coarseOffset(first: Fingerprints, second: Fingerprints): { offsetFrames: number; correlation: number } {
+export async function coarseOffset(first: Fingerprints, second: Fingerprints): Promise<{ offsetFrames: number; correlation: number }> {
   const a = sceneSignal(first);
   const b = sceneSignal(second);
-  const { lag, correlation } = coarseLag(a, prefixSums(a), b, prefixSums(b), first);
+  const { lag, correlation } = await coarseLag(a, prefixSums(a), b, prefixSums(b), first);
   return { offsetFrames: lag, correlation };
 }
 
 /** `coarseOffset` on signals already made; `rate` is the first episode's. */
-function coarseLag(a: Float64Array, as: Sums, b: Float64Array, bs: Sums, rate: Pick<Fingerprints, 'fpsNum' | 'fpsDen'>): { lag: number; correlation: number } {
+function coarseLag(a: Float64Array, as: Sums, b: Float64Array, bs: Sums, rate: Pick<Fingerprints, 'fpsNum' | 'fpsDen'>): Promise<{ lag: number; correlation: number }> {
   return bestLag(a, as, b, bs, {
     from: 0,
     to: a.length,
@@ -203,7 +227,10 @@ function stretches(n: number, excused: readonly FrameRange[]): { from: number; t
   return out;
 }
 
-/** Mean absolute fingerprint difference over `[from, to)` of `first` against `second` at `offset`; -1 with no overlap. */
+/**
+ * Mean absolute fingerprint difference, in standard deviations, over `[from, to)` of `first` against `second` at
+ * `offset`; -1 with no overlap.
+ */
 function closenessOf(first: Fingerprints, second: Fingerprints, from: number, to: number, offset: number): number {
   let sum = 0;
   let values = 0;
@@ -213,7 +240,7 @@ function closenessOf(first: Fingerprints, second: Fingerprints, from: number, to
     for (let k = 0; k < a.length; k++) sum += Math.abs(a[k]! - b[k]!);
     values += a.length;
   }
-  return values === 0 ? -1 : sum / values;
+  return values === 0 ? -1 : sum / (values * FINGERPRINT_SCALE);
 }
 
 /**
@@ -241,13 +268,14 @@ function partingFrame(windows: readonly LineUpWindow[], refusable: readonly bool
  * at least 0.7, or when the window holds no scene change. The first and last `EXCUSED_EDGE_MS` and the `excused`
  * ranges (the opening and ending chapters' frames, in the first episode) may disagree. Throws `LineUpError`:
  * `frame-rate` when the rates differ, `no-match` when the peak correlation is under 0.3, and `differs`, when any other window disagrees, with
- * the edge where the pictures part (`partingFrame`) as `atMs`. `labels` name the discs in messages.
+ * the edge where the pictures part (`partingFrame`) as `atMs`. `labels` name the discs in messages. The searches
+ * give the event loop a turn now and then, so a server running this goes on answering.
  */
-export function lineUp(
+export async function lineUp(
   first: Fingerprints,
   second: Fingerprints,
   o: { excused: readonly FrameRange[]; labels: { first: string; second: string } },
-): LineUp {
+): Promise<LineUp> {
   const { labels } = o;
   if (first.fpsNum * second.fpsDen !== second.fpsNum * first.fpsDen) {
     const rate = (f: Fingerprints): string => (f.fpsNum / f.fpsDen).toFixed(3);
@@ -261,7 +289,7 @@ export function lineUp(
   const as = prefixSums(a);
   const bs = prefixSums(b);
   const n = a.length;
-  const coarse = coarseLag(a, as, b, bs, first);
+  const coarse = await coarseLag(a, as, b, bs, first);
   if (!(coarse.correlation >= MIN_PEAK_CORRELATION)) {
     throw new LineUpError('no-match', `The ${labels.second} episode's picture doesn't match the ${labels.first} one's.`);
   }
@@ -281,12 +309,13 @@ export function lineUp(
       for (let i = from; i < to; i++) evidence = Math.max(evidence, a[i]!);
       let agrees = true;
       if (evidence >= SCENE_EVIDENCE) {
-        const own = bestLag(a, as, b, bs, { from, to, minLag: offset - search, maxLag: offset + search, minOverlap: Math.ceil((to - from) / 2) });
+        const own = await bestLag(a, as, b, bs, { from, to, minLag: offset - search, maxLag: offset + search, minOverlap: Math.ceil((to - from) / 2) });
         agrees = Math.abs(own.lag - offset) <= WINDOW_LAG_TOLERANCE && own.correlation >= MIN_WINDOW_CORRELATION;
       }
       const window = { fromFrame: from, toFrame: to, agrees, closeness: closenessOf(first, second, from, to, offset) };
       windows.push(window);
       refusable.push(!agrees && !stretch.excused);
+      await nextTurn();
     }
   }
   const parting = partingFrame(windows, refusable);

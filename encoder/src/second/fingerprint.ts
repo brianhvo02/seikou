@@ -21,6 +21,12 @@ export const FINGERPRINT_HEIGHT = 36;
 const FINGERPRINT_SIZE = FINGERPRINT_WIDTH * FINGERPRINT_HEIGHT;
 
 /**
+ * A fingerprint keeps each normalised value times this, rounded and clamped to a signed byte: steps of 1/32 of a
+ * standard deviation, out to about four either side, which holds all but a few values of any real picture.
+ */
+export const FINGERPRINT_SCALE = 32;
+
+/**
  * A frame whose luma spreads less than this (on the 0 to 255 scale) is taken as flat and left all zeros: normalising
  * a black frame's dither would make loud noise of it, different on every disc.
  */
@@ -34,18 +40,19 @@ export interface Fingerprints {
   fpsDen: number;
   /**
    * One per frame of the episode, in order: the frame's luma values with their mean subtracted, divided by their
-   * standard deviation (a flat frame stays all zeros).
+   * standard deviation, in units of 1/`FINGERPRINT_SCALE` (a flat frame stays all zeros).
    */
-  frames: Float32Array[];
+  frames: Int8Array[];
 }
 
 /**
- * `values` with their mean subtracted, divided by their (population) standard deviation; all zeros when the
- * standard deviation is under one level of 255, which a flat frame's is.
+ * `values` with their mean subtracted, divided by their (population) standard deviation, times `FINGERPRINT_SCALE`,
+ * rounded and clamped to -127 to 127; all zeros when the standard deviation is under one level of 255, which a flat
+ * frame's is.
  */
-export function normaliseFingerprint(values: ArrayLike<number>): Float32Array {
+export function normaliseFingerprint(values: ArrayLike<number>): Int8Array {
   const n = values.length;
-  const out = new Float32Array(n);
+  const out = new Int8Array(n);
   if (n === 0) return out;
   let sum = 0;
   for (let i = 0; i < n; i++) sum += values[i]!;
@@ -54,7 +61,8 @@ export function normaliseFingerprint(values: ArrayLike<number>): Float32Array {
   for (let i = 0; i < n; i++) squares += (values[i]! - mean) ** 2;
   const spread = Math.sqrt(squares / n);
   if (spread < FLAT_SPREAD) return out;
-  for (let i = 0; i < n; i++) out[i] = (values[i]! - mean) / spread;
+  const scale = FINGERPRINT_SCALE / spread;
+  for (let i = 0; i < n; i++) out[i] = Math.max(-127, Math.min(127, Math.round((values[i]! - mean) * scale)));
   return out;
 }
 
@@ -85,6 +93,8 @@ function runVspipe(vspipe: string, script: string, onFrame: (bytes: Uint8Array) 
       if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    // An abort while the script was being written came before the listener: stop now, before vspipe decodes anything.
+    if (signal?.aborted === true) onAbort();
 
     let spawnError: Error | null = null;
     proc.on('error', (e: Error) => {
@@ -127,11 +137,12 @@ function runVspipe(vspipe: string, script: string, onFrame: (bytes: Uint8Array) 
 
 /**
  * Decodes `plan`'s frames through `buildFingerprintScript` and `vspipe` and returns their fingerprints, with the
- * plan's frame rate. The frames share one buffer (about 9 KB a frame, so about 300 MB for a 24-minute episode). The
+ * plan's frame rate. The frames share one buffer of signed bytes (2,304 bytes a frame, so about 80 MB for a 24-minute
+ * episode and at most about 750 MB for the longest one lined up, `MAX_LINE_UP_MS` in `lineup.ts`). The
  * script goes in a temporary folder that is removed afterwards; BestSource's index files go under `cacheDir` (created
  * if missing) and are reused. Rejects with a `ChainError` carrying vspipe's last stderr output when it fails or cannot
  * start, with an `Error` naming both counts when it gives another number of frames than `plan.frameCount`, and with
- * the signal's reason (vspipe stopped) when `signal` aborts.
+ * the signal's reason (vspipe stopped, or never started) when `signal` aborts.
  */
 export async function fingerprintEpisode(
   plan: EpisodePlan,
@@ -146,8 +157,8 @@ export async function fingerprintEpisode(
   try {
     const script = join(dir, 'fingerprint.vpy');
     await writeFile(script, buildFingerprintScript(plan, { cacheDir: cache }));
-    const all = new Float32Array(plan.frameCount * FINGERPRINT_SIZE);
-    const frames: Float32Array[] = [];
+    const all = new Int8Array(plan.frameCount * FINGERPRINT_SIZE);
+    const frames: Int8Array[] = [];
     const count = await runVspipe(
       tools.vspipe,
       script,
