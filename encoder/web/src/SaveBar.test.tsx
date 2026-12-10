@@ -347,7 +347,58 @@ const downloading: ReleaseAnswer = {
   },
 };
 
+/** Picks `release` from the Anime Tosho search on step 1. */
+async function pickFromTosho() {
+  const box = await screen.findByRole('searchbox', { name: 'Search Anime Tosho' });
+  fireEvent.change(box, { target: { value: 'lantern' } });
+  fireEvent.submit(box.closest('form')!);
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(release.label.replace(/[[\]()]/g, '\\$&')) }));
+}
+
 describe('SaveBar downloads', () => {
+  it("keeps Save off and names the release when a chosen file's download failed", async () => {
+    const failed: ReleaseAnswer = {
+      ...downloading,
+      download: { ...downloading.download!, state: 'failed', reason: 'Anime Tosho stopped answering.', files: [downloading.download!.files[0]!, { id: '12', state: 'failed', tracks: 1, tracksDone: 0 }] },
+    };
+    const api = fakeApi({
+      searchTosho: vi.fn(async () => [{ toshoId: 7, title: release.label, date: 1_700_000_000 }]),
+      fetchRelease: vi.fn(async () => failed),
+    });
+    render(<App api={api} />);
+    await pickFromTosho();
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
+    expect(screen.getByText(`${release.label} did not download; try again on the Releases step, or choose another file`)).toBeTruthy();
+    expect(screen.queryByText('Waiting for subtitles to download')).toBeNull();
+  });
+
+  it('restores a record whose release is still downloading once it is complete, with its ticks and timing, not dirty', async () => {
+    const saveRecord = vi.fn(async (r: SubtitleRecord) => ({ ...r, savedAt: '2026-11-07T11:00:00.000Z' }));
+    const api = fakeApi({
+      record: vi.fn(async () => ({ record, missing: [] })),
+      release: vi.fn(async () => downloading),
+      fetchRelease: vi.fn(async () => downloading),
+      download: vi.fn(async () => ({ ...release, download: null })),
+      saveRecord,
+    });
+    render(<App api={api} />);
+    // nothing is restored, and Save is off, until the release is complete
+    expect(await screen.findByText(/Waiting for .* to download before restoring/)).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Restored the choices saved'), { timeout: 3000 });
+    // the session holds the download while it waits
+    expect(api.fetchRelease).toHaveBeenCalledWith(7, 0);
+    // not dirty: Queue encode is on
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Queue encode' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(saveRecord).toHaveBeenCalled());
+    const saved = saveRecord.mock.calls[0]![0];
+    expect(saved.episodes.map((e) => e.tracks.map((t) => [t.file, t.shiftMs]))).toEqual([
+      [['releases/tosho-7/11-t1.ass', 1200]],
+      [['releases/tosho-7/12-t1.ass', 1200]],
+    ]);
+  });
+
   it('keeps Save off and says why while a chosen track downloads', async () => {
     let finish: (a: ReleaseAnswer) => void = () => {};
     const api = fakeApi({

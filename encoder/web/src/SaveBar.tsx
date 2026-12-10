@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type Dispatch, type ReactNode } from 'reac
 import { ApiError, type HelperApi } from './api';
 import type { EpisodesAnswer, RecordAnswer, RecordRelease, ReleaseAnswer, SessionInfo, SubtitleRecord } from './api-types';
 import { navigate, routeHref } from './app/router';
-import { currentForm, downloadingEpisodes, fromRecord, releaseOf, toRecord, type HelperAction, type HelperState } from './helper-model';
+import { currentForm, fromRecord, unreadyChoices, releaseOf, toRecord, type HelperAction, type HelperState } from './helper-model';
 import { DOWNLOAD_POLL_MS } from './use-downloads';
 
 /** What the save bar needs. `session` and `episodes` are null until the page has loaded them. */
@@ -52,9 +52,31 @@ function toshoIdOf(key: string): number | null {
 /** Why Save is off while an episode's chosen file is still downloading. */
 const WAITING_TEXT = 'Waiting for subtitles to download';
 
+/** Why Save is off while an episode's chosen file failed to download. */
+const failedText = (label: string): string => `${label} did not download; try again on the Releases step, or choose another file`;
+
 /** Whether a release answer's download is still to finish. */
 function stillDownloading(answer: ReleaseAnswer): boolean {
   return answer.download?.state === 'queued' || answer.download?.state === 'running';
+}
+
+/**
+ * `answer` once its download is complete or failed: asked again every second (`HelperApi.download`; a download the
+ * backend forgot is read as the stored release). Null when `live` turns false meanwhile.
+ */
+async function completed(api: HelperApi, answer: ReleaseAnswer, offset: number, live: () => boolean): Promise<ReleaseAnswer | null> {
+  let release = answer;
+  while (stillDownloading(release)) {
+    await new Promise((r) => setTimeout(r, DOWNLOAD_POLL_MS));
+    if (!live()) return null;
+    try {
+      release = await api.download(answer.key, offset);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+      release = { ...(await api.release(answer.key, offset)), download: null };
+    }
+  }
+  return live() ? release : null;
 }
 
 /** Said with the line about replacing saved choices when a queued or interrupted encode uses them. */
@@ -69,9 +91,12 @@ const QUEUED_JOBS_WARNING = 'A queued encode uses the current choices; it will s
  * leaving the rest of the page as the user has it; the user's own files cannot be fetched, so it asks to add them
  * again. While an episode with no file now had tracks from a saved release that is missing and not back in the pool,
  * Save is off, because it would write the record without its tracks. Save is also off while an episode's chosen file is
- * still downloading, and says so ("Waiting for subtitles to download"). A release fetched again that the backend
- * downloads is waited for (asked every second) before the saved choices are restored, so episodes whose files come
- * last get theirs back too; a failed download says why. When the disc's playlist has choices saved for
+ * not downloaded, and says why: "Waiting for subtitles to download", or, when its download failed, that the release
+ * did not download and to try again or choose another file. A saved record whose release is still downloading (the
+ * download queue is shared with other sessions) is restored only once that release is complete, the load holding the
+ * download meanwhile (and Save off); one that fails is treated as gone. A release fetched again is waited for the same
+ * way before the saved choices are restored, so episodes whose files come last get theirs back too; a failed download
+ * says why. Either wait, when the page goes, lets go of the download it held. When the disc's playlist has choices saved for
  * another episode list (said on load, or by a save the backend refused for it), a line says so and that saving here
  * replaces them (and, when a queued or interrupted encode uses them, that it will stop with a mismatch), and only then does Save ask the backend to replace them. Save writes `toRecord` of the state and
  * answers "Saved at <time>" or the server's message. "Queue encode" opens the queue dialog for the run's playlist and episode
@@ -91,6 +116,8 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
   const [otherSpec, setOtherSpec] = useState<string | null>(null);
   // how many queued or interrupted encodes use the choices that save would replace
   const [queuedJobs, setQueuedJobs] = useState(0);
+  // whether the saved record waits for a release's download before it is restored
+  const [restoring, setRestoring] = useState(false);
   const dirty = useRef(state.dirty);
   dirty.current = state.dirty;
   const mounted = useRef(true);
@@ -104,6 +131,8 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
   useEffect(() => {
     if (episodes === null) return;
     let live = true;
+    // releases this load holds while it waits for their downloads
+    const held: string[] = [];
     void (async () => {
       let answer: RecordAnswer;
       try {
@@ -124,7 +153,37 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
       if (answer.record === null) return;
       const record = currentForm(answer.record);
       const offset = record.anilist?.episodeOffset ?? 0;
-      const answers = await Promise.all(record.releases.map((r) => api.release(r.id, offset).catch((): ReleaseAnswer | null => null)));
+      const asked = await Promise.all(record.releases.map((r) => api.release(r.id, offset).catch((): ReleaseAnswer | null => null)));
+      if (!live) return;
+      // a release still downloading is waited for (holding it, so it is not cancelled meanwhile): restored before its
+      // files are in, its episodes would find no file and later take every track with no timing
+      const waitingFor = record.releases.filter((_, i) => asked[i] !== null && stillDownloading(asked[i]!));
+      if (waitingFor.length > 0) {
+        setRestoring(true);
+        setStatus({ ok: true, text: `Waiting for ${waitingFor.map((r) => r.label).join(', ')} to download before restoring the saved choices.` });
+      }
+      const answers = await Promise.all(
+        record.releases.map(async (r, i): Promise<ReleaseAnswer | null> => {
+          const first = asked[i] ?? null;
+          const toshoId = toshoIdOf(r.id);
+          if (first === null || !stillDownloading(first) || toshoId === null) return first;
+          try {
+            held.push(r.id);
+            const done = await completed(api, await api.fetchRelease(toshoId, offset), offset, () => live);
+            if (done === null || done.download?.state === 'failed') {
+              api.cancelDownload(r.id).catch(() => undefined);
+              return null;
+            }
+            return done;
+          } catch {
+            api.cancelDownload(r.id).catch(() => undefined);
+            return null;
+          }
+        }),
+      );
+      // the wait is over: a release restored is the pool's to let go of, one that failed was let go of above
+      held.length = 0;
+      setRestoring(false);
       if (!live) return;
       const found = answers.filter((a): a is ReleaseAnswer => a !== null);
       const gone = record.releases.filter((_, i) => answers[i] === null).map((r) => r.id);
@@ -141,6 +200,8 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
       setStatus({ ok: true, text: partly ? `Restored what was saved ${when}, except ${gone.length === 1 ? 'a release' : 'some releases'}.` : `Restored the choices saved ${when}.` });
     })();
     return () => {
+      // a page gone while it waited lets go of the downloads it held (a restored release is the pool's now)
+      for (const key of held) api.cancelDownload(key).catch(() => undefined);
       live = false;
     };
   }, [api, dispatch, episodes]);
@@ -175,18 +236,17 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
     setFetching(gone.id);
     const offset = state.episodeOffset;
     try {
-      let release = await api.fetchRelease(toshoId, offset);
       // the backend downloads the release file by file; the saved choices are restored once every file is in
-      while (stillDownloading(release)) {
-        await new Promise((r) => setTimeout(r, DOWNLOAD_POLL_MS));
-        if (!mounted.current) return;
-        release = await api.download(gone.id, offset);
+      const release = await completed(api, await api.fetchRelease(toshoId, offset), offset, () => mounted.current);
+      if (release === null) {
+        // the page went while it waited: the release is in no pool, so nothing else lets go of it
+        api.cancelDownload(gone.id).catch(() => undefined);
+        return;
       }
       if (release.download?.state === 'failed') {
         api.cancelDownload(gone.id).catch(() => undefined);
         throw new Error(release.download.reason ?? `${gone.label} did not download.`);
       }
-      if (!mounted.current) return;
       dispatch({ type: 'restoreRelease', record, release, disc: episodes });
       setMissing((m) => m.filter((x) => x.id !== gone.id));
       setGoneIds((ids) => ids.filter((id) => id !== gone.id));
@@ -207,7 +267,11 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
   const blocks = (r: RecordRelease): boolean =>
     releaseOf(state, r.id) === null && (saved?.episodes.some((e) => state.choices[e.index] === undefined && e.tracks.some((t) => t.release === r.id)) ?? false);
   const blocked = gone.some(blocks);
-  const waiting = downloadingEpisodes(state).length > 0;
+  // Save waits until every chosen track is downloaded; a failed one must be tried again or replaced
+  const unready = unreadyChoices(state);
+  const failedRelease = unready.find((u) => u.failed)?.pooled.release.label ?? null;
+  const waitText = failedRelease !== null ? failedText(failedRelease) : unready.length > 0 ? WAITING_TEXT : null;
+  const waiting = waitText !== null;
 
   return (
     <>
@@ -228,7 +292,7 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
         <button
           type="button"
           className="primary"
-          disabled={session === null || saving || blocked || waiting}
+          disabled={session === null || saving || blocked || waiting || restoring}
           aria-describedby={waiting ? 'save-waiting' : undefined}
           onClick={() => void save()}
         >
@@ -237,7 +301,7 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
       </div>
       {waiting && (
         <p id="save-waiting" className="save-status muted">
-          {WAITING_TEXT}
+          {waitText}
         </p>
       )}
       {(status !== null || gone.length > 0 || otherSpec !== null) && (

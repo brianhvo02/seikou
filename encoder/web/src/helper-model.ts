@@ -247,6 +247,20 @@ export function episodeReady(state: Pick<HelperState, 'releases' | 'choices'>, e
   return pooled !== null && fileReady(pooled, choice.fileId);
 }
 
+/**
+ * Every episode whose chosen file, from a pooled release, is not downloaded (`fileReady`), with that release and
+ * whether its download failed (the release's or the file's) rather than still running or queued.
+ */
+export function unreadyChoices(state: Pick<HelperState, 'releases' | 'choices'>): { readonly episode: number; readonly pooled: PooledRelease; readonly failed: boolean }[] {
+  return Object.entries(state.choices).flatMap(([e, c]) => {
+    if (c === 'none') return [];
+    const pooled = releaseOf(state, c.releaseKey);
+    if (pooled === null || fileReady(pooled, c.fileId)) return [];
+    const failed = pooled.download?.state === 'failed' || fileDownload(pooled, c.fileId)?.state === 'failed';
+    return [{ episode: Number(e), pooled, failed }];
+  });
+}
+
 /** The episodes of `state` whose chosen file is still downloading: queued or running, not failed. */
 export function downloadingEpisodes(state: Pick<HelperState, 'releases' | 'choices'>): number[] {
   return Object.entries(state.choices).flatMap(([e, c]) => {
