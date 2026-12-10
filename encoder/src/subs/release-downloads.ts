@@ -50,8 +50,9 @@ export class ReleaseDownloads {
   /**
    * Asks for release `toshoId` on behalf of `holder`, and answers its state. A release queued or downloading gains the
    * holder, and `fileOrder` (indices into the listing) orders the files not yet started; one failed or done is queued
-   * again, keeping its holders (a try again keeps the tracks already stored, through the download cache; a done
-   * release is asked for again only when its stored files went, so the caller looks in the cache first).
+   * again, keeping its holders (a try again keeps the tracks already stored, through the download cache, and answers
+   * the files the failed download did as done; a done release is asked for again only when its stored files went, so
+   * the caller looks in the cache first).
    */
   request(toshoId: number, fileOrder: FileOrder, holder: string): ReleaseDownload {
     const key = `tosho-${toshoId}`;
@@ -61,6 +62,10 @@ export class ReleaseDownloads {
       existing.order = fileOrder;
       return snapshot(existing);
     }
+    // A try again keeps serving the files the failed download did until they are done again; a done release asked
+    // for again lost stored files, so its partial is not trusted.
+    const partial = existing?.state === 'failed' ? existing.partial : null;
+    const kept = new Set(partial?.files.map((f) => f.id) ?? []);
     const entry: Entry = {
       key,
       toshoId,
@@ -68,10 +73,11 @@ export class ReleaseDownloads {
       holders: new Set([...(existing?.holders ?? []), holder]),
       order: fileOrder,
       state: 'queued',
-      files: [],
-      // A try again keeps serving the files the failed download did until they are done again; a done release asked
-      // for again lost stored files, so its partial is not trusted.
-      partial: existing?.state === 'failed' ? existing.partial : null,
+      // A try again keeps the files the failed download did as done, so they never show as queued again.
+      files: partial
+        ? (existing?.files ?? []).map((f) => (kept.has(f.id) ? { ...f, state: 'done', tracksDone: f.tracks } : { ...f, state: 'queued', tracksDone: 0 }))
+        : [],
+      partial,
       abort: new AbortController(),
     };
     this.entries.set(key, entry);
@@ -133,13 +139,14 @@ export class ReleaseDownloads {
           }
           return entry.order(files);
         },
+        // a file a try again kept as done is read again from the download cache without showing as running
         onFileStart: (id) => {
           const f = file(id);
-          if (f) f.state = 'running';
+          if (f && f.state !== 'done') f.state = 'running';
         },
         onTrack: (id) => {
           const f = file(id);
-          if (f) f.tracksDone++;
+          if (f && f.state !== 'done') f.tracksDone++;
         },
         onFile: (partial, id) => {
           const f = file(id);

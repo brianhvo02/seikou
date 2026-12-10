@@ -906,4 +906,16 @@ describe('release downloads', () => {
     expect(episodeReady(s, 2)).toBe(false);
     expect(releaseOf(s, 'tosho-7')?.download?.reason).toBe('Anime Tosho stopped answering.');
   });
+
+  it('a try again keeps the tracks the user unticked on a file the failed download already did', () => {
+    const failed = run(added(downloading({ '11': 'done', '12': 'running' })), { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'failed' }, 'failed') });
+    const start = run(failed, { type: 'chooseTracks', episode: 1, trackIds: ['t2'] });
+    // the try again lists file 11 as queued again while still serving its tracks from the earlier download
+    const retry = downloading({ '11': 'done' }, 'queued');
+    const requeued: ReleaseAnswer = { ...retry, download: { ...retry.download!, files: retry.download!.files.map((f) => ({ ...f, state: 'queued', tracksDone: 0 })) } };
+    const queued = run(start, { type: 'updateDownload', answer: requeued });
+    expect(queued.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t2'] });
+    const s = run(queued, { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'running' }) });
+    expect(s.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t2'] });
+  });
 });

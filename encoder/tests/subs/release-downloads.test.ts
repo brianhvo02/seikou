@@ -250,4 +250,26 @@ describe('ReleaseDownloads', () => {
     downloads.release('tosho-88', 'b');
     expect(downloads.state('tosho-88')).toBeNull();
   });
+
+  it('try again keeps the files the failed download did done', async () => {
+    tosho.releases.set(89, release(89, 3, 2));
+    downloads.request(89, identity, 'a');
+    await vi.waitFor(() => expect(tosho.started).toHaveLength(3));
+    tosho.open(url(8901, 0));
+    tosho.open(url(8901, 1));
+    await vi.waitFor(() => expect(doneIds('tosho-89')).toEqual(['8901']));
+    tosho.fail(url(8902), new Error('Anime Tosho answered 503'));
+    await vi.waitFor(() => expect(downloads.state('tosho-89')!.state).toBe('failed'));
+    const done = { id: '8901', state: 'done', tracks: 2, tracksDone: 2 };
+    const retry = downloads.request(89, identity, 'a');
+    expect(retry.files.find((f) => f.id === '8901')).toEqual(done);
+    expect(retry.files.find((f) => f.id === '8902')).toEqual({ id: '8902', state: 'queued', tracks: 2, tracksDone: 0 });
+    const seen: string[] = [];
+    const watch = setInterval(() => { const f = downloads.state('tosho-89')?.files.find((x) => x.id === '8901'); if (f) seen.push(`${f.state}:${f.tracksDone}`); }, 1);
+    tosho.openAll();
+    await vi.waitFor(() => expect(downloads.state('tosho-89')!.state).toBe('done'));
+    clearInterval(watch);
+    expect(new Set(seen)).toEqual(new Set(['done:2']));
+    expect(downloads.state('tosho-89')!.files.find((f) => f.id === '8901')).toEqual(done);
+  });
 });

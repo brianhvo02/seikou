@@ -379,9 +379,13 @@ function fillFrom(state: HelperState, pooled: PooledRelease, only?: ReadonlySet<
   return next;
 }
 
-/** The ids of the files of `pooled` that are downloaded now and were not in `old`. */
+/**
+ * The ids of the files of `pooled` that are downloaded now and had no tracks in `old`. A file that already had tracks
+ * (a try again downloading it once more) never arrives again, so the tracks an episode left unticked stay so.
+ */
 function newlyReady(old: PooledRelease | null, pooled: PooledRelease): Set<string> {
-  return new Set(pooled.release.files.filter((f) => fileReady(pooled, f.id) && (old === null || !fileReady(old, f.id))).map((f) => f.id));
+  const hadTracks = (id: string): boolean => old?.release.files.some((f) => f.id === id && f.tracks.length > 0) === true;
+  return new Set(pooled.release.files.filter((f) => fileReady(pooled, f.id) && (old === null || (!fileReady(old, f.id) && !hadTracks(f.id)))).map((f) => f.id));
 }
 
 /**
