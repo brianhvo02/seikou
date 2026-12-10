@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { rankReleases } from '@seikou/fansubs/choose';
 import { FetchCache } from '@seikou/fansubs/fetch-cache';
 import type { SeaDexRelease } from '@seikou/fansubs/seadex';
-import { NotFoundOnTosho } from '@seikou/fansubs/tosho';
+import { NotFoundOnTosho, type ToshoFile, type ToshoRelease } from '@seikou/fansubs/tosho';
 import { readBody } from '../../../server/src/http';
 import { ReleaseCache, UploadRejected, type CachedRelease } from '../subs/release-cache';
+import { ReleaseDownloads, type ReleaseDownload } from '../subs/release-downloads';
 import { matchRelease } from '../subs/release-match';
 import { SubtitleEncodingError } from '../subs/srt-to-ass';
 import { DiscRequestError, episodePlans } from './disc-routes';
@@ -41,6 +42,97 @@ export function releaseCacheOf(app: AppContext): ReleaseCache {
   return cache;
 }
 
+const downloads = new WeakMap<AppContext, ReleaseDownloads>();
+
+/**
+ * The one `ReleaseDownloads` of the app, over its `ReleaseCache`: every Anime Tosho release the helper downloads goes
+ * through it, so the app's sessions share one queue and one partial state per release.
+ */
+export function downloadsOf(app: AppContext): ReleaseDownloads {
+  let queue = downloads.get(app);
+  if (!queue) {
+    queue = new ReleaseDownloads(releaseCacheOf(app));
+    downloads.set(app, queue);
+  }
+  return queue;
+}
+
+/** The Anime Tosho id of a release key `tosho-<id>`, or null for any other key. */
+function toshoIdOf(key: string): number | null {
+  const m = /^tosho-(\d{1,15})$/.exec(key);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * A release as far as it is known: the one stored complete, with no download; else, while a download of it is
+ * known, the release built from its listing (every file, those not done yet with no tracks) and the files and fonts
+ * done so far, with the download's state. Null when neither is.
+ */
+async function knownRelease(app: AppContext, key: string): Promise<{ release: CachedRelease; download: ReleaseDownload | null } | null> {
+  const cache = releaseCacheOf(app);
+  const complete = await cache.getComplete(key);
+  if (complete) return { release: complete, download: null };
+  const queue = downloadsOf(app);
+  const download = queue.state(key);
+  const toshoId = toshoIdOf(key);
+  if (!download || toshoId === null) return null;
+  const listing = cache.knownListing(toshoId);
+  return { release: downloadingRelease(key, listing, queue.partial(key)), download: listed(download, listing) };
+}
+
+/** `download` with its files listed from `listing` as queued while the download has not read its listing yet. */
+function listed(download: ReleaseDownload, listing: ToshoRelease | null): ReleaseDownload {
+  if (download.files.length > 0 || !listing) return download;
+  return { ...download, files: listing.files.map((f) => ({ id: String(f.id), state: 'queued', tracks: f.tracks.length, tracksDone: 0 })) };
+}
+
+/** A downloading release: `listing`'s files in order, each from `partial` once done, else with no tracks yet. */
+function downloadingRelease(key: string, listing: ToshoRelease | null, partial: CachedRelease | null): CachedRelease {
+  const done = new Map((partial?.files ?? []).map((f) => [f.id, f]));
+  const files = listing ? listing.files.map((f) => done.get(String(f.id)) ?? { id: String(f.id), name: f.name, tracks: [] }) : [...done.values()];
+  const title = listing?.title ?? partial?.label ?? '';
+  return {
+    key,
+    source: 'tosho',
+    label: title,
+    group: partial?.group ?? /^\[([^\]]+)\]/.exec(title)?.[1] ?? '',
+    files,
+    fonts: partial?.fonts ?? [],
+    ...(partial?.skipped ? { skipped: partial.skipped } : {}),
+  };
+}
+
+/**
+ * The order to download a release's files in for episodes 1 to `count` at `offset`: each episode's chosen file in
+ * episode order, then the episodes' other candidates, then (as `fetchTosho` goes on in listing order) the rest.
+ */
+function fileOrder(count: number, offset: number): (files: readonly ToshoFile[]) => readonly number[] {
+  const episodes = Array.from({ length: count }, (_, i) => i + 1);
+  return (files) => {
+    const at = new Map(files.map((f, i) => [String(f.id), i]));
+    const { rows } = matchRelease(
+      files.map((f) => ({ id: String(f.id), name: f.name, tracks: [] })),
+      episodes,
+      offset,
+    );
+    const ids = [...rows.flatMap((r) => (r.fileId === null ? [] : [r.fileId])), ...rows.flatMap((r) => r.candidates.slice(1))];
+    return ids.map((id) => at.get(id)!);
+  };
+}
+
+/** The number of episodes in the session's plan, or null after answering as `answerRelease` does when there is none. */
+async function episodeCount(res: ServerResponse, session: HelperSession): Promise<number | null> {
+  try {
+    return (await episodePlans(session)).length;
+  } catch (e) {
+    if (e instanceof DiscRequestError) {
+      httpError(res, e.status, e.code, e.message);
+      return null;
+    }
+    throw e;
+  }
+}
+
 /** The request's query parameters. */
 function queryOf(req: IncomingMessage): URLSearchParams {
   return new URL(req.url ?? '/', 'http://helper.invalid').searchParams;
@@ -54,20 +146,21 @@ function offsetOf(req: IncomingMessage): number | null {
 }
 
 /**
- * Answers `release` with its `match` against the session's episodes, 1 to N for the N episodes of its plan
+ * Answers `release` with `extra` and its `match` against the session's episodes, 1 to N for the N episodes of its plan
  * (`episodePlans`, the one `GET /api/sessions/<id>/episodes` answers from); a playlist the plan cannot be made for
  * answers as that route does (422 `bad-episode-spec` or `no-audio`).
  */
-async function answerRelease(res: ServerResponse, session: HelperSession, release: CachedRelease, offset: number): Promise<void> {
-  let count: number;
-  try {
-    count = (await episodePlans(session)).length;
-  } catch (e) {
-    if (e instanceof DiscRequestError) return httpError(res, e.status, e.code, e.message);
-    throw e;
-  }
+async function answerRelease(
+  res: ServerResponse,
+  session: HelperSession,
+  release: CachedRelease,
+  offset: number,
+  extra: { download?: ReleaseDownload | null } = {},
+): Promise<void> {
+  const count = await episodeCount(res, session);
+  if (count === null) return;
   const episodes = Array.from({ length: count }, (_, i) => i + 1);
-  json(res, 200, { ...release, match: matchRelease(release.files, episodes, offset) });
+  json(res, 200, { ...release, match: matchRelease(release.files, episodes, offset), ...extra });
 }
 
 /**
@@ -123,11 +216,21 @@ interface SeaDexRow {
  *                                         `rankReleases` order, then the private-tracker ones, each with its
  *                                         Anime Tosho id (`toshoId`) or why it has none (`unavailable`)
  *   GET  /fansubs/search?q=               Anime Tosho releases `{ toshoId, title, date }[]`, date in epoch seconds
- *   POST /fansubs/fetch?offset=           body `{ toshoId }`; the cached release plus `match`
+ *   POST /fansubs/fetch?offset=           body `{ toshoId }`; answers at once: a release stored complete plus `match`
+ *                                         and `download: null`; else, after reading its listing, the release as
+ *                                         far as it has downloaded (every file listed, those not done with no
+ *                                         tracks) plus `match` and `download` (`ReleaseDownload`), with the
+ *                                         session as one of the download's holders and its files ordered by the
+ *                                         episodes they match at `offset`
+ *   GET  /fansubs/downloads/<key>?offset= the same answer for a release stored or downloading, as it is now;
+ *                                         404 `not-found` otherwise
+ *   DELETE /fansubs/downloads/<key>       204: the session no longer holds the download, which is cancelled once
+ *                                         no session does
  *   PUT  /uploads/<batch>/<name>          one raw file of an upload batch (`batch`: 16 lower-case hex digits)
  *   POST /uploads/<batch>/commit?offset=  stores the batch as a local release and removes it; answers as fetch does
- *   GET  /releases/<key>?offset=          a cached release plus `match`
- *   GET  /releases/<key>/fonts/<name>     a font of the release
+ *   GET  /releases/<key>?offset=          a cached release plus `match`, or a downloading one as far as it goes,
+ *                                         with `download` as the downloads route answers it
+ *   GET  /releases/<key>/fonts/<name>     a font of the release, or of the files a download has done so far
  *
  * `match` is `matchRelease` of the release's files against the session's episodes 1 to N, with `offset` as the
  * episode offset. Errors: 400 `bad-request` or `empty-query`, 404 `not-on-tosho` or `not-found`, 413 `too-large`,
@@ -187,7 +290,41 @@ export const fansubRoutes: RouteTable = [
         return httpError(res, 400, 'bad-request', 'The body must be { "toshoId": <number> }.');
       }
       const id = toshoId;
-      await upstream(res, 'tosho', async () => answerRelease(res, session, await releaseCacheOf(app).fetchTosho(id), offset));
+      const key = `tosho-${id}`;
+      const cache = releaseCacheOf(app);
+      // a release stored complete needs no download; a download only remembered as done is not trusted
+      const complete = await cache.getComplete(key);
+      if (complete) return answerRelease(res, session, complete, offset, { download: null });
+      await upstream(res, 'tosho', async () => {
+        const listing = await cache.toshoListing(id);
+        const count = await episodeCount(res, session);
+        if (count === null) return;
+        const queue = downloadsOf(app);
+        const download = listed(queue.request(id, fileOrder(count, offset), session.id), listing);
+        await answerRelease(res, session, downloadingRelease(key, listing, queue.partial(key)), offset, { download });
+      });
+    }),
+  ],
+  [
+    'GET',
+    /^\/fansubs\/downloads\/([^/]+)$/,
+    sessionRoute(async (req, res, match, app, session) => {
+      const offset = offsetOf(req);
+      if (offset === null) return httpError(res, 400, 'bad-request', 'offset must be a whole number.');
+      const known = await knownRelease(app, decode(match[1]!) ?? '');
+      if (!known) return httpError(res, 404, 'not-found', 'No such release or download.');
+      await answerRelease(res, session, known.release, offset, { download: known.download });
+    }),
+  ],
+  [
+    'DELETE',
+    /^\/fansubs\/downloads\/([^/]+)$/,
+    sessionRoute(async (_req, res, match, app, session) => {
+      const key = decode(match[1]!);
+      if (key === null || toshoIdOf(key) === null) return httpError(res, 400, 'bad-request', 'Bad release key.');
+      downloadsOf(app).release(key, session.id);
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
     }),
   ],
   [
@@ -241,9 +378,13 @@ export const fansubRoutes: RouteTable = [
     sessionRoute(async (req, res, match, app, session) => {
       const offset = offsetOf(req);
       if (offset === null) return httpError(res, 400, 'bad-request', 'offset must be a whole number.');
-      const release = await releaseCacheOf(app).get(decode(match[1]!) ?? '');
-      if (!release) return httpError(res, 404, 'not-found', 'No such release.');
-      await answerRelease(res, session, release, offset);
+      const key = decode(match[1]!) ?? '';
+      const known = await knownRelease(app, key);
+      if (known) return answerRelease(res, session, known.release, offset, { download: known.download });
+      // stored with a file gone and not downloading: answered as stored, as before
+      const stored = await releaseCacheOf(app).get(key);
+      if (!stored) return httpError(res, 404, 'not-found', 'No such release.');
+      await answerRelease(res, session, stored, offset);
     }),
   ],
   [
@@ -251,9 +392,10 @@ export const fansubRoutes: RouteTable = [
     /^\/releases\/([^/]+)\/fonts\/([^/]+)$/,
     sessionRoute(async (_req, res, match, app) => {
       const cache = releaseCacheOf(app);
-      const release = await cache.get(decode(match[1]!) ?? '');
+      const key = decode(match[1]!) ?? '';
       const name = decode(match[2]!);
-      const font = release?.fonts.find((f) => f.name === name);
+      const font =
+        downloadsOf(app).partial(key)?.fonts.find((f) => f.name === name) ?? (await cache.get(key))?.fonts.find((f) => f.name === name);
       if (!font) return httpError(res, 404, 'not-found', 'No such font.');
       const bytes = await cache.read(font.path);
       res.writeHead(200, {

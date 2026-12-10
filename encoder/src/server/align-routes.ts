@@ -15,7 +15,7 @@ import { isMirror } from '../nas/mirror';
 import type { EpisodePlan } from '../plan/episodes';
 import type { CachedTrack } from '../subs/release-cache';
 import { DiscRequestError, episodePlans } from './disc-routes';
-import { releaseCacheOf } from './fansub-routes';
+import { downloadsOf, releaseCacheOf } from './fansub-routes';
 import { fetchFailure, sessionsOf } from './sessions';
 import { httpError, json, sessionRoute, type AppContext, type HelperSession, type RouteTable } from './http';
 
@@ -279,10 +279,13 @@ async function planOf(res: ServerResponse, session: HelperSession, raw: string):
   return { plans, episode };
 }
 
-/** The tracks of a cached release's file, or null after answering 404 when the release or file is not cached. */
+/**
+ * The tracks of a cached release's file, or of a file a download of the release has done; null after answering 404
+ * when neither has it.
+ */
 async function tracksOf(res: ServerResponse, app: AppContext, releaseKey: string, fileId: string): Promise<readonly CachedTrack[] | null> {
-  const release = await releaseCacheOf(app).get(releaseKey);
-  const file = release?.files.find((f) => f.id === fileId);
+  const done = downloadsOf(app).partial(releaseKey)?.files.find((f) => f.id === fileId);
+  const file = done ?? (await releaseCacheOf(app).get(releaseKey))?.files.find((f) => f.id === fileId);
   if (!file) {
     httpError(res, 404, 'not-found', 'No such release or file.');
     return null;

@@ -8,7 +8,7 @@ import { dialogueIntervals } from '@seikou/fansubs/dialogue';
 import type { FetchCache } from '@seikou/fansubs/fetch-cache';
 import { NotFoundOnTosho, PACK_DOWNLOAD_BYTES } from '@seikou/fansubs/tosho';
 import { Semaphore } from '@seikou/fansubs/semaphore';
-import type { Tosho, ToshoFile } from '@seikou/fansubs/tosho';
+import type { Tosho, ToshoFile, ToshoRelease } from '@seikou/fansubs/tosho';
 import { fetchTrack } from '@seikou/fansubs/tracks';
 import { trackKind } from './release-match';
 import type { ReleaseFileInfo, TrackKind } from './release-match';
@@ -119,6 +119,10 @@ export async function readCachedRelease(dataDir: string, key: string): Promise<C
  */
 export class ReleaseCache {
   private readonly root: string;
+  /** Anime Tosho listings read or being read for releases not yet stored complete, by Tosho id. */
+  private readonly listings = new Map<number, Promise<ToshoRelease>>();
+  /** The listings of `listings` that have arrived. */
+  private readonly listed = new Map<number, ToshoRelease>();
 
   /** `dataDir` is the app data directory (created as needed); `deps.fetchCache` keeps the raw downloads. */
   constructor(
@@ -144,10 +148,9 @@ export class ReleaseCache {
    */
   async fetchTosho(toshoId: number, signal?: AbortSignal, hooks: ToshoFetchHooks = {}): Promise<CachedRelease> {
     const key = `tosho-${toshoId}`;
-    const stored = await this.get(key);
-    if (stored && (await this.complete(stored))) return stored;
-    const release = await this.deps.tosho.byId(toshoId, { signal });
-    if (!release) throw new NotFoundOnTosho(`release ${toshoId}`);
+    const stored = await this.getComplete(key);
+    if (stored) return stored;
+    const release = await (this.listings.get(toshoId) ?? this.readListing(toshoId, { signal }));
     const listing = release.files;
     const group = /^\[([^\]]+)\]/.exec(release.title)?.[1] ?? '';
     const done: ({ file: CachedReleaseFile; skipped: SkippedTrack[]; fonts: Map<string, { name: string; path: string }> } | undefined)[] =
@@ -213,7 +216,38 @@ export class ReleaseCache {
       signal?.removeEventListener('abort', onAbort);
     }
     if (failure) throw (failure as { error: unknown }).error;
-    return this.commit(assemble());
+    const complete = await this.commit(assemble());
+    this.listings.delete(toshoId);
+    this.listed.delete(toshoId);
+    return complete;
+  }
+
+  /**
+   * Release `toshoId`'s listing on Anime Tosho (its title and files, one urgent request), read once and kept until the
+   * release is stored complete, so `fetchTosho` reads no listing again. Throws `NotFoundOnTosho` when the release is
+   * unknown and the client's error on a failed read; a failed read is not kept.
+   */
+  toshoListing(toshoId: number): Promise<ToshoRelease> {
+    return this.listings.get(toshoId) ?? this.readListing(toshoId, { urgent: true });
+  }
+
+  /** The listing of `toshoId` when one has arrived and the release is not yet stored complete, else null. */
+  knownListing(toshoId: number): ToshoRelease | null {
+    return this.listed.get(toshoId) ?? null;
+  }
+
+  /** Reads and keeps a listing (see `toshoListing`). */
+  private readListing(toshoId: number, opts: { urgent?: boolean; signal?: AbortSignal }): Promise<ToshoRelease> {
+    const reading = this.deps.tosho.byId(toshoId, opts).then((release) => {
+      if (!release) throw new NotFoundOnTosho(`release ${toshoId}`);
+      if (this.listings.get(toshoId) === reading) this.listed.set(toshoId, release);
+      return release;
+    });
+    this.listings.set(toshoId, reading);
+    reading.catch(() => {
+      if (this.listings.get(toshoId) === reading) this.listings.delete(toshoId);
+    });
+    return reading;
   }
 
   /** One file of a Tosho release: its tracks one by one, then (when any track was kept) its font pack. */
@@ -303,6 +337,12 @@ export class ReleaseCache {
   /** The stored release for `key`, or null when none is stored (or the key is not one the cache makes). */
   async get(key: string): Promise<CachedRelease | null> {
     return readCachedRelease(this.root, key);
+  }
+
+  /** The stored release for `key` when every track and font file it names is still there, else null. */
+  async getComplete(key: string): Promise<CachedRelease | null> {
+    const stored = await this.get(key);
+    return stored && (await this.complete(stored)) ? stored : null;
   }
 
   /** The bytes of a cached file by its path relative to the data directory; throws for a path outside it. */

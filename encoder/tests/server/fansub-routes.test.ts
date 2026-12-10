@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RateLimited } from '@seikou/titles/pacer';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { fixtureFansubSources } from '@seikou/fansubs/fixture-sources';
+import type { Tosho, ToshoRelease } from '@seikou/fansubs/tosho';
+import { RateLimited, type PacedOptions } from '@seikou/titles/pacer';
+import { downloadsOf } from '../../src/server/fansub-routes';
 import { fx } from '../paths';
-import { jsonOf, startRouteFixture, type RouteFixture } from './route-fixture';
+import { jsonOf, startRouteFixture, type RouteFixture, type SendInit } from './route-fixture';
+
+const FANSUBS = fileURLToPath(new URL('../fixtures/fansubs/', import.meta.url));
 
 interface Row {
   group: string;
@@ -12,6 +20,7 @@ interface Row {
 interface ReleaseAnswer {
   key: string;
   source: string;
+  group: string;
   fonts: { name: string }[];
   match: { rows: { episode: number; fileId: string | null }[]; unmatched: unknown[] };
 }
@@ -49,6 +58,7 @@ describe('fansub routes', () => {
   it('fetch returns the release with matches', async () => {
     const reply = await fixture.call('/fansubs/fetch', { method: 'POST', body: JSON.stringify({ toshoId: 7001 }) });
     expect(reply.status).toBe(200);
+    await downloadsOf(fixture.app).idle();
     const release = jsonOf<ReleaseAnswer>(reply);
     expect(release).toMatchObject({ key: 'tosho-7001', source: 'tosho' });
     expect(release.match.rows).toMatchObject([
@@ -135,5 +145,161 @@ describe('fansub routes', () => {
       status: 400,
       code: 'bad-episode-spec',
     });
+  });
+});
+
+/** The recorded Anime Tosho with its track downloads held until a test opens them, counting the requests made. */
+class HeldTosho implements Tosho {
+  readonly started: string[] = [];
+  readonly aborted: string[] = [];
+  listings = 0;
+  private readonly opened = new Set<string>();
+  private readonly waiting = new Map<string, () => void>();
+  private readonly inner = fixtureFansubSources(FANSUBS).tosho;
+
+  byHash(hash: string): Promise<ToshoRelease | null> {
+    return this.inner.byHash(hash);
+  }
+  byId(id: number): Promise<ToshoRelease | null> {
+    this.listings++;
+    return this.inner.byId(id);
+  }
+  search(q: string): Promise<readonly ToshoRelease[]> {
+    return this.inner.search(q);
+  }
+  fontPackUrl(fileId: number): string {
+    return this.inner.fontPackUrl(fileId);
+  }
+  async download(url: string, opts?: PacedOptions, maxBytes?: number): Promise<Buffer> {
+    if (!url.includes('/attachments')) {
+      this.started.push(url);
+      if (!this.opened.has(url)) {
+        await new Promise<void>((resolve, reject) => {
+          this.waiting.set(url, resolve);
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              this.aborted.push(url);
+              reject(opts.signal!.reason);
+            },
+            { once: true },
+          );
+        });
+      }
+    }
+    return this.inner.download(url, opts, maxBytes);
+  }
+  /** Lets the track downloads of file `fileId` finish. */
+  open(fileId: number): void {
+    for (const t of [0, 1]) {
+      const url = `https://storage.animetosho.net/attach/0/${fileId}-${t}.ass.xz`;
+      this.opened.add(url);
+      this.waiting.get(url)?.();
+    }
+  }
+}
+
+interface Download {
+  key: string;
+  state: string;
+  files: { id: string; state: string; tracks: number; tracksDone: number }[];
+}
+type DownloadAnswer = ReleaseAnswer & { label: string; files: { id: string; name: string; tracks: { id: string }[] }[]; download: Download | null };
+
+const fetchBody = (toshoId: number): SendInit => ({ method: 'POST', body: JSON.stringify({ toshoId }) });
+
+describe('release downloads through the routes', () => {
+  let held: HeldTosho;
+  let routes: RouteFixture;
+  beforeAll(async () => {
+    held = new HeldTosho();
+    routes = await startRouteFixture({ tosho: held });
+  });
+  afterAll(() => routes.stop());
+
+  it('fetch answers at once with the listing and a running download', async () => {
+    const reply = await routes.call('/fansubs/fetch', fetchBody(7001));
+    expect(reply.status).toBe(200);
+    const answer = jsonOf<DownloadAnswer>(reply);
+    expect(answer).toMatchObject({ key: 'tosho-7001', source: 'tosho', label: '[GroupA] Lantern Harbor (BD 1080p)', group: 'GroupA' });
+    expect(answer.files.map((f) => [f.id, f.tracks.length])).toEqual([
+      ['7101', 0],
+      ['7102', 0],
+    ]);
+    expect(answer.match.rows).toMatchObject([
+      { episode: 1, fileId: '7101' },
+      { episode: 2, fileId: '7102' },
+    ]);
+    expect(answer.download).toMatchObject({ key: 'tosho-7001', state: 'running' });
+    expect(answer.download!.files.map((f) => f.tracks)).toEqual([2, 1]);
+  });
+
+  it('polling shows a file done with its tracks, which the subtitle and font routes serve while the rest download', async () => {
+    held.open(7101);
+    await vi.waitFor(async () => {
+      const answer = jsonOf<DownloadAnswer>(await routes.call('/fansubs/downloads/tosho-7001'));
+      expect(answer.download!.files[0]).toMatchObject({ id: '7101', state: 'done', tracksDone: 2 });
+    });
+    const answer = jsonOf<DownloadAnswer>(await routes.call('/fansubs/downloads/tosho-7001'));
+    expect(answer.download!.state).toBe('running');
+    expect(answer.download!.files[1]).toMatchObject({ id: '7102', state: 'running' });
+    expect(answer.files.map((f) => f.tracks.length)).toEqual([2, 0]);
+    expect(answer.fonts.length).toBeGreaterThan(0);
+    const subtitle = await routes.call('/episodes/1/subtitle?release=tosho-7001&file=7101&track=t0');
+    expect(subtitle.status).toBe(200);
+    expect(subtitle.body.toString('utf8')).toContain('[Events]');
+    expect((await routes.call('/episodes/2/subtitle?release=tosho-7001&file=7102&track=t0')).status).toBe(404);
+    const font = await routes.call(`/releases/tosho-7001/fonts/${encodeURIComponent(answer.fonts[0]!.name)}`);
+    expect(font.status).toBe(200);
+    const partial = jsonOf<DownloadAnswer>(await routes.call('/releases/tosho-7001'));
+    expect(partial.files.map((f) => f.tracks.length)).toEqual([2, 0]);
+  });
+
+  it('once complete, the release answers with no download, and a fetch makes no request', async () => {
+    held.open(7102);
+    await vi.waitFor(async () => {
+      expect(jsonOf<DownloadAnswer>(await routes.call('/fansubs/downloads/tosho-7001')).download).toBeNull();
+    });
+    // the listing the fetch read was the one the download used
+    expect(held.listings).toBe(1);
+    const listings = held.listings;
+    const started = held.started.length;
+    const answer = jsonOf<DownloadAnswer>(await routes.call('/fansubs/fetch', fetchBody(7001)));
+    expect(answer.download).toBeNull();
+    expect(answer.files.map((f) => f.tracks.length)).toEqual([2, 1]);
+    expect(held.listings).toBe(listings);
+    expect(held.started.length).toBe(started);
+  });
+
+  it('a release whose stored files went is downloaded again, though its download ended done', async () => {
+    rmSync(join(routes.dataDir, 'releases', 'tosho-7001', '7102-t0.ass'));
+    const answer = jsonOf<DownloadAnswer>(await routes.call('/fansubs/fetch', fetchBody(7001)));
+    expect(answer.download).not.toBeNull();
+    await vi.waitFor(async () => {
+      expect(jsonOf<DownloadAnswer>(await routes.call('/fansubs/downloads/tosho-7001')).download).toBeNull();
+    });
+  });
+
+  it('DELETE by the only session that holds a download cancels it', async () => {
+    const answer = jsonOf<DownloadAnswer>(await routes.call('/fansubs/fetch', fetchBody(7002)));
+    expect(['queued', 'running']).toContain(answer.download!.state);
+    await vi.waitFor(() => expect(held.started).toContain('https://storage.animetosho.net/attach/0/7201-0.ass.xz'));
+    const removed = await routes.call('/fansubs/downloads/tosho-7002', { method: 'DELETE' });
+    expect(removed.status).toBe(204);
+    await vi.waitFor(() => expect(held.aborted).toContain('https://storage.animetosho.net/attach/0/7201-0.ass.xz'));
+    expect((await routes.call('/fansubs/downloads/tosho-7002')).status).toBe(404);
+  });
+
+  it('downloads the files in the order of the episodes they match at the offset', async () => {
+    const own = new HeldTosho();
+    const other = await startRouteFixture({ tosho: own });
+    try {
+      // at offset 1 the file numbered 02 is episode 1, and the one numbered 01 matches no episode
+      await other.call('/fansubs/fetch?offset=1', fetchBody(7001));
+      await vi.waitFor(() => expect(own.started.length).toBeGreaterThan(0));
+      expect(own.started[0]).toBe('https://storage.animetosho.net/attach/0/7102-0.ass.xz');
+    } finally {
+      await other.stop();
+    }
   });
 });

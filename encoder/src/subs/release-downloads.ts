@@ -49,14 +49,14 @@ export class ReleaseDownloads {
 
   /**
    * Asks for release `toshoId` on behalf of `holder`, and answers its state. A release queued or downloading gains the
-   * holder, and `fileOrder` (indices into the listing) orders the files not yet started; one done gains the holder
-   * and answers `done`; one failed is queued again (a try again keeps the tracks already stored, through the
-   * download cache).
+   * holder, and `fileOrder` (indices into the listing) orders the files not yet started; one failed or done is queued
+   * again, keeping its holders (a try again keeps the tracks already stored, through the download cache; a done
+   * release is asked for again only when its stored files went, so the caller looks in the cache first).
    */
   request(toshoId: number, fileOrder: FileOrder, holder: string): ReleaseDownload {
     const key = `tosho-${toshoId}`;
     const existing = this.entries.get(key);
-    if (existing && existing.state !== 'failed') {
+    if (existing && existing.state !== 'failed' && existing.state !== 'done') {
       existing.holders.add(holder);
       existing.order = fileOrder;
       return snapshot(existing);
@@ -64,7 +64,7 @@ export class ReleaseDownloads {
     const entry: Entry = {
       key,
       toshoId,
-      // A try again keeps everyone who held the failed download.
+      // A try again keeps everyone who held the earlier download.
       holders: new Set([...(existing?.holders ?? []), holder]),
       order: fileOrder,
       state: 'queued',
@@ -102,6 +102,11 @@ export class ReleaseDownloads {
    */
   partial(key: string): CachedRelease | null {
     return this.entries.get(key)?.partial ?? null;
+  }
+
+  /** Settles once no download is queued or running. */
+  async idle(): Promise<void> {
+    while (this.busy) await this.busy;
   }
 
   private pump(): void {

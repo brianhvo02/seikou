@@ -11,6 +11,7 @@ import { releaseHolder } from '../../src/nas/fetch';
 import { ensureMirror, mirrorEntry } from '../../src/nas/mirror';
 import { pairWithNas } from '../../src/nas/pairing';
 import { episodeAudioCacheOf, episodeAudioKey, prefetchNextEpisode, prefetchesSettled } from '../../src/server/align-routes';
+import { downloadsOf } from '../../src/server/fansub-routes';
 import type { AppContext, HelperSession } from '../../src/server/http';
 import { startHelperServer, type HelperServer } from '../../src/server/server';
 import { fixtureAniList } from '../../src/subs/fixture-anilist';
@@ -36,6 +37,7 @@ const timingParam = (t: FansubAlignment): string => Buffer.from(JSON.stringify(t
 async function fetchGroupA(fixture: RouteFixture): Promise<void> {
   const reply = await fixture.call('/fansubs/fetch', { method: 'POST', body: JSON.stringify({ toshoId: 7001 }) });
   expect(reply.status).toBe(200);
+  await downloadsOf(fixture.app).idle();
 }
 
 const align = (fixture: RouteFixture, episode: number, fileId: string): ReturnType<RouteFixture['send']> =>
@@ -238,6 +240,7 @@ describe('the line-up on a NAS disc', () => {
     mirrorDir = (await ensureMirror(dataDir, client, discId)).dir;
     sessionId = (await server.sessions.create({ discDir: mirrorDir, playlistId: '00000', episodeSpec: '1-3,4-5' })).id;
     expect((await call('/fansubs/fetch', { method: 'POST', body: JSON.stringify({ toshoId: 7001 }) })).status).toBe(200);
+    await downloadsOf(app).idle();
   });
   afterAll(async () => {
     await server.close();
@@ -276,6 +279,7 @@ describe('the line-up on a NAS disc', () => {
         body: JSON.stringify({ toshoId: 7001 }),
       })).status,
     ).toBe(200);
+    await downloadsOf(app).idle();
     // Clip 2 is shorter than a head, so whether it is held is read from the holders; clip 1 is also held by the first
     // test's session, so being whole shows nothing about this one.
     const key = session.discKey;
@@ -300,6 +304,7 @@ describe('the line-up on a NAS disc', () => {
     const post = (sub: string, body: unknown): Promise<Response> =>
       fetch(`http://127.0.0.1:${server.port}/api/sessions/${id}${sub}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     expect((await post('/fansubs/fetch', { toshoId: 7001 })).status).toBe(200);
+    await downloadsOf(app).idle();
     const lineUpIn = (episode: number): Promise<Response> => post(`/episodes/${episode}/align`, { release: 'tosho-7001', fileId: '7101' });
     const heldBy = (clip: string): boolean => mirrorEntry(app.dataDir, session.discKey).holders.get(`BDMV/STREAM/${clip}`)?.has(`session:${id}`) === true;
     // Episode 4 (and, fetched ahead, 5) hold clip 2.
@@ -340,6 +345,7 @@ describe('the next episode fetched ahead on a NAS disc', () => {
   const makeSession = async (episodeSpec: string): Promise<HelperSession> => {
     const session = await server.sessions.create({ discDir: mirrorDir, playlistId: '00000', episodeSpec });
     expect((await callIn(session.id, '/fansubs/fetch', { method: 'POST', body: JSON.stringify({ toshoId: 7001 }) })).status).toBe(200);
+    await downloadsOf(app).idle();
     return session;
   };
   const lineUp = (session: HelperSession, episode: number): Promise<Response> =>
