@@ -497,6 +497,20 @@ function parsedNumber(e: DiscEvidence): number | null {
   return null;
 }
 
+/**
+ * The volume and disc a disc's names give: its path's (`discVolume`), else the first of its disc titles that names a
+ * volume (`Deep Tide 第2巻` on a disc whose folder is only `DEEP_TIDE_2`); null when none does.
+ */
+function volumeOf(e: DiscEvidence): { volume: number; disc: number | null } | null {
+  const fromPath = discVolume(e.path);
+  if (fromPath !== null) return fromPath;
+  for (const t of e.discTitles) {
+    const p = parseName(t.name);
+    if (p.volume !== null && p.box === null) return { volume: p.volume, disc: p.disc };
+  }
+  return null;
+}
+
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 
 /**
@@ -569,7 +583,7 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
     const own = parsedNumber(disc);
     const anyNumber = order.some((e) => parsedNumber(e) !== null);
     // volumes of one disc each, in a folder where no name gives a volume or a number: the volumes go by place too
-    const volumesByPlace = choice.kind === 'title' && choice.disc === null && !anyNumber && order.every((e) => discVolume(e.path) === null);
+    const volumesByPlace = choice.kind === 'title' && choice.disc === null && !anyNumber && order.every((e) => volumeOf(e) === null);
     for (const [i, e] of order.entries()) {
       if (e === disc) continue;
       const origin = owner.choiceOrigin(e.discId);
@@ -581,7 +595,7 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
       if (choice.kind === 'title' && choice.volume !== undefined) {
         // a volume set: each disc takes the volume and disc its own names give
         const byPlace = choice.volume + i - at;
-        const theirs = discVolume(e.path) ?? (volumesByPlace && byPlace >= 1 && byPlace <= 1000 ? { volume: byPlace, disc: null } : null);
+        const theirs = volumeOf(e) ?? (volumesByPlace && byPlace >= 1 && byPlace <= 1000 ? { volume: byPlace, disc: null } : null);
         if (theirs === null) {
           skipped.push({ discId: e.discId, reason: 'no-number' });
           continue;

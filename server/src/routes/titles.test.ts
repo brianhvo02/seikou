@@ -393,6 +393,20 @@ describe('owner title routes', () => {
     expect(owner.snapshot().choices.get(extras.discId)).toEqual(single);
   });
 
+  it("reads each other disc's volume from its disc titles when its folder name gives none", async () => {
+    const vols = [1, 2, 3].map((n) => ev(`media1/Misc/[BDMV][Deep Tide][BD-BOX]/DEEP_TIDE_${n}`, { eng: `DEEP TIDE ${n}`, jpn: `深い潮 第${n}巻` }, `DT${n}`));
+    await start({ more: vols });
+    const t = await token(true);
+    const title = (await (await send('POST', '/api/admin/titles', t, { kind: 'series', name: 'Deep Tide', seasons: 1 })).json()) as OwnTitle;
+    const [t1, t2, t3] = vols as [DiscEvidence, DiscEvidence, DiscEvidence];
+    const choice = { kind: 'title', titleId: title.id, season: 1, disc: null, volume: 1 };
+    const res = await send('PUT', `/api/admin/discs/${encodeURIComponent(t1.discId)}/choice`, t, { choice, applyToGroup: true });
+    expect(await res.json()).toEqual({ skipped: [] });
+    const { choices } = owner.snapshot();
+    expect(choices.get(t2.discId)).toEqual({ ...choice, volume: 2 });
+    expect(choices.get(t3.discId)).toEqual({ ...choice, volume: 3 });
+  });
+
   it('numbers the volumes by place when no name in the folder gives one', async () => {
     const vols = [1, 2, 3, 4].map((n) => ev(`media1/Misc/Brass Kite S01/BRASS_KITE_${n}`, {}, `BK${n}`));
     await start({ more: vols });
