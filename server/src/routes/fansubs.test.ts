@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import SevenZip from '7z-wasm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type {
-  DiscSlot, EpisodeRef, FansubPick, FansubTitleState, StoredSubtitle, TitleDetail, TitleSummary, ToshoReleaseFiles, ToshoSearchResult,
+  DiscSlot, EpisodeRef, FansubBatch, FansubPick, FansubPickStatus, FansubTitleState, StoredSubtitle, TitleDetail, TitleSummary, ToshoReleaseFiles, ToshoSearchResult,
 } from '@seikou/nas/nas-api';
 import { SPEECH_BURSTS } from '../../../tests/helpers/speech-bursts';
 import { appHandlers } from '../app';
@@ -17,6 +17,8 @@ import { libraryFansubDiscs } from '../fansubs/disc-lookup';
 import { FetchCache } from '@seikou/fansubs/fetch-cache';
 import { ffmpegAudioDecoder } from '../fansubs/ffmpeg-decoder';
 import { fixtureFansubSources } from '@seikou/fansubs/fixture-sources';
+import { FansubBatches } from '../fansubs/batches';
+import type { BatchPicks } from '../fansubs/batches';
 import { FansubPicks } from '../fansubs/picks';
 import type { SeaDexEntry } from '@seikou/fansubs/seadex';
 import { FansubService } from '../fansubs/service';
@@ -29,6 +31,7 @@ import { Store } from '../store';
 import { SubtitleStore } from '../subtitle-store';
 import type { Catalogue } from '@seikou/titles/catalogue';
 import type { DiscEvidence } from '../titles/evidence';
+import { batchTargets } from './fansubs';
 import type { TitleLibrary } from './titles';
 
 // Every name here is made up.
@@ -155,17 +158,26 @@ beforeEach(async () => {
   const store = new SubtitleStore(data);
   const state = new FansubState(data);
   hold = null;
-  const held = { ...tosho, byHash: async (...a: Parameters<typeof tosho.byHash>) => { await hold; return tosho.byHash(...a); } };
+  const heldTosho = { ...tosho, byHash: async (...a: Parameters<typeof tosho.byHash>) => { await hold; return tosho.byHash(...a); } };
   service = new FansubService({
-    store, state, seadex, tosho: held, cache, titles: { catalogue: () => catalogue }, discs, discKey: lookup.discKey,
+    store, state, seadex, tosho: heldTosho, cache, titles: { catalogue: () => catalogue }, discs, discKey: lookup.discKey,
     // runs here line nothing up (no ffmpeg); the picks do, through the library's playlists
     durationMs: () => null,
     decoder: ffmpegAudioDecoder('ffmpeg'), activity: new DiscActivity(), encoding: () => false, log: () => {},
   });
   const picks = new FansubPicks({ dataDir: data, tosho, cache, discs, lookup, decoder: ffmpegAudioDecoder('ffmpeg'), log: () => {} });
+  // a batch's items wait here until it is stopped, so no test lines one up
+  const held: BatchPicks = {
+    pick: (person, req, o) => new Promise((_, reject) => o?.signal?.addEventListener('abort', () => reject(o.signal!.reason), { once: true })).then(() => picks.pick(person, req, o)),
+    status: (req) => picks.status(req),
+    whenNoInteractive: () => picks.whenNoInteractive(),
+    countPick: (person) => picks.countPick(person),
+    noteRelease: (release) => picks.noteRelease(release),
+  };
+  const batches = new FansubBatches({ picks: held, tosho, targets: batchTargets(() => catalogue, lookup), log: () => {} });
   const server = createServer(appHandlers({
     auth, library, bdjStore: new BdjStore(data), subtitleStore: store, publicBase: 'https://nas.example/bluray/api/', titles,
-    fansubs: { service, state, seadex, tosho, picks, lookup },
+    fansubs: { service, state, seadex, tosho, picks, batches, lookup },
   }));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -359,4 +371,141 @@ describe('fansub routes', () => {
     expect((await call('POST', '/api/fansubs/picks', guest, { fileId: 101, track: 1, discKey: elsewhere, playlistId: '00003' })).status).toBe(200);
     expect((await call('POST', '/api/fansubs/picks', other, { fileId: 101, track: 1, discKey: elsewhere, playlistId: '00500' })).status).toBe(200);
   }, 60_000);
+  const preview = (token: string, q: Record<string, string>): Promise<Response> => call('GET', `/api/fansubs/batches/preview?${new URLSearchParams(q)}`, token);
+  const playing = { releaseId: '1', trackName: 'Full', discKey: KEY, playlistId: '00000' };
+  const batchBody = { releaseId: 1, trackName: 'Full', discKey: KEY, playlistId: '00000' };
+
+  it("counts the season's other episodes the release has the track for, and refuses a malformed ask", async () => {
+    const owner = await tokenFor('Hana', true);
+    const res = await preview(owner, playing);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ count: 1 });
+    expect(await (await preview(owner, { ...playing, playlistId: '00001' })).json()).toEqual({ count: 1 });
+    expect(await (await preview(owner, { ...playing, trackName: 'Commentary' })).json()).toEqual({ count: 0 });
+    // a disc the catalogue doesn't hold has no season
+    expect(await (await preview(owner, { ...playing, discKey: 'd.0123456789abcdef' })).json()).toEqual({ count: 0 });
+    expect((await preview(owner, { ...playing, releaseId: '99' })).status).toBe(404);
+    const { releaseId: _r, ...noRelease } = playing;
+    expect((await preview(owner, noRelease)).status).toBe(400);
+    const { trackName: _t, ...noTrack } = playing;
+    expect((await preview(owner, noTrack)).status).toBe(400);
+    expect((await preview(owner, { ...playing, playlistId: '1' })).status).toBe(400);
+    expect((await preview(owner, { ...playing, discKey: 'nope' })).status).toBe(400);
+    expect((await call('POST', '/api/fansubs/batches/preview', owner)).status).toBe(405);
+  });
+
+  it('gives a guest behind a closed gate no batches', async () => {
+    const guest = await tokenFor('Noor', false);
+    expect(await (await preview(guest, playing)).json()).toEqual({ count: 1 });
+    gate = 'owners';
+    expect(await (await preview(guest, playing)).json()).toEqual({ count: 0 });
+    const refused = await call('POST', '/api/fansubs/batches', guest, batchBody);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: 'nothing-to-get' });
+  });
+
+  it('starts a batch, reads it only for its person, refuses a second, and stops it', async () => {
+    const guest = await tokenFor('Noor', false);
+    const other = await tokenFor('Kai', false);
+    const started = await call('POST', '/api/fansubs/batches', guest, batchBody);
+    expect(started.status).toBe(201);
+    const batch = (await started.json()) as FansubBatch;
+    expect(batch.state).toBe('running');
+    expect(batch.items).toEqual([{ episode: 2, discKey: KEY, playlistId: '00001', status: expect.stringMatching(/^(queued|downloading)$/) }]);
+    // a running batch previews as nothing more to get
+    expect(await (await preview(guest, playing)).json()).toEqual({ count: 0 });
+
+    const second = await call('POST', '/api/fansubs/batches', guest, batchBody);
+    expect(second.status).toBe(409);
+    expect(await second.json()).toEqual({ error: 'batch-running', id: batch.id });
+
+    const read = await call('GET', `/api/fansubs/batches/${batch.id}`, guest);
+    expect(read.status).toBe(200);
+    expect(((await read.json()) as FansubBatch).id).toBe(batch.id);
+    expect((await call('GET', `/api/fansubs/batches/${batch.id}`, other)).status).toBe(404);
+    expect((await call('DELETE', `/api/fansubs/batches/${batch.id}`, other)).status).toBe(404);
+    expect((await call('GET', '/api/fansubs/batches/no-such-batch', guest)).status).toBe(404);
+    expect((await call('POST', `/api/fansubs/batches/${batch.id}`, guest)).status).toBe(405);
+
+    const stopped = await call('DELETE', `/api/fansubs/batches/${batch.id}`, guest);
+    expect(stopped.status).toBe(200);
+    expect(await stopped.json()).toEqual({ id: batch.id, state: 'stopped', items: [{ episode: 2, discKey: KEY, playlistId: '00001', status: 'failed', reason: 'stopped' }] });
+    expect(((await (await call('GET', `/api/fansubs/batches/${batch.id}`, guest)).json()) as FansubBatch).state).toBe('stopped');
+  });
+
+  it('refuses a batch with no other episode, a malformed one, an unknown release, and one past the hourly limit', async () => {
+    const guest = await tokenFor('Noor', false);
+    const none = await call('POST', '/api/fansubs/batches', guest, { ...batchBody, trackName: 'Commentary' });
+    expect(none.status).toBe(409);
+    expect(await none.json()).toEqual({ error: 'nothing-to-get' });
+    expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, releaseId: 99 })).status).toBe(404);
+    expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, extra: 1 })).status).toBe(400);
+    expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, releaseId: '1' })).status).toBe(400);
+    expect((await call('POST', '/api/fansubs/batches', guest, { ...batchBody, trackName: 'x'.repeat(257) })).status).toBe(400);
+    expect((await call('PUT', '/api/fansubs/batches', guest, batchBody)).status).toBe(405);
+    // each batch counts as one pick
+    for (let i = 0; i < 20; i++) {
+      const started = await call('POST', '/api/fansubs/batches', guest, batchBody);
+      expect(started.status).toBe(201);
+      expect((await call('DELETE', `/api/fansubs/batches/${((await started.json()) as FansubBatch).id}`, guest)).status).toBe(200);
+    }
+    const too = await call('POST', '/api/fansubs/batches', guest, batchBody);
+    expect(too.status).toBe(429);
+    expect(await too.json()).toEqual({ error: 'too-many' });
+  });
+
+  it("reads a pick's progress, and refuses a malformed ask", async () => {
+    const guest = await tokenFor('Noor', false);
+    const status = async (q: Record<string, string>): Promise<Response> => call('GET', `/api/fansubs/picks/status?${new URLSearchParams(q)}`, guest);
+    const q = { fileId: '101', track: '0', discKey: KEY, playlistId: '00000' };
+    const res = await status(q);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ stage: 'none' } satisfies FansubPickStatus);
+    expect((await status({ ...q, fileId: 'x' })).status).toBe(400);
+    expect((await status({ ...q, playlistId: '0' })).status).toBe(400);
+    const { track: _t, ...noTrack } = q;
+    expect((await status(noTrack)).status).toBe(400);
+    expect((await call('POST', `/api/fansubs/picks/status?${new URLSearchParams(q)}`, guest)).status).toBe(405);
+  });
+
+  it.skipIf(!runFfmpegTests)("answers a kept pick's progress as ready", async () => {
+    const guest = await tokenFor('Noor', false);
+    await call('GET', `/api/fansubs/releases/1?discKey=${KEY}&playlistId=00000`, guest);
+    const q = { fileId: '101', track: '0', discKey: KEY, playlistId: '00000' };
+    expect((await call('POST', '/api/fansubs/picks', guest, { fileId: 101, track: 0, discKey: KEY, playlistId: '00000' })).status).toBe(200);
+    expect(await (await call('GET', `/api/fansubs/picks/status?${new URLSearchParams(q)}`, guest)).json()).toEqual({ stage: 'ready' });
+  }, 60_000);
+});
+
+describe('batchTargets', () => {
+  const ep = (number: number, discId: string, playlistId: string): EpisodeRef => ({ number, name: null, runtimeMin: null, discId, playlistId });
+  // episode 2 is on both discs; episode 4's file has only a Signs track
+  const eps = [ep(1, 'a', '00000'), ep(2, 'b', '00001'), ep(2, 'a', '00002'), ep(3, 'b', '00003'), ep(4, 'b', '00004')];
+  const seasonDetail: TitleDetail = { ...detail, seasons: [{ ...detail.seasons[0]!, episodes: eps }] };
+  const cat = { titles: [summary], detail: (id: string) => (id === TITLE ? seasonDetail : null) } as unknown as Catalogue;
+  const keys: Record<string, string> = { a: 'f.' + 'A'.repeat(32), b: 'f.' + 'B'.repeat(32) };
+  const lookup = { discKey: (id: string) => keys[id] ?? null } as unknown as Parameters<typeof batchTargets>[1];
+  const signsOnly = (id: number, name: string): ToshoRelease['files'][number] => ({ ...file(id, name), tracks: file(id, name).tracks.filter((t) => t.name === 'Signs') });
+  const release = {
+    ...TOSHO[0]!,
+    files: [1, 2, 3].map((n) => file(100 + n, `[grp] Lantern Road - 0${n}.mkv`)).concat(signsOnly(104, '[grp] Lantern Road - 04.mkv')),
+  };
+  const targets = batchTargets(() => cat, lookup);
+
+  it("targets each other episode on the playing disc's copy when it has one, with the named track", () => {
+    expect(targets({ releaseId: 1, trackName: 'Full', discKey: keys.a!, playlistId: '00000' }, release)).toEqual({
+      playing: 1,
+      targets: [
+        { episode: 1, discKey: keys.a, playlistId: '00000', fileId: 101, track: 0 },
+        { episode: 2, discKey: keys.a, playlistId: '00002', fileId: 102, track: 0 },
+        { episode: 3, discKey: keys.b, playlistId: '00003', fileId: 103, track: 0 },
+      ],
+    });
+    expect(targets({ releaseId: 1, trackName: 'Signs', discKey: keys.b!, playlistId: '00003' }, release).targets.map((t) => [t.episode, t.playlistId]))
+      .toEqual([[1, '00000'], [2, '00001'], [3, '00003'], [4, '00004']]);
+  });
+
+  it('has none for a disc the season does not hold', () => {
+    expect(targets({ releaseId: 1, trackName: 'Full', discKey: 'f.' + 'C'.repeat(32), playlistId: '00000' }, release)).toEqual({ playing: 0, targets: [] });
+  });
 });

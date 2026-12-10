@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import type { FansubPickRequest, FansubTitleState, SeaDexRank, StoredSubtitle, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import type { FansubBatchRequest, FansubPickRequest, FansubPickStatus, FansubTitleState, SeaDexRank, StoredSubtitle, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
 import { parseDiscKey } from '@seikou/nas/disc-key';
 import type { Auth } from '../auth';
 import { TooLargeArchive } from '@seikou/fansubs/archive';
@@ -8,6 +8,8 @@ import { rankReleases } from '@seikou/fansubs/choose';
 import type { FansubDiscs } from '../fansubs/disc-lookup';
 import { episodeOfFile, mainFile, seasonEpisode } from '@seikou/fansubs/episode-files';
 import { PickTooLarge } from '@seikou/fansubs/pick-store';
+import { BatchRunning, NothingToGet } from '../fansubs/batches';
+import type { BatchTarget, BatchTargets, FansubBatches } from '../fansubs/batches';
 import { PickNotFound, TooManyPicks } from '../fansubs/picks';
 import type { FansubPicks } from '../fansubs/picks';
 import type { SeaDex } from '@seikou/fansubs/seadex';
@@ -31,6 +33,8 @@ const LANGUAGE = /^[a-z]{3}$/;
 const MAX_LANGUAGES = 20;
 const MAX_QUERY = 200;
 const PLAYLIST = /^\d{5}$/;
+/** A track name as a place keeps it, clipped as the player clips it (`placeTrackName`). */
+const MAX_TRACK_NAME = 256;
 
 /** What the fansub routes work with; built once in `main.ts`. */
 export interface FansubRouteOptions {
@@ -39,6 +43,8 @@ export interface FansubRouteOptions {
   readonly seadex: SeaDex;
   readonly tosho: Tosho;
   readonly picks: FansubPicks;
+  /** Season batches of picks, made with `batchTargets`. */
+  readonly batches: FansubBatches;
   readonly lookup: FansubDiscs;
 }
 
@@ -49,6 +55,40 @@ const isIndex = (v: unknown): v is number => typeof v === 'number' && Number.isI
 const isAss = (format: string): boolean => /^(ASS|SSA)$/i.test(format);
 const blank = (titleId: string): FansubTitleState => ({ titleId, lastRunAt: null, running: false, nothingFound: false, seasons: {}, episodes: {} });
 const interactive = { urgent: true } as const;
+const noStore = { 'Cache-Control': 'no-store' } as const;
+
+/**
+ * What a season batch gets, for `FansubBatches`: the season (the catalogue's unit) holding the playing disc's playlist,
+ * and for each of its episodes the release's file of that episode and its ASS track of the asked name (as the player's
+ * `sameTrack` matches it). An episode on more than one disc is targeted on the playing disc's copy when it has one, else
+ * on the first the unit lists. A disc the units don't hold (a movie, or an edition other than the season's preferred
+ * one) has no targets.
+ */
+export function batchTargets(catalogue: () => Catalogue, lookup: FansubDiscs): (req: FansubBatchRequest, release: ToshoRelease) => BatchTargets {
+  return (req, release) => {
+    const cat = catalogue();
+    for (const t of cat.titles) {
+      for (const unit of titleUnits(cat, t.id)) {
+        const season = unit.season;
+        if (season === null) continue;
+        const ep = unit.episodes.find((e) => e.playlistId === req.playlistId && lookup.discKey(e.discId) === req.discKey);
+        if (!ep) continue;
+        const chosen = new Map<number, BatchTarget>();
+        for (const e of unit.episodes) {
+          const discKey = lookup.discKey(e.discId);
+          if (discKey === null || (chosen.has(e.number) && discKey !== req.discKey)) continue;
+          const file = release.files.find((f) => { const n = episodeOfFile(f.name); return n !== null && seasonEpisode(n, season) === e.number; });
+          const track = file?.tracks.find((tr) => isAss(tr.format) && tr.name.slice(0, MAX_TRACK_NAME) === req.trackName);
+          if (!file || !track) continue;
+          const sameDisc = chosen.get(e.number)?.discKey === req.discKey;
+          if (!sameDisc) chosen.set(e.number, { episode: e.number, discKey, playlistId: e.playlistId, fileId: file.id, track: track.track });
+        }
+        return { playing: ep.number, targets: [...chosen.values()] };
+      }
+    }
+    return { playing: 0, targets: [] };
+  };
+}
 
 /**
  * `/api/fansubs/…`, behind `requireToken` (401 `unauthorized` without a device). The owner's routes answer 403 `forbidden`
@@ -57,13 +97,18 @@ const interactive = { urgent: true } as const;
  * (200 the subtitle, or 503 `busy` with `Retry-After: 60` when the line-up outlasts the wait and carries on) and
  * `POST subtitles/<id>/original`. The viewer routes are open to every paired person whatever `TITLE_LIBRARY` says, since a
  * pick is their own viewing (spec 2026-10-23-fansubs-design): `GET search?q&titleId`, `GET releases/<id>?discKey&playlistId`,
- * `POST picks {fileId, track, discKey, playlistId}` and `GET picks/<id>/file` and `picks/<id>/fonts/<name>`. Behind a closed
- * gate a guest's search just gets no SeaDex ranks and no file matched to the playing episode. Another method on a known
- * route is 405, an unknown title, release, pick or file 404 (`gone` when Anime Tosho no longer has it), a pick past the hourly
- * limit 429 `too-many`, an archive too large 413 `too-large`, and a source that cannot be reached 503 `unavailable`.
+ * `POST picks {fileId, track, discKey, playlistId}`, `GET picks/status?fileId&track&discKey&playlistId` (`{stage}`, how far
+ * the pick has got), `GET picks/<id>/file` and `picks/<id>/fonts/<name>`, and the season batches (spec
+ * 2026-12-09-subtitle-downloads-design): `GET batches/preview?releaseId&trackName&discKey&playlistId` (`{count}`),
+ * `POST batches {releaseId, trackName, discKey, playlistId}` (201 the batch; 409 `nothing-to-get`, or `batch-running` with
+ * the running batch's `id`), and `GET` or `DELETE` (stop) `batches/<id>`, 404 to anyone but the person who made it. Behind a
+ * closed gate a guest's search just gets no SeaDex ranks and no file matched to the playing episode, and a guest gets no
+ * batches (a preview counts 0, a start is 409 `nothing-to-get`). Another method on a known route is 405, a malformed ask
+ * 400 `bad-request`, an unknown title, release, pick or file 404 (`gone` when Anime Tosho no longer has it), a pick or batch
+ * past the hourly limit 429 `too-many`, an archive too large 413 `too-large`, and a source that cannot be reached 503 `unavailable`.
  */
 export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: TitleLibrary): Handler {
-  const { service, state, seadex, tosho, picks, lookup } = opts;
+  const { service, state, seadex, tosho, picks, batches, lookup } = opts;
   const catalogue = titles ? () => titles.service.catalogue() : null;
 
   const withMark = (s: StoredSubtitle): StoredSubtitle => (service.stale(s) ? { ...s, stale: true } : s);
@@ -158,6 +203,57 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       : null;
   };
 
+  const isTrackName = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TRACK_NAME;
+  const isPlaying = (discKey: unknown, playlistId: unknown): boolean =>
+    typeof discKey === 'string' && parseDiscKey(discKey) !== null && typeof playlistId === 'string' && PLAYLIST.test(playlistId);
+  /** A whole number from a query string, or null. */
+  const queryIndex = (v: string | null): number | null => (v !== null && /^\d{1,10}$/.test(v) && isIndex(Number(v)) ? Number(v) : null);
+
+  const parseBatch = (v: unknown): FansubBatchRequest | null => {
+    if (!isObject(v) || Object.keys(v).sort().join() !== 'discKey,playlistId,releaseId,trackName') return null;
+    const { releaseId, trackName, discKey, playlistId } = v;
+    return isIndex(releaseId) && isTrackName(trackName) && isPlaying(discKey, playlistId)
+      ? { releaseId, trackName, discKey: discKey as string, playlistId: playlistId as string }
+      : null;
+  };
+  const batchQuery = (q: URLSearchParams): FansubBatchRequest | null => {
+    const releaseId = queryIndex(q.get('releaseId'));
+    const trackName = q.get('trackName');
+    const discKey = q.get('discKey');
+    const playlistId = q.get('playlistId');
+    return releaseId !== null && isTrackName(trackName) && isPlaying(discKey, playlistId) ? { releaseId, trackName, discKey: discKey!, playlistId: playlistId! } : null;
+  };
+  const pickQuery = (q: URLSearchParams): FansubPickRequest | null => {
+    const fileId = queryIndex(q.get('fileId'));
+    const track = queryIndex(q.get('track'));
+    const discKey = q.get('discKey');
+    const playlistId = q.get('playlistId');
+    return fileId !== null && track !== null && isPlaying(discKey, playlistId) ? { fileId, track, discKey: discKey!, playlistId: playlistId! } : null;
+  };
+
+  /** `batches…`: a guest behind a closed gate gets none, since a batch lists the season's episodes the gate hides. */
+  const batchRoutes = async (req: Parameters<Handler>[0], url: URL, personId: string, seesCatalogue: boolean, segments: readonly string[]): Promise<Response> => {
+    const method = req.method ?? 'GET';
+    const [, id] = segments;
+    if (segments.length === 1) {
+      if (method !== 'POST') return json(405, { error: 'method not allowed' }, { Allow: 'POST' });
+      const body = parseBatch(await readJson(req));
+      if (!body) return bad();
+      if (!seesCatalogue) return json(409, { error: 'nothing-to-get' });
+      return json(201, await batches.start(personId, body), noStore);
+    }
+    if (segments.length !== 2 || !id) return notFound();
+    if (id === 'preview') {
+      if (method !== 'GET') return json(405, { error: 'method not allowed' }, { Allow: 'GET' });
+      const ask = batchQuery(url.searchParams);
+      if (!ask) return bad();
+      return json(200, { count: seesCatalogue ? await batches.preview(personId, ask) : 0 }, noStore);
+    }
+    if (method !== 'GET' && method !== 'DELETE') return json(405, { error: 'method not allowed' }, { Allow: 'GET, DELETE' });
+    const batch = method === 'GET' ? batches.get(personId, id) : batches.stop(personId, id);
+    return batch ? json(200, batch, noStore) : notFound();
+  };
+
   const viewer = async (req: Parameters<Handler>[0], url: URL, device: { personId: string; owner: boolean }, segments: readonly string[]): Promise<Response | null> => {
     const method = req.method ?? 'GET';
     const { personId } = device;
@@ -175,7 +271,15 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
       if (method !== 'GET') return json(405, { error: 'method not allowed' }, { Allow: 'GET' });
       return /^\d{1,10}$/.test(id!) ? await releaseFiles(Number(id), url.searchParams, seesCatalogue) : notFound();
     }
+    if (what === 'batches') return batchRoutes(req, url, personId, seesCatalogue, segments);
     if (what !== 'picks') return null;
+    if (id === 'status' && segments.length === 2) {
+      if (method !== 'GET') return json(405, { error: 'method not allowed' }, { Allow: 'GET' });
+      const ask = pickQuery(url.searchParams);
+      if (!ask) return bad();
+      const body: FansubPickStatus = { stage: picks.status(ask) };
+      return json(200, body, noStore);
+    }
     if (segments.length === 1) {
       if (method !== 'POST') return json(405, { error: 'method not allowed' }, { Allow: 'POST' });
       const body = parsePick(await readJson(req));
@@ -258,6 +362,8 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
     } catch (e) {
       if (e instanceof TooManyPicks) return json(429, { error: 'too-many' }, { 'Retry-After': '600' });
       if (e instanceof PickNotFound) return notFound(e.reason);
+      if (e instanceof NothingToGet) return json(409, { error: 'nothing-to-get' });
+      if (e instanceof BatchRunning) return json(409, { error: 'batch-running', id: e.id });
       if (e instanceof NotFoundOnTosho) return notFound('gone');
       if (e instanceof TooLargeArchive || e instanceof PickTooLarge) return json(413, { error: 'too-large' });
       if (e instanceof SourceUnavailable || e instanceof RateLimited) return json(503, { error: 'unavailable' }, { 'Retry-After': '30' });

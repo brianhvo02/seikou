@@ -1001,7 +1001,7 @@ export interface FansubBatch {
   readonly items: readonly FansubBatchItem[];
 }
 
-/** `GET fansubs/picks/<id>/status`: how far a pick has got; `none` when it is neither kept nor being made. */
+/** `GET fansubs/picks/status?fileId&track&discKey&playlistId`: how far a pick has got; `none` when it is neither kept nor being made. */
 export interface FansubPickStatus {
   readonly stage: 'downloading' | 'lining-up' | 'ready' | 'none';
 }

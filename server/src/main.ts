@@ -20,6 +20,7 @@ import { libraryFansubDiscs } from './fansubs/disc-lookup';
 import { ffmpegAudioDecoder } from './fansubs/ffmpeg-decoder';
 import { FetchCache } from '@seikou/fansubs/fetch-cache';
 import { fixtureFansubSources } from '@seikou/fansubs/fixture-sources';
+import { FansubBatches } from './fansubs/batches';
 import { FansubPicks } from './fansubs/picks';
 import { createSeaDex } from '@seikou/fansubs/seadex';
 import type { SeaDex } from '@seikou/fansubs/seadex';
@@ -44,6 +45,7 @@ import { checkOfferProof, ticketIssuer } from './rtc/signal-proof';
 import { SignallingClient } from './rtc/signalling-client';
 import { listDir } from './manifest';
 import { ISO_TREES } from './routes/discs';
+import { batchTargets } from './routes/fansubs';
 import { trustedProxy } from './routes/pair';
 import { Store } from './store';
 import { createAniList } from '@seikou/titles/anilist';
@@ -251,6 +253,7 @@ async function serve(config: Config): Promise<void> {
     decoder, activity, encoding: () => (levels?.encodingNow().length ?? 0) > 0, windowEnd: config.fansubs.windowEnd, log: console.log,
   });
   const picks = new FansubPicks({ dataDir: config.dataDir, tosho, cache: fansubCache, discs, lookup, decoder, maxBytes: config.fansubs.picksBytes, log: console.log });
+  const batches = new FansubBatches({ picks, tosho, targets: batchTargets(() => titles.catalogue(), lookup), log: console.log });
   // After a scan the titles are matched first, so the nightly fansub pass sees the discs filed. `FANSUB_NIGHTLY=off`
   // (only the E2E stand-in sets it) keeps the pass from attaching tracks to the fixture series while tests run at night.
   const nightly = process.env.FANSUB_NIGHTLY !== 'off';
@@ -260,7 +263,7 @@ async function serve(config: Config): Promise<void> {
   const encodes = config.encodesDir === null ? undefined : new EncodeIndex({ dir: config.encodesDir, dataDir: config.dataDir, log: console.log });
   const encodeUploads = encodes && config.encodesDir !== null ? new UploadStore({ dir: config.encodesDir, index: encodes, log: console.log }) : undefined;
   const remuxes = config.remuxDir === null ? undefined : new RemuxStore({ dir: config.remuxDir, dataDir: config.dataDir, log: console.log });
-  const handlers = appHandlers({ auth, library, ...(encodes ? { encodes } : {}), ...(encodeUploads ? { encodeUploads } : {}), ...(remuxes ? { remuxes } : {}), bdjStore: new BdjStore(config.dataDir), playbackStore: new PlaybackStore(config.dataDir), playerSettingsStore: new PlayerSettingsStore(config.dataDir), subtitleStore, publicBase: config.publicBase, appUrl: config.appUrl, ...(config.rendezvousUrl !== undefined ? { rendezvousUrl: config.rendezvousUrl } : {}), registrar: rendezvous, ...(issueTicket ? { issueTicket } : {}), trustProxy, titles: { service: titles, owner }, relay, nasId, isoTrees, ...(levels ? { levels } : {}), activity, fansubs: { service: fansubs, state: fansubState, seadex, tosho, picks, lookup } });
+  const handlers = appHandlers({ auth, library, ...(encodes ? { encodes } : {}), ...(encodeUploads ? { encodeUploads } : {}), ...(remuxes ? { remuxes } : {}), bdjStore: new BdjStore(config.dataDir), playbackStore: new PlaybackStore(config.dataDir), playerSettingsStore: new PlayerSettingsStore(config.dataDir), subtitleStore, publicBase: config.publicBase, appUrl: config.appUrl, ...(config.rendezvousUrl !== undefined ? { rendezvousUrl: config.rendezvousUrl } : {}), registrar: rendezvous, ...(issueTicket ? { issueTicket } : {}), trustProxy, titles: { service: titles, owner }, relay, nasId, isoTrees, ...(levels ? { levels } : {}), activity, fansubs: { service: fansubs, state: fansubState, seadex, tosho, picks, batches, lookup } });
   console.log(`Seikou server ${formatBuild(SERVER_BUILD)}`);
   const server = createServer(handlers);
   const stopRtc = rendezvous && config.rendezvousUrl !== undefined ? startRtc(config, config.rendezvousUrl, rendezvous, handlers, auth, relay) : async () => {};

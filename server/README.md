@@ -45,7 +45,7 @@ Folders:
 - [`src/encodes/`](src/encodes): the Encodes library. The folder index (`index-store.ts`) with its Matroska tag reader, and its uploads (`uploads.ts`).
 - [`src/uploads/`](src/uploads): the resumable upload both the Encodes and the remux folder take (`resumable.ts`): partial files under the folder's `.uploads/`, ranges, room and the stale sweep.
 - [`src/remuxes/`](src/remuxes): the remux folder (`REMUX_DIR`): uploads filed by a checked relative path (`store.ts`), and its release folders listed.
-- [`src/fansubs/`](src/fansubs): finding fansub subtitles for a title and lining them up with the owner's discs. It includes the ffmpeg-backed audio decoder the `@seikou/fansubs` package takes as an injected dependency.
+- [`src/fansubs/`](src/fansubs): finding fansub subtitles for a title and lining them up with the owner's discs, a viewer's own picks (`picks.ts`), and season batches of picks (`batches.ts`: one release's track fetched for every other episode of the season playing). It includes the ffmpeg-backed audio decoder the `@seikou/fansubs` package takes as an injected dependency.
 - [`src/rtc/`](src/rtc): the WebRTC route: request dispatch from a data channel, peers (werift), one UDP port for every peer, public address discovery, the Worker signalling client and the optional TURN relay switch.
 
 The server uses the workspace packages `@seikou/nas` (the wire contract), `@seikou/titles`, `@seikou/fansubs`, `@seikou/bdmv`, and parts of `@seikou/engine` and `@seikou/ass`. The rest of the server's behaviour is described in [`CLAUDE.md`](../CLAUDE.md).

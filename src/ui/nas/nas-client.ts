@@ -1,6 +1,6 @@
 import { withFormats } from '@seikou/nas/disc-formats';
 import { isBuildInfo, type BuildInfo } from '@seikou/nas/build-info';
-import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubPick, FansubPickRequest, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
+import type { AnilistSeasons, CodeLookup, ContinueItem, DiscEntry, DiscManifest, DiscPlaces, DiscRef, EncodeDetail, EncodeShow, EncodeShowList, EncodesStatus, EncodingNow, FansubBatch, FansubBatchRequest, FansubPick, FansubPickRequest, FansubPickStatus, FansubTitleState, FolderEntry, LevelAt, LevelInfo, NasDrive, OwnerChoice, OwnTitle, PlaybackPlace, PlayerSettings, PlayerSettingsBody, PlaylistProgress, Rereadings, SeasonLinks, SeriesJoins, SeriesLinks, StoredSubtitle, SubtitleCreate, SubtitleCreateRelease, SubtitlePatch, TitleDetail, TitleEditions, TitleKind, TitleSummary, ToshoReleaseFiles, ToshoSearchResult, UnsortedItem } from '@seikou/nas/nas-api';
 import { continueItemFromWire, encodeShowFromWire, rereadingsFromWire, titleDetailFromWire } from './wire-compat';
 import { PAIRING_CODE_LENGTH, formatCode, normalizeCode } from '@seikou/nas/pairing-code';
 import { pairingKey } from './nas-store';
@@ -1023,6 +1023,46 @@ export class NasClient {
   /** Lines a track of an Anime Tosho file up on this disc's playlist, as this person's own pick. */
   async pickFansub(body: FansubPickRequest): Promise<FansubPick> {
     return (await this.json('fansubs/picks', jsonPost(body))) as FansubPick;
+  }
+
+  /**
+   * How far the pick of `req` has got: being fetched, being lined up, kept (`ready`), or neither (`none`). `none` from a
+   * NAS without the route (404).
+   */
+  async pickStatus(req: FansubPickRequest): Promise<FansubPickStatus['stage']> {
+    const query = new URLSearchParams({ fileId: String(req.fileId), track: String(req.track), discKey: req.discKey, playlistId: req.playlistId });
+    const res = await this.authed(`fansubs/picks/status?${query}`);
+    if (res.status === 404) return 'none';
+    if (!res.ok) throw await httpError(res);
+    return ((await res.json()) as FansubPickStatus).stage;
+  }
+
+  /**
+   * How many other episodes of the playing episode's season a batch of this release's track would get. 0 when there are
+   * none, while this person's batch runs, behind a closed title gate, and from a NAS without batches (404, or 403 to a
+   * guest, whose older NAS takes the route for an owner's).
+   */
+  async batchPreview(req: FansubBatchRequest): Promise<number> {
+    const query = new URLSearchParams({ releaseId: String(req.releaseId), trackName: req.trackName, discKey: req.discKey, playlistId: req.playlistId });
+    const res = await this.authed(`fansubs/batches/preview?${query}`);
+    if (res.status === 404 || res.status === 403) return 0;
+    if (!res.ok) throw await httpError(res);
+    return ((await res.json()) as { count: number }).count;
+  }
+
+  /** Starts a batch for the other episodes of the playing episode's season; 409 `nothing-to-get` or `batch-running` and 429 `too-many` come as NasHttpError. */
+  async startBatch(req: FansubBatchRequest): Promise<FansubBatch> {
+    return (await this.json('fansubs/batches', jsonPost(req))) as FansubBatch;
+  }
+
+  /** A batch this person started, with each episode's progress; 404 (NasHttpError) once the NAS has forgotten it. */
+  async batch(id: string): Promise<FansubBatch> {
+    return (await this.json(`fansubs/batches/${encodeURIComponent(id)}`)) as FansubBatch;
+  }
+
+  /** Stops a batch: what isn't ready fails as stopped, what is stays. */
+  async stopBatch(id: string): Promise<FansubBatch> {
+    return (await this.json(`fansubs/batches/${encodeURIComponent(id)}`, { method: 'DELETE' })) as FansubBatch;
   }
 
   /** Owners: removes a subtitle with its fonts. */

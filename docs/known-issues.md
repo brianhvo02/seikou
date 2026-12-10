@@ -559,6 +559,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   still fed from epoch starts only, not from acquisition points, so after a seek its subtitle can come back later than
   it could; and entry 0xFF is not forced transparent for IG menus or TextST, where the only source is the same
   libbluray comment. Checked by unit tests, not on a real disc.
+- **A season batch of Anime Tosho picks finds no episodes on another edition than the season's own** (spec
+  `2026-12-09-subtitle-downloads-design.md`). The NAS works out a batch's episodes from the catalogue's season, which
+  holds its preferred edition's discs (`titleUnits`, `batchTargets` in `server/src/routes/fansubs.ts`). A disc playing
+  that is another edition (or another copy the season doesn't list) is in no season there, so the preview counts 0 and
+  "Also get the other episodes" doesn't show; a single pick still works. A movie gets no batch either. *Revisit if*
+  someone watches a series from a second edition and wants its subtitles fetched ahead.
 - **A subtitle file dropped on the player before a playlist plays is ignored** (the file belongs to the open disc).
   Files added while a playlist plays are remembered per disc on this device, with their placement and offset, and
   come back on a resume (places, `PlaceStore`).

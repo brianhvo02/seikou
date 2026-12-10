@@ -1654,6 +1654,45 @@ describe('NasClient subtitles', () => {
     expect(JSON.parse(calls[0].body as string)).toEqual(body);
   });
 
+  it("calls the season batch routes and reads a pick's progress", async () => {
+    const { nas, server, calls } = await paired();
+    const inner = server.nas!;
+    const batch = { id: 'b1', state: 'running', items: [{ episode: 2, discKey: 'd.1', playlistId: '00002', status: 'queued' }] };
+    server.nas = async (url, init) => {
+      const res = await inner(url, init);
+      if (url.pathname.endsWith('fansubs/batches/preview')) return Response.json({ count: 11 });
+      if (url.pathname.endsWith('fansubs/picks/status')) return Response.json({ stage: 'lining-up' });
+      if (url.pathname.includes('fansubs/batches')) return Response.json(batch, { status: init?.method === 'POST' ? 201 : 200 });
+      return res;
+    };
+    const ask = { releaseId: 7, trackName: 'Full & Signs', discKey: 'd.1', playlistId: '00001' };
+    expect(await nas.batchPreview(ask)).toBe(11);
+    expect(await nas.startBatch(ask)).toEqual(batch);
+    expect(await nas.batch('b1')).toEqual(batch);
+    expect(await nas.stopBatch('b1')).toEqual(batch);
+    expect(await nas.pickStatus({ fileId: 5, track: 2, discKey: 'd.1', playlistId: '00001' })).toBe('lining-up');
+    expect(calls.map((c) => `${c.method} ${c.route}`)).toEqual([
+      'GET fansubs/batches/preview?releaseId=7&trackName=Full+%26+Signs&discKey=d.1&playlistId=00001', 'POST fansubs/batches', 'GET fansubs/batches/b1',
+      'DELETE fansubs/batches/b1', 'GET fansubs/picks/status?fileId=5&track=2&discKey=d.1&playlistId=00001',
+    ]);
+    expect(JSON.parse(calls[1].body as string)).toEqual(ask);
+  });
+
+  it('reads a NAS without the batch routes as no batches and no progress', async () => {
+    const { nas, server } = await paired();
+    const ask = { releaseId: 7, trackName: 'Full', discKey: 'd.1', playlistId: '00001' };
+    // an older NAS: 404 to an owner, 403 to a guest (its owner routes take every route it doesn't know)
+    server.nas = async () => Response.json({ error: 'not found' }, { status: 404 });
+    expect(await nas.batchPreview(ask)).toBe(0);
+    expect(await nas.pickStatus({ fileId: 5, track: 2, discKey: 'd.1', playlistId: '00001' })).toBe('none');
+    server.nas = async () => Response.json({ error: 'forbidden' }, { status: 403 });
+    expect(await nas.batchPreview(ask)).toBe(0);
+    server.nas = async () => Response.json({ error: 'nothing-to-get' }, { status: 409 });
+    await expect(nas.startBatch(ask)).rejects.toMatchObject({ status: 409, code: 'nothing-to-get' });
+    server.nas = async () => Response.json({ error: 'unavailable' }, { status: 503 });
+    await expect(nas.batchPreview(ask)).rejects.toMatchObject({ status: 503 });
+  });
+
   it('reads and sets the fansub languages', async () => {
     const { nas, server } = await paired();
     const inner = server.nas!;

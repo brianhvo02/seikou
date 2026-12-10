@@ -125,10 +125,13 @@ export class FansubBatches {
     this.log = opts.log ?? ((m) => console.warn(m));
   }
 
-  /** How many episodes a batch would get now; 0 while the person has a batch running. Counts nothing against the limit. */
+  /**
+   * How many episodes a batch would get now; 0 while the person has a batch running. Counts nothing against the limit,
+   * and asks for the listing as an interactive request, since the viewer waits on it.
+   */
   async preview(personId: string, req: FansubBatchRequest): Promise<number> {
     if (this.runningOf(personId)) return 0;
-    const release = await this.release(req);
+    const release = await this.release(req, true);
     return batchOrder(this.opts.targets(req, release)).length;
   }
 
@@ -136,7 +139,7 @@ export class FansubBatches {
   async start(personId: string, req: FansubBatchRequest): Promise<FansubBatch> {
     const before = this.runningOf(personId);
     if (before) throw new BatchRunning(before.id);
-    const release = await this.release(req);
+    const release = await this.release(req, false);
     const targets = batchOrder(this.opts.targets(req, release));
     // another start may have won while the listing came
     const running = this.runningOf(personId);
@@ -176,8 +179,8 @@ export class FansubBatches {
     return this.view(run);
   }
 
-  private async release(req: FansubBatchRequest): Promise<ToshoRelease> {
-    const release = await this.opts.tosho.byId(req.releaseId, { urgent: false });
+  private async release(req: FansubBatchRequest, urgent: boolean): Promise<ToshoRelease> {
+    const release = await this.opts.tosho.byId(req.releaseId, { urgent });
     if (!release) throw new PickNotFound('unknown-file');
     return release;
   }

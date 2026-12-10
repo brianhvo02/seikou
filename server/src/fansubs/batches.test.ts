@@ -101,9 +101,11 @@ describe('FansubBatches', () => {
   });
 
   it('preview counts the episodes a batch would get and nothing against the limit', async () => {
-    const { picks, batches } = make();
+    const { picks, byId, batches } = make();
     await expect(batches.preview('p1', REQ)).resolves.toBe(5);
     expect(picks.countPick).not.toHaveBeenCalled();
+    // the viewer waits on a preview, so its listing goes ahead of background requests
+    expect(byId.mock.calls[0]).toEqual([900, { urgent: true }]);
     await batches.start('p1', REQ);
     await expect(batches.preview('p1', REQ)).resolves.toBe(0);
   });
