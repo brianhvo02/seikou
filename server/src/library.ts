@@ -545,40 +545,13 @@ export class Library {
    * A folder disc if `bdmvDir` holds index.bdmv; its size is that of the clips in STREAM, carried over from `previous`
    * when the id is unchanged. It is named `name`, or by the last segment of `rel`.
    */
-  private async folderDisc(rel: string, bdmvDir: string, previous: Map<string, DiscEntry>, name = rel.slice(rel.lastIndexOf('/') + 1)): Promise<DiscEntry | null> {
+  private async folderDisc(rel: string, bdmvDir: string, previous: Map<string, DiscEntry>, name?: string): Promise<DiscEntry | null> {
     const entries = await this.readDir(bdmvDir);
     const index = entries?.find((e) => e.isFile && e.name.toLowerCase() === 'index.bdmv');
     if (!entries || !index) return null;
-    let st;
-    try {
-      st = await stat(join(bdmvDir, index.name));
-    } catch {
-      return null;
-    }
-    const id = discId(rel, st.size, st.mtimeMs);
-    const known = previous.get(id);
-    // Same path, index size and mtime: the disc is unchanged, so skip reading STREAM again.
-    const discDir = join(bdmvDir, '..');
-    if (known && known.kind === 'folder') {
-      const disc: DiscEntry = { id, name, path: rel, kind: 'folder', sizeBytes: known.sizeBytes };
-      if (!this.carryEvidence(id) && (await this.isSettled(bdmvDir, this.now()))) await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-      return disc;
-    }
-    if (!(await this.isSettled(bdmvDir, this.now()))) return this.keepPrevious(rel, previous);
-    let sizeBytes = 0;
     const stream = entries.find((e) => e.isDir && e.name.toLowerCase() === 'stream');
-    const streamDir = stream ? join(bdmvDir, stream.name) : null;
-    for (const clip of streamDir ? ((await this.readDir(streamDir)) ?? []) : []) {
-      if (!clip.isFile || !streamDir) continue;
-      try {
-        sizeBytes += (await stat(join(streamDir, clip.name))).size;
-      } catch {
-        // Vanished mid-scan.
-      }
-    }
-    const disc: DiscEntry = { id, name, path: rel, kind: 'folder', sizeBytes };
-    await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-    return disc;
+    const sizeOf = (): Promise<number> => (stream ? this.sizeOfFiles(join(bdmvDir, stream.name)) : Promise.resolve(0));
+    return this.folderEntry(rel, previous, { idFile: join(bdmvDir, index.name), mediaDir: bdmvDir, sizeOf, name });
   }
 
   /**
@@ -588,35 +561,8 @@ export class Library {
   private async dvdDisc(rel: string, videoTsDir: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
     await this.pace();
     const idFile = await dvdIdFile(videoTsDir);
-    if (!idFile) return null;
-    let st;
-    try {
-      st = await stat(idFile);
-    } catch {
-      return null;
-    }
-    const id = discId(rel, st.size, st.mtimeMs);
-    const name = rel.slice(rel.lastIndexOf('/') + 1);
-    const known = previous.get(id);
-    const discDir = join(videoTsDir, '..');
-    if (known && known.kind === 'folder' && known.format === 'dvd') {
-      const disc: DiscEntry = { ...known, name, path: rel };
-      if (!this.carryEvidence(id) && (await this.isSettled(videoTsDir, this.now()))) await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-      return disc;
-    }
-    if (!(await this.isSettled(videoTsDir, this.now()))) return this.keepPrevious(rel, previous);
-    let sizeBytes = 0;
-    for (const f of (await this.readDir(videoTsDir)) ?? []) {
-      if (!f.isFile || !f.name.toUpperCase().endsWith('.VOB')) continue;
-      try {
-        sizeBytes += (await stat(join(videoTsDir, f.name))).size;
-      } catch {
-        // Vanished mid-scan.
-      }
-    }
-    const disc: DiscEntry = { id, name, path: rel, kind: 'folder', sizeBytes, format: 'dvd' };
-    await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-    return disc;
+    const sizeOf = (): Promise<number> => this.sizeOfFiles(videoTsDir, '.VOB');
+    return idFile ? this.folderEntry(rel, previous, { idFile, mediaDir: videoTsDir, sizeOf, format: 'dvd' }) : null;
   }
 
   /**
@@ -626,35 +572,60 @@ export class Library {
   private async hddvdDisc(rel: string, hvdvdTsDir: string, advObjDir: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
     await this.pace();
     const idFile = await hddvdIdFile(advObjDir);
-    if (!idFile) return null;
+    const sizeOf = (): Promise<number> => this.sizeOfFiles(hvdvdTsDir, '.EVO');
+    return idFile ? this.folderEntry(rel, previous, { idFile, mediaDir: hvdvdTsDir, sizeOf, format: 'hddvd' }) : null;
+  }
+
+  /**
+   * What the three kinds of folder disc share. The size and mtime of `idFile` make the id with `rel`; null when it
+   * can't be read. A disc whose id `previous` has is unchanged, so its size is carried over and its files aren't read
+   * again. A new or changed one is listed once `mediaDir` (the folder of its streams) has settled, sized by `sizeOf`;
+   * until then the entry `previous` has at this path stays. The evidence is read from the disc's own folder, the one
+   * above `mediaDir`.
+   */
+  private async folderEntry(
+    rel: string,
+    previous: Map<string, DiscEntry>,
+    o: { readonly idFile: string; readonly mediaDir: string; readonly sizeOf: () => Promise<number>; readonly format?: 'dvd' | 'hddvd'; readonly name?: string | undefined },
+  ): Promise<DiscEntry | null> {
     let st;
     try {
-      st = await stat(idFile);
+      st = await stat(o.idFile);
     } catch {
       return null;
     }
     const id = discId(rel, st.size, st.mtimeMs);
-    const name = rel.slice(rel.lastIndexOf('/') + 1);
     const known = previous.get(id);
-    const discDir = join(hvdvdTsDir, '..');
-    if (known && known.kind === 'folder' && known.format === 'hddvd') {
-      const disc: DiscEntry = { ...known, name, path: rel };
-      if (!this.carryEvidence(id) && (await this.isSettled(hvdvdTsDir, this.now()))) await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-      return disc;
+    const unchanged = known !== undefined && known.kind === 'folder' && (o.format === undefined || known.format === o.format);
+    const settled = (): Promise<boolean> => this.isSettled(o.mediaDir, this.now());
+    if (!unchanged && !(await settled())) return this.keepPrevious(rel, previous);
+    const disc: DiscEntry = {
+      id,
+      name: o.name ?? rel.slice(rel.lastIndexOf('/') + 1),
+      path: rel,
+      kind: 'folder',
+      sizeBytes: unchanged ? known.sizeBytes : await o.sizeOf(),
+      ...(o.format ? { format: o.format } : {}),
+    };
+    // an unchanged disc keeps the evidence it has; one that has none yet is read once it has settled
+    if (!unchanged || (!this.carryEvidence(id) && (await settled()))) {
+      await this.readEvidence(disc, () => readFolderEvidence(disc, join(o.mediaDir, '..'), (dir) => this.readDir(dir)));
     }
-    if (!(await this.isSettled(hvdvdTsDir, this.now()))) return this.keepPrevious(rel, previous);
-    let sizeBytes = 0;
-    for (const f of (await this.readDir(hvdvdTsDir)) ?? []) {
-      if (!f.isFile || !f.name.toUpperCase().endsWith('.EVO')) continue;
+    return disc;
+  }
+
+  /** The sizes of the files in `dir` added up, only those ending in `extension` (any case) when given; a file that vanished mid-scan counts nothing. */
+  private async sizeOfFiles(dir: string, extension?: string): Promise<number> {
+    let total = 0;
+    for (const f of (await this.readDir(dir)) ?? []) {
+      if (!f.isFile || (extension !== undefined && !f.name.toUpperCase().endsWith(extension))) continue;
       try {
-        sizeBytes += (await stat(join(hvdvdTsDir, f.name))).size;
+        total += (await stat(join(dir, f.name))).size;
       } catch {
         // Vanished mid-scan.
       }
     }
-    const disc: DiscEntry = { id, name, path: rel, kind: 'folder', sizeBytes, format: 'hddvd' };
-    await this.readEvidence(disc, () => readFolderEvidence(disc, discDir, (dir) => this.readDir(dir)));
-    return disc;
+    return total;
   }
 }
 
