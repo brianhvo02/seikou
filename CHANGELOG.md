@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Languages in the NAS library:** each copy of a disc lists its audio and subtitle languages, and every title shows the languages of its discs: as short codes on the grid (filled for audio, outlined for subtitles) and spelled out in the list view.
 - **Subtitle downloads with progress in the encoder's subtitle helper:** The encoder's subtitle helper downloads a release episode by episode, shows its progress, and lets you line up an episode as soon as its subtitles arrive.
 - **A season's subtitles from one Anime Tosho pick:** After picking an Anime Tosho track, the Subtitles menu can get the same track for the season's other episodes, with progress.
 - **The next episode fetched ahead in the encoder's subtitle helper:** On a NAS disc, the encoder's subtitle helper fetches the next episode while you line one up.

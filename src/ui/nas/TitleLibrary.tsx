@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { EditionSummary, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
 import { EditionReloadError, pickKey as editionPickKey } from './edition-model';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { LanguageMarks } from './LanguageMarks';
+import { languageChips } from './language-model';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { AdminScreen } from './AdminScreen';
 import { artistIndex, artistNames, groupArtists, searchArtists, type ArtistGroup } from './artist-model';
@@ -150,7 +152,23 @@ interface TitleCardProps {
   readonly jump?: string;
 }
 
-/** A title as a poster card of the library grid: its poster, name, native name and HDR badge. */
+/** A title's languages as two-letter chips, filled for audio and outlined for subtitles; nothing when none is known. */
+function LanguageChips({ languages }: { readonly languages: TitleSummary['languages'] }): ReactElement | null {
+  const chips = languageChips(languages);
+  if (chips.length === 0) return null;
+  return (
+    <span className="title-language-chips" data-testid="title-language-chips">
+      {chips.map((c) => (
+        <span key={`${c.kind}:${c.code}`} className={`language-chip language-chip-${c.kind}`} title={c.label}>
+          {c.code}
+          <span className="visually-hidden"> {c.label}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** A title as a poster card of the library grid: its poster, name, native name, HDR badge and languages. */
 export function TitleCard({ nas, title, onOpen, jump }: TitleCardProps): ReactElement {
   const name = displayName(title);
   const native = secondaryName(title);
@@ -162,6 +180,7 @@ export function TitleCard({ nas, title, onOpen, jump }: TitleCardProps): ReactEl
           {name}
         </span>
         <DynamicRangeBadge range={title.dynamicRange} />
+        <LanguageChips languages={title.languages} />
         {native && (
           <span className="title-muted title-card-native" lang="ja">
             {native}
@@ -172,7 +191,7 @@ export function TitleCard({ nas, title, onOpen, jump }: TitleCardProps): ReactEl
   );
 }
 
-/** A title as a row of the library list: its thumbnail, name, native name and HDR badge. */
+/** A title as a row of the library list: its thumbnail, name, native name, HDR badge and languages. */
 export function TitleRow({ nas, title, onOpen, jump }: TitleCardProps): ReactElement {
   const name = displayName(title);
   const native = secondaryName(title);
@@ -190,6 +209,7 @@ export function TitleRow({ nas, title, onOpen, jump }: TitleCardProps): ReactEle
             </span>
           )}
           <DynamicRangeBadge range={title.dynamicRange} />
+          <LanguageMarks languages={title.languages} max={Infinity} />
         </span>
         <span className="title-chevron" aria-hidden="true">›</span>
       </button>

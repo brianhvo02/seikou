@@ -5,6 +5,7 @@
  * /B form, so `fra` on one disc and `FRE` on another are one French.
  */
 import type { DiscLanguages } from '@seikou/nas/nas-api';
+import { ISO_639_1_TO_2B } from '@seikou/engine/disc/player-settings';
 import { T_TO_B } from '../disc-preferences';
 import { NO_LANGUAGE, languageName } from './edition-model';
 
@@ -39,4 +40,26 @@ export function discLanguageMarks(languages: DiscLanguages | null | undefined, m
   const all = [...audio, ...subtitles.filter((c) => !audio.includes(c))];
   const marks = all.map((code) => ({ code, name: languageName(code), audio: audio.includes(code), subtitles: subtitles.includes(code) }));
   return { shown: marks.slice(0, max), more: Math.max(0, marks.length - max) };
+}
+
+/** ISO 639-2/B to ISO 639-1, the inverse of the player settings' table. */
+const TWO_LETTER: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(ISO_639_1_TO_2B).map(([one, b]) => [b, one]));
+
+/** One chip of a title card: the code it shows (`EN`), its label (`English: audio`) and which kind of track it is. */
+export interface LanguageChip {
+  readonly code: string;
+  readonly label: string;
+  readonly kind: 'audio' | 'subtitles';
+}
+
+/**
+ * A title card's chips: every audio language in order, then every subtitle language in order, each as its two-letter
+ * code in capitals (the three-letter code where a language has none). A language with both appears in both. None for
+ * unknown languages.
+ */
+export function languageChips(languages: DiscLanguages | null | undefined): readonly LanguageChip[] {
+  if (!languages) return [];
+  const chips = (codes: readonly string[], kind: LanguageChip['kind']): LanguageChip[] =>
+    distinct(codes).map((code) => ({ code: (TWO_LETTER[code] ?? code).toUpperCase(), label: `${languageName(code)}: ${kind}`, kind }));
+  return [...chips(languages.audio, 'audio'), ...chips(languages.subtitles, 'subtitles')];
 }
