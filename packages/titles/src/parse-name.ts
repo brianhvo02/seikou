@@ -80,6 +80,8 @@ const STRUCTURE: readonly { readonly re: RegExp; readonly read: (f: Found, m: st
   { re: /上巻\s*[・,、&＆~-]?\s*下巻/g, read: (f) => { f.set('volume', 1); f.set('volume', 2); } },
   { re: /第(\d{1,4})話?\s*[-~]\s*第?(\d{1,4})話/g, read: (f, m) => f.setEpisodes(Number(m[1]), Number(m[2])) },
   { re: /第(\d{1,4})話/g, read: (f, m) => f.setEpisodes(Number(m[1]), Number(m[1])) },
+  // a scene disc folder's season and disc run together: `S06D03`
+  { re: /\bS(\d{1,2})D(\d{1,2})\b/gi, read: (f, m) => { f.set('season', toNumber(m[1])); f.set('disc', toNumber(m[2])); } },
   {
     re: /\bS(\d{1,2})(?:E(\d{1,3})(?:-E?(\d{1,3}))?)?\b/gi,
     read: (f, m) => {
@@ -125,7 +127,7 @@ const STRONG_TAG = new RegExp(
   'gi',
 );
 /** Tags that are also words (`Fin and Feather`, `The Box`): tags only inside brackets or next to another tag. */
-const WEAK_TAG = new RegExp(word(['4K', 'BD', 'DVD', 'ISO', 'ITA', 'ENG', 'BOX(?![ ._]*\\d)', 'Fin']), 'gi');
+const WEAK_TAG = new RegExp(word(['4K', 'BD', 'DVD', 'ISO', 'ITA', 'ENG', 'BOX(?![ ._]*\\d)', 'Fin', 'COMPLETE', 'MULTi']), 'gi');
 const WEAK_BEFORE_TAG = new RegExp(`(?:${WEAK_TAG.source})(?=[\\s.+\\-]*${TAG})`, 'gi');
 const WEAK_AFTER_TAG = new RegExp(`(?<=${TAG}[\\s.+\\-]*)(?:${WEAK_TAG.source})`, 'gi');
 /** Group contents that are tags only inside brackets. */
@@ -172,13 +174,16 @@ function markTags(text: string, bracket: boolean): string {
   return t;
 }
 
+/** A season token after a scene year (`….1998.S06.…`, `….2009.S02E05`, `….S06D03`). */
+const SEASON_AFTER_YEAR = 'S\\d{1,2}(?:[ED]\\d{1,3})?\\b';
+
 /**
- * Takes a year from the last year-like token directly before the release tags (or at the end of a scene name), after
- * some title text, or after ` - ` at the end (`Foo - 2019`), and only from 1900 to next year:
+ * Takes a year from the last year-like token directly before the release tags or a season token (or at the end of a
+ * scene name), after some title text, or after ` - ` at the end (`Foo - 2019`), and only from 1900 to next year:
  * `Glass.Orchard.2049.2017.1080p` is 2017, `….2049.1080p` none.
  */
 function markYear(t: string, f: Found, scene: boolean): string {
-  const end = new RegExp(`^\\s*(?:${TAG}${scene ? '|$' : ''})`);
+  const end = new RegExp(`^\\s*(?:${TAG}|${SEASON_AFTER_YEAR}${scene ? '|$' : ''})`, 'i');
   const endAfterDash = new RegExp(`^\\s*(?:${TAG}|$)`);
   let last: RegExpExecArray | null = null;
   for (const m of t.matchAll(YEAR)) {

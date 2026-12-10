@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- NAS library: release folders named with dots, a year and a season (`Show.Name.1997.S06.1080p…`), disc folders named `Show.Name.S06D03.COMPLETE…`, and `COMPLETE` and `MULTi` releases of films are now filed under their title, season and disc. The year used to be read as part of the name, and `S06D03` wasn't read at all, so these went to **Unsorted**.
 - NAS library: a disc packed one folder down (a `BDMV` folder holding its own `BDMV` and `CERTIFICATE` folders, as some downloads come) is listed and filed under the name of the folder above it. Before, the NAS passed it over.
 
 ## 1.2.0 — 2026-12-10

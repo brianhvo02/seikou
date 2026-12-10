@@ -90,6 +90,12 @@ export const NAME_CORPUS: readonly { readonly text: string; readonly expected: P
   // the scene year is the last year-like token before the release tags, 1900 to next year
   { text: 'Glass.Orchard.2049.1080p.BluRay-GRP', expected: { candidates: ['Glass Orchard 2049'], year: null } },
   { text: 'Glass.Orchard.2049.2017.1080p.BluRay-GRP', expected: { candidates: ['Glass Orchard 2049'], year: 2017 } },
+  // a scene year before the season, and a scene disc folder with its season and disc run together
+  { text: 'Gate.Keepers.SG-7.1998.S06.1080p.Blu-ray.AVC.DD.5.1-GRP', expected: { candidates: ['Gate Keepers SG-7'], season: 6, year: 1998 } },
+  { text: 'Gate.Keepers.SG-7.S06D03.COMPLETE.BLURAY-GRP', expected: { candidates: ['Gate Keepers SG-7'], season: 6, disc: 3, year: null } },
+  { text: 'Der.Stille.Hafen.2005.MULTi.COMPLETE.UHD.BLURAY-GRP', expected: { candidates: ['Der Stille Hafen'], year: 2005 } },
+  { text: 'Multi Path', expected: { candidates: ['Multi Path'] } },
+  { text: 'Ember.Gate.Fleet.2009.S02E05.1080p.BluRay-GRP', expected: { candidates: ['Ember Gate Fleet'], season: 2, year: 2009, episodes: [5, 5] } },
   // nesting-aware groups; group tags and lone tags are not candidates
   { text: '[BDMV][Foo [Bar] Baz][Vol.2]', expected: { candidates: ['Foo'], volume: 2 } },
   { text: 'Foo (Bar (Baz)) Vol.1', expected: { candidates: ['Foo', 'Bar'], volume: 1 } },

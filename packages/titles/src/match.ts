@@ -97,7 +97,7 @@ const TOP_LEVEL_DEPTH = 0;
  * service then re-matches every disc on its next run, from its lookup cache, so the library follows the new rules.
  * @internal
  */
-export const MATCH_RULES_VERSION = 4;
+export const MATCH_RULES_VERSION = 5;
 /**
  * Groups failing in a row (SourceUnavailable) before a run stops, leaving the rest for the next run.
  * @internal
