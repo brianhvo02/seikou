@@ -46,6 +46,8 @@ const FRAME_MS = 10;
 const JOIN_GAP_MS = 200;
 /** Episode decodes kept in memory, across every session; one 24-minute episode is about 46 MB. */
 const KEEP_EPISODES = 2;
+/** Episodes whose clips a session holds whole on a NAS disc: the one before, the one shown and the next. */
+const KEEP_CLIP_EPISODES = 3;
 
 const TOOLS_MISSING = 'Alignment needs VapourSynth with BestSource (vspipe)';
 
@@ -91,35 +93,106 @@ function progressOf(app: AppContext): Map<string, { bytesDone: number; bytes: nu
   return progress;
 }
 
-/** The episodes (1-based) each session's line-ups hold clips for, by session id, oldest first: at most KEEP_EPISODES. */
+/** The episodes (1-based) each session's line-ups hold clips for, by session id, oldest first: at most KEEP_CLIP_EPISODES. */
 const heldEpisodes = new WeakMap<AppContext, Map<string, { episode: number; clips: readonly string[] }[]>>();
 
 /**
  * Notes that session `session` holds `clips` for `episode`, as its newest line-up, and lets go of the clips of the
- * line-ups past the last KEEP_EPISODES that the kept ones do not share: lining up a whole cour holds two episodes'
- * clips, not the disc.
+ * line-ups past the last KEEP_CLIP_EPISODES that the kept ones do not share: lining up a whole cour holds three
+ * episodes' clips, not the disc.
  */
 async function keepLastEpisodes(app: AppContext, session: HelperSession, episode: number, clips: readonly string[]): Promise<void> {
   let bySession = heldEpisodes.get(app);
   if (!bySession) heldEpisodes.set(app, (bySession = new Map()));
   const held = (bySession.get(session.id) ?? []).filter((h) => h.episode !== episode);
   held.push({ episode, clips });
-  const dropped = held.splice(0, Math.max(0, held.length - KEEP_EPISODES));
+  const dropped = held.splice(0, Math.max(0, held.length - KEEP_CLIP_EPISODES));
   bySession.set(session.id, held);
   const kept = new Set(held.flatMap((h) => h.clips));
   const free = [...new Set(dropped.flatMap((h) => h.clips))].filter((c) => !kept.has(c));
   if (free.length > 0) await releaseHolder(app.dataDir, session.discKey, `session:${session.id}`, free);
 }
 
+/** The fetch of the next episode's clips running for each session (by id), and what it is for. */
+const prefetches = new WeakMap<AppContext, Map<string, { episode: number; controller: AbortController; done: Promise<void> }>>();
+
+function prefetchesOf(app: AppContext): Map<string, { episode: number; controller: AbortController; done: Promise<void> }> {
+  let map = prefetches.get(app);
+  if (!map) prefetches.set(app, (map = new Map()));
+  return map;
+}
+
+/** Stops a session's fetch ahead unless it is for `episode`, whose own line-up then shares its download. */
+function dropPrefetchesExcept(app: AppContext, session: HelperSession, episode: number): void {
+  const running = prefetchesOf(app).get(session.id);
+  if (running && running.episode !== episode) {
+    running.controller.abort();
+    prefetchesOf(app).delete(session.id);
+  }
+}
+
+/**
+ * Starts fetching the clips of the episode after `episode` (1-based) of a NAS disc's session, for the session's holder,
+ * with no request waiting on it; its progress is kept under that episode's `episodeAudioKey`, so the page shows it when
+ * it gets there. Nothing happens for the last episode, on a local disc or while the encoder is not paired. A fetch that
+ * fails is reported once and dropped: the episode's own line-up fetches again and answers as it does. It stops when
+ * the session lines another episode up.
+ */
+export function prefetchNextEpisode(app: AppContext, session: HelperSession, episode: number): void {
+  const client = app.nas.client;
+  if (client === null) return;
+  const next = episode + 1;
+  const running = prefetchesOf(app).get(session.id);
+  if (running?.episode === next) return;
+  running?.controller.abort();
+  const controller = new AbortController();
+  const done = (async (): Promise<void> => {
+    if (!(await isMirror(session.discDir))) return;
+    let clips: string[];
+    try {
+      clips = await clipsOfEpisode(session.discDir, session.playlistId, session.episodeSpec, next);
+    } catch (e) {
+      if (e instanceof RangeError) return; // the last episode
+      throw e;
+    }
+    const key = episodeAudioKey(session, next);
+    const progress = progressOf(app);
+    let mine: { bytesDone: number; bytes: number } | undefined;
+    const set = (p: { bytesDone: number; bytes: number }): void => {
+      mine = p;
+      progress.set(key, p);
+    };
+    try {
+      const fetcher = new ClipFetcher({ dataDir: app.dataDir, client, key: session.discKey, signal: controller.signal, onProgress: set });
+      const missing = await fetcher.missingBytes(clips);
+      await keepLastEpisodes(app, session, next, clips);
+      if (missing > 0 && !progress.has(key)) set({ bytesDone: 0, bytes: missing });
+      await fetcher.hold(`session:${session.id}`, clips);
+    } catch (e) {
+      if (!controller.signal.aborted) console.error(`The encoder could not fetch episode ${next}'s clips ahead: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      // Only its own note goes: a line-up fetching the same episode keeps writing its own.
+      if (mine !== undefined && progress.get(key) === mine) progress.delete(key);
+    }
+  })().catch(() => undefined);
+  prefetchesOf(app).set(session.id, { episode: next, controller, done });
+}
+
+/** Resolves once every fetch ahead running for `app` has ended (for tests, which wait on it). */
+export async function prefetchesSettled(app: AppContext): Promise<void> {
+  await Promise.all([...prefetchesOf(app).values()].map((p) => p.done));
+}
+
 /**
  * Has episode `episode`'s clips whole before its audio is decoded, when the session's disc is a NAS disc's mirror:
  * held for `session:<id>` (the holder of the session's mirror claim) while the episode is one of the session's last
- * KEEP_EPISODES line-ups (in step with the decoded-audio cache), and fetched with their progress kept for
- * `GET /episodes/<n>/fetch`. Answers the request and resolves false when the
+ * KEEP_CLIP_EPISODES line-ups, and fetched with their progress kept for `GET /episodes/<n>/fetch`; once they are
+ * whole the session's next episode's clips are fetched ahead (`prefetchNextEpisode`). Answers the request and resolves false when the
  * fetch fails (502 `unreachable`, 409 `disc-changed`, 507 `no-room`); true otherwise, at once on a local disc.
  */
 async function fetchEpisodeClips(res: ServerResponse, app: AppContext, session: HelperSession, episode: number, signal: AbortSignal): Promise<boolean> {
   if (!(await isMirror(session.discDir))) return true;
+  dropPrefetchesExcept(app, session, episode);
   const clips = await clipsOfEpisode(session.discDir, session.playlistId, session.episodeSpec, episode);
   const client = app.nas.client;
   if (client === null) {
@@ -138,6 +211,7 @@ async function fetchEpisodeClips(res: ServerResponse, app: AppContext, session: 
     // Noted before the hold: its claim is made at once and stays when the fetch fails.
     await keepLastEpisodes(app, session, episode, clips);
     await new ClipFetcher({ dataDir: app.dataDir, client, key: session.discKey, signal, onProgress: (p) => progress.set(key, p) }).hold(`session:${session.id}`, clips);
+    prefetchNextEpisode(app, session, episode);
     return true;
   } catch (e) {
     if (signal.aborted) return false; // nobody to answer

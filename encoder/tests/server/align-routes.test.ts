@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fixtureFansubSources } from '@seikou/fansubs/fixture-sources';
 import type { FansubAlignment, LibraryListing } from '@seikou/nas/nas-api';
 import { EpisodeAudioCache } from '../../src/audio/episode-audio-cache';
 import { NasClient } from '../../src/nas/client';
+import { releaseHolder } from '../../src/nas/fetch';
 import { ensureMirror, mirrorEntry } from '../../src/nas/mirror';
 import { pairWithNas } from '../../src/nas/pairing';
-import { episodeAudioCacheOf, episodeAudioKey } from '../../src/server/align-routes';
+import { episodeAudioCacheOf, episodeAudioKey, prefetchNextEpisode, prefetchesSettled } from '../../src/server/align-routes';
 import type { AppContext, HelperSession } from '../../src/server/http';
 import { startHelperServer, type HelperServer } from '../../src/server/server';
 import { fixtureAniList } from '../../src/subs/fixture-anilist';
@@ -258,7 +259,7 @@ describe('the line-up on a NAS disc', () => {
     expect(statSync(join(mirrorDir, 'fetch.json')).mtimeMs).toBe(record);
   });
 
-  it("keeps only the last two lined-up episodes' clips whole", async () => {
+  it("keeps the clips of the last three lined-up episodes whole: the one before, the one shown, the next", async () => {
     // Episodes 1 and 2 play clip 1 (chapters 1-3), episode 3 clip 2 (chapters 4-5).
     const session = await server.sessions.create({ discDir: mirrorDir, playlistId: '00000', episodeSpec: '1,2-3,4-5' });
     const other = session.id;
@@ -280,14 +281,179 @@ describe('the line-up on a NAS disc', () => {
     const key = session.discKey;
     const heldBy = (clip: string): boolean => mirrorEntry(app.dataDir, key).holders.get(`BDMV/STREAM/${clip}`)?.has(`session:${other}`) === true;
     expect((await lineUpIn(3)).status).toBe(500);
+    expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([false, true]);
+    // Episode 1's line-up also fetches episode 2's clip ahead, which is clip 1.
     expect((await lineUpIn(1)).status).toBe(500);
+    await prefetchesSettled(app);
     expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, true]);
-    // A third line-up lets go of episode 3's clip, which neither kept episode plays; clip 1, which both play, stays.
+    // A third episode's line-up lets go of nothing: all three are kept.
     expect((await lineUpIn(2)).status).toBe(500);
-    expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, false]);
-    expect(mirrorClip('00001.m2ts').equals(nasClip('00001.m2ts'))).toBe(true);
-    // Lining episode 3 up again drops episode 1, but episode 2 still plays clip 1.
-    expect((await lineUpIn(3)).status).toBe(500);
+    await prefetchesSettled(app);
     expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, true]);
+    expect(mirrorClip('00001.m2ts').equals(nasClip('00001.m2ts'))).toBe(true);
+  });
+});
+
+describe('the next episode fetched ahead on a NAS disc', () => {
+  let nas: NasTestServer;
+  let server: HelperServer;
+  let app: AppContext;
+  let client: NasClient;
+  let mirrorDir: string;
+  let discKey: string;
+  const token = 'prefetch-nas-token';
+  /** The stream files the NAS was asked to range-read, in order. */
+  let reads: string[] = [];
+  const clip2Reads = (): string[] => reads.filter((r) => r === '00002.M2TS');
+  /** Holds each stream read until opened; answers it with 403 when `refuse` is set. */
+  let gate: Promise<void> = Promise.resolve();
+  let refuse = false;
+
+  const nasClip = (name: string): Buffer => readFileSync(join(nas.discsDir!, 'speech/BDMV/STREAM', name));
+  const mirrorClip = (name: string): Buffer => readFileSync(join(mirrorDir, 'BDMV/STREAM', name));
+  const callIn = (id: string, sub: string, init: RequestInit = {}): Promise<Response> =>
+    fetch(`http://127.0.0.1:${server.port}/api/sessions/${id}${sub}`, { ...init, headers: { authorization: `Bearer ${token}` } });
+  /** A session over the speech disc: episode 1 is chapters 1-3 (clip 1), episode 2 chapters 4-5 (clip 2, padded past a head). */
+  const makeSession = async (episodeSpec: string): Promise<HelperSession> => {
+    const session = await server.sessions.create({ discDir: mirrorDir, playlistId: '00000', episodeSpec });
+    expect((await callIn(session.id, '/fansubs/fetch', { method: 'POST', body: JSON.stringify({ toshoId: 7001 }) })).status).toBe(200);
+    return session;
+  };
+  const lineUp = (session: HelperSession, episode: number): Promise<Response> =>
+    callIn(session.id, `/episodes/${episode}/align`, { method: 'POST', body: JSON.stringify({ release: 'tosho-7001', fileId: '7101' }) });
+  const fetching = async (session: HelperSession, episode: number): Promise<unknown> => (await (await callIn(session.id, `/episodes/${episode}/fetch`)).json()) as unknown;
+  /** Empties the mirror's whole clips and its holders, as it was before. */
+  const reset = async (): Promise<void> => {
+    await prefetchesSettled(app);
+    const holders = new Set([...mirrorEntry(app.dataDir, discKey).holders.values()].flatMap((set) => [...set]));
+    for (const holder of holders) await releaseHolder(app.dataDir, discKey, holder);
+  };
+
+  beforeAll(async () => {
+    nas = await startNasTestServer({ encodes: false, prepare: (dir) => {
+        cpSync(fx('fixtures/disc-speech'), join(dir, 'speech'), { recursive: true });
+        // Clip 2 is shorter than a head: padded to longer than one, so that fetching it ahead takes a range read.
+        appendFileSync(join(dir, 'speech/BDMV/STREAM/00002.m2ts'), Buffer.alloc(5_031_936, 1));
+      },
+    });
+    const dataDir = mkdtempSync(join(tmpdir(), 'prefetch-nas-'));
+    await pairWithNas(dataDir, { code: await nas.ownerCode(), base: nas.base }, 'Seikou encoder on test');
+    client = (await NasClient.load(dataDir))!;
+    const real = client.request.bind(client);
+    client.request = async (path, init) => {
+      const m = /files\/BDMV\/STREAM\/(\w+\.M2TS)$/i.exec(path);
+      if (m) {
+        reads.push(m[1]!.toUpperCase());
+        if (/00002/.test(m[1]!)) await gate;
+        if (refuse && /00002/.test(m[1]!)) return new Response('no', { status: 403 });
+      }
+      return real(path, init);
+    };
+    const fansubs = fixtureFansubSources(fx('tests/fixtures/fansubs'));
+    const anilist = fixtureAniList(fx('tests/fixtures/fansubs'));
+    const missing = { vspipe: '/nonexistent/vspipe', svt: '/nonexistent/SvtAv1EncApp', opusenc: '/nonexistent/opusenc' };
+    app = {
+      dataDir,
+      token,
+      webDir: null,
+      tools: missing,
+      remuxTools: null,
+      sources: { seadex: fansubs.seadex, tosho: fansubs.tosho, anilist: anilist.source, episodes: anilist.episodes, covers: anilist.covers },
+      roots: [],
+      nas: { client },
+    };
+    server = await startHelperServer(app);
+    const discId = (await client.json<LibraryListing>('library?path=syn')).discs.find((d) => d.name === 'speech')!.id;
+    const mirror = await ensureMirror(dataDir, client, discId);
+    mirrorDir = mirror.dir;
+    discKey = mirror.key;
+  });
+  afterAll(async () => {
+    await server.close();
+    await nas.close();
+    rmSync(app.dataDir, { recursive: true, force: true });
+  });
+
+  it("fetches the next episode's clips after one is lined up, with its progress under that episode", async () => {
+    const session = await makeSession('1-3,4-5');
+    expect(mirrorClip('00002.m2ts').equals(nasClip('00002.m2ts'))).toBe(false);
+    reads = [];
+    let open!: () => void;
+    gate = new Promise<void>((r) => (open = r));
+    // Episode 1's line-up fetches clip 1, then fails at the decode; episode 2's clip 2 is fetched ahead.
+    expect((await lineUp(session, 1)).status).toBe(500);
+    await vi.waitFor(() => expect(clip2Reads()).toEqual(['00002.M2TS']));
+    // The page has not asked for episode 2, yet its fetch shows where it is.
+    const shown = (await fetching(session, 2)) as { fetching: { bytesDone: number; bytes: number } | null };
+    expect(shown.fetching).not.toBeNull();
+    expect(shown.fetching!.bytes).toBeGreaterThan(0);
+    expect(await fetching(session, 1)).toEqual({ fetching: null });
+    open();
+    await prefetchesSettled(app);
+    gate = Promise.resolve();
+    expect(mirrorClip('00002.m2ts').equals(nasClip('00002.m2ts'))).toBe(true);
+    expect(await fetching(session, 2)).toEqual({ fetching: null });
+    expect(clip2Reads()).toEqual(['00002.M2TS']);
+    // Episode 2's own line-up then fetches nothing more.
+    expect((await lineUp(session, 2)).status).toBe(500);
+    expect(clip2Reads()).toEqual(['00002.M2TS']);
+  });
+
+  it("a line-up of the episode being fetched ahead shares the download and does not fetch twice", async () => {
+    await reset();
+    const session = await makeSession('1-3,4-5');
+    reads = [];
+    let open!: () => void;
+    gate = new Promise<void>((r) => (open = r));
+    expect((await lineUp(session, 1)).status).toBe(500);
+    await vi.waitFor(() => expect(clip2Reads()).toEqual(['00002.M2TS']));
+    const second = lineUp(session, 2);
+    await new Promise((r) => setTimeout(r, 50));
+    open();
+    expect((await second).status).toBe(500);
+    await prefetchesSettled(app);
+    gate = Promise.resolve();
+    expect(clip2Reads()).toEqual(['00002.M2TS']);
+    expect(mirrorClip('00002.m2ts').equals(nasClip('00002.m2ts'))).toBe(true);
+  });
+
+  it("a failing fetch ahead leaves no error, and the episode's own line-up fetches again", async () => {
+    await reset();
+    const session = await makeSession('1-3,4-5');
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    reads = [];
+    refuse = true;
+    expect((await lineUp(session, 1)).status).toBe(500); // the decode, not the fetch ahead
+    await prefetchesSettled(app);
+    refuse = false;
+    expect(quiet).toHaveBeenCalledTimes(1);
+    quiet.mockRestore();
+    expect(clip2Reads()).toEqual(['00002.M2TS']);
+    expect(await fetching(session, 2)).toEqual({ fetching: null });
+    expect(mirrorClip('00002.m2ts').equals(nasClip('00002.m2ts'))).toBe(false);
+    expect((await lineUp(session, 2)).status).toBe(500);
+    expect(clip2Reads()).toEqual(['00002.M2TS', '00002.M2TS']);
+    expect(mirrorClip('00002.m2ts').equals(nasClip('00002.m2ts'))).toBe(true);
+  });
+
+  it('the last episode fetches nothing ahead', async () => {
+    await reset();
+    const session = await makeSession('1-3,4-5');
+    reads = [];
+    expect((await lineUp(session, 2)).status).toBe(500);
+    await prefetchesSettled(app);
+    expect(clip2Reads()).toEqual(['00002.M2TS']); // its own fetch only
+    reads = [];
+    prefetchNextEpisode(app, session, 2);
+    await prefetchesSettled(app);
+    expect(clip2Reads()).toEqual([]);
+  });
+
+  it('a local disc never fetches ahead', async () => {
+    const local = { id: 'localsession0001', discDir: fx('fixtures/disc-speech'), playlistId: '00000', episodeSpec: '1-3,4-5', discKey: 'local' } as HelperSession;
+    reads = [];
+    prefetchNextEpisode(app, local, 1);
+    await prefetchesSettled(app);
+    expect(clip2Reads()).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **The next episode fetched ahead in the encoder's subtitle helper:** On a NAS disc, the encoder's subtitle helper fetches the next episode while you line one up.
 - **Copy track settings in the encoder's Details:** The encoder's Details can copy one episode's track settings to every episode.
 - **A typed nudge in the encoder's subtitle helper:** The encoder's subtitle helper takes a typed nudge, in seconds or milliseconds.
 - **Select all tracks in the encoder's subtitle helper:** the Match episodes step has Select all and Deselect all, so the encoder's subtitle helper can tick or untick every episode's tracks at once.
