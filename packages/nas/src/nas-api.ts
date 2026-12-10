@@ -968,8 +968,46 @@ export interface FansubPickRequest {
   readonly discKey: string; readonly playlistId: string;
 }
 
+/** The body of `POST fansubs/batches` (and the query of its preview): a release's track, for every other episode of the season of the one playing. */
+export interface FansubBatchRequest {
+  /** Anime Tosho's id of the release. */
+  readonly releaseId: number;
+  /** The track's listed name, matched in each episode's file as Up next matches it. */
+  readonly trackName: string;
+  /** The disc and playlist of the episode playing. */
+  readonly discKey: string; readonly playlistId: string;
+}
+
+/** One episode of a batch: a pick of the batch's track on the disc and playlist Up next would play. */
+export interface FansubBatchItem {
+  /** The episode's number in its season. */
+  readonly episode: number;
+  /** The disc and playlist the pick is lined up on. */
+  readonly discKey: string; readonly playlistId: string;
+  /** Where its pick is: waiting its turn, being fetched, being lined up, kept, or given up on. */
+  readonly status: 'queued' | 'downloading' | 'lining-up' | 'ready' | 'failed';
+  /** The pick's id, once ready. */
+  readonly pickId?: string;
+  /** Why it failed: the batch was stopped, Anime Tosho couldn't be reached, the file or track isn't there, or the track is empty. */
+  readonly reason?: 'stopped' | 'unavailable' | 'not-found' | 'empty';
+}
+
+/** `GET fansubs/batches/<id>`: a batch of picks and how far it has got. */
+export interface FansubBatch {
+  readonly id: string;
+  /** Running until every item is ready or failed (`done`), or until the viewer stops it (`stopped`). */
+  readonly state: 'running' | 'done' | 'stopped';
+  /** Later episodes first, then earlier ones. */
+  readonly items: readonly FansubBatchItem[];
+}
+
+/** `GET fansubs/picks/<id>/status`: how far a pick has got; `none` when it is neither kept nor being made. */
+export interface FansubPickStatus {
+  readonly stage: 'downloading' | 'lining-up' | 'ready' | 'none';
+}
+
 /** A viewer's pick: shaped as a stored subtitle, its files under `fansubs/picks/<id>/`. */
-export type FansubPick = StoredSubtitle & { readonly pick: true; readonly source: FansubSource };
+export type FansubPick =StoredSubtitle & { readonly pick: true; readonly source: FansubSource };
 
 /** How a fansub's timing was lined up with the disc's audio. */
 export type FansubAlignment =

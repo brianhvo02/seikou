@@ -19,6 +19,7 @@ import { PickStore } from '@seikou/fansubs/pick-store';
 import { retime } from '@seikou/fansubs/retime';
 import { NotFoundOnTosho, PACK_DOWNLOAD_BYTES } from '@seikou/fansubs/tosho';
 import type { Tosho, ToshoRelease, ToshoTrack } from '@seikou/fansubs/tosho';
+import type { PacedOptions } from '@seikou/titles/pacer';
 import { fetchTrack, languageName, mostDialogue } from '@seikou/fansubs/tracks';
 
 const SWEEP_EVERY_MS = 3_600_000;
@@ -41,6 +42,32 @@ export class PickNotFound extends Error {
   constructor(readonly reason: 'unknown-file' | 'unknown-track' | 'empty') {
     super(reason);
   }
+}
+
+/** How far a pick being made has got: fetching its track, fonts and listing, or lining the track up. */
+export type PickStage = 'downloading' | 'lining-up';
+
+/** How one call of `FansubPicks.pick` asks for its pick. */
+export interface PickOptions {
+  /** Counts a new pick against the person's hourly limit; default true. A joined build never counts again. */
+  readonly count?: boolean;
+  /** The file's release when the caller already has it: its listing isn't asked of Anime Tosho again. */
+  readonly release?: ToshoRelease;
+  /** Aborting it drops the pick's paced calls while they wait, once every caller sharing the pick has aborted. */
+  readonly signal?: AbortSignal;
+  /** An interactive pick: its requests start ahead of background ones, and batches hold back while it builds; default true. */
+  readonly urgent?: boolean;
+}
+
+/** A pick being made, shared by every caller asking for it meanwhile. */
+interface Build {
+  readonly work: Promise<FansubPick>;
+  /** Read by the pacer at each request: a joining interactive caller makes the rest of the build urgent. */
+  readonly paced: { urgent: boolean; signal: AbortSignal };
+  readonly abort: AbortController;
+  /** Some caller has no signal: the build never aborts. */
+  keep: boolean;
+  readonly signals: AbortSignal[];
 }
 
 /** What `FansubPicks` needs: the data volume, the Anime Tosho client and download cache, and the discs to line a track up on. */
@@ -89,7 +116,11 @@ export class FansubPicks {
   /** File id to the id of its release on Anime Tosho, learnt from the releases a viewer opened. */
   private readonly releaseOf = new Map<number, number>();
   private readonly started = new Map<string, number[]>();
-  private readonly building = new Map<string, Promise<FansubPick>>();
+  private readonly building = new Map<string, Build>();
+  private readonly stages = new Map<string, PickStage>();
+  /** Ids of the builds an interactive caller waits on. */
+  private readonly interactive = new Set<string>();
+  private idleWaiters: (() => void)[] = [];
   private sweptAt = 0;
 
   constructor(private readonly opts: FansubPicksOptions) {
@@ -126,9 +157,13 @@ export class FansubPicks {
     replaceAtomically(this.filesFile, JSON.stringify([...this.releaseOf]));
   }
 
-  /** The pick, from what the NAS keeps or fetched and lined up now (counted against `personId`'s hourly limit). */
-  async pick(personId: string, req: FansubPickRequest): Promise<FansubPick> {
+  /**
+   * The pick, from what the NAS keeps or fetched and lined up now (a new one counted against `personId`'s hourly limit
+   * unless `opts.count` is false). A call for a pick already being made joins it.
+   */
+  async pick(personId: string, req: FansubPickRequest, opts: PickOptions = {}): Promise<FansubPick> {
     this.sweep();
+    opts.signal?.throwIfAborted();
     const id = pickId(req);
     const kept = this.store.get(id);
     if (kept) {
@@ -136,10 +171,47 @@ export class FansubPicks {
       return kept.subtitle;
     }
     const running = this.building.get(id);
-    if (running) return running;
-    const work = this.build(id, personId, req).finally(() => this.building.delete(id));
-    this.building.set(id, work);
-    return work;
+    if (running) {
+      this.join(id, running, opts);
+      return running.work;
+    }
+    const abort = new AbortController();
+    const paced = { urgent: false, signal: abort.signal };
+    const build: Build = {
+      work: this.build(id, personId, req, paced, opts).finally(() => {
+        this.building.delete(id);
+        this.stages.delete(id);
+        this.interactive.delete(id);
+        this.wakeIdle();
+      }),
+      paced, abort, keep: false, signals: [],
+    };
+    this.building.set(id, build);
+    this.join(id, build, opts);
+    return build.work;
+  }
+
+  /** Where the pick of `req` is: being made (its stage), kept by the NAS (`ready`), or neither (`none`). */
+  status(req: FansubPickRequest): PickStage | 'ready' | 'none' {
+    const id = pickId(req);
+    if (this.building.has(id)) return this.stages.get(id) ?? 'downloading';
+    return this.store.get(id) ? 'ready' : 'none';
+  }
+
+  /** How many picks an interactive caller is waiting on. */
+  interactiveBuilding(): number {
+    return this.interactive.size;
+  }
+
+  /** Resolves once no interactive pick is being made (at once when none is). */
+  whenNoInteractive(): Promise<void> {
+    if (this.interactive.size === 0) return Promise.resolve();
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  /** Counts one pick against `personId`'s hourly limit; throws `TooManyPicks` past it. */
+  countPick(personId: string): void {
+    this.count(personId);
   }
 
   /** The pick's lined-up file, or null; a use keeps it another 30 days. */
@@ -152,18 +224,45 @@ export class FansubPicks {
     return this.store.fontPath(id, name);
   }
 
-  private async build(id: string, personId: string, req: FansubPickRequest): Promise<FansubPick> {
+  /** A caller joins a build: an interactive one makes it urgent, and only an abort of every caller's signal aborts it. */
+  private join(id: string, build: Build, opts: PickOptions): void {
+    if (opts.urgent ?? true) {
+      build.paced.urgent = true;
+      this.interactive.add(id);
+    }
+    const signal = opts.signal;
+    if (!signal) {
+      build.keep = true;
+      return;
+    }
+    build.signals.push(signal);
+    signal.addEventListener('abort', () => {
+      if (!build.keep && build.signals.every((s) => s.aborted)) build.abort.abort(signal.reason);
+    }, { once: true });
+  }
+
+  private wakeIdle(): void {
+    if (this.interactive.size > 0) return;
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const w of waiters) w();
+  }
+
+  private async build(id: string, personId: string, req: FansubPickRequest, paced: PacedOptions, opts: PickOptions): Promise<FansubPick> {
     const { tosho, cache } = this.opts;
-    const paced = { urgent: true };
-    const releaseId = this.releaseOf.get(req.fileId);
-    if (releaseId === undefined) throw new PickNotFound('unknown-file');
-    const release = await tosho.byId(releaseId, paced);
+    let release = opts.release ?? null;
+    if (!release) {
+      const releaseId = this.releaseOf.get(req.fileId);
+      if (releaseId === undefined) throw new PickNotFound('unknown-file');
+      release = await tosho.byId(releaseId, paced);
+    }
     const file = release?.files.find((f) => f.id === req.fileId);
     if (!release || !file) throw new PickNotFound('unknown-file');
     const track = file.tracks.find((t) => t.track === req.track && isAss(t));
     if (!track) throw new PickNotFound('unknown-track');
-    this.count(personId);
+    if (opts.count !== false) this.count(personId);
 
+    this.stages.set(id, 'downloading');
     const text = await fetchTrack(cache, tosho, track, paced);
     if (text === '') throw new PickNotFound('empty');
     // The file's tracks share the offset of the one with the most dialogue: a picked signs track lines up by its Full.
@@ -183,6 +282,8 @@ export class FansubPicks {
     } catch (e) {
       if (!(e instanceof NotFoundOnTosho)) this.log(`fansub pick: font pack of file ${file.id}: ${e instanceof Error ? e.message : String(e)}`);
     }
+    paced.signal?.throwIfAborted();
+    this.stages.set(id, 'lining-up');
     const alignment = await this.alignOn(req, mostDialogue(siblings).text);
 
     const trackName = track.name || languageName(track.language);
