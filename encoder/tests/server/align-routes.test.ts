@@ -292,6 +292,29 @@ describe('the line-up on a NAS disc', () => {
     expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, true]);
     expect(mirrorClip('00001.m2ts').equals(nasClip('00001.m2ts'))).toBe(true);
   });
+
+  it('lets go of a clip once the window of three episodes has moved past it, and keeps it while inside', async () => {
+    // Episodes 1 to 3 play clip 1 (chapters 1-3), episodes 4 and 5 clip 2 (chapters 4 and 5).
+    const session = await server.sessions.create({ discDir: mirrorDir, playlistId: '00000', episodeSpec: '1,2,3,4,5' });
+    const id = session.id;
+    const post = (sub: string, body: unknown): Promise<Response> =>
+      fetch(`http://127.0.0.1:${server.port}/api/sessions/${id}${sub}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
+    expect((await post('/fansubs/fetch', { toshoId: 7001 })).status).toBe(200);
+    const lineUpIn = (episode: number): Promise<Response> => post(`/episodes/${episode}/align`, { release: 'tosho-7001', fileId: '7101' });
+    const heldBy = (clip: string): boolean => mirrorEntry(app.dataDir, session.discKey).holders.get(`BDMV/STREAM/${clip}`)?.has(`session:${id}`) === true;
+    // Episode 4 (and, fetched ahead, 5) hold clip 2.
+    expect((await lineUpIn(4)).status).toBe(500);
+    await prefetchesSettled(app);
+    expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([false, true]);
+    // Window 4, 5, 1, then 2 fetched ahead: episode 4 is out, but episode 5 still plays clip 2.
+    expect((await lineUpIn(1)).status).toBe(500);
+    await prefetchesSettled(app);
+    expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, true]);
+    // Lining up 2 fetches 3 ahead: the window is 1, 2, 3, past episode 5, so clip 2 is let go.
+    expect((await lineUpIn(2)).status).toBe(500);
+    await prefetchesSettled(app);
+    expect([heldBy('00001.M2TS'), heldBy('00002.M2TS')]).toEqual([true, false]);
+  });
 });
 
 describe('the next episode fetched ahead on a NAS disc', () => {
