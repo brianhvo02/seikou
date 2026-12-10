@@ -5,6 +5,7 @@ import { badgeText, pickAt } from './nas/level-model';
 import { levelSessionOf } from './nas/level-session';
 import { NasHttpError, type NasClient } from './nas/nas-client';
 import { useFansubBatch } from './nas/use-fansub-batch';
+import { heldSeasonBatch, holdSeasonBatch } from './nas/season-batch-store';
 import type { NasHistory } from './nas/nas-history';
 import type { NasRoute } from './nas/nas-route';
 import type { PlaceSaver } from './place-saver';
@@ -427,11 +428,18 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       live = false;
     };
   }, [nas, nasDiscKey, discOpens]);
-  // The viewer's season batch of Anime Tosho picks, followed while this disc stays open (the batch runs on the NAS
-  // regardless): its id, kept per disc open, and the row it makes in the Subtitles menu until dismissed.
-  const [batchOf, setBatchOf] = useState<{ readonly opens: number; readonly id: string } | null>(null);
-  const batchId = nas && batchOf?.opens === discOpens ? batchOf.id : null;
+  // The viewer's season batch of Anime Tosho picks (it runs on the NAS regardless): its id, held beyond this disc for the
+  // NAS pairing (season-batch-store), and the row it makes in the Subtitles menu while it runs and until dismissed.
+  const [batchId, setBatchIdNow] = useState<string | null>(() => (nas ? heldSeasonBatch(nas) : null));
+  const setBatchId = (id: string | null): void => {
+    if (nas) holdSeasonBatch(nas, id);
+    setBatchIdNow(id);
+  };
   const seasonBatch = useFansubBatch(nas ?? null, batchId, menuOpen);
+  // the NAS has forgotten it (a restart, or an hour after it ended): nothing left to show
+  useEffect(() => {
+    if (seasonBatch.gone) setBatchId(null);
+  }, [seasonBatch.gone]);
   const subtitleBatch: SubtitleBatch | null =
     nas && batchId !== null && seasonBatch.batch
       ? {
@@ -439,7 +447,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
           onStop: () => {
             nas.stopBatch(batchId).then(seasonBatch.replace, (err: unknown) => console.warn('stopping the subtitle batch failed', err));
           },
-          onDismiss: () => setBatchOf(null),
+          onDismiss: () => setBatchId(null),
         }
       : null;
   const [storedPicker] = useState(() => (nas ? new StoredSubtitlePicker({ nas, controller, places, snapshot: controller.getSnapshot }) : null));
@@ -515,22 +523,20 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
   // keeps its own timing), with the show's name to start the box, and the release's file of this episode's number.
   const encodeSource = encodeSources && hasSource(encodeSources.entry) ? encodeSources.entry : null;
   /** Starts a season batch and follows it; a batch of this person's already running is followed instead. */
-  const startSeasonBatch = (n: NasClient, req: FansubBatchRequest): Promise<void> => {
-    const opens = controller.discOpens;
-    return n.startBatch(req).then(
+  const startSeasonBatch = (n: NasClient, req: FansubBatchRequest): Promise<void> =>
+    n.startBatch(req).then(
       (b) => {
-        setBatchOf({ opens, id: b.id });
+        setBatchId(b.id);
         seasonBatch.replace(b);
       },
       (err: unknown) => {
         if (err instanceof NasHttpError && err.code === 'batch-running' && err.detail.id !== undefined) {
-          setBatchOf({ opens, id: err.detail.id });
+          setBatchId(err.detail.id);
           return;
         }
         throw err;
       },
     );
-  };
   const toshoSearch: ToshoSearch | null =
     encodeId !== null
       ? nas && storedPicker && encodeSource
@@ -554,8 +560,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
               return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }, at).then((p) => p !== null);
             },
             pickStage: (fileId: number, track: number) => nas.pickStatus({ fileId, track, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
-            otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
-            startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
+            // no season batch on an encoded episode yet: Up next onto an encode finds its pick by the file's own
+            // episode number and the next encode's source, which the batch's picks don't match (docs/known-issues.md)
             active: fansubHere,
           }
         : null

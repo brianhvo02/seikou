@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { EncodeDetail, EncodeShow, PlaceSettings, PlaybackPlace, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { EncodeDetail, EncodeShow, FansubBatch, FansubPick, PlaceSettings, PlaybackPlace, StoredSubtitle, ToshoReleaseFiles } from '@seikou/nas/nas-api';
 import { INITIAL_SNAPSHOT, type PlayerController, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
 import type { NasClient } from './nas/nas-client';
 import type { NasHistory } from './nas/nas-history';
 import type { NasRoute } from './nas/nas-route';
 import { PlayingRoute } from './nas/playing-route';
 import { levelSessionOf } from './nas/level-session';
+import { heldSeasonBatch, holdSeasonBatch } from './nas/season-batch-store';
 import type { PlaceSaver } from './place-saver';
 import { PlayerScreen } from './PlayerScreen';
 import type { ShaderModel, ShaderModelState } from './shader-model';
@@ -117,9 +118,14 @@ function setup(snapshot: PlayerSnapshot, nasOver: Record<string, unknown> = {}) 
   const shaderModel = { cycle: vi.fn() } as unknown as ShaderModel;
   const shaderState: ShaderModelState = { sets: [], files: [], imported: [], selected: null, selectedMissing: false, report: null };
   const view = (s: PlayerSnapshot) => <PlayerScreen controller={controller} snapshot={s} shaderModel={shaderModel} shaderState={shaderState} nas={nas} places={places} history={history} playingRoute={playingRoute} />;
-  const r = render(view(snap));
+  let r = render(view(snap));
   return {
     controller, places, nas, history, playingRoute,
+    /** The screen closes and opens again (App renders a new one when another disc opens from the library). */
+    remount() {
+      r.unmount();
+      r = render(view(snap));
+    },
     show(s: PlayerSnapshot) {
       snap = s;
       r.rerender(view(s));
@@ -316,5 +322,93 @@ describe('the player and the MPEG or VC-1 decoder at Original', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(t.nas.manifest).not.toHaveBeenCalled();
     expect(t.controller.setLevel).not.toHaveBeenCalled();
+  });
+});
+
+describe('the season batch of Anime Tosho picks', () => {
+  const key = `f.${'D'.repeat(32)}`;
+  const entry: EncodeDetail = {
+    id: '100-2', anilistId: 100, episode: 2, episodeTitle: null, discKey: key, playlistId: '00000', episodeStartMs: 1440_000,
+    size: 1, mtimeMs: 1, durationMs: 1440_000, chapters: [], tracks: [],
+  };
+  const running = (ready: number): FansubBatch => ({
+    id: 'b1', state: 'running',
+    items: [3, 4, 5].map((episode, i) => ({ episode, discKey: key, playlistId: '00001', status: i < ready ? ('ready' as const) : ('queued' as const) })),
+  });
+
+  it('is not offered on an encoded episode, even once a pick is placed there', async () => {
+    const release = { id: 7001, title: '[grp] Starfall Wanderer (BD 1080p)', date: 1_700_000_000, seadex: null };
+    const listing: ToshoReleaseFiles = { release, files: [{ id: 7102, name: 'ep2.mkv', episode: 2, tracks: [{ track: 0, language: 'eng', name: 'Full' }] }], matchedFileId: null };
+    const pick = {
+      id: 'pick-1', name: 'grp', language: 'eng', offsetMs: 0, fileName: 'pick.ass', fileSize: 10, fonts: [], uploadedAt: 1, pick: true,
+      attachment: { kind: 'episode', discKey: key, playlistId: '00000', titleId: 't', seasonId: 's', episode: 2 },
+    } as unknown as FansubPick;
+    const batchPreview = vi.fn(async () => 5);
+    const t = setup(snapshotAt('100-2', 10 * S), {
+      encode: vi.fn(async () => entry),
+      subtitlesForDisc: vi.fn(async () => []),
+      searchTosho: vi.fn(async () => [release]),
+      toshoRelease: vi.fn(async () => listing),
+      pickFansub: vi.fn(async () => pick),
+      pickStatus: vi.fn(async () => 'ready' as const),
+      subtitleFiles: vi.fn(async () => [new File(['[Script Info]'], 'pick.ass')]),
+      batchPreview,
+      startBatch: vi.fn(),
+    });
+    Object.assign(t.controller, {
+      loadSubtitleFiles: vi.fn(async () => {
+        const s = snapshotAt('100-2', 10 * S);
+        t.show({ ...s, subtitles: { ...s.subtitles!, text: { files: [{ name: 'pick.ass', format: 'ass', cues: 1, startUs: null, offsetMs: 0 }], missingFonts: [], episodeStarts: [] } } });
+      }),
+      setSubtitleStart: vi.fn(), shiftSubtitleFile: vi.fn(), selectSubtitle: vi.fn(),
+    });
+    await waitFor(() => expect(t.nas.subtitlesForDisc).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    fireEvent.click(await screen.findByTestId('subtitle-tosho'));
+    fireEvent.click(await screen.findByTestId('tosho-release-7001'));
+    const track = await screen.findByTestId('tosho-track-7102-0');
+    fireEvent.click(track);
+    // placed and checked: where a disc offers the season, this is when the button shows
+    await waitFor(() => expect(track.getAttribute('aria-checked')).toBe('true'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(batchPreview).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('tosho-batch')).toBeNull();
+  });
+
+  it('keeps its row across disc opens, still polled, until dismissed after it ends', async () => {
+    vi.useFakeTimers();
+    const flush = (ms: number): Promise<void> =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const batch = vi.fn<(id: string) => Promise<FansubBatch>>().mockResolvedValue(running(1));
+    const t = setup(snapshotAt('100-1', 10 * S), { batch });
+    await flush(0);
+    expect(batch).not.toHaveBeenCalled();
+    // the batch is started (the start holds its id for the pairing, as here)
+    holdSeasonBatch(t.nas, 'b1');
+    // another disc opens: the next episode in this screen, then from the library in a new screen
+    Object.assign(t.controller, { discOpens: 2 });
+    t.remount();
+    await flush(0);
+    expect(batch).toHaveBeenCalledWith('b1');
+    Object.assign(t.controller, { discOpens: 3 });
+    t.show(snapshotAt('100-2', 0));
+    await flush(0);
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    expect(screen.getByTestId('subtitle-batch-text').textContent).toBe('1 ready');
+    const asked = batch.mock.calls.length;
+    batch.mockResolvedValue({ ...running(3), state: 'done' });
+    await flush(10_000);
+    expect(batch.mock.calls.length).toBeGreaterThan(asked);
+    expect(screen.getByTestId('subtitle-batch-text').textContent).toBe('3 ready');
+    t.remount();
+    await flush(0);
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('subtitle-batch')).toBeNull();
+    expect(heldSeasonBatch(t.nas)).toBeNull();
   });
 });

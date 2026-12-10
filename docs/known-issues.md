@@ -518,6 +518,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 ## Subtitles
 
+- **No season batch of Anime Tosho picks on an encoded episode.** The search offers **Also get the other episodes**
+  only on a disc. On an encode, Up next finds the next episode's pick by the release file's own episode number and the
+  next encode's source disc and playlist, while a batch numbers the season's episodes (absolute numbering mapped) and
+  targets the copy Up next on a disc would play, so on a season numbered 13 to 24, or an episode with several copies,
+  its picks would never be reused. *Revisit if* encodes should get it: make the batch target what `pickNextEncode`
+  asks for.
 - **TextST text direction: right-to-left and vertical text draw left to right.** libbluray decodes a region's text flow and only logs that it is unsupported; Seikou does the same, since the BD-ROM specification isn't public and no disc here uses one. *Revisit when* a disc does.
 - **A TextST font that fails to load draws nothing for its dialogs.** libbluray still draws the dialog's background boxes; here a clip whose fonts all fail (a missing file, a corrupt font) shows no box, and telemetry's `textst.errors` counts it.
 - **After a seek or a PG stream switch, a subtitle comes back only if it began at most about 5 s before the target.**

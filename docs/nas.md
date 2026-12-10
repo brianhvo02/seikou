@@ -134,7 +134,7 @@ The **Music** shelf lists artists. An artist has releases, and a release opens l
 
 The owner can upload `.srt` and `.ass` files, with their fonts, to the NAS and attach them to an episode or to one chapter of a playlist. In the player's **Subtitles** menu, a **From the NAS** group lists the ones for what you are playing, with their language. Pick one and it loads like a file you added yourself. A stored subtitle you used comes back when you resume a disc.
 
-An encoded episode offers the stored subtitles of the disc and playlist it was encoded from: one attached to its episode, moved to the episode's start, and one attached to the chapter the episode starts at. Others are not offered. A stored subtitle or Anime Tosho pick you used on an encode comes back when you resume it, and **Next episode** and **Up next** pick the same language (or the same release's track) for the next episode. The Anime Tosho search's **Also get the other episodes** works there too, from the disc the episode was encoded from (see [Search Anime Tosho](playing-discs.md#search-anime-tosho)).
+An encoded episode offers the stored subtitles of the disc and playlist it was encoded from: one attached to its episode, moved to the episode's start, and one attached to the chapter the episode starts at. Others are not offered. A stored subtitle or Anime Tosho pick you used on an encode comes back when you resume it, and **Next episode** and **Up next** pick the same language (or the same release's track) for the next episode. The Anime Tosho search doesn't offer **Also get the other episodes** on an encoded episode yet (see [Search Anime Tosho](playing-discs.md#search-anime-tosho)).
 
 Owners upload from a season or movie screen. A file must be an `.srt`, `.ass` or `.ssa` up to 5 MB.
 

@@ -104,6 +104,17 @@ describe('ToshoSearchView: the other episodes', () => {
     expect(screen.queryByTestId('tosho-batch')).toBeNull();
   });
 
+  it('offers nothing where the player gives no season batch (an encoded episode)', async () => {
+    // the player's search without the two calls; the view reads them when it needs them
+    const search: Partial<ToshoSearch> = view({});
+    delete search.otherEpisodes;
+    delete search.startBatch;
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    await tick();
+    expect(screen.queryByTestId('tosho-batch')).toBeNull();
+  });
+
   it('offers the season for the pick already in use when the tracks open', async () => {
     const otherEpisodes = vi.fn(async () => 3);
     view({ otherEpisodes, active: { fileId: 7101, track: 1 } });

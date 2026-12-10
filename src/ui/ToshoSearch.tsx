@@ -14,10 +14,10 @@ export interface ToshoSearch {
   pick(releaseId: number, fileId: number, track: ToshoTrack): Promise<boolean>;
   /** How far the NAS has got with the pick of a file's track on the episode playing (`none` from an older NAS). */
   pickStage(fileId: number, track: number): Promise<FansubPickStatus['stage']>;
-  /** How many other episodes of the season a batch of the release's track (by its listed name) would get; 0 offers none. */
-  otherEpisodes(releaseId: number, trackName: string): Promise<number>;
-  /** Starts the batch of the release's track for the season's other episodes; its row then shows in the menu. */
-  startBatch(releaseId: number, trackName: string): Promise<void>;
+  /** How many other episodes of the season a batch of the release's track (by its listed name) would get; 0 offers none. Absent where no season batch is offered (an encoded episode). */
+  otherEpisodes?(releaseId: number, trackName: string): Promise<number>;
+  /** Starts the batch of the release's track for the season's other episodes; its row then shows in the menu. Absent with `otherEpisodes`. */
+  startBatch?(releaseId: number, trackName: string): Promise<void>;
   /** The pick in the text set now, checked in its tracks. */
   readonly active: { readonly fileId: number; readonly track: number } | null;
 }
@@ -169,7 +169,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
         })();
   const inUseKey = inUse?.key ?? null;
   useEffect(() => {
-    if (inUse === null || others?.key === inUse.key) return;
+    if (inUse === null || others?.key === inUse.key || !search.otherEpisodes) return;
     const { key } = inUse;
     search.otherEpisodes(inUse.releaseId, inUse.name).then(
       (count) => live.current && setOthers({ key, count }),
@@ -181,7 +181,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   }, [inUseKey]);
 
   const getOthers = (releaseId: number, name: string, key: string): void => {
-    if (batch?.key === key) return;
+    if (batch?.key === key || !search.startBatch) return;
     setBatch({ key, state: 'starting' });
     search.startBatch(releaseId, name).then(
       () => live.current && setBatch({ key, state: 'started' }),
