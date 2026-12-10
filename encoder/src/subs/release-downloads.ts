@@ -69,7 +69,9 @@ export class ReleaseDownloads {
       order: fileOrder,
       state: 'queued',
       files: [],
-      partial: null,
+      // A try again keeps serving the files the failed download did until they are done again; a done release asked
+      // for again lost stored files, so its partial is not trusted.
+      partial: existing?.state === 'failed' ? existing.partial : null,
       abort: new AbortController(),
     };
     this.entries.set(key, entry);
@@ -94,6 +96,7 @@ export class ReleaseDownloads {
     const at = this.queue.indexOf(entry);
     if (at >= 0) this.queue.splice(at, 1);
     entry.abort.abort(new Error('download cancelled'));
+    this.cache.forgetListing(entry.toshoId);
   }
 
   /**
@@ -141,7 +144,7 @@ export class ReleaseDownloads {
         onFile: (partial, id) => {
           const f = file(id);
           if (f) f.state = 'done';
-          entry.partial = partial;
+          entry.partial = withEarlier(partial, entry.partial);
         },
       });
       if (entry.abort.signal.aborted) return;
@@ -158,6 +161,18 @@ export class ReleaseDownloads {
       for (const f of entry.files) if (f.state === 'running') f.state = 'failed';
     }
   }
+}
+
+/** `partial` with the files and fonts of `earlier` (a try again's earlier download) it lacks so far. */
+function withEarlier(partial: CachedRelease, earlier: CachedRelease | null): CachedRelease {
+  if (!earlier) return partial;
+  const ids = new Set(partial.files.map((f) => f.id));
+  const fonts = new Set(partial.fonts.map((f) => `${f.name}\0${f.path}`));
+  return {
+    ...partial,
+    files: [...partial.files, ...earlier.files.filter((f) => !ids.has(f.id))],
+    fonts: [...partial.fonts, ...earlier.fonts.filter((f) => !fonts.has(`${f.name}\0${f.path}`))],
+  };
 }
 
 function snapshot(entry: Entry): ReleaseDownload {

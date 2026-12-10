@@ -236,6 +236,12 @@ export class ReleaseCache {
     return this.listed.get(toshoId) ?? null;
   }
 
+  /** Forgets the kept listing of `toshoId` (its download was let go), so a later `toshoListing` reads it again. */
+  forgetListing(toshoId: number): void {
+    this.listings.delete(toshoId);
+    this.listed.delete(toshoId);
+  }
+
   /** Reads and keeps a listing (see `toshoListing`). */
   private readListing(toshoId: number, opts: { urgent?: boolean; signal?: AbortSignal }): Promise<ToshoRelease> {
     const reading = this.deps.tosho.byId(toshoId, opts).then((release) => {

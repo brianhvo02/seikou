@@ -154,7 +154,7 @@ class HeldTosho implements Tosho {
   readonly aborted: string[] = [];
   listings = 0;
   private readonly opened = new Set<string>();
-  private readonly waiting = new Map<string, () => void>();
+  private readonly waiting = new Map<string, { open: () => void; fail: (e: Error) => void }>();
   private readonly inner = fixtureFansubSources(FANSUBS).tosho;
 
   byHash(hash: string): Promise<ToshoRelease | null> {
@@ -175,7 +175,7 @@ class HeldTosho implements Tosho {
       this.started.push(url);
       if (!this.opened.has(url)) {
         await new Promise<void>((resolve, reject) => {
-          this.waiting.set(url, resolve);
+          this.waiting.set(url, { open: resolve, fail: reject });
           opts?.signal?.addEventListener(
             'abort',
             () => {
@@ -194,8 +194,12 @@ class HeldTosho implements Tosho {
     for (const t of [0, 1]) {
       const url = `https://storage.animetosho.net/attach/0/${fileId}-${t}.ass.xz`;
       this.opened.add(url);
-      this.waiting.get(url)?.();
+      this.waiting.get(url)?.open();
     }
+  }
+  /** Fails the held download of file `fileId`'s first track. */
+  fail(fileId: number): void {
+    this.waiting.get(`https://storage.animetosho.net/attach/0/${fileId}-0.ass.xz`)!.fail(new Error('the source went away'));
   }
 }
 
@@ -288,6 +292,32 @@ describe('release downloads through the routes', () => {
     expect(removed.status).toBe(204);
     await vi.waitFor(() => expect(held.aborted).toContain('https://storage.animetosho.net/attach/0/7201-0.ass.xz'));
     expect((await routes.call('/fansubs/downloads/tosho-7002')).status).toBe(404);
+  });
+
+  it('a try again keeps the episodes the failed download gave while it waits its turn', async () => {
+    const own = new HeldTosho();
+    const other = await startRouteFixture({ tosho: own });
+    const poll = async (key: string): Promise<DownloadAnswer> => jsonOf<DownloadAnswer>(await other.call(`/fansubs/downloads/${key}`));
+    try {
+      await other.call('/fansubs/fetch', fetchBody(7001));
+      own.open(7101);
+      await vi.waitFor(async () => expect((await poll('tosho-7001')).download!.files[0]!.state).toBe('done'));
+      await vi.waitFor(() => expect(own.started).toContain('https://storage.animetosho.net/attach/0/7102-0.ass.xz'));
+      own.fail(7102);
+      await vi.waitFor(async () => expect((await poll('tosho-7001')).download!.state).toBe('failed'));
+      // another release holds the queue, so the try again waits
+      await other.call('/fansubs/fetch', fetchBody(7002));
+      await vi.waitFor(async () => expect((await poll('tosho-7002')).download!.state).toBe('running'));
+      const retry = jsonOf<DownloadAnswer>(await other.call('/fansubs/fetch', fetchBody(7001)));
+      expect(retry.download!.state).toBe('queued');
+      expect(retry.files.map((f) => f.tracks.length)).toEqual([2, 0]);
+      expect((await other.call('/episodes/1/subtitle?release=tosho-7001&file=7101&track=t0')).status).toBe(200);
+      own.open(7201);
+      own.open(7102);
+      await vi.waitFor(async () => expect((await poll('tosho-7001')).download).toBeNull());
+    } finally {
+      await other.stop();
+    }
   });
 
   it('downloads the files in the order of the episodes they match at the offset', async () => {
