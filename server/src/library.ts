@@ -319,7 +319,8 @@ export class Library {
         }
         const bdmv = entries.find((e) => e.isDir && e.name.toLowerCase() === 'bdmv');
         if (bdmv) {
-          const disc = await this.folderDisc(dir.rel, join(dir.abs, bdmv.name), previous);
+          const disc =
+            (await this.folderDisc(dir.rel, join(dir.abs, bdmv.name), previous)) ?? (await this.wrappedDisc(dir.rel, join(dir.abs, bdmv.name), previous));
           if (disc) {
             out.push(disc);
             continue;
@@ -528,8 +529,23 @@ export class Library {
     return kept;
   }
 
-  /** A folder disc if `bdmvDir` holds index.bdmv; its size is that of the clips in STREAM, carried over from `previous` when the id is unchanged. */
-  private async folderDisc(rel: string, bdmvDir: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
+  /**
+   * A disc packed one level down, as some releases are (`<volume>/BDMV/BDMV/index.bdmv` beside `<volume>/BDMV/CERTIFICATE`):
+   * the outer BDMV folder is the disc's own folder, listed under the volume's name. Null when `outerDir` holds no BDMV
+   * folder with index.bdmv.
+   */
+  private async wrappedDisc(rel: string, outerDir: string, previous: Map<string, DiscEntry>): Promise<DiscEntry | null> {
+    const inner = (await this.readDir(outerDir))?.find((e) => e.isDir && e.name.toLowerCase() === 'bdmv');
+    if (!inner) return null;
+    const outer = outerDir.slice(outerDir.lastIndexOf('/') + 1);
+    return this.folderDisc(`${rel}/${outer}`, join(outerDir, inner.name), previous, rel.slice(rel.lastIndexOf('/') + 1));
+  }
+
+  /**
+   * A folder disc if `bdmvDir` holds index.bdmv; its size is that of the clips in STREAM, carried over from `previous`
+   * when the id is unchanged. It is named `name`, or by the last segment of `rel`.
+   */
+  private async folderDisc(rel: string, bdmvDir: string, previous: Map<string, DiscEntry>, name = rel.slice(rel.lastIndexOf('/') + 1)): Promise<DiscEntry | null> {
     const entries = await this.readDir(bdmvDir);
     const index = entries?.find((e) => e.isFile && e.name.toLowerCase() === 'index.bdmv');
     if (!entries || !index) return null;
@@ -540,7 +556,6 @@ export class Library {
       return null;
     }
     const id = discId(rel, st.size, st.mtimeMs);
-    const name = rel.slice(rel.lastIndexOf('/') + 1);
     const known = previous.get(id);
     // Same path, index size and mtime: the disc is unchanged, so skip reading STREAM again.
     const discDir = join(bdmvDir, '..');

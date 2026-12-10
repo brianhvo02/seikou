@@ -6,6 +6,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+### Fixed
+
+- NAS library: a disc packed one folder down (a `BDMV` folder holding its own `BDMV` and `CERTIFICATE` folders, as some downloads come) is listed and filed under the name of the folder above it. Before, the NAS passed it over.
+
 ## 1.2.0 — 2026-12-10
 
 ### Added

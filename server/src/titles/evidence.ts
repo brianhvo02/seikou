@@ -209,6 +209,8 @@ async function mainTitleDynamicRange<F extends { path: string; size: number }>(
 /** The segments and catalogue numbers of a disc's path and names, as every disc's evidence carries them. */
 function pathFacts(entry: DiscEntry, names: readonly string[]): Pick<DiscEvidence, 'segments' | 'catalogueNumbers'> {
   const segments = entry.path.split('/').slice(1);
+  // a disc packed one level down is listed at its outer BDMV folder, which names nothing
+  if (segments.length > 1 && segments.at(-1)!.toLowerCase() === 'bdmv') segments.pop();
   return { segments, catalogueNumbers: [...new Set([...segments, ...names].flatMap(catalogueNumbers))] };
 }
 

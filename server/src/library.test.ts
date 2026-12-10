@@ -199,6 +199,18 @@ describe('Library scan behaviour', () => {
     expect(lib.list('mediaA/Odd')).toBeNull();
   });
 
+  it('lists a disc whose own folder is named BDMV, under the name of the folder above it', async () => {
+    // a release packed as <volume>/BDMV/{BDMV,CERTIFICATE}: the disc's own folder is called BDMV
+    touch(join(tmp, 'a/Show Box/[BDMV] Show 1/BDMV/BDMV/index.bdmv'));
+    touch(join(tmp, 'a/Show Box/[BDMV] Show 1/BDMV/BDMV/STREAM/00001.m2ts'), 'clip');
+    touch(join(tmp, 'a/Show Box/[BDMV] Show 1/BDMV/CERTIFICATE/id.bdmv'));
+    const lib = new Library(roots(), join(tmp, 'library.json'), FAST);
+    await lib.scan();
+    const disc = lib.list('mediaA/Show Box/[BDMV] Show 1')!.discs;
+    expect(disc.map((d) => [d.name, d.path, d.kind])).toEqual([['[BDMV] Show 1', 'mediaA/Show Box/[BDMV] Show 1/BDMV', 'folder']]);
+    expect(disc[0]!.sizeBytes).toBe(4);
+  });
+
   it('lists an .iso only when its UDF tree has BDMV/INDEX.BDMV, and reads each image once', async () => {
     touch(join(tmp, 'a/no-bdmv.iso'), '');
     const lib = new Library(roots(), join(tmp, 'library.json'), FAST);

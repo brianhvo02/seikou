@@ -92,6 +92,13 @@ describe('readFolderEvidence', () => {
     expect(listed).toContain(join(tmp, 'BD/BDMV/META/DL'));
   });
 
+  it("leaves out the folder named BDMV of a disc packed one level down", async () => {
+    put(join(tmp, 'Vol 2/BDMV/BDMV/index.bdmv'), 'x');
+    const ev = await readFolderEvidence({ ...entry, path: 'media0/Show/Vol 2/BDMV' }, join(tmp, 'Vol 2/BDMV'));
+    expect(ev.segments).toEqual(['Show', 'Vol 2']);
+    expect(ev.path).toBe('media0/Show/Vol 2/BDMV');
+  });
+
   it('copes with a disc that has no playlists, streams or metadata', async () => {
     put(join(tmp, 'Bare/BDMV/index.bdmv'), 'x');
     const ev = await readFolderEvidence({ ...entry, path: 'media0/Bare' }, join(tmp, 'Bare'));
