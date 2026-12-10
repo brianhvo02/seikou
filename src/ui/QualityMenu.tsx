@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { type ReactElement } from 'react';
 import type { LevelId, LevelInfo } from '@seikou/nas/nas-api';
 import { REASON_COPY, levelRateMbps } from './nas/level-model';
 import type { LevelState } from './nas/level-session';
+import { useMenu } from './use-menu';
 
 interface QualityMenuProps {
   readonly state: LevelState;
@@ -47,61 +48,15 @@ export function levelMenuItems(state: LevelState): LevelMenuItem[] {
  * available. `onPick` switches level; `onOpenChange` tells the player to keep its controls up while the list is open.
  */
 export function QualityMenu({ state, onPick, onOpenChange }: QualityMenuProps): ReactElement | null {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
   const items = levelMenuItems(state);
   const shown = items.length > 0;
 
-  const playableItems = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    if (refocus) buttonRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (!shown) setOpen(false);
-  }, [shown]);
-
-  useEffect(() => onOpenChange(open), [open, onOpenChange]);
-
-  useEffect(() => {
-    if (!open) return;
-    const items = playableItems();
-    (items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close(true);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const items = playableItems();
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    items[(next + items.length) % items.length].focus();
-  };
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu({ onOpenChange, available: shown });
 
   if (!shown) return null;
   return (
     <div className="audio-menu" ref={rootRef}>
-      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="quality-menu" onClick={() => setOpen((o) => !o)}>
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="quality-menu" onClick={toggle}>
         Quality
       </button>
       {open && (

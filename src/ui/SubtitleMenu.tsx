@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import type { FansubBatch, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
@@ -10,6 +10,7 @@ import type { MkvListedTrack } from './mkv-pick';
 import { startChoices, startLabel } from './subtitle-starts';
 import { ToshoSearchView, type ToshoSearch } from './ToshoSearch';
 import { batchFailures, batchSummary } from './nas/fansub-batch-model';
+import { useMenu } from './use-menu';
 
 const OFFSET_STEP_MS = 100;
 const SCALE_STEP = 0.1;
@@ -68,33 +69,20 @@ interface SubtitleMenuProps {
  * Off, and loading files. Keyboard handling as AudioMenu.
  */
 export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored = null, search = null, batch = null, mkvTracks = [], onPickMkvTrack, isMasked, onSelect, onTextStStyle, onLoadFiles, onAddFonts, onShift, onStart, onScale, onRemove, onOpenChange }: SubtitleMenuProps): ReactElement | null {
-  const [open, setOpen] = useState(false);
   /** The menu's own rows, or the Anime Tosho search's steps in their place. */
   const [view, setView] = useState<'main' | 'tosho'>('main');
   const toshoRef = useRef<HTMLButtonElement>(null);
   /** Back from the search: the focus goes to its entry once the menu's rows are back. */
   const backFromSearch = useRef(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const fontRef = useRef<HTMLInputElement>(null);
   const shown = subtitles !== null;
 
-  const items = (): HTMLElement[] => [...(listRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input[type="search"]') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    setView('main');
-    if (refocus) buttonRef.current?.focus();
-  };
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu({ onOpenChange, available: shown, rows: 'button:not(:disabled), input[type="search"]' });
   const choose = (choice: SubtitleChoice): void => {
     close(true);
     onSelect(choice);
   };
-
-  useEffect(() => {
-    if (!shown) setOpen(false);
-  }, [shown]);
 
   useEffect(() => {
     if (!open || search === null) setView('main');
@@ -105,45 +93,6 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
     backFromSearch.current = false;
     toshoRef.current?.focus();
   }, [view]);
-
-  useEffect(() => onOpenChange(open), [open, onOpenChange]);
-
-  useEffect(() => {
-    if (!open) return;
-    const list = items();
-    (list.find((b) => b.getAttribute('aria-checked') === 'true') ?? list[0])?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) {
-        setOpen(false);
-        setView('main');
-      }
-    };
-    const escape = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close(true);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const list = items();
-    if (list.length === 0) return;
-    // the search box keeps Home and End for its own text
-    if ((e.key === 'Home' || e.key === 'End') && e.target instanceof HTMLInputElement) return;
-    const at = list.indexOf(document.activeElement as HTMLElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: list.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    list[(next + list.length) % list.length].focus();
-  };
 
   if (!subtitles) return null;
   const { pg, text, selected, scale, textStStyleLabels = [], textStStyle = null } = subtitles;
@@ -156,7 +105,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
   const offMasked = currentPg !== null && isMasked('pgEnableDisable');
   return (
     <div className="audio-menu subtitle-menu" ref={rootRef}>
-      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="subtitle-menu" onClick={() => setOpen((o) => !o)}>
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="subtitle-menu" onClick={toggle}>
         Subtitles
       </button>
       <input

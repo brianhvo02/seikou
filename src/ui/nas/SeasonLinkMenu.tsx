@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import type { NasClient } from './nas-client';
+import { useMenu } from '../use-menu';
 
 interface SeasonLinkMenuProps {
   readonly nas: NasClient;
@@ -23,47 +24,9 @@ interface SeasonLinkMenuProps {
  * season, split off as its own title, or, where a joined title's later series starts, keep the two shows apart.
  */
 export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = null, separateKey = null, onChanged, onError }: SeasonLinkMenuProps): ReactElement {
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
 
-  const items = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    if (refocus) buttonRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (open) items()[0]?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close(true);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const list = items();
-    if (list.length === 0) return;
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: list.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    list[(next + list.length) % list.length]!.focus();
-  };
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu();
 
   const set = (as: 'part' | 'season'): void => {
     setBusy(true);
@@ -129,7 +92,7 @@ export function SeasonLinkMenu({ nas, entryId, label, joinsSeason, prequelId = n
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Change ${label}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
       >
         <span aria-hidden="true">⋯</span>
       </button>

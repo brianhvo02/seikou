@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { type ReactElement } from 'react';
 import type { AudioTrack } from '@seikou/engine/protocol';
 import { trackLabel } from '@seikou/engine/controller/language';
 import type { OriginalAudioTrack } from './nas/level-session';
+import { useMenu } from './use-menu';
 
 /** At a re-encoded level the menu lists the original disc's tracks, and a pick switches the level's audio. */
 export interface LevelAudio {
@@ -31,60 +32,14 @@ interface AudioMenuProps {
  * `decoding`: "lossless" for TrueHD or DTS-HD Master Audio decoded whole, "core" for their cores. `onOpenChange` tells the player to keep its controls up while the list is open.
  */
 export function AudioMenu({ tracks, selected, disabledReason, levelAudio = null, decoding = null, onSelect, onOpenChange }: AudioMenuProps): ReactElement | null {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
   const shown = (levelAudio ? levelAudio.tracks.length : tracks.length) > 1;
 
-  const playableItems = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    if (refocus) buttonRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (!shown || disabledReason) setOpen(false);
-  }, [shown, disabledReason]);
-
-  useEffect(() => onOpenChange(open), [open, onOpenChange]);
-
-  useEffect(() => {
-    if (!open) return;
-    const items = playableItems();
-    (items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close(true);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const items = playableItems();
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    items[(next + items.length) % items.length].focus();
-  };
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu({ onOpenChange, available: shown && !disabledReason });
 
   if (!shown) return null;
   return (
     <div className="audio-menu" ref={rootRef}>
-      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="audio-menu" disabled={disabledReason !== undefined} title={disabledReason} onClick={() => setOpen((o) => !o)}>
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="audio-menu" disabled={disabledReason !== undefined} title={disabledReason} onClick={toggle}>
         Audio
       </button>
       {open && (

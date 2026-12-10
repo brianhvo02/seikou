@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import type { DiscRef, TitleDetail, TitleSummary } from '@seikou/nas/nas-api';
 import { artistChoice, releaseName, VARIOUS_ID, VARIOUS_NAME } from './artist-model';
 import { filingDisc } from './FileDifferently';
 import type { NasClient } from './nas-client';
 import { DiscCard } from './UnsortedScreen';
+import { useMenu } from '../use-menu';
 
 /** What an owner opened from a release's "⋯" menu: a form under the release's section. */
 export type ReleaseAction = 'rename' | 'artist' | 'refile';
@@ -27,52 +28,14 @@ interface MusicReleaseMenuProps {
  * has no lookup and no artist, so only Rename… and File differently….
  */
 export function MusicReleaseMenu({ nas, title, onAction, onChanged, onError }: MusicReleaseMenuProps): ReactElement {
-  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
   const name = releaseName(title);
   const music = title.own ? undefined : title.music;
 
-  const items = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    if (refocus) buttonRef.current?.focus();
-  };
-
-  useEffect(() => {
-    if (open) items()[0]?.focus();
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent): void => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close(true);
-    };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => {
-      window.removeEventListener('pointerdown', outside);
-      window.removeEventListener('keydown', escape);
-    };
-  }, [open]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const list = items();
-    if (list.length === 0) return;
-    const at = list.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: list.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    list[(next + list.length) % list.length]!.focus();
-  };
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu();
 
   const pick = (action: ReleaseAction): void => {
-    setOpen(false);
+    close(false);
     onAction(action);
   };
   const setReject = (rejectMatch: boolean): void => {
@@ -102,7 +65,7 @@ export function MusicReleaseMenu({ nas, title, onAction, onChanged, onError }: M
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Change ${name}`}
-        onClick={() => setOpen((o) => !o)}
+        onClick={toggle}
       >
         <span aria-hidden="true">⋯</span>
       </button>

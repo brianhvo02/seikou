@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import type { ShaderModel, ShaderModelState } from './shader-model';
 import { missingLabel } from './shader-sets';
 import type { PlayerSnapshot } from '@seikou/engine/controller/player-controller';
+import { useMenu } from './use-menu';
 
 /** Shown when the engine reports no usable WebGL2 render targets (same text as the engine's UNAVAILABLE). */
 const UNAVAILABLE_TEXT = 'Not available on this device';
@@ -23,21 +24,13 @@ interface ShaderMenuProps {
  * of dropped frames while a set runs. `onOpenChange` tells the player to keep its controls up while the menu or the dialog is open.
  */
 export function ShaderMenu({ model, state, status, dropWarning, onOpenChange }: ShaderMenuProps): ReactElement {
-  const [open, setOpen] = useState(false);
+  const { open, rootRef, buttonRef, listRef, toggle, close, moveFocus } = useMenu();
   const [manageOpen, setManageOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
   const filesRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const unavailable = status.state === 'unavailable';
 
-  const playableItems = (): HTMLButtonElement[] => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])];
-  const close = (refocus: boolean): void => {
-    setOpen(false);
-    if (refocus) buttonRef.current?.focus();
-  };
   const closeManage = (refocus: boolean): void => {
     setManageOpen(false);
     if (refocus) buttonRef.current?.focus();
@@ -46,26 +39,16 @@ export function ShaderMenu({ model, state, status, dropWarning, onOpenChange }: 
   useEffect(() => onOpenChange(open || manageOpen), [open, manageOpen, onOpenChange]);
 
   useEffect(() => {
-    if (!open) return;
-    const items = playableItems();
-    (items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
-  }, [open]);
-
-  useEffect(() => {
     if (manageOpen) dialogRef.current?.focus();
   }, [manageOpen]);
 
   useEffect(() => {
-    if (!open && !manageOpen) return;
+    if (!manageOpen) return;
     const outside = (e: PointerEvent): void => {
-      if (rootRef.current?.contains(e.target as Node)) return;
-      setOpen(false);
-      setManageOpen(false);
+      if (!rootRef.current?.contains(e.target as Node)) setManageOpen(false);
     };
     const escape = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
-      if (manageOpen) closeManage(true);
-      else close(true);
+      if (e.key === 'Escape') closeManage(true);
     };
     window.addEventListener('pointerdown', outside);
     window.addEventListener('keydown', escape);
@@ -73,17 +56,7 @@ export function ShaderMenu({ model, state, status, dropWarning, onOpenChange }: 
       window.removeEventListener('pointerdown', outside);
       window.removeEventListener('keydown', escape);
     };
-  }, [open, manageOpen]);
-
-  const moveFocus = (e: ReactKeyboardEvent): void => {
-    const items = playableItems();
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    items[(next + items.length) % items.length].focus();
-  };
+  }, [manageOpen]);
 
   const pick = (input: HTMLInputElement): void => {
     const files = [...(input.files ?? [])];
@@ -102,7 +75,7 @@ export function ShaderMenu({ model, state, status, dropWarning, onOpenChange }: 
 
   return (
     <div className="audio-menu shader-menu" ref={rootRef}>
-      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="shader-menu" onClick={() => setOpen((o) => !o)}>
+      <button ref={buttonRef} type="button" aria-haspopup="menu" aria-expanded={open} data-testid="shader-menu" onClick={toggle}>
         Shaders
         {dropWarning !== null && (
           <span className="shader-warning-mark" data-testid="shader-warning" role="img" aria-label="Frames are being dropped">
