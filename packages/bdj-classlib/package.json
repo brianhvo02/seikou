@@ -1,6 +1,6 @@
 {
   "name": "@seikou/bdj-classlib",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "license": "GPL-2.0-only WITH Classpath-exception-2.0 AND LGPL-2.1-or-later AND Apache-2.0 AND ICU AND SAX-PD",
   "exports": {

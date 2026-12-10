@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.2.0 — 2026-12-10
+
 ### Added
 
 - **Languages in the NAS library:** each copy of a disc lists its audio and subtitle languages, and every title shows the languages of its discs: as short codes on the grid (filled for audio, outlined for subtitles) and spelled out in the list view.
