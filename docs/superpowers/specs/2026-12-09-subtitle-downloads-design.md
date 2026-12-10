@@ -182,6 +182,28 @@ The player asks for the batch every 2 s while the Subtitles menu is open and eve
 - `api-types.ts` and `helper-model.ts` carry the download state per pooled release; `canEnter` opens step 3 once one
   episode has a chosen file with its tracks in (not once the release is complete).
 
+### Select all and deselect all (step 2)
+
+The owner asked for these on the helper's subtitle selection. Step 2 ("Match episodes", `MatchStep`) ticks each
+episode's tracks one by one; on a 12-episode release with two tracks each that is 24 clicks.
+
+```
+  Match episodes
+  Check which release file goes with each episode, and which of its tracks to keep.
+  [ Select all ]  [ Deselect all ]
+  01  Episode title    [file ▾]   ☑ Full dialogue  ☑ Signs and songs   ☐ No subtitles
+  …
+```
+
+- **Select all** ticks every track of the chosen file of every episode that has one. An episode marked "No
+  subtitles" keeps that mark (my call: it was set on purpose).
+- **Deselect all** unticks every track of every episode. Files stay chosen, and no episode is marked "No subtitles"
+  (my call: the choices of file are the slow part to redo, and a ticked-nothing episode is what the owner can then
+  tick again).
+- Both are one state change each (`selectAllTracks`, `deselectAllTracks` in `helper-model.ts`'s `reduce`), mark the
+  state dirty like any other change, and are disabled when they would change nothing.
+- Details (the per-episode track list with its own "Include" ticks) is not changed here.
+
 ## Constraints
 
 - Pacing: no change to the pacers or their windows; three downloads in flight is a ceiling on overlap, never a
