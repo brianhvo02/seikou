@@ -7,7 +7,8 @@ import { TooLargeArchive, fontsIn7z } from '@seikou/fansubs/archive';
 import { dialogueIntervals } from '@seikou/fansubs/dialogue';
 import type { FetchCache } from '@seikou/fansubs/fetch-cache';
 import { NotFoundOnTosho, PACK_DOWNLOAD_BYTES } from '@seikou/fansubs/tosho';
-import type { Tosho } from '@seikou/fansubs/tosho';
+import { Semaphore } from '@seikou/fansubs/semaphore';
+import type { Tosho, ToshoFile } from '@seikou/fansubs/tosho';
 import { fetchTrack } from '@seikou/fansubs/tracks';
 import { trackKind } from './release-match';
 import type { ReleaseFileInfo, TrackKind } from './release-match';
@@ -53,6 +54,18 @@ export interface CachedRelease {
   readonly fonts: readonly { readonly name: string; readonly path: string }[];
   /** Tracks left out; absent when none were. */
   readonly skipped?: readonly SkippedTrack[];
+}
+
+/** What `ReleaseCache.fetchTosho` reports while it downloads, and the order it asks for. */
+export interface ToshoFetchHooks {
+  /** The order to download the listing's files in, as indices into `files`; asked again before each file starts. */
+  readonly order?: (files: readonly ToshoFile[]) => readonly number[];
+  /** A file has started downloading. */
+  readonly onFileStart?: (fileId: string) => void;
+  /** A file is done: `partial` is the release with every file done so far, `fileId` the one just done. */
+  readonly onFile?: (partial: CachedRelease, fileId: string) => void;
+  /** One more of a file's tracks is done (stored, or skipped). */
+  readonly onTrack?: (fileId: string) => void;
 }
 
 /** A local upload the cache refused. */
@@ -118,52 +131,120 @@ export class ReleaseCache {
   /**
    * Downloads release `toshoId`'s ASS, SSA and SRT tracks (SRT becomes ASS) and its font packs once, or returns the
    * stored release without any request when every track and font file it names is still there; a stored release
-   * with a file gone (part of the cache removed) is fetched again and stored over the old one. Other formats are listed as skipped. A font pack Anime Tosho lacks is no
-   * error. Throws `NotFoundOnTosho` when the release is unknown, and the client's errors on a failed download.
+   * with a file gone (part of the cache removed) is fetched again and stored over the old one. Other formats are
+   * listed as skipped. A font pack Anime Tosho lacks is no error. Throws `NotFoundOnTosho` when the release is
+   * unknown, and the client's errors on a failed download (the first one, once the files under way have stopped).
+   *
+   * After the listing (one request), files download each in turn, its tracks then its font pack, up to three files
+   * at once (every request still goes through the client's pacer). Each file to start is the first of
+   * `hooks.order(files)` (indices into the listing) not yet started, else the first of the listing; the order is
+   * asked again at every start, so it may change while the release downloads. Tracks and fonts are written as they
+   * arrive, `release.json` last, so the release stays absent until it is complete; `hooks.onFile` hears of each file
+   * done with the release as far as it goes (its files in listing order).
    */
-  async fetchTosho(toshoId: number, signal?: AbortSignal): Promise<CachedRelease> {
+  async fetchTosho(toshoId: number, signal?: AbortSignal, hooks: ToshoFetchHooks = {}): Promise<CachedRelease> {
     const key = `tosho-${toshoId}`;
     const stored = await this.get(key);
     if (stored && (await this.complete(stored))) return stored;
     const release = await this.deps.tosho.byId(toshoId, { signal });
     if (!release) throw new NotFoundOnTosho(`release ${toshoId}`);
-    const files: CachedReleaseFile[] = [];
+    const listing = release.files;
+    const group = /^\[([^\]]+)\]/.exec(release.title)?.[1] ?? '';
+    const done: ({ file: CachedReleaseFile; skipped: SkippedTrack[]; fonts: Map<string, { name: string; path: string }> } | undefined)[] =
+      listing.map(() => undefined);
+    const assemble = (): CachedRelease => {
+      const fonts = new Map<string, { name: string; path: string }>();
+      const skipped: SkippedTrack[] = [];
+      for (const d of done) {
+        if (!d) continue;
+        skipped.push(...d.skipped);
+        for (const [id, font] of d.fonts) if (!fonts.has(id)) fonts.set(id, font);
+      }
+      return {
+        key,
+        source: 'tosho',
+        label: release.title,
+        group,
+        files: done.flatMap((d) => (d ? [d.file] : [])),
+        fonts: [...fonts.values()],
+        ...(skipped.length > 0 ? { skipped } : {}),
+      };
+    };
+    const started = new Set<number>();
+    const next = (): number | undefined => {
+      for (const i of hooks.order?.(listing) ?? []) if (i >= 0 && i < listing.length && !started.has(i)) return i;
+      return listing.findIndex((_, i) => !started.has(i));
+    };
+    // The first failure stops the files under way; the caller's abort stops them all.
+    const stop = new AbortController();
+    const onAbort = (): void => stop.abort(signal!.reason);
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    const slots = new Semaphore(3);
+    let failure: { error: unknown } | null = null;
+    const fail = (e: unknown): void => {
+      failure ??= { error: e };
+      stop.abort(e);
+    };
+    try {
+      await Promise.all(
+        listing.map(() =>
+          slots
+            .run(async () => {
+              const i = next();
+              if (i === undefined || i < 0) return;
+              started.add(i);
+              const file = listing[i]!;
+              hooks.onFileStart?.(String(file.id));
+              done[i] = await this.fetchToshoFile(key, file, stop.signal, hooks);
+              hooks.onFile?.(assemble(), String(file.id));
+            }, stop.signal)
+            .catch(fail),
+        ),
+      );
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+    if (failure) throw (failure as { error: unknown }).error;
+    return this.commit(assemble());
+  }
+
+  /** One file of a Tosho release: its tracks one by one, then (when any track was kept) its font pack. */
+  private async fetchToshoFile(
+    key: string,
+    file: ToshoFile,
+    signal: AbortSignal,
+    hooks: ToshoFetchHooks,
+  ): Promise<{ file: CachedReleaseFile; skipped: SkippedTrack[]; fonts: Map<string, { name: string; path: string }> }> {
+    const fileId = String(file.id);
+    const tracks: CachedTrack[] = [];
     const skipped: SkippedTrack[] = [];
     const fonts = new Map<string, { name: string; path: string }>();
-    for (const file of release.files) {
-      const fileId = String(file.id);
-      const tracks: CachedTrack[] = [];
-      for (const t of file.tracks) {
-        const format = t.format.toUpperCase();
-        const isSrt = format === 'SRT' || format === 'SUBRIP';
-        if (!isSrt && format !== 'ASS' && format !== 'SSA') {
-          skipped.push({ fileId, name: t.name, format: t.format, reason: 'format not supported' });
-          continue;
-        }
-        let text: string;
-        try {
-          text = await fetchTrack(this.deps.fetchCache, this.deps.tosho, t, { signal });
-        } catch (e) {
-          if (!(e instanceof TooLargeArchive)) throw e;
-          skipped.push({ fileId, name: t.name, format: t.format, reason: 'track too large' });
-          continue;
-        }
-        const ass = isSrt ? srtToAss(text.replace(/^﻿/, '')) : text;
-        tracks.push(await this.storeTrack(key, fileId, `t${t.track}`, t.name, t.language, ass));
+    for (const t of file.tracks) {
+      signal.throwIfAborted();
+      const format = t.format.toUpperCase();
+      const isSrt = format === 'SRT' || format === 'SUBRIP';
+      if (!isSrt && format !== 'ASS' && format !== 'SSA') {
+        skipped.push({ fileId, name: t.name, format: t.format, reason: 'format not supported' });
+        hooks.onTrack?.(fileId);
+        continue;
       }
-      files.push({ id: fileId, name: file.name, tracks });
-      if (tracks.length > 0) await this.fetchFonts(file.id, fonts, signal);
+      let text: string;
+      try {
+        text = await fetchTrack(this.deps.fetchCache, this.deps.tosho, t, { signal });
+      } catch (e) {
+        if (!(e instanceof TooLargeArchive)) throw e;
+        skipped.push({ fileId, name: t.name, format: t.format, reason: 'track too large' });
+        hooks.onTrack?.(fileId);
+        continue;
+      }
+      signal.throwIfAborted();
+      const ass = isSrt ? srtToAss(text.replace(/^\uFEFF/, '')) : text;
+      tracks.push(await this.storeTrack(key, fileId, `t${t.track}`, t.name, t.language, ass));
+      hooks.onTrack?.(fileId);
     }
-    const group = /^\[([^\]]+)\]/.exec(release.title)?.[1] ?? '';
-    return this.commit({
-      key,
-      source: 'tosho',
-      label: release.title,
-      group,
-      files,
-      fonts: [...fonts.values()],
-      ...(skipped.length > 0 ? { skipped } : {}),
-    });
+    if (tracks.length > 0) await this.fetchFonts(file.id, fonts, signal);
+    return { file: { id: fileId, name: file.name, tracks }, skipped, fonts };
   }
 
   /**

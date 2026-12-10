@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/** Anime Tosho release downloads queued one at a time, shared by whoever asks for them, with progress per file. */
+import type { ToshoFile } from '@seikou/fansubs/tosho';
+import type { CachedRelease, ReleaseCache } from './release-cache';
+
+/** Where one file of a downloading release is. */
+export type FileState = 'queued' | 'running' | 'done' | 'failed';
+
+/** A release download's state as the page sees it. */
+export interface ReleaseDownload {
+  /** The release's cache key, `tosho-<id>`. */
+  readonly key: string;
+  readonly state: 'queued' | 'running' | 'done' | 'failed';
+  /** The release's files in listing order, each with its track count and the tracks done; empty until the listing is in. */
+  readonly files: readonly { id: string; state: FileState; tracks: number; tracksDone: number }[];
+  /** Why the download failed; only on `failed`. */
+  readonly reason?: string;
+}
+
+type FileOrder = (files: readonly ToshoFile[]) => readonly number[];
+
+interface Entry {
+  readonly key: string;
+  readonly toshoId: number;
+  readonly holders: Set<string>;
+  order: FileOrder;
+  state: ReleaseDownload['state'];
+  files: { id: string; state: FileState; tracks: number; tracksDone: number }[];
+  reason?: string;
+  partial: CachedRelease | null;
+  readonly abort: AbortController;
+}
+
+/**
+ * Downloads Anime Tosho releases into a `ReleaseCache`, one release at a time in the order they were asked for. A
+ * download is shared: a request for a release already queued or downloading adds its holder and puts the files still
+ * to come in the newest request's order, and the download is cancelled once its last holder lets it go. While a
+ * release downloads, the files done so far are served from memory (`partial`); `release.json` is still written only
+ * once the release is complete.
+ */
+export class ReleaseDownloads {
+  private readonly entries = new Map<string, Entry>();
+  private readonly queue: Entry[] = [];
+  /** The download running, or one cancelled that is still stopping; the next starts once it settles. */
+  private busy: Promise<void> | null = null;
+
+  /** Downloads into `cache`. */
+  constructor(private readonly cache: ReleaseCache) {}
+
+  /**
+   * Asks for release `toshoId` on behalf of `holder`, and answers its state. A release queued or downloading gains the
+   * holder, and `fileOrder` (indices into the listing) orders the files not yet started; one done gains the holder
+   * and answers `done`; one failed is queued again (a try again keeps the tracks already stored, through the
+   * download cache).
+   */
+  request(toshoId: number, fileOrder: FileOrder, holder: string): ReleaseDownload {
+    const key = `tosho-${toshoId}`;
+    const existing = this.entries.get(key);
+    if (existing && existing.state !== 'failed') {
+      existing.holders.add(holder);
+      existing.order = fileOrder;
+      return snapshot(existing);
+    }
+    const entry: Entry = {
+      key,
+      toshoId,
+      holders: new Set([holder]),
+      order: fileOrder,
+      state: 'queued',
+      files: [],
+      partial: null,
+      abort: new AbortController(),
+    };
+    this.entries.set(key, entry);
+    this.queue.push(entry);
+    this.pump();
+    return snapshot(entry);
+  }
+
+  /** The state of the download of `key`, or null when there is none (never asked for, or cancelled). */
+  state(key: string): ReleaseDownload | null {
+    const entry = this.entries.get(key);
+    return entry ? snapshot(entry) : null;
+  }
+
+  /** `holder` no longer wants `key`; once no holder is left the download is cancelled (or forgotten, when it ended). */
+  release(key: string, holder: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    entry.holders.delete(holder);
+    if (entry.holders.size > 0) return;
+    this.entries.delete(key);
+    const at = this.queue.indexOf(entry);
+    if (at >= 0) this.queue.splice(at, 1);
+    entry.abort.abort(new Error('download cancelled'));
+  }
+
+  /**
+   * The release as far as it has downloaded: the files done with their tracks (stored under the release folder) and
+   * the fonts so far, or the whole release once done; null before the first file is done or when there is no download.
+   */
+  partial(key: string): CachedRelease | null {
+    return this.entries.get(key)?.partial ?? null;
+  }
+
+  private pump(): void {
+    if (this.busy) return;
+    const entry = this.queue.shift();
+    if (!entry) return;
+    entry.state = 'running';
+    this.busy = this.run(entry).finally(() => {
+      this.busy = null;
+      this.pump();
+    });
+  }
+
+  private async run(entry: Entry): Promise<void> {
+    const file = (id: string): Entry['files'][number] | undefined => entry.files.find((f) => f.id === id);
+    try {
+      const release = await this.cache.fetchTosho(entry.toshoId, entry.abort.signal, {
+        order: (files) => {
+          if (entry.files.length === 0) {
+            entry.files = files.map((f) => ({ id: String(f.id), state: 'queued', tracks: f.tracks.length, tracksDone: 0 }));
+          }
+          return entry.order(files);
+        },
+        onFileStart: (id) => {
+          const f = file(id);
+          if (f) f.state = 'running';
+        },
+        onTrack: (id) => {
+          const f = file(id);
+          if (f) f.tracksDone++;
+        },
+        onFile: (partial, id) => {
+          const f = file(id);
+          if (f) f.state = 'done';
+          entry.partial = partial;
+        },
+      });
+      if (entry.abort.signal.aborted) return;
+      entry.state = 'done';
+      entry.partial = release;
+      if (entry.files.length === 0) {
+        // Already stored complete: no listing was read.
+        entry.files = release.files.map((f) => ({ id: f.id, state: 'done', tracks: f.tracks.length, tracksDone: f.tracks.length }));
+      }
+    } catch (e) {
+      if (entry.abort.signal.aborted) return;
+      entry.state = 'failed';
+      entry.reason = e instanceof Error ? e.message : String(e);
+      for (const f of entry.files) if (f.state === 'running') f.state = 'failed';
+    }
+  }
+}
+
+function snapshot(entry: Entry): ReleaseDownload {
+  return {
+    key: entry.key,
+    state: entry.state,
+    files: entry.files.map((f) => ({ ...f })),
+    ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+  };
+}
