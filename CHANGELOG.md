@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Select all tracks in the encoder's subtitle helper:** the Match episodes step has Select all and Deselect all, so the encoder's subtitle helper can tick or untick every episode's tracks at once.
 - **Encoder remuxes:** the encoder can make remuxes, the disc's video and audio copied as they are (H.264, and HEVC with its HDR10 and Dolby Vision kept; Dolby TrueHD with Atmos, DTS-HD Master Audio, High Resolution and DTS:X, Dolby Digital and DTS; LPCM as FLAC) with the chosen subtitles, fonts and chapter names, named and laid out as a release folder with its extras.
 - **Dual-audio remuxes from the command line:** when a Japanese disc and a US disc of a show are labelled and their episodes titled alike, a remux also takes the US disc's English dub and English subtitles, lined up to the Japanese picture by matching the two discs' frames (logo cards left out), with tracks named after each disc's label and `Dual-Audio` in the release name. An episode whose two versions differ mid-episode is refused, naming the time.
 - **A second disc in remuxes:** in the encoder app, labelling a Japanese and a US disc (JPBD, USBD) on their Episodes pages makes a remux carry the US disc's English dub and subtitles too, lined up by matching pictures; the queue dialog says where each episode's English tracks come from, and the job page how they were lined up.

@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { EpisodesAnswer, ReleaseAnswer, SessionInfo, SingleReleaseRecord, TitleHit } from './api-types';
 import {
   candidatesFor,
+  canDeselectAll,
   canEnter,
+  canSelectAll,
   episodeFile,
   fromRecord,
   initialState,
@@ -107,6 +109,42 @@ function withRelease(): HelperState {
 function twoReleases(): HelperState {
   return run(withRelease(), { type: 'addRelease', release: releaseB, from: 'tosho' }, { type: 'chooseFile', episode: 2, releaseKey: 'tosho-8', fileId: '12' });
 }
+
+describe('select all and deselect all', () => {
+  const partly = (): HelperState => run(withRelease(), { type: 'chooseTracks', episode: 1, trackIds: ['t1'] }, { type: 'chooseTracks', episode: 2, trackIds: [] });
+  const eps = [1, 2];
+
+  it('selectAllTracks ticks every track of each episode\'s chosen file', () => {
+    const after = reduce({ ...partly(), dirty: false }, { type: 'selectAllTracks' });
+    expect(after.choices).toEqual({ 1: { releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] }, 2: { releaseKey: 'tosho-7', fileId: '12', trackIds: ['t1'] } });
+    expect(after.dirty).toBe(true);
+  });
+
+  it('selectAllTracks keeps No subtitles', () => {
+    const after = reduce(run(partly(), { type: 'markNone', episode: 2 }), { type: 'selectAllTracks' });
+    expect(after.choices[2]).toBe('none');
+    expect(after.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] });
+  });
+
+  it('deselectAllTracks clears ticks and keeps files', () => {
+    const after = reduce({ ...withRelease(), dirty: false }, { type: 'deselectAllTracks' });
+    expect(after.choices).toEqual({ 1: { releaseKey: 'tosho-7', fileId: '11', trackIds: [] }, 2: { releaseKey: 'tosho-7', fileId: '12', trackIds: [] } });
+    expect(after.dirty).toBe(true);
+    expect(reduce(run(withRelease(), { type: 'markNone', episode: 2 }), { type: 'deselectAllTracks' }).choices[2]).toBe('none');
+  });
+
+  it('canSelectAll is false when every track is ticked', () => {
+    expect(canSelectAll(withRelease(), eps)).toBe(false);
+    expect(canSelectAll(partly(), eps)).toBe(true);
+    expect(canSelectAll(initialState(), eps)).toBe(false);
+  });
+
+  it('canDeselectAll is false when no track is ticked', () => {
+    expect(canDeselectAll(withRelease(), eps)).toBe(true);
+    expect(canDeselectAll(reduce(withRelease(), { type: 'deselectAllTracks' }), eps)).toBe(false);
+    expect(canDeselectAll(initialState(), eps)).toBe(false);
+  });
+});
 
 describe('reduce', () => {
   it('a release ticks every track of each matched file', () => {

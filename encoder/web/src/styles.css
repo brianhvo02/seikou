@@ -557,6 +557,12 @@ input::placeholder {
   padding: 0;
 }
 
+.match-bulk {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .match-rows {
   margin-top: 14px;
   max-width: var(--column);

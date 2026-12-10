@@ -124,6 +124,18 @@ describe('MatchStep', () => {
     expect(within(rowOf(15)).getByRole('combobox', { name: 'Release file for Episode 15' })).toBeTruthy();
   });
 
+  it('Deselect all unticks every track and Select all ticks them again', () => {
+    render(<Harness api={fakeApi({})} />);
+    const boxes = () => [1, 2].flatMap((n) => within(rowOf(n)).getAllByRole('checkbox', { name: /Full dialogue|Signs and songs/ })) as HTMLInputElement[];
+    const selectAll = screen.getByRole('button', { name: 'Select all' }) as HTMLButtonElement;
+    expect(selectAll.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Deselect all' }));
+    expect(boxes().every((b) => !b.checked)).toBe(true);
+    expect((screen.getByRole('button', { name: 'Deselect all' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(boxes().every((b) => b.checked)).toBe(true);
+  });
+
   it('ticks full and signs by default', () => {
     render(<Harness api={fakeApi({})} />);
     const boxes = [

@@ -2,7 +2,7 @@
 import type { Dispatch } from 'react';
 import type { HelperApi } from '../api';
 import type { EpisodesAnswer } from '../api-types';
-import { candidatesFor, canEnter, releaseOf, type FileCandidate, type HelperAction, type HelperState } from '../helper-model';
+import { candidatesFor, canDeselectAll, canEnter, canSelectAll, releaseOf, type FileCandidate, type HelperAction, type HelperState } from '../helper-model';
 import { useEpisodeTitles } from '../episode-titles';
 import { languageName } from '../metadata/metadata-model';
 import { fileValue, parseFileValue, unusedFiles } from './match-model';
@@ -136,7 +136,7 @@ function EpisodeRow({ episode, state, number, title, dispatch }: {
 /**
  * Step 2: one row per disc episode, numbered as the release numbers it (the run's episode plus the episode offset),
  * with its AniList title for that number (or "Episode n"), the file it uses from any pooled release (`candidatesFor`),
- * that file's tracks as checkboxes and "No subtitles". Release files no episode uses are listed under "Not matched",
+ * that file's tracks as checkboxes and "No subtitles"; Select all and Deselect all tick or untick every episode's tracks at once. Release files no episode uses are listed under "Not matched",
  * per release. Back returns to step 1; Next opens step 3 once an episode has a file with tracks or "No subtitles", and
  * a line under the buttons says so while none has.
  * Episode titles are asked of the backend once per show and shared with the page (`useEpisodeTitles`); if that
@@ -147,12 +147,21 @@ export function MatchStep({ api, state, episodes, dispatch }: MatchStepProps) {
 
   const unused = unusedFiles(state);
   const ready = canEnter(state, 3);
+  const indexes = episodes.episodes.map((e) => e.index);
 
   return (
     <div className="match-step">
       <section aria-labelledby="match-heading">
         <h2 id="match-heading">Match episodes</h2>
         <p className="muted">Check which release file goes with each episode, and which of its tracks to keep.</p>
+        <div className="match-bulk">
+          <button type="button" className="quiet" disabled={!canSelectAll(state, indexes)} onClick={() => dispatch({ type: 'selectAllTracks' })}>
+            Select all
+          </button>
+          <button type="button" className="quiet" disabled={!canDeselectAll(state, indexes)} onClick={() => dispatch({ type: 'deselectAllTracks' })}>
+            Deselect all
+          </button>
+        </div>
         <ul className="match-rows">
           {episodes.episodes.map(({ index: episode }) => (
             <EpisodeRow key={episode} episode={episode} state={state} number={episode + state.episodeOffset} title={titles?.[episode + state.episodeOffset]} dispatch={dispatch} />

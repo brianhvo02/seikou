@@ -149,6 +149,10 @@ export type HelperAction =
   | { readonly type: 'chooseFile'; readonly episode: number; readonly releaseKey: string | null; readonly fileId: string | null }
   /** Sets which tracks of the episode's file it uses; does nothing to an episode with no file. */
   | { readonly type: 'chooseTracks'; readonly episode: number; readonly trackIds: readonly string[] }
+  /** Ticks every track of the chosen file of each episode that has one; an episode marked as having no subtitles keeps that. */
+  | { readonly type: 'selectAllTracks' }
+  /** Unticks every track of every episode, keeping each chosen file; an episode marked as having no subtitles keeps that. */
+  | { readonly type: 'deselectAllTracks' }
   /** Marks an episode as having no subtitles; its timing is dropped. */
   | { readonly type: 'markNone'; readonly episode: number }
   /** Stores what lining up found for an episode, keeping its nudge; the episode is no longer accepted. */
@@ -395,6 +399,10 @@ function apply(state: HelperState, action: HelperAction): HelperState {
       if (choice === undefined || choice === 'none') return state;
       return { ...state, choices: { ...state.choices, [action.episode]: { ...choice, trackIds: [...action.trackIds] } } };
     }
+    case 'selectAllTracks':
+      return setAllTracks(state, true);
+    case 'deselectAllTracks':
+      return setAllTracks(state, false);
     case 'markNone':
     case 'skip':
       return { ...state, choices: { ...state.choices, [action.episode]: 'none' }, timing: without(state.timing, action.episode) };
@@ -417,6 +425,40 @@ function apply(state: HelperState, action: HelperAction): HelperState {
       return metadata === state.metadata ? state : { ...state, metadata };
     }
   }
+}
+
+/** Every episode's choice with all of its file's tracks ticked (`on`) or none; episodes without a file or marked `none` are left, and nothing changed answers `state`. */
+function setAllTracks(state: HelperState, on: boolean): HelperState {
+  let changed = false;
+  const choices: Record<number, EpisodeChoice> = { ...state.choices };
+  for (const [key, choice] of Object.entries(state.choices)) {
+    if (choice === 'none') continue;
+    const file = releaseOf(state, choice.releaseKey)?.release.files.find((f) => f.id === choice.fileId);
+    if (!file) continue;
+    const trackIds = on ? file.tracks.map((t) => t.id) : [];
+    if (trackIds.length === choice.trackIds.length && trackIds.every((id, i) => id === choice.trackIds[i])) continue;
+    choices[Number(key)] = { ...choice, trackIds };
+    changed = true;
+  }
+  return changed ? { ...state, choices } : state;
+}
+
+/** Whether `selectAllTracks` would tick a track of one of `episodes`. */
+export function canSelectAll(state: HelperState, episodes: readonly number[]): boolean {
+  return episodes.some((e) => {
+    const choice = state.choices[e];
+    if (choice === undefined || choice === 'none') return false;
+    const file = releaseOf(state, choice.releaseKey)?.release.files.find((f) => f.id === choice.fileId);
+    return file !== undefined && file.tracks.some((t) => !choice.trackIds.includes(t.id));
+  });
+}
+
+/** Whether `deselectAllTracks` would untick a track of one of `episodes`. */
+export function canDeselectAll(state: HelperState, episodes: readonly number[]): boolean {
+  return episodes.some((e) => {
+    const choice = state.choices[e];
+    return choice !== undefined && choice !== 'none' && choice.trackIds.length > 0;
+  });
 }
 
 /**
