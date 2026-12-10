@@ -225,6 +225,41 @@ many presses.
 - It is one `nudge` action (the difference from the current value), so accepting, Use original timing and the record
   behave as for a button press.
 
+### The next episode's clips fetched ahead (step 3, a NAS disc)
+
+On a NAS disc, step 3 waits on "Fetching from the NAS (x of y MB)" at every episode: an episode's clips are fetched
+only when its line-up starts (`fetchEpisodeClips` in `encoder/src/server/align-routes.ts`). Audio alone would not help
+(a clip interleaves audio and video, and the line-up needs the clip), so the owner chose fetching ahead (approaches:
+A fetch ahead, chosen; B the NAS sending audio-only clips, not chosen: seeking in the preview works by byte offsets
+into the full clips, and the encode needs the full clips anyway).
+
+- Once an episode's clips are whole for a line-up, the backend starts fetching the next episode's (the session's next
+  episode in its list), for the same holder (`session:<id>`), with no request waiting on it. Its progress is kept as a
+  line-up fetch's is, so when the page reaches that episode, "Fetching from the NAS" shows where it has got to.
+- The session holds at most three episodes' clips (the one before, the one shown, the next): `KEEP_EPISODES` becomes
+  3 for the held clips, while the decoded-audio cache keeps its own limit (my call: the step goes back one episode
+  often).
+- A prefetch that fails is dropped silently; the line-up's own fetch then tries again and reports as today. The last
+  episode prefetches nothing; a local disc never does.
+
+### Copy one episode's track settings to every episode (Details)
+
+The owner asked for this. Details edits each episode's tracks one by one, though a season's episodes usually want the
+same names, ticks and order.
+
+```
+  Details    Episode 3 ▾                         [ Copy to all episodes ]
+```
+
+- **Copy to all episodes** copies the episode shown's track settings to every other episode: the video's name and
+  language, the disc audio rows and PGS rows (name, language, tick, matched by PID), the second release's rows (matched
+  by language and place) and the subtitle tracks (name, language, tick and order, matched by the track's original name,
+  then by place among those of its kind). Titles, episode titles and chapter names are never copied.
+- A row the other episode doesn't have is skipped; a row it has that the episode shown doesn't keeps its own values.
+- A confirm first: "Copy episode 3's track settings to the other 11 episodes? Their titles and chapter names stay."
+  with Copy and Cancel. Each copied field is marked edited, as if typed.
+- It is one action (`copyTracksToAll` in `metadata-model.ts`'s reducer), and the state is dirty after it.
+
 ## Constraints
 
 - Pacing: no change to the pacers or their windows; three downloads in flight is a ceiling on overlap, never a

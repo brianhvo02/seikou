@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Progress bars and queued downloads when picking Anime Tosho subtitles: a season batch in the player, release
-downloads the encoder's helper can use episode by episode, Select all / Deselect all on the helper's step 2, and a typed nudge on its step 3.
+downloads the encoder's helper can use episode by episode, Select all / Deselect all on the helper's step 2, a typed nudge and the next episode fetched ahead on its step 3, and Copy to all episodes in Details.
 
 **Architecture:** The NAS gains a batch runner beside `FansubPicks` (each item is an ordinary pick, so Up next reuses
 it) and a pick status; the player's Anime Tosho search shows a stepped bar, the "Also get the other N episodes"
@@ -77,6 +77,36 @@ release the routes serve; the helper page pools a release while it downloads.
 - [ ] **Step 3: Write failing component tests** in `LineUpStep.test.tsx`: a text field named `Nudge in seconds` shows `0.000`; typing `1.25` then Enter dispatches `{ type: 'nudge', deltaMs: 1250 }` and the field shows `+1.250`; typing `abc` then blurring shows `Seconds, like 1.25 or -0.5` and puts back the value; Escape puts back the value; pressing `]` while the field has focus dispatches nothing; the `+42` button updates the field.
 - [ ] **Step 4: Implement** the field in place of the `<output>` (keep an `aria-live` text of the value for screen readers), local draft text while focused, commit on Enter and blur.
 - [ ] **Step 5: Run** `npx vitest run encoder/web/src/steps/LineUpStep.test.tsx` — PASS. **Commit** `feat(encoder): type the nudge on the helper's line-up step` (README; CHANGELOG line "The encoder's subtitle helper takes a typed nudge, in seconds or milliseconds.").
+
+### Task 1c: Copy one episode's track settings to every episode in Details
+
+**Files:**
+- Modify: `encoder/web/src/metadata/metadata-model.ts` (`copyTracksToAll`), `encoder/web/src/metadata/MetadataPanel.tsx`
+- Test: `encoder/web/src/metadata/metadata-model.test.ts`, `encoder/web/src/metadata/MetadataPanel.test.tsx`
+- Modify: `encoder/web/README.md` (MetadataPanel line), `CHANGELOG.md`
+
+**Interfaces:**
+- Produces: `copyTracksToAll(draft: MetadataDraft, from: number): MetadataDraft` (pure), the matching rules of the spec's "Copy one episode's track settings" section.
+
+- [ ] **Step 1: Write failing model tests**: audio rows copied by PID (name, language, tick) and a PID the target lacks skipped; PGS the same; `second` rows by language and place; subtitle tracks by original name, then by place within kind, with order following the source; a target's extra track keeps its values; `title`, `episodeTitle` and `chapters` unchanged; every copied field's path added to `edited`.
+- [ ] **Step 2: Run** `npx vitest run encoder/web/src/metadata/metadata-model.test.ts` — FAIL; **implement**; PASS.
+- [ ] **Step 3: Write failing component tests**: a `Copy to all episodes` button beside the episode picker; clicking shows `Copy episode 3's track settings to the other 11 episodes? Their titles and chapter names stay.` with `Copy` and `Cancel`; Copy dispatches the new draft; Cancel changes nothing; the button is absent with one episode.
+- [ ] **Step 4: Implement**; **run** `npx vitest run encoder/web/src/metadata/MetadataPanel.test.tsx` — PASS. **Commit** `feat(encoder): copy one episode's track settings to every episode in Details` (README; CHANGELOG line "The encoder's Details can copy one episode's track settings to every episode.").
+
+### Task 1d: Fetch the next episode's clips ahead on the helper's step 3
+
+**Files:**
+- Modify: `encoder/src/server/align-routes.ts` (`fetchEpisodeClips`, `KEEP_EPISODES`)
+- Test: `encoder/tests/server/align-routes.test.ts` (NAS stand-in as the existing NAS tests use, `encoder/tests/nas/nas-test-server.ts`)
+- Modify: `encoder/src/server/README.md` (align routes line), `CHANGELOG.md`
+
+**Interfaces:**
+- Produces: `prefetchNextEpisode(app: AppContext, session: HelperSession, episode: number): void` (fire and forget; the progress key is the next episode's `episodeAudioKey`).
+
+- [ ] **Step 1: Write failing tests**: after `align` for episode 1 of a three-episode NAS session, the stand-in receives range reads for episode 2's clips with no request for episode 2; `GET /episodes/2/fetch` reports progress during that prefetch; after episodes 1, 2, 3 the clips of episode 1 are let go once episode 3's line-up starts only if neither 2 nor 3 uses them (three held); a failing prefetch (stand-in answers 503) leaves no error and episode 2's own `align` fetches again; the last episode prefetches nothing; a local disc never prefetches.
+- [ ] **Step 2: Run** `npx vitest run --project encoder encoder/tests/server/align-routes.test.ts` — FAIL.
+- [ ] **Step 3: Implement**: after the hold resolves in `fetchEpisodeClips`, call `prefetchNextEpisode` (same holder `session:<id>`, its own `AbortController` dropped when the session's next line-up starts for another episode); `keepLastEpisodes` keeps 3; failures logged once and swallowed.
+- [ ] **Step 4: Run** the test — PASS. **Commit** `feat(encoder): fetch the next episode's clips while lining one up` (README; CHANGELOG line "On a NAS disc, the encoder's subtitle helper fetches the next episode while you line one up.").
 
 ### Task 2: NAS batch runner and pick status
 
