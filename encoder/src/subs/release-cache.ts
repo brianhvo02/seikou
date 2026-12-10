@@ -191,12 +191,19 @@ export class ReleaseCache {
         listing.map(() =>
           slots
             .run(async () => {
+              if (stop.signal.aborted) return;
               const i = next();
               if (i === undefined || i < 0) return;
               started.add(i);
               const file = listing[i]!;
               hooks.onFileStart?.(String(file.id));
-              done[i] = await this.fetchToshoFile(key, file, stop.signal, hooks);
+              try {
+                done[i] = await this.fetchToshoFile(key, file, stop.signal, hooks);
+              } catch (e) {
+                // Stop before this slot is handed on, so no file starts after a failure.
+                fail(e);
+                return;
+              }
               hooks.onFile?.(assemble(), String(file.id));
             }, stop.signal)
             .catch(fail),

@@ -64,7 +64,8 @@ export class ReleaseDownloads {
     const entry: Entry = {
       key,
       toshoId,
-      holders: new Set([holder]),
+      // A try again keeps everyone who held the failed download.
+      holders: new Set([...(existing?.holders ?? []), holder]),
       order: fileOrder,
       state: 'queued',
       files: [],

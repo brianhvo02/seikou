@@ -215,18 +215,39 @@ describe('ReleaseDownloads', () => {
   });
 
   it('a failed download keeps the files done so far and reports the reason', async () => {
-    tosho.releases.set(87, release(87, 4));
+    tosho.releases.set(87, release(87, 5));
     downloads.request(87, identity, 'a');
     await vi.waitFor(() => expect(tosho.started).toHaveLength(3));
     tosho.open(url(8701));
     await vi.waitFor(() => expect(doneIds('tosho-87')).toEqual(['8701']));
+    await vi.waitFor(() => expect(tosho.started).toHaveLength(4));
     tosho.fail(url(8702), new Error('Anime Tosho answered 503'));
     await vi.waitFor(() => expect(downloads.state('tosho-87')!.state).toBe('failed'));
     const s = downloads.state('tosho-87')!;
     expect(s.reason).toBe('Anime Tosho answered 503');
     expect(s.files.find((f) => f.id === '8701')!.state).toBe('done');
     expect(s.files.find((f) => f.id === '8702')!.state).toBe('failed');
+    expect(s.files.find((f) => f.id === '8703')!.state).toBe('failed');
+    expect(s.files.find((f) => f.id === '8704')!.state).toBe('failed');
+    expect(s.files.find((f) => f.id === '8705')!.state).toBe('queued');
+    expect(tosho.started).toHaveLength(4);
     expect(doneIds('tosho-87')).toEqual(['8701']);
     expect(await cache.get('tosho-87')).toBeNull();
+  });
+
+  it('try again keeps every holder of the failed release', async () => {
+    tosho.releases.set(88, release(88, 1));
+    downloads.request(88, identity, 'a');
+    downloads.request(88, identity, 'b');
+    await vi.waitFor(() => expect(tosho.started).toEqual([url(8801)]));
+    tosho.fail(url(8801), new Error('Anime Tosho answered 503'));
+    await vi.waitFor(() => expect(downloads.state('tosho-88')!.state).toBe('failed'));
+    expect(downloads.request(88, identity, 'a').state).not.toBe('failed');
+    downloads.release('tosho-88', 'a');
+    expect(downloads.state('tosho-88')).not.toBeNull();
+    tosho.open(url(8801));
+    await vi.waitFor(() => expect(downloads.state('tosho-88')!.state).toBe('done'));
+    downloads.release('tosho-88', 'b');
+    expect(downloads.state('tosho-88')).toBeNull();
   });
 });
