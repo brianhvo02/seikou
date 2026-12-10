@@ -162,6 +162,41 @@ describe('buildCatalogue', () => {
     expect(cat.detail('anilist:300')!.related.find((t) => t.id === 'anilist:500')?.dynamicRange ?? null).toBeNull();
   });
 
+  describe('languages', () => {
+    const v = 'media5/Ember Blade';
+    const languagesCat = (extra: Partial<DiscEvidence>) =>
+      build({
+        entries: [S3, FILM, S1, S2],
+        evidence: [
+          ev(`${v}/S1D1`, { languages: { audio: ['jpn'], subtitles: ['jpn'] } }),
+          ev(`${v}/S1D2`, { languages: { audio: ['jpn', 'eng'], subtitles: ['eng'] } }),
+          ev(`${v}/S1 Extras`, extra),
+        ],
+        matches: [filed(`${v}/S1D1`, 'anilist:300', 1, 1), filed(`${v}/S1D2`, 'anilist:300', 1, 2), filed(`${v}/S1 Extras`, 'anilist:300', 1, null, true)],
+      });
+
+    it('gives each disc its languages and a title their union', () => {
+      const cat = languagesCat({});
+      const discs = cat.detail('anilist:300')!.seasons[0]!.discs;
+      expect(discs.map((d) => d.copies[0]!.languages)).toEqual([
+        { audio: ['jpn'], subtitles: ['jpn'] },
+        { audio: ['jpn', 'eng'], subtitles: ['eng'] },
+      ]);
+      expect(cat.titles.find((t) => t.id === 'anilist:300')?.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['jpn', 'eng'] });
+    });
+
+    it("leaves extras out of a title's languages", () => {
+      const cat = languagesCat({ languages: { audio: ['fra'], subtitles: ['fra'] } });
+      expect(cat.titles.find((t) => t.id === 'anilist:300')?.languages).toEqual({ audio: ['jpn', 'eng'], subtitles: ['jpn', 'eng'] });
+    });
+
+    it('gives a title no languages when none of its discs is known', () => {
+      const cat = build({ entries: [S3, FILM, S1, S2], evidence: [ev('media5/Ashfall/BD')], matches: [filed('media5/Ashfall/BD', 'anilist:500', null, null)] });
+      expect(cat.titles.find((t) => t.id === 'anilist:500')?.languages).toBeUndefined();
+      expect(cat.detail('anilist:500')!.seasons[0]!.discs[0]!.copies[0]!.languages).toBeUndefined();
+    });
+  });
+
   describe('volume labels', () => {
     const slotsOf = (cat: ReturnType<typeof build>) => cat.detail('anilist:300')!.seasons[0]!.discs.map((d) => [d.number, d.label]);
 

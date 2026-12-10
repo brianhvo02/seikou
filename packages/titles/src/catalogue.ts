@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type {
-  DiscRef, DiscSlot, EditionSummary, EpisodeRef, OwnerChoice, OwnTitle, SeasonDetail, TitleDetail, TitleKind, TitleMusic, TitleNames, TitleSummary, UnsortedItem, UnsortedReason,
+  DiscLanguages, DiscRef, DiscSlot, EditionSummary, EpisodeRef, OwnerChoice, OwnTitle, SeasonDetail, TitleDetail, TitleKind, TitleMusic, TitleNames, TitleSummary, UnsortedItem, UnsortedReason,
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
@@ -632,6 +632,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     singleSeason(b, null).discs.push({ e, disc: null });
   };
 
+  /** A title's languages: the union over its season discs in first-seen order, or nothing when none is known. */
+  const titleLanguages = (all: readonly DiscEvidence['languages'][]): { languages?: DiscLanguages } => {
+    const known = all.filter((l) => l !== null);
+    if (known.length === 0) return {};
+    return { languages: { audio: [...new Set(known.flatMap((l) => l.audio))], subtitles: [...new Set(known.flatMap((l) => l.subtitles))] } };
+  };
+
   const discRef = (e: DiscEvidence): DiscRef => {
     const cut = e.path.indexOf('/');
     return {
@@ -640,6 +647,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       folder: cut < 0 ? '' : e.path.slice(cut + 1),
       displayName: owner.displayNames.get(e.discId) ?? null,
       dynamicRange: e.dynamicRange,
+      ...(e.languages !== null ? { languages: e.languages } : {}),
       ...(e.format !== undefined ? { format: e.format } : {}),
     };
   };
@@ -1105,6 +1113,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       addedAt: placed.reduce((max, p) => Math.max(max, input.addedAt.get(p.e.discId) ?? 0), 0),
       own: b.own,
       dynamicRange: bestDynamicRange(placed.map((p) => p.e.dynamicRange)),
+      ...titleLanguages([...b.seasons.values()].flatMap((s) => s.discs.map((p) => p.e.languages))),
       ...(release ? { music: release.music } : {}),
     };
     summaries.set(b.id, summary);

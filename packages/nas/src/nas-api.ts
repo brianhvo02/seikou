@@ -216,6 +216,8 @@ export interface TitleSummary {
   readonly music?: TitleMusic;
   /** The best HDR format among the title's discs (Dolby Vision over HDR10+ over HDR10), null when none; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
+  /** Every audio and subtitle language over the title's season discs (extras left out); absent when none is known, and from a NAS older than it. */
+  readonly languages?: DiscLanguages | null;
 }
 /** One copy of a disc in a title (server to app). */
 export interface DiscRef {
@@ -228,8 +230,18 @@ export interface DiscRef {
   readonly displayName: string | null;
   /** The disc's main title's HDR format from its CLPI, null for SDR; absent from a NAS older than it. */
   readonly dynamicRange?: DynamicRange | null;
+  /** The audio and subtitle languages of the disc's longest title; absent when unknown, and from a NAS older than it. */
+  readonly languages?: DiscLanguages | null;
   /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
   readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
+}
+/**
+ * A disc's (or a title's) audio and subtitle language codes as the discs give them (ISO 639-2), in the discs' order.
+ * @internal
+ */
+export interface DiscLanguages {
+  readonly audio: readonly string[];
+  readonly subtitles: readonly string[];
 }
 /** One disc of a season: the copies of it the library holds. */
 export interface DiscSlot {
