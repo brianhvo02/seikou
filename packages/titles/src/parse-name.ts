@@ -177,10 +177,14 @@ function markTags(text: string, bracket: boolean): string {
 /** A season token after a scene year (`….1998.S06.…`, `….2009.S02E05`, `….S06D03`). */
 const SEASON_AFTER_YEAR = 'S\\d{1,2}(?:[ED]\\d{1,3})?\\b';
 
+/** A season token directly before a year, with the first year of a range between them; group 1 is that first year. */
+const SEASON_YEARS = /\bS\d{1,2}\s+((?:\d{4}\s*-\s*)?)$/i;
+
 /**
  * Takes a year from the last year-like token directly before the release tags or a season token (or at the end of a
  * scene name), after some title text, or after ` - ` at the end (`Foo - 2019`), and only from 1900 to next year:
- * `Glass.Orchard.2049.2017.1080p` is 2017, `….2049.1080p` none.
+ * `Glass.Orchard.2049.2017.1080p` is 2017, `….2049.1080p` none. A year after the season token is the season's, and
+ * gives none.
  */
 function markYear(t: string, f: Found, scene: boolean): string {
   const end = new RegExp(`^\\s*(?:${TAG}|${SEASON_AFTER_YEAR}${scene ? '|$' : ''})`, 'i');
@@ -194,6 +198,9 @@ function markYear(t: string, f: Found, scene: boolean): string {
   if (last === null) return t;
   const year = Number(last[1]);
   if (year < 1900 || year > new Date().getFullYear() + 1) return t;
+  // after the season (`S02 1988-1989`, `S03 1989`) it is when that season aired, not the show's year: cut, not kept
+  const seasons = SEASON_YEARS.exec(t.slice(0, last.index));
+  if (seasons) return t.slice(0, last.index - seasons[1]!.length) + CUT + t.slice(last.index + last[0].length);
   f.set('year', year);
   if (scene && /^\s*$/.test(t.slice(last.index + last[0].length))) f.sceneEndYear = year;
   return t.slice(0, last.index) + CUT + t.slice(last.index + last[0].length);

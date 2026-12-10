@@ -93,6 +93,8 @@ export const NAME_CORPUS: readonly { readonly text: string; readonly expected: P
   // a scene year before the season, and a scene disc folder with its season and disc run together
   { text: 'Gate.Keepers.SG-7.1998.S06.1080p.Blu-ray.AVC.DD.5.1-GRP', expected: { candidates: ['Gate Keepers SG-7'], season: 6, year: 1998 } },
   { text: 'Gate.Keepers.SG-7.S06D03.COMPLETE.BLURAY-GRP', expected: { candidates: ['Gate Keepers SG-7'], season: 6, disc: 3, year: null } },
+  { text: 'Gate Keepers The Far Reach S02 1988-1989 1080p AVC GRP', expected: { candidates: ['Gate Keepers The Far Reach'], season: 2, year: null } },
+  { text: 'Gate Keepers The Far Reach S03 1989 1080p AVC GRP', expected: { candidates: ['Gate Keepers The Far Reach'], season: 3, year: null } },
   { text: 'Der.Stille.Hafen.2005.MULTi.COMPLETE.UHD.BLURAY-GRP', expected: { candidates: ['Der Stille Hafen'], year: 2005 } },
   { text: 'Multi Path', expected: { candidates: ['Multi Path'] } },
   { text: 'Ember.Gate.Fleet.2009.S02E05.1080p.BluRay-GRP', expected: { candidates: ['Ember Gate Fleet'], season: 2, year: 2009, episodes: [5, 5] } },
