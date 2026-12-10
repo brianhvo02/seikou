@@ -374,11 +374,15 @@ describe('SaveBar downloads', () => {
 
   it('restores a record whose release is still downloading once it is complete, with its ticks and timing, not dirty', async () => {
     const saveRecord = vi.fn(async (r: SubtitleRecord) => ({ ...r, savedAt: '2026-11-07T11:00:00.000Z' }));
+    // file 11 has a signs track the record did not keep: a default fill would tick it
+    const signs = { id: 't2', name: 'Signs', language: 'eng', path: 'releases/tosho-7/11-t2.ass', kind: 'signs' as const, dialogueLines: 3 };
+    const full: ReleaseAnswer = { ...release, files: release.files.map((f) => (f.id === '11' ? { ...f, tracks: [...f.tracks, signs] } : f)) };
+    const partial: ReleaseAnswer = { ...downloading, files: full.files.map((f) => (f.id === '11' ? f : { ...f, tracks: [] })) };
     const api = fakeApi({
       record: vi.fn(async () => ({ record, missing: [] })),
-      release: vi.fn(async () => downloading),
-      fetchRelease: vi.fn(async () => downloading),
-      download: vi.fn(async () => ({ ...release, download: null })),
+      release: vi.fn(async () => partial),
+      fetchRelease: vi.fn(async () => partial),
+      download: vi.fn(async () => ({ ...full, download: null })),
       saveRecord,
     });
     render(<App api={api} />);
@@ -435,5 +439,20 @@ describe('SaveBar downloads', () => {
     fireEvent.click(stepButton(/Episodes/));
     const selects = (await screen.findAllByRole('combobox')) as HTMLSelectElement[];
     expect(selects.map((s) => s.value)).toEqual([JSON.stringify(['tosho-7', '11']), JSON.stringify(['tosho-7', '12'])]);
+  });
+
+  it('a saved release whose download already failed counts as gone: Fetch again is offered and Save is off', async () => {
+    const failed: ReleaseAnswer = { ...downloading, download: { ...downloading.download!, state: 'failed', reason: 'Anime Tosho stopped answering.' } };
+    const api = fakeApi({
+      record: vi.fn(async () => ({ record, missing: [] })),
+      release: vi.fn(async () => failed),
+    });
+    render(<App api={api} />);
+    expect(await screen.findByRole('button', { name: `Fetch ${release.label} again` })).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    expect(screen.getByText(/Saving is off until the release is back/)).toBeTruthy();
+    // the saved tracks stay in the draft, not replaced by the release's partial files
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    expect((screen.getByLabelText('Name of subtitle track 1') as HTMLInputElement).value).toBe('GroupA full');
   });
 });

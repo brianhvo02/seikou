@@ -94,7 +94,7 @@ const QUEUED_JOBS_WARNING = 'A queued encode uses the current choices; it will s
  * not downloaded, and says why: "Waiting for subtitles to download", or, when its download failed, that the release
  * did not download and to try again or choose another file. A saved record whose release is still downloading (the
  * download queue is shared with other sessions) is restored only once that release is complete, the load holding the
- * download meanwhile (and Save off); one that fails is treated as gone. A release fetched again is waited for the same
+ * download meanwhile (and Save off); one that fails, or had already failed when the page loaded, is treated as gone. A release fetched again is waited for the same
  * way before the saved choices are restored, so episodes whose files come last get theirs back too; a failed download
  * says why. Either wait, when the page goes, lets go of the download it held. When the disc's playlist has choices saved for
  * another episode list (said on load, or by a save the backend refused for it), a line says so and that saving here
@@ -121,12 +121,16 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
   const dirty = useRef(state.dirty);
   dirty.current = state.dirty;
   const mounted = useRef(true);
+  // the release Fetch again holds while it waits for its download; let go of at once if the page goes
+  const fetchingKey = useRef<string | null>(null);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (fetchingKey.current !== null) api.cancelDownload(fetchingKey.current).catch(() => undefined);
+      fetchingKey.current = null;
     };
-  }, []);
+  }, [api]);
 
   useEffect(() => {
     if (episodes === null) return;
@@ -166,17 +170,24 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
         record.releases.map(async (r, i): Promise<ReleaseAnswer | null> => {
           const first = asked[i] ?? null;
           const toshoId = toshoIdOf(r.id);
+          // a download that already failed lacks the files it did not do: gone, so Fetch again is offered
+          if (first?.download?.state === 'failed') {
+            api.cancelDownload(r.id).catch(() => undefined);
+            return null;
+          }
           if (first === null || !stillDownloading(first) || toshoId === null) return first;
           try {
             held.push(r.id);
             const done = await completed(api, await api.fetchRelease(toshoId, offset), offset, () => live);
-            if (done === null || done.download?.state === 'failed') {
+            // the page went: the cleanup let go of it at once (a cancel now could drop a new page's hold)
+            if (done === null) return null;
+            if (done.download?.state === 'failed') {
               api.cancelDownload(r.id).catch(() => undefined);
               return null;
             }
             return done;
           } catch {
-            api.cancelDownload(r.id).catch(() => undefined);
+            if (live) api.cancelDownload(r.id).catch(() => undefined);
             return null;
           }
         }),
@@ -235,14 +246,12 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
   const fetchAgain = async (record: SubtitleRecord, gone: RecordRelease, toshoId: number) => {
     setFetching(gone.id);
     const offset = state.episodeOffset;
+    fetchingKey.current = gone.id;
     try {
       // the backend downloads the release file by file; the saved choices are restored once every file is in
       const release = await completed(api, await api.fetchRelease(toshoId, offset), offset, () => mounted.current);
-      if (release === null) {
-        // the page went while it waited: the release is in no pool, so nothing else lets go of it
-        api.cancelDownload(gone.id).catch(() => undefined);
-        return;
-      }
+      // the page went while it waited: its cleanup let go of the download at once
+      if (release === null) return;
       if (release.download?.state === 'failed') {
         api.cancelDownload(gone.id).catch(() => undefined);
         throw new Error(release.download.reason ?? `${gone.label} did not download.`);
@@ -254,6 +263,7 @@ export function SaveBar({ api, state, dispatch, session, episodes, children }: S
     } catch (e) {
       setStatus({ ok: false, text: messageOf(e) });
     } finally {
+      if (fetchingKey.current === gone.id) fetchingKey.current = null;
       setFetching(null);
     }
   };
