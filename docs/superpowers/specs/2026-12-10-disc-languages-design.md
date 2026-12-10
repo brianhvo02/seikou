@@ -1,19 +1,19 @@
 # Disc languages in the library
 
-A short design. Mockups: the canvas "Disc languages in the library" (option C, and the grid tags).
+A short design. Mockups: the canvas "Disc languages in the library" (option C).
 
 ## Why
 
 The owner keeps several copies of the same disc (a Japanese release, a US release, a European one) and wants to see,
 before opening one, which audio and which subtitle languages each copy has. On the library grid the question is
-narrower: can I watch this title in my language?
+the same, for the whole title: every language its discs have, without opening it.
 
 ## Goals
 
 - Each disc copy on a season screen shows its languages, audio and subtitles both, each language once, marked with
   what it has (option C).
-- Each title card and title row in the library shows at most two short tags about the viewer's language: `English
-  dub`, `English subs`, or `No English`.
+- Each title in the library shows all its languages: on a grid card as two-letter codes (filled for audio, outlined for
+  subtitles), in the list view spelled out with the same marks as the disc copies.
 - No new reading of discs: the NAS already records each disc's languages (`DiscEvidence.languages`, the longest
   title's audio and subtitle codes).
 
@@ -22,6 +22,7 @@ narrower: can I watch this title in my language?
 - Languages of encodes, remuxes or fansub subtitles stored on the NAS.
 - Codecs or channels (`DTS-HD MA 5.1`); the languages only.
 - Filtering or sorting the library by language.
+- Tags about the viewer's own language (considered, set aside for the full list).
 
 ## Approaches
 
@@ -52,21 +53,23 @@ narrower: can I watch this title in my language?
 
 ### Title cards and rows (`TitleLibrary.tsx`)
 
-- The viewer's language: their disc preference's subtitle language when pinned, else their audio language when pinned,
-  else the browser's (`navigator.language`, mapped to ISO 639-2 the way `level-model.ts` already maps it).
-- The title's original language: `originalLanguage`-style rule (an AniList title is Japanese, else the first audio
-  language).
-- Tags, using the existing chip look:
-  - the viewer's language is the original: no tag (an English film for an English viewer says nothing);
-  - else `<Language> dub` when it is among the audio languages, and `<Language> subs` when among the subtitles (one,
-    both or neither);
-  - neither: `No <Language>`.
-- Nothing shown when the title's `languages` is null or absent.
+The owner picked option 2 of three (option 1: the disc-copy row on cards too, cut to 2 or 3 names; option 3: short
+"English dub / subs" tags on the grid with the full list on the title page).
+
+- Grid card (`TitleCard`): one wrapping line of chips, audio first then subtitles: filled chips (audio) then outlined
+  chips (subtitles), every language, no cap. Each chip is the ISO 639-1 code in capitals (`EN`, `JA`); a language with
+  no two-letter code shows its three-letter code. Two-letter because they are the codes people know, are shorter, and
+  give one code per language where discs use either the B or T three-letter form (`fre`/`fra`).
+- Each chip carries its full name and kind (`English: audio`) as `title` and as visually hidden text.
+- List view (`TitleRow`): the disc-copy row (marks, names), every language, no cap.
+- Codes are normalised (case, T forms to B) before repeats are dropped, so `fre` on one disc and `fra` on another is
+  one French.
+- Nothing shown when the title's `languages` is null, absent or holds only `NO_LANGUAGE` codes.
 
 ### Docs
 
 - `CHANGELOG.md` under Unreleased (Added).
-- `docs/nas.md`: a sentence on what the marks and tags mean.
+- `docs/nas.md`: a sentence on what the marks and chips mean.
 
 ## Left to the builder
 
