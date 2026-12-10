@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
-import type { StoredSubtitle } from '@seikou/nas/nas-api';
+import type { FansubBatch, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
 import type { SubtitleChoice } from '@seikou/engine/protocol';
@@ -9,6 +9,7 @@ import { FONT_EXTENSIONS, SUBTITLE_EXTENSIONS } from '@seikou/engine/controller/
 import type { MkvListedTrack } from './mkv-pick';
 import { startChoices, startLabel } from './subtitle-starts';
 import { ToshoSearchView, type ToshoSearch } from './ToshoSearch';
+import { batchFailures, batchSummary } from './nas/fansub-batch-model';
 
 const OFFSET_STEP_MS = 100;
 const SCALE_STEP = 0.1;
@@ -20,6 +21,15 @@ export interface StoredSubtitles {
   readonly items: readonly StoredSubtitle[];
   readonly activeId: string | null;
   onPick(s: StoredSubtitle): void;
+}
+
+/** A season batch of Anime Tosho picks, shown as one row while it runs and until the viewer dismisses it. */
+export interface SubtitleBatch {
+  readonly batch: FansubBatch;
+  /** Stops the batch on the NAS; what is ready stays ready. */
+  onStop(): void;
+  /** Takes the row away once the batch has ended. */
+  onDismiss(): void;
 }
 
 interface SubtitleMenuProps {
@@ -35,6 +45,8 @@ interface SubtitleMenuProps {
   readonly stored?: StoredSubtitles | null;
   /** A NAS disc's Anime Tosho search ("Search Anime Tosho…"); null for other discs. */
   readonly search?: ToshoSearch | null;
+  /** The viewer's season batch from the search, its row beside the search's; null without one. */
+  readonly batch?: SubtitleBatch | null;
   /** The picked MKVs' text tracks (the loaded one current), listed under the files; choosing another loads it as a pick. */
   readonly mkvTracks?: readonly MkvListedTrack[];
   onPickMkvTrack?(t: MkvListedTrack): void;
@@ -55,7 +67,7 @@ interface SubtitleMenuProps {
  * Disc PG tracks, the user's subtitle files (each placed at an episode start, with its own timing), size, fonts,
  * Off, and loading files. Keyboard handling as AudioMenu.
  */
-export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored = null, search = null, mkvTracks = [], onPickMkvTrack, isMasked, onSelect, onTextStStyle, onLoadFiles, onAddFonts, onShift, onStart, onScale, onRemove, onOpenChange }: SubtitleMenuProps): ReactElement | null {
+export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored = null, search = null, batch = null, mkvTracks = [], onPickMkvTrack, isMasked, onSelect, onTextStStyle, onLoadFiles, onAddFonts, onShift, onStart, onScale, onRemove, onOpenChange }: SubtitleMenuProps): ReactElement | null {
   const [open, setOpen] = useState(false);
   /** The menu's own rows, or the Anime Tosho search's steps in their place. */
   const [view, setView] = useState<'main' | 'tosho'>('main');
@@ -346,6 +358,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
               </button>
             </li>
           )}
+          {batch && <BatchRow row={batch} />}
           <li role="none">
             <button type="button" role="menuitem" data-testid="subtitle-load" onClick={() => { close(false); fileRef.current?.click(); }}>
               Load subtitle files…
@@ -354,5 +367,33 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
         </ul>
       )}
     </div>
+  );
+}
+
+/** A season batch's row: what it gets, a bar of the episodes ready, the counts, the failed episodes with why, and Stop (Dismiss once ended). */
+function BatchRow({ row }: { readonly row: SubtitleBatch }): ReactElement {
+  const sum = batchSummary(row.batch);
+  const failures = batchFailures(row.batch);
+  const running = row.batch.state === 'running';
+  return (
+    <li role="none" className="subtitle-batch" data-testid="subtitle-batch">
+      <span className="subtitle-batch-main">
+        <span className="subtitle-batch-title">{sum.title}</span>
+        <button type="button" role="menuitem" onClick={running ? row.onStop : row.onDismiss}>
+          {running ? 'Stop' : 'Dismiss'}
+        </button>
+      </span>
+      <progress className="subtitle-progress" aria-label={sum.title} max={Math.max(sum.total, 1)} value={sum.ready} />
+      <span className="subtitle-batch-text" data-testid="subtitle-batch-text">
+        {sum.text}
+      </span>
+      {failures.length > 0 && (
+        <span className="subtitle-batch-failures">
+          {failures.map((f) => (
+            <span key={f}>{f}</span>
+          ))}
+        </span>
+      )}
+    </li>
   );
 }

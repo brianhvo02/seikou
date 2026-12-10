@@ -43,8 +43,8 @@ export class NasHttpError extends Error {
     readonly status: number,
     /** The `error` field of the JSON body, e.g. 'disc-changed'. */
     readonly code: string | null,
-    /** `Retry-After` in seconds on a 429, and the body's `source` (a disc id) on 409 copy-follows-source. */
-    readonly detail: { readonly retryAfter?: number; readonly source?: string } = {},
+    /** `Retry-After` in seconds on a 429, the body's `source` (a disc id) on 409 copy-follows-source, and its `id` (the running batch's) on 409 batch-running. */
+    readonly detail: { readonly retryAfter?: number; readonly source?: string; readonly id?: string } = {},
   ) {
     super(`The NAS answered ${status}${code ? ` (${code})` : ''}.`);
   }
@@ -218,7 +218,7 @@ async function errorCode(res: Response): Promise<string | null> {
 
 /** The error a refused request throws, with its `error` code, `Retry-After` and `source` when present. */
 async function httpError(res: Response): Promise<NasHttpError> {
-  let body: { error?: unknown; source?: unknown } = {};
+  let body: { error?: unknown; source?: unknown; id?: unknown } = {};
   try {
     body = (await res.json()) as typeof body;
   } catch {
@@ -228,6 +228,7 @@ async function httpError(res: Response): Promise<NasHttpError> {
   return new NasHttpError(res.status, typeof body.error === 'string' ? body.error : null, {
     ...(Number.isFinite(retry) && retry >= 0 ? { retryAfter: retry } : {}),
     ...(typeof body.source === 'string' ? { source: body.source } : {}),
+    ...(typeof body.id === 'string' ? { id: body.id } : {}),
   });
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import type { ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
-import { fileLabel, LINING_UP, releaseDate, releaseLabel, sortTracks, trackLabel, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
+import type { FansubPickStatus, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import { PICK_POLL_MS, PICK_STEPS, pickStep } from './nas/fansub-batch-model';
+import { fileLabel, releaseDate, releaseLabel, sortTracks, trackLabel, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
 
 /** What the Subtitles menu's Anime Tosho search needs from the player (a NAS disc's). */
 export interface ToshoSearch {
@@ -11,6 +12,12 @@ export interface ToshoSearch {
   release(id: number): Promise<ToshoReleaseFiles>;
   /** Lines a track up on the NAS and loads it as the viewer's pick; true once placed (a failure shows its own notice). */
   pick(releaseId: number, fileId: number, track: ToshoTrack): Promise<boolean>;
+  /** How far the NAS has got with the pick of a file's track on the episode playing (`none` from an older NAS). */
+  pickStage(fileId: number, track: number): Promise<FansubPickStatus['stage']>;
+  /** How many other episodes of the season a batch of the release's track (by its listed name) would get; 0 offers none. */
+  otherEpisodes(releaseId: number, trackName: string): Promise<number>;
+  /** Starts the batch of the release's track for the season's other episodes; its row then shows in the menu. */
+  startBatch(releaseId: number, trackName: string): Promise<void>;
   /** The pick in the text set now, checked in its tracks. */
   readonly active: { readonly fileId: number; readonly track: number } | null;
 }
@@ -22,6 +29,9 @@ type Step =
   | { readonly kind: 'tracks'; readonly listed: ToshoReleaseFiles; readonly file: ToshoFile; readonly viaFiles: boolean };
 
 type Results = { readonly kind: 'idle' } | { readonly kind: 'loading' } | { readonly kind: 'failed' } | { readonly kind: 'done'; readonly items: readonly ToshoSearchResult[] };
+
+/** What the tracks step says once the other episodes' batch has started. */
+const gettingOthers = (count: number): string => (count === 1 ? 'Getting the other episode' : `Getting the other ${count} episodes`);
 
 /** The release's group, as its title's leading bracket names it (else the whole title), for the Back rows. */
 const shortName = (r: ToshoSearchResult): string => /^\s*\[([^\]]+)\]/.exec(r.title)?.[1] ?? r.title;
@@ -38,7 +48,14 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
   const [results, setResults] = useState<Results>(search.query.trim() === '' ? { kind: 'idle' } : { kind: 'loading' });
   const [opening, setOpening] = useState<number | null>(null);
   const [openFailed, setOpenFailed] = useState(false);
-  const [liningUp, setLiningUp] = useState<string | null>(null);
+  /** The pick going now (its row's key, file and track), and the step its bar is at (of PICK_STEPS). */
+  const [liningUp, setLiningUp] = useState<{ readonly key: string; readonly fileId: number; readonly track: number } | null>(null);
+  const [pickAt, setPickAt] = useState(1);
+  /** The track picked here and placed, for the other episodes' button. */
+  const [placed, setPlaced] = useState<{ readonly fileId: number; readonly track: number } | null>(null);
+  /** The other episodes the NAS counts for a track (keyed `release:file:track`), and what came of starting their batch. */
+  const [others, setOthers] = useState<{ readonly key: string; readonly count: number } | null>(null);
+  const [batch, setBatch] = useState<{ readonly key: string; readonly state: 'starting' | 'started' | 'failed' } | null>(null);
   const live = useRef(true);
   const asked = useRef(0);
   const boxRef = useRef<HTMLInputElement>(null);
@@ -109,10 +126,70 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
     // one pick at a time; the rows stay enabled so the focus stays on the one picked
     if (liningUp !== null) return;
     const key = `${file.id}-${t.track}`;
-    setLiningUp(key);
-    void search.pick(listed.release.id, file.id, t).finally(() => {
-      if (live.current) setLiningUp((k) => (k === key ? null : k));
+    setLiningUp({ key, fileId: file.id, track: t.track });
+    setPickAt(1);
+    void search.pick(listed.release.id, file.id, t).then(
+      (ok) => {
+        if (live.current && ok) setPlaced({ fileId: file.id, track: t.track });
+      },
+      () => undefined, // the player shows its own notice
+    ).finally(() => {
+      if (live.current) setLiningUp((p) => (p?.key === key ? null : p));
     });
+  };
+
+  // the pick's bar follows the NAS: asked at once, then every second until the pick ends
+  useEffect(() => {
+    if (liningUp === null) return;
+    let on = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = (): void => {
+      search.pickStage(liningUp.fileId, liningUp.track).then(
+        (stage) => on && setPickAt((at) => pickStep(stage, at)),
+        (err: unknown) => console.warn("reading the pick's progress failed", err),
+      ).finally(() => {
+        if (on) timer = setTimeout(ask, PICK_POLL_MS);
+      });
+    };
+    ask();
+    return () => {
+      on = false;
+      clearTimeout(timer);
+    };
+  }, [liningUp]);
+
+  // the track in use in the tracks step (placed here, else the player's), whose other episodes the NAS is asked to count
+  const inUse =
+    step.kind !== 'tracks'
+      ? null
+      : (() => {
+          const at = placed?.fileId === step.file.id ? placed : search.active?.fileId === step.file.id ? search.active : null;
+          const t = at && step.file.tracks.find((x) => x.track === at.track);
+          return t ? { key: `${step.listed.release.id}:${step.file.id}:${t.track}`, releaseId: step.listed.release.id, name: t.name } : null;
+        })();
+  const inUseKey = inUse?.key ?? null;
+  useEffect(() => {
+    if (inUse === null || others?.key === inUse.key) return;
+    const { key } = inUse;
+    search.otherEpisodes(inUse.releaseId, inUse.name).then(
+      (count) => live.current && setOthers({ key, count }),
+      (err: unknown) => {
+        console.warn("counting the season's other episodes failed", err);
+        if (live.current) setOthers({ key, count: 0 });
+      },
+    );
+  }, [inUseKey]);
+
+  const getOthers = (releaseId: number, name: string, key: string): void => {
+    if (batch?.key === key) return;
+    setBatch({ key, state: 'starting' });
+    search.startBatch(releaseId, name).then(
+      () => live.current && setBatch({ key, state: 'started' }),
+      (err: unknown) => {
+        console.warn('starting the other episodes failed', err);
+        if (live.current) setBatch({ key, state: 'failed' });
+      },
+    );
   };
 
   const back = (label: string, onClick: () => void): ReactElement => (
@@ -160,7 +237,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
                 role="menuitemradio"
                 aria-checked={search.active?.fileId === file.id && search.active.track === t.track}
                 data-testid={`tosho-track-${key}`}
-                aria-busy={liningUp === key}
+                aria-busy={liningUp?.key === key}
                 onClick={() => pick(listed, file, t)}
               >
                 {trackLabel(t)}
@@ -169,11 +246,34 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
           );
         })}
         {liningUp !== null ? (
-          <li role="status" className="subtitle-group" data-testid="tosho-status">
-            {LINING_UP}
+          <li role="status" className="subtitle-group tosho-pick" data-testid="tosho-status">
+            <progress className="subtitle-progress" aria-label="Subtitle pick" max={PICK_STEPS.length} value={pickAt} aria-valuetext={PICK_STEPS[pickAt - 1]} />
+            <span className="tosho-steps">
+              {PICK_STEPS.map((name, i) => (
+                <span key={name} aria-current={i + 1 === pickAt ? 'step' : undefined}>
+                  {name}
+                </span>
+              ))}
+            </span>
           </li>
         ) : (
           message('Lined up on this disc as it loads')
+        )}
+        {liningUp === null && inUse !== null && batch?.key === inUse.key && batch.state !== 'starting' ? (
+          <li role="status" className="subtitle-group tosho-message" data-testid="tosho-batch-started">
+            {batch.state === 'started' ? gettingOthers(others?.key === inUse.key ? others.count : 0) : "Couldn't get the other episodes."}
+          </li>
+        ) : (
+          liningUp === null &&
+          inUse !== null &&
+          others?.key === inUse.key &&
+          others.count > 0 && (
+            <li role="none" className="tosho-batch">
+              <button type="button" role="menuitem" data-testid="tosho-batch" aria-busy={batch?.key === inUse.key} onClick={() => getOthers(inUse.releaseId, inUse.name, inUse.key)}>
+                {others.count === 1 ? 'Also get the other episode' : `Also get the other ${others.count} episodes`}
+              </button>
+            </li>
+          )
         )}
       </>
     );

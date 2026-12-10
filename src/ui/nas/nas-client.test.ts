@@ -1689,6 +1689,8 @@ describe('NasClient subtitles', () => {
     expect(await nas.batchPreview(ask)).toBe(0);
     server.nas = async () => Response.json({ error: 'nothing-to-get' }, { status: 409 });
     await expect(nas.startBatch(ask)).rejects.toMatchObject({ status: 409, code: 'nothing-to-get' });
+    server.nas = async () => Response.json({ error: 'batch-running', id: 'b7' }, { status: 409 });
+    await expect(nas.startBatch(ask)).rejects.toMatchObject({ status: 409, code: 'batch-running', detail: { id: 'b7' } });
     server.nas = async () => Response.json({ error: 'unavailable' }, { status: 503 });
     await expect(nas.batchPreview(ask)).rejects.toMatchObject({ status: 503 });
   });

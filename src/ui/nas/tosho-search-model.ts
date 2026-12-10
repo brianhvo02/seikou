@@ -8,8 +8,6 @@ import { languageName } from '@seikou/engine/controller/language';
 
 /** The notice when a pick can't be fetched, lined up or loaded; the text set stays as it was. */
 export const PICK_FAILED = "Couldn't load the subtitles from Anime Tosho.";
-/** The tracks step says this while the NAS fetches and lines up a pick. */
-export const LINING_UP = 'Lining up…';
 /** Another playlist plays than the one the search listed for: the pick isn't lined up on it. */
 export const EPISODE_CHANGED = 'This episode changed; search again.';
 

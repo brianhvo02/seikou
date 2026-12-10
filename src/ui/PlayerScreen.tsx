@@ -3,7 +3,8 @@ import type { PlayerController, PlayerSnapshot } from '@seikou/engine/controller
 import { ControlBar } from './ControlBar';
 import { badgeText, pickAt } from './nas/level-model';
 import { levelSessionOf } from './nas/level-session';
-import type { NasClient } from './nas/nas-client';
+import { NasHttpError, type NasClient } from './nas/nas-client';
+import { useFansubBatch } from './nas/use-fansub-batch';
 import type { NasHistory } from './nas/nas-history';
 import type { NasRoute } from './nas/nas-route';
 import type { PlaceSaver } from './place-saver';
@@ -29,13 +30,14 @@ import { classifyTap, controlsMayIdle, controlsShown, DOUBLE_TAP_MS, idleAfterTa
 import { PlaylistPicker } from './PlaylistPicker';
 import { RemotePad } from './RemotePad';
 import type { MenuKey } from '@seikou/engine/protocol';
-import type { FansubPick, FansubPickRequest, LevelId, StoredSubtitle } from '@seikou/nas/nas-api';
+import type { FansubBatchRequest, FansubPick, FansubPickRequest, LevelId, StoredSubtitle } from '@seikou/nas/nas-api';
 import { replacesTextSet, StoredSubtitlePicker, type PickPlacement } from './nas/stored-subtitle-pick';
 import { encodePickStartUs, forPlaylist, STORED_LIST_TIMEOUT_MS } from './nas/subtitle-model';
 import { hasSource, loadEncodeSubtitles, type EncodeSubtitleSources } from './nas/encode-subtitles';
 import { ENCODE_PLAYLIST_ID } from '@seikou/engine/protocol';
 import { defaultQuery, type FansubOrigin, type ToshoTrack } from './nas/tosho-search-model';
 import type { ToshoSearch } from './ToshoSearch';
+import type { SubtitleBatch } from './SubtitleMenu';
 import type { EncodeEpisode } from '@seikou/nas/nas-api';
 import { parseEncodeId } from '@seikou/nas/encode-id';
 import { chapterAction, countdownHeld, type ChapterAction } from './chapter-actions';
@@ -425,6 +427,21 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       live = false;
     };
   }, [nas, nasDiscKey, discOpens]);
+  // The viewer's season batch of Anime Tosho picks, followed while this disc stays open (the batch runs on the NAS
+  // regardless): its id, kept per disc open, and the row it makes in the Subtitles menu until dismissed.
+  const [batchOf, setBatchOf] = useState<{ readonly opens: number; readonly id: string } | null>(null);
+  const batchId = nas && batchOf?.opens === discOpens ? batchOf.id : null;
+  const seasonBatch = useFansubBatch(nas ?? null, batchId, menuOpen);
+  const subtitleBatch: SubtitleBatch | null =
+    nas && batchId !== null && seasonBatch.batch
+      ? {
+          batch: seasonBatch.batch,
+          onStop: () => {
+            nas.stopBatch(batchId).then(seasonBatch.replace, (err: unknown) => console.warn('stopping the subtitle batch failed', err));
+          },
+          onDismiss: () => setBatchOf(null),
+        }
+      : null;
   const [storedPicker] = useState(() => (nas ? new StoredSubtitlePicker({ nas, controller, places, snapshot: controller.getSnapshot }) : null));
   /** A stored subtitle picked from the menu (or for Up next): checked once placed. `at`: an encoded episode's placement. */
   const pickStoredWith = (picker: StoredSubtitlePicker, s: StoredSubtitle, at?: PickPlacement): Promise<boolean> =>
@@ -497,6 +514,23 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
   // An encoded episode's search lines a pick up on its source disc's playlist (when the NAS has the disc; else the pick
   // keeps its own timing), with the show's name to start the box, and the release's file of this episode's number.
   const encodeSource = encodeSources && hasSource(encodeSources.entry) ? encodeSources.entry : null;
+  /** Starts a season batch and follows it; a batch of this person's already running is followed instead. */
+  const startSeasonBatch = (n: NasClient, req: FansubBatchRequest): Promise<void> => {
+    const opens = controller.discOpens;
+    return n.startBatch(req).then(
+      (b) => {
+        setBatchOf({ opens, id: b.id });
+        seasonBatch.replace(b);
+      },
+      (err: unknown) => {
+        if (err instanceof NasHttpError && err.code === 'batch-running' && err.detail.id !== undefined) {
+          setBatchOf({ opens, id: err.detail.id });
+          return;
+        }
+        throw err;
+      },
+    );
+  };
   const toshoSearch: ToshoSearch | null =
     encodeId !== null
       ? nas && storedPicker && encodeSource
@@ -519,6 +553,9 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
               };
               return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }, at).then((p) => p !== null);
             },
+            pickStage: (fileId: number, track: number) => nas.pickStatus({ fileId, track, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
+            otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
+            startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: encodeSource.discKey, playlistId: encodeSource.playlistId }),
             active: fansubHere,
           }
         : null
@@ -532,6 +569,9 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
             launchSettings.supersede();
             return pickFansubWith(storedPicker, { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId }, { releaseId, trackName: t.name }).then((p) => p !== null);
           },
+          pickStage: (fileId: number, track: number) => nas.pickStatus({ fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
+          otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
+          startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           active: fansubHere,
         }
       : null;
@@ -1143,6 +1183,7 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         onPickMkvTrack={pickMkvTrack}
         storedSubtitles={storedSubtitles}
         toshoSearch={toshoSearch}
+        subtitleBatch={subtitleBatch}
         quality={quality}
         encode={encodeId !== null ? { countdown, onCountdown: setCountdownSetting, onClose: closeDisc } : null}
         {...(preferences ? { onPreferences: () => setPreferencesOpen(true) } : {})}

@@ -14,7 +14,7 @@ import { audioChannelsSetting } from './audio-channels';
 import { nightModeSetting } from './night-mode';
 import type { ShaderModel, ShaderModelState } from './shader-model';
 import type { MkvListedTrack } from './mkv-pick';
-import { SubtitleMenu, type StoredSubtitles } from './SubtitleMenu';
+import { SubtitleMenu, type StoredSubtitles, type SubtitleBatch } from './SubtitleMenu';
 import type { ToshoSearch } from './ToshoSearch';
 import { formatTime } from './format';
 
@@ -152,6 +152,8 @@ interface ControlBarProps {
   readonly storedSubtitles?: StoredSubtitles | null;
   /** A NAS disc's Anime Tosho search, in the Subtitles menu. */
   readonly toshoSearch?: ToshoSearch | null;
+  /** The viewer's season batch of Anime Tosho picks, as a row in the Subtitles menu. */
+  readonly subtitleBatch?: SubtitleBatch | null;
   /** A NAS disc's quality level: the Quality menu, and the Audio menu's original tracks at a re-encoded level. */
   readonly quality?: { readonly state: LevelState; onPick(level: LevelId): void; readonly audio: LevelAudio | null } | null;
   /**
@@ -171,7 +173,7 @@ interface ControlBarProps {
  * tooltip. `visible` false hides the bar with a CSS class and keeps it mounted. Everything is driven by `snapshot` and
  * the `controller`'s commands.
  */
-export function ControlBar({ controller, snapshot, shaderModel, shaderState, visible, onOpenPlaylists, onFullscreen, onPictureInPicture, onMenuKey, remoteOpen, onToggleRemote, onMenuOpenChange, onSubtitleFiles, onPickSubtitleFiles, mkvTracks = [], onPickMkvTrack, storedSubtitles = null, toshoSearch = null, quality = null, encode = null, onPreferences }: ControlBarProps): ReactElement {
+export function ControlBar({ controller, snapshot, shaderModel, shaderState, visible, onOpenPlaylists, onFullscreen, onPictureInPicture, onMenuKey, remoteOpen, onToggleRemote, onMenuOpenChange, onSubtitleFiles, onPickSubtitleFiles, mkvTracks = [], onPickMkvTrack, storedSubtitles = null, toshoSearch = null, subtitleBatch = null, quality = null, encode = null, onPreferences }: ControlBarProps): ReactElement {
   const videoOutput = useSyncExternalStore(videoOutputSetting().subscribe, videoOutputSetting().get);
   const deinterlace = useSyncExternalStore(deinterlaceSetting().subscribe, deinterlaceSetting().get);
   const sound = useSyncExternalStore(audioChannelsSetting().subscribe, audioChannelsSetting().get);
@@ -325,6 +327,7 @@ export function ControlBar({ controller, snapshot, shaderModel, shaderState, vis
           showingFile={snapshot.telemetry?.textFile ?? null}
           stored={storedSubtitles}
           search={toshoSearch}
+          batch={subtitleBatch}
           onSelect={(choice) => controller.selectSubtitle(choice)}
           onTextStStyle={(i) => controller.selectTextStStyle(i)}
           mkvTracks={mkvTracks}

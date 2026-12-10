@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
+import type { FansubBatch, ToshoReleaseFiles, ToshoSearchResult } from '@seikou/nas/nas-api';
 import type { SubtitlesState } from '@seikou/engine/controller/player-controller';
-import { SubtitleMenu } from './SubtitleMenu';
+import { SubtitleMenu, type SubtitleBatch } from './SubtitleMenu';
 import type { ToshoSearch } from './ToshoSearch';
-import { LINING_UP } from './nas/tosho-search-model';
 
 afterEach(cleanup);
 
@@ -26,6 +25,9 @@ function menu(search: Partial<ToshoSearch> | null) {
     search: vi.fn(async () => results),
     release: vi.fn(async () => listing(7101)),
     pick: vi.fn(async () => true),
+    pickStage: vi.fn(async () => 'none' as const),
+    otherEpisodes: vi.fn(async () => 0),
+    startBatch: vi.fn(async () => undefined),
     active: null,
     ...search,
   };
@@ -79,7 +81,7 @@ describe('SubtitleMenu: Search Anime Tosho', () => {
     expect(document.activeElement).toBe(screen.getByTestId('subtitle-tosho'));
   });
 
-  it('says Lining up… while the pick goes, then checks the track', async () => {
+  it("shows the pick's bar while it goes, then checks the track", async () => {
     let finish!: (placed: boolean) => void;
     const pick = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
     const { search, view } = menu({ pick });
@@ -87,7 +89,7 @@ describe('SubtitleMenu: Search Anime Tosho', () => {
     fireEvent.click(await screen.findByTestId('tosho-release-7001'));
     fireEvent.click(await screen.findByTestId('tosho-track-7101-0'));
     expect(pick).toHaveBeenCalledWith(7001, 7101, { track: 0, language: 'eng', name: 'Full' });
-    expect(screen.getByTestId('tosho-status').textContent).toBe(LINING_UP);
+    expect(screen.getByRole('progressbar', { name: 'Subtitle pick' }).getAttribute('aria-valuetext')).toBe('Downloading');
     finish(true);
     await waitFor(() => expect(screen.queryByTestId('tosho-status')).toBeNull());
     // the player marks the pick active once it is the text set
@@ -146,6 +148,60 @@ describe('SubtitleMenu: Search Anime Tosho', () => {
     fireEvent.click(screen.getByTestId('subtitle-tosho'));
     await waitFor(() => expect(screen.getByTestId('tosho-message').textContent).toBe("Couldn't reach Anime Tosho."));
     warn.mockRestore();
+  });
+});
+
+describe('SubtitleMenu: a season batch', () => {
+  const batch = (state: FansubBatch['state']): FansubBatch => ({
+    id: 'b1',
+    state,
+    items: Array.from({ length: 11 }, (_, i) => ({
+      episode: i + 2,
+      discKey: 'd',
+      playlistId: '00001',
+      status: i < 5 ? ('ready' as const) : i === 5 ? ('failed' as const) : ('queued' as const),
+      ...(i === 5 ? { reason: 'unavailable' as const } : {}),
+    })),
+  });
+  const draw = (row: SubtitleBatch | null) =>
+    render(
+      <SubtitleMenu
+        subtitles={subtitles} isMasked={() => false} chapters={[]} nowUs={0} showingFile={null} batch={row}
+        onSelect={() => {}} onLoadFiles={() => {}} onAddFonts={() => {}} onShift={() => {}} onStart={() => {}} onScale={() => {}} onRemove={() => {}} onOpenChange={() => {}}
+      />,
+    );
+
+  it('shows a running batch with its bar, its counts and Stop', () => {
+    const onStop = vi.fn();
+    draw({ batch: batch('running'), onStop, onDismiss: vi.fn() });
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    const row = screen.getByTestId('subtitle-batch');
+    expect(row.textContent).toContain('Subtitles for 11 episodes');
+    const bar = screen.getByRole('progressbar', { name: 'Subtitles for 11 episodes' }) as HTMLProgressElement;
+    expect(bar.value).toBe(5);
+    expect(bar.max).toBe(11);
+    expect(screen.getByTestId('subtitle-batch-text').textContent).toBe('5 ready · 1 failed');
+    expect(row.textContent).toContain("Episode 7: couldn't reach Anime Tosho");
+    expect(screen.queryByRole('menuitem', { name: 'Dismiss' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a finished batch until Dismiss', () => {
+    const onDismiss = vi.fn();
+    const view = draw({ batch: batch('done'), onStop: vi.fn(), onDismiss });
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+    expect(screen.getByTestId('subtitle-batch')).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Stop' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Dismiss' }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <SubtitleMenu
+        subtitles={subtitles} isMasked={() => false} chapters={[]} nowUs={0} showingFile={null} batch={null}
+        onSelect={() => {}} onLoadFiles={() => {}} onAddFonts={() => {}} onShift={() => {}} onStart={() => {}} onScale={() => {}} onRemove={() => {}} onOpenChange={() => {}}
+      />,
+    );
+    expect(screen.queryByTestId('subtitle-batch')).toBeNull();
   });
 });
 

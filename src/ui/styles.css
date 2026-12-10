@@ -541,6 +541,16 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .tosho-query input { box-sizing: border-box; width: calc(100% - 20px); margin: 6px 10px; }
 .tosho-badge { margin-left: 6px; padding: 1px 7px; border-radius: 8px; background: var(--badge-bg); font-size: 0.75em; white-space: nowrap; }
 .tosho-sub { display: block; font-size: 0.8em; color: var(--mist); }
+/* a pick's stepped bar, the season button, and the season batch's row (spec 2026-12-09) */
+.tosho-pick { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; }
+.tosho-steps { display: flex; justify-content: space-between; font-weight: 400; }
+.tosho-steps [aria-current='step'] { color: var(--laser-strong); font-weight: 600; }
+.tosho-batch { border-top: 1px solid var(--rim); margin-top: 2px; }
+.subtitle-batch { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; border-top: 1px solid var(--rim); }
+.subtitle-batch-main { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.audio-menu-list .subtitle-batch-main button { width: auto; flex: none; padding: 4px 10px; background: var(--deep-2); border-color: var(--rim); }
+.subtitle-batch-text { font-size: 0.85em; color: var(--mist); font-variant-numeric: tabular-nums; }
+.subtitle-batch-failures { display: flex; flex-direction: column; font-size: 0.8em; color: var(--amber); }
 .encoding-backdrop { z-index: 30; }
 .encoding-prompt ul { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .encoding-prompt ul button { width: 100%; text-align: left; }
