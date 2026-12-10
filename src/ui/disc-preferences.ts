@@ -12,7 +12,7 @@ import { ISO_639_1_TO_2B, playerSettingsForLocale } from '@seikou/engine/disc/pl
 export const PREFERENCE_LANGUAGES: readonly string[] = [...new Set(Object.values(ISO_639_1_TO_2B))];
 
 /** ISO 639-2/T codes that differ from their /B code, to /B. */
-const T_TO_B: Readonly<Record<string, string>> = {
+export const T_TO_B: Readonly<Record<string, string>> = {
   fra: 'fre', deu: 'ger', zho: 'chi', ces: 'cze', nld: 'dut', ell: 'gre', isl: 'ice', fas: 'per', ron: 'rum', slk: 'slo',
   cym: 'wel', sqi: 'alb', hye: 'arm', eus: 'baq', mya: 'bur', kat: 'geo', mkd: 'mac', msa: 'may',
 };

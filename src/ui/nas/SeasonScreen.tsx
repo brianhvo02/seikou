@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import type { DiscRef, DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { LanguageMarks } from './LanguageMarks';
 import { EditionSwitch } from './EditionSwitch';
 import { hasEditions } from './edition-model';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
@@ -79,6 +80,7 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
                     </span>
                   )}
                   <DynamicRangeBadge range={c.dynamicRange} />
+                  <LanguageMarks languages={c.languages} />
                 </button>
               );
               if (!owner) return copy;

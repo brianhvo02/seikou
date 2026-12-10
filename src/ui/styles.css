@@ -308,6 +308,10 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .disc-copy { box-sizing: border-box; width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; font-weight: 400; }
 .disc-copy-drive { font-size: 0.82em; font-weight: 600; color: var(--mist); }
 .disc-copy-folder { overflow-wrap: anywhere; }
+/* a disc's or a title's languages: each name with a speaker (audio) and a caption box (subtitles) */
+.disc-languages { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 0.88em; }
+.disc-language { display: inline-flex; align-items: center; gap: 3px; }
+.language-mark { flex: none; color: var(--laser-strong); }
 .disc-copy-owned, .owner-refile { display: flex; flex-direction: column; gap: 6px; }
 
 /* the Encodes tab: an empty shelf, the shows, a show's seasons and the files left unfiled */

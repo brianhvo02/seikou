@@ -16,7 +16,7 @@ const LANGUAGE_NAMES: Readonly<Record<string, string>> = {
 };
 
 /** Codes that name no language (undetermined, none, several). */
-const NO_LANGUAGE = new Set(['', 'und', 'zxx', 'mis', 'mul']);
+export const NO_LANGUAGE = new Set(['', 'und', 'zxx', 'mis', 'mul']);
 
 /** A language code's plain name ("Japanese" for `jpn`), else the code as it came. */
 export function languageName(code: string): string {

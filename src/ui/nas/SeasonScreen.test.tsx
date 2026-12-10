@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { DiscRef, DiscSlot, EditionSummary, FansubAlignment, FansubTitleState, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
 import type { NasClient } from './nas-client';
-import { SeasonScreen } from './SeasonScreen';
+import { DiscList, SeasonScreen } from './SeasonScreen';
 import { seasonLabel } from './title-model';
 import { languageTag } from './subtitle-model';
 import { EditionReloadError } from './edition-model';
@@ -257,5 +257,19 @@ describe('editions', () => {
     render(<SeasonScreen nas={fakeNas()} titleId="t1" seriesName="Paper Kite" heading="Season 1" season={japan} seasonIds={['s1']} onBack={() => {}} onOpen={() => {}} onPickEdition={async () => Promise.reject(new Error('The NAS is offline.'))} />);
     fireEvent.click((await screen.findAllByTestId('edition-option'))[1]!);
     expect((await screen.findByTestId('edition-error')).textContent).toContain('The NAS is offline.');
+  });
+});
+
+describe('disc languages', () => {
+  const copy = (discId: string, more: Partial<DiscRef>): DiscRef => ({ discId, root: 'media5', folder: `Starfall Wanderer/${discId}`, displayName: null, dynamicRange: null, ...more });
+
+  it("shows each copy's languages, marked", () => {
+    const slot: DiscSlot = { number: 1, label: 'Disc 1', rereadReason: null, episodes: null, copies: [copy('JP', {}), copy('US', { languages: { audio: ['jpn', 'eng'], subtitles: ['eng'] } })] };
+    render(<DiscList season={SEASON} discs={[slot]} onOpen={() => {}} />);
+    const copies = screen.getAllByTestId('disc-copy');
+    expect(within(copies[0]!).queryByTestId('disc-languages')).toBeNull();
+    const row = within(copies[1]!).getByTestId('disc-languages').textContent;
+    expect(row).toContain('Japanese (audio)');
+    expect(row).toContain('English (audio and subtitles)');
   });
 });
