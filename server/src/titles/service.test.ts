@@ -312,6 +312,21 @@ describe('TitleService', () => {
     expect(s.status()).toEqual({ running: false, groupsDone: 2, groupsTotal: 2, filed: 2, unsorted: 0, music: 0, lastRunAt: clock, tmdb: false, gate: 'owners' });
   });
 
+  it('lets other work through between the folders of a run, so requests are answered while it matches', async () => {
+    const discs = Array.from({ length: 30 }, (_, i) => ev(`media1/Shelf ${i}/Quiet Harbor ${i}`));
+    const s = service({ evidence: () => discs, anilist: fake({}) });
+    let turns = 0;
+    let done = false;
+    const count = (): void => {
+      turns++;
+      if (!done) setImmediate(count);
+    };
+    setImmediate(count);
+    await s.runNow();
+    done = true;
+    expect(turns).toBeGreaterThanOrEqual(30);
+  });
+
   it("dates a disc's addedAt at its first sighting, unchanged by later runs", async () => {
     let evidence: DiscEvidence[] = [A];
     const anilist = fake({ 火斬りの剣: [EMBER], 'Starfall Traveler': [STARFALL] });

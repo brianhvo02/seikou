@@ -168,6 +168,12 @@ function isStoredEntry(id: string, en: unknown): en is Entry {
   return Array.isArray(en.relations) && en.relations.every((r) =>
     isRecord(r) && typeof r.type === 'string' && typeof r.id === 'string' && isNullableString(r.format) && isNullableNumber(r.startDate));
 }
+/**
+ * A turn of the event loop. A run whose lookups all come from the cache (a re-match after the rules changed) never
+ * waits on the network, so without these it would hold the server from answering anyone until it ended.
+ */
+const breathe = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 /** Posters of lookup results kept for `GET art/<id>`, at most, so the art route can serve results the catalogue doesn't hold; the least recently used go first; the same cap holds the encodes catalogue's posters. */
 const MAX_LOOKUP_ART = 500;
 /** A run saves and publishes its progress after this many groups, or this long, whichever comes first, so a restart resumes where it stopped and the library fills in while a first run goes. */
@@ -1569,6 +1575,7 @@ export class TitleService {
     let checkpointAt = this.now();
     const onGroupDone = async (progress: () => { matches: DiscMatch[]; entries: Map<string, Entry> }): Promise<void> => {
       this.groupsDone++;
+      await breathe();
       sinceCheckpoint++;
       if (sinceCheckpoint < CHECKPOINT_GROUPS && this.now() - checkpointAt < CHECKPOINT_MS) return;
       sinceCheckpoint = 0;

@@ -311,6 +311,21 @@ function scanGroup(group: Group, f: Found): string {
  * @example ../examples/parse-name.ts
  */
 export function parseName(text: string): ParsedName {
+  const known = PARSED.get(text);
+  if (known) return known;
+  const parsed = readName(text);
+  Object.freeze(parsed.candidates);
+  Object.freeze(parsed);
+  // matching reads the same folder names many times over; the answers are immutable, so they are kept
+  if (PARSED.size >= PARSED_MAX) PARSED.clear();
+  PARSED.set(text, parsed);
+  return parsed;
+}
+
+const PARSED = new Map<string, ParsedName>();
+const PARSED_MAX = 50_000;
+
+function readName(text: string): ParsedName {
   const f = new Found();
   const nfkc = text.normalize('NFKC').trim();
   f.discName = DISC_WORD.test(nfkc);
