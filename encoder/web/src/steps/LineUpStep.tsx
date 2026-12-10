@@ -18,7 +18,9 @@ import {
   previousEpisode,
   NUDGE_FINE_MS,
   NUDGE_FRAME_MS,
+  nudgeFieldText,
   nudgeForKey,
+  parseNudge,
   previewTiming,
   firstDialogueMs,
   sessionKey,
@@ -129,6 +131,55 @@ function LineUpQuestion({ onAnswer }: { readonly onAnswer: (choice: LineUpChoice
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The nudge as a text field in seconds. Typed text is read on Enter or when the field loses focus (`parseNudge`);
+ * Escape, or text that reads as nothing, puts back the current value. The value is also spoken from a hidden live
+ * region.
+ */
+function NudgeField({ nudgeMs, disabled, onCommit }: { nudgeMs: number; disabled: boolean; onCommit: (ms: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const unreadable = draft !== null && parseNudge(draft) === null;
+  const commit = () => {
+    if (draft === null) return;
+    const ms = parseNudge(draft);
+    setDraft(null);
+    if (ms !== null) onCommit(ms);
+  };
+  return (
+    <div className="nudge-field">
+      <span className="nudge-input">
+        <input
+          type="text"
+          className="nudge-value num"
+          aria-label="Nudge in seconds"
+          inputMode="text"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={disabled}
+          aria-invalid={unreadable || undefined}
+          value={draft ?? nudgeFieldText(nudgeMs)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setDraft(null);
+            }
+          }}
+        />
+        <span className="muted"> s</span>
+      </span>
+      {unreadable && <span className="nudge-hint muted">Seconds, like 1.25 or -0.5</span>}
+      <output className="visually-hidden" aria-live="polite">
+        {formatNudge(nudgeMs)}
+      </output>
     </div>
   );
 }
@@ -452,9 +503,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
 
           <div className="nudge" role="group" aria-label="Nudge the subtitles">
             <span className="nudge-label">Nudge</span>
-            <output className="nudge-value num" aria-live="polite">
-              {formatNudge(nudgeMs)}
-            </output>
+            <NudgeField nudgeMs={nudgeMs} disabled={!previewing} onCommit={(ms) => nudge(ms - nudgeMs)} />
             <div className="nudge-buttons">
               <button type="button" className="quiet num" disabled={!previewing} aria-label={`Earlier by ${NUDGE_FRAME_MS} ms`} title="[" onClick={() => nudge(-NUDGE_FRAME_MS)}>
                 &minus;{NUDGE_FRAME_MS}

@@ -825,11 +825,21 @@ input::placeholder {
   color: var(--muted);
 }
 
+.nudge-field {
+  display: flex;
+  flex-direction: column;
+}
+
 .nudge-value {
-  min-width: 5.5rem;
+  width: 6.5rem;
+  text-align: right;
   color: var(--amber);
   font-size: 20px;
   font-weight: 600;
+}
+
+.nudge-hint {
+  font-size: 13px;
 }
 
 .nudge-buttons {

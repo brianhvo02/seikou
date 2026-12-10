@@ -38,6 +38,27 @@ export function formatNudge(ms: number): string {
   return ms === 0 ? text : ms < 0 ? `−${text}` : `+${text}`;
 }
 
+/** The nudge as the field shows it: `formatNudge` without ` s` (`+1.250`, `−0.042`, `0.000`). */
+export function nudgeFieldText(ms: number): string {
+  return formatNudge(ms).slice(0, -2);
+}
+
+const NUDGE_TEXT = /^([+\-\u2212]?)(\d+(?:\.\d{1,3})?|\.\d{1,3})\s*(ms)?$/i;
+
+/**
+ * Reads typed nudge text: an optional sign (`+`, `-` or `−`) and seconds with up to three decimals (`1.25`), or
+ * milliseconds with `ms` (`1250ms`). Returns milliseconds kept within `MAX_NUDGE_MS` either way, or null when the text
+ * reads as neither.
+ */
+export function parseNudge(text: string): number | null {
+  const m = NUDGE_TEXT.exec(text.trim());
+  if (!m) return null;
+  const amount = Number(m[2]);
+  const ms = m[3] ? Math.round(amount) : Math.round(amount * 1000);
+  const signed = m[1] === '-' || m[1] === '\u2212' ? -ms : ms;
+  return Math.max(-MAX_NUDGE_MS, Math.min(MAX_NUDGE_MS, signed)) || 0;
+}
+
 /** `m:ss`, or `h:mm:ss` from an hour on, for a time in milliseconds (rounded down to the second). */
 export function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));

@@ -221,6 +221,65 @@ describe('LineUpStep', () => {
     expect(screen.getByText('+0.032 s')).toBeTruthy();
   });
 
+  describe('the typed nudge', () => {
+    const setup = async () => {
+      const api = fakeApi(async () => answer({ kind: 'offset', offsetMs: 1200, confidence: 0.92 }));
+      const controller = fakeController();
+      render(<Harness api={api} controller={controller} />);
+      await waitFor(() => expect(controller.setSubtitleStart).toHaveBeenCalled());
+      await previewReady();
+      return { controller, field: screen.getByRole('textbox', { name: 'Nudge in seconds' }) as HTMLInputElement };
+    };
+
+    it('shows the nudge and takes typed seconds on Enter', async () => {
+      const { controller, field } = await setup();
+      expect(field.value).toBe('0.000');
+      field.focus();
+      fireEvent.change(field, { target: { value: '1.25' } });
+      act(() => {
+        fireEvent.keyDown(field, { key: 'Enter' });
+      });
+      expect(controller.shiftSubtitleFile).toHaveBeenLastCalledWith(0, 1250);
+      expect(field.value).toBe('+1.250');
+    });
+
+    it('says what it reads and puts the value back when the text is unreadable', async () => {
+      const { controller, field } = await setup();
+      field.focus();
+      fireEvent.change(field, { target: { value: 'abc' } });
+      expect(screen.getByText('Seconds, like 1.25 or -0.5')).toBeTruthy();
+      act(() => {
+        fireEvent.blur(field);
+      });
+      expect(field.value).toBe('0.000');
+      expect(controller.shiftSubtitleFile).not.toHaveBeenCalled();
+    });
+
+    it('puts the value back on Escape', async () => {
+      const { controller, field } = await setup();
+      field.focus();
+      fireEvent.change(field, { target: { value: '3' } });
+      act(() => {
+        fireEvent.keyDown(field, { key: 'Escape' });
+      });
+      expect(field.value).toBe('0.000');
+      expect(controller.shiftSubtitleFile).not.toHaveBeenCalled();
+    });
+
+    it('is not moved by the nudge keys while it has focus, and follows the buttons', async () => {
+      const { controller, field } = await setup();
+      field.focus();
+      act(() => {
+        fireEvent.keyDown(field, { key: ']' });
+      });
+      expect(controller.shiftSubtitleFile).not.toHaveBeenCalled();
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Later by 42 ms' }));
+      });
+      expect(field.value).toBe('+0.042');
+    });
+  });
+
   it('nudge keys work with the track switch focused but not while typing', async () => {
     const api = fakeApi(async () => answer({ kind: 'offset', offsetMs: 1200, confidence: 0.92 }));
     const controller = fakeController();

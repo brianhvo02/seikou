@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { clock, describeAlignment, firstDialogueMs, formatNudge, nextEpisode, nudgeForKey, previewTiming, previousEpisode, sessionKey } from './lineup-model';
+import { clock, describeAlignment, firstDialogueMs, formatNudge, nextEpisode, nudgeFieldText, nudgeForKey, parseNudge, previewTiming, previousEpisode, sessionKey } from './lineup-model';
 
 describe('lineup-model', () => {
   it('names a session by its disc, playlist and episode list', () => {
@@ -49,5 +49,35 @@ describe('lineup-model', () => {
     expect(previousEpisode([1, 3, 4], 3)).toBe(1);
     expect(previousEpisode([1, 3, 4], 1)).toBeNull();
     expect(previousEpisode([1, 3, 4], 2)).toBeNull();
+  });
+});
+
+describe('parseNudge', () => {
+  it('reads seconds with up to three decimals, a sign, or milliseconds', () => {
+    expect(parseNudge('1.25')).toBe(1250);
+    expect(parseNudge('+1.250')).toBe(1250);
+    expect(parseNudge('-0.5')).toBe(-500);
+    expect(parseNudge('−0.042')).toBe(-42);
+    expect(parseNudge('1250ms')).toBe(1250);
+    expect(parseNudge(' 2 ')).toBe(2000);
+  });
+
+  it('is null for text it cannot read', () => {
+    expect(parseNudge('1.2345')).toBeNull();
+    expect(parseNudge('abc')).toBeNull();
+    expect(parseNudge('')).toBeNull();
+  });
+
+  it('keeps the value within the engine limit', () => {
+    expect(parseNudge('9999')).toBe(600000);
+    expect(parseNudge('-9999')).toBe(-600000);
+  });
+});
+
+describe('nudgeFieldText', () => {
+  it('is the nudge without its unit', () => {
+    expect(nudgeFieldText(1250)).toBe('+1.250');
+    expect(nudgeFieldText(0)).toBe('0.000');
+    expect(nudgeFieldText(-42)).toBe('−0.042');
   });
 });
