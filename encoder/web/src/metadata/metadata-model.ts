@@ -447,6 +447,97 @@ export function withUserEdit(draft: MetadataDraft, path: string, value: unknown)
   return { episodes: { ...draft.episodes, [episode.index]: changed }, edited };
 }
 
+/** `target`'s rows with the matching row of `source` (by `keyOf`) copied over by `copy`; the rows keep `target`'s order. `copied` says whether any row matched. */
+function copyRows<T>(source: readonly T[], target: readonly T[], keyOf: (row: T) => string | number, copy: (from: T, to: T) => T): { readonly rows: T[]; readonly copied: boolean } {
+  const bySource = new Map(source.map((r) => [keyOf(r), r] as const));
+  let copied = false;
+  const rows = target.map((row) => {
+    const from = bySource.get(keyOf(row));
+    if (from === undefined) return row;
+    copied = true;
+    return copy(from, row);
+  });
+  return { rows, copied };
+}
+
+/**
+ * `target`'s subtitle tracks with the settings (name, language, tick) of `source`'s copied on, and in `source`'s order.
+ * A source track finds its counterpart by its original name (`originalName` of the track's key, kind alike), else by its
+ * place among the tracks of its kind; a target track no source track found stays as it was, after the others.
+ */
+function copyTracks(source: readonly TrackDraft[], target: readonly TrackDraft[], originalName: ((key: string) => string | undefined) | undefined): { readonly tracks: TrackDraft[]; readonly copied: boolean } {
+  const taken = new Set<number>();
+  const found: (number | null)[] = source.map(() => null);
+  if (originalName !== undefined) {
+    source.forEach((s, i) => {
+      const name = originalName(s.key);
+      if (name === undefined) return;
+      const at = target.findIndex((t, j) => !taken.has(j) && t.kind === s.kind && originalName(t.key) === name);
+      if (at >= 0) {
+        taken.add(at);
+        found[i] = at;
+      }
+    });
+  }
+  source.forEach((s, i) => {
+    if (found[i] !== null) return;
+    const place = source.slice(0, i).filter((o) => o.kind === s.kind).length;
+    const candidates = target.map((t, j) => [t, j] as const).filter(([t]) => t.kind === s.kind);
+    const at = candidates[place]?.[1];
+    if (at !== undefined && !taken.has(at)) {
+      taken.add(at);
+      found[i] = at;
+    }
+  });
+  const copied = source.flatMap((s, i) => {
+    const at = found[i];
+    const t = at === null || at === undefined ? undefined : target[at];
+    return t === undefined ? [] : [{ ...t, name: s.name, language: s.language, included: s.included }];
+  });
+  const rest = target.filter((_, j) => !taken.has(j));
+  return { tracks: [...copied, ...rest], copied: copied.length > 0 };
+}
+
+/**
+ * The draft with the track settings of episode `from` copied to every other episode: the video's name and language,
+ * the audio and PG rows (name, language, tick) by PID, the second disc's rows by language and place, and the subtitle
+ * tracks (name, language, tick and order) by original name, then by place among those of their kind. `originalName`
+ * says a track key's name in its release; without it only the place matches. A row the other episode lacks is skipped
+ * and one the episode `from` lacks keeps its values. Titles, episode titles and chapters are never copied. Each field
+ * written is marked edited, as `withUserEdit` does. `draft` is never changed; an unknown `from` gives it back.
+ */
+export function copyTracksToAll(draft: MetadataDraft, from: number, originalName?: (key: string) => string | undefined): MetadataDraft {
+  const source = draft.episodes[from];
+  if (source === undefined) return draft;
+  const edited = new Set(draft.edited);
+  const episodes: Record<number, EpisodeDraft> = { ...draft.episodes };
+  for (const target of Object.values(draft.episodes)) {
+    if (target.index === from) continue;
+    const mark = (field: string) => edited.add(`episodes.${target.index}.${field}`);
+    const audio = copyRows(source.audio, target.audio, (a) => a.pid, (f, t) => ({ ...t, name: f.name, language: f.language, included: f.included }));
+    const pgs = copyRows(source.pgs, target.pgs, (g) => g.pid, (f, t) => ({ ...t, name: f.name, language: f.language, included: f.included }));
+    const place = (r: SecondChoice): string => `${r.language}/${r.nth}`;
+    const copyChoice = <R extends SecondChoice>(f: R, t: R): R => ({ ...t, name: f.name, included: f.included, ...(f.forced === undefined ? {} : { forced: f.forced }) });
+    const secondAudio = source.second && target.second ? copyRows(source.second.audio, target.second.audio, place, copyChoice) : null;
+    const secondPgs = source.second && target.second ? copyRows(source.second.pgs, target.second.pgs, place, copyChoice) : null;
+    const tracks = copyTracks(source.tracks, target.tracks, originalName);
+    mark('video');
+    if (audio.copied) mark('audio');
+    if (pgs.copied) mark('pgs');
+    if (target.second && (secondAudio?.copied || secondPgs?.copied)) mark('second');
+    if (tracks.copied) mark('tracks');
+    episodes[target.index] = {
+      ...target,
+      video: { ...source.video },
+      audio: audio.rows,
+      pgs: pgs.rows,
+      second: target.second && secondAudio && secondPgs ? { ...target.second, audio: secondAudio.rows, pgs: secondPgs.rows } : target.second,
+      tracks: tracks.tracks,
+    };
+  }
+  return { episodes, edited };
+}
+
 /** `edited` reconciled with `defaults` by `keyOf`: edited items still in the defaults, in their order, then new ones. */
 function reconcile<T>(edited: readonly T[], defaults: readonly T[], keyOf: (item: T) => string | number): T[] {
   const wanted = new Set(defaults.map(keyOf));

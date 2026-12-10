@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent as React
 import type { EpisodesAnswer, RecordAudio, SecondChoice } from '../api-types';
 import type { HelperAction, HelperState } from '../helper-model';
 import { clock } from '../steps/lineup-model';
-import { defaultChapterName, defaultSecondAudioName, languageCode, languageName, move, remuxFirstDiscNames, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
+import { copyTracksToAll, defaultChapterName, defaultSecondAudioName, languageCode, languageName, move, remuxFirstDiscNames, withUserEdit, type EpisodeDraft, type SecondDraft, type TrackDraft } from './metadata-model';
 
 /** What the Details sheet needs. */
 export interface MetadataPanelProps {
@@ -491,6 +491,17 @@ export function MetadataPanel({ state, dispatch, episodes, chaptersLocked, onCha
   const edit = (index: number) => (field: string, value: unknown) =>
     dispatch({ type: 'setMetadata', metadata: withUserEdit(state.metadata, `episodes.${index}.${field}`, value) });
 
+  const [copying, setCopying] = useState(false);
+  // a subtitle track's original name is the one its release gave it, found by the track's file (its key)
+  const originalName = (key: string): string | undefined => {
+    for (const pooled of state.releases) for (const file of pooled.release.files) for (const t of file.tracks) if (t.path === key) return t.name;
+    return undefined;
+  };
+  const copyToAll = (from: number) => {
+    dispatch({ type: 'setMetadata', metadata: copyTracksToAll(state.metadata, from, originalName) });
+    setCopying(false);
+  };
+
   const times = shown === null ? undefined : episodes.episodes.find((e) => e.index === shown.index);
 
   return (
@@ -523,6 +534,27 @@ export function MetadataPanel({ state, dispatch, episodes, chaptersLocked, onCha
                   </button>
                 ))}
               </nav>
+            )}
+            {drafts.length > 1 && (
+              <div className="copy-all">
+                {copying ? (
+                  <>
+                    <span className="muted">
+                      Copy episode {shown.index}'s track settings to the other {drafts.length - 1} {drafts.length === 2 ? 'episode' : 'episodes'}? Their titles and chapter names stay.
+                    </span>
+                    <button type="button" className="quiet" onClick={() => copyToAll(shown.index)}>
+                      Copy
+                    </button>
+                    <button type="button" className="quiet" onClick={() => setCopying(false)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="quiet" onClick={() => setCopying(true)}>
+                    Copy to all episodes
+                  </button>
+                )}
+              </div>
             )}
             <p className="episode-name">
               <span className="num">Episode {shown.index}</span>

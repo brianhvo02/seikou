@@ -994,6 +994,14 @@ kbd {
   border-bottom: 1px solid var(--rule);
 }
 
+.copy-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 10px 0 0;
+}
+
 .episode-picker button {
   flex: none;
   min-width: 40px;

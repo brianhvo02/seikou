@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
+import type { SecondChoice } from '../api-types';
 import {
+  copyTracksToAll,
   defaultMetadata,
   defaultTrackName,
   episodeChapterNames,
@@ -234,5 +236,113 @@ describe('withUserEdit and mergeDefaults', () => {
   it('answers the same draft when the defaults change nothing', () => {
     const draft: MetadataDraft = defaultMetadata(input('Lantern Harbor', 'Arrival'));
     expect(mergeDefaults(draft, defaultMetadata(input('Lantern Harbor', 'Arrival')))).toBe(draft);
+  });
+});
+
+describe('copyTracksToAll', () => {
+  const names: Record<string, string> = { a1: 'Full', a2: 'Signs', b1: 'Signs', b2: 'Full', b3: 'Extra' };
+  const originalName = (key: string) => names[key];
+  const base = defaultMetadata({
+    show: 'Lantern Harbor',
+    episodes: [
+      { index: 1, title: 'Arrival', chapterCount: 2 },
+      { index: 2, title: 'Departure', chapterCount: 3 },
+    ],
+    audio: [
+      { pid: 0x1100, language: 'jpn' },
+      { pid: 0x1101, language: 'eng' },
+    ],
+    tracks: {
+      1: [
+        { name: 'Full', kind: 'full', language: 'eng', group: 'GroupA', key: 'a1' },
+        { name: 'Signs', kind: 'signs', language: 'eng', group: 'GroupA', key: 'a2' },
+      ],
+      2: [
+        { name: 'Signs', kind: 'signs', language: 'eng', group: 'GroupB', key: 'b1' },
+        { name: 'Full', kind: 'full', language: 'eng', group: 'GroupB', key: 'b2' },
+        { name: 'Extra', kind: 'full', language: 'eng', group: 'GroupB', key: 'b3' },
+      ],
+    },
+  });
+  const edited1 = (): MetadataDraft => {
+    const one = base.episodes[1]!;
+    return {
+      ...base,
+      episodes: {
+        ...base.episodes,
+        1: {
+          ...one,
+          video: { name: 'Main', language: 'jpn' },
+          audio: [{ pid: 0x1101, name: 'English Dub', language: 'eng', included: false }, { pid: 0x1100, name: 'Original', language: 'jpn', included: true }, { pid: 0x1199, name: 'Only here', language: 'fra', included: true }],
+          pgs: [{ pid: 0x1200, name: 'PGS one', language: 'eng', included: false }],
+          tracks: [{ ...one.tracks[1]!, name: 'Signs and songs', included: false }, { ...one.tracks[0]!, name: 'Dialogue', language: 'jpn' }],
+        },
+      },
+    };
+  };
+
+  it('copies video, audio by PID and keeps the target order, rows and titles', () => {
+    const out = copyTracksToAll(edited1(), 1, originalName);
+    const two = out.episodes[2]!;
+    expect(two.video).toEqual({ name: 'Main', language: 'jpn' });
+    expect(two.audio).toEqual([
+      { pid: 0x1100, name: 'Original', language: 'jpn', included: true },
+      { pid: 0x1101, name: 'English Dub', language: 'eng', included: false },
+    ]);
+    expect(two.title).toBe(base.episodes[2]!.title);
+    expect(two.episodeTitle).toBe('Departure');
+    expect(two.chapters).toEqual(base.episodes[2]!.chapters);
+    expect(out.episodes[1]).toEqual(edited1().episodes[1]);
+  });
+
+  it('skips a PGS PID the target lacks and copies one it has', () => {
+    const d = edited1();
+    const two = d.episodes[2]!;
+    const withPgs: MetadataDraft = { ...d, episodes: { ...d.episodes, 2: { ...two, pgs: [{ pid: 0x1200, name: 'old', language: 'eng', included: true }, { pid: 0x1201, name: 'mine', language: 'fra', included: true }] } } };
+    expect(copyTracksToAll(withPgs, 1).episodes[2]!.pgs).toEqual([
+      { pid: 0x1200, name: 'PGS one', language: 'eng', included: false },
+      { pid: 0x1201, name: 'mine', language: 'fra', included: true },
+    ]);
+  });
+
+  it('copies the second disc rows by language and place', () => {
+    const row = (language: string, nth: number, name: string, included: boolean): SecondChoice => ({ language, nth, name, included });
+    const second = (audio: SecondChoice[], pgs: SecondChoice[]) => ({ label: 'USBD', audio, pgs });
+    const d = edited1();
+    const withSecond: MetadataDraft = {
+      ...d,
+      episodes: {
+        ...d.episodes,
+        1: { ...d.episodes[1]!, second: second([row('eng', 1, 'Dub', true), row('eng', 2, 'Cast', false)], [{ ...row('eng', 1, 'Subs', true), forced: true }]) },
+        2: { ...d.episodes[2]!, second: second([row('eng', 2, '', true), row('jpn', 1, 'Mine', true)], [row('eng', 1, '', false)]) },
+      },
+    };
+    expect(copyTracksToAll(withSecond, 1).episodes[2]!.second).toEqual(
+      second([row('eng', 2, 'Cast', false), row('jpn', 1, 'Mine', true)], [{ ...row('eng', 1, 'Subs', true), forced: true }]),
+    );
+  });
+
+  it('matches subtitle tracks by original name, follows the source order, keeps extras after', () => {
+    const out = copyTracksToAll(edited1(), 1, originalName);
+    expect(out.episodes[2]!.tracks).toEqual([
+      { key: 'b1', kind: 'signs', name: 'Signs and songs', language: 'eng', included: false },
+      { key: 'b2', kind: 'full', name: 'Dialogue', language: 'jpn', included: true },
+      { key: 'b3', kind: 'full', name: 'GroupB full', language: 'eng', included: true },
+    ]);
+  });
+
+  it('falls back to the place within the kind when no original name matches', () => {
+    const out = copyTracksToAll(edited1(), 1, () => undefined);
+    const tracks = out.episodes[2]!.tracks;
+    expect(tracks.map((t) => [t.key, t.name])).toEqual([
+      ['b1', 'Signs and songs'],
+      ['b2', 'Dialogue'],
+      ['b3', 'GroupB full'],
+    ]);
+  });
+
+  it('marks every copied field edited', () => {
+    const out = copyTracksToAll(edited1(), 1, originalName);
+    expect([...out.edited].sort()).toEqual(['episodes.2.audio', 'episodes.2.tracks', 'episodes.2.video']);
   });
 });

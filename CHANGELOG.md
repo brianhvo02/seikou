@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Copy track settings in the encoder's Details:** The encoder's Details can copy one episode's track settings to every episode.
 - **A typed nudge in the encoder's subtitle helper:** The encoder's subtitle helper takes a typed nudge, in seconds or milliseconds.
 - **Select all tracks in the encoder's subtitle helper:** the Match episodes step has Select all and Deselect all, so the encoder's subtitle helper can tick or untick every episode's tracks at once.
 - **Encoder remuxes:** the encoder can make remuxes, the disc's video and audio copied as they are (H.264, and HEVC with its HDR10 and Dolby Vision kept; Dolby TrueHD with Atmos, DTS-HD Master Audio, High Resolution and DTS:X, Dolby Digital and DTS; LPCM as FLAC) with the chosen subtitles, fonts and chapter names, named and laid out as a release folder with its extras.

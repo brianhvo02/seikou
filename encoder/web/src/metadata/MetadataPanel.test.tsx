@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HelperApi } from '../api';
 import type { EpisodeInfo, EpisodesAnswer, ReleaseAnswer, SessionInfo, TitleHit } from '../api-types';
 import { initialState, metadataDefaults, reduce, toRecord, type HelperState } from '../helper-model';
-import { firstChapters } from './metadata-model';
+import { defaultMetadata, firstChapters } from './metadata-model';
 import { MetadataPanel } from './MetadataPanel';
 import { useEpisodeInfo } from './use-episode-info';
 
@@ -439,5 +439,59 @@ describe('MetadataPanel streams of both discs', () => {
     const md = toRecord(state(), session, episodes).episodes[0]!.metadata;
     expect(md).not.toHaveProperty('pgs');
     expect(md).not.toHaveProperty('second');
+  });
+});
+
+describe('MetadataPanel copy to all episodes', () => {
+  /** A state of twelve episodes, the panel over it, and the actions it dispatched. */
+  function twelve() {
+    const metadata = defaultMetadata({
+      show: 'Lantern Harbor',
+      episodes: Array.from({ length: 12 }, (_, i) => ({ index: i + 1, title: null, chapterCount: 1 })),
+      audio: [{ pid: 0x1100, language: 'jpn' }],
+      tracks: {},
+    });
+    const state = reduce(start(), { type: 'setMetadata', metadata });
+    const dispatch = vi.fn();
+    render(<MetadataPanel state={state} dispatch={dispatch} episodes={episodes} chaptersLocked={null} onChapterNames={() => undefined} onClose={() => undefined} />);
+    return dispatch;
+  }
+
+  it('asks first, then dispatches the copied draft', () => {
+    const dispatch = twelve();
+    fireEvent.click(screen.getByRole('button', { name: 'Episode 3' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to all episodes' }));
+    expect(screen.getByText("Copy episode 3's track settings to the other 11 episodes? Their titles and chapter names stay.")).toBeTruthy();
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const action = dispatch.mock.calls[0]![0] as { type: string; metadata: { edited: ReadonlySet<string> } };
+    expect(action.type).toBe('setMetadata');
+    expect(action.metadata.edited.has('episodes.1.video')).toBe(true);
+    expect(action.metadata.edited.has('episodes.3.video')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'Copy' })).toBeNull();
+  });
+
+  it('Cancel changes nothing', () => {
+    const dispatch = twelve();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to all episodes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy to all episodes' })).toBeTruthy();
+  });
+
+  it('copies one episode\'s subtitle names onto the other, matched by the release\'s track names', async () => {
+    const latest = await renderPanel();
+    fireEvent.change(screen.getAllByLabelText('Name of subtitle track 1')[0]!, { target: { value: 'Typed name' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy to all episodes' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(latest().metadata.episodes[2]!.tracks[0]!.name).toBe('Typed name');
+    expect(latest().metadata.edited.has('episodes.2.tracks')).toBe(true);
+  });
+
+  it('is absent with one episode', () => {
+    const state = reduce(start(), { type: 'setMetadata', metadata: defaultMetadata({ show: null, episodes: [{ index: 1, title: null, chapterCount: 1 }], audio: [], tracks: {} }) });
+    render(<MetadataPanel state={state} dispatch={() => undefined} episodes={episodes} chaptersLocked={null} onChapterNames={() => undefined} onClose={() => undefined} />);
+    expect(screen.queryByRole('button', { name: 'Copy to all episodes' })).toBeNull();
   });
 });
