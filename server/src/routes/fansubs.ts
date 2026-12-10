@@ -57,6 +57,11 @@ const blank = (titleId: string): FansubTitleState => ({ titleId, lastRunAt: null
 const interactive = { urgent: true } as const;
 const noStore = { 'Cache-Control': 'no-store' } as const;
 
+/** The file of episode `number` of `season` among `files` with an ASS track (a file without one is never a match), or null. */
+function fileOfEpisode<F extends ToshoFile>(files: readonly F[], season: Parameters<typeof seasonEpisode>[1], number: number): F | null {
+  return files.find((f) => { const n = episodeOfFile(f.name); return n !== null && seasonEpisode(n, season) === number && f.tracks.some((t) => isAss(t.format)); }) ?? null;
+}
+
 /**
  * What a season batch gets, for `FansubBatches`: the season (the catalogue's unit) holding the playing disc's playlist,
  * and for each of its episodes the release's file of that episode and its ASS track of the asked name (as the player's
@@ -77,7 +82,7 @@ export function batchTargets(catalogue: () => Catalogue, lookup: FansubDiscs): (
         for (const e of unit.episodes) {
           const discKey = lookup.discKey(e.discId);
           if (discKey === null || (chosen.has(e.number) && discKey !== req.discKey)) continue;
-          const file = release.files.find((f) => { const n = episodeOfFile(f.name); return n !== null && seasonEpisode(n, season) === e.number; });
+          const file = fileOfEpisode(release.files, season, e.number);
           const track = file?.tracks.find((tr) => isAss(tr.format) && tr.name.slice(0, MAX_TRACK_NAME) === req.trackName);
           if (!file || !track) continue;
           const sameDisc = chosen.get(e.number)?.discKey === req.discKey;
@@ -172,7 +177,7 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
         }
         const ep = unit.episodes.find((e) => e.playlistId === playlistId && lookup.discKey(e.discId) === discKey);
         const season = unit.season;
-        if (ep) return files.find((f) => { const n = episodeOfFile(f.name); return n !== null && seasonEpisode(n, season) === ep.number; }) ?? null;
+        if (ep) return fileOfEpisode(files, season, ep.number);
       }
     }
     return null;

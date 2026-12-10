@@ -505,6 +505,13 @@ describe('batchTargets', () => {
       .toEqual([[1, '00000'], [2, '00001'], [3, '00003'], [4, '00004']]);
   });
 
+  it("finds an episode's file among the files with an ASS track, as the matched file does", () => {
+    const pgs = { ...file(201, '[grp] Lantern Road - 01 [PGS].mkv'), tracks: file(201, '').tracks.map((t) => ({ ...t, format: 'PGS' })) };
+    const twice = { ...release, files: [pgs, ...release.files] };
+    expect(targets({ releaseId: 1, trackName: 'Full', discKey: keys.a!, playlistId: '00000' }, twice).targets[0])
+      .toEqual({ episode: 1, discKey: keys.a, playlistId: '00000', fileId: 101, track: 0 });
+  });
+
   it('has none for a disc the season does not hold', () => {
     expect(targets({ releaseId: 1, trackName: 'Full', discKey: 'f.' + 'C'.repeat(32), playlistId: '00000' }, release)).toEqual({ playing: 0, targets: [] });
   });
