@@ -204,6 +204,27 @@ episode's tracks one by one; on a 12-episode release with two tracks each that i
   state dirty like any other change, and are disabled when they would change nothing.
 - Details (the per-episode track list with its own "Include" ticks) is not changed here.
 
+### A typed nudge (step 3)
+
+The owner asked for a text box for the nudge. Step 3's nudge is moved only by the buttons and keys (`[` `]` 42 ms,
+`{` `}` 10 ms), shown read-only as `+1.250 s`; an offset known from elsewhere (another release, a forum note) takes
+many presses.
+
+```
+  Nudge  [ +1.250 ] s   [−42] [−10] [+10] [+42]
+```
+
+- The value becomes a text field in seconds, showing what `formatNudge` shows without the unit (`+1.250`, `−0.042`,
+  `0.000`).
+- Typed text is read on Enter or when the field loses focus: an optional sign (`+`, `-` or `−`), a number of seconds
+  with up to three decimals (`1.25`, `-0.5`), or milliseconds with `ms` (`1250ms`); my call. The nudge becomes that
+  value, kept within `MAX_NUDGE_MS` either way. Escape, or text that reads as none of these, puts back the current value
+  (the field says "Seconds, like 1.25 or -0.5" under it while the text is unreadable).
+- The buttons and keys work as before and update the field; the keys don't act while the field has focus (a text
+  field already stops them, `NOT_TYPED_INTO`).
+- It is one `nudge` action (the difference from the current value), so accepting, Use original timing and the record
+  behave as for a button press.
+
 ## Constraints
 
 - Pacing: no change to the pacers or their windows; three downloads in flight is a ceiling on overlap, never a

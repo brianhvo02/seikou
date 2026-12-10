@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Progress bars and queued downloads when picking Anime Tosho subtitles: a season batch in the player, release
-downloads the encoder's helper can use episode by episode, and Select all / Deselect all on the helper's step 2.
+downloads the encoder's helper can use episode by episode, Select all / Deselect all on the helper's step 2, and a typed nudge on its step 3.
 
 **Architecture:** The NAS gains a batch runner beside `FansubPicks` (each item is an ordinary pick, so Up next reuses
 it) and a pick status; the player's Anime Tosho search shows a stepped bar, the "Also get the other N episodes"
@@ -61,6 +61,22 @@ release the routes serve; the helper page pools a release while it downloads.
 - [ ] **Step 5: Implement** the two buttons in `MatchStep` (a `div.match-bulk` between the intro paragraph and the rows), disabled by the predicates over `episodes.episodes`' indexes.
 - [ ] **Step 6: Run** `npx vitest run encoder/web/src/helper-model.test.ts encoder/web/src/steps/MatchStep.test.tsx` — PASS.
 - [ ] **Step 7: Commit** `feat(encoder): select and deselect every episode's tracks on the helper's match step` (README line and CHANGELOG line "The encoder's subtitle helper can tick or untick every episode's tracks at once.").
+
+### Task 1b: A typed nudge on the helper's step 3
+
+**Files:**
+- Modify: `encoder/web/src/steps/lineup-model.ts` (`parseNudge`, `nudgeFieldText`), `encoder/web/src/steps/LineUpStep.tsx`
+- Test: `encoder/web/src/steps/lineup-model.test.ts`, `encoder/web/src/steps/LineUpStep.test.tsx`
+- Modify: `encoder/web/README.md` (LineUpStep line), `CHANGELOG.md`
+
+**Interfaces:**
+- Produces: `parseNudge(text: string): number | null` (milliseconds, clamped to ±`MAX_NUDGE_MS`; null when unreadable) and `nudgeFieldText(ms: number): string` (`formatNudge` without ` s`).
+
+- [ ] **Step 1: Write failing model tests**: `parseNudge('1.25') === 1250`, `parseNudge('+1.250') === 1250`, `parseNudge('-0.5') === -500`, `parseNudge('−0.042') === -42`, `parseNudge('1250ms') === 1250`, `parseNudge(' 2 ') === 2000`, `parseNudge('1.2345') === null`, `parseNudge('abc') === null`, `parseNudge('') === null`, `parseNudge('9999') === 600000`; `nudgeFieldText(1250) === '+1.250'`, `nudgeFieldText(0) === '0.000'`, `nudgeFieldText(-42) === '−0.042'`.
+- [ ] **Step 2: Run** `npx vitest run encoder/web/src/steps/lineup-model.test.ts` — FAIL; **implement**; PASS.
+- [ ] **Step 3: Write failing component tests** in `LineUpStep.test.tsx`: a text field named `Nudge in seconds` shows `0.000`; typing `1.25` then Enter dispatches `{ type: 'nudge', deltaMs: 1250 }` and the field shows `+1.250`; typing `abc` then blurring shows `Seconds, like 1.25 or -0.5` and puts back the value; Escape puts back the value; pressing `]` while the field has focus dispatches nothing; the `+42` button updates the field.
+- [ ] **Step 4: Implement** the field in place of the `<output>` (keep an `aria-live` text of the value for screen readers), local draft text while focused, commit on Enter and blur.
+- [ ] **Step 5: Run** `npx vitest run encoder/web/src/steps/LineUpStep.test.tsx` — PASS. **Commit** `feat(encoder): type the nudge on the helper's line-up step` (README; CHANGELOG line "The encoder's subtitle helper takes a typed nudge, in seconds or milliseconds.").
 
 ### Task 2: NAS batch runner and pick status
 
