@@ -10,6 +10,7 @@ import { useEpisodeInfo } from './metadata/use-episode-info';
 import { useController } from './player/use-controller';
 import { SaveBar } from './SaveBar';
 import { useStepHistory } from './step-history';
+import { useDownloads } from './use-downloads';
 import { STEP_NAMES, StepBar } from './StepBar';
 import { LineUpStep, type LineUpStepProps } from './steps/LineUpStep';
 import { MatchStep } from './steps/MatchStep';
@@ -51,6 +52,7 @@ function LineUpScreen(props: Omit<LineUpStepProps, 'controller'>) {
  * playlist's episode info (`useEpisodeInfo`; until it is loaded the chapter names cannot be changed), and keeps the
  * metadata draft's defaults in step with the show, the release, the chosen tracks, AniList's episode titles and the
  * saved chapter names. A chapter-name save that fails is said under the header, where it shows after Details closes.
+ * The pooled releases' downloads are kept in step with the backend whatever the step (`useDownloads`).
  */
 export function App({ api }: AppProps) {
   const [state, dispatch] = useReducer(reduce, initialState());
@@ -93,6 +95,9 @@ export function App({ api }: AppProps) {
     const chapters = { names: info?.chapterNames ?? {}, firstChapters: firstChapters(loaded.session.episodeSpec) };
     dispatch({ type: 'fillDefaults', defaults: metadataDefaults(stateRef.current, loaded.episodes, titles, chapters) });
   }, [loaded, title, releases, choices, titles, info]);
+
+  // the pool's downloads are polled while they run, and let go of when a release leaves the pool, on every step
+  useDownloads(api, state, dispatch);
 
   const goTo = useCallback((step: Step) => dispatch({ type: 'goTo', step }), []);
   const requestStep = useStepHistory(state.step, (s) => canEnter(stateRef.current, s), goTo);

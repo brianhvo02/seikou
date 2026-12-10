@@ -49,6 +49,14 @@ describe('createApi', () => {
     expect(calls[0]).toMatchObject({ url: `${S}/fansubs/fetch?offset=2`, method: 'POST', body: '{"toshoId":7}' });
   });
 
+  it("asks for a release's download at an offset, and lets go of it with an empty answer", async () => {
+    const { fetch, calls } = recorder((c) => (c.method === 'DELETE' ? new Response(null, { status: 204 }) : ok({ key: 'tosho-7', download: null })));
+    const api = createApi('', 'secret', SID, fetch);
+    expect((await api.download('tosho-7', 3)).key).toBe('tosho-7');
+    await expect(api.cancelDownload('tosho-7')).resolves.toBeUndefined();
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET ${S}/fansubs/downloads/tosho-7?offset=3`, `DELETE ${S}/fansubs/downloads/tosho-7`]);
+  });
+
   it('uploads each file into one batch, then commits it', async () => {
     const { fetch, calls } = recorder((c) => (c.url.includes('/commit') ? ok({ key: 'local-0123456789abcdef' }) : ok({})));
     const files = [new File(['a'], 'Lantern Harbor 01.ass'), new File(['b'], 'Harbor.ttf')];

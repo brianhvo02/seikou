@@ -2,10 +2,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type Dispatch } from 'react';
 import { ApiError, type HelperApi } from '../api';
 import type { AlignAnswer, CachedRelease, EpisodesAnswer, FansubAlignment, FetchProgress, SessionInfo } from '../api-types';
-import { episodeFile, type HelperAction, type HelperState, type LineUpChoice } from '../helper-model';
+import { downloadingEpisodes, episodeFile, episodeReady, type HelperAction, type HelperState, type LineUpChoice } from '../helper-model';
 import { Player } from '../player/Player';
 import { showAt, type PlayerLike } from '../player/use-controller';
 import { AlignmentStrip } from '../strip/AlignmentStrip';
+import { FileDownloadNote } from './FileDownloadNote';
 import { shiftAt } from '../strip/strip-geometry';
 import {
   describeAlignment,
@@ -204,7 +205,9 @@ function clampNudge(ms: number): number {
  * original timing" and "Skip" settle the episode. Each episode uses the file and fonts of its own release
  * (`episodeFile`), so episodes from different releases line up and preview against their own. "Previous episode"
  * returns to the episode before in the list with its timing and nudge as they were, and "Back" goes to the Episodes
- * step. Without VapourSynth it neither asks nor lines up, and previews at the release's own timing.
+ * step. Without VapourSynth it neither asks nor lines up, and previews at the release's own timing. An episode whose
+ * file is still downloading shows `Downloading subtitles…` with the file's progress (`Downloading` in the list, `Not downloaded` once its download failed), and
+ * once its tracks arrive it behaves as any other: with Line up, the episode on screen lines up then.
  */
 export function LineUpStep({ api, state, dispatch, session, episodes, controller }: LineUpStepProps) {
   const order = episodes.episodes.filter((e) => state.choices[e.index] !== undefined).map((e) => e.index);
@@ -237,8 +240,14 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
   // the episode's file, from whichever pooled release its choice names
   const found = shown === null ? null : episodeFile(state, shown);
   const release = found?.pooled.release ?? null;
+  // the release object is replaced at each answer of its download; the line-up follows its key
+  const releaseKey = release?.key ?? null;
   const file = found?.file ?? null;
   const fileId = file?.id ?? null;
+  // the episode's file is still downloading: its tracks are still to come
+  const waiting = shown !== null && found !== null && !episodeReady(state, shown);
+  const isWaiting = (n: number): boolean => episodeFile(state, n) !== null && !episodeReady(state, n);
+  const stillDownloading = new Set(downloadingEpisodes(state));
   const chosen = file && choice !== undefined && choice !== 'none' ? file.tracks.filter((t) => choice.trackIds.includes(t.id)) : [];
   const hasTracks = shown !== null && release !== null && file !== null && chosen.length > 0;
 
@@ -264,6 +273,8 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
   // by hand) is kept, and the answer still feeds the strip; one asked for by hand replaces it. Choosing another file
   // drops the episode's timing, so coming back to a file lined up before puts its answer back instead of asking again.
   const byHand = requested.has(lineKey);
+  // whether the episode has a timing: one dropped (the file chosen again) puts back the answer found for it
+  const timed = timing !== undefined;
 
   // The answered question's button goes away with it: focus moves to the step's heading after Line up, and to "Line up
   // this episode" after the release's timing, once the step has drawn without the question.
@@ -281,7 +292,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
     dispatch({ type: 'chooseLineUp', session: sessionKey(session), choice });
   };
   useEffect(() => {
-    if (!hasTracks || !session.toolsReady || shown === null || release === null || fileId === null) return;
+    if (!hasTracks || !session.toolsReady || shown === null || releaseKey === null || fileId === null) return;
     if (settled.current.has(lineKey)) {
       if (answer !== null && timingNow.current[shown] === undefined) dispatch({ type: 'setTiming', episode: shown, alignment: answer.alignment });
       return;
@@ -289,7 +300,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
     if (asked !== 'line-up' && !byHand) return;
     const abort = new AbortController();
     setLineups((l) => ({ ...l, [lineKey]: { status: 'working' } }));
-    api.align(shown, release.key, fileId, abort.signal).then(
+    api.align(shown, releaseKey, fileId, abort.signal).then(
       (found) => {
         settled.current.add(lineKey);
         setLineups((l) => ({ ...l, [lineKey]: { status: 'done', answer: found } }));
@@ -303,7 +314,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
       },
     );
     return () => abort.abort();
-  }, [api, dispatch, hasTracks, session.toolsReady, shown, release, fileId, lineKey, answer, asked, byHand]);
+  }, [api, dispatch, hasTracks, session.toolsReady, shown, releaseKey, fileId, lineKey, answer, asked, byHand, timed]);
 
   // While a line-up runs, ask now and every second what it fetches from the NAS: a NAS disc's clips are fetched whole
   // before the audio is decoded, which can take minutes.
@@ -342,11 +353,13 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
     setPreviewError(null);
     const run = async () => {
       const url = api.subtitleUrl(episode.index, release.key, file.id, trackId, fetchTiming);
-      let fontFiles = fonts.current.get(release.key);
+      // a release still downloading gains fonts with its files, so the fonts are kept per release and count
+      const fontsKey = `${release.key}:${release.fonts.length}`;
+      let fontFiles = fonts.current.get(fontsKey);
       if (!fontFiles) {
         fontFiles = fetchFonts(api, release);
-        fonts.current.set(release.key, fontFiles);
-        fontFiles.catch(() => fonts.current.delete(release.key));
+        fonts.current.set(fontsKey, fontFiles);
+        fontFiles.catch(() => fonts.current.delete(fontsKey));
       }
       const [script, fontList] = await Promise.all([fetchText(url), fontFiles]);
       if (!live) return;
@@ -445,7 +458,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
             <li key={n}>
               <button type="button" aria-current={n === shown ? 'true' : undefined} onClick={() => setPicked(n)}>
                 <span className="lineup-episode-name">Episode <span className="num">{n}</span></span>
-                <span className="lineup-episode-status">{episodeStatus(state.choices[n], state.timing[n])}</span>
+                <span className="lineup-episode-status">{stillDownloading.has(n) ? 'Downloading' : isWaiting(n) ? 'Not downloaded' : episodeStatus(state.choices[n], state.timing[n])}</span>
               </button>
             </li>
           ))}
@@ -456,7 +469,9 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
         Episode <span className="num">{episode.index}</span>
       </h2>
 
-      {!hasTracks ? (
+      {waiting && found !== null ? (
+        <FileDownloadNote pooled={found.pooled} fileId={found.file.id} label={`Subtitles of episode ${episode.index}`} />
+      ) : !hasTracks ? (
         <p className="muted">This episode is encoded without subtitles. Choose its tracks on the Episodes step to add them back.</p>
       ) : (
         <>
@@ -577,7 +592,7 @@ export function LineUpStep({ api, state, dispatch, session, episodes, controller
         )}
       </div>
       {asking && <LineUpQuestion onAnswer={answerQuestion} />}
-      {hasTracks && allLinedUp(order, state.choices, state.timing) && (
+      {hasTracks && allLinedUp(order, state.choices, state.timing) && !order.some(isWaiting) && (
         <p className="lineup-done" role="status" aria-label="Every episode is lined up">
           Every episode is lined up. Check Details, then Save for encoding.
         </p>

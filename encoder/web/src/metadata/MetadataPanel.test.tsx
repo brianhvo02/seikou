@@ -77,6 +77,8 @@ function infoApi(info: EpisodeInfo | null | 'failed' = null): HelperApi {
     seadex: notCalled,
     searchTosho: notCalled,
     fetchRelease: notCalled,
+    download: notCalled,
+    cancelDownload: notCalled,
     upload: notCalled,
     release: notCalled,
     align: notCalled,

@@ -5,8 +5,9 @@ import { useReducer } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HelperApi } from '../api';
 import { ApiError } from '../api';
-import type { EpisodesAnswer, ReleaseAnswer, SeaDexAnswer, TitleHit } from '../api-types';
+import type { EpisodesAnswer, ReleaseAnswer, ReleaseDownload, SeaDexAnswer, TitleHit } from '../api-types';
 import { initialState, reduce } from '../helper-model';
+import { useDownloads } from '../use-downloads';
 import { MatchStep } from './MatchStep';
 import { ReleaseStep } from './ReleaseStep';
 
@@ -86,6 +87,8 @@ function fakeApi(overrides: Partial<HelperApi> = {}): HelperApi {
     seadex: vi.fn(async () => seadexAnswer),
     searchTosho: vi.fn(async () => []),
     fetchRelease: vi.fn(async () => answer),
+    download: notCalled,
+    cancelDownload: vi.fn(async () => undefined),
     upload: vi.fn(async () => answer),
     release: vi.fn(async () => answer),
     align: notCalled,
@@ -103,6 +106,7 @@ function fakeApi(overrides: Partial<HelperApi> = {}): HelperApi {
 
 function Harness({ api }: { api: HelperApi }) {
   const [state, dispatch] = useReducer(reduce, initialState());
+  useDownloads(api, state, dispatch);
   return <ReleaseStep api={api} state={state} dispatch={dispatch} />;
 }
 
@@ -376,5 +380,95 @@ describe('ReleaseStep', () => {
     const unmatched = await screen.findByRole('region', { name: 'Not matched' });
     expect(within(unmatched).getByText('harbor-opening.ass')).toBeTruthy();
     expect(within(unmatched).getByText('harbor-finale.ass')).toBeTruthy();
+  });
+});
+
+/** `base` still downloading: `done` tracks of its files' 24 done so far, in the download's `state`. */
+function downloadingAnswer(base: ReleaseAnswer, state: ReleaseDownload['state'], done: number, reason?: string): ReleaseAnswer {
+  return {
+    ...base,
+    files: base.files.map((f) => ({ ...f, tracks: [] })),
+    download: {
+      key: base.key,
+      state,
+      files: base.files.map((f, i) => ({ id: f.id, state: i === 0 && state === 'running' ? 'running' : state === 'failed' ? 'failed' : 'queued', tracks: 12, tracksDone: i === 0 ? done : 0 })),
+      ...(reason !== undefined ? { reason } : {}),
+    },
+  };
+}
+
+describe('ReleaseStep downloads', () => {
+  it('shows a downloading release with its progress, and one behind it as queued', async () => {
+    const api = poolApi({
+      fetchRelease: vi.fn(async (id: number) => (id === 11 ? downloadingAnswer(answer, 'running', 7) : downloadingAnswer(answerB, 'queued', 0))),
+      download: vi.fn(() => new Promise<ReleaseAnswer>(() => {})),
+    });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    const bar = await screen.findByRole('progressbar', { name: 'GroupA release' });
+    expect(bar.getAttribute('value')).toBe('7');
+    expect(bar.getAttribute('max')).toBe('24');
+    expect(screen.getByText('7 of 24 tracks')).toBeTruthy();
+    // usable at once: Next opens step 2
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /^GroupB/ }));
+    const inUse = await screen.findByRole('region', { name: /Releases in use/i });
+    await waitFor(() => expect(within(inUse).getByText('Queued')).toBeTruthy());
+  });
+
+  it('polls a running download every second and drops the bar once it is complete', async () => {
+    const download = vi.fn(async () => answer);
+    const api = poolApi({ fetchRelease: vi.fn(async () => downloadingAnswer(answer, 'running', 7)), download });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    await screen.findByRole('progressbar', { name: 'GroupA release' });
+    await waitFor(() => expect(screen.queryByRole('progressbar')).toBeNull(), { timeout: 3000 });
+    expect(download).toHaveBeenCalledWith('tosho-11', 0);
+    expect(screen.getByText(/2 episodes, 3 tracks/)).toBeTruthy();
+  });
+
+  it('a failed download shows its reason and tries again', async () => {
+    const fetchRelease = vi.fn().mockResolvedValueOnce(downloadingAnswer(answer, 'failed', 0, 'Anime Tosho stopped answering.')).mockResolvedValue(downloadingAnswer(answer, 'queued', 0));
+    const api = poolApi({ fetchRelease, download: vi.fn(() => new Promise<ReleaseAnswer>(() => {})) });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    expect(await screen.findByText('Anime Tosho stopped answering.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(fetchRelease).toHaveBeenCalledTimes(2));
+    expect(fetchRelease).toHaveBeenLastCalledWith(11, 0);
+    const inUse = screen.getByRole('region', { name: /Releases in use/i });
+    await waitFor(() => expect(within(inUse).getByText('Queued')).toBeTruthy());
+    expect(screen.queryByText('Anime Tosho stopped answering.')).toBeNull();
+  });
+
+  it('removing a downloading release lets go of its download', async () => {
+    const api = poolApi({ fetchRelease: vi.fn(async () => downloadingAnswer(answer, 'running', 7)), download: vi.fn(() => new Promise<ReleaseAnswer>(() => {})) });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    await screen.findByRole('progressbar', { name: 'GroupA release' });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove GroupA release' }));
+    await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('tosho-11'));
+  });
+
+  it("changing the show lets go of its SeaDex releases' downloads", async () => {
+    const api = poolApi({ fetchRelease: vi.fn(async () => downloadingAnswer(answer, 'running', 7)), download: vi.fn(() => new Promise<ReleaseAnswer>(() => {})) });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    await screen.findByRole('progressbar', { name: 'GroupA release' });
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await waitFor(() => expect(api.cancelDownload).toHaveBeenCalledWith('tosho-11'));
+  });
+
+  it('a new offset asks again for a downloading release, so its files are put in the new order', async () => {
+    const fetchRelease = vi.fn(async () => downloadingAnswer(answer, 'running', 7));
+    const api = poolApi({ fetchRelease, download: vi.fn(() => new Promise<ReleaseAnswer>(() => {})) });
+    await searchAndPick(api);
+    fireEvent.click(await screen.findByRole('button', { name: /^GroupA/ }));
+    await screen.findByRole('progressbar', { name: 'GroupA release' });
+    const box = screen.getByRole('spinbutton');
+    fireEvent.change(box, { target: { value: '2' } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(fetchRelease).toHaveBeenLastCalledWith(11, 2));
+    expect(api.release).not.toHaveBeenCalled();
   });
 });

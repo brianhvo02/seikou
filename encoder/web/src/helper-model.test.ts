@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import type { EpisodesAnswer, ReleaseAnswer, SessionInfo, SingleReleaseRecord, TitleHit } from './api-types';
+import type { DownloadFileState, EpisodesAnswer, ReleaseAnswer, SessionInfo, SingleReleaseRecord, TitleHit } from './api-types';
 import {
   candidatesFor,
   canDeselectAll,
   canEnter,
   canSelectAll,
   episodeFile,
+  episodeReady,
   fromRecord,
   initialState,
   metadataDefaults,
@@ -149,7 +150,7 @@ describe('select all and deselect all', () => {
 describe('reduce', () => {
   it('a release ticks every track of each matched file', () => {
     expect(withRelease().choices).toEqual({ 1: { releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] }, 2: { releaseKey: 'tosho-7', fileId: '12', trackIds: ['t1'] } });
-    expect(withRelease().releases).toEqual([{ release, source: 'seadex' }]);
+    expect(withRelease().releases).toEqual([{ release, source: 'seadex', download: null }]);
   });
 
   it('adding a release fills only episodes without a file', () => {
@@ -215,8 +216,8 @@ describe('reduce', () => {
     const pool: HelperState = {
       ...initialState(),
       releases: [
-        { release: onlyOne, source: 'tosho' },
-        { release, source: 'seadex' },
+        { release: onlyOne, source: 'tosho', download: null },
+        { release, source: 'seadex', download: null },
       ],
       choices: { 2: { releaseKey: 'tosho-7', fileId: '13', trackIds: ['t1'] } },
     };
@@ -450,7 +451,7 @@ describe('toRecord and fromRecord', () => {
 
     const restored = fromRecord(record, [release]);
     expect(restored.title?.alId).toBe(900101);
-    expect(restored.releases).toEqual([{ release, source: 'seadex' }]);
+    expect(restored.releases).toEqual([{ release, source: 'seadex', download: null }]);
     expect(restored.choices).toEqual(state.choices);
     expect(restored.timing[1]).toEqual({ alignment: { kind: 'offset', offsetMs: 1200, confidence: 1 }, nudgeMs: 42, accepted: true });
     expect(restored.timing[2]!.alignment).toEqual({ kind: 'split', parts: [{ fromMs: 0, offsetMs: 1000 }, { fromMs: 30_000, offsetMs: 500 }], confidence: 1 });
@@ -613,8 +614,8 @@ describe('toRecord and fromRecord', () => {
     // the answers may come in any order; the pool follows the record
     const restored = fromRecord(record, [releaseB, release], episodes);
     expect(restored.releases).toEqual([
-      { release, source: 'seadex' },
-      { release: releaseB, source: 'tosho' },
+      { release, source: 'seadex', download: null },
+      { release: releaseB, source: 'tosho', download: null },
     ]);
     expect(restored.choices).toEqual(state.choices);
     expect(restored.metadata.edited.size).toBe(0);
@@ -637,7 +638,7 @@ describe('toRecord and fromRecord', () => {
       episodes: current.episodes.map((e) => ({ ...e, tracks: e.tracks.map(({ release: _, ...t }) => t) })),
     };
     const restored = fromRecord(old, [release], episodes);
-    expect(restored.releases).toEqual([{ release, source: 'seadex' }]);
+    expect(restored.releases).toEqual([{ release, source: 'seadex', download: null }]);
     expect(restored.choices).toEqual(fullState().choices);
     expect(fromRecord({ ...old, release: null }, [release], episodes).releases).toEqual([]);
   });
@@ -819,3 +820,90 @@ describe('fromRecord marks only what differs from the defaults', () => {
 function fill0(state: HelperState): HelperState {
   return reduce(state, { type: 'fillDefaults', defaults: metadataDefaults(state, episodes, null) });
 }
+
+/**
+ * `release` as a download answers it: the files of `states` not done have no tracks yet, and the download is `state`
+ * with each file's progress.
+ */
+function downloading(states: Record<string, DownloadFileState>, state: 'queued' | 'running' | 'failed' = 'running'): ReleaseAnswer {
+  return {
+    ...release,
+    files: release.files.map((f) => (states[f.id] === 'done' ? f : { ...f, tracks: [] })),
+    download: {
+      key: release.key,
+      state,
+      files: release.files.map((f) => ({ id: f.id, state: states[f.id] ?? 'queued', tracks: f.tracks.length, tracksDone: states[f.id] === 'done' ? f.tracks.length : 0 })),
+      ...(state === 'failed' ? { reason: 'Anime Tosho stopped answering.' } : {}),
+    },
+  };
+}
+
+describe('release downloads', () => {
+  const added = (answer: ReleaseAnswer) => reduce(initialState(), { type: 'addRelease', release: answer, from: 'tosho' });
+
+  it('a downloading release gives each episode its matched file, with tracks once the file is done', () => {
+    const s = added(downloading({ '11': 'done', '12': 'running' }));
+    expect(s.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] });
+    expect(s.choices[2]).toEqual({ releaseKey: 'tosho-7', fileId: '12', trackIds: [] });
+    expect(releaseOf(s, 'tosho-7')?.download?.state).toBe('running');
+    expect(episodeReady(s, 1)).toBe(true);
+    expect(episodeReady(s, 2)).toBe(false);
+  });
+
+  it('updateDownload fills in the tracks of a file that is newly done', () => {
+    const s = run(added(downloading({ '11': 'done', '12': 'running' })), { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'done', '13': 'running' }) });
+    expect(s.choices[2]).toEqual({ releaseKey: 'tosho-7', fileId: '12', trackIds: ['t1'] });
+    expect(episodeReady(s, 2)).toBe(true);
+  });
+
+  it('an episode still without a file takes its matched file once its tracks arrive', () => {
+    const start = run(added(downloading({ '11': 'running', '12': 'running' })), { type: 'chooseFile', episode: 2, releaseKey: null, fileId: null });
+    expect(start.choices[2]).toBeUndefined();
+    const s = run(start, { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'done' }) });
+    expect(s.choices[2]).toEqual({ releaseKey: 'tosho-7', fileId: '12', trackIds: ['t1'] });
+    expect(s.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] });
+  });
+
+  it('keeps the tracks the user unticked on a file that was already done', () => {
+    const start = run(added(downloading({ '11': 'done', '12': 'running' })), { type: 'chooseTracks', episode: 1, trackIds: ['t2'] });
+    const s = run(start, { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'done' }) });
+    expect(s.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t2'] });
+  });
+
+  it('step 3 opens with one ready episode while the others download', () => {
+    expect(canEnter(added(downloading({ '11': 'running', '12': 'running' })), 3)).toBe(false);
+    expect(canEnter(added(downloading({ '11': 'done', '12': 'running' })), 3)).toBe(true);
+  });
+
+  it('episodeReady is false for a running or queued file and true for a release with no download', () => {
+    const s = added(downloading({ '11': 'queued', '12': 'running' }));
+    expect(episodeReady(s, 1)).toBe(false);
+    expect(episodeReady(s, 2)).toBe(false);
+    expect(episodeReady(added(release), 1)).toBe(true);
+    expect(episodeReady(added({ ...release, download: null }), 2)).toBe(true);
+  });
+
+  it('a release no longer in the pool is not updated', () => {
+    const s = run(added(downloading({ '11': 'running' })), { type: 'removeRelease', key: 'tosho-7' });
+    expect(reduce(s, { type: 'updateDownload', answer: downloading({ '11': 'done' }) })).toBe(s);
+  });
+
+  it('progress alone does not mark the state dirty, and an answer that changes nothing keeps the state', () => {
+    const s = { ...added(downloading({ '11': 'done', '12': 'running' })), dirty: false };
+    const same = reduce(s, { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'running' }) });
+    expect(same).toBe(s);
+    const queued = downloading({ '11': 'done', '12': 'running' });
+    const moved = reduce(s, { type: 'updateDownload', answer: { ...queued, download: { ...queued.download!, files: queued.download!.files.map((f) => (f.id === '12' ? { ...f, tracksDone: 0.5 } : f)) } } });
+    expect(moved).not.toBe(s);
+    expect(moved.dirty).toBe(false);
+    expect(reduce(s, { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'done' }) }).dirty).toBe(true);
+  });
+
+  it('a failed download keeps the episodes it already gave', () => {
+    const s = run(added(downloading({ '11': 'done', '12': 'running' })), { type: 'updateDownload', answer: downloading({ '11': 'done', '12': 'failed' }, 'failed') });
+    expect(s.choices[1]).toEqual({ releaseKey: 'tosho-7', fileId: '11', trackIds: ['t1', 't2'] });
+    expect(episodeReady(s, 1)).toBe(true);
+    expect(episodeReady(s, 2)).toBe(false);
+    expect(releaseOf(s, 'tosho-7')?.download?.reason).toBe('Anime Tosho stopped answering.');
+  });
+});

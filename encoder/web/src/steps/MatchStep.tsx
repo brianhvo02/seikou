@@ -2,9 +2,10 @@
 import type { Dispatch } from 'react';
 import type { HelperApi } from '../api';
 import type { EpisodesAnswer } from '../api-types';
-import { candidatesFor, canDeselectAll, canEnter, canSelectAll, releaseOf, type FileCandidate, type HelperAction, type HelperState } from '../helper-model';
+import { candidatesFor, canDeselectAll, canEnter, canSelectAll, fileReady, releaseOf, type FileCandidate, type HelperAction, type HelperState } from '../helper-model';
 import { useEpisodeTitles } from '../episode-titles';
 import { languageName } from '../metadata/metadata-model';
+import { FileDownloadNote } from './FileDownloadNote';
 import { fileValue, parseFileValue, unusedFiles } from './match-model';
 
 /** What step 2 needs: the backend client, the page's state and the dispatcher that changes it. */
@@ -44,7 +45,10 @@ function fileGroups(state: HelperState, options: readonly FileCandidate[], shown
     .filter((g) => g.files.length > 0);
 }
 
-/** One episode, shown by its release number: its title, the release file it uses, that file's tracks to tick, and "No subtitles". */
+/**
+ * One episode, shown by its release number: its title, the release file it uses, that file's tracks to tick (or, while
+ * they download, `FileDownloadNote`), and "No subtitles".
+ */
 function EpisodeRow({ episode, state, number, title, dispatch }: {
   episode: number;
   state: HelperState;
@@ -59,7 +63,10 @@ function EpisodeRow({ episode, state, number, title, dispatch }: {
   // an episode marked as having no subtitles shows, disabled, the file unticking "No subtitles" brings back
   const fallback = options.find((c) => c.matched) ?? null;
   const shown = choice === 'none' ? fallback : choice === undefined ? null : choice;
-  const file = shown === null ? null : (releaseOf(state, shown.releaseKey)?.release.files.find((f) => f.id === shown.fileId) ?? null);
+  const pooled = shown === null ? null : releaseOf(state, shown.releaseKey);
+  const file = shown === null ? null : (pooled?.release.files.find((f) => f.id === shown.fileId) ?? null);
+  // the file's tracks are still to come from its release's download
+  const waiting = pooled !== null && file !== null && !fileReady(pooled, file.id);
   const ticked = new Set(choice === undefined || choice === 'none' ? [] : choice.trackIds);
   const value = shown === null ? '' : fileValue(shown.releaseKey, shown.fileId);
   const groups = fileGroups(state, options, shown);
@@ -96,7 +103,9 @@ function EpisodeRow({ episode, state, number, title, dispatch }: {
               </optgroup>
             ))}
           </select>
-          {file !== null && file.tracks.length > 0 ? (
+          {waiting ? (
+            <FileDownloadNote pooled={pooled} fileId={file.id} label={`Subtitles of ${heading}`} />
+          ) : file !== null && file.tracks.length > 0 ? (
             <ul className="match-tracks">
               {file.tracks.map((t) => {
                 const language = languageName(t.language) || t.language;
@@ -136,7 +145,8 @@ function EpisodeRow({ episode, state, number, title, dispatch }: {
 /**
  * Step 2: one row per disc episode, numbered as the release numbers it (the run's episode plus the episode offset),
  * with its AniList title for that number (or "Episode n"), the file it uses from any pooled release (`candidatesFor`),
- * that file's tracks as checkboxes and "No subtitles"; Select all and Deselect all tick or untick every episode's tracks at once. Release files no episode uses are listed under "Not matched",
+ * that file's tracks as checkboxes (`Downloading subtitles…` with the file's progress while its release downloads it)
+ * and "No subtitles"; Select all and Deselect all tick or untick every episode's tracks at once. Release files no episode uses are listed under "Not matched",
  * per release. Back returns to step 1; Next opens step 3 once an episode has a file with tracks or "No subtitles", and
  * a line under the buttons says so while none has.
  * Episode titles are asked of the backend once per show and shared with the page (`useEpisodeTitles`); if that

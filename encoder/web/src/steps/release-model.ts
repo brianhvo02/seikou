@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /** Pure helpers for step 1: what a fetched release holds, and the sentences the step shows for it and for errors. */
 import { ApiError } from '../api';
-import type { CachedRelease, MatchRow } from '../api-types';
+import type { CachedRelease, MatchRow, ReleaseDownload } from '../api-types';
 import type { HelperState, ReleaseSource } from '../helper-model';
 
 /** What a fetched release holds, counted over the files the run's episodes use. */
@@ -67,4 +67,9 @@ export function refetchNotice(failedLabels: readonly string[]): string | null {
   if (failedLabels.length === 0) return null;
   const names = failedLabels.join(', ');
   return `Could not fetch ${names} again at the new offset. ${failedLabels.length === 1 ? 'It keeps' : 'They keep'} the match from the old offset.`;
+}
+
+/** A download's tracks done of all its files' tracks, as its bar shows them. */
+export function downloadTracks(download: ReleaseDownload): { readonly done: number; readonly total: number } {
+  return download.files.reduce((n, f) => ({ done: n.done + f.tracksDone, total: n.total + f.tracks }), { done: 0, total: 0 });
 }

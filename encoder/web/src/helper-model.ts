@@ -12,6 +12,7 @@ import type {
   RecordRelease,
   RecordTrack,
   ReleaseAnswer,
+  ReleaseDownload,
   SessionInfo,
   SingleReleaseRecord,
   SubtitleRecord,
@@ -37,12 +38,17 @@ export type Step = 1 | 2 | 3;
 /** Where a pooled release came from: SeaDex's list, an Anime Tosho search, or the user's own files. */
 export type ReleaseSource = 'seadex' | 'tosho' | 'local';
 
-/** A release in the page's pool: the backend's answer (its files and its match at the episode offset) and where it came from. */
+/**
+ * A release in the page's pool: the backend's answer (its files and its match at the episode offset), where it came
+ * from, and its download while the backend has not stored it complete.
+ */
 export interface PooledRelease {
   /** The release as the backend answered it, matched at the state's episode offset. */
   readonly release: ReleaseAnswer;
   /** Where the user found it; a SeaDex release belongs to the show it was listed for. */
   readonly source: ReleaseSource;
+  /** The release's download as last answered; null for a release stored complete and for the user's own files. */
+  readonly download: ReleaseDownload | null;
 }
 
 /**
@@ -101,7 +107,10 @@ export interface HelperState {
 /** Step 3's question answered: line every episode up against the disc's audio, or use the release's own timing. */
 export type LineUpChoice = 'line-up' | 'original';
 
-/** What can happen to the state. Every action but `goTo`, `load`, `saved`, `fillDefaults` and `chooseLineUp` marks the state dirty. */
+/**
+ * What can happen to the state. Every action but `goTo`, `load`, `saved`, `fillDefaults` and `chooseLineUp` marks the
+ * state dirty, and `updateDownload` only when it changes a choice.
+ */
 export type HelperAction =
   /** Moves to a step, when `canEnter` allows it. */
   | { readonly type: 'goTo'; readonly step: Step }
@@ -120,11 +129,19 @@ export type HelperAction =
    * Adds a release at the end of the pool, or replaces the pooled release with the same key in place (a fetch at
    * another offset, or the same release found again), keeping the source it was first added from. A replaced release
    * keeps each episode's choice whose file still fits that episode: the file is among the episode's candidates in the
-   * new match, or is a file no episode was or is numbered for (an extra), with the tracks still in it; other episodes
-   * that used it lose their file, timing and drafted tracks. Then every episode with no file (not one marked `none`)
-   * takes this release's matched file with all its tracks, when that file has any.
+   * new match, or is a file no episode was or is numbered for (an extra), with the tracks still in it; a file whose
+   * download is newly done gives its episodes all its tracks. Other episodes that used it lose their file, timing and
+   * drafted tracks. Then every episode with no file (not one marked `none`) takes this release's matched file with all
+   * its tracks, when that file has any or is still downloading (it gets its tracks once they arrive).
    */
   | { readonly type: 'addRelease'; readonly release: ReleaseAnswer; readonly from: ReleaseSource }
+  /**
+   * A newer answer for a pooled release that downloads (`HelperApi.download`, or a fetch asked again): replaces it in
+   * place as `addRelease` does, except that only files newly done go to the episodes with no file. Each episode whose
+   * file is newly done gets all its tracks. A release no longer in the pool, or an answer that changes nothing, leaves
+   * the state as it is; the state is marked dirty only when an episode's choice changes.
+   */
+  | { readonly type: 'updateDownload'; readonly answer: ReleaseAnswer }
   /**
    * Puts a release the saved `record` names back at the end of the pool (in place when it is already there) after it
    * was fetched again, without giving it to other episodes, and restores the record's choices for the episodes whose
@@ -196,13 +213,49 @@ export function initialState(): HelperState {
 
 /**
  * Whether the user may go to `step`: step 1 always, step 2 once the pool holds a release, step 3 once at least one
- * episode has a choice: a chosen file, from a pooled release, that has tracks to line up, or "No subtitles". So
- * skipping the last episode left on step 3 stays there, and a run whose every episode has no subtitles reaches it.
+ * episode has a choice: a chosen file, from a pooled release, that is downloaded (`episodeReady`) and has tracks to
+ * line up, or "No subtitles". So skipping the last episode left on step 3 stays there, a run whose every episode has
+ * no subtitles reaches it, and one episode whose subtitles have arrived opens it while the others still download.
  */
 export function canEnter(state: HelperState, step: Step): boolean {
   if (step === 1) return true;
   if (step === 2) return state.releases.length > 0;
-  return Object.entries(state.choices).some(([e, c]) => c === 'none' || (episodeFile(state, Number(e))?.file.tracks.length ?? 0) > 0);
+  return Object.entries(state.choices).some(([e, c]) => c === 'none' || (episodeReady(state, Number(e)) && (episodeFile(state, Number(e))?.file.tracks.length ?? 0) > 0));
+}
+
+/** The download progress of a pooled release's file, or null when the release has no download or it does not list the file. */
+export function fileDownload(pooled: PooledRelease, fileId: string): ReleaseDownload['files'][number] | null {
+  return pooled.download?.files.find((f) => f.id === fileId) ?? null;
+}
+
+/** Whether a pooled release's file is downloaded: the release has no download, its download is done, or the file is. */
+export function fileReady(pooled: PooledRelease, fileId: string): boolean {
+  const download = pooled.download;
+  return download === null || download.state === 'done' || fileDownload(pooled, fileId)?.state === 'done';
+}
+
+/**
+ * Whether an episode's subtitles are in: true for an episode marked `none`, and for one whose chosen file is
+ * downloaded (`fileReady`); false for an episode with no file or whose file is still to come (queued, running or
+ * failed).
+ */
+export function episodeReady(state: Pick<HelperState, 'releases' | 'choices'>, episode: number): boolean {
+  const choice = state.choices[episode];
+  if (choice === 'none') return true;
+  if (choice === undefined) return false;
+  const pooled = releaseOf(state, choice.releaseKey);
+  return pooled !== null && fileReady(pooled, choice.fileId);
+}
+
+/** The episodes of `state` whose chosen file is still downloading: queued or running, not failed. */
+export function downloadingEpisodes(state: Pick<HelperState, 'releases' | 'choices'>): number[] {
+  return Object.entries(state.choices).flatMap(([e, c]) => {
+    if (c === 'none') return [];
+    const pooled = releaseOf(state, c.releaseKey);
+    if (pooled === null || fileReady(pooled, c.fileId)) return [];
+    const state_ = pooled.download?.state;
+    return state_ === 'queued' || state_ === 'running' ? [Number(e)] : [];
+  });
 }
 
 /** The pooled release with key `key`, or null when the pool has none. */
@@ -294,27 +347,41 @@ function removeRelease(state: HelperState, key: string): HelperState {
   return next;
 }
 
-/** The state with every episode that has no file (not one marked `none`) taking `release`'s matched file, with all its tracks, when that file has any. */
-function fillFrom(state: HelperState, release: ReleaseAnswer): HelperState {
+/**
+ * The state with every episode that has no file (not one marked `none`) taking `pooled`'s matched file, with all its
+ * tracks, when that file has any or is still to be downloaded; `only`, when given, limits it to those files.
+ */
+function fillFrom(state: HelperState, pooled: PooledRelease, only?: ReadonlySet<string>): HelperState {
+  const { release } = pooled;
   let next = state;
   for (const row of release.match.rows) {
     if (next.choices[row.episode] !== undefined || row.fileId === null) continue;
+    if (only !== undefined && !only.has(row.fileId)) continue;
     const file = release.files.find((f) => f.id === row.fileId);
-    if (!file || file.tracks.length === 0) continue;
+    if (!file || (file.tracks.length === 0 && fileReady(pooled, file.id))) continue;
     const choice: EpisodeChoice = { releaseKey: release.key, fileId: file.id, trackIds: file.tracks.map((t) => t.id) };
     next = { ...next, choices: { ...next.choices, [row.episode]: choice }, timing: without(next.timing, row.episode) };
   }
   return next;
 }
 
-/** The `addRelease` action: see its description. */
-function addRelease(state: HelperState, release: ReleaseAnswer, from: ReleaseSource): HelperState {
+/** The ids of the files of `pooled` that are downloaded now and were not in `old`. */
+function newlyReady(old: PooledRelease | null, pooled: PooledRelease): Set<string> {
+  return new Set(pooled.release.files.filter((f) => fileReady(pooled, f.id) && (old === null || !fileReady(old, f.id))).map((f) => f.id));
+}
+
+/**
+ * `release` in the pool in place of the release with its key (or at the end), with the episodes that used the old one
+ * kept as `addRelease` describes; also answers the pooled release and the files newly downloaded.
+ */
+function replaceRelease(state: HelperState, release: ReleaseAnswer, from: ReleaseSource): { next: HelperState; pooled: PooledRelease; arrived: Set<string> } {
   const key = release.key;
   const old = releaseOf(state, key);
   // a release replaced in place keeps where it first came from, so re-picking a SeaDex release from the Anime Tosho
   // search does not change whether a show change drops it
-  const pooled: PooledRelease = { release, source: old?.source ?? from };
+  const pooled: PooledRelease = { release, source: old?.source ?? from, download: release.download ?? null };
   let next: HelperState = { ...state, releases: old ? state.releases.map((p) => (p === old ? pooled : p)) : [...state.releases, pooled] };
+  const arrived = newlyReady(old, pooled);
 
   if (old) {
     const oldStrays = strayIds(old.release);
@@ -326,22 +393,45 @@ function addRelease(state: HelperState, release: ReleaseAnswer, from: ReleaseSou
       const row = release.match.rows.find((r) => r.episode === episode);
       const fits = row?.candidates.includes(choice.fileId) === true || (oldStrays.has(choice.fileId) && newStrays.has(choice.fileId));
       if (file && fits) {
-        const trackIds = choice.trackIds.filter((id) => file.tracks.some((t) => t.id === id));
-        next = { ...next, choices: { ...next.choices, [episode]: { ...choice, trackIds } } };
+        // a file still downloading had no tracks to tick: once it is in, the episode takes all of them
+        const trackIds = arrived.has(file.id) ? file.tracks.map((t) => t.id) : choice.trackIds.filter((id) => file.tracks.some((t) => t.id === id));
+        const same = trackIds.length === choice.trackIds.length && trackIds.every((id, i) => id === choice.trackIds[i]);
+        if (!same) next = { ...next, choices: { ...next.choices, [episode]: { ...choice, trackIds } } };
       } else {
         next = withoutFile(next, episode);
       }
     }
   }
+  return { next, pooled, arrived };
+}
 
-  return fillFrom(next, release);
+/** The `addRelease` action: see its description. */
+function addRelease(state: HelperState, release: ReleaseAnswer, from: ReleaseSource): HelperState {
+  const { next, pooled } = replaceRelease(state, release, from);
+  return fillFrom(next, pooled);
+}
+
+/** Whether two answers for a release say the same: the same download state and the same tracks in each file. */
+function sameAnswer(a: PooledRelease, b: ReleaseAnswer): boolean {
+  if (JSON.stringify(a.download) !== JSON.stringify(b.download ?? null)) return false;
+  if (a.release.files.length !== b.files.length || a.release.fonts.length !== b.fonts.length) return false;
+  if (JSON.stringify(a.release.match) !== JSON.stringify(b.match)) return false;
+  return a.release.files.every((f, i) => f.id === b.files[i]!.id && f.tracks.length === b.files[i]!.tracks.length);
+}
+
+/** The `updateDownload` action: see its description. */
+function updateDownload(state: HelperState, answer: ReleaseAnswer): HelperState {
+  const old = releaseOf(state, answer.key);
+  if (old === null || sameAnswer(old, answer)) return state;
+  const { next, pooled, arrived } = replaceRelease(state, answer, old.source);
+  return fillFrom(next, pooled, arrived);
 }
 
 /** The `restoreRelease` action: see its description. */
 function restoreRelease(state: HelperState, record: SubtitleRecord, release: ReleaseAnswer, disc: DiscStreams | null): HelperState {
   const source = record.releases.find((r) => r.id === release.key)?.source ?? 'local';
   const old = releaseOf(state, release.key);
-  const pooled: PooledRelease = { release, source };
+  const pooled: PooledRelease = { release, source, download: release.download ?? null };
   let next: HelperState = { ...state, releases: old ? state.releases.map((p) => (p === old ? pooled : p)) : [...state.releases, pooled] };
   const restored = fromRecord(record, [release], disc);
   const edited = new Set(next.metadata.edited);
@@ -381,12 +471,14 @@ function apply(state: HelperState, action: HelperAction): HelperState {
       return { ...state, episodeOffset: action.offset };
     case 'addRelease':
       return addRelease(state, action.release, action.from);
+    case 'updateDownload':
+      return updateDownload(state, action.answer);
     case 'restoreRelease':
       return restoreRelease(state, action.record, action.release, action.disc);
     case 'removeRelease':
       return removeRelease(state, action.key);
     case 'fillFromPool':
-      return state.releases.reduce((next, p) => fillFrom(next, p.release), state);
+      return state.releases.reduce((next, p) => fillFrom(next, p), state);
     case 'chooseFile': {
       if (action.releaseKey === null || action.fileId === null) return withoutFile(state, action.episode);
       const file = releaseOf(state, action.releaseKey)?.release.files.find((f) => f.id === action.fileId);
@@ -468,7 +560,14 @@ export function canDeselectAll(state: HelperState, episodes: readonly number[]):
  */
 export function reduce(state: HelperState, action: HelperAction): HelperState {
   let next = apply(state, action);
-  const quiet = action.type === 'goTo' || action.type === 'load' || action.type === 'saved' || action.type === 'fillDefaults' || action.type === 'chooseLineUp';
+  // a download's progress is not a change the user made; the choices it fills in are
+  const quiet =
+    action.type === 'goTo' ||
+    action.type === 'load' ||
+    action.type === 'saved' ||
+    action.type === 'fillDefaults' ||
+    action.type === 'chooseLineUp' ||
+    (action.type === 'updateDownload' && next.choices === state.choices);
   if (!quiet && next !== state) next = { ...next, dirty: true };
   while (next.step > 1 && !canEnter(next, next.step)) next = { ...next, step: (next.step - 1) as Step };
   return next;
@@ -722,7 +821,7 @@ export function fromRecord(saved: SubtitleRecord | SingleReleaseRecord, releases
     : null;
   const pool: PooledRelease[] = record.releases.flatMap((r) => {
     const release = releases.find((a) => a.key === r.id);
-    return release ? [{ release, source: r.source }] : [];
+    return release ? [{ release, source: r.source, download: release.download ?? null }] : [];
   });
 
   const timing: Record<number, EpisodeTiming> = {};

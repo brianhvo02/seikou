@@ -50,6 +50,8 @@ function fakeApi(titles: Record<number, string>): HelperApi {
     seadex: notCalled,
     searchTosho: notCalled,
     fetchRelease: notCalled,
+    download: notCalled,
+    cancelDownload: notCalled,
     upload: notCalled,
     release: notCalled,
     align: notCalled,
@@ -235,5 +237,36 @@ describe('MatchStep', () => {
     fireEvent.click(within(rowOf(3)).getByRole('checkbox', { name: 'No subtitles' }));
     expect(next.disabled).toBe(false);
     expect(description(next)).toBe('');
+  });
+});
+
+/** `answer` with file f1 done, f2 downloading 1 of its 3 tracks and f9 queued. */
+const downloadingAnswer: ReleaseAnswer = {
+  ...answer,
+  files: answer.files.map((f) => (f.id === 'f1' ? f : { ...f, tracks: [] })),
+  download: {
+    key: 'tosho-11',
+    state: 'running',
+    files: [
+      { id: 'f1', state: 'done', tracks: 2, tracksDone: 2 },
+      { id: 'f2', state: 'running', tracks: 3, tracksDone: 1 },
+      { id: 'f9', state: 'queued', tracks: 1, tracksDone: 0 },
+    ],
+  },
+};
+
+describe('MatchStep downloads', () => {
+  it("an episode whose file is downloading shows the file's progress, and one whose file is in shows its tracks", () => {
+    render(<Harness api={fakeApi({})} pool={[downloadingAnswer]} />);
+    const two = rowOf(2);
+    expect(within(two).getByText('Downloading subtitles…')).toBeTruthy();
+    const bar = within(two).getByRole('progressbar');
+    expect(bar.getAttribute('value')).toBe('1');
+    expect(bar.getAttribute('max')).toBe('3');
+    expect((within(two).getByRole('combobox') as HTMLSelectElement).value).toBe(fileValue('tosho-11', 'f2'));
+    expect(within(rowOf(1)).queryByText('Downloading subtitles…')).toBeNull();
+    expect(within(rowOf(1)).getAllByRole('checkbox', { name: /Full dialogue|Signs and songs/ })).toHaveLength(2);
+    // one episode is in, so step 3 opens while the others download
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

@@ -52,8 +52,16 @@ export interface HelperApi {
   seadex(alId: number): Promise<SeaDexAnswer>;
   /** Anime Tosho releases matching `q`. */
   searchTosho(q: string): Promise<ToshoHit[]>;
-  /** Fetches an Anime Tosho release's tracks and fonts (or answers the cached ones) and matches it at `offset`. */
+  /**
+   * Asks for an Anime Tosho release and matches it at `offset`. Answers at once: a release stored complete with
+   * `download: null`, else the release as far as it has downloaded with its `download`, the files still to come put in
+   * the order of the episodes they match at `offset`. Asking again joins the download, or tries a failed one again.
+   */
   fetchRelease(toshoId: number, offset: number): Promise<ReleaseAnswer>;
+  /** A release stored or downloading, as it is now, matched at `offset`; rejects with `not-found` when it is neither. */
+  download(key: string, offset: number): Promise<ReleaseAnswer>;
+  /** Lets go of the session's hold on a release's download; the backend cancels it once no session holds it. */
+  cancelDownload(key: string): Promise<void>;
   /** Uploads the user's own subtitle and font files as one release and matches it at `offset`. */
   upload(files: readonly File[], offset: number): Promise<ReleaseAnswer>;
   /** A cached release by its key, matched at `offset`. */
@@ -185,6 +193,7 @@ export function createApi(base: string, token: string, sessionId: string, fetchI
       throw new ApiError(0, 'network', 'The helper is not answering. Is seikou-encode serve still running?');
     }
     if (!res.ok) throw await errorOf(res);
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   }
 
@@ -203,6 +212,8 @@ export function createApi(base: string, token: string, sessionId: string, fetchI
     seadex: (alId) => request('GET', `${sessionPath}/fansubs/seadex?${q({ anilist: alId })}`),
     searchTosho: (text) => request('GET', `${sessionPath}/fansubs/search?${q({ q: text })}`),
     fetchRelease: (toshoId, offset) => request('POST', `${sessionPath}/fansubs/fetch?${q({ offset })}`, { toshoId }),
+    download: (key, offset) => request('GET', `${sessionPath}/fansubs/downloads/${enc(key)}?${q({ offset })}`),
+    cancelDownload: (key) => request('DELETE', `${sessionPath}/fansubs/downloads/${enc(key)}`),
     async upload(files, offset) {
       const batch = batchId();
       // one file at a time: the backend keeps each in the batch folder until commit

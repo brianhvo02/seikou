@@ -78,6 +78,8 @@ function fakeApi(overrides: Partial<HelperApi> = {}): HelperApi {
     seadex: vi.fn(async () => ({ notes: '', comparison: '', url: 'https://releases.moe/900101/', releases: [] })),
     searchTosho: notCalled,
     fetchRelease: notCalled,
+    download: notCalled,
+    cancelDownload: vi.fn(async () => undefined),
     upload: notCalled,
     release: notCalled,
     align: notCalled,
@@ -328,5 +330,59 @@ describe('SaveBar', () => {
     const select = (await screen.findAllByRole('combobox'))[1] as HTMLSelectElement;
     fireEvent.change(select, { target: { value: JSON.stringify(['tosho-7', '12']) } });
     await waitFor(() => expect(saveButton().disabled).toBe(false));
+  });
+});
+
+/** `release` downloading: file 11 is in, file 12 is running (none of its 1 track yet). */
+const downloading: ReleaseAnswer = {
+  ...release,
+  files: release.files.map((f) => (f.id === '11' ? f : { ...f, tracks: [] })),
+  download: {
+    key: 'tosho-7',
+    state: 'running',
+    files: [
+      { id: '11', state: 'done', tracks: 1, tracksDone: 1 },
+      { id: '12', state: 'running', tracks: 1, tracksDone: 0 },
+    ],
+  },
+};
+
+describe('SaveBar downloads', () => {
+  it('keeps Save off and says why while a chosen track downloads', async () => {
+    let finish: (a: ReleaseAnswer) => void = () => {};
+    const api = fakeApi({
+      searchTosho: vi.fn(async () => [{ toshoId: 7, title: release.label, date: 1_700_000_000 }]),
+      fetchRelease: vi.fn(async () => downloading),
+      download: vi.fn(() => new Promise<ReleaseAnswer>((r) => (finish = r))),
+    });
+    render(<App api={api} />);
+    const box = await screen.findByRole('searchbox', { name: 'Search Anime Tosho' });
+    fireEvent.change(box, { target: { value: 'lantern' } });
+    fireEvent.submit(box.closest('form')!);
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(release.label.replace(/[[\]()]/g, '\\$&')) }));
+    await waitFor(() => expect(saveButton().disabled).toBe(true));
+    expect(screen.getByText('Waiting for subtitles to download')).toBeTruthy();
+    // the page polls the download; once it is complete Save comes back
+    await waitFor(() => expect(api.download).toHaveBeenCalledWith('tosho-7', 0), { timeout: 3000 });
+    finish({ ...release, download: null });
+    await waitFor(() => expect(saveButton().disabled).toBe(false));
+    expect(screen.queryByText('Waiting for subtitles to download')).toBeNull();
+  });
+
+  it('fetching a missing release again waits for its download before restoring the saved choices', async () => {
+    const api = fakeApi({
+      record: vi.fn(async () => ({ record, missing: [] })),
+      release: vi.fn(async () => Promise.reject(new ApiError(404, 'not-found', 'No such release.'))),
+      fetchRelease: vi.fn(async () => downloading),
+      download: vi.fn(async () => ({ ...release, download: null })),
+    });
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole('button', { name: `Fetch ${release.label} again` }));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Fetched'), { timeout: 3000 });
+    expect(api.download).toHaveBeenCalledWith('tosho-7', 0);
+    // both saved episodes are back, the second one too, whose file was still downloading when the fetch answered
+    fireEvent.click(stepButton(/Episodes/));
+    const selects = (await screen.findAllByRole('combobox')) as HTMLSelectElement[];
+    expect(selects.map((s) => s.value)).toEqual([JSON.stringify(['tosho-7', '11']), JSON.stringify(['tosho-7', '12'])]);
   });
 });

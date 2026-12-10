@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useReducer } from 'react';
+import { useCallback, useReducer, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PlayerSnapshot } from '@seikou/engine';
 import { ApiError, type HelperApi } from '../api';
@@ -60,6 +60,8 @@ function fakeApi(align: HelperApi['align'], lineUpFetch: HelperApi['lineUpFetch'
     seadex: notCalled,
     searchTosho: notCalled,
     fetchRelease: notCalled,
+    download: notCalled,
+    cancelDownload: notCalled,
     upload: notCalled,
     release: notCalled,
     align: vi.fn(align),
@@ -144,6 +146,7 @@ function Harness({
   control,
   lineUp = 'line-up',
   info,
+  first = release,
 }: {
   api: HelperApi;
   controller: PlayerLike;
@@ -153,6 +156,8 @@ function Harness({
   /** The session, when not the default one. */
   info?: SessionInfo;
   after?: readonly HelperAction[];
+  /** The release pooled first, when not `release`. */
+  first?: ReleaseAnswer;
   onAction?: (action: HelperAction) => void;
   /** Filled with the harness's dispatch, so a test can change the state while the step is on screen. */
   control?: { dispatch?: (action: HelperAction) => void };
@@ -160,14 +165,17 @@ function Harness({
   const sessionInfo = info ?? session(tools);
   const [state, dispatch] = useReducer(reduce, initialState(), (s) => {
     const withTitle = reduce(s, { type: 'setTitle', title: hit });
-    const pooled = reduce(withTitle, { type: 'addRelease', release, from: 'tosho' });
+    const pooled = reduce(withTitle, { type: 'addRelease', release: first, from: 'tosho' });
     const answered = lineUp === null ? pooled : reduce(pooled, { type: 'chooseLineUp', session: sessionKey(session(tools)), choice: lineUp });
     return reduce(after.reduce(reduce, answered), { type: 'goTo', step: 3 });
   });
-  const send = (action: HelperAction) => {
-    onAction?.(action);
+  // stable, as the page's dispatch is: a step effect that depends on it must not restart at every render
+  const onActionNow = useRef(onAction);
+  onActionNow.current = onAction;
+  const send = useCallback((action: HelperAction) => {
+    onActionNow.current?.(action);
     dispatch(action);
-  };
+  }, []);
   if (control) control.dispatch = dispatch;
   return <LineUpStep api={api} state={state} dispatch={send} session={sessionInfo} episodes={episodes} controller={controller} />;
 }
@@ -561,5 +569,49 @@ describe('LineUpStep', () => {
       expect(await screen.findByRole('alertdialog')).toBe(question());
       expect(api.align).not.toHaveBeenCalled();
     });
+  });
+});
+
+/** `release` downloading: the files `done` names are in, the others still to come. */
+function downloadingRelease(done: readonly string[], tracksDone = 0): ReleaseAnswer {
+  return {
+    ...release,
+    files: release.files.map((f) => (done.includes(f.id) ? f : { ...f, tracks: [] })),
+    download: {
+      key: release.key,
+      state: 'running',
+      files: release.files.map((f) => ({ id: f.id, state: done.includes(f.id) ? 'done' : 'running', tracks: f.tracks.length, tracksDone: done.includes(f.id) ? f.tracks.length : tracksDone })),
+    },
+  };
+}
+
+describe('LineUpStep downloads', () => {
+  it('an episode on screen waiting for its subtitles lines up as soon as they arrive', async () => {
+    const api = fakeApi(async () => answer({ kind: 'offset', offsetMs: 1200, confidence: 0.92 }));
+    const control: { dispatch?: (action: HelperAction) => void } = {};
+    render(<Harness api={api} controller={fakeController()} first={downloadingRelease(['f2'], 1)} control={control} />);
+    // episode 2 is in, so the step opens; episode 1 is still downloading
+    fireEvent.click(screen.getByRole('button', { name: /Episode 1/ }));
+    expect(await screen.findByText('Downloading subtitles…')).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: 'Subtitles of episode 1' }).getAttribute('value')).toBe('1');
+    expect(api.align).not.toHaveBeenCalledWith(1, expect.anything(), expect.anything(), expect.anything());
+    act(() => control.dispatch!({ type: 'updateDownload', answer: downloadingRelease(['f1', 'f2']) }));
+    await waitFor(() => expect(api.align).toHaveBeenCalledWith(1, 'tosho-11', 'f1', expect.anything()));
+    expect(await screen.findByText('Shifted +1.20 s, confident')).toBeTruthy();
+  });
+
+  it("another file's progress does not restart a line-up that is running", async () => {
+    const signals: AbortSignal[] = [];
+    const api = fakeApi((_e, _r, _f, signal) => {
+      if (signal) signals.push(signal);
+      return new Promise<AlignAnswer>(() => {});
+    });
+    const control: { dispatch?: (action: HelperAction) => void } = {};
+    render(<Harness api={api} controller={fakeController()} first={downloadingRelease(['f1'], 0)} control={control} />);
+    await waitFor(() => expect(api.align).toHaveBeenCalledTimes(1));
+    act(() => control.dispatch!({ type: 'updateDownload', answer: downloadingRelease(['f1'], 1) }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.align).toHaveBeenCalledTimes(1);
+    expect(signals[0]!.aborted).toBe(false);
   });
 });

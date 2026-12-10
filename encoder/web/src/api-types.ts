@@ -217,8 +217,42 @@ export interface ReleaseMatch {
   readonly unmatched: readonly CachedReleaseFile[];
 }
 
-/** The answer of fetch, upload and release: the release plus its match at the requested episode offset. */
-export type ReleaseAnswer = CachedRelease & { readonly match: ReleaseMatch };
+/** Where one file of a downloading release is. */
+export type DownloadFileState = 'queued' | 'running' | 'done' | 'failed';
+
+/** One file of a release download: its id in the release, where it is, and its tracks done of all it has. */
+export interface DownloadFile {
+  /** The file's id within its release. */
+  readonly id: string;
+  /** Where the file's download is. */
+  readonly state: DownloadFileState;
+  /** Every track the file has, those the backend will leave out included. */
+  readonly tracks: number;
+  /** The tracks downloaded so far; `tracks` once the file is done. */
+  readonly tracksDone: number;
+}
+
+/**
+ * An Anime Tosho release's download: queued behind another release, running, done or failed, with each file's
+ * progress. The backend downloads one release at a time, file by file in the order of the episodes they match.
+ */
+export interface ReleaseDownload {
+  /** The release's key, `tosho-<id>`. */
+  readonly key: string;
+  /** Where the release's download is. */
+  readonly state: 'queued' | 'running' | 'done' | 'failed';
+  /** The release's files in listing order; empty until the backend has the listing. */
+  readonly files: readonly DownloadFile[];
+  /** Why the download failed; only on `failed`. */
+  readonly reason?: string;
+}
+
+/**
+ * The answer of fetch, upload, release and download: the release plus its match at the requested episode offset. A
+ * release still downloading lists every file, those not done yet with no tracks, and carries `download`; one complete
+ * answers `download: null` (an upload answers none).
+ */
+export type ReleaseAnswer = CachedRelease & { readonly match: ReleaseMatch; readonly download?: ReleaseDownload | null };
 
 /** A stretch of episode time in milliseconds from the episode's first frame. */
 export interface Span {

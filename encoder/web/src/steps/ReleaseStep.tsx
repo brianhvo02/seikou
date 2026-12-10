@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 import { useEffect, useRef, useState, type Dispatch, type FormEvent } from 'react';
 import type { HelperApi } from '../api';
-import type { ReleaseAnswer, SeaDexAnswer, SeaDexRelease, TitleHit, ToshoHit } from '../api-types';
+import type { ReleaseAnswer, ReleaseDownload, SeaDexAnswer, SeaDexRelease, TitleHit, ToshoHit } from '../api-types';
 import { canEnter, releaseOf, type HelperAction, type HelperState, type ReleaseSource } from '../helper-model';
-import { anyEpisodeHasFile, errorText, plural, refetchNotice, releaseSummary, sourceText } from './release-model';
+import { anyEpisodeHasFile, downloadTracks, errorText, plural, refetchNotice, releaseSummary, sourceText } from './release-model';
 
 /** What step 1 needs: the backend client, the page's state and the dispatcher that changes it. */
 export interface ReleaseStepProps {
@@ -48,6 +48,40 @@ function ShowLine({ hit }: { hit: TitleHit }) {
   );
 }
 
+/** The Anime Tosho id a release key names (`tosho-<id>`), or null for the user's own files. */
+function toshoIdOf(key: string): number | null {
+  const m = /^tosho-(\d+)$/.exec(key);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Where a pooled release's download is: a bar named after the release with its tracks done while it runs, `Queued`
+ * while another release downloads first, or why it failed with Try again. Nothing once it is complete.
+ */
+function DownloadLine({ label, download, onRetry, retrying }: { label: string; download: ReleaseDownload | null; onRetry: () => void; retrying: boolean }) {
+  if (download === null || download.state === 'done') return null;
+  if (download.state === 'queued') return <span className="download-line muted">Queued</span>;
+  if (download.state === 'failed') {
+    return (
+      <span className="download-line download-failed">
+        <span className="error">{download.reason ?? 'The download failed.'}</span>
+        <button type="button" className="quiet" disabled={retrying} onClick={onRetry}>
+          Try again
+        </button>
+      </span>
+    );
+  }
+  const { done, total } = downloadTracks(download);
+  return (
+    <span className="download-line">
+      <progress className="download-bar" aria-label={label} max={Math.max(total, 1)} value={done} />
+      <span className="muted num">
+        {done} of {total} tracks
+      </span>
+    </span>
+  );
+}
+
 /** A request's error, shown beside the control that caused it. */
 function Problem({ text }: { text: string | null }) {
   return text === null ? null : (
@@ -68,6 +102,12 @@ function Problem({ text }: { text: string | null }) {
  * the offset and keep their old match. A pick fetched at an offset the user has changed meanwhile is fetched again at
  * the new one. "Next" opens step 2 once a release is pooled; when no pooled file matched an episode, a line under it
  * says to pick the files on the Episodes step.
+ *
+ * An Anime Tosho release is downloaded file by file by the backend, one release at a time; a pooled release shows its
+ * bar while it downloads (`7 of 24 tracks`), `Queued` while another goes first, or why its download failed with Try
+ * again, which asks for it again. It is usable at once: each episode gets its file as that file arrives. A new offset
+ * asks again for a release still downloading (rather than reading it), so the files still to come follow the
+ * episodes at the new offset. The page polls the downloads and lets go of a removed release's (`useDownloads`).
  */
 export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
   const { title, releases, episodeOffset } = state;
@@ -92,6 +132,8 @@ export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
   const [refetchProblem, setRefetchProblem] = useState<string | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // keys of the releases whose Try again is on its way
+  const [retrying, setRetrying] = useState<ReadonlySet<string>>(() => new Set());
   // bumped when the show is cleared: a pick still on its way for the old show is dropped
   const fetchSeq = useRef(0);
   // what an answer arriving later must be checked against: the offset now in force, and the pool as it is now
@@ -229,7 +271,14 @@ export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
   const refetchPool = async (offset: number) => {
     setPending((n) => n + 1);
     try {
-      const settled = await Promise.allSettled(releases.map((p) => api.release(p.release.key, offset)));
+      // a release still downloading is asked for again, so the files still to come follow the new offset's episodes
+      const settled = await Promise.allSettled(
+        releases.map((p) => {
+          const toshoId = toshoIdOf(p.release.key);
+          const running = p.download?.state === 'queued' || p.download?.state === 'running';
+          return running && toshoId !== null ? api.fetchRelease(toshoId, offset) : api.release(p.release.key, offset);
+        }),
+      );
       if (offsetNow.current !== offset) return;
       const failed: string[] = [];
       settled.forEach((result, i) => {
@@ -241,6 +290,27 @@ export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
       setRefetchProblem(refetchNotice(failed));
     } finally {
       setPending((n) => n - 1);
+    }
+  };
+
+  /** Asks again for a release whose download failed; the backend queues it again, keeping the files it already has. */
+  const tryAgain = async (key: string) => {
+    const toshoId = toshoIdOf(key);
+    if (toshoId === null) return;
+    setRetrying((r) => new Set(r).add(key));
+    setFetchError(null);
+    try {
+      const offset = offsetNow.current;
+      const answer = await api.fetchRelease(toshoId, offset);
+      if (offset === offsetNow.current) dispatch({ type: 'updateDownload', answer });
+    } catch (err) {
+      setFetchError(errorText(err));
+    } finally {
+      setRetrying((r) => {
+        const next = new Set(r);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -312,7 +382,7 @@ export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
         <section aria-labelledby="in-use-heading" className="block">
           <h2 id="in-use-heading">Releases in use</h2>
           <ul className="releases-in-use">
-            {releases.map(({ release, source }) => {
+            {releases.map(({ release, source, download }) => {
               const summary = releaseSummary(release, release.match.rows);
               return (
                 <li key={release.key} className="release-in-use">
@@ -324,6 +394,7 @@ export function ReleaseStep({ api, state, dispatch }: ReleaseStepProps) {
                       {summary.languages.length > 0 && <>, {summary.languages.join(', ')}</>}, {plural(summary.fonts, 'font')}
                     </span>
                     {summary.unmatched > 0 && <span className="unmatched-note">{plural(summary.unmatched, 'file')} matched no episode of this disc.</span>}
+                    <DownloadLine label={release.label} download={download} retrying={retrying.has(release.key)} onRetry={() => void tryAgain(release.key)} />
                   </div>
                   <button type="button" className="quiet" aria-label={`Remove ${release.label}`} onClick={() => dispatch({ type: 'removeRelease', key: release.key })}>
                     Remove
