@@ -559,7 +559,7 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
     // while one filed with a group takes the new one; a copy keeps following its source while there is one. Under a
     // title, the others are numbered by their own numbers, keeping their distance from this one's: a missing volume
     // leaves a gap. Only when no disc in the group has a number are they numbered by
-    // place; when some have one, those without are left as they are ('no-number'). When this disc has no number of its
+    // place (the volumes of a volume set too, when each is one disc); when some have one, those without are left as they are ('no-number'). When this disc has no number of its
     // own, the others keep theirs, and one that would take the number given here is left as it is ('conflict').
     const group = groupKey(disc);
     const order = evidence
@@ -568,6 +568,8 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
     const at = order.indexOf(disc);
     const own = parsedNumber(disc);
     const anyNumber = order.some((e) => parsedNumber(e) !== null);
+    // volumes of one disc each, in a folder where no name gives a volume or a number: the volumes go by place too
+    const volumesByPlace = choice.kind === 'title' && choice.disc === null && !anyNumber && order.every((e) => discVolume(e.path) === null);
     for (const [i, e] of order.entries()) {
       if (e === disc) continue;
       const origin = owner.choiceOrigin(e.discId);
@@ -578,7 +580,8 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
       let c: OwnerChoice = choice;
       if (choice.kind === 'title' && choice.volume !== undefined) {
         // a volume set: each disc takes the volume and disc its own names give
-        const theirs = discVolume(e.path);
+        const byPlace = choice.volume + i - at;
+        const theirs = discVolume(e.path) ?? (volumesByPlace && byPlace >= 1 && byPlace <= 1000 ? { volume: byPlace, disc: null } : null);
         if (theirs === null) {
           skipped.push({ discId: e.discId, reason: 'no-number' });
           continue;

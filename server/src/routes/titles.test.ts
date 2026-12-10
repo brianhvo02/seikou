@@ -393,6 +393,25 @@ describe('owner title routes', () => {
     expect(owner.snapshot().choices.get(extras.discId)).toEqual(single);
   });
 
+  it('numbers the volumes by place when no name in the folder gives one', async () => {
+    const vols = [1, 2, 3, 4].map((n) => ev(`media1/Misc/Brass Kite S01/BRASS_KITE_${n}`, {}, `BK${n}`));
+    await start({ more: vols });
+    const t = await token(true);
+    const title = (await (await send('POST', '/api/admin/titles', t, { kind: 'series', name: 'Brass Kite', seasons: 1 })).json()) as OwnTitle;
+    const [k1, k2, k3, k4] = vols as [DiscEvidence, DiscEvidence, DiscEvidence, DiscEvidence];
+    const choice = { kind: 'title', titleId: title.id, season: 1, disc: null, volume: 2 };
+    const res = await send('PUT', `/api/admin/discs/${encodeURIComponent(k2.discId)}/choice`, t, { choice, applyToGroup: true });
+    expect(await res.json()).toEqual({ skipped: [] });
+    const { choices } = owner.snapshot();
+    expect(choices.get(k1.discId)).toEqual({ ...choice, volume: 1 });
+    expect(choices.get(k3.discId)).toEqual({ ...choice, volume: 3 });
+    expect(choices.get(k4.discId)).toEqual({ ...choice, volume: 4 });
+    // a place before volume 1 is left as it was
+    const again = await send('PUT', `/api/admin/discs/${encodeURIComponent(k2.discId)}/choice`, t, { choice: { ...choice, volume: 1 }, applyToGroup: true });
+    expect(await again.json()).toEqual({ skipped: [{ discId: k1.discId, reason: 'no-number' }] });
+    expect(owner.snapshot().choices.get(k3.discId)).toEqual({ ...choice, volume: 2 });
+  });
+
   it('starts a run when a choice names an entry that is not loaded, without waiting for it', async () => {
     await start();
     const t = await token(true);
