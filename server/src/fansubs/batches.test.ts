@@ -276,4 +276,33 @@ describe('FansubBatches with the real picks', () => {
     for (let i = 0; i < 19; i++) picks.countPick('p1');
     expect(() => picks.countPick('p1')).toThrow(TooManyPicks);
   });
+
+  it('Up next after a stop makes the pick afresh', async () => {
+    const trackXz = readFileSync(new URL('../../../packages/fansubs/src/__fixtures__/track.ass.xz', import.meta.url));
+    const gate = deferred<void>();
+    const downloads: string[] = [];
+    const tosho = {
+      byId: async () => RELEASE,
+      async download(url: string) {
+        if (url.endsWith('/attachments')) throw new NotFoundOnTosho('no pack');
+        downloads.push(url);
+        await gate.promise;
+        return trackXz;
+      },
+      fontPackUrl: (fileId: number) => `https://tosho.example/file/${fileId}/attachments`,
+    } as unknown as Tosho;
+    const cache = { get: (_url: string, fn: () => Promise<Buffer>) => fn() } as unknown as FetchCache;
+    const lookup = { discIds: () => [], durationMs: () => null } as unknown as FansubDiscs;
+    const picks = new FansubPicks({ dataDir: tmp, tosho, cache, discs: async () => null, lookup, decoder: {} as AudioDecoder, log: () => {} });
+    const batches = new FansubBatches({ picks, tosho, targets: () => SEASON, log: () => {} });
+
+    const batch = await batches.start('p1', REQ);
+    await until(() => downloads.includes(trackUrl(104)));
+    batches.stop('p1', batch.id);
+    const upNext = picks.pick('p1', { fileId: 104, track: 0, discKey: 'disc-a', playlistId: '00004' });
+    gate.resolve();
+    await expect(upNext).resolves.toMatchObject({ pick: true });
+    expect(picks.status({ fileId: 104, track: 0, discKey: 'disc-a', playlistId: '00004' })).toBe('ready');
+    expect(batches.get('p1', batch.id)!.items[0]).toMatchObject({ status: 'failed', reason: 'stopped' });
+  });
 });

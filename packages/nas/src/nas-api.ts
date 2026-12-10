@@ -1007,7 +1007,7 @@ export interface FansubPickStatus {
 }
 
 /** A viewer's pick: shaped as a stored subtitle, its files under `fansubs/picks/<id>/`. */
-export type FansubPick =StoredSubtitle & { readonly pick: true; readonly source: FansubSource };
+export type FansubPick = StoredSubtitle & { readonly pick: true; readonly source: FansubSource };
 
 /** How a fansub's timing was lined up with the disc's audio. */
 export type FansubAlignment =

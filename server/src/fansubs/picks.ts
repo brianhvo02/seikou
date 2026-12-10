@@ -120,7 +120,8 @@ export class FansubPicks {
   private readonly stages = new Map<string, PickStage>();
   /** Ids of the builds an interactive caller waits on. */
   private readonly interactive = new Set<string>();
-  private idleWaiters: (() => void)[] = [];
+  /** Conditions waited on; each is checked again whenever the interactive builds change, and dropped once it holds. */
+  private readonly waiters = new Set<() => boolean>();
   private sweptAt = 0;
 
   constructor(private readonly opts: FansubPicksOptions) {
@@ -171,6 +172,11 @@ export class FansubPicks {
       return kept.subtitle;
     }
     const running = this.building.get(id);
+    if (running?.abort.signal.aborted) {
+      // a stopped build can't be joined: once it has settled, the pick is kept or made afresh
+      await running.work.catch(() => {});
+      return this.pick(personId, req, opts);
+    }
     if (running) {
       this.join(id, running, opts);
       return running.work;
@@ -182,7 +188,7 @@ export class FansubPicks {
         this.building.delete(id);
         this.stages.delete(id);
         this.interactive.delete(id);
-        this.wakeIdle();
+        this.recheck();
       }),
       paced, abort, keep: false, signals: [],
     };
@@ -205,8 +211,7 @@ export class FansubPicks {
 
   /** Resolves once no interactive pick is being made (at once when none is). */
   whenNoInteractive(): Promise<void> {
-    if (this.interactive.size === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idleWaiters.push(resolve));
+    return this.until(() => this.interactive.size === 0);
   }
 
   /** Counts one pick against `personId`'s hourly limit; throws `TooManyPicks` past it. */
@@ -229,6 +234,7 @@ export class FansubPicks {
     if (opts.urgent ?? true) {
       build.paced.urgent = true;
       this.interactive.add(id);
+      this.recheck();
     }
     const signal = opts.signal;
     if (!signal) {
@@ -241,15 +247,39 @@ export class FansubPicks {
     }, { once: true });
   }
 
-  private wakeIdle(): void {
-    if (this.interactive.size > 0) return;
-    const waiters = this.idleWaiters;
-    this.idleWaiters = [];
-    for (const w of waiters) w();
+  /** Resolves once `holds` is true (at once when it is), or rejects with the signal's reason once it aborts. */
+  private until(holds: () => boolean, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (holds()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const check = (): boolean => {
+        if (!holds()) return false;
+        signal?.removeEventListener('abort', abort);
+        resolve();
+        return true;
+      };
+      const abort = (): void => {
+        this.waiters.delete(check);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      this.waiters.add(check);
+    });
+  }
+
+  private recheck(): void {
+    for (const check of [...this.waiters]) if (check()) this.waiters.delete(check);
   }
 
   private async build(id: string, personId: string, req: FansubPickRequest, paced: PacedOptions, opts: PickOptions): Promise<FansubPick> {
-    const { tosho, cache } = this.opts;
+    const { cache } = this.opts;
+    // A background build sends no request while an interactive pick is being made, unless a join has made it interactive.
+    const turn = (): Promise<void> => this.until(() => paced.urgent === true || this.interactive.size === 0, paced.signal);
+    const tosho: Tosho = {
+      ...this.opts.tosho,
+      byId: async (...a) => (await turn(), this.opts.tosho.byId(...a)),
+      download: async (...a) => (await turn(), this.opts.tosho.download(...a)),
+    };
     let release = opts.release ?? null;
     if (!release) {
       const releaseId = this.releaseOf.get(req.fileId);

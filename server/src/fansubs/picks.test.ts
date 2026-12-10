@@ -17,6 +17,8 @@ const trackUrl = (fileId: number, track: number): string => `https://tosho.examp
 const RELEASE: ToshoRelease = {
   id: 900, title: '[grp] Lantern Road - 01 [1080p]', infoHash: 'a'.repeat(40), date: 0, files: [
     { id: 11, name: '[grp] Lantern Road - 01.mkv', size: 1000, tracks: [{ track: 0, language: 'eng', name: 'Full', format: 'ASS', url: trackUrl(11, 0), isDefault: true, forced: false }] },
+    { id: 21, name: '[grp] Lantern Road - 02.mkv', size: 1000, tracks: [0, 1].map((track) => ({ track, language: 'eng', name: track ? 'Signs' : 'Full', format: 'ASS', url: trackUrl(21, track), isDefault: !track, forced: false })) },
+    { id: 22, name: '[grp] Lantern Road - 03.mkv', size: 1000, tracks: [{ track: 0, language: 'eng', name: 'Full', format: 'ASS', url: trackUrl(22, 0), isDefault: true, forced: false }] },
   ],
 } as unknown as ToshoRelease;
 const req = (playlistId = '00001'): FansubPickRequest => ({ fileId: 11, track: 0, discKey: 'disc-a', playlistId });
@@ -30,6 +32,8 @@ function gate(): { wait: Promise<void>; open: () => void } {
 
 let tmp: string;
 let downloadGate: Promise<void> | null;
+/** Per URL, held over `downloadGate`. */
+let urlGates: Map<string, Promise<void>>;
 let discsGate: Promise<void> | null;
 let byId: ReturnType<typeof vi.fn>;
 let downloads: { url: string; urgent: boolean | undefined }[];
@@ -42,7 +46,7 @@ function makePicks(): FansubPicks {
     async download(url: string, opts?: { urgent?: boolean }) {
       downloads.push({ url, urgent: opts?.urgent });
       if (url.endsWith('/attachments')) throw new NotFoundOnTosho('no pack');
-      await downloadGate;
+      await (urlGates.get(url) ?? downloadGate);
       return TRACK_XZ;
     },
     fontPackUrl: (fileId: number) => `https://tosho.example/file/${fileId}/attachments`,
@@ -68,6 +72,7 @@ async function until(check: () => boolean): Promise<void> {
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'fansub-picks-'));
   downloadGate = null;
+  urlGates = new Map();
   discsGate = null;
   downloads = [];
   discsAsked = 0;
@@ -142,5 +147,48 @@ describe('FansubPicks', () => {
     await settle();
     expect(free).toBe(true);
     expect(picks.interactiveBuilding()).toBe(0);
+  });
+
+  it('a background build sends nothing more while an interactive pick builds', async () => {
+    const picks = makePicks();
+    const first = gate();
+    const urgentTrack = gate();
+    urlGates.set(trackUrl(21, 0), first.wait);
+    urlGates.set(trackUrl(22, 0), urgentTrack.wait);
+    const background = picks.pick('p1', { fileId: 21, track: 0, discKey: 'disc-a', playlistId: '00002' }, { urgent: false, count: false });
+    await until(() => downloads.some((d) => d.url === trackUrl(21, 0)));
+    const urgent = picks.pick('p1', { fileId: 22, track: 0, discKey: 'disc-a', playlistId: '00003' });
+    await until(() => downloads.some((d) => d.url === trackUrl(22, 0)));
+    // the background build's first track lands while the urgent pick is still downloading
+    first.open();
+    for (let i = 0; i < 20; i++) await settle();
+    expect(downloads.some((d) => d.url === trackUrl(21, 1))).toBe(false);
+    urgentTrack.open();
+    await urgent;
+    await background;
+    expect(downloads.some((d) => d.url === trackUrl(21, 1))).toBe(true);
+    const order = downloads.map((d) => d.url);
+    expect(order.indexOf(trackUrl(21, 1))).toBeGreaterThan(order.indexOf('https://tosho.example/file/22/attachments'));
+  });
+
+  it('a background build an interactive caller joins goes on at once', async () => {
+    const picks = makePicks();
+    const first = gate();
+    const other = gate();
+    urlGates.set(trackUrl(21, 0), first.wait);
+    urlGates.set(trackUrl(22, 0), other.wait);
+    const bgReq = { fileId: 21, track: 0, discKey: 'disc-a', playlistId: '00002' };
+    const background = picks.pick('p1', bgReq, { urgent: false, count: false });
+    await until(() => downloads.some((d) => d.url === trackUrl(21, 0)));
+    const urgent = picks.pick('p1', { fileId: 22, track: 0, discKey: 'disc-a', playlistId: '00003' });
+    first.open();
+    for (let i = 0; i < 10; i++) await settle();
+    expect(downloads.some((d) => d.url === trackUrl(21, 1))).toBe(false);
+    // Up next asks for the held build: it is interactive now and doesn't wait on itself or the other pick
+    const joined = picks.pick('p1', bgReq);
+    await until(() => downloads.some((d) => d.url === trackUrl(21, 1)));
+    await expect(Promise.all([background, joined])).resolves.toHaveLength(2);
+    other.open();
+    await urgent;
   });
 });
