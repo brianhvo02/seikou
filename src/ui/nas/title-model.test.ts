@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DiscSlot, SeasonDetail, TitleDetail, TitleKind, TitleNames, TitleSummary } from '@seikou/nas/nas-api';
-import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, seasonCounts, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
+import { copiesLabel, discHeading, displayName, emptyLibraryText, episodeMeta, initials, recentlyAdded, searchTitles, watchable, watchableLabel, seasonCounts, seasonLabel, secondaryName, seasonGroups, shelf, titleMeta } from './title-model';
 
 // Every title here is made up (ruling R4).
 
@@ -60,6 +60,17 @@ describe('shelf', () => {
     expect(shelf(ALL, 'series').map((t) => t.id)).toEqual(['a:4', 'a:2', 'a:1']);
     expect(shelf(ALL, 'movie').map((t) => t.id)).toEqual(['a:3']);
     expect(shelf(ALL, 'music').map((t) => t.id)).toEqual(['m:1']);
+  });
+});
+
+describe('watchable', () => {
+  it('lists series and movies together by name, without music, and names the list by what it holds', () => {
+    const ids = watchable(ALL).map((t) => t.id);
+    expect([...ids].sort()).toEqual(['a:1', 'a:2', 'a:3', 'a:4']);
+    expect(ids).toEqual([...shelf(ALL, 'series'), ...shelf(ALL, 'movie')].sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)).map((t) => t.id));
+    expect(watchableLabel(3, 1)).toBe('Series and movies');
+    expect(watchableLabel(3, 0)).toBe('Series');
+    expect(watchableLabel(0, 2)).toBe('Movies');
   });
 });
 

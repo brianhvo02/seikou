@@ -8,7 +8,11 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
-- **Arrow keys and TV remotes on every page:** outside the player, the arrow keys (a remote's D-pad) move between buttons, links and cards, OK or Enter presses one, and the remote's Back key goes back. A small ‹ › pair at the bottom left steps back and forward through the pages you visited.
+- **Movies in the library's list:** the NAS library's front page lists series and movies together from A to Z (movies were only on their own shelf).
+- **Fold Continue watching and Recently added:** click either heading in the library to fold that row away or bring it back; the device remembers.
+- **The name goes home:** the Seikou name at the top left returns to the first screen from any NAS screen.
+- **NAS settings in groups:** People, Library, Titles to check, Away from home and Subtitles, with a list of them to jump between; adding a device and Rescan each have their own panel.
+- **Arrow keys and TV remotes on every page:** outside the player, the arrow keys (a remote's D-pad) move between buttons, links and cards, OK or Enter presses one, and the remote's Back key goes back. A small ‹ › pair beside the name at the top steps back and forward through the pages you visited.
 - **Subtitles for every episode of a long title:** on a NAS disc whose title plays several episodes in one go, one Anime Tosho pick now loads a track for each episode, each lined up with its own episode and placed at its start; stored subtitles attached to the title's chapters load together the same way. The set comes back on a resume. The Anime Tosho part needs the NAS server on this version.
 - **Join two titles yourself:** on a series title, an owner's **Join with another title…** makes it one title with another AniList series of the library, in the order you choose, for shows AniList doesn't link. **Separate shows** undoes it. Needs the NAS server on this version.
 - **A typed subtitle delay:** in the Subtitles menu, click a subtitle file's timing shift to type it, in seconds (`-1.25`) or milliseconds (`350ms`), instead of stepping 100 ms at a time.

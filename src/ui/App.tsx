@@ -12,7 +12,6 @@ import { HelpLoadBoundary } from './help/HelpLoadBoundary';
 import { LandingScreen } from './LandingScreen';
 import { levelSessionOf } from './nas/level-session';
 import { NasClient } from './nas/nas-client';
-import { HistoryArrows } from './HistoryArrows';
 import { installSpatialNav } from './spatial-nav';
 import { getNasHistory, useNasRoute } from './nas/nas-history';
 import { idbNasStore, pairingKey } from './nas/nas-store';
@@ -299,7 +298,6 @@ export function App(): ReactElement {
   useEffect(() => installSpatialNav(window, { enabled: () => !discOpenNow.current, onBack: () => history.back(null) }), [history]);
   return (
     <div className="app" data-testid="app">
-      {!discOpen && <HistoryArrows history={history} />}
       {TOUCH_LOG && <TouchLog />}
       {waitingWorker && shouldPromptUpdate({ waiting: true, engineState: snapshot.engineState }) && <UpdatePrompt worker={waitingWorker} />}
       {!discOpen && help !== null ? (

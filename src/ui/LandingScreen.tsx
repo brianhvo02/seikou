@@ -11,6 +11,7 @@ import { LibraryTabs, NARROW_BAR } from './nas/LibraryTabs';
 import { useMediaQuery } from './media-query';
 import { NAS_MESSAGES, type NasClient } from './nas/nas-client';
 import { AppLink } from './help/HelpLink';
+import { HistoryArrows } from './HistoryArrows';
 import { useNasRoute, type NasHistory } from './nas/nas-history';
 import { isEncodesRoute, nasRoutePath, type NasRoute } from './nas/nas-route';
 import type { PlayingRoute } from './nas/playing-route';
@@ -599,10 +600,16 @@ export function LandingScreen({ controller, theme, snapshot, nas, places, histor
   return (
     <main className={`landing${browsing ? ' browsing' : ''}`} data-testid="landing">
       <header className="app-bar">
+        <div className="app-lead">
         <h1 className="app-name">
-          <img className="app-mark" src="/favicon.svg" alt="" width={32} height={32} />
-          Seikou
+          {/* the name is the way home from any NAS screen */}
+          <AppLink history={history} to="/" className="app-home" testId="app-home">
+            <img className="app-mark" src="/favicon.svg" alt="" width={32} height={32} />
+            Seikou
+          </AppLink>
         </h1>
+        <HistoryArrows history={history} />
+        </div>
         {!narrowBar && tabs}
         <div
           className={`drop-zone${dragging ? ' dragging' : ''}`}

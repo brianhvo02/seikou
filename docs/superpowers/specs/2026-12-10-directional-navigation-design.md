@@ -26,10 +26,9 @@ Keys left alone: one another handler took (`defaultPrevented`: the season tabs, 
 
 `BrowserBack`, `GoBack` and `XF86Back` call `onBack`, which is `history.back(null)`.
 
-**Back and Forward** (`src/ui/HistoryArrows.tsx`). `NasHistory` already counts the entries behind (`depth`). It now also keeps the deepest entry it knows (`top`: the depth of the last push, raised by a pop that lands deeper), so `canForward()` is `depth() < top` and `forward()` calls `history.forward()`. The pair is a fixed pill at the bottom left (44 px targets, the app's tokens), labelled "Go back" and "Go forward" so they never share a name with a page's own Back button, a button disabled when there is nowhere to go, and nothing at all until there is.
+**Back and Forward** (`src/ui/HistoryArrows.tsx`). `NasHistory` already counts the entries behind (`depth`). It now also keeps the deepest entry it knows (`top`: the depth of the last push, raised by a pop that lands deeper), so `canForward()` is `depth() < top` and `forward()` calls `history.forward()`. The pair sits beside the name in the top bar of the library and help pages (it was first a fixed pill at the bottom left, which covered page content, and moved on 2026-12-10), labelled "Go back" and "Go forward" so they never share a name with a page's own Back button, a button disabled when there is nowhere to go, and nothing at all until there is.
 
 ## Left open
 
 - After a reload the entries ahead are not known, so Forward stays off until the next step back.
-- The pill can sit over the last lines of a page on a small phone.
 - A TV's colour and media keys do nothing outside the player.

@@ -22,7 +22,7 @@ When paired, the first screen shows who you are paired as, with **Open from NAS*
 
 - A search box (English, romaji or Japanese titles).
 - **Series**, **Movies** and **Music** shelves, with a letter index to jump along a long list.
-- **Continue watching** and **Recently added** on the front page.
+- **Continue watching** and **Recently added** on the front page, above every series and movie from A to Z. Click either heading to fold that row away; the device remembers it.
 - **Browse by folder instead** at the bottom, for discs the NAS has not filed under a title.
 
 The NAS files each disc under a title by itself. A series has seasons, each with an **Episodes** tab and a **Discs** tab, plus **Extras**. A watched mark shows how far you are in each episode.

@@ -1,3 +1,4 @@
+import { HistoryArrows } from '../HistoryArrows';
 import { useEffect, useRef, type MouseEvent, type ReactElement } from 'react';
 import pages from 'virtual:help-pages';
 import type { NasHistory } from '../nas/nas-history';
@@ -55,9 +56,12 @@ export function HelpScreen({ history, theme, slug, hash }: HelpScreenProps): Rea
   return (
     <main className="help" data-testid="help">
       <header className="help-head">
-        <AppLink history={history} to="/" className="help-home" testId="help-home">
-          {APP_TITLE}
-        </AppLink>
+        <span className="app-lead">
+          <AppLink history={history} to="/" className="help-home" testId="help-home">
+            {APP_TITLE}
+          </AppLink>
+          <HistoryArrows history={history} />
+        </span>
         <ThemeSwitch theme={theme} />
       </header>
       <div className="help-layout">

@@ -977,6 +977,15 @@ test('the owner invites Mika, who pairs as Mika, then removes Mika, and rescans'
   await openLibrary(page, browserName);
   await page.getByTestId('nas-settings').click();
   await expect(page.getByTestId('nas-admin')).toBeVisible();
+  // The index jumps to a group, and the name at the top left goes home; Back returns to the settings.
+  await page.getByTestId('settings-jump-subtitles').click();
+  await expect(page.getByTestId('fansub-languages').locator('h3')).toBeFocused();
+  await page.getByTestId('app-home').click();
+  await expect(page.getByTestId('nas-admin')).toHaveCount(0);
+  await expect(page).toHaveURL(/:\d+\/(\?.*)?$/);
+  await page.goBack();
+  await page.getByTestId('nas-settings').click();
+  await expect(page.getByTestId('nas-admin')).toBeVisible();
   // A code for a new person, Mika, not an owner, sent as an invite.
   await expect(page.getByTestId('nas-code-person')).toHaveValue('new');
   await page.getByTestId('nas-new-person-name').fill('Mika');
@@ -1337,9 +1346,9 @@ test('on a phone the header is compact, and the alphabet bars sit clear of the l
     // Starfall Wanderer reads ほしふり: a tap on は re-sorts by reading, a tap on S back to A–Z
     const heading = page.locator('.title-section', { hasText: /^Series / });
     await right.locator('[data-rail-key="は"]').tap();
-    await expect(heading).toHaveText('Series 五十音順');
+    await expect(heading).toHaveText('Series and movies 五十音順');
     await left.locator('[data-rail-key="S"]').tap();
-    await expect(heading).toHaveText('Series A–Z');
+    await expect(heading).toHaveText('Series and movies A–Z');
   } finally {
     await phone.close();
   }

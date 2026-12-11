@@ -1,3 +1,4 @@
+import { FoldSection } from './FoldSection';
 import { useEffect, useState, type ReactElement } from 'react';
 import type { ContinueItem } from '@seikou/nas/nas-api';
 import type { NasClient } from './nas-client';
@@ -105,13 +106,12 @@ export function ContinueRow({ nas, history, library }: ContinueRowProps): ReactE
     );
   };
   return (
-    <>
-      <h3 className="title-section">Continue watching</h3>
+    <FoldSection id={library === 'encodes' ? 'continue-encodes' : 'continue'} title="Continue watching">
       <ul className="continue-row" data-testid="continue-row">
         {shown.map((item) => (
           <ContinueCard key={item.encodeId ? `${item.kind}/${item.encodeId}` : `${item.discKey}/${item.playlistId}`} nas={nas} item={item} onOpen={open} />
         ))}
       </ul>
-    </>
+    </FoldSection>
   );
 }

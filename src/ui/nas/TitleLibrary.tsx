@@ -25,8 +25,9 @@ import { preflightDisc, SeasonScreen } from './SeasonScreen';
 import { SeriesScreen } from './SeriesScreen';
 import { ENGLISH_KEYS, englishKey, firstOfEach, japaneseOrder, KANA_ROWS, kanaRow } from './title-index';
 import type { OwnerFiling } from './FileDifferently';
-import { displayName, emptyLibraryText, recentlyAdded, searchTitles, seasonLabel, secondaryName, shelf } from './title-model';
+import { displayName, emptyLibraryText, recentlyAdded, searchTitles, seasonLabel, secondaryName, shelf, watchable, watchableLabel } from './title-model';
 import { UnsortedScreen } from './UnsortedScreen';
+import { FoldSection } from './FoldSection';
 import { nameLang } from '../name-lang';
 
 interface TitleLibraryProps {
@@ -615,7 +616,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   /** On the Music shelf the search finds artists, by their names or a release's title. */
   const artistResults = onMusic && searching ? searchArtists(musicGroups, draft) : [];
   /**
-   * The list the alphabet bars index: a Series or Movies shelf, the Music shelf's artists, or the library's Series A–Z;
+   * The list the alphabet bars index: a Series or Movies shelf, the Music shelf's artists, or the library's series and movies A–Z;
    * none under a search.
    */
   const indexBase =
@@ -625,8 +626,8 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
         ? shelf(titles, picked)
         : onMusic
           ? musicGroups.map((g) => g.index)
-          : picked === null && counts.series! > 0
-            ? shelf(titles, 'series')
+          : picked === null && counts.series! + counts.movie! > 0
+            ? watchable(titles)
             : null;
   const indexing = indexBase !== null && indexBase.length > 0;
   const indexed = !indexing ? null : onMusic ? artistIndex(musicGroups, order) : order === 'ja' ? japaneseOrder(indexBase) : indexBase;
@@ -767,15 +768,16 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
           ) : (
             <>
               <ContinueRow nas={nas} history={history} />
-              <h3 className="title-section">Recently added</h3>
-              <ul className="title-grid">
-                {recentlyAdded(titles).map((t) => (
-                  <TitleCard key={t.id} nas={nas} title={t} onOpen={openTitle} />
-                ))}
-              </ul>
-              {counts.series! > 0 && (
+              <FoldSection id="recent" title="Recently added">
+                <ul className="title-grid">
+                  {recentlyAdded(titles).map((t) => (
+                    <TitleCard key={t.id} nas={nas} title={t} onOpen={openTitle} />
+                  ))}
+                </ul>
+              </FoldSection>
+              {counts.series! + counts.movie! > 0 && (
                 <>
-                  <h3 className="title-section">Series {orderLabel}</h3>
+                  <h3 className="title-section">{watchableLabel(counts.series!, counts.movie!)} {orderLabel}</h3>
                   <ul className="title-list">
                     {(indexed ?? []).map((t) => (
                       <TitleRow key={t.id} nas={nas} title={t} onOpen={openTitle} jump={jumpOf.get(t.id)} />

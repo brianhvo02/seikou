@@ -52,6 +52,15 @@ interface ShownCode {
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** The settings' groups, in page order, as the index names them. */
+const SETTINGS_GROUPS = [
+  { id: 'people', label: 'People' },
+  { id: 'library', label: 'Library' },
+  { id: 'check', label: 'Titles to check' },
+  { id: 'away', label: 'Away from home' },
+  { id: 'subtitles', label: 'Subtitles' },
+] as const;
+
 /**
  * The title library's part of NAS settings: the matching status, the release gate (as the NAS reports it; turning it on
  * asks first) and TMDB's attribution. Absent when the NAS has no title library (its status route answers 404).
@@ -462,8 +471,33 @@ export function AdminScreen({ nas, thisDeviceId, onClose, onAccessLost, now = Da
 
   const at = now();
 
+  // The index lists only the groups that hold something on this NAS (an older one has no relay, no title library…).
+  const pageRef = useRef<HTMLElement>(null);
+  const [shown, setShown] = useState<readonly string[]>(['people', 'library']);
+  useEffect(() => {
+    const page = pageRef.current;
+    if (!page) return;
+    const read = (): void => {
+      const ids = [...page.querySelectorAll<HTMLElement>('.settings-group')].filter((g) => g.childElementCount > 0).map((g) => g.dataset.group!);
+      setShown((was) => (was.join() === ids.join() ? was : ids));
+    };
+    read();
+    const watch = new MutationObserver(read);
+    watch.observe(page, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, []);
+  const jump = (id: string): void => {
+    const group = pageRef.current?.querySelector<HTMLElement>(`.settings-group[data-group="${id}"]`);
+    const head = group?.querySelector<HTMLElement>('h3');
+    group?.scrollIntoView({ block: 'start' });
+    if (head) {
+      head.tabIndex = -1;
+      head.focus({ preventScroll: true });
+    }
+  };
+
   return (
-    <section className="library admin" data-testid="nas-admin">
+    <section className="library admin" data-testid="nas-admin" ref={pageRef}>
       <div className="library-head">
         <h2>NAS settings</h2>
         <button type="button" onClick={onClose}>
@@ -471,7 +505,18 @@ export function AdminScreen({ nas, thisDeviceId, onClose, onAccessLost, now = Da
         </button>
       </div>
       <NasVersions nas={nas} site={SITE_BUILD} />
+      <nav className="settings-index" aria-label="Settings sections" data-testid="settings-index">
+        {SETTINGS_GROUPS.filter((g) => shown.includes(g.id)).map((g) => (
+          <button key={g.id} type="button" data-testid={`settings-jump-${g.id}`} onClick={() => jump(g.id)}>
+            {g.label}
+          </button>
+        ))}
+      </nav>
+      <div className="settings-groups">
+      <div className="settings-group" role="group" aria-label="People" data-group="people">
+      <h3 tabIndex={-1}>People</h3>
       <form className="admin-new-code" onSubmit={onNewCode}>
+        <p className="admin-new-code-lead">Add a device</p>
         <label>
           For{' '}
           <select data-testid="nas-code-person" value={picked} onChange={(e) => setPicked(e.target.value)} disabled={minting}>
@@ -545,25 +590,36 @@ export function AdminScreen({ nas, thisDeviceId, onClose, onAccessLost, now = Da
           )}
         </div>
       )}
-      <h3>People</h3>
       <PeopleSection nas={nas} people={people} thisDeviceId={thisDeviceId} now={at} onChanged={reloadPeople} onError={setError} />
-      <div>
-        <button type="button" data-testid="nas-rescan" onClick={onRescan}>
-          Rescan
-        </button>
       </div>
-      <DrivesSection nas={nas} />
-      <SeasonLinksSection nas={nas} />
-      <RelaySettings nas={nas} />
-      <EncodingNowSection nas={nas} />
-      <FansubLanguages nas={nas} />
-      <TitleLibrarySettings nas={nas} now={now} onTitlesChanged={onTitlesChanged ?? (() => {})} />
-      <SubtitleUploadsSection nas={nas} />
-      {status && (
-        <p className="status" role="status" data-testid="nas-admin-status">
-          {status}
-        </p>
-      )}
+      <div className="settings-group" role="group" aria-label="Library" data-group="library">
+        <h3>Library</h3>
+        <div className="settings-rescan">
+          <p>Looks through the drives for new, moved and removed discs.</p>
+          <button type="button" data-testid="nas-rescan" onClick={onRescan}>
+            Rescan
+          </button>
+        </div>
+        {status && (
+          <p className="status" role="status" data-testid="nas-admin-status">
+            {status}
+          </p>
+        )}
+        <DrivesSection nas={nas} />
+        <TitleLibrarySettings nas={nas} now={now} onTitlesChanged={onTitlesChanged ?? (() => {})} />
+      </div>
+      <div className="settings-group" role="group" aria-label="Titles to check" data-group="check">
+        <SeasonLinksSection nas={nas} />
+      </div>
+      <div className="settings-group" role="group" aria-label="Away from home" data-group="away">
+        <RelaySettings nas={nas} />
+        <EncodingNowSection nas={nas} />
+      </div>
+      <div className="settings-group" role="group" aria-label="Subtitles" data-group="subtitles">
+        <FansubLanguages nas={nas} />
+        <SubtitleUploadsSection nas={nas} />
+      </div>
+      </div>
       {error && (
         <div className="error-banner" role="alert" data-testid="nas-admin-error">
           {error}
