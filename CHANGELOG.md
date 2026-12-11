@@ -21,6 +21,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Movies are marked in the library's combined list** with a small Movie tag, and the top bar on a phone puts the back and forward buttons, theme and help on a row of their own.
 - **Subtitles kept in a separate file on the disc** follow that file's own timing and the right file for each part of a playlist, as a player reads them.
 - **Playlists that mix kinds of video** (a film item and an interlaced or standard-definition one, say) play each part with its own decoder and deinterlacing; before, the first part's settings were used throughout.
 - **Arrow keys and remotes no longer get stuck:** the theme switch, a quality list, a column of drop-downs and the season tabs each held the arrow keys so a remote could not leave them, and an arrow pressed while reading jumped to the top of the page. Arrows now move over every control (OK or Enter picks), go only to what is on screen, and Back closes an open dialog.
