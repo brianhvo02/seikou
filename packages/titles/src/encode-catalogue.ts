@@ -75,12 +75,13 @@ function startOf(en: Entry, others: ReadonlyMap<string, Entry>): number {
  * the series is one show as before. With `joins` (the join keys, `<earlier id>~><later id>`) display titles of two raw
  * series joined across a film or special are one show with the earlier one's id, its seasons named by places counted
  * on through the join (`labels` gets the joined series), while each season's number stays its place in its own raw
- * series.
+ * series. `manual` are the keys among them the owner joined by hand, which need no film or special between.
  * @example ../examples/build-encode-catalogue.ts
  */
 export function buildEncodeCatalogue(
   encodes: readonly EncodeEntryLike[], anilist: ReadonlyMap<number, Entry>, names: EncodeNames = () => null,
   labels?: (series: Series) => ReadonlyMap<string, SeasonLabel>, split?: ReadonlySet<string>, joins?: ReadonlySet<string>,
+  manual?: ReadonlySet<string>,
 ): EncodeCatalogue {
   const byEntry = new Map<number, EncodeEntryLike[]>();
   const others: EncodeEntryLike[] = [];
@@ -110,7 +111,7 @@ export function buildEncodeCatalogue(
     split && split.size > 0 ? displayTitles(raw, split, entries) : [{ id: raw.id, keepsSeriesId: true, series: raw }];
   const parts = new Map<string, readonly DisplayTitle[]>();
   for (const raw of seriesOf.values()) if (!parts.has(raw.id)) parts.set(raw.id, partsOf(raw));
-  const joined = joinDisplayTitles(seriesOf, (raw) => parts.get(raw.id)!, joins ?? new Set(), entries);
+  const joined = joinDisplayTitles(seriesOf, (raw) => parts.get(raw.id)!, joins ?? new Set(), entries, manual);
   for (const [rawId, of] of parts) {
     const raw = seriesOf.get(rawId)!;
     for (const part of of) {

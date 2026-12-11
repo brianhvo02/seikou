@@ -330,7 +330,8 @@ export class OwnerStore {
   }
 
   /**
-   * Forces how a join link (a `joinKey`, `anilist:<earlier>~>anilist:<later>`) reads: the `same-show` or `separate` shows; null clears it.
+   * Forces how a join link (a `joinKey`, `anilist:<earlier>~>anilist:<later>`) reads: the `same-show` or `separate` shows, or joins two
+   * series by hand that no link connects (`manual`); null clears it.
    * Throws when `key` is not such a key.
    * @internal
    * @example ../examples/owner-store.ts#setSeriesJoin
@@ -578,7 +579,7 @@ export class OwnerStore {
       if (!isObj(seriesJoins)) fail(this.file, '"seriesJoins" is not an object');
       for (const [id, l] of Object.entries(seriesJoins as Record<string, unknown>)) {
         const o = l as Record<string, unknown> | null;
-        if (!JOIN_KEY.test(id) || !isObj(o) || (o!.as !== 'same-show' && o!.as !== 'separate') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seriesJoins.${id}`);
+        if (!JOIN_KEY.test(id) || !isObj(o) || (o!.as !== 'same-show' && o!.as !== 'separate' && o!.as !== 'manual') || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt)) bad(`seriesJoins.${id}`);
       }
     }
     if (keepAsFiled !== undefined) {

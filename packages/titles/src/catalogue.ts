@@ -120,6 +120,8 @@ export interface CatalogueInput {
    * show as one title. Applied after the split links; an empty set joins nothing.
    */
   readonly joinLinks: ReadonlySet<string>;
+  /** The keys among `joinLinks` the owner joined by hand (`manualJoins`), which join with no link between the two series. */
+  readonly manualJoins?: ReadonlySet<string>;
   /** The later ends of join links that stay apart (`separateShows`): those series start at Season 1. */
   readonly separateShows?: ReadonlySet<string>;
   /** Each disc's first-seen time, in epoch ms: editions form, and the first one counts, in this order. */
@@ -475,7 +477,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   /** The later ends of join links that stay apart, whose series start at Season 1. */
   const separate = input.separateShows ?? new Set<string>();
   // joined titles: display titles of different raw series joined across a film or special, after the splits
-  const joined = joinDisplayTitles(seriesOf, partsOf, input.joinLinks, entries);
+  const joined = joinDisplayTitles(seriesOf, partsOf, input.joinLinks, entries, input.manualJoins);
   /** The title id a display title shows under: its joined title's, else its own. */
   const shownId = (partId: string): string => joined.get(partId)?.id ?? partId;
   /** Where a display title's seasons start in its title's season order: after the parts joined before it. */

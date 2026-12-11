@@ -872,6 +872,25 @@ describe('admin series joins', () => {
     expect(await joins(t)).toEqual({ suggested: [item(true, null)], decided: [] });
   });
 
+  it('POST joins two titles by hand, lists the join as made by hand, and null undoes it', async () => {
+    const t = await ownerToken();
+    expect((await call('PUT', `/admin/series-joins/${encodeURIComponent(KEY)}`, t, { as: 'separate' })).status).toBe(204);
+    expect(await titleIds(t)).toEqual(['anilist:820', 'anilist:822', 'anilist:830~split']);
+    const res = await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:822' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ key: KEY });
+    expect(owner.snapshot().seriesJoins.get(KEY)).toBe('manual');
+    expect(await titleIds(t)).toEqual(['anilist:820', 'anilist:830~split']);
+    expect((await joins(t)).decided).toEqual([{ ...item(true, null), owner: 'manual' }]);
+    // the two are one title now, a title can't follow itself, and the body must name two titles
+    expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:822' })).status).toBe(409);
+    expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:820' })).status).toBe(409);
+    expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:999' })).status).toBe(409);
+    expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820' })).status).toBe(400);
+    expect((await call('PUT', `/admin/series-joins/${encodeURIComponent(KEY)}`, t, { as: null })).status).toBe(204);
+    expect(owner.snapshot().seriesJoins.has(KEY)).toBe(false);
+  });
+
   it('a join never crosses a spin-off split', async () => {
     const t = await ownerToken();
     // the split-off part keeps its own title beside the joined one

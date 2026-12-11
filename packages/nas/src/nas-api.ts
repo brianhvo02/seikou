@@ -585,8 +585,8 @@ export interface SeriesJoinItem {
   readonly datesInOrder: boolean | null;
   /** Whether the library shows the two as one title now. */
   readonly joined: boolean;
-  /** The owner's setting for the link, or null. */
-  readonly owner: 'same-show' | 'separate' | null;
+  /** The owner's setting for the link, or null; `manual` is a join the owner made by hand, with nothing between the two and no signals. */
+  readonly owner: 'same-show' | 'separate' | 'manual' | null;
 }
 /**
  * `GET admin/series-joins`: of the series with a filed disc, the join links the rule joins or would list with no owner

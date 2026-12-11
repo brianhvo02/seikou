@@ -8,9 +8,21 @@ import type { Entry } from './sources';
 
 /**
  * An owner's setting for one join link: the two raw series are one show whatever the signals say, or stay separate.
+ * `manual` is a join the owner made by hand between two series no link connects: the later one follows the earlier one
+ * as one show though AniList relates them through no film or special.
  * @internal
  */
-export type SeriesJoinAs = 'same-show' | 'separate';
+export type SeriesJoinAs = 'same-show' | 'separate' | 'manual';
+
+/**
+ * The keys the owner joined by hand (`manual`), which name no join link.
+ * @internal
+ */
+export function manualJoins(owner: ReadonlyMap<string, SeriesJoinAs>): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const [key, as] of owner) if (as === 'manual') out.add(key);
+  return out;
+}
 
 /** The most non-TV entries a join link may pass through. */
 const MAX_HOPS = 3;
@@ -166,8 +178,8 @@ export function listedJoin(s: JoinSignals): boolean {
 }
 
 /**
- * The keys of the links that are joined: the owner's setting where there is one, else `autoJoin`. Settings for keys
- * that name no link in `signals` do nothing.
+ * The keys of the links that are joined: the owner's setting where there is one, else `autoJoin`, and the keys the
+ * owner joined by hand (`manualJoins`). Other settings for keys that name no link in `signals` do nothing.
  * @internal
  */
 export function joinedLinks(signals: readonly JoinSignals[], owner: ReadonlyMap<string, SeriesJoinAs>): ReadonlySet<string> {
@@ -175,8 +187,9 @@ export function joinedLinks(signals: readonly JoinSignals[], owner: ReadonlyMap<
   for (const s of signals) {
     const key = joinKey(s.earlierId, s.laterId);
     const set = owner.get(key);
-    if (set === 'same-show' || (set === undefined && autoJoin(s))) out.add(key);
+    if (set === 'same-show' || set === 'manual' || (set === undefined && autoJoin(s))) out.add(key);
   }
+  for (const key of manualJoins(owner)) out.add(key);
   return out;
 }
 
@@ -234,12 +247,14 @@ export interface JoinedTitle {
  * B is loaded and the root of its raw series, A a member of another raw series, and B's prequels reach A through 1 to
  * 3 loaded non-TV entries. A key is skipped when B's display title already has an earlier end, or when the join would
  * put two display titles of one raw series in one group, so a spin-off is never stitched back into the series it was
- * split from. Gives each grouped display title's id its group; a display title in no group is absent.
+ * split from. A key in `manual` (the owner's joins by hand) needs no link: it joins when both entries are loaded, B is
+ * the root of its raw series and A a member of another, with nothing between them. Gives each grouped display title's
+ * id its group; a display title in no group is absent.
  * @internal
  */
 export function joinDisplayTitles(
   seriesOf: ReadonlyMap<string, Series>, partsOf: (raw: Series) => readonly DisplayTitle[], joins: ReadonlySet<string>,
-  entries: ReadonlyMap<string, Entry>,
+  entries: ReadonlyMap<string, Entry>, manual: ReadonlySet<string> = new Set(),
 ): ReadonlyMap<string, JoinedTitle> {
   if (joins.size === 0) return new Map();
   const holding = (raw: Series, id: string): DisplayTitle | undefined => partsOf(raw).find((p) => p.series.members.some((m) => m.id === id));
@@ -263,10 +278,11 @@ export function joinDisplayTitles(
     const later = entries.get(laterId);
     const ra = seriesOf.get(earlierId);
     const rb = seriesOf.get(laterId);
-    if (!earlier || !later || !ra || !rb || ra === rb || rb.id !== laterId || !isAnilistTv(later)) continue;
+    const byHand = manual.has(key);
+    if (!earlier || !later || !ra || !rb || ra === rb || rb.id !== laterId || (!byHand && !isAnilistTv(later))) continue;
     if (!ra.members.some((m) => m.id === earlierId)) continue;
-    const via = reach(later, entries).get(earlierId);
-    if (!via || via.length === 0) continue;
+    const via = byHand ? [] : reach(later, entries).get(earlierId);
+    if (!via || (!byHand && via.length === 0)) continue;
     const pa = holding(ra, earlierId);
     const pb = holding(rb, laterId);
     if (!pa || !pb || up.has(pb.id)) continue;

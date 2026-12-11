@@ -25,7 +25,7 @@ import { completeChain, hasPlainSeasons, labelledChain, seasonLabels, seriesLink
 import type { SeasonLabel, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import { displayTitles, linkKey, linkSignals, splitLinks } from '@seikou/titles/series-split';
 import type { DisplayTitle, SplitSignals } from '@seikou/titles/series-split';
-import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin, separateShows } from '@seikou/titles/series-join';
+import { autoJoin, joinDisplayTitles, joinedLinks, joinKey, joinLinks, listedJoin, manualJoins, separateShows } from '@seikou/titles/series-join';
 import type { JoinedTitle } from '@seikou/titles/series-join';
 import { loadDiscDb } from '@seikou/titles/discdb';
 import type { DiscDbHit } from '@seikou/titles/discdb';
@@ -783,7 +783,7 @@ export class TitleService {
       if (!found) parts.set(raw.id, (found = this.walkedParts(raw, entries, filed)));
       return found;
     };
-    return joinDisplayTitles(seriesOf, partsOf, joins, entries);
+    return joinDisplayTitles(seriesOf, partsOf, joins, entries, manualJoins(snap.seriesJoins));
   }
 
   /**
@@ -832,6 +832,11 @@ export class TitleService {
    */
   joinLinksNow(): ReadonlySet<string> {
     return this.joins;
+  }
+
+  /** The joins the owner made by hand, as `joinKey`s (among `joinLinksNow`). */
+  manualJoinsNow(): ReadonlySet<string> {
+    return manualJoins(this.opts.owner.snapshot().seriesJoins);
   }
 
   /**
@@ -1047,7 +1052,36 @@ export class TitleService {
       if (owner !== null) decided.push(item);
       else if (autoJoin(signal) || listedJoin(signal)) suggested.push(item);
     }
+    // the joins made by hand, which no link names; one whose entries are no longer held is left out
+    for (const key of manualJoins(set)) {
+      if (decided.some((d) => d.key === key)) continue;
+      const [earlierId, laterId] = key.split('~>') as [string, string];
+      if (!held.has(earlierId) || !held.has(laterId) || !seriesOf.has(earlierId) || !seriesOf.has(laterId)) continue;
+      decided.push({
+        key, earlier: end(earlierId).item, later: end(laterId).item, via: [], namesRelated: null, tmdbSame: null, datesInOrder: null,
+        joined: this.built.aliasOf(end(laterId).shownId) !== null || end(earlierId).shownId === end(laterId).shownId, owner: 'manual',
+      });
+    }
     return { suggested, decided };
+  }
+
+  /**
+   * The key that joins the series title `secondId` after the series title `firstId` by hand: the first title's raw
+   * series root and the second's. Null when either is not an AniList series title of the library, they are one raw
+   * series, or the second already follows another title in a join.
+   */
+  manualJoinKey(firstId: string, secondId: string): string | null {
+    const first = this.built.detail(firstId);
+    const second = this.built.detail(secondId);
+    if (!first || !second || first.title.kind !== 'series' || second.title.kind !== 'series') return null;
+    const ANILIST = /^anilist:[1-9]\d{0,9}$/;
+    if (!ANILIST.test(first.seriesId) || !ANILIST.test(second.seriesId) || first.seriesId === second.seriesId) return null;
+    // the second title is itself a joined title's later part, or the two are already one title
+    if (first.title.id === second.title.id || second.title.id !== secondId || [...this.joins].some((k) => k.endsWith(`~>${second.seriesId}`))) return null;
+    const held = this.heldAnilistEntries();
+    const seriesOf = anilistSeries(held);
+    if (seriesOf.get(second.seriesId)?.id !== second.seriesId || !seriesOf.has(first.seriesId)) return null;
+    return joinKey(first.seriesId, second.seriesId);
   }
 
   /**
@@ -1493,6 +1527,7 @@ export class TitleService {
       tmdbSeasons: this.opts.tmdbSeasons(),
       splitLinks: this.split,
       joinLinks: this.joins,
+      manualJoins: this.manualJoinsNow(),
       separateShows: this.separate,
     };
     this.built = buildCatalogue(this.input);
