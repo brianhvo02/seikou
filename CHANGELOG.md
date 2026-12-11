@@ -21,6 +21,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **Playlists that mix kinds of video** (a film item and an interlaced or standard-definition one, say) play each part with its own decoder and deinterlacing; before, the first part's settings were used throughout.
 - **Arrow keys and remotes no longer get stuck:** the theme switch, a quality list, a column of drop-downs and the season tabs each held the arrow keys so a remote could not leave them, and an arrow pressed while reading jumped to the top of the page. Arrows now move over every control (OK or Enter picks), go only to what is on screen, and Back closes an open dialog.
 - **Joining a title that is already joined:** a title joined by hand to one that was already two shows could land between them; it now follows the whole title. Needs the NAS server updated.
 - **Back and Forward after a link within a help page** kept the wrong state; they count it now.

@@ -457,7 +457,8 @@ damaged, with a warning; the NAS's own readers and the encoder don't fall back y
   BACKUP.
 - Change: retry index, MovieObject, playlists and clip info from `BDMV/BACKUP/`.
 
-**E3. Video attributes are fixed from the first play item.** *Self-evident.*
+**E3. Video attributes are fixed from the first play item.** *Self-evident. Built 2026-12-11: the playlist opens again
+at the item where the video's coding type, format or rate changes (`videoSpan`).*
 - Code: PL:3554, 3608, 3658-3706; the audio decoder already follows a change.
 - Each play item has its own stream table, and a connection condition of 1 guarantees nothing about the join (P-460).
 - Change: take codec, size, rate and interlace per item and reconfigure when they change.

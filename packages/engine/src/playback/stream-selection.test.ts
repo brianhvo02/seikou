@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PlayItem, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { audioEntryFor, chooseStreams, igEntryFor } from './stream-selection';
+import { audioEntryFor, chooseStreams, igEntryFor, videoSpan } from './stream-selection';
 
 const entry = (pid: number, codingType: number, subPath = false): StreamEntry => ({ pid, codingType, format: 0, rate: 0, lang: 'eng', subPath, streamType: subPath ? 2 : 1, charCode: 0, subPathId: 0, subClipId: 0 });
 
@@ -69,5 +69,25 @@ describe('igEntryFor', () => {
     expect(igEntryFor(item([type(4)]), 1)?.pid).toBe(0x1400);
     expect(igEntryFor(item([type(2)]), 1)).toBeNull();
     expect(igEntryFor(item([type(1)]), null)).toBeNull();
+  });
+});
+
+describe('videoSpan', () => {
+  const item = (video: StreamEntry[]): PlayItem => ({ stn: { video, audio: [], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] } }) as unknown as PlayItem;
+  const v = (codingType: number, format: number, rate: number, pid = 0x1011): StreamEntry => ({ ...entry(pid, codingType), format, rate });
+
+  it('is the run of play items with the video of the one asked for', () => {
+    const items = [item([v(CodingType.AVC, 6, 1)]), item([v(CodingType.AVC, 6, 1)]), item([v(CodingType.AVC, 4, 4)]), item([v(CodingType.MPEG2_VIDEO, 4, 4)]), item([v(CodingType.MPEG2_VIDEO, 4, 4)])];
+    expect(videoSpan(items, 0)).toEqual({ start: 0, end: 2 });
+    expect(videoSpan(items, 1)).toEqual({ start: 0, end: 2 });
+    // another format and rate, then another coding type
+    expect(videoSpan(items, 2)).toEqual({ start: 2, end: 3 });
+    expect(videoSpan(items, 4)).toEqual({ start: 3, end: 5 });
+  });
+
+  it('counts another PID as the same video, an item without video as going on, and a sub-path entry not at all', () => {
+    const items = [item([v(CodingType.AVC, 6, 1)]), item([]), item([v(CodingType.MPEG2_VIDEO, 1, 4, 0x1b00), v(CodingType.AVC, 6, 1, 0x1012)].map((e, i) => (i === 0 ? { ...e, subPath: true } : e)))];
+    expect(videoSpan(items, 0)).toEqual({ start: 0, end: 3 });
+    expect(videoSpan(items, 1)).toEqual({ start: 0, end: 3 });
   });
 });

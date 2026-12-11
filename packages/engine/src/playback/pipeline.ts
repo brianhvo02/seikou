@@ -164,8 +164,13 @@ export interface PipelineConfig {
   readonly timeline: Timeline;
   /** The CLPI of each clip, by clip id; its EP map places reads. */
   readonly clips: ReadonlyMap<string, Clpi>;
-  /** The video stream's PID in the first play item. */
+  /** The video stream's PID where a play item's own stream table lists no video. */
   readonly videoPid: number;
+  /**
+   * Reading stops before this play item (as at the playlist's end): the items from it on have another video (coding
+   * type, format or rate), which the host opens the playlist again for. Default: the playlist is read to its end.
+   */
+  readonly endItem?: number;
   /** False when nothing decodes the video: its PID is dropped by the demuxer (its EP map still places reads). */
   readonly readVideo?: boolean;
   /** Same order as the timeline items; each has its own STN, so a stream's PID can change per item. */
@@ -358,15 +363,18 @@ export class PlaybackPipeline implements SessionPipeline {
 
   private async run(gen: number, fromUs: number): Promise<void> {
     this.doneAtUs = null;
-    const { source, timeline, clips, videoPid, playItems } = this.config;
+    const { source, timeline, clips, playItems } = this.config;
+    const endItem = Math.min(timeline.items.length, this.config.endItem ?? Infinity);
     const readVideo = this.config.readVideo ?? true;
     const audioStream = this.audioStream;
     const igStream = this.sinks.ig ? this.igStream : null;
     const startPos = timeline.locate(fromUs);
 
-    for (let i = startPos.item.index; i < timeline.items.length; i++) {
+    for (let i = startPos.item.index; i < endItem; i++) {
       const item = timeline.items[i];
       if (item.outTime <= item.inTime) continue;
+      // each play item's own stream table names its video
+      const videoPid = playItems[i]!.stn.video.find((e) => !e.subPath)?.pid ?? this.config.videoPid;
       // The item is read once, or once more for each seamless angle change inside it: `joinAt` is the 45 kHz clip time
       // at which the read goes on in the selected angle's clip (_change_angle, then _clip_seek_time).
       let joinAt: number | null = null;

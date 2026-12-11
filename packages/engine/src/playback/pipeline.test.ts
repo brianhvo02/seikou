@@ -55,6 +55,23 @@ function run(
   return { pipeline, got, done };
 }
 
+describe('PlaybackPipeline endItem', () => {
+  it('stops before the play item named, as at the end of the playlist', async () => {
+    const config = await setup();
+    const whole = run(config, 0);
+    await whole.done;
+    const cut = run({ ...config, endItem: 1 }, 0);
+    await cut.done;
+    expect(cut.got.errors).toEqual([]);
+    expect(cut.got.ended).toBe(1);
+    // the first clip's four seconds only
+    expect(cut.got.video.length).toBeGreaterThan(0);
+    expect(cut.got.video.length).toBeLessThan(whole.got.video.length);
+    expect(Math.max(...cut.got.video.map((u) => u.ptsUs))).toBeLessThan(4_000_000);
+    expect(cut.pipeline.doneUs).toBe(4_000_000);
+  });
+});
+
 /** Lets queued macrotasks and microtasks run, without relying on elapsed time. */
 async function turns(count: number): Promise<void> {
   for (let i = 0; i < count; i++) await new Promise((resolve) => setTimeout(resolve, 0));

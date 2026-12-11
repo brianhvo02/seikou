@@ -52,3 +52,24 @@ export function igEntryFor(item: PlayItem, stream: number | null): StreamEntry |
   const entry = item.stn.ig[stream - 1];
   return entry && entry.streamType !== 2 ? entry : null; // as _find_ig_stream: only type 2 is a sub-path IG
 }
+
+/**
+ * The play items around `item` that one video decoder plays: `start` to `end` (exclusive), the run of items whose
+ * main-path video has the coding type, format and frame rate of `item`'s. Each play item has its own stream table,
+ * and a join promises nothing about the video on either side, so a player takes these per item; an item that lists no
+ * video goes on with what plays.
+ * @internal
+ */
+export function videoSpan(playItems: readonly PlayItem[], item: number): { readonly start: number; readonly end: number } {
+  const video = (i: number): StreamEntry | null => playItems[i]?.stn.video.find((s) => !s.subPath) ?? null;
+  const at = video(item);
+  const same = (i: number): boolean => {
+    const v = video(i);
+    return !at || !v || (v.codingType === at.codingType && v.format === at.format && v.rate === at.rate);
+  };
+  let start = item;
+  while (start > 0 && same(start - 1)) start--;
+  let end = item + 1;
+  while (end < playItems.length && same(end)) end++;
+  return { start, end };
+}

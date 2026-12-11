@@ -98,7 +98,7 @@ import { VcdPipeline } from './playback/vcd-pipeline';
 import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
-import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams } from './playback/stream-selection';
+import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams, videoSpan } from './playback/stream-selection';
 
 /** The secondary audio codecs: DTS Express and Dolby Digital Plus. */
 const SECONDARY_AUDIO: ReadonlySet<number> = new Set([CodingType.DTSHD_SECONDARY, CodingType.EAC3_SECONDARY]);
@@ -664,6 +664,10 @@ interface Session {
   readonly chapters: readonly Chapter[];
   readonly tracks: readonly AudioTrack[];
   readonly videoCodingType: number;
+  /** The play items this session's decoder plays, `start` to `end` (exclusive): those with its video (videoSpan). */
+  readonly videoSpan: { readonly start: number; readonly end: number };
+  /** The span played out and the playlist is opening again at the next one. */
+  spanEnded: boolean;
   /**
    * WebCodecs for H.264, HEVC and AV1, the WASM decoder for MPEG-1, MPEG-2 and VC-1. Null when the video can't be
    * decoded here (MPEG-2 or VC-1 without the WASM decoder, or after it failed on this disc): the playlist plays without a
@@ -1441,6 +1445,11 @@ export class Player {
         ? (last?.timestamp ?? 0) + 100_000
         : Math.min(s.timeline.durationUs, Math.max(s.deliveredEndUs + 100_000, s.readEndUs));
     if (this.state === 'playing' && !this.held && s.flushed && this.presenter.size === 0 && now >= endUs) {
+      if (s.videoSpan.end < s.playItems.length) {
+        // the items from here on have another video: the playlist goes on there, opened again for it
+        if (!s.spanEnded) this.openVideoSpan(s, s.timeline.itemStartUs(s.videoSpan.end), true, false);
+        return;
+      }
       this.wantPlaying = false;
       this.ring?.setPlaying(false);
       this.clock.setRunning(false);
@@ -2121,6 +2130,8 @@ export class Player {
       chapters: encodeChapters(file),
       tracks: audio.tracks,
       videoCodingType: CODING_AV1,
+      videoSpan: { start: 0, end: 1 },
+      spanEnded: false,
       decoder,
       wasmSkip: null,
       pipeline,
@@ -2693,6 +2704,24 @@ export class Player {
     if (!mpls || mpls.playItems.length === 0) throw new DiscError('missing-file', `Playlist ${point.playlistId} is not available.`, [playlistPath(point.playlistId)]);
     const { item, clipTime45 } = new Timeline(mpls.playItems, mpls.marks).locate(point.timeUs);
     return this.playPlaylist(point.playlistId, { item: item.index, clipTime45 }, point.owner, point.audio, { autoplay: point.autoplay, endReported: point.endReported, still: point.still, angle: point.angle });
+  }
+
+  /**
+   * Opens the session's playlist again at `timeUs`, in a play item whose video is not the session's (another coding
+   * type, format or frame rate): decoder, deinterlacing and output are chosen for that item, as a player sets its
+   * decoder up again there. `keep`: the re-read is no seek (a still's reported end stays reported).
+   */
+  private openVideoSpan(s: Session, timeUs: number, autoplay: boolean, keep: boolean): Promise<void> {
+    const disc = this.disc;
+    if (!disc) return Promise.resolve();
+    s.spanEnded = true;
+    const point = this.restartPoint(s);
+    return this.restart(disc, { ...point, timeUs: Math.min(Math.max(0, timeUs), Math.max(0, s.timeline.durationUs - 1)), autoplay, ...(keep ? {} : { endReported: null, still: null }) }).then(
+      () => undefined,
+      (err: unknown) => {
+        if (this.session === s) this.fail(err);
+      },
+    );
   }
 
   /** How a new BD-J worker reads the disc: on the port route, through a fetch port relayed to the engine's own. */
@@ -3961,7 +3990,11 @@ export class Player {
     const names = hddvd ? hddvdNames(hddvd, playlistId) : null;
 
     const choice = chooseStreams(mpls.playItems[0].stn);
-    if (!choice.video) {
+    // The video is the start item's: each play item has its own stream table, and the session plays the run of items
+    // whose video is the same (videoSpan); at an item of another coding type, format or rate the playlist opens again.
+    const span = dvd || hddvd || vcd ? { start: 0, end: mpls.playItems.length } : videoSpan(mpls.playItems, startItem);
+    const video = chooseStreams(mpls.playItems[startItem]!.stn).video ?? choice.video;
+    if (!video) {
       this.deps.emit({ type: 'error', code: 'no-video', message: 'This playlist has no video stream.', paths: [] });
       if (viaNavigator) return false;
       this.setState('error');
@@ -3975,7 +4008,7 @@ export class Player {
     // subtitles, menus and the clock run), with a notice once per disc. With nothing else playable either it still plays,
     // silent black, as libbluray does (some HDMV programs expect the playlist to run to its end); UnsupportedCodecError stays for a decoder whose configuration fails.
     // MPEG-1, MPEG-2 and VC-1 have a picture through the WASM decoder while it can run here and hasn't failed on this disc.
-    const picture = canDecodeVideo(choice.video.codingType, this.deps.videoWasm !== undefined && !this.videoWasmFailed);
+    const picture = canDecodeVideo(video.codingType, this.deps.videoWasm !== undefined && !this.videoWasmFailed);
     // With a disc program (HDMV or BD-J) the audio stream register (PSR1) decides, when it names a playable stream
     let audioIndex = choice.audioIndex;
     let audioEntry = choice.audio;
@@ -4015,7 +4048,7 @@ export class Player {
     if (audioEntry && !this.ring) this.notice('audio-disabled', 'Audio output is not available, so video will play without sound.');
 
     // a Video CD's picture is 4:3 whatever its sequence header says of its pixels (a Super Video CD states its shape)
-    const decoder = picture ? this.createVideoDecoder(choice.video.codingType, this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}) : null;
+    const decoder = picture ? this.createVideoDecoder(video.codingType, this.disc?.format === 'vcd' ? { displayAspect: 4 / 3 } : {}) : null;
     const ref: { current: Session | null } = { current: null };
     const delivered = (ptsUs: number): void => {
       if (ref.current && ptsUs > ref.current.deliveredEndUs) ref.current.deliveredEndUs = ptsUs;
@@ -4119,7 +4152,7 @@ export class Player {
         ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
         : vcd
           ? new VcdPipeline({ disc: vcd, playlistId, playlist: mpls, timeline, audioStream, readVideo: picture }, sinks)
-          : new PlaybackPipeline({ source, timeline, clips, videoPid: choice.video.pid, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -4130,9 +4163,11 @@ export class Player {
       timeline,
       chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : chapters,
       tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
-      videoCodingType: choice.video.codingType,
+      videoCodingType: video.codingType,
+      videoSpan: span,
+      spanEnded: false,
       decoder,
-      wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(choice.video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
+      wasmSkip: decoder instanceof WasmVideoDecoder ? { frameUs: 1e6 / (frameRateOf(video.rate) ?? 30_000 / 1001), on: false, early: 0, onUs: 0, lastUs: null, slowSent: false, blankUs: 0, blankLastMs: null } : null,
       pipeline,
       videoCodecPrivate: null,
       encode: null,
@@ -4163,14 +4198,14 @@ export class Player {
       element: null,
       startedAtUs: 0,
       startClips: [clips.get(angleClip(mpls.playItems[startItem]!, angle).clipId)].filter((c): c is Clpi => c !== undefined),
-      videoRate: choice.video.rate,
+      videoRate: video.rate,
       elementHdr: false,
       shaderHeldQuery: null,
       canvasRefused: false,
       byPreference: false,
       elementQuery: null,
-      videoFormat: choice.video.format,
-      interlaced: decoder !== null && isInterlacedFormat(choice.video.format),
+      videoFormat: video.format,
+      interlaced: decoder !== null && isInterlacedFormat(video.format),
       deinterlace: null,
       bob: null,
     };
@@ -4191,7 +4226,7 @@ export class Player {
     // the disc's no-picture notice, only for a playlist that opened (one that failed to open does not use it up)
     if (!picture && this.noPictureNotice === 'unsent') {
       this.noPictureNotice = 'shown';
-      this.deps.emit({ type: 'unsupported', kind: 'video', codec: streamCodingName(choice.video.codingType), message: NO_PICTURE_MESSAGE, noPicture: true });
+      this.deps.emit({ type: 'unsupported', kind: 'video', codec: streamCodingName(video.codingType), message: NO_PICTURE_MESSAGE, noPicture: true });
     } else if (picture && this.noPictureNotice === 'shown') {
       this.noPictureNotice = 'cleared'; // the picture is back: the notice goes, and this disc does not show it again
       this.deps.emit({ type: 'noticeCleared', code: 'no-picture' });
@@ -4912,6 +4947,12 @@ export class Player {
   private async startAt(targetUs: number, autoplay: boolean, marks?: number | 'keep'): Promise<void> {
     const s = this.session;
     if (!s) return;
+    const targetItem = s.timeline.locate(Math.min(Math.max(0, targetUs), Math.max(0, s.timeline.durationUs - 1))).item.index;
+    if (!s.encode && (targetItem < s.videoSpan.start || targetItem >= s.videoSpan.end)) {
+      // the target is in a play item of another video: the playlist opens again there
+      await this.openVideoSpan(s, targetUs, autoplay, marks === 'keep');
+      return;
+    }
     const gen = ++this.seekGeneration;
     if (marks !== 'keep' || this.bdjStill) {
       // a re-read at the current position (an audio or subtitle switch, a level's restart) is no seek: the end of a

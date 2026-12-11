@@ -226,9 +226,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   beside a backup of it isn't listed as a disc; BD-J's extra clip information load skips a clip whose file is
   missing even when the backup has it. Checked by unit tests; no disc here needs its backup. *Revisit if* a disc
   with a damaged file is filed wrongly on the NAS.
-- **Video attributes are fixed from a playlist's first play item.** Codec, size, frame rate and interlacing are taken
-  once; the audio decoder already follows a change. Each play item has its own stream table, and a player takes them
-  per item (audit [E3](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player).
+- **Resolved: video attributes per play item** (2026-12-11, spec `superpowers/specs/2026-12-11-video-per-play-item-design.md`).
+  A playlist whose items differ in video coding type, format or frame rate opens again at the item where they change,
+  with that item's decoder and deinterlacing (audit [E3](real-player-audit.md#e-playlists-clips-and-audio)). *Left:*
+  the change is a short gap, not seamless; no disc here mixes video kinds in one playlist, so it rests on unit tests.
+  *Revisit if* a disc shows the gap where a player has none.
 - **Audio on a sub-path can't be played.** Only the main path's audio streams are offered; a player reads a second clip
   for out-of-mux audio, as on a browsable slideshow (audit [E5](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), after the sub-path work under
   Subtitles (D5).

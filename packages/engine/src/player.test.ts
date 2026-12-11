@@ -164,14 +164,14 @@ function fakeAudioFactory(log: FakeAudioLog = { decoded: [], resets: 0, failNext
   };
 }
 
-async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
+async function harness(audio: number | undefined, opts: { corruptAudioPesIndex?: number; videoCodingType?: number; throwOnDraw?: boolean; audioMuxLag90k?: number; frameBytes?: number; playlists?: SyntheticPlaylistSpec[]; secondClipExtra?: Partial<SyntheticClipSpec>; audioStreams?: SyntheticAudioStream[]; secondClipAudioStreams?: SyntheticAudioStream[]; createAudioDecoder?: AudioDecoderFactory; movieObjects?: Uint8Array<ArrayBuffer>; dropFiles?: string[]; extraFiles?: Record<string, Uint8Array<ArrayBuffer>>; igUnits?: Array<{ pts: number; payload: Uint8Array }>; subPathIg?: SyntheticSubPathIg; pgStreams?: SyntheticPgStream[]; createAssDeps?: NonNullable<PlayerDeps['createAssDeps']>; createShaderBackend?: PlayerDeps['createShaderBackend']; index?: SyntheticDiscSpec['index']; playerSettings?: PlayerDeps['playerSettings']; capabilities?: PlayerDeps['capabilities']; navigation?: PlayerDeps['navigation']; remote?: FakeNas | ((files: Map<string, Uint8Array<ArrayBuffer>>) => FakeNas); remoteLimits?: PlayerDeps['remoteLimits']; clipSeconds?: number; noOpen?: boolean; cacheRoot?: MemoryDirectory; segmentBytes?: number; mutateFiles?: (files: Map<string, Uint8Array<ArrayBuffer>>) => void; videoCodecApi?: VideoCodecApi; log?: PlayerDeps['log']; videoFormat?: number; clipExtra?: Partial<Pick<SyntheticClipSpec, 'frameTicks' | 'videoRate'>>; createDeinterlaceBackend?: PlayerDeps['createDeinterlaceBackend']; videoCapture?: boolean; webglSoftwareRenderer?: PlayerDeps['webglSoftwareRenderer']; makeVideoFrame?: PlayerDeps['makeVideoFrame']; videoWasm?: (nowMs: () => number) => NonNullable<PlayerDeps['videoWasm']>; setTimer?: PlayerDeps['setTimer']; recordText?: boolean; loadFreeType?: PlayerDeps['loadFreeType'] } = {},
   memory?: 'constrained',
 ): Promise<Harness> {
   decoders.length = 0;
   decodedChunks.length = 0;
   const files = buildSyntheticDisc({
-    clips: [syntheticClip('00001', opts.clipSeconds ?? 4, { audio, corruptAudioPesIndex: opts.corruptAudioPesIndex, frameBytes: opts.frameBytes, audioStreams: opts.audioStreams, igUnits: opts.igUnits, pgStreams: opts.pgStreams }), syntheticClip('00002', 4, { audio, audioMuxLag90k: opts.audioMuxLag90k, frameBytes: opts.frameBytes, audioStreams: opts.secondClipAudioStreams ?? opts.audioStreams })].map((c) =>
-      ({ ...c, ...(opts.videoFormat !== undefined ? { videoFormat: opts.videoFormat } : {}), ...opts.clipExtra }),
+    clips: [syntheticClip('00001', opts.clipSeconds ?? 4, { audio, corruptAudioPesIndex: opts.corruptAudioPesIndex, frameBytes: opts.frameBytes, audioStreams: opts.audioStreams, igUnits: opts.igUnits, pgStreams: opts.pgStreams }), syntheticClip('00002', 4, { audio, audioMuxLag90k: opts.audioMuxLag90k, frameBytes: opts.frameBytes, audioStreams: opts.secondClipAudioStreams ?? opts.audioStreams })].map((c, i) =>
+      ({ ...c, ...(opts.videoFormat !== undefined ? { videoFormat: opts.videoFormat } : {}), ...opts.clipExtra, ...(i === 1 ? opts.secondClipExtra : {}) }),
     ),
     playlists: opts.playlists ?? [{ id: '00000', clipIds: ['00001', '00002'], chapterEverySeconds: 2, videoCodingType: opts.videoCodingType }],
     movieObjects: opts.movieObjects,
@@ -5440,6 +5440,51 @@ describe('Player with interlaced video (deinterlacing)', () => {
     expect(h.drawn.length).toBeGreaterThan(drawn + 5);
     expect(h.events.filter((e) => e.type === 'error')).toEqual([]);
   });
+
+  /** The last time reported (a deinterlaced picture is drawn by the backend, not through `drawn`). */
+  const timeUs = (h: Harness): number => h.events.flatMap((e) => (e.type === 'time' ? [e.timeUs] : [])).at(-1) ?? 0;
+
+  it('a play item of another video format opens the playlist again there, with that item\'s decoder and deinterlacing', async () => {
+    const fake = fakeDeinterlace();
+    // the first clip is 1080p, the second 1080i
+    const h = await harness(CodingType.LPCM, { secondClipExtra: { videoFormat: 4 }, videoCodecApi: interlacedApi, createDeinterlaceBackend: fake.factory });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.play(1000);
+    // progressive: nothing goes through the deinterlacer
+    expect(h.player.deinterlaceState.stats).toBeNull();
+    expect(fake.uploads).toHaveLength(0);
+    await vi.waitFor(async () => {
+      await h.play(200);
+      expect(lastState(h)).toBe('ended');
+    }, { timeout: 20_000 });
+    // the second item's frames were deinterlaced, and the clock went on through it to the playlist's end
+    expect(fake.uploads.length).toBeGreaterThan(10);
+    expect(Math.min(...fake.slotTs.values())).toBeGreaterThanOrEqual(3_900_000);
+    expect(timeUs(h)).toBeGreaterThan(7_500_000);
+    expect(h.events.filter((e) => e.type === 'error')).toEqual([]);
+    // one playlist to the program and the page: the end is reported once
+    expect(states(h).filter((st) => st === 'ended')).toHaveLength(1);
+  }, 30_000);
+
+  it('a seek into a play item of another video format, and back, plays each with its own', async () => {
+    const fake = fakeDeinterlace();
+    const h = await harness(CodingType.LPCM, { secondClipExtra: { videoFormat: 4 }, videoCodecApi: interlacedApi, createDeinterlaceBackend: fake.factory });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    await h.player.handle({ type: 'seek', timeUs: 5_000_000 });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(fake.uploads.length).toBeGreaterThan(0);
+    expect(timeUs(h)).toBeGreaterThanOrEqual(5_000_000);
+    const before = fake.uploads.length;
+    await h.player.handle({ type: 'seek', timeUs: 1_000_000 });
+    await untilPlaying(h);
+    await h.play(500);
+    expect(timeUs(h)).toBeLessThan(3_000_000);
+    expect(fake.uploads.length).toBe(before);
+    expect(h.events.filter((e) => e.type === 'error')).toEqual([]);
+  }, 30_000);
 
   it('a new play item ends the stream before it, and the end of the playlist flushes the deinterlacer', async () => {
     const flushSpy = vi.spyOn(Deinterlacer.prototype, 'flush');
