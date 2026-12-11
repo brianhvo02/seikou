@@ -405,7 +405,9 @@ reading, not a quote.*
   lacks; Seikou writes a program's request as libbluray does. Check on a player what `SetStream` does for a stream
   the playing (menu) playlist lacks.
 
-**D5. Sub-path streams ignore the SubPlayItem.** *Confirmed.*
+**D5. Sub-path streams ignore the SubPlayItem.** *Confirmed. Built 2026-12-11 for PG on a sub-path: every clip entry is
+kept and `subPathPlace` resolves sub-path, SubPlayItem at the current time, clip entry and time; TextST and IG keep
+libbluray's lookup.*
 - Code: `mpls-parser.ts:128-131, 253-255` parses the sync fields and drops multi-clip entries; PL:2951 and NAV:1037
   look a clip up as `subPaths[id].items[subClipId]`.
 - Real player: "The "sync_start_PTS_of_PlayItem" indicates the position of the start point of the SubPlayItem

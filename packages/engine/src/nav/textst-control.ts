@@ -39,6 +39,12 @@ export interface TextStHost {
   readonly additions: boolean;
   /** The clip of a sub-path's sub-play item in the playlist playing, or null when there is none. */
   subPathClip(subPathId: number, subClipId: number): string | null;
+  /**
+   * Where a sub-path stream plays at a playlist time (microseconds), by the SubPlayItem's sync fields and clip
+   * entries (`subPathPlace`): the clip and the 90 kHz time in it, with the sub-play item's OUT time. Null (or no such
+   * method) leaves `subPathClip`'s clip on the main clip's own times.
+   */
+  subPathAt?(subPathId: number, subClipId: number, playlistUs: number): { readonly clipId: string; readonly clip90: number; readonly out90: number } | null;
   /** Reads a sub-path clip's `.m2ts` whole, handing over each chunk in order; rejects on a failed read or abort. */
   readSubPathClip(clipId: string, signal: AbortSignal, onChunk: (bytes: Uint8Array) => void): Promise<void>;
   /** The font file ids (`BDMV/AUXDATA/<id>.otf`) the clip's CLPI names (nav_clip_textst_font). */

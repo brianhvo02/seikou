@@ -99,6 +99,7 @@ import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
 import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams, videoSpan } from './playback/stream-selection';
+import { subPathPlace } from './nav/sub-path';
 
 /** The secondary audio codecs: DTS Express and Dolby Digital Plus. */
 const SECONDARY_AUDIO: ReadonlySet<number> = new Set([CodingType.DTSHD_SECONDARY, CodingType.EAC3_SECONDARY]);
@@ -3293,6 +3294,11 @@ export class Player {
     return {
       additions: this.deps.textStAdditions ?? true,
       subPathClip: (subPathId, subClipId) => this.session?.subPaths[subPathId]?.items[subClipId]?.clipId ?? null,
+      subPathAt: (subPathId, subClipId, playlistUs) => {
+        const s = this.session;
+        const at = s ? subPathPlace(s.subPaths, s.timeline.items, subPathId, subClipId, Math.round((playlistUs * 45) / 1000)) : null;
+        return at ? { clipId: at.clipId, clip90: at.clip45 * 2, out90: at.out45 * 2 } : null;
+      },
       readSubPathClip: (clipId, signal, onChunk) => this.readSubPathClip(clipId, signal, onChunk),
       clipFontFiles: async (clipId) => {
         const source = this.source;

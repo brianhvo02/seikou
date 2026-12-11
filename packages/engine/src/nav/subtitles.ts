@@ -143,6 +143,8 @@ export class PgStreamControl {
   private subNextUs = 0;
   /** The play item the last feed was in. */
   private subItem: number | null = null;
+  /** The playlist time the sub-path stream was last resolved at (its SubPlayItem and clip depend on it); null before the first tick. */
+  private subClockUs: number | null = null;
   /** Every in-mux stream's segments since the last set a decoder can start at (pushStream), for a switch without a re-read. */
   private readonly backlog = new PgBacklog();
   /** The host feeds every stream by PID (pushStream): a switch decodes the new stream from the backlog, with no restart. */
@@ -491,7 +493,7 @@ export class PgStreamControl {
    * The sub-path PG stream PSR2 selects (a stream type 2 entry of PG): its clip (null when the sub-path has none) and
    * PID. PG on a sub-path is an addition (libbluray shows nothing), so with the additions off there is none.
    */
-  private findSubPath(): { readonly clipId: string | null; readonly pid: number } | null {
+  private findSubPath(): { readonly clipId: string | null; readonly pid: number; readonly at: { readonly clip90: number; readonly out90: number } | null } | null {
     const stn = this.item?.stn;
     const host = this.deps.textSt;
     if (!stn || !host || !host.additions) return null;
@@ -499,7 +501,8 @@ export class PgStreamControl {
     if (!(stream > 0 && stream <= stn.pg.length)) return null;
     const entry = stn.pg[stream - 1]!;
     if (entry.codingType !== CodingType.PG || entry.streamType !== 2) return null;
-    return { clipId: host.subPathClip(entry.subPathId, entry.subClipId), pid: entry.pid };
+    const at = this.subClockUs === null ? null : (host.subPathAt?.(entry.subPathId, entry.subClipId, this.subClockUs) ?? null);
+    return { clipId: at ? at.clipId : host.subPathClip(entry.subPathId, entry.subClipId), pid: entry.pid, at };
   }
 
   /** PSR2 still selects the sub-path PG stream being fed. */
@@ -569,11 +572,20 @@ export class PgStreamControl {
     if (!this.subActive || !load || !host || load.status === 'too-large' || load.status === 'failed') return;
     const pos = host.locate(clockUs);
     if (!pos) return;
+    // the SubPlayItem playing now may name another clip than the one being read (a sub-path of several items)
+    this.subClockUs = clockUs;
+    const sel = this.findSubPath();
+    if (sel && (sel.clipId !== load.clipId || sel.pid !== load.pid)) {
+      this.updateSubPath(false);
+      return; // the new clip's read has just begun
+    }
     if (this.subItem !== null && pos.index !== this.subItem) this.resetPg(); // a play item change: as _init_pg_stream's reset
     this.subItem = pos.index;
     const index = load.index;
-    const nowUs = pts90ToUs(pos.clip90);
-    const untilUs = Math.min(nowUs + SUB_PATH_LOOKAHEAD_US, pts90ToUs(pos.out90) - 1);
+    // the time in the sub-path's clip: by the SubPlayItem's sync fields where they place it, else the main clip's own
+    const nowUs = pts90ToUs(sel?.at ? sel.at.clip90 : pos.clip90);
+    const itemLeftUs = pts90ToUs(pos.out90 - pos.clip90);
+    const untilUs = Math.min(nowUs + SUB_PATH_LOOKAHEAD_US, nowUs + itemLeftUs - 1, sel?.at ? pts90ToUs(sel.at.out90) - 1 : Infinity);
     if (this.subNeedStart) {
       if (!index.complete && index.readUntilUs < nowUs) return; // the epoch start may not be read yet
       this.subNeedStart = false;

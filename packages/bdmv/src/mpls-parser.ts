@@ -110,10 +110,19 @@ export interface PlayItem {
   readonly stn: StnTable;
 }
 
+/** One clip entry of a sub play item (libbluray `MPLS_CLIP`). */
+export interface SubClipEntry {
+  /** `clip_id`: the 5-digit name of the clip. */
+  readonly clipId: string;
+  /** `codec_id`: `M2TS`. */
+  readonly codecId: string;
+  /** `stc_id`: the clip's STC sequence the item's times refer to. */
+  readonly stcId: number;
+}
+
 /**
  * One sub play item: a stretch of a clip that a sub-path plays beside the main path, such as an out-of-mux IG menu or
- * text subtitle. It mirrors libbluray `MPLS_SUB_PI` (`mpls_data.h`), read by `_parse_subplayitem` in `mpls_parse.c`;
- * only the first clip of a multi-clip item is kept.
+ * text subtitle. It mirrors libbluray `MPLS_SUB_PI` (`mpls_data.h`), read by `_parse_subplayitem` in `mpls_parse.c`.
  */
 export interface SubPlayItem {
   /** `clip[0].clip_id`: the 5-digit name of the clip. */
@@ -122,8 +131,13 @@ export interface SubPlayItem {
   readonly codecId: string;
   /** `connection_condition`: how this item joins the previous one, 1 non-seamless, 5 and 6 seamless. */
   readonly connectionCondition: number;
-  /** `is_multi_clip`: the item names more than one clip; the others are not kept. */
+  /** `is_multi_clip`: the item names more than one clip (`clips`). */
   readonly isMultiClip: boolean;
+  /**
+   * `clip`: every clip entry of the item, the first being `clipId`, `codecId` and `stcId` above. A stream entry's
+   * `subClipId` names one of them.
+   */
+  readonly clips: readonly SubClipEntry[];
   /** `clip[0].stc_id`: the STC sequence of the clip that `inTime` and `outTime` refer to. */
   readonly stcId: number;
   /** `in_time`: where the item starts, in 45 kHz clip time. */
@@ -363,8 +377,14 @@ function readSubPlayItem(r: ByteReader): SubPlayItem {
   const outTime = r.u32();
   const syncPlayItemId = r.u16();
   const syncPts = r.u32();
-  r.seek(start + length); // the extra clips of a multi-clip item are not used
-  return { clipId, codecId, connectionCondition, isMultiClip, stcId, inTime, outTime, syncPlayItemId, syncPts };
+  const clips: SubClipEntry[] = [{ clipId, codecId, stcId }];
+  if (isMultiClip) {
+    // as libbluray: a count under 1 is 1; an entry the item's length cuts off is left out
+    const count = Math.max(1, r.u8());
+    for (let i = 1; i < count && r.position + 10 <= start + length; i++) clips.push({ clipId: r.ascii(5), codecId: r.ascii(4), stcId: r.u8() });
+  }
+  r.seek(start + length);
+  return { clipId, codecId, connectionCondition, isMultiClip, stcId, inTime, outTime, syncPlayItemId, syncPts, clips };
 }
 
 function readPlayItem(r: ByteReader): PlayItem {

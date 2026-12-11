@@ -559,6 +559,8 @@ interface TextStSetupOptions {
   hang?: string;
   /** Seikou's additions (default on); off as in the libbluray comparisons. */
   additions?: boolean;
+  /** The sub-path clip keeps its own times, this many 90 kHz ticks past the main clip's, and the host places it by the SubPlayItem (subPathAt). */
+  ownTimes90?: number;
 }
 
 function textStSetup(opts: TextStSetupOptions = {}) {
@@ -824,9 +826,9 @@ const PG_LINES: Array<[number, Uint8Array[]]> = [
   [10, subtitleSegments({ x: 500, compositionNumber: 4 })], [20, clearSegments(5)],
 ];
 
-/** The sub-path clip of PG_LINES: the same segments at the same times of the main clip's STC. */
-function subPgClip(): Uint8Array {
-  return muxM2ts(PG_LINES.flatMap(([s, segs]) => segs.map((payload) => ({ pid: 0x1200, streamId: 0xbd, pts: at(s), payload })))).bytes;
+/** The sub-path clip of PG_LINES: the same segments at the same times of the main clip's STC, or `shift90` later. */
+function subPgClip(shift90 = 0): Uint8Array {
+  return muxM2ts(PG_LINES.flatMap(([s, segs]) => segs.map((payload) => ({ pid: 0x1200, streamId: 0xbd, pts: at(s) + shift90, payload })))).bytes;
 }
 
 interface SubPgOptions {
@@ -834,6 +836,8 @@ interface SubPgOptions {
   read?: 'ok' | 'too-large' | 'fail' | 'gate';
   /** Seikou's additions (default on); off as in the libbluray comparisons. */
   additions?: boolean;
+  /** The sub-path clip keeps its own times, this many 90 kHz ticks past the main clip's, and the host places it by the SubPlayItem (subPathAt). */
+  ownTimes90?: number;
 }
 
 function subPgSetup(opts: SubPgOptions = {}) {
@@ -848,7 +852,7 @@ function subPgSetup(opts: SubPgOptions = {}) {
       reads.push(clipId);
       if (clipId === '00011') { onChunk(textStClip(DIALOGS)); return; }
       if (opts.read === 'too-large') throw new SubPathTooLargeError('00010');
-      const bytes = subPgClip();
+      const bytes = subPgClip(opts.ownTimes90 ?? 0);
       const half = Math.floor(bytes.length / 2 / 192) * 192;
       onChunk(bytes.subarray(0, 1000));
       onChunk(bytes.subarray(1000, half));
@@ -861,6 +865,9 @@ function subPgSetup(opts: SubPgOptions = {}) {
     readAuxFont: async () => new Uint8Array([1, 2, 3]),
     textStGlyphs: async () => fakeGlyphs(),
     locate: (playlistUs) => ({ index: 0, clip90: CLIP_START + playlistUs * 0.09, in90: CLIP_START, out90: CLIP_START + 60 * 90_000 }),
+    ...(opts.ownTimes90 !== undefined
+      ? { subPathAt: (subPath: number, _subClip: number, playlistUs: number) => (subPath === 2 ? { clipId: '00010', clip90: CLIP_START + opts.ownTimes90! + playlistUs * 0.09, out90: CLIP_START + opts.ownTimes90! + 60 * 90_000 } : null) }
+      : {}),
   };
   const pg = new PgStreamControl({ regs, isMasked: () => false, pidChanged: () => {}, textSt: host });
   return { regs, pg, reads, release: () => release() };
@@ -903,6 +910,21 @@ describe('PgStreamControl sub-path PG', () => {
     expect(planeHashes(sub.pg, false)).toEqual(expected);
     expect(new Set(expected).size).toBeGreaterThan(2);
     // two runs of 21 s of subtitles, 1.5 s alone: more than the default 5 s when the whole suite runs beside it
+  }, 30_000);
+
+  it('a sub-path clip with times of its own shows at the playlist times its SubPlayItem places it at', async () => {
+    const main = subPgSetup();
+    main.regs.psrWrite(PSR.PG_STREAM, 0x80000001);
+    main.pg.playItemStarted(subPgItem(), false, 0);
+    const expected = planeHashes(main.pg, true);
+
+    // the sub-clip's clock runs 500 s ahead of the main clip's: read by the main clip's times nothing would ever show
+    const sub = subPgSetup({ ownTimes90: 500 * 90_000 });
+    sub.regs.psrWrite(PSR.PG_STREAM, 0x80000002);
+    sub.pg.playItemStarted(subPgItem(), false, 0);
+    await settle();
+    expect(sub.pg.subPathPg).toBe('ready');
+    expect(planeHashes(sub.pg, false)).toEqual(expected);
   }, 30_000);
 
   it('with the additions off, a sub-path PG stream reads nothing and draws nothing, as libbluray', async () => {

@@ -561,10 +561,12 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
     language chosen the first playable stream plays whatever the output (a player would prefer a surround one):
     deliberate, so that a disc never starts on a surround dub over a stereo original. A NAS server older than the
     **Show subtitles** preference keeps "As the disc sets" on the device only.
-  - **Sub-path streams ignore the SubPlayItem's timing and its other clips** (audit [D5](real-player-audit.md#d-subtitles-pg-and-textst)). A sub-path clip is looked up
-    by index, the sync fields are parsed and unused (the TextST spec records them as ignored "as libbluray ignores
-    it"), and multi-clip entries are dropped. A player places the SubPlayItem on the play item's time axis and picks
-    among its clip entries.
+  - **Resolved in part: sub-path streams placed by their SubPlayItem** (2026-12-11, audit [D5](real-player-audit.md#d-subtitles-pg-and-textst),
+    spec `superpowers/specs/2026-12-11-sub-path-places-design.md`). Every clip entry of a sub play item is kept, and PG on a
+    sub-path is read from the SubPlayItem playing, at its own time by the sync fields. *Left open:* TextST still takes
+    `items[subClipId]` on its own timing (its drawing is compared with libbluray's), and sync fields that place nothing
+    (a `syncPts` outside its play item) fall back to the old reading. No disc here has PG on a sub-path with times of
+    its own, so it rests on unit tests.
 - **Resolved: the PG decoder accepted a partial display set after a reset, and drew palette entry 0xFF (2026-12-03).**
   As a player does (audit [D2](real-player-audit.md#d-subtitles-pg-and-textst),
   [D7](real-player-audit.md#d-subtitles-pg-and-textst)), a decoder that holds no epoch (after a seek, a stream switch or

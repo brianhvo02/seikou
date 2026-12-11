@@ -256,12 +256,14 @@ describe('parseMpls', () => {
     expect(mpls.subPaths[0]).toEqual({
       type: 3,
       isRepeat: false,
-      items: [{ clipId: '00010', codecId: 'M2TS', connectionCondition: 1, isMultiClip: false, stcId: 0, inTime: 10, outTime: 90, syncPlayItemId: 0, syncPts: 5 }],
+      items: [{ clipId: '00010', codecId: 'M2TS', connectionCondition: 1, isMultiClip: false, stcId: 0, inTime: 10, outTime: 90, syncPlayItemId: 0, syncPts: 5, clips: [{ clipId: '00010', codecId: 'M2TS', stcId: 0 }] }],
     });
     expect(mpls.subPaths[1]!.type).toBe(8);
     expect(mpls.subPaths[1]!.isRepeat).toBe(true);
     expect(mpls.subPaths[1]!.items[0]).toMatchObject({ clipId: '00011', connectionCondition: 5, isMultiClip: true, stcId: 3, inTime: 1, outTime: 2 });
-    expect(mpls.subPaths[1]!.items[1]).toMatchObject({ clipId: '00014', syncPlayItemId: 7, syncPts: 99 });
+    // every clip entry of a multi-clip item is kept, the first being the item's own
+    expect(mpls.subPaths[1]!.items[0]!.clips).toEqual([{ clipId: '00011', codecId: 'M2TS', stcId: 3 }, { clipId: '00012', codecId: 'M2TS', stcId: 0 }, { clipId: '00013', codecId: 'M2TS', stcId: 0 }]);
+    expect(mpls.subPaths[1]!.items[1]).toMatchObject({ clipId: '00014', syncPlayItemId: 7, syncPts: 99, clips: [{ clipId: '00014' }] });
     expect(mpls.playItems[0]!.stn.ig.map((e) => [e.pid, e.subPath, e.streamType, e.subPathId, e.subClipId])).toEqual([
       [0x1400, true, 2, 1, 2],
       [0x1401, true, 3, 4, 0],
