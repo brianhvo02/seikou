@@ -354,6 +354,23 @@ describe('fansub routes', () => {
     expect(again).toEqual(pick);
   }, 60_000);
 
+  it('takes a pick for one part of a playlist as its own pick, and refuses a part that is none', async () => {
+    const guest = await tokenFor('Noor', false);
+    await call('GET', '/api/fansubs/releases/1', guest);
+    const elsewhere = `f.${'9'.repeat(32)}`;
+    const whole = { fileId: 101, track: 1, discKey: elsewhere, playlistId: '00007' };
+    const first = (await (await call('POST', '/api/fansubs/picks', guest, whole)).json()) as FansubPick;
+    const part = (await (await call('POST', '/api/fansubs/picks', guest, { ...whole, part: { fromMs: 1_440_000, toMs: 2_880_000 } })).json()) as FansubPick;
+    expect(part.id).not.toBe(first.id);
+    expect(part.source.linedUpOn).toEqual({ discKey: elsewhere, playlistId: '00007', fromMs: 1_440_000 });
+    expect(first.source.linedUpOn).toEqual({ discKey: elsewhere, playlistId: '00007' });
+    for (const bad of [{ fromMs: 0, toMs: 30_000 }, { fromMs: 5, toMs: 1.5 }, { fromMs: -1, toMs: 90_000 }, { toMs: 90_000 }, 'all']) {
+      expect((await call('POST', '/api/fansubs/picks', guest, { ...whole, part: bad })).status).toBe(400);
+    }
+    expect((await call('GET', `/api/fansubs/picks/status?fileId=101&track=1&discKey=${elsewhere}&playlistId=00007&fromMs=1440000&toMs=2880000`, guest)).status).toBe(200);
+    expect((await call('GET', `/api/fansubs/picks/status?fileId=101&track=1&discKey=${elsewhere}&playlistId=00007&fromMs=1440000`, guest)).status).toBe(400);
+  });
+
   it('refuses the 21st pick a person starts in an hour, and a file it never listed', async () => {
     const guest = await tokenFor('Noor', false);
     const other = await tokenFor('Kai', false);

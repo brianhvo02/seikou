@@ -984,6 +984,11 @@ export interface FansubPickRequest {
   readonly fileId: number; readonly track: number;
   /** The disc and playlist the track is lined up on. */
   readonly discKey: string; readonly playlistId: string;
+  /**
+   * The stretch of the playlist the track's episode takes, in playlist milliseconds, for a playlist of several episodes:
+   * the track is lined up with that stretch alone and timed from its start. Absent for a playlist of one episode.
+   */
+  readonly part?: { readonly fromMs: number; readonly toMs: number };
 }
 
 /** The body of `POST fansubs/batches` (and the query of its preview): a release's track, for every other episode of the season of the one playing. */
@@ -1051,8 +1056,8 @@ export interface FansubSource {
   readonly track: number;
   readonly trackName: string;
   readonly alignment: FansubAlignment;
-  /** The disc and playlist the timing was worked out against. */
-  readonly linedUpOn: { readonly discKey: string; readonly playlistId: string };
+  /** The disc and playlist the timing was worked out against, and where on the playlist the track starts when it was lined up with one part of it (`FansubPickRequest.part`). */
+  readonly linedUpOn: { readonly discKey: string; readonly playlistId: string; readonly fromMs?: number };
 }
 
 /** A subtitle track an owner pulled from a release's MKV, and the disc and playlist it was lined up on. */

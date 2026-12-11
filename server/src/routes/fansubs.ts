@@ -102,7 +102,7 @@ export function batchTargets(catalogue: () => Catalogue, lookup: FansubDiscs): (
  * (200 the subtitle, or 503 `busy` with `Retry-After: 60` when the line-up outlasts the wait and carries on) and
  * `POST subtitles/<id>/original`. The viewer routes are open to every paired person whatever `TITLE_LIBRARY` says, since a
  * pick is their own viewing (spec 2026-10-23-fansubs-design): `GET search?q&titleId`, `GET releases/<id>?discKey&playlistId`,
- * `POST picks {fileId, track, discKey, playlistId}`, `GET picks/status?fileId&track&discKey&playlistId` (`{stage}`, how far
+ * `POST picks {fileId, track, discKey, playlistId, part?}`, `GET picks/status?fileId&track&discKey&playlistId[&fromMs&toMs]` (`{stage}`, how far
  * the pick has got), `GET picks/<id>/file` and `picks/<id>/fonts/<name>`, and the season batches (spec
  * 2026-12-09-subtitle-downloads-design): `GET batches/preview?releaseId&trackName&discKey&playlistId` (`{count}`),
  * `POST batches {releaseId, trackName, discKey, playlistId}` (201 the batch; 409 `nothing-to-get`, or `batch-running` with
@@ -201,12 +201,16 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
   };
 
   const parsePick = (v: unknown): FansubPickRequest | null => {
-    if (!isObject(v) || Object.keys(v).sort().join() !== 'discKey,fileId,playlistId,track') return null;
+    if (!isObject(v) || !['discKey,fileId,playlistId,track', 'discKey,fileId,part,playlistId,track'].includes(Object.keys(v).sort().join())) return null;
     const { fileId, track, discKey, playlistId } = v;
-    return isIndex(fileId) && isIndex(track) && typeof discKey === 'string' && parseDiscKey(discKey) !== null && typeof playlistId === 'string' && PLAYLIST.test(playlistId)
-      ? { fileId, track, discKey, playlistId }
+    const part = 'part' in v ? parsePart(isObject(v.part) ? v.part.fromMs : null, isObject(v.part) ? v.part.toMs : null) : undefined;
+    return part !== null && isIndex(fileId) && isIndex(track) && typeof discKey === 'string' && parseDiscKey(discKey) !== null && typeof playlistId === 'string' && PLAYLIST.test(playlistId)
+      ? { fileId, track, discKey, playlistId, ...(part ? { part } : {}) }
       : null;
   };
+  /** One episode's stretch of a playlist: whole milliseconds, at least a minute long and inside a day. */
+  const parsePart = (fromMs: unknown, toMs: unknown): { fromMs: number; toMs: number } | null =>
+    isIndex(fromMs) && isIndex(toMs) && toMs - fromMs >= 60_000 && toMs <= 86_400_000 ? { fromMs, toMs } : null;
 
   const isTrackName = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_TRACK_NAME;
   const isPlaying = (discKey: unknown, playlistId: unknown): boolean =>
@@ -233,7 +237,8 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
     const track = queryIndex(q.get('track'));
     const discKey = q.get('discKey');
     const playlistId = q.get('playlistId');
-    return fileId !== null && track !== null && isPlaying(discKey, playlistId) ? { fileId, track, discKey: discKey!, playlistId: playlistId! } : null;
+    const part = q.has('fromMs') || q.has('toMs') ? parsePart(queryIndex(q.get('fromMs')), queryIndex(q.get('toMs'))) : undefined;
+    return part !== null && fileId !== null && track !== null && isPlaying(discKey, playlistId) ? { fileId, track, discKey: discKey!, playlistId: playlistId!, ...(part ? { part } : {}) } : null;
   };
 
   /** `batches…`: a guest behind a closed gate gets none, since a batch lists the season's episodes the gate hides. */
