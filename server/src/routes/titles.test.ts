@@ -407,6 +407,32 @@ describe('owner title routes', () => {
     expect(choices.get(t3.discId)).toEqual({ ...choice, volume: 3 });
   });
 
+  it("takes a number at the end of the other discs' names, when the rest of the name is the filed disc's", async () => {
+    // two boxes in one folder, with a missing disc: NAME<box>_<disc>
+    const discs = ['1_1', '1_2', '2_1', '2_2', '2_4'].map((n) => ev(`media1/Misc/[BDMV][Salt Road][BD-BOX 01-02]/SALTROAD${n}`, {}, `SR${n}`));
+    await start({ more: discs });
+    const t = await token(true);
+    const title = (await (await send('POST', '/api/admin/titles', t, { kind: 'series', name: 'Salt Road', seasons: 2 })).json()) as OwnTitle;
+    const [b1d1, b1d2, b2d1, b2d2, b2d4] = discs as [DiscEvidence, DiscEvidence, DiscEvidence, DiscEvidence, DiscEvidence];
+    const skippedOf = async (res: Response): Promise<unknown> => ((await res.json()) as { skipped: unknown }).skipped;
+    // a disc number: the discs named like it take theirs, the other box's are left
+    const disc = { kind: 'title', titleId: title.id, season: 2, disc: 1 };
+    expect(await skippedOf(await send('PUT', `/api/admin/discs/${encodeURIComponent(b2d1.discId)}/choice`, t, { choice: disc, applyToGroup: true }))).toEqual([
+      { discId: b1d1.discId, reason: 'no-number' }, { discId: b1d2.discId, reason: 'no-number' },
+    ]);
+    expect(owner.snapshot().choices.get(b2d2.discId)).toEqual({ ...disc, disc: 2 });
+    expect(owner.snapshot().choices.get(b2d4.discId)).toEqual({ ...disc, disc: 4 });
+    // a volume of one disc each: the number is the volume
+    const volume = { kind: 'title', titleId: title.id, season: 1, disc: null, volume: 1 };
+    await send('PUT', `/api/admin/discs/${encodeURIComponent(b1d1.discId)}/choice`, t, { choice: volume, applyToGroup: true });
+    expect(owner.snapshot().choices.get(b1d2.discId)).toEqual({ ...volume, volume: 2 });
+    // a volume and a disc: the number is the disc of that volume
+    const both = { kind: 'title', titleId: title.id, season: 2, disc: 1, volume: 3 };
+    await send('PUT', `/api/admin/discs/${encodeURIComponent(b2d1.discId)}/choice`, t, { choice: both, applyToGroup: true });
+    expect(owner.snapshot().choices.get(b2d4.discId)).toEqual({ ...both, disc: 4 });
+    expect(owner.snapshot().choices.get(b1d2.discId)).toEqual({ ...volume, volume: 2 });
+  });
+
   it('numbers the volumes by place when no name in the folder gives one', async () => {
     const vols = [1, 2, 3, 4].map((n) => ev(`media1/Misc/Brass Kite S01/BRASS_KITE_${n}`, {}, `BK${n}`));
     await start({ more: vols });

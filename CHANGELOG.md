@@ -8,7 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
-- NAS Unsorted: **Apply to the other discs** with a volume now reads each disc's volume from its own disc title too (`… 第2巻`), where a folder named only `SHOW_2` left it unfiled.
+- NAS Unsorted: **Apply to the other discs** now takes the number at the end of each disc's folder name (`SHOW_2`, `SHOW2_4`) as its volume or disc, for the discs named like the one you filed, and reads a volume from a disc's own title (`… 第2巻`); such discs were left unfiled.
 - NAS library: a season folder that carries the season's own years after the season (`Show Name S02 1988-1989 1080p…`) no longer leaves discs in Unsorted with no title found; those years were read as the show's.
 - NAS: the server keeps answering while it matches the whole library again after an update (it could stop for a minute, so pages failed to connect), and that matching takes about a fifth of the time.
 - NAS Unsorted: filing a disc as a volume with **Apply to the other discs** now numbers the others by their place in the folder when their names carry no volume (`SHOW_1`, `SHOW_2`…), where it left them all unfiled.

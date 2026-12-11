@@ -34,7 +34,7 @@ to do that arithmetic. They are about to refile the whole library from zero, so 
   never for an owner choice without a volume) is labelled `Vol.V · Disc D`, or `Vol.V` without a disc; any other slot as
   today.
 - **Apply to the rest of this folder** with a volume: each other disc of the folder takes the volume and disc read
-  from its own names (its folder's, else its disc titles'); one whose names give none is skipped (`no-number`), unless no disc in the folder names a volume or a number and the volume filed is one disc: then the volumes go by place.
+  from its own names (its folder's, else its disc titles', else the number at the end of its folder name when the rest of the name is the filed disc's: the volume, or the disc when the choice has one); one whose names give none is skipped (`no-number`), unless no disc in the folder names a volume or a number and the volume filed is one disc: then the volumes go by place.
 - **Form:** Volume and Disc fields, prefilled from the disc's names when they give a volume.
 
 ## Accepted cost

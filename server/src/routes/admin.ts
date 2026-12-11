@@ -511,6 +511,12 @@ function volumeOf(e: DiscEvidence): { volume: number; disc: number | null } | nu
   return null;
 }
 
+/** A number of at most three digits at the end of a disc's folder name, after `_` or a space or run onto the name, with the name before it. */
+function tailNumber(e: DiscEvidence): { stem: string; n: number } | null {
+  const m = /^(.*\D)(\d{1,3})$/.exec(e.path.slice(e.path.lastIndexOf('/') + 1).replace(/\.iso$/i, ''));
+  return m ? { stem: m[1]!, n: Number(m[2]) } : null;
+}
+
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 
 /**
@@ -572,8 +578,8 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
     // the group's discs in parsed order (number, then folder). A disc the owner chose for itself keeps its choice,
     // while one filed with a group takes the new one; a copy keeps following its source while there is one. Under a
     // title, the others are numbered by their own numbers, keeping their distance from this one's: a missing volume
-    // leaves a gap. Only when no disc in the group has a number are they numbered by
-    // place (the volumes of a volume set too, when each is one disc); when some have one, those without are left as they are ('no-number'). When this disc has no number of its
+    // leaves a gap. Only when no disc in the group has a number, at its name's end
+    // either, are they numbered by place (the volumes of a volume set too, when each is one disc); when some have one, those without are left as they are ('no-number'). When this disc has no number of its
     // own, the others keep theirs, and one that would take the number given here is left as it is ('conflict').
     const group = groupKey(disc);
     const order = evidence
@@ -583,7 +589,16 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
     const own = parsedNumber(disc);
     const anyNumber = order.some((e) => parsedNumber(e) !== null);
     // volumes of one disc each, in a folder where no name gives a volume or a number: the volumes go by place too
-    const volumesByPlace = choice.kind === 'title' && choice.disc === null && !anyNumber && order.every((e) => volumeOf(e) === null);
+    const noVolumes = order.every((e) => volumeOf(e) === null);
+    // with no number read from the names, a number at the end of a name is one (`SHOW_2`, `SHOW2_4`), for the discs
+    // named like this one up to that number; then nothing goes by place, and a disc named otherwise is left
+    const mine = own === null && noVolumes ? tailNumber(disc) : null;
+    const tailOf = (e: DiscEvidence): number | null => {
+      const t = mine !== null ? tailNumber(e) : null;
+      return t !== null && t.stem === mine!.stem ? t.n - mine!.n : null;
+    };
+    const byTail = order.some((e) => e !== disc && tailOf(e) !== null);
+    const volumesByPlace = choice.kind === 'title' && choice.disc === null && !anyNumber && noVolumes && !byTail;
     for (const [i, e] of order.entries()) {
       if (e === disc) continue;
       const origin = owner.choiceOrigin(e.discId);
@@ -595,15 +610,19 @@ async function choiceRoute(method: string | undefined, discId: string, req: Para
       if (choice.kind === 'title' && choice.volume !== undefined) {
         // a volume set: each disc takes the volume and disc its own names give
         const byPlace = choice.volume + i - at;
-        const theirs = volumeOf(e) ?? (volumesByPlace && byPlace >= 1 && byPlace <= 1000 ? { volume: byPlace, disc: null } : null);
-        if (theirs === null) {
+        const tail = byTail ? tailOf(e) : null;
+        const theirs = volumeOf(e)
+          ?? (tail !== null ? (choice.disc === null ? { volume: choice.volume + tail, disc: null } : { volume: choice.volume, disc: choice.disc + tail }) : null)
+          ?? (volumesByPlace ? { volume: byPlace, disc: null } : null);
+        if (theirs === null || theirs.volume < 1 || theirs.volume > 1000 || (theirs.disc !== null && theirs.disc < 1)) {
           skipped.push({ discId: e.discId, reason: 'no-number' });
           continue;
         }
         c = { ...choice, volume: theirs.volume, disc: theirs.disc };
       } else if (choice.kind === 'title' && choice.disc !== null) {
         const theirs = parsedNumber(e);
-        const n = theirs !== null ? (own !== null ? theirs - own + choice.disc : theirs) : anyNumber ? null : choice.disc + i - at;
+        const tail = byTail && theirs === null ? tailOf(e) : null;
+        const n = theirs !== null ? (own !== null ? theirs - own + choice.disc : theirs) : tail !== null ? choice.disc + tail : anyNumber || byTail ? null : choice.disc + i - at;
         if (own === null && theirs !== null && theirs === choice.disc) {
           skipped.push({ discId: e.discId, reason: 'conflict' });
           continue;
