@@ -264,6 +264,11 @@ describe('the player for an encoded episode', () => {
     expect(t.history.back).toHaveBeenCalledWith({ kind: 'encodes', q: '' });
   });
 
+  it('hides the Back button while a disc menu is up', () => {
+    setup({ ...snapshotAt('100-1', 100 * S), menuActive: true });
+    expect(screen.queryByTestId('player-back')).toBeNull();
+  });
+
   it("offers the source disc's stored episode subtitle and places it back by the episode's start", async () => {
     const key = `f.${'D'.repeat(32)}`;
     const stored: StoredSubtitle = {

@@ -1128,7 +1128,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       />
       <canvas ref={hdrCanvasRef} className="player-hdr-canvas" data-testid="hdr-overlay-canvas" aria-hidden="true" />
       <div className="notices">
-        {controlsVisible && !showPicker && (
+        {/* not over a disc menu, whose own buttons may sit in that corner: the title list still closes the disc */}
+        {controlsVisible && !showPicker && !menuUp && (
           <button type="button" className="player-back" data-testid="player-back" aria-label="Back" title="Back" onClick={closeDisc}>
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
               <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />

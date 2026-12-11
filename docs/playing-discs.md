@@ -17,7 +17,7 @@ An HD DVD (a folder with `HVDVD_TS` and `ADV_OBJ`, or an HD DVD `.iso`) opens to
 
 A Video CD or Super Video CD (a `.cue` with its `.bin` files, or a folder copied from the disc with `MPEGAV` or `MPEG2` in it) opens to a list of its tracks, **Track 1** on, in disc order. Pick one and it plays; at its end the next track starts, so a film on one disc plays through. A track's entry points are its chapters, and a track resumes like any other disc. The picture (MPEG-1 on a Video CD, MPEG-2 on a Super Video CD) plays through the same decoder as MPEG-2 on a Blu-ray (above), a Video CD's at 4:3, a Super Video CD's deinterlaced; the sound is MPEG audio, and a second soundtrack, where a track has one, is in the Audio menu. A disc with its own menus (playback control, on Video CD 2.0 and Super Video CD) says "This disc's own menus can't be shown here yet, so its tracks are listed instead." A film on two discs is two images: open the second when the first ends. Not read yet: a Super Video CD's chapters and subtitles (the page says so when you open one; no such disc has been tried), still-picture tracks, and a CD-i disc's own program.
 
-**Back** (the ‹ button at the top left, shown with the controls) closes what is playing and returns to where you opened it; your place is saved as usual.
+**Back** (the ‹ button at the top left, shown with the controls) closes what is playing and returns to where you opened it; your place is saved as usual. It stays out of the way while a disc menu is on screen, so it never covers a menu's own buttons; from a menu, the browser's Back, or **Open another disc** in the **Titles** list, leaves the disc.
 
 The control bar has:
 
