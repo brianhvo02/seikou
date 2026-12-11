@@ -82,10 +82,15 @@ export function forPlaylist(subs: readonly StoredSubtitle[], discKey: string, pl
 export function storedSet(subs: readonly StoredSubtitle[], s: StoredSubtitle): StoredSubtitle[] {
   if (s.attachment.kind !== 'chapter' || s.pick === true) return [s];
   const byChapter = new Map<number, StoredSubtitle>([[s.attachment.chapter, s]]);
+  // one file name once: the text set holds a name once
+  const names = new Set([s.fileName]);
   for (const x of subs) {
-    if (x.attachment.kind !== 'chapter' || x.pick === true || byChapter.has(x.attachment.chapter)) continue;
+    if (x.attachment.kind !== 'chapter' || x.pick === true || byChapter.has(x.attachment.chapter) || names.has(x.fileName)) continue;
     if (x.attachment.discKey !== s.attachment.discKey || x.attachment.playlistId !== s.attachment.playlistId) continue;
-    if (x.language.toLowerCase() === s.language.toLowerCase() && x.name === s.name && x.uploaderPersonId === s.uploaderPersonId && x.fileName !== s.fileName) byChapter.set(x.attachment.chapter, x);
+    if (x.language.toLowerCase() === s.language.toLowerCase() && x.name === s.name && x.uploaderPersonId === s.uploaderPersonId) {
+      byChapter.set(x.attachment.chapter, x);
+      names.add(x.fileName);
+    }
   }
   return [...byChapter].sort(([a], [b]) => a - b).map(([, x]) => x);
 }

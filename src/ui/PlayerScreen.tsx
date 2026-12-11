@@ -549,6 +549,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         throw err;
       },
     );
+  /** The request a set of picks is on now, for the search's progress bar. */
+  const setStep = useRef<FansubPickRequest | null>(null);
   /** The playing disc playlist's episodes, when it holds several: an Anime Tosho pick then loads a file for each. */
   const episodes = encodeId === null ? episodeParts(snapshot.episodeStarts, snapshot.durationUs) : null;
   const toshoSearch: ToshoSearch | null =
@@ -593,7 +595,10 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
             const tracks = episodes && file ? setTracks(files, file, t, episodes, controller.getSnapshot().timeUs) : null;
             if (!episodes || !tracks) return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }).then((p) => p !== null);
             const picks = tracks.map((x, i) => (x ? { req: { ...req, ...x, part: episodes[i]! }, startUs: episodes[i]!.fromMs * 1000 } : null));
-            return storedPicker.pickFansubSet(picks, { releaseId, trackName: t.name }).then((placed) => {
+            return storedPicker.pickFansubSet(picks, { releaseId, trackName: t.name }, (r) => (setStep.current = r)).then((placed) => {
+              setStep.current = null;
+              // an older NAS knows no parts: the one track for the whole title, as before
+              if (placed === 'unsupported') return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }).then((p) => p !== null);
               if (placed) {
                 setFansubActive({ fileName: placed.find((p) => p !== null)!.fileName, fileId, track: t.track });
                 setStoredActive(null);
@@ -602,7 +607,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
             });
           },
           ...(episodes ? { episodes: episodes.length } : {}),
-          pickStage: (fileId: number, track: number) => nas.pickStatus({ fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
+          // a set's bar follows the episode being fetched now
+          pickStage: (fileId: number, track: number) => nas.pickStatus(setStep.current ?? { fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           active: fansubHere,

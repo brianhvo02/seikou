@@ -816,6 +816,7 @@ describe('Player', () => {
       playlistId: '00000',
       durationUs: 8_000_000,
       chapters: [0, 2_000_000, 4_000_000, 6_000_000].map((startUs, index) => ({ index, startUs })),
+      episodeStarts: expect.any(Array),
     });
     await untilPlaying(h);
     h.drawn.length = 0;

@@ -4,7 +4,7 @@ import { NasHttpError } from './nas-client';
 import { EPISODE_CHANGED, PICK_FAILED } from './tosho-search-model';
 import type { SubtitleChoice, TextFileInfo } from '@seikou/engine/protocol';
 import { INITIAL_SNAPSHOT, type PlayerSnapshot } from '@seikou/engine/controller/player-controller';
-import { replacesTextSet, setPartly, STORED_PICK_FAILED, StoredSubtitlePicker } from './stored-subtitle-pick';
+import { replacesTextSet, setPartly, STORED_PICK_FAILED, StoredSubtitlePicker, TOO_MANY_PICKS } from './stored-subtitle-pick';
 
 const KEY = `f.${'B'.repeat(32)}`;
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
@@ -24,7 +24,7 @@ const fansubPick: FansubPick = {
 };
 const pickRequest: FansubPickRequest = { fileId: 7101, track: 0, discKey: KEY, playlistId: '00001' };
 
-function setup(opts: { fetchFails?: boolean; loaded?: readonly TextFileInfo[]; fetchGate?: Promise<void>; pickFails?: Error; pickGate?: Promise<void>; partFails?: readonly number[] } = {}) {
+function setup(opts: { fetchFails?: boolean; loaded?: readonly TextFileInfo[]; fetchGate?: Promise<void>; pickFails?: Error; pickGate?: Promise<void>; partFails?: readonly number[]; partRefused?: number; limitAfter?: number } = {}) {
   const calls: unknown[][] = [];
   const listeners = new Set<() => void>();
   let snap: PlayerSnapshot = {
@@ -51,6 +51,7 @@ function setup(opts: { fetchFails?: boolean; loaded?: readonly TextFileInfo[]; f
     },
     selectSubtitle: (c: SubtitleChoice) => void calls.push(['select', c]),
     showNotice: (code: string, message: string) => void calls.push(['notice', code, message]),
+    dismissNotice: (code: string) => void calls.push(['dismiss', code]),
     subscribe: (l: () => void) => {
       listeners.add(l);
       return () => void listeners.delete(l);
@@ -68,6 +69,8 @@ function setup(opts: { fetchFails?: boolean; loaded?: readonly TextFileInfo[]; f
       if (opts.pickGate) await opts.pickGate;
       if (opts.pickFails) throw opts.pickFails;
       if (opts.partFails?.includes(req.fileId)) throw new Error('no speech');
+      if (req.part && opts.partRefused) throw new NasHttpError(opts.partRefused, opts.partRefused === 429 ? 'too-many' : null);
+      if (req.part && opts.limitAfter !== undefined && req.fileId - 7101 >= opts.limitAfter) throw new NasHttpError(429, 'too-many');
       // a pick for one part of the playlist is its own file
       const own = req.part ? { id: `pick-${req.fileId}`, fileName: `${req.fileId}-${req.track}.ass` } : {};
       return { ...fansubPick, ...own, source: { ...fansubPick.source, toshoFileId: req.fileId, track: req.track } };
@@ -137,7 +140,7 @@ describe('StoredSubtitlePicker with a set of picks', () => {
     for (let i = 0; i < 8; i++) await settle();
     expect(t.calls.filter((c) => c[0] === 'load')).toEqual([['load', ['7101-0.ass', '7102-0.ass', '7103-0.ass']]]);
     t.engineLists(file('7101-0.ass'), file('7102-0.ass'), file('7103-0.ass'));
-    const got = await done;
+    const got = (await done) as readonly (FansubPick | null)[] | null;
     expect(got?.map((p) => p?.fileName)).toEqual(['7101-0.ass', '7102-0.ass', '7103-0.ass']);
     expect(t.calls.filter((c) => c[0] === 'start')).toEqual([['start', 0, 0], ['start', 1, EP], ['start', 2, 2 * EP]]);
     expect(t.calls).toContainEqual(['select', { kind: 'text' }]);
@@ -150,10 +153,32 @@ describe('StoredSubtitlePicker with a set of picks', () => {
     const done = t.picker.pickFansubSet([part(0), null, part(2), part(3)], { releaseId: 7001, trackName: 'Full' });
     for (let i = 0; i < 8; i++) await settle();
     t.engineLists(file('7101-0.ass'), file('7104-0.ass'));
-    const got = await done;
+    const got = (await done) as readonly (FansubPick | null)[] | null;
     expect(got?.map((p) => p?.fileName ?? null)).toEqual(['7101-0.ass', null, null, '7104-0.ass']);
     expect(t.calls.filter((c) => c[0] === 'start')).toEqual([['start', 0, 0], ['start', 1, 3 * EP]]);
     expect(t.calls.filter((c) => c[0] === 'notice').at(-1)).toEqual(['notice', 'fansub-pick', setPartly(2, 4)]);
+  });
+
+  it('says the NAS knows no parts when it refuses the first request as malformed, changing nothing', async () => {
+    const t = setup({ partRefused: 400 });
+    expect(await t.picker.pickFansubSet([part(0), part(1)], { releaseId: 7001, trackName: 'Full' })).toBe('unsupported');
+    expect(t.calls.filter((c) => c[0] === 'pickFansub')).toHaveLength(1);
+    expect(t.calls.some((c) => c[0] === 'load')).toBe(false);
+  });
+
+  it('stops asking once the hourly limit is reached, and says so', async () => {
+    const t = setup({ limitAfter: 1 });
+    const steps: number[] = [];
+    const done = t.picker.pickFansubSet([part(0), part(1), part(2)], { releaseId: 7001, trackName: 'Full' }, (r) => void steps.push(r.fileId));
+    for (let i = 0; i < 8; i++) await settle();
+    t.engineLists(file('7101-0.ass'));
+    expect((await done as readonly unknown[]).length).toBe(3);
+    expect(steps).toEqual([7101, 7102]);
+    expect(t.calls.filter((c) => c[0] === 'notice').at(-1)).toEqual(['notice', 'fansub-pick', setPartly(1, 3, true)]);
+    expect(t.calls).toContainEqual(['dismiss', 'subtitle-file']);
+    const first = setup({ limitAfter: 0 });
+    expect(await first.picker.pickFansubSet([null, part(0)], { releaseId: 7001, trackName: 'Full' })).toBeNull();
+    expect(first.calls.filter((c) => c[0] === 'notice').at(-1)).toEqual(['notice', 'fansub-pick', TOO_MANY_PICKS]);
   });
 
   it('places nothing when every episode fails, or when another playlist plays', async () => {
