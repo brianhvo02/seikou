@@ -207,10 +207,10 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   const [choices, setChoices] = useState<Readonly<Record<number, string>>>({});
   /** The preview's refusal of the output folder (a folder that is not a full path yet), shown beside the folder. */
   const [previewFolderError, setPreviewFolderError] = useState<string | null>(null);
-  /** The Replace tick of a remux to the NAS some of whose files the NAS has already. */
-  const [replace, setReplace] = useState(false);
-  /** Whether the queue refused the remux for files the NAS has (`nas-remux-exists`), which the preview may not have shown yet. */
-  const [refusedExisting, setRefusedExisting] = useState(false);
+  /** The names (`namesKey`) the Replace tick of a remux to the NAS was given for, some of whose files the NAS has already. */
+  const [replaceFor, setReplaceFor] = useState<string | null>(null);
+  /** The names the queue refused for files the NAS has (`nas-remux-exists`), which the preview may not have shown yet. */
+  const [refusedFor, setRefusedFor] = useState<string | null>(null);
   const profile = loaded === null ? undefined : (loaded.profiles.find((p) => p.id === profileId) ?? loaded.profiles[0]);
   /** The remux profile's tail, or null for an encode profile. */
   const tail = profile?.settings.kind === 'remux' ? profile.settings.tail : null;
@@ -225,14 +225,18 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
   // is filled in (before that it is asked with no folder, which answers the remembered base alone). The last names stay
   // until the next answer; an answer to a request made before the last change is dropped, and a success never clears
   // an error the queue answered.
+  // A refusal for files the NAS has, and the tick that answers it, belong to the names they were given for: each holds
+  // only while what names the files stays as it was. (Clearing them in the effect below could undo a tick made in the
+  // moment the names arrived.)
+  const namesKey = JSON.stringify([discKey, playlistId, spec, tail, release, remuxToNas ? '' : outDir.trim(), noSecond, remuxToNas]);
+  const replace = replaceFor === namesKey;
+  const refusedExisting = refusedFor === namesKey;
+
   useEffect(() => {
     // a remux to the NAS is named against the NAS's remux folder, with no folder here
     const out = remuxToNas ? '' : outDir.trim();
     setPreviewError(null);
     setPreviewFolderError(null);
-    // a refusal for files the NAS has, and the tick that answers it, belong to the names they were given for
-    setRefusedExisting(false);
-    setReplace(false);
     if (tail === null || release === '' || (out === '' && release !== null && !remuxToNas)) {
       setPreview(null);
       if (tail === null) setSources([]);
@@ -434,7 +438,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
       if (FOLDER_ERRORS.has(e.code)) return setFolderError(e.message);
       if (e.code === 'bad-release' && e.details.field === 'release') return setReleaseError(e.message);
       // the NAS took files since the preview: the alert names them and the Replace tick is offered
-      if (e.code === 'nas-remux-exists') setRefusedExisting(true);
+      if (e.code === 'nas-remux-exists') setRefusedFor(namesKey);
       if (e.code === 'nas-extra') return setRefusedNeeds({ ...NO_NEEDS, extras: numbers(e.details.episodes) });
       if (e.code === 'nas-needs-title') return setRefusedNeeds({ ...NO_NEEDS, missing: numbers(e.details.episodes) });
       if (e.code === 'nas-duplicate-episodes') return setRefusedNeeds({ ...NO_NEEDS, shared: [numbers(e.details.episodes)] });
@@ -816,7 +820,7 @@ function SingleQueueDialog({ api, discKey, playlistId, spec, noSubtitles: startN
         {onNasAlready && (
           <div className="field">
             <label className="check">
-              <input type="checkbox" checked={replace} disabled={busy} onChange={(e) => setReplace(e.target.checked)} />
+              <input type="checkbox" checked={replace} disabled={busy} onChange={(e) => setReplaceFor(e.target.checked ? namesKey : null)} />
               <span>Replace them on the NAS</span>
             </label>
             <span className="hint">The NAS keeps the files it has unless you tick this.</span>

@@ -10,6 +10,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
 
+### Fixed
+
+- Encoder: ticking **Replace them on the NAS** at the very moment the file names arrived could leave it unticked.
+
 ## 1.2.1 — 2026-12-11
 
 ### Fixed

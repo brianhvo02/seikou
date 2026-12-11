@@ -815,7 +815,8 @@ describe('QueueDialog with a remux profile', () => {
       render(<QueueDialog api={remuxApi({ remuxPreview })} {...props} profile="rm01" />);
       const release = (await screen.findByLabelText('Release')) as HTMLInputElement;
       await waitFor(() => expect(release.value).toBe('Lantern.Road.S01'));
-      expect((await screen.findByRole('alert')).textContent).toBe('The saved subtitle choices are for another episode list.');
+      // the names are asked for again with the remembered release, so the refusal goes and comes back
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('The saved subtitle choices are for another episode list.'));
     });
   });
 });

@@ -121,9 +121,15 @@ describe('activeCues', () => {
       ...Array.from({ length: 50_000 }, (_, i): TextCue => ({ startUs: 1 + i * 2_000_000, endUs: 1 + i * 2_000_000 + 1_500_000, lines: [], align: 2 })),
     ];
     expect(activeCues(cues, 2_000_000 * 31_337 + 100_000)).toEqual([cues[0], cues[31_338]]);
+    // against reading every cue, timed here too, so a busy machine slows both alike
+    const at = (i: number): number => ((i * 7919) % 100_000) * 1_000_000;
     const t0 = performance.now();
-    for (let i = 0; i < 10_000; i++) activeCues(cues, ((i * 7919) % 100_000) * 1_000_000);
-    expect(performance.now() - t0).toBeLessThan(50);
+    for (let i = 0; i < 10_000; i++) activeCues(cues, at(i));
+    const each = (performance.now() - t0) / 10_000;
+    const t1 = performance.now();
+    for (let i = 0; i < 100; i++) cues.filter((c) => c.startUs <= at(i) && at(i) < c.endUs);
+    const eachLinear = (performance.now() - t1) / 100;
+    expect(each).toBeLessThan(eachLinear / 10);
   });
 
   it('finds the right cue among 50 000 quickly', () => {
@@ -134,8 +140,14 @@ describe('activeCues', () => {
     const { cues } = parseSrt(blocks.join('\n\n'));
     expect(cues).toHaveLength(50_000);
     expect(activeCues(cues, 2000 * 31_337 * 1000 + 100_000).map(texts)).toEqual([['cue 31337']]);
+    // against reading every cue, timed here too, so a busy machine slows both alike
+    const at = (i: number): number => ((i * 7919) % 100_000) * 1_000_000;
     const t0 = performance.now();
-    for (let i = 0; i < 10_000; i++) activeCues(cues, ((i * 7919) % 100_000) * 1_000_000);
-    expect(performance.now() - t0).toBeLessThan(50);
+    for (let i = 0; i < 10_000; i++) activeCues(cues, at(i));
+    const each = (performance.now() - t0) / 10_000;
+    const t1 = performance.now();
+    for (let i = 0; i < 100; i++) cues.filter((c) => c.startUs <= at(i) && at(i) < c.endUs);
+    const eachLinear = (performance.now() - t1) / 100;
+    expect(each).toBeLessThan(eachLinear / 10);
   });
 });
