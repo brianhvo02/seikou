@@ -10,12 +10,15 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 - **Arrow keys and TV remotes on every page:** outside the player, the arrow keys (a remote's D-pad) move between buttons, links and cards, OK or Enter presses one, and the remote's Back key goes back. A small ‹ › pair at the bottom left steps back and forward through the pages you visited.
 - **Subtitles for every episode of a long title:** on a NAS disc whose title plays several episodes in one go, one Anime Tosho pick now loads a track for each episode, each lined up with its own episode and placed at its start; stored subtitles attached to the title's chapters load together the same way. The set comes back on a resume. The Anime Tosho part needs the NAS server on this version.
+- **Join two titles yourself:** on a series title, an owner's **Join with another title…** makes it one title with another AniList series of the library, in the order you choose, for shows AniList doesn't link. **Separate shows** undoes it. Needs the NAS server on this version.
 - **A typed subtitle delay:** in the Subtitles menu, click a subtitle file's timing shift to type it, in seconds (`-1.25`) or milliseconds (`350ms`), instead of stepping 100 ms at a time.
 - **A Back button in the player:** a ‹ button at the top left, shown with the controls, closes what is playing and returns to the screen you opened it from. It hides while a disc menu is on screen.
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
 
 ### Fixed
 
+- **A season released on the web shows as a series:** a title AniList files as a web release (ONA) with several full-length episodes was shown as a film, apart from its later seasons. It is now a series, with its seasons together. Needs the NAS server updated.
+- **Unsorted is in order:** the owner's Unsorted list goes by folder and disc name (Disc 2 before Disc 10), whichever drive a disc is on, so one show's discs sit together.
 - Encoder: ticking **Replace them on the NAS** at the very moment the file names arrived could leave it unticked.
 
 ## 1.2.1 — 2026-12-11

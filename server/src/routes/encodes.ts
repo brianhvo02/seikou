@@ -196,7 +196,7 @@ export function encodeCatalogueOf(encodes: EncodeIndex, titles: TitleLibrary | u
   // A series splits into shows, and two series join into one, by the same split and join links the disc library uses.
   const built = buildEncodeCatalogue(
     list, entries, names, titles ? (series) => titles.service.seasonLabelsOf(series) : undefined, titles?.service.splitLinksNow(),
-    titles?.service.joinLinksNow(),
+    titles?.service.joinLinksNow(), titles?.service.manualJoinsNow(),
   );
   titles?.service.addEncodeArt(built.art);
   return built;

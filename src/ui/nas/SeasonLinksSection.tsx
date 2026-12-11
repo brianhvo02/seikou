@@ -242,12 +242,15 @@ function JoinedShows({ nas }: { nas: { admin: Pick<NasClient['admin'], 'seriesJo
               <li key={item.key} data-testid="series-join-decided" className="season-link">
                 <span>
                   <strong>{joinTitle(item)}</strong>
-                  <span className="title-muted season-link-signals">{item.owner === 'same-show' ? 'Same show' : 'Separate shows'}</span>
+                  <span className="title-muted season-link-signals">{item.owner === 'manual' ? 'Joined by you' : item.owner === 'same-show' ? 'Same show' : 'Separate shows'}</span>
                 </span>
                 <span className="admin-confirm">
-                  <button type="button" data-testid="series-join-change" disabled={busy} onClick={() => decide(item, item.owner === 'same-show' ? 'separate' : 'same-show')}>
-                    {item.owner === 'same-show' ? 'Separate shows' : 'Same show'}
-                  </button>
+                  {/* a join made by hand has no other reading: Undo takes it away */}
+                  {item.owner !== 'manual' && (
+                    <button type="button" data-testid="series-join-change" disabled={busy} onClick={() => decide(item, item.owner === 'same-show' ? 'separate' : 'same-show')}>
+                      {item.owner === 'same-show' ? 'Separate shows' : 'Same show'}
+                    </button>
+                  )}
                   <button type="button" data-testid="series-join-undo" disabled={busy} onClick={() => decide(item, null)}>
                     Undo
                   </button>

@@ -174,7 +174,8 @@ function encodingRoute(auth: Auth, levels: Pick<LevelService, 'encodingNow'>, li
  * - `GET drives`, `POST drives/<name>/forget` (404 `unknown-drive`, 409 `drive-present` or `scanning`), `POST rescan` (202).
  * - With the title library: `GET lookup`, `GET anilist-place/<id>`, `GET anilist-seasons/<id>`, the disc choices, own
  *   titles, names, music, season links, series links, series joins (`GET series-joins`, `PUT series-joins/<key>
- *   {as}`: 400 `bad key` or `bad join`), re-readings (`GET rereadings`, `PUT rereadings/<discId> {keepAsFiled}`: 400
+ *   {as}`: 400 `bad key` or `bad join`; `POST series-joins {first, second}` joins two series titles by hand, the
+ *   second after the first: 409 `cannot-join`), re-readings (`GET rereadings`, `PUT rereadings/<discId> {keepAsFiled}`: 400
  *   `bad keep`, 404 `unknown disc`), editions (`GET editions/<titleId>`, `PUT editions/<key>`,
  *   `PUT editions/discs/<discId>`, `PUT editions/preferred/<titleId>`: `editionRoute`, `editionTargetRoute`), the
  *   Unsorted and Hidden lists, `PUT settings/title-library` and `GET metadata/status` (`titleAdminRoute`, `choiceRoute`).
@@ -789,6 +790,16 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
       owner.setSeriesJoin(id!, as);
       rebuildAfter(titles, library);
       return { status: 204 };
+    }
+    // two series titles joined by hand, the second after the first: they show as one title
+    case 'POST series-joins': {
+      const body = await readJson(req);
+      if (!isObject(body) || !hasKeys(body, ['first', 'second']) || typeof body.first !== 'string' || typeof body.second !== 'string') throw new HttpError(400, 'bad join');
+      const key = service.manualJoinKey(body.first, body.second);
+      if (key === null) return json(409, { error: 'cannot-join', message: "These two can't be joined: each must be a series from AniList, and the second can't already follow another title." });
+      owner.setSeriesJoin(key, 'manual');
+      rebuildAfter(titles, library);
+      return json(200, { key });
     }
     // a title's editions season by season, and an edition's name, region and merge, by its key
     case 'GET editions/:id':

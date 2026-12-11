@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { anilistSeries } from './catalogue';
 import type { TmdbSeason, TmdbSeasonIndex } from './season-labels';
-import { autoJoin, joinKey, joinLinks, joinedLinks, listedJoin } from './series-join';
+import { autoJoin, joinDisplayTitles, joinKey, joinLinks, joinedLinks, listedJoin, manualJoins } from './series-join';
 import type { SeriesJoinAs } from './series-join';
 import type { Entry, EntryNames } from './sources';
 
@@ -154,5 +154,46 @@ describe('join links', () => {
     expect(joinedLinks([weak!], new Map())).toEqual(new Set());
     expect(joinedLinks([weak!], new Map<string, SeriesJoinAs>([[key, 'same-show']]))).toEqual(new Set([key]));
     expect(joinedLinks([s!], new Map<string, SeriesJoinAs>([['anilist:9~>anilist:8', 'same-show']]))).toEqual(new Set([key]));
+  });
+});
+
+describe('a join made by hand', () => {
+  const C = 'anilist:7';
+  const C2 = 'anilist:8';
+  /** Willow Gate and its film, and Harbour Lights with its second season: nothing relates the two shows. */
+  const two = (): Map<string, Entry> => mapOf([
+    entry(A, 'Willow Gate', 'TV', [], { year: 2016, startDate: 20160401 }),
+    entry(C, 'Harbour Lights', 'TV', [{ type: 'SEQUEL', id: C2, startDate: 20210401 }], { year: 2019, startDate: 20190401 }),
+    entry(C2, 'Harbour Lights 2', 'TV', [{ type: 'PREQUEL', id: C, startDate: 20190401 }], { year: 2021, startDate: 20210401 }),
+  ]);
+  const group = (entries: Map<string, Entry>, owner: Map<string, SeriesJoinAs>) => {
+    const seriesOf = anilistSeries(entries);
+    const joins = joinedLinks(joinLinks(seriesOf, entries, null, new Set()), owner);
+    return joinDisplayTitles(seriesOf, (raw) => [{ id: raw.id, keepsSeriesId: true, series: raw }], joins, entries, manualJoins(owner));
+  };
+
+  it('joins two series no link connects, the later after the earlier, with its places counted on', () => {
+    const key = joinKey(A, C);
+    const joined = group(two(), new Map([[key, 'manual']]));
+    const title = joined.get(A)!;
+    expect(joined.get(C)).toBe(title);
+    expect(title.id).toBe(A);
+    expect(title.parts.map((p) => [p.part.id, p.key, p.via])).toEqual([[A, null, []], [C, key, []]]);
+    expect([...title.series.number]).toEqual([[A, 1], [C, 2], [C2, 3]]);
+  });
+
+  it('does nothing as same-show, for a later end that is no series root, for one series, or for an entry not held', () => {
+    expect(group(two(), new Map([[joinKey(A, C), 'same-show']])).size).toBe(0);
+    expect(group(two(), new Map([[joinKey(A, C2), 'manual']])).size).toBe(0);
+    expect(group(two(), new Map([[joinKey(C, C), 'manual']])).size).toBe(0);
+    expect(group(two(), new Map([[joinKey(A, 'anilist:99'), 'manual']])).size).toBe(0);
+  });
+
+  it('takes one earlier end for a later one', () => {
+    const entries = two();
+    entries.set('anilist:9', entry('anilist:9', 'Quiet Orchard', 'TV', [], { year: 2010, startDate: 20100401 }));
+    const joined = group(entries, new Map<string, SeriesJoinAs>([[joinKey(A, C), 'manual'], [joinKey('anilist:9', C), 'manual']]));
+    expect(joined.get(C)!.id).toBe(A);
+    expect(joined.has('anilist:9')).toBe(false);
   });
 });
