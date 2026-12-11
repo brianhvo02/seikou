@@ -255,6 +255,15 @@ describe('the player for an encoded episode', () => {
     expect(t.history.back).toHaveBeenCalledWith({ kind: 'encodes', q: '' });
   });
 
+  it('has a Back button with the controls that closes what plays and goes back', () => {
+    const t = setup(snapshotAt('100-1', 100 * S));
+    const back = screen.getByTestId('player-back');
+    expect(back.getAttribute('aria-label')).toBe('Back');
+    fireEvent.click(back);
+    expect(t.controller.closeDisc).toHaveBeenCalled();
+    expect(t.history.back).toHaveBeenCalledWith({ kind: 'encodes', q: '' });
+  });
+
   it("offers the source disc's stored episode subtitle and places it back by the episode's start", async () => {
     const key = `f.${'D'.repeat(32)}`;
     const stored: StoredSubtitle = {

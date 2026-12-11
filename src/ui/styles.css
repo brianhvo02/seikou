@@ -445,6 +445,9 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .player-canvas.over-button { cursor: pointer; }
 .notices { position: absolute; z-index: 20; top: 12px; left: 12px; right: 12px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
 .notices > * { pointer-events: auto; }
+/* the player's Back: shown with the controls, above the badges, a full touch target */
+.player-back { align-self: flex-start; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; color: #edf1ff; background: rgba(4, 8, 24, 0.7); border: 1px solid rgba(237, 241, 255, 0.14); border-radius: 999px; }
+.player-back:hover:not(:disabled) { background: rgba(4, 8, 24, 0.9); border-color: rgba(237, 241, 255, 0.4); }
 .notice { background: var(--veil); border: 1px solid var(--rim); border-radius: var(--r-m); padding: 9px 14px; display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 /* Passes taps through: it sits at the centre of the picture, over a disc menu that may be showing (task 14c). */
 .spinner { pointer-events: none; position: absolute; top: 50%; left: 50%; width: 48px; height: 48px; margin: -24px; border: 3px solid rgba(237, 241, 255, 0.18); border-top-color: var(--laser-strong); border-radius: 50%; animation: spin 0.8s linear infinite; }
