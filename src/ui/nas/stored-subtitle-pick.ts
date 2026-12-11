@@ -17,7 +17,7 @@ const FANSUB_NOTICE_CODE = 'fansub-pick';
 export interface StoredPickDeps {
   readonly nas: Pick<NasClient, 'subtitleFiles' | 'pickFansub'>;
   readonly controller: Pick<PlayerController, 'discOpens' | 'encodingCancels' | 'loadSubtitleFiles' | 'setSubtitleStart' | 'shiftSubtitleFile' | 'selectSubtitle' | 'showNotice' | 'subscribe'>;
-  readonly places: Pick<PlaceSaver, 'noteStoredSubtitle' | 'noteFansubPick' | 'noteFansubPicks'>;
+  readonly places: Pick<PlaceSaver, 'noteStoredSubtitle' | 'noteStoredSubtitles' | 'noteFansubPick' | 'noteFansubPicks'>;
   readonly snapshot: () => PlayerSnapshot;
   readonly log?: (message: string, err: unknown) => void;
   /** TEXT_WAIT_MS by default. */
@@ -112,6 +112,64 @@ export class StoredSubtitlePicker {
       return null;
     }
     return (await this.load(gen, picked, origin, at)) ? picked : null;
+  }
+
+  /**
+   * Stored subtitles of a playlist of several episodes picked together (`storedSet`): all loaded as one text set, each
+   * at its chapter's start with its default offset, and all noted for the place. One that can't be fetched is left out,
+   * and the notice says how many loaded; false when none was placed.
+   */
+  async pickSet(subs: readonly StoredSubtitle[]): Promise<boolean> {
+    this.supersede();
+    const gen = this.generation;
+    const { nas, controller, places } = this.deps;
+    const opens = controller.discOpens;
+    const current = (): boolean => gen === this.generation && controller.discOpens === opens;
+    const playlistId = subs[0]?.attachment.playlistId;
+    const files: File[] = [];
+    const got: StoredSubtitle[] = [];
+    for (const s of subs) {
+      try {
+        const own = await nas.subtitleFiles(s);
+        for (const f of own) if (!files.some((x) => x.name === f.name)) files.push(f);
+        got.push(s);
+      } catch (err) {
+        this.log('fetching a stored subtitle of the set failed', err);
+      }
+      if (!current()) return false;
+    }
+    if (got.length === 0) {
+      controller.showNotice(NOTICE_CODE, STORED_PICK_FAILED);
+      return false;
+    }
+    const before = this.deps.snapshot().subtitles?.text ?? null;
+    const listed = this.waitFor(current, () => {
+      const text = this.deps.snapshot().subtitles?.text;
+      return text != null && text !== before && text.files.length === got.length && got.every((s) => text.files.some((f) => f.name === s.fileName));
+    });
+    try {
+      await controller.loadSubtitleFiles(files);
+    } catch (err) {
+      if (gen === this.generation) this.supersede();
+      this.log('loading the stored subtitles failed', err);
+      return false;
+    }
+    const result = await listed;
+    if (result === 'timeout' && current()) controller.showNotice(NOTICE_CODE, STORED_PICK_FAILED);
+    if (result !== 'listed' || !current()) return false;
+    const snap = this.deps.snapshot();
+    if (snap.currentPlaylistId !== playlistId) return false;
+    const loaded = snap.subtitles!.text!.files;
+    for (const s of got) {
+      const at = loaded.findIndex((f) => f.name === s.fileName);
+      const start = startFor(s, snap.chapters);
+      if (start !== null && start !== loaded[at]!.startUs) controller.setSubtitleStart(at, start);
+      if (s.offsetMs !== loaded[at]!.offsetMs) controller.shiftSubtitleFile(at, s.offsetMs - loaded[at]!.offsetMs);
+    }
+    controller.selectSubtitle({ kind: 'text' });
+    if (got.length < subs.length) controller.showNotice(NOTICE_CODE, setPartly(got.length, subs.length));
+    places.noteStoredSubtitles(got.map((s) => ({ fileName: s.fileName, id: s.id, size: s.fileSize, language: s.language })));
+    return true;
   }
 
   /**

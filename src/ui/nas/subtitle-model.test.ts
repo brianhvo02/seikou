@@ -8,7 +8,7 @@ import { NasHttpError } from './nas-client';
 import { releaseRow, type ReleaseRow } from './release-model';
 import {
   FONTS_LIMIT_BYTES, LANGUAGES, chapterAttachment, editPatch, episodeAttachment, encodePickStartUs, episodeFirstChapter, offsetFrom, storedForEncode, ownerListing, SUBTITLE_LIMIT_BYTES, forPlaylist, forSeason, formatOffset, languageTag, parseOffset, playlistChoices, sameLanguage, startFor,
-  shownEditionSubs, subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
+  shownEditionSubs, storedSet, subtitleErrorMessage, subtitleTarget, seasonSubtitleTarget, tagsByEpisode, uploadRelease, uploadSubtitle, validateUpload, type SubtitleWriter,
 } from './subtitle-model';
 
 const file = (name: string, size = 10): File => new File([new Uint8Array(size)], name);
@@ -555,5 +555,25 @@ describe('uploadRelease', () => {
     expect(bodies[0]!.release!.trackName.length).toBeLessThanOrEqual(500);
     expect(bodies[0]!.release!.group!.length).toBeLessThanOrEqual(500);
     expect(bodies[0]!.release!.fileName.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('storedSet', () => {
+  const key = `f.${'C'.repeat(32)}`;
+  const at = (id: string, chapter: number, over: Partial<StoredSubtitle> = {}): StoredSubtitle => ({
+    id, name: 'Lantern Road', language: 'en', offsetMs: 0, fileName: `${id}.ass`, fileSize: 10, fonts: [],
+    attachment: { kind: 'chapter', discKey: key, playlistId: '00001', chapter }, uploaderPersonId: 'p1', uploadedAt: 1, ...over,
+  });
+
+  it('gathers the ones of the same name, language and uploader on the other chapters, in chapter order', () => {
+    const subs = [at('c', 12), at('a', 0), at('b', 6), at('fr', 6, { language: 'fr' }), at('other', 18, { name: 'Another' }), at('theirs', 18, { uploaderPersonId: 'p2' }), at('elsewhere', 24, { attachment: { kind: 'chapter', discKey: key, playlistId: '00002', chapter: 24 } })];
+    expect(storedSet(subs, subs[2]!).map((s) => s.id)).toEqual(['a', 'b', 'c']);
+  });
+
+  it("is the picked one alone for an episode's subtitle, a viewer's pick, or when nothing goes with it", () => {
+    const episode = at('e', 0, { attachment: { kind: 'episode', discKey: key, playlistId: '00001', titleId: 't', seasonId: 's', episode: 1 } });
+    expect(storedSet([episode, at('a', 0), at('b', 6)], episode)).toEqual([episode]);
+    const alone = at('a', 0);
+    expect(storedSet([alone, at('again', 0)], alone)).toEqual([alone]);
   });
 });

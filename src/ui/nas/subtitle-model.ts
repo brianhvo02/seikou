@@ -74,6 +74,22 @@ export function forPlaylist(subs: readonly StoredSubtitle[], discKey: string, pl
   return subs.filter((s) => s.attachment.discKey === discKey && s.attachment.playlistId === playlistId);
 }
 
+/**
+ * The stored subtitles that go with one picked on a playlist of several episodes: those of the same playlist, language,
+ * name and uploader attached to its other chapters (one for each episode, each starting at its chapter), with the picked
+ * one, in chapter order. The picked one alone when it is an episode's or nothing goes with it.
+ */
+export function storedSet(subs: readonly StoredSubtitle[], s: StoredSubtitle): StoredSubtitle[] {
+  if (s.attachment.kind !== 'chapter' || s.pick === true) return [s];
+  const byChapter = new Map<number, StoredSubtitle>([[s.attachment.chapter, s]]);
+  for (const x of subs) {
+    if (x.attachment.kind !== 'chapter' || x.pick === true || byChapter.has(x.attachment.chapter)) continue;
+    if (x.attachment.discKey !== s.attachment.discKey || x.attachment.playlistId !== s.attachment.playlistId) continue;
+    if (x.language.toLowerCase() === s.language.toLowerCase() && x.name === s.name && x.uploaderPersonId === s.uploaderPersonId && x.fileName !== s.fileName) byChapter.set(x.attachment.chapter, x);
+  }
+  return [...byChapter].sort(([a], [b]) => a - b).map(([, x]) => x);
+}
+
 /** Where a stored subtitle is placed, in playlist microseconds: an episode's at 0, a chapter's at its start; null when that chapter doesn't exist. */
 export function startFor(s: StoredSubtitle, chapters: readonly { readonly startUs: number }[]): number | null {
   if (s.attachment.kind === 'episode') return 0;

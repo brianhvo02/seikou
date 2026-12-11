@@ -79,7 +79,7 @@ function setup(opts: { fetchFails?: boolean; loaded?: readonly TextFileInfo[]; f
     noteFansubPick: (name: string, fansub: PlaceFansub, size: number, language: string, source?: PlaceSubtitleSource) =>
       void calls.push(source ? ['noteFansub', name, fansub, size, language, source] : ['noteFansub', name, fansub, size, language]),
   };
-  const allPlaces = { ...places, noteFansubPicks: (picks: readonly unknown[]) => void calls.push(['noteFansubs', picks]) };
+  const allPlaces = { ...places, noteStoredSubtitles: (subs: readonly unknown[]) => void calls.push(['notes', subs]), noteFansubPicks: (picks: readonly unknown[]) => void calls.push(['noteFansubs', picks]) };
   const picker = new StoredSubtitlePicker({ nas, controller, places: allPlaces, snapshot: () => snap, log: () => {} });
   const pick = (s: StoredSubtitle) => picker.pick(s);
   return { calls, controller, engineLists, pick, picker, show };
@@ -165,6 +165,27 @@ describe('StoredSubtitlePicker with a set of picks', () => {
     other.show({ currentPlaylistId: '00002' });
     expect(await other.picker.pickFansubSet([part(0), part(1)], { releaseId: 7001, trackName: 'Full' })).toBeNull();
     expect(other.calls.filter((c) => c[0] === 'notice')).toEqual([['notice', 'fansub-pick', EPISODE_CHANGED]]);
+  });
+});
+
+describe('StoredSubtitlePicker with stored subtitles picked together', () => {
+  const second: StoredSubtitle = { ...chapterSub, id: 'sub-3', fileName: 'ep2.ass', offsetMs: 200, fonts: [], attachment: { kind: 'chapter', discKey: KEY, playlistId: '00001', chapter: 0 } };
+
+  it("loads them as one set, each at its chapter's start with its offset, and notes them all", async () => {
+    const t = setup();
+    const done = t.picker.pickSet([second, chapterSub]);
+    for (let i = 0; i < 6; i++) await settle();
+    expect(t.calls.filter((c) => c[0] === 'load')).toEqual([['load', ['ep2.ass', 'ep1.ass', 'Made Up Sans.ttf']]]);
+    t.engineLists(file('ep1.ass'), file('ep2.ass'));
+    expect(await done).toBe(true);
+    expect(t.calls.filter((c) => c[0] === 'start' || c[0] === 'shift')).toEqual([['start', 1, 0], ['shift', 1, 200], ['start', 0, 120_000_000]]);
+    expect(t.calls).toContainEqual(['notes', [{ fileName: 'ep2.ass', id: 'sub-3', size: 120, language: 'en' }, { fileName: 'ep1.ass', id: 'sub-2', size: 120, language: 'en' }]]);
+  });
+
+  it('shows the notice and loads nothing when none can be fetched', async () => {
+    const t = setup({ fetchFails: true });
+    expect(await t.picker.pickSet([second, chapterSub])).toBe(false);
+    expect(t.calls.filter((c) => c[0] === 'load' || c[0] === 'notice')).toEqual([['notice', 'stored-subtitle', STORED_PICK_FAILED]]);
   });
 });
 

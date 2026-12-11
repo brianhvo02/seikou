@@ -125,6 +125,7 @@ function setup(launch: LaunchSettings | null, stored: StoredTextFile[] = [], opt
     onStoredSubtitle: (id) => void calls.push(['active', id]),
     places: {
       noteStoredSubtitle: (name, id, size, language, source) => void calls.push(source ? ['note', name, id, size, language, source] : ['note', name, id, size, language]),
+      noteStoredSubtitles: (subs) => void calls.push(['notes', subs]),
       noteFansubPicks: (picks) => void calls.push(['noteFansubs', picks]),
       noteFansubPick: (name, fansub, size, language, source) => void calls.push(source ? ['noteFansub', name, fansub, size, language, source] : ['noteFansub', name, fansub, size, language]),
       takeLaunchSettings: () => {

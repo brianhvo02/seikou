@@ -277,3 +277,14 @@ same names, ticks and order.
   `FansubPicks.pick`.
 - The exact wording of failure reasons in the batch row's detail (reuse the pick's notices where one fits).
 - The look of the bars (the player's tokens; the helper's dark page), within each app's existing styles.
+
+## Playlists of several episodes (added 2026-12-10)
+
+A disc title that plays several episodes as one playlist used to take one subtitle for the whole of it, which fits no release: releases are one file an episode.
+
+- **Parts.** The engine's `chapters` event carries the playlist's `episodeStarts` (the starts of its play items of five minutes or more). The page cuts the playlist there (`episodeParts`); it is a playlist of several episodes when there are two or more parts and each is at least 15 minutes (shorter parts are one episode in halves, which stays one pick).
+- **The wire.** `FansubPickRequest.part` (`{fromMs, toMs}`, playlist milliseconds, at least a minute) asks the NAS to line the track up with that stretch alone (`AlignOptions.part`, `partReader`) and time it from the stretch's start. The part is in the pick's id, so the same track for the whole playlist is another pick. `FansubSource.linedUpOn.fromMs` records it. An older NAS answers 400 to a body with `part`; the pick then fails with the usual notice.
+- **The set.** The picked file is the episode playing; the others are the release's files of the neighbouring episode numbers with a track of the same name and language (`setTracks`). `StoredSubtitlePicker.pickFansubSet` picks them one after another, loads them as one text set, places each at its part's start, and notes each in the place with its part (`PlaceFansub.part`), so a resume picks each again. Up next does not carry a pick made for a part.
+- **Stored subtitles.** `storedSet` gathers the stored subtitles of the same playlist, language, name and uploader attached to other chapters; `pickSet` loads them together, each at its chapter.
+- **Left open.** Each episode of a set counts against the hourly allowance. The pick's progress bar does not follow a set (the notice counts episodes). The nightly fansub pass still attaches one track to a playlist.
+

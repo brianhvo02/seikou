@@ -37,7 +37,7 @@ export interface LaunchSettingsDeps {
     PlayerController,
     'discOpens' | 'setVolume' | 'toggleMute' | 'selectAudio' | 'selectSubtitle' | 'loadSubtitleFiles' | 'setSubtitleStart' | 'shiftSubtitleFile' | 'scaleSubtitles' | 'showNotice'
   >;
-  readonly places: Pick<PlaceSaver, 'takeLaunchSettings' | 'storedTextFiles' | 'addTextFiles' | 'noteStoredSubtitle' | 'noteFansubPick' | 'noteFansubPicks'>;
+  readonly places: Pick<PlaceSaver, 'takeLaunchSettings' | 'storedTextFiles' | 'addTextFiles' | 'noteStoredSubtitle' | 'noteFansubPick' | 'noteStoredSubtitles' | 'noteFansubPicks'>;
   /** Where subtitles stored on the NAS (and a viewer's Anime Tosho picks) come from; absent with no NAS paired. */
   readonly nas?: Pick<NasClient, 'subtitlesForDisc' | 'subtitleFiles' | 'pickFansub' | 'toshoRelease'>;
   /**
@@ -352,6 +352,10 @@ export class LaunchSettingsApplier {
         // a playlist of several episodes: one pick for each, all noted
         places.noteFansubPicks(set.map((x) => ({ fileName: x.subtitle.fileName, fansub: x.fansub!, size: x.subtitle.fileSize, language: x.subtitle.language })));
         this.deps.onFansubPick?.(set[0]!.subtitle as FansubPick, set[0]!.fansub!);
+      } else if (fetched.length > 1 && fetched.every((x) => !x.fansub)) {
+        // stored subtitles picked together, one for each episode of the playlist
+        places.noteStoredSubtitles(fetched.map((x) => ({ fileName: x.subtitle.fileName, id: x.subtitle.id, size: x.subtitle.fileSize, language: x.subtitle.language })));
+        this.deps.onStoredSubtitle?.(stored!.subtitle.id);
       } else if (stored?.fansub) {
         places.noteFansubPick(stored.subtitle.fileName, stored.fansub, stored.subtitle.fileSize, stored.subtitle.language, stored.entry.source);
         this.deps.onFansubPick?.(stored.subtitle as FansubPick, stored.fansub);

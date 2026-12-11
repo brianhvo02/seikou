@@ -135,3 +135,20 @@ describe('ToshoSearchView: the other episodes', () => {
     warn.mockRestore();
   });
 });
+
+describe('ToshoSearchView on a title of several episodes', () => {
+  it("says the other episodes load with the pick, and hands the pick the release's files", async () => {
+    const search = view({ episodes: 6 });
+    await toTracks();
+    expect(screen.getByText("Pick this episode's track: the other 5 on this title load with it")).toBeTruthy();
+    fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
+    await tick();
+    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[0], files);
+  });
+
+  it('says only that it lines up where the title is one episode', async () => {
+    view({});
+    await toTracks();
+    expect(screen.getByText('Lined up on this disc as it loads')).toBeTruthy();
+  });
+});

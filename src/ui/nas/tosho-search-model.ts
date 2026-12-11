@@ -73,3 +73,38 @@ export function trackLabel(t: ToshoTrack): string {
 export function fileLabel(f: ToshoFile): string {
   return f.episode !== null ? `Episode ${f.episode}` : f.name;
 }
+
+/** The shortest stretch that counts as an episode of a playlist of several: shorter ones are the halves of one episode. */
+export const MIN_EPISODE_PART_MS = 15 * 60_000;
+
+/**
+ * The episodes of a playlist that holds several, as stretches of playlist milliseconds from its episode starts
+ * (microseconds) and its length; null for a playlist of one episode, and for one cut into stretches under
+ * MIN_EPISODE_PART_MS (an episode in halves, which takes one file).
+ */
+export function episodeParts(startsUs: readonly number[], durationUs: number): { fromMs: number; toMs: number }[] | null {
+  if (startsUs.length < 2) return null;
+  const parts = startsUs.map((us, i) => ({ fromMs: Math.round(us / 1000), toMs: Math.round((startsUs[i + 1] ?? durationUs) / 1000) }));
+  return parts.every((p) => p.toMs - p.fromMs >= MIN_EPISODE_PART_MS) ? parts : null;
+}
+
+/**
+ * The track of each episode of a playlist of several, from picking `track` of `file` while the playlist is at `timeUs`:
+ * the picked file is the episode playing, and the others are the release's files of the episode numbers before and
+ * after it, each with its track of the picked one's name and language. Null where the release has no such file or
+ * track; null altogether when the picked file names no episode.
+ */
+export function setTracks(
+  files: readonly ToshoFile[], file: ToshoFile, track: ToshoTrack, parts: readonly { readonly fromMs: number; readonly toMs: number }[], timeUs: number,
+): ({ fileId: number; track: number } | null)[] | null {
+  if (file.episode === null) return null;
+  const atMs = timeUs / 1000;
+  const playing = Math.max(0, parts.findLastIndex((p) => p.fromMs <= atMs));
+  const name = placeTrackName(track.name);
+  return parts.map((_, i) => {
+    if (i === playing) return { fileId: file.id, track: track.track };
+    const f = files.find((x) => x.episode === file.episode! + i - playing);
+    const t = f?.tracks.find((x) => sameTrack(x, name) && x.language === track.language);
+    return f && t ? { fileId: f.id, track: t.track } : null;
+  });
+}
