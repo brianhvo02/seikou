@@ -66,5 +66,8 @@ describe('withSeriesFormats', () => {
     expect(out.get('anilist:2')!.relations.map((r) => r.format)).toEqual(['TV', 'ONA']);
     // nothing to change: the same object
     expect(out.get('anilist:3')).toBe(short);
+    // an entry kept elsewhere counts for what the relations say of it
+    const alone = withSeriesFormats(new Map([[second.id, second]]), (e) => e, (_, e) => e, [first]);
+    expect(alone.get('anilist:2')!.relations.map((r) => r.format)).toEqual(['TV', 'ONA']);
   });
 });

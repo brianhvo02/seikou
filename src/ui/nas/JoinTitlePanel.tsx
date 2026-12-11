@@ -55,9 +55,11 @@ export function JoinTitlePanel({ nas, title, onJoined, onCancel }: JoinTitlePane
   }, [nas]);
 
   const found = useMemo(() => (titles ? joinCandidates(titles, title.id, q) : []), [titles, title.id, q]);
+  // a pick the search has since filtered out of the list is no longer picked
+  const shownPick = picked && found.slice(0, SHOWN).some((t) => t.id === picked.id) ? picked : null;
   const join = (): void => {
-    if (!picked) return;
-    const [first, second] = order === 'after' ? [title.id, picked.id] : [picked.id, title.id];
+    if (!shownPick) return;
+    const [first, second] = order === 'after' ? [title.id, shownPick.id] : [shownPick.id, title.id];
     setBusy(true);
     setFailed(null);
     nas.admin.joinTitles(first, second).then(
@@ -81,7 +83,7 @@ export function JoinTitlePanel({ nas, title, onJoined, onCancel }: JoinTitlePane
         <ul className="join-list" role="listbox" aria-label="Series to join with">
           {found.slice(0, SHOWN).map((t) => (
             <li key={t.id} role="none">
-              <button type="button" role="option" aria-selected={picked?.id === t.id} data-testid={`join-pick-${t.id}`} onClick={() => setPicked(t)}>
+              <button type="button" role="option" aria-selected={shownPick?.id === t.id} data-testid={`join-pick-${t.id}`} onClick={() => setPicked(t)}>
                 <span lang={nameLang(displayName(t))}>{displayName(t)}</span>
                 {t.year !== null && <span className="title-muted">{t.year}</span>}
               </button>
@@ -90,23 +92,23 @@ export function JoinTitlePanel({ nas, title, onJoined, onCancel }: JoinTitlePane
         </ul>
       )}
       {found.length > SHOWN && <p className="title-muted">{found.length - SHOWN} more: type to narrow the list.</p>}
-      {picked && (
+      {shownPick && (
         <fieldset className="join-order">
           <legend>Which comes first?</legend>
           <label>
             <input type="radio" name={group} checked={order === 'after'} data-testid="join-after" onChange={() => setOrder('after')} />
-            <span lang={nameLang(name)}>{name}</span>, then <span lang={nameLang(displayName(picked))}>{displayName(picked)}</span>
+            <span lang={nameLang(name)}>{name}</span>, then <span lang={nameLang(displayName(shownPick))}>{displayName(shownPick)}</span>
           </label>
           <label>
             <input type="radio" name={group} checked={order === 'before'} data-testid="join-before" onChange={() => setOrder('before')} />
-            <span lang={nameLang(displayName(picked))}>{displayName(picked)}</span>, then <span lang={nameLang(name)}>{name}</span>
+            <span lang={nameLang(displayName(shownPick))}>{displayName(shownPick)}</span>, then <span lang={nameLang(name)}>{name}</span>
           </label>
         </fieldset>
       )}
-      <p className="title-muted join-note">The two show as one title, the second's seasons numbered on from the first's. No disc is moved or re-filed, and Separate shows undoes it.</p>
+      <p className="title-muted join-note">The two show as one title, the second's seasons numbered on from the first's. No disc is moved or re-filed. To take them apart again, use Undo under Joined shows in NAS settings.</p>
       {failed !== null && <p role="alert" className="owner-message">{failed}</p>}
       <div className="join-actions">
-        <button type="button" className="primary" data-testid="join-confirm" disabled={!picked || busy} onClick={join}>
+        <button type="button" className="primary" data-testid="join-confirm" disabled={!shownPick || busy} onClick={join}>
           Join titles
         </button>
         <button type="button" data-testid="join-cancel" disabled={busy} onClick={onCancel}>

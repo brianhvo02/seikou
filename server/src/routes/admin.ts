@@ -787,7 +787,11 @@ async function titleAdminRoute(route: string, id: string | undefined, req: Param
       const body = await readJson(req);
       const as = isObject(body) && hasKeys(body, ['as']) ? body.as : undefined;
       if (as !== 'same-show' && as !== 'separate' && as !== null) throw new HttpError(400, 'bad join');
-      owner.setSeriesJoin(id!, as);
+      // A join made by hand has no link behind it, so it is only ever on or gone. A site from before hand joins shows
+      // it with the two buttons of a link: its "Same show" keeps the join, its "Separate shows" removes it.
+      const byHand = service.manualJoinsNow().has(id!) && !service.joinLinksNow().has(id!);
+      if (byHand && as === 'same-show') return { status: 204 };
+      owner.setSeriesJoin(id!, byHand ? null : as);
       rebuildAfter(titles, library);
       return { status: 204 };
     }

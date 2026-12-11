@@ -1066,22 +1066,34 @@ export class TitleService {
   }
 
   /**
-   * The key that joins the series title `secondId` after the series title `firstId` by hand: the first title's raw
-   * series root and the second's. Null when either is not an AniList series title of the library, they are one raw
-   * series, or the second already follows another title in a join.
+   * The key that joins the series title `secondId` after the series title `firstId` by hand: the raw series root of
+   * the first title's last part (a title already joined ends with its last join, so the second follows all of it) and
+   * the second's. Null when either is not an AniList series title of the library (a spin-off title's id is refused:
+   * its raw series is its main title's), they are one raw series, or the second already follows another title in a join.
    */
   manualJoinKey(firstId: string, secondId: string): string | null {
     const first = this.built.detail(firstId);
     const second = this.built.detail(secondId);
     if (!first || !second || first.title.kind !== 'series' || second.title.kind !== 'series') return null;
     const ANILIST = /^anilist:[1-9]\d{0,9}$/;
+    if (!ANILIST.test(firstId) || !ANILIST.test(secondId)) return null;
     if (!ANILIST.test(first.seriesId) || !ANILIST.test(second.seriesId) || first.seriesId === second.seriesId) return null;
     // the second title is itself a joined title's later part, or the two are already one title
     if (first.title.id === second.title.id || second.title.id !== secondId || [...this.joins].some((k) => k.endsWith(`~>${second.seriesId}`))) return null;
     const held = this.heldAnilistEntries();
     const seriesOf = anilistSeries(held);
     if (seriesOf.get(second.seriesId)?.id !== second.seriesId || !seriesOf.has(first.seriesId)) return null;
-    return joinKey(first.seriesId, second.seriesId);
+    // the first title's last part, as the catalogue orders the parts: each part's later ends by start date, depth first
+    const startOf = (id: string): number => held.get(id)?.startDate ?? Number.MAX_SAFE_INTEGER;
+    let last = first.seriesId;
+    for (let hops = 0; hops < 64; hops++) {
+      const later = [...this.joins].filter((k) => k.startsWith(`${last}~>`)).map((k) => k.slice(last.length + 2));
+      if (later.length === 0) break;
+      later.sort((x, y) => startOf(x) - startOf(y) || x.localeCompare(y, undefined, { numeric: true }));
+      last = later[later.length - 1]!;
+    }
+    if (last === second.seriesId) return null;
+    return joinKey(last, second.seriesId);
   }
 
   /**
@@ -1451,9 +1463,12 @@ export class TitleService {
     try {
       const data = JSON.parse(readFileSync(this.encodeFile, 'utf8')) as { version?: unknown; entries?: unknown };
       if (data.version !== 1 || typeof data.entries !== 'object' || data.entries === null) return;
+      const stored = new Map<string, Entry>();
       for (const [id, en] of Object.entries(data.entries)) {
-        if (isStoredEntry(id, en)) this.encodeEntries.set(id, en);
+        if (isStoredEntry(id, en)) stored.set(id, en);
       }
+      // a season AniList files as ONA, saved before it counted as TV, counts as TV here too
+      for (const [id, en] of withSeriesFormats(stored, (e) => e, (_, e) => e, [...this.entries.values()].map((d) => d.value))) this.encodeEntries.set(id, en);
     } catch {
       // absent or unreadable: fetched again
     }
@@ -1998,11 +2013,13 @@ export class TitleService {
     this.matches = new Map(data.matches.map((m) => [m.discId, m]));
     // posters stored before the sizes went up are asked for at the new sizes, with no lookup
     // and a season AniList files as ONA, saved before it counted as TV, counts as TV
+    // (the filed entries and the lookup pool are read together: an entry of one may be the other's relation)
+    const filed = Object.values(data.entries).map((d) => d.value);
     this.entries = withSeriesFormats(
       new Map(Object.entries(data.entries).map(([k, d]) => [k, { at: d.at, value: withSharperPoster(d.value) }])),
-      (d) => d.value, (d, value) => ({ at: d.at, value }),
+      (d) => d.value, (d, value) => ({ at: d.at, value }), Object.values(data.pool),
     );
-    const pool = withSeriesFormats(new Map(Object.entries(data.pool)), (en) => en, (_, en) => en);
+    const pool = withSeriesFormats(new Map(Object.entries(data.pool)), (en) => en, (_, en) => en, filed);
     this.cache = new Map(Object.entries(data.cache).map(([k, d]) => [k, { at: d.at, value: d.value.map((id) => withSharperPoster(pool.get(id)!)) }]));
     this.discs = new Map(Object.entries(data.discs));
     for (const [id, at] of Object.entries(data.firstSeen)) this.firstSeen.set(id, at);

@@ -114,11 +114,15 @@ export function seriesFormat(format: string | null, episodes: number | null | un
 
 /**
  * Entries saved before `seriesFormat`, brought to it with no lookup: each entry's own format, and the format its
- * relations give for an entry of the same map. A relation to an entry outside the map stays until AniList is asked again.
+ * relations give for an entry of the same map or of `others` (entries kept elsewhere that these may relate to). A
+ * relation to an entry in neither stays until AniList is asked again.
  * @internal
  */
-export function withSeriesFormats<T>(entries: ReadonlyMap<string, T>, entry: (item: T) => Entry, put: (item: T, entry: Entry) => T): Map<string, T> {
+export function withSeriesFormats<T>(
+  entries: ReadonlyMap<string, T>, entry: (item: T) => Entry, put: (item: T, entry: Entry) => T, others: Iterable<Entry> = [],
+): Map<string, T> {
   const now = new Map<string, string | null>();
+  for (const en of others) if (en.source === 'anilist') now.set(en.id, seriesFormat(en.format, en.episodes, en.runtimeMin));
   for (const [id, item] of entries) {
     const en = entry(item);
     if (en.source === 'anilist') now.set(id, seriesFormat(en.format, en.episodes, en.runtimeMin));

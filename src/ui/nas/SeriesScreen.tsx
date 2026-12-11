@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useState, type ReactElement } from 'react';
+import { Fragment, useCallback, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { EditionSummary, FansubTitleState, SeasonDetail, TitleDetail } from '@seikou/nas/nas-api';
 import { FormatBadges } from './DynamicRangeBadge';
 import { EditionsSection } from './EditionsSection';
@@ -63,6 +63,14 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
   const [undoing, setUndoing] = useState(false);
   const { splitFrom, joinedWith } = detail;
   const [joining, setJoining] = useState(false);
+  // closing the join panel puts the focus back on the button that opened it
+  const refocusJoin = useRef(false);
+  const joinOpen = useCallback((el: HTMLButtonElement | null) => {
+    if (el && refocusJoin.current) {
+      refocusJoin.current = false;
+      el.focus();
+    }
+  }, []);
   /** An owner can join an AniList series title with another by hand. */
   const canJoin = owner !== undefined && title.kind === 'series' && /^anilist:\d+$/.test(title.id);
   const [separating, setSeparating] = useState(false);
@@ -154,7 +162,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
       )}
       {canJoin && !joining && (
         <div className="split-line">
-          <button type="button" className="subtitle-add" data-testid="join-open" onClick={() => setJoining(true)}>
+          <button type="button" className="subtitle-add" data-testid="join-open" ref={joinOpen} onClick={() => setJoining(true)}>
             Join with another title…
           </button>
         </div>
@@ -163,7 +171,10 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
         <JoinTitlePanel
           nas={owner.nas}
           title={title}
-          onCancel={() => setJoining(false)}
+          onCancel={() => {
+            refocusJoin.current = true;
+            setJoining(false);
+          }}
           onJoined={(firstId) => {
             setJoining(false);
             owner.onChanged();

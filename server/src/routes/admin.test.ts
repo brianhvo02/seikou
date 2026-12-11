@@ -887,6 +887,8 @@ describe('admin series joins', () => {
     expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:820' })).status).toBe(409);
     expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820', second: 'anilist:999' })).status).toBe(409);
     expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:820' })).status).toBe(400);
+    // a spin-off title's id is not a series of its own to join by
+    expect((await call('POST', '/admin/series-joins', t, { first: 'anilist:830~split', second: 'anilist:820' })).status).toBe(409);
     expect((await call('PUT', `/admin/series-joins/${encodeURIComponent(KEY)}`, t, { as: null })).status).toBe(204);
     expect(owner.snapshot().seriesJoins.has(KEY)).toBe(false);
   });

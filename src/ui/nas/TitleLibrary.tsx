@@ -193,7 +193,7 @@ export function TitleCard({ nas, title, onOpen, jump }: TitleCardProps): ReactEl
 }
 
 /** A title as a row of the library list: its thumbnail, name, native name, HDR badge and languages. */
-export function TitleRow({ nas, title, onOpen, jump }: TitleCardProps): ReactElement {
+export function TitleRow({ nas, title, onOpen, jump, kindTag }: TitleCardProps & { /** In a list of series and movies together: a movie says so. */ readonly kindTag?: boolean }): ReactElement {
   const name = displayName(title);
   const native = secondaryName(title);
   return (
@@ -212,6 +212,7 @@ export function TitleRow({ nas, title, onOpen, jump }: TitleCardProps): ReactEle
           <FormatBadges range={title.dynamicRange} threeD={title.threeD} dvd={title.dvd} />
           <LanguageMarks languages={title.languages} max={Infinity} />
         </span>
+        {kindTag && title.kind === 'movie' && <span className="title-kind" data-testid="title-kind">Movie</span>}
         <span className="title-chevron" aria-hidden="true">›</span>
       </button>
     </li>
@@ -734,7 +735,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
             ) : (
               <ul className="title-list" data-testid="title-results">
                 {results.map((t) => (
-                  <TitleRow key={t.id} nas={nas} title={t} onOpen={openTitle} />
+                  <TitleRow key={t.id} nas={nas} title={t} onOpen={openTitle} kindTag />
                 ))}
               </ul>
             )
@@ -780,7 +781,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
                   <h3 className="title-section">{watchableLabel(counts.series!, counts.movie!)} {orderLabel}</h3>
                   <ul className="title-list">
                     {(indexed ?? []).map((t) => (
-                      <TitleRow key={t.id} nas={nas} title={t} onOpen={openTitle} jump={jumpOf.get(t.id)} />
+                      <TitleRow key={t.id} nas={nas} title={t} onOpen={openTitle} jump={jumpOf.get(t.id)} kindTag={counts.series! > 0 && counts.movie! > 0} />
                     ))}
                   </ul>
                 </>
