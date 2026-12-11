@@ -97,7 +97,8 @@ export const PICKS_LIMIT_BYTES = 2_000_000_000;
 
 /** `p.<fileId>.<track>.<discKey>.<playlistId>`, hashed to 16 hex. */
 export function pickId(req: FansubPickRequest): string {
-  return createHash('sha256').update(`p.${req.fileId}.${req.track}.${req.discKey}.${req.playlistId}`).digest('hex').slice(0, 16);
+  const part = req.part ? `.${req.part.fromMs}.${req.part.toMs}` : '';
+  return createHash('sha256').update(`p.${req.fileId}.${req.track}.${req.discKey}.${req.playlistId}${part}`).digest('hex').slice(0, 16);
 }
 
 const isAss = (t: ToshoTrack): boolean => /^(ASS|SSA)$/i.test(t.format);
@@ -327,7 +328,7 @@ export class FansubPicks {
       // what SeaDex makes of the release isn't asked here: a pick is the viewer's own
       source: {
         kind: 'fansub', group: group ?? '', tracker: '', rank: 'other', toshoFileId: file.id, track: track.track, trackName, alignment,
-        linedUpOn: { discKey: req.discKey, playlistId: req.playlistId },
+        linedUpOn: { discKey: req.discKey, playlistId: req.playlistId, ...(req.part ? { fromMs: req.part.fromMs } : {}) },
       },
       ...(fonts === null ? { fontsMissing: true } : {}),
     };
@@ -340,7 +341,7 @@ export class FansubPicks {
     for (const discId of lookup.discIds(req.discKey)) {
       const durationMs = lookup.durationMs(discId, req.playlistId);
       const disc = durationMs === null ? null : await this.opts.discs(discId);
-      if (disc && durationMs !== null) return align(disc, req.playlistId, durationMs, main, this.opts.decoder, undefined, { log: this.log });
+      if (disc && durationMs !== null) return align(disc, req.playlistId, durationMs, main, this.opts.decoder, undefined, { log: this.log, ...(req.part ? { part: req.part } : {}) });
     }
     return UNSURE;
   }

@@ -37,7 +37,7 @@ export interface LaunchSettingsDeps {
     PlayerController,
     'discOpens' | 'setVolume' | 'toggleMute' | 'selectAudio' | 'selectSubtitle' | 'loadSubtitleFiles' | 'setSubtitleStart' | 'shiftSubtitleFile' | 'scaleSubtitles' | 'showNotice'
   >;
-  readonly places: Pick<PlaceSaver, 'takeLaunchSettings' | 'storedTextFiles' | 'addTextFiles' | 'noteStoredSubtitle' | 'noteFansubPick'>;
+  readonly places: Pick<PlaceSaver, 'takeLaunchSettings' | 'storedTextFiles' | 'addTextFiles' | 'noteStoredSubtitle' | 'noteFansubPick' | 'noteStoredSubtitles' | 'noteFansubPicks'>;
   /** Where subtitles stored on the NAS (and a viewer's Anime Tosho picks) come from; absent with no NAS paired. */
   readonly nas?: Pick<NasClient, 'subtitlesForDisc' | 'subtitleFiles' | 'pickFansub' | 'toshoRelease'>;
   /**
@@ -163,7 +163,8 @@ export class LaunchSettingsApplier {
     if (settings.muted !== s.muted) controller.toggleMute();
     const pg = s.subtitles?.pg ?? [];
     // Up next: a stored subtitle shown on the episode before carries its language to this one's
-    const carried = launch.byLanguage && settings.textOn ? settings.textFiles.find((f) => fromNas(f) && f.language !== undefined) : undefined;
+    // a pick for one part of a playlist of several episodes isn't carried: the next playlist's parts are its own
+    const carried = launch.byLanguage && settings.textOn ? settings.textFiles.find((f) => fromNas(f) && f.language !== undefined && f.fansub?.part === undefined) : undefined;
     // an encode opens with no registers to restore its tracks from, so a resume sets them by number
     if (launch.byLanguage || s.encodeId !== null) {
       controller.selectAudio(settings.psr1);
@@ -343,9 +344,19 @@ export class LaunchSettingsApplier {
       // them clears the saver's note at once (before its first await), so the note follows the start of the keep, and
       // doesn't wait for (or depend on) the device's write.
       const keeping = subtitles.length > 0 ? places.addTextFiles(localFiles) : Promise.resolve();
-      // A stored pick replaces the set, so a place names at most one stored subtitle (the saver keeps one note).
+      // A stored pick replaces the set, so a place names at most one stored subtitle (the saver keeps one note),
+      // except a set of Anime Tosho picks for a playlist of several episodes.
       const stored = fetched[0];
-      if (stored?.fansub) {
+      const set = fetched.filter((x) => x.fansub?.part !== undefined);
+      if (set.length > 1) {
+        // a playlist of several episodes: one pick for each, all noted
+        places.noteFansubPicks(set.map((x) => ({ fileName: x.subtitle.fileName, fansub: x.fansub!, size: x.subtitle.fileSize, language: x.subtitle.language })));
+        this.deps.onFansubPick?.(set[0]!.subtitle as FansubPick, set[0]!.fansub!);
+      } else if (fetched.length > 1 && fetched.every((x) => !x.fansub)) {
+        // stored subtitles picked together, one for each episode of the playlist
+        places.noteStoredSubtitles(fetched.map((x) => ({ fileName: x.subtitle.fileName, id: x.subtitle.id, size: x.subtitle.fileSize, language: x.subtitle.language })));
+        this.deps.onStoredSubtitle?.(stored!.subtitle.id);
+      } else if (stored?.fansub) {
         places.noteFansubPick(stored.subtitle.fileName, stored.fansub, stored.subtitle.fileSize, stored.subtitle.language, stored.entry.source);
         this.deps.onFansubPick?.(stored.subtitle as FansubPick, stored.fansub);
       } else if (stored) {
@@ -401,7 +412,7 @@ export class LaunchSettingsApplier {
     const gen = this.generation;
     const found = await Promise.all(picks.map(async (entry): Promise<Fetched | null> => {
       const fansub = entry.fansub!;
-      const req: FansubPickRequest = { fileId: fansub.fileId, track: fansub.track, discKey, playlistId };
+      const req: FansubPickRequest = { fileId: fansub.fileId, track: fansub.track, discKey, playlistId, ...(fansub.part ? { part: fansub.part } : {}) };
       const download = new AbortController();
       this.downloads.add(download);
       const fetchOne = async (): Promise<Fetched> => {

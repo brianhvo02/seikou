@@ -33,10 +33,10 @@ import { RemotePad } from './RemotePad';
 import type { MenuKey } from '@seikou/engine/protocol';
 import type { FansubBatchRequest, FansubPick, FansubPickRequest, LevelId, StoredSubtitle } from '@seikou/nas/nas-api';
 import { replacesTextSet, StoredSubtitlePicker, type PickPlacement } from './nas/stored-subtitle-pick';
-import { encodePickStartUs, forPlaylist, STORED_LIST_TIMEOUT_MS } from './nas/subtitle-model';
+import { encodePickStartUs, forPlaylist, STORED_LIST_TIMEOUT_MS, storedSet } from './nas/subtitle-model';
 import { hasSource, loadEncodeSubtitles, type EncodeSubtitleSources } from './nas/encode-subtitles';
 import { ENCODE_PLAYLIST_ID } from '@seikou/engine/protocol';
-import { defaultQuery, type FansubOrigin, type ToshoTrack } from './nas/tosho-search-model';
+import { defaultQuery, episodeParts, setTracks, type FansubOrigin, type ToshoFile, type ToshoTrack } from './nas/tosho-search-model';
 import type { ToshoSearch } from './ToshoSearch';
 import type { SubtitleBatch } from './SubtitleMenu';
 import type { EncodeEpisode } from '@seikou/nas/nas-api';
@@ -472,7 +472,19 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
   /** The menu's pick: it replaces any files still being re-added for a resume. */
   const pickStored = (s: StoredSubtitle): void => {
     launchSettings.supersede();
-    if (storedPicker) void pickStoredWith(storedPicker, s, encodePlacement(s));
+    if (!storedPicker) return;
+    // on a disc's playlist of several episodes, the ones stored for its other chapters load with it
+    const set = encodeId === null && storedHere ? storedSet(storedHere, s) : [s];
+    if (set.length > 1) {
+      void storedPicker.pickSet(set).then((placed) => {
+        if (placed) {
+          setStoredActive(s.id);
+          setFansubActive(null);
+        }
+      });
+      return;
+    }
+    void pickStoredWith(storedPicker, s, encodePlacement(s));
   };
   /** An encoded episode's placement of a stored subtitle (`storedForEncode`); undefined for a disc's. */
   const encodePlacement = (s: StoredSubtitle): PickPlacement | undefined => {
@@ -537,6 +549,10 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
         throw err;
       },
     );
+  /** The request a set of picks is on now, for the search's progress bar. */
+  const setStep = useRef<FansubPickRequest | null>(null);
+  /** The playing disc playlist's episodes, when it holds several: an Anime Tosho pick then loads a file for each. */
+  const episodes = encodeId === null ? episodeParts(snapshot.episodeStarts, snapshot.durationUs) : null;
   const toshoSearch: ToshoSearch | null =
     encodeId !== null
       ? nas && storedPicker && encodeSource
@@ -569,13 +585,32 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       ? {
           query: defaultQuery(about?.title?.name ?? null, about?.discName ?? ''),
           search: (q) => nas.searchTosho(q, about?.title?.id),
-          release: (id) => nas.toshoRelease(id, nasDiscKey, currentPlaylistId),
-          pick: (releaseId: number, fileId: number, t: ToshoTrack) => {
+          release: (id) => nas.toshoRelease(id, nasDiscKey, currentPlaylistId, episodes?.length),
+          pick: (releaseId: number, fileId: number, t: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null) => {
             // the search's pick replaces any files still being re-added for a resume
             launchSettings.supersede();
-            return pickFansubWith(storedPicker, { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId }, { releaseId, trackName: t.name }).then((p) => p !== null);
+            const req = { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId };
+            // a playlist of several episodes: each episode gets its own file, counted from the file the NAS matched to the
+            // first episode, or (where it matched none) from the picked file as the episode playing
+            const file = files.find((f) => f.id === fileId);
+            const first = files.find((f) => f.id === matchedFileId) ?? null;
+            const tracks = episodes && file ? setTracks(files, file, t, episodes, controller.getSnapshot().timeUs, first) : null;
+            if (!episodes || !tracks) return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }).then((p) => p !== null);
+            const picks = tracks.map((x, i) => (x ? { req: { ...req, ...x, part: episodes[i]! }, startUs: episodes[i]!.fromMs * 1000 } : null));
+            return storedPicker.pickFansubSet(picks, { releaseId, trackName: t.name }, (r) => (setStep.current = r)).then((placed) => {
+              setStep.current = null;
+              // an older NAS knows no parts: the one track for the whole title, as before
+              if (placed === 'unsupported') return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }).then((p) => p !== null);
+              if (placed) {
+                setFansubActive({ fileName: placed.find((p) => p !== null)!.fileName, fileId, track: t.track });
+                setStoredActive(null);
+              }
+              return placed !== null;
+            });
           },
-          pickStage: (fileId: number, track: number) => nas.pickStatus({ fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
+          ...(episodes ? { episodes: episodes.length } : {}),
+          // a set's bar follows the episode being fetched now
+          pickStage: (fileId: number, track: number) => nas.pickStatus(setStep.current ?? { fileId, track, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           otherEpisodes: (releaseId: number, trackName: string) => nas.batchPreview({ releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           startBatch: (releaseId: number, trackName: string) => startSeasonBatch(nas, { releaseId, trackName, discKey: nasDiscKey, playlistId: currentPlaylistId }),
           active: fansubHere,
@@ -1101,7 +1136,8 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       />
       <canvas ref={hdrCanvasRef} className="player-hdr-canvas" data-testid="hdr-overlay-canvas" aria-hidden="true" />
       <div className="notices">
-        {controlsVisible && !showPicker && (
+        {/* not over a disc menu, whose own buttons may sit in that corner: the title list still closes the disc */}
+        {controlsVisible && !showPicker && !menuUp && (
           <button type="button" className="player-back" data-testid="player-back" aria-label="Back" title="Back" onClick={closeDisc}>
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
               <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />

@@ -55,6 +55,7 @@ const fansubPick = (req: FansubPickRequest, alignment: FansubAlignment = { kind:
 function setup(launch: LaunchSettings | null, stored: StoredTextFile[] = [], opts: SetupOpts = {}) {
   let clock = 1000;
   const calls: unknown[][] = [];
+  const requests: FansubPickRequest[] = [];
   const loaded: string[][] = [];
   const signals: (AbortSignal | undefined)[] = [];
   let pending = launch;
@@ -82,6 +83,7 @@ function setup(launch: LaunchSettings | null, stored: StoredTextFile[] = [], opt
     },
     pickFansub: async (req: FansubPickRequest) => {
       calls.push(['pickFansub', req.fileId, req.track, req.discKey, req.playlistId]);
+      requests.push(req);
       const answer = opts.pickAnswers?.shift();
       if (answer) throw answer;
       return fansubPick(req, opts.alignment);
@@ -123,6 +125,8 @@ function setup(launch: LaunchSettings | null, stored: StoredTextFile[] = [], opt
     onStoredSubtitle: (id) => void calls.push(['active', id]),
     places: {
       noteStoredSubtitle: (name, id, size, language, source) => void calls.push(source ? ['note', name, id, size, language, source] : ['note', name, id, size, language]),
+      noteStoredSubtitles: (subs) => void calls.push(['notes', subs]),
+      noteFansubPicks: (picks) => void calls.push(['noteFansubs', picks]),
       noteFansubPick: (name, fansub, size, language, source) => void calls.push(source ? ['noteFansub', name, fansub, size, language, source] : ['noteFansub', name, fansub, size, language]),
       takeLaunchSettings: () => {
         const l = pending;
@@ -148,6 +152,7 @@ function setup(launch: LaunchSettings | null, stored: StoredTextFile[] = [], opt
     subtitles: { pg: [{ index: 1, language: 'eng' }, { index: 2, language: 'jpn' }], text: null, selected: 'off', scale: 1 },
   };
   return {
+    requests,
     applier,
     calls,
     loaded,
@@ -456,6 +461,26 @@ describe("LaunchSettingsApplier with a viewer's Anime Tosho pick", () => {
     expect(t.calls).toContainEqual(['activeFansub', 'pick-7-0']);
     t.show(listing(t.snap, 'pick-7.ass'));
     expect(t.calls.filter((c) => c[0] === 'shift')).toEqual([['shift', 0, 300]]);
+  });
+
+  it('picks a set for a playlist of several episodes again, each with its part and at its start', async () => {
+    const part = (i: number) => ({ fromMs: i * 1_440_000, toMs: (i + 1) * 1_440_000 });
+    const files = [0, 1].map((i) => ({ name: `pick-${7 + i}.ass`, size: 90, startUs: i * 1_440_000_000, offsetMs: 0, language: 'eng', fansub: { ...fansub, fileId: 7 + i, part: part(i) } }));
+    const t = setup({ settings: { ...base, textFiles: files, textOn: true }, byLanguage: false }, [], { nasList: [] });
+    t.show({ engineState: 'playing', currentPlaylistId: '00001' });
+    await settle();
+    expect(t.requests.map((r) => [r.fileId, r.part])).toEqual([[7, part(0)], [8, part(1)]]);
+    expect(t.loaded).toEqual([['pick-7.ass', 'pick-8.ass', 'Made Up Sans.ttf', 'Made Up Sans.ttf']]);
+    expect(t.calls.filter((c) => c[0] === 'noteFansubs')).toEqual([['noteFansubs', files.map((f) => ({ fileName: f.name, fansub: f.fansub, size: 90, language: 'eng' }))]]);
+    expect(t.calls.filter((c) => c[0] === 'noteFansub')).toEqual([]);
+  });
+
+  it('Up next carries nothing from a pick made for one part of a playlist', async () => {
+    const one = { ...picked, fansub: { ...fansub, part: { fromMs: 0, toMs: 1_440_000 } } };
+    const t = setup({ settings: { ...base, textFiles: [one], textOn: true }, byLanguage: true }, [], { nasList: [] });
+    t.show({ engineState: 'playing', currentPlaylistId: '00002' });
+    await settle();
+    expect(t.calls.filter((c) => c[0] === 'pickNextFansub' || c[0] === 'release')).toEqual([]);
   });
 
   it('sends no pick while nothing plays, and picks for the playlist once one does', async () => {

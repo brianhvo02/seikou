@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSyntheticDisc, syntheticClip } from '../../../tests/helpers/synthetic-disc';
 import { script } from '../../../tests/helpers/fansub-script';
 import { SPEECH_BURSTS } from '../../../tests/helpers/speech-bursts';
-import { align, alignAudio, alignWhole, alignWindows, decide } from './align';
+import { align, alignAudio, alignWhole, alignWindows, decide, partReader } from './align';
 import type { PlaylistAudioReader } from './align';
 import type { AudioDecoder } from './audio-decoder';
 import { demuxAudioPid, type AudioWindow } from './disc-audio';
@@ -172,6 +172,23 @@ describe('alignAudio', () => {
     const toMs = spans[spans.length - 1]!.toMs;
     return { startMs: fromMs, pcm: full.pcm.slice(fromMs * 16, Math.min(full.pcm.length, toMs * 16)) };
   };
+
+  it('lines a track up with one part of a longer playlist, in the part\'s own time', async () => {
+    // the same recording, sitting 50 minutes into a playlist: the reader is asked in playlist time
+    const PART = { fromMs: 3_000_000, toMs: 3_000_000 + HOST_MS };
+    const asked: (readonly { fromMs: number; toMs: number }[] | 'whole')[] = [];
+    const inPlaylist: PlaylistAudioReader = async (spans) => {
+      asked.push(spans);
+      if (spans === 'whole') throw new Error('the whole playlist was asked for');
+      const w = await reader(spans.map((s) => ({ fromMs: s.fromMs - PART.fromMs, toMs: s.toMs - PART.fromMs })));
+      return { startMs: w.startMs + PART.fromMs, pcm: w.pcm };
+    };
+    const result = await alignAudio(partReader(inPlaylist, PART), HOST_MS, script(SPEECH_BURSTS, () => -1200));
+    expect(result).toMatchObject({ kind: 'offset' });
+    if (result.kind !== 'offset') return;
+    expect(Math.abs(result.offsetMs - 1200)).toBeLessThanOrEqual(20);
+    expect(asked.every((spans) => spans !== 'whole' && spans.every((s) => s.fromMs >= PART.fromMs && s.toMs <= PART.toMs))).toBe(true);
+  });
 
   it('finds the offset from a host reader', async () => {
     const result = await alignAudio(reader, HOST_MS, script(SPEECH_BURSTS, () => -1200));

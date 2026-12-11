@@ -81,6 +81,8 @@ export interface PlayerSnapshot {
   readonly timeUs: number;
   /** Chapters of the current playlist, in time order. */
   readonly chapters: readonly Chapter[];
+  /** The current playlist's episode starts in microseconds (the `chapters` event's); empty for an encode and before a playlist plays. */
+  readonly episodeStarts: readonly number[];
   /** Messages to show, at most one per code. */
   readonly notices: readonly Notice[];
   /** The disc could not be opened or played (or the worker failed); `paths` lists the disc files involved. */
@@ -211,6 +213,7 @@ export const INITIAL_SNAPSHOT: PlayerSnapshot = {
   durationUs: 0,
   timeUs: 0,
   chapters: [],
+  episodeStarts: [],
   notices: [],
   error: null,
   telemetry: null,
@@ -256,7 +259,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
       return { ...s, playlists: e.playlists, usesBdj: e.usesBdj, bdjSupported: e.bdjSupported, bdjMissing: e.bdjMissing ?? [], bdjActive: false, bdjMenuVisible: false, bdjRemoteOpenedInMenu: false, warnings: e.warnings, error: null, currentPlaylistId: null, chapters: [], durationUs: 0, timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false, indexTitles: null, subtitles: null, encodingPrompt: null };
     case 'chapters':
       // Notices are not cleared here: the engine emits a playlist's own notices before this event.
-      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, timeUs: 0, error: null };
+      return { ...s, currentPlaylistId: e.playlistId, durationUs: e.durationUs, chapters: e.chapters, episodeStarts: e.episodeStarts ?? [], timeUs: 0, error: null };
     case 'tracks':
       return { ...s, audioTracks: e.audio, selectedAudio: e.selectedAudio };
     case 'angles':
@@ -321,7 +324,7 @@ export function reduceEvent(s: PlayerSnapshot, e: EngineEvent): PlayerSnapshot {
     case 'indexTitles':
       return { ...s, indexTitles: { titles: e.titles, hasTopMenu: e.hasTopMenu } };
     case 'playlistCleared':
-      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
+      return { ...s, currentPlaylistId: null, durationUs: 0, chapters: [], episodeStarts: [], timeUs: 0, audioTracks: [], selectedAudio: null, angleCount: 1, angle: 1, secondaryVideoAvailable: false, secondaryVideoShown: false, secondaryAudioAvailable: false, secondaryAudioOn: false };
     case 'bufferProgress':
       return { ...s, buffer: { bytes: e.bytes, targetBytes: e.targetBytes, mbps: e.mbps, ...(e.stopped ? { stopped: e.stopped } : {}) } };
     case 'readAheadCache':

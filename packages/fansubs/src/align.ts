@@ -434,6 +434,11 @@ export interface AlignOptions {
   readonly log?: (message: string) => void;
   /** What a log line calls the episode (the playlist id for `align`). */
   readonly label?: string;
+  /**
+   * The stretch of the playlist the track is for, in playlist milliseconds, when the playlist holds several episodes:
+   * `align` then reads only that stretch and takes `durationMs` and every time from its start.
+   */
+  readonly part?: TimeWindow;
 }
 
 const describeSpan = (spans: readonly TimeWindow[] | 'whole'): string =>
@@ -499,7 +504,22 @@ export async function align(
     if (!w) throw new Error('no audio read');
     return w;
   };
+  const { part } = options;
+  if (part) return alignAudio(partReader(reader, part), Math.max(0, Math.min(durationMs, part.toMs) - part.fromMs), ass, signal, { ...options, label: `${playlistId} from ${part.fromMs} ms` });
   return alignAudio(reader, durationMs, ass, signal, { ...options, label: playlistId });
+}
+
+/**
+ * A reader of one part of a playlist, in the part's own time: spans are asked for moved to the part's place in the
+ * playlist (the whole is the part), and what comes back is timed from the part's start.
+ * @internal
+ */
+export function partReader(read: PlaylistAudioReader, part: TimeWindow): PlaylistAudioReader {
+  return async (spans, signal) => {
+    const inPlaylist = spans === 'whole' ? [part] : spans.map((s) => ({ fromMs: Math.min(part.toMs, s.fromMs + part.fromMs), toMs: Math.min(part.toMs, s.toMs + part.fromMs) }));
+    const w = await read(inPlaylist, signal);
+    return { startMs: w.startMs - part.fromMs, pcm: w.pcm };
+  };
 }
 
 /**

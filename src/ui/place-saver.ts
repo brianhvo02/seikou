@@ -235,6 +235,20 @@ export class PlaceSaver {
     this.stored.set(fileName, { fansub, size, language, ...(source ? { source } : {}) });
   }
 
+  /** Stored subtitles became the text set together, one for each episode of a playlist of several. */
+  noteStoredSubtitles(subs: readonly { readonly fileName: string; readonly id: string; readonly size: number; readonly language: string }[]): void {
+    if (!this.target) return;
+    this.stored.clear();
+    for (const s of subs) this.stored.set(s.fileName, { id: s.id, size: s.size, language: s.language });
+  }
+
+  /** A set of Anime Tosho picks became the text set, one for each episode of a playlist of several (each `fansub` with its `part`). */
+  noteFansubPicks(picks: readonly { readonly fileName: string; readonly fansub: PlaceFansub; readonly size: number; readonly language: string }[]): void {
+    if (!this.target) return;
+    this.stored.clear();
+    for (const p of picks) this.stored.set(p.fileName, { fansub: p.fansub, size: p.size, language: p.language });
+  }
+
   /** The stored subtitle noted for the text set, by file name. */
   storedSubtitleNotes(): ReadonlyMap<string, StoredSubtitleNote> {
     return this.stored;

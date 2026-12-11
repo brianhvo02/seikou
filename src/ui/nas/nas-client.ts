@@ -1016,8 +1016,8 @@ export class NasClient {
   }
 
   /** A release's files and tracks, with the file that is the episode the disc's playlist holds. */
-  async toshoRelease(id: number, discKey: string, playlistId: string): Promise<ToshoReleaseFiles> {
-    const query = new URLSearchParams({ discKey, playlistId });
+  async toshoRelease(id: number, discKey: string, playlistId: string, parts?: number): Promise<ToshoReleaseFiles> {
+    const query = new URLSearchParams({ discKey, playlistId, ...(parts !== undefined ? { parts: String(parts) } : {}) });
     return (await this.json(`fansubs/releases/${id}?${query}`)) as ToshoReleaseFiles;
   }
 
@@ -1032,6 +1032,10 @@ export class NasClient {
    */
   async pickStatus(req: FansubPickRequest): Promise<FansubPickStatus['stage']> {
     const query = new URLSearchParams({ fileId: String(req.fileId), track: String(req.track), discKey: req.discKey, playlistId: req.playlistId });
+    if (req.part) {
+      query.set('fromMs', String(req.part.fromMs));
+      query.set('toMs', String(req.part.toMs));
+    }
     const res = await this.authed(`fansubs/picks/status?${query}`);
     if (res.status === 404) return 'none';
     if (!res.ok) throw await httpError(res);

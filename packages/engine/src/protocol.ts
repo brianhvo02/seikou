@@ -788,8 +788,12 @@ export type EngineEvent =
   | { readonly type: 'pointerTarget'; readonly button: number | null }
   /** A pointer click on an HDMV menu hit no button of the shown page (the graphics controller's hit test): the disc took no action. */
   | { readonly type: 'menuTapMissed' }
-  /** A playlist (or an encode, under the id 'mkv') started: its length in microseconds and its chapters. */
-  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[] }
+  /**
+   * A playlist (or an encode, under the id 'mkv') started: its length in microseconds and its chapters. `episodeStarts`
+   * are a disc playlist's episode starts in microseconds (the starts of its play items of five minutes or more, every
+   * item's when none is that long), which say where each episode's subtitles go.
+   */
+  | { readonly type: 'chapters'; readonly playlistId: string; readonly durationUs: number; readonly chapters: readonly Chapter[]; readonly episodeStarts?: readonly number[] }
   /** The playing playlist's audio tracks, and the `AudioTrack.index` playing now (null when none plays); sent when a playlist starts and when the choice changes. */
   | { readonly type: 'tracks'; readonly audio: readonly AudioTrack[]; readonly selectedAudio: number | null }
   /**
