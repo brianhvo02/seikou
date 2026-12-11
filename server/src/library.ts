@@ -65,6 +65,8 @@ export class Library {
    * scan that reaches them, and saved without the field until then, so a restart doesn't take the stand-in as read.
    */
   private unreadRange = new Set<string>();
+  /** Discs whose cached evidence is from before 3D was recorded: the next scan reads them again. */
+  private unread3d = new Set<string>();
   private evidenceList: { readonly from: ReadonlyMap<string, DiscEvidence>; readonly list: readonly DiscEvidence[] } | null = null;
   /** During a scan: the evidence it started with, and what it has gathered so far. */
   private previousEvidence = new Map<string, DiscEvidence>();
@@ -105,7 +107,10 @@ export class Library {
           // Each cached disc carries its evidence; an older cache has none, and the next scan reads it.
           const { evidence: ev, ...disc } = e as DiscEntry & { evidence?: unknown };
           discs.push(disc);
-          if (validEvidence(ev, disc)) evidence.set(disc.id, ev);
+          if (validEvidence(ev, disc)) {
+            evidence.set(disc.id, ev);
+            if (ev.threeD === undefined && ev.format === undefined) this.unread3d.add(disc.id);
+          }
           else if (isRecord(ev) && !('dynamicRange' in ev && 'languages' in ev) && validEvidence({ dynamicRange: null, languages: null, ...ev }, disc)) {
             evidence.set(disc.id, { dynamicRange: null, languages: null, ...(ev as Partial<DiscEvidence>) } as DiscEvidence);
             this.unreadRange.add(disc.id);
@@ -285,7 +290,7 @@ export class Library {
   private carryEvidence(id: string): boolean {
     const ev = this.previousEvidence.get(id);
     if (ev) this.nextEvidence.set(id, ev);
-    return ev !== undefined && !this.unreadRange.has(id);
+    return ev !== undefined && !this.unreadRange.has(id) && !this.unread3d.has(id);
   }
 
   /** Reads a disc's evidence, at the scan's pace; a failed read leaves it out, to be read again by the next scan. */
@@ -294,6 +299,7 @@ export class Library {
     try {
       this.nextEvidence.set(disc.id, await read());
       this.unreadRange.delete(disc.id);
+      this.unread3d.delete(disc.id);
     } catch (err) {
       console.error(`could not read the evidence of ${disc.path}`, err);
     }
@@ -464,6 +470,7 @@ export class Library {
       const disc: DiscEntry = { id, name, path: rel, kind: 'cue', sizeBytes: cueTrackBytes(opened), format: opened.disc.kind };
       this.nextEvidence.set(id, evidence(disc, opened));
       this.unreadRange.delete(id);
+      this.unread3d.delete(id);
       return disc;
     } catch (err) {
       if (err instanceof VcdParseError || err instanceof VcdMissingFileError) this.notDiscs.add(id);
@@ -658,6 +665,8 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
     (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10') &&
     // evidence cached before languages were recorded lacks the field, and is read again
     (ev.languages === null || (isRecord(ev.languages) && isStrings(ev.languages.audio) && isStrings(ev.languages.subtitles))) &&
+    // evidence cached before 3D was recorded lacks the field, and is read again
+    (ev.threeD === undefined || typeof ev.threeD === 'boolean') &&
     // a disc that is no Blu-ray says so in its evidence, and only such a disc
     ev.format === (disc.format === 'bdmv' ? undefined : disc.format)
   );

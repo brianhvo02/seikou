@@ -266,6 +266,15 @@ describe('buildCatalogue', () => {
     }
   });
 
+  it('says a title has a 3D disc or a DVD among its discs, and each copy which it is', () => {
+    const cat = build({
+      evidence: [ev('media5/Loose/UHD', { threeD: true }), ev('media5/Loose/SD', { format: 'dvd' })],
+      matches: [],
+      owner: owner({ [id('media5/Loose/UHD')]: { kind: 'hidden' }, [id('media5/Loose/SD')]: { kind: 'hidden' } }),
+    });
+    expect(cat.hidden.map((d) => [d.folder, d.threeD, d.format]).sort()).toEqual([['Loose/SD', undefined, 'dvd'], ['Loose/UHD', true, undefined]]);
+  });
+
   it('carries the dynamic range on a hidden disc', () => {
     const cat = build({
       evidence: [ev('media5/Loose/UHD', { dynamicRange: 'dv' })],

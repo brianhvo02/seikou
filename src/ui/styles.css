@@ -149,6 +149,8 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .admin-qr { display: block; width: min(240px, 100%); height: auto; border-radius: var(--r-s); }
 .admin-code-text { font-family: var(--mono); font-size: 1.5em; letter-spacing: 0.06em; }
 .library-meta { flex: none; display: flex; align-items: center; gap: 8px; color: var(--mist); font-size: 0.9em; font-variant-numeric: tabular-nums; }
+/* a title's or disc's short labels, side by side and no wider than their text */
+.badge-line { display: flex; flex-wrap: wrap; gap: 4px; align-self: flex-start; }
 .badge { display: inline-block; color: var(--on-laser); background: var(--laser); border-radius: 999px; padding: 0 8px; font-size: 0.8em; font-weight: 650; }
 .preflight { max-width: 760px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 24px; background: var(--deep); border: 1px solid var(--rim); border-radius: var(--r-l); }
 .preflight h3, .preflight p { margin: 0; }

@@ -43,4 +43,23 @@ describe('dynamic range badges', () => {
     render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
     expect(screen.getAllByTestId('dvd-badge').map((b) => b.textContent)).toEqual(['DVD']);
   });
+
+  it('puts 3D and DVD beside the HDR badge, on one line', () => {
+    render(
+      <ul>
+        <TitleCard nas={nas} title={title({ dynamicRange: 'hdr10', threeD: true, dvd: true })} onOpen={() => {}} />
+        <TitleRow nas={nas} title={title({ threeD: true })} onOpen={() => {}} />
+        <TitleCard nas={nas} title={title()} onOpen={() => {}} />
+      </ul>,
+    );
+    const lines = [...document.querySelectorAll('.badge-line')].map((l) => [...l.children].map((b) => b.textContent));
+    expect(lines).toEqual([['DVD', '3D', 'HDR10'], ['3D']]);
+  });
+
+  it("labels a 3D copy and the short formats, beside the copy's HDR badge", () => {
+    const discs = [{ number: 1, label: 'Disc 1', copies: [copy('a', { threeD: true, dynamicRange: 'dv' }), copy('b', { format: 'svcd' }), copy('c', { format: 'hddvd' })], rereadReason: null, episodes: null }];
+    render(<DiscList season={season} discs={discs} onOpen={() => {}} />);
+    const lines = [...document.querySelectorAll('.badge-line')].map((l) => [...l.children].map((b) => b.textContent));
+    expect(lines).toEqual([['3D', 'DV'], ['SVCD'], ['HD DVD']]);
+  });
 });

@@ -2,7 +2,7 @@ import { seasonBefore } from './release-model';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { EditionSummary, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
 import { EditionReloadError, pickKey as editionPickKey } from './edition-model';
-import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { FormatBadges } from './DynamicRangeBadge';
 import { LanguageMarks } from './LanguageMarks';
 import { languageChips } from './language-model';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
@@ -179,7 +179,7 @@ export function TitleCard({ nas, title, onOpen, jump }: TitleCardProps): ReactEl
         <span className="title-card-name" lang={nameLang(name)}>
           {name}
         </span>
-        <DynamicRangeBadge range={title.dynamicRange} />
+        <FormatBadges range={title.dynamicRange} threeD={title.threeD} dvd={title.dvd} />
         <LanguageChips languages={title.languages} />
         {native && (
           <span className="title-muted title-card-native" lang="ja">
@@ -208,7 +208,7 @@ export function TitleRow({ nas, title, onOpen, jump }: TitleCardProps): ReactEle
               {native}
             </span>
           )}
-          <DynamicRangeBadge range={title.dynamicRange} />
+          <FormatBadges range={title.dynamicRange} threeD={title.threeD} dvd={title.dvd} />
           <LanguageMarks languages={title.languages} max={Infinity} />
         </span>
         <span className="title-chevron" aria-hidden="true">›</span>

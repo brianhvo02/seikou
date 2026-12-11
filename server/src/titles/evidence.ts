@@ -26,6 +26,8 @@ export type { DiscEvidence };
 const STREAM = /^BDMV\/STREAM\/([^/]+\.M2TS)$/;
 const PLAYLIST = /^BDMV\/PLAYLIST\/([^/]+)\.MPLS$/;
 const BDMT = /^BDMV\/META\/DL\/BDMT_([A-Z]{3})\.XML$/;
+/** A 3D Blu-ray's stereoscopic stream files: only a disc with a 3D picture has them. */
+const STEREO = /^BDMV\/STREAM\/SSIF\/[^/]+\.SSIF$/;
 const CLIPINF = /^BDMV\/CLIPINF\/([^/]+)\.CLPI$/;
 /** The spare copies a Blu-ray keeps of its playlists and clip information, read where the file itself can't be. */
 const PLAYLIST_BACKUP = /^BDMV\/BACKUP\/PLAYLIST\/([^/]+)\.MPLS$/;
@@ -147,7 +149,7 @@ async function evidenceOf<F extends { path: string; size: number }>(
   const { segments, catalogueNumbers: catalogue } = pathFacts(entry, discTitles.map((t) => t.name));
   const dynamicRange = await mainTitleDynamicRange(parsed, files, read);
   const languages = longestPlaylistLanguages(playlists, parsed);
-  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: catalogue, playlists, dynamicRange, languages };
+  return { discId: entry.id, path: entry.path, fingerprint: contentHash(streamsOf(files)), discTitles, segments, catalogueNumbers: catalogue, playlists, dynamicRange, languages, threeD: files.some((f) => STEREO.test(f.path)) };
 }
 
 /** The distinct language codes of `streams`, in stream order, with the unnamed ones left out. */
@@ -336,7 +338,7 @@ export async function readFolderEvidence(entry: DiscEntry, dir: string, list?: L
   const bluray = entry.format !== 'dvd' && entry.format !== 'hddvd';
   const files: { path: string; abs: string; size: number }[] = [];
   for (const f of await listFiles(dir, list, treeFormat(entry.format))) {
-    if (bluray && ![STREAM, PLAYLIST, BDMT, CLIPINF, PLAYLIST_BACKUP, CLIPINF_BACKUP].some((kind) => kind.test(f.path))) continue;
+    if (bluray && ![STREAM, STEREO, PLAYLIST, BDMT, CLIPINF, PLAYLIST_BACKUP, CLIPINF_BACKUP].some((kind) => kind.test(f.path))) continue;
     try {
       files.push({ ...f, size: (await stat(f.abs)).size });
     } catch {

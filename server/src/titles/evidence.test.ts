@@ -102,7 +102,7 @@ describe('readFolderEvidence', () => {
   it('copes with a disc that has no playlists, streams or metadata', async () => {
     put(join(tmp, 'Bare/BDMV/index.bdmv'), 'x');
     const ev = await readFolderEvidence({ ...entry, path: 'media0/Bare' }, join(tmp, 'Bare'));
-    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null });
+    expect(ev).toEqual({ discId: 'disc-3', path: 'media0/Bare', fingerprint: null, discTitles: [], segments: ['Bare'], catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null, threeD: false });
   });
 });
 
@@ -140,6 +140,12 @@ describe('the dynamic range of the main title', () => {
 
   it("is the main title's, from its clips' CLPI", async () => {
     expect((await readFolderEvidence(entry, join(tmp, 'UHD'))).dynamicRange).toBe('hdr10');
+  });
+
+  it('says a disc with stereoscopic streams holds a 3D picture, and no other', async () => {
+    expect((await readFolderEvidence(entry, join(tmp, 'UHD'))).threeD).toBe(false);
+    put(join(tmp, 'UHD/BDMV/STREAM/SSIF/00001.ssif'), new Uint8Array(4));
+    expect((await readFolderEvidence(entry, join(tmp, 'UHD'))).threeD).toBe(true);
   });
 
   it("reads a damaged or missing CLPI from the disc's BACKUP folder", async () => {

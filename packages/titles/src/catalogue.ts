@@ -649,6 +649,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       dynamicRange: e.dynamicRange,
       ...(e.languages !== null ? { languages: e.languages } : {}),
       ...(e.format !== undefined ? { format: e.format } : {}),
+      ...(e.threeD === true ? { threeD: true } : {}),
     };
   };
 
@@ -1113,6 +1114,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       addedAt: placed.reduce((max, p) => Math.max(max, input.addedAt.get(p.e.discId) ?? 0), 0),
       own: b.own,
       dynamicRange: bestDynamicRange(placed.map((p) => p.e.dynamicRange)),
+      ...(placed.some((p) => p.e.threeD === true) ? { threeD: true } : {}),
+      ...(placed.some((p) => p.e.format === 'dvd') ? { dvd: true } : {}),
       ...titleLanguages([...b.seasons.values()].flatMap((s) => s.discs.map((p) => p.e.languages))),
       ...(release ? { music: release.music } : {}),
     };

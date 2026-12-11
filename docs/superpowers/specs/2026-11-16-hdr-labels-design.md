@@ -48,3 +48,12 @@ element path.
 The badge's exact placement on each card; whether the server's level code moves onto the parser's new fields (the server's
 `clpiStreamAttrs` or `@seikou/bdmv`'s parser); tests on synthetic discs (`disc-hdr` is HDR10; a DV case can be
 a CLPI built by the test builders).
+
+## Format labels beside it (2026-12-11)
+
+The owner asked for `3D` and `DVD` labels on the HDR badge's line, short rather than stretched.
+
+- **3D:** a Blu-ray's evidence records `threeD`: true when the disc has stereoscopic streams (`BDMV/STREAM/SSIF/*.ssif`), which only a disc with a 3D picture has. Evidence cached before it lacks the field, is served as it is, and is read again by the next scan (as dynamic ranges and languages were).
+- **Wire:** `DiscRef.threeD`, and `TitleSummary.threeD` and `TitleSummary.dvd` (one of the title's discs is one), each present only when true.
+- **UI:** `FormatBadges` draws one line (`.badge-line`) of badges no wider than their text, in the order format (`DVD`, `HD DVD`, `VCD`, `SVCD`), `3D`, HDR format, on title cards and rows, the title header, related titles and each disc copy. Before, a badge on a card stretched across it, and a copy's format and HDR badges took a line each.
+- Not done: the local folder browser's badges (it lists no stream files).

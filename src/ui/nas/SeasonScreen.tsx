@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import type { DiscRef, DiscSlot, EditionSummary, EpisodeRef, FansubTitleState, PlaylistProgress, SeasonDetail, StoredSubtitle } from '@seikou/nas/nas-api';
-import { DynamicRangeBadge } from './DynamicRangeBadge';
+import { FormatBadges } from './DynamicRangeBadge';
 import { LanguageMarks } from './LanguageMarks';
 import { EditionSwitch } from './EditionSwitch';
 import { hasEditions } from './edition-model';
@@ -64,22 +64,7 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
                   <span className="disc-copy-folder" lang={nameLang(c.folder)}>
                     {c.folder}
                   </span>
-                  {c.format === 'dvd' && (
-                    <span className="badge" data-testid="dvd-badge">
-                      DVD
-                    </span>
-                  )}
-                  {c.format === 'hddvd' && (
-                    <span className="badge" data-testid="hddvd-badge">
-                      HD DVD
-                    </span>
-                  )}
-                  {(c.format === 'vcd' || c.format === 'svcd') && (
-                    <span className="badge" data-testid="vcd-badge">
-                      {c.format === 'vcd' ? 'Video CD' : 'Super VCD'}
-                    </span>
-                  )}
-                  <DynamicRangeBadge range={c.dynamicRange} />
+                  <FormatBadges range={c.dynamicRange} threeD={c.threeD} format={c.format} />
                   <LanguageMarks languages={c.languages} />
                 </button>
               );

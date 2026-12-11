@@ -369,6 +369,22 @@ describe('Library evidence', () => {
     expect(lib.evidence().every((e) => e.languages !== undefined)).toBe(true);
   });
 
+  it('reads again cached evidence from before 3D was recorded', async () => {
+    const file = join(tmp, 'library.json');
+    await new Library(roots(), file, FAST).scan();
+    const cached = JSON.parse(readFileSync(file, 'utf8')) as { path: string; evidence: Record<string, unknown> }[];
+    expect(cached.every((d) => d.evidence.threeD === false)).toBe(true);
+    for (const d of cached) delete d.evidence.threeD;
+    writeFileSync(file, JSON.stringify(cached));
+    const lib = new Library(roots(), file, FAST);
+    expect(lib.evidence()).toHaveLength(cached.length);
+    expect(lib.evidence().every((e) => e.threeD === undefined)).toBe(true);
+    await lib.scan();
+    const threeD = (path: string): boolean | undefined => lib.evidence().find((e) => e.path === path)?.threeD;
+    expect(threeD('mediaA/[BDMV] Single #1 100%')).toBe(false);
+    expect(threeD('mediaB/Other')).toBe(false);
+  });
+
   it("keeps an old disc's evidence, still marked for a read, through a scan its drive is away for", async () => {
     const file = join(tmp, 'library.json');
     await writeLegacyCache(file);

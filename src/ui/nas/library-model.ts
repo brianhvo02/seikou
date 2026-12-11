@@ -68,6 +68,29 @@ export function discBadges(disc: Pick<DiscEntry, 'kind' | 'format'>, facts: Pick
 
 const RANGE_BADGES: Readonly<Record<DynamicRange, string>> = { dv: 'DV', hdr10plus: 'HDR10+', hdr10: 'HDR10' };
 
+/** What a disc copy or a title says about its format, as the NAS sends it. */
+export interface FormatFacts {
+  readonly range?: DynamicRange | null | undefined;
+  readonly threeD?: boolean | undefined;
+  /** A copy's own format. */
+  readonly format?: 'bdmv' | 'dvd' | 'hddvd' | 'vcd' | 'svcd' | undefined;
+  /** A title with a DVD among its discs. */
+  readonly dvd?: boolean | undefined;
+}
+
+/** The short labels of a disc copy or a title, in the order shown: the format when no Blu-ray, `3D`, the HDR format. */
+export function formatLabels(facts: FormatFacts): { id: string; text: string; title?: string }[] {
+  const out: { id: string; text: string; title?: string }[] = [];
+  if (facts.format === 'dvd' || facts.dvd === true) out.push({ id: 'dvd', text: 'DVD' });
+  if (facts.format === 'hddvd') out.push({ id: 'hddvd', text: 'HD DVD' });
+  if (facts.format === 'vcd') out.push({ id: 'vcd', text: 'VCD', title: 'Video CD' });
+  if (facts.format === 'svcd') out.push({ id: 'vcd', text: 'SVCD', title: 'Super Video CD' });
+  if (facts.threeD === true) out.push({ id: 'threed', text: '3D' });
+  const range = dynamicRangeBadge(facts.range);
+  if (range) out.push({ id: 'dynamic-range', text: range });
+  return out;
+}
+
 /** A disc's or title's HDR badge (`DV`, `HDR10+`, `HDR10`); null for SDR, and for a NAS that sends no dynamic range. */
 export function dynamicRangeBadge(range: DynamicRange | null | undefined): string | null {
   return range ? RANGE_BADGES[range] : null;

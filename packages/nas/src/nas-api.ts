@@ -218,6 +218,10 @@ export interface TitleSummary {
   readonly dynamicRange?: DynamicRange | null;
   /** Every audio and subtitle language over the title's season discs (extras left out); absent when none is known, and from a NAS older than it. */
   readonly languages?: DiscLanguages | null;
+  /** True when one of the title's discs holds a 3D picture; absent otherwise, and from a NAS older than it. */
+  readonly threeD?: boolean;
+  /** True when one of the title's discs is a DVD; absent otherwise, and from a NAS older than it. */
+  readonly dvd?: boolean;
 }
 /** One copy of a disc in a title (server to app). */
 export interface DiscRef {
@@ -234,6 +238,8 @@ export interface DiscRef {
   readonly languages?: DiscLanguages | null;
   /** `dvd` for a DVD, `hddvd` for an HD DVD; absent for a Blu-ray, and from a NAS older than DVD support. */
   readonly format?: 'dvd' | 'hddvd' | 'vcd' | 'svcd';
+  /** True when the disc holds a 3D picture; absent otherwise, and from a NAS older than it. */
+  readonly threeD?: boolean;
 }
 /**
  * A disc's (or a title's) audio and subtitle language codes as the discs give them (ISO 639-2), in the discs' order.
