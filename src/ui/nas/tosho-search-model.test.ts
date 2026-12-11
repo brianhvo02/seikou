@@ -70,6 +70,17 @@ describe('a playlist of several episodes', () => {
     expect(setTracks(files, files[0]!, files[0]!.tracks[1]!, parts, 0)).toEqual([{ fileId: 11, track: 1 }, { fileId: 12, track: 1 }, { fileId: 13, track: 0 }]);
   });
 
+  it("counts from the file the NAS matched to the first episode, whichever file was picked and wherever the playlist is", () => {
+    const parts = episodeParts([0, 24 * MIN, 48 * MIN], 72 * MIN)!;
+    const files = [file(11, 4), file(12, 5), file(13, 6, ['Signs', 'Full']), file(14, 7)];
+    const want = [{ fileId: 11, track: 0 }, { fileId: 12, track: 0 }, { fileId: 13, track: 1 }];
+    // the third episode is on screen and the first episode's file is picked: no episode is two off
+    expect(setTracks(files, files[0]!, files[0]!.tracks[0]!, parts, 50 * MIN, files[0]!)).toEqual(want);
+    expect(setTracks(files, files[2]!, files[2]!.tracks[1]!, parts, 0, files[0]!)).toEqual(want);
+    // a picked file outside the playlist's episodes only names the track
+    expect(setTracks(files, files[3]!, files[3]!.tracks[0]!, parts, 0, files[0]!)).toEqual(want);
+  });
+
   it('leaves an episode out when the release has no file or no such track for it, and gives up on a file with no number', () => {
     const parts = episodeParts([0, 24 * MIN, 48 * MIN], 72 * MIN)!;
     const files = [file(11, 4), file(12, 5, ['Signs'])];

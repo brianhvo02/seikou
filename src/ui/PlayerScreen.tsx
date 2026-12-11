@@ -585,14 +585,16 @@ export function PlayerScreen({ controller, snapshot, shaderModel, shaderState, n
       ? {
           query: defaultQuery(about?.title?.name ?? null, about?.discName ?? ''),
           search: (q) => nas.searchTosho(q, about?.title?.id),
-          release: (id) => nas.toshoRelease(id, nasDiscKey, currentPlaylistId),
-          pick: (releaseId: number, fileId: number, t: ToshoTrack, files: readonly ToshoFile[]) => {
+          release: (id) => nas.toshoRelease(id, nasDiscKey, currentPlaylistId, episodes?.length),
+          pick: (releaseId: number, fileId: number, t: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null) => {
             // the search's pick replaces any files still being re-added for a resume
             launchSettings.supersede();
             const req = { fileId, track: t.track, discKey: nasDiscKey, playlistId: currentPlaylistId };
-            // a playlist of several episodes: the picked file is the episode playing, and each other episode gets its own
+            // a playlist of several episodes: each episode gets its own file, counted from the file the NAS matched to the
+            // first episode, or (where it matched none) from the picked file as the episode playing
             const file = files.find((f) => f.id === fileId);
-            const tracks = episodes && file ? setTracks(files, file, t, episodes, controller.getSnapshot().timeUs) : null;
+            const first = files.find((f) => f.id === matchedFileId) ?? null;
+            const tracks = episodes && file ? setTracks(files, file, t, episodes, controller.getSnapshot().timeUs, first) : null;
             if (!episodes || !tracks) return pickFansubWith(storedPicker, req, { releaseId, trackName: t.name }).then((p) => p !== null);
             const picks = tracks.map((x, i) => (x ? { req: { ...req, ...x, part: episodes[i]! }, startUs: episodes[i]!.fromMs * 1000 } : null));
             return storedPicker.pickFansubSet(picks, { releaseId, trackName: t.name }, (r) => (setStep.current = r)).then((placed) => {

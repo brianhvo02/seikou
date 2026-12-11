@@ -166,7 +166,11 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
     ({ id: r.id, title: r.title, date: r.date, seadex: ranks.get(r.infoHash.toLowerCase()) ?? null });
 
   /** The file of the episode a disc's playlist is (a movie: the release's main file), or null when it isn't one. */
-  const matchedFile = (files: readonly ToshoFile[], discKey: string | null, playlistId: string | null): ToshoFile | null => {
+  /**
+   * `parts` is how many episodes the asker's playlist plays in a row, when it plays several: a playlist that is no
+   * episode's own is then the disc's play-all when the disc holds that many episodes, and its file is the first one's.
+   */
+  const matchedFile = (files: readonly ToshoFile[], discKey: string | null, playlistId: string | null, parts: number | null = null): ToshoFile | null => {
     if (discKey === null || playlistId === null || !catalogue) return null;
     const cat = catalogue();
     for (const t of cat.titles) {
@@ -178,6 +182,10 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
         const ep = unit.episodes.find((e) => e.playlistId === playlistId && lookup.discKey(e.discId) === discKey);
         const season = unit.season;
         if (ep) return fileOfEpisode(files, season, ep.number);
+        if (parts !== null) {
+          const onDisc = unit.episodes.filter((e) => lookup.discKey(e.discId) === discKey);
+          if (onDisc.length === parts) return fileOfEpisode(files, season, Math.min(...onDisc.map((e) => e.number)));
+        }
       }
     }
     return null;
@@ -191,7 +199,8 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
     const files = release.files
       .map((f) => ({ file: f, tracks: f.tracks.filter((t) => isAss(t.format)).map(({ track, language, name }) => ({ track, language, name })) }))
       .filter((f) => f.tracks.length > 0);
-    const matched = seesCatalogue ? matchedFile(files.map((f) => f.file), query.get('discKey'), query.get('playlistId')) : null;
+    const parts = /^\d{1,3}$/.test(query.get('parts') ?? '') ? Number(query.get('parts')) : null;
+    const matched = seesCatalogue ? matchedFile(files.map((f) => f.file), query.get('discKey'), query.get('playlistId'), parts !== null && parts >= 2 ? parts : null) : null;
     const body: ToshoReleaseFiles = {
       release: result(release, new Map()),
       files: files.map(({ file, tracks }) => ({ id: file.id, name: file.name, episode: episodeOfFile(file.name), tracks })),

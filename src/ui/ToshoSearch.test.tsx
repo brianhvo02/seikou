@@ -140,10 +140,19 @@ describe('ToshoSearchView on a title of several episodes', () => {
   it("says the other episodes load with the pick, and hands the pick the release's files", async () => {
     const search = view({ episodes: 6 });
     await toTracks();
-    expect(screen.getByText("Pick this episode's track: the other 5 on this title load with it")).toBeTruthy();
+    // the NAS matched a file to the title's first episode: any track will do
+    expect(screen.getByText('Pick a track: every one of the 6 episodes on this title gets its own file')).toBeTruthy();
     fireEvent.click(screen.getByTestId('tosho-track-7101-0'));
     await tick();
-    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[0], files);
+    expect(search.pick).toHaveBeenCalledWith(7001, 7101, files[0]!.tracks[0], files, 7101);
+  });
+
+  it('asks for the episode on screen where the NAS matched no file', async () => {
+    const search = view({ episodes: 6 });
+    search.release.mockResolvedValueOnce({ release: results[0]!, files, matchedFileId: null });
+    await toTracks();
+    fireEvent.click(screen.getByTestId('tosho-file-7101'));
+    expect(screen.getByText('Pick the track of the episode on screen: the other 5 on this title load with it')).toBeTruthy();
   });
 
   it('says only that it lines up where the title is one episode', async () => {

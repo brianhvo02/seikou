@@ -14,7 +14,8 @@ export interface ToshoSearch {
    * Lines a track up on the NAS and loads it as the viewer's pick; true once placed (a failure shows its own notice).
    * `files` are the release's, from which a playlist of several episodes takes each other episode's track.
    */
-  pick(releaseId: number, fileId: number, track: ToshoTrack, files: readonly ToshoFile[]): Promise<boolean>;
+  /** `matchedFileId` is the release's file for the playlist's (first) episode as the NAS matched it, else null. */
+  pick(releaseId: number, fileId: number, track: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null): Promise<boolean>;
   /** How many episodes the playing playlist holds, when a pick loads a file for each (more than one); absent otherwise. */
   readonly episodes?: number;
   /** How far the NAS has got with the pick of a file's track on the episode playing (`none` from an older NAS). */
@@ -133,7 +134,7 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
     const key = `${file.id}-${t.track}`;
     setLiningUp({ key, fileId: file.id, track: t.track });
     setPickAt(1);
-    void search.pick(listed.release.id, file.id, t, listed.files).then(
+    void search.pick(listed.release.id, file.id, t, listed.files, listed.matchedFileId).then(
       (ok) => {
         if (live.current && ok) setPlaced({ fileId: file.id, track: t.track });
       },
@@ -262,7 +263,9 @@ export function ToshoSearchView({ search, onExit }: { readonly search: ToshoSear
             </span>
           </li>
         ) : (
-          message(search.episodes !== undefined && file.episode !== null ? `Pick this episode's track: the other ${search.episodes - 1} on this title load with it` : 'Lined up on this disc as it loads')
+          message(search.episodes === undefined || file.episode === null ? 'Lined up on this disc as it loads'
+            : listed.matchedFileId !== null ? `Pick a track: every one of the ${search.episodes} episodes on this title gets its own file`
+            : `Pick the track of the episode on screen: the other ${search.episodes - 1} on this title load with it`)
         )}
         {liningUp === null && inUse !== null && batch?.key === inUse.key && batch.state !== 'starting' ? (
           <li role="status" className="subtitle-group tosho-message" data-testid="tosho-batch-started">

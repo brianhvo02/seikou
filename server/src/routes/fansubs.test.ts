@@ -321,6 +321,13 @@ describe('fansub routes', () => {
     expect(body.matchedFileId).toBe(101);
     expect(((await (await call('GET', `/api/fansubs/releases/1?discKey=${KEY}&playlistId=00001`, guest)).json()) as ToshoReleaseFiles).matchedFileId).toBe(102);
     expect(((await (await call('GET', '/api/fansubs/releases/1', guest)).json()) as ToshoReleaseFiles).matchedFileId).toBeNull();
+    // a playlist that is no episode's own: the disc's play-all when it plays as many episodes as the disc holds
+    const playAll = async (parts: string): Promise<number | null> =>
+      ((await (await call('GET', `/api/fansubs/releases/1?discKey=${KEY}&playlistId=00099${parts}`, guest)).json()) as ToshoReleaseFiles).matchedFileId;
+    expect(await playAll('')).toBeNull();
+    expect(await playAll('&parts=2')).toBe(101);
+    expect(await playAll('&parts=3')).toBeNull();
+    expect(await playAll('&parts=x')).toBeNull();
     expect((await call('GET', '/api/fansubs/releases/99', guest)).status).toBe(404);
   });
 

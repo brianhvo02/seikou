@@ -88,7 +88,7 @@ describe('SubtitleMenu: Search Anime Tosho', () => {
     fireEvent.click(screen.getByTestId('subtitle-tosho'));
     fireEvent.click(await screen.findByTestId('tosho-release-7001'));
     fireEvent.click(await screen.findByTestId('tosho-track-7101-0'));
-    expect(pick).toHaveBeenCalledWith(7001, 7101, { track: 0, language: 'eng', name: 'Full' }, expect.anything());
+    expect(pick).toHaveBeenCalledWith(7001, 7101, { track: 0, language: 'eng', name: 'Full' }, expect.anything(), expect.anything());
     expect(screen.getByRole('progressbar', { name: 'Subtitle pick' }).getAttribute('aria-valuetext')).toBe('Downloading');
     finish(true);
     await waitFor(() => expect(screen.queryByTestId('tosho-status')).toBeNull());

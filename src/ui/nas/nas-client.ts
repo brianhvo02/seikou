@@ -1016,8 +1016,8 @@ export class NasClient {
   }
 
   /** A release's files and tracks, with the file that is the episode the disc's playlist holds. */
-  async toshoRelease(id: number, discKey: string, playlistId: string): Promise<ToshoReleaseFiles> {
-    const query = new URLSearchParams({ discKey, playlistId });
+  async toshoRelease(id: number, discKey: string, playlistId: string, parts?: number): Promise<ToshoReleaseFiles> {
+    const query = new URLSearchParams({ discKey, playlistId, ...(parts !== undefined ? { parts: String(parts) } : {}) });
     return (await this.json(`fansubs/releases/${id}?${query}`)) as ToshoReleaseFiles;
   }
 
