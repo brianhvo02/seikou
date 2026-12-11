@@ -472,7 +472,8 @@ stream was to hand, so the alignment rests on tsMuxeR's.*
   FFmpeg's `pcm-bluray.c` rejects it too, which is where the gap came from.
 - Change: decode code 2 as 24-bit storage.
 
-**E5. Audio on a sub-path can't be played.** *Confirmed that it exists.*
+**E5. Audio on a sub-path can't be played.** *Confirmed that it exists. Built 2026-12-11 for a synchronous sub-path
+(type 5): a second reader beside the main one; a browsable slideshow's audio (type 2) is left.*
 - Code: `packages/engine/src/playback/stream-selection.ts:44`.
 - Real player: a second read buffer "enables the supply of an Out-of-Mux audio, Presentation Graphics (PG) and
   Interactive Graphics (IG) stream" (WPUHD); type 2 is "a supplementary audio browsable slideshow" (L-467).

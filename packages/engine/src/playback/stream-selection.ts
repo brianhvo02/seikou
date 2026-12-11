@@ -1,4 +1,4 @@
-import type { PlayItem, StnTable, StreamEntry } from '@seikou/bdmv/mpls-parser';
+import type { PlayItem, StnTable, StreamEntry, SubPath } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import { CODING_DVD_LPCM } from '@seikou/dvd/model';
 
@@ -39,11 +39,27 @@ export function chooseStreams(stn: StnTable, playableAudio: ReadonlySet<number> 
   return { video, audio, audioIndex: at >= 0 ? at + 1 : null, unsupportedAudio: audio ? [] : stn.audio.filter((s) => !s.subPath) };
 }
 
-/** The main-path entry for audio stream number `stream` in this play item, if it has one. */
-export function audioEntryFor(item: PlayItem, stream: number | null): StreamEntry | null {
+/** The sub-path type of out-of-mux streams played in step with the main path (`mpls_sub_path_type` 5). */
+const SYNC_SUB_PATH = 5;
+
+/**
+ * Whether a stream entry is read from a clip of its own beside the main one, in step with it: a stream type 2 entry
+ * whose sub-path is a synchronous out-of-mux path of `subPaths`. A browsable slideshow's audio (type 2, which runs
+ * on its own while the viewer turns the pictures) is not.
+ * @internal
+ */
+export function onSyncSubPath(entry: StreamEntry, subPaths: readonly SubPath[] | undefined): boolean {
+  return entry.subPath && entry.streamType === 2 && subPaths?.[entry.subPathId]?.type === SYNC_SUB_PATH;
+}
+
+/**
+ * The entry for audio stream number `stream` in this play item that can be read: one on the main path, or, with the
+ * playlist's `subPaths`, one on a synchronous sub-path (read by a second reader).
+ */
+export function audioEntryFor(item: PlayItem, stream: number | null, subPaths?: readonly SubPath[]): StreamEntry | null {
   if (stream === null) return null;
   const entry = item.stn.audio[stream - 1];
-  return entry && !entry.subPath ? entry : null;
+  return entry && (!entry.subPath || onSyncSubPath(entry, subPaths)) ? entry : null;
 }
 
 /** The main-path entry for IG stream number `stream` in this play item, if it has one. */

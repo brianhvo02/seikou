@@ -12,7 +12,7 @@
 
 import { AudioWriter } from './audio/audio-writer';
 import { OUTPUT_SAMPLE_RATE, RingWriter, ringViews } from './audio/ring';
-import type { Mpls, PlayItem, SubPath } from '@seikou/bdmv/mpls-parser';
+import type { Mpls, PlayItem, StreamEntry, SubPath } from '@seikou/bdmv/mpls-parser';
 import { BDJ_RUNTIME, bdjUnsupportedMessage, type BdjProvider } from './bdj-provider';
 import type {
   BackgroundStillLike,
@@ -98,7 +98,7 @@ import { VcdPipeline } from './playback/vcd-pipeline';
 import { HDDVD_SUBPICTURE_CODEC, hddvdNames } from '@seikou/hddvd/model';
 import { bufferRanges } from './playback/buffer-ranges';
 import { streamCodingName } from './playback/coding-name';
-import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams, videoSpan } from './playback/stream-selection';
+import { PLAYABLE_AUDIO, audioEntryFor, chooseStreams, onSyncSubPath, videoSpan } from './playback/stream-selection';
 import { subPathPlace } from './nav/sub-path';
 
 /** The secondary audio codecs: DTS Express and Dolby Digital Plus. */
@@ -1019,11 +1019,14 @@ export class Player {
   /** A shader set is chosen and shaders can run here (setVideoShaders): sessions take the canvas path, where the shaders run. */
   private shadersOn = false;
 
+  /** The open disc's audio entries on a synchronous sub-path (syncSubPathAudio). */
+  private syncAudio: { readonly disc: DiscModel; readonly entries: WeakSet<StreamEntry> } | null = null;
+
   constructor(private readonly deps: PlayerDeps) {
     this.playerSettings = deps.playerSettings ?? {};
     const settings = (): PlayerSettings => this.playerSettings;
     this.streamRules = deps.navigation === 'libbluray' ? null : {
-      playableAudio: (entry) => !entry.subPath && PLAYABLE_AUDIO.has(entry.codingType),
+      playableAudio: (entry) => (!entry.subPath || this.syncSubPathAudio(entry)) && PLAYABLE_AUDIO.has(entry.codingType),
       // coding type 0 is an HD DVD subtitle stream in a coding the player does not know
       playableSubtitle: (entry) => entry.codingType !== 0 && subtitlePlayable(entry, true),
       get subtitleDisplay() {
@@ -3863,6 +3866,23 @@ export class Player {
   }
 
   /**
+   * Whether an audio entry of one of the disc's playlists is on a synchronous sub-path of that playlist (read by the
+   * pipeline's second reader). The procedures hand over an entry alone, so the disc's entries are gathered once.
+   */
+  private syncSubPathAudio(entry: StreamEntry): boolean {
+    const disc = this.disc;
+    if (!disc) return false;
+    if (this.syncAudio?.disc !== disc) {
+      const entries = new WeakSet<StreamEntry>();
+      for (const mpls of disc.playlists.values()) {
+        for (const item of mpls.playItems) for (const e of item.stn.audio) if (onSyncSubPath(e, mpls.subPaths)) entries.add(e);
+      }
+      this.syncAudio = { disc, entries };
+    }
+    return this.syncAudio.entries.has(entry);
+  }
+
+  /**
    * Without a disc program, the stream _update_clip_psrs would choose for the preferred audio language (PSR16 of the
    * private registers, the person's disc preference): the first playable audio stream of `item` in that language, or
    * null for no preference or none in it (the first playable stream then plays).
@@ -3978,6 +3998,14 @@ export class Player {
       mpls = nextMpls;
       version = this.levelVersion;
     }
+    // the clip information of clips that audio on a synchronous sub-path is read from: their EP maps place the second
+    // reader. One that can't be read is left out, and its clip is read from its start instead.
+    const subAudioClips = [...new Set(mpls.playItems.flatMap((p) => p.stn.audio.filter((e) => onSyncSubPath(e, mpls.subPaths)).flatMap((e) => mpls.subPaths[e.subPathId]!.items.flatMap((i) => i.clips.map((c) => c.clipId)))))].filter((id) => !clips.has(id));
+    if (subAudioClips.length > 0) {
+      const more = await Promise.all(subAudioClips.map((id) => loadClips(source, [id]).catch(() => null)));
+      if (generation !== this.openGeneration) return true;
+      clips = new Map([...clips, ...more.flatMap((m) => (m ? [...m] : []))]);
+    }
     if (generation !== this.openGeneration) return true; // superseded while loading
     if (dvd && this.dvdSpu) {
       // the subpicture plane is the title set's picture size: 720×576 for PAL, 720×480 for NTSC
@@ -4036,14 +4064,14 @@ export class Player {
     // a DVD's program chooses through PSR1 too (a menu's SetSTN, the title's choice restored after a menu), when it
     // names a stream of the playlist; until then the viewer's language decides
     const dvdAudio = (this.dvdNavRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? 0) & 0xfff;
-    const dvdWanted = dvdAudio > 0 && audioEntryFor(mpls.playItems[startItem], dvdAudio) ? dvdAudio : null;
+    const dvdWanted = dvdAudio > 0 && audioEntryFor(mpls.playItems[startItem], dvdAudio, mpls.subPaths) ? dvdAudio : null;
     const wanted = (audio ?? this.programRegs?.psrRead(PSR.PRIMARY_AUDIO_ID) ?? dvdWanted ?? this.preferredAudio(mpls.playItems[startItem]!) ?? 0) & 0xfff;
     // At a level the program's PSR1 counts the original's streams, and the level's one stream is its 1: the stream the
     // level carries plays whatever PSR1 says, and another wanted one asks the page to switch the level's audio.
     const carried = levelAudioOf(this.discSpec);
     const programWants = carried !== null && audio === null && this.programRegs !== null;
     if (programWants && wanted > 0 && wanted !== carried) this.wantLevelAudio(wanted);
-    const wantedEntry = wanted > 0 && !programWants ? audioEntryFor(mpls.playItems[startItem], wanted) : null;
+    const wantedEntry = wanted > 0 && !programWants ? audioEntryFor(mpls.playItems[startItem], wanted, mpls.subPaths) : null;
     if (wantedEntry && PLAYABLE_AUDIO.has(wantedEntry.codingType)) {
       audioIndex = wanted;
       audioEntry = wantedEntry;
@@ -4158,7 +4186,7 @@ export class Player {
         ? new HdDvdPipeline({ disc: hddvd, playlistId, playlist: mpls, timeline, source, audioStream, readVideo: picture }, sinks)
         : vcd
           ? new VcdPipeline({ disc: vcd, playlistId, playlist: mpls, timeline, audioStream, readVideo: picture }, sinks)
-          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
+          : new PlaybackPipeline({ source, timeline, clips, videoPid: video.pid, endItem: span.end, subPaths: mpls.subPaths, readVideo: picture, playItems: mpls.playItems, audioStream, igStream: this.igStreamNumber(), angle }, sinks);
     const session: Session = {
       playlistId,
       angle,
@@ -4168,7 +4196,7 @@ export class Player {
       owner: caller,
       timeline,
       chapters: names ? chapters.map((c) => named(c, names.chapters[c.index])) : chapters,
-      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
+      tracks: audioTracks((mpls.playItems[startItem].stn.audio.length > 0 ? mpls.playItems[startItem] : audioItem).stn, undefined, levelAudioOf(this.discSpec) === null ? mpls.subPaths : undefined).map((t) => named(t.playable || !names?.audioCodecs[t.index - 1] ? t : { ...t, codec: names.audioCodecs[t.index - 1]! }, names?.audio[t.index - 1])),
       videoCodingType: video.codingType,
       videoSpan: span,
       spanEnded: false,
@@ -5759,7 +5787,7 @@ export class Player {
   /** Coding type of the selected audio stream in the play item containing `timeUs`, if playable. */
   private audioCodingTypeAt(s: Session, timeUs: number): number | null {
     if (s.encode) return s.audioStream !== null && s.tracks[s.audioStream - 1]?.playable ? CODING_OPUS : null;
-    const entry = audioEntryFor(s.playItems[s.timeline.locate(timeUs).item.index], s.audioStream);
+    const entry = audioEntryFor(s.playItems[s.timeline.locate(timeUs).item.index], s.audioStream, s.subPaths);
     return entry && PLAYABLE_AUDIO.has(entry.codingType) ? entry.codingType : null;
   }
 
@@ -5767,7 +5795,7 @@ export class Player {
   private nextAudioCodingType(s: Session, timeUs: number): number | null {
     if (s.encode) return null; // one item: audioCodingTypeAt answered
     for (let i = s.timeline.locate(timeUs).item.index + 1; i < s.playItems.length; i++) {
-      const entry = audioEntryFor(s.playItems[i], s.audioStream);
+      const entry = audioEntryFor(s.playItems[i], s.audioStream, s.subPaths);
       if (entry) return PLAYABLE_AUDIO.has(entry.codingType) ? entry.codingType : null;
     }
     return null;
@@ -5779,7 +5807,7 @@ export class Player {
    */
   private audioItemStarted(s: Session, index: number): void {
     const item = s.playItems[index];
-    if (!s.audioActive || !this.audioWriter || !item || this.session !== s || audioEntryFor(item, s.audioStream)) return;
+    if (!s.audioActive || !this.audioWriter || !item || this.session !== s || audioEntryFor(item, s.audioStream, s.subPaths)) return;
     this.audioWriter.fillSilenceTo(s.timeline.itemStartUs(index) + ((item.outTime - item.inTime) * 1000) / 45);
   }
 

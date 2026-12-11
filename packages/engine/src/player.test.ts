@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildSoundBdmv, type IndexSpec } from '../../../tests/helpers/bdmv-builders';
+import { buildMpls, buildSoundBdmv, type IndexSpec } from '../../../tests/helpers/bdmv-builders';
 import { asm, buildMovieObjects, imm, reg } from '../../../tests/helpers/hdmv-builders';
 import { simpleMenuSegments } from '../../../tests/helpers/ig-builders';
 import { clearSegments, subtitleSegments } from '../../../tests/helpers/pg-builders';
@@ -6932,6 +6932,40 @@ describe('Player secondary audio', () => {
     h.heard.on = false;
     return [...h.heard.left];
   };
+
+  it('plays an audio stream kept on a synchronous sub-path: listed as playable, read from its own clip', async () => {
+    // the harness's playlist again with a second audio stream on a sub-path: each play item's is the other clip's sound
+    const built = parseMpls(buildSyntheticDisc({
+      clips: [syntheticClip('00001', 4, { audio: CodingType.LPCM }), syntheticClip('00002', 4, { audio: CodingType.LPCM })],
+      playlists: [{ id: '00000', clipIds: ['00001', '00002'] }],
+    }).get('BDMV/PLAYLIST/00000.mpls')!);
+    const other = (n: number) => built.playItems[1 - n]!;
+    const mpls = buildMpls({
+      playItems: built.playItems.map((p) => ({
+        clipId: p.clipId, inTime: p.inTime, outTime: p.outTime, connectionCondition: p.connectionCondition,
+        video: [{ pid: 0x1011, codingType: CodingType.AVC }],
+        audio: [{ pid: 0x1100, codingType: CodingType.LPCM }, { pid: 0x1100, codingType: CodingType.LPCM, streamType: 2, subPathId: 0, subClipId: 0 }],
+      })),
+      subPaths: [{ type: 5, items: built.playItems.map((p, n) => ({ clipId: other(n).clipId, inTime: other(n).inTime, outTime: other(n).outTime, syncPlayItemId: n, syncPts: p.inTime })) }],
+    });
+    const h = await harness(CodingType.LPCM, { extraFiles: { 'BDMV/PLAYLIST/00000.mpls': mpls } });
+    await h.player.handle({ type: 'playPlaylist', playlistId: '00000' });
+    await untilPlaying(h);
+    const tracks = h.events.flatMap((e) => (e.type === 'tracks' ? [e] : [])).at(-1)!;
+    expect(tracks.audio.map((t) => t.playable)).toEqual([true, true]);
+    await h.player.handle({ type: 'selectAudio', index: 2 });
+    await untilPlaying(h);
+    expect(h.events.flatMap((e) => (e.type === 'tracks' ? [e.selectedAudio] : [])).at(-1)).toBe(2);
+    const heard = await listen(h, 800);
+    // the tone of the sub-path's clip is heard, and nothing was refused
+    expect(heard.some((v) => Math.abs(v) > 0.01)).toBe(true);
+    expect(h.events.filter((e) => e.type === 'error' || e.type === 'unsupported')).toEqual([]);
+    // through the change of play item, where the sub-path's second item takes over
+    await h.player.handle({ type: 'seek', timeUs: 3_500_000 });
+    await untilPlaying(h);
+    const across = await listen(h, 1200);
+    expect(across.slice(-2000).some((v) => Math.abs(v) > 0.01)).toBe(true);
+  }, 30_000);
 
   // disc-pip: LPCM at 440 Hz with a Dolby Digital Plus secondary stream at 880 Hz, off as the disc starts
   it('mixes the secondary stream into the sound when the viewer turns it on, and stops when turned off', async () => {

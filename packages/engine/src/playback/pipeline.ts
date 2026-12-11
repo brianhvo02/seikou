@@ -15,10 +15,11 @@ import { PACKETS_PER_ALIGNED_UNIT, SOURCE_PACKET_SIZE, TS_PACKET_SIZE } from '@s
 import { DiscError, type ByteSource } from '@seikou/bdmv/byte-source';
 import { clipInfoPath, streamPath } from '../disc/open-disc';
 import { DEFAULT_CHUNK_PACKETS, M2tsReader, type DemuxStats } from '@seikou/bdmv/demux/m2ts-reader';
-import { angleClip, type PlayItem, type StreamEntry } from '@seikou/bdmv/mpls-parser';
+import { angleClip, type PlayItem, type StreamEntry, type SubPath } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
 import type { Dsi, Pci } from '@seikou/dvd/ps/nav';
 import type { DvdLpcmHeader } from '@seikou/dvd/ps/ps-reader';
+import { subPathPlace } from '../nav/sub-path';
 import type { Timeline } from '../nav/timeline';
 import { audioEntryFor, igEntryFor } from './stream-selection';
 
@@ -156,6 +157,27 @@ export interface SessionPipeline {
   readonly stats: DemuxStats;
 }
 
+/** How far ahead of the main read's delivered time a sub-path's audio is read. */
+const SUB_AUDIO_LEAD_US = 500_000;
+/** The 33-bit PTS range in 90 kHz ticks. */
+const PTS_WRAP = 2 ** 33;
+
+/** The second reader's state for one play item: a sub-path's audio clip and how its times map to the playlist's. */
+interface SubAudioRead {
+  readonly reader: M2tsReader;
+  readonly codingType: number;
+  /** Playlist time the read starts at; a unit before it is delivered as out of range. */
+  readonly startUs: number;
+  /** Playlist time the item's audio ends at: the play item's end or the sub play item's OUT time. */
+  readonly endUs: number;
+  /** Playlist time of a 90 kHz PTS of the clip. */
+  toUs(pts90: number): number;
+  /** The latest playlist time delivered. */
+  readUs: number;
+  /** The clip is read to its end, or to `endUs`. */
+  done: boolean;
+}
+
 /** What a `PlaybackPipeline` reads and how it maps it. */
 export interface PipelineConfig {
   /** The disc's files. */
@@ -171,6 +193,8 @@ export interface PipelineConfig {
    * type, format or rate), which the host opens the playlist again for. Default: the playlist is read to its end.
    */
   readonly endItem?: number;
+  /** The playlist's sub-paths: an audio stream on a synchronous one is read from its own clip by a second reader. */
+  readonly subPaths?: readonly SubPath[];
   /** False when nothing decodes the video: its PID is dropped by the demuxer (its EP map still places reads). */
   readonly readVideo?: boolean;
   /** Same order as the timeline items; each has its own STN, so a stream's PID can change per item. */
@@ -197,6 +221,8 @@ export class PlaybackPipeline implements SessionPipeline {
   private continuityErrors = 0;
   /** Reader for the item being read; its counts join the totals when the item ends or a new read starts. */
   private current: M2tsReader | null = null;
+  /** The second reader, of a sub-path's audio clip, beside `current`. */
+  private side: M2tsReader | null = null;
   /** The stream file `current` reads and its clip's TS_recording_rate. */
   private currentClip: { readonly path: string; readonly recordingRate: number } | null = null;
   /** How `current` maps a source packet to playlist time (readUs). */
@@ -359,6 +385,91 @@ export class PlaybackPipeline implements SessionPipeline {
     this.generation++;
     this.running = false;
     this.current?.cancel(); // don't let a read nobody wants keep the disk (or network share) busy
+    this.side?.cancel();
+  }
+
+  /**
+   * Opens the clip an audio stream on a sub-path is read from, for play item `i` from playlist time `startUs`: the
+   * SubPlayItem playing there and its clip entry (subPathPlace), read from the access point at or before its time
+   * for `startUs`. Where the sync fields place nothing, the sub play item the stream's id indexes is read on the main
+   * clip's own times. Null when there is no such clip to read: the item then plays without sound.
+   */
+  private openSubAudio(i: number, entry: StreamEntry, startUs: number): SubAudioRead | null {
+    const { timeline, clips, source, subPaths } = this.config;
+    const item = timeline.items[i]!;
+    const start45 = Math.round((startUs * 45) / 1000);
+    const placed = subPaths ? subPathPlace(subPaths, timeline.items, entry.subPathId, entry.subClipId, start45) : null;
+    const byIndex = subPaths?.[entry.subPathId]?.items[entry.subClipId];
+    const place = placed
+      ? { clipId: placed.clipId, stcId: placed.stcId, clip45: placed.clip45, out45: placed.out45 }
+      : byIndex
+        ? { clipId: byIndex.clipId, stcId: byIndex.stcId, clip45: item.inTime + (start45 - item.start), out45: Infinity }
+        : null;
+    if (!place) return null;
+    const itemEndUs = timeline.itemStartUs(i) + ((item.outTime - item.inTime) * 1000) / 45;
+    const endUs = Math.min(itemEndUs, startUs + ((place.out45 - place.clip45) * 1000) / 45);
+    const clip = clips.get(place.clipId);
+    let startSpn = 0;
+    let endSpn: number | undefined;
+    if (clip) {
+      const range = stcSpnRange(clip, place.stcId);
+      const rangeEnd = Number.isFinite(range.endSpn) ? range.endSpn : undefined;
+      const ep = clip.epMaps.find((m) => m.pid === entry.pid) ?? clip.epMaps[0];
+      startSpn = ep ? (findEpBefore(ep, place.clip45, range)?.spn ?? range.startSpn) : range.startSpn;
+      endSpn = ep && Number.isFinite(place.out45) ? (findEpAfter(ep, place.out45, range)?.spn ?? rangeEnd) : rangeEnd;
+    }
+    let reader: M2tsReader;
+    try {
+      reader = new M2tsReader({ source, path: streamPath(place.clipId), startSpn, endSpn, pids: new Set([entry.pid]) });
+    } catch {
+      return null; // the clip's file is not there
+    }
+    this.side?.cancel();
+    this.side = reader;
+    const clip90 = place.clip45 * 2;
+    return {
+      reader,
+      codingType: entry.codingType,
+      startUs,
+      endUs,
+      // (a clip time before the start, within half the 33-bit range, is before it; past that the PTS wrapped)
+      toUs: (pts90) => startUs + (((((pts90 - clip90) % PTS_WRAP) + PTS_WRAP + PTS_WRAP / 2) % PTS_WRAP) - PTS_WRAP / 2) / 0.09,
+      readUs: -Infinity,
+      done: false,
+    };
+  }
+
+  /**
+   * Hands on the sub-path audio up to playlist time `untilUs` (and no further than its item's end). False when the
+   * read was superseded meanwhile. A read that fails ends the item's sound; the picture goes on.
+   */
+  private async pumpSubAudio(side: SubAudioRead, gen: number, untilUs: number): Promise<boolean> {
+    while (!side.done && side.readUs < untilUs) {
+      let batch: Awaited<ReturnType<M2tsReader['next']>>;
+      try {
+        batch = await side.reader.next();
+      } catch {
+        if (gen !== this.generation) return false;
+        side.done = true;
+        break;
+      }
+      if (gen !== this.generation) return false;
+      if (batch === null) {
+        side.done = true;
+        break;
+      }
+      for (const pes of batch) {
+        if (pes.pts === undefined) continue;
+        const us = side.toUs(pes.pts);
+        if (us >= side.endUs) {
+          side.done = true;
+          break;
+        }
+        if (us > side.readUs) side.readUs = us;
+        this.sinks.audio({ data: pes.payload, ptsUs: us, inRange: us >= side.startUs, codingType: side.codingType, streamIdExtension: pes.streamIdExtension });
+      }
+    }
+    return true;
   }
 
   private async run(gen: number, fromUs: number): Promise<void> {
@@ -378,6 +489,9 @@ export class PlaybackPipeline implements SessionPipeline {
       // The item is read once, or once more for each seamless angle change inside it: `joinAt` is the 45 kHz clip time
       // at which the read goes on in the selected angle's clip (_change_angle, then _clip_seek_time).
       let joinAt: number | null = null;
+      // audio on a sub-path: read from its own clip for this item, in step with the main read (an angle change keeps it)
+      const subAudioEntry = audioEntryFor(playItems[i], audioStream, this.config.subPaths);
+      const sideAudio = subAudioEntry?.subPath ? this.openSubAudio(i, subAudioEntry, i === startPos.item.index ? fromUs : timeline.itemStartUs(i)) : null;
       for (;;) {
         const { clipId, stcId } = angleClip(playItems[i]!, this.angle);
         const clip = clips.get(clipId);
@@ -392,7 +506,7 @@ export class PlaybackPipeline implements SessionPipeline {
         const pgPids = new Set<number>(
           allPg ? playItems[i]!.stn.pg.filter((e) => e.streamType === 1 && e.codingType === CodingType.PG && e.pid > 0).map((e) => e.pid) : pgPid !== null ? [pgPid] : [],
         );
-        const audioEntry = audioEntryFor(playItems[i], audioStream);
+        const audioEntry = subAudioEntry?.subPath ? null : subAudioEntry;
         const pids = new Set<number>(readVideo ? [videoPid] : []);
         if (audioEntry) pids.add(audioEntry.pid);
         const igEntry = igEntryFor(playItems[i], igStream);
@@ -476,6 +590,17 @@ export class PlaybackPipeline implements SessionPipeline {
           const batch = await reader.next();
           if (gen !== this.generation) return;
           if (batch === null) break;
+          if (sideAudio) {
+            // The sub-path's audio for the time this read covers goes first, and a little more: the host counts audio
+            // that has not come by the time the video is well past it as missing.
+            let reachedUs = -Infinity;
+            for (const pes of batch) {
+              if (pes.pts === undefined) continue;
+              const { us, inRange } = timeline.toPlaylistUs(i, pes.pts);
+              if (inRange && us > reachedUs) reachedUs = us;
+            }
+            if (!(await this.pumpSubAudio(sideAudio, gen, reachedUs + SUB_AUDIO_LEAD_US))) return;
+          }
           for (const pes of batch) {
             if (gen !== this.generation) return;
             if (pes.pts === undefined) continue;
@@ -513,6 +638,12 @@ export class PlaybackPipeline implements SessionPipeline {
         this.doneAtUs = complete ? timeline.itemStartUs(i) + ((item.outTime - item.inTime) * 1000) / 45 : (this.readUs ?? this.doneAtUs);
         this.retire(reader);
         break;
+      }
+      if (sideAudio) {
+        // the rest of the item's audio, then the clip is let go
+        if (!(await this.pumpSubAudio(sideAudio, gen, Infinity))) return;
+        sideAudio.reader.cancel();
+        if (this.side === sideAudio.reader) this.side = null;
       }
     }
     if (gen === this.generation) this.sinks.ended();

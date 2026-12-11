@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PlayItem, StreamEntry } from '@seikou/bdmv/mpls-parser';
 import { CodingType } from '@seikou/bdmv/stream-types';
-import { audioEntryFor, chooseStreams, igEntryFor, videoSpan } from './stream-selection';
+import type { SubPath } from '@seikou/bdmv/mpls-parser';
+import { audioEntryFor, chooseStreams, igEntryFor, onSyncSubPath, videoSpan } from './stream-selection';
 
 const entry = (pid: number, codingType: number, subPath = false): StreamEntry => ({ pid, codingType, format: 0, rate: 0, lang: 'eng', subPath, streamType: subPath ? 2 : 1, charCode: 0, subPathId: 0, subClipId: 0 });
 
@@ -89,5 +90,23 @@ describe('videoSpan', () => {
     const items = [item([v(CodingType.AVC, 6, 1)]), item([]), item([v(CodingType.MPEG2_VIDEO, 1, 4, 0x1b00), v(CodingType.AVC, 6, 1, 0x1012)].map((e, i) => (i === 0 ? { ...e, subPath: true } : e)))];
     expect(videoSpan(items, 0)).toEqual({ start: 0, end: 3 });
     expect(videoSpan(items, 1)).toEqual({ start: 0, end: 3 });
+  });
+});
+
+describe('audio on a sub-path', () => {
+  const paths = [{ type: 2, isRepeat: true, items: [] }, { type: 5, isRepeat: false, items: [] }] as SubPath[];
+  const on = (subPathId: number): StreamEntry => ({ ...entry(0x1100, CodingType.LPCM, true), subPathId });
+  const item = { stn: { video: [], audio: [entry(0x1100, CodingType.AC3), on(1), on(0)], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] } } as unknown as PlayItem;
+
+  it('a stream on a synchronous out-of-mux sub-path can be read; a slideshow\'s, or one with no sub-paths given, cannot', () => {
+    expect(onSyncSubPath(on(1), paths)).toBe(true);
+    expect(onSyncSubPath(on(0), paths)).toBe(false);
+    expect(onSyncSubPath(on(7), paths)).toBe(false);
+    expect(onSyncSubPath(on(1), undefined)).toBe(false);
+    expect(onSyncSubPath(entry(0x1100, CodingType.AC3), paths)).toBe(false);
+    expect(audioEntryFor(item, 2, paths)?.subPathId).toBe(1);
+    expect(audioEntryFor(item, 3, paths)).toBeNull();
+    expect(audioEntryFor(item, 2)).toBeNull();
+    expect(audioEntryFor(item, 1, paths)?.pid).toBe(0x1100);
   });
 });

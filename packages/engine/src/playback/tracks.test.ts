@@ -7,6 +7,13 @@ import { audioTracks, channelsLabel } from './tracks';
 const entry = (codingType: number, format: number, lang: string, subPath = false): StreamEntry => ({ pid: 0x1100, codingType, format, rate: 1, lang, subPath, streamType: subPath ? 2 : 1, charCode: 0, subPathId: 0, subClipId: 0 });
 
 describe('audioTracks', () => {
+  it('counts a track on a sub-path playable only when the playlist\'s sub-path is a synchronous one', () => {
+    const stn = { video: [], audio: [entry(CodingType.AC3, 3, 'eng'), entry(CodingType.AC3, 3, 'jpn', true)], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] };
+    expect(audioTracks(stn).map((t) => t.playable)).toEqual([true, false]);
+    expect(audioTracks(stn, undefined, [{ type: 5, isRepeat: false, items: [] }]).map((t) => t.playable)).toEqual([true, true]);
+    expect(audioTracks(stn, undefined, [{ type: 2, isRepeat: true, items: [] }]).map((t) => t.playable)).toEqual([true, false]);
+  });
+
   it("names a DVD's LPCM track and counts it playable", () => {
     const [track] = audioTracks({ video: [], audio: [entry(CODING_DVD_LPCM, 3, 'eng')], pg: [], ig: [], pipPg: [], secondaryAudio: [], secondaryVideo: [] });
     expect(track).toMatchObject({ codec: 'LPCM', channels: 'stereo', playable: true });

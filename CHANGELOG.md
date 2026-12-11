@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Audio tracks kept in a separate file on the disc** can be chosen and played; they were listed as unplayable.
 - **Movies in the library's list:** the NAS library's front page lists series and movies together from A to Z (movies were only on their own shelf).
 - **Fold Continue watching and Recently added:** click either heading in the library to fold that row away or bring it back; the device remembers.
 - **The name goes home:** the Seikou name at the top left returns to the first screen from any NAS screen.

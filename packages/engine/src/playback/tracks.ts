@@ -1,7 +1,7 @@
-import type { StnTable } from '@seikou/bdmv/mpls-parser';
+import type { StnTable, SubPath } from '@seikou/bdmv/mpls-parser';
 import type { AudioTrack, ChannelsLabel } from '../protocol';
 import { streamCodingName } from './coding-name';
-import { PLAYABLE_AUDIO } from './stream-selection';
+import { PLAYABLE_AUDIO, onSyncSubPath } from './stream-selection';
 
 /** A short channel layout label from an STN `audio_format` value (libbluray `mpls_data.h`): 1 mono, 3 stereo, 6 multichannel, 12 stereo and multichannel; empty for any other. */
 export function channelsLabel(format: number): ChannelsLabel {
@@ -20,14 +20,15 @@ export function channelsLabel(format: number): ChannelsLabel {
 
 /**
  * The audio tracks of an STN table for the UI, numbered from 1 in table order (the number is the PSR1 stream number).
- * A track is `playable` when it is on the main path and its coding type is in `playable`.
+ * A track is `playable` when its coding type is in `playable` and it is on the main path, or on a synchronous
+ * sub-path of the playlist's `subPaths`.
  */
-export function audioTracks(stn: StnTable, playable: ReadonlySet<number> = PLAYABLE_AUDIO): AudioTrack[] {
+export function audioTracks(stn: StnTable, playable: ReadonlySet<number> = PLAYABLE_AUDIO, subPaths?: readonly SubPath[]): AudioTrack[] {
   return stn.audio.map((s, i) => ({
     index: i + 1,
     codec: streamCodingName(s.codingType),
     language: s.lang,
     channels: channelsLabel(s.format),
-    playable: !s.subPath && playable.has(s.codingType),
+    playable: (!s.subPath || onSyncSubPath(s, subPaths)) && playable.has(s.codingType),
   }));
 }

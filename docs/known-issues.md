@@ -231,9 +231,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   with that item's decoder and deinterlacing (audit [E3](real-player-audit.md#e-playlists-clips-and-audio)). *Left:*
   the change is a short gap, not seamless; no disc here mixes video kinds in one playlist, so it rests on unit tests.
   *Revisit if* a disc shows the gap where a player has none.
-- **Audio on a sub-path can't be played.** Only the main path's audio streams are offered; a player reads a second clip
-  for out-of-mux audio, as on a browsable slideshow (audit [E5](real-player-audit.md#e-playlists-clips-and-audio)). *Planned:* [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), after the sub-path work under
-  Subtitles (D5).
+- **Resolved in part: audio on a sub-path** (2026-12-11, audit [E5](real-player-audit.md#e-playlists-clips-and-audio), spec
+  `superpowers/specs/2026-12-11-sub-path-audio-design.md`). A stream on a synchronous out-of-mux sub-path (type 5) is
+  listed as playable and read from its own clip by a second reader, in step with the main one. *Left open:* a
+  browsable slideshow's audio (type 2), which runs on its own clock and needs a second output path; and no disc here
+  carries audio on a sub-path, so it rests on unit tests. *Revisit if* a disc lists such a track and it is silent.
 - **A picture size change in interlaced video briefly blanks the screen.** When the frame size changes (a 1080i item
   after a 480i one, or a new sequence header), the deinterlacer restarts at the new size and the pictures of the old
   size not yet shown are dropped, a black flash of about 0.1 to 0.3 s. On Blu-ray a clip's video attributes are

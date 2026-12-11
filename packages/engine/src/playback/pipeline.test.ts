@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLIP_START_PTS, VIDEO_PID, buildSyntheticDisc, lpcmStream, syntheticClip, syntheticSource } from '../../../../tests/helpers/synthetic-disc';
+import { AUDIO_PID, CLIP_START_PTS, VIDEO_PID, buildSyntheticDisc, lpcmStream, syntheticClip, syntheticSource } from '../../../../tests/helpers/synthetic-disc';
 import { endSegment, odsSegment, simpleMenuSegments } from '../../../../tests/helpers/ig-builders';
 import { subtitleSegments } from '../../../../tests/helpers/pg-builders';
 import { buildClpi, buildIndex, buildMpls } from '../../../../tests/helpers/bdmv-builders';
@@ -69,6 +69,91 @@ describe('PlaybackPipeline endItem', () => {
     expect(cut.got.video.length).toBeLessThan(whole.got.video.length);
     expect(Math.max(...cut.got.video.map((u) => u.ptsUs))).toBeLessThan(4_000_000);
     expect(cut.pipeline.doneUs).toBe(4_000_000);
+  });
+});
+
+describe('PlaybackPipeline audio on a sub-path', () => {
+  /** The sub-path clip's clock starts 300 s past the main clips'. */
+  const SUB_START_PTS = CLIP_START_PTS + 300 * 90_000;
+
+  /**
+   * Two play items of 4 s whose stream 1 is LPCM in the mux and stream 2 the LPCM of clip 00010 on a sub-path of
+   * `type`: one sub play item for each play item, the second starting 2 s into its clip.
+   */
+  async function subAudioSetup(type = 5, sync = true): Promise<PipelineConfig> {
+    const files = buildSyntheticDisc({
+      clips: [syntheticClip('00001', 4, { audio: CodingType.LPCM }), syntheticClip('00002', 4, { audio: CodingType.LPCM }), syntheticClip('00010', 8, { audio: CodingType.LPCM, startPts: SUB_START_PTS })],
+      playlists: [{ id: '00000', clipIds: ['00001', '00002'] }],
+    });
+    const source0 = syntheticSource(files);
+    const built = parseMpls(await readWhole(source0, 'BDMV/PLAYLIST/00000.MPLS'));
+    const sub45 = SUB_START_PTS / 2;
+    files.set('BDMV/PLAYLIST/00000.mpls', buildMpls({
+      playItems: built.playItems.map((p) => ({
+        clipId: p.clipId, inTime: p.inTime, outTime: p.outTime, connectionCondition: p.connectionCondition,
+        video: [{ pid: VIDEO_PID, codingType: CodingType.AVC }],
+        audio: [{ pid: AUDIO_PID, codingType: CodingType.LPCM }, { pid: AUDIO_PID, codingType: CodingType.LPCM, streamType: 2, subPathId: 0, subClipId: 0 }],
+      })),
+      subPaths: [{
+        type,
+        items: built.playItems.map((p, n) => ({ clipId: '00010', inTime: sub45 + n * 2 * 45_000, outTime: sub45 + n * 2 * 45_000 + 4 * 45_000, syncPlayItemId: n, syncPts: sync ? p.inTime : 0 })),
+      }],
+    }));
+    const source = syntheticSource(files);
+    const mpls = parseMpls(await readWhole(source, 'BDMV/PLAYLIST/00000.MPLS'));
+    return { source, timeline: new Timeline(mpls.playItems), clips: await loadClips(source, ['00001', '00002', '00010']), videoPid: VIDEO_PID, playItems: mpls.playItems, subPaths: mpls.subPaths, audioStream: 2 };
+  }
+
+  it('reads the selected stream from its own clip, at the playlist times its sub play items place it at', async () => {
+    const config = await subAudioSetup();
+    const main = run({ ...config, audioStream: 1 }, 0);
+    await main.done;
+    const sub = run(config, 0);
+    await sub.done;
+    expect(sub.got.errors).toEqual([]);
+    const inRange = (u: PipelineAudioUnit[]) => u.filter((x) => x.inRange).map((x) => Math.round(x.ptsUs / 1000));
+    // the same eight seconds of sound, at the same playlist times as the stream in the mux
+    expect(inRange(sub.got.audio)).toEqual(inRange(main.got.audio));
+    expect(inRange(sub.got.audio).at(-1)).toBeGreaterThan(7_900);
+    // and they are the sub-path clip's bytes: its tone's second item starts 2 s in, the mux's at its clip's start
+    const bytes = (u: PipelineAudioUnit[]) => u.reduce((n, x) => n + x.data.length, 0);
+    expect(bytes(sub.got.audio)).toBeGreaterThan(0);
+    expect(sub.got.video.length).toBe(main.got.video.length);
+  });
+
+  it('keeps the audio in step with the video: never read far past what the main read delivered', async () => {
+    const config = await subAudioSetup();
+    let worst = -Infinity;
+    const r = run(config, 0, (got) => {
+      const video = got.video.at(-1)?.ptsUs ?? 0;
+      const audio = got.audio.at(-1)?.ptsUs ?? 0;
+      if (got.video.length > 0) worst = Math.max(worst, audio - video);
+      return false;
+    });
+    await r.done;
+    // half a second of lead, and the packets of one read
+    expect(worst).toBeLessThan(2_000_000);
+  });
+
+  it('a seek starts the sub-path clip at its own time for the target', async () => {
+    const config = await subAudioSetup();
+    const r = run(config, 5_500_000); // 1.5 s into the second item: 3.5 s into the sub-path clip
+    await r.done;
+    const first = r.got.audio.find((u) => u.inRange)!;
+    expect(first.ptsUs).toBeGreaterThanOrEqual(5_500_000);
+    expect(first.ptsUs).toBeLessThan(5_600_000);
+    expect(r.got.audio.filter((u) => u.inRange).at(-1)!.ptsUs).toBeGreaterThan(7_900_000);
+  });
+
+  it('gives no audio for a stream on another kind of sub-path, and without the sub-paths', async () => {
+    const slideshow = run(await subAudioSetup(2), 0);
+    await slideshow.done;
+    expect(slideshow.got.audio).toEqual([]);
+    const { subPaths: _subPaths, ...without } = await subAudioSetup();
+    const none = run(without, 0);
+    await none.done;
+    expect(none.got.audio).toEqual([]);
+    expect(none.got.errors).toEqual([]);
   });
 });
 
