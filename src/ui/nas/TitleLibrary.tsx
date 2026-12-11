@@ -496,8 +496,10 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
     loadTitle(nas, t.id).then(
       (d) => {
         if (history.route() === null || nasRoutePath(history.route()!) !== from) return;
-        const copies = [...d.seasons.flatMap((s) => [...s.discs, ...s.extras]), ...d.extras].flatMap((slot) => slot.copies);
-        if (copies.length === 1) setSelected({ disc: preflightDisc(copies[0]!), title: { id: t.id, name: displayName(t) } });
+        const slots = [...d.seasons.flatMap((s) => [...s.discs, ...s.extras]), ...d.extras];
+        const copies = slots.flatMap((slot) => slot.copies);
+        const playlistId = slots[0]?.playlistId;
+        if (copies.length === 1) setSelected({ disc: preflightDisc(copies[0]!), ...(playlistId !== undefined ? { playlistId } : {}), title: { id: t.id, name: displayName(t) } });
         else openTitle(t.id);
       },
       () => openTitle(t.id),

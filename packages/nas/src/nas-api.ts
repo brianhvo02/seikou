@@ -267,6 +267,12 @@ export interface DiscSlot {
    * or holds none of the disc's playlists, and for extras. An older NAS doesn't send it; the app reads that as null.
    */
   readonly episodes: { readonly first: number; readonly last: number } | null;
+  /**
+   * On a disc holding more than one film (the owner's `DiscFilm`s) where the owner named the playlist that is this
+   * title's film: the slot plays it, not the disc from its start. Absent on every other disc, and from a NAS before
+   * films on a disc.
+   */
+  readonly playlistId?: string;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -399,6 +405,24 @@ export type OwnerChoice =
   | { readonly kind: 'extras'; readonly titleId: string; readonly season: number | null }
   /** Keep the disc out of the library listings. */
   | { readonly kind: 'hidden' };
+/**
+ * One film of a disc that holds more than one: the film's title, and the playlist on the disc that is the film, or
+ * null for the whole disc (the film's page then opens the disc as any other, from its menu).
+ * @internal
+ */
+export interface DiscFilm {
+  readonly titleId: string;
+  readonly playlistId: string | null;
+}
+/**
+ * A disc's films as the owner set them (`GET admin/discs/<id>/films`), each with its title's name where the library
+ * knows it, and the disc's playlists of five minutes or more to choose from, longest first.
+ * @internal
+ */
+export interface DiscFilms {
+  readonly films: readonly (DiscFilm & { readonly titleName: string | null })[];
+  readonly playlists: readonly { readonly id: string; readonly durationS: number; readonly chapters: number }[];
+}
 /**
  * A season as the library shows it: its number and, for a split season, which part this is.
  * @internal

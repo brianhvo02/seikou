@@ -1895,6 +1895,14 @@ export class TitleService {
         keep.add(c.titleId);
         if ((await load(c.titleId)) && sourceOf(c.titleId) === 'anilist') anilistStarts.push(c.titleId);
       }
+      // the films of a disc of more than one: each must show its title too
+      for (const films of this.opts.owner.snapshot().discFilms?.values() ?? []) {
+        for (const film of films) {
+          if (sourceOf(film.titleId) === null) continue;
+          keep.add(film.titleId);
+          await load(film.titleId);
+        }
+      }
       for (const m of matches.values()) {
         if (m.status === 'filed') keep.add(m.entryId);
         if (m.status === 'unsorted') for (const id of m.suggestions) keep.add(id);

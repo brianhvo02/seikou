@@ -1,4 +1,4 @@
-import type { OwnerChoice, TitleKind } from '@seikou/nas/nas-api';
+import type { DiscFilms, OwnerChoice, TitleKind } from '@seikou/nas/nas-api';
 import { AuthConflict, AuthNotFound } from '../auth';
 import type { Auth, Device, Person, PersonRef } from '../auth';
 import type { BdjStore } from '../bdj-store';
@@ -13,7 +13,7 @@ import type { LevelService } from '../levels/level-service';
 import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
-import { MergeCycleError, parseEditionTag } from '@seikou/titles/owner-store';
+import { MergeCycleError, parseDiscFilms, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import { discVolume } from '@seikou/titles/volume';
@@ -195,6 +195,7 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
     if (rest.length > 0) {
       // the three-segment routes
       if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'choice') return choiceRoute(req.method, decode(id!), req, opts.library, opts.titles);
+      if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'films') return filmsRoute(req.method, decode(id!), req, opts.library, opts.titles);
       if (opts.titles && req.method === 'PUT' && collection === 'editions' && rest.length === 1 && (id === 'discs' || id === 'preferred')) {
         return editionTargetRoute(id, decode(rest[0]!), req, opts.library, opts.titles);
       }
@@ -540,6 +541,45 @@ function rebuildAfter(titles: TitleLibrary, library: Library, discId?: string, c
   if (titles.service.catalogue().unsorted.some((u) => u.discId === discId && u.reason === 'no-title')) {
     titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
   }
+}
+
+/** A playlist shorter than this is no film to choose. */
+const FILM_PLAYLIST_MIN_S = 300;
+
+/**
+ * `GET admin/discs/<id>/films` answers the films the owner said a disc holds and its playlists to choose from
+ * (`DiscFilms`); `PUT … {films}` sets them (an empty list clears them) and answers the same (400 `bad films`, or
+ * `unknown title` for an own title that is no movie, or `unknown playlist` for one the disc lacks; 404 `unknown disc`).
+ * A film's title then lists the disc, at its playlist when one is named, beside wherever the disc is filed. Null for another method.
+ */
+async function filmsRoute(method: string | undefined, discId: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary): Promise<Response | null> {
+  if (method !== 'GET' && method !== 'PUT') return null;
+  const disc = library.evidence().find((e) => e.discId === discId);
+  if (!disc) return json(404, { error: 'unknown disc' });
+  const { owner } = titles;
+  if (method === 'PUT') {
+    const body = await readJson(req);
+    const films = isObject(body) && hasKeys(body, ['films']) ? parseDiscFilms(body.films) : null;
+    if (films === null || films.some((f) => !TITLE_ID.test(f.titleId))) throw new HttpError(400, 'bad films');
+    const own = owner.snapshot().ownTitles;
+    if (films.some((f) => f.titleId.startsWith('own:') && own.find((t) => t.id === f.titleId)?.kind !== 'movie')) throw new HttpError(400, 'unknown title');
+    if (films.some((f) => f.playlistId !== null && !disc.playlists.some((p) => p.id === f.playlistId))) throw new HttpError(400, 'unknown playlist');
+    owner.setDiscFilms(discId, films, disc.fingerprint);
+    rebuildAfter(titles, library);
+    // a film the library holds no entry for yet is looked up
+    const known = new Set(titles.service.catalogue().titles.map((t) => t.id));
+    if (films.some((f) => !known.has(f.titleId))) titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
+  }
+  const names = new Map(titles.service.catalogue().titles.map((t) => [t.id, t.names.display ?? t.names.english ?? t.names.romaji ?? t.names.native]));
+  const answer: DiscFilms = {
+    films: (owner.snapshot().discFilms?.get(discId) ?? []).map((f) => ({ ...f, titleName: names.get(f.titleId) ?? null })),
+    playlists: disc.playlists
+      .filter((p) => p.durationS >= FILM_PLAYLIST_MIN_S)
+      .sort((a, b) => b.durationS - a.durationS || (a.id < b.id ? -1 : 1))
+      .slice(0, 40)
+      .map((p) => ({ id: p.id, durationS: Math.round(p.durationS), chapters: p.chapters })),
+  };
+  return json(200, answer, { 'Cache-Control': 'no-store' });
 }
 
 /**

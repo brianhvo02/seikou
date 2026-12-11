@@ -87,6 +87,13 @@ export default async function example(): Promise<void> {
     store.setKeepAsFiled('disc-9', false, 'FINGERPRINT-K');
     // #endregion
 
+    // #region setDiscFilms
+    // one disc holds two films: each film's title lists it, the second at the playlist that is that film
+    store.setDiscFilms('disc-9', [{ titleId: 'anilist:990010', playlistId: null }, { titleId: 'anilist:990011', playlistId: '00002' }], 'FINGERPRINT-K');
+    console.log(store.snapshot().discFilms?.get('disc-9')?.length);
+    store.setDiscFilms('disc-9', null, 'FINGERPRINT-K');
+    // #endregion
+
     // #region setEditionMove
     store.setEditionMove('disc-9', 'paper-kite-box', 'FINGERPRINT-K'); // the disc goes in this edition, as its copies do
     console.log(store.snapshot().editions.moves.get('disc-9'));

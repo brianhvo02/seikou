@@ -19,7 +19,7 @@ import { ArtCache } from '@seikou/titles/art';
 import { OwnerStore } from '@seikou/titles/owner-store';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
-import type { TitleDetail } from '@seikou/nas/nas-api';
+import type { DiscFilms, TitleDetail } from '@seikou/nas/nas-api';
 import type { DiscEvidence } from '../titles/evidence';
 import { TitleService } from '../titles/service';
 import type { EncodeIndex } from '../encodes/index-store';
@@ -1207,5 +1207,88 @@ describe('admin editions', () => {
     expect(res.status).toBe(500);
     expect(await res.text()).not.toContain('merge-cycle');
     failing.mockRestore();
+  });
+});
+
+describe('admin disc films', () => {
+  const film = (id: string, english: string, year: number): Entry => ({
+    source: 'anilist', id, kind: 'movie', format: 'MOVIE', names: { english, romaji: null, native: null, synonyms: [] }, animation: true,
+    year, episodes: 1, runtimeMin: 95, seasons: [], poster: null, banner: null, relations: [],
+  });
+  const VOW = film('anilist:7001', 'Paper Kite: The Vow', 2019);
+  const OATH = film('anilist:7002', 'Paper Kite: The Oath', 2020);
+  const pl = (id: string, minutes: number) => ({ id, durationS: minutes * 60, chapters: 12, clips: [id] });
+  const DISC: DiscEvidence = {
+    discId: 'id:media1/Films/Paper Kite Films', path: 'media1/Films/Paper Kite Films', fingerprint: 'FP-BOTH', discTitles: [],
+    segments: ['Films', 'Paper Kite Films'], catalogueNumbers: [], playlists: [pl('00001', 95), pl('00002', 99), pl('00000', 194), pl('00009', 2)], dynamicRange: null, languages: null,
+  };
+  let service: TitleService;
+  let owner: OwnerStore;
+  let at = '';
+  let stop: () => void = () => {};
+  beforeEach(async () => {
+    const data = join(tmp, 'data');
+    const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
+    vi.spyOn(library, 'evidence').mockImplementation(() => [DISC]);
+    const byId = new Map([VOW, OATH].map((en) => [en.id, en]));
+    const anilist: MetadataSource = { search: async () => [], entry: async (id) => byId.get(id) ?? null };
+    owner = new OwnerStore(data);
+    service = new TitleService({
+      library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
+      folderCover: async () => null, locateRelease: () => null, art: new ArtCache(join(data, 'art'), vi.fn()),
+      now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => null,
+    });
+    owner.setChoice(DISC.discId, DISC.fingerprint, { kind: 'title', titleId: VOW.id, season: null, disc: null });
+    await service.runNow();
+    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner } }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    stop = () => {
+      server.close();
+      server.closeAllConnections();
+      service.close();
+    };
+  });
+  afterEach(() => stop());
+  const path = `/admin/discs/${encodeURIComponent(DISC.discId)}/films`;
+  const call = (method: string, to: string, token: string, body?: unknown): Promise<Response> =>
+    fetch(`${at}${to}`, { method, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const discsOf = async (token: string, titleId: string): Promise<(string | undefined)[][]> => {
+    const res = await call('GET', `/titles/${encodeURIComponent(titleId)}`, token);
+    if (res.status !== 200) return [];
+    return ((await res.json()) as TitleDetail).seasons.flatMap((s) => s.discs.map((d) => [d.copies[0]!.discId, d.playlistId]));
+  };
+
+  it('lists the playlists to choose from, sets the films, shows the disc under each, and clears them', async () => {
+    const t = await ownerToken();
+    const before = (await (await call('GET', path, t)).json()) as DiscFilms;
+    expect(before).toEqual({ films: [], playlists: [{ id: '00000', durationS: 11640, chapters: 12 }, { id: '00002', durationS: 5940, chapters: 12 }, { id: '00001', durationS: 5700, chapters: 12 }] });
+    expect(await discsOf(t, OATH.id)).toEqual([]);
+
+    const put = await call('PUT', path, t, { films: [{ titleId: VOW.id, playlistId: null }, { titleId: OATH.id, playlistId: '00002' }] });
+    expect(put.status).toBe(200);
+    await service.runNow(); // the second film's entry is looked up
+    expect(await discsOf(t, VOW.id)).toEqual([[DISC.discId, undefined]]);
+    expect(await discsOf(t, OATH.id)).toEqual([[DISC.discId, '00002']]);
+    const held = (await (await call('GET', path, t)).json()) as DiscFilms;
+    expect(held.films).toEqual([{ titleId: VOW.id, playlistId: null, titleName: 'Paper Kite: The Vow' }, { titleId: OATH.id, playlistId: '00002', titleName: 'Paper Kite: The Oath' }]);
+
+    expect((await call('PUT', path, t, { films: [] })).status).toBe(200);
+    expect(owner.snapshot().discFilms!.size).toBe(0);
+    expect(await discsOf(t, VOW.id)).toEqual([[DISC.discId, undefined]]);
+    expect(await discsOf(t, OATH.id)).toEqual([]);
+  });
+
+  it('refuses a bad body, a playlist the disc lacks, an unknown disc and a guest', async () => {
+    const t = await ownerToken();
+    for (const body of [{}, { films: 'x' }, { films: [{ titleId: 'nonsense', playlistId: null }] }, { films: [{ titleId: VOW.id, playlistId: '1x' }] }, { films: [{ titleId: 'own:00000000-0000-4000-8000-000000000000', playlistId: null }] }]) {
+      expect((await call('PUT', path, t, body)).status).toBe(400);
+    }
+    const lacks = await call('PUT', path, t, { films: [{ titleId: OATH.id, playlistId: '00077' }] });
+    expect([lacks.status, ((await lacks.json()) as { error: string }).error]).toEqual([400, 'unknown playlist']);
+    expect((await call('GET', '/admin/discs/nope/films', t)).status).toBe(404);
+    const guest = await paired({ newPerson: { name: 'Guest', owner: false } }, 'Phone');
+    expect((await call('GET', path, guest)).status).toBe(403);
+    expect(owner.snapshot().discFilms!.size).toBe(0);
   });
 });

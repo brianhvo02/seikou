@@ -803,7 +803,11 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .join-order legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
 .join-order label { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .join-note, .join-panel p { margin: 0; }
-.join-actions { display: flex; gap: 8px; }
+.join-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.films-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.films-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
+.films-rows label { grid-column: 1 / -1; font-weight: 600; }
+.films-rows select { font: inherit; padding: 6px 8px; min-width: 0; }
 .season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
 .season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
 .season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

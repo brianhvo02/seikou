@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EditionTag, OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
+import type { DiscFilm, EditionTag, OwnerChoice, OwnTitle, TitleKind } from '@seikou/nas/nas-api';
 import { isCode, lockFile, replaceAtomically } from './atomic-json';
 import type { SeasonLinkAs } from './season-labels';
 import type { SeriesJoinAs } from './series-join';
@@ -26,6 +26,8 @@ export interface OwnerSnapshot {
   readonly keepAsFiled: ReadonlySet<string>;
   /** The owner's edition settings. */
   readonly editions: OwnerEditions;
+  /** The films of each disc the owner said holds more than one, by disc id (copies of the disc follow it); absent reads as none. */
+  readonly discFilms?: ReadonlyMap<string, readonly DiscFilm[]>;
 }
 
 /**
@@ -61,6 +63,30 @@ interface OwnerData {
   seriesJoins?: Record<string, { as: SeriesJoinAs; setAt: number }>;
   keepAsFiled?: Record<string, { fingerprint: string | null; setAt: number }>;
   editions?: EditionsData;
+  discFilms?: Record<string, { films: DiscFilm[]; fingerprint: string | null; setAt: number }>;
+}
+
+/** The most films one disc can be said to hold. */
+export const MAX_DISC_FILMS = 8;
+const PLAYLIST_ID = /^[0-9]{1,5}$/;
+
+/**
+ * The films in `v` (an array of at most `MAX_DISC_FILMS` `{titleId, playlistId}` with no other keys, a title id of 1
+ * to 200 characters named once, and a playlist id of digits or null), or null when it is not that.
+ * @internal
+ */
+export function parseDiscFilms(v: unknown): DiscFilm[] | null {
+  if (!Array.isArray(v) || v.length > MAX_DISC_FILMS) return null;
+  const out: DiscFilm[] = [];
+  for (const x of v as unknown[]) {
+    if (typeof x !== 'object' || x === null || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    if (Object.keys(o).some((k) => k !== 'titleId' && k !== 'playlistId')) return null;
+    if (typeof o.titleId !== 'string' || o.titleId.length < 1 || o.titleId.length > 200 || !(o.playlistId === null || (typeof o.playlistId === 'string' && PLAYLIST_ID.test(o.playlistId)))) return null;
+    if (out.some((f) => f.titleId === o.titleId)) return null;
+    out.push({ titleId: o.titleId, playlistId: o.playlistId as string | null });
+  }
+  return out;
 }
 
 const ANILIST_KEY = /^anilist:[1-9][0-9]*$/;
@@ -167,6 +193,7 @@ export class OwnerStore {
         merged: new Map(Object.entries(data.editions?.merged ?? {})),
         preferred: new Map(Object.entries(data.editions?.preferred ?? {})),
       },
+      discFilms: new Map(Object.entries(data.discFilms ?? {}).map(([id, f]) => [id, f.films])),
     };
   }
 
@@ -362,6 +389,29 @@ export class OwnerStore {
   }
 
   /**
+   * Says which films a disc holds, each on a playlist or as the whole disc (`DiscFilm`), or with null or none clears it. The fingerprint
+   * lets it reach copies of the disc at the next `reattach`; clearing it clears the copies' too. Throws when `films`
+   * is not a valid list (`parseDiscFilms`).
+   * @internal
+   * @example ../examples/owner-store.ts#setDiscFilms
+   */
+  setDiscFilms(discId: string, films: readonly DiscFilm[] | null, fingerprint: string | null): void {
+    const parsed = films === null ? [] : parseDiscFilms(films);
+    if (parsed === null) throw new Error('bad disc films');
+    this.update((d) => {
+      const all = d.discFilms ?? {};
+      if (parsed.length > 0) all[discId] = { films: parsed, fingerprint, setAt: Date.now() };
+      else {
+        const fp = fingerprint ?? all[discId]?.fingerprint ?? null;
+        delete all[discId];
+        if (fp !== null) for (const [id, e] of Object.entries(all)) if (e.fingerprint === fp) delete all[id];
+      }
+      if (Object.keys(all).length > 0) d.discFilms = all;
+      else delete d.discFilms;
+    });
+  }
+
+  /**
    * Moves a disc to the edition with this key, or clears the move. The fingerprint lets the move reach copies of the
    * disc at the next `reattach`; clearing it clears the copies' too. Throws when `key` is not a valid edition key.
    * @internal
@@ -497,6 +547,21 @@ export class OwnerStore {
           if (from) moves[disc.id] = { key: from.key, fingerprint: disc.fingerprint, setAt: from.setAt };
         }
       }
+      const filmed = d.discFilms;
+      if (filmed) {
+        for (const disc of discs) {
+          const own = filmed[disc.id];
+          if (own && disc.fingerprint !== null && own.fingerprint !== disc.fingerprint) own.fingerprint = disc.fingerprint;
+        }
+        const newest = new Map<string, { films: DiscFilm[]; setAt: number }>();
+        for (const e of Object.values(filmed)) if (e.fingerprint !== null && !(newest.get(e.fingerprint)?.setAt! >= e.setAt)) newest.set(e.fingerprint, { films: e.films, setAt: e.setAt });
+        for (const disc of discs) {
+          if (disc.fingerprint === null) continue;
+          const from = newest.get(disc.fingerprint);
+          const own = filmed[disc.id];
+          if (from && (own === undefined || own.setAt < from.setAt)) filmed[disc.id] = { films: from.films, fingerprint: disc.fingerprint, setAt: from.setAt };
+        }
+      }
       for (const disc of discs) {
         if (disc.fingerprint === null || d.choices[disc.id] !== undefined) continue;
         const from = source.get(disc.fingerprint);
@@ -534,7 +599,7 @@ export class OwnerStore {
       fail(this.file, 'not valid JSON');
     }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) fail(this.file, 'not a JSON object');
-    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks, seriesJoins, keepAsFiled, editions } = parsed as Record<string, unknown>;
+    const { choices, ownTitles, displayNames, gate, seasonLinks, seriesLinks, seriesJoins, keepAsFiled, editions, discFilms } = parsed as Record<string, unknown>;
     const isObj = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
     if (!isObj(choices)) fail(this.file, '"choices" is not an object');
     if (!Array.isArray(ownTitles)) fail(this.file, '"ownTitles" is not an array');
@@ -602,6 +667,13 @@ export class OwnerStore {
       }
       for (const field of ['merged', 'preferred'] as const) {
         for (const [k, v] of Object.entries((e[field] ?? {}) as Record<string, unknown>)) if (!str(v) || !EDITION_KEY.test(v as string)) bad(`editions.${field}.${k}`);
+      }
+    }
+    if (discFilms !== undefined) {
+      if (!isObj(discFilms)) fail(this.file, '"discFilms" is not an object');
+      for (const [id, k] of Object.entries(discFilms as Record<string, unknown>)) {
+        const o = k as Record<string, unknown> | null;
+        if (!isObj(o) || !(o!.fingerprint === null || str(o!.fingerprint)) || typeof o!.setAt !== 'number' || !Number.isFinite(o!.setAt) || !parseDiscFilms(o!.films)?.length) bad(`discFilms.${id}`);
       }
     }
     return parsed as OwnerData;

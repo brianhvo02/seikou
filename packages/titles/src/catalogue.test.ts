@@ -1890,3 +1890,92 @@ describe('editions: one set beside its bonus discs', () => {
     expect(first.editions.map((e) => [e.discCount, e.label])).toEqual([[3, '3 discs'], [2, '2 discs']]);
   });
 });
+
+describe('a disc of more than one film', () => {
+  const BOND = entry('anilist:7001', { english: 'Paper Kite: The Vow' }, { kind: 'movie', format: 'MOVIE', year: 2019, runtimeMin: 95 });
+  const PROMISE = entry('anilist:7002', { english: 'Paper Kite: The Oath' }, { kind: 'movie', format: 'MOVIE', year: 2020, runtimeMin: 99 });
+  const SHOW = entry('anilist:7003', { english: 'Paper Kite' }, { episodes: 3, runtimeMin: 24 });
+  const BOTH = 'media9/Paper Kite Films';
+  const both = ev(BOTH, { fingerprint: 'FP-BOTH', playlists: [pl('00000', 194, ['00001', '00002']), pl('00001', 95, ['00001']), pl('00002', 99, ['00002'])] });
+  const films = (list: Record<string, { titleId: string; playlistId: string | null }[]>): OwnerSnapshot => ({ ...owner(), discFilms: new Map(Object.entries(list)) });
+  const slotsOf = (cat: Catalogue, titleId: string) => cat.detail(titleId)!.seasons.flatMap((s) => s.discs);
+
+  it('lists the disc under each film at that film\'s playlist, and leaves a disc without films as it was', () => {
+    const plain = build({ matches: [filed(BOTH, BOND.id, null, null)], entries: [BOND, PROMISE], evidence: [both] });
+    expect(slotsOf(plain, BOND.id)[0]).not.toHaveProperty('playlistId');
+    expect(plain.detail(PROMISE.id)).toBeNull();
+
+    const cat = build({
+      matches: [filed(BOTH, BOND.id, null, null)], entries: [BOND, PROMISE], evidence: [both],
+      owner: films({ [id(BOTH)]: [{ titleId: BOND.id, playlistId: '00001' }, { titleId: PROMISE.id, playlistId: '00002' }] }),
+    });
+    expect(slotsOf(cat, BOND.id).map((d) => [d.copies[0]!.discId, d.playlistId])).toEqual([[id(BOTH), '00001']]);
+    expect(slotsOf(cat, PROMISE.id).map((d) => [d.copies[0]!.discId, d.playlistId])).toEqual([[id(BOTH), '00002']]);
+    expect(cat.titles.map((t) => [t.id, t.discs])).toEqual([[BOND.id, 1], [PROMISE.id, 1]]);
+    expect(cat.unsorted).toEqual([]);
+  });
+
+  it('lists the whole disc under a film named with no playlist', () => {
+    const cat = build({
+      matches: [filed(BOTH, BOND.id, null, null)], entries: [BOND, PROMISE], evidence: [both],
+      owner: films({ [id(BOTH)]: [{ titleId: BOND.id, playlistId: null }, { titleId: PROMISE.id, playlistId: null }] }),
+    });
+    for (const t of [BOND.id, PROMISE.id]) {
+      expect(slotsOf(cat, t).map((d) => d.copies[0]!.discId)).toEqual([id(BOTH)]);
+      expect(slotsOf(cat, t)[0]).not.toHaveProperty('playlistId');
+    }
+  });
+
+  it('is a second release of a film that has a disc of its own, and keeps the disc\'s own edition', () => {
+    const alone = ev('media9/The Oath', { fingerprint: 'FP-OATH', playlists: [pl('00000', 99, ['00001'])] });
+    const cat = build({
+      matches: [filed(BOTH, BOND.id, null, null), filed(alone.path, PROMISE.id, null, null)], entries: [BOND, PROMISE], evidence: [both, alone],
+      owner: films({ [id(BOTH)]: [{ titleId: PROMISE.id, playlistId: '00002' }] }),
+      firstSeen: { [alone.discId]: 1, [both.discId]: 2 },
+    });
+    const season = cat.detail(PROMISE.id)!.seasons[0]!;
+    expect(season.editions.map((e) => [e.discCount, e.shown])).toEqual([[1, true], [1, false]]);
+    expect(season.discs.map((d) => d.copies[0]!.discId)).toEqual([alone.discId]);
+    const other = cat.seasonEdition(PROMISE.id, season.id, season.editions[1]!.key)!;
+    expect(other.discs.map((d) => [d.copies[0]!.discId, d.playlistId])).toEqual([[both.discId, '00002']]);
+    // the disc's own place is the first film: no playlist was named for it there
+    expect(slotsOf(cat, BOND.id).map((d) => [d.copies[0]!.discId, d.playlistId])).toEqual([[both.discId, undefined]]);
+    expect(cat.editionOf(both.discId)).toBe(cat.detail(BOND.id)!.seasons[0]!.editions[0]?.key ?? cat.editionOf(both.discId));
+  });
+
+  it('takes copies of the disc as one slot, and an unsorted or music disc too', () => {
+    const copy = ev('media8/Copies/Paper Kite Films', { fingerprint: 'FP-BOTH', playlists: both.playlists });
+    const list = [{ titleId: BOND.id, playlistId: '00001' }, { titleId: PROMISE.id, playlistId: '00002' }];
+    const cat = build({
+      matches: [
+        { discId: both.discId, status: 'unsorted', reason: 'no-title', suggestions: [] },
+        { discId: copy.discId, status: 'unsorted', reason: 'no-title', suggestions: [] },
+      ],
+      entries: [BOND, PROMISE], evidence: [both, copy], owner: films({ [both.discId]: list, [copy.discId]: list }),
+    });
+    expect(slotsOf(cat, PROMISE.id).map((d) => [d.copies.map((c) => c.discId).sort(), d.playlistId])).toEqual([[[both.discId, copy.discId].sort(), '00002']]);
+    expect(slotsOf(cat, BOND.id)).toHaveLength(1);
+    // the discs are still Unsorted on their own account
+    expect(cat.unsorted.map((u) => u.discId).sort()).toEqual([both.discId, copy.discId].sort());
+  });
+
+  it('ignores a film that is a series, unknown, a playlist the disc lacks, or on a hidden disc', () => {
+    const base = { matches: [filed(BOTH, BOND.id, null, null)], entries: [BOND, PROMISE, SHOW], evidence: [both] };
+    const bad = build({ ...base, owner: films({ [both.discId]: [{ titleId: SHOW.id, playlistId: '00002' }, { titleId: 'anilist:9999', playlistId: '00002' }, { titleId: PROMISE.id, playlistId: '00077' }] }) });
+    expect(bad.titles.map((t) => t.id)).toEqual([BOND.id]);
+    expect(slotsOf(bad, BOND.id)[0]).not.toHaveProperty('playlistId');
+    const hidden = build({ ...base, owner: { ...films({ [both.discId]: [{ titleId: PROMISE.id, playlistId: '00002' }] }), choices: new Map([[both.discId, { kind: 'hidden' }]]) } });
+    expect(hidden.titles).toEqual([]);
+  });
+
+  it('gives an OVA row one episode, the film\'s playlist, from such a disc', () => {
+    const ova = entry('anilist:7004', { english: 'Paper Kite: Side Story' }, { kind: 'movie', format: 'OVA', episodes: 2, runtimeMin: 95 });
+    const cat = build({
+      matches: [filed(BOTH, BOND.id, null, null)], entries: [BOND, ova], evidence: [both],
+      owner: films({ [both.discId]: [{ titleId: ova.id, playlistId: '00002' }] }),
+    });
+    const season = cat.detail(ova.id)!.seasons[0]!;
+    expect(season.discs[0]!.playlistId).toBe('00002');
+    expect((season.episodes ?? []).every((e) => e.playlistId === '00002')).toBe(true);
+  });
+});

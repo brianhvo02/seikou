@@ -273,3 +273,19 @@ describe('disc languages', () => {
     expect(row).toContain('English (audio and subtitles)');
   });
 });
+
+describe('a disc of more than one film', () => {
+  const copy: DiscRef = { discId: 'BOTH', root: 'media5', folder: 'Paper Kite Films', displayName: null, dynamicRange: null };
+
+  it("opens the film's playlist where the slot names one, else the disc", () => {
+    const onOpen = vi.fn();
+    const slot = (playlistId?: string): DiscSlot => ({ number: null, label: 'Paper Kite Films', rereadReason: null, episodes: null, copies: [copy], ...(playlistId ? { playlistId } : {}) });
+    render(<DiscList season={SEASON} discs={[slot('00002')]} onOpen={onOpen} />);
+    fireEvent.click(screen.getByTestId('disc-copy'));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'BOTH' }), '00002');
+    cleanup();
+    render(<DiscList season={SEASON} discs={[slot()]} onOpen={onOpen} />);
+    fireEvent.click(screen.getByTestId('disc-copy'));
+    expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'BOTH' }), undefined);
+  });
+});

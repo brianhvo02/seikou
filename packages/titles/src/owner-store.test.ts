@@ -480,3 +480,33 @@ describe('OwnerStore', () => {
     });
   });
 });
+
+describe('OwnerStore films on a disc', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'owner-films-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("sets and clears a disc's films through the file, and gives them to copies of the disc", () => {
+    const s = new OwnerStore(dir);
+    const films = [{ titleId: 'anilist:7001', playlistId: null }, { titleId: 'tmdb-movie:12', playlistId: '00002' }];
+    s.setDiscFilms('d1', films, 'FP1');
+    expect(new OwnerStore(dir).snapshot().discFilms).toEqual(new Map([['d1', films]]));
+    s.reattach([{ id: 'd1', fingerprint: 'FP1' }, { id: 'd1-copy', fingerprint: 'FP1' }, { id: 'other', fingerprint: 'FP2' }]);
+    expect([...new OwnerStore(dir).snapshot().discFilms!.keys()].sort()).toEqual(['d1', 'd1-copy']);
+    s.setDiscFilms('d1', [], 'FP1');
+    expect(new OwnerStore(dir).snapshot().discFilms!.size).toBe(0);
+    expect(readFileSync(join(dir, 'owner.json'), 'utf8')).not.toContain('discFilms');
+  });
+
+  it('refuses films that are not a list of titles named once with a playlist id or none', () => {
+    const s = new OwnerStore(dir);
+    const bad: unknown[] = [
+      [{ titleId: 'a', playlistId: 'abc' }], [{ titleId: 'a', playlistId: null }, { titleId: 'a', playlistId: '00001' }], [{ titleId: '', playlistId: null }],
+      [{ titleId: 'a', playlistId: null, more: 1 }], Array.from({ length: 9 }, (_, i) => ({ titleId: `t${i}`, playlistId: null })),
+    ];
+    for (const films of bad) expect(() => s.setDiscFilms('d1', films as never, null)).toThrow('bad disc films');
+    expect(s.snapshot().discFilms!.size).toBe(0);
+  });
+});

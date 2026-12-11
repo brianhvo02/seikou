@@ -223,6 +223,8 @@ interface Placed {
   readonly vol?: DiscVolume | null;
   readonly reread?: string;
   readonly edition?: string;
+  /** On a disc of more than one film, the playlist that is this title's (`DiscFilm`). */
+  readonly playlist?: string;
 }
 
 interface SeasonBuild {
@@ -661,7 +663,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    * volume and disc the disc is labelled with: its choice's volume, else (for a disc the matcher filed) what its names
    * give; never for a choice without a volume, whose number is the owner's own.
    */
-  const filedDiscs: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; vol: DiscVolume | null }[] = [];
+  const filedDiscs: {
+    e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; vol: DiscVolume | null;
+    /** The playlist that is the title's film, on a disc of more than one (`DiscFilm`). */
+    playlist?: string;
+    /** Filed here by a `DiscFilm` beside the disc's own place: it is in no re-reading, and `editionOf` answers for the own place. */
+    also?: boolean;
+  }[] = [];
   /** `seasons`: the matcher's season for a suggestion, by entry id, where it worked one out. */
   const unsortedDiscs: { e: DiscEvidence; reason: UnsortedReason; suggestions: readonly string[]; seasons: Readonly<Record<string, number>> }[] = [];
   for (const e of input.evidence) {
@@ -710,12 +718,43 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     }
     filedDiscs.push({ e, target, disc, extras, choice: null, vol: extras ? null : discVolume(e.path) });
   }
+  // a disc of more than one film: each film's title lists the disc, at the film's playlist where the owner named one,
+  // the title the disc is filed under too when it is one of them. Only a title that is one film or one entry takes a
+  // disc this way (a movie, an AniList film or OVA row, an own movie), and only at a playlist the disc has.
+  if (owner.discFilms && owner.discFilms.size > 0) {
+    const filmTitle = (titleId: string): Target | null => {
+      if (titleId.startsWith('own:')) {
+        if (owner.ownTitles.find((o) => o.id === titleId)?.kind !== 'movie') return null;
+      } else {
+        const en = entries.get(titleId);
+        if (!en || rawSeriesOf(titleId) || !(en.source === 'anilist' || en.kind === 'movie')) return null;
+      }
+      const t = resolve(titleId, null, false, true);
+      return typeof t !== 'string' && t.season === null && t.title.single && t.title.kind === 'movie' ? t : null;
+    };
+    for (const e of input.evidence) {
+      const films = owner.discFilms.get(e.discId);
+      if (!films || owner.choices.get(e.discId)?.kind === 'hidden') continue;
+      const own = filedDiscs.find((f) => f.e === e);
+      for (const film of films) {
+        const playlist = film.playlistId;
+        if (playlist !== null && !e.playlists.some((p) => p.id === playlist)) continue;
+        const target = filmTitle(film.titleId);
+        if (!target) continue;
+        const at = playlist !== null ? { playlist } : {};
+        if (own && own.target.title === target.title) Object.assign(own, own.extras ? {} : at);
+        else filedDiscs.push({ e, target, disc: null, extras: false, choice: null, vol: null, ...at, also: true });
+      }
+    }
+  }
   numberByVolume(filedDiscs);
 
   // editions: each season's discs sorted into the releases they come from, before re-reading, which then reads each
   // edition's discs on their own; a disc keeps its edition wherever a re-reading shows it
   type Filed = (typeof filedDiscs)[number];
   const editionOfDisc = new Map<string, string>();
+  /** The edition each filing is in: a disc of more than one film is filed once in each film's title. */
+  const editionOfFiled = new Map<Filed, string>();
   const editionByKey = new Map<string, Edition>();
   /**
    * An edition tag key that joined an edition, to the key the edition goes by, keyed by the title and season the sort
@@ -751,6 +790,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       }
       for (const ed of sortEditions(sorted, owner.editions, (e) => input.firstSeen(e.discId), fixed)) {
         for (const x of ed.discs) {
+          const filed = discs.find((f) => f.e.discId === x.e.discId);
+          if (filed) editionOfFiled.set(filed, ed.key);
+          if (filed?.also) continue;
           editionOfDisc.set(x.e.discId, ed.key);
           sortedIn.set(x.e.discId, `${b.id}\n${s?.id ?? '#discs'}`);
         }
@@ -875,7 +917,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const readDisc = (f: (typeof filedDiscs)[number]): ReadDisc => {
     const { e, target: { season: s }, disc } = f;
     const raw: RawPlace | null = s !== null && s.seriesId !== null && s.number !== null ? { seriesId: s.seriesId, place: s.number } : null;
-    const edition = editionOfDisc.get(e.discId);
+    const edition = editionOfFiled.get(f);
     return {
       ...(edition !== undefined ? { edition } : {}),
       discId: e.discId,
@@ -887,7 +929,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       plainAt: raw !== null && s!.member === null ? raw : null,
     };
   };
-  const rereadings = rereadDiscs(filedDiscs.map(readDisc), rereadModel);
+  const rereadings = rereadDiscs(filedDiscs.filter((f) => !f.also).map(readDisc), rereadModel);
   /** The name a raw series' plain seasons were shown under before any join: its first display title's first member's. */
   const oldName = (seriesId: string): string => {
     const raw = seriesOf.get(seriesId);
@@ -905,10 +947,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const reread: CatalogueRereading[] = rereadings.map((r) => ({ ...r, reasonText: reasonText(r) }));
   const moved = new Map(reread.flatMap((r) => (r.automatic && r.target !== null ? [[r.discId, { ...r, target: r.target }] as const] : [])));
   for (const f of filedDiscs) {
-    const r = moved.get(f.e.discId);
+    const r = f.also ? undefined : moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
-    const edition = editionOfDisc.get(f.e.discId);
-    const placed: Placed = { e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}) };
+    const edition = editionOfFiled.get(f);
+    const placed: Placed = { e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}), ...(f.playlist !== undefined ? { playlist: f.playlist } : {}) };
     if (r && shown !== null && typeof shown !== 'string') put(shown, { ...placed, reread: r.reasonText }, false);
     else put(f.target, placed, f.extras);
   }
@@ -947,9 +989,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         const number = ps[0]!.disc;
         const vol = ps.find((p) => p.vol)?.vol ?? null;
         const label = vol ? volumeLabel(vol) : number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder));
+        const playlist = ps.find((p) => p.playlist !== undefined)?.playlist;
         return {
           number, label, copies,
           rereadReason: ps.find((p) => p.reread !== undefined)?.reread ?? null, episodes: null,
+          ...(playlist !== undefined ? { playlistId: playlist } : {}),
         };
       })
       .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || naturalOrder(a.copies[0]!.folder, b.copies[0]!.folder));
@@ -961,7 +1005,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
    */
   const episodes = (s: SeasonBuild, discs: readonly DiscSlot[]): EpisodeRef[] | null => {
     if (s.info === null || discs.length === 0) return null;
-    const copies = discs.map((d) => d.copies.map((c) => evidenceById.get(c.discId)!));
+    // a slot that is one film of its disc holds that playlist alone
+    const copies = discs.map((d) => d.copies.map((c): DiscEvidence => {
+      const e = evidenceById.get(c.discId)!;
+      return d.playlistId === undefined ? e : { ...e, playlists: e.playlists.filter((p) => p.id === d.playlistId) };
+    }));
     const firsts = copies.map((cs) => cs[0]!);
     const hits = firsts.map((e) => (e.fingerprint !== null ? input.discdb.lookup(e.fingerprint) : null));
     if (hits.every((h) => h !== null && h.episodes.length > 0)) {

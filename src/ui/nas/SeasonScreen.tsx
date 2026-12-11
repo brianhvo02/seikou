@@ -7,6 +7,7 @@ import { hasEditions } from './edition-model';
 import { FansubEpisodePanel } from './FansubEpisodePanel';
 import { FansubLine } from './FansubLine';
 import { episodeMark, trackChip } from './fansub-model';
+import { DiscFilmsPanel } from './DiscFilmsPanel';
 import { FileDifferently, type OwnerFiling } from './FileDifferently';
 import type { NasClient } from './nas-client';
 import { episodeProgress } from './resume-model';
@@ -33,6 +34,8 @@ interface DiscListProps {
   readonly onOpen: OpenDisc;
   /** For owners: "File differently…" on each copy. */
   readonly owner?: OwnerFiling;
+  /** The movie these discs are listed under: owners then get "Films on this disc…" on each copy. */
+  readonly movie?: { readonly id: string; readonly name: string };
 }
 
 /**
@@ -40,7 +43,7 @@ interface DiscListProps {
  * for owners a way to file that copy differently and, on a disc shown elsewhere than it was filed, a "Re-filed" mark
  * with the reason.
  */
-export function DiscList({ season, discs, onOpen, owner }: DiscListProps): ReactElement {
+export function DiscList({ season, discs, onOpen, owner, movie }: DiscListProps): ReactElement {
   return (
     <ul className="title-list">
       {discs.map((d, i) => {
@@ -59,7 +62,7 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
             )}
             {d.copies.map((c) => {
               const copy = (
-                <button key={c.discId} type="button" className="disc-copy" data-testid="disc-copy" onClick={() => onOpen(preflightDisc(c))}>
+                <button key={c.discId} type="button" className="disc-copy" data-testid="disc-copy" onClick={() => onOpen(preflightDisc(c), d.playlistId)}>
                   <span className="disc-copy-drive">{c.root}</span>
                   <span className="disc-copy-folder" lang={nameLang(c.folder)}>
                     {c.folder}
@@ -73,6 +76,7 @@ export function DiscList({ season, discs, onOpen, owner }: DiscListProps): React
                 <div key={c.discId} className="disc-copy-owned">
                   {copy}
                   <FileDifferently owner={owner} disc={c} label={c.displayName ?? lastSegment(c.folder)} />
+                  {movie && <DiscFilmsPanel owner={owner} disc={c} title={movie} label={c.displayName ?? lastSegment(c.folder)} />}
                 </div>
               );
             })}

@@ -1501,6 +1501,12 @@ Fill in from `probe.html` on each device.
 
 ## Editions
 
+- **A disc under more than one movie is movies only, set by hand** (spec
+  `superpowers/specs/2026-12-11-films-on-a-disc-design.md`). A disc shared between a movie and a series, or two
+  series, can't be listed under both, and no disc is found to hold two films automatically. Beside a release of the
+  film alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue
+  watching card shows the disc, not which film was opened. *Revisit if* a disc pairing a film with episodes turns up.
+
 - **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
 - **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.
 - **The first view of a picked edition rebuilds the library once.** After a library refresh, a viewer's first look at an edition other than the preferred one builds the catalogue for that pick, about 0.1 to 0.3 s.
