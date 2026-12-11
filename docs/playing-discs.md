@@ -56,7 +56,7 @@ You can also pick or drop an `.mkv` file, such as a fansub release. Seikou reads
 
 - A text file that is not UTF-8 asks you to choose its encoding.
 - ASS files use their own fonts if you add them (**Add fonts…**, or drop font files with the subtitles: `.ttf`, `.otf`, `.ttc`, `.woff`; WOFF2 fonts can't be used, so convert them to TTF or OTF first). A font the subtitles name but don't include (Arial or Times New Roman, say) is taken from your device when it has it. Computers, iPhones and iPads have the common ones (Arial, Times New Roman, Trebuchet MS, Verdana, Georgia, Courier New); Android phones and tablets usually don't. The menu lists any font that is still missing.
-- Each file has a timing shift, in steps of 100 ms. `[` makes the subtitles earlier and `]` later.
+- Each file has a timing shift, in steps of 100 ms. `[` makes the subtitles earlier and `]` later. Click the shift shown between **−** and **+** to type one instead: seconds (`-1.25`), or milliseconds with `ms` (`350ms`), then Enter.
 - **Size** in the menu makes the text smaller or larger (50% to 200%).
 - **Remove subtitle files** clears them.
 

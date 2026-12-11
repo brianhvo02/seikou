@@ -4,6 +4,7 @@ import type { UoOp } from '@seikou/engine/hdmv/uo-mask';
 import type { Chapter } from '@seikou/engine/nav/timeline';
 import type { SubtitleChoice } from '@seikou/engine/protocol';
 import { languageName, subtitleLabel } from '@seikou/engine/controller/language';
+import { parseSubtitleOffset } from './subtitle-offset';
 import { formatSubtitleOffset, MAX_SUBTITLE_SCALE, MIN_SUBTITLE_SCALE, type SubtitlesState } from '@seikou/engine/controller/player-controller';
 import { FONT_EXTENSIONS, SUBTITLE_EXTENSIONS } from '@seikou/engine/controller/drop-files';
 import type { MkvListedTrack } from './mkv-pick';
@@ -62,6 +63,46 @@ interface SubtitleMenuProps {
   onRemove(): void;
   /** While open, the player keeps its controls up. */
   onOpenChange(open: boolean): void;
+}
+
+/**
+ * A file's delay: shown as its offset, and typed after a click. Enter or leaving the field sets it (seconds, or
+ * milliseconds with `ms`); Escape, or text that reads as neither, leaves it as it was.
+ */
+function OffsetField({ name, offsetMs, testId, onSet }: { readonly name: string; readonly offsetMs: number; readonly testId: string; readonly onSet: (ms: number) => void }): ReactElement {
+  const [text, setText] = useState<string | null>(null);
+  if (text === null) {
+    return (
+      <button type="button" className="subtitle-offset" data-testid={testId} aria-label={`Delay of ${name}: ${formatSubtitleOffset(offsetMs)}. Type another`} title="Type a delay" onClick={() => setText((offsetMs / 1000).toFixed(1))}>
+        {formatSubtitleOffset(offsetMs)}
+      </button>
+    );
+  }
+  const done = (apply: boolean): void => {
+    const ms = apply ? parseSubtitleOffset(text) : null;
+    setText(null);
+    if (ms !== null && ms !== offsetMs) onSet(ms);
+  };
+  return (
+    <input
+      className="subtitle-offset"
+      data-testid={`${testId}-input`}
+      aria-label={`Delay of ${name}, in seconds`}
+      inputMode="text"
+      autoFocus
+      size={6}
+      value={text}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => done(true)}
+      onKeyDown={(e) => {
+        // the field's keys are its own: the menu's arrows and the player's shortcuts stay out
+        e.stopPropagation();
+        if (e.key === 'Enter') done(true);
+        else if (e.key === 'Escape') done(false);
+      }}
+    />
+  );
 }
 
 /**
@@ -213,7 +254,7 @@ export function SubtitleMenu({ subtitles, chapters, nowUs, showingFile, stored =
                 <button type="button" aria-label={`Show ${f.name} earlier`} data-testid={tid('subtitle-offset-minus', i)} onClick={() => onShift(i, -OFFSET_STEP_MS)}>
                   −
                 </button>
-                <output data-testid={tid('subtitle-offset', i)}>{formatSubtitleOffset(f.offsetMs)}</output>
+                <OffsetField name={f.name} offsetMs={f.offsetMs} testId={tid('subtitle-offset', i)} onSet={(ms) => onShift(i, ms - f.offsetMs)} />
                 <button type="button" aria-label={`Show ${f.name} later`} data-testid={tid('subtitle-offset-plus', i)} onClick={() => onShift(i, OFFSET_STEP_MS)}>
                   +
                 </button>

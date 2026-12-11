@@ -278,3 +278,50 @@ describe('SubtitleMenu: text subtitles (TextST)', () => {
     expect(onTextStStyle).toHaveBeenCalledWith(null);
   });
 });
+
+describe('a typed delay', () => {
+  const withFiles: SubtitlesState = {
+    ...subtitles,
+    selected: 'text',
+    text: { files: [{ name: 'ep1.ass', format: 'ass', cues: 300, startUs: 0, offsetMs: 400 }, { name: 'ep2.ass', format: 'ass', cues: 310, startUs: 1_440_000_000, offsetMs: 0 }], missingFonts: [], episodeStarts: [0, 1_440_000_000] },
+  };
+  const draw = (onShift: (file: number, deltaMs: number) => void): void => {
+    render(
+      <SubtitleMenu
+        subtitles={withFiles} isMasked={() => false} chapters={[]} nowUs={0} showingFile={0}
+        onSelect={() => {}} onLoadFiles={() => {}} onAddFonts={() => {}} onShift={onShift} onStart={() => {}} onScale={() => {}} onRemove={() => {}} onOpenChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('subtitle-menu'));
+  };
+
+  it('shows each file\'s delay, and sets the one typed on Enter', () => {
+    const onShift = vi.fn();
+    draw(onShift);
+    expect(screen.getByTestId('subtitle-offset').textContent).toBe('+0.4 s');
+    fireEvent.click(screen.getByTestId('subtitle-offset-1'));
+    const field = screen.getByTestId('subtitle-offset-1-input') as HTMLInputElement;
+    expect(field.value).toBe('0.0');
+    fireEvent.change(field, { target: { value: '-1.25' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(onShift).toHaveBeenCalledWith(1, -1250);
+    expect(screen.queryByTestId('subtitle-offset-1-input')).toBeNull();
+  });
+
+  it('moves a file from its delay to the one typed, and leaves it on Escape or unreadable text', () => {
+    const onShift = vi.fn();
+    draw(onShift);
+    fireEvent.click(screen.getByTestId('subtitle-offset'));
+    fireEvent.change(screen.getByTestId('subtitle-offset-input'), { target: { value: '900ms' } });
+    fireEvent.blur(screen.getByTestId('subtitle-offset-input'));
+    expect(onShift).toHaveBeenCalledWith(0, 500);
+    onShift.mockClear();
+    fireEvent.click(screen.getByTestId('subtitle-offset'));
+    fireEvent.change(screen.getByTestId('subtitle-offset-input'), { target: { value: '2' } });
+    fireEvent.keyDown(screen.getByTestId('subtitle-offset-input'), { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('subtitle-offset'));
+    fireEvent.change(screen.getByTestId('subtitle-offset-input'), { target: { value: 'later' } });
+    fireEvent.keyDown(screen.getByTestId('subtitle-offset-input'), { key: 'Enter' });
+    expect(onShift).not.toHaveBeenCalled();
+  });
+});
