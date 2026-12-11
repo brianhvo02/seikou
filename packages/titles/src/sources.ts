@@ -97,3 +97,41 @@ export function withSharperPoster(entry: Entry): Entry {
 export function lookupUserAgent(contact: string | null): string {
   return `seikou/1.0 (https://github.com/brianhvo02/seikou${contact === null ? '' : `; ${contact}`})`;
 }
+
+/** The shortest episode, in minutes, of an ONA that counts as a series. */
+const SERIES_ONA_MIN = 15;
+
+/**
+ * The format the library goes by. AniList files a season released on the web as ONA, though it is a season like any
+ * other: an ONA of two or more episodes of 15 minutes or longer counts as TV, so it is a series (not a single title)
+ * and takes its place among the seasons before and after it. Every other format, and an ONA whose episodes or
+ * length AniList doesn't give, stays as it is.
+ * @internal
+ */
+export function seriesFormat(format: string | null, episodes: number | null | undefined, runtimeMin: number | null | undefined): string | null {
+  return format === 'ONA' && (episodes ?? 0) >= 2 && (runtimeMin ?? 0) >= SERIES_ONA_MIN ? 'TV' : format;
+}
+
+/**
+ * Entries saved before `seriesFormat`, brought to it with no lookup: each entry's own format, and the format its
+ * relations give for an entry of the same map. A relation to an entry outside the map stays until AniList is asked again.
+ * @internal
+ */
+export function withSeriesFormats<T>(entries: ReadonlyMap<string, T>, entry: (item: T) => Entry, put: (item: T, entry: Entry) => T): Map<string, T> {
+  const now = new Map<string, string | null>();
+  for (const [id, item] of entries) {
+    const en = entry(item);
+    if (en.source === 'anilist') now.set(id, seriesFormat(en.format, en.episodes, en.runtimeMin));
+  }
+  const out = new Map<string, T>();
+  for (const [id, item] of entries) {
+    const en = entry(item);
+    if (en.source !== 'anilist') { out.set(id, item); continue; }
+    const format = now.get(id) ?? null;
+    const stale = en.relations.some((r) => now.has(r.id) && now.get(r.id) !== r.format);
+    out.set(id, format === en.format && !stale ? item : put(item, {
+      ...en, format, relations: stale ? en.relations.map((r) => (now.has(r.id) ? { ...r, format: now.get(r.id) ?? null } : r)) : en.relations,
+    }));
+  }
+  return out;
+}

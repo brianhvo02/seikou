@@ -1147,6 +1147,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const series = seriesOf.get(t.id);
     return seasons[t.id] ?? evidenceSeason(e) ?? (series ? seasonOf(series, t.id) : null);
   };
+  // by folder and disc name, whichever drive they are on, numbers counting as numbers: one show's discs sit together, in order
+  const afterRoot = (path: string): string => path.slice(path.indexOf('/') + 1);
+  unsortedDiscs.sort((a, b) => naturalOrder(afterRoot(a.e.path), afterRoot(b.e.path)) || naturalOrder(a.e.path, b.e.path));
   const unsorted: UnsortedItem[] = unsortedDiscs.map(({ e, reason, suggestions, seasons }) => ({
     discId: e.discId,
     path: e.path,

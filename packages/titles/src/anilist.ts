@@ -1,7 +1,7 @@
 /** AniList GraphQL client (https://docs.anilist.co). Pace it with `new Pacer(30, 60_000)`. */
 import { RateLimited } from './pacer';
 import type { PacedOptions, Pacer } from './pacer';
-import { retryAfterMs, SourceUnavailable } from './sources';
+import { retryAfterMs, seriesFormat, SourceUnavailable } from './sources';
 import type { Entry, MetadataSource } from './sources';
 
 const ENDPOINT = 'https://graphql.anilist.co';
@@ -16,7 +16,7 @@ const MEDIA_FIELDS = `
   startDate { year month day }
   coverImage { large extraLarge }
   bannerImage
-  relations { edges { relationType node { id format startDate { year month day } } } }
+  relations { edges { relationType node { id format episodes duration startDate { year month day } } } }
 `;
 
 const SEARCH = `query ($search: String, $type: MediaType, $format_in: [MediaFormat], $startDate_greater: FuzzyDateInt, $startDate_lesser: FuzzyDateInt) {
@@ -46,7 +46,7 @@ interface Media {
   readonly startDate?: FuzzyDate | null;
   readonly coverImage?: { readonly large?: string | null; readonly extraLarge?: string | null } | null;
   readonly bannerImage?: string | null;
-  readonly relations?: { readonly edges?: readonly { readonly relationType?: string | null; readonly node?: { readonly id: number; readonly format?: string | null; readonly startDate?: FuzzyDate | null } | null }[] | null } | null;
+  readonly relations?: { readonly edges?: readonly { readonly relationType?: string | null; readonly node?: { readonly id: number; readonly format?: string | null; readonly episodes?: number | null; readonly duration?: number | null; readonly startDate?: FuzzyDate | null } | null }[] | null } | null;
 }
 
 /** AniList's FuzzyDateInt: YYYYMMDD, 00 for an unknown month or day, null without a year. */
@@ -58,7 +58,7 @@ function toEntry(m: Media): Entry {
     source: 'anilist',
     id: `anilist:${m.id}`,
     kind: m.format === 'MOVIE' ? 'movie' : 'series',
-    format: m.format ?? null,
+    format: seriesFormat(m.format ?? null, m.episodes, m.duration),
     names: { english: m.title?.english ?? null, romaji: m.title?.romaji ?? null, native: m.title?.native ?? null, synonyms: m.synonyms ?? [] },
     animation: true,
     year: m.startDate?.year ?? null,
@@ -67,7 +67,7 @@ function toEntry(m: Media): Entry {
     runtimeMin: m.duration ?? null,
     seasons: [],
     relations: (m.relations?.edges ?? []).flatMap((e) =>
-      e.node && e.relationType ? [{ type: e.relationType, id: `anilist:${e.node.id}`, format: e.node.format ?? null, startDate: fuzzyDateInt(e.node.startDate) }] : [],
+      e.node && e.relationType ? [{ type: e.relationType, id: `anilist:${e.node.id}`, format: seriesFormat(e.node.format ?? null, e.node.episodes, e.node.duration), startDate: fuzzyDateInt(e.node.startDate) }] : [],
     ),
     poster: cover?.large && cover.extraLarge ? { small: cover.large, large: cover.extraLarge } : null,
     banner: m.bannerImage ?? null,

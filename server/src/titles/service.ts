@@ -35,7 +35,7 @@ import type { DiscMatch, MatchResult } from '@seikou/titles/match';
 import type { MusicRelease, MusicSource } from '@seikou/titles/music-sources';
 import type { OwnerStore } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
-import { SourceUnavailable, withSharperPoster } from '@seikou/titles/sources';
+import { SourceUnavailable, withSeriesFormats, withSharperPoster } from '@seikou/titles/sources';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
 
 /** The ending of a spin-off's display id, `<root member id>~split`. */
@@ -1997,8 +1997,13 @@ export class TitleService {
     }
     this.matches = new Map(data.matches.map((m) => [m.discId, m]));
     // posters stored before the sizes went up are asked for at the new sizes, with no lookup
-    this.entries = new Map(Object.entries(data.entries).map(([k, d]) => [k, { at: d.at, value: withSharperPoster(d.value) }]));
-    this.cache = new Map(Object.entries(data.cache).map(([k, d]) => [k, { at: d.at, value: d.value.map((id) => withSharperPoster(data.pool[id]!)) }]));
+    // and a season AniList files as ONA, saved before it counted as TV, counts as TV
+    this.entries = withSeriesFormats(
+      new Map(Object.entries(data.entries).map(([k, d]) => [k, { at: d.at, value: withSharperPoster(d.value) }])),
+      (d) => d.value, (d, value) => ({ at: d.at, value }),
+    );
+    const pool = withSeriesFormats(new Map(Object.entries(data.pool)), (en) => en, (_, en) => en);
+    this.cache = new Map(Object.entries(data.cache).map(([k, d]) => [k, { at: d.at, value: d.value.map((id) => withSharperPoster(pool.get(id)!)) }]));
     this.discs = new Map(Object.entries(data.discs));
     for (const [id, at] of Object.entries(data.firstSeen)) this.firstSeen.set(id, at);
     for (const [fp, at] of Object.entries(data.fingerprintSeen ?? {})) this.fingerprintSeen.set(fp, at);

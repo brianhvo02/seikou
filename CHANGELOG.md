@@ -15,6 +15,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **A season released on the web shows as a series:** a title AniList files as a web release (ONA) with several full-length episodes was shown as a film, apart from its later seasons. It is now a series, with its seasons together. Needs the NAS server updated.
+- **Unsorted is in order:** the owner's Unsorted list goes by folder and disc name (Disc 2 before Disc 10), whichever drive a disc is on, so one show's discs sit together.
 - Encoder: ticking **Replace them on the NAS** at the very moment the file names arrived could leave it unticked.
 
 ## 1.2.1 — 2026-12-11

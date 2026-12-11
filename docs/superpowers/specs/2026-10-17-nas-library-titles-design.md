@@ -162,6 +162,7 @@ Anything else goes to Unsorted with a **reason** the owner sees, for example "tw
 ## 8. Titles, seasons and episodes
 
 - **Series** (my call):
+  - (Added 2026-12-10) An ONA of two or more episodes of 15 minutes or longer counts as TV everywhere below (`seriesFormat`): AniList files a season released on the web as ONA, and it is a season like any other. Saved entries are brought to this when the NAS loads them.
   - On AniList, a series is the chain of TV and TV_SHORT entries linked by SEQUEL/PREQUEL. Seasons are ordered by start date and named by AniList's title, with "Season N" as a fallback label. Movies, OVAs and ONAs related to the chain appear under the series as their own rows.
   - On TMDB, a series is the TV series with its seasons. A TMDB movie stands alone unless AniList ties it to a franchise.
   - Standalone movies are on the Movies shelf.

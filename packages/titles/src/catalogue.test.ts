@@ -298,6 +298,18 @@ describe('buildCatalogue', () => {
     expect(cat.titles.map((t) => [t.id, t.kind])).toEqual([['anilist:500', 'movie']]);
   });
 
+  it('lists Unsorted by folder and disc name, whichever drive holds them, numbers counting as numbers', () => {
+    const paths = ['media5/Lantern Road/Disc 10', 'media2/Starfall Wanderer/Disc 1', 'media5/Lantern Road/Disc 2', 'media1/Lantern Road/Disc 1', 'media5/Amber Coast'];
+    const cat = build({
+      entries: [],
+      evidence: paths.map((p) => ev(p)),
+      matches: paths.map((p) => ({ discId: id(p), status: 'unsorted' as const, reason: 'no-title' as const, suggestions: [] })),
+    });
+    expect(cat.unsorted.map((u) => u.path)).toEqual([
+      'media5/Amber Coast', 'media1/Lantern Road/Disc 1', 'media5/Lantern Road/Disc 2', 'media5/Lantern Road/Disc 10', 'media2/Starfall Wanderer/Disc 1',
+    ]);
+  });
+
   it('names a series after its root even when the root is not loaded (ruling T7f)', () => {
     const later = build({
       entries: [S3, S2],
