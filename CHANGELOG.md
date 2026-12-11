@@ -8,6 +8,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Added
 
+- **Join two titles yourself:** on a series title, an owner's **Join with another title…** makes it one title with another AniList series of the library, in the order you choose, for shows AniList doesn't link. **Separate shows** undoes it. Needs the NAS server on this version.
 - **A typed subtitle delay:** in the Subtitles menu, click a subtitle file's timing shift to type it, in seconds (`-1.25`) or milliseconds (`350ms`), instead of stepping 100 ms at a time.
 - **A Back button in the player:** a ‹ button at the top left, shown with the controls, closes what is playing and returns to the screen you opened it from.
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.

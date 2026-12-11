@@ -761,6 +761,18 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .season-group-name { margin: 8px 14px 0; font-size: 0.95rem; font-weight: 600; color: var(--mist); }
 .split-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; color: var(--mist); font-size: 0.9em; }
 .split-link { background: none; border: 0; padding: 0; font: inherit; color: var(--laser); cursor: pointer; text-decoration: underline; }
+.join-panel { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 16px; padding: 14px 16px; max-width: 34rem; border: 1px solid var(--rim-strong); border-radius: 10px; background: var(--deep); }
+.join-find { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
+.join-find input { font: inherit; padding: 8px 10px; }
+.join-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 18rem; overflow-y: auto; }
+.join-list button { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.join-list button:hover { background: var(--hover); }
+.join-list button[aria-selected='true'] { border-color: var(--laser); background: var(--selected); }
+.join-order { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; }
+.join-order legend { padding: 0; margin-bottom: 4px; font-weight: 600; }
+.join-order label { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.join-note, .join-panel p { margin: 0; }
+.join-actions { display: flex; gap: 8px; }
 .season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
 .season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
 .season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

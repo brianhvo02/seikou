@@ -14,6 +14,7 @@ import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './S
 import { SubtitleUpload } from './SubtitleUpload';
 import { ownerListing, subtitleTarget } from './subtitle-model';
 import { displayName, seasonCounts, seasonGroups, seasonLabel, secondaryName, titleMeta } from './title-model';
+import { JoinTitlePanel } from './JoinTitlePanel';
 import { nameLang } from '../name-lang';
 
 /** The later end of a join key (`<earlier id>~><later id>`): the later series' id. */
@@ -61,6 +62,9 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
   const [linkError, setLinkError] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
   const { splitFrom, joinedWith } = detail;
+  const [joining, setJoining] = useState(false);
+  /** An owner can join an AniList series title with another by hand. */
+  const canJoin = owner !== undefined && title.kind === 'series' && /^anilist:\d+$/.test(title.id);
   const [separating, setSeparating] = useState(false);
   /** Keeps the two series of a joined title apart; the title is fetched again, and now holds only its own series. */
   const separate = (): void => {
@@ -147,6 +151,25 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
             </button>
           )}
         </div>
+      )}
+      {canJoin && !joining && (
+        <div className="split-line">
+          <button type="button" className="subtitle-add" data-testid="join-open" onClick={() => setJoining(true)}>
+            Join with another title…
+          </button>
+        </div>
+      )}
+      {canJoin && joining && (
+        <JoinTitlePanel
+          nas={owner.nas}
+          title={title}
+          onCancel={() => setJoining(false)}
+          onJoined={(firstId) => {
+            setJoining(false);
+            owner.onChanged();
+            if (firstId !== title.id) onTitle(firstId);
+          }}
+        />
       )}
       {joinedWith && (
         <div className="split-line" data-testid="joined-line">

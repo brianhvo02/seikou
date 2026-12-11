@@ -253,7 +253,7 @@ describe('encode places', () => {
     labels = new Map();
     const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
     const titles = {
-      service: { gate: () => gate, catalogue: () => ({ titles: [], detail: () => null }), entriesFor: () => known, encodeNames: () => () => null, seasonLabelsOf: () => labels, splitLinksNow: () => new Set(), joinLinksNow: () => new Set(), betweenEntriesHeld: () => new Map(), joinPartnersHeld: () => new Map(), addEncodeArt: () => {} }, owner: {},
+      service: { gate: () => gate, catalogue: () => ({ titles: [], detail: () => null }), entriesFor: () => known, encodeNames: () => () => null, seasonLabelsOf: () => labels, splitLinksNow: () => new Set(), joinLinksNow: () => new Set(), manualJoinsNow: () => new Set(), betweenEntriesHeld: () => new Map(), joinPartnersHeld: () => new Map(), addEncodeArt: () => {} }, owner: {},
     } as unknown as TitleLibrary;
     const encodes = { ready: async () => true, list: () => [entry(1), entry(2)] } as unknown as EncodeIndex;
     const server = createServer(appHandlers({ auth, library, bdjStore: new BdjStore(data), playbackStore: new PlaybackStore(data), publicBase: 'https://nas.example/bluray/api/', titles, encodes }));

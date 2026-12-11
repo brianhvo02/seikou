@@ -307,3 +307,14 @@ series, the join still applies to the part of B that holds B's root.
   `displayTitles` output.
 - **Per-disc episode counts:** the exact shape of the helper factored out of `episodes.ts`.
 - **Copy:** list rows and the series screen line, following the Spin-offs section.
+
+## Joins made by hand (added 2026-12-10)
+
+The rule joins only what AniList's relations connect through a film or special. Two series it doesn't connect at all (a sequel AniList lists as unrelated, a retitled continuation) had no way to become one title.
+
+- **The setting.** `SeriesJoinAs` gains `manual`. A key set to `manual` is joined whether or not it names a join link (`joinedLinks`, `manualJoins`). `same-show` and `separate` on a key that names no link still do nothing.
+- **Grouping.** `joinDisplayTitles` takes the manual keys: for one of them the later entry needn't be TV and no path through non-TV entries is needed (`via` is empty). The other rules hold: both entries loaded, the later one the root of its raw series, the earlier a member of another, one earlier end for a later one, and never two display titles of one raw series in a group. The catalogue (`CatalogueInput.manualJoins`), the Encodes catalogue and the walks all get the same set.
+- **The route.** `POST admin/series-joins {first, second}` takes two title ids; the key is the two titles' raw series roots (`TitleService.manualJoinKey`). 409 `cannot-join` unless both are AniList series titles of the library, of different raw series, and the second follows no title yet. `PUT …/<key> {as: null}` (or `separate`) undoes it.
+- **The page.** **Join with another title…** on an owner's series title (`JoinTitlePanel`): a search of the library's AniList series, which comes first, **Join titles**. `GET admin/series-joins` lists a manual join under `decided` with `owner: 'manual'` and null signals.
+- **Not done.** Films, TMDB and own titles can't be joined. A title can't be put between two already joined.
+

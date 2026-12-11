@@ -401,6 +401,17 @@ export class NasClient {
     setSeriesJoin: async (key: string, as: 'same-show' | 'separate' | null): Promise<void> => {
       await this.ok(`admin/series-joins/${encodeURIComponent(key)}`, jsonBody('PUT', { as }));
     },
+    /**
+     * Joins two series titles by hand, `secondId` after `firstId`, so they show as one title; the join's key. 409
+     * `cannot-join` (with the NAS's words) when they can't be, 404 from a NAS without the route.
+     */
+    joinTitles: async (firstId: string, secondId: string): Promise<string> => {
+      const res = await this.authed('admin/series-joins', jsonBody('POST', { first: firstId, second: secondId }));
+      if (res.status === 409) throw new Error(((await res.json().catch(() => null)) as { message?: string } | null)?.message ?? "These two titles can't be joined.");
+      if (res.status === 404 || res.status === 405) throw new Error('This NAS server is too old to join titles by hand. Update it first.');
+      if (!res.ok) throw await httpError(res);
+      return ((await res.json()) as { key: string }).key;
+    },
     /** A title's editions season by season (a season of one edition lists none); 404 from a NAS without editions. */
     editions: async (titleId: string): Promise<TitleEditions> => (await this.json(`admin/editions/${encodeURIComponent(titleId)}`)) as TitleEditions,
     /**
