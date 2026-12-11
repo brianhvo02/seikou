@@ -149,7 +149,7 @@ describe('ToshoSearchView on a title of several episodes', () => {
 
   it('asks for the episode on screen where the NAS matched no file', async () => {
     const search = view({ episodes: 6 });
-    search.release.mockResolvedValueOnce({ release: results[0]!, files, matchedFileId: null });
+    vi.mocked(search.release).mockResolvedValueOnce({ release: results[0]!, files, matchedFileId: null });
     await toTracks();
     fireEvent.click(screen.getByTestId('tosho-file-7101'));
     expect(screen.getByText('Pick the track of the episode on screen: the other 5 on this title load with it')).toBeTruthy();

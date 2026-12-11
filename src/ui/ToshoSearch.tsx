@@ -12,9 +12,9 @@ export interface ToshoSearch {
   release(id: number): Promise<ToshoReleaseFiles>;
   /**
    * Lines a track up on the NAS and loads it as the viewer's pick; true once placed (a failure shows its own notice).
-   * `files` are the release's, from which a playlist of several episodes takes each other episode's track.
+   * `files` are the release's, from which a playlist of several episodes takes each other episode's track;
+   * `matchedFileId` is the release's file for the playlist's (first) episode as the NAS matched it, else null.
    */
-  /** `matchedFileId` is the release's file for the playlist's (first) episode as the NAS matched it, else null. */
   pick(releaseId: number, fileId: number, track: ToshoTrack, files: readonly ToshoFile[], matchedFileId: number | null): Promise<boolean>;
   /** How many episodes the playing playlist holds, when a pick loads a file for each (more than one); absent otherwise. */
   readonly episodes?: number;

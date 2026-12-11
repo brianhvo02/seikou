@@ -165,9 +165,8 @@ export function fansubRoutes(auth: Auth, opts: FansubRouteOptions, titles?: Titl
   const result = (r: ToshoRelease, ranks: ReadonlyMap<string, SeaDexRank>): ToshoSearchResult =>
     ({ id: r.id, title: r.title, date: r.date, seadex: ranks.get(r.infoHash.toLowerCase()) ?? null });
 
-  /** The file of the episode a disc's playlist is (a movie: the release's main file), or null when it isn't one. */
   /**
-   * `parts` is how many episodes the asker's playlist plays in a row, when it plays several: a playlist that is no
+   * The file of the episode a disc's playlist is (a movie: the release's main file), or null when it isn't one. `parts` is how many episodes the asker's playlist plays in a row, when it plays several: a playlist that is no
    * episode's own is then the disc's play-all when the disc holds that many episodes, and its file is the first one's.
    */
   const matchedFile = (files: readonly ToshoFile[], discKey: string | null, playlistId: string | null, parts: number | null = null): ToshoFile | null => {
