@@ -6,6 +6,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ## Unreleased
 
+## 1.2.1 — 2026-12-11
+
 ### Fixed
 
 - NAS Unsorted: **Apply to the other discs** now takes the number at the end of each disc's folder name (`SHOW_2`, `SHOW2_4`) as its volume or disc, for the discs named like the one you filed, and reads a volume from a disc's own title (`… 第2巻`); such discs were left unfiled.
