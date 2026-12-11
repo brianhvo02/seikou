@@ -52,6 +52,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Secondary video and audio (picture-in-picture) | `2026-12-03-secondary-video-design.md` |
 | HD DVD, first stage (the titles play; no HDi menus) | `2026-12-03-hd-dvd-design.md` |
 | Video CD and Super Video CD, first stage (the tracks play; no playback control) | `2026-12-03-vcd-svcd-design.md` |
+| Directional navigation (arrow keys and a remote on every page, on-screen back and forward) | `2026-12-10-directional-navigation-design.md` |
 
 Documentation: `docs/integrating.md` is for people embedding the packages (not a help page). The player documentation (`getting-started.md`, `playing-discs.md`, `nas.md`, `troubleshooting.md`, `self-hosting.md`) is served at `/help` (`src/ui/help/`; `vite/markdown.ts` builds `virtual:help-pages` from `docs/*.md` and rewrites links with `helpHref`; help navigation goes through `NasHistory.pushPath`); `contributing.md` stays on GitHub. Change a page's statements when the behaviour they describe changes. The developer reference is the static site at `/developers/<package>/<export>`.
 
