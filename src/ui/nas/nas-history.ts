@@ -9,6 +9,8 @@ export interface HistoryLike {
     pushState(s: unknown, u: '', url: string): void;
     replaceState(s: unknown, u: '', url: string): void;
     back(): void;
+    /** Absent in a stand-in with no entries ahead. */
+    forward?(): void;
   };
   addEventListener(type: 'popstate', l: () => void): void;
   removeEventListener(type: 'popstate', l: () => void): void;
@@ -25,7 +27,12 @@ export class NasHistory {
   private readonly listeners = new Set<() => void>();
   private move: Move = 'load';
 
-  constructor(private readonly win: HistoryLike) {}
+  /** The deepest entry known to exist: the depth of the last push, so entries ahead of a step back can be told. */
+  private top: number;
+
+  constructor(private readonly win: HistoryLike) {
+    this.top = this.depth();
+  }
 
   route(): NasRoute | null {
     return parseNasRoute(new URL(this.win.location.href));
@@ -49,6 +56,7 @@ export class NasHistory {
   private pushUrl(url: string, withHash: boolean): void {
     if (this.isCurrent(url, withHash)) return;
     if (!this.attempt(() => this.win.history.pushState({ ...this.stateObject(), nasDepth: this.depth() + 1 }, '', url))) return;
+    this.top = this.depth();
     this.changed('push');
   }
 
@@ -63,6 +71,21 @@ export class NasHistory {
   back(fallback: NasRoute | null): void {
     if (this.depth() > 0) this.win.history.back();
     else this.replace(fallback);
+  }
+
+  /** Whether an app entry is behind this one, for a Back button. */
+  canBack(): boolean {
+    return this.depth() > 0;
+  }
+
+  /** Whether an entry this session pushed is ahead of this one (after going back), for a Forward button. */
+  canForward(): boolean {
+    return this.depth() < this.top;
+  }
+
+  /** history.forward() when `canForward`. */
+  forward(): void {
+    if (this.canForward()) this.win.history.forward?.();
   }
 
   /** The last navigation's direction, for focus. */
@@ -81,7 +104,11 @@ export class NasHistory {
 
   getSnapshot = (): string => this.win.location.href;
 
-  private readonly onPop = (): void => this.changed('pop');
+  private readonly onPop = (): void => {
+    // an entry reached by the browser's own Forward is known to exist too
+    this.top = Math.max(this.top, this.depth());
+    this.changed('pop');
+  };
 
   private warned = false;
 

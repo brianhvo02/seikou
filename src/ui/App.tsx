@@ -1,6 +1,6 @@
 import type { BuildInfo } from '@seikou/nas/build-info';
 import { SITE_BUILD } from './build';
-import { lazy, Suspense, useCallback, useEffect, useState, useSyncExternalStore, type ReactElement } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { createController } from '@seikou/engine/controller/create-controller';
 import type { PlayerController } from '@seikou/engine/controller/player-controller';
 import { PlatformSession } from '@seikou/engine/controller/platform-session';
@@ -12,6 +12,8 @@ import { HelpLoadBoundary } from './help/HelpLoadBoundary';
 import { LandingScreen } from './LandingScreen';
 import { levelSessionOf } from './nas/level-session';
 import { NasClient } from './nas/nas-client';
+import { HistoryArrows } from './HistoryArrows';
+import { installSpatialNav } from './spatial-nav';
 import { getNasHistory, useNasRoute } from './nas/nas-history';
 import { idbNasStore, pairingKey } from './nas/nas-store';
 import { DiscPreferencesStore, LOCAL_SCOPE } from './disc-preferences-store';
@@ -291,8 +293,13 @@ export function App(): ReactElement {
     shaders.load().catch((e) => console.error('shader library failed to load', e));
   }, [shaders]);
   const waitingWorker = useWaitingWorker();
+  // the arrow keys move the focus on every page but the player, which has its own keys (seeking, disc menus)
+  const discOpenNow = useRef(discOpen);
+  discOpenNow.current = discOpen;
+  useEffect(() => installSpatialNav(window, { enabled: () => !discOpenNow.current, onBack: () => history.back(null) }), [history]);
   return (
     <div className="app" data-testid="app">
+      {!discOpen && <HistoryArrows history={history} />}
       {TOUCH_LOG && <TouchLog />}
       {waitingWorker && shouldPromptUpdate({ waiting: true, engineState: snapshot.engineState }) && <UpdatePrompt worker={waitingWorker} />}
       {!discOpen && help !== null ? (

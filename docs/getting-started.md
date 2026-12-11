@@ -49,6 +49,12 @@ The player installs as an app (a "progressive web app"):
 - Safari on iPhone and iPad: Share, then **Add to Home Screen**. On an iPhone whose Safari can't make a page fullscreen, the Fullscreen button shows the video alone in the system's player instead (see [Picture in Picture and fullscreen](playing-discs.md#picture-in-picture-and-fullscreen)).
 - Safari on Mac: File, then **Add to Dock**.
 
+## Getting around with a remote or the arrow keys
+
+Every page outside the player works with a TV remote's D-pad or a keyboard's arrow keys: an arrow moves to the nearest button, link or card in that direction, and **OK** or **Enter** presses it. The remote's **Back** key goes back a page. A text box keeps Left and Right for typing (Up and Down leave it), and menus, tabs and sliders keep their own arrow keys. In the player the arrows seek and work disc menus, as before (see Playing discs).
+
+Once you have moved between pages, a small **‹ ›** pair at the bottom left goes back and forward through the pages you visited, for the installed app and TVs, where the browser shows no buttons of its own.
+
 ## Offline use
 
 After the first visit the player works with no network: the app is cached, and a disc folder is read from your own drive. When a new version is downloaded, a bar says "A new version is ready." with a **Reload** button. It waits until nothing is playing.

@@ -789,3 +789,12 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .edition-rename { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .edition-rename label { display: flex; flex-direction: column; gap: 2px; font-size: 0.88em; color: var(--mist); }
 .edition-rename input[maxlength='2'] { width: 4em; text-transform: uppercase; }
+
+/* Back and Forward through the pages visited, where the browser shows none */
+.history-arrows { position: fixed; z-index: 5; left: max(14px, env(safe-area-inset-left)); bottom: max(14px, env(safe-area-inset-bottom)); display: flex; border: 1px solid var(--rim-strong); border-radius: 999px; background: var(--veil); backdrop-filter: blur(8px); overflow: hidden; }
+.history-arrows button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--ice); cursor: pointer; }
+.history-arrows button + button { border-left: 1px solid var(--rim); }
+.history-arrows button:hover:not(:disabled) { background: var(--hover); }
+.history-arrows button:disabled { color: var(--placeholder); cursor: default; }
+.history-arrows button:focus-visible { outline-offset: -3px; }
+@media print { .history-arrows { display: none; } }

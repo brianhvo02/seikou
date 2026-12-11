@@ -24,6 +24,11 @@ class FakeWindow {
       this.index--;
       for (const l of [...this.listeners]) l();
     },
+    forward: (): void => {
+      if (this.index + 1 >= this.entries.length) return;
+      this.index++;
+      for (const l of [...this.listeners]) l();
+    },
   };
   get state(): unknown {
     return this.entries[this.index]!.state;
@@ -49,6 +54,7 @@ function make(url = '/'): { win: FakeWindow; h: NasHistory } {
       pushState: win.history.pushState,
       replaceState: win.history.replaceState,
       back: win.history.back,
+      forward: win.history.forward,
     },
     addEventListener: (t, l) => win.addEventListener(t, l),
     removeEventListener: (t, l) => win.removeEventListener(t, l),
@@ -196,5 +202,30 @@ describe('NasHistory', () => {
     expect(win.entries).toHaveLength(2);
     h.pushPath('/help/nas');
     expect(win.entries).toHaveLength(3);
+  });
+});
+
+describe('NasHistory back and forward', () => {
+  it('knows an entry is ahead after going back, until a new page is pushed', () => {
+    const { win, h } = make('/');
+    const stop = h.subscribe(() => {});
+    expect([h.canBack(), h.canForward()]).toEqual([false, false]);
+    h.pushPath('/help');
+    h.pushPath('/help/nas');
+    expect([h.canBack(), h.canForward()]).toEqual([true, false]);
+    h.back(null);
+    expect([h.canBack(), h.canForward()]).toEqual([true, true]);
+    h.forward();
+    expect(win.location.href).toContain('/help/nas');
+    expect(h.canForward()).toBe(false);
+    h.back(null);
+    h.back(null);
+    expect([h.canBack(), h.canForward()]).toEqual([false, true]);
+    h.pushPath('/help/playing-discs');
+    expect([h.canBack(), h.canForward()]).toEqual([true, false]);
+    // nothing ahead: forward does nothing
+    h.forward();
+    expect(win.location.href).toContain('/help/playing-discs');
+    stop();
   });
 });
