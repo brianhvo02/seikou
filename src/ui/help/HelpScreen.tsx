@@ -48,9 +48,12 @@ export function HelpScreen({ history, theme, slug, hash }: HelpScreenProps): Rea
   const onArticleClick = (e: MouseEvent): void => {
     const link = (e.target as Element).closest('a');
     const href = link?.getAttribute('href');
-    if (!href || !isPlainClick(e) || !href.startsWith('/help')) return;
+    if (!href || !isPlainClick(e)) return;
+    // a link within the page goes through the app's history too, so Back and Forward count it
+    const to = href.startsWith('#') ? `${window.location.pathname}${href}` : href;
+    if (!to.startsWith('/help')) return;
     e.preventDefault();
-    history.pushPath(href);
+    history.pushPath(to);
   };
 
   return (

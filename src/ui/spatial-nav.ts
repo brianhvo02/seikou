@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
  * Moving the focus with the arrow keys, for a TV remote's D-pad and a keyboard: an arrow moves to the nearest control
- * in that direction, OK or Enter presses it as the browser does, and the remote's Back key goes back. The pages
- * themselves need nothing: every focusable control takes part.
+ * in that direction that is on screen, OK or Enter presses it, and the remote's Back key goes back. The pages
+ * themselves need nothing: every focusable control takes part. A remote has no Tab and no Escape, so no control may
+ * hold the arrows for good: a radio, a list of choices and a closed `select` are moved over like any button (Enter or
+ * OK picks or opens), and a text box lets go at its ends.
  */
 
 /** An arrow's direction. */
@@ -53,78 +55,130 @@ export function nextBox(from: Box, boxes: readonly Box[], dir: Direction): numbe
 }
 
 const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
-/** Where a control handles the arrow keys itself: menus, lists, tabs and sliders. */
-const OWN_ARROWS = '[role="menu"], [role="listbox"], [role="tablist"], [role="radiogroup"], [role="slider"], [data-arrows="own"]';
+/** Where a control handles every arrow key itself: an open menu, a slider. A widget that handles some (tabs) takes them before this runs. */
+const OWN_ARROWS = '[role="menu"], [role="slider"], [data-arrows="own"]';
 /** What holds the focus inside itself while it is open. */
 const MODAL = 'dialog[open], [role="dialog"], [aria-modal="true"], .picker-backdrop';
 
 const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 /** A remote's Back key, as browsers and TVs name it. */
 const BACK_KEYS = new Set(['BrowserBack', 'GoBack', 'XF86Back']);
+/** Input types whose arrows this takes like a button's. */
+const BUTTON_LIKE = new Set(['radio', 'checkbox', 'button', 'submit', 'reset', 'file', 'image', 'color']);
 
-/** Whether an arrow in `dir` belongs to the element itself (typing, a slider, a list of choices). */
+/** Whether an arrow in `dir` belongs to the element itself: typing, a slider, a menu's own keys. */
 function keepsArrow(el: Element, dir: Direction): boolean {
   if (el.closest(OWN_ARROWS)) return true;
-  if (el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return true;
-  if (el instanceof HTMLSelectElement) return dir === 'up' || dir === 'down';
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  const back = dir === 'left' || dir === 'up';
+  if (el instanceof HTMLTextAreaElement) {
+    // the caret's keys, until it is at the text's start (going back) or end (going on)
+    return back ? el.selectionStart !== 0 || el.selectionEnd !== 0 : el.selectionStart !== el.value.length;
+  }
   if (el instanceof HTMLInputElement) {
+    if (BUTTON_LIKE.has(el.type)) return false;
     if (el.type === 'range') return true;
-    if (el.type === 'radio') return true;
-    if (el.type === 'checkbox' || el.type === 'button' || el.type === 'submit' || el.type === 'file') return false;
-    // a text box keeps left and right for the caret; up and down leave it
-    return dir === 'left' || dir === 'right' || el.type === 'number';
+    const vertical = dir === 'up' || dir === 'down';
+    // up and down step a number, a date and a list of suggestions; they leave any other text box
+    if (vertical) return el.type === 'number' || el.type === 'date' || el.type === 'time' || el.hasAttribute('list');
+    let start: number | null = null;
+    let end: number | null = null;
+    try {
+      start = el.selectionStart;
+      end = el.selectionEnd;
+    } catch {
+      // a type with no caret to read (number, email in some browsers)
+    }
+    if (start === null || end === null) return false;
+    return back ? start !== 0 || end !== 0 : end !== el.value.length;
   }
   return false;
 }
 
-function canFocus(el: HTMLElement): boolean {
-  if (el.tabIndex < 0 || el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
-  if (el.closest('[inert], [aria-hidden="true"], [hidden]')) return false;
+function shown(el: HTMLElement): boolean {
+  if (el.getAttribute('aria-hidden') === 'true' || el.closest('[inert], [aria-hidden="true"], [hidden]')) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
+}
+
+function canFocus(el: HTMLElement): boolean {
+  // `:disabled` also covers a control inside a disabled fieldset
+  return el.tabIndex >= 0 && !el.matches(':disabled') && shown(el);
 }
 
 /** What `installSpatialNav` needs from its host. */
 export interface SpatialNavOptions {
   /** Whether the arrows move the focus now: false while something else owns them (the player and its disc menus). */
   enabled(): boolean;
-  /** The remote's Back key. */
+  /** The remote's Back key, when no dialog is open to close. It runs whether or not the arrows are enabled. */
   onBack(): void;
 }
 
 /**
- * Listens on `win` for arrow keys and the Back key; the returned function stops it. A key another handler already
- * took (`defaultPrevented`), one with a modifier, and an arrow the focused control uses itself are left alone. With
- * nothing focused, the first arrow goes to the page's first control.
+ * Listens on `win` for arrow keys, Enter and the Back key; the returned function stops it. A key another handler
+ * already took (`defaultPrevented`), one with a modifier, one typed while composing text, and an arrow the focused
+ * control uses itself are left alone.
+ *
+ * An arrow moves only to a control on screen: when the nearest one that way is out of view, or there is none, the
+ * key is left to scroll the page, so reading a long page with the arrows still works. It measures from whatever has
+ * the focus (a heading focused by the page counts); with nothing focused it starts at the first control on screen
+ * (the last, going up). Enter picks a radio or ticks a box, and opens a `select`. Back closes an open dialog, else
+ * goes back.
  */
 export function installSpatialNav(win: Window, opts: SpatialNavOptions): () => void {
   const doc = win.document;
+  const onScreen = (r: Box): boolean => r.bottom > 0 && r.top < win.innerHeight && r.right > 0 && r.left < win.innerWidth;
   const onKey = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !opts.enabled()) return;
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const active = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+    const modals = doc.querySelectorAll<HTMLElement>(MODAL);
+    const modal = modals.length > 0 ? modals[modals.length - 1]! : null;
     if (BACK_KEYS.has(e.key)) {
       e.preventDefault();
-      opts.onBack();
+      // a dialog closes on Escape: Back is the remote's Escape
+      if (modal) (active && modal.contains(active) ? active : modal).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      else opts.onBack();
+      return;
+    }
+    if (!opts.enabled()) return;
+    if (e.key === 'Enter' && active) {
+      if (active instanceof HTMLInputElement && (active.type === 'radio' || active.type === 'checkbox')) {
+        e.preventDefault();
+        active.click();
+      } else if (active instanceof HTMLSelectElement && typeof active.showPicker === 'function') {
+        e.preventDefault();
+        try {
+          active.showPicker();
+        } catch {
+          // not allowed here: the browser's own keys still open it
+        }
+      }
       return;
     }
     const dir = ARROWS[e.key];
     if (!dir) return;
-    const active = doc.activeElement instanceof HTMLElement && doc.activeElement !== doc.body ? doc.activeElement : null;
     if (active && keepsArrow(active, dir)) return;
-    const modals = doc.querySelectorAll<HTMLElement>(MODAL);
-    const scope: ParentNode = modals.length > 0 ? modals[modals.length - 1]! : doc;
+    const scope: ParentNode = modal ?? doc;
     const all = [...scope.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el !== active && canFocus(el));
-    if (all.length === 0) return;
-    let target: HTMLElement | undefined;
-    if (!active || !canFocus(active)) {
-      target = all[0];
+    const boxes = all.map((el) => el.getBoundingClientRect());
+    let at = -1;
+    if (active && shown(active)) {
+      at = nextBox(active.getBoundingClientRect(), boxes, dir);
     } else {
-      const at = nextBox(active.getBoundingClientRect(), all.map((el) => el.getBoundingClientRect()), dir);
-      target = at < 0 ? undefined : all[at];
+      // nothing to measure from: the first control on screen, or the last when going up
+      const visible = boxes.map((b, i) => (onScreen(b) ? i : -1)).filter((i) => i >= 0);
+      if (visible.length > 0) at = dir === 'up' ? visible[visible.length - 1]! : visible[0]!;
     }
-    // nothing that way: the page scrolls as it always did
-    if (!target) return;
-    e.preventDefault();
+    const target = at < 0 ? undefined : all[at];
+    // nothing that way, or it is out of view: the page scrolls as it always did, and the next press finds it
+    if (!target || !onScreen(boxes[at]!)) {
+      // a radio or a select would otherwise change its value with the arrow
+      if (active instanceof HTMLSelectElement || (active instanceof HTMLInputElement && active.type === 'radio')) e.preventDefault();
+      return;
+    }
     target.focus({ preventScroll: true });
+    if (doc.activeElement !== target) return;
+    e.preventDefault();
     target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
   win.addEventListener('keydown', onKey);

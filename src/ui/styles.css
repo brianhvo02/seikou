@@ -853,3 +853,6 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .fold-body { display: contents; }
 .fold-body[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { .fold-head svg { transition: none; } }
+
+/* a control the arrow keys move to stays clear of the library's pinned header */
+.title-library :is(a, button, input, select) { scroll-margin-top: calc(var(--titles-sticky-h, 170px) + 12px); scroll-margin-bottom: 12px; }

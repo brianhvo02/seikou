@@ -53,7 +53,7 @@ The player installs as an app (a "progressive web app"):
 
 The **Seikou** name at the top left goes back to the first screen from any NAS screen.
 
-Every page outside the player works with a TV remote's D-pad or a keyboard's arrow keys: an arrow moves to the nearest button, link or card in that direction, and **OK** or **Enter** presses it. The remote's **Back** key goes back a page. A text box keeps Left and Right for typing (Up and Down leave it), and menus, tabs and sliders keep their own arrow keys. In the player the arrows seek and work disc menus, as before (see Playing discs).
+Every page outside the player works with a TV remote's D-pad or a keyboard's arrow keys: an arrow moves to the nearest button, link or card in that direction, and **OK** or **Enter** presses it. The remote's **Back** key goes back a page. An arrow moves only to something on screen; when the next thing that way is out of view, the page scrolls instead and the next press reaches it. A text box keeps Left and Right for typing until the caret is at an end (Up and Down leave it), and open menus and sliders keep their own arrow keys. A choice in a group (Light or Dark, a quality level) is picked with **OK** or **Enter**, not by moving onto it, and **OK** opens a drop-down list. **Back** closes an open dialog first. In the player the arrows seek and work disc menus, as before (see Playing discs).
 
 Once you have moved between pages, a small **‹ ›** pair beside the name at the top goes back and forward through the pages you visited, for the installed app and TVs, where the browser shows no buttons of its own.
 
