@@ -902,7 +902,8 @@ describe('PgStreamControl sub-path PG', () => {
     expect(sub.pg.subPathPg).toBe('ready');
     expect(planeHashes(sub.pg, false)).toEqual(expected);
     expect(new Set(expected).size).toBeGreaterThan(2);
-  });
+    // two runs of 21 s of subtitles, 1.5 s alone: more than the default 5 s when the whole suite runs beside it
+  }, 30_000);
 
   it('with the additions off, a sub-path PG stream reads nothing and draws nothing, as libbluray', async () => {
     const t = subPgSetup({ additions: false });

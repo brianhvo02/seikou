@@ -102,15 +102,20 @@ describe('the encode pre-flight', () => {
 describe('the encode pre-flight while the NAS indexes', () => {
   it('asks again after a 503 indexing, and offers Play once the entry comes', async () => {
     let calls = 0;
+    // the second answer waits for the test to have seen the indexing copy, which an answer at once could replace unseen
+    let answer = (): void => {};
+    const seen = new Promise<void>((resolve) => (answer = resolve));
     const encode = vi.fn(async () => {
       calls++;
       if (calls === 1) throw new NasHttpError(503, 'indexing', { retryAfter: 0 });
+      await seen;
       return ENTRY;
     });
     const f = fakes(null, { encode });
     render(<EncodePreflight nas={f.nas} controller={f.controller} places={f.saver} history={f.history} playingRoute={f.playingRoute} encodeId="100-3" startTimeS={null} resume={false} checkAv1={async () => true} />);
     await waitFor(() => expect(screen.getByText(INDEXING_COPY)).toBeTruthy());
     expect(screen.queryByTestId('nas-error')).toBeNull();
+    answer();
     const play = await screen.findByTestId('encode-preflight-play', {}, { timeout: 3000 });
     await waitFor(() => expect((play as HTMLButtonElement).disabled).toBe(false));
     expect(encode).toHaveBeenCalledTimes(2);

@@ -20,6 +20,9 @@ import { startNasTestServer, type NasTestServer } from '../nas/nas-test-server';
 import { fx } from '../paths';
 import { jsonOf, startRouteFixture, type RouteFixture } from './route-fixture';
 
+// each suite starts a helper server and fetches a release first: well past the default 10 s when the whole suite runs beside it
+vi.setConfig({ hookTimeout: 60_000 });
+
 interface Span {
   fromMs: number;
   toMs: number;
