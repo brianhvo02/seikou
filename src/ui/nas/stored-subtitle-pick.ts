@@ -17,7 +17,7 @@ const FANSUB_NOTICE_CODE = 'fansub-pick';
 export interface StoredPickDeps {
   readonly nas: Pick<NasClient, 'subtitleFiles' | 'pickFansub'>;
   readonly controller: Pick<PlayerController, 'discOpens' | 'encodingCancels' | 'loadSubtitleFiles' | 'setSubtitleStart' | 'shiftSubtitleFile' | 'selectSubtitle' | 'showNotice' | 'subscribe'>;
-  readonly places: Pick<PlaceSaver, 'noteStoredSubtitle' | 'noteFansubPick'>;
+  readonly places: Pick<PlaceSaver, 'noteStoredSubtitle' | 'noteFansubPick' | 'noteFansubPicks'>;
   readonly snapshot: () => PlayerSnapshot;
   readonly log?: (message: string, err: unknown) => void;
   /** TEXT_WAIT_MS by default. */
@@ -30,6 +30,17 @@ export function replacesTextSet(files: readonly File[]): boolean {
 }
 
 type WaitResult = 'listed' | 'timeout' | 'abandoned';
+
+/** One episode of a set of picks: the track asked for (its `part` the episode's stretch of the playlist) and where it goes. */
+export interface SetPick {
+  readonly req: FansubPickRequest;
+  readonly startUs: number;
+}
+
+/** The notice while a set of picks is fetched, and the one when some episodes got none. */
+export const setProgress = (done: number, total: number): string => `Getting subtitles: episode ${done} of ${total}…`;
+/** The notice when some episodes of a set got no subtitles. */
+export const setPartly = (placed: number, total: number): string => `Subtitles loaded for ${placed} of ${total} episodes.`;
 
 /**
  * Where a pick goes when it is not placed on its own attachment's playlist: an encoded episode's, whose one playlist
@@ -101,6 +112,81 @@ export class StoredSubtitlePicker {
       return null;
     }
     return (await this.load(gen, picked, origin, at)) ? picked : null;
+  }
+
+  /**
+   * A viewer's pick for a playlist of several episodes: one track for each (`picks`, in episode order, null where the
+   * release has none), each lined up by the NAS with its own part of the playlist, then all loaded as one text set with
+   * each file at its episode's start. An episode whose track can't be fetched or lined up is left without; the notice
+   * says how many loaded when not all did. The place notes every pick with its part, so a resume brings the set back. The picks placed, in episode order with null for the ones left out; null when nothing was placed.
+   */
+  async pickFansubSet(picks: readonly (SetPick | null)[], origin: FansubOrigin): Promise<readonly (FansubPick | null)[] | null> {
+    this.supersede();
+    const gen = this.generation;
+    const { nas, controller, places } = this.deps;
+    const opens = controller.discOpens;
+    const current = (): boolean => gen === this.generation && controller.discOpens === opens;
+    const playlistId = picks.find((p) => p !== null)?.req.playlistId;
+    if (playlistId === undefined) return null;
+    if (this.deps.snapshot().currentPlaylistId !== playlistId) {
+      controller.showNotice(FANSUB_NOTICE_CODE, EPISODE_CHANGED);
+      return null;
+    }
+    const got: (FansubPick | null)[] = [];
+    const files: File[] = [];
+    for (const [i, p] of picks.entries()) {
+      controller.showNotice(FANSUB_NOTICE_CODE, setProgress(i + 1, picks.length));
+      let picked: FansubPick | null = null;
+      if (p !== null) {
+        try {
+          picked = await nas.pickFansub(p.req);
+          const own = await nas.subtitleFiles(picked);
+          for (const f of own) if (!files.some((x) => x.name === f.name)) files.push(f);
+        } catch (err) {
+          this.log(`lining up episode ${i + 1} of the Anime Tosho set failed`, err);
+          picked = null;
+        }
+        if (!current()) return null;
+      }
+      got.push(picked);
+    }
+    const placed = got.filter((p) => p !== null);
+    if (placed.length === 0 || this.deps.snapshot().currentPlaylistId !== playlistId) {
+      controller.showNotice(FANSUB_NOTICE_CODE, placed.length === 0 ? PICK_FAILED : EPISODE_CHANGED);
+      return null;
+    }
+    const before = this.deps.snapshot().subtitles?.text ?? null;
+    const listed = this.waitFor(current, () => {
+      const text = this.deps.snapshot().subtitles?.text;
+      return text != null && text !== before && text.files.length === placed.length && placed.every((p) => text.files.some((f) => f.name === p.fileName));
+    });
+    try {
+      await controller.loadSubtitleFiles(files);
+    } catch (err) {
+      if (gen === this.generation) this.supersede();
+      this.log('loading the Anime Tosho set failed', err);
+      return null;
+    }
+    const result = await listed;
+    if (result === 'timeout' && current()) controller.showNotice(FANSUB_NOTICE_CODE, PICK_FAILED);
+    if (result !== 'listed' || !current()) return null;
+    const snap = this.deps.snapshot();
+    if (snap.currentPlaylistId !== playlistId) return null;
+    const loaded = snap.subtitles!.text!.files;
+    const notes: Parameters<PlaceSaver['noteFansubPicks']>[0][number][] = [];
+    for (const [i, p] of got.entries()) {
+      if (p === null) continue;
+      const at = loaded.findIndex((f) => f.name === p.fileName);
+      const { startUs, req } = picks[i]!;
+      if (loaded[at]!.startUs !== startUs) controller.setSubtitleStart(at, startUs);
+      if (p.offsetMs !== loaded[at]!.offsetMs) controller.shiftSubtitleFile(at, p.offsetMs - loaded[at]!.offsetMs);
+      const fansub = { releaseId: origin.releaseId, fileId: p.source.toshoFileId, track: p.source.track, trackName: placeTrackName(origin.trackName), ...(req.part ? { part: req.part } : {}) };
+      notes.push({ fileName: p.fileName, fansub, size: p.fileSize, language: p.language });
+    }
+    controller.selectSubtitle({ kind: 'text' });
+    controller.showNotice(FANSUB_NOTICE_CODE, placed.length === picks.length ? `Subtitles loaded for ${placed.length} episodes.` : setPartly(placed.length, picks.length));
+    places.noteFansubPicks(notes);
+    return got;
   }
 
   private async load(gen: number, s: StoredSubtitle, origin: FansubOrigin | undefined, at: PickPlacement | undefined): Promise<boolean> {

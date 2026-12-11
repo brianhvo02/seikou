@@ -710,6 +710,8 @@ export interface PlaceFansub {
   readonly releaseId: number; readonly fileId: number;
   /** The subtitle track's number in that file, and its name. */
   readonly track: number; readonly trackName: string;
+  /** The stretch of the playlist the pick was lined up with (`FansubPickRequest.part`), on a playlist of several episodes; picked again with it on a resume. */
+  readonly part?: { readonly fromMs: number; readonly toMs: number };
 }
 /** The player settings a place carries, so resuming on another device sounds and looks the same (app to server and back). */
 export interface PlaceSettings {

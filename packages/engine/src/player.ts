@@ -4196,7 +4196,7 @@ export class Player {
       this.noPictureNotice = 'cleared'; // the picture is back: the notice goes, and this disc does not show it again
       this.deps.emit({ type: 'noticeCleared', code: 'no-picture' });
     }
-    this.deps.emit({ type: 'chapters', playlistId, durationUs: timeline.durationUs, chapters: session.chapters });
+    this.deps.emit({ type: 'chapters', playlistId, durationUs: timeline.durationUs, chapters: session.chapters, episodeStarts: this.episodeStartsOf(session) });
     this.emitTracks(session);
     if (restart) await this.startAt(startUs, restart.autoplay, 'keep');
     else await this.startAt(startUs, caller !== 'bdj', openPkt);

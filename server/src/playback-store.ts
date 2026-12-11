@@ -26,9 +26,10 @@ const optionalString = (v: unknown, max: number): boolean => v === undefined || 
 
 const index = (v: unknown): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
-/** A viewer's Anime Tosho pick in a place: its release, file and track, and the track's name (at most 256 chars). */
+/** A viewer's Anime Tosho pick in a place: its release, file and track, the track's name (at most 256 chars), and the part of the playlist it is for when it has one. */
 const optionalFansub = (v: unknown): boolean => v === undefined
-  || (isObject(v) && index(v.releaseId) && index(v.fileId) && index(v.track) && typeof v.trackName === 'string' && v.trackName.length <= 256);
+  || (isObject(v) && index(v.releaseId) && index(v.fileId) && index(v.track) && typeof v.trackName === 'string' && v.trackName.length <= 256
+    && (v.part === undefined || (isObject(v.part) && index(v.part.fromMs) && index(v.part.toMs) && (v.part.toMs as number) > (v.part.fromMs as number))));
 
 /** An encoded episode's NAS subtitle's source in a place: a disc key (1–64 chars) and a playlist id. */
 const optionalSource = (v: unknown): boolean => v === undefined
