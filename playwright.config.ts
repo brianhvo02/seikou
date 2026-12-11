@@ -11,6 +11,9 @@ const DESKTOP_SCREEN = { width: 1920, height: 1080 };
 
 export default defineConfig({
   testDir: 'tests/e2e',
+  // On CI a failed test runs once more: the sync, rate and clock tests measure real time on shared machines, and a
+  // second failure still fails the job. Local runs stay at none, so a flaky test shows.
+  retries: process.env.CI ? 1 : 0,
   timeout: 60_000,
   // The service worker's install and precache would run during the A/V sync tests; offline.spec.ts allows it.
   // CI keeps a trace of each failure (uploaded with test-results/): a stall that only CI shows can be read step by step.
