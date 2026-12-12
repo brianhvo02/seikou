@@ -94,13 +94,34 @@ final class VideoOut {
 }
 
 final class VideoUIView: UIView {
+    override var canBecomeFocused: Bool { true }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let l = VideoOut.shared.layer
-        if l.superlayer !== layer { layer.addSublayer(l) }
+        if l.superlayer !== layer { layer.addSublayer(l); for o in Overlay.planes { layer.addSublayer(o.layer) } }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         l.frame = bounds
+        // the planes cover the 16:9 picture
+        let w = min(bounds.width, bounds.height * 16 / 9), h = w * 9 / 16
+        for o in Overlay.planes { o.layer.frame = CGRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h) }
         CATransaction.commit()
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var rest = Set<UIPress>()
+        for p in presses {
+            switch p.type {
+            case .upArrow: Keys.shared.push("up")
+            case .downArrow: Keys.shared.push("down")
+            case .leftArrow: Keys.shared.push("left")
+            case .rightArrow: Keys.shared.push("right")
+            case .select: Keys.shared.push("ok")
+            case .playPause: Keys.shared.push("popup")
+            default: rest.insert(p)
+            }
+        }
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
 }
 

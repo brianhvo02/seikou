@@ -64,11 +64,20 @@ final class Bench: ObservableObject {
         ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
         ctx.setObject(latencyFn, forKeyedSubscript: "audioLatency" as NSString)
         ctx.setObject(audioStateFn, forKeyedSubscript: "audioState" as NSString)
+        let overlayFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, rgba, x, y, w, h, pw, ph in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard which >= 0, which < Overlay.planes.count, let obj = rgba.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil), JSObjectGetTypedArrayByteLength(c, obj, nil) >= w * h * 4 else { return }
+            let at: UnsafeMutableRawPointer = base.advanced(by: JSObjectGetTypedArrayByteOffset(c, obj, nil))
+            Overlay.planes[which].update(UnsafePointer(at.assumingMemoryBound(to: UInt8.self)), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
+        }
+        let keysFn: @convention(block) () -> String = { Keys.shared.take() }
+        ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)
+        ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
-        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real';")
+        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
         guard let url = Bundle.main.url(forResource: "play", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no play.js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
@@ -89,9 +98,9 @@ final class Bench: ObservableObject {
 struct ContentView: View {
     @StateObject private var bench = Bench()
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             VideoView().ignoresSafeArea()
-            Text(bench.lines.last ?? "").font(.system(size: 22, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
+            Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
         }
         .onAppear { bench.start() }
     }

@@ -11,6 +11,8 @@ declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean) => void;
 declare const vtFlush: () => void;
 declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
+declare const overlayRect: (which: number, rgba: Uint8ClampedArray, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void;
+declare const keysTake: () => string;
 declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioState: () => string;
 
 const g = globalThis as any;
@@ -38,9 +40,20 @@ function unpack(pack: Uint8Array): Array<readonly [string, Blob]> {
 }
 
 const events: EngineEvent[] = [];
+const drawn = [0, 0]; let keys = 0;
+/** A plane's changed rectangle goes to the app's layer for it (0 subtitles, 1 the menu), as the real compositor uploads it. */
+function overlay(which: number, plane: any): void {
+  const d = plane.takeDirty();
+  if (!d) return;
+  const x = Math.max(0, d.x); const y = Math.max(0, d.y);
+  const w = Math.min(plane.width, d.x + d.w) - x; const h = Math.min(plane.height, d.y + d.h) - y;
+  if (w <= 0 || h <= 0) return;
+  overlayRect(which, plane.rgba({ x, y, w, h }), x, y, w, h, plane.width, plane.height);
+  drawn[which]!++;
+}
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'chapters') say('playlist ' + (e as any).playlistId); if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     create: (init: any) => ({ state: 'unconfigured', decodeQueueSize: 0, configure() { this.state = 'configured'; },
@@ -52,7 +65,7 @@ const player = new Player({
   nowMs: () => now(),
   requestFrame: () => undefined,
   createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('LPCM only in this step'))),
-  createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined }),
+  createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p) }),
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
 
@@ -66,6 +79,7 @@ g.frame = (): void => {
   const due = timers.filter((t) => t.due <= a);
   if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
   if (!open) return;
+  for (const k of keysTake().split(',')) if (k) { keys++; void player.handle({ type: 'menuKey', key: k } as any).catch((e) => say('key failed ' + e)); }
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
   const need = Math.min(8192, Math.floor(played + AHEAD - pushed));
@@ -84,7 +98,7 @@ g.frame = (): void => {
   lastUs = us;
   const took = now() - a; worst = Math.max(worst, took); work += took;
   if (a - lastSay >= 5000) {
-    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     lastSay = a; worst = 0; work = 0; peak = 0;
   }
 };

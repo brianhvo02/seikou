@@ -30,3 +30,13 @@ decoder is the app's (`Sources/Video.swift`): each H.264 access unit goes to an 
 length-prefixed sample with its time on the playlist, and the layer's timebase is kept on the player's clock. Seen on
 the Apple TV 2026-12-12: the disc's opening and its film play at their frame rates (30 and 24 a second), with the
 script at 7 to 14% of a core for the opening and 23% for the film. No sound, no subtitles or menus drawn, no HEVC.
+
+## Sound, subtitles, the menu and the remote
+
+Sound: `Sources/Audio.swift` plays what the engine's audio ring hands out (stereo, LPCM discs only: the other codecs
+need the WASM decoder) through `AVAudioEngine`; the script keeps 0.12 s queued ahead of what has been played and holds
+the picture back by that plus the output's latency. Subtitles and menus: `Sources/Overlay.swift` keeps a layer per
+plane over the video and replaces its picture with each changed rectangle the engine hands on. The remote: arrows and
+select go to the engine as menu keys, play/pause as the pop-up menu key. Launched with `--demo`, the script opens the
+pop-up menu itself ten seconds into the film. Seen on the Apple TV 2026-12-12 through a capture of its output: the
+pop-up menu over the film and a subtitle line. Not yet checked by a person: sound against picture, and the remote.
