@@ -1594,9 +1594,9 @@ test('a disc that keeps its episodes in one play-all lists them, and the second 
   await page.locator('[data-testid="episode-row"][data-number="2"]').click();
   await page.getByTestId('nas-play').click();
   await waitForPlaying(page);
-  // both episodes are playlist 00000; the second is its second 2-second play item
+  // both episodes are playlist 00000; the second is its second 4-second play item
   // it starts there: the first time the clock is read it is already past the first episode
-  expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(2_000_000);
+  expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
   await expect.poll(() => playLinkOf(page).pl).toBe('00000');
 });
 
