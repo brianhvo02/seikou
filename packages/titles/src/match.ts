@@ -43,6 +43,11 @@ export interface MatchContext {
   /** Search results by source and normalised query (and AniList entries by id), so lookups happen once per run. */
   readonly cache: Map<string, Entry[]>;
   /**
+   * Discs already filed that this run doesn't match, by their entries' source (the owner's choices included): with this
+   * run's own filings they say whether the library is an anime library (see `ANIME_LIBRARY_SHARE`).
+   */
+  readonly filed?: { readonly anilist: number; readonly other: number };
+  /**
    * Called as each group (a parent folder) is done, for progress, with that group's discs' matches so far (rule 4 is
    * applied to the groups done) and the entries they name, so a long run can save its progress.
    */
@@ -97,12 +102,20 @@ const TOP_LEVEL_DEPTH = 0;
  * service then re-matches every disc on its next run, from its lookup cache, so the library follows the new rules.
  * @internal
  */
-export const MATCH_RULES_VERSION = 7;
+export const MATCH_RULES_VERSION = 8;
 /**
  * Groups failing in a row (SourceUnavailable) before a run stops, leaving the rest for the next run.
  * @internal
  */
 export const CIRCUIT_BREAKER = 5;
+/**
+ * An anime library: AniList entries are at least this share of its filed discs, of `ANIME_LIBRARY_MIN` or more. In one,
+ * an exactly fitting AniList entry whose only rivals are TMDB entries is the pick (in a library of some 1,600 discs
+ * filed by hand it was the owner's title for 94 in 100 such discs); elsewhere the disc may as well be the live-action
+ * work of that name, and it stays several-fit.
+ */
+const ANIME_LIBRARY_SHARE = 2 / 3;
+const ANIME_LIBRARY_MIN = 30;
 /** Prequel links followed to find an AniList entry's place in its chain. */
 const MAX_CHAIN = 20;
 
@@ -264,6 +277,13 @@ interface Pending {
   readonly folderDiscs: number;
 }
 
+/** What a several-fit disc is in an anime library: Unsorted for another reason, or waiting for its place. */
+interface AnimeAlternative {
+  readonly discId: string;
+  readonly match: DiscMatch | Pending;
+  readonly entries: Map<string, Entry>;
+}
+
 const naturalOrder = (a: string, b: string): number => a.localeCompare(b, undefined, { numeric: true });
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -287,7 +307,29 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
   const entries = new Map<string, Entry>();
   const pending: Pending[] = [];
   const dvdPending: Pending[] = [];
-  const place = (placed: Map<string, Entry>): DiscMatch[] => [...placeDiscs(pending, placed, familyMatched), ...placeDiscs(dvdPending, placed, familyMatched)];
+  const anime: AnimeAlternative[] = [];
+  const dvdAnime: AnimeAlternative[] = [];
+  /** Whether the library is an anime library, by the discs filed before this run and those this run files without asking. */
+  const animeLibrary = (): boolean => {
+    let anilist = ctx.filed?.anilist ?? 0;
+    let other = ctx.filed?.other ?? 0;
+    const count = (entryId: string): void => { if (entryId.startsWith('anilist:')) anilist++; else other++; };
+    for (const m of byDisc.values()) if (m.status === 'filed') count(m.entryId);
+    for (const p of [...pending, ...dvdPending]) count(p.entry.id);
+    return anilist + other >= ANIME_LIBRARY_MIN && anilist >= (anilist + other) * ANIME_LIBRARY_SHARE;
+  };
+  /** The matches rule 4 gives, and in an anime library the several-fit discs' alternatives in place of their own. */
+  const place = (placed: Map<string, Entry>): DiscMatch[] => {
+    const alts = animeLibrary() ? [anime, dvdAnime] : [[], []];
+    const out: DiscMatch[] = [];
+    for (const [k, own] of [pending, dvdPending].entries()) {
+      const alt = alts[k]!;
+      for (const a of alt) for (const [id, en] of a.entries) placed.set(id, en);
+      out.push(...alt.flatMap((a) => ('status' in a.match ? [a.match] : [])));
+      out.push(...placeDiscs([...own, ...alt.flatMap((a) => ('status' in a.match ? [] : [a.match]))], placed, familyMatched));
+    }
+    return out;
+  };
   /** Groups matched in this run; one that failed or wasn't reached isn't. */
   const matched = new Set<string>();
   // a disc of box 2 and up is numbered only once every group of its box family is matched, so a checkpoint (or a run
@@ -326,11 +368,13 @@ export async function matchDiscs(evidence: readonly DiscEvidence[], ctx: MatchCo
           const r = await matchGroup(key, bluray, ctx, entries, blurayEvidence);
           for (const m of r.done) byDisc.set(m.discId, m);
           pending.push(...r.pending);
+          anime.push(...r.anime);
         }
         if (dvd.length > 0) {
           const r = await matchGroup(key, dvd, ctx, entries, dvdEvidence);
           for (const m of r.done) byDisc.set(m.discId, m);
           dvdPending.push(...r.pending);
+          dvdAnime.push(...r.anime);
         }
         matched.add(key);
         failures = 0;
@@ -367,7 +411,12 @@ export function fileSetDvds(evidence: readonly DiscEvidence[], byDisc: Map<strin
     if (e.format !== 'dvd' || own?.status !== 'unsorted' || own.reason === 'source-unreachable') continue;
     const folder = groupKey(e);
     if (folder.split('/').length < SET_DEPTH) continue;
-    const siblings = evidence.filter((b) => b.format !== 'dvd' && groupKey(b) === folder).map((b) => byDisc.get(b.discId));
+    let siblings = evidence.filter((b) => b.format !== 'dvd' && groupKey(b) === folder).map((b) => byDisc.get(b.discId));
+    // a DVD in a folder of its own inside the set (`<set>/特典DVD/DISC`): the Blu-rays anywhere under the set's folder
+    const above = folder.slice(0, Math.max(0, folder.lastIndexOf('/')));
+    if (siblings.length === 0 && above.split('/').length >= SET_DEPTH && !evidence.some((b) => b !== e && b.format === 'dvd' && groupKey(b) === folder && byDisc.get(b.discId)?.status === 'filed')) {
+      siblings = evidence.filter((b) => b.format !== 'dvd' && b.path.startsWith(`${above}/`)).map((b) => byDisc.get(b.discId));
+    }
     if (siblings.length === 0) continue;
     const titles = new Set(siblings.map((m) => (m?.status === 'filed' ? m.entryId : null)));
     const [entryId] = [...titles];
@@ -424,7 +473,8 @@ function nameParse(text: string): ParsedName {
 }
 
 async function matchGroup(group: string, discs: readonly DiscEvidence[], ctx: MatchContext, entries: Map<string, Entry>, evidence: readonly DiscEvidence[]):
-  Promise<{ done: DiscMatch[]; pending: Pending[] }> {
+  Promise<{ done: DiscMatch[]; pending: Pending[]; anime: AnimeAlternative[] }> {
+  const anime: AnimeAlternative[] = [];
   const search = async (source: string, src: MetadataSource, query: string, year: number | null): Promise<Entry[]> => {
     // keyed strictly, so `God X` doesn't reuse what `Good X` found
     const key = `${source}:${normalizeStrict(query)}${year === null ? '' : `:${year}`}`;
@@ -487,18 +537,27 @@ async function matchGroup(group: string, discs: readonly DiscEvidence[], ctx: Ma
       pieces.push({ kind: 'discdb', own: true, far: false, parse, hit, found: nothingElse ? await lookUp(parse) : [] });
     }
 
-    const result = await decide(e, pieces, hit, discs.length, ctx, entries);
+    const whole = (r: Awaited<ReturnType<typeof decide>>): DiscMatch | Pending =>
+      ('status' in r ? r : { ...r, group, releaseCount, folderDiscs: r.fromParent ? discsUnder(group, evidence) : 1 });
+    const result = whole(await decide(e, pieces, hit, discs.length, ctx, entries, false));
     if ('status' in result) done.push(result);
-    else pending.push({ ...result, group, releaseCount, folderDiscs: result.fromParent ? discsUnder(group, evidence) : 1 });
+    else pending.push(result);
+    // what the disc would be in an anime library, kept aside until the run knows whether this is one; its entries
+    // go to a map of their own, so a library that isn't one never lists them
+    if ('status' in result && result.status === 'unsorted' && result.reason === 'several-fit') {
+      const found = new Map<string, Entry>();
+      const alt = whole(await decide(e, pieces, hit, discs.length, ctx, found, true));
+      if (!('status' in alt) || alt.status !== 'unsorted' || alt.reason !== 'several-fit') anime.push({ discId: e.discId, match: alt, entries: found });
+    }
   }
-  return { done, pending };
+  return { done, pending, anime };
 }
 
 /**
  * Rules 1-3 for one disc: an Unsorted match, or the entry and season waiting for rule 4. `siblings`: the discs in the
  * disc's group, itself included.
  */
-async function decide(e: DiscEvidence, given: readonly Piece[], hit: DiscDbHit | null, siblings: number, ctx: MatchContext, entries: Map<string, Entry>):
+async function decide(e: DiscEvidence, given: readonly Piece[], hit: DiscDbHit | null, siblings: number, ctx: MatchContext, entries: Map<string, Entry>, animeLibrary: boolean):
   Promise<DiscMatch | Omit<Pending, 'group' | 'releaseCount' | 'folderDiscs'>> {
   // a disc folder's label is set aside, when other evidence fits an entry, if its own exact fits are ambiguous (two or
   // more entries) or include an entry the other evidence fits: it adds nothing then. A label naming exactly one entry
@@ -671,6 +730,27 @@ async function decide(e: DiscEvidence, given: readonly Piece[], hit: DiscDbHit |
   if (scored.length === 0) return unsorted('no-title', []);
 
   for (const s of scored) compat.set(s.entry.id, await compatible(s.entry, evSeason, ctx));
+  // a season number in the evidence (`Season 2`) beside a name that fits another season's entry (the first, named
+  // plainly) is that title's season 2: the entry is replaced by its chain's, which then stands for it in the checks
+  // below. An episode range the first season holds by itself (`Season 3 (42-63)` of a 366-episode entry) says the
+  // season is a release's own division, and the disc is the first entry's
+  const standsFor = new Map<string, Entry>();
+  if (typeof evSeason === 'number') {
+    const range = named.find((p) => p.parse.episodes !== null)?.parse.episodes ?? null;
+    for (const [i, s] of scored.entries()) {
+      const c = compat.get(s.entry.id)!;
+      if (c.ok || c.unresolved || s.entry.source !== 'anilist' || !TV_FORMATS.has(s.entry.format ?? '')) continue;
+      const other = await chainSeason(s.entry, evSeason, range, ctx);
+      if (!other || other.entry.id === s.entry.id && !other.whole) continue;
+      if (scored.some((o) => o !== s && o.entry.id === other.entry.id)) continue; // found by name too: it competes as itself
+      scored[i] = { ...s, entry: other.entry };
+      standsFor.set(other.entry.id, s.entry);
+      all.set(other.entry.id, other.entry);
+      compat.set(other.entry.id, { ok: true, season: other.season });
+    }
+  }
+  /** A piece's fit of an entry, or of the entry it stands for. */
+  const fits = (p: Piece, en: Entry): number => Math.max(fit(p, en, fitSeason), standsFor.has(en.id) ? fit(p, standsFor.get(en.id)!, fitSeason) : 0);
   const fitting = scored.filter((s) => { const c = compat.get(s.entry.id)!; return c.ok || c.unresolved; }).sort((a, b) => b.score - a.score);
   // titles fit, but every one contradicts the evidence's season
   if (fitting.length === 0) return unsorted('no-season', scored.map((s) => s.entry));
@@ -682,21 +762,24 @@ async function decide(e: DiscEvidence, given: readonly Piece[], hit: DiscDbHit |
   // dropped above are the best entry's own title); a TheDiscDB hit that names none of the entries found counts too
   const universe = [...all.values()].filter((en) => !twinIds.has(en.id));
   const disagree = pieces.some((p) => {
-    const fits = universe.filter((en) => fit(p, en, fitSeason) > 0);
-    return fits.length > 0 ? !fits.includes(best.entry) : p.kind === 'discdb';
+    const fitting = universe.filter((en) => fit(p, en, fitSeason) > 0);
+    return fitting.length > 0 ? !fitting.includes(best.entry) && !fitting.includes(standsFor.get(best.entry.id)!) : p.kind === 'discdb';
   });
   if (disagree) return unsorted('sources-disagree', [...ranked, ...universe.filter((en) => pieces.some((p) => fit(p, en, fitSeason) > 0))]);
   // a folder above the disc folder's parent may support a match but is never its only evidence
-  if (!pieces.some((p) => !p.far && fit(p, best.entry, fitSeason) > 0)) return unsorted('no-title', [best.entry]);
-  if (severalTwins.length > 0) return unsorted('several-fit', severalTwins);
-  if (notTwins.length > 0) return unsorted('several-fit', [...ranked, ...notTwins]);
+  if (!pieces.some((p) => !p.far && fits(p, best.entry) > 0)) return unsorted('no-title', [best.entry]);
+  // in an anime library, an exactly fitting AniList entry whose only rivals are TMDB entries is the pick
+  const overTmdb = (rivals: readonly Entry[]): boolean =>
+    animeLibrary && best.exact && best.entry.source === 'anilist' && rivals.every((en) => en.id === best.entry.id || en.source === 'tmdb');
+  if (severalTwins.length > 0 && !(severalTwins[0]!.id === best.entry.id && overTmdb(severalTwins))) return unsorted('several-fit', severalTwins);
+  if (notTwins.length > 0 && !overTmdb([...ranked, ...notTwins])) return unsorted('several-fit', [...ranked, ...notTwins]);
   // rule 1: exactly one entry fits, and no other comes close; AniList and TMDB each fitting exactly, without being
   // twins, fit different things
   const close = fitting.slice(1).some((s) => s.score >= best.score * COMES_CLOSE_RATIO || (s.exact && s.entry.source !== best.entry.source));
-  if (close) return unsorted('several-fit', ranked);
+  if (close && !overTmdb(ranked)) return unsorted('several-fit', ranked);
   // rule 2: an exact fit, and two independent kinds of evidence agree, or the exact match has no competitor at all
   const competitor = fitting.length > 1;
-  if (competitor && (!best.exact || best.kinds.size < 2)) return unsorted('several-fit', ranked);
+  if (competitor && (!best.exact || best.kinds.size < 2) && !overTmdb(ranked)) return unsorted('several-fit', ranked);
   if (!best.exact) return unsorted(names(best.entry).some((n) => parseName(n).season !== null) ? 'no-season' : 'no-title', ranked);
   // the evidence's Japanese titles name something else than the entry's Japanese names: the disc may be another work
   // of the same name, so it isn't filed
@@ -714,7 +797,16 @@ async function decide(e: DiscEvidence, given: readonly Piece[], hit: DiscDbHit |
   // a generic disc folder (`BDROM`) in a single disc's release folder (`[BDMV][Title][Vol.2][JPN]`) takes that folder's
   // volume as its own; a range (`Vol.1-6`) parses as no volume
   const parent = named.find((p) => !p.own && p.kind === 'folder');
-  const generic = GENERIC_DISC.test(lastSegment(e.path).normalize('NFKC').trim()) && parent !== undefined && parent.parse.volume !== null &&
+  // (so does any Blu-ray's folder that carries no number of its own, in its name or its disc titles:
+  // `Vol.3/TITLE_LABEL`; a DVD beside a volume's Blu-ray is its bonus disc, see `fileSetDvds`)
+  const leaf = lastSegment(e.path).normalize('NFKC').trim().replace(/\.iso$/i, '');
+  const trailing = /(\d+)\D*$/.exec(leaf)?.[1];
+  const parentVolume = named.find((p) => !p.own && p.kind === 'folder')?.parse.volume ?? null;
+  // a label that ends in a number says something of its own unless the number is the volume's (`TITLE_VOL3` in `Vol.3`),
+  // and a structure label's number (`BD_2`) is a disc's
+  const numberless = e.format !== 'dvd' && !bonus && !STRUCTURE_LABEL.test(leaf) && (trailing === undefined || Number(trailing) === parentVolume) &&
+    named.filter((p) => p.own).every((p) => p.parse.volume === null && p.parse.disc === null && p.parse.box === null);
+  const generic = (GENERIC_DISC.test(leaf) || numberless) && parent !== undefined && parent.parse.volume !== null &&
     parent.parse.disc === null && parent.parse.box === null; // a parent naming a disc or box too is no single-disc release
   const own = generic
     ? [...named.filter((p) => p.own), { ...parent, own: true, parse: { ...parent.parse, disc: null } }]
@@ -779,6 +871,15 @@ function placeDiscs(pending: readonly Pending[], entries: Map<string, Entry>, fa
         disc = siblings.indexOf(p) + 1;
         placed = true;
       }
+      else if (siblings.length >= 2 && siblings.every((q) => q.disc === null)) {
+        // labels that end in the numbers 1 to n, one each, among the n unnumbered discs of a folder (`TITLE_1` to
+        // `TITLE_4`) are the discs' numbers; a gap, a repeat or a longer number (a catalogue number) says nothing
+        const ends = siblings.map((q) => trailingNumber(q.e.path));
+        if (ends.every((n) => n !== null) && new Set(ends).size === ends.length && Math.max(...(ends as number[])) === ends.length) {
+          disc = ends[siblings.indexOf(p)]!;
+          placed = true;
+        }
+      }
     }
     out.push(placed
       ? { discId: p.e.discId, status: 'filed', entryId: p.entry.id, season: p.season, disc, bonus: p.bonus, via: p.via }
@@ -836,6 +937,12 @@ function placeDiscs(pending: readonly Pending[], entries: Map<string, Entry>, fa
     const mixed = clashing.has(`${scopeKey(p)}\u0000${origin(p)}`) || kinds.get(scopeKey(p))!.size > 1;
     return mixed || (p.fromParent && shared.has(slotKey(p))) ? unnumbered(p) : m;
   });
+}
+
+/** The one- or two-digit number a disc folder's name ends in (an `.iso` suffix dropped), from 1 up; null without one. */
+function trailingNumber(path: string): number | null {
+  const m = /(?<!\d)(\d{1,2})\D{0,2}$/.exec(lastSegment(path).normalize('NFKC').trim().replace(/\.iso$/i, ''));
+  return m && Number(m[1]) >= 1 ? Number(m[1]) : null;
 }
 
 function unnumbered(p: Pending): DiscMatch {
@@ -1074,6 +1181,38 @@ async function anilistPlace(en: Entry, ctx: MatchContext): Promise<{ place: numb
     cur = next;
   }
   return { place: null, named, root: null };
+}
+
+/**
+ * The entry of an AniList TV entry's chain that is season `season`: the one whose names carry that season, else the
+ * chain's `season`th entry when no entry between is a part or cour of another (those share a season's number). Null
+ * when the chain doesn't say. `whole`: the episode range lies beyond the first episode and inside the chain's first
+ * entry, which is then the answer, as season 1.
+ */
+async function chainSeason(en: Entry, season: number, range: readonly [number, number] | null, ctx: MatchContext):
+  Promise<{ entry: Entry; season: number; whole: boolean } | null> {
+  const { root } = await anilistPlace(en, ctx);
+  if (!root) return null;
+  if (range !== null && range[0] > 1 && root.episodes !== null && range[1] <= root.episodes) return { entry: root, season: 1, whole: true };
+  const chain: Entry[] = [root];
+  for (let cur = root; chain.length < MAX_CHAIN;) {
+    const next = cur.relations.filter((r) => r.type === 'SEQUEL' && TV_FORMATS.has(r.format ?? ''));
+    if (next.length !== 1) break;
+    const found = await anilistEntry(next[0]!.id, ctx);
+    if (!found || chain.includes(found)) break;
+    chain.push(found);
+    cur = found;
+  }
+  const namedSeason = (x: Entry): number | null => {
+    const seen = new Set(names(x).map((n) => parseName(n).season).filter((n): n is number => n !== null));
+    return seen.size === 1 ? [...seen][0]! : null;
+  };
+  const byName = chain.filter((x) => namedSeason(x) === season);
+  const pick = byName.length > 0 ? byName[0]! : chain.slice(0, season).some((x) => x !== root && namedSeason(x) === null && names(x).some((n) => SEQUEL_MARK.test(n.normalize('NFKC'))))
+    ? null : chain[season - 1] ?? null;
+  if (!pick) return null;
+  const place = (await anilistPlace(pick, ctx)).place;
+  return place === null ? null : { entry: pick, season: place, whole: false };
 }
 
 /** Whether an entry can be the evidence's season (rule 3), and which season it files under (see DiscMatch). */

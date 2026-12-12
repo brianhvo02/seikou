@@ -21,6 +21,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **A typed subtitle delay:** in the Subtitles menu, click a subtitle file's timing shift to type it, in seconds (`-1.25`) or milliseconds (`350ms`), instead of stepping 100 ms at a time.
 - **A Back button in the player:** a ‹ button at the top left, shown with the controls, closes what is playing and returns to the screen you opened it from. It hides while a disc menu is on screen.
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
+- **More discs file themselves.** A new disc on the NAS is now filed without asking in five more cases: a name that fits one anime and otherwise only live-action works, in a library that is mostly anime; a folder that says `Season 2` beside the first season's name; a volume's folder holding one disc, whatever the disc is called; a folder of discs whose names end in 1, 2, 3; and a DVD in a folder of its own inside a Blu-ray set, which goes to that title's extras. Discs you filed yourself stay where you put them.
 
 ### Fixed
 

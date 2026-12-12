@@ -1633,9 +1633,22 @@ export class TitleService {
       const p = progress();
       await this.checkpoint(p.matches, p.entries, keys, cache, now);
     };
+    // what the library already holds, for the matcher's anime-library rule: the owner's choices, and the filed
+    // matches of the discs this run leaves alone
+    const filed = { anilist: 0, other: 0 };
+    const rematched = new Set(toMatch.map((e) => e.discId));
+    const choices = this.opts.owner.snapshot().choices;
+    for (const id of keys.keys()) {
+      const c = choices.get(id);
+      const m = this.matches.get(id);
+      const entryId = c ? (c.kind === 'title' ? c.titleId : null) : !rematched.has(id) && m?.status === 'filed' ? m.entryId : null;
+      if (entryId === null) continue;
+      if (entryId.startsWith('anilist:')) filed.anilist++;
+      else filed.other++;
+    }
     const result: MatchResult = toMatch.length === 0
       ? { matches: [], entries: new Map<string, Entry>(), aborted: false }
-      : await matchDiscs(toMatch, { anilist: this.opts.anilist, tmdb: this.opts.tmdb, discdb: this.opts.discdb, cache, onGroupDone });
+      : await matchDiscs(toMatch, { anilist: this.opts.anilist, tmdb: this.opts.tmdb, discdb: this.opts.discdb, cache, filed, onGroupDone });
 
     if (result.aborted) {
       // the sources are down: what was matched before the failures is kept, the rest waits for the next run

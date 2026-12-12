@@ -13,7 +13,7 @@ import type { DiscDbHit } from './discdb';
 import { discEpisodeCount, guessEpisodes } from './episodes';
 import type { DiscEvidence } from './disc-evidence';
 import { setOf } from './edition-facts';
-import { discVolume, type DiscVolume } from './volume';
+import { discVolume, releaseVolume, type DiscVolume } from './volume';
 import { bonusDiscIds, builtLabel, sortEditions } from './editions';
 import type { Edition, EditionDisc } from './editions';
 import { groupKey, musicRelease } from './match';
@@ -716,7 +716,9 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         continue;
       }
     }
-    filedDiscs.push({ e, target, disc, extras, choice: null, vol: extras ? null : discVolume(e.path) });
+    // a release folder's volume is the disc's only when the matcher numbered the disc by it
+    const release = releaseVolume(e.path);
+    filedDiscs.push({ e, target, disc, extras, choice: null, vol: extras ? null : discVolume(e.path) ?? (release !== null && release.volume === disc ? release : null) });
   }
   // a disc of more than one film: each film's title lists the disc, at the film's playlist where the owner named one,
   // the title the disc is filed under too when it is one of them. Only a title that is one film or one entry takes a

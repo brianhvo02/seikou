@@ -1807,7 +1807,7 @@ describe('editions: one set beside its bonus discs', () => {
     const season = cat.detail('anilist:990')!.seasons[0]!;
     expect(season.editions).toEqual([]);
     expect(season.discs.map((d) => [d.label, d.copies.map((c) => c.discId)])).toEqual([
-      ['Disc 1', [vols[0]!.discId, bonus.discId]], ['Disc 2', [vols[1]!.discId]], ['Disc 3', [vols[2]!.discId]],
+      ['Vol.1', [vols[0]!.discId, bonus.discId]], ['Vol.2', [vols[1]!.discId]], ['Vol.3', [vols[2]!.discId]],
     ]);
     expect(new Set([...vols, bonus].map((d) => cat.editionOf(d.discId))).size).toBe(1);
   });

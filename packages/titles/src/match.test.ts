@@ -1431,7 +1431,7 @@ describe('DVDs in a Blu-ray set', () => {
     expect(results[0]).toMatchObject({ status: 'filed', entryId: 'anilist:100', bonus: true, disc: null });
   });
 
-  it('never takes a root or a category folder for a set, nor a folder whose Blu-rays are in subfolders', async () => {
+  it('never takes a root or a category folder for a set; a DVD in a folder of its own inside the set is the set\'s', async () => {
     const film = entry('tmdb-movie:600', { english: 'Lantern Road' }, { year: 2020 });
     const sources = (): MatchContext => ctx(fake({ 火斬りの剣: [EMBER] }), fake({ 'Lantern Road': [film] }));
     const inCategory = 'mediaA/Movies/VIDEO_DISC';
@@ -1444,7 +1444,7 @@ describe('DVDs in a Blu-ray set', () => {
     expect(byDisc(matches, 'mediaA/Movies/Lantern Road (2020)')).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:600' });
     expect(byDisc(matches, inCategory).status).toBe('unsorted');
     expect(byDisc(matches, inRoot).status).toBe('unsorted');
-    expect(byDisc(matches, above).status).toBe('unsorted');
+    expect(byDisc(matches, above)).toMatchObject({ status: 'filed', entryId: EMBER.id, season: null, disc: null, bonus: true });
   });
 
   const films = (): MatchContext =>
@@ -1476,5 +1476,77 @@ describe('DVDs in a Blu-ray set', () => {
     expect(byDisc(matches, blu)).toMatchObject({ status: 'filed', entryId: 'tmdb-movie:601', bonus: false });
     // and with the DVD gone, the Blu-ray's match is the same
     expect(byDisc((await matchDiscs([ev(blu)], films())).matches, blu)).toEqual(byDisc(matches, blu));
+  });
+});
+
+describe('rules measured against a library filed by hand', () => {
+  const related = (type: string, id: string): Entry['relations'][number] => ({ type, id, format: 'TV', startDate: null });
+  const status = (m: DiscMatch): string => (m.status === 'filed' ? `${m.entryId}#${m.season}#${m.disc}` : m.status === 'unsorted' ? m.reason : m.status);
+  const run = async (paths: readonly string[], c: MatchContext): Promise<string[]> => {
+    const { matches } = await matchDiscs(paths.map((p) => ev(p)), c);
+    return paths.map((p) => status(byDisc(matches, p)));
+  };
+
+  describe('an anime library prefers an exact AniList entry over TMDB rivals', () => {
+    const show = entry('anilist:3100', { english: 'Paper Kite' }, { year: 2018, episodes: 12 });
+    const film = entry('tmdb-movie:3101', { english: 'Paper Kite' }, { year: 1998, kind: 'movie' });
+    const sources = (filed?: MatchContext['filed']): MatchContext =>
+      ({ ...ctx(fake({ 'Paper Kite': [show] }), fake({ 'Paper Kite': [film] })), ...(filed ? { filed } : {}) });
+    const path = 'media0/Shelf/Paper Kite/DISC1';
+
+    it('stays several-fit in a library that is not known to be one', async () => {
+      expect(await run([path], sources())).toEqual(['several-fit']);
+      expect(await run([path], sources({ anilist: 10, other: 2 }))).toEqual(['several-fit']); // too few discs to say
+      expect(await run([path], sources({ anilist: 30, other: 30 }))).toEqual(['several-fit']);
+    });
+
+    it('files under the AniList entry where two discs in three are AniList\'s', async () => {
+      expect(await run([path], sources({ anilist: 40, other: 10 }))).toEqual(['anilist:3100#1#1']);
+    });
+
+    it('never over another AniList entry', async () => {
+      const other = entry('anilist:3102', { english: 'Paper Kite' }, { year: 2005, episodes: 26 });
+      const c = { ...ctx(fake({ 'Paper Kite': [show, other] }), fake({ 'Paper Kite': [film] })), filed: { anilist: 40, other: 10 } };
+      expect(await run([path], c)).toEqual(['several-fit']);
+    });
+  });
+
+  describe('a season number beside the first season\'s name', () => {
+    const s1 = entry('anilist:3200', { english: 'Harbor Line' }, { year: 2019, episodes: 50, relations: [related('SEQUEL', 'anilist:3201')] });
+    const s2 = entry('anilist:3201', { english: 'Harbor Line: Low Tide' }, { year: 2021, episodes: 12, relations: [related('PREQUEL', 'anilist:3200')] });
+    const sources = (): MatchContext => ctx(fake({ 'Harbor Line': [s1] }, [], [s2]), null);
+
+    it('is the chain\'s entry at that place', async () => {
+      expect(await run(['media0/Anime/Harbor Line/Season 2/DISC1'], sources())).toEqual(['anilist:3201#2#1']);
+    });
+
+    it('is the first entry when the episode range lies inside it', async () => {
+      expect(await run(['media0/Anime/Harbor Line Season 2 (13-24)/DISC1'], sources())).toEqual(['anilist:3200#1#1']);
+    });
+
+    it('says nothing past the chain\'s end', async () => {
+      expect(await run(['media0/Anime/Harbor Line/Season 3/DISC1'], sources())).toEqual(['no-season']);
+    });
+  });
+
+  describe('disc numbers from folder names', () => {
+    const brasswick = entry('anilist:3300', { english: 'Brasswick' }, { year: 2016, episodes: 24 });
+    const sources = (): MatchContext => ctx(fake({ Brasswick: [brasswick] }), null);
+    const R = 'media0/Anime';
+
+    it('a volume folder numbers the one Blu-ray in it, whatever its label', async () => {
+      expect(await run([`${R}/[Brasswick][Vol.3]/BRASSWICK_LABEL`], sources())).toEqual(['anilist:3300#1#3']);
+      expect(await run([`${R}/[Brasswick][Vol.3]/BRASSWICK_VOL3`], sources())).toEqual(['anilist:3300#1#3']);
+      // a label ending in another number says something of its own
+      expect(await run([`${R}/[Brasswick][Vol.3]/BRASSWICK_5`], sources())).toEqual(['no-disc-number']);
+    });
+
+    it('labels ending in 1 to n number the unnumbered discs of a folder', async () => {
+      const discs = [1, 2, 3].map((n) => `${R}/Brasswick/BRASSWICK_${n}`);
+      expect(await run(discs, sources())).toEqual([1, 2, 3].map((n) => `anilist:3300#1#${n}`));
+      // a gap or a catalogue number says nothing
+      expect(await run([`${R}/Brasswick/BRASSWICK_1`, `${R}/Brasswick/BRASSWICK_3`], sources())).toEqual(['no-disc-number', 'no-disc-number']);
+      expect(await run([`${R}/Brasswick/ABCX-1001`, `${R}/Brasswick/ABCX-1002`], sources())).toEqual(['no-disc-number', 'no-disc-number']);
+    });
   });
 });
