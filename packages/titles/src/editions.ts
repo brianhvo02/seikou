@@ -66,15 +66,25 @@ interface Building {
   founders: ReadonlySet<string> | null;
 }
 
+/** The folder a disc's own folder sits in. */
+const folderOf = (x: EditionDisc): string => x.e.segments.slice(0, -1).join('/');
+
 /**
  * How two different discs clash. With both discs' episodes known, only covering an episode both is a clash
- * (`strong`), whatever their numbers. Otherwise the same disc number is a `weak` clash, unless either disc is known to
+ * (`strong`), whatever their numbers; not the one episode a disc ends on and the next disc in the same folder begins
+ * with. Otherwise the same disc number is a `weak` clash, unless either disc is known to
  * hold no episodes (a bonus disc filed with a volume's number).
  */
 function clash(a: EditionDisc, b: EditionDisc): 'strong' | 'weak' | null {
   if (a.episodes !== null && b.episodes !== null) {
     const theirs = new Set(b.episodes);
-    return a.episodes.some((n) => theirs.has(n)) ? 'strong' : null;
+    const both = a.episodes.filter((n) => theirs.has(n));
+    if (both.length === 0) return null;
+    // one release's neighbouring discs may repeat the episode between them (its long cut opens the next disc)
+    const [low, high] = (a.disc ?? 0) < (b.disc ?? 0) ? [a, b] : [b, a];
+    const seam = both.length === 1 && low.disc !== null && high.disc === low.disc + 1 &&
+      both[0] === Math.max(...low.episodes!) && both[0] === Math.min(...high.episodes!) && folderOf(a) === folderOf(b);
+    return seam ? null : 'strong';
   }
   const empty = (x: EditionDisc): boolean => x.episodes !== null && x.episodes.length === 0;
   return a.disc !== null && a.disc === b.disc && !empty(a) && !empty(b) ? 'weak' : null;

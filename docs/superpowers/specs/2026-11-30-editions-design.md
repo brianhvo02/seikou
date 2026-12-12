@@ -78,6 +78,8 @@ season has at least one edition; a season with one edition shows none of this (a
   their set; the rest are one volume per top-level folder, so a parent folder alone does not define a set.
 - **A second edition forms** when a set lands in a season and, against the discs already there, either a disc number
   collides with a disc that is not the same disc, or its discs cover episodes the existing edition already covers.
+  One episode is excused: the episode a disc ends on when the next-numbered disc in the same folder begins with it (a
+  long cut opening the next disc), so such a season stays one edition (added 2026-12-12).
   Otherwise the set joins the existing edition (a set completed later, a missing volume added, single volumes arriving
   one per folder). A film title's discs: a second release of the same film (a remaster, a deluxe set) is always its own
   edition when its main feature disc is not the same disc.

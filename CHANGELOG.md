@@ -25,6 +25,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **A season's discs no longer split into two editions over one repeated episode.** Where a disc ends on an episode and the next disc opens with it again (its extended cut, say), the NAS showed the first of the two as a separate one-disc edition, so the season looked like it was missing a disc.
 - **A song or chapter picked from a pop-up menu no longer sends some discs back to the beginning.** A menu button that jumps to a chapter now ends there, as on a player; before, the commands after the jump ran too, and on some concert discs they restarted the title.
 - **Movies are marked in the library's combined list** with a small Movie tag, and the top bar on a phone puts the back and forward buttons, theme and help on a row of their own.
 - **Subtitles kept in a separate file on the disc** follow that file's own timing and the right file for each part of a playlist, as a player reads them.

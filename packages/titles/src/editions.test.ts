@@ -365,4 +365,28 @@ describe('sortEditions', () => {
     expect(sort(fr)[0]!.label).toBe('2 discs');
     expect(sort([d('m/Kiln Road', { fp: 'x' })])[0]!.label).toBe('1 disc');
   });
+
+  describe('an episode repeated where one disc ends and the next begins', () => {
+    // a season whose disc 3 opens with the long cut of the episode disc 2 closes on
+    const season = (codecOf2: string, ranges: readonly [number, number][]): EditionDisc[] =>
+      ranges.map(([a, b], i) => {
+        const codec = i === 1 ? codecOf2 : 'AVC';
+        const e = (n: number): string => `E${n.toString().padStart(2, '0')}`;
+        return d(`m/Harbor.Line.2019.1080p-grp/Harbor.Line.S02.1080p-grp/Harbor.Line.S02${e(a)}-${e(b)}.1080p.${codec}-grp`,
+          { fp: `hl${i + 1}`, disc: i + 1, eps: Array.from({ length: b - a + 1 }, (_, k) => a + k) });
+      });
+    const overlapping: [number, number][] = [[1, 5], [6, 10], [10, 13], [14, 17], [18, 20]];
+
+    it('is one edition, whatever the discs\' folders are called', () => {
+      for (const codec of ['AVC', 'VC-1']) {
+        const out = sort(season(codec, overlapping));
+        expect(out.map((ed) => ed.discs.length)).toEqual([5]);
+      }
+    });
+
+    it('still splits discs that share more than that episode, or that are not neighbours', () => {
+      expect(sort(season('VC-1', [[1, 5], [6, 10], [9, 13]])).length).toBe(2);
+      expect(sort(season('VC-1', [[1, 5], [6, 10], [11, 13], [10, 12]])).length).toBe(2);
+    });
+  });
 });
