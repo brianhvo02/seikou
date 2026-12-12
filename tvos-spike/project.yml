@@ -13,6 +13,8 @@ targets:
         buildPhase: resources
       - path: build/engine.js
         buildPhase: resources
+      - path: build/play.js
+        buildPhase: resources
       - path: build/real.pack
         buildPhase: resources
         optional: true

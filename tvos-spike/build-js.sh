@@ -9,3 +9,6 @@ cat js/shims.js build/bench.bundle.js > build/bench.js
 #   node js/pack.mjs <disc folder> build/real.pack --streams=<clip>=<MB>,…   (megabytes kept of each clip named)
 ../node_modules/.bin/esbuild js/engine-bench.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/engine.bundle.js --log-level=warning
 cat js/shims.js build/engine.bundle.js > build/engine.js
+# the player with the app's hardware video decoder (js/play.ts)
+../node_modules/.bin/esbuild js/play.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/play.bundle.js --log-level=warning
+cat js/shims.js build/play.bundle.js > build/play.js

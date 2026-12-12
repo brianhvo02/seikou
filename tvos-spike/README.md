@@ -22,3 +22,11 @@ Measured 2026-12-12 on an Apple TV 4K (2nd generation), tvOS 27.2.1, on 32 s of 
 film took 9% of one core, 15% with subtitles and the menu up; a key press took about 0.15 s and opening the pop-up
 menu 0.27 s; the film's start paused 3.5 s decoding the pop-up menu's graphics, a bit at a time. With `decodeRle` reading
 bytes: 10.7 times real time overall and a 0.5 s pause. `WebAssembly` exists in the app's JavaScript context; `SharedArrayBuffer` does not.
+
+## Video on the hardware decoder
+
+`js/play.ts` plays the packed disc in real time: the app calls `frame()` sixty times a second, and the player's video
+decoder is the app's (`Sources/Video.swift`): each H.264 access unit goes to an `AVSampleBufferDisplayLayer` as a
+length-prefixed sample with its time on the playlist, and the layer's timebase is kept on the player's clock. Seen on
+the Apple TV 2026-12-12: the disc's opening and its film play at their frame rates (30 and 24 a second), with the
+script at 7 to 14% of a core for the opening and 23% for the film. No sound, no subtitles or menus drawn, no HEVC.

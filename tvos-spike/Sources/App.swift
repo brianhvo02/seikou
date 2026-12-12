@@ -38,24 +38,43 @@ final class Bench: ObservableObject {
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)
         ctx.setObject(nowFn, forKeyedSubscript: "now" as NSString)
         ctx.setObject(readFn, forKeyedSubscript: "readBin" as NSString)
+        let decodeFn: @convention(block) (JSValue, Double, Bool) -> Void = { data, pts, key in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard let obj = data.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil) else { return }
+            let off = JSObjectGetTypedArrayByteOffset(c, obj, nil), len = JSObjectGetTypedArrayByteLength(c, obj, nil)
+            VideoOut.shared.decode(base.assumingMemoryBound(to: UInt8.self) + off, len, ptsUs: pts, key: key)
+        }
+        let flushFn: @convention(block) () -> Void = { VideoOut.shared.flush() }
+        let clockFn: @convention(block) (Double, Bool) -> Void = { us, playing in VideoOut.shared.clock(us: us, playing: playing) }
+        let statusFn: @convention(block) () -> String = { VideoOut.shared.status() }
+        ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
+        ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
+        ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
+        ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
         ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real';")
-        guard let url = Bundle.main.url(forResource: "engine", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no engine.js") }
+        guard let url = Bundle.main.url(forResource: "play", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no play.js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         say("device \(model), \(ProcessInfo.processInfo.operatingSystemVersionString)")
         ctx.evaluateScript(src, withSourceURL: url)
+        // the player's frame loop: sixty times a second on this thread (promises settle as each call returns)
+        guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else { return }
+        var next = CACurrentMediaTime()
+        while true {
+            frame.call(withArguments: [])
+            next += 1.0 / 60
+            let wait = next - CACurrentMediaTime()
+            if wait > 0 { Thread.sleep(forTimeInterval: wait) } else { next = CACurrentMediaTime() }
+        }
     }
 }
 
 struct ContentView: View {
     @StateObject private var bench = Bench()
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(bench.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line).font(.system(size: 28, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }.padding(60)
+        ZStack(alignment: .bottomLeading) {
+            VideoView().ignoresSafeArea()
+            Text(bench.lines.last ?? "").font(.system(size: 22, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
         }
         .onAppear { bench.start() }
     }
