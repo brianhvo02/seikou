@@ -1,0 +1,32 @@
+name: SeikouSpike
+options:
+  bundleIdPrefix: dev.seikou.spike
+  deploymentTarget:
+    tvOS: "18.0"
+targets:
+  SeikouSpike:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources
+      - path: build/bench.js
+        buildPhase: resources
+      - path: ../fixtures/synthetic/disc1/BDMV/STREAM/00001.m2ts
+        buildPhase: resources
+      - path: ../packages/bdj-classlib/rt-bdj.jar
+        buildPhase: resources
+      - path: ../packages/bdj-classlib/libbluray-j2se.jar
+        buildPhase: resources
+      - path: ../packages/bdj-classlib/libbluray-awt-j2se.jar
+        buildPhase: resources
+      - path: ../tests/bdj/conformance.jar
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.spike.bench
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
