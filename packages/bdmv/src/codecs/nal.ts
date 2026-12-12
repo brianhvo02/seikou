@@ -7,15 +7,11 @@
 export function splitAnnexB(data: Uint8Array): Uint8Array[] {
   const nals: Uint8Array[] = [];
   let start = -1;
-  let i = 0;
-  while (i + 2 < data.length) {
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      if (start >= 0) nals.push(trimTrailingZeros(data.subarray(start, i)));
-      i += 3;
-      start = i;
-    } else {
-      i++;
-    }
+  // a start code ends in 0x01: indexOf finds each 0x01 in native code, which matters where JavaScript runs without a JIT
+  for (let one = data.indexOf(1, 2); one >= 0; one = data.indexOf(1, one + 1)) {
+    if (data[one - 1] !== 0 || data[one - 2] !== 0) continue;
+    if (start >= 0) nals.push(trimTrailingZeros(data.subarray(start, one - 2)));
+    start = one + 1;
   }
   if (start >= 0 && start < data.length) nals.push(trimTrailingZeros(data.subarray(start)));
   return nals.filter((n) => n.length > 0);
