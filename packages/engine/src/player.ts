@@ -3227,6 +3227,7 @@ export class Player {
       liveTime: this.deps.navigation !== 'libbluray',
       navTimer: this.deps.navigation !== 'libbluray',
       menuFallback: this.deps.navigation !== 'libbluray',
+      linkEnds: this.deps.navigation !== 'libbluray',
       ...(this.streamRules ? { streamRules: this.streamRules, asPlayer: true } : {}),
       emit: (e) => this.onNavigatorEvent(e),
       nowScr: () => this.deps.nowMs() * SCR_PER_MS,

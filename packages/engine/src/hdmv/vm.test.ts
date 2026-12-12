@@ -3,9 +3,9 @@ import { asm, buildMovieObjects, imm, psr, reg } from '../../../../tests/helpers
 import { parseMovieObjects } from '@seikou/bdmv/mobj-parser';
 import { RegisterFile } from './registers';
 import type { ProgramPosition } from '../protocol';
-import { HdmvEventType, HdmvVm, positionFits, type HdmvEvent } from './vm';
+import { HdmvEventType, HdmvVm, positionFits, type HdmvEvent, type HdmvVmOptions } from './vm';
 
-function vm(objects: Array<{ cmds: Uint8Array[]; resumeIntention?: boolean; menuCallMask?: boolean; titleSearchMask?: boolean }>, opts = { numTitles: 3, firstPlay: true, topMenu: true, seed: 1 }) {
+function vm(objects: Array<{ cmds: Uint8Array[]; resumeIntention?: boolean; menuCallMask?: boolean; titleSearchMask?: boolean }>, opts: HdmvVmOptions = { numTitles: 3, firstPlay: true, topMenu: true, seed: 1 }) {
   const regs = new RegisterFile();
   const m = new HdmvVm(parseMovieObjects(buildMovieObjects(objects)), regs, opts);
   return { m, regs };
@@ -165,6 +165,16 @@ describe('HdmvVm branching and playback', () => {
     expect(m.setObject(cmds)).toBe(0);
     const evs = runAll(m);
     expect(evs.map((e) => e?.type)).toEqual(expect.arrayContaining([HdmvEventType.PLAY_PI, HdmvEventType.SET_BUTTON_PAGE]));
+  });
+
+  it.each([[false, 1], [true, 0]])('a link from a button ends the button program only as a player (linkEnds %s)', (linkEnds, want) => {
+    const { m, regs } = vm([{ cmds: [asm.playPl(imm(1))] }], { numTitles: 3, firstPlay: true, topMenu: true, seed: 1, linkEnds });
+    start(m); m.run();
+    const cmds = [asm.linkMk(imm(2)), asm.set('move', reg(1), imm(1))].map((b) => parseMovieObjects(buildMovieObjects([{ cmds: [b] }])).objects[0].cmds[0]);
+    expect(m.setObject(cmds)).toBe(0);
+    const evs = runAll(m);
+    expect(evs.map((e) => e?.type)).toContain(HdmvEventType.PLAY_PM);
+    expect(regs.gprRead(1)).toBe(want);
   });
 
   it('SET_BUTTON_PAGE in a movie object writes PSR10/11 directly', () => {

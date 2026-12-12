@@ -46,6 +46,11 @@ export interface HdmvVmOptions {
   readonly topMenu: boolean;
   /** Seed of the RND instruction's generator; the wall clock in seconds when absent. */
   readonly seed?: number;
+  /**
+   * A link from a button (LINK_PI, LINK_MK) ends the button's program, as a player does: discs follow a link with the
+   * commands of another branch. libbluray runs on into them, and so does the VM without this.
+   */
+  readonly linkEnds?: boolean;
 }
 
 const PSR_FLAG = 0x80000000;
@@ -549,8 +554,8 @@ export class HdmvVm {
               case PlayOpt.PLAY_PL: this._playAt(dst, -1, -1); break;
               case PlayOpt.PLAY_PL_PI: this._playAt(dst, src, -1); break;
               case PlayOpt.PLAY_PL_PM: this._playAt(dst, -1, src); break;
-              case PlayOpt.LINK_PI: this._linkAt(dst, -1); break;
-              case PlayOpt.LINK_MK: this._linkAt(-1, dst); break;
+              case PlayOpt.LINK_PI: if (this._linkAt(dst, -1) === 0 && this.opts.linkEnds) this.pc = TERMINATE_PC; break;
+              case PlayOpt.LINK_MK: if (this._linkAt(-1, dst) === 0 && this.opts.linkEnds) this.pc = TERMINATE_PC; break;
               case PlayOpt.TERMINATE_PL: if (this._playStop() === 0) incPc = 0; break;
               default: break;
             }

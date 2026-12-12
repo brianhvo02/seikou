@@ -55,6 +55,7 @@ composition timeout runs `compositionTimeout`: the controller is reset, the menu
 - The composition timeout removes the menu at once, without the page's out-effect.
 - A selection timeout that arrives while a pop-up menu is closed or a page effect runs is dropped, not retried.
 - The clock is the playlist's, so a paused disc reaches no timeout.
+- A link from a button (LINK_PI, LINK_MK) ends the button's commands, as a player does; libbluray runs on into what follows. Discs put another branch's commands after a link (a jump to the title for the case the link doesn't cover), and running them restarted the title after every chapter pick. `HdmvVmOptions.linkEnds`, on in the player and off in every libbluray comparison.
 
 ## Tests
 

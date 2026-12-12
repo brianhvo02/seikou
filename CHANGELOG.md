@@ -24,6 +24,7 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 
 ### Fixed
 
+- **A song or chapter picked from a pop-up menu no longer sends some discs back to the beginning.** A menu button that jumps to a chapter now ends there, as on a player; before, the commands after the jump ran too, and on some concert discs they restarted the title.
 - **Movies are marked in the library's combined list** with a small Movie tag, and the top bar on a phone puts the back and forward buttons, theme and help on a row of their own.
 - **Subtitles kept in a separate file on the disc** follow that file's own timing and the right file for each part of a playlist, as a player reads them.
 - **Playlists that mix kinds of video** (a film item and an interlaced or standard-definition one, say) play each part with its own decoder and deinterlacing; before, the first part's settings were used throughout.

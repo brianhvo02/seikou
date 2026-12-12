@@ -179,6 +179,8 @@ export interface NavigatorDeps {
    * every libbluray comparison.
    */
   readonly igAsLibbluray?: boolean;
+  /** A link from a button ends the button's program (`HdmvVmOptions.linkEnds`); off in every libbluray comparison. */
+  readonly linkEnds?: boolean;
   /**
    * _preload_m2ts for an IG sub-path: reads the whole sub-path clip and returns the PES units of all its IG PIDs (each
    * unit carries its `pid`) in stream order; the navigator filters by the PID PSR0 names at each init. Rejects when the
@@ -895,6 +897,7 @@ export class Navigator implements DiscNavigator {
         firstPlay: this.isSupported(index.firstPlay),
         topMenu: this.isSupported(index.topMenu),
         seed: this.deps.seed,
+        ...(this.deps.linkEnds ? { linkEnds: true } : {}),
       });
     }
     return this.vm;
