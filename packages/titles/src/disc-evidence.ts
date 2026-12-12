@@ -8,7 +8,19 @@ export interface DiscEvidence {
   readonly discTitles: readonly { readonly lang: string; readonly name: string }[]; // bdmt di:name per language
   readonly segments: readonly string[]; // folder names from below the root down to the disc folder or ISO file name
   readonly catalogueNumbers: readonly string[];
-  readonly playlists: readonly { readonly id: string; readonly durationS: number; readonly chapters: number; readonly clips: readonly string[] }[];
+  /**
+   * The disc's playlists. `items` is each play item's length in seconds, in step with `clips`, and `marks` each
+   * chapter's start in seconds on the playlist's own time: what tells the episodes inside a play-all apart. Both are
+   * absent from a disc that is no Blu-ray and from evidence cached before they were recorded, which is read again.
+   */
+  readonly playlists: readonly {
+    readonly id: string;
+    readonly durationS: number;
+    readonly chapters: number;
+    readonly clips: readonly string[];
+    readonly items?: readonly number[];
+    readonly marks?: readonly number[];
+  }[];
   /** The main title's HDR format from its clips' CLPI (`dv`, `hdr10plus`, `hdr10`), null for SDR or when unread. */
   readonly dynamicRange: DynamicRange | null;
   /**

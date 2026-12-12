@@ -600,6 +600,27 @@ describe('FansubService', () => {
       expect(readFileSync(store.originalPath(id)!, 'utf8')).toBe(FULL);
     });
 
+    it('a release upload for an episode inside a play-all is lined up on that part alone and placed at its start', async () => {
+      const seen: unknown[] = [];
+      currentEpisodes = [
+        { number: 1, name: null, runtimeMin: 1, discId: 'speech', playlistId: '00000', startS: 0, endS: 60 },
+        { number: 2, name: null, runtimeMin: 1, discId: 'speech', playlistId: '00000', startS: 60, endS: 120 },
+      ];
+      try {
+        const { svc, store } = setup({ aligner: async (_disc, _playlist, _ms, _ass, _decoder, _signal, options) => { seen.push(options?.part); return OFFSET; } });
+        const id = await releaseUpload(store, 2, 2, FULL);
+        svc.lineUpRelease(id);
+        await vi.waitFor(() => expect(alignmentOf(store, id)).toEqual(OFFSET));
+        expect(seen).toEqual([{ fromMs: 60_000, toMs: 120_000 }]);
+        const s = store.get(id)!;
+        expect(isRelease(s) && s.source.linedUpOn).toEqual({ discKey: 'd.speech', playlistId: '00000', fromMs: 60_000 });
+        expect(s.attachment).toMatchObject({ kind: 'episode', episode: 2, playlistId: '00000', startMs: 60_000 });
+        expect(svc.stale(s)).toBe(false);
+      } finally {
+        currentEpisodes = episodes;
+      }
+    });
+
     it('ASS tracks of one release file share the offset of the one with the most dialogue', async () => {
       const fake = fakeAligner(OFFSET);
       const { svc, store } = setup({ aligner: fake.align });

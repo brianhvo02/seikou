@@ -127,6 +127,13 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Where a track is lined up: a disc's playlist, and for an episode that is one part of a play-all, that part in playlist milliseconds. */
+interface LineUpTarget { readonly discId: string; readonly discKey: string; readonly playlistId: string; readonly part?: { readonly fromMs: number; readonly toMs: number } }
+
+/** The part of its playlist an episode is, when it is one. */
+const partOf = (ep: { readonly startS?: number; readonly endS?: number }): { part?: { fromMs: number; toMs: number } } =>
+  ep.startS !== undefined && ep.endS !== undefined ? { part: { fromMs: Math.round(ep.startS * 1000), toMs: Math.round(ep.endS * 1000) } } : {};
+
 const blank = (titleId: string): FansubTitleState => ({ titleId, lastRunAt: null, running: false, nothingFound: false, seasons: {}, episodes: {} });
 const trackKey = (fileId: number, track: number): string => `${fileId}:${track}`;
 
@@ -225,15 +232,15 @@ export class FansubService {
     this.opts.state.markDeleted(shownIn ?? attachment.titleId, source.toshoFileId, source.track);
   }
 
-  /** The disc and playlist a fansub would be lined up on now: its episode's current one, else its attachment's. */
-  private target(s: StoredSubtitle): { discId: string; discKey: string; playlistId: string } | null {
+  /** The disc and playlist (and the part of it, in a play-all) a fansub would be lined up on now: its episode's current one, else its attachment's. */
+  private target(s: StoredSubtitle): LineUpTarget | null {
     const a = s.attachment;
     const catalogue = this.opts.titles.catalogue();
     const detail = a.titleId !== undefined ? catalogue.detail(a.titleId) : null;
     if (a.kind === 'episode') {
       const ep = this.episodeOf(a);
       const key = ep ? this.opts.discKey(ep.discId) : null;
-      if (ep && key !== null) return { discId: ep.discId, discKey: key, playlistId: ep.playlistId };
+      if (ep && key !== null) return { discId: ep.discId, discKey: key, playlistId: ep.playlistId, ...partOf(ep) };
     }
     // the season discs of every edition: an attachment stays on its own disc whichever edition is shown
     const ids = detail ? detail.seasons.flatMap((x) => seasonDiscIds(catalogue, detail.title.id, x, false)) : [];
@@ -260,8 +267,8 @@ export class FansubService {
     const a = subtitle.attachment;
     const ep = a.kind === 'episode' ? this.episodeOf(a) : undefined;
     const key = ep ? this.opts.discKey(ep.discId) : null;
-    const now = ep && key !== null ? { discKey: key, playlistId: ep.playlistId } : { discKey: a.discKey, playlistId: a.playlistId };
-    return on.discKey !== now.discKey || on.playlistId !== now.playlistId;
+    const now = ep && key !== null ? { discKey: key, playlistId: ep.playlistId, fromMs: partOf(ep).part?.fromMs } : { discKey: a.discKey, playlistId: a.playlistId, fromMs: on.fromMs };
+    return on.discKey !== now.discKey || on.playlistId !== now.playlistId || on.fromMs !== now.fromMs;
   }
 
   /**
@@ -343,7 +350,7 @@ export class FansubService {
    * when none has more; null when the disc or the playlist's length can't be had.
    */
   private async alignOn(
-    target: { discId: string; playlistId: string }, members: readonly StoredSubtitle[], first: StoredSubtitle, signal?: AbortSignal,
+    target: Pick<LineUpTarget, 'discId' | 'playlistId' | 'part'>, members: readonly StoredSubtitle[], first: StoredSubtitle, signal?: AbortSignal,
   ): Promise<FansubAlignment | null> {
     const disc = await this.opts.discs(target.discId);
     const duration = this.opts.durationMs(target.discId, target.playlistId);
@@ -358,21 +365,22 @@ export class FansubService {
       if (n > most) { base = text; most = n; }
     }
     if (base === null) return null;
-    return this.aligner(disc, target.playlistId, duration, base, this.opts.decoder, signal, { log: this.log });
+    return this.aligner(disc, target.playlistId, duration, base, this.opts.decoder, signal, { log: this.log, ...(target.part ? { part: target.part } : {}) });
   }
 
   /** Writes a track retimed by `alignment` from its original, notes what it was lined up on, and follows its episode to `on`. */
-  private place(s: StoredSubtitle, alignment: FansubAlignment, on: { discKey: string; playlistId: string }): StoredSubtitle | null {
+  private place(s: StoredSubtitle, alignment: FansubAlignment, on: Pick<LineUpTarget, 'discKey' | 'playlistId' | 'part'>): StoredSubtitle | null {
     const { store } = this.opts;
     const original = store.originalPath(s.id);
     if (original === null) return null;
     const data = Buffer.from(retime(readFileSync(original, 'utf8'), alignment));
-    const linedUpOn = { discKey: on.discKey, playlistId: on.playlistId };
+    const linedUpOn = { discKey: on.discKey, playlistId: on.playlistId, ...(on.part ? { fromMs: on.part.fromMs } : {}) };
     const done = isFansub(s) ? store.replaceFile(s.id, data, { ...s.source, alignment, linedUpOn })
       : isRelease(s) ? store.setReleaseAlignment(s.id, data, alignment, linedUpOn) : null;
     if (!done) return null;
-    if (s.attachment.kind === 'episode' && (s.attachment.discKey !== on.discKey || s.attachment.playlistId !== on.playlistId)) {
-      return store.update(s.id, { attachment: { ...s.attachment, discKey: on.discKey, playlistId: on.playlistId } });
+    if (s.attachment.kind === 'episode' && (s.attachment.discKey !== on.discKey || s.attachment.playlistId !== on.playlistId || s.attachment.startMs !== on.part?.fromMs)) {
+      const { startMs: _, ...rest } = s.attachment;
+      return store.update(s.id, { attachment: { ...rest, discKey: on.discKey, playlistId: on.playlistId, ...(on.part ? { startMs: on.part.fromMs } : {}) } });
     }
     return done;
   }
@@ -748,10 +756,11 @@ export class FansubService {
     if (packed === 'down') return { status: 'not-found', reason: 'service-unavailable' };
     const fonts = packed === 'missing' ? null : packed;
     const main = mostDialogue(fetched);
+    const { part } = partOf(ep);
     const disc = await this.opts.discs(ep.discId);
     const duration = this.opts.durationMs(ep.discId, ep.playlistId);
     const alignment = disc && duration !== null
-      ? await this.aligner(disc, ep.playlistId, duration, main.text, this.opts.decoder, signal, { log: this.log })
+      ? await this.aligner(disc, ep.playlistId, duration, main.text, this.opts.decoder, signal, { log: this.log, ...partOf(ep) })
       : UNSURE;
     signal.throwIfAborted();
 
@@ -759,7 +768,7 @@ export class FansubService {
     // joined title), as every attachment is
     const attachment: SubtitleAttachment = unit.season === null
       ? { kind: 'chapter', discKey, playlistId: ep.playlistId, chapter: 0, titleId }
-      : { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: unit.seriesId, seasonId: unit.seasonId, episode: ep.number };
+      : { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: unit.seriesId, seasonId: unit.seasonId, episode: ep.number, ...(part ? { startMs: part.fromMs } : {}) };
     // The episode's earlier fansubs make way for the new ones; the owner's edits to a track carry over to its new copy.
     // A release upload made on the episode while its tracks were fetched: it is left alone all the same. From here to
     // the last `createFansub` nothing awaits, so none can arrive unseen.
@@ -783,7 +792,7 @@ export class FansubService {
         const was = kept.get(trackKey(choice.file.id, track.track));
         const source: FansubSource = {
           kind: 'fansub', group: choice.candidate.seadex.group, tracker: choice.candidate.seadex.tracker, rank: choice.candidate.rank,
-          toshoFileId: choice.file.id, track: track.track, trackName, alignment, linedUpOn: { discKey, playlistId: ep.playlistId },
+          toshoFileId: choice.file.id, track: track.track, trackName, alignment, linedUpOn: { discKey, playlistId: ep.playlistId, ...(part ? { fromMs: part.fromMs } : {}) },
         };
         made.push(store.createFansub(
           {

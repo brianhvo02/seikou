@@ -284,6 +284,12 @@ export interface EpisodeRef {
   /** The disc holding the episode (its first copy), and the playlist on that disc that plays it. */
   readonly discId: string;
   readonly playlistId: string;
+  /**
+   * For an episode that is one part of a playlist holding several (a play-all): where it starts and ends on the
+   * playlist's time, in seconds. Absent when the playlist is the episode, and from a NAS before episodes in a play-all.
+   */
+  readonly startS?: number;
+  readonly endS?: number;
 }
 /** A movie's or music title's discs are one season with `number: null` and label ''. */
 export interface SeasonDetail {
@@ -848,9 +854,13 @@ export interface PlaylistProgress {
   readonly finished: boolean;
 }
 
-/** What a stored subtitle is for: one episode's playlist, or the start of a chapter of a disc's playlist. */
+/**
+ * What a stored subtitle is for: one episode's playlist, or the start of a chapter of a disc's playlist. `startMs`:
+ * for an episode that is one part of its playlist (a play-all), where that part starts on the playlist's time, which
+ * is where the subtitle is placed; absent when the playlist is the episode.
+ */
 export type SubtitleAttachment =
-  | { readonly kind: 'episode'; readonly discKey: string; readonly playlistId: string; readonly titleId: string; readonly seasonId: string; readonly episode: number }
+  | { readonly kind: 'episode'; readonly discKey: string; readonly playlistId: string; readonly titleId: string; readonly seasonId: string; readonly episode: number; readonly startMs?: number }
   /** `titleId`: the title it was uploaded from, so its owners still find it there when the disc is gone (listing only). */
   | { readonly kind: 'chapter'; readonly discKey: string; readonly playlistId: string; readonly chapter: number; readonly titleId?: string };
 /**
@@ -1099,7 +1109,7 @@ export interface ReleaseSource {
   /** How the timing was lined up; null while the upload waits to be. */
   readonly alignment: FansubAlignment | null;
   /** The disc and playlist the timing was worked out against; null while waiting. */
-  readonly linedUpOn: { readonly discKey: string; readonly playlistId: string } | null;
+  readonly linedUpOn: { readonly discKey: string; readonly playlistId: string; readonly fromMs?: number } | null;
 }
 
 /** True for a stored subtitle that came from a release's MKV. */

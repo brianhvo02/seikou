@@ -577,3 +577,22 @@ describe('storedSet', () => {
     expect(storedSet([alone, at('again', 0)], alone)).toEqual([alone]);
   });
 });
+describe('stored subtitles of episodes inside a play-all', () => {
+  const key = `f.${'C'.repeat(32)}`;
+  const of = (id: string, episode: number, startMs: number | undefined, over: Partial<StoredSubtitle> = {}): StoredSubtitle => ({
+    id, name: 'Lantern Road', language: 'en', offsetMs: 0, fileName: `${id}.ass`, fileSize: 10, fonts: [],
+    attachment: { kind: 'episode', discKey: key, playlistId: '00003', titleId: 't', seasonId: 's', episode, ...(startMs !== undefined ? { startMs } : {}) }, uploaderPersonId: 'p1', uploadedAt: 1, ...over,
+  });
+
+  it('places each at its episode\'s start', () => {
+    expect(startFor(of('b', 2, 1_440_000), [])).toBe(1_440_000_000);
+    expect(startFor(of('a', 1, 0), [])).toBe(0);
+  });
+
+  it('gathers the other episodes\' of the same playlist, name, language and uploader, in playing order', () => {
+    const subs = [of('c', 3, 2_880_000), of('a', 1, 0), of('b', 2, 1_440_000), of('fr', 2, 1_440_000, { language: 'fr' }), of('whole', 9, undefined)];
+    expect(storedSet(subs, subs[2]!).map((s) => s.id)).toEqual(['a', 'b', 'c']);
+    expect(storedSet(subs, subs[4]!).map((s) => s.id)).toEqual(['whole']);
+  });
+});
+

@@ -84,15 +84,28 @@ function bdmtName(xml: string): string | null {
   return name === '' ? null : name;
 }
 
-/** A playlist's duration (sum of its play items) in seconds, to the millisecond, its entry marks and its clips. */
-function playlistOf(id: string, mpls: Mpls): DiscEvidence['playlists'][number] {
-  const ticks = mpls.playItems.reduce((sum, item) => sum + Math.max(0, item.outTime - item.inTime), 0);
-  return {
-    id,
-    durationS: Math.round(ticks / 45) / 1000,
-    chapters: mpls.marks.filter((m) => m.type === MarkType.ENTRY).length,
-    clips: mpls.playItems.map((item) => item.clipId),
-  };
+/**
+ * A playlist's duration (sum of its play items) in seconds, to the millisecond, its entry marks and its clips; with
+ * `parts`, also each play item's length and each entry mark's time on the playlist.
+ */
+function playlistOf(id: string, mpls: Mpls, parts = false): DiscEvidence['playlists'][number] {
+  const lengths = mpls.playItems.map((item) => Math.max(0, item.outTime - item.inTime));
+  const ticks = lengths.reduce((sum, n) => sum + n, 0);
+  const entries = mpls.marks.filter((m) => m.type === MarkType.ENTRY);
+  const seconds = (t: number): number => Math.round(t / 45) / 1000;
+  const base: DiscEvidence['playlists'][number] = { id, durationS: seconds(ticks), chapters: entries.length, clips: mpls.playItems.map((item) => item.clipId) };
+  if (!parts) return base;
+  const starts: number[] = [];
+  let at = 0;
+  for (const n of lengths) {
+    starts.push(at);
+    at += n;
+  }
+  const marks = entries
+    .filter((m) => mpls.playItems[m.playItemRef] !== undefined)
+    .map((m) => seconds(starts[m.playItemRef]! + Math.min(lengths[m.playItemRef]!, Math.max(0, m.time - mpls.playItems[m.playItemRef]!.inTime))))
+    .sort((a, b) => a - b);
+  return { ...base, items: lengths.map(seconds), marks };
 }
 
 /** A playlist file's parse, or null when this parser can't read it (it is then left out). */
@@ -119,7 +132,7 @@ async function evidenceOf<F extends { path: string; size: number }>(
   const playlists: DiscEvidence['playlists'][number][] = [];
   const parsed: MainTitleCandidate[] = [];
   const add = (id: string, mpls: Mpls): void => {
-    playlists.push(playlistOf(id, mpls));
+    playlists.push(playlistOf(id, mpls, true));
     parsed.push({ id, mpls });
   };
   for (const f of wanted) {

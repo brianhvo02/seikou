@@ -76,28 +76,33 @@ export function forPlaylist(subs: readonly StoredSubtitle[], discKey: string, pl
 
 /**
  * The stored subtitles that go with one picked on a playlist of several episodes: those of the same playlist, language,
- * name and uploader attached to its other chapters (one for each episode, each starting at its chapter), with the picked
- * one, in chapter order. The picked one alone when it is an episode's or nothing goes with it.
+ * name and uploader attached to its other chapters (one for each episode, each starting at its chapter), or, for an
+ * episode that is one part of a play-all, those of the playlist's other episodes; with the picked one, in playing
+ * order. The picked one alone when it is a whole playlist's episode or nothing goes with it.
  */
 export function storedSet(subs: readonly StoredSubtitle[], s: StoredSubtitle): StoredSubtitle[] {
-  if (s.attachment.kind !== 'chapter' || s.pick === true) return [s];
-  const byChapter = new Map<number, StoredSubtitle>([[s.attachment.chapter, s]]);
+  /** Where on the playlist a subtitle sits, among those of its kind: its chapter, or its part's start; null for a whole playlist's. */
+  const slot = (x: StoredSubtitle): number | null => (x.attachment.kind === 'chapter' ? x.attachment.chapter : (x.attachment.startMs ?? null));
+  const own = slot(s);
+  if (own === null || s.pick === true) return [s];
+  const bySlot = new Map<number, StoredSubtitle>([[own, s]]);
   // one file name once: the text set holds a name once
   const names = new Set([s.fileName]);
   for (const x of subs) {
-    if (x.attachment.kind !== 'chapter' || x.pick === true || byChapter.has(x.attachment.chapter) || names.has(x.fileName)) continue;
+    const at = slot(x);
+    if (x.attachment.kind !== s.attachment.kind || at === null || x.pick === true || bySlot.has(at) || names.has(x.fileName)) continue;
     if (x.attachment.discKey !== s.attachment.discKey || x.attachment.playlistId !== s.attachment.playlistId) continue;
     if (x.language.toLowerCase() === s.language.toLowerCase() && x.name === s.name && x.uploaderPersonId === s.uploaderPersonId) {
-      byChapter.set(x.attachment.chapter, x);
+      bySlot.set(at, x);
       names.add(x.fileName);
     }
   }
-  return [...byChapter].sort(([a], [b]) => a - b).map(([, x]) => x);
+  return [...bySlot].sort(([a], [b]) => a - b).map(([, x]) => x);
 }
 
-/** Where a stored subtitle is placed, in playlist microseconds: an episode's at 0, a chapter's at its start; null when that chapter doesn't exist. */
+/** Where a stored subtitle is placed, in playlist microseconds: an episode's at 0 (at its part's start in a play-all), a chapter's at its start; null when that chapter doesn't exist. */
 export function startFor(s: StoredSubtitle, chapters: readonly { readonly startUs: number }[]): number | null {
-  if (s.attachment.kind === 'episode') return 0;
+  if (s.attachment.kind === 'episode') return (s.attachment.startMs ?? 0) * 1000;
   return chapters[s.attachment.chapter]?.startUs ?? null;
 }
 

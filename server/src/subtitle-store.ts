@@ -429,7 +429,7 @@ export class SubtitleStore {
   }
 
   /** Rewrites a release upload's aligned `sub/` file (the original stays) and records how it was lined up and on what; null when it isn't a release upload. */
-  setReleaseAlignment(id: string, data: Buffer, alignment: FansubAlignment, linedUpOn: { discKey: string; playlistId: string }): StoredSubtitle | null {
+  setReleaseAlignment(id: string, data: Buffer, alignment: FansubAlignment, linedUpOn: { discKey: string; playlistId: string; fromMs?: number }): StoredSubtitle | null {
     return this.edit(id, (cur) => {
       if (!isRelease(cur) || data.length === 0 || !cur.fileName) return { next: null, result: null };
       const dest = join(this.root(), id, 'sub', cur.fileName);

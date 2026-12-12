@@ -65,7 +65,7 @@ export class Library {
    * scan that reaches them, and saved without the field until then, so a restart doesn't take the stand-in as read.
    */
   private unreadRange = new Set<string>();
-  /** Discs whose cached evidence is from before 3D was recorded: the next scan reads them again. */
+  /** Discs whose cached evidence is from before 3D, or the parts of each playlist, were recorded: the next scan reads them again. */
   private unread3d = new Set<string>();
   private evidenceList: { readonly from: ReadonlyMap<string, DiscEvidence>; readonly list: readonly DiscEvidence[] } | null = null;
   /** During a scan: the evidence it started with, and what it has gathered so far. */
@@ -109,7 +109,7 @@ export class Library {
           discs.push(disc);
           if (validEvidence(ev, disc)) {
             evidence.set(disc.id, ev);
-            if (ev.threeD === undefined && ev.format === undefined) this.unread3d.add(disc.id);
+            if (ev.format === undefined && (ev.threeD === undefined || ev.playlists.some((p) => p.items === undefined))) this.unread3d.add(disc.id);
           }
           else if (isRecord(ev) && !('dynamicRange' in ev && 'languages' in ev) && validEvidence({ dynamicRange: null, languages: null, ...ev }, disc)) {
             evidence.set(disc.id, { dynamicRange: null, languages: null, ...(ev as Partial<DiscEvidence>) } as DiscEvidence);
@@ -639,6 +639,9 @@ export class Library {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
+/** Whether a playlist's optional list of times is absent or all finite numbers. */
+const isSeconds = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((n) => Number.isFinite(n)));
+
 /** A disc's evidence as library.json keeps it: without the dynamic range and languages while those are only stand-ins. */
 function savedEvidence(ev: DiscEvidence | undefined, unread: boolean): unknown {
   if (!ev || !unread) return ev;
@@ -659,7 +662,7 @@ function validEvidence(ev: unknown, disc: DiscEntry): ev is DiscEvidence {
     isStrings(ev.catalogueNumbers) &&
     Array.isArray(ev.playlists) &&
     ev.playlists.every(
-      (p) => isRecord(p) && typeof p.id === 'string' && Number.isFinite(p.durationS) && Number.isInteger(p.chapters) && isStrings(p.clips),
+      (p) => isRecord(p) && typeof p.id === 'string' && Number.isFinite(p.durationS) && Number.isInteger(p.chapters) && isStrings(p.clips) && isSeconds(p.items) && isSeconds(p.marks),
     ) &&
     // evidence cached before dynamic ranges were recorded lacks the field, and is read again
     (ev.dynamicRange === null || ev.dynamicRange === 'dv' || ev.dynamicRange === 'hdr10plus' || ev.dynamicRange === 'hdr10') &&

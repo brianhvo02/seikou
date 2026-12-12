@@ -156,6 +156,24 @@
       "banner": null
     }
   ],
+  "Tide Pool Diaries": [
+    {
+      "source": "anilist",
+      "id": "anilist:900501",
+      "kind": "series",
+      "format": "TV",
+      "names": { "english": "Tide Pool Diaries", "romaji": null, "native": null, "synonyms": [] },
+      "animation": true,
+      "year": 2021,
+      "startDate": 20210401,
+      "episodes": 2,
+      "runtimeMin": 0.0333,
+      "seasons": [],
+      "relations": [],
+      "poster": null,
+      "banner": null
+    }
+  ],
   "Willow Gate": [
     {
       "source": "anilist",

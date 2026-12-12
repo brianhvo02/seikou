@@ -55,37 +55,46 @@ export type ResumeOffer =
   | { readonly kind: 'ask'; readonly place: PlaybackPlace; readonly start: StartPoint }
   | { readonly kind: 'changed'; readonly place: PlaybackPlace };
 
-/** What the pre-flight offers (see `ResumeOffer`) for `places`: the place of `playlistId` when one is requested, else the disc's newest unfinished place that is not short. `playlists` (null when not known yet, which skips the check) gives each playlist's current length; a place whose playlist the disc no longer has, or whose time is at or past that length, is `changed`. A finished place, or none found, is `none`. */
+/** What the pre-flight offers (see `ResumeOffer`) for `places` (with `part`, for the episode that is that part of the requested playlist: its own time is what counts): the place of `playlistId` when one is requested, else the disc's newest unfinished place that is not short. `playlists` (null when not known yet, which skips the check) gives each playlist's current length; a place whose playlist the disc no longer has, or whose time is at or past that length, is `changed`. A finished place, or none found, is `none`. */
 export function resumeOffer(
   places: DiscPlaces | null,
   playlistId: string | null,
   playlists: readonly { readonly id: string; readonly durationUs?: number }[] | null,
+  part?: EpisodePart,
 ): ResumeOffer {
   if (!places) return { kind: 'none' };
   const lengthOf = (p: PlaybackPlace): number => playlists?.find((x) => x.id === p.playlistId)?.durationUs ?? p.durationUs;
-  const short = (p: PlaybackPlace): boolean => isShortPlace(p.timeUs, lengthOf(p));
+  const inPart = playlistId !== null && part !== undefined;
+  const fromUs = inPart ? part.startS * 1e6 : 0;
+  // an episode that is a part of its playlist counts its own time: a place before it or past it is none to resume
+  const short = (p: PlaybackPlace): boolean =>
+    inPart ? p.timeUs < fromUs || p.timeUs >= part.endS * 1e6 || isShortPlace(p.timeUs - fromUs, (part.endS - part.startS) * 1e6) : isShortPlace(p.timeUs, lengthOf(p));
   const place = playlistId !== null
     ? places.places[playlistId]
     : Object.values(places.places).filter((p) => !p.finished && !short(p)).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (!place || place.finished) return { kind: 'none' };
-  if (short(place)) return { kind: 'short', place, start: playlists && !playlists.some((x) => x.id === place.playlistId) ? null : startOver(place) };
+  if (short(place)) return { kind: 'short', place, start: playlists && !playlists.some((x) => x.id === place.playlistId) ? null : startOver(place, fromUs) };
   const start = resumeStart(place, playlists);
   return 'problem' in start ? { kind: 'changed', place } : { kind: 'ask', place, start };
 }
 
-/** The place's playlist at 0, played directly with its audio, subtitle and angle (PSR 1–3). */
-export function startOver(place: PlaybackPlace): StartPoint {
+/** An episode that is one part of its playlist (a play-all): where it starts and ends on the playlist's time, in seconds. */
+export interface EpisodePart { readonly startS: number; readonly endS: number }
+
+/** The place's playlist at 0, or at `fromUs` (an episode's start inside a play-all), played directly with its audio, subtitle and angle (PSR 1–3). */
+export function startOver(place: PlaybackPlace, fromUs = 0): StartPoint {
   const { psr1, psr2, psr3 } = place.settings;
-  return { playlistId: place.playlistId, timeUs: 0, hdmv: null, playback: { psr1, psr2, psr3 } };
+  return { playlistId: place.playlistId, timeUs: fromUs, hdmv: null, playback: { psr1, psr2, psr3 } };
 }
 
 /**
- * Where Start from beginning opens: for a requested playlist (an episode, a link's playlist) that playlist from 0 with
+ * Where Start from beginning opens: for a requested playlist (an episode, a link's playlist) that playlist from 0 (from
+ * the episode's own start when it is a `part` of the playlist) with
  * the place's audio, subtitle and angle (`startOver`); with none requested, null: the disc as it starts, through
  * First Play and its menus, carrying nothing from the place.
  */
-export function startFromBeginning(place: PlaybackPlace, requestedPlaylist: string | null): StartPoint | null {
-  return requestedPlaylist === null ? null : startOver(place);
+export function startFromBeginning(place: PlaybackPlace, requestedPlaylist: string | null, part?: EpisodePart): StartPoint | null {
+  return requestedPlaylist === null ? null : startOver(place, (part?.startS ?? 0) * 1e6);
 }
 
 /**
@@ -121,10 +130,22 @@ export function progressPercent(p: Pick<PlaylistProgress, 'timeUs' | 'durationUs
   return Math.min(100, Math.max(0, Math.round((p.timeUs / p.durationUs) * 100)));
 }
 
-/** An episode row's progress: its disc's place for its playlist, when unfinished. */
+/**
+ * An episode row's progress: its disc's place for its playlist, when unfinished. For an episode that is a `part` of
+ * the playlist, how far the place is through that part: none before it, none once the place is past it.
+ */
 export function episodeProgress(
-  progress: Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null, discId: string, playlistId: string,
+  progress: Readonly<Record<string, Readonly<Record<string, PlaylistProgress>>>> | null, discId: string, playlistId: string, part?: EpisodePart,
 ): number | null {
   const p = progress?.[discId]?.[playlistId];
-  return p ? progressPercent(p) : null;
+  if (!p) return null;
+  if (part === undefined) return progressPercent(p);
+  const atS = p.timeUs / 1e6;
+  if (p.finished || atS < part.startS || atS >= part.endS) return null;
+  return progressPercent({ timeUs: p.timeUs - part.startS * 1e6, durationUs: (part.endS - part.startS) * 1e6 });
+}
+
+/** The part of its playlist an episode is, when it is one (`startS` and `endS` both given). */
+export function episodePart(e: { readonly startS?: number; readonly endS?: number }): EpisodePart | undefined {
+  return e.startS !== undefined && e.endS !== undefined ? { startS: e.startS, endS: e.endS } : undefined;
 }

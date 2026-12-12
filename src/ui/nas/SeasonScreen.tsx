@@ -10,7 +10,7 @@ import { episodeMark, trackChip } from './fansub-model';
 import { DiscFilmsPanel } from './DiscFilmsPanel';
 import { FileDifferently, type OwnerFiling } from './FileDifferently';
 import type { NasClient } from './nas-client';
-import { episodeProgress } from './resume-model';
+import { episodePart, episodeProgress, type EpisodePart } from './resume-model';
 import { SubtitleList, useDiscKeys, useManifests, useStoredSubtitles } from './SubtitleList';
 import { SubtitleUpload } from './SubtitleUpload';
 import { languageTag, ownerListing, seasonSubtitleTarget, shownEditionSubs, tagsByEpisode } from './subtitle-model';
@@ -18,8 +18,8 @@ import type { PreflightDisc } from './Preflight';
 import { copiesLabel, discHeading, episodeMeta } from './title-model';
 import { nameLang } from '../name-lang';
 
-/** Opens a disc's pre-flight, at an episode's playlist when one is given. */
-export type OpenDisc = (disc: PreflightDisc, playlistId?: string) => void;
+/** Opens a disc's pre-flight, at an episode's playlist when one is given, and at its part of that playlist when it is one. */
+export type OpenDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart) => void;
 
 const lastSegment = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -218,7 +218,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
   const playEpisode = (e: EpisodeRef): void => {
     const copy = season.discs.flatMap((d) => d.copies).find((c) => c.discId === e.discId);
     const disc = copy ? preflightDisc(copy) : { id: e.discId, name: '', kind: 'folder' as const, sizeBytes: null };
-    onOpen({ ...disc, name: disc.name ? `Episode ${e.number} · ${disc.name}` : `Episode ${e.number}` }, e.playlistId);
+    onOpen({ ...disc, name: disc.name ? `Episode ${e.number} · ${disc.name}` : `Episode ${e.number}` }, e.playlistId, episodePart(e));
   };
 
   return (
@@ -286,7 +286,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
       {episodes && (
         <ul className="title-list" role="tabpanel" id={panelId('episodes')} aria-labelledby={tabId('episodes')} hidden={tab !== 'episodes'}>
           {episodes.map((e) => {
-            const percent = episodeProgress(progress, e.discId, e.playlistId);
+            const percent = episodeProgress(progress, e.discId, e.playlistId, episodePart(e));
             const languages = tags.get(e.number) ?? [];
             const tracks = fansubsByEpisode.get(e.number) ?? [];
             const episodeKey = `${season.id}#${e.number}`;
@@ -294,7 +294,7 @@ export function SeasonScreen({ nas, titleId, seriesName, heading, season, season
             // an owner gets a button beside the row that opens the episode's fansubs; the row itself always plays
             const reviewing = owner !== undefined && (tracks.length > 0 || fansub?.episodes[episodeKey]?.status === 'not-found');
             return (
-              <li key={`${e.discId}:${e.playlistId}`} className={reviewing ? 'episode-item' : undefined}>
+              <li key={`${e.discId}:${e.playlistId}:${e.number}`} className={reviewing ? 'episode-item' : undefined}>
                 <EpisodeRow number={e.number} name={e.name} meta={episodeMeta(season, e)} percent={percent} onClick={() => playEpisode(e)}>
                   {languages.length > 0 && (
                     <span className="episode-tags" aria-label={`Subtitles: ${languages.join(', ')}`}>

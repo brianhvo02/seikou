@@ -141,7 +141,9 @@ export function subtitleRoutes(auth: Auth, store: SubtitleStore, catalogue: Subt
     const discKey = ep ? keyOf(ep.discId) : null;
     // the season's own raw series: in a joined title, the later series' for its seasons
     const raw = found?.season.seriesId ?? f.titleId;
-    return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode } : null;
+    // an episode that is one part of a play-all is placed at that part's start
+    const startMs = ep?.startS !== undefined ? { startMs: Math.round(ep.startS * 1000) } : {};
+    return ep && discKey !== null ? { kind: 'episode', discKey, playlistId: ep.playlistId, titleId: raw, seasonId: f.seasonId, episode: f.episode, ...startMs } : null;
   };
 
   /** The disc keys of every copy of a title's discs, in its extras and in every edition of its seasons. */

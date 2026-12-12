@@ -6,6 +6,9 @@ export interface UnitEpisode {
   readonly number: number;
   readonly discId: string;
   readonly playlistId: string;
+  /** For an episode that is one part of its playlist (a play-all): the part, in playlist seconds. */
+  readonly startS?: number;
+  readonly endS?: number;
 }
 
 /** What one SeaDex entry covers: an AniList season of a series, or a movie. */
@@ -43,7 +46,7 @@ export function titleUnits(catalogue: Catalogue, titleId: string): Unit[] {
     if (s.episodes?.length) {
       out.push({
         seasonId: s.id, seriesId: s.seriesId, alId: Number(m[1]), season: { count, before },
-        episodes: s.episodes.map(({ number, discId, playlistId }) => ({ number, discId, playlistId })),
+        episodes: s.episodes.map(({ number, discId, playlistId, startS, endS }) => ({ number, discId, playlistId, ...(startS !== undefined && endS !== undefined ? { startS, endS } : {}) })),
       });
     }
     before += count;

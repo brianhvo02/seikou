@@ -134,3 +134,39 @@ describe('within', () => {
     }
   });
 });
+
+describe('an episode that is one part of a play-all', () => {
+  // the playlist holds four 24-minute episodes; the second runs from 24:00 to 48:00
+  const LONG = [{ id: '00003', durationUs: 5_760_000_000 }];
+  const part = { startS: 1440, endS: 2880 };
+  const at = (minutes: number, over: Partial<PlaybackPlace> = {}): PlaybackPlace => place('00003', { timeUs: minutes * 60e6, durationUs: 5_760_000_000, ...over });
+
+  it('offers to resume a place inside the part', () => {
+    const offer = resumeOffer(disc(at(30)), '00003', LONG, part);
+    expect(offer.kind).toBe('ask');
+    expect(offer.kind === 'ask' && offer.start.timeUs).toBe(30 * 60e6);
+  });
+
+  it('plays from the part\'s start, with the place\'s settings, when the place is before it, past it or only just into it', () => {
+    for (const minutes of [10, 60, 24.2]) {
+      const offer = resumeOffer(disc(at(minutes)), '00003', LONG, part);
+      expect(offer.kind).toBe('short');
+      expect(offer.kind === 'short' && offer.start).toMatchObject({ playlistId: '00003', timeUs: 1440e6, playback: { psr1: 2 } });
+    }
+  });
+
+  it('starts over at the part\'s start', () => {
+    expect(startFromBeginning(at(30), '00003', part)).toMatchObject({ playlistId: '00003', timeUs: 1440e6 });
+    expect(startOver(at(30))).toMatchObject({ timeUs: 0 });
+  });
+
+  it('shows progress through the part alone', () => {
+    const progress = (minutes: number, finished = false) => ({ d1: { '00003': { timeUs: minutes * 60e6, durationUs: 5_760_000_000, finished } } });
+    expect(episodeProgress(progress(36), 'd1', '00003', part)).toBe(50);
+    expect(episodeProgress(progress(10), 'd1', '00003', part)).toBeNull();
+    expect(episodeProgress(progress(60), 'd1', '00003', part)).toBeNull();
+    expect(episodeProgress(progress(36, true), 'd1', '00003', part)).toBeNull();
+    // the same place on a playlist that is one episode counts the whole playlist
+    expect(episodeProgress(progress(36), 'd1', '00003')).toBe(38);
+  });
+});

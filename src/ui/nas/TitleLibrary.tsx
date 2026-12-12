@@ -22,6 +22,7 @@ import type { PlayingRoute } from './playing-route';
 import type { PlaceSaver } from '../place-saver';
 import { Preflight, type PreflightDisc } from './Preflight';
 import { preflightDisc, SeasonScreen } from './SeasonScreen';
+import type { EpisodePart } from './resume-model';
 import { SeriesScreen } from './SeriesScreen';
 import { ENGLISH_KEYS, englishKey, firstOfEach, japaneseOrder, KANA_ROWS, kanaRow } from './title-index';
 import type { OwnerFiling } from './FileDifferently';
@@ -270,7 +271,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   /** An owner's title that answered 404 (its last disc filed differently): its screens are left, back to the library. */
   const [gone, setGone] = useState<string | null>(null);
   /** The disc whose pre-flight is open, at an episode's playlist, with the title it was opened from. */
-  const [selected, setSelected] = useState<{ disc: PreflightDisc; playlistId?: string; title?: { id: string; name: string } } | null>(null);
+  const [selected, setSelected] = useState<{ disc: PreflightDisc; playlistId?: string; part?: EpisodePart; title?: { id: string; name: string } } | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   /** The indexed list's order: A–Z by the displayed name, or gojūon by reading; the alphabet bar last used sets it. */
   const [order, setOrder] = useState<'en' | 'ja'>('en');
@@ -462,9 +463,9 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
   const closeSeason = (): void => {
     if (openId !== null) history.back({ kind: 'title', titleId: openId });
   };
-  const openDisc = (disc: PreflightDisc, playlistId?: string): void => {
+  const openDisc = (disc: PreflightDisc, playlistId?: string, part?: EpisodePart): void => {
     const title = loaded !== null && loaded.id === openId ? { id: loaded.id, name: displayName(loaded.detail.title) } : undefined;
-    setSelected({ disc, ...(playlistId === undefined ? {} : { playlistId }), ...(title ? { title } : {}) });
+    setSelected({ disc, ...(playlistId === undefined ? {} : { playlistId }), ...(part === undefined ? {} : { part }), ...(title ? { title } : {}) });
   };
   /**
    * Saves this person's edition of the open title and shows the title again with it, in place (the screen stays, with
@@ -538,6 +539,7 @@ export function TitleLibrary({ nas, controller, history, playingRoute, places, o
           controller={controller}
           disc={selected.disc}
           playlistId={selected.playlistId}
+          part={selected.part}
           title={selected.title}
           history={history}
           playingRoute={playingRoute}

@@ -1140,7 +1140,7 @@ test('an owner browses the NAS by title: shelves, search, a series and its seaso
 async function browseByTitle(page: Page, browserName: string): Promise<void> {
   await openTitles(page, browserName);
   const shelf = (id: string) => page.locator(`[data-testid="title-shelf"][data-shelf="${id}"]`);
-  await expect(shelf('series')).toHaveText(/^Series\s*6$/);
+  await expect(shelf('series')).toHaveText(/^Series\s*7$/);
   await expect(shelf('movie')).toHaveText(/^Movies\s*1$/);
   await expect(shelf('music')).toHaveText(/^Music\s*1$/);
   await expect(shelf('unsorted')).toContainText('Unsorted');
@@ -1220,7 +1220,7 @@ test('a show split by a film is one title', async ({ page, browserName }) => {
       expect((await join('same-show')).status).toBe(204);
       await openTitles(page, browserName);
       const card = (name: string) => page.locator(`[data-testid="title-card"][data-name="${name}"]`);
-      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*5$/);
+      await expect(page.locator('[data-testid="title-shelf"][data-shelf="series"]')).toHaveText(/^Series\s*6$/);
       await expect(card('Willow Gate')).toHaveCount(1);
       await expect(card('Willow Gate Dawn')).toHaveCount(0);
 
@@ -1583,6 +1583,21 @@ test('playing a NAS episode keeps a play link in the address bar', async ({ page
   await expect(playerState(page)).toHaveAttribute('data-state', 'paused');
   await expect.poll(() => playLinkOf(page).t ?? -1).toBeGreaterThanOrEqual(2);
   expect(playLinkOf(page).pl).toBe('00001');
+});
+
+test('a disc that keeps its episodes in one play-all lists them, and the second starts at its own place', async ({ page, browserName }) => {
+  await openTitles(page, browserName);
+  await skipWithoutH264(page);
+  await page.locator('[data-testid="title-card"][data-name="Tide Pool Diaries"]').click();
+  await page.locator('[data-testid="season-row"][data-label="Season 1"]').click();
+  await expect(page.getByTestId('episode-row')).toHaveCount(2);
+  await page.locator('[data-testid="episode-row"][data-number="2"]').click();
+  await page.getByTestId('nas-play').click();
+  await waitForPlaying(page);
+  // both episodes are playlist 00000; the second is its second 2-second play item
+  // it starts there: the first time the clock is read it is already past the first episode
+  expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(2_000_000);
+  await expect.poll(() => playLinkOf(page).pl).toBe('00000');
 });
 
 test('watching a NAS episode saves its place on the NAS', async ({ page, browserName }) => {

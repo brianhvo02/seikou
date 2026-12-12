@@ -301,3 +301,25 @@ describe('encodes', () => {
     });
   });
 });
+
+describe('episodes inside a play-all', () => {
+  const part = (number: number, discId: string, startS: number): EpisodeRef => ({ number, name: null, runtimeMin: 24, discId, playlistId: '00009', startS, endS: startS + 1440 });
+  const wide = summary('wide', 'series', 'Paper Lanterns');
+  const wideDetail: TitleDetail = {
+    title: wide, banner: null, related: [], extras: [], seriesId: wide.id, splitFrom: null, joinedWith: null,
+    seasons: [season('w1', 1, [slot('dW'), slot('dX')], [part(1, 'dW', 0), part(2, 'dW', 1440), part(3, 'dX', 0), part(4, 'dX', 1440)])],
+  };
+  const cat: Catalogue = { ...catalogue, titles: [wide], detail: (id) => (id === 'wide' ? wideDetail : null) };
+  const go = (places: PlaybackPlace[]) => continueWatching(places, cat, discsOf, (id) => `d.${id}`);
+
+  it('names the episode the place is in', () => {
+    const [card] = go([place('dW', '00009', { timeUs: 1800e6, durationUs: 2880e6 })]);
+    expect(card).toMatchObject({ kind: 'resume', titleId: 'wide', episode: 2, timeUs: 1800e6 });
+    expect(go([place('dW', '00009', { timeUs: 600e6, durationUs: 2880e6 })])[0]).toMatchObject({ episode: 1 });
+  });
+
+  it('leads on from a finished play-all to the episode after its last', () => {
+    const [card] = go([place('dW', '00009', { timeUs: 2870e6, durationUs: 2880e6, finished: true })]);
+    expect(card).toMatchObject({ kind: 'up-next', discId: 'dX', playlistId: '00009', episode: 3 });
+  });
+});

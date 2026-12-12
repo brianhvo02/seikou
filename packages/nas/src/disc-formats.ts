@@ -17,11 +17,26 @@ const CLIENT_FORMATS: readonly AnnouncedFormat[] = ['hddvd', 'vcd', 'svcd'];
 const ANNOUNCED: ReadonlySet<string> = new Set<AnnouncedFormat>(['hddvd', 'vcd', 'svcd']);
 
 /**
- * An API path with the formats this client opens added to its query.
+ * Named beside the formats by a client that plays an episode from its part of a play-all (`EpisodeRef.startS`): a
+ * NAS gives such episode lists only to a client that names it, since an older site would start every one of a
+ * disc's episodes at the disc's first.
+ */
+const EPISODE_PARTS = 'parts';
+
+/**
+ * Whether the request at `url` comes from a client that plays an episode from its part of a play-all.
+ * @internal
+ */
+export function announcesEpisodeParts(url: URL): boolean {
+  return (url.searchParams.get(PARAM) ?? '').split(',').includes(EPISODE_PARTS);
+}
+
+/**
+ * An API path with the formats this client opens (and that it plays episodes inside a play-all) added to its query.
  * @internal
  */
 export function withFormats(path: string): string {
-  return `${path}${path.includes('?') ? '&' : '?'}${PARAM}=${CLIENT_FORMATS.join(',')}`;
+  return `${path}${path.includes('?') ? '&' : '?'}${PARAM}=${[...CLIENT_FORMATS, EPISODE_PARTS].join(',')}`;
 }
 
 /**

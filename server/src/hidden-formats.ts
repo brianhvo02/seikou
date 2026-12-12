@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /**
- * Keeps discs of a format a client hasn't said it opens out of every answer to that client. The site deploys apart
- * from the NAS, so a NAS that lists HD DVDs and Video CDs is asked by sites that would misread one as a Blu-ray.
+ * Keeps discs of a format a client hasn't said it opens out of every answer to that client, and episode lists made of
+ * the parts of a play-all from a client that doesn't play those. The site deploys apart from the NAS, so a NAS that
+ * lists HD DVDs and Video CDs is asked by sites that would misread one as a Blu-ray.
  */
-import { announcesEveryFormat, unannouncedFormat } from '@seikou/nas/disc-formats';
+import { announcesEpisodeParts, announcesEveryFormat, unannouncedFormat } from '@seikou/nas/disc-formats';
 import type { Handler } from './http';
 
 /** The part of the library the filter asks: a disc by its id. */
@@ -37,16 +38,36 @@ function without(value: unknown, hidden: (id: unknown) => boolean): unknown {
 }
 
 /**
+ * `value` with every episode list that holds an episode inside a play-all (`startS`) made null, as a season whose
+ * episodes aren't known: for a client that would start each of them at the playlist's beginning. `found` is called
+ * when there was one.
+ */
+function withoutPartLists(value: unknown, found: () => void): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutPartLists(item, found));
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => {
+    if (key === 'episodes' && Array.isArray(v) && v.some((e) => isRecord(e) && typeof e.startS === 'number')) {
+      found();
+      return [key, null];
+    }
+    return [key, withoutPartLists(v, found)];
+  }));
+}
+
+/**
  * `handlers` as one handler whose JSON answers leave out every disc of a format the request's client hasn't said it
- * opens (`unannouncedFormat`: an HD DVD, a Video CD, a Super Video CD). The first handler to answer answers, as in a
- * list of handlers.
+ * opens (`unannouncedFormat`: an HD DVD, a Video CD, a Super Video CD), and every episode list made of the parts of a
+ * play-all unless the client says it plays those (`announcesEpisodeParts`). The first handler to answer answers, as in
+ * a list of handlers.
  */
 export function hideUnannounced(library: Discs, handlers: readonly Handler[]): Handler {
   return async (req, url) => {
     for (const handler of handlers) {
       const response = await handler(req, url);
       if (!response) continue;
-      if (announcesEveryFormat(url) || typeof response.body !== 'string') return response;
+      const formats = announcesEveryFormat(url);
+      const parts = announcesEpisodeParts(url);
+      if ((formats && parts) || typeof response.body !== 'string') return response;
       if (!/^application\/json/.test(response.headers?.['Content-Type'] ?? '')) return response;
       let any = false;
       const hidden = (id: unknown): boolean => {
@@ -54,7 +75,8 @@ export function hideUnannounced(library: Discs, handlers: readonly Handler[]): H
         any ||= is;
         return is;
       };
-      const filtered = without(JSON.parse(response.body), hidden);
+      let filtered = formats ? JSON.parse(response.body) as unknown : without(JSON.parse(response.body), hidden);
+      if (!parts) filtered = withoutPartLists(filtered, () => { any = true; });
       return any ? { ...response, body: JSON.stringify(filtered) } : response;
     }
     return null;

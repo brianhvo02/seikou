@@ -19,7 +19,7 @@ import type { PlayingRoute } from './playing-route';
 import { LOCAL_DEVICE_NAME, type LaunchSettings, type PlaceSaver } from '../place-saver';
 import { pairingKey } from './nas-store';
 import { ResumePrompt } from './ResumePrompt';
-import { carriedSettings, playlistsOf, resumeOffer, startFromBeginning, within, type ResumeOffer } from './resume-model';
+import { carriedSettings, playlistsOf, resumeOffer, startFromBeginning, within, type EpisodePart, type ResumeOffer } from './resume-model';
 
 /** The disc to open: a folder listing's row, or a title's disc, whose size is only known from its manifest. */
 export type PreflightDisc = Pick<DiscEntry, 'id' | 'name' | 'kind'> & { readonly sizeBytes: number | null };
@@ -30,6 +30,8 @@ interface PreflightProps {
   readonly disc: PreflightDisc;
   /** An episode's playlist: the disc opens playing it (StartPoint), without running First Play. */
   readonly playlistId?: string;
+  /** For an episode that is one part of `playlistId` (a play-all): the part, where Play and Start from beginning begin. */
+  readonly part?: EpisodePart;
   /** The catalogue title it is opened from, which the player's Anime Tosho search starts with; absent from a folder or a link. */
   readonly title?: { readonly id: string; readonly name: string };
   /** A play link's time in the playlist, where it starts (from the beginning past its end, ignored without a playlist). */
@@ -78,7 +80,7 @@ const ASK_EVERY_WAIT = new URLSearchParams(globalThis.location?.search ?? '').ge
  * connection is slower than the main title (buffer first), Play buffers ahead first: silently for a short wait, else
  * after asking (Wait, or Play now with pauses); a device that can't hold the wait offers pauses.
  */
-export function Preflight({ nas, controller, disc, playlistId, title, startTimeS, resume = false, history, playingRoute, places, onLaunch, onFacts, onCancel }: PreflightProps): ReactElement {
+export function Preflight({ nas, controller, disc, playlistId, part, title, startTimeS, resume = false, history, playingRoute, places, onLaunch, onFacts, onCancel }: PreflightProps): ReactElement {
   const route = useNasRoute(history);
   const [manifest, setManifest] = useState<DiscManifest | null>(null);
   /** The disc's link key, from its manifest: `f.<fingerprint>`, else `d.<disc id>`. */
@@ -204,8 +206,8 @@ export function Preflight({ nas, controller, disc, playlistId, title, startTimeS
   const offers = startTimeS === undefined || resume;
   const playlists = useMemo(() => (manifest ? playlistsOf(manifest) : null), [manifest]);
   const offer: ResumeOffer = useMemo(
-    () => (offers && stored !== undefined && playlists !== null ? resumeOffer(stored, playlistId ?? null, playlists) : NO_OFFER),
-    [offers, stored, playlistId, playlists],
+    () => (offers && stored !== undefined && playlists !== null ? resumeOffer(stored, playlistId ?? null, playlists, part) : NO_OFFER),
+    [offers, stored, playlistId, playlists, part?.startS, part?.endS],
   );
   /** A playlist with no place to resume starts with settings carried over: an Up next card's, else the disc's defaults. */
   const wantsCarried = playlistId !== undefined && stored !== undefined && offer.kind === 'none';
@@ -336,7 +338,7 @@ export function Preflight({ nas, controller, disc, playlistId, title, startTimeS
   /** Play: the requested playlist (at a link's time) or the disc as it starts, with any settings carried over. */
   const plainLaunch = (): Launch => {
     // A playlist (an episode, a play link) opens the disc there, in the engine: First Play never runs first.
-    const start: StartPoint | undefined = playlistId === undefined ? undefined : { playlistId, timeUs: (startTimeS ?? 0) * 1e6, hdmv: null, playback: null };
+    const start: StartPoint | undefined = playlistId === undefined ? undefined : { playlistId, timeUs: (startTimeS ?? part?.startS ?? 0) * 1e6, hdmv: null, playback: null };
     const carried = playlistId === undefined ? null : carriedSettings(items ?? null, disc.id, playlistId, stored ?? null);
     return { start, settings: carried ? { settings: carried, byLanguage: true } : undefined };
   };
@@ -348,7 +350,7 @@ export function Preflight({ nas, controller, disc, playlistId, title, startTimeS
    */
   const startOverLaunch = (): Launch => {
     if (offer.kind === 'none') return plainLaunch();
-    const start = startFromBeginning(offer.place, playlistId ?? null);
+    const start = startFromBeginning(offer.place, playlistId ?? null, part);
     if (start !== null) return { start, settings: { settings: offer.place.settings, byLanguage: false } };
     void places.forget(offer.place);
     return { start: undefined, settings: undefined };

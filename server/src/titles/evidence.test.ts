@@ -67,8 +67,8 @@ describe('readFolderEvidence', () => {
     ]);
     expect(ev.segments).toEqual(['[BDMV][Foo][Vol.1-6 Fin]', 'Vol.3', 'BD']);
     expect(ev.playlists).toEqual([
-      { id: '00001', durationS: 630, chapters: 3, clips: ['00001', '00002'] },
-      { id: '00002', durationS: 0.5, chapters: 0, clips: ['00002'] },
+      { id: '00001', durationS: 630, chapters: 3, clips: ['00001', '00002'], items: [600, 30], marks: [0, 299, 600] },
+      { id: '00002', durationS: 0.5, chapters: 0, clips: ['00002'], items: [0.5], marks: [] },
     ]);
     // 00001.m2ts (5 bytes) then 00002.m2ts (3 bytes).
     expect(ev.fingerprint).toBe('656406AF0870C6AEF535497CA7F1C439');

@@ -40,10 +40,11 @@ const slotKey = (discId: string, playlistId: string): string => `${discId}\n${pl
 
 /**
  * Every episode of the catalogue by (disc, playlist), in every edition of a season: a place stays on its own disc
- * whichever edition the season shows. The first title to hold a pair keeps it.
+ * whichever edition the season shows. The first title to hold a pair keeps it; a play-all's pair holds each of its
+ * episodes, in order.
  */
-function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot> {
-  const index = new Map<string, EpisodeSlot>();
+function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot[]> {
+  const index = new Map<string, EpisodeSlot[]>();
   for (const summary of catalogue.titles) {
     const detail = catalogue.detail(summary.id);
     if (!detail) continue;
@@ -52,7 +53,9 @@ function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot> {
       for (const episodes of lists) {
         episodes?.forEach((ep, i) => {
           const key = slotKey(ep.discId, ep.playlistId);
-          if (!index.has(key)) index.set(key, { detail, seasonIndex, episodes, index: i });
+          const held = index.get(key);
+          if (!held) index.set(key, [{ detail, seasonIndex, episodes, index: i }]);
+          else if (held[0]!.episodes === episodes) held.push({ detail, seasonIndex, episodes, index: i });
         });
       }
     });
@@ -62,10 +65,17 @@ function indexEpisodes(catalogue: Catalogue): Map<string, EpisodeSlot> {
 
 const candidates = (place: PlaybackPlace, discsOf: DiscsOf): readonly string[] => [...new Set([place.discId, ...discsOf(place.discKey)])];
 
-function slotOf(place: PlaybackPlace, index: ReadonlyMap<string, EpisodeSlot>, discsOf: DiscsOf): EpisodeSlot | null {
+/**
+ * The episode a place is in: its playlist's episode, or in a play-all the part holding the place's time (the last
+ * part once the playlist is finished, since the next episode is then the one after it).
+ */
+function slotOf(place: PlaybackPlace, index: ReadonlyMap<string, readonly EpisodeSlot[]>, discsOf: DiscsOf): EpisodeSlot | null {
   for (const id of candidates(place, discsOf)) {
-    const slot = index.get(slotKey(id, place.playlistId));
-    if (slot) return slot;
+    const held = index.get(slotKey(id, place.playlistId));
+    if (!held) continue;
+    if (place.finished) return held[held.length - 1]!;
+    const atS = place.timeUs / 1e6;
+    return [...held].reverse().find((slot) => (episodeAt(slot).startS ?? 0) <= atS) ?? held[0]!;
   }
   return null;
 }

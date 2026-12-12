@@ -91,3 +91,65 @@ describe('guessEpisodes uncertain runtimes (ruling T7g)', () => {
     expect(guessEpisodes({ episodes: 2, runtimeMin: 24 }, [d], 1)!.map((e) => e.playlistId)).toEqual(['00001', '00002']);
   });
 });
+
+describe('guessEpisodes in a play-all', () => {
+  /** A playlist with its play items' lengths in minutes and its chapters' starts in minutes. */
+  const parts = (id: string, items: readonly number[], marks: readonly number[] = []): Playlist => ({
+    id, durationS: items.reduce((a, n) => a + n, 0) * 60, chapters: marks.length, clips: items.map((_, i) => `${id}-${i}`),
+    items: items.map((n) => n * 60), marks: marks.map((n) => n * 60),
+  });
+
+  it('lists each episode-length play item of a play-all as an episode, with its place in the playlist', () => {
+    const d = { discId: 'd1', playlists: [parts('00003', [24, 24.5, 23.5, 24])] };
+    const got = guessEpisodes({ episodes: 4, runtimeMin: 24 }, [d], 1);
+    expect(got?.map((e) => [e.number, e.playlistId, e.startS, e.endS, e.runtimeMin])).toEqual([
+      [1, '00003', 0, 1440, 24], [2, '00003', 1440, 2910, 25], [3, '00003', 2910, 4320, 24], [4, '00003', 4320, 5760, 24],
+    ]);
+  });
+
+  it('gives a short item between two episodes to the episode before it', () => {
+    const d = { discId: 'd1', playlists: [parts('00001', [0.5, 24, 0.1, 24, 0.1])] };
+    const got = guessEpisodes({ episodes: 2, runtimeMin: 24 }, [d], 1);
+    expect(got?.map((e) => [e.startS, e.endS])).toEqual([[30, 1476], [1476, 2922]]);
+  });
+
+  it('continues across discs, some with a playlist per episode and some with a play-all only', () => {
+    const got = guessEpisodes({ episodes: 5, runtimeMin: 24 }, [disc('d1'), { discId: 'd2', playlists: [parts('00001', [24, 24])] }], 1);
+    expect(got?.map((e) => `${e.discId}/${e.playlistId}/${e.startS ?? '-'}`)).toEqual(['d1/00001/-', 'd1/00002/-', 'd1/00003/-', 'd2/00001/0', 'd2/00001/1440']);
+  });
+
+  it('takes the play-all over a lone episode-length playlist when only that fits the count', () => {
+    const d = { discId: 'd1', playlists: [pl('00001', 24, ['x']), parts('00002', [24, 24, 24])] };
+    expect(guessEpisodes({ episodes: 3, runtimeMin: 24 }, [d], 1)?.map((e) => e.playlistId)).toEqual(['00002', '00002', '00002']);
+  });
+
+  it('keeps a season that adds up by its episode playlists as it was, whatever play-all another disc holds', () => {
+    const bonus = { discId: 'd2', playlists: [parts('00001', [24, 24])] };
+    const got = guessEpisodes({ episodes: 3, runtimeMin: 24 }, [disc('d1'), bonus], 1);
+    expect(got?.map((e) => `${e.discId}/${e.playlistId}`)).toEqual(['d1/00001', 'd1/00002', 'd1/00003']);
+  });
+
+  it('leaves a looping menu alone', () => {
+    const menu: Playlist = { id: '00000', durationS: 5400, chapters: 1, clips: Array.from({ length: 50 }, () => '00001'), items: Array.from({ length: 50 }, () => 108), marks: [0] };
+    expect(guessEpisodes({ episodes: 4, runtimeMin: 24 }, [{ discId: 'd1', playlists: [menu] }], 1)).toBeNull();
+  });
+
+  it('is null for a play-all with an item longer than an episode and no chapters to cut it', () => {
+    expect(guessEpisodes({ episodes: 4, runtimeMin: 24 }, [{ discId: 'd1', playlists: [parts('00001', [24, 24, 48])] }], 1)).toBeNull();
+  });
+
+  it('cuts a single-file play-all at the chapters nearest an even split', () => {
+    const marks = [0, 1.5, 12, 22.5, 24.2, 25.7, 36, 46.5, 47.9, 49.4, 60, 70.5];
+    const got = guessEpisodes({ episodes: 3, runtimeMin: 24 }, [{ discId: 'd1', playlists: [parts('00001', [72], marks)] }], 1);
+    expect(got?.map((e) => [Math.round(e.startS!), Math.round(e.endS!)])).toEqual([[0, 1452], [1452, 2874], [2874, 4320]]);
+  });
+
+  it('is null when no chapter lies near an even split', () => {
+    const got = guessEpisodes({ episodes: 3, runtimeMin: 24 }, [{ discId: 'd1', playlists: [parts('00001', [72], [0, 10, 30, 40, 60])] }], 1);
+    expect(got).toBeNull();
+  });
+
+  it('is null for evidence without the parts (cached before they were recorded)', () => {
+    expect(guessEpisodes({ episodes: 4, runtimeMin: 24 }, [{ discId: 'd1', playlists: [pl('00003', 96, ['a', 'b', 'c', 'd'])] }], 1)).toBeNull();
+  });
+});

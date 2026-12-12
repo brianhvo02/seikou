@@ -4,8 +4,8 @@ import { announcesEveryFormat, announcesFormat, unannouncedFormat, withFormats }
 
 describe('the disc formats a client says it can open', () => {
   it('adds the client’s formats to a path, with or without a query', () => {
-    expect(withFormats('/api/library')).toBe('/api/library?formats=hddvd,vcd,svcd');
-    expect(withFormats('/api/library?path=media')).toBe('/api/library?path=media&formats=hddvd,vcd,svcd');
+    expect(withFormats('/api/library')).toBe('/api/library?formats=hddvd,vcd,svcd,parts');
+    expect(withFormats('/api/library?path=media')).toBe('/api/library?path=media&formats=hddvd,vcd,svcd,parts');
   });
 
   it('reads them back from a request, and an older client announces none', () => {
@@ -20,7 +20,7 @@ describe('the disc formats a client says it can open', () => {
     expect(unannouncedFormat('hddvd', old)).toBe(false);
     expect(unannouncedFormat('vcd', old)).toBe(true);
     expect(unannouncedFormat('svcd', new URL('http://nas/api/library?formats=hddvd,vcd'))).toBe(true);
-    expect(unannouncedFormat('svcd', new URL('http://nas/api/library?formats=hddvd,vcd,svcd'))).toBe(false);
+    expect(unannouncedFormat('svcd', new URL('http://nas/api/library?formats=hddvd,vcd,svcd,parts'))).toBe(false);
     expect(announcesEveryFormat(old)).toBe(false);
     expect(announcesEveryFormat(new URL(`http://nas${withFormats('/api/library')}`))).toBe(true);
     for (const format of ['bdmv', 'dvd', undefined]) expect(unannouncedFormat(format, new URL('http://nas/api/library'))).toBe(false);
