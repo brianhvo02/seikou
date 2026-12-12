@@ -11,6 +11,7 @@ declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean) => void;
 declare const vtFlush: () => void;
 declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
+declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioState: () => string;
 
 const g = globalThis as any;
 interface Timer { id: number; due: number; fn: () => void }
@@ -50,37 +51,48 @@ const player = new Player({
   },
   nowMs: () => now(),
   requestFrame: () => undefined,
-  createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('no sound in this step'))),
+  createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('LPCM only in this step'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined }),
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
 
 const ring = createRing(48_000, 2); const views = ringViews(ring);
-const left = new Float32Array(128); const right = new Float32Array(128);
-let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0; let lastAt = now(); let owed = 0;
+/** Frames kept queued in the app's audio output ahead of what it has played. */
+const AHEAD = 0.12 * 48_000;
+let pushed = 0; let lead = 0; let peak = 0;
+let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 g.frame = (): void => {
   const a = now();
   const due = timers.filter((t) => t.due <= a);
   if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
   if (!open) return;
-  // the audio ring is drained as a sound card would (nothing is audible in this step)
-  owed += ((a - lastAt) / 1000) * 48_000 / 128; lastAt = a;
-  for (; owed >= 1; owed--) renderQuantum(views, left, right);
+  // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
+  const played = audioPlayed();
+  const need = Math.min(8192, Math.floor(played + AHEAD - pushed));
+  if (need >= 128) {
+    const l = new Float32Array(need); const r = new Float32Array(need);
+    renderQuantum(views, l, r);
+    for (let i = 0; i < need; i += 16) peak = Math.max(peak, Math.abs(l[i]!), Math.abs(r[i]!));
+    audioPush(l, r);
+    pushed += need;
+  }
+  // what the ring has handed out is heard this much later, so the picture is held back by as much
+  lead = (pushed - played) / 48_000 + audioLatency();
   player.tick();
   const us: number = (player as any).clock.nowUs();
-  vtClock(us, us !== lastUs);
+  vtClock(us - lead * 1e6, us !== lastUs);
   lastUs = us;
   const took = now() - a; worst = Math.max(worst, took); work += took;
   if (a - lastSay >= 5000) {
-    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; ${vtStatus()}`);
-    lastSay = a; worst = 0; work = 0;
+    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    lastSay = a; worst = 0; work = 0; peak = 0;
   }
 };
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);
   const opening = player.handle({ type: 'open', disc: { kind: 'files', entries: unpack(readBin('real.pack')) } } as any);
-  open = true; lastAt = now();
+  open = true;
   await opening;
   say('disc open');
 })().catch((e) => say('FAILED ' + (e?.stack ?? e)));

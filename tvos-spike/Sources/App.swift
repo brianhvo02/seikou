@@ -47,6 +47,23 @@ final class Bench: ObservableObject {
         let flushFn: @convention(block) () -> Void = { VideoOut.shared.flush() }
         let clockFn: @convention(block) (Double, Bool) -> Void = { us, playing in VideoOut.shared.clock(us: us, playing: playing) }
         let statusFn: @convention(block) () -> String = { VideoOut.shared.status() }
+        let floats: (JSValue) -> (UnsafePointer<Float>, Int)? = { v in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard let obj = v.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil) else { return nil }
+            let at: UnsafeMutableRawPointer = base.advanced(by: JSObjectGetTypedArrayByteOffset(c, obj, nil))
+            return (UnsafePointer(at.assumingMemoryBound(to: Float.self)), JSObjectGetTypedArrayByteLength(c, obj, nil) / 4)
+        }
+        let pushFn: @convention(block) (JSValue, JSValue) -> Void = { l, r in
+            guard let (lp, n) = floats(l), let (rp, m) = floats(r) else { return }
+            AudioOut.shared.push(lp, rp, min(n, m))
+        }
+        let playedFn: @convention(block) () -> Double = { AudioOut.shared.played() }
+        let latencyFn: @convention(block) () -> Double = { AudioOut.shared.latency() }
+        let audioStateFn: @convention(block) () -> String = { AudioOut.shared.failure.isEmpty ? (AudioOut.shared.started ? "on" : "off") : "FAILED " + AudioOut.shared.failure }
+        ctx.setObject(pushFn, forKeyedSubscript: "audioPush" as NSString)
+        ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
+        ctx.setObject(latencyFn, forKeyedSubscript: "audioLatency" as NSString)
+        ctx.setObject(audioStateFn, forKeyedSubscript: "audioState" as NSString)
         ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
