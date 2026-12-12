@@ -11,6 +11,11 @@ targets:
       - Sources
       - path: build/bench.js
         buildPhase: resources
+      - path: build/engine.js
+        buildPhase: resources
+      - path: build/real.pack
+        buildPhase: resources
+        optional: true
       - path: ../fixtures/synthetic/disc1/BDMV/STREAM/00001.m2ts
         buildPhase: resources
       - path: ../packages/bdj-classlib/rt-bdj.jar

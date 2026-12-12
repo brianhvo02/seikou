@@ -29,17 +29,17 @@ final class Bench: ObservableObject {
             let c = JSContext.current()!
             let file = name as NSString
             guard let url = Bundle.main.url(forResource: file.deletingPathExtension, withExtension: file.pathExtension),
-                  let data = try? Data(contentsOf: url) else { return JSValue(nullIn: c) }
-            let bytes = UnsafeMutableRawPointer.allocate(byteCount: max(data.count, 1), alignment: 16)
-            data.copyBytes(to: bytes.assumingMemoryBound(to: UInt8.self), count: data.count)
-            let ref = JSObjectMakeTypedArrayWithBytesNoCopy(c.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, bytes, data.count, { p, _ in p?.deallocate() }, nil, nil)
+                  let data = try? Data(contentsOf: url, options: .alwaysMapped) else { return JSValue(nullIn: c) }
+            // mapped, not copied (a packed disc is hundreds of megabytes); the context reads it for the app's life
+            let held = Unmanaged.passRetained(data as NSData)
+            let ref = JSObjectMakeTypedArrayWithBytesNoCopy(c.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, UnsafeMutableRawPointer(mutating: held.takeUnretainedValue().bytes), data.count, { _, _ in }, nil, nil)
             return JSValue(jsValueRef: ref, in: c)
         }
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)
         ctx.setObject(nowFn, forKeyedSubscript: "now" as NSString)
         ctx.setObject(readFn, forKeyedSubscript: "readBin" as NSString)
-        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3;")
-        guard let url = Bundle.main.url(forResource: "bench", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no bench.js") }
+        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real';")
+        guard let url = Bundle.main.url(forResource: "engine", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no engine.js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         say("device \(model), \(ProcessInfo.processInfo.operatingSystemVersionString)")

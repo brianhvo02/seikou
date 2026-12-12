@@ -7,3 +7,4 @@ if (typeof AbortController === 'undefined') { globalThis.AbortSignal = class { c
 if (typeof DOMException === 'undefined') globalThis.DOMException = class extends Error { constructor(m, n) { super(m); this.name = n; } };
 if (typeof queueMicrotask === 'undefined') globalThis.queueMicrotask = (f) => Promise.resolve().then(f);
 if (typeof structuredClone === 'undefined') globalThis.structuredClone = (v) => JSON.parse(JSON.stringify(v));
+if (typeof SharedArrayBuffer === 'undefined') globalThis.SharedArrayBuffer = ArrayBuffer; // one thread here: plain buffers do
