@@ -20,5 +20,5 @@ than real time the disc played, the slowest moments and the work per 4 s of film
 Measured 2026-12-12 on an Apple TV 4K (2nd generation), tvOS 27.2.1, on 32 s of a disc's opening and 36 s of its film
 (46 Mbit/s H.264, LPCM, PG subtitles on, the pop-up menu opened and moved through): 6.7 times real time overall; the
 film took 9% of one core, 15% with subtitles and the menu up; a key press took about 0.15 s and opening the pop-up
-menu 0.27 s; the film's start paused 3.5 s decoding the pop-up menu's graphics (`decodeRle` reads them a bit at a
-time). `WebAssembly` exists in the app's JavaScript context; `SharedArrayBuffer` does not.
+menu 0.27 s; the film's start paused 3.5 s decoding the pop-up menu's graphics, a bit at a time. With `decodeRle` reading
+bytes: 10.7 times real time overall and a 0.5 s pause. `WebAssembly` exists in the app's JavaScript context; `SharedArrayBuffer` does not.
