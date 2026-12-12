@@ -14,6 +14,8 @@ final class Bench: ObservableObject {
     }
 
     private func say(_ s: String) {
+        print(s)
+        fflush(stdout)
         DispatchQueue.main.async { self.lines.append(s) }
     }
 
