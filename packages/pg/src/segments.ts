@@ -189,15 +189,29 @@ export function decodePalette(r: ByteReader, previous?: PgPalette): PgPalette {
 function decodeRle(r: ByteReader, width: number, height: number): RleElem[] {
   const img: RleElem[] = [];
   let pixelsLeft = width * height;
-  while (r.remaining > 0) {
+  // every code is whole bytes (8, 16, 24 or 32 bits), so they are read as bytes: a bit at a time took seconds for a
+  // menu's objects where JavaScript runs without a JIT
+  const data = r.take(r.remaining);
+  const end = data.length;
+  let i = 0;
+  const past = (): never => {
+    throw new ParseError('bit read past end');
+  };
+  while (i < end) {
     let len = 1;
-    let color = r.bits(8);
+    let color = data[i++];
     if (color === 0) {
-      if (!r.flag()) {
-        len = r.flag() ? r.bits(14) : r.bits(6);
+      if (i >= end) past();
+      const code = data[i++];
+      if (code & 0x40) {
+        if (i >= end) past();
+        len = ((code & 0x3f) << 8) | data[i++];
       } else {
-        len = r.flag() ? r.bits(14) : r.bits(6);
-        color = r.bits(8);
+        len = code & 0x3f;
+      }
+      if (code & 0x80) {
+        if (i >= end) past();
+        color = data[i++];
       }
     }
     img.push({ len, color });

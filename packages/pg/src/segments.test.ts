@@ -22,6 +22,19 @@ describe('decodeObject', () => {
     const [seg] = odsSegment(1, 0, 200, 1, [new Array<number>(200).fill(9)]);
     expect(decodeObject(new ByteReader(seg!, 3)).img[0]).toEqual({ len: 200, color: 9 });
   });
+
+  it('refuses a run cut off inside its code, as a read past the end', () => {
+    // object 1, version 0, whole in one segment, 4 data bytes after the length: 300×1, then the code given
+    const object = (code: number[]): ByteReader => {
+      const dataLen = 4 + code.length;
+      return new ByteReader(Uint8Array.from([0, 1, 0, 0xc0, 0, dataLen >> 8, dataLen & 0xff, 300 >> 8, 300 & 0xff, 0, 1, ...code]));
+    };
+    expect(decodeObject(object([0x00, 0xc1, 0x2c, 9])).img).toEqual([{ len: 300, color: 9 }]);
+    expect(() => decodeObject(object([0x00]))).toThrow('bit read past end'); // no code byte
+    expect(() => decodeObject(object([0x00, 0xc1]))).toThrow('bit read past end'); // half a 14-bit length
+    expect(() => decodeObject(object([0x00, 0xc1, 0x2c]))).toThrow('bit read past end'); // no colour
+    expect(() => decodeObject(object([0x00, 0x41, 0x2c, 9]))).toThrow('too many pixels'); // 300 of colour 0, then 1 more
+  });
 });
 
 describe('decodePalette', () => {
