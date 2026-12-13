@@ -63,7 +63,7 @@ function overlay(which: number, plane: any): void {
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
@@ -86,6 +86,7 @@ const ring = createRing(48_000, 2); const views = ringViews(ring);
 /** Frames kept queued in the app's audio output ahead of what it has played. */
 const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
+let state = ''; let movedAt = 0; let still = 0;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 g.frame = (): void => {
   if (!active) return;
@@ -108,12 +109,15 @@ g.frame = (): void => {
   lead = (pushed - played) / 48_000 + audioLatency();
   player.tick();
   const us: number = (player as any).clock.nowUs();
-  vtClock(us - lead * 1e6, us !== lastUs);
+  // The clock moves in steps (it counts the sound handed over, and some frames hand over none), so a frame on which it
+  // has not moved is no pause: the picture's clock stops only when the engine says so, or the clock stands for 0.4 s.
+  if (us !== lastUs) movedAt = a; else if (state === 'playing') still++;
+  vtClock(us - lead * 1e6, state === 'playing' && a - movedAt < 400);
   lastUs = us;
   const took = time() - a; worst = Math.max(worst, took); work += took;
   if (a - lastSay >= 5000) {
-    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
-    lastSay = a; worst = 0; work = 0; peak = 0;
+    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; clock stood on ${still} frames; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
 // The app left the screen or came back. While it is away, time stands still for the engine (its clock and timers
