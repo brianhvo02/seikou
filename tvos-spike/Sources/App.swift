@@ -24,6 +24,9 @@ final class Bench: ObservableObject {
     }
 
     private func run() {
+        // --script audio|engine|bench runs a measurement in place of the player
+        let args = ProcessInfo.processInfo.arguments
+        let script = args.firstIndex(of: "--script").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "play"
         guard let ctx = JSContext() else { return say("no JSContext") }
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
@@ -88,13 +91,16 @@ final class Bench: ObservableObject {
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
         ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
-        guard let url = Bundle.main.url(forResource: "play", withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no play.js") }
+        guard let url = Bundle.main.url(forResource: script, withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no \(script).js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
         say("device \(model), \(ProcessInfo.processInfo.operatingSystemVersionString)")
         ctx.evaluateScript(src, withSourceURL: url)
         // the player's frame loop: sixty times a second on this thread (promises settle as each call returns)
-        guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else { return }
+        guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else {
+            // a measurement: its promises (a WebAssembly module compiling, say) settle on this thread's run loop
+            while true { RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)); ctx.evaluateScript("0") }
+        }
         var next = CACurrentMediaTime()
         var wasActive = true
         while true {

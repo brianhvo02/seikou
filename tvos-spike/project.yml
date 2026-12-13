@@ -15,6 +15,20 @@ targets:
         buildPhase: resources
       - path: build/play.js
         buildPhase: resources
+      - path: build/audio.js
+        buildPhase: resources
+      - path: ../packages/engine/wasm/audio/audio.wasm
+        buildPhase: resources
+      - path: ../fixtures/synthetic/audio/tone-ac3-51.ac3
+        buildPhase: resources
+      - path: ../fixtures/synthetic/audio/tone-eac3-51.eac3
+        buildPhase: resources
+      - path: ../fixtures/synthetic/audio/tone-dts-51.dts
+        buildPhase: resources
+      - path: ../fixtures/synthetic/audio/truehd-51.thd
+        buildPhase: resources
+      - path: ../fixtures/synthetic/audio/truehd-51-96k.thd
+        buildPhase: resources
       - path: build/real.pack
         buildPhase: resources
         optional: true

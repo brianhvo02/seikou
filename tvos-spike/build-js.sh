@@ -12,3 +12,6 @@ cat js/shims.js build/engine.bundle.js > build/engine.js
 # the player with the app's hardware video decoder (js/play.ts)
 ../node_modules/.bin/esbuild js/play.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/play.bundle.js --log-level=warning
 cat js/shims.js build/play.bundle.js > build/play.js
+# the WASM audio decoder's speed (js/audio-bench.ts)
+../node_modules/.bin/esbuild js/audio-bench.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/audio.bundle.js --log-level=warning
+cat js/shims.js build/audio.bundle.js > build/audio.js
