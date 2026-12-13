@@ -64,7 +64,7 @@ function overlay(which: number, plane: any): void {
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'remoteTokenNeeded') renewToken('the NAS asked'); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'remoteTokenNeeded') renewToken('the NAS asked'); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; if (!menuUp) popupAsked = false; menuShown(menuUp, menuUp && popupAsked); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
@@ -89,7 +89,7 @@ const ring = createRing(48_000, 2); const views = ringViews(ring);
 const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
 let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
-declare const menuShown: (up: boolean) => void; declare const showPaused: (paused: boolean) => void;
+declare const menuShown: (up: boolean, popup: boolean) => void; let popupAsked = false; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 // fetch over the app's HTTP: what the engine's NAS reader needs of it (a Range, a signal, status, headers, bytes)
 declare const netStart: (id: number, url: string, range: string, auth: string, body: string) => void; declare const authJwk: () => string; declare const authSign: (text: string) => string; declare const storeGet: (k: string) => string; declare const storeSet: (k: string, v: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
@@ -194,7 +194,7 @@ function release(): void {
 g.setActive = (on: boolean): void => {
   say(on ? 'back on screen' : 'left the screen');
   if (!on) hold();
-  else vtResume(); // the hardware decoder gets the pictures it had lost again, so the held picture shows
+  else { vtResume(); say('after the return: ' + vtStatus().split(';')[0]); } // the hardware decoder gets the pictures it had lost again, so the held picture shows
 };
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
@@ -207,6 +207,7 @@ function remote(k: string): void {
   }
   if (!active) return;
   const key = k === 'back' ? 'popup' : k === 'ok' && !menuUp ? 'popup' : k;
+  if (k === 'ok' && !menuUp) popupAsked = true; // the menu that comes up next is the pop-up menu
   void player.handle({ type: 'menuKey', key } as any).catch((e) => say('key failed ' + e));
 }
 // The screens (Sources/Front.swift): the script says what is on screen and takes what they ask.

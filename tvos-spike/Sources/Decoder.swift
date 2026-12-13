@@ -64,6 +64,13 @@ final class OwnDecoder {
         if let s = session { VTDecompressionSessionWaitForAsynchronousFrames(s) }
     }
 
+    /** After time off screen: the old session is gone, and the next picture makes a new one. */
+    func restart() {
+        flush()
+        if let s = session { VTDecompressionSessionInvalidate(s) }
+        session = nil
+    }
+
     func status() -> String {
         lock.lock(); defer { worstMs = 0; worstInFlight = 0; lock.unlock() }
         return "own decoder: \(decoded) decoded, \(failed) failed, \(decoded > 0 ? String(format: "%.0f", sumMs / Double(decoded)) : "-") ms a picture (worst \(String(format: "%.0f", worstMs)) ms), up to \(worstInFlight) inside"

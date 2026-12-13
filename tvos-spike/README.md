@@ -141,3 +141,11 @@ measurement line over the picture. For tests, `--nas <API base>` pairs without t
 screen, pairing by a code, the list, a disc opened from it, back to the list, a second disc. Not checked: typing a
 code with a remote, the lookup through the rendezvous service (it did not answer from the Mac at the time), and
 any of it on the Apple TV.
+
+Back, as the owner found it on the television: a disc's own main menu counted as "a menu is up", so back only ever
+went to the disc and there was no way out to the library. Back now closes only the pop-up menu the viewer opened
+over the film (select with no menu up); at any other time it ends the disc. And coming back to the app showed a
+black screen: the system takes the hardware decoder away while the app is off screen, so on return the app makes a
+new one and decodes the pictures since the last key picture again (`VideoOut.resume`). From the Mac (Settings for
+8 s and back, 4K film from the NAS) the new decoder decoded them with no failure; the picture itself is the
+owner's to confirm.

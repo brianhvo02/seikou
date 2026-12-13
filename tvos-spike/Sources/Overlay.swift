@@ -52,6 +52,8 @@ final class Keys {
     private var queue: [String] = []
     /** Whether a disc menu is showing (set by the script). */
     var menuUp = false
+    /** Whether the menu showing is the pop-up menu the viewer opened over the film: back closes that one; any other time back ends the disc. */
+    var popupUp = false
     func push(_ k: String) { lock.lock(); queue.append(k); lock.unlock() }
     func take() -> String { lock.lock(); defer { queue.removeAll(); lock.unlock() }; return queue.joined(separator: ",") }
 }

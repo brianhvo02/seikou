@@ -123,7 +123,7 @@ final class Bench: ObservableObject {
         let keysFn: @convention(block) () -> String = { Keys.shared.take() }
         ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
-        let menuFn: @convention(block) (Bool) -> Void = { up in Keys.shared.menuUp = up }
+        let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }
         let pausedFn: @convention(block) (Bool) -> Void = { [weak self] p in DispatchQueue.main.async { self?.paused = p } }
         ctx.setObject(menuFn, forKeyedSubscript: "menuShown" as NSString)
         ctx.setObject(pausedFn, forKeyedSubscript: "showPaused" as NSString)

@@ -114,7 +114,12 @@ final class VideoOut {
     /** Back on screen: the layer has dropped what it held, so it gets the pictures since the last key picture again. */
     func resume() {
         layer.flush()
-        for sb in gop { layer.enqueue(sb) }
+        guard own else { for sb in gop { layer.enqueue(sb) }; return }
+        // the system took the hardware decoder away while the app was off screen: a new one decodes the pictures
+        // since the last key picture again, so the picture held on screen is there before play is pressed
+        decoder.restart()
+        if let fmt = format { for sb in gop { decoder.submit(sb, fmt, ptsUs: CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1e6) } }
+        decoder.drain()
     }
 
     private var metrics = "no picture counts yet"
@@ -196,7 +201,11 @@ final class VideoOut {
         askRate(ptsUs, fmt)
         if key && !probed { probed = true; probe(sb, fmt) }
         lastPts = ptsUs
-        if own { enqueued += 1; decoder.layer = layer; decoder.submit(sb, fmt, ptsUs: ptsUs); return }
+        if own {
+            if key { gop.removeAll() }
+            if gop.count < 600 { gop.append(sb) }
+            enqueued += 1; decoder.layer = layer; decoder.submit(sb, fmt, ptsUs: ptsUs); return
+        }
         // after a change of display mode or time away the layer refuses pictures until it is flushed
         // after a change of display mode or time away the layer shows nothing more until it is flushed and given the
         // pictures since the last key picture again; it does not always say so, so the end of a mode change asks too
@@ -237,7 +246,7 @@ final class VideoUIView: UIView {
             case .rightArrow: Keys.shared.push("right")
             case .select: Keys.shared.push("ok")
             case .playPause: Keys.shared.push("playpause")
-            case .menu where Keys.shared.menuUp: Keys.shared.push("back") // closes the disc's menu; with none up, the system leaves the app
+            case .menu where Keys.shared.popupUp: Keys.shared.push("back") // closes the disc's menu; with none up, the system leaves the app
             default: rest.insert(p)
             }
         }
