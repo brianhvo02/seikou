@@ -64,7 +64,7 @@ function overlay(which: number, plane: any): void {
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'remoteTokenNeeded') renewToken('the NAS asked'); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
@@ -92,14 +92,14 @@ let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
 declare const menuShown: (up: boolean) => void; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 // fetch over the app's HTTP: what the engine's NAS reader needs of it (a Range, a signal, status, headers, bytes)
-declare const netStart: (id: number, url: string, range: string, auth: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
+declare const netStart: (id: number, url: string, range: string, auth: string, body: string) => void; declare const authJwk: () => string; declare const authSign: (text: string) => string; declare const storeGet: (k: string) => string; declare const storeSet: (k: string, v: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
 const waiting = new Map<number, { res: (v: any) => void; rej: (e: any) => void }>(); let netId = 1;
 const net = { requests: 0, bytes: 0 };
 g.fetch = (url: any, init: any = {}): Promise<any> => new Promise((res, rej) => {
   const id = netId++;
   if (init.signal?.aborted) { rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); return; }
   waiting.set(id, { res, rej });
-  netStart(id, String(url), init.headers?.Range ?? '', init.headers?.Authorization ?? '');
+  netStart(id, String(url), init.headers?.Range ?? '', init.headers?.Authorization ?? '', typeof init.body === 'string' ? init.body : '');
   init.signal?.addEventListener('abort', () => { if (waiting.delete(id)) { netCancel(id); rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); } });
 });
 function netPump(): void {
@@ -112,6 +112,34 @@ function netPump(): void {
       arrayBuffer: async () => bytes.buffer, text: async () => text(), json: async () => JSON.parse(text()) });
   }
 }
+// The device's own pairing with a NAS: its key is the app's (the keychain), the pairing (base and device id) is kept
+// in the app's settings, and a session token comes from signing the NAS's challenge, as the web app does.
+const post = (body: unknown): any => ({ method: 'POST', body: JSON.stringify(body) });
+async function nasPair(base: string, code: string): Promise<void> {
+  const jwk = authJwk(); if (!jwk) throw new Error('no device key');
+  const r = await g.fetch(base + 'pair/redeem', post({ code: code.trim().toUpperCase(), deviceName: 'Apple TV', publicKeyJwk: JSON.parse(jwk) }));
+  if (!r.ok) throw new Error('pairing: HTTP ' + r.status);
+  const { deviceId, owner } = await r.json();
+  storeSet('nas', JSON.stringify({ base, deviceId }));
+  say('paired' + (owner ? ' as an owner device' : ''));
+}
+async function nasToken(): Promise<{ base: string; token: string } | null> {
+  const saved = storeGet('nas'); if (!saved) return null;
+  const { base, deviceId } = JSON.parse(saved);
+  const c = await g.fetch(base + 'session/challenge', post({ deviceId }));
+  if (!c.ok) throw new Error('session challenge: HTTP ' + c.status);
+  const { challenge } = await c.json();
+  const s = await g.fetch(base + 'session', post({ deviceId, challenge, signature: authSign(challenge) }));
+  if (!s.ok) throw new Error('session: HTTP ' + s.status);
+  return { base, token: (await s.json()).token };
+}
+let renewing = false;
+function renewToken(why: string): void {
+  if (renewing) return; renewing = true;
+  nasToken().then((t) => { if (t) { tokens++; say('new session token (' + why + ')'); return player.handle({ type: 'remoteToken', token: t.token } as any); } })
+    .catch((e) => say('token renewal failed ' + e)).then(() => { renewing = false; });
+}
+let tokens = 0;
 g.frame = (): void => {
   netPump();
   for (const k of keysTake().split(',')) if (k) remote(k);
@@ -183,6 +211,21 @@ function remote(k: string): void {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);
   let disc: any;
+  if (g.PAIR_BASE) await nasPair(g.PAIR_BASE, g.PAIR_CODE);
+  if (!g.NAS_BASE && (g.NAS_DISC || g.NAS_FIRST)) {
+    const t = await nasToken(); if (!t) throw new Error('not paired with a NAS');
+    let id = g.NAS_DISC;
+    if (!id) { // the first disc of the library, looked for two folders deep
+      const list = async (path: string): Promise<any> => (await g.fetch(t.base + 'library?path=' + encodeURIComponent(path), { headers: { Authorization: 'Bearer ' + t.token } })).json();
+      const root = await list('');
+      id = root.discs?.[0]?.id;
+      for (const f of root.folders ?? []) { if (id) break; id = (await list(f.path ?? f.name)).discs?.[0]?.id; }
+      if (!id) throw new Error('no disc in the library');
+    }
+    g.NAS_BASE = t.base + 'discs/' + id + '/'; g.NAS_TOKEN = t.token;
+    g.setInterval(() => renewToken('40 minutes'), 40 * 60_000);
+    if (g.RENEW_TEST) g.setTimeout(() => renewToken('a test'), 8000);
+  }
   if (g.NAS_BASE) {
     const r = await g.fetch(g.NAS_BASE + 'manifest', { headers: { Authorization: 'Bearer ' + g.NAS_TOKEN } });
     if (!r.ok) throw new Error('manifest: HTTP ' + r.status);

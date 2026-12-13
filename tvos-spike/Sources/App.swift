@@ -42,7 +42,21 @@ final class Bench: ObservableObject {
             let ref = JSObjectMakeTypedArrayWithBytesNoCopy(c.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, UnsafeMutableRawPointer(mutating: held.takeUnretainedValue().bytes), data.count, { _, _ in }, nil, nil)
             return JSValue(jsValueRef: ref, in: c)
         }
-        let netStart: @convention(block) (Int, String, String, String) -> Void = { id, url, range, auth in Net.shared.start(id, url, range: range, auth: auth) }
+        let netStart: @convention(block) (Int, String, String, String, String) -> Void = { id, url, range, auth, body in Net.shared.start(id, url, range: range, auth: auth, body: body) }
+        let jwkFn: @convention(block) () -> String = { Auth.jwk() }
+        let signFn: @convention(block) (String) -> String = { Auth.sign($0) }
+        let getFn: @convention(block) (String) -> String = { UserDefaults.standard.string(forKey: $0) ?? "" }
+        let setFn: @convention(block) (String, String) -> Void = { UserDefaults.standard.set($1, forKey: $0) }
+        ctx.setObject(jwkFn, forKeyedSubscript: "authJwk" as NSString)
+        ctx.setObject(signFn, forKeyedSubscript: "authSign" as NSString)
+        ctx.setObject(getFn, forKeyedSubscript: "storeGet" as NSString)
+        ctx.setObject(setFn, forKeyedSubscript: "storeSet" as NSString)
+        // --pair <NAS API base> <code> pairs this device; --nas-disc <id> (or --nas-first) opens a disc of the paired NAS
+        let pairAt = args.firstIndex(of: "--pair")
+        ctx.setObject(pairAt.flatMap { $0 + 2 < args.count ? args[$0 + 1] : nil } ?? "", forKeyedSubscript: "PAIR_BASE" as NSString)
+        ctx.setObject(pairAt.flatMap { $0 + 2 < args.count ? args[$0 + 2] : nil } ?? "", forKeyedSubscript: "PAIR_CODE" as NSString)
+        ctx.setObject(args.contains("--nas-first"), forKeyedSubscript: "NAS_FIRST" as NSString)
+        ctx.setObject(args.contains("--renew-test"), forKeyedSubscript: "RENEW_TEST" as NSString)
         let netCancel: @convention(block) (Int) -> Void = { Net.shared.cancel($0) }
         let netTake: @convention(block) () -> [Any] = { Net.shared.take(JSContext.current()!) }
         ctx.setObject(netStart, forKeyedSubscript: "netStart" as NSString)
@@ -52,6 +66,7 @@ final class Bench: ObservableObject {
         let arg = { (k: String) -> String in args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "" }
         ctx.setObject(arg("--nas-base"), forKeyedSubscript: "NAS_BASE" as NSString)
         ctx.setObject(arg("--nas-token"), forKeyedSubscript: "NAS_TOKEN" as NSString)
+        ctx.setObject(arg("--nas-disc"), forKeyedSubscript: "NAS_DISC" as NSString)
         ctx.setObject(arg("--playlist"), forKeyedSubscript: "PLAYLIST" as NSString)
         ctx.setObject(Int(arg("--held")) ?? 0, forKeyedSubscript: "HELD" as NSString)
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)

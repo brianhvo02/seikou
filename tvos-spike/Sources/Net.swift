@@ -16,11 +16,12 @@ final class Net {
         return URLSession(configuration: c)
     }()
 
-    func start(_ id: Int, _ url: String, range: String, auth: String) {
+    func start(_ id: Int, _ url: String, range: String, auth: String, body: String = "") {
         guard let u = URL(string: url) else { finish(Done(id: id, status: 0, data: Data(), retryAfter: "")); return }
         var r = URLRequest(url: u)
         if !range.isEmpty { r.setValue(range, forHTTPHeaderField: "Range") }
         if !auth.isEmpty { r.setValue(auth, forHTTPHeaderField: "Authorization") }
+        if !body.isEmpty { r.httpMethod = "POST"; r.httpBody = Data(body.utf8); r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         let task = session.dataTask(with: r) { [weak self] data, response, _ in
             let http = response as? HTTPURLResponse
             self?.finish(Done(id: id, status: http?.statusCode ?? 0, data: data ?? Data(), retryAfter: http?.value(forHTTPHeaderField: "Retry-After") ?? ""))

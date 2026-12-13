@@ -117,3 +117,14 @@ arrive, its output put back in display order and queued on the layer as finished
 none: 8 ms a picture, 20 ms at worst, three inside at most. That is the default now; `--layer-decode` is the old
 way. It also puts decoded pictures in the app's hands, which the picture work this route leaves out would start from.
 Not measured: memory with a second of decoded 4K pictures queued.
+
+## Signing in from the app
+
+The app pairs and signs in by itself (`Sources/Auth.swift`, `nasPair` and `nasToken` in `js/play.ts`): a P-256 key
+made by CryptoKit and kept in the keychain, the pairing (API base and device id) in the app's settings, a session
+from signing the NAS's challenge (r || s, as WebCrypto signs), a new one every 40 minutes or when the engine says
+the NAS asked (`remoteTokenNeeded`), handed over as `remoteToken`. `--pair <API base> <code>` pairs;
+`--nas-disc <id>` or `--nas-first` opens a disc of the paired NAS. Checked in the tvOS simulator against a local
+server over `fixtures/synthetic`: paired with a code, played; started again from the stored pairing, and played
+on through a renewal forced at 8 s (`--renew-test`). Not yet run on the Apple TV or against the owner's NAS, and a
+code is typed on the Mac's command line: there is no screen for it.
