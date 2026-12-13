@@ -46,3 +46,9 @@ engine's clock whenever the two were 40 ms apart, fifteen jumps a minute, becaus
 (now the timebase runs by itself and follows only the clock's average); the engine keeps eight decoded pictures ahead,
 a third of a second, which a busy moment in the script could use up (the decoder now holds back word of twelve more);
 and turning a plane's rectangle into colours in the script took 0.3 s for a whole screen (now done in the app).
+
+Leaving the app and coming back: time stands still for the engine while the app is off screen (its clock and timers
+read the host's time less the time away, and `frame()` does nothing), whatever the disc allows; a pause would be
+refused where the disc masks it, as during an opening. Back on screen, the display layer is flushed and given the
+pictures since the last key picture again. Checked from the Mac by launching Settings for ten seconds and the app
+again: the clock went on from where it stood.

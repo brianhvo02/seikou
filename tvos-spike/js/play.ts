@@ -16,11 +16,15 @@ declare const keysTake: () => string;
 declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioState: () => string;
 
 const g = globalThis as any;
+let awayMs = 0; let awaySince = 0; let active = true;
+/** The time the engine lives by: the host's, less the time the app spent off screen. */
+const time = (): number => now() - awayMs;
+declare const vtResume: () => void;
 interface Timer { id: number; due: number; fn: () => void }
 let timers: Timer[] = []; let nextTimer = 1;
-g.setTimeout = (fn: () => void, ms = 0): number => { timers.push({ id: nextTimer, due: now() + ms, fn }); return nextTimer++; };
+g.setTimeout = (fn: () => void, ms = 0): number => { timers.push({ id: nextTimer, due: time() + ms, fn }); return nextTimer++; };
 g.clearTimeout = (id: number): void => { timers = timers.filter((t) => t.id !== id); };
-g.setInterval = (fn: () => void, ms = 0): number => { const id = nextTimer++; const again = (): void => { timers.push({ id, due: now() + ms, fn: () => { again(); fn(); } }); }; again(); return id; };
+g.setInterval = (fn: () => void, ms = 0): number => { const id = nextTimer++; const again = (): void => { timers.push({ id, due: time() + ms, fn: () => { again(); fn(); } }); }; again(); return id; };
 g.clearInterval = g.clearTimeout;
 
 function blob(bytes: Uint8Array, size: number): Blob {
@@ -71,7 +75,7 @@ const player = new Player({
     isConfigSupported: async (config: any) => ({ supported: true, config }),
     makeChunk: (init: any) => init,
   },
-  nowMs: () => now(),
+  nowMs: () => time(),
   requestFrame: () => undefined,
   createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('LPCM only in this step'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p) }),
@@ -84,7 +88,8 @@ const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 g.frame = (): void => {
-  const a = now();
+  if (!active) return;
+  const a = time();
   const due = timers.filter((t) => t.due <= a);
   if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
   if (!open) return;
@@ -105,11 +110,22 @@ g.frame = (): void => {
   const us: number = (player as any).clock.nowUs();
   vtClock(us - lead * 1e6, us !== lastUs);
   lastUs = us;
-  const took = now() - a; worst = Math.max(worst, took); work += took;
+  const took = time() - a; worst = Math.max(worst, took); work += took;
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     lastSay = a; worst = 0; work = 0; peak = 0;
   }
+};
+// The app left the screen or came back. While it is away, time stands still for the engine (its clock and timers
+// read time(), and frame() does nothing), whatever the disc allows: a disc may refuse a pause or a seek, as this one
+// does during its opening. Back on screen, the app gives the hardware decoder the pictures it had lost again.
+g.setActive = (on: boolean): void => {
+  say(on ? 'back on screen' : 'left the screen');
+  if (!on) { awaySince = now(); active = false; return; }
+  awayMs += now() - awaySince;
+  pushed = audioPlayed();
+  vtResume();
+  active = true;
 };
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);

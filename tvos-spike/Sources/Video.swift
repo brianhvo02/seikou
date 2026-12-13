@@ -13,6 +13,7 @@ final class VideoOut {
     private var format: CMVideoFormatDescription?
     private var sps: [UInt8] = []
     private var pps: [UInt8] = []
+    private var gop: [CMSampleBuffer] = []
     private(set) var enqueued = 0
     private(set) var refused = 0
     private(set) var resyncs = 0
@@ -50,7 +51,13 @@ final class VideoOut {
         if CMTimebaseGetRate(tb) != rate { CMTimebaseSetRate(tb, rate: rate) }
     }
 
-    func flush() { layer.flush() }
+    func flush() { layer.flush(); gop.removeAll() }
+
+    /** Back on screen: the layer has dropped what it held, so it gets the pictures since the last key picture again. */
+    func resume() {
+        layer.flush()
+        for sb in gop { layer.enqueue(sb) }
+    }
 
     func status() -> String {
         let s = layer.status == .failed ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
@@ -100,6 +107,8 @@ final class VideoOut {
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if layer.status == .failed { layer.flush() }
+        if key { gop.removeAll() }
+        if gop.count < 600 { gop.append(sb) }
         layer.enqueue(sb)
         enqueued += 1
     }

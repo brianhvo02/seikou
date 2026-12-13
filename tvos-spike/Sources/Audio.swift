@@ -31,6 +31,14 @@ final class AudioOut {
         node.scheduleBuffer(buffer, completionHandler: nil)
     }
 
+    /** After the app was off screen: the output starts again if the system stopped it. */
+    func resume() {
+        guard started else { return }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if !engine.isRunning { try? engine.start() }
+        if !node.isPlaying { node.play() }
+    }
+
     /** Frames the output has played so far. */
     func played() -> Double {
         guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return 0 }

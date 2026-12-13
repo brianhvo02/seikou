@@ -4,6 +4,9 @@ import JavaScriptCore
 import SwiftUI
 
 final class Bench: ObservableObject {
+    /** Whether the app is on screen (set on the main thread, read by the script's thread). */
+    static var active = true
+
     @Published var lines: [String] = ["starting…"]
 
     func start() {
@@ -75,6 +78,8 @@ final class Bench: ObservableObject {
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
+        let resumeFn: @convention(block) () -> Void = { VideoOut.shared.resume() }
+        ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
         ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
@@ -86,7 +91,14 @@ final class Bench: ObservableObject {
         // the player's frame loop: sixty times a second on this thread (promises settle as each call returns)
         guard let frame = ctx.objectForKeyedSubscript("frame"), !frame.isUndefined else { return }
         var next = CACurrentMediaTime()
+        var wasActive = true
         while true {
+            let active = Bench.active
+            if active != wasActive {
+                wasActive = active
+                if active { AudioOut.shared.resume() }
+                ctx.objectForKeyedSubscript("setActive")?.call(withArguments: [active])
+            }
             frame.call(withArguments: [])
             next += 1.0 / 60
             let wait = next - CACurrentMediaTime()
@@ -103,6 +115,8 @@ struct ContentView: View {
             Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
         }
         .onAppear { bench.start() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in Bench.active = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in Bench.active = true }
     }
 }
 
