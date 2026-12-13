@@ -64,11 +64,11 @@ final class Bench: ObservableObject {
         ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
         ctx.setObject(latencyFn, forKeyedSubscript: "audioLatency" as NSString)
         ctx.setObject(audioStateFn, forKeyedSubscript: "audioState" as NSString)
-        let overlayFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, rgba, x, y, w, h, pw, ph in
+        let overlayFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int, Bool) -> Void = { which, rgba, x, y, w, h, pw, ph, bt601 in
             let c = JSContext.current()!.jsGlobalContextRef
             guard which >= 0, which < Overlay.planes.count, let obj = rgba.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil), JSObjectGetTypedArrayByteLength(c, obj, nil) >= w * h * 4 else { return }
             let at: UnsafeMutableRawPointer = base.advanced(by: JSObjectGetTypedArrayByteOffset(c, obj, nil))
-            Overlay.planes[which].update(UnsafePointer(at.assumingMemoryBound(to: UInt8.self)), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
+            Overlay.planes[which].update(UnsafePointer(at.assumingMemoryBound(to: UInt8.self)), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph, bt601: bt601)
         }
         let keysFn: @convention(block) () -> String = { Keys.shared.take() }
         ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)

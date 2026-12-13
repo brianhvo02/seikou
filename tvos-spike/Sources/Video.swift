@@ -16,6 +16,9 @@ final class VideoOut {
     private(set) var enqueued = 0
     private(set) var refused = 0
     private(set) var resyncs = 0
+    private(set) var slews = 0
+    private var average = 0.0
+    private var catching = 0.0
 
     init() {
         layer.videoGravity = .resizeAspect
@@ -29,20 +32,29 @@ final class VideoOut {
     func clock(us: Double, playing: Bool) {
         guard let tb = timebase else { return }
         let want = CMTime(value: CMTimeValue(us), timescale: 1_000_000)
-        let rate: Float64 = playing ? 1 : 0
-        let drift = abs(CMTimeGetSeconds(CMTimeSubtract(CMTimebaseGetTime(tb), want)))
-        if drift > 0.04 || CMTimebaseGetRate(tb) != rate {
-            if drift > 0.04 { resyncs += 1 }
+        // The timebase runs by itself on the host clock, which is what keeps the pictures evenly spaced. The engine's
+        // clock arrives in uneven steps (the sound is handed over in blocks), so only its average is followed: a
+        // large difference is a seek or a start and jumps; a lasting small one is closed at a 2% different speed.
+        let behind = CMTimeGetSeconds(CMTimeSubtract(want, CMTimebaseGetTime(tb)))
+        var rate: Float64 = playing ? 1 : 0
+        if abs(behind) > 0.25 || !playing {
+            if abs(behind) > 0.25 { resyncs += 1 }
             CMTimebaseSetTime(tb, time: want)
-            CMTimebaseSetRate(tb, rate: rate)
+            average = 0; catching = 0
+        } else {
+            average = average * 0.97 + behind * 0.03
+            if catching == 0, abs(average) > 0.025 { catching = average > 0 ? 1 : -1 }
+            if catching != 0, average * catching < 0.004 { catching = 0 }
+            if catching != 0 { rate = 1 + 0.02 * catching; slews += 1 }
         }
+        if CMTimebaseGetRate(tb) != rate { CMTimebaseSetRate(tb, rate: rate) }
     }
 
     func flush() { layer.flush() }
 
     func status() -> String {
         let s = layer.status == .failed ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
-        return "decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections"
+        return "decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
     }
 
     /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. */

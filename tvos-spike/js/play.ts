@@ -11,7 +11,7 @@ declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean) => void;
 declare const vtFlush: () => void;
 declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
-declare const overlayRect: (which: number, rgba: Uint8ClampedArray, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void;
+declare const overlayRect: (which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number, bt601: boolean) => void;
 declare const keysTake: () => string;
 declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioState: () => string;
 
@@ -39,6 +39,7 @@ function unpack(pack: Uint8Array): Array<readonly [string, Blob]> {
   return index.map((f) => { const b = blob(pack.subarray(at, at + f.kept), f.size); at += f.kept; return [f.path, b] as const; });
 }
 
+const HELD = 12;
 const events: EngineEvent[] = [];
 const drawn = [0, 0]; let keys = 0;
 /** A plane's changed rectangle goes to the app's layer for it (0 subtitles, 1 the menu), as the real compositor uploads it. */
@@ -48,7 +49,12 @@ function overlay(which: number, plane: any): void {
   const x = Math.max(0, d.x); const y = Math.max(0, d.y);
   const w = Math.min(plane.width, d.x + d.w) - x; const h = Math.min(plane.height, d.y + d.h) - y;
   if (w <= 0 || h <= 0) return;
-  overlayRect(which, plane.rgba({ x, y, w, h }), x, y, w, h, plane.width, plane.height);
+  // the plane's own bytes (Y, Cr, Cb, T a pixel) for the rectangle: the app turns them into colours, which took the
+  // script a third of a second for a whole screen
+  const px: Uint8Array = plane.px; const row = w * 4;
+  const raw = new Uint8Array(row * h);
+  for (let j = 0; j < h; j++) { const at = ((y + j) * plane.width + x) * 4; raw.set(px.subarray(at, at + row), j * row); }
+  overlayRect(which, raw, x, y, w, h, plane.width, plane.height, plane.matrix === 'bt601');
   drawn[which]!++;
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
@@ -56,9 +62,12 @@ const player = new Player({
   emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
-    create: (init: any) => ({ state: 'unconfigured', decodeQueueSize: 0, configure() { this.state = 'configured'; },
-      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key'); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; init.output({ timestamp: chunk.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); },
-      async flush() {}, reset() { this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }),
+    // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
+    // keeps eight decoded pictures ahead, a third of a second, and a busy moment in the script longer than that showed
+    // as a stutter. With these the hardware has most of a second in hand.
+    create: (init: any) => { const held: any[] = []; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, configure() { this.state = 'configured'; },
+      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key'); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); },
+      async flush() { while (held.length) out(held.shift()); }, reset() { held.length = 0; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
     isConfigSupported: async (config: any) => ({ supported: true, config }),
     makeChunk: (init: any) => init,
   },
@@ -71,7 +80,7 @@ const player = new Player({
 
 const ring = createRing(48_000, 2); const views = ringViews(ring);
 /** Frames kept queued in the app's audio output ahead of what it has played. */
-const AHEAD = 0.12 * 48_000;
+const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 g.frame = (): void => {
@@ -82,7 +91,7 @@ g.frame = (): void => {
   for (const k of keysTake().split(',')) if (k) { keys++; void player.handle({ type: 'menuKey', key: k } as any).catch((e) => say('key failed ' + e)); }
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
-  const need = Math.min(8192, Math.floor(played + AHEAD - pushed));
+  const need = Math.min(24_000, Math.floor(played + AHEAD - pushed));
   if (need >= 128) {
     const l = new Float32Array(need); const r = new Float32Array(need);
     renderQuantum(views, l, r);

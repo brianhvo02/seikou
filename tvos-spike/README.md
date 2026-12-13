@@ -40,3 +40,9 @@ plane over the video and replaces its picture with each changed rectangle the en
 select go to the engine as menu keys, play/pause as the pop-up menu key. Launched with `--demo`, the script opens the
 pop-up menu itself ten seconds into the film. Seen on the Apple TV 2026-12-12 through a capture of its output: the
 pop-up menu over the film and a subtitle line. Not yet checked by a person: sound against picture, and the remote.
+
+The first build with these stuttered a little. Three causes, each fixed: the picture's timebase was set to the
+engine's clock whenever the two were 40 ms apart, fifteen jumps a minute, because that clock arrives in uneven steps
+(now the timebase runs by itself and follows only the clock's average); the engine keeps eight decoded pictures ahead,
+a third of a second, which a busy moment in the script could use up (the decoder now holds back word of twelve more);
+and turning a plane's rectangle into colours in the script took 0.3 s for a whole screen (now done in the app).
