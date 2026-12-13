@@ -83,3 +83,12 @@ The engine never holds a decoded picture here: the display layer shows each one.
 subtitles, stream choice) is the engine's own code and carries over. What the engine does to pictures does not, and
 each needs native work or a decision: fast forward, reverse and frame step, deinterlacing, video shaders, HDR to SDR,
 picture-in-picture (a second layer), and BD-J placing the video.
+
+## A disc from a NAS
+
+`fetch` in the app is the system's HTTP (`Sources/Net.swift`; the script's thread collects finished requests each
+frame), which is all the engine's `RemoteSource` and `HttpTransport` need besides `atob`. `--nas-base <a disc's API
+base> --nas-token <session token> [--playlist ID]` opens a disc that way. Checked in the tvOS simulator against
+`tools/disc-server` over `fixtures/synthetic`: disc-remux-hd opened from its manifest and played through 5 range
+reads. The app has no WebCrypto to pair with, so `js/nas.mts` on the Mac pairs a device (key in the gitignored
+`build/nas-device.json`), hands the app an hour's token, and lists discs by id and size. Not yet run against a NAS.

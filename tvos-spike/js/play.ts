@@ -77,6 +77,7 @@ const player = new Player({
     makeChunk: (init: any) => init,
   },
   nowMs: () => time(),
+  fetch: g.fetch,
   requestFrame: () => undefined,
   createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p) }),
@@ -90,7 +91,29 @@ let pushed = 0; let lead = 0; let peak = 0;
 let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
 declare const menuShown: (up: boolean) => void; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
+// fetch over the app's HTTP: what the engine's NAS reader needs of it (a Range, a signal, status, headers, bytes)
+declare const netStart: (id: number, url: string, range: string, auth: string) => void; declare const netCancel: (id: number) => void; declare const netTake: () => Array<[number, number, Uint8Array, string]>;
+const waiting = new Map<number, { res: (v: any) => void; rej: (e: any) => void }>(); let netId = 1;
+const net = { requests: 0, bytes: 0 };
+g.fetch = (url: any, init: any = {}): Promise<any> => new Promise((res, rej) => {
+  const id = netId++;
+  if (init.signal?.aborted) { rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); return; }
+  waiting.set(id, { res, rej });
+  netStart(id, String(url), init.headers?.Range ?? '', init.headers?.Authorization ?? '');
+  init.signal?.addEventListener('abort', () => { if (waiting.delete(id)) { netCancel(id); rej(init.signal.reason ?? new DOMException('aborted', 'AbortError')); } });
+});
+function netPump(): void {
+  for (const [id, status, bytes, retryAfter] of netTake()) {
+    const w = waiting.get(id); if (!w) continue; waiting.delete(id);
+    if (status === 0) { w.rej(new TypeError('network failed')); continue; }
+    net.requests++; net.bytes += bytes.length;
+    const text = (): string => new TextDecoder().decode(bytes);
+    w.res({ status, ok: status >= 200 && status < 300, headers: { get: (k: string) => (k.toLowerCase() === 'retry-after' && retryAfter ? retryAfter : null), has: (k: string) => k.toLowerCase() === 'retry-after' && !!retryAfter },
+      arrayBuffer: async () => bytes.buffer, text: async () => text(), json: async () => JSON.parse(text()) });
+  }
+}
 g.frame = (): void => {
+  netPump();
   for (const k of keysTake().split(',')) if (k) remote(k);
   if (!active) return;
   const a = time();
@@ -118,7 +141,7 @@ g.frame = (): void => {
   lastUs = us;
   const took = time() - a; worst = Math.max(worst, took); work += took;
   if (a - lastSay >= 5000) {
-    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; clock stood on ${still} frames; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
@@ -159,10 +182,19 @@ function remote(k: string): void {
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);
-  const opening = player.handle({ type: 'open', disc: { kind: 'files', entries: unpack(readBin(g.DISC + '.pack')) } } as any);
+  let disc: any;
+  if (g.NAS_BASE) {
+    const r = await g.fetch(g.NAS_BASE + 'manifest', { headers: { Authorization: 'Bearer ' + g.NAS_TOKEN } });
+    if (!r.ok) throw new Error('manifest: HTTP ' + r.status);
+    const manifest = await r.json();
+    say(`manifest: ${manifest.files.length} files, ${(manifest.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB`);
+    disc = { kind: 'remote', base: g.NAS_BASE, token: g.NAS_TOKEN, manifest };
+  } else disc = { kind: 'files', entries: unpack(readBin(g.DISC + '.pack')) };
+  const opening = player.handle({ type: 'open', disc } as any);
   open = true;
   await opening;
   say('disc open');
-  if (g.DISC !== 'real') await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
+  if (g.PLAYLIST) await player.handle({ type: 'playPlaylist', playlistId: g.PLAYLIST } as any);
+  else if (!g.NAS_BASE && g.DISC !== 'real') await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
   if (g.AUDIO >= 0) g.setTimeout(() => void player.handle({ type: 'selectAudio', index: g.AUDIO } as any).catch((e: any) => say('audio pick failed ' + e)), 800);
 })().catch((e) => say('FAILED ' + (e?.stack ?? e)));

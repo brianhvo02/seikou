@@ -42,6 +42,17 @@ final class Bench: ObservableObject {
             let ref = JSObjectMakeTypedArrayWithBytesNoCopy(c.jsGlobalContextRef, kJSTypedArrayTypeUint8Array, UnsafeMutableRawPointer(mutating: held.takeUnretainedValue().bytes), data.count, { _, _ in }, nil, nil)
             return JSValue(jsValueRef: ref, in: c)
         }
+        let netStart: @convention(block) (Int, String, String, String) -> Void = { id, url, range, auth in Net.shared.start(id, url, range: range, auth: auth) }
+        let netCancel: @convention(block) (Int) -> Void = { Net.shared.cancel($0) }
+        let netTake: @convention(block) () -> [Any] = { Net.shared.take(JSContext.current()!) }
+        ctx.setObject(netStart, forKeyedSubscript: "netStart" as NSString)
+        ctx.setObject(netCancel, forKeyedSubscript: "netCancel" as NSString)
+        ctx.setObject(netTake, forKeyedSubscript: "netTake" as NSString)
+        // --nas-base <API base of one disc> --nas-token <session token>: the disc is read from a NAS
+        let arg = { (k: String) -> String in args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "" }
+        ctx.setObject(arg("--nas-base"), forKeyedSubscript: "NAS_BASE" as NSString)
+        ctx.setObject(arg("--nas-token"), forKeyedSubscript: "NAS_TOKEN" as NSString)
+        ctx.setObject(arg("--playlist"), forKeyedSubscript: "PLAYLIST" as NSString)
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)
         ctx.setObject(nowFn, forKeyedSubscript: "now" as NSString)
         ctx.setObject(readFn, forKeyedSubscript: "readBin" as NSString)
