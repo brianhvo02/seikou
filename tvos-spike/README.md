@@ -99,3 +99,10 @@ its first second, 356 MB over 31 s, none refused) with the script at 9 to 28% of
 over its HEVC background. DTS-HD Master Audio 5.1 started whole and fell back to its core after a few seconds, with
 74 frames spent catching the picture's clock up around the change: lossless 5.1 beside a 90 Mbit/s demux is more
 than this context does in real time.
+
+The first 4K HEVC runs showed a frozen picture while the clock, the subtitles and the layer's queue all ran and the
+layer reported no error. A decoder of its own (`probe` in `Sources/Video.swift`) decoded the first key picture, so
+the stream was sound. The picture came once the parameter sets were left in the samples as well as given in the
+format description (every set, not the first of each kind); that is the likely cause, not proven by going back.
+The television's Match Content was off throughout, so the display never changed mode and the re-feed at the end of
+a mode change (`refeed`) has not run yet. `--no-match` leaves the display criteria alone.
