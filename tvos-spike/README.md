@@ -91,4 +91,11 @@ frame), which is all the engine's `RemoteSource` and `HttpTransport` need beside
 base> --nas-token <session token> [--playlist ID]` opens a disc that way. Checked in the tvOS simulator against
 `tools/disc-server` over `fixtures/synthetic`: disc-remux-hd opened from its manifest and played through 5 range
 reads. The app has no WebCrypto to pair with, so `js/nas.mts` on the Mac pairs a device (key in the gitignored
-`build/nas-device.json`), hands the app an hour's token, and lists discs by id and size. Not yet run against a NAS.
+`build/nas-device.json`), hands the app an hour's token, and lists discs by id and size.
+
+On the Apple TV against a NAS (the television on the same tailnet), a UHD disc with HDMV menus: the manifest (52
+files, 89 GB), First Play's 1080p H.264 logo, then a 3840x2160 HEVC PQ playlist at about 90 Mbit/s (117 MB read in
+its first second, 356 MB over 31 s, none refused) with the script at 9 to 28% of a core, then the disc's menu, drawn
+over its HEVC background. DTS-HD Master Audio 5.1 started whole and fell back to its core after a few seconds, with
+74 frames spent catching the picture's clock up around the change: lossless 5.1 beside a 90 Mbit/s demux is more
+than this context does in real time.
