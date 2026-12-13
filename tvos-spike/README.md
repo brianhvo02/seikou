@@ -128,3 +128,16 @@ the NAS asked (`remoteTokenNeeded`), handed over as `remoteToken`. `--pair <API 
 server over `fixtures/synthetic`: paired with a code, played; started again from the stored pairing, and played
 on through a renewal forced at 8 s (`--renew-test`). Not yet run on the Apple TV or against the owner's NAS, and a
 code is typed on the Mac's command line: there is no screen for it.
+
+## Screens
+
+With no disc named at launch the app shows its own screens (`Sources/Front.swift`; the script says what is on screen
+through `uiState` and takes what they ask through `uiTake`): **Pair** takes a code, asks the rendezvous service
+where its NAS is (`/codes/lookup`; HTTPS only, the WebRTC route is not built here) and pairs; **Library** lists the
+NAS's folders and discs (`library?path=`), back goes up a folder, a disc opens and plays; back with no disc menu up
+ends the disc and returns to its folder. `--disc real` plays the bundled disc as before; `--status` shows the
+measurement line over the picture. For tests, `--nas <API base>` pairs without the lookup and `--ui <command>` /
+`--ui-after <seconds> <command>` stand in for the remote. Checked in the simulator against a local server: the pair
+screen, pairing by a code, the list, a disc opened from it, back to the list, a second disc. Not checked: typing a
+code with a remote, the lookup through the rendezvous service (it did not answer from the Mac at the time), and
+any of it on the Apple TV.

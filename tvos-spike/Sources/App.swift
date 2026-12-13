@@ -9,6 +9,7 @@ final class Bench: ObservableObject {
 
     @Published var lines: [String] = ["starting…"]
     @Published var paused = false
+    @Published var front = FrontState()
 
     func start() {
         // the JVM's interpreter recurses deeply, so the script gets a thread with a large stack
@@ -47,6 +48,21 @@ final class Bench: ObservableObject {
         let signFn: @convention(block) (String) -> String = { Auth.sign($0) }
         let getFn: @convention(block) (String) -> String = { UserDefaults.standard.string(forKey: $0) ?? "" }
         let setFn: @convention(block) (String, String) -> Void = { UserDefaults.standard.set($1, forKey: $0) }
+        let uiStateFn: @convention(block) (String) -> Void = { [weak self] json in
+            guard let st = try? JSONDecoder().decode(FrontState.self, from: Data(json.utf8)) else { return }
+            DispatchQueue.main.async {
+                if st.screen != "playing" { for o in Overlay.planes { o.layer.contents = nil } }
+                self?.front = st
+            }
+        }
+        let uiTakeFn: @convention(block) () -> String = { Front.shared.take() }
+        ctx.setObject(uiStateFn, forKeyedSubscript: "uiState" as NSString)
+        ctx.setObject(uiTakeFn, forKeyedSubscript: "uiTake" as NSString)
+        // tests: --nas <API base> pairs there without the lookup; --ui <command> and --ui-after <seconds> <command> stand in for the remote
+        let at = { (k: String, n: Int) -> String in args.firstIndex(of: k).flatMap { $0 + n < args.count ? args[$0 + n] : nil } ?? "" }
+        ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
+        if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
+        for (i, a) in args.enumerated() where a == "--ui-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let c = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Front.shared.push(c) } } }
         ctx.setObject(jwkFn, forKeyedSubscript: "authJwk" as NSString)
         ctx.setObject(signFn, forKeyedSubscript: "authSign" as NSString)
         ctx.setObject(getFn, forKeyedSubscript: "storeGet" as NSString)
@@ -117,7 +133,7 @@ final class Bench: ObservableObject {
         ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
-        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DISC = '\(args.firstIndex(of: "--disc").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "real")'; globalThis.AUDIO = \(args.firstIndex(of: "--audio").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? -1); globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
+        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DISC = '\(args.firstIndex(of: "--disc").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "")'; globalThis.AUDIO = \(args.firstIndex(of: "--audio").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? -1); globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
         guard let url = Bundle.main.url(forResource: script, withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no \(script).js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
@@ -150,11 +166,20 @@ struct ContentView: View {
     @StateObject private var bench = Bench()
     var body: some View {
         ZStack(alignment: .topLeading) {
-            VideoView().ignoresSafeArea()
-            if bench.paused {
-                Image(systemName: "pause.fill").font(.system(size: 90)).foregroundColor(.white).padding(44).background(Color.black.opacity(0.45)).clipShape(Circle()).frame(maxWidth: .infinity, maxHeight: .infinity)
+            switch bench.front.screen {
+            case "pair": PairView(state: bench.front)
+            case "library": LibraryView(state: bench.front)
+            case "playing":
+                // the remote's back button closes a disc menu (the video view takes it); with none up it ends the disc
+                VideoView().ignoresSafeArea().onExitCommand { Front.shared.push("close") }
+                if bench.paused {
+                    Image(systemName: "pause.fill").font(.system(size: 90)).foregroundColor(.white).padding(44).background(Color.black.opacity(0.45)).clipShape(Circle()).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if ProcessInfo.processInfo.arguments.contains("--status") {
+                    Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
+                }
+            default: Color.black.ignoresSafeArea()
             }
-            Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
         }
         .onAppear { bench.start() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in Bench.active = false }

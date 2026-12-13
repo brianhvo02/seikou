@@ -133,15 +133,17 @@ async function nasToken(): Promise<{ base: string; token: string } | null> {
   if (!s.ok) throw new Error('session: HTTP ' + s.status);
   return { base, token: (await s.json()).token };
 }
+let session: { base: string; token: string } | null = null;
 let renewing = false;
 function renewToken(why: string): void {
   if (renewing) return; renewing = true;
-  nasToken().then((t) => { if (t) { tokens++; say('new session token (' + why + ')'); return player.handle({ type: 'remoteToken', token: t.token } as any); } })
+  nasToken().then((t) => { if (t) { session = t; tokens++; say('new session token (' + why + ')'); return player.handle({ type: 'remoteToken', token: t.token } as any); } })
     .catch((e) => say('token renewal failed ' + e)).then(() => { renewing = false; });
 }
 let tokens = 0;
 g.frame = (): void => {
   netPump();
+  g.uiPump?.();
   for (const k of keysTake().split(',')) if (k) remote(k);
   if (!active) return;
   const a = time();
@@ -207,23 +209,90 @@ function remote(k: string): void {
   const key = k === 'back' ? 'popup' : k === 'ok' && !menuUp ? 'popup' : k;
   void player.handle({ type: 'menuKey', key } as any).catch((e) => say('key failed ' + e));
 }
+// The screens (Sources/Front.swift): the script says what is on screen and takes what they ask.
+declare const uiState: (json: string) => void; declare const uiTake: () => string;
+const RENDEZVOUS = 'https://bluray-rendezvous.brianhvo02.workers.dev'; // the built-in service, as docs/self-hosting.md names it
+let shown: any = { screen: 'starting' };
+const front = (o: any): void => { shown = o; uiState(JSON.stringify(o)); };
+const fail = (e: any): void => { say('screen: ' + (e?.message ?? e)); front({ ...shown, busy: false, message: String(e?.message ?? e) }); };
+async function signedIn(): Promise<{ base: string; token: string } | null> {
+  if (!session) { session = await nasToken(); if (session && !renewTimer) renewTimer = g.setInterval(() => renewToken('40 minutes'), 40 * 60_000); }
+  return session;
+}
+let renewTimer = 0;
+async function nasGet(path: string): Promise<any> {
+  for (let attempt = 0; ; attempt++) {
+    const s = await signedIn(); if (!s) throw new Error('This device is not paired.');
+    const r = await g.fetch(s.base + path, { headers: { Authorization: 'Bearer ' + s.token } });
+    if (r.status === 401 && attempt === 0) { session = null; continue; }
+    if (!r.ok) throw new Error('The NAS answered ' + r.status + '.');
+    return r.json();
+  }
+}
+async function showLibrary(path: string): Promise<void> {
+  if (!storeGet('nas')) { front({ screen: 'pair' }); return; }
+  front({ screen: 'library', path, folders: shown.screen === 'library' ? shown.folders : [], discs: shown.screen === 'library' ? shown.discs : [], busy: true });
+  let l: any;
+  try { l = await nasGet('library?path=' + encodeURIComponent(path)); } catch (e: any) { front({ screen: 'library', path, folders: [], discs: [], message: e instanceof TypeError ? 'The NAS cannot be reached.' : String(e?.message ?? e) }); return; }
+  front({ screen: 'library', path, folders: (l.folders ?? []).map((f: any) => ({ name: f.name, path: f.path, discs: f.discs ?? 0 })),
+    discs: (l.discs ?? []).map((d: any) => ({ id: d.id, name: d.name, kind: ({ dvd: 'DVD', hddvd: 'HD DVD', vcd: 'Video CD', svcd: 'Super Video CD' } as any)[d.format] ?? 'Blu-ray', gb: (d.sizeBytes ?? 0) / 1e9 })) });
+}
+async function pairByCode(typed: string): Promise<void> {
+  const code = typed.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  front({ screen: 'pair', busy: true });
+  let base: string = g.PAIR_NAS;
+  if (!base) {
+    let r: any;
+    try { r = await g.fetch(RENDEZVOUS + '/codes/lookup', post({ code })); } catch { throw new Error('The pairing service cannot be reached.'); }
+    if (r.status === 404) throw new Error('That code is not known, or it has run out.');
+    if (!r.ok) throw new Error('The pairing service answered ' + r.status + '.');
+    base = (await r.json()).routes?.https;
+    if (!base) throw new Error('That NAS has no HTTPS address; this app cannot reach it yet.');
+  }
+  await nasPair(base.endsWith('/') ? base : base + '/', code);
+  session = null;
+  await showLibrary('');
+}
+let libraryPath = '';
+async function openNasDisc(id: string): Promise<void> {
+  if (shown.screen === 'library') { libraryPath = shown.path; front({ ...shown, busy: true, message: '' }); }
+  const manifest = await nasGet('discs/' + encodeURIComponent(id) + '/manifest');
+  say(`manifest: ${manifest.files.length} files, ${(manifest.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB`);
+  front({ screen: 'playing' });
+  await play({ kind: 'remote', base: session!.base + 'discs/' + encodeURIComponent(id) + '/', token: session!.token, manifest });
+}
+async function play(disc: any): Promise<void> {
+  const opening = player.handle({ type: 'open', disc } as any);
+  open = true;
+  await opening;
+  say('disc open');
+}
+function command(line: string): void {
+  const at = line.indexOf(' '); const verb = at < 0 ? line : line.slice(0, at); const arg = at < 0 ? '' : line.slice(at + 1);
+  const run = verb === 'pair' ? pairByCode(arg) : verb === 'list' ? showLibrary(arg) : verb === 'open' ? openNasDisc(arg) : verb === 'openfirst' ? openNasDisc(shown.discs?.find((d: any) => d.name === arg)?.id ?? shown.discs?.[0]?.id)
+    : verb === 'close' ? player.handle({ type: 'close' } as any).then(() => { vtFlush(); showPaused(false); if (!active) release(); return showLibrary(libraryPath); })
+    : verb === 'forget' ? Promise.resolve().then(() => { storeSet('nas', ''); session = null; front({ screen: 'pair' }); }) : Promise.resolve();
+  run.catch(fail);
+}
+g.uiPump = (): void => { for (const line of uiTake().split('\n')) if (line) command(line); };
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);
-  let disc: any;
   if (g.PAIR_BASE) await nasPair(g.PAIR_BASE, g.PAIR_CODE);
+  // launch arguments that name a disc play it at once (the measurements); with none, the screens take over
+  if (!g.NAS_BASE && !g.NAS_DISC && !g.NAS_FIRST && !g.DISC) { await showLibrary(''); return; }
+  front({ screen: 'playing' });
+  let disc: any;
   if (!g.NAS_BASE && (g.NAS_DISC || g.NAS_FIRST)) {
-    const t = await nasToken(); if (!t) throw new Error('not paired with a NAS');
+    const t = await signedIn(); if (!t) throw new Error('not paired with a NAS');
     let id = g.NAS_DISC;
     if (!id) { // the first disc of the library, looked for two folders deep
-      const list = async (path: string): Promise<any> => (await g.fetch(t.base + 'library?path=' + encodeURIComponent(path), { headers: { Authorization: 'Bearer ' + t.token } })).json();
-      const root = await list('');
+      const root = await nasGet('library?path=');
       id = root.discs?.[0]?.id;
-      for (const f of root.folders ?? []) { if (id) break; id = (await list(f.path ?? f.name)).discs?.[0]?.id; }
+      for (const f of root.folders ?? []) { if (id) break; id = (await nasGet('library?path=' + encodeURIComponent(f.path))).discs?.[0]?.id; }
       if (!id) throw new Error('no disc in the library');
     }
     g.NAS_BASE = t.base + 'discs/' + id + '/'; g.NAS_TOKEN = t.token;
-    g.setInterval(() => renewToken('40 minutes'), 40 * 60_000);
     if (g.RENEW_TEST) g.setTimeout(() => renewToken('a test'), 8000);
   }
   if (g.NAS_BASE) {
@@ -233,10 +302,7 @@ function remote(k: string): void {
     say(`manifest: ${manifest.files.length} files, ${(manifest.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB`);
     disc = { kind: 'remote', base: g.NAS_BASE, token: g.NAS_TOKEN, manifest };
   } else disc = { kind: 'files', entries: unpack(readBin(g.DISC + '.pack')) };
-  const opening = player.handle({ type: 'open', disc } as any);
-  open = true;
-  await opening;
-  say('disc open');
+  await play(disc);
   if (g.PLAYLIST) await player.handle({ type: 'playPlaylist', playlistId: g.PLAYLIST } as any);
   else if (!g.NAS_BASE && g.DISC !== 'real') await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
   if (g.AUDIO >= 0) g.setTimeout(() => void player.handle({ type: 'selectAudio', index: g.AUDIO } as any).catch((e: any) => say('audio pick failed ' + e)), 800);
