@@ -3,11 +3,12 @@
 // The app calls frame() sixty times a second; vtDecode, vtFlush and vtClock are the app's (Sources/Video.swift).
 import { createRing, renderQuantum, ringViews } from '../../packages/engine/src/audio/ring';
 import { createAudioDecoderFactory } from '../../packages/engine/src/decode/audio-decoder';
+import { loadAudioWasm } from '../../packages/engine/src/decode/wasm-audio';
 import { Player } from '../../packages/engine/src/player';
 import type { EngineEvent } from '../../packages/engine/src/protocol';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
-declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean) => void;
+declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean, hevc: boolean) => void;
 declare const vtFlush: () => void;
 declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
@@ -63,21 +64,21 @@ function overlay(which: number, plane: any): void {
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
     // keeps eight decoded pictures ahead, a third of a second, and a busy moment in the script longer than that showed
     // as a stutter. With these the hardware has most of a second in hand.
-    create: (init: any) => { const held: any[] = []; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, configure() { this.state = 'configured'; },
-      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key'); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); },
+    create: (init: any) => { const held: any[] = []; const out = (c: any): void => init.output({ timestamp: c.timestamp, displayWidth: 1920, displayHeight: 1080, codedWidth: 1920, codedHeight: 1080, close: () => undefined }); return { state: 'unconfigured', decodeQueueSize: 0, hevc: false, configure(config: any) { this.state = 'configured'; this.hevc = /^(hvc|hev)/.test(config?.codec ?? ''); say('video ' + config?.codec); },
+      decode(chunk: any) { vtDecode(chunk.data, chunk.timestamp, chunk.type === 'key', this.hevc); sent.units++; sent.bytes += chunk.data.length; if (chunk.type === 'key') sent.keys++; held.push(chunk); if (held.length > HELD) out(held.shift()); },
       async flush() { while (held.length) out(held.shift()); }, reset() { held.length = 0; this.state = 'unconfigured'; vtFlush(); sent.flushes++; }, close() { this.state = 'closed'; } }; },
     isConfigSupported: async (config: any) => ({ supported: true, config }),
     makeChunk: (init: any) => init,
   },
   nowMs: () => time(),
   requestFrame: () => undefined,
-  createAudioDecoder: createAudioDecoderFactory(() => Promise.reject(new Error('LPCM only in this step'))),
+  createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p) }),
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
@@ -158,8 +159,10 @@ function remote(k: string): void {
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);
-  const opening = player.handle({ type: 'open', disc: { kind: 'files', entries: unpack(readBin('real.pack')) } } as any);
+  const opening = player.handle({ type: 'open', disc: { kind: 'files', entries: unpack(readBin(g.DISC + '.pack')) } } as any);
   open = true;
   await opening;
   say('disc open');
+  if (g.DISC !== 'real') await player.handle({ type: 'playPlaylist', playlistId: '00000' } as any);
+  if (g.AUDIO >= 0) g.setTimeout(() => void player.handle({ type: 'selectAudio', index: g.AUDIO } as any).catch((e: any) => say('audio pick failed ' + e)), 800);
 })().catch((e) => say('FAILED ' + (e?.stack ?? e)));

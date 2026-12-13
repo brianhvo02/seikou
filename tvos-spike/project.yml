@@ -15,6 +15,10 @@ targets:
         buildPhase: resources
       - path: build/play.js
         buildPhase: resources
+      - path: build/remux-hd.pack
+        buildPhase: resources
+      - path: build/hevc-sdr.pack
+        buildPhase: resources
       - path: build/audio.js
         buildPhase: resources
       - path: ../packages/engine/wasm/audio/audio.wasm

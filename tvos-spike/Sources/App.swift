@@ -45,11 +45,11 @@ final class Bench: ObservableObject {
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)
         ctx.setObject(nowFn, forKeyedSubscript: "now" as NSString)
         ctx.setObject(readFn, forKeyedSubscript: "readBin" as NSString)
-        let decodeFn: @convention(block) (JSValue, Double, Bool) -> Void = { data, pts, key in
+        let decodeFn: @convention(block) (JSValue, Double, Bool, Bool) -> Void = { data, pts, key, hevc in
             let c = JSContext.current()!.jsGlobalContextRef
             guard let obj = data.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil) else { return }
             let off = JSObjectGetTypedArrayByteOffset(c, obj, nil), len = JSObjectGetTypedArrayByteLength(c, obj, nil)
-            VideoOut.shared.decode(base.assumingMemoryBound(to: UInt8.self) + off, len, ptsUs: pts, key: key)
+            VideoOut.shared.decode(base.assumingMemoryBound(to: UInt8.self) + off, len, ptsUs: pts, key: key, hevc: hevc)
         }
         let flushFn: @convention(block) () -> Void = { VideoOut.shared.flush() }
         let clockFn: @convention(block) (Double, Bool) -> Void = { us, playing in VideoOut.shared.clock(us: us, playing: playing) }
@@ -90,7 +90,7 @@ final class Bench: ObservableObject {
         ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
-        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
+        ctx.evaluateScript("globalThis.ROUNDS = 40; globalThis.REPS = 3; globalThis.DISCS = 'real'; globalThis.DISC = '\(args.firstIndex(of: "--disc").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "real")'; globalThis.AUDIO = \(args.firstIndex(of: "--audio").flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil } ?? -1); globalThis.DEMO = \(ProcessInfo.processInfo.arguments.contains("--demo"));")
         guard let url = Bundle.main.url(forResource: script, withExtension: "js"), let src = try? String(contentsOf: url, encoding: .utf8) else { return say("no \(script).js") }
         var info = utsname(); uname(&info)
         let model = withUnsafeBytes(of: &info.machine) { String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self) }
@@ -113,7 +113,8 @@ final class Bench: ObservableObject {
             frame.call(withArguments: [])
             next += 1.0 / 60
             let wait = next - CACurrentMediaTime()
-            if wait > 0 { Thread.sleep(forTimeInterval: wait) } else { next = CACurrentMediaTime() }
+            // the wait runs this thread's run loop: a WebAssembly module's compilation settles its promise there
+            if wait > 0 { if !RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait)) { Thread.sleep(forTimeInterval: max(0, next - CACurrentMediaTime())) } } else { next = CACurrentMediaTime() }
         }
     }
 }

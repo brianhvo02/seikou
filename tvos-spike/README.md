@@ -63,3 +63,23 @@ The remote and leaving the app, as players on the television behave: play/pause 
 the pause is held by stopping the engine's time instead); select opens the pop-up menu when no menu is up and
 activates when one is; back closes a menu, and leaves the app with none up. Leaving the app holds playback, and it
 stays held, with a pause symbol, until play is pressed.
+
+## Other codecs
+
+The engine's WASM audio decoder (FFmpeg) in the app's context, where WebAssembly is interpreted (`--script audio`,
+`js/audio-bench.ts`), seconds of sound decoded per second on the Apple TV: Dolby Digital 5.1 7.3 (11.2 to stereo),
+Dolby Digital Plus 5.1 7.5, DTS 5.1 core 3.8, TrueHD 5.1 at 48 kHz 3.3 and at 96 kHz 1.9. On the Mac without JIT
+6 to 36, with JIT 190 to 1270. A promise for a compiling module settles on the thread's run loop, so the frame loop
+waits by running it.
+
+`--disc remux-hd [--audio n]` plays `fixtures/synthetic/disc-remux-hd` (4 s of HEVC Main10 HDR10 with TrueHD,
+DTS-HD MA and DTS): the display layer takes the HEVC parameter sets (format reads 1920x1080, PQ), all 96 pictures
+are queued and none refused; TrueHD decodes whole and DTS-HD as its core, the script at 17 to 31% of a core. Four
+seconds show that it starts, not that it holds; whether the television went into HDR was not seen.
+
+## What this route leaves out
+
+The engine never holds a decoded picture here: the display layer shows each one. Disc logic (navigation, menus,
+subtitles, stream choice) is the engine's own code and carries over. What the engine does to pictures does not, and
+each needs native work or a decision: fast forward, reverse and frame step, deinterlacing, video shaders, HDR to SDR,
+picture-in-picture (a second layer), and BD-J placing the video.

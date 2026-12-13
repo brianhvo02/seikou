@@ -12,8 +12,8 @@ final class VideoOut {
     let layer = AVSampleBufferDisplayLayer()
     private var timebase: CMTimebase?
     private var format: CMVideoFormatDescription?
-    private var sps: [UInt8] = []
-    private var pps: [UInt8] = []
+    private var params: [[UInt8]] = []
+    private(set) var about = ""
     private var gop: [CMSampleBuffer] = []
     /** Times of the first pictures since the stream started or changed, for its frame rate. */
     private var firstTimes: [Double] = []
@@ -89,21 +89,22 @@ final class VideoOut {
 
     func status() -> String {
         let s = layer.status == .failed ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
-        return "\(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
+        return "\(about), \(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
     }
 
     /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. */
-    func decode(_ p: UnsafePointer<UInt8>, _ n: Int, ptsUs: Double, key: Bool) {
+    func decode(_ p: UnsafePointer<UInt8>, _ n: Int, ptsUs: Double, key: Bool, hevc: Bool = false) {
         var out = [UInt8](); out.reserveCapacity(n + 64)
-        var newSps: [UInt8]? = nil; var newPps: [UInt8]? = nil
+        // parameter sets of this unit: H.264 SPS, PPS; HEVC VPS, SPS, PPS (the first of each)
+        var sets: [[UInt8]?] = hevc ? [nil, nil, nil] : [nil, nil]
         var start = -1; var i = 0
         func unit(_ from: Int, _ to: Int) {
             var end = to; while end > from && p[end - 1] == 0 { end -= 1 }
             guard end > from else { return }
-            let type = p[from] & 0x1f
-            if type == 7 { newSps = Array(UnsafeBufferPointer(start: p + from, count: end - from)); return }
-            if type == 8 { if newPps == nil { newPps = Array(UnsafeBufferPointer(start: p + from, count: end - from)) }; return }
-            if type == 9 || type == 12 { return } // delimiters and filler
+            let type = hevc ? Int((p[from] >> 1) & 0x3f) : Int(p[from] & 0x1f)
+            let slot = hevc ? type - 32 : type - 7
+            if slot >= 0 && slot < sets.count { if sets[slot] == nil { sets[slot] = Array(UnsafeBufferPointer(start: p + from, count: end - from)) }; return }
+            if hevc ? (type == 35 || type == 38) : (type == 9 || type == 12) { return } // delimiters and filler
             let len = UInt32(end - from)
             out.append(UInt8(len >> 24)); out.append(UInt8((len >> 16) & 0xff)); out.append(UInt8((len >> 8) & 0xff)); out.append(UInt8(len & 0xff))
             out.append(contentsOf: UnsafeBufferPointer(start: p + from, count: end - from))
@@ -112,16 +113,26 @@ final class VideoOut {
             if p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1 { if start >= 0 { unit(start, i) }; i += 3; start = i } else { i += 1 }
         }
         if start >= 0 && start < n { unit(start, n) }
-        if let s = newSps, let q = newPps, s != sps || q != pps || format == nil {
-            sps = s; pps = q
+        let got = sets.compactMap { $0 }
+        if got.count == sets.count, got != params || format == nil {
+            params = got
             var f: CMVideoFormatDescription?
-            s.withUnsafeBufferPointer { sp in q.withUnsafeBufferPointer { pp in
-                let sets: [UnsafePointer<UInt8>] = [sp.baseAddress!, pp.baseAddress!]
-                let sizes = [s.count, q.count]
-                CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: sets, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &f)
-            } }
+            let buffers = got.map { UnsafeMutablePointer<UInt8>.allocate(capacity: $0.count) }
+            for (k, g) in got.enumerated() { buffers[k].initialize(from: g, count: g.count) }
+            let ptrs = buffers.map { UnsafePointer($0) }; let sizes = got.map { $0.count }
+            if hevc {
+                CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: got.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &f)
+            } else {
+                CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: got.count, parameterSetPointers: ptrs, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &f)
+            }
+            buffers.forEach { $0.deallocate() }
             format = f
             firstTimes.removeAll(); rateAsked = false
+            if let f = f {
+                let d = CMVideoFormatDescriptionGetDimensions(f)
+                let tf = CMFormatDescriptionGetExtension(f, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String ?? "?"
+                about = "\(hevc ? "HEVC" : "H.264") \(d.width)x\(d.height) transfer \(tf)"
+            } else { about = "no format from the parameter sets" }
         }
         guard let fmt = format, !out.isEmpty else { refused += 1; return }
         var block: CMBlockBuffer?
