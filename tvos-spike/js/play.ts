@@ -63,7 +63,7 @@ function overlay(which: number, plane: any): void {
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 const player = new Player({
-  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
+  emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; menuShown(menuUp); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
     // the hardware decoder shows each picture itself at its time; the engine is told at once that it came out
     // It also holds back word of the last HELD pictures, as a decoder with pictures still inside it would: the engine
@@ -86,15 +86,16 @@ const ring = createRing(48_000, 2); const views = ringViews(ring);
 /** Frames kept queued in the app's audio output ahead of what it has played. */
 const AHEAD = 0.35 * 48_000;
 let pushed = 0; let lead = 0; let peak = 0;
-let state = ''; let movedAt = 0; let still = 0;
+let state = ''; let movedAt = 0; let still = 0; let menuUp = false;
+declare const menuShown: (up: boolean) => void; declare const showPaused: (paused: boolean) => void;
 let open = false; let lastUs = -1; let lastSay = 0; let worst = 0; let work = 0;
 g.frame = (): void => {
+  for (const k of keysTake().split(',')) if (k) remote(k);
   if (!active) return;
   const a = time();
   const due = timers.filter((t) => t.due <= a);
   if (due.length) { timers = timers.filter((t) => t.due > a); for (const t of due) t.fn(); }
   if (!open) return;
-  for (const k of keysTake().split(',')) if (k) { keys++; void player.handle({ type: 'menuKey', key: k } as any).catch((e) => say('key failed ' + e)); }
   // the audio ring is drained as the output plays: enough each frame to stay AHEAD of it
   const played = audioPlayed();
   const need = Math.min(24_000, Math.floor(played + AHEAD - pushed));
@@ -120,17 +121,40 @@ g.frame = (): void => {
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
-// The app left the screen or came back. While it is away, time stands still for the engine (its clock and timers
-// read time(), and frame() does nothing), whatever the disc allows: a disc may refuse a pause or a seek, as this one
-// does during its opening. Back on screen, the app gives the hardware decoder the pictures it had lost again.
-g.setActive = (on: boolean): void => {
-  say(on ? 'back on screen' : 'left the screen');
-  if (!on) { awaySince = now(); active = false; return; }
+// Leaving the app holds playback, and it stays held when the app comes back until the viewer presses play, as other
+// players on the television do. Held, time stands still for the engine (its clock and timers read time(), and frame()
+// only reads the remote), whatever the disc allows: a disc may refuse a pause, as this one does during its opening.
+function hold(): void {
+  if (!active) return;
+  awaySince = now(); active = false;
+  vtClock(lastUs - lead * 1e6, false);
+  showPaused(true);
+}
+function release(): void {
+  if (active) return;
   awayMs += now() - awaySince;
   pushed = audioPlayed();
-  vtResume();
   active = true;
+  showPaused(false);
+}
+g.setActive = (on: boolean): void => {
+  say(on ? 'back on screen' : 'left the screen');
+  if (!on) hold();
+  else vtResume(); // the hardware decoder gets the pictures it had lost again, so the held picture shows
 };
+/** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
+function remote(k: string): void {
+  keys++;
+  if (k === 'playpause') {
+    if (!active) release();
+    else if (state === 'paused') { void player.handle({ type: 'play' } as any); showPaused(false); }
+    else void player.handle({ type: 'pause' } as any).then(() => { if (state === 'paused') showPaused(true); else hold(); }); // a disc that refuses the pause is held instead
+    return;
+  }
+  if (!active) return;
+  const key = k === 'back' ? 'popup' : k === 'ok' && !menuUp ? 'popup' : k;
+  void player.handle({ type: 'menuKey', key } as any).catch((e) => say('key failed ' + e));
+}
 (async () => {
   await player.handle({ type: 'attachAudio', ring } as any);
   await player.handle({ type: 'attachCanvas', canvas: {} as any } as any);

@@ -8,6 +8,7 @@ final class Bench: ObservableObject {
     static var active = true
 
     @Published var lines: [String] = ["starting…"]
+    @Published var paused = false
 
     func start() {
         // the JVM's interpreter recurses deeply, so the script gets a thread with a large stack
@@ -76,6 +77,10 @@ final class Bench: ObservableObject {
         let keysFn: @convention(block) () -> String = { Keys.shared.take() }
         ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
+        let menuFn: @convention(block) (Bool) -> Void = { up in Keys.shared.menuUp = up }
+        let pausedFn: @convention(block) (Bool) -> Void = { [weak self] p in DispatchQueue.main.async { self?.paused = p } }
+        ctx.setObject(menuFn, forKeyedSubscript: "menuShown" as NSString)
+        ctx.setObject(pausedFn, forKeyedSubscript: "showPaused" as NSString)
         ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
         let resumeFn: @convention(block) () -> Void = { VideoOut.shared.resume() }
@@ -112,6 +117,9 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             VideoView().ignoresSafeArea()
+            if bench.paused {
+                Image(systemName: "pause.fill").font(.system(size: 90)).foregroundColor(.white).padding(44).background(Color.black.opacity(0.45)).clipShape(Circle()).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
         }
         .onAppear { bench.start() }

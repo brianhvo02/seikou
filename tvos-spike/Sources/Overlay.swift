@@ -50,6 +50,8 @@ final class Keys {
     static let shared = Keys()
     private let lock = NSLock()
     private var queue: [String] = []
+    /** Whether a disc menu is showing (set by the script). */
+    var menuUp = false
     func push(_ k: String) { lock.lock(); queue.append(k); lock.unlock() }
     func take() -> String { lock.lock(); defer { queue.removeAll(); lock.unlock() }; return queue.joined(separator: ",") }
 }

@@ -169,7 +169,8 @@ final class VideoUIView: UIView {
             case .leftArrow: Keys.shared.push("left")
             case .rightArrow: Keys.shared.push("right")
             case .select: Keys.shared.push("ok")
-            case .playPause: Keys.shared.push("popup")
+            case .playPause: Keys.shared.push("playpause")
+            case .menu where Keys.shared.menuUp: Keys.shared.push("back") // closes the disc's menu; with none up, the system leaves the app
             default: rest.insert(p)
             }
         }

@@ -58,3 +58,8 @@ had not moved, and that clock counts the sound handed over, which some frames ha
 second). The picture's clock now stops only when the engine says it is paused or its clock stands for 0.4 s. The app
 also asks the television for the stream's frame rate (`AVDisplayCriteria`, measured from the first thirty pictures:
 29.970 for this disc's opening, 23.974 for its film); whether it switches is the viewer's Match Frame Rate setting.
+
+The remote and leaving the app, as players on the television behave: play/pause pauses and plays (a disc that refuses
+the pause is held by stopping the engine's time instead); select opens the pop-up menu when no menu is up and
+activates when one is; back closes a menu, and leaves the app with none up. Leaving the app holds playback, and it
+stays held, with a pause symbol, until play is pressed.
