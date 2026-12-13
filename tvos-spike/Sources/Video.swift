@@ -3,6 +3,7 @@
 // system's hardware decoder through AVSampleBufferDisplayLayer, which shows each picture at its time on a timebase
 // kept on the engine's clock.
 import AVFoundation
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -14,6 +15,32 @@ final class VideoOut {
     private var sps: [UInt8] = []
     private var pps: [UInt8] = []
     private var gop: [CMSampleBuffer] = []
+    /** Times of the first pictures since the stream started or changed, for its frame rate. */
+    private var firstTimes: [Double] = []
+    private var rateAsked = false
+    private(set) var rate = 0.0
+    weak var view: UIView?
+
+    /**
+     * Asks the television for the stream's own frame rate once thirty pictures have shown what it is (the viewer's
+     * Match Frame Rate setting decides whether it follows): 24 pictures a second on a 60 Hz output are shown for three
+     * refreshes and two in turn, which is seen as judder on a pan.
+     */
+    private func askRate(_ ptsUs: Double, _ fmt: CMVideoFormatDescription) {
+        guard !rateAsked else { return }
+        firstTimes.append(ptsUs)
+        guard firstTimes.count >= 30 else { return }
+        rateAsked = true
+        let t = firstTimes.sorted()
+        let steps = zip(t.dropFirst(), t).map { $0 - $1 }.filter { $0 > 0 }.sorted()
+        guard !steps.isEmpty else { return }
+        let fps = 1_000_000 / steps[steps.count / 2]
+        rate = fps
+        DispatchQueue.main.async { [weak self] in
+            guard let w = self?.view?.window, w.responds(to: NSSelectorFromString("avDisplayManager")) else { return }
+            w.avDisplayManager.preferredDisplayCriteria = AVDisplayCriteria(refreshRate: Float(fps), formatDescription: fmt)
+        }
+    }
     private(set) var enqueued = 0
     private(set) var refused = 0
     private(set) var resyncs = 0
@@ -23,6 +50,7 @@ final class VideoOut {
 
     init() {
         layer.videoGravity = .resizeAspect
+        _ = AVPlayerViewController.self // loads AVKit, whose category gives a window its display manager
         var tb: CMTimebase?
         CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(), timebaseOut: &tb)
         timebase = tb
@@ -51,7 +79,7 @@ final class VideoOut {
         if CMTimebaseGetRate(tb) != rate { CMTimebaseSetRate(tb, rate: rate) }
     }
 
-    func flush() { layer.flush(); gop.removeAll() }
+    func flush() { layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false }
 
     /** Back on screen: the layer has dropped what it held, so it gets the pictures since the last key picture again. */
     func resume() {
@@ -61,7 +89,7 @@ final class VideoOut {
 
     func status() -> String {
         let s = layer.status == .failed ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
-        return "decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
+        return "\(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
     }
 
     /** One access unit: its parameter sets make the format, the rest goes on as length-prefixed NAL units. */
@@ -93,6 +121,7 @@ final class VideoOut {
                 CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: kCFAllocatorDefault, parameterSetCount: 2, parameterSetPointers: sets, parameterSetSizes: sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &f)
             } }
             format = f
+            firstTimes.removeAll(); rateAsked = false
         }
         guard let fmt = format, !out.isEmpty else { refused += 1; return }
         var block: CMBlockBuffer?
@@ -107,6 +136,7 @@ final class VideoOut {
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         if layer.status == .failed { layer.flush() }
+        askRate(ptsUs, fmt)
         if key { gop.removeAll() }
         if gop.count < 600 { gop.append(sb) }
         layer.enqueue(sb)
@@ -120,6 +150,7 @@ final class VideoUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let l = VideoOut.shared.layer
+        VideoOut.shared.view = self
         if l.superlayer !== layer { layer.addSublayer(l); for o in Overlay.planes { layer.addSublayer(o.layer) } }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         l.frame = bounds

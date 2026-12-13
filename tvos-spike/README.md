@@ -52,3 +52,9 @@ read the host's time less the time away, and `frame()` does nothing), whatever t
 refused where the disc masks it, as during an opening. Back on screen, the display layer is flushed and given the
 pictures since the last key picture again. Checked from the Mac by launching Settings for ten seconds and the app
 again: the clock went on from where it stood.
+
+The jitter that followed was mine: the picture's clock was stopped and set on every frame on which the engine's clock
+had not moved, and that clock counts the sound handed over, which some frames hand over none of (about twelve a
+second). The picture's clock now stops only when the engine says it is paused or its clock stands for 0.4 s. The app
+also asks the television for the stream's frame rate (`AVDisplayCriteria`, measured from the first thirty pictures:
+29.970 for this disc's opening, 23.974 for its film); whether it switches is the viewer's Match Frame Rate setting.
