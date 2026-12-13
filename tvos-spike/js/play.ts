@@ -44,7 +44,7 @@ function unpack(pack: Uint8Array): Array<readonly [string, Blob]> {
   return index.map((f) => { const b = blob(pack.subarray(at, at + f.kept), f.size); at += f.kept; return [f.path, b] as const; });
 }
 
-const HELD = 12;
+const HELD: number = (globalThis as any).HELD > 0 ? (globalThis as any).HELD : 12;
 const events: EngineEvent[] = [];
 const drawn = [0, 0]; let keys = 0;
 /** A plane's changed rectangle goes to the app's layer for it (0 subtitles, 1 the menu), as the real compositor uploads it. */

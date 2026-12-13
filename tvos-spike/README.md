@@ -106,3 +106,14 @@ the stream was sound. The picture came once the parameter sets were left in the 
 format description (every set, not the first of each kind); that is the likely cause, not proven by going back.
 The television's Match Content was off throughout, so the display never changed mode and the re-feed at the end of
 a mode change (`refeed`) has not run yet. `--no-match` leaves the display criteria alone.
+
+## Dropped pictures at 4K, and the app's own decoder
+
+The layer counts what it shows (`sampleBufferRenderer.loadVideoPerformanceMetrics`). Left to decode by itself it
+dropped about one picture in eight of the 4K film (62 of the first 540, at the same places each run) and none of
+the 1080p film after its start. Handing pictures over two seconds earlier (`--held 48`) and giving each a decode
+time changed nothing. With the app decoding (`Sources/Decoder.swift`: a `VTDecompressionSession` fed as pictures
+arrive, its output put back in display order and queued on the layer as finished pictures) the same 40 s lost
+none: 8 ms a picture, 20 ms at worst, three inside at most. That is the default now; `--layer-decode` is the old
+way. It also puts decoded pictures in the app's hands, which the picture work this route leaves out would start from.
+Not measured: memory with a second of decoded 4K pictures queued.

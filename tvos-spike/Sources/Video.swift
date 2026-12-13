@@ -17,6 +17,9 @@ final class VideoOut {
     private(set) var about = ""
     private var gop: [CMSampleBuffer] = []
     private var lastPts = 0.0
+    private var lastDts = 0.0
+    private let own = !ProcessInfo.processInfo.arguments.contains("--layer-decode")
+    private let decoder = OwnDecoder()
     private var probed = false
     /** Set on the main thread when the television finished changing mode; read where pictures are queued. */
     var refeed = false
@@ -106,7 +109,7 @@ final class VideoOut {
         if CMTimebaseGetRate(tb) != rate { CMTimebaseSetRate(tb, rate: rate) }
     }
 
-    func flush() { layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false }
+    func flush() { if own { decoder.flush() }; layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false }
 
     /** Back on screen: the layer has dropped what it held, so it gets the pictures since the last key picture again. */
     func resume() {
@@ -114,10 +117,16 @@ final class VideoOut {
         for sb in gop { layer.enqueue(sb) }
     }
 
+    private var metrics = "no picture counts yet"
     func status() -> String {
+        // what the layer itself counts: pictures it took, dropped and found corrupt
+        layer.sampleBufferRenderer.loadVideoPerformanceMetrics { [weak self] m in
+            guard let m = m else { return }
+            self?.metrics = "layer took \(m.totalNumberOfFrames) pictures, dropped \(m.numberOfDroppedFrames), corrupt \(m.numberOfCorruptedFrames), delay \(String(format: "%.0f", m.totalAccumulatedFrameDelay * 1000)) ms in all"
+        }
         let s = layer.error != nil ? "FAILED \(layer.error?.localizedDescription ?? "?")" : layer.status == .rendering ? "rendering" : "idle"
         let tb = timebase.map { String(format: "picture clock %.1f s at rate %.2f", CMTimeGetSeconds(CMTimebaseGetTime($0)), CMTimebaseGetRate($0)) } ?? "no picture clock"
-        let more = "probe: \(probeResult); \(tb), last picture \(String(format: "%.1f", lastPts / 1e6)) s, \(layer.isReadyForMoreMediaData ? "wants more" : "full"), \(switches) mode changes, \(reflushes) re-feeds; "
+        let more = "\(own ? decoder.status() + "; " : "")\(metrics); screen \(UIScreen.main.maximumFramesPerSecond) Hz; probe: \(probeResult); \(tb), last picture \(String(format: "%.1f", lastPts / 1e6)) s, \(layer.isReadyForMoreMediaData ? "wants more" : "full"), \(switches) mode changes, \(reflushes) re-feeds; "
         return more + "\(about), \(String(format: "%.3f", rate)) pictures a second; decoder \(s), \(enqueued) queued, \(refused) refused, \(resyncs) clock corrections, \(slews) frames spent catching up"
     }
 
@@ -170,7 +179,12 @@ final class VideoOut {
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: out.count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0, dataLength: out.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr, let bb = block else { refused += 1; return }
         out.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: bb, offsetIntoDestination: 0, dataLength: out.count) }
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000), decodeTimeStamp: .invalid)
+        // a decode time for each picture, evenly spaced in the order they arrive and never after its own display time
+        // (the stream's own decode times do not reach here); --no-dts leaves them out
+        let dur = rate > 0 ? 1_000_000 / rate : 41_708
+        if key && (lastDts == 0 || abs(ptsUs - lastDts) > 2_000_000) { lastDts = ptsUs - 4 * dur } else { lastDts = min(ptsUs, lastDts + dur) }
+        let useDts = !ProcessInfo.processInfo.arguments.contains("--no-dts")
+        var timing = CMSampleTimingInfo(duration: useDts ? CMTime(value: CMTimeValue(dur), timescale: 1_000_000) : .invalid, presentationTimeStamp: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000), decodeTimeStamp: useDts ? CMTime(value: CMTimeValue(lastDts), timescale: 1_000_000) : .invalid)
         var size = out.count
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: bb, formatDescription: fmt, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sb = sample else { refused += 1; return }
@@ -182,6 +196,7 @@ final class VideoOut {
         askRate(ptsUs, fmt)
         if key && !probed { probed = true; probe(sb, fmt) }
         lastPts = ptsUs
+        if own { enqueued += 1; decoder.layer = layer; decoder.submit(sb, fmt, ptsUs: ptsUs); return }
         // after a change of display mode or time away the layer refuses pictures until it is flushed
         // after a change of display mode or time away the layer shows nothing more until it is flushed and given the
         // pictures since the last key picture again; it does not always say so, so the end of a mode change asks too

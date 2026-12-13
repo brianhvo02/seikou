@@ -53,6 +53,7 @@ final class Bench: ObservableObject {
         ctx.setObject(arg("--nas-base"), forKeyedSubscript: "NAS_BASE" as NSString)
         ctx.setObject(arg("--nas-token"), forKeyedSubscript: "NAS_TOKEN" as NSString)
         ctx.setObject(arg("--playlist"), forKeyedSubscript: "PLAYLIST" as NSString)
+        ctx.setObject(Int(arg("--held")) ?? 0, forKeyedSubscript: "HELD" as NSString)
         ctx.setObject(sayFn, forKeyedSubscript: "say" as NSString)
         ctx.setObject(nowFn, forKeyedSubscript: "now" as NSString)
         ctx.setObject(readFn, forKeyedSubscript: "readBin" as NSString)
