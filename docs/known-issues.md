@@ -714,6 +714,22 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   with it on. It stayed off in the player, and every change to the interpreter had to be carried into it, so the
   owner chose to remove it when the interpreter's speed work began (spec
   `docs/superpowers/specs/2026-12-14-bdj-interpreter-speed-design.md`). It is in the git history before that work.
+- **Thread stacks are scanned conservatively.** The collector cannot tell a number on a thread's stack or in its held
+  list from a reference, so a number that looks like one keeps that object alive. This costs memory only, never
+  correctness. *Revisit if* a disc's heap grows with no cause a leak check finds.
+- **The Java heap has a limit by memory profile, and a full heap throws.** The block grows to 256 MB on a desktop and
+  96 MB on a phone or tablet. At the limit the allocation makes a collection and tries once more; if there is still
+  no room Java gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. A disc that needs more than the limit
+  fails inside Java, where libbluray's JVM would grow.
+- **With no JavaScript JIT the interpreter is 6 to 8% slower than before the objects moved into the block, and a
+  collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
+  nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
+  to 80 ms there (2 to 5 ms with a JIT), nearly all of it the sweep's walk over dead objects. The owner accepted it on
+  2026-12-14 because the native loop follows. *Revisit if* an Apple TV menu stutters at a collection.
+- **Stress mode has limits.** Memory reused by an object of the same class hides a stale reference from the check,
+  and the instruction loop's fast paths read the block directly, so they are checked only where a value crosses a
+  boundary (a native's argument, a store through `object.ts`, a slice boundary). A thread that holds more than 10,000
+  entries outside any native scope throws in stress mode only, as a leak.
 - **5c timings (Chrome, production build, this machine).** Time from opening the disc to the first frame of the
   title's playlist, as `bdj.firstFrameMs`:
 

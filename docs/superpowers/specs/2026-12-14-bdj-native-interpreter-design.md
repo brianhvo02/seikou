@@ -1,7 +1,9 @@
 # A native interpreter loop for BD-J — Design Spec
 
-Status: Approved by the owner 2026-12-14; stage 0 under way. Nothing here is built except the loop prototypes
-(`tools/bdj-bench/swift-loop/`). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
+Status: Approved by the owner 2026-12-14. Stage 0 done; stage 1 (Java's objects in one block of memory, with their
+own collector) complete 2026-12-14. The thread's values (frames, locals and operand stack) are still a JavaScript
+array: they move into the block with the C loop in stage 2, because only that loop reads them there and a move before
+it would only add cost (4.2). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
 measurements at its end).
 
 ## 1. Why
@@ -245,13 +247,39 @@ The storage change misses the 5% limit with no JIT (about 5.7%): a field, array 
 costs a few nanoseconds more than a JavaScript property read when nothing is compiled. A collection at about 10 MB
 live takes 2 to 5 ms in Node and 41 to 82 ms in Node with `--jitless`. The owner accepted the miss (2026-12-14):
 stage 1 is finished and stage 2 follows at once, and stage 1 is not put on the television in between.
-| Objects in one block of memory, with its collector (the bench disposes each round's JVM) | 1,246 → 1,316 ms | 104 → 108 ms |
-
 The last step was measured base and changed alternately, three times each (the machine's own drift between runs was
 about 2 per cent). JavaScriptCore without a JIT stays about 5 per cent slower: a field, array element or class read
 through a typed array costs a few nanoseconds more than through a JavaScript object there (an isolated `getfield`
 about 5 ns, about 20 ns in the bench's loop), and a collection costs 40 to 50 ms for a heap of 6 to 9 MB, nearly all of
 it the sweep's walk over dead objects.
+
+### Stage 1 closed (2026-12-14)
+
+Stage start (2c0b9f1f, before the objects moved) against stage end, `run-jsc.sh` and `interp-bench.ts` run alternately,
+three times each, the median of the three runs' medians of five rounds; the base worktree is a detached checkout.
+
+| | Stage start | Stage end | Change |
+| --- | --- | --- | --- |
+| JavaScriptCore, no JIT, warm | 1,194 ms (1,190 1,198 1,194) | 1,291 ms (1,309 1,291 1,274) | +8.1% |
+| JavaScriptCore, no JIT, cold | 391 ms | 401 ms | +2.6% |
+| Node, JIT, warm | 104 ms (107 104 102) | 104 ms (104 104 103) | 0% |
+| Node, JIT, cold | 40 ms | 42 ms | +5% |
+
+The no-JIT figure is above the 5% limit, and above the 5.7% of the step table: the machine's drift between runs is
+about 1%, and the three runs of each side lie apart by far less than the 97 ms between them. Single instructions
+(`run-jsc.sh 1 micro`, ns over the empty loop, stage start then end): an add 101 → 102, a static call 390 → 386, a
+virtual call 438 → 450, `getfield` 86 → 95, `getstatic` 67 → 56, `new Object` 212 → 350 (the allocation now writes a
+header and records the object in the thread's holds). Per program (`run-jsc.sh 1 each`, ns an instruction): Arith 65 →
+71, Arrays 46 → 46, Exceptions 71 → 84, Strings 66 → 70, Collections 64 → 70, Reflect 73 → 81, Sorted 65 → 70.
+
+The heap (`tests/bdj/heap-census.ts`, the two local BD-J discs): start-up allocates 295,360 and 314,058 objects (61.0
+and 38.8 MB), and 79,416 and 88,365 are alive at the first playlist (44.1 and 21.2 MB, the largest object 8.29 MB).
+These match the stage 0 estimate. The benchmark's heap line, with the JSC no-JIT run: 25 collections took 1,108 ms in
+all (about 44 ms each) for 216 MB allocated, 6.3 MB in use after the last, in a block of 34 MB. The JVM's memory
+figures now carry the heap's use, block, maximum, collections and collecting time.
+
+Stress mode now also checks the reference a store writes, and under it a thread holding more than 10,000 entries
+outside any native scope throws (a leak detector for start chains that never use `inScope`).
 
 ## 10. Decisions (the owner, 2026-12-14)
 
