@@ -503,17 +503,21 @@ export class NasTitles {
   /**
    * A title's seasons without the NAS's DVDs, which the encoder doesn't take: their copies, the slots left with none,
    * the episodes the NAS lists on them, and the seasons left with no disc. So a DVD is never a disc to check.
+   * Slots marked `also` (a disc listed in a second season or film) go too, with the episodes only they hold: a disc is
+   * encoded from its own filing, whole.
    */
   private withoutDvds(seasons: readonly TitleDetail['seasons'][number][]): TitleDetail['seasons'][number][] {
     const dvds = nasLibraryOf(this.app).dvdIds();
-    if (dvds.size === 0) return [...seasons];
     return seasons.flatMap((s) => {
       const discs = s.discs.flatMap((slot) => {
         const copies = slot.copies.filter((c) => !dvds.has(c.discId));
         return copies.length === 0 ? [] : [copies.length === slot.copies.length ? slot : { ...slot, copies }];
       });
-      if (discs.length === 0 && s.discs.length > 0) return [];
-      return [{ ...s, discs, ...(s.episodes ? { episodes: s.episodes.filter((e) => !dvds.has(e.discId)) } : {}) }];
+      const own = discs.filter((slot) => slot.also !== true);
+      if (own.length === 0 && s.discs.length > 0) return [];
+      const left = new Set(own.flatMap((slot) => slot.copies.map((c) => c.discId)));
+      const dropped = new Set(s.discs.flatMap((slot) => slot.copies.map((c) => c.discId)).filter((id) => !left.has(id)));
+      return [{ ...s, discs: own, ...(s.episodes ? { episodes: s.episodes.filter((e) => !dropped.has(e.discId)) } : {}) }];
     });
   }
 
