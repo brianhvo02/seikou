@@ -2,12 +2,13 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { VirtualClock, assembleClass } from '../../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive } from '../../../../../tests/helpers/jvm-asm';
 import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JField, JMethod } from '../loader';
 import { classOf, getStatic, setStatic } from '../object';
+import { liveObjects } from '../store';
 import type { JObject, JValue } from '../values';
 import { MEDIA_TIME_POLL_MS, NOTIFY_WHEN, NOTIFY_WHEN_ID, registerMediaTimeNatives } from './media-time';
 
@@ -166,6 +167,37 @@ describe('media-time events (MediaTimeEventControl.notifyWhen)', () => {
     expect(jvm.getField(got()!, 'eventId', 'I')).toBe(3);
     expect(logged).toEqual([expect.stringContaining('a media time listener failed')]);
   });
+
+  it('a watcher that delivers 10,000 events holds no more of them than one delivery needs', async () => {
+    const { keep } = keepAlive(jvm);
+    const c = keep(control());
+    const l = keep(make('L'));
+    // a request far ahead keeps the one watching thread alive through every batch
+    await notify(c, l, 25n * SECOND, -1);
+    const held = (): number => Math.max(0, ...jvm.threads.live.map((t) => t.held.length));
+    const samples: { readonly held: number; readonly objects: number }[] = [];
+    let ms = 0;
+    for (let batch = 0; batch < 10; batch++) {
+      for (let i = 0; i < 1000; i++) await notify(c, l, BigInt(ms + 1 + i * 2) * 1_000_000n, i);
+      for (const end = ms + 2020; ms < end; ) {
+        ms += 20;
+        await lookAt(ms / 1000);
+      }
+      jvm.collect();
+      samples.push({ held: held(), objects: liveObjects().objects });
+    }
+    expect(count()).toBe(10_000);
+    console.log(`media-time watcher after 1,000 and 10,000 events: held ${samples[0]!.held} and ${samples.at(-1)!.held}, live objects ${samples[0]!.objects} and ${samples.at(-1)!.objects}`);
+    // the watcher's holds and the live objects do not grow with the events delivered
+    expect(samples.at(-1)!.held).toBeLessThanOrEqual(samples[0]!.held + 8);
+    expect(samples.at(-1)!.objects - samples[0]!.objects).toBeLessThan(100);
+    // the request far ahead is reached, and the watcher ends
+    while (ms < 25_100) {
+      ms += 500;
+      await lookAt(ms / 1000);
+    }
+    expect(clock.pending).toBe(0);
+  }, 120_000);
 
   it('without a host that gives the time, and for no listener, nothing waits', async () => {
     await notify(control(), null, SECOND, 1);

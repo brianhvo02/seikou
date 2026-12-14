@@ -370,6 +370,40 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   );
 }
 
+/**
+ * Runs `work` (a chain of Invokes and continuations, as a native returns) in a scope of its own on `t`: what it holds
+ * is let go once its chain has its final result, as a native's are. A thread's start chain that goes on for long (a
+ * watcher that loops on sleeps) runs each unit of its work so, since holds outside any scope last until the thread
+ * ends. The final value is handed on unheld: store it where the collector sees it before the next safe point.
+ */
+export function inScope(t: JThread, work: () => NativeResult): NativeResult {
+  const scopes = t.scopes;
+  const at = scopes.length;
+  scopes.push(t.held.length, t.frames.length);
+  let r: NativeResult;
+  try {
+    r = work();
+  } catch (e) {
+    closeScope(t, at);
+    throw e;
+  }
+  if (typeof r !== 'object' || r === null || r instanceof ThrowResult) {
+    closeScope(t, at);
+    return r;
+  }
+  return andThen(
+    r,
+    (v) => {
+      closeScope(t, at);
+      return v;
+    },
+    (e) => {
+      closeScope(t, at);
+      return new ThrowResult(e);
+    },
+  );
+}
+
 /** Closes the native scope at `at` in `t.scopes` and any opened after it: what was held since it opened is let go. */
 function closeScope(t: JThread, at: number): void {
   const scopes = t.scopes;

@@ -13,7 +13,7 @@
  */
 
 import type { BdjHost } from '../../host';
-import { Invoke, andThen, type NativeResult } from '../interpreter';
+import { Invoke, andThen, inScope, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
 import type { JClass, JMethod } from '../loader';
 import type { JThread } from '../threads';
@@ -92,12 +92,17 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
     if (!receive || !init) return next();
     const failed = (e: JObject): NativeResult => {
       host.log(CONTROL, 0, `a media time listener failed: ${jvm.describe(e)}`, true);
-      return next();
+      return undefined;
     };
-    return jvm.withInit(t, cls, () => {
-      const event = jvm.heap.newObject(cls);
-      return new Invoke(init, [event, w.control, w.timeNs, w.id], () => new Invoke(receive, [w.listener, event], next, failed), failed);
-    });
+    // each delivery in a scope of its own: the watching thread lives as long as anything waits, and what a delivery
+    // made (its MediaTimeEvent) must not stay held for all that time
+    const delivered = inScope(t, () =>
+      jvm.withInit(t, cls, () => {
+        const event = jvm.heap.newObject(cls);
+        return new Invoke(init, [event, w.control, w.timeNs, w.id], () => new Invoke(receive, [w.listener, event], () => undefined, failed), failed);
+      }),
+    );
+    return andThen(delivered, next);
   };
 
   /** One look at the time after a wait, and so on while any listener waits. */
