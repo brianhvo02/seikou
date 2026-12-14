@@ -2042,6 +2042,46 @@ describe('a disc in more than one place', () => {
     // the whole disc: 3 + 12 = 15 episodes, not the season's 14
     expect(two.discs[0]!.copies[0]!.discId).toBe(v(5).discId);
     expect(two.episodes).toBeNull();
+    // the own filing is as an unlisted disc's, and the disc is listed nowhere else
+    const plain = run(owner(byVolume()));
+    expect(two.discs).toEqual(plain.two.discs);
+    expect(run(listed(byVolume(), [{ titleId: ONE, season: 2, playlistId: null, episodes: { from: 3, to: 4 } }])).cat.detail(ONE)!.seasons
+      .flatMap((x) => x.discs).filter((d) => d.also !== undefined)).toEqual([]);
+  });
+
+  it('renumbers only the listed disc\'s own release in its season', () => {
+    // a second release of Season 2 on four discs of 4, 4, 3 and 3 episodes, numbered 1 to 4 by the owner
+    const other = [4, 4, 3, 3].map((n, i) => ev(`media8/Lantern Road Season 2 BD/Disc ${i + 1}`, {
+      fingerprint: `FP-LRB${i + 1}`, playlists: Array.from({ length: n }, (_, k) => pl(`0000${k + 1}`, 24, [`b${i}${k}`])),
+    }));
+    const choices = { ...byNumber(), ...Object.fromEntries(other.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: 2, disc: i + 1 } as OwnerChoice])) };
+    const firstSeen = Object.fromEntries([...vols.map((d) => [d.discId, 1]), ...other.map((d) => [d.discId, 2])]);
+    const cat = build({ matches: [], entries: [LR1, LR2], evidence: [...vols, ...other], owner: listed(choices), firstSeen });
+    const two = cat.detail(ONE)!.seasons.find((x) => x.id === `${TWO}#season`)!;
+    const editions = [two, ...two.editions.filter((ed) => !ed.shown).map((ed) => cat.seasonEdition(ONE, two.id, ed.key)!)];
+    const theirs = editions.find((ed) => ed.discs.some((d) => d.copies.some((c) => c.discId === other[0]!.discId)))!;
+    expect(theirs.discs.map((d) => [d.number, d.label, d.copies.map((c) => c.discId)])).toEqual(other.map((d, i) => [i + 1, `Disc ${i + 1}`, [d.discId]]));
+    expect(theirs.episodes).toHaveLength(14);
+    const ours = editions.find((ed) => ed.discs.some((d) => d.copies.some((c) => c.discId === v(5).discId)))!;
+    expect(ours.discs.map((d) => d.copies[0]!.discId)).toEqual([5, 6, 7, 8, 9].map((n) => v(n).discId));
+    expect(two.editions).toHaveLength(2);
+  });
+
+  it('counts a listed disc\'s share, not its TheDiscDB hit, when sorting releases', () => {
+    // volumes with a playlist per episode, Vol.5 bought apart; its hit names episodes 1 to 3, which Vol.1 and Vol.2
+    // hold in Season 1, so read whole it would split Season 1 into two releases
+    const each = PARTS.map((n, i) => ev(i === 4 ? 'media8/Lantern Road Single/Lantern Road Vol.5' : `media7/Lantern Road/Lantern Road Vol.${i + 1}`, {
+      fingerprint: `FP-LR${i + 1}`, playlists: Array.from({ length: n }, (_, k) => pl(`0000${k + 1}`, 24, [`${i + 1}0${k}`])),
+    }));
+    const hit: DiscDbHit = { title: 'Lantern Road', year: null, kind: 'series', tmdbId: null, season: 2, episodes: [1, 2, 3].map((n) => ({ playlist: `0000${n}`, season: 2, episode: n, name: null })) };
+    const choices = Object.fromEntries(each.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: i < 4 ? 1 : 2, disc: null, volume: i + 1 } as OwnerChoice]));
+    const o: OwnerSnapshot = { ...owner(choices), discListings: new Map([[each[4]!.discId, SPLIT]]) };
+    const firstSeen = Object.fromEntries(each.map((d, i) => [d.discId, i === 4 ? 2 : 1]));
+    const cat = build({ matches: [], entries: [LR1, LR2], evidence: each, owner: o, discdb: { 'FP-LR5': hit }, firstSeen });
+    const one = cat.detail(ONE)!.seasons.find((x) => x.id === `${ONE}#season`)!;
+    expect(one.editions).toEqual([]);
+    expect(one.discs.map((d) => d.copies[0]!.discId)).toEqual([1, 2, 3, 4, 5].map((n) => each[n - 1]!.discId));
+    expect(one.discs[4]!.episodes).toEqual({ first: 12, last: 12 });
   });
 
   it('skips TheDiscDB in a season where a disc holds a share', () => {
@@ -2049,5 +2089,25 @@ describe('a disc in more than one place', () => {
     const { two } = run(listed(byVolume()), Object.fromEntries([5, 6, 7, 8, 9].map((n) => [`FP-LR${n}`, hit(n)])));
     expect(two.episodes).toHaveLength(14);
     expect(two.episodes!.every((e) => e.name === null)).toBe(true);
+  });
+});
+
+describe('releases in a season with no listings', () => {
+  it('counts a disc that is only a play-all as holding no episodes, as it always has', () => {
+    // one release of a disc of three episode playlists and a disc that is only a play-all; a second release's lone
+    // disc 2, whose episodes are unknown, joins it, since the play-all disc counts as holding none
+    const show = entry('anilist:990720', { english: 'Tidewater' }, { episodes: 6, runtimeMin: 24 });
+    const d1 = ev('media7/Tidewater/Tidewater Disc 1', { fingerprint: 'FP-TW1', playlists: [pl('00001', 24, ['a1']), pl('00002', 24, ['a2']), pl('00003', 24, ['a3'])] });
+    const d2 = ev('media7/Tidewater/Tidewater Disc 2', {
+      fingerprint: 'FP-TW2', playlists: [{ id: '00001', durationS: 72 * 60, chapters: 3, clips: ['b1', 'b2', 'b3'], items: [1440, 1440, 1440] }],
+    });
+    const lone = ev('media8/Tidewater Single/Tidewater Disc 2', { fingerprint: 'FP-TW3', playlists: [pl('00001', 16, ['c1'])] });
+    const cat = build({
+      matches: [], entries: [show], evidence: [d1, d2, lone], firstSeen: { [d1.discId]: 1, [d2.discId]: 1, [lone.discId]: 2 },
+      owner: owner(Object.fromEntries([[d1.discId, 1], [d2.discId, 2], [lone.discId, 2]].map(([discId, n]) => [discId, { kind: 'title', titleId: show.id, season: 1, disc: n } as OwnerChoice]))),
+    });
+    const season = cat.detail(show.id)!.seasons[0]!;
+    expect(season.editions).toEqual([]);
+    expect(season.discs.map((d) => d.copies.map((c) => c.discId).sort())).toEqual([[d1.discId], [d2.discId, lone.discId].sort()]);
   });
 });

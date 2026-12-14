@@ -864,12 +864,14 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const count = info.episodes;
     // a season TheDiscDB doesn't number (an AniList entry) whose hits name two TheDiscDB seasons: their episode numbers
     // restart, so they would clash across one release
+    // a disc holding a share of its episodes here is counted by the share, never by its hit's numbers
+    const hitOf = (f: Filed): DiscDbHit | null => (f.share === undefined && f.e.fingerprint !== null ? input.discdb.lookup(f.e.fingerprint) : null);
     if (discDbSeason === null) {
-      const seasons = new Set(discs.flatMap((f) => (f.e.fingerprint !== null ? input.discdb.lookup(f.e.fingerprint)?.episodes.map((ep) => ep.season) ?? [] : [])));
+      const seasons = new Set(discs.flatMap((f) => hitOf(f)?.episodes.map((ep) => ep.season) ?? []));
       if (seasons.size > 1) return out;
     }
     for (const f of discs) {
-      const hit = f.e.fingerprint !== null ? input.discdb.lookup(f.e.fingerprint) : null;
+      const hit = hitOf(f);
       const kept = hit?.episodes.filter((ep) => discDbSeason === null || ep.season === discDbSeason) ?? [];
       if (kept.length > 0 && kept.every((ep) => ep.episode >= 1 && (count === null || ep.episode <= count))) out.set(f.e.discId, kept.map((ep) => ep.episode));
     }
@@ -1570,18 +1572,20 @@ function shareEdge(f: { share?: EpisodeShare; found?: number }): 'first' | 'last
 }
 
 /**
- * In each season holding a disc that runs on into another season or began in one, that disc sorts last or first, and
- * the season's numbered discs take running numbers from 1 in that order (copies keep sharing theirs). A disc with no
- * number keeps none. A season without such a disc is left as it is.
+ * In each release of a season (the discs of one edition tag, or of one release folder) holding a disc that runs on into
+ * another season or began in one, that disc sorts last or first, and the release's numbered discs take running numbers
+ * in that order from the lowest number among them (copies keep sharing theirs). A disc with no number keeps none. Any
+ * other release, in that season or another, is left as it is.
  */
-function orderByShares(filed: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; share?: EpisodeShare; found?: number }[]): void {
-  const seasons = new Map<string, typeof filed>();
+function orderByShares(filed: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; share?: EpisodeShare; found?: number }[]): void {
+  const releases = new Map<string, typeof filed>();
   for (const f of filed) {
     if (f.extras) continue;
-    const key = `${f.target.title.id}\u0000${f.target.season?.id ?? ''}`;
-    seasons.set(key, [...(seasons.get(key) ?? []), f]);
+    const set = f.choice?.edition ? `tag:${f.choice.edition.key}` : `set:${setOf(f.e)}`;
+    const key = `${f.target.title.id}\u0000${f.target.season?.id ?? ''}\u0000${set}`;
+    releases.set(key, [...(releases.get(key) ?? []), f]);
   }
-  for (const discs of seasons.values()) {
+  for (const discs of releases.values()) {
     if (!discs.some((f) => shareEdge(f) !== null)) continue;
     const rank = (f: (typeof filed)[number]): number => {
       const edge = shareEdge(f);
@@ -1591,20 +1595,22 @@ function orderByShares(filed: { e: DiscEvidence; target: Target; disc: number | 
     const ordered = discs.filter((f) => unit(f) !== null)
       .sort((a, b) => rank(a) - rank(b) || (a.disc ?? Infinity) - (b.disc ?? Infinity) || a.e.path.localeCompare(b.e.path, undefined, { numeric: true }));
     const units = [...new Set(ordered.map(unit))];
+    const numbers = discs.flatMap((f) => (f.disc !== null ? [f.disc] : []));
+    const base = numbers.length > 0 ? Math.min(...numbers) : 1;
     for (const f of discs) {
       const u = unit(f);
-      if (u !== null) f.disc = units.indexOf(u) + 1;
+      if (u !== null) f.disc = base + units.indexOf(u);
     }
   }
 }
 
 /**
- * How many episodes a disc holds for the edition sort: the ones the guess finds (its episode playlists, else its
- * play-all's parts, else none), and of those only its share where it holds one; null when unknown or the share runs
- * past them.
+ * How many episodes a disc holds for the edition sort: its episode playlists (`discEpisodeCount`), or for a disc
+ * holding a share of its episodes, that share of the ones the guess finds (its play-all's parts where it has no
+ * episode playlists); null when unknown or the share runs past them.
  */
 function episodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number, share: EpisodeShare | undefined): number | null {
-  const n = foundEpisodeCount(playlists, runtimeMin) ?? discEpisodeCount(playlists, runtimeMin);
-  if (share === undefined) return n;
+  if (share === undefined) return discEpisodeCount(playlists, runtimeMin);
+  const n = foundEpisodeCount(playlists, runtimeMin);
   return n === null || n < share.to ? null : share.to - share.from + 1;
 }
