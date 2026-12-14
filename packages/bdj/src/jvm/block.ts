@@ -124,6 +124,25 @@ export class Block {
     return (this.starts[at >>> 6]! & (1 << ((at >>> 3) & 7))) !== 0;
   }
 
+  /**
+   * Calls `visit` with the start of every live allocation, in address order. `visit` may free the allocation it is
+   * given; freeing any other allocation or allocating during the walk is not allowed.
+   */
+  objects(visit: (at: number) => void): void {
+    const end = this.top;
+    const last = (end - 1) >>> 6;
+    for (let i = RESERVED >>> 6; i <= last; i++) {
+      const bits = this.starts[i]!;
+      if (bits === 0) continue;
+      for (let bit = 0; bit < 8; bit++) {
+        if ((bits & (1 << bit)) === 0) continue;
+        const at = (i << 6) + (bit << 3);
+        if (at >= end) return;
+        visit(at);
+      }
+    }
+  }
+
   private release(at: number, n: number): void {
     if (n <= MAX_CLASS_BYTES) {
       this.v32u[at >>> 2] = this.heads[n >>> 3]!;

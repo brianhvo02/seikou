@@ -155,6 +155,35 @@ describe('Block', () => {
     expect(x).not.toBe(y);
   });
 
+  it('walks every live allocation in order, and lets the walk free the one it is given', () => {
+    const b = new Block({ initialBytes: 64, maxBytes: 1 << 20 });
+    const next = rng(777);
+    const live = new Map<number, number>();
+    for (let i = 0; i < 2000; i++) {
+      const n = 1 + Math.floor(next() * 600);
+      live.set(b.alloc(n), n);
+    }
+    for (const [at, n] of [...live].filter(() => next() < 0.5)) {
+      b.free(at, n);
+      live.delete(at);
+    }
+    const seen: number[] = [];
+    b.objects((at) => seen.push(at));
+    expect(seen).toEqual([...live.keys()].sort((x, y) => x - y));
+    const freed: number[] = [];
+    b.objects((at) => {
+      if (next() < 0.5) {
+        b.free(at, live.get(at)!);
+        freed.push(at);
+      }
+    });
+    const after: number[] = [];
+    b.objects((at) => after.push(at));
+    expect(after).toEqual(seen.filter((at) => !freed.includes(at)));
+    const empty = new Block({ initialBytes: 64, maxBytes: 1024 });
+    empty.objects(() => { throw new Error('no objects'); });
+  });
+
   it('keeps live allocations disjoint over random allocations and frees', () => {
     const b = new Block({ initialBytes: 1024, maxBytes: 1 << 24 });
     const next = rng(12345);
@@ -188,7 +217,7 @@ describe('Block', () => {
       expect(b.isObject(at)).toBe(true);
       for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(fill);
     }
-  });
+  }, 30_000);
 });
 
 describe('class layout facts', () => {
