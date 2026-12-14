@@ -227,7 +227,7 @@ against `interp-bench.ts micro`. All on an M-series Mac unless said.
 
 Both gates pass. Stage 1 is next.
 
-## 8. Stage 1 measurements
+## 9. Stage 1 measurements
 
 `sh tools/bdj-bench/run-jsc.sh` (JavaScriptCore, JIT off) and `npx tsx tools/bdj-bench/interp-bench.ts` (Node, JIT on),
 warm, medians of three runs before and after each step.
@@ -235,8 +235,9 @@ warm, medians of three runs before and after each step.
 | Step | JSC no JIT warm | Node JIT warm |
 | --- | --- | --- |
 | The natives through the accessor module | 1,222 → 1,255 ms | 105 → 106 ms |
+| The intrinsics through the accessor module | 1,257 → 1,270 ms | 109 → 109 ms |
 
-## 8. Decisions (the owner, 2026-12-14)
+## 10. Decisions (the owner, 2026-12-14)
 
 - The Apple TV app is meant to become a real part of the project, given that it is feasible; this work has its main
   user there.
