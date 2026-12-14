@@ -30,6 +30,23 @@ final class Overlay {
         DispatchQueue.main.async { self.layer.contentsRect = crop; self.layer.contents = image }
     }
 
+    /** A changed rectangle straight from BD-J's plane buffer (a 64-byte header, then 1920×1080 little-endian ARGB words). */
+    func updateArgb(_ plane: UnsafeRawPointer, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int) {
+        if width != 1920 || height != 1080 { width = 1920; height = 1080; pixels = [UInt8](repeating: 0, count: 1920 * 1080 * 4) }
+        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }
+        let src = plane.advanced(by: 64)
+        pixels.withUnsafeMutableBytes { dst in
+            let d = dst.baseAddress!
+            for row in 0..<h { let at = ((y + row) * 1920 + x) * 4; memcpy(d + at, src + at, w * 4) }
+        }
+        updates += 1
+        // the words' bytes are B, G, R, A in memory: 32-bit little-endian with alpha first, not premultiplied
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: 1920, height: 1080, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1920 * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.first.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
+        let crop = CGRect(x: 0, y: 0, width: Double(planeW) / 1920, height: Double(planeH) / 1080)
+        DispatchQueue.main.async { self.layer.contentsRect = crop; self.layer.contents = image }
+    }
+
     func hide() { DispatchQueue.main.async { self.layer.contents = nil } }
 
     func update(_ src: UnsafePointer<UInt8>, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int, bt601: Bool) {

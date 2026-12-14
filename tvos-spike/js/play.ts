@@ -11,6 +11,8 @@ import { registerClassLibraryIntrinsics } from '../../packages/bdj-classlib/intr
 import { runBdjWorker, type BdjPort } from '../../packages/bdj/src/bdj-worker';
 import { seikouBdjProvider } from '../../packages/bdj/src/provider';
 import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
+import { GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
+import { nativeSpanIntrinsics } from './bdj-pixels';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
 declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean, hevc: boolean) => void;
@@ -79,9 +81,77 @@ g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
 declare const idleWorst: () => number;
 g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, keyToDraw: [] as number[] };
+/**
+ * Bytecodes in each of Java's time slices. The scheduler lets the event loop in every 50 slices; at its usual 10,000
+ * that was a quarter of a second without a JIT, which held up the picture and the sound.
+ */
+const SLICE: number = (globalThis as any).BDJ_SLICE > 0 ? (globalThis as any).BDJ_SLICE : 1000;
+let bdjHandle = (): any => null;
+/**
+ * java.util.zip.Inflater over the app's zlib (Sources/Zlib.swift), in place of the JVM's own inflate: the input range
+ * is the Inflater's buf/off/len fields, and off/len move on by what zlib consumed, as the JDK's native does.
+ */
+declare const zInit: (nowrap: boolean) => number; declare const zError: () => string; declare const zAdler: (id: number) => number;
+declare const zReset: (id: number) => void; declare const zEnd: (id: number) => void;
+declare const zInflate: (id: number, input: Uint8Array | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number) => number[];
+function nativeInflater(table: any): void {
+  const bytes = (a: any): Uint8Array => { const d = a.data as Int8Array; return new Uint8Array(d.buffer, d.byteOffset, d.length); };
+  table.register({
+    'java/util/zip/Inflater.init(Z)J': (_ctx: any, nowrap: number) => BigInt(zInit(nowrap === 1)),
+    'java/util/zip/Inflater.inflateBytes(J[BII)I': (ctx: any, self: any, addr: bigint, b: any, off: number, len: number) => {
+      const jvm = ctx.jvm;
+      if (b === null) return jvm.throwNew('java/lang/NullPointerException');
+      if (off < 0 || len < 0 || off + len > b.data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
+      const buf = jvm.getField(self, 'buf', '[B');
+      const inOff = jvm.getField(self, 'off', 'I') as number; const inLen = jvm.getField(self, 'len', 'I') as number;
+      const [n, used, flags] = zInflate(Number(addr), buf === null ? null : bytes(buf), inOff, buf === null ? 0 : inLen, bytes(b), off, len) as [number, number, number];
+      if (n < 0) return jvm.throwNew('java/util/zip/DataFormatException', zError());
+      jvm.setField(self, 'off', 'I', inOff + used);
+      jvm.setField(self, 'len', 'I', inLen - used);
+      if (flags & 1) jvm.setField(self, 'finished', 'Z', 1);
+      if (flags & 2) jvm.setField(self, 'needDict', 'Z', 1);
+      return n;
+    },
+    'java/util/zip/Inflater.getAdler(J)I': (_ctx: any, addr: bigint) => zAdler(Number(addr)) | 0,
+    'java/util/zip/Inflater.reset(J)V': (_ctx: any, addr: bigint) => { zReset(Number(addr)); },
+    'java/util/zip/Inflater.end(J)V': (_ctx: any, addr: bigint) => { zEnd(Number(addr)); },
+  });
+}
+/**
+ * The graphics plane's draw (updateGraphicN) with its copy in the app: the same clipping, opaque count and dirty
+ * rectangle as GraphicsPlaneWriter.draw, the pixel loop in Sources/Pixels.swift.
+ */
+declare const pxPlaneDraw: (plane: ArrayBuffer, argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number) => number;
+(GraphicsPlaneWriter.prototype as any).draw = function (this: any, argb: Int32Array, stride: number, x0: number, y0: number, x1: number, y1: number): void {
+  const cx0 = Math.max(0, x0), cy0 = Math.max(0, y0), cx1 = Math.min(1919, x1), cy1 = Math.min(1079, y1);
+  if (cx1 < cx0 || cy1 < cy0) return;
+  this.lock();
+  try {
+    Atomics.add(this.header, 10, pxPlaneDraw(this.buffer, argb, stride, cx0, cy0, cx1, cy1));
+    this.px0 = Math.min(this.px0, cx0); this.py0 = Math.min(this.py0, cy0);
+    this.px1 = Math.max(this.px1, cx1); this.py1 = Math.max(this.py1, cy1);
+  } finally { this.unlock(); }
+};
+/** Time spent in each native method (its synchronous part), for the log: where Java's long turns go. */
+const nativeMs = new Map<string, { ms: number; n: number }>();
+function timeNatives(table: any): void {
+  for (const map of [table.fns, table.intrinsicFns]) {
+    const get = map.get.bind(map); const wrapped = new Map<string, any>();
+    map.get = (key: string): any => {
+      const fn = get(key); if (typeof fn !== 'function') return fn;
+      let w = wrapped.get(key);
+      if (!w) {
+        w = function (this: any, ...args: any[]): any { const t0 = now(); try { return fn.apply(this, args); } finally { const d = now() - t0; if (d > 0.5) { const e = nativeMs.get(key) ?? { ms: 0, n: 0 }; e.ms += d; e.n++; nativeMs.set(key, e); } } };
+        wrapped.set(key, w);
+      }
+      return w;
+    };
+  }
+}
 /** The engine's end and Java's end of one in-process BD-J worker, as the bdj-trace replay joins them. */
 function bdjWorker(): any {
   let closed = false; let handle: any = null;
+  bdjHandle = (): any => handle;
   const port: BdjPort = { onmessage: null, postMessage: (m: any) => g.setImmediate(() => { if (!closed) worker.onmessage?.({ data: m }); }) };
   const worker: any = {
     onmessage: null,
@@ -90,7 +160,7 @@ function bdjWorker(): any {
   };
   bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
   handle = runBdjWorker(port, {
-    extraIntrinsics: registerClassLibraryIntrinsics,
+    extraIntrinsics: (table: any) => { registerClassLibraryIntrinsics(table); nativeInflater(table); table.intrinsify(nativeSpanIntrinsics); timeNatives(table); },
     loadFreeType: () => loadFreeType(readBin('freetype.wasm')),
     loadDefaultFont: async () => readBin('default-font.ttf'),
     createStore: () => new MemoryBdjStore(),
@@ -99,20 +169,29 @@ function bdjWorker(): any {
   say('BD-J: a worker on this thread');
   return worker;
 }
-/** The BD-J plane: copied as it changes into a picture the size of the screen, and its changed rectangle sent on. */
-const bdjImage = { data: new Uint8ClampedArray(1920 * 1080 * 4), width: 1920, height: 1080 } as any;
+/**
+ * The BD-J plane's changed rectangle goes to the app as the plane holds it (ARGB words, read natively): converting the
+ * pixels here took a quarter of a second for a whole screen without a JIT. One thread, so the writer never holds the
+ * plane's lock while this runs; the dirty rectangle is taken and cleared as the reader's copyDirtyInto does.
+ */
+declare const overlayArgb: (which: number, plane: ArrayBuffer, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void;
 let bdjPlane: any = null; let bdjShown = false;
 function drawBdj(plane: any): void {
-  const r = plane.copyDirtyInto(bdjImage, bdjPlane !== plane);
-  if (r) {
-    bdjPlane = plane;
-    const row = r.width * 4; const raw = new Uint8Array(row * r.height);
-    for (let j = 0; j < r.height; j++) { const at = ((r.y + j) * 1920 + r.x) * 4; raw.set(bdjImage.data.subarray(at, at + row), j * row); }
-    const { width, height } = plane.size();
-    overlayRgba(2, raw, r.x, r.y, r.width, r.height, width || 1920, height || 1080);
-    bdjStat.draws++;
-    if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start, plane ${width}x${height}`); }
-    if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(time() - bdjStat.lastKeyAt); bdjStat.lastKeyAt = 0; }
+  const hd = new Int32Array(plane.buffer, 0, 16);
+  const all = bdjPlane !== plane;
+  let x0 = hd[3]!, y0 = hd[4]!, x1 = hd[5]!, y1 = hd[6]!;
+  if (all || x1 >= 0) {
+    hd[3] = 1920; hd[4] = 1080; hd[5] = -1; hd[6] = -1;
+    if (all) { x0 = 0; y0 = 0; x1 = 1919; y1 = 1079; }
+    if (x1 >= x0 && y1 >= y0) {
+      plane.copied = hd[9]; // what copiedVersion() reports to the player
+      bdjPlane = plane;
+      const width = hd[1]!, height = hd[2]!;
+      overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
+      bdjStat.draws++;
+      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start, plane ${width}x${height}`); }
+      if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(time() - bdjStat.lastKeyAt); bdjStat.lastKeyAt = 0; }
+    }
   }
   const shown = bdjPlane === plane && plane.visible();
   if (shown !== bdjShown) {
@@ -213,6 +292,7 @@ let tokens = 0;
 g.frame = (): void => {
   netPump();
   g.uiPump?.();
+  { const th = bdjHandle()?.runtime?.jvm?.threads; if (th && th.slice !== SLICE) { th.slice = SLICE; say('BD-J: slices of ' + SLICE + ' bytecodes'); } }
   for (const k of keysTake().split(',')) if (k) remote(k);
   if (!active) return;
   const a = time();
@@ -242,6 +322,7 @@ g.frame = (): void => {
   if (a - lastSay >= 1000) { const r = audioRoute(); if (r !== lastRoute) { lastRoute = r; say('sound out: ' + r); } }
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    if (nativeMs.size) { const top = [...nativeMs].sort((a, b) => b[1].ms - a[1].ms).slice(0, 6); say('BD-J natives: ' + top.map(([k, v]) => `${k.replace(/\(.*$/, '').split('/').pop()} ${v.ms.toFixed(0)} ms/${v.n}`).join('; ')); nativeMs.clear(); }
     if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.map((x) => x.toFixed(0)).join(', ') + ' ms' : '-'}`); }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }

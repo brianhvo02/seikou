@@ -7,6 +7,8 @@ targets:
   SeikouSpike:
     type: application
     platform: tvOS
+    dependencies:
+      - sdk: libz.tbd
     sources:
       - Sources
       - path: build/bench.js
@@ -59,3 +61,4 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h

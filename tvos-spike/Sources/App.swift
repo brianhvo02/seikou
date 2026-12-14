@@ -63,6 +63,7 @@ final class Bench: ObservableObject {
         // tests: --nas <API base> pairs there without the lookup; --ui <command> and --ui-after <seconds> <command> stand in for the remote
         let at = { (k: String, n: Int) -> String in args.firstIndex(of: k).flatMap { $0 + n < args.count ? args[$0 + n] : nil } ?? "" }
         ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
+        if let n = Int(at("--slice", 1)) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
         for (i, a) in args.enumerated() where a == "--key-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let k = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Keys.shared.push(k) } } }
         for (i, a) in args.enumerated() where a == "--ui-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let c = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Front.shared.push(c) } } }
@@ -136,6 +137,57 @@ final class Bench: ObservableObject {
         }
         let hideFn: @convention(block) (Int) -> Void = { which in if which >= 0, which < Overlay.planes.count { Overlay.planes[which].hide() } }
         ctx.setObject(rgbaFn, forKeyedSubscript: "overlayRgba" as NSString)
+        let argbFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, buf, x, y, w, h, pw, ph in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard which >= 0, which < Overlay.planes.count, let obj = buf.jsValueRef, let base = JSObjectGetArrayBufferBytesPtr(c, obj, nil), JSObjectGetArrayBufferByteLength(c, obj, nil) >= 64 + 1920 * 1080 * 4 else { return }
+            Overlay.planes[which].updateArgb(UnsafeRawPointer(base), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
+        }
+        ctx.setObject(argbFn, forKeyedSubscript: "overlayArgb" as NSString)
+        // Java's Inflater over the system's zlib (Sources/Zlib.swift)
+        let bytes = { (v: JSValue) -> UnsafeMutablePointer<UInt8>? in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
+            return p.advanced(by: JSObjectGetTypedArrayByteOffset(c, o, nil)).assumingMemoryBound(to: UInt8.self)
+        }
+        let zInitFn: @convention(block) (Bool) -> Int = { Inflaters.shared.create(nowrap: $0) }
+        let zInflateFn: @convention(block) (Int, JSValue, Int, Int, JSValue, Int, Int) -> [Int] = { id, inp, inOff, inLen, out, outOff, outLen in
+            guard let o = bytes(out) else { return [-1, 0, 0, 0] }
+            return Inflaters.shared.inflate(id, inLen > 0 ? bytes(inp).map { $0 + inOff } : nil, inLen, o + outOff, outLen)
+        }
+        let zErrorFn: @convention(block) () -> String = { Inflaters.shared.lastError }
+        let zAdlerFn: @convention(block) (Int) -> Int = { Inflaters.shared.adler($0) }
+        let zResetFn: @convention(block) (Int) -> Void = { Inflaters.shared.reset($0) }
+        let zEndFn: @convention(block) (Int) -> Void = { Inflaters.shared.end($0) }
+        ctx.setObject(zInitFn, forKeyedSubscript: "zInit" as NSString)
+        ctx.setObject(zInflateFn, forKeyedSubscript: "zInflate" as NSString)
+        ctx.setObject(zErrorFn, forKeyedSubscript: "zError" as NSString)
+        ctx.setObject(zAdlerFn, forKeyedSubscript: "zAdler" as NSString)
+        ctx.setObject(zResetFn, forKeyedSubscript: "zReset" as NSString)
+        ctx.setObject(zEndFn, forKeyedSubscript: "zEnd" as NSString)
+        // BD-J's pixel loops (Sources/Pixels.swift)
+        let words = { (v: JSValue) -> (UnsafeMutablePointer<UInt32>, Int)? in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard let o = v.jsValueRef, let p = JSObjectGetTypedArrayBytesPtr(c, o, nil) else { return nil }
+            return (p.advanced(by: JSObjectGetTypedArrayByteOffset(c, o, nil)).assumingMemoryBound(to: UInt32.self), JSObjectGetTypedArrayByteLength(c, o, nil) / 4)
+        }
+        let spanColorFn: @convention(block) (JSValue, Int, Int, Double, Int) -> Void = { data, start, length, rgb, rule in
+            guard let (d, count) = words(data), start >= 0, length > 0, start + length <= count else { return }
+            Pixels.spanColor(d + start, length, UInt32(truncatingIfNeeded: Int64(rgb)), rule)
+        }
+        let spanPixelsFn: @convention(block) (JSValue, Int, JSValue, Int, Int, Int, Double, Bool, Double) -> Void = { data, dst, src, srcOff, length, rule, extra, flip, xor in
+            guard let (d, dc) = words(data), let (s, sc) = words(src), dst >= 0, length > 0, dst + length <= dc else { return }
+            if rule != Pixels.clear && (srcOff < 0 || srcOff + length > sc) { return }
+            Pixels.spanPixels(d + dst, UnsafePointer(s + max(0, srcOff)), length, rule, Float(extra), flip, UInt32(truncatingIfNeeded: Int64(xor)))
+        }
+        let planeDrawFn: @convention(block) (JSValue, JSValue, Int, Int, Int, Int, Int) -> Int = { plane, argb, stride, x0, y0, x1, y1 in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard let po = plane.jsValueRef, let pb = JSObjectGetArrayBufferBytesPtr(c, po, nil), JSObjectGetArrayBufferByteLength(c, po, nil) >= 64 + 1920 * 1080 * 4,
+                  let (a, count) = words(argb), x1 >= x0, y1 >= y0 else { return 0 }
+            return Pixels.planeDraw(pb.advanced(by: 64).assumingMemoryBound(to: UInt32.self), UnsafePointer(a), count, stride, x0, y0, x1, y1)
+        }
+        ctx.setObject(spanColorFn, forKeyedSubscript: "pxSpanColor" as NSString)
+        ctx.setObject(spanPixelsFn, forKeyedSubscript: "pxSpanPixels" as NSString)
+        ctx.setObject(planeDrawFn, forKeyedSubscript: "pxPlaneDraw" as NSString)
         ctx.setObject(hideFn, forKeyedSubscript: "overlayHide" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }
