@@ -110,6 +110,8 @@ final class Bench: ObservableObject {
         }
         let playedFn: @convention(block) () -> Double = { AudioOut.shared.played() }
         let latencyFn: @convention(block) () -> Double = { AudioOut.shared.latency() }
+        let routeFn: @convention(block) () -> String = { AudioOut.shared.route() }
+        ctx.setObject(routeFn, forKeyedSubscript: "audioRoute" as NSString)
         let audioStateFn: @convention(block) () -> String = { AudioOut.shared.failure.isEmpty ? (AudioOut.shared.started ? "on" : "off") : "FAILED " + AudioOut.shared.failure }
         ctx.setObject(pushFn, forKeyedSubscript: "audioPush" as NSString)
         ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
@@ -180,6 +182,7 @@ struct ContentView: View {
                 if bench.paused {
                     Image(systemName: "pause.fill").font(.system(size: 90)).foregroundColor(.white).padding(44).background(Color.black.opacity(0.45)).clipShape(Circle()).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                SyncBar()
                 if ProcessInfo.processInfo.arguments.contains("--status") {
                     Text(bench.lines.last ?? "").font(.system(size: 16, design: .monospaced)).foregroundColor(.white).padding(8).background(Color.black.opacity(0.5)).padding(40)
                 }
@@ -195,4 +198,20 @@ struct ContentView: View {
 @main
 struct SeikouSpikeApp: App {
     var body: some Scene { WindowGroup { ContentView() } }
+}
+
+/** The audio sync bar over the picture: held play/pause opens it, left and right move the sound. */
+struct SyncBar: View {
+    @ObservedObject private var panel = SyncPanel.shared
+    var body: some View {
+        if panel.open {
+            VStack(spacing: 10) {
+                Text("Audio sync  \(panel.ms > 0 ? "+" : "")\(panel.ms) ms").font(.title3.monospacedDigit())
+                Text("Sound late? Press right. Sound early? Press left.").font(.callout).foregroundColor(.white.opacity(0.7))
+            }
+            .padding(.horizontal, 40).padding(.vertical, 24)
+            .background(Color.black.opacity(0.7)).clipShape(RoundedRectangle(cornerRadius: 18))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, 80)
+        }
+    }
 }

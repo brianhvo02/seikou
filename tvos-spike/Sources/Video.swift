@@ -254,7 +254,11 @@ final class VideoUIView: UIView {
             addGestureRecognizer(g)
         }
     }
-    @objc private func swiped(_ g: UISwipeGestureRecognizer) { if let k = g.name { Keys.shared.push(k) } }
+    @objc private func swiped(_ g: UISwipeGestureRecognizer) {
+        guard let k = g.name else { return }
+        if SyncPanel.shared.open { if k == "left" { SyncPanel.shared.step(-1) } else if k == "right" { SyncPanel.shared.step(1) }; return }
+        Keys.shared.push(k)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -269,8 +273,32 @@ final class VideoUIView: UIView {
         CATransaction.commit()
     }
 
+    private var playPauseDown = 0.0
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var rest = Set<UIPress>()
+        for p in presses {
+            if p.type == .playPause {
+                // a short press plays or pauses; held for a moment it opens the audio sync bar
+                if CACurrentMediaTime() - playPauseDown >= 0.6 { SyncPanel.shared.toggle() } else if !SyncPanel.shared.open { Keys.shared.push("playpause") } else { SyncPanel.shared.close() }
+            } else { rest.insert(p) }
+        }
+        if !rest.isEmpty { super.pressesEnded(rest, with: event) }
+    }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var rest = Set<UIPress>()
+        if SyncPanel.shared.open {
+            // while the audio sync bar is up, left and right move it and every other button closes it
+            for p in presses {
+                switch p.type {
+                case .leftArrow: SyncPanel.shared.step(-1)
+                case .rightArrow: SyncPanel.shared.step(1)
+                case .playPause: playPauseDown = CACurrentMediaTime()
+                case .upArrow, .downArrow: break
+                default: SyncPanel.shared.close()
+                }
+            }
+            return
+        }
         for p in presses {
             switch p.type {
             case .upArrow: Keys.shared.push("up")
@@ -278,7 +306,7 @@ final class VideoUIView: UIView {
             case .leftArrow: Keys.shared.push("left")
             case .rightArrow: Keys.shared.push("right")
             case .select: Keys.shared.push("ok")
-            case .playPause: Keys.shared.push("playpause")
+            case .playPause: playPauseDown = CACurrentMediaTime()
             // back closes the pop-up menu the viewer opened; at any other time it ends the disc (handled here, not by a
             // SwiftUI exit command, which took the arrows away from this view)
             case .menu: if Keys.shared.popupUp { Keys.shared.push("back") } else { Front.shared.push("close") }

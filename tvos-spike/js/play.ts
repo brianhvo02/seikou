@@ -14,7 +14,7 @@ declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
 declare const overlayRect: (which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number, bt601: boolean) => void;
 declare const keysTake: () => string;
-declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioState: () => string;
+declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioRoute: () => string; let lastRoute = ''; declare const audioState: () => string;
 
 const g = globalThis as any;
 let awayMs = 0; let awaySince = 0; let active = true;
@@ -172,6 +172,7 @@ g.frame = (): void => {
   vtClock(us - lead * 1e6, state === 'playing' && a - movedAt < 400);
   lastUs = us;
   const took = time() - a; worst = Math.max(worst, took); work += took;
+  if (a - lastSay >= 1000) { const r = audioRoute(); if (r !== lastRoute) { lastRoute = r; say('sound out: ' + r); } }
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
