@@ -148,15 +148,17 @@ export function discEpisodeCount(playlists: DiscEvidence['playlists'], runtimeMi
 }
 
 /**
- * How many episodes the guess finds on one disc: its episode playlists when it has any, else the parts of its
- * play-all; null when it has neither or a runtime is uncertain.
+ * How many episodes the guess finds on one disc: its episode playlists or the parts of its play-all, whichever are
+ * more (a disc may hold one episode alone and a play-all of two, and the guess reads either); null when it has neither
+ * or a runtime is uncertain.
  * @internal
  */
 export function foundEpisodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number): number | null {
   if (!(runtimeMin > 0)) return null;
   const whole = discEpisodes(playlists, runtimeMin * 60);
-  if (whole !== null && whole.length > 0) return whole.length;
-  return playAllEpisodes(playlists, runtimeMin * 60)?.length ?? null;
+  const parts = playAllEpisodes(playlists, runtimeMin * 60);
+  const n = Math.max(whole?.length ?? 0, parts?.length ?? 0);
+  return n > 0 ? n : null;
 }
 
 /**

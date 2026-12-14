@@ -188,5 +188,7 @@ describe('guessEpisodes with shares', () => {
     expect(foundEpisodeCount([parts('00001', [24, 24, 24])], 24)).toBe(3);
     expect(foundEpisodeCount([pl('00001', 24, ['x1']), pl('00002', 24, ['x2']), pl('00003', 24, ['x3'])], 24)).toBe(3);
     expect(foundEpisodeCount([pl('00001', 1.5, ['x1'])], 24)).toBeNull();
+    // one episode alone beside a play-all of two: the guess may read either, so the larger count stands
+    expect(foundEpisodeCount([{ ...pl('00000', 48, ['x1', 'x2']), items: [24 * 60, 24 * 60] }, pl('00001', 24, ['x2'])], 24)).toBe(2);
   });
 });

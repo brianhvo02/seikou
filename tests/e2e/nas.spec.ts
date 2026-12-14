@@ -1600,6 +1600,38 @@ test('a disc that keeps its episodes in one play-all lists them, and the second 
   await expect.poll(() => playLinkOf(page).pl).toBe('00000');
 });
 
+test('a disc listed in two seasons plays its later episode from the second', async ({ page, browserName }) => {
+  await libraryReady();
+  // disc1 has copies under other titles: the disc to list is the copy Tide Pool Diaries' first season holds
+  const detail = (await (await ownerApi('titles/anilist:900501')).json()) as { seasons: { number: number | null; discs: { copies: { discId: string; folder: string }[] }[] }[] };
+  const disc = { id: detail.seasons.find((s) => s.number === 1)!.discs.flatMap((d) => d.copies).find((c) => c.folder === 'Anime/Tide Pool Diaries/Tide Pool Diaries Vol.1')!.discId };
+  const listingsPath = `admin/discs/${encodeURIComponent(disc.id)}/listings`;
+  // the disc is Tide Pool Diaries' first season; its second episode is also listed as the sequel's only one
+  const put = async (listings: unknown[]): Promise<Response> =>
+    ownerApi(listingsPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ listings }) });
+  try {
+    expect((await put([
+      { titleId: 'anilist:900501', season: 1, playlistId: null, episodes: { from: 1, to: 2 } },
+      { titleId: 'anilist:900501', season: 2, playlistId: null, episodes: { from: 2, to: 2 } },
+    ])).status).toBe(200);
+    await openTitles(page, browserName);
+    await skipWithoutH264(page);
+    await page.locator('[data-testid="title-card"][data-name="Tide Pool Diaries"]').click();
+    // the catalogue is rebuilt after the owner's change: the title shows its second season once it has
+    await expect(page.locator('[data-testid="season-row"][data-label="Season 2"]')).toBeVisible({ timeout: 15_000 });
+    await page.locator('[data-testid="season-row"][data-label="Season 2"]').click();
+    await expect(page.getByTestId('episode-row')).toHaveCount(1);
+    await page.getByTestId('episode-row').click();
+    await page.getByTestId('nas-play').click();
+    await waitForPlaying(page);
+    expect((await telemetry(page))?.clockUs ?? 0).toBeGreaterThanOrEqual(4_000_000);
+    await expect.poll(() => playLinkOf(page).pl).toBe('00000');
+  } finally {
+    await put([]);
+    await ownerApi(`admin/discs/${encodeURIComponent(disc.id)}/choice`, { method: 'DELETE' });
+  }
+});
+
 test('watching a NAS episode saves its place on the NAS', async ({ page, browserName }) => {
   await openTitles(page, browserName, '&placemin=1');
   await skipWithoutH264(page);
