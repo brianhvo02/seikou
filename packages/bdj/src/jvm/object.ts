@@ -9,7 +9,7 @@
 
 import type { JClass, JField } from './loader';
 import type { Monitor } from './threads';
-import type { JArray, JValue, Ref } from './values';
+import type { ArrayData, JArray, JValue, Ref } from './values';
 
 /** The class of an object (for an array, its array class). */
 export function classOf(o: Ref): JClass {
@@ -133,6 +133,14 @@ export function doubles(a: Ref): Float64Array {
 /** The elements of a long array. */
 export function longs(a: Ref): BigInt64Array {
   return (a as JArray).data as BigInt64Array;
+}
+
+/**
+ * The elements of an array whose element type the caller does not know (reflection, Unsafe, System.arraycopy): the
+ * typed array of its primitive type, or a plain array of references.
+ */
+export function elements(a: Ref): ArrayData {
+  return (a as JArray).data;
 }
 
 /** The element of a reference array at an index. */

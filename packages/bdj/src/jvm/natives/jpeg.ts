@@ -10,6 +10,7 @@
 import type { BdjHost } from '../../host';
 import { Invoke, Suspend, ThrowResult, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
+import { arrayLength, bytes, ints } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { each, method, virtual } from './util';
@@ -26,7 +27,7 @@ const MAX_BYTES = 64 * 1024 * 1024;
 /** Reads `stream` to its end through `buf`, then gives `k` the bytes (null past MAX_BYTES). */
 function readAll(jvm: Jvm, stream: JObject, buf: JArray, k: (bytes: Uint8Array | null) => NativeResult): NativeResult {
   const read = virtual(stream, jvm.bootClass('java/io/InputStream'), 'read([BII)I');
-  const room = (buf.data as Int8Array).length;
+  const room = arrayLength(buf);
   const parts: Uint8Array[] = [];
   let total = 0;
   const step = (): NativeResult =>
@@ -42,7 +43,7 @@ function readAll(jvm: Jvm, stream: JObject, buf: JArray, k: (bytes: Uint8Array |
         return k(out);
       }
       if (got > 0) {
-        const data = buf.data as Int8Array;
+        const data = bytes(buf);
         parts.push(new Uint8Array(data.buffer, data.byteOffset, got).slice());
         total += got;
         if (total > MAX_BYTES) return k(null);
@@ -87,7 +88,7 @@ export function registerJpegNatives(table: NativeTable, host: BdjHost): void {
             return each(rows, (y): NativeResult => {
               if (!going) return undefined;
               const row = jvm.heap.newArray(intArray, width);
-              const out = row.data as Int32Array;
+              const out = ints(row);
               let at = y * width * 4;
               for (let x = 0; x < width; x++, at += 4) out[x] = (rgba[at]! << 16) | (rgba[at + 1]! << 8) | rgba[at + 2]!;
               return new Invoke(pixels, [decoder, row, y], (more: JValue | undefined) => {

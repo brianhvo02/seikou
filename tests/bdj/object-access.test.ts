@@ -13,7 +13,27 @@ import { describe, expect, it } from 'vitest';
 const ROOT = resolve(import.meta.dirname, '../..');
 
 /** Directories and files (relative to the repository) whose code must reach Java objects only through `object.ts`. */
-const CONVERTED: string[] = [];
+const CONVERTED: string[] = [
+  'packages/bdj/src/jvm/natives/awt.ts',
+  'packages/bdj/src/jvm/natives/fonts.ts',
+  'packages/bdj/src/jvm/natives/havi.ts',
+  'packages/bdj/src/jvm/natives/index.ts',
+  'packages/bdj/src/jvm/natives/invoke.ts',
+  'packages/bdj/src/jvm/natives/io.ts',
+  'packages/bdj/src/jvm/natives/jpeg.ts',
+  'packages/bdj/src/jvm/natives/lang.ts',
+  'packages/bdj/src/jvm/natives/libbluray.ts',
+  'packages/bdj/src/jvm/natives/media-time.ts',
+  'packages/bdj/src/jvm/natives/misc.ts',
+  'packages/bdj/src/jvm/natives/net.ts',
+  'packages/bdj/src/jvm/natives/reflect.ts',
+  'packages/bdj/src/jvm/natives/sound.ts',
+  'packages/bdj/src/jvm/natives/strictmath.ts',
+  'packages/bdj/src/jvm/natives/unsafe.ts',
+  'packages/bdj/src/jvm/natives/util.ts',
+  'packages/bdj/src/jvm/natives/video.ts',
+  'packages/bdj/src/jvm/natives/zip.ts',
+];
 
 /** Files that may touch an object's representation: the accessors and the heap. */
 const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts'];

@@ -13,6 +13,7 @@ import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
 import type { Vfs, VfsHandle, VfsMode } from '../vfs';
 import { JavaThrowable } from '../values';
+import { arrayLength, bytes } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { offHeap } from './unsafe';
@@ -115,13 +116,13 @@ function closeFd(jvm: Jvm, fd: JObject | null): void {
 }
 
 function bytesOf(a: JValue): Uint8Array {
-  const d = (a as JArray).data as Int8Array;
+  const d = bytes(a as JArray);
   return new Uint8Array(d.buffer, d.byteOffset, d.length);
 }
 
 function checkBounds(jvm: Jvm, b: JValue, off: number, len: number): NativeResult | null {
   if (b === null) return jvm.throwNew('java/lang/NullPointerException');
-  if (off < 0 || len < 0 || off + len > ((b as JArray).data as Int8Array).length) return jvm.throwNew('java/lang/IndexOutOfBoundsException');
+  if (off < 0 || len < 0 || off + len > arrayLength(b as JArray)) return jvm.throwNew('java/lang/IndexOutOfBoundsException');
   return null;
 }
 

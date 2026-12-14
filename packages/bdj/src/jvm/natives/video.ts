@@ -23,6 +23,7 @@ import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
 import { Invoke, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
+import { arrayLength, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { virtual } from './util';
@@ -114,7 +115,7 @@ export function registerVideoNatives(table: NativeTable, host: BdjHost): void {
     [DO_CLOSE]: (ctx, self): NativeResult => {
       if (self === null || inForce === null || !isA(self as JObject, PLAYLIST_PLAYER)) return null;
       const controls = ctx.jvm.getField(self as JObject, 'controls', '[Ljavax/media/Control;') as JArray | null;
-      if (controls && (controls.data as readonly unknown[]).includes(inForce)) {
+      if (controls && Array.from({ length: arrayLength(controls) }, (_, i) => refAt(controls, i)).includes(inForce)) {
         inForce = null;
         host.videoArea?.(null);
       }

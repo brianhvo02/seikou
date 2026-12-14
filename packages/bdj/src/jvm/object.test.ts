@@ -96,6 +96,19 @@ describe('object accessors', () => {
     expect(O.ints(ints)[1]).toBe(42);
   });
 
+  it('elements gives the view of any array', () => {
+    const { jvm } = make();
+    const mk = (d: string, n: number): Ref => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(d as 'I')), n);
+    const i = mk('I', 2);
+    expect(O.elements(i)).toBe(O.ints(i));
+    const a = mk('J', 2);
+    expect(O.elements(a)).toBe(O.longs(a));
+    const string = jvm.loader.loadBoot('java/lang/String')!;
+    const r = jvm.heap.newArray(jvm.loader.arrayOf(string), 2);
+    expect(Array.isArray(O.elements(r))).toBe(true);
+    expect(O.elements(r).length).toBe(2);
+  });
+
   it('refAt and setRefAt on a String[]', () => {
     const { jvm } = make();
     const string = jvm.loader.loadBoot('java/lang/String')!;

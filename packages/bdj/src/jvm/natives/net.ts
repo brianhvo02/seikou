@@ -12,6 +12,7 @@
 
 import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
+import { bytes as byteView, elements, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { each, jsStr, method, none, virtual } from './util';
@@ -38,9 +39,9 @@ function lookupAllHostAddr(ctx: NativeContext, _self: JValue, host: JValue): Nat
     loopbacks,
     (bytes) => {
       const arr = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('B')), bytes.length) as JArray;
-      (arr.data as Int8Array).set(bytes);
+      byteView(arr).set(bytes);
       return new Invoke(getByAddress, [jvm.heap.newString(name), arr], (a) => {
-        (result.data as JValue[])[i++] = a ?? null;
+        setRefAt(result, i++, (a ?? null) as JObject | null);
         return undefined;
       });
     },
@@ -56,8 +57,9 @@ function withLoopback(ctx: NativeContext, addr: JValue, k: (loopback: boolean) =
 
 /** 127.0.0.0/8 or ::1, from an address's bytes. */
 function loopbackBytes(addr: JValue): boolean {
-  if (!isArray(addr) || !(addr.data instanceof Int8Array)) return false;
-  const b = addr.data;
+  if (!isArray(addr)) return false;
+  const b = elements(addr);
+  if (!(b instanceof Int8Array)) return false;
   if (b.length === 4) return b[0] === 127;
   return b.length === 16 && b.every((x, i) => x === (i === 15 ? 1 : 0));
 }

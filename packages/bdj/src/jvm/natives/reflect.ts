@@ -14,6 +14,7 @@ import type { JClass, JField, JMethod } from '../loader';
 import type { MemberInfo } from '../classfile';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
+import { arrayLength, bytes as byteView, elements, ints, refAt, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { classOf } from './lang';
@@ -37,7 +38,7 @@ function memberInfo(c: JClass, slot: number): MemberInfo {
 }
 
 function fieldInfo(f: JField): MemberInfo {
-  return f.cls.file!.fields.find((m) => m.name === f.name && m.desc === f.desc)!;
+  return f.cls.file!.fields.find((m) => m.name === f.name && m.desc === f.desc)!; // not a Java object
 }
 
 /** The class a field or parameter descriptor names, resolved from `from` (may throw LoadPending). */
@@ -124,7 +125,7 @@ function declaredMethods(jvm: Jvm, self: JValue, publicOnly: JValue, ctors: bool
 
 /** Unboxes and checks reflective arguments against the parameter types, as Reflection::invoke does. */
 function convertArgs(jvm: Jvm, m: JMethod, args: JValue): JValue[] | ThrowResult {
-  const given = args === null ? [] : ((args as JArray).data as (JObject | null)[]);
+  const given = args === null ? [] : Array.from({ length: arrayLength(args as JArray) }, (_, i) => refAt(args as JArray, i));
   if (given.length !== m.argTypes.length) return jvm.throwNew('java/lang/IllegalArgumentException', 'wrong number of arguments');
   const out: JValue[] = [];
   for (let i = 0; i < given.length; i++) {
@@ -191,7 +192,7 @@ function element(jvm: Jvm, arr: JValue, i: JValue): { a: JArray; type: string; i
   const a = checkArray(jvm, arr);
   if (a instanceof ThrowResult) return a;
   const n = i as number;
-  if (n < 0 || n >= a.data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
+  if (n < 0 || n >= arrayLength(a)) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
   return { a, type: a.cls.componentType!.descriptor, i: n };
 }
 
@@ -199,7 +200,7 @@ function getAs(jvm: Jvm, arr: JValue, i: JValue, to: string): NativeResult {
   const e = element(jvm, arr, i);
   if (e instanceof ThrowResult) return e;
   if (e.type.length !== 1) return jvm.throwNew('java/lang/IllegalArgumentException', 'Argument is not an array of primitive type');
-  const v = widen(e.a.data[e.i]!, e.type, to);
+  const v = widen(elements(e.a)[e.i]!, e.type, to);
   return v === undefined ? jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch') : v;
 }
 
@@ -208,7 +209,7 @@ function setAs(jvm: Jvm, arr: JValue, i: JValue, v: JValue, from: string): Nativ
   if (e instanceof ThrowResult) return e;
   const w = e.type.length === 1 ? widen(v, from, e.type) : undefined;
   if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-  (e.a.data as JValue[])[e.i] = w;
+  (elements(e.a) as JValue[])[e.i] = w;
   return undefined;
 }
 
@@ -223,7 +224,7 @@ function newArrayOf(jvm: Jvm, component: JValue, dims: readonly number[]): Nativ
   for (let k = 0; k < dims.length; k++) c = jvm.loader.arrayOf(c);
   const make = (cls: JClass, d: number): JArray => {
     const arr = jvm.heap.newArray(cls, dims[d]!);
-    if (d + 1 < dims.length) for (let k = 0; k < arr.data.length; k++) (arr.data as JObject[])[k] = make(cls.componentType!, d + 1);
+    if (d + 1 < dims.length) for (let k = 0; k < arrayLength(arr); k++) setRefAt(arr, k, make(cls.componentType!, d + 1));
     return arr;
   };
   return make(c, 0);
@@ -326,12 +327,12 @@ export function registerReflectNatives(table: NativeTable): void {
 
     'java/lang/reflect/Array.getLength(Ljava/lang/Object;)I': (ctx, arr) => {
       const a = checkArray(ctx.jvm, arr);
-      return a instanceof ThrowResult ? a : a.data.length;
+      return a instanceof ThrowResult ? a : arrayLength(a);
     },
     'java/lang/reflect/Array.get(Ljava/lang/Object;I)Ljava/lang/Object;': (ctx, arr, i) => {
       const e = element(ctx.jvm, arr, i);
       if (e instanceof ThrowResult) return e;
-      return e.type.length === 1 ? box(ctx.jvm, e.type, e.a.data[e.i]!) : (e.a.data[e.i] as JValue);
+      return e.type.length === 1 ? box(ctx.jvm, e.type, elements(e.a)[e.i]!) : (elements(e.a)[e.i] as JValue);
     },
     'java/lang/reflect/Array.getBoolean(Ljava/lang/Object;I)Z': (ctx, a, i) => getAs(ctx.jvm, a, i, 'Z'),
     'java/lang/reflect/Array.getByte(Ljava/lang/Object;I)B': (ctx, a, i) => getAs(ctx.jvm, a, i, 'B'),
@@ -349,13 +350,13 @@ export function registerReflectNatives(table: NativeTable): void {
         if (v !== null && !(v as JObject).cls.isSubclassOf(e.a.cls.componentType!)) {
           return jvm.throwNew('java/lang/IllegalArgumentException', 'array element type mismatch');
         }
-        (e.a.data as JValue[])[e.i] = v;
+        setRefAt(e.a, e.i, v as JObject | null);
         return undefined;
       }
       const from = v === null ? null : boxedType(v as JObject);
       const w = from === null ? undefined : unbox(v, e.type);
       if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-      (e.a.data as JValue[])[e.i] = w;
+      (elements(e.a) as JValue[])[e.i] = w;
       return undefined;
     },
     'java/lang/reflect/Array.setBoolean(Ljava/lang/Object;IZ)V': (ctx, a, i, v) => setAs(ctx.jvm, a, i, v, 'Z'),
@@ -369,14 +370,14 @@ export function registerReflectNatives(table: NativeTable): void {
     'java/lang/reflect/Array.newArray(Ljava/lang/Class;I)Ljava/lang/Object;': (ctx, c, n) => newArrayOf(ctx.jvm, c, [n as number]),
     'java/lang/reflect/Array.multiNewArray(Ljava/lang/Class;[I)Ljava/lang/Object;': (ctx, c, dims) => {
       if (dims === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      const d = [...((dims as JArray).data as Int32Array)];
+      const d = [...ints(dims as JArray)];
       if (d.length === 0) return ctx.jvm.throwNew('java/lang/IllegalArgumentException', 'Empty dimensions array');
       return newArrayOf(ctx.jvm, c, d);
     },
 
     'java/lang/reflect/Proxy.defineClass0(Ljava/lang/ClassLoader;Ljava/lang/String;[BII)Ljava/lang/Class;': (ctx, loader, name, b, off, len) => {
       const jvm = ctx.jvm;
-      const data = (b as JArray).data as Int8Array;
+      const data = byteView(b as JArray);
       const bytes = new Uint8Array(data.buffer, data.byteOffset + (off as number), len as number).slice();
       const internal = internalName(jsStr(jvm, name));
       return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader as JObject | null, null)));

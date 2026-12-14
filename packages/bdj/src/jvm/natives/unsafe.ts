@@ -14,8 +14,9 @@
 import { ThrowResult } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import { externalName, retrying } from '../loader';
-import type { JClass } from '../loader';
+import type { JClass, JField } from '../loader';
 import type { Jvm } from '../jvm';
+import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, monitorOf, nativeData, refAt, setNativeData, setStatic, setValue } from '../object';
 import { JThread } from '../threads';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
@@ -35,8 +36,21 @@ interface Block {
 /** The object Unsafe.staticFieldBase returns for a class: static field offsets are relative to it. */
 export function staticFieldBase(jvm: Jvm, cls: JClass): JObject {
   const base = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
-  base.nativeData = new StaticBase(cls);
+  setNativeData(base, new StaticBase(cls));
   return base;
+}
+
+/** The static field of `cls` in a slot: a static offset is a slot of `staticValues`. */
+function staticFieldAt(cls: JClass, slot: number): JField {
+  for (const f of cls.declaredFields) if (f.isStatic && f.slot === slot) return f;
+  throw new Error(`Unsafe: ${cls.name} has no static field at offset ${slot}`);
+}
+
+/** The instance field of an object's class in a slot: an instance offset is a slot of `fields`. */
+function instanceFieldAt(obj: JObject, slot: number): JField {
+  const f = obj.cls.instanceFields[slot];
+  if (!f) throw new Error(`Unsafe: ${obj.cls.name} has no field at offset ${slot}`);
+  return f;
 }
 
 /** Off-heap blocks per VM. */
@@ -103,7 +117,7 @@ function writeView(v: DataView, o: number, k: Kind, x: JValue): void {
 
 /** A byte[] read as a wider type (Unsafe.getLong on a byte array), little-endian like x86. */
 function byteView(a: JArray): DataView {
-  const d = a.data as Int8Array;
+  const d = byteArrayView(a);
   return new DataView(d.buffer, d.byteOffset, d.byteLength);
 }
 
@@ -117,11 +131,13 @@ function get(jvm: Jvm, o: JValue, offset: bigint, k: Kind): JValue {
   const i = Number(offset);
   if (obj.cls.componentType) {
     const a = obj as JArray;
-    if (a.data instanceof Int8Array && SIZES[k] > 1) return readView(byteView(a), i, k);
-    return a.data[i]!;
+    const d = elements(a);
+    if (d instanceof Int8Array && SIZES[k] > 1) return readView(byteView(a), i, k);
+    return d[i]!;
   }
-  if (obj.nativeData instanceof StaticBase) return obj.nativeData.cls.staticValues[i]!;
-  return obj.fields[i]!;
+  const base = nativeData(obj);
+  if (base instanceof StaticBase) return getStatic(base.cls, staticFieldAt(base.cls, i));
+  return getValue(obj, instanceFieldAt(obj, i));
 }
 
 function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined {
@@ -135,10 +151,14 @@ function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined
   const i = Number(offset);
   if (obj.cls.componentType) {
     const a = obj as JArray;
-    if (a.data instanceof Int8Array && SIZES[k] > 1) writeView(byteView(a), i, k, v);
-    else (a.data as JValue[])[i] = v;
-  } else if (obj.nativeData instanceof StaticBase) obj.nativeData.cls.staticValues[i] = v;
-  else obj.fields[i] = v;
+    const d = elements(a);
+    if (d instanceof Int8Array && SIZES[k] > 1) writeView(byteView(a), i, k, v);
+    else (d as JValue[])[i] = v;
+    return undefined;
+  }
+  const base = nativeData(obj);
+  if (base instanceof StaticBase) setStatic(base.cls, staticFieldAt(base.cls, i), v);
+  else setValue(obj, instanceFieldAt(obj, i), v);
   return undefined;
 }
 
@@ -265,23 +285,23 @@ export function registerUnsafeNatives(table: NativeTable): void {
       loader,
       pd,
     ) => {
-      const data = (b as JArray).data as Int8Array;
+      const data = byteArrayView(b as JArray);
       const bytes = new Uint8Array(data.buffer, data.byteOffset + (off as number), len as number).slice();
       const internal = name === null ? ctx.jvm.loader.className(bytes) : internalName(jsStr(ctx.jvm, name));
       return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.define(internal, bytes, loader as JObject | null, pd as JObject | null)));
     },
     'sun/misc/Unsafe.defineAnonymousClass(Ljava/lang/Class;[B[Ljava/lang/Object;)Ljava/lang/Class;': (ctx, _self, host, b, patches) => {
       if (host === null || b === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      const data = (b as JArray).data as Int8Array;
+      const data = byteArrayView(b as JArray);
       const bytes = new Uint8Array(data.buffer, data.byteOffset, data.length).slice();
-      const p = patches === null ? null : ((patches as JArray).data as (JObject | null)[]);
+      const p = patches === null ? null : Array.from({ length: arrayLength(patches as JArray) }, (_, i) => refAt(patches as JArray, i));
       return retrying(() => ctx.jvm.mirror(ctx.jvm.loader.defineAnonymous(classOf(host), bytes, p)));
     },
     'sun/misc/Unsafe.throwException(Ljava/lang/Throwable;)V': (ctx, _self, e) =>
       e === null ? ctx.jvm.throwNew('java/lang/NullPointerException') : new ThrowResult(e as JObject),
     'sun/misc/Unsafe.park(ZJ)V': (ctx, _self, absolute, time) => ctx.jvm.threads.park(ctx.thread, absolute !== 0, time as bigint),
     'sun/misc/Unsafe.unpark(Ljava/lang/Object;)V': (ctx, _self, thread) => {
-      const t = thread === null ? null : (thread as JObject).nativeData;
+      const t = thread === null ? null : nativeData(thread as JObject);
       if (t instanceof JThread && t.state !== 'terminated') ctx.jvm.threads.unpark(t);
       return undefined;
     },
@@ -292,7 +312,7 @@ export function registerUnsafeNatives(table: NativeTable): void {
       return undefined;
     },
     'sun/misc/Unsafe.tryMonitorEnter(Ljava/lang/Object;)Z': (ctx, _self, o) => {
-      const m = (o as JObject).monitor;
+      const m = monitorOf(o as JObject);
       if (m && m.owner !== null && m.owner !== ctx.thread) return 0;
       return ctx.jvm.threads.monitorEnter(ctx.thread, o as JObject) ? 1 : 0;
     },

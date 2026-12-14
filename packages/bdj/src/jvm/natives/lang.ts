@@ -12,6 +12,7 @@ import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, externalName, retrying, selectMethod } from '../loader';
 import type { JClass, JMethod } from '../loader';
 import type { Jvm, StackTrace } from '../jvm';
+import { arrayLength, bytes as byteView, elements, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic as writeStatic } from '../object';
 import { JThread } from '../threads';
 import { JavaThrowable } from '../values';
 import type { JArray, JObject, JValue } from '../values';
@@ -59,7 +60,7 @@ export const BASE_PROPERTIES: readonly (readonly [string, string])[] = [
 
 /** The class a java.lang.Class instance stands for. */
 export function classOf(o: JValue): JClass {
-  return (o as JObject).nativeData as JClass;
+  return nativeData(o as JObject) as JClass;
 }
 
 /** Class.getModifiers: an inner class's InnerClasses flags, else its own, without ACC_SUPER (as HotSpot computes). */
@@ -106,7 +107,7 @@ function threadTrace(jvm: Jvm, t: JThread | null): JArray {
 }
 
 const jthread = (o: JValue): JThread | null => {
-  const d = (o as JObject).nativeData;
+  const d = nativeData(o as JObject);
   return d instanceof JThread ? d : null;
 };
 
@@ -118,30 +119,27 @@ function arraycopy(jvm: Jvm, src: JValue, srcPos: number, dst: JValue, dstPos: n
   const dc = d.cls.componentType;
   if (!sc || !dc) return jvm.throwNew('java/lang/ArrayStoreException');
   if ((sc.isPrimitive || dc.isPrimitive) && sc !== dc) return jvm.throwNew('java/lang/ArrayStoreException');
-  if (length < 0 || srcPos < 0 || dstPos < 0 || srcPos + length > s.data.length || dstPos + length > d.data.length) {
+  if (length < 0 || srcPos < 0 || dstPos < 0 || srcPos + length > arrayLength(s) || dstPos + length > arrayLength(d)) {
     return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
   }
   if (length === 0) return undefined;
   if (s === d) {
-    s.data.copyWithin(dstPos, srcPos, srcPos + length);
+    elements(s).copyWithin(dstPos, srcPos, srcPos + length);
     return undefined;
   }
   if (sc.isPrimitive || sc.isSubclassOf(dc)) {
-    if (Array.isArray(s.data)) {
-      const sd = s.data;
-      const dd = d.data as (JObject | null)[];
-      for (let i = 0; i < length; i++) dd[dstPos + i] = sd[srcPos + i]!;
+    if (!sc.isPrimitive) {
+      for (let i = 0; i < length; i++) setRefAt(d, dstPos + i, refAt(s, srcPos + i));
     } else {
-      (d.data as Int32Array).set((s.data as Int32Array).subarray(srcPos, srcPos + length), dstPos);
+      // Source and destination have one primitive type, so one typed-array copy serves them all.
+      (elements(d) as Int32Array).set((elements(s) as Int32Array).subarray(srcPos, srcPos + length), dstPos);
     }
     return undefined;
   }
-  const sd = s.data as (JObject | null)[];
-  const dd = d.data as (JObject | null)[];
   for (let i = 0; i < length; i++) {
-    const v = sd[srcPos + i]!;
+    const v = refAt(s, srcPos + i);
     if (v !== null && !v.cls.isSubclassOf(dc)) return jvm.throwNew('java/lang/ArrayStoreException');
-    dd[dstPos + i] = v;
+    setRefAt(d, dstPos + i, v);
   }
   return undefined;
 }
@@ -170,7 +168,7 @@ function throwCnfe(jvm: Jvm, name: string): NativeResult {
 
 function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, off: number, len: number, pd: JValue): NativeResult {
   if (b === null) return jvm.throwNew('java/lang/NullPointerException');
-  const data = (b as JArray).data as Int8Array;
+  const data = byteView(b as JArray);
   if (off < 0 || len < 0 || off + len > data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
   const bytes = new Uint8Array(data.buffer, data.byteOffset + off, len).slice();
   let internal: string;
@@ -302,7 +300,7 @@ function setProperties(jvm: Jvm, props: JObject): NativeResult {
 
 function setStatic(jvm: Jvm, cls: string, name: string, desc: string, v: JValue): undefined {
   const c = jvm.bootClass(cls);
-  c.staticValues[c.declaredField(name, desc)!.slot] = v;
+  writeStatic(c, c.declaredField(name, desc)!, v);
   return undefined;
 }
 
@@ -311,7 +309,7 @@ function startThread(jvm: Jvm, self: JObject): NativeResult {
   const thread = jvm.bootClass('java/lang/Thread');
   jvm.threads.spawnWith(self, (t) => {
     t.syncStatus(jvm.threadStatusSlot);
-    self.nativeData = t;
+    setNativeData(self, t);
     // HotSpot's ensure_join: under the Thread object's monitor, the thread stops being alive and joiners are woken.
     const finish = (): NativeResult =>
       withMonitor(jvm, t, self, () => {
@@ -448,7 +446,7 @@ export function registerLangNatives(table: NativeTable): void {
     },
     'java/lang/Thread.holdsLock(Ljava/lang/Object;)Z': (ctx, o) => {
       if (o === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      return (o as JObject).monitor?.owner === ctx.thread ? 1 : 0;
+      return monitorOf(o as JObject)?.owner === ctx.thread ? 1 : 0;
     },
     'java/lang/Thread.interrupt0()V': (ctx, self) => {
       const t = jthread(self);
@@ -475,13 +473,17 @@ export function registerLangNatives(table: NativeTable): void {
     },
     'java/lang/Thread.dumpThreads([Ljava/lang/Thread;)[[Ljava/lang/StackTraceElement;': (ctx, threads) => {
       const jvm = ctx.jvm;
-      const traces = ((threads as JArray).data as (JObject | null)[]).map((o) => threadTrace(jvm, o ? jthread(o) : null));
+      const arr = threads as JArray;
+      const traces = Array.from({ length: arrayLength(arr) }, (_, i) => {
+        const o = refAt(arr, i);
+        return threadTrace(jvm, o ? jthread(o) : null);
+      });
       return jvm.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/StackTraceElement')), traces);
     },
 
-    'java/lang/Throwable.getStackTraceDepth()I': (_ctx, self) => ((self as JObject).nativeData as StackTrace | null)?.methods.length ?? 0,
+    'java/lang/Throwable.getStackTraceDepth()I': (_ctx, self) => (nativeData(self as JObject) as StackTrace | null)?.methods.length ?? 0,
     'java/lang/Throwable.getStackTraceElement(I)Ljava/lang/StackTraceElement;': (ctx, self, i) => {
-      const trace = (self as JObject).nativeData as StackTrace | null;
+      const trace = nativeData(self as JObject) as StackTrace | null;
       const n = i as number;
       if (!trace || n < 0 || n >= trace.methods.length) return ctx.jvm.throwNew('java/lang/IndexOutOfBoundsException');
       return stackTraceElement(ctx.jvm, trace.methods[n]!, trace.pcs[n]!);
