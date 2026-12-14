@@ -12,7 +12,7 @@ import { runBdjWorker, type BdjPort } from '../../packages/bdj/src/bdj-worker';
 import { seikouBdjProvider } from '../../packages/bdj/src/provider';
 import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
 import { GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
-import { nativeSpanIntrinsics } from './bdj-pixels';
+import { nativeSpanIntrinsics, imageStat } from './bdj-pixels';
 import { fillIntrinsics } from './bdj-fills';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 
@@ -349,6 +349,7 @@ g.frame = (): void => {
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     if (nativeMs.size) { const top = [...nativeMs].sort((a, b) => b[1].ms - a[1].ms).slice(0, 6); say('BD-J natives: ' + top.map(([k, v]) => `${k.replace(/\(.*$/, '').split('/').pop()} ${v.ms.toFixed(0)} ms/${v.n}`).join('; ')); nativeMs.clear(); }
+    if (bdjStat.boots && Object.keys(imageStat).length) say('BD-J images: ' + Object.entries(imageStat).map(([k, n]) => `${k} ${n}`).join(', '));
     if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.join(', ') + ' ms' : '-'}`); }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }

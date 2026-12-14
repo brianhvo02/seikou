@@ -250,6 +250,10 @@ function pixelImage(img: JObject): JObject | null {
 }
 
 /** BDGraphicsBase.drawImageN, as the JVM's own intrinsic (graphics.ts) with the rows drawn in the app. */
+/** How many drawImageN calls were drawn here, and how many were left to the bytecode and why. */
+export const imageStat: Record<string, number> = {};
+const note = (k: string): typeof DECLINE => { imageStat[k] = (imageStat[k] ?? 0) + 1; return DECLINE; };
+
 const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   const self = stack[base] as JObject;
   const img = stack[base + 1] as JObject | null;
@@ -259,18 +263,18 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   let sw = stack[base + 8] as number, sh = stack[base + 9] as number;
   const flipX = (stack[base + 10] as number) !== 0, flipY = (stack[base + 11] as number) !== 0;
   if (sw === 0 || sh === 0 || dw === 0 || dh === 0) return 0;
-  if (img === null || stack[base + 12] !== null) return DECLINE;
+  if (img === null) return note('null'); if (stack[base + 12] !== null) return note('background');
   const held = pixelImage(img);
-  if (held === null) return DECLINE;
+  if (held === null) return note('class ' + img.cls.name);
   const i = imageSlots(held.cls)!;
   const image = held.fields;
-  if (i.status >= 0 && ((image[i.status] as number) & 32) === 0) return DECLINE;
+  if (i.status >= 0 && ((image[i.status] as number) & 32) === 0) return note('loading');
   const stride = image[i.width] as number;
   if (sw < 0) sw = stride;
   if (sh < 0) sh = image[i.height] as number;
   if (dw < 0) dw = stride;
   if (dh < 0) dh = image[i.height] as number;
-  if (dw !== sw || dh !== sh) return DECLINE;
+  if (dw !== sw || dh !== sh) return note('resize');
   const src = image[i.backBuffer] as JArray | null;
   const g = graphicsSlots(m.cls);
   const x = (dx + (self.fields[g.originX] as number)) | 0;
@@ -279,9 +283,10 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
     for (let row = 0; row < dh; row++) {
       const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
       const from = (Math.imul(stride, (row + sy) | 0) + sx) | 0;
-      if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, pass === 0) === DECLINE) return DECLINE;
+      if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, pass === 0) === DECLINE) return note('row');
     }
   }
+  imageStat.drawn = (imageStat.drawn ?? 0) + 1;
   return 1;
 };
 
