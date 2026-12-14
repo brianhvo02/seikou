@@ -145,7 +145,7 @@ function reportProfile(): void {
   const byClass = new Map<string, number>();
   for (const [m, n] of profile.bytecodes) { const c = m.cls.name.split('/').slice(0, -1).join('/') || '(default)'; byClass.set(c, (byClass.get(c) ?? 0) + n); }
   say(`BD-J profile: ${(total / 1e6).toFixed(1)} M bytecodes; packages: ` + [...byClass].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, n]) => `${c} ${(100 * n / total).toFixed(0)}%`).join(', '));
-  const top = [...profile.bytecodes].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const top = [...profile.bytecodes].sort((a, b) => b[1] - a[1]).slice(0, 40);
   for (const [m, n] of top) say(`  ${(100 * n / total).toFixed(1)}% ${m.cls.name.split('/').pop()}.${m.name}${m.desc ?? m.descriptor ?? ''} (${profile.calls.get(m) ?? 0} calls)`);
 }
 /**
