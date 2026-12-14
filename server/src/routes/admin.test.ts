@@ -19,7 +19,7 @@ import { ArtCache } from '@seikou/titles/art';
 import { OwnerStore } from '@seikou/titles/owner-store';
 import type { TmdbSeason, TmdbSeasonIndex } from '@seikou/titles/season-labels';
 import type { Entry, MetadataSource } from '@seikou/titles/sources';
-import type { DiscFilms, TitleDetail } from '@seikou/nas/nas-api';
+import type { DiscFilms, DiscListings, TitleDetail } from '@seikou/nas/nas-api';
 import type { DiscEvidence } from '../titles/evidence';
 import { TitleService } from '../titles/service';
 import type { EncodeIndex } from '../encodes/index-store';
@@ -1290,5 +1290,154 @@ describe('admin disc films', () => {
     const guest = await paired({ newPerson: { name: 'Guest', owner: false } }, 'Phone');
     expect((await call('GET', path, guest)).status).toBe(403);
     expect(owner.snapshot().discFilms!.size).toBe(0);
+  });
+});
+
+describe('admin disc listings', () => {
+  const tv = (id: string, english: string, year: number, relations: Entry['relations'], runtimeMin: number | null = 24): Entry => ({
+    source: 'anilist', id, kind: 'series', format: 'TV', names: { english, romaji: null, native: null, synonyms: [] }, animation: true,
+    year, episodes: 12, runtimeMin, seasons: [], poster: null, banner: null, relations,
+  });
+  const KITE = tv('anilist:990', 'Paper Kite', 2020, [{ type: 'SEQUEL', id: 'anilist:991', format: 'TV', startDate: 20210101 }]);
+  const KITE2 = tv('anilist:991', 'Paper Kite Season 2', 2021, [{ type: 'PREQUEL', id: 'anilist:990', format: 'TV', startDate: 20200101 }]);
+  const FILM: Entry = { ...tv('anilist:992', 'Paper Kite: The Vow', 2022, []), kind: 'movie', format: 'MOVIE', episodes: 1, runtimeMin: 95 };
+  const pl = (id: string, minutes: number, clips = [id]) => ({ id, durationS: minutes * 60, chapters: 12, clips });
+  // a three-episode play-all: one playlist of the three episode clips' length
+  const disc = (path: string, fp: string, playlists: DiscEvidence['playlists']): DiscEvidence => ({
+    discId: `id:${path}`, path, fingerprint: fp, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists, dynamicRange: null, languages: null,
+  });
+  const PLAYALL = [pl('00001', 72, ['10001', '10002', '10003']), pl('00002', 24, ['10001']), pl('00003', 24, ['10002']), pl('00004', 24, ['10003'])];
+  // filed by the matcher from its folder name
+  const MATCHED = disc('media1/Anime/Paper Kite/Vol.2', 'FP-M', PLAYALL);
+  // filed by the owner's choice
+  const CHOSEN = disc('media1/Anime/Paper Kite Extra/Vol.3', 'FP-C', PLAYALL);
+  // the matcher finds nothing for it
+  const LOST = disc('media1/Misc/Zzz Qqq', 'FP-L', [pl('00001', 60)]);
+  const ALL = [MATCHED, CHOSEN, LOST];
+  let service: TitleService;
+  let owner: OwnerStore;
+  let at = '';
+  let stop: () => void = () => {};
+  beforeEach(async () => {
+    const data = join(tmp, 'data');
+    const library = new Library([], join(data, 'library.json'), { scanPauseMs: 0 });
+    vi.spyOn(library, 'evidence').mockImplementation(() => ALL);
+    const byId = new Map([KITE, KITE2, FILM].map((en) => [en.id, en]));
+    const anilist: MetadataSource = {
+      search: async (q) => (/paper kite/i.test(q) ? [KITE] : []),
+      entry: async (id) => byId.get(id) ?? null,
+    };
+    owner = new OwnerStore(data);
+    service = new TitleService({
+      library, owner, dataDir: data, anilist, tmdb: null, discdb: { lookup: () => null }, musicbrainz: null, discogs: null,
+      folderCover: async () => null, locateRelease: () => null, art: new ArtCache(join(data, 'art'), vi.fn()),
+      now: () => clock, setTimer: () => () => {}, tmdbSeasons: () => null,
+    });
+    owner.setChoice(CHOSEN.discId, CHOSEN.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 1, disc: null, volume: 3 });
+    await service.runNow();
+    const server = createServer(appHandlers({ auth, library, bdjStore: store, relay, now: () => clock, publicBase: 'https://nas.example/bluray/api/', titles: { service, owner } }));
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    at = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+    stop = () => {
+      server.close();
+      server.closeAllConnections();
+      service.close();
+    };
+  });
+  afterEach(() => stop());
+  const pathOf = (d: DiscEvidence, kind = 'listings'): string => `/admin/discs/${encodeURIComponent(d.discId)}/${kind}`;
+  const call = (method: string, to: string, token: string, body?: unknown): Promise<Response> =>
+    fetch(`${at}${to}`, { method, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const season = (titleId: string, n: number, extra: Record<string, unknown> = {}) => ({ titleId, season: n, playlistId: null, episodes: null, ...extra });
+
+  it('answers the own filing from the match, null for an unsorted disc, and the playlists', async () => {
+    const t = await ownerToken();
+    const matched = (await (await call('GET', pathOf(MATCHED), t)).json()) as DiscListings;
+    expect(matched.own).toEqual({ titleId: 'anilist:990', season: 1, label: 'Season 1', titleName: 'Paper Kite', fromMatch: true });
+    expect(matched.listings).toEqual([]);
+    expect(matched.playlists.map((p) => p.id)).toEqual(['00001', '00002', '00003', '00004']);
+    const lost = (await (await call('GET', pathOf(LOST), t)).json()) as DiscListings;
+    expect(lost.own).toBeNull();
+    const chosen = (await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings;
+    expect(chosen.own).toMatchObject({ titleId: 'anilist:990', season: 1, fromMatch: false });
+  });
+
+  it('sets season listings with names and found, and clears them', async () => {
+    const t = await ownerToken();
+    const put = await call('PUT', pathOf(CHOSEN), t, { listings: [season('anilist:990', 1, { episodes: { from: 1, to: 2 } }), season('anilist:991', 2, { episodes: { from: 1, to: 1 } })] });
+    expect(put.status).toBe(200);
+    const body = (await put.json()) as DiscListings;
+    expect(body.listings).toEqual([
+      { titleId: 'anilist:990', season: 1, playlistId: null, episodes: { from: 1, to: 2 }, titleName: 'Paper Kite', found: 3 },
+      { titleId: 'anilist:991', season: 2, playlistId: null, episodes: { from: 1, to: 1 }, titleName: 'Paper Kite', found: 3 },
+    ]);
+    expect((await (await call('GET', pathOf(CHOSEN), t)).json() as DiscListings).listings).toHaveLength(2);
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: [] })).status).toBe(200);
+    expect(owner.snapshot().discListings?.has(CHOSEN.discId) ?? false).toBe(false);
+  });
+
+  it('gives found null for a season with no runtime', async () => {
+    const t = await ownerToken();
+    const series = owner.createTitle('series', 'Lantern Road', 2);
+    const body = (await (await call('PUT', pathOf(CHOSEN), t, { listings: [season(series.id, 1)] })).json()) as DiscListings;
+    expect(body.listings[0]).toMatchObject({ titleId: series.id, found: null });
+  });
+
+  it('saves the match as the owner choice when listings are set, and keeps an existing choice as it is', async () => {
+    const t = await ownerToken();
+    expect(owner.snapshot().choices.has(MATCHED.discId)).toBe(false);
+    expect((await call('PUT', pathOf(MATCHED), t, { listings: [] })).status).toBe(200);
+    expect(owner.snapshot().choices.has(MATCHED.discId)).toBe(false);
+    expect((await call('PUT', pathOf(MATCHED), t, { listings: [season('anilist:991', 2)] })).status).toBe(200);
+    expect(owner.snapshot().choices.get(MATCHED.discId)).toEqual({ kind: 'title', titleId: 'anilist:990', season: 1, disc: null, volume: 2 });
+    expect(((await (await call('GET', pathOf(MATCHED), t)).json()) as DiscListings).own?.fromMatch).toBe(false);
+    const before = owner.snapshot().choices.get(CHOSEN.discId);
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: [season('anilist:991', 2)] })).status).toBe(200);
+    expect(owner.snapshot().choices.get(CHOSEN.discId)).toEqual(before);
+  });
+
+  it('refuses malformed lists, duplicates, an own movie with a season, unknown playlists and discs, and a guest', async () => {
+    const t = await ownerToken();
+    const bad = [
+      {}, { listings: 'x' }, { listings: [{}] }, { listings: [season('nonsense', 1)] }, { listings: [season('anilist:991', 0)] },
+      { listings: [season('anilist:991', 1, { episodes: { from: 3, to: 2 } })] }, { listings: [season('anilist:991', 1, { episodes: { from: 0, to: 2 } })] },
+      { listings: [season('anilist:991', 1, { episodes: { from: 1, to: 2 }, playlistId: '00001' })] },
+      { listings: [season('anilist:991', 2), season('anilist:991', 2)] },
+      { listings: Array.from({ length: 9 }, (_, i) => season('anilist:991', i + 1)) },
+    ];
+    for (const body of bad) {
+      const res = await call('PUT', pathOf(CHOSEN), t, body);
+      expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, 'bad listings']);
+    }
+    const lacks = await call('PUT', pathOf(CHOSEN), t, { listings: [season('anilist:991', 2, { playlistId: '00077' })] });
+    expect([lacks.status, ((await lacks.json()) as { error: string }).error]).toEqual([400, 'unknown playlist']);
+    const noOwn = await call('PUT', pathOf(CHOSEN), t, { listings: [season('own:00000000-0000-4000-8000-000000000000', 1)] });
+    expect([noOwn.status, ((await noOwn.json()) as { error: string }).error]).toEqual([400, 'unknown title']);
+    expect((await call('GET', '/admin/discs/nope/listings', t)).status).toBe(404);
+    const guest = await paired({ newPerson: { name: 'Guest', owner: false } }, 'Phone');
+    expect((await call('GET', pathOf(CHOSEN), guest)).status).toBe(403);
+    expect(owner.snapshot().discListings?.size ?? 0).toBe(0);
+  });
+
+  it('refuses an own movie with a season and an own series past its seasons', async () => {
+    const t = await ownerToken();
+    const series = owner.createTitle('series', 'Lantern Road', 2);
+    const movie = owner.createTitle('movie', 'Lantern Film', null);
+    for (const l of [season(movie.id, 1), season(series.id, 3), { titleId: series.id, season: null, playlistId: null, episodes: null }]) {
+      const res = await call('PUT', pathOf(CHOSEN), t, { listings: [l] });
+      expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, 'unknown title']);
+    }
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: [season(series.id, 2)] })).status).toBe(200);
+  });
+
+  it('answers only film listings on films, and a films PUT keeps the season listings', async () => {
+    const t = await ownerToken();
+    const film = { titleId: FILM.id, season: null, playlistId: '00001', episodes: null };
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: [season('anilist:991', 2), film] })).status).toBe(200);
+    const films = (await (await call('GET', pathOf(CHOSEN, 'films'), t)).json()) as DiscFilms;
+    expect(films.films.map((f) => [f.titleId, f.playlistId])).toEqual([[FILM.id, '00001']]);
+    expect((await call('PUT', pathOf(CHOSEN, 'films'), t, { films: [] })).status).toBe(200);
+    const left = (await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings;
+    expect(left.listings.map((l) => [l.titleId, l.season])).toEqual([['anilist:991', 2]]);
   });
 });

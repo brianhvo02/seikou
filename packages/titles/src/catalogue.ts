@@ -68,6 +68,11 @@ export interface Catalogue {
    * season holding no disc of that edition. Built on first ask and kept with the catalogue.
    */
   seasonEdition(titleId: string, seasonId: string, key: string): SeasonEdition | null;
+  /**
+   * The runtime in minutes of the season an owner's listing names (a raw title id and season number), as the build
+   * resolved it for a disc's listing; null for a listing the build didn't see, a film, or a season with no runtime.
+   */
+  listingRuntime(titleId: string, season: number): number | null;
 }
 
 /**
@@ -762,6 +767,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   // where the owner named one), a season of a series takes it holding the share of its episodes the listing names. A
   // listing at the disc's own title and season narrows the own filing instead of adding one.
   const listings = discListingsOf(owner);
+  /** The runtime of each season a listing names, by `<title id>\n<season>`. */
+  const listedRuntime = new Map<string, number>();
   if (listings.size > 0) {
     // only a title that is one film or one entry takes a disc without a season (a movie, an AniList film or OVA row, an
     // own movie), and only at a playlist the disc has
@@ -784,6 +791,8 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         if (playlist !== null && !e.playlists.some((p) => p.id === playlist)) continue;
         const target = l.season === null ? filmTitle(l.titleId) : listingSeason(l.titleId, l.season);
         if (!target) continue;
+        const runtime = target.season?.info?.runtimeMin;
+        if (l.season !== null && runtime != null) listedRuntime.set(`${l.titleId}\n${l.season}`, runtime);
         const shared = l.episodes !== null ? shareIn(e, target, l.episodes) : {};
         if (shared === null) continue;
         const at = { ...(playlist !== null ? { playlist } : {}), ...shared };
@@ -1365,6 +1374,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     editionOf: (discId) => editionOfDisc.get(discId) ?? null,
     editionKey,
     seasonEdition,
+    listingRuntime: (titleId, season) => listedRuntime.get(`${titleId}\n${season}`) ?? null,
   };
 }
 

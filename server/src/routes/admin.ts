@@ -1,4 +1,4 @@
-import type { DiscFilms, OwnerChoice, TitleKind } from '@seikou/nas/nas-api';
+import type { DiscFilm, DiscFilms, DiscListing, DiscListings, OwnerChoice, TitleDetail, TitleKind } from '@seikou/nas/nas-api';
 import { AuthConflict, AuthNotFound } from '../auth';
 import type { Auth, Device, Person, PersonRef } from '../auth';
 import type { BdjStore } from '../bdj-store';
@@ -13,7 +13,8 @@ import type { LevelService } from '../levels/level-service';
 import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
-import { MergeCycleError, parseDiscFilms, parseEditionTag } from '@seikou/titles/owner-store';
+import { foundEpisodeCount } from '@seikou/titles/episodes';
+import { MergeCycleError, parseDiscFilms, parseDiscListings, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import { discVolume } from '@seikou/titles/volume';
@@ -196,6 +197,7 @@ export function adminRoutes(auth: Auth, opts: AdminOptions): Handler {
       // the three-segment routes
       if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'choice') return choiceRoute(req.method, decode(id!), req, opts.library, opts.titles);
       if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'films') return filmsRoute(req.method, decode(id!), req, opts.library, opts.titles);
+      if (opts.titles && collection === 'discs' && rest.length === 1 && rest[0] === 'listings') return listingsRoute(req.method, decode(id!), req, opts.library, opts.titles);
       if (opts.titles && req.method === 'PUT' && collection === 'editions' && rest.length === 1 && (id === 'discs' || id === 'preferred')) {
         return editionTargetRoute(id, decode(rest[0]!), req, opts.library, opts.titles);
       }
@@ -546,9 +548,46 @@ function rebuildAfter(titles: TitleLibrary, library: Library, discId?: string, c
 /** A playlist shorter than this is no film to choose. */
 const FILM_PLAYLIST_MIN_S = 300;
 
+/** The disc's playlists of five minutes or more, longest first, as the films and listings routes offer them. */
+function choosablePlaylists(disc: DiscEvidence): DiscFilms['playlists'] {
+  return disc.playlists
+    .filter((p) => p.durationS >= FILM_PLAYLIST_MIN_S)
+    .sort((a, b) => b.durationS - a.durationS || (a.id < b.id ? -1 : 1))
+    .slice(0, 40)
+    .map((p) => ({ id: p.id, durationS: Math.round(p.durationS), chapters: p.chapters }));
+}
+
+/**
+ * Refuses (400) a title or playlist a disc's listings can't name: an own title that is no movie for a listing with no
+ * season, an own movie or a season past an own series' seasons for one with a season, and a playlist the disc lacks.
+ */
+function checkListings(listings: readonly DiscListing[], titles: TitleLibrary, disc: DiscEvidence): void {
+  const own = titles.owner.snapshot().ownTitles;
+  for (const l of listings) {
+    if (!TITLE_ID.test(l.titleId)) throw new HttpError(400, 'bad listings');
+    if (l.titleId.startsWith('own:')) {
+      const t = own.find((o) => o.id === l.titleId);
+      if (l.season === null ? t?.kind !== 'movie' : t === undefined || t.kind === 'movie' || (t.seasons !== null && l.season > t.seasons)) throw new HttpError(400, 'unknown title');
+    }
+    if (l.playlistId !== null && !disc.playlists.some((p) => p.id === l.playlistId)) throw new HttpError(400, 'unknown playlist');
+  }
+}
+
+/** Looks up the titles of listings the library holds no entry for yet, as a film's title always was. */
+function lookUpUnknown(listings: readonly DiscListing[], titles: TitleLibrary): void {
+  const known = new Set(titles.service.catalogue().titles.map((t) => t.id));
+  if (listings.some((l) => !known.has(l.titleId))) titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
+}
+
+/** Each title's shown name by id. */
+function titleNames(titles: TitleLibrary): Map<string, string | null> {
+  return new Map(titles.service.catalogue().titles.map((t) => [t.id, t.names.display ?? t.names.english ?? t.names.romaji ?? t.names.native]));
+}
+
 /**
  * `GET admin/discs/<id>/films` answers the films the owner said a disc holds and its playlists to choose from
- * (`DiscFilms`); `PUT … {films}` sets them (an empty list clears them) and answers the same (400 `bad films`, or
+ * (`DiscFilms`): the listings with no season, whatever the disc's season listings; `PUT … {films}` sets them (an empty
+ * list clears them, and the season listings stay) and answers the same (400 `bad films`, or
  * `unknown title` for an own title that is no movie, or `unknown playlist` for one the disc lacks; 404 `unknown disc`).
  * A film's title then lists the disc, at its playlist when one is named, beside wherever the disc is filed. Null for another method.
  */
@@ -561,23 +600,117 @@ async function filmsRoute(method: string | undefined, discId: string, req: Param
     const body = await readJson(req);
     const films = isObject(body) && hasKeys(body, ['films']) ? parseDiscFilms(body.films) : null;
     if (films === null || films.some((f) => !TITLE_ID.test(f.titleId))) throw new HttpError(400, 'bad films');
-    const own = owner.snapshot().ownTitles;
-    if (films.some((f) => f.titleId.startsWith('own:') && own.find((t) => t.id === f.titleId)?.kind !== 'movie')) throw new HttpError(400, 'unknown title');
-    if (films.some((f) => f.playlistId !== null && !disc.playlists.some((p) => p.id === f.playlistId))) throw new HttpError(400, 'unknown playlist');
+    checkListings(films.map((f) => ({ ...f, season: null, episodes: null })), titles, disc);
     owner.setDiscFilms(discId, films, disc.fingerprint);
     rebuildAfter(titles, library);
     // a film the library holds no entry for yet is looked up
-    const known = new Set(titles.service.catalogue().titles.map((t) => t.id));
-    if (films.some((f) => !known.has(f.titleId))) titles.service.runNow().catch((err: unknown) => console.error('title matching failed', err));
+    lookUpUnknown(films.map((f) => ({ ...f, season: null, episodes: null })), titles);
   }
-  const names = new Map(titles.service.catalogue().titles.map((t) => [t.id, t.names.display ?? t.names.english ?? t.names.romaji ?? t.names.native]));
+  const names = titleNames(titles);
+  const films = (owner.snapshot().discListings?.get(discId) ?? []).filter((l) => l.season === null);
   const answer: DiscFilms = {
-    films: (owner.snapshot().discFilms?.get(discId) ?? []).map((f) => ({ ...f, titleName: names.get(f.titleId) ?? null })),
-    playlists: disc.playlists
-      .filter((p) => p.durationS >= FILM_PLAYLIST_MIN_S)
-      .sort((a, b) => b.durationS - a.durationS || (a.id < b.id ? -1 : 1))
-      .slice(0, 40)
-      .map((p) => ({ id: p.id, durationS: Math.round(p.durationS), chapters: p.chapters })),
+    films: films.map((l): DiscFilm & { titleName: string | null } => ({ titleId: l.titleId, playlistId: l.playlistId, titleName: names.get(l.titleId) ?? null })),
+    playlists: choosablePlaylists(disc),
+  };
+  return json(200, answer, { 'Cache-Control': 'no-store' });
+}
+
+/** The label a season is shown by, 'Season 2 · Part 1' or 'Season 2'; null for a season with no number. */
+function seasonText(s: { readonly seasonNumber: number | null; readonly part: number | null }): string | null {
+  return s.seasonNumber === null ? null : s.part !== null ? `Season ${s.seasonNumber} · Part ${s.part}` : `Season ${s.seasonNumber}`;
+}
+
+/**
+ * The name of the title that shows a listing's `titleId` (a raw id: any member of an AniList chain names its series),
+ * else the id's own entry in the catalogue; null when the library shows none.
+ */
+function listedTitleName(titles: TitleLibrary, names: ReadonlyMap<string, string | null>, titleId: string): string | null {
+  const direct = names.get(titleId);
+  if (direct !== undefined) return direct;
+  const catalogue = titles.service.catalogue();
+  for (const t of catalogue.titles) {
+    if (catalogue.detail(t.id)?.seasons.some((s) => s.id.startsWith(`${titleId}#`))) return names.get(t.id) ?? null;
+  }
+  return null;
+}
+
+/**
+ * Where the catalogue shows disc `discId` in its own filing (not as a listing): its title and the season holding it.
+ * A match names an entry, and a season of that entry (`<entry>#season`) is preferred when the disc is shown in more
+ * than one, as an AniList film is under its series too.
+ */
+function shownAt(titles: TitleLibrary, discId: string, entryId: string | null): { detail: TitleDetail; season: TitleDetail['seasons'][number] } | null {
+  const catalogue = titles.service.catalogue();
+  let first: { detail: TitleDetail; season: TitleDetail['seasons'][number] } | null = null;
+  for (const t of catalogue.titles) {
+    const detail = catalogue.detail(t.id);
+    for (const season of detail?.seasons ?? []) {
+      if (!season.discs.some((d) => d.also !== true && d.copies.some((c) => c.discId === discId))) continue;
+      if (entryId !== null && season.id.startsWith(`${entryId}#`)) return { detail: detail!, season };
+      first ??= { detail: detail!, season };
+    }
+  }
+  return first;
+}
+
+/**
+ * `GET admin/discs/<id>/listings` answers the places the owner listed a disc in besides its own filing (`DiscListings`:
+ * each with its title's name and, for a season, how many of the disc's episodes that season's runtime finds), the
+ * disc's own filing (an owner choice, else the match, with `fromMatch`) and its playlists to choose from. `PUT …
+ * {listings}` sets them (an empty list clears them) and answers the same; when it leaves at least one listing and the
+ * own filing comes from the match, the match is saved as the disc's owner choice, so a later change of match can't
+ * move the disc's own filing from under a listing that narrows it. 400 `bad listings`, `unknown title` or `unknown
+ * playlist`; 404 `unknown disc`. Null for another method.
+ */
+async function listingsRoute(method: string | undefined, discId: string, req: Parameters<Handler>[0], library: Library, titles: TitleLibrary): Promise<Response | null> {
+  if (method !== 'GET' && method !== 'PUT') return null;
+  const disc = library.evidence().find((e) => e.discId === discId);
+  if (!disc) return json(404, { error: 'unknown disc' });
+  const { owner, service } = titles;
+  const match = service.matchOf(discId);
+  const matched = match?.status === 'filed' && !match.bonus ? match : null;
+  if (method === 'PUT') {
+    const body = await readJson(req);
+    const listings = isObject(body) && hasKeys(body, ['listings']) ? parseDiscListings(body.listings) : null;
+    if (listings === null) throw new HttpError(400, 'bad listings');
+    checkListings(listings, titles, disc);
+    // the own filing from the match becomes the owner's choice, never over one the owner made
+    let pinned: OwnerChoice | undefined;
+    if (listings.length > 0 && matched !== null && !owner.snapshot().choices.has(discId)) {
+      const at = shownAt(titles, discId, matched.entryId);
+      if (at !== null) {
+        const volume = discVolume(disc.path);
+        pinned = {
+          kind: 'title', titleId: at.season.seriesId, season: at.season.number, disc: volume !== null ? volume.disc : matched.disc, ...(volume !== null ? { volume: volume.volume } : {}),
+        };
+        owner.setChoice(discId, disc.fingerprint, pinned);
+      }
+    }
+    owner.setDiscListings(discId, listings, disc.fingerprint);
+    rebuildAfter(titles, library, discId, pinned);
+    lookUpUnknown(listings, titles);
+  }
+  const catalogue = service.catalogue();
+  const names = titleNames(titles);
+  const choice = owner.snapshot().choices.get(discId);
+  let own: DiscListings['own'] = null;
+  if (choice?.kind === 'title') {
+    const at = shownAt(titles, discId, null);
+    own = {
+      titleId: choice.titleId, season: choice.season, titleName: listedTitleName(titles, names, choice.titleId), fromMatch: false,
+      label: at !== null && at.season.number === choice.season ? seasonText(at.season) : null,
+    };
+  } else if (choice === undefined && matched !== null) {
+    const at = shownAt(titles, discId, matched.entryId);
+    if (at !== null) own = { titleId: at.season.seriesId, season: at.season.number, titleName: names.get(at.detail.title.id) ?? null, fromMatch: true, label: seasonText(at.season) };
+  }
+  const answer: DiscListings = {
+    own,
+    listings: (owner.snapshot().discListings?.get(discId) ?? []).map((l) => {
+      const runtime = l.season === null ? null : catalogue.listingRuntime(l.titleId, l.season);
+      return { ...l, titleName: listedTitleName(titles, names, l.titleId), found: runtime === null ? null : foundEpisodeCount(disc.playlists, runtime) };
+    }),
+    playlists: choosablePlaylists(disc),
   };
   return json(200, answer, { 'Cache-Control': 'no-store' });
 }

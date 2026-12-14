@@ -428,6 +428,11 @@ export class TitleService {
     return this.built.detail(titleId)?.seriesId ?? anilistSeries(this.filedEntries()).get(root)?.id ?? root;
   }
 
+  /** The matcher's answer for disc `discId` as the last run left it, or undefined when it has none yet. */
+  matchOf(discId: string): DiscMatch | undefined {
+    return this.matches.get(discId);
+  }
+
   /** The service's progress and counts, from the last built catalogue. */
   status(): TitleStatus {
     let filed = 0;
