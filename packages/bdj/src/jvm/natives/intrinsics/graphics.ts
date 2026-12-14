@@ -246,6 +246,33 @@ const imageSlots = perClass((cls) => {
   };
 });
 
+/** The slot of BufferedImage.peer for a BufferedImage or a subclass of it; -1 for any other class. */
+const bufferedPeerSlot = perClass((cls): number => {
+  for (let c: JClass | null = cls; c; c = c.superClass) if (c.name === 'java/awt/image/BufferedImage' && c.loader === null) return slotOf(c, 'peer', 'Lsun/awt/image/BufferedImagePeer;');
+  return -1;
+});
+
+/** The slot of DVBBufferedImage.bufferedImage for exactly that class (a subclass could override getImage()); else -1. */
+const dvbImageSlot = perClass((cls): number =>
+  cls.name === 'org/dvb/ui/DVBBufferedImage' && cls.loader === null ? slotOf(cls, 'bufferedImage', 'Ljava/awt/image/BufferedImage;') : -1,
+);
+
+/**
+ * The BDImage whose pixels drawImageN draws for `img`: itself, a BufferedImage's peer, or the peer of a
+ * DVBBufferedImage's image. Null where that is not a BDImage or BDImageConsumer (the bytecode then decides).
+ */
+function pixelImage(img: JObject): JObject | null {
+  if (imageSlots(img.cls) !== null) return img;
+  let buffered: JObject | null = img;
+  const dvb = dvbImageSlot(img.cls);
+  if (dvb >= 0) buffered = img.fields[dvb] as JObject | null;
+  if (buffered === null) return null;
+  const peer = bufferedPeerSlot(buffered.cls);
+  if (peer < 0) return null;
+  const held = buffered.fields[peer] as JObject | null;
+  return held !== null && imageSlots(held.cls) !== null ? held : null;
+}
+
 /**
  * BDGraphicsBase.drawImageN(Image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, Color bg, ImageObserver): a complete
  * BDImage drawn at its own size with no background colour, each row as drawSpanN draws it. Declines for anything
@@ -267,9 +294,10 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   const flipY = (stack[base + 11] as number) !== 0;
   if (sw === 0 || sh === 0 || dw === 0 || dh === 0) return 0;
   if (img === null || stack[base + 12] !== null) return DECLINE;
-  const i = imageSlots(img.cls);
-  if (i === null) return DECLINE;
-  const image = img.fields;
+  const held = pixelImage(img);
+  if (held === null) return DECLINE;
+  const i = imageSlots(held.cls)!;
+  const image = held.fields;
   if (i.status >= 0 && ((image[i.status] as number) & ALLBITS) === 0) return DECLINE;
   const stride = image[i.width] as number;
   if (sw < 0) sw = stride;
