@@ -239,6 +239,12 @@ warm, medians of three runs before and after each step.
 | The loader, threads, runtime and session through it | 1,319 → 1,293 ms | 110 → 115 ms |
 | A quick form for each kind of field; the tests through the module | 1,219 → 1,216 ms | 104 → 103 ms |
 | An object's class through the module | 1,202 → 1,240 ms | 104 → 102 ms |
+| Java's objects in the block, with the collector | about 1,240 → 1,310 ms | 106–108 → 104–110 ms |
+
+The storage change misses the 5% limit with no JIT (about 5.7%): a field, array or class read through a typed array
+costs a few nanoseconds more than a JavaScript property read when nothing is compiled. A collection at about 10 MB
+live takes 2 to 5 ms in Node and 41 to 82 ms in Node with `--jitless`. The owner accepted the miss (2026-12-14):
+stage 1 is finished and stage 2 follows at once, and stage 1 is not put on the television in between.
 | Objects in one block of memory, with its collector (the bench disposes each round's JVM) | 1,246 → 1,316 ms | 104 → 108 ms |
 
 The last step was measured base and changed alternately, three times each (the machine's own drift between runs was
