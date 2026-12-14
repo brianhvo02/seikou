@@ -994,7 +994,8 @@ function quicken(m: JMethod): Int32Array {
 
 /**
  * Rewrites a getstatic or putstatic at `pc` to quick form `op`, whose word is the byte offset of the field in the
- * heap: the class's statics object never moves and lives as long as the class.
+ * heap: the class's statics object never moves and lives as long as the class (its statics are laid out before it
+ * is made, and JClass.addStatic refuses one after).
  */
 function quickenStatic(code: Int32Array, pc: number, op: number, fld: JField): void {
   code[pc + 1] = fld.cls.statics + 16 + 8 * fld.slot;

@@ -231,20 +231,13 @@ export function setStatic(c: JClass, f: JField, v: JValue): void {
 }
 
 /**
- * Adds a static field to a class, holding `initial`, and returns its slot: null makes the slot one the collector
- * traces (a reference field's default), a bigint a long, an int a 32-bit int and any other number a double. Before
- * the class has its statics object the value is written once it is made; after, the statics object is made again,
- * larger.
+ * Adds a static field of descriptor `desc` to a class and returns its slot, which holds the field's default (zero or
+ * null) once the statics object is made; a reference field's slot is one the collector traces. Statics are laid out
+ * while the class is made, before its statics object exists, and never after (JClass.addStatic throws then).
  */
-export function declareStatic(c: JClass, initial: JValue): number {
-  const slot = c.addStatic(initial === null);
-  const at = c.statics;
-  if (at !== 0 && initial !== null && initial !== 0) {
-    if (typeof initial === 'bigint') I64[(at + 16 + 8 * slot) >>> 3] = initial;
-    else if ((initial | 0) === initial) I32[(at + 16 + 8 * slot) >>> 2] = initial;
-    else F64[(at + 16 + 8 * slot) >>> 3] = initial;
-  }
-  return slot;
+export function declareStatic(c: JClass, desc: string): number {
+  const k = desc.charCodeAt(0);
+  return c.addStatic(k === 0x4c || k === 0x5b); // L [
 }
 
 /** The object's monitor, or null before it has one. */

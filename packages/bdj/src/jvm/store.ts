@@ -411,6 +411,24 @@ export function allocateObject(id: number, record: boolean): number {
   return at;
 }
 
+/**
+ * A class's statics object: a new object of `slots` fields, zeroed, whose `refSlots` hold references, with a class id
+ * of its own (a statics object has no Java class). Taken from the reserve when the heap is at its maximum, as class
+ * loading cannot wait for a collection; null when even the reserve has no room (the caller throws OutOfMemoryError),
+ * with nothing registered. Never recorded in a thread's held list: the class holds it.
+ */
+export function allocateStatics(slots: number, refSlots: Int32Array): { readonly at: number; readonly id: number } | null {
+  const id = registerClass(undefined, { slots, refSlots, elementBytes: 0, refElements: false });
+  const at = allocate(id, 0, false) || inEmergency(() => allocate(id, 0, false));
+  if (at === 0) {
+    // no object has the id: it is free again at once
+    SHAPES[id] = undefined;
+    freeIds.push(id);
+    return null;
+  }
+  return { at, id };
+}
+
 /** Runs `fn` with the reserve open, for making the OutOfMemoryError. */
 export function inEmergency<T>(fn: () => T): T {
   emergency++;

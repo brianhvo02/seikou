@@ -64,15 +64,43 @@ describe('object accessors', () => {
     O.setStatic(c, sl, 6n); expect(O.getStatic(c, sl)).toBe(6n);
   });
 
-  it('a class under construction gets static slots in order, holding their initial values', () => {
+  it('a class gets static slots in order, at their defaults', () => {
     const { o } = make();
     const c = O.classOf(o);
     const sv = c.declaredField('sv', 'I')!, sl = c.declaredField('sl', 'J')!;
     expect([sv.slot, sl.slot]).toEqual([0, 1]);
     expect(O.getStatic(c, sv)).toBe(0);
     expect(O.getStatic(c, sl)).toBe(0n);
-    expect(O.declareStatic(c, 5)).toBe(2);
-    expect(O.getStatic(c, { cls: c, name: 'added', desc: 'I', access: 0x0008, slot: 2, isStatic: true, wide: false })).toBe(5);
+  });
+
+  it('refuses a static added to a class whose statics object exists, which quickened code holds by address', () => {
+    const { o } = make();
+    const c = O.classOf(o);
+    expect(c.statics).not.toBe(0);
+    const at = c.statics;
+    expect(() => O.declareStatic(c, 'I')).toThrow(/statics object/);
+    expect(() => c.addStatic(false)).toThrow(/statics object/);
+    expect(c.statics).toBe(at);
+  });
+
+  it('a static of each kind reads back exactly what was written', () => {
+    const jvm = newJvm();
+    const kinds: [string, string][] = [['d', 'D'], ['whole', 'D'], ['f', 'F'], ['j', 'J'], ['i', 'I'], ['r', 'Ljava/lang/Object;']];
+    const c = jvm.loader.define('Kinds', assembleClass('Kinds', [], kinds), null, null);
+    const f = (n: string) => c.declaredField(n, kinds.find((k) => k[0] === n)![1])!;
+    const obj = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    O.setStatic(c, f('d'), 0.1);
+    O.setStatic(c, f('whole'), 3);
+    O.setStatic(c, f('f'), Math.fround(2.5));
+    O.setStatic(c, f('j'), -(2n ** 62n) + 3n);
+    O.setStatic(c, f('i'), -123456);
+    O.setStatic(c, f('r'), obj);
+    expect(O.getStatic(c, f('d'))).toBe(0.1);
+    expect(O.getStatic(c, f('whole'))).toBe(3);
+    expect(O.getStatic(c, f('f'))).toBe(2.5);
+    expect(O.getStatic(c, f('j'))).toBe(-(2n ** 62n) + 3n);
+    expect(O.getStatic(c, f('i'))).toBe(-123456);
+    expect(O.getStatic(c, f('r'))).toBe(obj);
   });
 
   it('storedHash reads an identity hash without giving one', () => {

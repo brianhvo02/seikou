@@ -10,14 +10,14 @@
 import { ClassFormatError, UnsupportedClassVersionError, parseClassFile } from './classfile';
 import type { ClassFile, CodeAttr } from './classfile';
 import type { ZipArchive } from './zip';
-import { JavaThrowable, defaultValue, isWide } from './values';
+import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue } from './values';
 import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
-import { U8, allocate, inEmergency, registerClass } from './store';
+import { allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
@@ -184,6 +184,13 @@ interface JClassInit {
   readonly ids?: number[];
 }
 
+/** A class's statics object found no room in the heap: the loader throws OutOfMemoryError for it. */
+class NoRoomForStatics extends Error {
+  constructor(className: string) {
+    super(`no room in the BD-J heap for the static fields of ${className}`);
+  }
+}
+
 /**
  * A loaded and linked class, array class or primitive class, with its fields laid out, its vtable built and its
  * constant-pool resolutions cached. Classes are identified by name and defining loader (§5.3).
@@ -253,6 +260,8 @@ export class JClass {
   private ifaceSet: Set<JClass> | null = null;
   /** Per static slot, whether it holds a reference. */
   private readonly staticRefs: boolean[] = [];
+  /** Whether the statics are laid out (makeStatics has run): no static may be added after. */
+  private staticsLaidOut = false;
   private readonly ids: number[] | undefined;
   private supersToInit: readonly JClass[] | null = null;
 
@@ -276,7 +285,7 @@ export class JClass {
     const instanceFields = init.superClass ? [...init.superClass.instanceFields] : [];
     for (const f of file?.fields ?? []) { // not a Java object
       const isStatic = (f.access & ACC_STATIC) !== 0;
-      const slot = isStatic ? declareStatic(this, defaultValue(f.desc)) : instanceFields.length;
+      const slot = isStatic ? declareStatic(this, f.desc) : instanceFields.length;
       const field: JField = { cls: this, name: f.name, desc: f.desc, access: f.access, slot, isStatic, wide: isWide(f.desc) };
       this.declared.set(f.name + f.desc, field);
       if (!isStatic) instanceFields.push(field);
@@ -356,29 +365,31 @@ export class JClass {
   }
 
   /**
-   * Adds a static slot and returns it (object.ts declareStatic). Before the statics object is made the slot is only
-   * noted; after, a larger statics object replaces it, the values copied.
+   * Adds a static slot and returns it (object.ts declareStatic). Statics are laid out while the class is made, before
+   * its statics object exists, and never after: quickened getstatic and putstatic hold the statics object's address,
+   * so it must never be replaced. Throws once the statics object has been made.
    */
   addStatic(isRef: boolean): number {
+    if (this.staticsLaidOut) throw new Error(`${this.name} has its statics object already: a static field cannot be added to it`);
     this.staticRefs.push(isRef);
-    if (this.statics !== 0) this.makeStatics();
     return this.staticRefs.length - 1;
   }
 
-  /** Makes the statics object for the slots noted so far, copying the values of the one before. */
+  /**
+   * Makes the statics object for the slots laid out; ends the layout. Throws NoRoomForStatics when the heap has no
+   * room for it, even in its reserve.
+   */
   private makeStatics(): void {
+    this.staticsLaidOut = true;
     const n = this.staticRefs.length;
     if (n === 0) return;
     const refSlots: number[] = [];
     this.staticRefs.forEach((r, i) => r && refSlots.push(i));
-    const id = registerClass(undefined, { slots: n, refSlots: Int32Array.from(refSlots), elementBytes: 0, refElements: false });
-    const at = allocate(id, 0, false) || inEmergency(() => allocate(id, 0, false));
-    if (at === 0) throw new Error(`no room in the BD-J heap for the static fields of ${this.name}`);
-    const old = this.statics;
-    if (old !== 0) U8.copyWithin(at + 16, old + 16, old + 16 + 8 * (n - 1));
-    this.statics = at;
-    this.staticsId = id;
-    this.ids?.push(id);
+    const made = allocateStatics(n, Int32Array.from(refSlots));
+    if (made === null) throw new NoRoomForStatics(this.name);
+    this.statics = made.at;
+    this.staticsId = made.id;
+    this.ids?.push(made.id);
   }
 
   /** Overriding (§5.4.5) by name and descriptor; a package-private method is overridden only from its runtime package. */
@@ -842,6 +853,24 @@ export class Loader {
     this.defining.delete(busy);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
+    try {
+      return this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass);
+    } catch (e) {
+      if (e instanceof NoRoomForStatics) throw this.jvm.heap.outOfMemory();
+      throw e;
+    }
+  }
+
+  private makeClass(
+    file: ClassFile,
+    superClass: JClass | null,
+    interfaces: JClass[],
+    isInterface: boolean,
+    loader: JObject | null,
+    protectionDomain: JObject | null,
+    objectClass: JClass | null,
+  ): JClass {
+    const name = file.name;
     return new JClass({
       name,
       file,

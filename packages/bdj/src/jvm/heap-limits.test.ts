@@ -8,12 +8,12 @@ import { Invoke, Suspend } from './interpreter';
 import { JavaThrowable } from './values';
 import { Jvm } from './jvm';
 import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
-import { check, heapStats, resetHeap, setStress, sideTableSizes } from './store';
+import { check, heapStats, inEmergency, resetHeap, setStress, sideTableSizes } from './store';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
 import type { JClass } from './loader';
 import type { JThread } from './threads';
-import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive, storedZip } from '../../../../tests/helpers/jvm-asm';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -40,7 +40,7 @@ afterEach(() => {
 const BIPUSH = 0x10, LDC_W = 0x13, ISTORE_0 = 0x3b, ILOAD_0 = 0x1a, IFLE = 0x9e, IREM = 0x70, NEWARRAY = 0xbc;
 const ANEWARRAY = 0xbd, AASTORE = 0x53, IINC = 0x84, GOTO = 0xa7, RETURN = 0xb1, GETSTATIC = 0xb2, PUTSTATIC = 0xb3;
 const ACONST_NULL = 0x01, ASTORE_0 = 0x4b, ALOAD_0 = 0x2a, ICONST_0 = 0x03, ICONST_2 = 0x05, DUP = 0x59;
-const INVOKESTATIC = 0xb8, IRETURN = 0xac, T_INT = 10, POP = 0x57;
+const INVOKESTATIC = 0xb8, IRETURN = 0xac, T_INT = 10, POP = 0x57, ICONST_M1 = 0x02;
 const OBJECT = ['class', 'java/lang/Object'] as const;
 const KEEP = ['field', 'T', 'keep', '[Ljava/lang/Object;'] as const;
 
@@ -127,11 +127,11 @@ describe('the heap and its collector', () => {
     const chain = [ACONST_NULL, ASTORE_0, ICONST_2, ANEWARRAY, { c: OBJECT }, DUP, ICONST_0, ALOAD_0, AASTORE, ASTORE_0, GOTO, 0xff, 0xf7];
     // m(): spawnB(); try { chain(); } catch (Throwable e) { gotA(e); } waitB();
     const m = [
-      INVOKESTATIC, { c: ['method', 'T', 'spawnB', '()V'] }, // 0..2
-      INVOKESTATIC, { c: ['method', 'T', 'chain', '()V'] }, // 3..5
+      INVOKESTATIC, { c: ['method', 'T', 'spawnB', '()V'] as const }, // 0..2
+      INVOKESTATIC, { c: ['method', 'T', 'chain', '()V'] as const }, // 3..5
       GOTO, 0, 6, // 6..8: to 12
-      INVOKESTATIC, { c: ['method', 'T', 'gotA', '(Ljava/lang/Throwable;)V'] }, // 9..11
-      INVOKESTATIC, { c: ['method', 'T', 'waitB', '()V'] }, // 12..14
+      INVOKESTATIC, { c: ['method', 'T', 'gotA', '(Ljava/lang/Throwable;)V'] as const }, // 9..11
+      INVOKESTATIC, { c: ['method', 'T', 'waitB', '()V'] as const }, // 12..14
       RETURN, // 15
     ];
     jvm.loader.define('T', assembleClass('T', [
@@ -149,6 +149,36 @@ describe('the heap and its collector', () => {
     expect(bt!.uncaught).not.toBeNull();
     expect(jvm.describe(bt!.uncaught!)).toBe('java.lang.OutOfMemoryError: Java heap space');
     expect(heapStats().collections - before).toBeLessThan(100);
+  });
+
+  it('a class whose static fields find no room gets OutOfMemoryError in Java, and loads once memory is freed', async () => {
+    // Big has 65,000 int statics, a statics object of 520,016 bytes
+    const fields: [string, string][] = Array.from({ length: 65_000 }, (_, i) => [`f${i}`, 'I']);
+    const big = storedZip([['Big.class', assembleClass('Big', [], fields)]]);
+    const clock = new VirtualClock();
+    resetHeap({ initial: 1 * MB, max: 1 * MB });
+    const jvm = new Jvm({ bootJars: [...BOOT, big], nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
+    made.push(jvm);
+    let caught = '';
+    jvm.natives.register({ 'T.got(Ljava/lang/Throwable;)V': (_ctx, e) => void (caught = jvm.describe(e as JObject)) });
+    // m(): try { return Big.f0; } catch (Throwable e) { got(e); return -1; }
+    jvm.loader.define('T', assembleClass('T', [
+      {
+        name: 'm', desc: '()I', handlers: [[0, 4, 4, 'java/lang/Throwable']],
+        code: [GETSTATIC, { c: ['field', 'Big', 'f0', 'I'] }, IRETURN, INVOKESTATIC, { c: ['method', 'T', 'got', '(Ljava/lang/Throwable;)V'] }, ICONST_M1, IRETURN],
+      },
+      { name: 'got', desc: '(Ljava/lang/Throwable;)V' },
+    ]), null, null);
+    // the OutOfMemoryError's classes first, so that making one takes little of the reserve
+    jvm.loader.loadBoot('java/lang/OutOfMemoryError');
+    // 1.2 MB kept, from the reserve: past the heap's maximum, with too little of the block left for Big's statics
+    const k = keepAlive(jvm);
+    k.keep(inEmergency(() => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), 300_000)));
+    expect(await jvm.callStatic('T', 'm', '()I')).toBe(-1);
+    expect(caught).toBe('java.lang.OutOfMemoryError: Java heap space');
+    k.release();
+    jvm.collect();
+    expect(await jvm.callStatic('T', 'm', '()I')).toBe(0);
   });
 
   it("keeps an object a native holds only in its continuation across the Java call it makes, through a collection", async () => {

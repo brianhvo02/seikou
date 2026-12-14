@@ -224,7 +224,8 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
     const c = crc(data);
     le(local, 0x04034b50, 4); le(local, 10, 2); le(local, 0, 2); le(local, 0, 2); le(local, 0, 4);
     le(local, c, 4); le(local, data.length, 4); le(local, data.length, 4); le(local, nb.length, 2); le(local, 0, 2);
-    local.push(...nb, ...data);
+    for (const b of nb) local.push(b);
+    for (const b of data) local.push(b);
     le(central, 0x02014b50, 4); le(central, 20, 2); le(central, 10, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4);
     le(central, c, 4); le(central, data.length, 4); le(central, data.length, 4); le(central, nb.length, 2);
     le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4); le(central, offset, 4);
