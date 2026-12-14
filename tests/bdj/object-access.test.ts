@@ -7,7 +7,7 @@
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = resolve(import.meta.dirname, '../..');
@@ -21,14 +21,84 @@ const CONVERTED: string[] = [
 /**
  * Files that may touch an object's representation: the accessors, the heap, the store that owns the block of memory
  * objects live in, and the interpreter, whose instruction loop reads and writes storage inline because, with no
- * JavaScript JIT, a call per field or array instruction costs about as much as the instruction itself.
+ * JavaScript JIT, a call per field or array instruction costs about as much as the instruction itself. The block and
+ * its collector are the storage itself.
  */
 const ALLOWED = [
   'packages/bdj/src/jvm/object.ts',
   'packages/bdj/src/jvm/heap.ts',
   'packages/bdj/src/jvm/store.ts',
   'packages/bdj/src/jvm/interpreter.ts',
+  'packages/bdj/src/jvm/block.ts',
+  'packages/bdj/src/jvm/collector.ts',
 ];
+
+/** The modules that hold the storage, as paths from the repository without `.ts`. */
+const STORE = 'packages/bdj/src/jvm/store';
+const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/bdj/src/jvm/collector']);
+
+/**
+ * What of store.ts is storage, which only the ALLOWED files may import as a value: the block's typed views (an object
+ * is an offset into them, so whoever holds a view can read and write any object's bytes and must know the layout),
+ * the raw allocators (they hand out bare offsets with only the header written) and the reserve they may open, the
+ * header's word numbers and the side tables they index, with the functions that write those words. Everything else
+ * store.ts exports is not storage, and any file may import it: the stress switch and check, heap sizes and figures,
+ * JVM and root registration, the class table by id and class registration (a class's shape, no offsets), the
+ * held lists and safe points, the collection triggers, sweep hooks, and allocateStatics (a class's statics object,
+ * whose fields are then read only through object.ts). Every value block.ts and collector.ts export is storage
+ * (Block, HEADER_BYTES, MAX_CLASS_BYTES, Collector, objectBytes); their types are not. A type-only import never is:
+ * it cannot reach memory.
+ */
+const STORAGE_NAMES = new Set([
+  'I8', 'U8', 'U16', 'I16', 'I32', 'U32', 'F32', 'F64', 'I64',
+  'allocate', 'allocateObject', 'inEmergency',
+  'MONITOR_WORD', 'DATA_WORD', 'MONITOR_VALUES', 'DATA_VALUES', 'ARRAY_DATA', 'bindMonitor', 'unbindMonitor', 'bindData',
+]);
+
+/** Resolves an import's module specifier from `file` to a path from the repository without `.ts`; null for a package outside BD-J. */
+function moduleOf(file: string, spec: string): string | null {
+  let path: string;
+  if (spec.startsWith('.')) path = posix.join(dirname(file), spec);
+  else if (spec.startsWith('@seikou/bdj/')) path = `packages/bdj/src/${spec.slice('@seikou/bdj/'.length)}`;
+  else return null;
+  return path.replace(/\.ts$/, '');
+}
+
+/**
+ * The storage a source text (the file at `file`, relative to the repository) imports: each `import` or `export ... from`
+ * of a storage name (STORAGE_NAMES from store.ts, any value from block.ts or collector.ts), and any namespace or
+ * whole-module import of those modules, as `line: text`. Type-only imports and specifiers are skipped.
+ */
+export function storageImports(file: string, src: string): string[] {
+  const text = stripComments(src, true);
+  const found: string[] = [];
+  const statement = /\b(import|export)\s+(type\s+)?([^;]*?)\s*from\s*['"]([^'"]+)['"]|\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (let m = statement.exec(text); m !== null; m = statement.exec(text)) {
+    const line = text.slice(0, m.index).split('\n').length;
+    const report = (what: string): void => void found.push(`${line}: ${what}`);
+    const spec = m[4] ?? m[5]!;
+    const mod = moduleOf(file, spec);
+    if (mod === null || !STORAGE_MODULES.has(mod)) continue;
+    if (m[5] !== undefined) {
+      report(`import('${spec}')`);
+      continue;
+    }
+    if (m[2] !== undefined) continue; // import type { ... }
+    const clause = m[3]!;
+    const braces = /\{([^}]*)\}/.exec(clause);
+    if (braces === null || /\*/.test(clause.replace(braces[0], ''))) {
+      // a namespace (`* as S`), a default or `export *`: the whole module
+      if (!/^\s*\{[^}]*\}\s*$/.test(clause)) report(`${clause.trim()} from '${spec}'`);
+    }
+    for (const item of braces?.[1]!.split(',') ?? []) {
+      const t = item.trim();
+      if (t === '' || t.startsWith('type ')) continue;
+      const name = t.split(/\s+as\s+/)[0]!.trim();
+      if (mod !== STORE || STORAGE_NAMES.has(name)) report(`${name} from '${spec}'`);
+    }
+  }
+  return found;
+}
 
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b|\.klass\b/;
 const EXEMPT = '// not a Java object';
@@ -187,6 +257,27 @@ describe('object access convention', () => {
       2,
     ]);
     expect(check('const t = `x ${a} \\` o.data`;\nz();\n').violations).toEqual([]);
+  });
+
+  it('the import rule finds storage imported as a value, and allows type-only imports and the store\'s other names', () => {
+    const f = 'packages/bdj/src/jvm/natives/x.ts';
+    expect(storageImports(f, "import { U8, hold } from '../store';\n")).toEqual(["1: U8 from '../store'"]);
+    expect(storageImports(f, "import {\n  hold,\n  allocate as a,\n} from '../store';\n")).toEqual(["1: allocate from '../store'"]);
+    expect(storageImports(f, "import { hold, setHolder, heapStats, afterSweep, registerClass } from '../store';\n")).toEqual([]);
+    expect(storageImports(f, "import type { Block } from '../block';\nimport { type Collector, type RootSource } from '../collector';\n")).toEqual([]);
+    expect(storageImports(f, "import { HEADER_BYTES } from '../block';\n")).toEqual(["1: HEADER_BYTES from '../block'"]);
+    expect(storageImports(f, "const x = 1;\nimport * as S from '../store';\n")).toEqual(["2: * as S from '../store'"]);
+    expect(storageImports(f, "export { I32 } from '../store';\n")).toEqual(["1: I32 from '../store'"]);
+    expect(storageImports('packages/bdj-classlib/intrinsics/y.ts', "import { F64 } from '@seikou/bdj/jvm/store';\n")).toEqual(["1: F64 from '@seikou/bdj/jvm/store'"]);
+    // another module's names, and comments, are not imports of the storage
+    expect(storageImports(f, "import { U8 } from '../other';\n// import { U8 } from '../store';\n")).toEqual([]);
+  });
+
+  it('only the allowed files import the storage', () => {
+    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f));
+    const found: string[] = [];
+    for (const f of files) for (const v of storageImports(f, readFileSync(join(ROOT, f), 'utf8'))) found.push(`${f}:${v}`);
+    expect(found).toEqual([]);
   });
 
   it('converted files reach Java objects only through object.ts', () => {
