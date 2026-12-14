@@ -1,6 +1,6 @@
 // Times BD-J start-up (the `bdj` telemetry, cold and warm) in headless Chrome (ENGINE=webkit or firefox for those) against a
-// running preview: npx tsx tests/bdj/bench-browser.ts <origin> <disc dir> <runs> [query…] (`-` for no query), e.g.
-// `- jit=1` to compare the interpreter with the JIT. BENCH_LOG=1 prints the page's console for an open over 15 s.
+// running preview: npx tsx tests/bdj/bench-browser.ts <origin> <disc dir> <runs> [query…] (`-` for no query), each
+// query opened in turn. BENCH_LOG=1 prints the page's console for an open over 15 s.
 import { chromium, firefox, webkit } from '@playwright/test';
 import { setFolder } from '../e2e/support';
 const [origin, disc, runsArg, ...queryArgs] = process.argv.slice(2);

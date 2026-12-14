@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JitMode, JvmOptions } from '@seikou/bdj/jvm/jvm';
+import type { JvmOptions } from '@seikou/bdj/jvm/jvm';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -23,14 +23,8 @@ const T_INT = 10;
 const GETSTATIC = 0xb2, ISTORE_1 = 0x3c, ILOAD_1 = 0x1b, IFLE = 0x9e, IINC = 0x84, GOTO = 0xa7;
 const ACC_PUBLIC = 0x0001;
 
-/** The JIT mode the suite runs under (defineConformance), and every JVM it made, whose JIT must not have failed. */
-let jitMode: JitMode = 'on';
-const made: Jvm[] = [];
-
 function newJvm(opts: JvmOptions): Jvm {
-  const jvm = new Jvm({ ...opts, jit: jitMode });
-  made.push(jvm);
-  return jvm;
+  return new Jvm(opts);
 }
 
 function bootedJvm(
@@ -59,12 +53,8 @@ function bootedJvm(
   });
 }
 
-/**
- * The conformance suite (each program's output against HotSpot's) under one JIT mode: `off` as the player runs, `force`
- * with every method compiled the first time it runs (conformance-jit.test.ts).
- */
-export function defineConformance(jit: JitMode): void {
-  jitMode = jit;
+/** The conformance suite: each program's output against HotSpot's. */
+export function defineConformance(): void {
 
   describe('Bare (before boot)', () => {
     const jvm = newJvm({
@@ -623,18 +613,5 @@ export function defineConformance(jit: JitMode): void {
       expect(jvm.threads.live).toEqual([]);
       expect(await jvm.threads.run()).toBe('idle');
     }, 30_000);
-  });
-
-  afterAll(() => {
-    let compiled = 0;
-    const refused: Record<string, number> = {};
-    for (const jvm of made) {
-      const stats = jvm.jitStats();
-      expect(stats.failures, 'methods the JIT failed to compile').toEqual([]);
-      compiled += stats.compiled;
-      for (const [why, n] of Object.entries(stats.refused)) refused[why] = (refused[why] ?? 0) + n;
-    }
-    console.log(`JIT ${jit}: ${compiled} methods compiled, refused ${JSON.stringify(refused)}`);
-    if (jit === 'force') expect(compiled).toBeGreaterThan(1000);
   });
 }

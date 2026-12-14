@@ -128,3 +128,124 @@ describe('time slice', () => {
     expect(t.frames[0]!.pc).toBe(0);
   });
 });
+
+describe('quick forms', () => {
+  const ALOAD_0 = 0x2a, LLOAD_1 = 0x1f, ICONST_2 = 0x05, GETFIELD = 0xb4, PUTFIELD = 0xb5, INVOKEVIRTUAL = 0xb6;
+  const INSTANCE = 0x0001;
+  const quickOp = (jvm: Jvm, cls: string, name: string, desc: string, pc: number): number =>
+    jvm.loader.loadBoot(cls)!.findMethod(name, desc)!.quick![pc]!;
+
+  /** A with an int and a long field and f() = 1; B extends A with f() = 2 and a call of A's f through invokespecial. */
+  function defineShapes(jvm: Jvm): void {
+    const af = { c: ['method', 'A', 'f', '()I'] } as const;
+    jvm.loader.define('A', assembleClass('A', [
+      { name: 'f', desc: '()I', access: INSTANCE, code: [ICONST_1, IRETURN] },
+      { name: 'get', desc: '(LA;)I', code: [ALOAD_0, GETFIELD, { c: ['field', 'A', 'v', 'I'] }, IRETURN] },
+      { name: 'set', desc: '(LA;)V', code: [ALOAD_0, BIPUSH, 9, PUTFIELD, { c: ['field', 'A', 'v', 'I'] }, RETURN] },
+      { name: 'wide', desc: '(LA;J)J', code: [
+        ALOAD_0, LLOAD_1, PUTFIELD, { c: ['field', 'A', 'w', 'J'] },
+        ALOAD_0, GETFIELD, { c: ['field', 'A', 'w', 'J'] }, LRETURN,
+      ] },
+      { name: 'call', desc: '(LA;)I', code: [ALOAD_0, INVOKEVIRTUAL, af, IRETURN] },
+    ], [], 'java/lang/Object', { instanceFields: [['v', 'I'], ['w', 'J']] }), null, null);
+    jvm.loader.define('B', assembleClass('B', [
+      { name: 'f', desc: '()I', access: INSTANCE, code: [ICONST_2, IRETURN] },
+      { name: 'superF', desc: '(LB;)I', code: [ALOAD_0, INVOKESPECIAL, af, IRETURN] },
+    ], [], 'A'), null, null);
+  }
+
+  it('instance fields read and write the same after quickening, and still throw on null', async () => {
+    const jvm = newJvm();
+    defineShapes(jvm);
+    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
+    for (let i = 0; i < 2; i++) {
+      expect(await jvm.callStatic('A', 'get', '(LA;)I', [a])).toBe(i === 0 ? 0 : 9);
+      await jvm.callStatic('A', 'set', '(LA;)V', [a]);
+      expect(await jvm.callStatic('A', 'wide', '(LA;J)J', [a, 2n ** 40n + BigInt(i), null])).toBe(2n ** 40n + BigInt(i));
+    }
+    expect(quickOp(jvm, 'A', 'get', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    expect(quickOp(jvm, 'A', 'set', '(LA;)V', 3)).toBeGreaterThanOrEqual(0x100);
+    expect(quickOp(jvm, 'A', 'wide', '(LA;J)J', 2)).toBeGreaterThanOrEqual(0x100);
+    await expect(jvm.callStatic('A', 'get', '(LA;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
+    await expect(jvm.callStatic('A', 'set', '(LA;)V', [null])).rejects.toThrow('java.lang.NullPointerException');
+    await expect(jvm.callStatic('A', 'wide', '(LA;J)J', [null, 1n, null])).rejects.toThrow('java.lang.NullPointerException');
+  });
+
+  it('a quickened virtual call still picks the receiver\'s method, and a quickened invokespecial the named one', async () => {
+    const jvm = newJvm();
+    defineShapes(jvm);
+    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
+    const b = jvm.heap.newObject(jvm.loader.loadBoot('B')!);
+    for (let i = 0; i < 2; i++) {
+      expect(await jvm.callStatic('A', 'call', '(LA;)I', [a])).toBe(1);
+      expect(await jvm.callStatic('A', 'call', '(LA;)I', [b])).toBe(2);
+      expect(await jvm.callStatic('B', 'superF', '(LB;)I', [b])).toBe(1);
+    }
+    expect(quickOp(jvm, 'A', 'call', '(LA;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    expect(quickOp(jvm, 'B', 'superF', '(LB;)I', 1)).toBeGreaterThanOrEqual(0x100);
+    await expect(jvm.callStatic('A', 'call', '(LA;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
+    await expect(jvm.callStatic('B', 'superF', '(LB;)I', [null])).rejects.toThrow('java.lang.NullPointerException');
+  });
+
+  it('a static access is quickened only once its class is initialised, and the initialiser runs once', async () => {
+    const jvm = newJvm();
+    const sx = { c: ['field', 'S', 'x', 'I'] } as const;
+    const sn = { c: ['field', 'S', 'n', 'I'] } as const;
+    jvm.loader.define('S', assembleClass('S', [
+      { name: '<clinit>', desc: '()V', code: [GETSTATIC, sn, ICONST_1, IADD, PUTSTATIC, sn, BIPUSH, 7, PUTSTATIC, sx, RETURN] },
+      { name: 'five', desc: '()I', code: [BIPUSH, 5, IRETURN] },
+    ], [['x', 'I'], ['n', 'I']]), null, null);
+    jvm.loader.define('U', assembleClass('U', [
+      { name: 'get', desc: '()I', code: [GETSTATIC, sx, IRETURN] },
+      { name: 'bump', desc: '()I', code: [GETSTATIC, sx, ICONST_1, IADD, PUTSTATIC, sx, GETSTATIC, sx, IRETURN] },
+      { name: 'five', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'S', 'five', '()I'] }, IRETURN] },
+      { name: 'inits', desc: '()I', code: [GETSTATIC, sn, IRETURN] },
+    ]), null, null);
+    expect(await jvm.callStatic('U', 'five', '()I')).toBe(5);
+    expect(await jvm.callStatic('U', 'five', '()I')).toBe(5);
+    expect(await jvm.callStatic('U', 'get', '()I')).toBe(7);
+    expect(await jvm.callStatic('U', 'bump', '()I')).toBe(8);
+    expect(await jvm.callStatic('U', 'bump', '()I')).toBe(9);
+    expect(await jvm.callStatic('U', 'get', '()I')).toBe(9);
+    expect(await jvm.callStatic('U', 'inits', '()I')).toBe(1);
+    expect(quickOp(jvm, 'U', 'five', '()I', 0)).toBeGreaterThanOrEqual(0x100);
+    expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBeGreaterThanOrEqual(0x100);
+    expect(quickOp(jvm, 'U', 'bump', '()I', 5)).toBeGreaterThanOrEqual(0x100);
+  });
+
+  it('a static access whose class fails to initialise is never quickened', async () => {
+    const jvm = newJvm();
+    const rte = 'java/lang/RuntimeException';
+    jvm.loader.define('Bad', assembleClass('Bad', [
+      { name: '<clinit>', desc: '()V', code: [NEW, { c: ['class', rte] }, DUP, INVOKESPECIAL, { c: ['method', rte, '<init>', '()V'] }, ATHROW] },
+    ], [['x', 'I']]), null, null);
+    jvm.loader.define('U', assembleClass('U', [{ name: 'get', desc: '()I', code: [GETSTATIC, { c: ['field', 'Bad', 'x', 'I'] }, IRETURN] }]), null, null);
+    await expect(jvm.callStatic('U', 'get', '()I')).rejects.toThrow(/ExceptionInInitializerError/);
+    await expect(jvm.callStatic('U', 'get', '()I')).rejects.toThrow('java.lang.NoClassDefFoundError');
+    expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBe(GETSTATIC);
+  });
+
+  it('a plain call made in place passes wide arguments and returns wide values like the first, slower one', async () => {
+    const jvm = newJvm();
+    const I2L = 0x85, LADD = 0x61, ILOAD_0 = 0x1a, LLOAD_1b = 0x1f;
+    jvm.loader.define('W', assembleClass('W', [
+      { name: 'add', desc: '(IJ)J', code: [ILOAD_0, I2L, LLOAD_1b, LADD, LRETURN] },
+      { name: 'go', desc: '()J', code: [ICONST_2, LDC2_W, { c: ['long', 2n ** 40n] }, INVOKESTATIC, { c: ['method', 'W', 'add', '(IJ)J'] }, LRETURN] },
+    ]), null, null);
+    for (let i = 0; i < 3; i++) expect(await jvm.callStatic('W', 'go', '()J')).toBe(2n ** 40n + 2n);
+    expect(jvm.loader.loadBoot('W')!.findMethod('add', '(IJ)J')!.plain).toBe(true);
+  });
+
+  it('an exception from a callee entered in place reaches the caller\'s handler with a clean stack', async () => {
+    const jvm = newJvm();
+    jvm.loader.define('X', assembleClass('X', [
+      { name: 'boom', desc: '()I', code: [ICONST_1, ICONST_0, IDIV, IRETURN] },
+      {
+        name: 'safe', desc: '()I',
+        code: [ICONST_2, INVOKESTATIC, { c: ['method', 'X', 'boom', '()I'] }, IADD, IRETURN, POP, BIPUSH, 7, IRETURN],
+        handlers: [[0, 5, 6, 'java/lang/ArithmeticException']],
+      },
+    ]), null, null);
+    for (let i = 0; i < 3; i++) expect(await jvm.callStatic('X', 'safe', '()I')).toBe(7);
+  });
+});

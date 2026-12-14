@@ -18,7 +18,6 @@ import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
-import type { CompiledMethod } from './jit';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
@@ -97,14 +96,24 @@ export interface JMethod {
   readonly loopHooks?: ReadonlyMap<number, LoopHookFn> | undefined;
   /** The interpreter's frameless shape of a trivial method (null: none; undefined: not known yet). */
   tiny?: Tiny | null | undefined;
-  /** Null-filled locals and operand stack a new frame copies (the interpreter's cache). */
-  frameTemplate?: { readonly locals: readonly JValue[]; readonly stack: readonly JValue[] } | undefined;
+  /**
+   * The interpreter's copy of `code`, at the same pcs, made on the method's first run: instructions whose reference
+   * has been resolved are rewritten in it to quick forms (interpreter.ts), with what they resolved in `refs`.
+   */
+  quick?: Int32Array | undefined;
+  /** The fields and methods the quick forms in `quick` refer to, by the index their instruction carries. */
+  refs?: unknown[] | undefined;
+  /**
+   * True once the method is known to be called by pushing a frame and nothing more: bytecode that is not
+   * synchronized, with no intrinsic and no frameless shape (the interpreter's cache).
+   */
+  plain?: boolean | undefined;
+  /** How many slots a frame's local variables take (the interpreter's cache; undefined until the first call). */
+  frameLocals?: number | undefined;
+  /** How many slots a frame takes in all: its local variables, then its operand stack. */
+  frameSlots?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
-  /** The method compiled to JavaScript (jit.ts): undefined until it is hot, null when it stays interpreted. */
-  jit?: CompiledMethod | null | undefined;
-  /** The backward branches it has taken while interpreted (jit.ts compiles it at JIT_THRESHOLD). */
-  heat: number;
 }
 
 /**
@@ -285,10 +294,12 @@ export class JClass {
         native: undefined,
         intrinsic: boot ? init.intrinsics?.get(key) : undefined,
         loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
-        frameTemplate: undefined,
+        plain: undefined,
+        frameLocals: undefined,
+        frameSlots: undefined,
         tiny: undefined,
-        jit: undefined,
-        heat: 0,
+        quick: undefined,
+        refs: undefined,
       });
     }
     this.methods = methods;

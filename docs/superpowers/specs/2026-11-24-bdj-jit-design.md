@@ -1,8 +1,9 @@
 # BD-J JIT: a bytecode-to-JavaScript compiler for hot methods — Design Spec
 
 Date: 2026-11-24
-Status: First slice implemented on branch `bdj-jit`, off by default in the player (§8, §9: correct, but no faster at
-start-up where it could be measured).
+Status: Removed on 2026-12-14. Built on branch `bdj-jit` and kept off in the player (§8, §9: correct, but no faster at
+start-up where it could be measured); taken out when the interpreter's speed work began
+(`2026-12-14-bdj-interpreter-speed-design.md`). This spec stays as the record of what was built and measured.
 Builds on: `2026-10-16-m5c-bdj-playback-design.md` §4.7 (stage 2), `2026-10-15-m5b-bdj-jvm-core-design.md` (the JVM).
 
 ## 1. Why

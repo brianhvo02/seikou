@@ -16,22 +16,19 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
-import { JIT_EXIT_CONTINUE, JIT_EXIT_YIELD, compileMethod, jitRuntime as withSharedSteps } from './jit';
-import type { CompiledMethod, JitRuntime } from './jit';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
- * taking two slots in each. A native method has a marker frame with no slots while it runs.
+ * taking two slots in each. The slots are a window on the thread's `values`: the locals from `base`, the operand
+ * stack after them. A native method has a marker frame with no slots while it runs.
  */
 export interface Frame {
   readonly method: JMethod;
   /** The bytecode offset of the instruction running, or to run next once the frame resumes. */
   pc: number;
-  /** Local variables (§2.6.1), parameters first. */
-  readonly locals: JValue[];
-  /** The operand stack (§2.6.2), its top at `sp - 1`. */
-  readonly stack: JValue[];
-  /** How many operand-stack slots are in use. */
+  /** Where the local variables (§2.6.1, parameters first) start in the thread's `values`. */
+  readonly base: number;
+  /** One past the top of the operand stack (§2.6.2), as an index into the thread's `values`. */
   sp: number;
   /** Receives the frame's return value or exception instead of its caller, for a call a native made (Invoke). */
   then?: (ret: JValue | undefined, thrown: JObject | null) => NativeResult;
@@ -82,20 +79,29 @@ export type ExitReason = 'budget' | 'blocked' | 'finished';
 export const MAX_FRAMES = 4000;
 
 class JFrame implements Frame {
-  pc = 0;
-  sp = 0;
+  pc: number;
   /** Where to continue once the call made at `pc` completes; `pc` itself to retry the instruction. */
-  nextPc = 0;
+  nextPc: number;
   /** The pending native call returns a double, which takes two slots (a number alone does not say so). */
-  wideResult = false;
-  then: ((ret: JValue | undefined, thrown: JObject | null) => NativeResult) | undefined = undefined;
+  wideResult: boolean;
+  then: ((ret: JValue | undefined, thrown: JObject | null) => NativeResult) | undefined;
   /** The monitor a synchronized method holds. */
-  lock: JObject | null = null;
+  lock: JObject | null;
   constructor(
     readonly method: JMethod,
-    readonly locals: JValue[],
-    readonly stack: JValue[],
-  ) {}
+    readonly base: number,
+    public sp: number,
+    /** One past the frame's last slot: where the next frame's slots may start when this one is not calling it. */
+    readonly end: number,
+  ) {
+    // assigned here, not as field initialisers: JavaScriptCore without a JIT makes an object with initialisers at
+    // half the speed, and a frame is made for every call
+    this.pc = 0;
+    this.nextPc = 0;
+    this.wideResult = false;
+    this.then = undefined;
+    this.lock = null;
+  }
 }
 
 /** An exception the interpreter raises, created once the frame's pc is saved so the stack trace is right. */
@@ -128,13 +134,27 @@ export function andThen(
   return k(r);
 }
 
-function newFrame(m: JMethod): JFrame {
-  let t = m.frameTemplate;
-  if (t === undefined) {
-    const code = m.code!;
-    t = m.frameTemplate = { locals: new Array<JValue>(Math.max(code.maxLocals, m.argSlots)).fill(null), stack: new Array<JValue>(code.maxStack).fill(null) };
-  }
-  return new JFrame(m, t.locals.slice(), t.stack.slice());
+/** Sets and returns how many slots `m`'s local variables take, and sets how many its whole frame takes. */
+function sizeFrame(m: JMethod): number {
+  const code = m.code!;
+  const locals = (m.frameLocals = Math.max(code.maxLocals, m.argSlots));
+  m.frameSlots = locals + code.maxStack;
+  return locals;
+}
+
+/** A frame for `m` whose locals start at `base` of `t.values`, which grows to hold it. */
+function newFrame(t: JThread, m: JMethod, base: number): JFrame {
+  const locals = m.frameLocals ?? sizeFrame(m);
+  const end = base + m.frameSlots!;
+  const values = t.values;
+  if (end > values.length) for (let n = end + 256; values.length < n; ) values.push(null);
+  return new JFrame(m, base, base + locals, end);
+}
+
+/** Where a frame pushed on `t` by anything but a call from its top frame starts: past every slot in use. */
+function freeBase(t: JThread): number {
+  const n = t.frames.length;
+  return n === 0 ? 0 : (t.frames[n - 1] as JFrame).end;
 }
 
 /** Applies a native's result to the thread's top frame, or ends the thread when it has none. */
@@ -174,17 +194,18 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
-      const callee = newFrame(m);
-      let s = 0;
+      const callee = newFrame(t, m, freeBase(t));
+      const values = t.values;
+      let s = callee.base;
       let k = 0;
-      if (!m.isStatic) callee.locals[s++] = inv.args[k++]!;
+      if (!m.isStatic) values[s++] = inv.args[k++]!;
       for (const a of m.argTypes) {
-        callee.locals[s] = inv.args[k++]!;
+        values[s] = inv.args[k++]!;
         s += isWide(a) ? 2 : 1;
       }
       callee.then = (ret, e) => (e ? thrown(e) : inv.then(ret));
       if (m.isSynchronized) {
-        callee.lock = m.isStatic ? jvm.mirror(m.cls) : (callee.locals[0] as JObject);
+        callee.lock = m.isStatic ? jvm.mirror(m.cls) : (values[callee.base] as JObject);
         if (!jvm.threads.monitorEnter(t, callee.lock)) {
           jvm.threads.later(t, inv);
           return;
@@ -207,7 +228,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
       return;
     }
     if (r !== undefined) {
-      caller.stack[caller.sp++] = r;
+      t.values[caller.sp++] = r;
       if (typeof r === 'bigint' || caller.wideResult) caller.sp++;
     }
     caller.pc = caller.nextPc;
@@ -231,14 +252,13 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
   );
 }
 
-const NO_VALUES: JValue[] = [];
-
 /**
  * Runs a native with a marker frame on the thread while it runs synchronously, so stack walks (exceptions it
  * throws, getCallerClass) see it as HotSpot's native frame; the marker is gone before its result is applied.
  */
 function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[]): NativeResult {
-  t.frames.push(new JFrame(m, NO_VALUES, NO_VALUES));
+  const top = freeBase(t);
+  t.frames.push(new JFrame(m, top, top, top));
   let failed = false;
   try {
     const fn = (m.native ??= jvm.natives.get(m.nativeKey));
@@ -280,8 +300,9 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     const handler = findHandler(jvm, f, exc);
     unwindObserver?.(exc, f.method, handler >= 0);
     if (handler >= 0) {
-      f.stack[0] = exc;
-      f.sp = 1;
+      const bottom = f.base + f.method.frameLocals!;
+      t.values[bottom] = exc;
+      f.sp = bottom + 1;
       f.pc = handler;
       return;
     }
@@ -465,27 +486,28 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
   const tiny = m.tiny === null ? null : tinyOf(m);
   if (tiny && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
+    const stack = t.values;
     switch (tiny.kind) {
       case 'void':
         f.sp = base;
         break;
       case 'const':
-        f.stack[base] = tiny.value;
+        stack[base] = tiny.value;
         f.sp = base + 1;
         break;
       case 'get':
-        f.stack[base] = (f.stack[base] as JObject).fields[tiny.slot]!;
+        stack[base] = (stack[base] as JObject).fields[tiny.slot]!;
         f.sp = base + (tiny.wide ? 2 : 1);
         break;
       case 'length': {
-        const arr = (f.stack[base] as JObject).fields[tiny.slot] as JArray | null;
+        const arr = (stack[base] as JObject).fields[tiny.slot] as JArray | null;
         if (arr === null) return callFrame(jvm, t, f, m, nextPc); // the bytecode throws the NullPointerException
-        f.stack[base] = arr.data.length;
+        stack[base] = arr.data.length;
         f.sp = base + 1;
         break;
       }
       case 'set':
-        (f.stack[base] as JObject).fields[tiny.slot] = f.stack[base + 1]!;
+        (stack[base] as JObject).fields[tiny.slot] = stack[base + 1]!;
         f.sp = base;
         break;
     }
@@ -496,15 +518,16 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
 }
 
 function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void {
+  const stack = t.values;
   const intrinsic = m.intrinsic;
   // at the frame limit the call throws StackOverflowError, as the bytecode's frame would
   if (intrinsic !== undefined && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
-    const v = intrinsic(jvm, t, m, f.stack, base);
+    const v = intrinsic(jvm, t, m, stack, base);
     if (v !== DECLINE) {
       f.sp = base;
       if (v !== undefined) {
-        f.stack[base] = v;
+        stack[base] = v;
         f.sp = base + (m.returnType === 'J' || m.returnType === 'D' ? 2 : 1);
       }
       f.pc = nextPc;
@@ -513,13 +536,13 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   }
   if (m.isNative) {
     let s = f.sp - m.argSlots;
-    const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (f.stack[s] as JObject)) : null;
+    const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (stack[s] as JObject)) : null;
     if (lock && !jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
     f.sp = s;
     const args: JValue[] = [];
-    if (!m.isStatic) args.push(f.stack[s++]!);
+    if (!m.isStatic) args.push(stack[s++]!);
     for (const a of m.argTypes) {
-      args.push(f.stack[s]!);
+      args.push(stack[s]!);
       s += isWide(a) ? 2 : 1;
     }
     f.nextPc = nextPc;
@@ -531,13 +554,14 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   if (t.frames.length >= MAX_FRAMES) throw new PendingThrow('java/lang/StackOverflowError');
   let lock: JObject | null = null;
   if (m.isSynchronized) {
-    lock = m.isStatic ? jvm.mirror(m.cls) : (f.stack[f.sp - m.argSlots] as JObject);
+    lock = m.isStatic ? jvm.mirror(m.cls) : (stack[f.sp - m.argSlots] as JObject);
     if (!jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
   }
-  const callee = newFrame(m);
-  callee.lock = lock;
+  if (m.plain === undefined) m.plain = !m.isSynchronized && intrinsic === undefined && m.tiny === null;
+  // the arguments on the caller's stack become the callee's first locals where they lie
   const base = f.sp - m.argSlots;
-  for (let i = 0; i < m.argSlots; i++) callee.locals[i] = f.stack[base + i]!;
+  const callee = newFrame(t, m, base);
+  callee.lock = lock;
   f.sp = base;
   f.nextPc = nextPc;
   t.frames.push(callee);
@@ -557,7 +581,7 @@ function ret(jvm: Jvm, t: JThread, f: JFrame, v: JValue | undefined, wide: boole
     return;
   }
   if (v !== undefined) {
-    caller.stack[caller.sp] = v;
+    t.values[caller.sp] = v;
     caller.sp += wide ? 2 : 1;
   }
   caller.pc = caller.nextPc;
@@ -682,71 +706,41 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
 }
 
 /**
- * The interpreter's functions compiled methods call (jit.ts), and the register their exit kind is left in; made on the
- * first compile, since some come from modules that import this one.
+ * Quick forms: what an instruction becomes once its reference is resolved, written over it in `JMethod.quick`
+ * (numbered above every real opcode). The interpreter's cases name them by number: JavaScriptCore makes a jump table
+ * of a switch only when every case is a number literal, and without one each instruction tests the cases in turn. The word after the opcode is an index into `JMethod.refs` (the field or method
+ * resolved), or for the instance field forms the field's slot.
  */
-let jitRuntime: JitRuntime | null = null;
+const Q_GETFIELD = 0x100;
+const Q_GETFIELD_WIDE = 0x101;
+const Q_PUTFIELD = 0x102;
+const Q_PUTFIELD_WIDE = 0x103;
+/** A static field of an initialised class: refs holds the field. */
+const Q_GETSTATIC = 0x104;
+const Q_PUTSTATIC = 0x105;
+/** refs holds the method resolved; the target is picked from the receiver's vtable. */
+const Q_INVOKEVIRTUAL = 0x106;
+/** refs holds the method called (after invokespecial's superclass rule). */
+const Q_INVOKESPECIAL = 0x107;
+/** refs holds the method called, of an initialised class. */
+const Q_INVOKESTATIC = 0x108;
 
-const makeJitRuntime = (): JitRuntime =>
-  withSharedSteps({
-  exit: JIT_EXIT_CONTINUE,
-  depth: 0,
-  resolveClass,
-  resolveField,
-  resolveMethod,
-  resolveLdc,
-  call: call as JitRuntime['call'],
-  ret: ret as JitRuntime['ret'],
-  ensureInit: ensureInit as JitRuntime['ensureInit'],
-  throwInto,
-  caught: caught as JitRuntime['caught'],
-  checkIndex,
-  multiArray,
-  toInt,
-  toLong,
-  longToFloat,
-  fcmp,
-  selectMethod,
-  linkCallSite,
-  externalName,
-  PendingThrow: PendingThrow as unknown as JitRuntime['PendingThrow'],
-  LoadPending: LoadPending as unknown as JitRuntime['LoadPending'],
-  DECLINE,
-  });
-
-/** Compiles `m` once it is hot (JvmOptions.jit); null, kept on the method, when it stays interpreted. */
-function jitCompile(jvm: Jvm, m: JMethod): CompiledMethod | null {
-  let compiled: CompiledMethod | null = null;
-  const start = performance.now();
-  try {
-    const r = compileMethod(m, (jitRuntime ??= makeJitRuntime()));
-    if (typeof r === 'function') compiled = r;
-    else jvm.noteJit(m, r);
-  } catch (e) {
-    jvm.noteJit(m, 'failed', e);
-  }
-  jvm.jitCompileMs += performance.now() - start;
-  if (compiled) jvm.noteJit(m, 'compiled');
-  m.jit = compiled;
-  return compiled;
+/** Makes `m`'s quick code: a copy of its bytecode at the same pcs, with no instruction quickened yet. */
+function quicken(m: JMethod): Int32Array {
+  m.refs = [];
+  return (m.quick = Int32Array.from(m.code!.code));
 }
 
-/**
- * A taken backward branch in an interpreted frame of `m`: true once the method is compiled, or hot enough to be, so
- * the frame goes back to the outer loop, which runs it compiled from the branch's target.
- */
-function hotLoop(m: JMethod, threshold: number): boolean {
-  const jit = m.jit;
-  if (jit === null) return false;
-  return jit !== undefined || ++m.heat >= threshold;
+/** Rewrites the instruction at `pc` of `code` to quick form `op`, referring to `ref` through `refs`. */
+function quickenRef(code: Int32Array, refs: unknown[], pc: number, op: number, ref: unknown): void {
+  code[pc + 1] = refs.length;
+  refs.push(ref);
+  code[pc] = op;
 }
 
 function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   const prof = profile;
-  // the JIT is off while profiling, which counts bytecodes per method as the interpreter runs them
-  const jitThreshold = prof ? Infinity : jvm.jitThreshold;
-  const jitOn = jitThreshold !== Infinity;
-  if (jitRuntime) jitRuntime.depth = 0;
+  const frames = t.frames;
   let profMethod: JMethod | null = null;
   let profBudget = budget;
   outer: for (;;) {
@@ -757,31 +751,23 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
     if (t.state === 'terminated') return 'finished';
     if (t.state !== 'runnable') return 'blocked';
     if (jvm.threads.preempted) return 'budget';
-    const f = t.frames[t.frames.length - 1] as JFrame | undefined;
-    if (!f) {
+    const top = frames[frames.length - 1] as JFrame | undefined;
+    if (!top) {
       t.state = 'terminated';
       return 'finished';
     }
+    // The frame running and what the loop keeps of it. A plain call or return changes them in place (below); every
+    // other change of frame comes back through here.
+    let f = top;
     if (prof) {
       profMethod = f.method;
       profBudget = budget;
     }
-    if (jitOn) {
-      const m = f.method;
-      let jit = m.jit;
-      if (jit === undefined && m.heat >= jitThreshold) jit = jitCompile(jvm, m);
-      if (jit) {
-        budget = jit(jvm, t, f, budget);
-        const exit = jitRuntime!.exit;
-        if (exit === JIT_EXIT_CONTINUE) continue outer;
-        if (exit === JIT_EXIT_YIELD) return 'budget';
-        // JIT_EXIT_INTERPRET: the frame's pc and sp are set; the interpreter goes on from there
-      }
-    }
-    const cls = f.method.cls;
-    const code = f.method.code!.code;
-    const stack = f.stack;
-    const locals = f.locals;
+    let cls = f.method.cls;
+    let code = f.method.quick ?? quicken(f.method);
+    let refs = f.method.refs!;
+    const stack = t.values;
+    let lb = f.base;
     let pc = f.pc;
     let sp = f.sp;
     try {
@@ -793,10 +779,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           return 'budget';
         }
         const op = code[pc]!;
-        // The frame's pc is needed by what can see it: calls, class initialisation and loading, exceptions made on
-        // the spot, monitors (all from getstatic on, and ldc). The other instructions throw only PendingThrow, whose
+        // An instruction that calls, loads or initialises a class, makes an exception on the spot or waits on a monitor
+        // stores the frame's pc first (`f.pc = pc`), since those can see it; the others throw only PendingThrow, whose
         // catch below stores it.
-        if (op >= 0xb2 || op === 0x12 || op === 0x13) f.pc = pc;
         switch (op) {
           case 0x00: // nop
             pc++;
@@ -832,12 +817,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           case 0x12: { // ldc
+            f.pc = pc;
             const v = resolveLdc(jvm, t, cls, code[pc + 1]!);
             stack[sp++] = v;
             pc += 2;
             break;
           }
           case 0x13: { // ldc_w
+            f.pc = pc;
             const v = resolveLdc(jvm, t, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             stack[sp++] = v;
             pc += 3;
@@ -849,34 +836,34 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           case 0x15: case 0x17: case 0x19: // iload, fload, aload
-            stack[sp++] = locals[code[pc + 1]!]!;
+            stack[sp++] = stack[lb + code[pc + 1]!]!;
             pc += 2;
             break;
           case 0x16: case 0x18: // lload, dload
-            stack[sp] = locals[code[pc + 1]!]!;
+            stack[sp] = stack[lb + code[pc + 1]!]!;
             sp += 2;
             pc += 2;
             break;
           case 0x1a: case 0x1b: case 0x1c: case 0x1d: // iload_<n>
-            stack[sp++] = locals[op - 0x1a]!;
+            stack[sp++] = stack[lb + op - 0x1a]!;
             pc++;
             break;
           case 0x1e: case 0x1f: case 0x20: case 0x21: // lload_<n>
-            stack[sp] = locals[op - 0x1e]!;
+            stack[sp] = stack[lb + op - 0x1e]!;
             sp += 2;
             pc++;
             break;
           case 0x22: case 0x23: case 0x24: case 0x25: // fload_<n>
-            stack[sp++] = locals[op - 0x22]!;
+            stack[sp++] = stack[lb + op - 0x22]!;
             pc++;
             break;
           case 0x26: case 0x27: case 0x28: case 0x29: // dload_<n>
-            stack[sp] = locals[op - 0x26]!;
+            stack[sp] = stack[lb + op - 0x26]!;
             sp += 2;
             pc++;
             break;
           case 0x2a: case 0x2b: case 0x2c: case 0x2d: // aload_<n>
-            stack[sp++] = locals[op - 0x2a]!;
+            stack[sp++] = stack[lb + op - 0x2a]!;
             pc++;
             break;
           case 0x2e: case 0x30: case 0x32: case 0x33: case 0x34: case 0x35: { // iaload, faload, aaload, baload, caload, saload
@@ -895,34 +882,34 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0x36: case 0x38: case 0x3a: // istore, fstore, astore
-            locals[code[pc + 1]!] = stack[--sp]!;
+            stack[lb + code[pc + 1]!] = stack[--sp]!;
             pc += 2;
             break;
           case 0x37: case 0x39: // lstore, dstore
             sp -= 2;
-            locals[code[pc + 1]!] = stack[sp]!;
+            stack[lb + code[pc + 1]!] = stack[sp]!;
             pc += 2;
             break;
           case 0x3b: case 0x3c: case 0x3d: case 0x3e: // istore_<n>
-            locals[op - 0x3b] = stack[--sp]!;
+            stack[lb + op - 0x3b] = stack[--sp]!;
             pc++;
             break;
           case 0x3f: case 0x40: case 0x41: case 0x42: // lstore_<n>
             sp -= 2;
-            locals[op - 0x3f] = stack[sp]!;
+            stack[lb + op - 0x3f] = stack[sp]!;
             pc++;
             break;
           case 0x43: case 0x44: case 0x45: case 0x46: // fstore_<n>
-            locals[op - 0x43] = stack[--sp]!;
+            stack[lb + op - 0x43] = stack[--sp]!;
             pc++;
             break;
           case 0x47: case 0x48: case 0x49: case 0x4a: // dstore_<n>
             sp -= 2;
-            locals[op - 0x47] = stack[sp]!;
+            stack[lb + op - 0x47] = stack[sp]!;
             pc++;
             break;
           case 0x4b: case 0x4c: case 0x4d: case 0x4e: // astore_<n>
-            locals[op - 0x4b] = stack[--sp]!;
+            stack[lb + op - 0x4b] = stack[--sp]!;
             pc++;
             break;
           case 0x4f: case 0x51: case 0x55: case 0x56: { // iastore, fastore, castore, sastore
@@ -1220,7 +1207,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           case 0x84: { // iinc
             const n = code[pc + 1]!;
-            locals[n] = ((locals[n] as number) + ((code[pc + 2]! << 24) >> 24)) | 0;
+            stack[lb + n] = ((stack[lb + n] as number) + ((code[pc + 2]! << 24) >> 24)) | 0;
             pc += 3;
             break;
           }
@@ -1314,7 +1301,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const taken =
               op === 0x99 ? v === 0 : op === 0x9a ? v !== 0 : op === 0x9b ? v < 0 : op === 0x9c ? v >= 0 : op === 0x9d ? v > 0 : v <= 0;
             const to = pc + (taken ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1325,7 +1311,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const taken =
               op === 0x9f ? a === b : op === 0xa0 ? a !== b : op === 0xa1 ? a < b : op === 0xa2 ? a >= b : op === 0xa3 ? a > b : a <= b;
             const to = pc + (taken ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1333,13 +1318,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             sp -= 2;
             const same = stack[sp] === stack[sp + 1];
             const to = pc + (same === (op === 0xa5) ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
           case 0xa7: { // goto
             const to = pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1348,7 +1331,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16;
             break;
           case 0xa9: // ret
-            pc = locals[code[pc + 1]!] as number;
+            pc = stack[lb + code[pc + 1]!] as number;
             break;
           case 0xaa: { // tableswitch
             const p = (pc + 4) & ~3;
@@ -1378,41 +1361,92 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xac: case 0xae: case 0xb0: // ireturn, freturn, areturn
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              const v = stack[sp - 1]!;
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              stack[sp++] = v;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, stack[sp - 1]!, false);
             continue outer;
           case 0xad: case 0xaf: // lreturn, dreturn
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              const v = stack[sp - 2]!;
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              stack[sp] = v;
+              sp += 2;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, stack[sp - 2]!, true);
             continue outer;
           case 0xb1: // return
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, undefined, false);
             continue outer;
           case 0xb2: { // getstatic
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
             if (fld.cls.state !== 'initialized') {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_GETSTATIC, fld);
             stack[sp] = fld.cls.staticValues[fld.slot]!;
             sp += fld.wide ? 2 : 1;
             pc += 3;
             break;
           }
           case 0xb3: { // putstatic
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
             if (fld.cls.state !== 'initialized') {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_PUTSTATIC, fld);
             sp -= fld.wide ? 2 : 1;
             fld.cls.staticValues[fld.slot] = stack[sp]!;
             pc += 3;
             break;
           }
           case 0xb4: { // getfield
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            code[pc + 1] = fld.slot;
+            code[pc] = fld.wide ? Q_GETFIELD_WIDE : Q_GETFIELD;
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             stack[sp - 1] = o.fields[fld.slot]!;
@@ -1421,8 +1455,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb5: { // putfield
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            code[pc + 1] = fld.slot;
+            code[pc] = fld.wide ? Q_PUTFIELD_WIDE : Q_PUTFIELD;
             sp -= fld.wide ? 2 : 1;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
@@ -1432,9 +1469,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb6: { // invokevirtual
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
+            if (!m.cls.isInterface) quickenRef(code, refs, pc, Q_INVOKEVIRTUAL, m);
             let target = m;
             if (m.cls.isInterface) target = selectMethod(recv.cls, m) ?? m;
             else if (m.vtableIndex >= 0) target = recv.cls.vtable[m.vtableIndex]!;
@@ -1446,6 +1485,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xb7: { // invokespecial
+            f.pc = pc;
             let m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
             if (
@@ -1458,19 +1498,23 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             ) {
               m = cls.superClass!.findMethod(m.name, m.desc) ?? m;
             }
+            quickenRef(code, refs, pc, Q_INVOKESPECIAL, m);
             f.sp = sp;
             call(jvm, t, f, m, pc + 3);
             continue outer;
           }
           case 0xb8: { // invokestatic
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!m.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
             f.sp = sp;
             if (m.cls.state !== 'initialized' && !ensureInit(jvm, t, f, m.cls)) continue outer;
+            if (m.cls.state === 'initialized') quickenRef(code, refs, pc, Q_INVOKESTATIC, m);
             call(jvm, t, f, m, pc + 3);
             continue outer;
           }
           case 0xb9: { // invokeinterface
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
@@ -1489,6 +1533,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xba: { // invokedynamic: linked once per instruction, then a call of its call site
+            f.pc = pc;
             const site = f.method.callSites?.get(pc);
             if (!site) throw new LoadPending(linkCallSite(jvm, t, f.method, pc, (code[pc + 1]! << 8) | code[pc + 2]!));
             f.sp = sp;
@@ -1496,6 +1541,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xbb: { // new
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (c.isInterface || c.access & ACC_ABSTRACT) throw new PendingThrow('java/lang/InstantiationError', externalName(c.name));
             if (c.state !== 'initialized') {
@@ -1507,6 +1553,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbc: { // newarray
+            f.pc = pc;
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
             const loader = jvm.loader;
@@ -1516,6 +1563,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbd: { // anewarray
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
@@ -1531,12 +1579,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbf: { // athrow
+            f.pc = pc;
             const e = stack[sp - 1] as JObject | null;
             if (e === null) throw new PendingThrow('java/lang/NullPointerException');
             throwInto(jvm, t, e);
             continue outer;
           }
           case 0xc0: { // checkcast
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             if (o !== null) {
               const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
@@ -1548,12 +1598,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc1: { // instanceof
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             stack[sp - 1] = o !== null && o.cls.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
             pc += 3;
             break;
           }
           case 0xc2: { // monitorenter
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             if (!jvm.threads.monitorEnter(t, o)) {
@@ -1565,6 +1617,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc3: { // monitorexit
+            f.pc = pc;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             jvm.threads.monitorExit(t, o);
@@ -1584,24 +1637,24 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const n = (code[pc + 2]! << 8) | code[pc + 3]!;
             switch (wop) {
               case 0x15: case 0x17: case 0x19:
-                stack[sp++] = locals[n]!;
+                stack[sp++] = stack[lb + n]!;
                 break;
               case 0x16: case 0x18:
-                stack[sp] = locals[n]!;
+                stack[sp] = stack[lb + n]!;
                 sp += 2;
                 break;
               case 0x36: case 0x38: case 0x3a:
-                locals[n] = stack[--sp]!;
+                stack[lb + n] = stack[--sp]!;
                 break;
               case 0x37: case 0x39:
                 sp -= 2;
-                locals[n] = stack[sp]!;
+                stack[lb + n] = stack[sp]!;
                 break;
               case 0xa9:
-                pc = locals[n] as number;
+                pc = stack[lb + n] as number;
                 continue;
               case 0x84:
-                locals[n] = ((locals[n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
+                stack[lb + n] = ((stack[lb + n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
                 pc += 6;
                 continue;
               default:
@@ -1611,6 +1664,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc5: { // multianewarray
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const dims = code[pc + 3]!;
             sp -= dims;
@@ -1623,12 +1677,16 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xc6: case 0xc7: { // ifnull, ifnonnull
             const isNull = stack[--sp] === null;
             const to = pc + (isNull === (op === 0xc6) ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
           case 0xcb: { // a goto with a loop hook (natives/intrinsics)
+            f.pc = pc;
+            // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
+            const n = f.method.frameLocals!;
+            const locals = stack.slice(lb, lb + n);
             const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
+            for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;
           }
@@ -1639,6 +1697,123 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             stack[sp++] = pc + 5;
             pc += s32(code, pc + 1);
             break;
+          case 0x100: { // Q_GETFIELD
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            pc += 3;
+            break;
+          }
+          case 0x101: { // Q_GETFIELD_WIDE
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            sp++;
+            pc += 3;
+            break;
+          }
+          case 0x102: { // Q_PUTFIELD
+            const v = stack[--sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x103: { // Q_PUTFIELD_WIDE
+            sp -= 2;
+            const v = stack[sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x104: { // Q_GETSTATIC
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += fld.wide ? 2 : 1;
+            pc += 3;
+            break;
+          }
+          case 0x105: { // Q_PUTSTATIC
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= fld.wide ? 2 : 1;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x106: { // Q_INVOKEVIRTUAL
+            f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            const recv = stack[sp - m.argSlots] as JObject | null;
+            if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
+            const target = m.vtableIndex >= 0 ? recv.cls.vtable[m.vtableIndex]! : m;
+            if (target.plain === true && prof === null && frames.length < MAX_FRAMES && sp - target.argSlots + target.frameSlots! <= stack.length) {
+              // a plain call: the same as call() and the loop's start, in place
+              const base = sp - target.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(target, base, base + target.frameLocals!, base + target.frameSlots!);
+              frames.push(f);
+              cls = target.cls;
+              code = target.quick ?? quicken(target);
+              refs = target.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
+            if (target.access & ACC_ABSTRACT) {
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+            }
+            f.sp = sp;
+            call(jvm, t, f, target, pc + 3);
+            continue outer;
+          }
+          case 0x107: { // Q_INVOKESPECIAL
+            f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
+            if (m.plain === true && prof === null && frames.length < MAX_FRAMES && sp - m.argSlots + m.frameSlots! <= stack.length) {
+              const base = sp - m.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
+              frames.push(f);
+              cls = m.cls;
+              code = m.quick ?? quicken(m);
+              refs = m.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
+            f.sp = sp;
+            call(jvm, t, f, m, pc + 3);
+            continue outer;
+          }
+          case 0x108: { // Q_INVOKESTATIC
+            f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            if (m.plain === true && prof === null && frames.length < MAX_FRAMES && sp - m.argSlots + m.frameSlots! <= stack.length) {
+              const base = sp - m.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
+              frames.push(f);
+              cls = m.cls;
+              code = m.quick ?? quicken(m);
+              refs = m.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
+            f.sp = sp;
+            call(jvm, t, f, m, pc + 3);
+            continue outer;
+          }
           default:
             throw new PendingThrow('java/lang/VerifyError', `bad opcode ${op} in ${externalName(cls.name)}.${f.method.name}`);
         }
@@ -1651,7 +1826,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
 }
 
 
-function s32(code: Uint8Array, p: number): number {
+function s32(code: Int32Array, p: number): number {
   return (code[p]! << 24) | (code[p + 1]! << 16) | (code[p + 2]! << 8) | code[p + 3]!;
 }
 

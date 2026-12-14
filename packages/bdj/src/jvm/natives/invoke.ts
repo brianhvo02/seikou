@@ -416,10 +416,12 @@ function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: bool
     native: fn,
     intrinsic: undefined,
     loopHooks: undefined,
-    frameTemplate: undefined,
+    plain: undefined,
+    frameLocals: undefined,
+    frameSlots: undefined,
     tiny: undefined,
-    jit: undefined,
-    heat: 0,
+    quick: undefined,
+    refs: undefined,
   };
 }
 

@@ -1,5 +1,5 @@
-// Counts bytecodes and calls per Java method over a BD-J disc's start-up (the interpreter's profile; the JIT is off
-// while it counts): npx tsx tests/bdj/bench-profile.ts <disc dir>.
+// Counts bytecodes and calls per Java method over a BD-J disc's start-up (the interpreter's profile):
+// npx tsx tests/bdj/bench-profile.ts <disc dir>.
 import { replayPlayerBdj } from './replay-player';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 const disc = process.argv[2] ?? 'fixtures/local/BDJ_DISC_A';
