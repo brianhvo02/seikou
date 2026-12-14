@@ -19,17 +19,16 @@ import { DECLINE } from './natives/intrinsics/common';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
- * taking two slots in each. A native method has a marker frame with no slots while it runs.
+ * taking two slots in each. The slots are a window on the thread's `values`: the locals from `base`, the operand
+ * stack after them. A native method has a marker frame with no slots while it runs.
  */
 export interface Frame {
   readonly method: JMethod;
   /** The bytecode offset of the instruction running, or to run next once the frame resumes. */
   pc: number;
-  /** Local variables (§2.6.1), parameters first. */
-  readonly locals: JValue[];
-  /** The operand stack (§2.6.2), its top at `sp - 1`. */
-  readonly stack: JValue[];
-  /** How many operand-stack slots are in use. */
+  /** Where the local variables (§2.6.1, parameters first) start in the thread's `values`. */
+  readonly base: number;
+  /** One past the top of the operand stack (§2.6.2), as an index into the thread's `values`. */
   sp: number;
   /** Receives the frame's return value or exception instead of its caller, for a call a native made (Invoke). */
   then?: (ret: JValue | undefined, thrown: JObject | null) => NativeResult;
@@ -81,7 +80,6 @@ export const MAX_FRAMES = 4000;
 
 class JFrame implements Frame {
   pc = 0;
-  sp = 0;
   /** Where to continue once the call made at `pc` completes; `pc` itself to retry the instruction. */
   nextPc = 0;
   /** The pending native call returns a double, which takes two slots (a number alone does not say so). */
@@ -91,8 +89,10 @@ class JFrame implements Frame {
   lock: JObject | null = null;
   constructor(
     readonly method: JMethod,
-    readonly locals: JValue[],
-    readonly stack: JValue[],
+    readonly base: number,
+    public sp: number,
+    /** One past the frame's last slot: where the next frame's slots may start when this one is not calling it. */
+    readonly end: number,
   ) {}
 }
 
@@ -126,13 +126,27 @@ export function andThen(
   return k(r);
 }
 
-function newFrame(m: JMethod): JFrame {
-  let t = m.frameTemplate;
-  if (t === undefined) {
-    const code = m.code!;
-    t = m.frameTemplate = { locals: new Array<JValue>(Math.max(code.maxLocals, m.argSlots)).fill(null), stack: new Array<JValue>(code.maxStack).fill(null) };
-  }
-  return new JFrame(m, t.locals.slice(), t.stack.slice());
+/** Sets and returns how many slots `m`'s local variables take, and sets how many its whole frame takes. */
+function sizeFrame(m: JMethod): number {
+  const code = m.code!;
+  const locals = (m.frameLocals = Math.max(code.maxLocals, m.argSlots));
+  m.frameSlots = locals + code.maxStack;
+  return locals;
+}
+
+/** A frame for `m` whose locals start at `base` of `t.values`, which grows to hold it. */
+function newFrame(t: JThread, m: JMethod, base: number): JFrame {
+  const locals = m.frameLocals ?? sizeFrame(m);
+  const end = base + m.frameSlots!;
+  const values = t.values;
+  if (end > values.length) for (let n = end + 256; values.length < n; ) values.push(null);
+  return new JFrame(m, base, base + locals, end);
+}
+
+/** Where a frame pushed on `t` by anything but a call from its top frame starts: past every slot in use. */
+function freeBase(t: JThread): number {
+  const n = t.frames.length;
+  return n === 0 ? 0 : (t.frames[n - 1] as JFrame).end;
 }
 
 /** Applies a native's result to the thread's top frame, or ends the thread when it has none. */
@@ -172,17 +186,18 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
-      const callee = newFrame(m);
-      let s = 0;
+      const callee = newFrame(t, m, freeBase(t));
+      const values = t.values;
+      let s = callee.base;
       let k = 0;
-      if (!m.isStatic) callee.locals[s++] = inv.args[k++]!;
+      if (!m.isStatic) values[s++] = inv.args[k++]!;
       for (const a of m.argTypes) {
-        callee.locals[s] = inv.args[k++]!;
+        values[s] = inv.args[k++]!;
         s += isWide(a) ? 2 : 1;
       }
       callee.then = (ret, e) => (e ? thrown(e) : inv.then(ret));
       if (m.isSynchronized) {
-        callee.lock = m.isStatic ? jvm.mirror(m.cls) : (callee.locals[0] as JObject);
+        callee.lock = m.isStatic ? jvm.mirror(m.cls) : (values[callee.base] as JObject);
         if (!jvm.threads.monitorEnter(t, callee.lock)) {
           jvm.threads.later(t, inv);
           return;
@@ -205,7 +220,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
       return;
     }
     if (r !== undefined) {
-      caller.stack[caller.sp++] = r;
+      t.values[caller.sp++] = r;
       if (typeof r === 'bigint' || caller.wideResult) caller.sp++;
     }
     caller.pc = caller.nextPc;
@@ -229,14 +244,13 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
   );
 }
 
-const NO_VALUES: JValue[] = [];
-
 /**
  * Runs a native with a marker frame on the thread while it runs synchronously, so stack walks (exceptions it
  * throws, getCallerClass) see it as HotSpot's native frame; the marker is gone before its result is applied.
  */
 function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[]): NativeResult {
-  t.frames.push(new JFrame(m, NO_VALUES, NO_VALUES));
+  const top = freeBase(t);
+  t.frames.push(new JFrame(m, top, top, top));
   let failed = false;
   try {
     const fn = (m.native ??= jvm.natives.get(m.nativeKey));
@@ -278,8 +292,9 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     const handler = findHandler(jvm, f, exc);
     unwindObserver?.(exc, f.method, handler >= 0);
     if (handler >= 0) {
-      f.stack[0] = exc;
-      f.sp = 1;
+      const bottom = f.base + f.method.frameLocals!;
+      t.values[bottom] = exc;
+      f.sp = bottom + 1;
       f.pc = handler;
       return;
     }
@@ -463,27 +478,28 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
   const tiny = m.tiny === null ? null : tinyOf(m);
   if (tiny && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
+    const stack = t.values;
     switch (tiny.kind) {
       case 'void':
         f.sp = base;
         break;
       case 'const':
-        f.stack[base] = tiny.value;
+        stack[base] = tiny.value;
         f.sp = base + 1;
         break;
       case 'get':
-        f.stack[base] = (f.stack[base] as JObject).fields[tiny.slot]!;
+        stack[base] = (stack[base] as JObject).fields[tiny.slot]!;
         f.sp = base + (tiny.wide ? 2 : 1);
         break;
       case 'length': {
-        const arr = (f.stack[base] as JObject).fields[tiny.slot] as JArray | null;
+        const arr = (stack[base] as JObject).fields[tiny.slot] as JArray | null;
         if (arr === null) return callFrame(jvm, t, f, m, nextPc); // the bytecode throws the NullPointerException
-        f.stack[base] = arr.data.length;
+        stack[base] = arr.data.length;
         f.sp = base + 1;
         break;
       }
       case 'set':
-        (f.stack[base] as JObject).fields[tiny.slot] = f.stack[base + 1]!;
+        (stack[base] as JObject).fields[tiny.slot] = stack[base + 1]!;
         f.sp = base;
         break;
     }
@@ -494,15 +510,16 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
 }
 
 function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void {
+  const stack = t.values;
   const intrinsic = m.intrinsic;
   // at the frame limit the call throws StackOverflowError, as the bytecode's frame would
   if (intrinsic !== undefined && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
-    const v = intrinsic(jvm, t, m, f.stack, base);
+    const v = intrinsic(jvm, t, m, stack, base);
     if (v !== DECLINE) {
       f.sp = base;
       if (v !== undefined) {
-        f.stack[base] = v;
+        stack[base] = v;
         f.sp = base + (m.returnType === 'J' || m.returnType === 'D' ? 2 : 1);
       }
       f.pc = nextPc;
@@ -511,13 +528,13 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   }
   if (m.isNative) {
     let s = f.sp - m.argSlots;
-    const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (f.stack[s] as JObject)) : null;
+    const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (stack[s] as JObject)) : null;
     if (lock && !jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
     f.sp = s;
     const args: JValue[] = [];
-    if (!m.isStatic) args.push(f.stack[s++]!);
+    if (!m.isStatic) args.push(stack[s++]!);
     for (const a of m.argTypes) {
-      args.push(f.stack[s]!);
+      args.push(stack[s]!);
       s += isWide(a) ? 2 : 1;
     }
     f.nextPc = nextPc;
@@ -529,13 +546,13 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   if (t.frames.length >= MAX_FRAMES) throw new PendingThrow('java/lang/StackOverflowError');
   let lock: JObject | null = null;
   if (m.isSynchronized) {
-    lock = m.isStatic ? jvm.mirror(m.cls) : (f.stack[f.sp - m.argSlots] as JObject);
+    lock = m.isStatic ? jvm.mirror(m.cls) : (stack[f.sp - m.argSlots] as JObject);
     if (!jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
   }
-  const callee = newFrame(m);
-  callee.lock = lock;
+  // the arguments on the caller's stack become the callee's first locals where they lie
   const base = f.sp - m.argSlots;
-  for (let i = 0; i < m.argSlots; i++) callee.locals[i] = f.stack[base + i]!;
+  const callee = newFrame(t, m, base);
+  callee.lock = lock;
   f.sp = base;
   f.nextPc = nextPc;
   t.frames.push(callee);
@@ -555,7 +572,7 @@ function ret(jvm: Jvm, t: JThread, f: JFrame, v: JValue | undefined, wide: boole
     return;
   }
   if (v !== undefined) {
-    caller.stack[caller.sp] = v;
+    t.values[caller.sp] = v;
     caller.sp += wide ? 2 : 1;
   }
   caller.pc = caller.nextPc;
@@ -736,8 +753,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
     const cls = f.method.cls;
     const code = f.method.quick ?? quicken(f.method);
     const refs = f.method.refs!;
-    const stack = f.stack;
-    const locals = f.locals;
+    const stack = t.values;
+    const lb = f.base;
     let pc = f.pc;
     let sp = f.sp;
     try {
@@ -806,34 +823,34 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           case 0x15: case 0x17: case 0x19: // iload, fload, aload
-            stack[sp++] = locals[code[pc + 1]!]!;
+            stack[sp++] = stack[lb + code[pc + 1]!]!;
             pc += 2;
             break;
           case 0x16: case 0x18: // lload, dload
-            stack[sp] = locals[code[pc + 1]!]!;
+            stack[sp] = stack[lb + code[pc + 1]!]!;
             sp += 2;
             pc += 2;
             break;
           case 0x1a: case 0x1b: case 0x1c: case 0x1d: // iload_<n>
-            stack[sp++] = locals[op - 0x1a]!;
+            stack[sp++] = stack[lb + op - 0x1a]!;
             pc++;
             break;
           case 0x1e: case 0x1f: case 0x20: case 0x21: // lload_<n>
-            stack[sp] = locals[op - 0x1e]!;
+            stack[sp] = stack[lb + op - 0x1e]!;
             sp += 2;
             pc++;
             break;
           case 0x22: case 0x23: case 0x24: case 0x25: // fload_<n>
-            stack[sp++] = locals[op - 0x22]!;
+            stack[sp++] = stack[lb + op - 0x22]!;
             pc++;
             break;
           case 0x26: case 0x27: case 0x28: case 0x29: // dload_<n>
-            stack[sp] = locals[op - 0x26]!;
+            stack[sp] = stack[lb + op - 0x26]!;
             sp += 2;
             pc++;
             break;
           case 0x2a: case 0x2b: case 0x2c: case 0x2d: // aload_<n>
-            stack[sp++] = locals[op - 0x2a]!;
+            stack[sp++] = stack[lb + op - 0x2a]!;
             pc++;
             break;
           case 0x2e: case 0x30: case 0x32: case 0x33: case 0x34: case 0x35: { // iaload, faload, aaload, baload, caload, saload
@@ -852,34 +869,34 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0x36: case 0x38: case 0x3a: // istore, fstore, astore
-            locals[code[pc + 1]!] = stack[--sp]!;
+            stack[lb + code[pc + 1]!] = stack[--sp]!;
             pc += 2;
             break;
           case 0x37: case 0x39: // lstore, dstore
             sp -= 2;
-            locals[code[pc + 1]!] = stack[sp]!;
+            stack[lb + code[pc + 1]!] = stack[sp]!;
             pc += 2;
             break;
           case 0x3b: case 0x3c: case 0x3d: case 0x3e: // istore_<n>
-            locals[op - 0x3b] = stack[--sp]!;
+            stack[lb + op - 0x3b] = stack[--sp]!;
             pc++;
             break;
           case 0x3f: case 0x40: case 0x41: case 0x42: // lstore_<n>
             sp -= 2;
-            locals[op - 0x3f] = stack[sp]!;
+            stack[lb + op - 0x3f] = stack[sp]!;
             pc++;
             break;
           case 0x43: case 0x44: case 0x45: case 0x46: // fstore_<n>
-            locals[op - 0x43] = stack[--sp]!;
+            stack[lb + op - 0x43] = stack[--sp]!;
             pc++;
             break;
           case 0x47: case 0x48: case 0x49: case 0x4a: // dstore_<n>
             sp -= 2;
-            locals[op - 0x47] = stack[sp]!;
+            stack[lb + op - 0x47] = stack[sp]!;
             pc++;
             break;
           case 0x4b: case 0x4c: case 0x4d: case 0x4e: // astore_<n>
-            locals[op - 0x4b] = stack[--sp]!;
+            stack[lb + op - 0x4b] = stack[--sp]!;
             pc++;
             break;
           case 0x4f: case 0x51: case 0x55: case 0x56: { // iastore, fastore, castore, sastore
@@ -1177,7 +1194,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           case 0x84: { // iinc
             const n = code[pc + 1]!;
-            locals[n] = ((locals[n] as number) + ((code[pc + 2]! << 24) >> 24)) | 0;
+            stack[lb + n] = ((stack[lb + n] as number) + ((code[pc + 2]! << 24) >> 24)) | 0;
             pc += 3;
             break;
           }
@@ -1301,7 +1318,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16;
             break;
           case 0xa9: // ret
-            pc = locals[code[pc + 1]!] as number;
+            pc = stack[lb + code[pc + 1]!] as number;
             break;
           case 0xaa: { // tableswitch
             const p = (pc + 4) & ~3;
@@ -1563,24 +1580,24 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const n = (code[pc + 2]! << 8) | code[pc + 3]!;
             switch (wop) {
               case 0x15: case 0x17: case 0x19:
-                stack[sp++] = locals[n]!;
+                stack[sp++] = stack[lb + n]!;
                 break;
               case 0x16: case 0x18:
-                stack[sp] = locals[n]!;
+                stack[sp] = stack[lb + n]!;
                 sp += 2;
                 break;
               case 0x36: case 0x38: case 0x3a:
-                locals[n] = stack[--sp]!;
+                stack[lb + n] = stack[--sp]!;
                 break;
               case 0x37: case 0x39:
                 sp -= 2;
-                locals[n] = stack[sp]!;
+                stack[lb + n] = stack[sp]!;
                 break;
               case 0xa9:
-                pc = locals[n] as number;
+                pc = stack[lb + n] as number;
                 continue;
               case 0x84:
-                locals[n] = ((locals[n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
+                stack[lb + n] = ((stack[lb + n] as number) + ((((code[pc + 4]! << 8) | code[pc + 5]!) << 16) >> 16)) | 0;
                 pc += 6;
                 continue;
               default:
@@ -1608,7 +1625,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           }
           case 0xcb: { // a goto with a loop hook (natives/intrinsics)
             f.pc = pc;
+            // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
+            const n = f.method.frameLocals!;
+            const locals = stack.slice(lb, lb + n);
             const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
+            for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;
           }

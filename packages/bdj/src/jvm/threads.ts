@@ -48,6 +48,12 @@ const STATUS_TERMINATED = 0x0002;
 export class JThread {
   /** The thread's frames, outermost first; the last is the one running. */
   readonly frames: Frame[] = [];
+  /**
+   * The local variables and operand stacks of every frame, one after another: a frame is a window on it (`Frame.base`,
+   * `Frame.sp`), and a call's arguments become the callee's first locals where they lie. Slots above the top frame's
+   * `sp` hold stale values.
+   */
+  readonly values: JValue[] = [];
   private current: ThreadState = 'runnable';
   /** Thread.interrupt's flag. */
   interrupted = false;

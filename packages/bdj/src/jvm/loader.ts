@@ -103,8 +103,10 @@ export interface JMethod {
   quick?: Int32Array | undefined;
   /** The fields and methods the quick forms in `quick` refer to, by the index their instruction carries. */
   refs?: unknown[] | undefined;
-  /** Null-filled locals and operand stack a new frame copies (the interpreter's cache). */
-  frameTemplate?: { readonly locals: readonly JValue[]; readonly stack: readonly JValue[] } | undefined;
+  /** How many slots a frame's local variables take (the interpreter's cache; undefined until the first call). */
+  frameLocals?: number | undefined;
+  /** How many slots a frame takes in all: its local variables, then its operand stack. */
+  frameSlots?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
 }
@@ -287,7 +289,8 @@ export class JClass {
         native: undefined,
         intrinsic: boot ? init.intrinsics?.get(key) : undefined,
         loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
-        frameTemplate: undefined,
+        frameLocals: undefined,
+        frameSlots: undefined,
         tiny: undefined,
         quick: undefined,
         refs: undefined,
