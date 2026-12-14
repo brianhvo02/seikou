@@ -237,6 +237,7 @@ warm, medians of three runs before and after each step.
 | The natives through the accessor module | 1,222 → 1,255 ms | 105 → 106 ms |
 | The intrinsics through the accessor module | 1,257 → 1,270 ms | 109 → 109 ms |
 | The loader, threads, runtime and session through it | 1,319 → 1,293 ms | 110 → 115 ms |
+| A quick form for each kind of field; the tests through the module | 1,219 → 1,216 ms | 104 → 103 ms |
 
 ## 10. Decisions (the owner, 2026-12-14)
 
