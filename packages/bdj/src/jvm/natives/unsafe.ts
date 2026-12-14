@@ -16,7 +16,7 @@ import type { NativeResult } from '../interpreter';
 import { externalName, retrying } from '../loader';
 import type { JClass, JField } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, monitorOf, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
+import { arrayLength, bytes as byteArrayView, elements, getStatic, getValue, isRefArray, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic, setValue, classOf } from '../object';
 import { JThread } from '../threads';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
@@ -40,13 +40,13 @@ export function staticFieldBase(jvm: Jvm, cls: JClass): JObject {
   return base;
 }
 
-/** The static field of `cls` in a slot: a static offset is a slot of `staticValues`. */
+/** The static field of `cls` in a slot: a static offset is a slot of the class's statics. */
 function staticFieldAt(cls: JClass, slot: number): JField {
   for (const f of cls.declaredFields) if (f.isStatic && f.slot === slot) return f;
   throw new Error(`Unsafe: ${cls.name} has no static field at offset ${slot}`);
 }
 
-/** The instance field of an object's class in a slot: an instance offset is a slot of `fields`. */
+/** The instance field of an object's class in a slot: an instance offset is the field's slot. */
 function instanceFieldAt(obj: JObject, slot: number): JField {
   const f = classOf(obj).instanceFields[slot];
   if (!f) throw new Error(`Unsafe: ${classOf(obj).name} has no field at offset ${slot}`);
@@ -131,6 +131,7 @@ function get(jvm: Jvm, o: JValue, offset: bigint, k: Kind): JValue {
   const i = Number(offset);
   if (classOf(obj).componentType) {
     const a = obj as JArray;
+    if (isRefArray(a)) return refAt(a, i);
     const d = elements(a);
     if (d instanceof Int8Array && SIZES[k] > 1) return readView(byteView(a), i, k);
     return d[i]!;
@@ -151,9 +152,13 @@ function put(jvm: Jvm, o: JValue, offset: bigint, k: Kind, v: JValue): undefined
   const i = Number(offset);
   if (classOf(obj).componentType) {
     const a = obj as JArray;
+    if (isRefArray(a)) {
+      setRefAt(a, i, v as JObject | null);
+      return undefined;
+    }
     const d = elements(a);
     if (d instanceof Int8Array && SIZES[k] > 1) writeView(byteView(a), i, k, v);
-    else (d as JValue[])[i] = v;
+    else (d as unknown as JValue[])[i] = v;
     return undefined;
   }
   const base = nativeData(obj);

@@ -12,7 +12,8 @@ import type { JObject, JValue } from './values';
 import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
-import { chars, classOf, elements, getRef, isArray, monitorOf, nativeData, setInt, setMonitor } from './object';
+import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor } from './object';
+import { collectIfDue, hold, setHolder } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -75,6 +76,19 @@ export class JThread {
   onTerminate: (() => void) | null = null;
   /** The object whose monitor the thread last blocked or waited on (thread dumps only; stale once it runs). */
   blocker: JObject | null = null;
+  /**
+   * What the thread's JS code keeps across a suspension (a native's continuation, values handed to one, a new thread's
+   * arguments): pairs of an object's offset (or a value that may be one) and the stack depth when it was recorded.
+   * Roots of the collector. An entry recorded at depth d is let go once a collection finds the stack shallower than
+   * d - 1, since no continuation made at that depth can still be pending.
+   */
+  readonly held: number[] = [];
+  /** The positions in `held` where each native's scope (callNative) began, innermost last. */
+  readonly marks: number[] = [];
+  /** The thread's JVM is disposed: whatever monitors it holds or waits on no longer keep their objects. */
+  retired = false;
+  /** Above 0 while what the thread's JS code allocates need not be held (store.ts Holder.quiet). */
+  quiet = 0;
   constructor(
     readonly id: number,
     public javaThread: JObject | null,
@@ -208,6 +222,11 @@ export class Scheduler {
     this.slice = opts.slice;
   }
 
+  /** Retires every thread (Jvm.dispose): none of them runs again, and the monitors they hold keep nothing alive. */
+  retire(): void {
+    for (const t of this.threads) t.retired = true;
+  }
+
   /** Every thread that has not terminated. */
   get live(): readonly JThread[] {
     return this.threads.filter((t) => t.state !== 'terminated');
@@ -229,6 +248,8 @@ export class Scheduler {
    */
   spawn(javaThread: JObject | null, method: JMethod, args: readonly JValue[]): JThread {
     return this.spawnWith(javaThread, (t) => {
+      // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
+      for (const a of args) hold(t, a);
       const call = (): Invoke =>
         new Invoke(method, args, (ret) => {
           t.result = ret;
@@ -406,11 +427,13 @@ export class Scheduler {
     s.promise.then(
       (v) => {
         this.io--;
+        hold(t, v);
         this.resume(t, () => v);
       },
       (e: unknown) => {
         this.io--;
         if (e instanceof JavaThrowable) {
+          hold(t, e.obj);
           this.resume(t, () => new ThrowResult(e.obj));
         } else {
           this.failure ??= { error: e };
@@ -451,6 +474,7 @@ export class Scheduler {
 
   /** The thread, already blocked, does `r` when it next runs. */
   later(t: JThread, r: NativeResult): void {
+    if (r instanceof Invoke) for (const a of r.args) hold(t, a);
     this.pending.set(t, () => r);
   }
 
@@ -489,7 +513,7 @@ export class Scheduler {
     const f = classOf(o).findField('name', 'Ljava/lang/String;') ?? classOf(o).findField('name', '[C');
     const v = f && !f.isStatic ? getRef(o, f.slot) : null;
     if (!v) return '?';
-    if (isArray(v) && elements(v) instanceof Uint16Array) return String.fromCharCode(...chars(v));
+    if (classOf(v).name === '[C') return String.fromCharCode(...chars(v));
     return this.jvm.heap.jsString(v) ?? '?';
   }
 
@@ -527,6 +551,8 @@ export class Scheduler {
             }
             if (t.state === 'runnable') this.enqueue(t);
           }
+          // between slices no Java code or native runs: the one place a collection may
+          collectIfDue();
           if (++slices % YIELD_EVERY === 0) await (this.opts.yieldTask ? this.opts.yieldTask() : new Promise<void>((r) => this.opts.setTimer(0, r)));
           continue;
         }
@@ -582,11 +608,42 @@ export class Scheduler {
   private inThread(t: JThread, fn: () => void): void {
     const previous = this.jvm.currentThread;
     this.jvm.currentThread = t;
+    const holder = setHolder(t);
     try {
       fn();
     } finally {
       this.jvm.currentThread = previous;
+      setHolder(holder);
     }
+  }
+
+  /**
+   * The collector's roots the threads hold: each live thread's slots up to its top frame's end (any number there may
+   * be a reference), its frames' monitors, its java.lang.Thread, uncaught exception, blocker and result, what its JS
+   * code holds (JThread.held, let go first where the stack has unwound past it), and the objects waited on.
+   */
+  roots(exact: (at: number) => void, maybe: (n: number) => void): void {
+    for (const t of this.threads) {
+      if (t.uncaught !== null) exact(t.uncaught);
+      if (typeof t.result === 'number') maybe(t.result);
+      // an ended thread's exception and result wait for whoever started it, until run() returns
+      if (t.state === 'terminated') continue;
+      const frames = t.frames;
+      const top = frames[frames.length - 1] as (Frame & { readonly end?: number; readonly lock?: JObject | null }) | undefined;
+      const end = top?.end ?? 0;
+      const values = t.values;
+      for (let i = 0; i < end && i < values.length; i++) {
+        const v = values[i];
+        if (typeof v === 'number') maybe(v);
+      }
+      for (const f of frames as readonly (Frame & { readonly lock?: JObject | null })[]) if (f.lock) exact(f.lock);
+      if (t.javaThread !== null) exact(t.javaThread);
+      if (t.blocker !== null) exact(t.blocker);
+      prune(t);
+      const held = t.held;
+      for (let i = 0; i < held.length; i += 2) maybe(held[i]!);
+    }
+    for (const w of this.waiting.values()) exact(w.o);
   }
 
   private enqueue(t: JThread): void {
@@ -683,8 +740,9 @@ export class Scheduler {
 
 /** An object as a thread dump names it: its class and identity hash, or the class a mirror stands for. */
 function objectText(heap: Heap, o: JObject): string {
-  const c = nativeData(o) as JClass | null | undefined;
-  if (classOf(o).name === 'java/lang/Class' && c && typeof c === 'object' && 'name' in c) return `class ${c.name.replace(/\//g, '.')}`;
+  // a Class mirror's native datum is the class it stands for (Jvm.mirror)
+  const c = classOf(o).name === 'java/lang/Class' ? (nativeData(o) as JClass | null) : null;
+  if (c !== null) return `class ${c.name.replace(/\//g, '.')}`;
   return `${classOf(o).name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
 }
 
@@ -701,4 +759,26 @@ function takeInterrupt(t: JThread): boolean {
   const was = t.interrupted;
   t.interrupted = false;
   return was;
+}
+
+/**
+ * Lets go of what `t` holds that no pending continuation can need: entries recorded deeper than one frame below the
+ * stack's top. The scopes' marks move down with the entries let go below them.
+ */
+function prune(t: JThread): void {
+  const held = t.held;
+  const marks = t.marks;
+  const limit = t.frames.length + 1;
+  let w = 0;
+  let m = 0;
+  for (let r = 0; r < held.length; r += 2) {
+    while (m < marks.length && marks[m]! <= r) marks[m++] = w;
+    if (held[r + 1]! <= limit) {
+      held[w] = held[r]!;
+      held[w + 1] = held[r + 1]!;
+      w += 2;
+    }
+  }
+  while (m < marks.length) marks[m++] = w;
+  held.length = w;
 }

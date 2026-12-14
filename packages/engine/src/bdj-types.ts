@@ -136,6 +136,8 @@ export interface BdjMemoryBudgets {
   readonly classBytes: number;
   /** The memory mounts' capacity: a write beyond it fails as on a full disk. */
   readonly vfsBytes: number;
+  /** The most the Java heap may grow to; without it, a desktop's 256 MB. */
+  readonly heapBytes?: number;
 }
 
 /**
@@ -159,6 +161,10 @@ export interface JvmMemoryStats {
   readonly vfsUsedBytes: number;
   /** /jdk/lib/ files read from rt-bdj.jar. */
   readonly jdkFileBytes: number;
+  /** The Java heap: the bytes its objects take now (live or not yet collected), the bytes its block has, its maximum. */
+  readonly heapUsedBytes: number;
+  readonly heapBlockBytes: number;
+  readonly heapMaxBytes: number;
 }
 
 /** What went wrong when BD-J failed: a class the library lacks, a native method missing, a class that failed verification, or an error in the JVM itself. */

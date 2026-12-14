@@ -62,8 +62,13 @@ const whole = (r: ScreenRect): boolean => r.x === 0 && r.y === 0 && r.width === 
  * rectangle is in force closes. Without `host.videoArea` they only keep the field, as libbluray does.
  */
 export function registerVideoNatives(table: NativeTable, host: BdjHost): void {
-  /** The control whose rectangle the host has now. */
+  /** The control whose rectangle the host has now; kept alive, since doClose compares its own controls with it. */
   let inForce: JObject | null = null;
+  table.addRoots({
+    roots: (exact) => {
+      if (inForce !== null) exact(inForce);
+    },
+  });
   /** VideoControl.setVideoArea: libbluray's body without its "unimplemented" log, then the host. */
   const setVideoArea = (jvm: Jvm, control: JObject, rectangle: JValue): void => {
     jvm.setField(control, 'dstArea', RECT, rectangle);

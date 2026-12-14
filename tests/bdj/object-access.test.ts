@@ -19,11 +19,16 @@ const CONVERTED: string[] = [
 ];
 
 /**
- * Files that may touch an object's representation: the accessors, the heap, and the interpreter, whose instruction
- * loop reads and writes storage inline because, with no JavaScript JIT, a call per field or array instruction costs
- * about as much as the instruction itself.
+ * Files that may touch an object's representation: the accessors, the heap, the store that owns the block of memory
+ * objects live in, and the interpreter, whose instruction loop reads and writes storage inline because, with no
+ * JavaScript JIT, a call per field or array instruction costs about as much as the instruction itself.
  */
-const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts', 'packages/bdj/src/jvm/interpreter.ts'];
+const ALLOWED = [
+  'packages/bdj/src/jvm/object.ts',
+  'packages/bdj/src/jvm/heap.ts',
+  'packages/bdj/src/jvm/store.ts',
+  'packages/bdj/src/jvm/interpreter.ts',
+];
 
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b|\.klass\b/;
 const EXEMPT = '// not a Java object';

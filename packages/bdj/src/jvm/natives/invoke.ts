@@ -272,7 +272,7 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
 }
 
 /** A Name argument of a LambdaForm: the value of name `i`. */
-class Ref {
+class ArgRef {
   constructor(readonly i: number) {}
 }
 
@@ -280,7 +280,7 @@ type Callee = (ctx: NativeContext, args: JValue[]) => NativeResult;
 
 interface Step {
   readonly fn: JObject;
-  args: (Ref | JValue)[];
+  args: (ArgRef | JValue)[];
   call: Callee | null;
 }
 
@@ -308,7 +308,7 @@ function compileForm(jvm: Jvm, form: JObject): CompiledForm {
     const argArray = get(jvm, n, NAME, 'arguments', '[Ljava/lang/Object;') as JArray;
     const args = Array.from({ length: arrayLength(argArray) }, (_, k) => {
       const a = refAt(argArray, k) as JObject | null;
-      return a !== null && classOf(a) === nameClass ? new Ref(get(jvm, a, NAME, 'index', 'S') as number) : a;
+      return a !== null && classOf(a) === nameClass ? new ArgRef(get(jvm, a, NAME, 'index', 'S') as number) : a;
     });
     steps.push({ fn: get(jvm, n, NAME, 'function', `L${NF};`) as JObject, args, call: null });
   }
@@ -318,7 +318,8 @@ function compileForm(jvm: Jvm, form: JObject): CompiledForm {
 /** A constant argument for a primitive parameter is a wrapper, as LambdaForm.interpretName passes it. */
 function unboxConstants(step: Step, types: readonly string[]): void {
   step.args = step.args.map((a, i) => {
-    if (a instanceof Ref || a === null || typeof a !== 'object') return a;
+    // before this runs once per step, a constant argument is an Object from the Name's arguments: null or a Ref
+    if (a instanceof ArgRef || a === null) return a;
     const t = types[i];
     return t && t.length === 1 ? (unbox(a, t) ?? a) : a;
   });
@@ -364,7 +365,7 @@ function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): 
       const call = (s.call ??= calleeOf(ctx.jvm, s));
       const r = call(
         ctx,
-        s.args.map((a) => (a instanceof Ref ? values[a.i]! : a)),
+        s.args.map((a) => (a instanceof ArgRef ? values[a.i]! : a)),
       );
       if (r instanceof Invoke || r instanceof Suspend || r instanceof ThrowResult) {
         return andThen(r, (v) => {
@@ -503,7 +504,11 @@ export function resolveConstant(jvm: Jvm, t: JThread, cls: JClass, index: number
   const e = cls.file!.cp[index];
   const r = e?.tag === 'mtype' ? methodType(jvm, t, cls, cpUtf8(cls, e.desc)) : methodHandleConstant(jvm, t, cls, index);
   return andThen(r, (v) => {
-    cls.resolved[index] ??= v;
+    if (cls.resolved[index] === undefined || cls.resolved[index] === null) {
+      cls.resolved[index] = v;
+      // a MethodType or MethodHandle, kept for the class's life
+      if (v !== null && v !== undefined) cls.constantRefs.push(v as JObject);
+    }
     return undefined;
   });
 }
@@ -579,6 +584,9 @@ export function linkCallSite(jvm: Jvm, t: JThread, m: JMethod, pc: number, index
           (mn) => {
             const extra = refAt(appendix, 0)!;
             const linker = mn as JObject;
+            // the call site keeps them for the JVM's life
+            jvm.pinned.add(linker);
+            if (extra !== null) jvm.pinned.add(extra);
             const { ret } = parseMethodDescriptor(desc);
             const site = syntheticMethod(jvm.bootClass(MH), 'invokeExact', desc, true, (ctx, ...args) =>
               typed(ret, invokeLinked(ctx, linker, extra === null ? args : [...args, extra])),
@@ -632,6 +640,9 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
           if (!linker) {
             linker = mn as JObject;
             extra = refAt(appendix, 0)!;
+            // the linked method keeps them for the JVM's life
+            jvm.pinned.add(linker);
+            if (extra !== null) jvm.pinned.add(extra);
           }
           return run(ctx, args);
         },
@@ -767,6 +778,8 @@ function compileToBytecode(ctx: NativeContext, self: JValue): NativeResult {
   set(jvm, mn, MN, 'flags', 'I', IS_METHOD | (REF_invokeStatic << REF_SHIFT) | 0x0008);
   setNameAndType(jvm, mn, 'interpret', formDescriptor(jvm, form));
   setNativeData(mn, new FormEntry(form));
+  // the entry point's native datum names the form, which nothing in Java's fields reaches from it
+  jvm.pinned.add(form);
   set(jvm, form, LF, 'vmentry', `L${MN};`, mn);
   set(jvm, form, LF, 'isCompiled', 'Z', 1);
   return mn;

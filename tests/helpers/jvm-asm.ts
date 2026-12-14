@@ -235,3 +235,29 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
   le(end, central.length, 4); le(end, local.length, 4); le(end, 0, 2);
   return new Uint8Array([...local, ...central, ...end]);
 }
+
+/** What keepAlive needs of a Jvm: a place to add a source of the collector's roots. */
+interface RootsHost {
+  readonly natives: { addRoots(source: { roots(exact: (at: number) => void, maybe: (n: number) => void): void }): void };
+}
+
+/**
+ * Keeps what a test holds in JS variables alive across the JVM's collections, which see only the JVM's own roots
+ * (objects a test makes and uses across several runs of the scheduler would be freed otherwise). `keep` gives back
+ * its value, kept until `release`.
+ */
+export function keepAlive(jvm: RootsHost): { keep: <T>(v: T) => T; release: () => void } {
+  const kept = new Set<unknown>();
+  jvm.natives.addRoots({
+    roots: (_exact, maybe) => {
+      for (const v of kept) if (typeof v === 'number') maybe(v);
+    },
+  });
+  return {
+    keep: <T>(v: T): T => {
+      kept.add(v);
+      return v;
+    },
+    release: () => kept.clear(),
+  };
+}

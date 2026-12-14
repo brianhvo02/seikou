@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { Block, HEADER_BYTES } from './block';
 import { Jvm } from './jvm';
+import { classForId } from './store';
 import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
 
 /** mulberry32. */
@@ -254,7 +255,7 @@ describe('class layout facts', () => {
     });
   };
 
-  it('names the reference slots, the superclass first, and numbers classes densely', () => {
+  it('names the reference slots, the superclass first, and gives each class its own id in the heap\'s table', () => {
     const jvm = newJvm();
     const a = jvm.loader.define('A', assembleClass('A', [], [], 'java/lang/Object', { instanceFields: [['x', 'I'], ['o', 'Ljava/lang/Object;'], ['l', 'J'], ['a', '[I']] }), null, null);
     expect([...a.refSlots]).toEqual([1, 3]);
@@ -265,9 +266,11 @@ describe('class layout facts', () => {
     expect(jvm.loader.primitive('I').refSlots.length).toBe(0);
     for (const c of [a, b, arr]) {
       expect(c.classId).toBeGreaterThan(0);
-      expect(jvm.loader.classById[c.classId]).toBe(c);
+      expect(classForId(c.classId)).toBe(c);
     }
     expect(b.classId).not.toBe(a.classId);
-    jvm.loader.classById.forEach((c, i) => { if (i > 0) expect(c.classId).toBe(i); });
+    const ids = jvm.loader.classById.map((c) => c.classId);
+    expect(new Set(ids).size).toBe(ids.length);
+    jvm.loader.classById.forEach((c) => expect(classForId(c.classId)).toBe(c));
   });
 });

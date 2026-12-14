@@ -29,8 +29,10 @@ const stringValue = perClass((cls) => slotOf(cls, 'value', '[C'));
 
 /** The chars of a java.lang.String, or null (a null string, or one without its value). */
 function chars(s: JValue | undefined): Uint16Array | null {
-  if (s === null || s === undefined || typeof s !== 'object') return null;
-  const v = getRef(s, stringValue(classOf(s)));
+  // a String argument or result: null, undefined (no result) or a Ref
+  if (s === null || s === undefined) return null;
+  const str = s as JObject;
+  const v = getRef(str, stringValue(classOf(str)));
   return v === null ? null : charsOf(v);
 }
 

@@ -14,7 +14,7 @@
 import type { JClass } from '../../loader';
 import type { Jvm } from '../../jvm';
 import type { JArray, JObject } from '../../values';
-import { arrayLength, bytes as bytesOf, chars as charsOf, classOf, getInt, getRef, setInt, setRef } from '../../object';
+import { arrayLength, bytes as bytesOf, charAt as charOf, chars as charsOf, classOf, getInt, getRef, setInt, setRef } from '../../object';
 import { DECLINE, perClass, slotOf } from './common';
 import type { IntrinsicFn } from './common';
 
@@ -60,10 +60,10 @@ const hashCode: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 
 /** String.charAt(int). */
 const charAt: IntrinsicFn = (_jvm, _t, m, stack, base) => {
-  const value = chars(stack[base] as JObject, stringSlots(m.cls).value);
+  const value = getRef(stack[base] as JObject, stringSlots(m.cls).value);
   const i = stack[base + 1] as number;
-  if (value === null || i < 0 || i >= value.length) return DECLINE;
-  return value[i]!;
+  if (value === null || i < 0 || i >= arrayLength(value)) return DECLINE;
+  return charOf(value, i);
 };
 
 /** String.equals(Object): the same object, or a String with the same chars. */

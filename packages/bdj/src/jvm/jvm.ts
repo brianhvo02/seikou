@@ -21,6 +21,9 @@ import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
 import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
+import { addJvm, collectNow, configureHeap, heapStats, removeJvm } from './store';
+import type { HeapSizes } from './store';
+import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
@@ -53,7 +56,45 @@ export interface JvmOptions {
   readonly classBytesBudget?: number;
   /** The VM's own diagnostics (not Java's output). */
   readonly warn?: (line: string) => void;
+  /**
+   * The Java heap's first and largest size in bytes. The heap is the process's, shared by its JVMs: the first JVM's
+   * sizes stand (a desktop's 16 MB growing to 256 MB when it names none), and another JVM naming other sizes while
+   * one is alive is an error.
+   */
+  readonly heapBytes?: HeapSizes;
 }
+
+/** What the collector reads of one JVM; it holds the JVM weakly, so that it does not keep a dropped JVM alive. */
+class JvmRoots implements RootSource {
+  constructor(private readonly jvm: WeakRef<Jvm>) {}
+
+  roots(exact: (at: number) => void, maybe: (n: number) => void): void {
+    const jvm = this.jvm.deref();
+    if (!jvm) return;
+    for (const s of jvm.heap.internedStrings()) exact(s);
+    jvm.loader.roots(exact);
+    jvm.threads.roots(exact, maybe);
+    if (jvm.mainThread !== null) exact(jvm.mainThread);
+    for (const p of jvm.pinned) exact(p);
+    for (const source of jvm.natives.rootSources) source.roots(exact, maybe);
+  }
+}
+
+/** What disposing a JVM needs, kept apart from the JVM so that its FinalizationRegistry entry does not keep it alive. */
+interface Disposal {
+  readonly token: object;
+  readonly roots: RootSource;
+  readonly ids: number[];
+  disposed: boolean;
+}
+
+function dispose(d: Disposal): void {
+  if (d.disposed) return;
+  d.disposed = true;
+  removeJvm(d.token, d.roots, d.ids);
+}
+
+const dropped = new FinalizationRegistry<Disposal>(dispose);
 
 /** A Throwable's stack, innermost first, kept in its nativeData. */
 export interface StackTrace {
@@ -82,11 +123,18 @@ export class Jvm {
   mainThread: JObject | null = null;
   /** Set by Runtime.halt (Shutdown.halt0). */
   exitStatus: number | null = null;
+  /** Objects the JVM's natives keep for the JVM's life (a linked call site's target); roots of the collector. */
+  readonly pinned = new Set<JObject>();
   private statusSlot = -1;
+  private readonly disposal: Disposal;
 
   constructor(readonly opts: JvmOptions) {
+    configureHeap(opts.heapBytes);
+    this.disposal = { token: {}, roots: new JvmRoots(new WeakRef(this)), ids: [], disposed: false };
+    addJvm(this.disposal.token, this.disposal.roots);
+    dropped.register(this, this.disposal, this.disposal);
     this.heap = new Heap(this);
-    this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))));
+    this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
     this.natives = new NativeTable();
     registerBootstrapNatives(this.natives);
     registerSchedulerNatives(this.natives);
@@ -98,12 +146,36 @@ export class Jvm {
     this.threads = new Scheduler(this, { slice: TIME_SLICE, nowMs: opts.nowMs, setTimer: opts.setTimer, ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}) });
   }
 
-  /** What the JVM keeps outside its Java heap. */
+  /**
+   * Collects the process's heap now (every JVM's garbage, not this one's alone); returns the bytes freed. Java code
+   * and natives must not be running (the scheduler collects between slices by itself).
+   */
+  collect(): number {
+    return collectNow();
+  }
+
+  /**
+   * Ends the JVM's claim on the heap: its roots go, so the next collection frees its objects, and its classes' ids are
+   * released after that. Nothing of the JVM may run afterwards. A JVM that is dropped without it is disposed when the
+   * JS engine finalizes it.
+   */
+  dispose(): void {
+    dropped.unregister(this.disposal);
+    this.threads.retire();
+    this.natives.dispose();
+    dispose(this.disposal);
+  }
+
+  /** What the JVM keeps outside its Java heap, and the process's Java heap. */
   memoryStats(): JvmMemoryStats {
     const vfs = this.opts.vfs?.memoryStats();
     const zips = openZipStats(this);
     const classes = this.loader.classStats;
+    const heap = heapStats();
     return {
+      heapUsedBytes: heap.usedBytes,
+      heapBlockBytes: heap.blockBytes,
+      heapMaxBytes: heap.maxBytes,
       bootJarBytes: this.opts.bootJars.reduce((n, b) => n + b.byteLength, 0),
       classes: classes.classes,
       classFileBytes: classes.retainedBytes,

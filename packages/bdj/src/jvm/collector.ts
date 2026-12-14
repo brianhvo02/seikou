@@ -22,7 +22,7 @@
  * sweep walks every live allocation through `Block.objects`, clears the mark bit of each survivor and frees the rest.
  */
 
-import { HEADER_BYTES, type Block } from './block';
+import { HEADER_BYTES, MAX_CLASS_BYTES, type Block } from './block';
 
 /** What the collector needs to know of a class to size and trace its objects. */
 export interface ObjectShape {
@@ -59,9 +59,14 @@ export class Collector {
   /** Test mode: freed memory is filled with 0xDD before it is freed, so a use of a freed object shows. */
   stress = false;
 
+  /**
+   * `shapeOf` gives a class id's shape; `shapes`, when given, is the same as an array indexed by class id, which the
+   * marking and sweeping loops read instead of calling `shapeOf` once per object.
+   */
   constructor(
     private readonly block: Block,
     private readonly shapeOf: (classId: number) => ObjectShape | undefined,
+    private readonly shapes: readonly (ObjectShape | undefined)[] | null = null,
   ) {}
 
   /** Adds a source of roots, read at every collection. */
@@ -121,21 +126,32 @@ export class Collector {
     const flags = u32[word]!;
     if ((flags & MARK) !== 0) return;
     u32[word] = (flags | MARK) >>> 0;
-    if (this.depth === this.stack.length) {
-      const bigger = new Uint32Array(this.stack.length * 2);
-      bigger.set(this.stack);
-      this.stack = bigger;
-    }
+    if (this.depth === this.stack.length) this.growStack();
     this.stack[this.depth++] = at;
   }
 
+  private growStack(): void {
+    const bigger = new Uint32Array(this.stack.length * 2);
+    bigger.set(this.stack);
+    this.stack = bigger;
+  }
+
+  /*
+   * The loops below read the block's views and start bits once: nothing allocates during a collection, so they stay
+   * the block's own. A reference is checked inline (a multiple of 8 inside the used block, its start bit set), as
+   * Block.isObject would, since a call per reference costs as much as the rest of the work without a JIT.
+   */
+
   private drain(): void {
     const block = this.block;
+    const u32 = block.u32;
+    const starts = block.startBits;
+    const top = block.highWater;
+    const shapes = this.shapes;
     while (this.depth > 0) {
       const at = this.stack[--this.depth]!;
-      const u32 = block.u32;
       const id = u32[at >>> 2]!;
-      const shape = this.shapeOf(id);
+      const shape = shapes !== null ? shapes[id] : this.shapeOf(id);
       if (shape === undefined) throw new Error(`object ${at} has class id ${id}, which has no shape`);
       if (shape.elementBytes > 0) {
         if (!shape.refElements) continue;
@@ -143,51 +159,88 @@ export class Collector {
         const length = u32[(at >>> 2) + 3]!;
         for (let i = 0; i < length; i++) {
           const ref = u32[first + i]!;
-          if (ref !== 0) this.reach(at, id, ref);
+          if (ref === 0) continue;
+          if ((ref & 7) !== 0 || ref >= top || (starts[ref >>> 6]! & (1 << ((ref >>> 3) & 7))) === 0) this.corrupt(at, id, ref);
+          const word = (ref >>> 2) + 1;
+          const flags = u32[word]!;
+          if ((flags & MARK) !== 0) continue;
+          u32[word] = (flags | MARK) >>> 0;
+          if (this.depth === this.stack.length) this.growStack();
+          this.stack[this.depth++] = ref;
         }
       } else {
         const refSlots = shape.refSlots;
         const fields = (at + HEADER_BYTES) >>> 2;
         for (let i = 0; i < refSlots.length; i++) {
           const ref = u32[fields + 2 * refSlots[i]!]!;
-          if (ref !== 0) this.reach(at, id, ref);
+          if (ref === 0) continue;
+          if ((ref & 7) !== 0 || ref >= top || (starts[ref >>> 6]! & (1 << ((ref >>> 3) & 7))) === 0) this.corrupt(at, id, ref);
+          const word = (ref >>> 2) + 1;
+          const flags = u32[word]!;
+          if ((flags & MARK) !== 0) continue;
+          u32[word] = (flags | MARK) >>> 0;
+          if (this.depth === this.stack.length) this.growStack();
+          this.stack[this.depth++] = ref;
         }
       }
     }
   }
 
-  /** Marks a reference found inside the object at `holder`, which must be a live object's start. */
-  private reach(holder: number, id: number, ref: number): void {
-    if (!this.block.isObject(ref)) {
-      throw new Error(`object ${holder} of class id ${id} holds ${ref}, which is not a live object: the heap is corrupt`);
-    }
-    this.push(ref);
+  /** A reference inside the object at `holder` that is not a live object's start: the heap is corrupt. */
+  private corrupt(holder: number, id: number, ref: number): never {
+    throw new Error(`object ${holder} of class id ${id} holds ${ref}, which is not a live object: the heap is corrupt`);
   }
 
   private sweep(onFree: ((at: number) => void) | undefined): number {
     const block = this.block;
+    const u32 = block.u32;
+    const starts = block.startBits;
+    const end = block.highWater;
+    const last = (end - 1) >>> 6;
+    const shapes = this.shapes;
+    const heads = block.heads;
     let freed = 0;
-    block.objects((at) => {
-      const u32 = block.u32;
-      const word = (at >>> 2) + 1;
-      const flags = u32[word]!;
-      if ((flags & MARK) !== 0) {
-        u32[word] = flags & HASH;
-        return;
+    // the size-class frees are done here, inline (as Block.freeSpan does them), and counted off the block at the end
+    let small = 0;
+    try {
+      for (let i = 0; i <= last; i++) {
+        const bits = starts[i]!;
+        if (bits === 0) continue;
+        for (let bit = 0; bit < 8; bit++) {
+          if ((bits & (1 << bit)) === 0) continue;
+          const at = (i << 6) + (bit << 3);
+          if (at >= end) break;
+          const word = (at >>> 2) + 1;
+          const flags = u32[word]!;
+          if ((flags & MARK) !== 0) {
+            u32[word] = flags & HASH;
+            continue;
+          }
+          const id = u32[at >>> 2]!;
+          const shape = shapes !== null ? shapes[id] : this.shapeOf(id);
+          if (shape === undefined) throw new Error(`object ${at} has class id ${id}, which has no shape`);
+          const length = u32[(at >>> 2) + 3]!;
+          const raw = shape.elementBytes > 0 ? HEADER_BYTES + length * shape.elementBytes : HEADER_BYTES + 8 * shape.slots;
+          const n = raw < 0x40000000 ? (raw + 7) & ~7 : Math.ceil(raw / 8) * 8;
+          if (at + n > end) {
+            throw new Error(`object ${at} of class id ${id} has length ${length}, which reaches past the used block: the heap is corrupt`);
+          }
+          if (onFree !== undefined) onFree(at);
+          if (this.stress) block.i8.fill(-0x23, at, at + n);
+          if (n <= MAX_CLASS_BYTES) {
+            starts[i] = starts[i]! & ~(1 << bit);
+            u32[at >>> 2] = heads[n >>> 3]!;
+            heads[n >>> 3] = at;
+            small += n;
+          } else {
+            block.freeSpan(at, n);
+          }
+          freed += n;
+        }
       }
-      const id = u32[at >>> 2]!;
-      const shape = this.shapeOf(id);
-      if (shape === undefined) throw new Error(`object ${at} has class id ${id}, which has no shape`);
-      const length = u32[(at >>> 2) + 3]!;
-      const bytes = objectBytes(shape, length);
-      if (at + Math.ceil(bytes / 8) * 8 > block.highWater) {
-        throw new Error(`object ${at} of class id ${id} has length ${length}, which reaches past the used block: the heap is corrupt`);
-      }
-      onFree?.(at);
-      if (this.stress) block.i8.fill(-0x23, at, at + Math.ceil(bytes / 8) * 8);
-      block.free(at, bytes);
-      freed += Math.ceil(bytes / 8) * 8;
-    });
+    } finally {
+      block.used -= small;
+    }
     return freed;
   }
 

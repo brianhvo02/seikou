@@ -8,6 +8,7 @@
  * (`sh tools/bdj-bench/run-jsc.sh [rounds]`, which turns the JIT off as on an Apple TV or in Lockdown Mode).
  * Run from the repository's root.
  */
+import { heapStats } from '@seikou/bdj/jvm/store';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
@@ -92,10 +93,17 @@ if (host.args[1] === 'micro') {
     ['getfield', [0x2b, 0xb4, fld, 0x3d], 3],
     ['getstatic', [0xb2, sfld, 0x3d], 2],
     ['new Object', [0xbb, { c: ['class', 'java/lang/Object'] }, 0x57], 2],
+    ['native hashCode', [0x2b, 0xb6, { c: ['method', 'java/lang/Object', 'hashCode', '()I'] }, 0x3d], 3],
+    ['synchronized static call', [0x1c, 0xb8, { c: ['method', 'M', 'sid', '(I)I'] }, 0x3d], 6],
+    ['String.charAt intrinsic', [0x13, { c: ['string', 'hello'] }, 0x04, 0xb6, { c: ['method', 'java/lang/String', 'charAt', '(I)C'] }, 0x3d], 4],
+    ['new int[4]', [0x07, 0xbc, 10, 0x57], 3],
+    ['String.hashCode intrinsic', [0x13, { c: ['string', 'hello'] }, 0xb6, { c: ['method', 'java/lang/String', 'hashCode', '()I'] }, 0x3d], 3],
+    ['Integer.valueOf(1000)', [0x11, 0x03, 0xe8, 0xb8, { c: ['method', 'java/lang/Integer', 'valueOf', '(I)Ljava/lang/Integer;'] }, 0x57], 3],
   ];
   jvm.loader.define('M', assembleClass('M', [
     { name: 'id', desc: '(I)I', code: [0x1a, 0x04, 0x60, 0xac] },
     { name: 'vid', desc: '(I)I', access: 0x0001, code: [0x1b, 0x04, 0x60, 0xac] },
+    { name: 'sid', desc: '(I)I', access: 0x0029, code: [0x1a, 0x04, 0x60, 0xac] },
     ...bodies.map(([, body], i): AsmMethod => ({ name: `b${i}`, desc: '(ILM;)I', code: loop(body) })),
   ], [['s', 'I']], 'java/lang/Object', { instanceFields: [['v', 'I']] }), null, null);
   const self = jvm.heap.newObject(jvm.loader.loadBoot('M')!);
@@ -145,6 +153,12 @@ for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'mi
   const w0 = performance.now();
   for (let i = 0; i < WARM_RUNS; i++) for (const p of REPEATABLE) await runMain(jvm, p);
   warm.push(performance.now() - w0);
+  // the heap is the process's: a round's JVM gives its objects back before the next round's starts
+  jvm.dispose();
+}
+{
+  const h = heapStats();
+  host.log(`heap: ${h.collections} collections taking ${h.collectMs.toFixed(0)} ms, ${(h.allocatedBytes / 1e6).toFixed(0)} MB allocated, ${(h.usedBytes / 1e6).toFixed(1)} MB in use, a block of ${(h.blockBytes / 1e6).toFixed(0)} MB`);
 }
 if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro') host.log(`cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
 host.exit(wrong ? 1 : 0);

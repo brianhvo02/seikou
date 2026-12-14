@@ -124,7 +124,11 @@ function arraycopy(jvm: Jvm, src: JValue, srcPos: number, dst: JValue, dstPos: n
   }
   if (length === 0) return undefined;
   if (s === d) {
-    elements(s).copyWithin(dstPos, srcPos, srcPos + length);
+    if (sc.isPrimitive) elements(s).copyWithin(dstPos, srcPos, srcPos + length);
+    else {
+      const moved = Array.from({ length }, (_, i) => refAt(s, srcPos + i));
+      for (let i = 0; i < length; i++) setRefAt(d, dstPos + i, moved[i]!);
+    }
     return undefined;
   }
   if (sc.isPrimitive || sc.isSubclassOf(dc)) {

@@ -209,7 +209,7 @@ function setAs(jvm: Jvm, arr: JValue, i: JValue, v: JValue, from: string): Nativ
   if (e instanceof ThrowResult) return e;
   const w = e.type.length === 1 ? widen(v, from, e.type) : undefined;
   if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-  (elements(e.a) as JValue[])[e.i] = w;
+  (elements(e.a) as unknown as JValue[])[e.i] = w;
   return undefined;
 }
 
@@ -332,7 +332,7 @@ export function registerReflectNatives(table: NativeTable): void {
     'java/lang/reflect/Array.get(Ljava/lang/Object;I)Ljava/lang/Object;': (ctx, arr, i) => {
       const e = element(ctx.jvm, arr, i);
       if (e instanceof ThrowResult) return e;
-      return e.type.length === 1 ? box(ctx.jvm, e.type, elements(e.a)[e.i]!) : (elements(e.a)[e.i] as JValue);
+      return e.type.length === 1 ? box(ctx.jvm, e.type, elements(e.a)[e.i]!) : refAt(e.a, e.i);
     },
     'java/lang/reflect/Array.getBoolean(Ljava/lang/Object;I)Z': (ctx, a, i) => getAs(ctx.jvm, a, i, 'Z'),
     'java/lang/reflect/Array.getByte(Ljava/lang/Object;I)B': (ctx, a, i) => getAs(ctx.jvm, a, i, 'B'),
@@ -356,7 +356,7 @@ export function registerReflectNatives(table: NativeTable): void {
       const from = v === null ? null : boxedType(v as JObject);
       const w = from === null ? undefined : unbox(v, e.type);
       if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-      (elements(e.a) as JValue[])[e.i] = w;
+      (elements(e.a) as unknown as JValue[])[e.i] = w;
       return undefined;
     },
     'java/lang/reflect/Array.setBoolean(Ljava/lang/Object;IZ)V': (ctx, a, i, v) => setAs(ctx.jvm, a, i, v, 'Z'),

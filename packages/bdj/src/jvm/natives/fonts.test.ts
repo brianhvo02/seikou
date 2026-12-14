@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { fixtureDiscFiles } from '../../../../../tests/helpers/fixture-disc';
 import { syntheticSource } from '../../../../../tests/helpers/synthetic-disc';
 import { testBdjFonts } from '../../../../../tests/helpers/bdj-fonts';
+import { keepAlive } from '../../../../../tests/helpers/jvm-asm';
 import type { BdjHost } from '../../host';
 import type { FreeType } from '@seikou/engine/fonts/freetype';
 import { DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE, JRE_FONT_FILES, systemFontFiles } from '../../fonts/system-fonts';
@@ -85,7 +86,16 @@ function fnv(words: ArrayLike<number>): string {
 }
 
 /** Runs `cls.key` with `args` on a new Java thread (initialising `cls` first); the uncaught exception's class, or null. */
+/** Per JVM, what the test keeps alive across collections (the objects it holds in JS). */
+const keepers = new WeakMap<Jvm, ReturnType<typeof keepAlive>>();
+function keep<T>(jvm: Jvm, v: T): T {
+  let k = keepers.get(jvm);
+  if (!k) keepers.set(jvm, (k = keepAlive(jvm)));
+  return k.keep(v);
+}
+
 async function runIn(jvm: Jvm, cls: string, key: string, args: readonly JValue[]): Promise<{ ret: JValue | undefined; thrown: string | null }> {
+  for (const a of args) keep(jvm, a);
   const c = jvm.bootClass(cls);
   let m: JMethod | undefined;
   for (let k: typeof c | null = c; k && !m; k = k.superClass) m = k.methods.get(key);
@@ -108,7 +118,7 @@ async function runIn(jvm: Jvm, cls: string, key: string, args: readonly JValue[]
   }
   t.onTerminate = null;
   if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish (${outcome})`);
-  if (!t.uncaught) return { ret: t.result, thrown: null };
+  if (!t.uncaught) return { ret: keep(jvm, t.result), thrown: null };
   return { ret: undefined, thrown: classOf(t.uncaught).name };
 }
 
@@ -158,7 +168,7 @@ describe('BD-J font and text natives against libbluray', () => {
   let fontLoads = 0;
   const logged: string[] = [];
 
-  const str = (s: string): JObject => jvm.heap.newString(s);
+  const str = (s: string): JObject => keep(jvm, jvm.heap.newString(s));
   const jstr = (v: JValue | undefined): string | null => jvm.heap.jsString((v ?? null) as JObject | null);
   const native = (key: string) => jvm.natives.get(key)!;
   const ctx = (): NativeContext => ({ jvm, thread: null, method: null }) as unknown as NativeContext;
@@ -171,12 +181,12 @@ describe('BD-J font and text natives against libbluray', () => {
   }
 
   async function construct(cls: string, desc: string, args: readonly JValue[]): Promise<JObject> {
-    const o = jvm.heap.newObject(jvm.bootClass(cls));
+    const o = keep(jvm, jvm.heap.newObject(jvm.bootClass(cls)));
     await ok(cls, `<init>${desc}`, [o, ...args]);
     return o;
   }
 
-  const newMetrics = (): JObject => jvm.heap.newObject(jvm.bootClass('java/awt/BDFontMetrics'));
+  const newMetrics = (): JObject => keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/BDFontMetrics')));
 
   async function loadFont(metrics: JObject, path: string, size: number): Promise<bigint> {
     return (await ok('java/awt/BDFontMetrics', 'loadFontN(JLjava/lang/String;I)J', [metrics, 1n, str(path), size])) as bigint;
@@ -256,7 +266,7 @@ describe('BD-J font and text natives against libbluray', () => {
         const stringWidth = native('java/awt/BDFontMetrics.stringWidthN(JLjava/lang/String;)I');
         expect(size.stringWidths.map((s) => ({ text: s.text, width: stringWidth(ctx(), m, face, str(utf16(s.text))) }))).toEqual(size.stringWidths);
 
-        const chars = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), CHARS.length);
+        const chars = keep(jvm, jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), CHARS.length));
         for (let i = 0; i < CHARS.length; i++) charsOf(chars)[i] = CHARS.charCodeAt(i);
         const got = [];
         for (const c of size.charsWidths) {
@@ -267,7 +277,7 @@ describe('BD-J font and text natives against libbluray', () => {
 
         // drawStringN's CallVoidMethod(drawPoint) calls, in order
         const drawString = native('java/awt/BDGraphicsBase.drawStringN(JLjava/lang/String;III)V');
-        const graphics = jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics'));
+        const graphics = keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics')));
         for (const d of size.draws) {
           const calls: number[] = [];
           let r: NativeResult = drawString(ctx(), graphics, face, str(utf16(d.text)), d.x, d.y, d.rgb);
@@ -301,10 +311,10 @@ describe('BD-J font and text natives against libbluray', () => {
         const style = jvm.getField(base, 'style', 'I');
         const derived = (await ok('java/awt/Font', 'deriveFont(II)Ljava/awt/Font;', [base, style, size.size])) as JObject;
         for (const d of size.draws) {
-          const buffer = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), W * H);
+          const buffer = keep(jvm, jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), W * H));
           const data = ints(buffer);
           for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) data[y * W + x] = background(x);
-          const g = jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics'));
+          const g = keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics')));
           jvm.setField(g, 'width', 'I', W);
           jvm.setField(g, 'height', 'I', H);
           jvm.setField(g, 'backBuffer', '[I', buffer);
@@ -315,13 +325,13 @@ describe('BD-J font and text natives against libbluray', () => {
           await ok('java/awt/BDGraphics', 'drawString(Ljava/lang/String;II)V', [g, str(utf16(d.text)), d.x, d.y]);
           expect(`${font.name} ${size.size} ${utf16(d.text)}: ${fnv(data)}`).toBe(`${font.name} ${size.size} ${utf16(d.text)}: ${d.bufferHash}`);
         }
-        const metrics = (await ok('java/awt/BDGraphics', 'getFontMetrics(Ljava/awt/Font;)Ljava/awt/FontMetrics;', [jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics')), derived])) as JObject;
+        const metrics = (await ok('java/awt/BDGraphics', 'getFontMetrics(Ljava/awt/Font;)Ljava/awt/FontMetrics;', [keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics'))), derived])) as JObject;
         for (const s of size.stringWidths) {
           expect(await ok('java/awt/BDFontMetrics', 'stringWidth(Ljava/lang/String;)I', [metrics, str(utf16(s.text))])).toBe(s.width);
         }
         expect(await ok('java/awt/BDFontMetrics', 'getAscent()I', [metrics])).toBe(size.metrics.ascent);
         // a component's metrics are the same BDFontMetrics (libbluray's FontDesignMetrics), with no platform font manager
-        const component = jvm.heap.newObject(jvm.bootClass('java/awt/Container'));
+        const component = keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/Container')));
         expect(await ok('java/awt/Component', 'getFontMetrics(Ljava/awt/Font;)Ljava/awt/FontMetrics;', [component, derived])).toBe(metrics);
       }
     }
@@ -352,8 +362,8 @@ describe('BD-J fonts when FreeType cannot be loaded', () => {
     );
     const run = (cls: string, key: string, args: readonly JValue[]): Promise<{ ret: JValue | undefined; thrown: string | null }> => runIn(jvm, cls, key, args);
     const font = async (size: number): Promise<JObject> => {
-      const f = jvm.heap.newObject(jvm.bootClass('java/awt/Font'));
-      expect((await run('java/awt/Font', '<init>(Ljava/lang/String;II)V', [f, jvm.heap.newString('SansSerif'), 0, size])).thrown).toBeNull();
+      const f = keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/Font')));
+      expect((await run('java/awt/Font', '<init>(Ljava/lang/String;II)V', [f, keep(jvm, jvm.heap.newString('SansSerif')), 0, size])).thrown).toBeNull();
       return f;
     };
     const metrics = 'getFontMetrics(Ljava/awt/Font;)Ljava/awt/BDFontMetrics;';

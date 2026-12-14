@@ -487,7 +487,8 @@ export function defineConformance(): void {
       for (const [name, packed] of [['zlib', deflateSync(data)], ['gzip', gzipSync(data)]] as const) {
         const stream = await jvm.callStatic('Streams', name, '([B)Ljava/io/InputStream;', [byteArray(jvm, packed)]);
         const out = (await jvm.callStatic('Streams', 'drain', '(Ljava/io/InputStream;)[B', [stream!])) as JArray;
-        expect(new Uint8Array(bytes(out).buffer)).toEqual(data);
+        const drained = bytes(out);
+        expect(new Uint8Array(drained.buffer, drained.byteOffset, drained.length)).toEqual(data);
       }
     }, 60_000);
   });

@@ -1,5 +1,6 @@
 /*
- * Original code for Seikou: the object heap of the BD-J virtual machine. The JS garbage collector reclaims objects.
+ * Original code for Seikou: the object heap of the BD-J virtual machine, over the process's block of memory
+ * (store.ts), which its own collector reclaims.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -7,75 +8,63 @@
  */
 
 import type { JClass } from './loader';
-import type { Monitor } from './threads';
 import type { Jvm } from './jvm';
-import type { ArrayData, JArray, JObject, JValue } from './values';
+import { JavaThrowable } from './values';
+import type { JArray, JObject, Ref } from './values';
+import { CLASSES, U16, U32, U8, allocate, allocateObject, inEmergency } from './store';
+import { nativeData, setNativeData } from './object';
 
-class Obj implements JObject {
-  monitor: Monitor | null = null;
-  hash = 0;
-  nativeData: unknown = null;
-  constructor(
-    readonly klass: JClass,
-    readonly fields: JValue[],
-  ) {}
-}
-
-const NO_FIELDS: JValue[] = [];
-
-class Arr implements JArray {
-  readonly fields = NO_FIELDS;
-  monitor: Monitor | null = null;
-  hash = 0;
-  nativeData: unknown = null;
-  constructor(
-    readonly klass: JClass,
-    readonly data: ArrayData,
-  ) {}
-}
-
-/** Zeroed element storage for `length` elements of the component type `componentDescriptor` (see `ArrayData`). */
-export function newArrayData(componentDescriptor: string, length: number): ArrayData {
-  switch (componentDescriptor) {
-    case 'Z':
-    case 'B':
-      return new Int8Array(length);
-    case 'C':
-      return new Uint16Array(length);
-    case 'S':
-      return new Int16Array(length);
-    case 'I':
-      return new Int32Array(length);
-    case 'F':
-      return new Float32Array(length);
-    case 'D':
-      return new Float64Array(length);
-    case 'J':
-      return new BigInt64Array(length);
-    default:
-      return new Array<JObject | null>(length).fill(null);
-  }
-}
+/** The identity hash's bits in the header's second word; the top bit is the collector's mark. */
+const HASH = 0x7fffffff;
 
 /**
  * Allocates objects, arrays and strings, keeps the string intern table and gives identity hashes. One per JVM, used on
- * the BD-J worker only. There is no collector of its own: an unreachable object is reclaimed by the JS engine.
+ * the BD-J worker only; the objects live in the process's one block (store.ts), whose collector frees them.
  */
 export class Heap {
   private readonly interned = new Map<string, JObject>();
   private hashState = 0x2545f491;
   private stringValueSlot = -1;
+  private makingError = false;
 
   constructor(private readonly jvm: Jvm) {}
 
   /** A new instance of `cls` with every field at its default; no constructor runs and `cls` is not initialized here. */
   newObject(cls: JClass): JObject {
-    return new Obj(cls, cls.fieldTemplate.slice());
+    const at = allocateObject(cls.classId, true);
+    if (at === 0) throw this.outOfMemory();
+    return at as Ref;
   }
 
   /** `cls` is an array class; the caller has checked that `length` is not negative. */
   newArray(cls: JClass, length: number): JArray {
-    return new Arr(cls, newArrayData(cls.componentType!.descriptor, length));
+    const at = allocate(cls.classId, length, true);
+    if (at === 0) throw this.outOfMemory();
+    return at as Ref;
+  }
+
+  /**
+   * A new instance or array for the interpreter's own new, newarray, anewarray and multianewarray: the running
+   * thread's held list does not record it, since it goes straight onto the operand stack.
+   */
+  newForInstruction(cls: JClass, length: number): JObject {
+    const at = allocate(cls.classId, length, false);
+    if (at === 0) throw this.outOfMemory();
+    return at as Ref;
+  }
+
+  /**
+   * The java.lang.OutOfMemoryError a full heap throws (as a JavaThrowable), made from the block's reserve; the next
+   * safe point collects.
+   */
+  outOfMemory(): JavaThrowable {
+    if (this.makingError) throw new Error('the BD-J heap has no room left even for an OutOfMemoryError');
+    this.makingError = true;
+    try {
+      return new JavaThrowable(inEmergency(() => this.jvm.throwNew('java/lang/OutOfMemoryError', 'Java heap space').exception));
+    } finally {
+      this.makingError = false;
+    }
   }
 
   /**
@@ -84,10 +73,12 @@ export class Heap {
    */
   newString(s: string): JObject {
     const loader = this.jvm.loader;
-    const chars = new Uint16Array(s.length);
-    for (let i = 0; i < s.length; i++) chars[i] = s.charCodeAt(i);
-    const str = this.newObject(this.stringClass());
-    str.fields[this.stringValueSlot] = new Arr(loader.arrayOf(loader.primitive('C')), chars);
+    const stringClass = this.stringClass();
+    const value = this.newArray(loader.arrayOf(loader.primitive('C')), s.length);
+    const at = (value + 16) >>> 1;
+    for (let i = 0; i < s.length; i++) U16[at + i] = s.charCodeAt(i);
+    const str = this.newObject(stringClass);
+    U32[(str + 16 + 8 * this.stringValueSlot) >>> 2] = value;
     return str;
   }
 
@@ -110,45 +101,64 @@ export class Heap {
     return str;
   }
 
-  /** Object.clone: a shallow copy with a fresh monitor and identity hash; VM data goes along, as HotSpot's injected fields do. */
+  /** Every interned string, for the collector's roots. */
+  internedStrings(): IterableIterator<JObject> {
+    return this.interned.values();
+  }
+
+  /**
+   * Object.clone: a shallow copy, its bytes copied, with no identity hash and no monitor yet; VM data goes along, as
+   * HotSpot's injected fields do.
+   */
   clone(o: JObject): JObject {
-    if ('data' in o) return new Arr(o.klass, (o as JArray).data.slice());
-    const c = new Obj(o.klass, o.fields.slice());
-    c.nativeData = o.nativeData;
-    return c;
+    const id = U32[o >>> 2]!;
+    const length = U32[(o >>> 2) + 3]!;
+    const at = allocate(id, length, true);
+    if (at === 0) throw this.outOfMemory();
+    const cls = CLASSES[id]!;
+    const bytes = cls.componentType ? length * cls.elementBytes : 8 * cls.instanceFields.length;
+    U8.copyWithin(at + 16, o + 16, o + 16 + bytes);
+    if (!cls.componentType) {
+      const data = nativeData(o);
+      if (data !== null) setNativeData(at as Ref, data);
+    }
+    return at as Ref;
   }
 
   /** The text of a java.lang.String; null for a null reference or a string whose value array is null. */
   jsString(str: JObject | null): string | null {
     if (str === null) return null;
     this.stringClass();
-    const value = str.fields[this.stringValueSlot] as JArray | null;
-    if (!value) return null;
-    const chars = value.data as Uint16Array;
+    const value = U32[(str + 16 + 8 * this.stringValueSlot) >>> 2]!;
+    if (value === 0) return null;
+    const length = U32[(value >>> 2) + 3]!;
+    const first = (value + 16) >>> 1;
     let out = '';
-    for (let i = 0; i < chars.length; i += 8192) out += String.fromCharCode(...chars.subarray(i, i + 8192));
+    for (let i = 0; i < length; i += 8192) out += String.fromCharCode(...U16.subarray(first + i, first + Math.min(length, i + 8192)));
     return out;
   }
 
   /**
-   * Object.hashCode's identity hash, from a xorshift generator, kept on the object once given. Never 0 and 31 bits
-   * wide, as HotSpot's identity hashes are.
+   * Object.hashCode's identity hash, from a xorshift generator, kept in the object's header once given. Never 0 and 31
+   * bits wide, as HotSpot's identity hashes are.
    */
   identityHash(o: JObject): number {
-    if (o.hash === 0) {
-      let x = this.hashState;
-      x ^= x << 13;
-      x ^= x >>> 17;
-      x ^= x << 5;
-      this.hashState = x;
-      o.hash = x & 0x7fffffff || 1;
-    }
-    return o.hash;
+    const w = (o >>> 2) + 1;
+    const stored = U32[w]! & HASH;
+    if (stored !== 0) return stored;
+    let x = this.hashState;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.hashState = x;
+    const h = x & 0x7fffffff || 1;
+    U32[w] = ((U32[w]! & ~HASH) | h) >>> 0;
+    return h;
   }
 
   /** The identity hash the object has been given, or 0 if none yet; never gives one or advances the generator. */
   storedHash(o: JObject): number {
-    return o.hash;
+    return U32[(o >>> 2) + 1]! & HASH;
   }
 
   private stringClass(): JClass {
@@ -158,3 +168,4 @@ export class Heap {
     return cls;
   }
 }
+

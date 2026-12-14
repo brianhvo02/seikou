@@ -57,7 +57,11 @@ function clipOf(bytes: Uint8Array): SoundClip | null {
  */
 export function registerSoundNatives(table: NativeTable, host: BdjHost): void {
   const log = (msg: string): void => host.log(HSOUND, 0, msg, true);
-  const sounds = new WeakMap<JObject, Held>();
+  // by the HSound's offset; an entry goes when the collector frees its HSound, as a weak map's would
+  const sounds = new Map<number, Held>();
+  table.afterSweep((live) => {
+    for (const at of sounds.keys()) if (!live(at)) sounds.delete(at);
+  });
   let nextKey = 1;
   const held = (self: JObject): Held => {
     let h = sounds.get(self);

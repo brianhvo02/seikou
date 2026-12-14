@@ -124,6 +124,9 @@ const PERSISTENT_ROOT = '/persistent/';
 const BUDA_ROOT = '/buda/';
 const STOP_TIMEOUT_MS = 5000;
 
+/** The Java heap's first size; it grows from there to the memory profile's maximum. */
+const HEAP_INITIAL = 16 * 1024 * 1024;
+
 /** _create_jvm's -D options for a Java 8 JVM. */
 const JVM_PROPERTIES: ReadonlyMap<string, string> = new Map([
   ['awt.toolkit', 'java.awt.BDToolkit'],
@@ -182,6 +185,7 @@ export class BdjRuntime {
       stdout: (s) => this.output(s),
       stderr: (s) => this.output(s),
       ...(deps.memory ? { classBytesBudget: deps.memory.classBytes } : {}),
+      ...(deps.memory?.heapBytes ? { heapBytes: { initial: Math.min(HEAP_INITIAL, deps.memory.heapBytes), max: deps.memory.heapBytes } } : {}),
       warn: (line) => deps.log(line),
       vfs: new Vfs({
         disc: deps.disc,
@@ -257,7 +261,7 @@ export class BdjRuntime {
       ]);
     } catch (e) {
       // bdj_open closes the VM when _bdj_init fails
-      this.jvm.threads.halt();
+      this.endJvm();
       throw this.bootError(e);
     }
     this.booted = true;
@@ -404,9 +408,15 @@ export class BdjRuntime {
         }
       } finally {
         cancel();
-        this.jvm.threads.halt();
+        this.endJvm();
       }
     });
+  }
+
+  /** Halts the JVM for good and gives its heap back: the next collection frees its objects. */
+  private endJvm(): void {
+    this.jvm.threads.halt();
+    this.jvm.dispose();
   }
 
   /** A thread dump of the Java threads (diagnostics: the boot timeout, a deadlock), with the events still queued. */
@@ -578,7 +588,7 @@ export class BdjRuntime {
   private internal(e: unknown): BdjError {
     const t = this.jvm.threads.faulted;
     const stack = t ? [...t.frames].reverse().map((f) => frameText(f.method, f.pc)) : [];
-    this.jvm.threads.halt();
+    this.endJvm();
     if (e instanceof BdjError) return e;
     const message = e instanceof Error ? e.message : String(e);
     return new BdjError('internal', stack[0] ? `${message} (in ${stack[0]})` : message, stack);

@@ -12,7 +12,7 @@
 
 import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
-import { bytes as byteView, elements, isArray as objectIsArray, setRefAt } from '../object';
+import { bytes as byteView, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { each, jsStr, method, none, virtual } from './util';
@@ -22,13 +22,12 @@ import { each, jsStr, method, none, virtual } from './util';
 const UNREACHABLE = 'Network is unreachable';
 const REFUSED = 'Connection refused (Connection refused)';
 
-const isObject = (v: JValue): v is JObject => typeof v === 'object' && v !== null;
-const isArray = (v: JValue): v is JArray => isObject(v) && objectIsArray(v);
 
 /** getaddrinfo with no network: localhost is 127.0.0.1, then ::1 (/etc/hosts); any other name is unknown. */
 function lookupAllHostAddr(ctx: NativeContext, _self: JValue, host: JValue): NativeResult {
   const jvm = ctx.jvm;
-  const name = isObject(host) && !isArray(host) ? jsStr(jvm, host) : '';
+  // host is a String parameter: null or a String
+  const name = host === null ? '' : jsStr(jvm, host);
   if (name.toLowerCase() !== 'localhost') return jvm.throwNew('java/net/UnknownHostException', `${name}: Temporary failure in name resolution`);
   const inetAddress = jvm.bootClass('java/net/InetAddress');
   const getByAddress = method(inetAddress, 'getByAddress(Ljava/lang/String;[B)Ljava/net/InetAddress;');
@@ -51,15 +50,15 @@ function lookupAllHostAddr(ctx: NativeContext, _self: JValue, host: JValue): Nat
 
 /** Calls `k` with whether `addr` (an InetAddress) is a loopback address. */
 function withLoopback(ctx: NativeContext, addr: JValue, k: (loopback: boolean) => NativeResult): NativeResult {
-  if (!isObject(addr) || isArray(addr)) return k(false);
-  return new Invoke(virtual(addr, ctx.jvm.bootClass('java/net/InetAddress'), 'isLoopbackAddress()Z'), [addr], (r) => k(r === 1));
+  // addr is an InetAddress parameter: null or an InetAddress
+  if (addr === null) return k(false);
+  return new Invoke(virtual(addr as JObject, ctx.jvm.bootClass('java/net/InetAddress'), 'isLoopbackAddress()Z'), [addr], (r) => k(r === 1));
 }
 
-/** 127.0.0.0/8 or ::1, from an address's bytes. */
+/** 127.0.0.0/8 or ::1, from an address's bytes (a byte[] parameter: null or a byte array). */
 function loopbackBytes(addr: JValue): boolean {
-  if (!isArray(addr)) return false;
-  const b = elements(addr);
-  if (!(b instanceof Int8Array)) return false;
+  if (addr === null) return false;
+  const b = byteView(addr as JArray);
   if (b.length === 4) return b[0] === 127;
   return b.length === 16 && b.every((x, i) => x === (i === 15 ? 1 : 0));
 }

@@ -1,0 +1,545 @@
+/*
+ * Original code for Seikou: the one heap of the process's BD-J virtual machines: the block of memory Java objects
+ * live in, its collector, the table of classes by id, and the side tables kept per object.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+/*
+ * An object is its offset in the block (collector.ts gives the layout). The accessors of object.ts take no JVM, so
+ * there is one block for the process, shared by every Jvm in it; class ids are unique across them all.
+ *
+ * The block's typed views are the module-level bindings below, replaced whenever the block grows: read them where
+ * they are used, never copy one into a field, a closure or a variable that lives across an allocation.
+ *
+ * A collection runs only between the scheduler's slices (collectIfDue) or when asked (collectNow); allocation never
+ * collects. Each Jvm adds a RootSource; JS code that keeps an object across a suspension of its thread (a native's
+ * continuation) records it in its thread's held list (hold), which the thread's root source reads.
+ */
+
+import { Block, HEADER_BYTES } from './block';
+import { Collector, type ObjectShape, type RootSource } from './collector';
+import type { JClass } from './loader';
+import type { Monitor } from './threads';
+
+/** The block as bytes. */
+export let I8: Int8Array = new Int8Array(0);
+/** The block as unsigned bytes. */
+export let U8: Uint8Array = new Uint8Array(0);
+/** The block as unsigned 16-bit values (char). */
+export let U16: Uint16Array = new Uint16Array(0);
+/** The block as signed 16-bit values (short). */
+export let I16: Int16Array = new Int16Array(0);
+/** The block as signed 32-bit values (int, and the low half of a slot). */
+export let I32: Int32Array = new Int32Array(0);
+/** The block as unsigned 32-bit values (references, header words). */
+export let U32: Uint32Array = new Uint32Array(0);
+/** The block as 32-bit floats. */
+export let F32: Float32Array = new Float32Array(0);
+/** The block as 64-bit floats. */
+export let F64: Float64Array = new Float64Array(0);
+/** The block as signed 64-bit integers (long). */
+export let I64: BigInt64Array = new BigInt64Array(0);
+
+/** Whether every accessor checks that its object is live first (Collector.check): a test mode, off by default. */
+export let STRESS = false;
+
+/** How big the heap starts and how big it may grow, in bytes. */
+export interface HeapSizes {
+  readonly initial: number;
+  readonly max: number;
+}
+
+const MB = 1024 * 1024;
+/** The heap a desktop gets: 16 MB at first, at most 256 MB. */
+export const DESKTOP_HEAP: HeapSizes = { initial: 16 * MB, max: 256 * MB };
+/** The heap the constrained memory profile gets: 16 MB at first, at most 96 MB. */
+export const CONSTRAINED_HEAP: HeapSizes = { initial: 16 * MB, max: 96 * MB };
+
+/**
+ * Bytes beyond the maximum the block keeps for making the OutOfMemoryError a full heap throws (and its class, if it is
+ * not loaded yet).
+ */
+const RESERVE = 512 * 1024;
+/** The least allocated since the last collection that makes the next one due, whatever the live size. */
+const MIN_COLLECT_BYTES = 8 * MB;
+
+let block: Block | null = null;
+let collector: Collector | null = null;
+let sizes: HeapSizes | null = null;
+let softMax = 0;
+/** While above 0, allocation may use the reserve (an OutOfMemoryError is being made). */
+let emergency = 0;
+/** An allocation failed for room: the next safe point collects. */
+let starved = false;
+let allocatedSince = 0;
+/** The bytes the live and not yet collected objects take (Block.usedBytes, kept here to read it without a call). */
+let used = 0;
+/** Block.grows when the views were last made. */
+let viewsAt = 0;
+let liveAfter = 0;
+let allocations = 0;
+let allocatedBytes = 0;
+let collections = 0;
+let collectMs = 0;
+
+/** Classes by id; index 0 is never used (a class id of 0 means none). Holds an entry for every class not released. */
+export const CLASSES: (JClass | undefined)[] = [undefined];
+/** What the collector knows of each class id: a class's objects, or a class's statics object. */
+const SHAPES: (ObjectShape | undefined)[] = [undefined];
+/** By class id, the bytes an instance takes (rounded up to 8) for a class that is not an array class; 0 otherwise. */
+const OBJECT_BYTES: number[] = [0];
+const freeIds: number[] = [];
+/** Ids of disposed JVMs' classes, released once the next collection has freed their objects. */
+let releasing: number[] = [];
+
+/*
+ * The side tables. An object's monitor is found through the header's monitor word (+8), and the data natives attach
+ * to an object that is not an array through its fourth word (+12, an array's length otherwise): each holds 0 or an
+ * index into a table, whose `owner` entry is the object's offset. An array's native data, which nothing attaches
+ * today, is kept by offset instead. A table lookup is an array read; a Map's costs several times that without a JIT,
+ * and synchronized methods look a monitor up at every call.
+ */
+
+/** The header word (in 4-byte words from the object's start) holding an object's monitor index. */
+export const MONITOR_WORD = 2;
+/** The header word holding the native data index of an object that is not an array. */
+export const DATA_WORD = 3;
+/** Monitors by index; index 0 is never used. */
+export const MONITOR_VALUES: (Monitor | undefined)[] = [undefined];
+/** Native data by index; index 0 is never used. */
+export const DATA_VALUES: unknown[] = [undefined];
+const monitorOwners: number[] = [0];
+const dataOwners: number[] = [0];
+const freeMonitors: number[] = [];
+const freeData: number[] = [];
+/** The native data of arrays, by offset. */
+export const ARRAY_DATA = new Map<number, unknown>();
+
+/** Gives the object at `at` monitor `m` (its monitor word is 0). */
+export function bindMonitor(at: number, m: Monitor): void {
+  const i = freeMonitors.pop() ?? MONITOR_VALUES.length;
+  MONITOR_VALUES[i] = m;
+  monitorOwners[i] = at;
+  U32[(at >>> 2) + MONITOR_WORD] = i;
+}
+
+/** Takes the object's monitor away. */
+export function unbindMonitor(at: number): void {
+  const w = (at >>> 2) + MONITOR_WORD;
+  const i = U32[w]!;
+  if (i === 0) return;
+  U32[w] = 0;
+  MONITOR_VALUES[i] = undefined;
+  monitorOwners[i] = 0;
+  freeMonitors.push(i);
+}
+
+/** Attaches `v` to the object at `at`, which is not an array (`undefined` detaches). */
+export function bindData(at: number, v: unknown): void {
+  const w = (at >>> 2) + DATA_WORD;
+  let i = U32[w]!;
+  if (v === undefined) {
+    if (i === 0) return;
+    U32[w] = 0;
+    DATA_VALUES[i] = undefined;
+    dataOwners[i] = 0;
+    freeData.push(i);
+    return;
+  }
+  if (i === 0) {
+    i = freeData.pop() ?? DATA_VALUES.length;
+    dataOwners[i] = at;
+    U32[w] = i;
+  }
+  DATA_VALUES[i] = v;
+}
+
+/** How many monitors and native data the side tables hold now. */
+export function sideTableSizes(): { readonly monitors: number; readonly nativeData: number } {
+  return { monitors: MONITOR_VALUES.length - 1 - freeMonitors.length, nativeData: DATA_VALUES.length - 1 - freeData.length + ARRAY_DATA.size };
+}
+const sweepHooks = new Set<(live: (at: number) => boolean) => void>();
+const sources = new Set<RootSource>();
+/** The JVMs not yet disposed: resetHeap refuses while any is. */
+const live = new Set<object>();
+
+/** What a thread lends the heap to record the objects its JS code makes: its held list and its stack depth. */
+export interface Holder {
+  /** Pairs of (offset or value that may be one, the stack depth when recorded). */
+  readonly held: number[];
+  readonly frames: { readonly length: number };
+  /**
+   * While above 0, what the thread's JS code allocates is not recorded: an intrinsic's or an exception the interpreter
+   * throws, which go straight onto the stack or to a handler. The interpreter counts it up and down around them.
+   */
+  quiet: number;
+}
+
+/** The thread whose JS code is running, which records what it allocates; null when none. */
+let holder: Holder | null = null;
+
+function refresh(b: Block): void {
+  viewsAt = b.grows;
+  I8 = b.i8;
+  U8 = new Uint8Array(I8.buffer);
+  U16 = b.u16;
+  I16 = b.i16;
+  I32 = b.i32;
+  U32 = b.u32;
+  F32 = b.f32;
+  F64 = b.f64;
+  I64 = b.i64;
+}
+
+const shapeOf = (id: number): ObjectShape | undefined => SHAPES[id];
+
+const alive = (t: { readonly state: string; readonly retired: boolean }): boolean => t.state !== 'terminated' && !t.retired;
+/** Whether a thread that has not ended holds the monitor, waits to enter it or waits on it. */
+const inUse = (m: Monitor): boolean => (m.owner !== null && alive(m.owner)) || m.entrySet.some(alive) || m.waitSet.some(alive);
+
+const allRoots: RootSource = {
+  roots(exact, maybe) {
+    for (const s of sources) s.roots(exact, maybe);
+    // an object whose monitor a live thread holds or waits on stays, whatever else holds it
+    for (let i = 1; i < MONITOR_VALUES.length; i++) {
+      const m = MONITOR_VALUES[i];
+      if (m !== undefined && inUse(m)) exact(monitorOwners[i]!);
+    }
+  },
+};
+
+function create(s: HeapSizes): Block {
+  const b = new Block({ initialBytes: s.initial, maxBytes: s.max + RESERVE });
+  block = b;
+  softMax = s.max;
+  collector = new Collector(b, shapeOf, SHAPES);
+  collector.stress = STRESS;
+  collector.addRoots(allRoots);
+  refresh(b);
+  return b;
+}
+
+function ensure(): Block {
+  return block ?? create(sizes ?? DESKTOP_HEAP);
+}
+
+/**
+ * Sets the heap's sizes for a new JVM: the first one's sizes (or the desktop's, when it names none) stand. A JVM that
+ * names other sizes while another JVM is alive is an error; with none alive, the heap starts again at its sizes.
+ */
+export function configureHeap(want: HeapSizes | undefined): void {
+  if (want === undefined) {
+    sizes ??= DESKTOP_HEAP;
+    return;
+  }
+  if (sizes !== null && sizes.initial === want.initial && sizes.max === want.max) return;
+  if (block !== null) {
+    if (live.size > 0) {
+      throw new Error(`the BD-J heap is already ${sizes!.max} bytes at most and holds a live JVM's objects; a JVM cannot ask for ${want.max}`);
+    }
+    discard();
+  }
+  sizes = want;
+}
+
+function discard(): void {
+  block = null;
+  collector = null;
+  CLASSES.length = 1;
+  SHAPES.length = 1;
+  OBJECT_BYTES.length = 1;
+  freeIds.length = 0;
+  releasing = [];
+  MONITOR_VALUES.length = 1;
+  monitorOwners.length = 1;
+  freeMonitors.length = 0;
+  DATA_VALUES.length = 1;
+  dataOwners.length = 1;
+  freeData.length = 0;
+  ARRAY_DATA.clear();
+  sources.clear();
+  allocatedSince = 0;
+  liveAfter = 0;
+  used = 0;
+  viewsAt = 0;
+  starved = false;
+  allocations = 0;
+  allocatedBytes = 0;
+  collections = 0;
+  collectMs = 0;
+  I8 = new Int8Array(0);
+  U8 = new Uint8Array(0);
+  U16 = new Uint16Array(0);
+  I16 = new Int16Array(0);
+  I32 = new Int32Array(0);
+  U32 = new Uint32Array(0);
+  F32 = new Float32Array(0);
+  F64 = new Float64Array(0);
+  I64 = new BigInt64Array(0);
+}
+
+/**
+ * Tests: discards the block, the class table and the side tables, and takes `opts` as the sizes of the next heap.
+ * Throws while any JVM is not disposed.
+ */
+export function resetHeap(opts?: HeapSizes): void {
+  if (live.size > 0) throw new Error(`${live.size} JVM(s) are not disposed; the heap cannot be reset`);
+  discard();
+  sizes = opts ?? null;
+}
+
+/** Turns the stress test mode on or off: accessors check their object, and freed memory is poisoned. */
+export function setStress(on: boolean): void {
+  STRESS = on;
+  if (collector) collector.stress = on;
+}
+
+/** Throws unless `at` is a live object's offset (the stress mode's check). */
+export function check(at: number): void {
+  if (collector === null || !block!.isObject(at)) throw new Error(`${at} is not a live object`);
+}
+
+/** Registers a JVM: its roots are read at every collection until it is disposed. */
+export function addJvm(owner: object, roots: RootSource): void {
+  live.add(owner);
+  sources.add(roots);
+}
+
+/** Disposes a JVM: its roots go, and its classes' ids are released once the next collection has freed its objects. */
+export function removeJvm(owner: object, roots: RootSource, classIds: readonly number[]): void {
+  live.delete(owner);
+  sources.delete(roots);
+  for (const id of classIds) releasing.push(id);
+}
+
+/** Gives `cls` a class id and the shape of its objects. */
+export function registerClass(cls: JClass | undefined, shape: ObjectShape): number {
+  const id = freeIds.pop() ?? CLASSES.length;
+  CLASSES[id] = cls;
+  SHAPES[id] = shape;
+  OBJECT_BYTES[id] = shape.elementBytes > 0 ? 0 : (HEADER_BYTES + 8 * shape.slots + 7) & ~7;
+  return id;
+}
+
+/** The class with this id, if it is registered. */
+export function classForId(id: number): JClass | undefined {
+  return CLASSES[id];
+}
+
+/**
+ * Runs `fn` after every collection, before anything allocates again, with a test of whether an offset is still a live
+ * object: for tables kept by object, to drop the entries of the objects freed. It must not allocate. Returns its
+ * removal.
+ */
+export function afterSweep(fn: (live: (at: number) => boolean) => void): () => void {
+  sweepHooks.add(fn);
+  return () => void sweepHooks.delete(fn);
+}
+
+/**
+ * A new object of class id `id` with `length` elements (0 for an object that is not an array), zeroed, its header
+ * written; 0 when there is no room (the caller throws OutOfMemoryError). `record` false leaves it out of the running
+ * thread's held list.
+ */
+export function allocate(id: number, length: number, record: boolean): number {
+  const shape = SHAPES[id]!;
+  const eb = shape.elementBytes;
+  const bytes = eb > 0 ? HEADER_BYTES + length * eb : HEADER_BYTES + 8 * shape.slots;
+  const n = bytes < 0x40000000 ? (bytes + 7) & ~7 : Math.ceil(bytes / 8) * 8;
+  const b = block ?? ensure();
+  if (used + n > softMax && emergency === 0) {
+    starved = true;
+    return 0;
+  }
+  const at = b.alloc(bytes);
+  if (at === 0) {
+    starved = true;
+    return 0;
+  }
+  if (b.grows !== viewsAt) refresh(b);
+  const w = at >>> 2;
+  U32[w] = id;
+  U32[w + 3] = length;
+  used += n;
+  allocatedSince += n;
+  allocations++;
+  allocatedBytes += n;
+  if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
+  return at;
+}
+
+/**
+ * A new instance of class id `id` (not an array class), zeroed, its header written; 0 when there is no room. What
+ * `allocate` does, with a small object's span taken from its size class's free list or the never-used end of the
+ * block inline: `new` runs it for nearly every object.
+ */
+export function allocateObject(id: number, record: boolean): number {
+  const n = OBJECT_BYTES[id]!;
+  const b = block;
+  if (b === null || n > 256 || used + n > softMax) return allocate(id, 0, record);
+  const k = n >>> 3;
+  const heads = b.heads;
+  let at = heads[k]!;
+  if (at !== 0) {
+    heads[k] = U32[at >>> 2]!;
+    const f = F64;
+    for (let i = at >>> 3, end = (at + n) >>> 3; i < end; i++) f[i] = 0;
+  } else {
+    at = b.top;
+    if (at + n > b.capacity) return allocate(id, 0, record);
+    b.top = at + n;
+  }
+  b.starts[at >>> 6]! |= 1 << ((at >>> 3) & 7);
+  b.used += n;
+  U32[at >>> 2] = id;
+  used += n;
+  allocatedSince += n;
+  allocations++;
+  allocatedBytes += n;
+  if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
+  return at;
+}
+
+/** Runs `fn` with the reserve open, for making the OutOfMemoryError. */
+export function inEmergency<T>(fn: () => T): T {
+  emergency++;
+  try {
+    return fn();
+  } finally {
+    emergency--;
+  }
+}
+
+/** Sets the thread whose JS code runs now (or none); returns the one before, to be set back. */
+export function setHolder(h: Holder | null): Holder | null {
+  const previous = holder;
+  holder = h;
+  return previous;
+}
+
+/** Records `v` in `h`'s held list when it is a number that may be an object (a value JS code keeps). */
+export function hold(h: Holder, v: unknown): void {
+  if (typeof v === 'number' && v !== 0) h.held.push(v, h.frames.length);
+}
+
+/** The bytes the objects take now, the bytes the block has, the most it may take, and allocation counts. */
+export function heapStats(): {
+  readonly usedBytes: number;
+  readonly blockBytes: number;
+  readonly maxBytes: number;
+  readonly allocations: number;
+  readonly allocatedBytes: number;
+  readonly collections: number;
+  readonly collectMs: number;
+} {
+  return {
+    usedBytes: block?.usedBytes ?? 0,
+    blockBytes: block ? I8.length : 0,
+    maxBytes: softMax || (sizes ?? DESKTOP_HEAP).max,
+    allocations,
+    allocatedBytes,
+    collections,
+    collectMs,
+  };
+}
+
+/** The live objects now (after a collection, those still reachable): their count, their bytes and the largest. */
+export function liveObjects(): { readonly objects: number; readonly bytes: number; readonly largest: number } {
+  let objects = 0;
+  let bytes = 0;
+  let largest = 0;
+  block?.objects((at) => {
+    const shape = SHAPES[U32[at >>> 2]!]!;
+    const length = U32[(at >>> 2) + 3]!;
+    const raw = shape.elementBytes > 0 ? HEADER_BYTES + length * shape.elementBytes : HEADER_BYTES + 8 * shape.slots;
+    const n = raw <= 8 ? 8 : Math.ceil(raw / 8) * 8;
+    objects++;
+    bytes += n;
+    if (n > largest) largest = n;
+  });
+  return { objects, bytes, largest };
+}
+
+/**
+ * Drops the side tables' entries of the objects the sweep freed, as an onFree per object would, once for the whole
+ * collection: a call per freed object costs more than the sweep itself without a JIT.
+ */
+function dropFreed(b: Block): void {
+  const live = (at: number): boolean => b.isObject(at);
+  for (let i = 1; i < MONITOR_VALUES.length; i++) {
+    if (MONITOR_VALUES[i] !== undefined && !live(monitorOwners[i]!)) {
+      MONITOR_VALUES[i] = undefined;
+      monitorOwners[i] = 0;
+      freeMonitors.push(i);
+    }
+  }
+  for (let i = 1; i < DATA_VALUES.length; i++) {
+    if (dataOwners[i] !== 0 && !live(dataOwners[i]!)) {
+      DATA_VALUES[i] = undefined;
+      dataOwners[i] = 0;
+      freeData.push(i);
+    }
+  }
+  for (const at of ARRAY_DATA.keys()) if (!live(at)) ARRAY_DATA.delete(at);
+  for (const fn of sweepHooks) fn(live);
+}
+
+/**
+ * Releases the class ids of disposed JVMs that no object still has. A disposed JVM's objects are normally all freed by
+ * the first collection after it goes, but a number on another JVM's stack may equal one's offset and keep it (and
+ * what it reaches) a while longer: its class id must not be given to another class until it is gone.
+ */
+function releaseIds(b: Block): void {
+  const pending = new Set(releasing);
+  const kept = new Set<number>();
+  b.objects((at) => {
+    const id = U32[at >>> 2]!;
+    if (pending.has(id)) kept.add(id);
+  });
+  releasing = [];
+  for (const id of pending) {
+    if (kept.has(id)) {
+      releasing.push(id);
+      continue;
+    }
+    CLASSES[id] = undefined;
+    SHAPES[id] = undefined;
+    freeIds.push(id);
+  }
+}
+
+/** Collects now: marks from every JVM's roots and frees the rest. Returns the bytes freed. */
+export function collectNow(): number {
+  if (collector === null || block === null) return 0;
+  const t0 = performance.now();
+  const n = collector.collect();
+  dropFreed(block);
+  collectMs += performance.now() - t0;
+  collections++;
+  used = block.usedBytes;
+  liveAfter = used;
+  allocatedSince = 0;
+  starved = false;
+  if (releasing.length > 0) releaseIds(block);
+  return n;
+}
+
+/**
+ * Whether a collection is due: an allocation failed for room, or the bytes allocated since the last one passed a
+ * quarter of what was live after it (at least 8 MB), or the heap is three quarters full and a thirty-second of it has
+ * been allocated since.
+ */
+export function collectDue(): boolean {
+  if (block === null) return false;
+  if (starved) return true;
+  if (allocatedSince >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
+  return used > softMax * 0.75 && allocatedSince >= softMax / 32;
+}
+
+/** Collects when one is due (collectDue); the scheduler calls it between slices, when no Java code or native runs. */
+export function collectIfDue(): void {
+  if (collectDue()) collectNow();
+}

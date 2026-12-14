@@ -11,11 +11,13 @@ import type { CpEntry } from './classfile';
 import { ACC_ABSTRACT, ACC_PRIVATE, LoadPending, externalName, selectMethod } from './loader';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
-import type { JArray, JObject, JValue } from './values';
+import type { JObject, JValue, Ref } from './values';
 import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
+import { CLASSES, F32, F64, I16, I32, I64, I8, U16, U32, allocate, allocateObject, hold, setHolder } from './store';
+import { getStatic, getValue, setStatic, setValue } from './object';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
@@ -174,13 +176,34 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
           jvm.threads.later(t, inv);
           return;
         }
-        r = andThen(unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args)), inv.then, inv.onThrow);
+        // the continuation may keep what the native gives it across a later suspension: the thread holds it
+        const onThrow = inv.onThrow;
+        r = andThen(
+          unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args)),
+          (v) => {
+            hold(t, v);
+            return inv.then(v);
+          },
+          onThrow &&
+            ((e) => {
+              hold(t, e);
+              return onThrow(e);
+            }),
+        );
         continue;
       }
       if (m.intrinsic !== undefined && m.argSlots === inv.args.length && t.frames.length < MAX_FRAMES) {
-        // one slot per argument (no long or double), so the arguments are laid out as on an operand stack
-        const v = m.intrinsic(jvm, t, m, inv.args, 0);
+        // one slot per argument (no long or double), so the arguments are laid out as on an operand stack; what the
+        // intrinsic allocates is handed straight on, so the thread lets it go
+        t.quiet++;
+        let v;
+        try {
+          v = m.intrinsic(jvm, t, m, inv.args, 0);
+        } finally {
+          t.quiet--;
+        }
         if (v !== DECLINE) {
+          hold(t, v);
           r = inv.then(v);
           continue;
         }
@@ -259,18 +282,45 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
 function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[]): NativeResult {
   const top = freeBase(t);
   t.frames.push(new JFrame(m, top, top, top));
+  // the native's scope: what it and its continuations allocate is held until its final result
+  const mark = t.held.length;
   let failed = false;
+  let r: NativeResult;
   try {
     const fn = (m.native ??= jvm.natives.get(m.nativeKey));
-    if (!fn) return jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
-    return fn({ jvm, thread: t, method: m }, ...args);
+    r = fn ? fn({ jvm, thread: t, method: m }, ...args) : jvm.throwNew('java/lang/UnsatisfiedLinkError', m.nativeKey);
   } catch (e) {
-    if (e instanceof JavaThrowable) return new ThrowResult(e.obj);
-    failed = true; // a JS error stops the runtime; the marker stays so the fault's stack shows the native
-    throw e;
+    if (e instanceof JavaThrowable) r = new ThrowResult(e.obj);
+    else {
+      failed = true; // a JS error stops the runtime; the marker stays so the fault's stack shows the native
+      throw e;
+    }
   } finally {
     if (!failed && t.frames[t.frames.length - 1]?.method === m) t.frames.pop();
   }
+  // a value or a ThrowResult is final: the scope closes now (an object is what only Invoke, Suspend and ThrowResult are)
+  if (typeof r !== 'object' || r === null || r instanceof ThrowResult) {
+    if (t.held.length > mark) t.held.length = mark;
+    return r;
+  }
+  t.marks.push(mark);
+  return andThen(
+    r,
+    (v) => {
+      closeScope(t);
+      return v;
+    },
+    (e) => {
+      closeScope(t);
+      return new ThrowResult(e);
+    },
+  );
+}
+
+/** Ends the innermost native scope of `t`: what was held since it opened is let go. */
+function closeScope(t: JThread): void {
+  const mark = t.marks.pop()!;
+  if (t.held.length > mark) t.held.length = mark;
 }
 
 /**
@@ -309,6 +359,7 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     t.frames.pop();
     if (f.lock) jvm.threads.monitorExit(t, f.lock);
     if (f.then) {
+      hold(t, exc);
       const r = f.then(undefined, exc);
       if (r instanceof ThrowResult) {
         exc = r.exception;
@@ -332,10 +383,10 @@ function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
       if (!(e instanceof LoadPending)) throw e;
       // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
       const name = utf8(f.method.cls, (cpEntry(f.method.cls, h.catchType) as { name: number }).name);
-      for (let c: JClass | null = exc.klass; c; c = c.superClass) if (c.name === name) return h.handlerPc;
+      for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
     }
-    if (exc.klass.isSubclassOf(type)) return h.handlerPc;
+    if (CLASSES[U32[exc >>> 2]!]!.isSubclassOf(type)) return h.handlerPc;
   }
   return -1;
 }
@@ -432,14 +483,14 @@ function ldc2(cls: JClass, index: number): number | bigint {
  * A method whose whole bytecode is one of a few shapes that cannot throw or call anything (javac's empty methods and
  * constructors chaining to one, constant returns, field getters and setters on `this`), which a call can do without a
  * frame. Shapes with a constant-pool reference count only once it is resolved, so recognising one has no effects.
- * The `get`, `set` and `length` shapes read or write a field's slot without knowing its type.
+ * The `get` and `set` shapes carry the field's byte offset in the object and its kind (`fieldKind`).
  */
 export type Tiny =
   | { readonly kind: 'void' }
   | { readonly kind: 'const'; readonly value: JValue }
-  | { readonly kind: 'get'; readonly slot: number; readonly wide: boolean }
-  | { readonly kind: 'length'; readonly slot: number }
-  | { readonly kind: 'set'; readonly slot: number };
+  | { readonly kind: 'get'; readonly offset: number; readonly type: number }
+  | { readonly kind: 'length'; readonly offset: number }
+  | { readonly kind: 'set'; readonly offset: number; readonly type: number };
 
 const TINY_VOID: Tiny = { kind: 'void' };
 const RETURNS = new Set([0xac, 0xad, 0xae, 0xaf, 0xb0]);
@@ -461,13 +512,13 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
   else if (code.length === 2 && code[0] === 0x01 && code[1] === 0xb0) tiny = { kind: 'const', value: null };
   else if (!m.isStatic && code[0] === 0x2a && code[1] === 0xb4 && code.length === 5 && RETURNS.has(code[4]!)) {
     const fld = resolvedField(2);
-    tiny = fld ? { kind: 'get', slot: fld.slot, wide: fld.wide } : fld;
+    tiny = fld ? { kind: 'get', offset: 16 + 8 * fld.slot, type: fieldKind(fld.desc) } : fld;
   } else if (!m.isStatic && code[0] === 0x2a && code[1] === 0xb4 && code.length === 6 && code[4] === 0xbe && code[5] === 0xac) {
     const fld = resolvedField(2);
-    tiny = fld ? { kind: 'length', slot: fld.slot } : fld;
+    tiny = fld ? { kind: 'length', offset: 16 + 8 * fld.slot } : fld;
   } else if (!m.isStatic && code[0] === 0x2a && code.length === 6 && code[2] === 0xb5 && code[5] === 0xb1 && [0x1b, 0x1f, 0x23, 0x27, 0x2b].includes(code[1]!)) {
     const fld = resolvedField(3);
-    tiny = fld ? { kind: 'set', slot: fld.slot } : fld;
+    tiny = fld ? { kind: 'set', offset: 16 + 8 * fld.slot, type: fieldKind(fld.desc) } : fld;
   } else if (!m.isStatic && m.name === '<init>' && code.length === 5 && code[0] === 0x2a && code[1] === 0xb7 && code[4] === 0xb1) {
     // a constructor that only chains to an empty no-argument one
     const hit = m.cls.resolved[(code[2]! << 8) | code[3]!] as JMethod | undefined;
@@ -496,21 +547,36 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
         stack[base] = tiny.value;
         f.sp = base + 1;
         break;
-      case 'get':
-        stack[base] = (stack[base] as JObject).fields[tiny.slot]!;
-        f.sp = base + (tiny.wide ? 2 : 1);
+      case 'get': {
+        const at = (stack[base] as number) + tiny.offset;
+        const type = tiny.type;
+        if (type === 0) stack[base] = I32[at >>> 2]!;
+        else if (type === 1) stack[base] = F32[at >>> 2]!;
+        else if (type === 2) stack[base] = F64[at >>> 3]!;
+        else if (type === 3) stack[base] = I64[at >>> 3]!;
+        else stack[base] = U32[at >>> 2] || null;
+        f.sp = base + (type === 2 || type === 3 ? 2 : 1);
         break;
+      }
       case 'length': {
-        const arr = (stack[base] as JObject).fields[tiny.slot] as JArray | null;
-        if (arr === null) return callFrame(jvm, t, f, m, nextPc); // the bytecode throws the NullPointerException
-        stack[base] = arr.data.length;
+        const arr = U32[((stack[base] as number) + tiny.offset) >>> 2]!;
+        if (arr === 0) return callFrame(jvm, t, f, m, nextPc); // the bytecode throws the NullPointerException
+        stack[base] = U32[(arr >>> 2) + 3]!;
         f.sp = base + 1;
         break;
       }
-      case 'set':
-        (stack[base] as JObject).fields[tiny.slot] = stack[base + 1]!;
+      case 'set': {
+        const at = (stack[base] as number) + tiny.offset;
+        const v = stack[base + 1]!;
+        const type = tiny.type;
+        if (type === 0) I32[at >>> 2] = v as number;
+        else if (type === 1) F32[at >>> 2] = v as number;
+        else if (type === 2) F64[at >>> 3] = v as number;
+        else if (type === 3) I64[at >>> 3] = v as bigint;
+        else U32[at >>> 2] = v === null ? 0 : (v as number);
         f.sp = base;
         break;
+      }
     }
     f.pc = nextPc;
     return;
@@ -524,7 +590,11 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
   // at the frame limit the call throws StackOverflowError, as the bytecode's frame would
   if (intrinsic !== undefined && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
+    // what an intrinsic allocates goes straight onto the stack: the thread lets it go
+    // (an exception an intrinsic throws reaches caught(), which sets quiet back)
+    t.quiet++;
     const v = intrinsic(jvm, t, m, stack, base);
+    t.quiet--;
     if (v !== DECLINE) {
       f.sp = base;
       if (v !== undefined) {
@@ -573,6 +643,7 @@ function ret(jvm: Jvm, t: JThread, f: JFrame, v: JValue | undefined, wide: boole
   t.frames.pop();
   if (f.lock) jvm.threads.monitorExit(t, f.lock);
   if (f.then) {
+    hold(t, v);
     complete(jvm, t, f.then(v, null));
     return;
   }
@@ -636,17 +707,22 @@ function fcmp(a: number, b: number, nan: number): number {
   return nan;
 }
 
-function checkIndex(arr: JArray | null, i: number): JArray {
+/** The array at `arr` (an offset, null for null) once its index `i` is checked. */
+function checkIndex(arr: number | null, i: number): number {
   if (arr === null) throw new PendingThrow('java/lang/NullPointerException');
-  if (i >>> 0 >= arr.data.length) throw new PendingThrow('java/lang/ArrayIndexOutOfBoundsException', String(i));
+  if (i >>> 0 >= U32[(arr >>> 2) + 3]!) throw new PendingThrow('java/lang/ArrayIndexOutOfBoundsException', String(i));
   return arr;
 }
 
-function multiArray(jvm: Jvm, cls: JClass, counts: readonly number[], d: number): JArray {
-  const arr = jvm.heap.newArray(cls, counts[d]!);
+/** multianewarray's arrays, the outermost first; each inner array is stored in its parent as soon as it is made. */
+function multiArray(jvm: Jvm, cls: JClass, counts: readonly number[], d: number): number {
+  const arr = jvm.heap.newForInstruction(cls, counts[d]!);
   if (d + 1 < counts.length) {
-    const data = arr.data as (JObject | null)[];
-    for (let i = 0; i < data.length; i++) data[i] = multiArray(jvm, cls.componentType!, counts, d + 1);
+    const n = counts[d]!;
+    for (let i = 0; i < n; i++) {
+      const inner = multiArray(jvm, cls.componentType!, counts, d + 1);
+      U32[((arr + 16) >>> 2) + i] = inner;
+    }
   }
   return arr;
 }
@@ -677,10 +753,12 @@ export function execute(jvm: Jvm, t: JThread, budget: number): ExitReason {
   if (t.state !== 'runnable') return 'blocked';
   const previous = jvm.currentThread;
   jvm.currentThread = t;
+  const holder = setHolder(t);
   try {
     return run(jvm, t, budget);
   } finally {
     jvm.currentThread = previous;
+    setHolder(holder);
   }
 }
 
@@ -690,6 +768,8 @@ export function execute(jvm: Jvm, t: JThread, budget: number): ExitReason {
  * a fault in the JVM and propagates.
  */
 function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
+  // an intrinsic or loop hook that threw left the thread quiet
+  t.quiet = 0;
   if (e instanceof LoadPending) {
     // A Java class loader must load a class, or Java code link a call site or constant, first; the instruction
     // runs again afterwards.
@@ -700,7 +780,15 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
     return;
   }
   let exc: JObject;
-  if (e instanceof PendingThrow) exc = jvm.throwNew(e.cls, e.message).exception;
+  if (e instanceof PendingThrow) {
+    // the exception goes straight to its handler's slot or to a continuation, which holds it then
+    t.quiet++;
+    try {
+      exc = jvm.throwNew(e.cls, e.message).exception;
+    } finally {
+      t.quiet--;
+    }
+  }
   else if (e instanceof JavaThrowable) exc = e.obj;
   else throw e;
   throwInto(jvm, t, exc);
@@ -745,6 +833,15 @@ function fieldKind(desc: string): number {
 function quicken(m: JMethod): Int32Array {
   m.refs = [];
   return (m.quick = Int32Array.from(m.code!.code));
+}
+
+/**
+ * Rewrites a getstatic or putstatic at `pc` to quick form `op`, whose word is the byte offset of the field in the
+ * heap: the class's statics object never moves and lives as long as the class.
+ */
+function quickenStatic(code: Int32Array, pc: number, op: number, fld: JField): void {
+  code[pc + 1] = fld.cls.statics + 16 + 8 * fld.slot;
+  code[pc] = op;
 }
 
 /** Rewrites the instruction at `pc` of `code` to quick form `op`, referring to `ref` through `refs`. */
@@ -882,17 +979,60 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             stack[sp++] = stack[lb + op - 0x2a]!;
             pc++;
             break;
-          case 0x2e: case 0x30: case 0x32: case 0x33: case 0x34: case 0x35: { // iaload, faload, aaload, baload, caload, saload
+          case 0x2e: { // iaload
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[sp - 1] as JArray | null, i);
-            stack[sp - 1] = arr.data[i]!;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = I32[((arr + 16) >>> 2) + i]!;
             pc++;
             break;
           }
-          case 0x2f: case 0x31: { // laload, daload
+          case 0x30: { // faload
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[sp - 1] as JArray | null, i);
-            stack[sp - 1] = arr.data[i]!;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = F32[((arr + 16) >>> 2) + i]!;
+            pc++;
+            break;
+          }
+          case 0x32: { // aaload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = U32[((arr + 16) >>> 2) + i] || null;
+            pc++;
+            break;
+          }
+          case 0x33: { // baload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = I8[arr + 16 + i]!;
+            pc++;
+            break;
+          }
+          case 0x34: { // caload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = U16[((arr + 16) >>> 1) + i]!;
+            pc++;
+            break;
+          }
+          case 0x35: { // saload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = I16[((arr + 16) >>> 1) + i]!;
+            pc++;
+            break;
+          }
+          case 0x2f: { // laload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = I64[((arr + 16) >>> 3) + i]!;
+            sp++;
+            pc++;
+            break;
+          }
+          case 0x31: { // daload
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[sp - 1] as number | null, i);
+            stack[sp - 1] = F64[((arr + 16) >>> 3) + i]!;
             sp++;
             pc++;
             break;
@@ -928,39 +1068,75 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             stack[lb + op - 0x4b] = stack[--sp]!;
             pc++;
             break;
-          case 0x4f: case 0x51: case 0x55: case 0x56: { // iastore, fastore, castore, sastore
+          case 0x4f: { // iastore
             const v = stack[--sp] as number;
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[--sp] as JArray | null, i);
-            (arr.data as Int32Array)[i] = v;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            I32[((arr + 16) >>> 2) + i] = v;
+            pc++;
+            break;
+          }
+          case 0x51: { // fastore
+            const v = stack[--sp] as number;
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            F32[((arr + 16) >>> 2) + i] = v;
+            pc++;
+            break;
+          }
+          case 0x55: { // castore
+            const v = stack[--sp] as number;
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            U16[((arr + 16) >>> 1) + i] = v;
+            pc++;
+            break;
+          }
+          case 0x56: { // sastore
+            const v = stack[--sp] as number;
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            I16[((arr + 16) >>> 1) + i] = v;
             pc++;
             break;
           }
           case 0x54: { // bastore
             const v = stack[--sp] as number;
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[--sp] as JArray | null, i);
-            (arr.data as Int8Array)[i] = arr.klass.name === '[Z' ? v & 1 : v;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            I8[arr + 16 + i] = CLASSES[U32[arr >>> 2]!]!.name === '[Z' ? v & 1 : v;
             pc++;
             break;
           }
-          case 0x50: case 0x52: { // lastore, dastore
+          case 0x50: { // lastore
             sp -= 2;
-            const v = stack[sp]!;
+            const v = stack[sp] as bigint;
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[--sp] as JArray | null, i);
-            (arr.data as unknown as JValue[])[i] = v;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            I64[((arr + 16) >>> 3) + i] = v;
+            pc++;
+            break;
+          }
+          case 0x52: { // dastore
+            sp -= 2;
+            const v = stack[sp] as number;
+            const i = stack[--sp] as number;
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            F64[((arr + 16) >>> 3) + i] = v;
             pc++;
             break;
           }
           case 0x53: { // aastore
-            const v = stack[--sp] as JObject | null;
+            const v = stack[--sp] as number | null;
             const i = stack[--sp] as number;
-            const arr = checkIndex(stack[--sp] as JArray | null, i);
-            if (v !== null && !v.klass.isSubclassOf(arr.klass.componentType!)) {
-              throw new PendingThrow('java/lang/ArrayStoreException', externalName(v.klass.name));
+            const arr = checkIndex(stack[--sp] as number | null, i);
+            if (v !== null) {
+              const vc = CLASSES[U32[v >>> 2]!]!;
+              if (!vc.isSubclassOf(CLASSES[U32[arr >>> 2]!]!.componentType!)) {
+                throw new PendingThrow('java/lang/ArrayStoreException', externalName(vc.name));
+              }
             }
-            (arr.data as (JObject | null)[])[i] = v;
+            U32[((arr + 16) >>> 2) + i] = v === null ? 0 : v;
             pc++;
             break;
           }
@@ -1437,8 +1613,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
-            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_GETSTATIC + fieldKind(fld.desc), fld);
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            if (fld.cls.state === 'initialized') quickenStatic(code, pc, Q_GETSTATIC + fieldKind(fld.desc), fld);
+            stack[sp] = getStatic(fld.cls, fld);
             sp += fld.wide ? 2 : 1;
             pc += 3;
             break;
@@ -1451,9 +1627,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
-            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_PUTSTATIC + fieldKind(fld.desc), fld);
+            if (fld.cls.state === 'initialized') quickenStatic(code, pc, Q_PUTSTATIC + fieldKind(fld.desc), fld);
             sp -= fld.wide ? 2 : 1;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            setStatic(fld.cls, fld, stack[sp]!);
             pc += 3;
             break;
           }
@@ -1461,11 +1637,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
-            code[pc + 1] = fld.slot;
+            code[pc + 1] = 16 + 8 * fld.slot;
             code[pc] = Q_GETFIELD + fieldKind(fld.desc);
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[fld.slot]!;
+            stack[sp - 1] = getValue(o, fld);
             if (fld.wide) sp++;
             pc += 3;
             break;
@@ -1474,13 +1650,13 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
-            code[pc + 1] = fld.slot;
+            code[pc + 1] = 16 + 8 * fld.slot;
             code[pc] = Q_PUTFIELD + fieldKind(fld.desc);
             sp -= fld.wide ? 2 : 1;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[fld.slot] = v;
+            setValue(o, fld, v);
             pc += 3;
             break;
           }
@@ -1490,11 +1666,12 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
             if (!m.cls.isInterface) quickenRef(code, refs, pc, Q_INVOKEVIRTUAL, m);
+            const rc = CLASSES[U32[recv >>> 2]!]!;
             let target = m;
-            if (m.cls.isInterface) target = selectMethod(recv.klass, m) ?? m;
-            else if (m.vtableIndex >= 0) target = recv.klass.vtable[m.vtableIndex]!;
+            if (m.cls.isInterface) target = selectMethod(rc, m) ?? m;
+            else if (m.vtableIndex >= 0) target = rc.vtable[m.vtableIndex]!;
             if (target.access & ACC_ABSTRACT) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(rc.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 3);
@@ -1534,15 +1711,16 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
-            if (!recv.klass.isSubclassOf(m.cls)) {
+            const rc = CLASSES[U32[recv >>> 2]!]!;
+            if (!rc.isSubclassOf(m.cls)) {
               throw new PendingThrow(
                 'java/lang/IncompatibleClassChangeError',
-                `Class ${externalName(recv.klass.name)} does not implement the requested interface ${externalName(m.cls.name)}`,
+                `Class ${externalName(rc.name)} does not implement the requested interface ${externalName(m.cls.name)}`,
               );
             }
-            const target = selectMethod(recv.klass, m);
+            const target = selectMethod(rc, m);
             if (!target || target.isAbstract) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(rc.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 5);
@@ -1564,7 +1742,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, c)) continue outer;
             }
-            stack[sp++] = jvm.heap.newObject(c);
+            const at = allocateObject(c.classId, false);
+            if (at === 0) throw jvm.heap.outOfMemory();
+            stack[sp++] = at as Ref;
             pc += 3;
             break;
           }
@@ -1574,7 +1754,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
             const loader = jvm.loader;
             const type = NEWARRAY_TYPES[code[pc + 1]!] as 'Z' | 'C' | 'F' | 'D' | 'B' | 'S' | 'I' | 'J';
-            stack[sp - 1] = jvm.heap.newArray(loader.arrayOf(loader.primitive(type)), n);
+            const at = allocate(loader.arrayOf(loader.primitive(type)).classId, n, false);
+            if (at === 0) throw jvm.heap.outOfMemory();
+            stack[sp - 1] = at as Ref;
             pc += 2;
             break;
           }
@@ -1583,14 +1765,16 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
-            stack[sp - 1] = jvm.heap.newArray(jvm.loader.arrayOf(c), n);
+            const at = allocate(jvm.loader.arrayOf(c).classId, n, false);
+            if (at === 0) throw jvm.heap.outOfMemory();
+            stack[sp - 1] = at as Ref;
             pc += 3;
             break;
           }
           case 0xbe: { // arraylength
-            const arr = stack[sp - 1] as JArray | null;
+            const arr = stack[sp - 1] as number | null;
             if (arr === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = arr.data.length;
+            stack[sp - 1] = U32[(arr >>> 2) + 3]!;
             pc++;
             break;
           }
@@ -1606,8 +1790,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const o = stack[sp - 1] as JObject | null;
             if (o !== null) {
               const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-              if (!o.klass.isSubclassOf(c)) {
-                throw new PendingThrow('java/lang/ClassCastException', `${externalName(o.klass.name)} cannot be cast to ${externalName(c.name)}`);
+              const oc = CLASSES[U32[o >>> 2]!]!;
+              if (!oc.isSubclassOf(c)) {
+                throw new PendingThrow('java/lang/ClassCastException', `${externalName(oc.name)} cannot be cast to ${externalName(c.name)}`);
               }
             }
             pc += 3;
@@ -1616,7 +1801,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xc1: { // instanceof
             f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
-            stack[sp - 1] = o !== null && o.klass.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
+            stack[sp - 1] = o !== null && CLASSES[U32[o >>> 2]!]!.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
             pc += 3;
             break;
           }
@@ -1686,7 +1871,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             sp -= dims;
             const counts = stack.slice(sp, sp + dims) as number[];
             if (counts.some((n) => n < 0)) throw new PendingThrow('java/lang/NegativeArraySizeException');
-            stack[sp++] = multiArray(jvm, c, counts, 0);
+            stack[sp++] = multiArray(jvm, c, counts, 0) as Ref;
             pc += 4;
             break;
           }
@@ -1701,7 +1886,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
             const n = f.method.frameLocals!;
             const locals = stack.slice(lb, lb + n);
+            t.quiet++;
             const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
+            t.quiet--;
             for (let i = 0; i < n; i++) stack[lb + i] = locals[i]!;
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;
@@ -1714,151 +1901,141 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += s32(code, pc + 1);
             break;
           case 0x110: { // Q_GETFIELD_INT
-            const o = stack[sp - 1] as JObject | null;
+            const o = stack[sp - 1] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            stack[sp - 1] = I32[(o + code[pc + 1]!) >>> 2]!;
             pc += 3;
             break;
           }
           case 0x111: { // Q_GETFIELD_FLOAT
-            const o = stack[sp - 1] as JObject | null;
+            const o = stack[sp - 1] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            stack[sp - 1] = F32[(o + code[pc + 1]!) >>> 2]!;
             pc += 3;
             break;
           }
           case 0x112: { // Q_GETFIELD_DOUBLE
-            const o = stack[sp - 1] as JObject | null;
+            const o = stack[sp - 1] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            stack[sp - 1] = F64[(o + code[pc + 1]!) >>> 3]!;
             sp++;
             pc += 3;
             break;
           }
           case 0x113: { // Q_GETFIELD_LONG
-            const o = stack[sp - 1] as JObject | null;
+            const o = stack[sp - 1] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            stack[sp - 1] = I64[(o + code[pc + 1]!) >>> 3]!;
             sp++;
             pc += 3;
             break;
           }
           case 0x114: { // Q_GETFIELD_REF
-            const o = stack[sp - 1] as JObject | null;
+            const o = stack[sp - 1] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            stack[sp - 1] = U32[(o + code[pc + 1]!) >>> 2] || null;
             pc += 3;
             break;
           }
           case 0x118: { // Q_PUTFIELD_INT
             const v = stack[--sp]!;
-            const o = stack[--sp] as JObject | null;
+            const o = stack[--sp] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[code[pc + 1]!] = v;
+            I32[(o + code[pc + 1]!) >>> 2] = v as number;
             pc += 3;
             break;
           }
           case 0x119: { // Q_PUTFIELD_FLOAT
             const v = stack[--sp]!;
-            const o = stack[--sp] as JObject | null;
+            const o = stack[--sp] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[code[pc + 1]!] = v;
+            F32[(o + code[pc + 1]!) >>> 2] = v as number;
             pc += 3;
             break;
           }
           case 0x11a: { // Q_PUTFIELD_DOUBLE
             sp -= 2;
             const v = stack[sp]!;
-            const o = stack[--sp] as JObject | null;
+            const o = stack[--sp] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[code[pc + 1]!] = v;
+            F64[(o + code[pc + 1]!) >>> 3] = v as number;
             pc += 3;
             break;
           }
           case 0x11b: { // Q_PUTFIELD_LONG
             sp -= 2;
             const v = stack[sp]!;
-            const o = stack[--sp] as JObject | null;
+            const o = stack[--sp] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[code[pc + 1]!] = v;
+            I64[(o + code[pc + 1]!) >>> 3] = v as bigint;
             pc += 3;
             break;
           }
           case 0x11c: { // Q_PUTFIELD_REF
             const v = stack[--sp]!;
-            const o = stack[--sp] as JObject | null;
+            const o = stack[--sp] as number | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
-            o.fields[code[pc + 1]!] = v;
+            U32[(o + code[pc + 1]!) >>> 2] = v === null ? 0 : (v as number);
             pc += 3;
             break;
           }
           case 0x120: { // Q_GETSTATIC_INT
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            stack[sp] = I32[code[pc + 1]! >>> 2]!;
             sp += 1;
             pc += 3;
             break;
           }
           case 0x121: { // Q_GETSTATIC_FLOAT
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            stack[sp] = F32[code[pc + 1]! >>> 2]!;
             sp += 1;
             pc += 3;
             break;
           }
           case 0x122: { // Q_GETSTATIC_DOUBLE
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            stack[sp] = F64[code[pc + 1]! >>> 3]!;
             sp += 2;
             pc += 3;
             break;
           }
           case 0x123: { // Q_GETSTATIC_LONG
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            stack[sp] = I64[code[pc + 1]! >>> 3]!;
             sp += 2;
             pc += 3;
             break;
           }
           case 0x124: { // Q_GETSTATIC_REF
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            stack[sp] = U32[code[pc + 1]! >>> 2] || null;
             sp += 1;
             pc += 3;
             break;
           }
           case 0x128: { // Q_PUTSTATIC_INT
-            const fld = refs[code[pc + 1]!] as JField;
             sp -= 1;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            I32[code[pc + 1]! >>> 2] = stack[sp] as number;
             pc += 3;
             break;
           }
           case 0x129: { // Q_PUTSTATIC_FLOAT
-            const fld = refs[code[pc + 1]!] as JField;
             sp -= 1;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            F32[code[pc + 1]! >>> 2] = stack[sp] as number;
             pc += 3;
             break;
           }
           case 0x12a: { // Q_PUTSTATIC_DOUBLE
-            const fld = refs[code[pc + 1]!] as JField;
             sp -= 2;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            F64[code[pc + 1]! >>> 3] = stack[sp] as number;
             pc += 3;
             break;
           }
           case 0x12b: { // Q_PUTSTATIC_LONG
-            const fld = refs[code[pc + 1]!] as JField;
             sp -= 2;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            I64[code[pc + 1]! >>> 3] = stack[sp] as bigint;
             pc += 3;
             break;
           }
           case 0x12c: { // Q_PUTSTATIC_REF
-            const fld = refs[code[pc + 1]!] as JField;
-            sp -= 1;
-            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            const v = stack[--sp];
+            U32[code[pc + 1]! >>> 2] = v === null ? 0 : (v as number);
             pc += 3;
             break;
           }
@@ -1867,7 +2044,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const m = refs[code[pc + 1]!] as JMethod;
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
-            const target = m.vtableIndex >= 0 ? recv.klass.vtable[m.vtableIndex]! : m;
+            const target = m.vtableIndex >= 0 ? CLASSES[U32[recv >>> 2]!]!.vtable[m.vtableIndex]! : m;
             if (target.plain === true && prof === null && frames.length < MAX_FRAMES && sp - target.argSlots + target.frameSlots! <= stack.length) {
               // a plain call: the same as call() and the loop's start, in place
               const base = sp - target.argSlots;
@@ -1884,7 +2061,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               break;
             }
             if (target.access & ACC_ABSTRACT) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(CLASSES[U32[recv >>> 2]!]!.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 3);

@@ -48,6 +48,21 @@ interface Waiting {
  */
 export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): void {
   const waiting: Waiting[] = [];
+  /** Requests taken from `waiting` whose events are being delivered. */
+  const delivering = new Set<Waiting>();
+  // the listeners and controls are kept alive while their requests wait or are delivered
+  table.addRoots({
+    roots: (exact) => {
+      for (const w of waiting) {
+        exact(w.listener);
+        exact(w.control);
+      }
+      for (const w of delivering) {
+        exact(w.listener);
+        exact(w.control);
+      }
+    },
+  });
   let watching = false;
   /** The media time at the last look. */
   let last = 0n;
@@ -67,7 +82,10 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
   const deliver = (jvm: Jvm, t: JThread, due: readonly Waiting[], k: () => NativeResult): NativeResult => {
     const [w, ...rest] = due;
     if (!w) return k();
-    const next = (): NativeResult => deliver(jvm, t, rest, k);
+    const next = (): NativeResult => {
+      delivering.delete(w);
+      return deliver(jvm, t, rest, k);
+    };
     const receive = receiver(w.listener);
     const cls = jvm.bootClass(EVENT);
     const init = cls.methods.get('<init>(Ljava/lang/Object;JI)V');
@@ -95,6 +113,7 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
           if (from <= w.timeNs && w.timeNs <= at) due.unshift(...waiting.splice(i, 1));
         }
         due.sort((a, b) => (a.timeNs < b.timeNs ? -1 : a.timeNs > b.timeNs ? 1 : 0));
+        for (const w of due) delivering.add(w);
       }
       return deliver(jvm, t, due, () => {
         if (waiting.length > 0 && !jvm.threads.isHalted) return watch(jvm, t);

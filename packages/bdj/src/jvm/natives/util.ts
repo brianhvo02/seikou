@@ -125,8 +125,10 @@ export function widen(v: JValue, from: string, to: string): JValue | undefined {
 
 /** Unboxes a wrapper for a parameter of primitive type `to`, with widening; undefined on a mismatch. */
 export function unbox(o: JValue, to: string): JValue | undefined {
-  if (o === null || typeof o !== 'object') return undefined;
-  const from = boxedType(o);
+  // every caller passes an Object (a reflective argument or a LambdaForm constant): null or a Ref
+  if (o === null) return undefined;
+  const box = o as JObject;
+  const from = boxedType(box);
   if (!from) return undefined;
-  return widen(getValue(o, classOf(o).declaredField('value', from)!), from, to);
+  return widen(getValue(box, classOf(box).declaredField('value', from)!), from, to);
 }

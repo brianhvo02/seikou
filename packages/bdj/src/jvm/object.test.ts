@@ -72,7 +72,7 @@ describe('object accessors', () => {
     expect(O.getStatic(c, sv)).toBe(0);
     expect(O.getStatic(c, sl)).toBe(0n);
     expect(O.declareStatic(c, 5)).toBe(2);
-    expect(c.staticValues[2]).toBe(5);
+    expect(O.getStatic(c, { cls: c, name: 'added', desc: 'I', access: 0x0008, slot: 2, isStatic: true, wide: false })).toBe(5);
   });
 
   it('storedHash reads an identity hash without giving one', () => {
@@ -116,17 +116,22 @@ describe('object accessors', () => {
     expect(O.ints(ints)[1]).toBe(42);
   });
 
-  it('elements gives the view of any array', () => {
+  it('elements gives the view of any primitive array, and refuses an array of references', () => {
     const { jvm } = make();
     const mk = (d: string, n: number): Ref => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(d as 'I')), n);
+    const same = (x: ArrayBufferView, y: ArrayBufferView): void => {
+      expect(x.constructor).toBe(y.constructor);
+      expect([x.buffer, x.byteOffset, x.byteLength]).toEqual([y.buffer, y.byteOffset, y.byteLength]);
+    };
     const i = mk('I', 2);
-    expect(O.elements(i)).toBe(O.ints(i));
+    same(O.elements(i), O.ints(i));
     const a = mk('J', 2);
-    expect(O.elements(a)).toBe(O.longs(a));
+    same(O.elements(a), O.longs(a));
     const string = jvm.loader.loadBoot('java/lang/String')!;
     const r = jvm.heap.newArray(jvm.loader.arrayOf(string), 2);
-    expect(Array.isArray(O.elements(r))).toBe(true);
-    expect(O.elements(r).length).toBe(2);
+    expect(O.isRefArray(r)).toBe(true);
+    expect(() => O.elements(r)).toThrow(/references/);
+    expect(O.arrayLength(r)).toBe(2);
   });
 
   it('refAt and setRefAt on a String[]', () => {

@@ -239,6 +239,13 @@ warm, medians of three runs before and after each step.
 | The loader, threads, runtime and session through it | 1,319 → 1,293 ms | 110 → 115 ms |
 | A quick form for each kind of field; the tests through the module | 1,219 → 1,216 ms | 104 → 103 ms |
 | An object's class through the module | 1,202 → 1,240 ms | 104 → 102 ms |
+| Objects in one block of memory, with its collector (the bench disposes each round's JVM) | 1,246 → 1,316 ms | 104 → 108 ms |
+
+The last step was measured base and changed alternately, three times each (the machine's own drift between runs was
+about 2 per cent). JavaScriptCore without a JIT stays about 5 per cent slower: a field, array element or class read
+through a typed array costs a few nanoseconds more than through a JavaScript object there (an isolated `getfield`
+about 5 ns, about 20 ns in the bench's loop), and a collection costs 40 to 50 ms for a heap of 6 to 9 MB, nearly all of
+it the sweep's walk over dead objects.
 
 ## 10. Decisions (the owner, 2026-12-14)
 

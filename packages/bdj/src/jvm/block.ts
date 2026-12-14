@@ -16,15 +16,19 @@ export const HEADER_BYTES = 16;
 /** The bytes at the start of the block that are never handed out, so that offset 0 can mean null. */
 const RESERVED = 8;
 /** The largest span served from a size class; a larger one is kept on the first-fit list. */
-const MAX_CLASS_BYTES = 256;
+export const MAX_CLASS_BYTES = 256;
 const CLASS_COUNT = MAX_CLASS_BYTES / 8 + 1;
+/** The largest block: offsets stay below 2 GiB, so they fit the int32 words of quickened code and 32-bit arithmetic. */
+const MAX_BLOCK = 0x7ffffff8;
 
 /** Rounds up to a multiple of 8 with arithmetic that does not wrap at 32 bits. */
 const round8 = (n: number): number => Math.ceil(n / 8) * 8;
 
 /**
  * One contiguous block of memory with an allocator. A reference is an object's byte offset in the block and 0 is
- * null. The block grows by making a new, larger `ArrayBuffer` and copying, so every view is replaced then: code must
+ * null. `starts`, `top`, `used`, `heads`, `capacity` and `vf64` are the allocator's own state, public only so that
+ * the store's allocation of small objects (store.ts allocateObject) can do what `alloc` does without a call: nothing
+ * else may touch them. The block grows by making a new, larger `ArrayBuffer` and copying, so every view is replaced then: code must
  * read the view fields afresh after anything that may allocate and never keep a view across one.
  *
  * Free spans are kept in size classes for 8 to 256 bytes, each a list threaded through the freed spans themselves
@@ -40,21 +44,28 @@ export class Block {
   private v32: Int32Array;
   private v32u: Uint32Array;
   private vf32: Float32Array;
-  private vf64: Float64Array;
+  /** The block as 64-bit floats (`f64`); the store's fast path zeroes reused spans through it. */
+  vf64: Float64Array;
   private v64: BigInt64Array;
   /** One bit per 8 bytes of the block: set at the start of every live object. */
-  private starts: Uint8Array;
+  starts: Uint8Array;
   /** The next never-used byte. */
-  private top = RESERVED;
-  private used = 0;
+  top = RESERVED;
+  /** The bytes allocated and not freed (usedBytes). */
+  used = 0;
   /** Head of each size class's free list, by span bytes / 8; 0 is an empty list. */
-  private readonly heads = new Int32Array(CLASS_COUNT);
+  readonly heads = new Int32Array(CLASS_COUNT);
   private largeHead = 0;
+  /** How many times the block has grown: every view is replaced each time. */
+  grows = 0;
+  /** The buffer's size in bytes (kept apart: reading an ArrayBuffer's byteLength is a call without a JIT). */
+  capacity: number;
 
   constructor(opts: { initialBytes: number; maxBytes: number }) {
-    this.maxBytes = Math.floor(opts.maxBytes / 8) * 8;
+    this.maxBytes = Math.min(Math.floor(opts.maxBytes / 8) * 8, MAX_BLOCK);
     const initial = Math.min(Math.max(round8(opts.initialBytes), 64), this.maxBytes);
     this.buffer = new ArrayBuffer(initial);
+    this.capacity = initial;
     this.starts = new Uint8Array(Math.ceil(initial / 64));
     this.v8 = new Int8Array(this.buffer);
     this.v16u = new Uint16Array(this.buffer);
@@ -96,14 +107,28 @@ export class Block {
    */
   alloc(bytes: number): number {
     if (!(bytes >= 0 && bytes <= this.maxBytes)) return 0;
-    const n = Math.max(round8(bytes), 8);
-    let at = n <= MAX_CLASS_BYTES ? this.takeClass(n) : this.takeLarge(n);
+    // the maximum is under 2 GiB, so 32-bit arithmetic rounds it safely
+    const n = bytes <= 8 ? 8 : (bytes + 7) & ~7;
+    let at: number;
+    if (n <= MAX_CLASS_BYTES) {
+      // the size class's free list, inline: this runs for nearly every object
+      const k = n >>> 3;
+      at = this.heads[k]!;
+      if (at !== 0) {
+        this.heads[k] = this.v32u[at >>> 2]!;
+        const f = this.vf64;
+        for (let i = at >>> 3, end = (at + n) >>> 3; i < end; i++) f[i] = 0;
+      }
+    } else {
+      at = this.takeLarge(n);
+      if (at !== 0) this.v8.fill(0, at, at + n);
+    }
     if (at === 0) {
-      if (this.top + n > this.buffer.byteLength && !this.grow(this.top + n)) return 0;
+      if (this.top + n > this.capacity && !this.grow(this.top + n)) return 0;
+      // never handed out before, so still zero
       at = this.top;
       this.top += n;
     }
-    this.v8.fill(0, at, at + n);
     this.starts[at >>> 6] |= 1 << ((at >>> 3) & 7);
     this.used += n;
     return at;
@@ -119,6 +144,24 @@ export class Block {
     this.starts[at >>> 6] &= ~(1 << ((at >>> 3) & 7));
     this.used -= n;
     this.release(at, n);
+  }
+
+  /**
+   * The collector's free: gives back `n` bytes (a multiple of 8, at least 8) at `at`, which the caller knows to be the
+   * start of a live allocation of that size; nothing is checked.
+   */
+  freeSpan(at: number, n: number): void {
+    this.starts[at >>> 6] &= ~(1 << ((at >>> 3) & 7));
+    this.used -= n;
+    this.release(at, n);
+  }
+
+  /**
+   * One bit per 8 bytes of the block, set at the start of every live allocation (bit `(at >>> 3) & 7` of byte
+   * `at >>> 6`). The collector reads it to walk the allocations; it is replaced when the block grows.
+   */
+  get startBits(): Uint8Array {
+    return this.starts;
   }
 
   /** Whether `at` is the start of a live object. Safe for any number. */
@@ -157,12 +200,6 @@ export class Block {
     }
   }
 
-  private takeClass(n: number): number {
-    const at = this.heads[n >>> 3]!;
-    if (at !== 0) this.heads[n >>> 3] = this.v32u[at >>> 2]!;
-    return at;
-  }
-
   private takeLarge(n: number): number {
     let prev = 0;
     for (let at = this.largeHead; at !== 0; prev = at, at = this.v32u[at >>> 2]!) {
@@ -186,6 +223,7 @@ export class Block {
     const starts = new Uint8Array(Math.ceil(size / 64));
     starts.set(this.starts);
     this.buffer = buffer;
+    this.capacity = size;
     this.starts = starts;
     this.v8 = new Int8Array(buffer);
     this.v16u = new Uint16Array(buffer);
@@ -195,6 +233,7 @@ export class Block {
     this.vf32 = new Float32Array(buffer);
     this.vf64 = new Float64Array(buffer);
     this.v64 = new BigInt64Array(buffer);
+    this.grows++;
     return true;
   }
 }
