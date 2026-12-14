@@ -1502,11 +1502,46 @@ Fill in from `probe.html` on each device.
 
 ## Editions
 
-- **A disc under more than one movie is movies only, set by hand** (spec
-  `superpowers/specs/2026-12-11-films-on-a-disc-design.md`). A disc shared between a movie and a series, or two
-  series, can't be listed under both, and no disc is found to hold two films automatically. Beside a release of the
-  film alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue
-  watching card shows the disc, not which film was opened. *Revisit if* a disc pairing a film with episodes turns up.
+- **A disc in more than one place is set by hand** (specs
+  `superpowers/specs/2026-12-11-films-on-a-disc-design.md` and `2026-12-13-places-on-a-disc-design.md`). An owner can
+  list a disc under up to eight films and seasons, a movie and a series together or two series, each with its share of
+  the disc's episodes; no disc is found to hold two films or two seasons automatically. Beside a release of the film
+  alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue watching
+  card shows the disc, not which film was opened. *Revisit if* such discs turn up often enough that a guess is worth it.
+
+## A disc in more than one place
+
+Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
+
+- **The encoder sees a disc only in its own filing.** The encoder app skips a disc's other places, so the episodes a
+  second filing holds aren't encoded from that place: encode them from the disc's own filing. A film listed only on
+  another movie's disc (Lantern Road on Starfall Wanderer's disc, say) no longer shows in the encoder's library at all.
+  *Revisit if* encoding a second filing's episodes is wanted.
+- **Saving keeps the matcher's filing as the owner's choice.** Save places pins where the matcher filed the disc as
+  the owner's choice, so a later change of match can't move it from under the places that share its episodes. **One
+  place only** clears the places but leaves that choice in place. *Revisit if* a pinned
+  filing gets in the way of a better match.
+- **A share needs the season's runtime.** A disc's episodes are found with the season's runtime, so a season with
+  none (an own title's season, or an entry with no runtime) can't hold a share of them: the panel says the NAS can't
+  tell the disc's episodes in that season, and such a season can only list the whole disc.
+- **After going back to an older NAS server, season places stop showing.** An older server reads only the films
+  record; season places are kept in `owner.json` beside it and come back with the newer server.
+- **A disc filed in Unsorted shows only in its other places.** Its own filing stays in Unsorted, and the places the
+  owner added list it as second filings. File it to have it shown in its own place too.
+- **On a disc with both episode playlists and a play-all whose counts differ, a share counts whichever list the
+  season's guess uses.** The guess may read either list, so positions 2 to 3 are counted in that list; the panel's
+  count is the larger of the two.
+- **A disc under two different series names the first one in Continue watching.** When a disc holds episodes of Tide
+  Pool Diaries and of another series, Continue watching and Up next name the episode of the first title that lists
+  the disc.
+- **A copy of another release takes a slot of its own.** A disc of another release with the split disc's number gets
+  its own slot in the season rather than sharing the split disc's, so the season shows two discs with that number.
+- **Episodes on a title with no seasons are accepted but can't be set in the panel.** The NAS takes a share of
+  episodes on a title whose entry is a series row with no seasons (an OVA row), but the panel offers such a title only
+  the whole disc or a playlist.
+- **The panel is checked by component tests; the browser test sets places through the API.** The NAS browser test
+  lists a disc in two seasons by calling the route, and the panel's own steps (search, season, episodes, Save) are
+  covered by its component tests only.
 
 - **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
 - **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.

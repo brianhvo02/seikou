@@ -57,6 +57,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | Sub-path streams placed by their SubPlayItem (sync times, clip entries) | `2026-12-11-sub-path-places-design.md` |
 | Audio on a synchronous sub-path (a second reader) | `2026-12-11-sub-path-audio-design.md` |
 | A disc listed under more than one movie (films on a disc) | `2026-12-11-films-on-a-disc-design.md` |
+| A disc listed in more than one place (seasons and films, each with its share of the episodes) | `2026-12-13-places-on-a-disc-design.md` |
 | Episodes inside a play-all (a season of discs with no playlist per episode) | `2026-12-11-play-all-episodes-design.md` |
 | Filing patterns (matcher rules measured against a library filed by hand) | `2026-12-12-filing-patterns-design.md` |
 
