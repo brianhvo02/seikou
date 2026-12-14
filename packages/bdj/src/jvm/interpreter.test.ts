@@ -178,13 +178,15 @@ describe('quick forms', () => {
     // the test holds its objects across runs of the scheduler, where the collector cannot see them
     const { keep } = keepAlive(jvm);
     const obj = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
-    // [descriptor, load of local 0, return, value, quick getfield, putfield, getstatic, putstatic]
+    const obj2 = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
+    // [descriptor, load of local 0, return, value, quick getfield, putfield, getstatic, putstatic, the second run's
+    // value: written by the quick forms, so a quick put that wrote nothing would read the first value back]
     const kinds = [
-      ['I', 0x1a, 0xac, 7, 0x110, 0x118, 0x120, 0x128],
-      ['F', 0x22, 0xae, Math.fround(1.1), 0x111, 0x119, 0x121, 0x129],
-      ['D', 0x26, 0xaf, 1.1, 0x112, 0x11a, 0x122, 0x12a],
-      ['J', 0x1e, 0xad, 2n ** 40n, 0x113, 0x11b, 0x123, 0x12b],
-      ['Ljava/lang/Object;', 0x2a, 0xb0, obj, 0x114, 0x11c, 0x124, 0x12c],
+      ['I', 0x1a, 0xac, 7, 0x110, 0x118, 0x120, 0x128, -123456],
+      ['F', 0x22, 0xae, Math.fround(1.1), 0x111, 0x119, 0x121, 0x129, -2.5],
+      ['D', 0x26, 0xaf, 1.1, 0x112, 0x11a, 0x122, 0x12a, -4],
+      ['J', 0x1e, 0xad, 2n ** 40n, 0x113, 0x11b, 0x123, 0x12b, -(2n ** 50n) - 3n],
+      ['Ljava/lang/Object;', 0x2a, 0xb0, obj, 0x114, 0x11c, 0x124, 0x12c, obj2],
     ] as const;
     const name = (d: string): string => d[0]!;
     const methods: AsmMethod[] = [];
@@ -203,16 +205,17 @@ describe('quick forms', () => {
       instanceFields: kinds.map(([d]) => [`i${name(d)}`, d]),
     }), null, null);
     const k = keep(jvm.heap.newObject(jvm.loader.loadBoot('K')!));
-    for (const [d, , , value, qGet, qPut, qSget, qSput] of kinds) {
+    for (const [d, , , value, qGet, qPut, qSget, qSput, second] of kinds) {
       const n = name(d);
       const wide = d === 'J' || d === 'D';
-      const arg = wide ? [value, null] : [value];
-      for (let i = 0; i < 2; i++) {
+      for (const v of [value, second]) {
+        const arg = wide ? [v, null] : [v];
         await jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [k, ...arg]);
-        expect(await jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [k])).toBe(value);
+        expect(await jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [k])).toBe(v);
         await jvm.callStatic('K', `sput${n}`, `(${d})V`, arg);
-        expect(await jvm.callStatic('K', `sget${n}`, `()${d}`)).toBe(value);
+        expect(await jvm.callStatic('K', `sget${n}`, `()${d}`)).toBe(v);
       }
+      const arg = wide ? [value, null] : [value];
       expect(quickOp(jvm, 'K', `get${n}`, `(LK;)${d}`, 1)).toBe(qGet);
       expect(quickOp(jvm, 'K', `set${n}`, `(LK;${d})V`, 2)).toBe(qPut);
       expect(quickOp(jvm, 'K', `sget${n}`, `()${d}`, 0)).toBe(qSget);
