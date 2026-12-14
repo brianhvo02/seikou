@@ -251,7 +251,8 @@ const stringFromUtf8: IntrinsicFn = (jvm, _t, m, stack, base) => {
   if (!classReady(jvm, 'java/lang/StringCoding') || !classReady(jvm, 'java/lang/StringCoding$StringDecoder') || !classReady(jvm, 'sun/nio/cs/UTF_8')) return DECLINE;
   const check = bytesOf(bytesArr);
   for (let i = offset; i < offset + length; i++) if (check[i]! < 0) return DECLINE;
-  const value = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  const value = jvm.heap.tryNewArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  if (value === null) return DECLINE; // no room: the bytecode allocates, after a collection if it must
   charsOf(value).set(bytesOf(bytesArr).subarray(offset, offset + length)); // views taken again after the allocation
   setRef(self, stringSlots(m.cls).value, value);
   return undefined;
@@ -293,7 +294,7 @@ const asciiCase =
       const c = value[i]!;
       out += String.fromCharCode(c >= from && c <= from + 25 ? c ^ 0x20 : c);
     }
-    return jvm.heap.newString(out);
+    return jvm.heap.tryNewString(out) ?? DECLINE; // no room: the bytecode allocates, after a collection if it must
   };
 
 /** The intrinsics in this file by native-table key, for NativeTable.intrinsify. */

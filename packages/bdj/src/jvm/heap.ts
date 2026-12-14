@@ -44,6 +44,36 @@ export class Heap {
   }
 
   /**
+   * An intrinsic's allocations: what newObject, newArray and newString make, or null when the heap has no room (the
+   * next safe point collects). An intrinsic declines then, before it has changed anything, and its bytecode runs:
+   * the bytecode's own allocation waits for a collection and tries again before it throws OutOfMemoryError.
+   */
+  tryNewObject(cls: JClass): JObject | null {
+    const at = allocateObject(cls.classId, true);
+    return at === 0 ? null : (at as Ref);
+  }
+
+  /** newArray, or null when the heap has no room (tryNewObject). */
+  tryNewArray(cls: JClass, length: number): JArray | null {
+    const at = allocate(cls.classId, length, true);
+    return at === 0 ? null : (at as Ref);
+  }
+
+  /** newString, or null when the heap has no room (tryNewObject); the char array made before a failure is garbage. */
+  tryNewString(s: string): JObject | null {
+    const loader = this.jvm.loader;
+    const stringClass = this.stringClass();
+    const value = this.tryNewArray(loader.arrayOf(loader.primitive('C')), s.length);
+    if (value === null) return null;
+    const at = (value + 16) >>> 1;
+    for (let i = 0; i < s.length; i++) U16[at + i] = s.charCodeAt(i);
+    const str = this.tryNewObject(stringClass);
+    if (str === null) return null;
+    U32[(str + 16 + 8 * this.stringValueSlot) >>> 2] = value;
+    return str;
+  }
+
+  /**
    * The java.lang.OutOfMemoryError a full heap throws (as a JavaThrowable), made from the block's reserve; the next
    * safe point collects.
    */

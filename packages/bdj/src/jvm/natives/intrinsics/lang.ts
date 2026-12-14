@@ -39,7 +39,10 @@ const minInt: IntrinsicFn = (_jvm, _t, _m, stack, base) => Math.min(stack[base] 
 /** Math.max(int, int). */
 const maxInt: IntrinsicFn = (_jvm, _t, _m, stack, base) => Math.max(stack[base] as number, stack[base + 1] as number);
 
-/** A new char[] holding original[from, to), padded with zeros past original's end; null where the bytecode throws. */
+/**
+ * A new char[] holding original[from, to), padded with zeros past original's end; null where the bytecode throws, and
+ * when the heap has no room (the bytecode allocates then, after a collection if it must).
+ */
 function charRange(jvm: Jvm, originalArr: JArray | null, from: number, to: number): JArray | null {
   if (originalArr === null || !mathReady(jvm)) return null;
   const originalLength = arrayLength(originalArr);
@@ -47,7 +50,8 @@ function charRange(jvm: Jvm, originalArr: JArray | null, from: number, to: numbe
   // a negative length (IllegalArgumentException), a start outside original (System.arraycopy throws); and a size this
   // engine would rather let the bytecode allocate
   if (length < 0 || from < 0 || from > originalLength || length > 0x7fffffff) return null;
-  const copy = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  const copy = jvm.heap.tryNewArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  if (copy === null) return null;
   const original = chars(originalArr); // taken after the allocation
   chars(copy).set(original.subarray(from, from + Math.min(originalLength - from, length)));
   return copy;

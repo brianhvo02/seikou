@@ -181,6 +181,27 @@ describe('the heap and its collector', () => {
     expect(await jvm.callStatic('T', 'm', '()I')).toBe(0);
   });
 
+  it('an allocating intrinsic on a heap full of garbage lets its bytecode collect and go on, where it threw OutOfMemoryError', async () => {
+    const jvm = newJvm({ initial: 16 * MB, max: 32 * MB });
+    await jvm.boot();
+    jvm.threads.slice = 1e9; // the whole loop in one slice: the heap fills with garbage before any slice boundary
+    const SIPUSH = 0x11, T_CHAR = 5, ASTORE_1 = 0x4c, ALOAD_1 = 0x2b;
+    // char[] src = new char[4096]; for (int i = 10000; i > 0; i--) Arrays.copyOfRange(src, 0, 4096);
+    // (8 KB a copy, 80 MB in all: more than twice the heap)
+    const code = [
+      SIPUSH, 0x10, 0x00, NEWARRAY, T_CHAR, ASTORE_1, // 0..5
+      LDC_W, { c: ['int', 10_000] as const }, ISTORE_0, // 6..9
+      ILOAD_0, IFLE, 0, 18, // 10..13: to 29
+      ALOAD_1, ICONST_0, SIPUSH, 0x10, 0x00, INVOKESTATIC, { c: ['method', 'java/util/Arrays', 'copyOfRange', '([CII)[C'] as const }, POP, // 14..22
+      IINC, 0, 0xff, GOTO, 0xff, 0xf0, // 23..28: back to 10
+      RETURN, // 29
+    ];
+    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }]), null, null);
+    const before = heapStats().collections;
+    await jvm.callStatic('T', 'm', '()V');
+    expect(heapStats().collections - before).toBeGreaterThan(1);
+  });
+
   it("keeps an object a native holds only in its continuation across the Java call it makes, through a collection", async () => {
     const jvm = newJvm();
     setStress(true);

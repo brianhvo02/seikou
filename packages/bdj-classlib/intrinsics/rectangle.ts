@@ -219,10 +219,14 @@ const intersects: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   return (rw < rx || rw > tx) && (rh < ry || rh > ty) && (tw < tx || tw > rx) && (th < ty || th > ry) ? 1 : 0;
 };
 
-/** A new plain Rectangle with these four fields (what `new Rectangle(x, y, width, height)` makes). */
-function made(jvm: Parameters<IntrinsicFn>[0], m: Parameters<IntrinsicFn>[2], x: number, y: number, width: number, height: number): JObject {
+/**
+ * A new plain Rectangle with these four fields (what `new Rectangle(x, y, width, height)` makes); DECLINE when the
+ * heap has no room, so that the bytecode allocates, after a collection if it must.
+ */
+function made(jvm: Parameters<IntrinsicFn>[0], m: Parameters<IntrinsicFn>[2], x: number, y: number, width: number, height: number): JObject | typeof DECLINE {
   const s = slots(m.cls);
-  const o = jvm.heap.newObject(m.cls);
+  const o = jvm.heap.tryNewObject(m.cls);
+  if (o === null) return DECLINE;
   setInt(o, s.x, x);
   setInt(o, s.y, y);
   setInt(o, s.width, width);

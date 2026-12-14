@@ -718,9 +718,14 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   list from a reference, so a number that looks like one keeps that object alive. This costs memory only, never
   correctness. *Revisit if* a disc's heap grows with no cause a leak check finds.
 - **The Java heap has a limit by memory profile, and a full heap throws.** The block grows to 256 MB on a desktop and
-  96 MB on a phone or tablet. At the limit the allocation makes a collection and tries once more; if there is still
-  no room Java gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. A disc that needs more than the limit
-  fails inside Java, where libbluray's JVM would grow.
+  96 MB on a phone or tablet. At the limit the four allocating instructions (`new`, `newarray`, `anewarray`,
+  `multianewarray`) end the time slice so that a collection runs, then try once more; if there is still no room Java
+  gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. An intrinsic that finds no room hands the call to its
+  bytecode, whose allocating instruction gets that collection and retry. A native's own allocation (a string or an
+  array a native makes) gets neither: it throws `OutOfMemoryError` at once, even when the heap is full only of
+  garbage a collection would free. A class's statics object is taken from the reserve when the heap is at its limit,
+  and class loading throws `OutOfMemoryError` when even the reserve has no room. A disc that needs more than the
+  limit fails inside Java, where libbluray's JVM would grow.
 - **With no JavaScript JIT the interpreter is about 8% slower than before the objects moved into the block, and a
   collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
   nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
