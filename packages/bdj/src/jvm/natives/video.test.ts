@@ -7,6 +7,7 @@ import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JMethod } from '../loader';
+import { setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { DO_CLOSE, SET_VIDEO_AREA, SET_VIDEO_TRANSFORMATION, registerVideoNatives } from './video';
 
@@ -49,7 +50,7 @@ describe("the primary video's rectangle (VideoControl.setVideoArea)", () => {
   /** A playlist player holding `control`, as Handler's constructor leaves it. */
   function player(control: JObject): JObject {
     const controls = jvm.heap.newArray(jvm.bootClass('[Ljavax/media/Control;'), 1) as JArray;
-    (controls.data as JValue[])[0] = control;
+    setRefAt(controls, 0, control);
     return make(`${PLAYLIST}/Handler`, { controls: ['[Ljavax/media/Control;', controls] });
   }
   const close = (p: JObject): Promise<void> => run('org/videolan/media/content/BDHandler', 'doClose()Ljavax/media/ControllerErrorEvent;', [p]);

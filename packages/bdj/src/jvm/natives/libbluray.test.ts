@@ -8,6 +8,7 @@ import { RecordingHost } from '../../host';
 import type { BdjHost } from '../../host';
 import { parseClassFile } from '../classfile';
 import { Jvm } from '../jvm';
+import { arrayLength, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
@@ -83,8 +84,8 @@ describe('libbluray natives', () => {
     const bdjo = await call('getBdjoN', '(JLjava/lang/String;)Lorg/videolan/bdjo/Bdjo;', [str('00000.bdjo')]);
     expect((bdjo as JObject).cls.name).toBe('org/videolan/bdjo/Bdjo');
     const apps = field(bdjo!, 'appTable', '[Lorg/videolan/bdjo/AppEntry;') as JArray;
-    expect(apps.data).toHaveLength(1);
-    expect(jstr(field(apps.data[0] as JObject, 'initialClass', 'Ljava/lang/String;'))).toBe('bdjweb.test.FirstPlayXlet');
+    expect(arrayLength(apps)).toBe(1);
+    expect(jstr(field(refAt(apps, 0), 'initialClass', 'Ljava/lang/String;'))).toBe('bdjweb.test.FirstPlayXlet');
     expect(await call('getBdjoN', '(JLjava/lang/String;)Lorg/videolan/bdjo/Bdjo;', [str('00009.bdjo')])).toBeNull();
     expect(host.trace.filter((e) => e.call === 'getBdjoN')).toEqual([
       { call: 'getBdjoN', args: ['00000.bdjo'], ret: 1 },
@@ -110,7 +111,7 @@ describe('libbluray natives', () => {
   it('listBdFilesN lists a disc directory', async () => {
     const desc = '(JLjava/lang/String;Z)[Ljava/lang/String;';
     const names = (await call('listBdFilesN', desc, [str('BDMV/BDJO'), 1])) as JArray;
-    expect((names.data as JObject[]).map(jstr)).toEqual(['00000.bdjo', '00001.bdjo']);
+    expect(Array.from({ length: arrayLength(names) }, (_, i) => jstr(refAt(names, i)))).toEqual(['00000.bdjo', '00001.bdjo']);
     expect(await call('listBdFilesN', desc, [str('BDMV/NOPE'), 0])).toBeNull();
     expect(host.trace.filter((e) => e.call === 'listBdFilesN')).toEqual([
       { call: 'listBdFilesN', args: ['BDMV/BDJO', true], ret: 2 },
@@ -120,17 +121,17 @@ describe('libbluray natives', () => {
 
   it('getTitleInfosN and getPlaylistInfoN build TitleInfo and PlaylistInfo objects', async () => {
     const titles = (await call('getTitleInfosN', '(J)[Lorg/videolan/TitleInfo;', [])) as JArray;
-    expect(titles.data).toHaveLength(3);
-    const fp = titles.data[2] as JObject;
+    expect(arrayLength(titles)).toBe(3);
+    const fp = refAt(titles, 2)!;
     expect(field(fp, 'title', 'I')).toBe(65535);
     expect(field(fp, 'objType', 'I')).toBe(2);
     expect(jstr(field(fp, 'bdjoName', 'Ljava/lang/String;'))).toBe('00000');
     const pl = (await call('getPlaylistInfoN', '(JI)Lorg/videolan/PlaylistInfo;', [0])) as JObject;
     expect(field(pl, 'duration', 'J')).toBe(180000n);
     const clips = field(pl, 'clips', '[Lorg/videolan/TIClip;') as JArray;
-    expect(clips.data).toHaveLength(1);
-    const video = field(clips.data[0] as JObject, 'videoStreams', '[Lorg/videolan/StreamInfo;') as JArray;
-    expect(field(video.data[0] as JObject, 'subpath_id', 'B')).toBe(-1);
+    expect(arrayLength(clips)).toBe(1);
+    const video = field(refAt(clips, 0), 'videoStreams', '[Lorg/videolan/StreamInfo;') as JArray;
+    expect(field(refAt(video, 0), 'subpath_id', 'B')).toBe(-1);
     expect(await call('getPlaylistInfoN', '(JI)Lorg/videolan/PlaylistInfo;', [999])).toBeNull();
   });
 

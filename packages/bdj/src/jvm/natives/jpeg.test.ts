@@ -7,6 +7,7 @@ import type { DecodedPicture } from '../../background';
 import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
+import { ints } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
@@ -65,7 +66,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
     await call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
     const thrown = await call('sun/awt/image/InputStreamImageSource', 'doFetch()V', [src]);
     const buf = jvm.getField(image, 'backBuffer', '[I') as JArray | null;
-    return { width: jvm.getField(image, 'width', 'I') as number, height: jvm.getField(image, 'height', 'I') as number, pixels: buf ? [...(buf.data as Int32Array)].map((p) => p >>> 0) : null, thrown };
+    return { width: jvm.getField(image, 'width', 'I') as number, height: jvm.getField(image, 'height', 'I') as number, pixels: buf ? [...ints(buf)].map((p) => p >>> 0) : null, thrown };
   }
 
   beforeAll(async () => {

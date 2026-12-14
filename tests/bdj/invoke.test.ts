@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
+import { setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JObject } from '@seikou/bdj/jvm/values';
@@ -179,7 +180,7 @@ describe('method handles and invokedynamic', () => {
     expect(await text('Mh', 'ctor')).toBe('built');
     expect(await call('Mh', 'getter', '()I')).toBe(7);
     const cls = jvm.loader.loadBoot('Mh')!;
-    cls.staticValues[cls.declaredField('n', 'I')!.slot] = 99;
+    setStatic(cls, cls.declaredField('n', 'I')!, 99);
     expect(await call('Mh', 'staticGetter', '()I')).toBe(99);
   });
 

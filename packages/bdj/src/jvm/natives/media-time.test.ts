@@ -6,7 +6,8 @@ import { VirtualClock, assembleClass } from '../../../../../tests/helpers/jvm-as
 import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
-import type { JMethod } from '../loader';
+import type { JField, JMethod } from '../loader';
+import { getStatic, setStatic } from '../object';
 import type { JObject, JValue } from '../values';
 import { MEDIA_TIME_POLL_MS, NOTIFY_WHEN, NOTIFY_WHEN_ID, registerMediaTimeNatives } from './media-time';
 
@@ -58,10 +59,10 @@ describe('media-time events (MediaTimeEventControl.notifyWhen)', () => {
     clock.advanceToNext();
     await jvm.threads.run();
   }
-  /** The slot of a static field of the listener class L. */
-  const slot = (name: string, desc: string): number => jvm.bootClass('L').findField(name, desc)!.slot;
-  const got = (): JObject | null => jvm.bootClass('L').staticValues[slot('got', EVENT)] as JObject | null;
-  const count = (): number => jvm.bootClass('L').staticValues[slot('count', 'I')] as number;
+  /** A static field of the listener class L. */
+  const fieldOfL = (name: string, desc: string): JField => jvm.bootClass('L').findField(name, desc)!;
+  const got = (): JObject | null => getStatic(jvm.bootClass('L'), fieldOfL('got', EVENT)) as JObject | null;
+  const count = (): number => getStatic(jvm.bootClass('L'), fieldOfL('count', 'I')) as number;
 
   beforeAll(async () => {
     jvm = new Jvm({ bootJars: BOOT_JARS, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
@@ -101,8 +102,8 @@ describe('media-time events (MediaTimeEventControl.notifyWhen)', () => {
     for (let i = 0; i < 400 && clock.pending > 0; i++) await lookAt(i / 2);
     ticks = 0n;
     logged.length = 0;
-    jvm.bootClass('L').staticValues[slot('got', EVENT)] = null;
-    jvm.bootClass('L').staticValues[slot('count', 'I')] = 0;
+    setStatic(jvm.bootClass('L'), fieldOfL('got', EVENT), null);
+    setStatic(jvm.bootClass('L'), fieldOfL('count', 'I'), 0);
   });
 
   it('replaces both forms of the Java method (libbluray leaves them unimplemented)', () => {

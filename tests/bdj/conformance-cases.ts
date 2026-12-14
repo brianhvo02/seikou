@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JvmOptions } from '@seikou/bdj/jvm/jvm';
+import { bytes, getStatic, setRefAt, setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -170,12 +171,12 @@ export function defineConformance(): void {
         null,
       );
       const cls = jvm.loader.loadBoot('JoinT')!;
-      const n = cls.declaredField('n', 'I')!.slot;
+      const n = cls.declaredField('n', 'I')!;
       try {
         for (let slice = 1; slice <= 12; slice++) {
           for (let spin = 0; spin <= 80; spin++) {
             jvm.threads.slice = slice;
-            cls.staticValues[n] = spin;
+            setStatic(cls, n, spin);
             await jvm.callStatic('JoinT', 'go', '()V');
           }
         }
@@ -325,7 +326,7 @@ export function defineConformance(): void {
     // HotSpot wrote under java.io.tmpdir; a disc writes under /persistent
     it('FileWriting prints what HotSpot prints, under /persistent', async () => {
       const args = jvm.heap.newArray(jvm.loader.arrayOf(jvm.bootClass('java/lang/String')), 1) as JArray;
-      (args.data as JValue[])[0] = jvm.heap.newString('/persistent');
+      setRefAt(args, 0, jvm.heap.newString('/persistent'));
       await runCapturing(jvm, io, 'conformance/FileWriting', 'main', '([Ljava/lang/String;)V', [args]);
       expect(io.out).toBe(new TextDecoder().decode(file('./conformance/FileWriting.out')));
     }, 60_000);
@@ -362,7 +363,7 @@ export function defineConformance(): void {
       expect(io.err).toBe('');
       expect(io.out).toBe(new TextDecoder().decode(file('./conformance/Concurrent.out')));
       const cls = jvm.loader.loadBoot('conformance/Concurrent')!;
-      const map = cls.staticValues[cls.findField('map', 'Ljava/util/concurrent/ConcurrentHashMap;')!.slot] as JObject;
+      const map = getStatic(cls, cls.findField('map', 'Ljava/util/concurrent/ConcurrentHashMap;')!) as JObject;
       expect(jvm.getField(map, 'counterCells', '[Ljava/util/concurrent/ConcurrentHashMap$CounterCell;')).not.toBeNull();
     }, 60_000);
   });
@@ -486,7 +487,7 @@ export function defineConformance(): void {
       for (const [name, packed] of [['zlib', deflateSync(data)], ['gzip', gzipSync(data)]] as const) {
         const stream = await jvm.callStatic('Streams', name, '([B)Ljava/io/InputStream;', [byteArray(jvm, packed)]);
         const out = (await jvm.callStatic('Streams', 'drain', '(Ljava/io/InputStream;)[B', [stream!])) as JArray;
-        expect(new Uint8Array((out.data as Int8Array).buffer)).toEqual(data);
+        expect(new Uint8Array(bytes(out).buffer)).toEqual(data);
       }
     }, 60_000);
   });

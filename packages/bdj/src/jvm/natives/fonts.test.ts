@@ -17,6 +17,7 @@ import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JMethod } from '../loader';
+import { arrayLength, chars as charsOf, ints, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
@@ -183,7 +184,7 @@ describe('BD-J font and text natives against libbluray', () => {
 
   async function familyAndStyle(path: string): Promise<(string | null)[] | null> {
     const r = (await ok('java/awt/BDFontMetrics', 'getFontFamilyAndStyleN(JLjava/lang/String;)[Ljava/lang/String;', [1n, str(path)])) as JArray | null;
-    return r === null ? null : (r.data as JValue[]).map((v) => jstr(v));
+    return r === null ? null : Array.from({ length: arrayLength(r) }, (_, i) => jstr(refAt(r, i)));
   }
 
   beforeAll(async () => {
@@ -256,7 +257,7 @@ describe('BD-J font and text natives against libbluray', () => {
         expect(size.stringWidths.map((s) => ({ text: s.text, width: stringWidth(ctx(), m, face, str(utf16(s.text))) }))).toEqual(size.stringWidths);
 
         const chars = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), CHARS.length);
-        for (let i = 0; i < CHARS.length; i++) (chars.data as Uint16Array)[i] = CHARS.charCodeAt(i);
+        for (let i = 0; i < CHARS.length; i++) charsOf(chars)[i] = CHARS.charCodeAt(i);
         const got = [];
         for (const c of size.charsWidths) {
           const r = await run('java/awt/BDFontMetrics', 'charsWidthN(J[CII)I', [m, face, chars, c.offset, c.length]);
@@ -301,7 +302,7 @@ describe('BD-J font and text natives against libbluray', () => {
         const derived = (await ok('java/awt/Font', 'deriveFont(II)Ljava/awt/Font;', [base, style, size.size])) as JObject;
         for (const d of size.draws) {
           const buffer = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), W * H);
-          const data = buffer.data as Int32Array;
+          const data = ints(buffer);
           for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) data[y * W + x] = background(x);
           const g = jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics'));
           jvm.setField(g, 'width', 'I', W);

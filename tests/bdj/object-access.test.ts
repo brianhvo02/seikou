@@ -18,11 +18,12 @@ const CONVERTED: string[] = [
   'packages/bdj/src',
 ];
 
-/** Files that may touch an object's representation: the accessors and the heap. */
-const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts'];
-
-/** Files not yet converted. */
-const PENDING = ['packages/bdj/src/jvm/interpreter.ts'];
+/**
+ * Files that may touch an object's representation: the accessors, the heap, and the interpreter, whose instruction
+ * loop reads and writes storage inline because, with no JavaScript JIT, a call per field or array instruction costs
+ * about as much as the instruction itself.
+ */
+const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts', 'packages/bdj/src/jvm/interpreter.ts'];
 
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/;
 const EXEMPT = '// not a Java object';
@@ -183,7 +184,7 @@ describe('object access convention', () => {
   });
 
   it('converted files reach Java objects only through object.ts', () => {
-    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f) && !PENDING.includes(f));
+    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f));
     const found: string[] = [];
     let exempt = 0;
     for (const f of files) {
