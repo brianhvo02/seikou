@@ -16,8 +16,6 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
-import { JIT_EXIT_CONTINUE, JIT_EXIT_YIELD, compileMethod, jitRuntime as withSharedSteps } from './jit';
-import type { CompiledMethod, JitRuntime } from './jit';
 
 /**
  * A method's frame (JVM Specification, Java SE 8, §2.6): its local variables and operand stack, a long or double
@@ -681,72 +679,8 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
   throwInto(jvm, t, exc);
 }
 
-/**
- * The interpreter's functions compiled methods call (jit.ts), and the register their exit kind is left in; made on the
- * first compile, since some come from modules that import this one.
- */
-let jitRuntime: JitRuntime | null = null;
-
-const makeJitRuntime = (): JitRuntime =>
-  withSharedSteps({
-  exit: JIT_EXIT_CONTINUE,
-  depth: 0,
-  resolveClass,
-  resolveField,
-  resolveMethod,
-  resolveLdc,
-  call: call as JitRuntime['call'],
-  ret: ret as JitRuntime['ret'],
-  ensureInit: ensureInit as JitRuntime['ensureInit'],
-  throwInto,
-  caught: caught as JitRuntime['caught'],
-  checkIndex,
-  multiArray,
-  toInt,
-  toLong,
-  longToFloat,
-  fcmp,
-  selectMethod,
-  linkCallSite,
-  externalName,
-  PendingThrow: PendingThrow as unknown as JitRuntime['PendingThrow'],
-  LoadPending: LoadPending as unknown as JitRuntime['LoadPending'],
-  DECLINE,
-  });
-
-/** Compiles `m` once it is hot (JvmOptions.jit); null, kept on the method, when it stays interpreted. */
-function jitCompile(jvm: Jvm, m: JMethod): CompiledMethod | null {
-  let compiled: CompiledMethod | null = null;
-  const start = performance.now();
-  try {
-    const r = compileMethod(m, (jitRuntime ??= makeJitRuntime()));
-    if (typeof r === 'function') compiled = r;
-    else jvm.noteJit(m, r);
-  } catch (e) {
-    jvm.noteJit(m, 'failed', e);
-  }
-  jvm.jitCompileMs += performance.now() - start;
-  if (compiled) jvm.noteJit(m, 'compiled');
-  m.jit = compiled;
-  return compiled;
-}
-
-/**
- * A taken backward branch in an interpreted frame of `m`: true once the method is compiled, or hot enough to be, so
- * the frame goes back to the outer loop, which runs it compiled from the branch's target.
- */
-function hotLoop(m: JMethod, threshold: number): boolean {
-  const jit = m.jit;
-  if (jit === null) return false;
-  return jit !== undefined || ++m.heat >= threshold;
-}
-
 function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   const prof = profile;
-  // the JIT is off while profiling, which counts bytecodes per method as the interpreter runs them
-  const jitThreshold = prof ? Infinity : jvm.jitThreshold;
-  const jitOn = jitThreshold !== Infinity;
-  if (jitRuntime) jitRuntime.depth = 0;
   let profMethod: JMethod | null = null;
   let profBudget = budget;
   outer: for (;;) {
@@ -765,18 +699,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
     if (prof) {
       profMethod = f.method;
       profBudget = budget;
-    }
-    if (jitOn) {
-      const m = f.method;
-      let jit = m.jit;
-      if (jit === undefined && m.heat >= jitThreshold) jit = jitCompile(jvm, m);
-      if (jit) {
-        budget = jit(jvm, t, f, budget);
-        const exit = jitRuntime!.exit;
-        if (exit === JIT_EXIT_CONTINUE) continue outer;
-        if (exit === JIT_EXIT_YIELD) return 'budget';
-        // JIT_EXIT_INTERPRET: the frame's pc and sp are set; the interpreter goes on from there
-      }
     }
     const cls = f.method.cls;
     const code = f.method.code!.code;
@@ -1314,7 +1236,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const taken =
               op === 0x99 ? v === 0 : op === 0x9a ? v !== 0 : op === 0x9b ? v < 0 : op === 0x9c ? v >= 0 : op === 0x9d ? v > 0 : v <= 0;
             const to = pc + (taken ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1325,7 +1246,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const taken =
               op === 0x9f ? a === b : op === 0xa0 ? a !== b : op === 0xa1 ? a < b : op === 0xa2 ? a >= b : op === 0xa3 ? a > b : a <= b;
             const to = pc + (taken ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1333,13 +1253,11 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             sp -= 2;
             const same = stack[sp] === stack[sp + 1];
             const to = pc + (same === (op === 0xa5) ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
           case 0xa7: { // goto
             const to = pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }
@@ -1623,7 +1541,6 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xc6: case 0xc7: { // ifnull, ifnonnull
             const isNull = stack[--sp] === null;
             const to = pc + (isNull === (op === 0xc6) ? (((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16 : 3);
-            if (jitOn && to < pc && hotLoop(f.method, jitThreshold) && !jvm.threads.preempted) { f.pc = to; f.sp = sp; continue outer; }
             pc = to;
             break;
           }

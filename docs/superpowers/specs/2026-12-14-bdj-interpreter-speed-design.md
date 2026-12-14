@@ -30,7 +30,6 @@ Non-goals:
 
 - A second JVM. A native interpreter is assessed here, not built.
 - New Java features, or changes to what Java sees (verifier, class loading order, exceptions, threads).
-- The JIT (`jit.ts`): it stays as it is unless a stage needs a change it can't take (§5, open question).
 
 ## 3. Measured so far
 
@@ -55,8 +54,9 @@ gives the same picture: Java 1.15 s with V8's JIT, 9.5 s without.
 
 - **Tune the TypeScript interpreter (chosen).** One JVM, every host gains, each step measured and kept only if it
   helps. Realistic ceiling: 10 to 15 JavaScript steps per instruction, so 2 to 3 times faster.
-- **The JIT.** It turns bytecode into JavaScript, which only pays where JavaScript itself is compiled; with the JIT
-  off it measured no faster on the TV, and its compile time slowed start-up.
+- **The JIT.** It turned bytecode into JavaScript, which only pays where JavaScript itself is compiled; it measured
+  no faster in the browsers and on an iPhone, and slowed the Apple TV's start-up by 2.3 s. Every interpreter change
+  would also have had to be carried into it, so it is removed first (the owner's choice, 2026-12-14).
 - **A native interpreter.** Far faster per instruction (§6), but it needs the heap moved out of JavaScript objects.
   Kept open, decided after stage 3 on measurements.
 
@@ -70,7 +70,7 @@ Measured results go in §8 as they land.
 On a method's first run, its bytecode is copied into an `Int32Array` (`JMethod.quick`) laid out **at the same pcs as
 the bytecode**: an instruction's opcode word sits at its original pc and its decoded operands in the words after it
 (every instruction is at least as many bytes long as the words it needs). Exception tables, line numbers, stack
-traces, a frame's `pc` and the JIT's exits keep their meaning unchanged.
+traces and a frame's `pc` keep their meaning unchanged.
 
 - Operands are decoded once: local indexes, signed constants, branch targets as absolute pcs, `tableswitch` and
   `lookupswitch` into a side table.
@@ -80,18 +80,15 @@ traces, a frame's `pc` and the JIT's exits keep their meaning unchanged.
   `invokespecial` the target method; `getstatic`/`putstatic` the class's static array and slot, but only once the class
   is initialised (until then the instruction keeps its checking form). `ldc` of a resolved constant becomes a load
   of the value. Failures still raise where and when they do now (`LoadPending`, linkage errors at execution).
-- The interpreter's switch runs on the quick array; the bytecode stays for the JIT, the class-file readers and
-  reflection.
+- The interpreter's switch runs on the quick array; the bytecode stays for the class-file readers and reflection.
 
 ### 5.2 Cheaper calls
 
 One value array per thread holds every frame's locals and operand stack; a frame is a window on it (`base`, `sp`) and
 a small record (`method`, `pc`, `nextPc`, `lock`). The caller's top `argSlots` values become the callee's first locals
 with no copy (the JVM's frame layout allows it). Frame records are reused, not made per call. `method` and `pc` keep
-their meaning for stack traces and reflection (the only readers outside the interpreter and the JIT). Intrinsics
-already take `(stack, base)` and keep working with the thread's array. The JIT's reads of a frame's `stack` and
-`locals` move to the window.
-
+their meaning for stack traces and reflection (the only readers outside the interpreter). Intrinsics
+already take `(stack, base)` and keep working with the thread's array. 
 ### 5.3 The time slice counted at branches and calls
 
 The budget count runs on every instruction now. It moves to backward branches, calls and returns: straight-line code
@@ -140,7 +137,7 @@ What this plan does to keep the route open:
 ## 7. Testing
 
 - `tools/bdj-bench/run-jsc.sh` and `interp-bench.ts` (outputs checked on every run) before and after each stage.
-- The conformance suite (`tests/bdj/conformance*.test.ts`, JIT off and forced), the interpreter and JIT unit tests,
+- The conformance suite (`tests/bdj/conformance.test.ts`), the interpreter's unit tests,
   the bdj-trace goldens and the replay tests, all unchanged.
 - New unit tests for each quick form: the instruction before and after quickening gives the same result, including
   a field or method whose class fails to load, a static access before and during class initialisation, and a branch
@@ -154,8 +151,3 @@ What this plan does to keep the route open:
 | Stage | JSC no JIT cold | JSC no JIT warm | Node JIT warm | Notes |
 | --- | --- | --- | --- | --- |
 | Baseline | 417 ms | 1,747 ms | 134 ms | |
-
-Open questions for the owner:
-
-- The JIT measured no faster on the Mac, the iPhone and the Apple TV. Keep it (adapting it to each stage), or
-  retire it to simplify the interpreter's changes?

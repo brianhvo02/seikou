@@ -17,7 +17,7 @@ Every feature has a design spec in `docs/superpowers/specs/` (the encoder's in `
 | ASS renderer, fonts, episode subtitle sets | `2026-10-15-m4b-ass-renderer-design.md`, `2026-11-24-ass-fidelity-design.md` |
 | TextST, PG on sub-paths | `2026-11-24-textst-design.md` |
 | Video shaders (mpv user shaders, Anime4K, WebGL2) | `2026-10-15-video-shaders-design.md` |
-| BD-J: JVM, playback, menus, library coverage, JIT | `2026-10-15-m5b-bdj-jvm-core-design.md`, `2026-10-16-m5c-bdj-playback-design.md`, `2026-10-17-m5d-bdj-menus-design.md`, `2026-10-18-m5e-bdj-library-coverage-design.md`, `2026-11-24-bdj-jit-design.md` |
+| BD-J: JVM, playback, menus, library coverage | `2026-10-15-m5b-bdj-jvm-core-design.md`, `2026-10-16-m5c-bdj-playback-design.md`, `2026-10-17-m5d-bdj-menus-design.md`, `2026-10-18-m5e-bdj-library-coverage-design.md` |
 | Cross-browser and mobile (§3), NAS remote (§4) | `2026-10-16-cross-browser-and-remote-design.md` |
 | NAS server, title library | `2026-10-17-nas-server-design.md`, `2026-10-17-nas-library-titles-design.md` |
 | People, invites, BD-J saved data on the NAS, WebRTC route | `2026-10-18-webrtc-people-design.md`, `2026-11-19-signalling-hardening-design.md` |
@@ -186,7 +186,7 @@ Testability: `Player` takes side effects through `PlayerDeps` (`emit`, `videoCod
 
 ### BD-J (`packages/bdj/src/`)
 
-A JVM in TypeScript running libbluray's Java stack: `jvm/` (class files, zip, loader, heap, interpreter, green threads, VFS, natives, an optional JIT that is off in the player), `runtime.ts` (from libbluray's `bdj.c`), `session.ts`/`player-host.ts` (Java's calls driving the `Player`), `graphics-plane.ts` (shared ARGB plane), `input.ts`, `background.ts` (stills, which libbluray doesn't draw), FreeType natives (`jvm/natives/fonts.ts`, FreeType WASM from the engine), and `store/` (saved data under `/persistent/` and `/buda/`, in IndexedDB locally or per person on the NAS with a write-ahead copy). A stop runs Java's shutdown (the applications' `destroyXlet`, at most 2 s) before the saved data is written. A failed boot falls back to the title picker; a hang waits for a 20 s start-up timeout of visible, active time. `?bdjfail=1` and `?nonestedworkers=1` test the fallbacks. Specs m5b to m5e hold the rulings (R-numbers) the code refers to. `tests/bdj/conformance` compares Java programs' output with HotSpot (JIT off and forced).
+A JVM in TypeScript running libbluray's Java stack: `jvm/` (class files, zip, loader, heap, interpreter, green threads, VFS, natives), `runtime.ts` (from libbluray's `bdj.c`), `session.ts`/`player-host.ts` (Java's calls driving the `Player`), `graphics-plane.ts` (shared ARGB plane), `input.ts`, `background.ts` (stills, which libbluray doesn't draw), FreeType natives (`jvm/natives/fonts.ts`, FreeType WASM from the engine), and `store/` (saved data under `/persistent/` and `/buda/`, in IndexedDB locally or per person on the NAS with a write-ahead copy). A stop runs Java's shutdown (the applications' `destroyXlet`, at most 2 s) before the saved data is written. A failed boot falls back to the title picker; a hang waits for a 20 s start-up timeout of visible, active time. `?bdjfail=1` and `?nonestedworkers=1` test the fallbacks. Specs m5b to m5e hold the rulings (R-numbers) the code refers to. `tests/bdj/conformance` compares Java programs' output with HotSpot.
 
 ### App UI (`src/ui/`)
 
@@ -201,7 +201,7 @@ URL flags (read in `src/ui/App.tsx`, `src/engine-worker.ts`, `src/ui/video-caps.
 - `?bdjfail=1` unreadable class library (BD-J fallback); `?nonestedworkers=1` the engine can't start workers.
 - `?novideowasm=1` no MPEG-1/2/VC-1 decoder; `?nodecoder=1` no WebCodecs config (pair with `?videopath=canvas`); `?elementfail=1` every element append fails; `?noav1=1` AV1 check says no; `?wasmfast=1` the WASM speed probe answers `fast`.
 - `?rtcrelayed=1` shows the Relayed badge; `?bufferask=1` the pre-flight always asks before buffering; `?touchlog=1` on-page touch event log.
-- `?jit=1` / `?jitthreshold=<n>` BD-J JIT on; `?placemin=<s>` shorter minimum for saving a place; `?audiochannels=2|6|8`; `?fullscreen=video`; `?memory=desktop|constrained`.
+- `?placemin=<s>` shorter minimum for saving a place; `?audiochannels=2|6|8`; `?fullscreen=video`; `?memory=desktop|constrained`.
 
 Not saved, for the page's life: `?capabilities=all` (discs are told the player and display can do everything, as libbluray tells them; `PlayerDeps.capabilities`), `?videopath=element|canvas|auto`, `?hdrgain=<n>` (white gain of overlays on HDR, 1 to 10, default 2.03; help pages leave it out).
 

@@ -42,7 +42,6 @@ const newJvm = (): Jvm =>
     stderr: () => {},
     vfs: new Vfs({ disc: null, discPaths: undefined, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
-    jit: 'off',
   });
 async function runMain(jvm: Jvm, p: string): Promise<void> {
   out = '';

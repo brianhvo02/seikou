@@ -707,24 +707,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 
 ## BD-J (milestones 5b-5e)
 
-- **The JIT is built but off: it measured no faster at start-up (2026-11-24).** `packages/bdj/src/jvm/jit.ts`
-  (spec `docs/superpowers/specs/2026-11-24-bdj-jit-design.md`) compiles hot methods to JavaScript, frame by frame,
-  and passes the conformance suite with every method forced through it (16,506 methods), the trace, key-script and
-  local-disc goldens run with it forced, and a differential fuzz test against the interpreter (2,000 random
-  straight-line methods), which was added after an independent review found a wrong-code bug those had missed (a
-  pending expression reading a stack slot's variable after it was overwritten; fixed). On BDJ_DISC_A (`firstFrameMs` medians, 6 runs each, a quiet Mac) it
-  is no faster and a little slower: Chrome cold 4,844 ms off against 4,892 on, warm 4,821 against 4,870; WebKit cold
-  4,977 against 5,065; Firefox cold 5,233 against 5,234. In Node's replay Java's own time is 1,098 ms off against
-  1,110 on (cold). On the iPhone 17 Pro (iOS 27.2, disc server over the LAN) it is about even cold and 0.2 s slower
-  warm: BDJ_DISC_A 6,284 ms off against 6,193 on cold, 5,823 against 6,068 warm (5 runs each); BDJ_DISC_B 1,708
-  against 1,739 cold, 1,123 against 1,344 warm (4 runs), with `bdjMemory.jvm.jitCompiled` 87 and 13 in the JIT arm.
-  The same iPhone now opens BDJ_DISC_A well inside the 10 s target (the 5d gate's 8.3-9.0 s warm and 10.8 s cold
-  were measured differently, through `gate.ts`, so the two are not compared here). Each compiled method starts cold in the JS engine while the interpreter's one loop is already
-  optimised, and the start-up's 40 M bytecodes are spread over 7,500 methods; compiled code is faster once warm (a
-  tight loop 2.7x, call-heavy code 1.6x). So `JvmOptions.jit` defaults to `off`, the player runs it off (the branch
-  with it off matches main in all three browsers), and `?jit=1` (or `?jitthreshold=<n>`) turns it on for a
-  measurement. *Revisit when* BD-J work outside start-up (long menu animations) needs the steady-state speed, or the
-  iPad's cold start (not measured with the JIT) is the problem.
+- **The JIT was removed (2026-12-14).** A compiler of hot Java methods to JavaScript (`jvm/jit.ts`, spec
+  `docs/superpowers/specs/2026-11-24-bdj-jit-design.md`) was built on 2026-11-24 and passed the conformance suite with
+  every method forced through it, but measured no faster at start-up in Chrome, WebKit, Firefox and on an iPhone, and
+  on an Apple TV (JavaScriptCore with no JIT, where compiled JavaScript is interpreted too) start-up was 2.3 s slower
+  with it on. It stayed off in the player, and every change to the interpreter had to be carried into it, so the
+  owner chose to remove it when the interpreter's speed work began (spec
+  `docs/superpowers/specs/2026-12-14-bdj-interpreter-speed-design.md`). It is in the git history before that work.
 - **5c timings (Chrome, production build, this machine).** Time from opening the disc to the first frame of the
   title's playlist, as `bdj.firstFrameMs`:
 
@@ -736,7 +725,7 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   The margin to the 5 s target on BDJ_DISC_A is 12-66 ms. About 4.0 s of its time is the disc's own animation and a
   `Thread.sleep(3000)`; about 0.7 s is interpretation. On a slower machine the local 5 s check may fail. 5e left
   the JIT (spec 5c section 4.7, stage 2) out, by the user's choice (start-up behaves fine); built on 2026-11-24, it
-  measured no faster (the entry above) and is off. Stage 1 (intrinsics) replaced the 5b figure of about 26 s in Node.
+  measured no faster and was removed on 2026-12-14 (the entry above). Stage 1 (intrinsics) replaced the 5b figure of about 26 s in Node.
 - **5d responsiveness and start-up (Task 11; Chrome, production build, this machine).** Menu responsiveness is
   telemetry `bdj.inputLatencyMs` (last, max, count): from a key press or click reaching the engine worker to the next
   presented frame whose BD-J plane holds a publication made after it. The first publication presented after an input
