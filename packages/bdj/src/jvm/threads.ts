@@ -685,7 +685,7 @@ export class Scheduler {
 function objectText(heap: Heap, o: JObject): string {
   const c = nativeData(o) as JClass | null | undefined;
   if (o.cls.name === 'java/lang/Class' && c && typeof c === 'object' && 'name' in c) return `class ${c.name.replace(/\//g, '.')}`;
-  return `${o.cls.name.replace(/\//g, '.')}@${(heap.identityHash(o) >>> 0).toString(16)}`;
+  return `${o.cls.name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
 }
 
 function ensureMonitor(o: JObject): Monitor {

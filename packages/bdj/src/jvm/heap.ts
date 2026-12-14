@@ -146,6 +146,11 @@ export class Heap {
     return o.hash;
   }
 
+  /** The identity hash the object has been given, or 0 if none yet; never gives one or advances the generator. */
+  storedHash(o: JObject): number {
+    return o.hash;
+  }
+
   private stringClass(): JClass {
     const cls = this.jvm.loader.loadBoot('java/lang/String');
     if (!cls) throw new Error('java/lang/String is not on the boot class path');

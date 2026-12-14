@@ -75,6 +75,15 @@ describe('object accessors', () => {
     expect(c.staticValues[2]).toBe(5);
   });
 
+  it('storedHash reads an identity hash without giving one', () => {
+    const a = make(), b = make();
+    expect(a.jvm.heap.storedHash(a.o)).toBe(0);
+    expect(a.jvm.heap.storedHash(a.o)).toBe(0);
+    const h = a.jvm.heap.identityHash(a.o);
+    expect(h).toBe(b.jvm.heap.identityHash(b.o));
+    expect(a.jvm.heap.storedHash(a.o)).toBe(h);
+  });
+
   it('monitor and native data', () => {
     const { o } = make();
     expect(O.monitorOf(o)).toBeNull();
