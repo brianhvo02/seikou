@@ -16,7 +16,7 @@
  */
 
 import type { JObject } from '@seikou/bdj/jvm/values';
-import { floats, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
+import { classOf, floats, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
 import { DECLINE, f2i, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import type { IntrinsicFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
@@ -45,7 +45,7 @@ function component(pixel: number, idx: number, masks: Int32Array, offsets: Int32
 
 /** DirectColorModel.getRGB as a function of the pixel, when is_sRGB and no pixel can make the bytecode throw. */
 export function directRGB(cm: JObject): ((pixel: number) => number) | null {
-  const s = slots(cm.cls);
+  const s = slots(classOf(cm));
   if (getInt(cm, s.isSRGB) === 0) return null;
   const supportsAlpha = getInt(cm, s.supportsAlpha) !== 0;
   const premultiplied = getInt(cm, s.isAlphaPremultiplied) !== 0;

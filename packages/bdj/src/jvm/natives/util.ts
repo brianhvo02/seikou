@@ -12,7 +12,7 @@ import { selectMethod } from '../loader';
 import type { JClass, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
-import { bytes as byteView, getValue, setValue } from '../object';
+import { bytes as byteView, classOf, getValue, setValue } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 
 /** A native that does nothing and returns void, for the JDK's registerNatives and initIDs methods. */
@@ -40,8 +40,8 @@ export const internalName = (name: string): string => name.replace(/\./g, '/');
 export function virtual(receiver: JObject, base: JClass, key: string): JMethod {
   const m = base.methods.get(key) ?? base.findMethod(key.slice(0, key.indexOf('(')), key.slice(key.indexOf('(')));
   if (!m) throw new Error(`${base.name}.${key} is missing`);
-  if (m.cls.isInterface) return selectMethod(receiver.cls, m) ?? m;
-  if (m.vtableIndex >= 0 && (m.access & 0x0002) === 0) return receiver.cls.vtable[m.vtableIndex] ?? m;
+  if (m.cls.isInterface) return selectMethod(classOf(receiver), m) ?? m;
+  if (m.vtableIndex >= 0 && (m.access & 0x0002) === 0) return classOf(receiver).vtable[m.vtableIndex] ?? m;
   return m;
 }
 
@@ -93,13 +93,13 @@ export function box(jvm: Jvm, desc: string, v: JValue | undefined): JValue {
   const name = BOXES[desc];
   if (!name) return v ?? null;
   const o = jvm.heap.newObject(jvm.bootClass(name));
-  setValue(o, o.cls.declaredField('value', desc)!, v!);
+  setValue(o, classOf(o).declaredField('value', desc)!, v!);
   return o;
 }
 
 /** The primitive descriptor of a wrapper object, or null. */
 export function boxedType(o: JObject): string | null {
-  for (const [d, n] of Object.entries(BOXES)) if (o.cls.name === n) return d;
+  for (const [d, n] of Object.entries(BOXES)) if (classOf(o).name === n) return d;
   return null;
 }
 
@@ -128,5 +128,5 @@ export function unbox(o: JValue, to: string): JValue | undefined {
   if (o === null || typeof o !== 'object') return undefined;
   const from = boxedType(o);
   if (!from) return undefined;
-  return widen(getValue(o, o.cls.declaredField('value', from)!), from, to);
+  return widen(getValue(o, classOf(o).declaredField('value', from)!), from, to);
 }

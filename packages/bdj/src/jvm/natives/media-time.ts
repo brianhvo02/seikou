@@ -15,10 +15,11 @@
 import type { BdjHost } from '../../host';
 import { Invoke, andThen, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
-import type { JMethod } from '../loader';
+import type { JClass, JMethod } from '../loader';
 import type { JThread } from '../threads';
 import type { JObject, JValue } from '../values';
 import type { NativeTable } from './index';
+import { classOf } from '../object';
 
 const CONTROL = 'org/videolan/media/content/playlist/MediaTimeEventControlImpl';
 /** The native-table key of notifyWhen(MediaTimeEventListener, long, int), which this file replaces. */
@@ -55,7 +56,7 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
 
   /** The listener's receiveMediaTimeEvent, wherever its class has it. */
   const receiver = (listener: JObject): JMethod | undefined => {
-    for (let c: typeof listener.cls | null = listener.cls; c; c = c.superClass) {
+    for (let c: JClass | null = classOf(listener); c; c = c.superClass) {
       const m = c.methods.get(RECEIVE);
       if (m) return m;
     }

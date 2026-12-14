@@ -5,7 +5,7 @@ import { Invoke, Suspend, ThrowResult } from './interpreter';
 import { Jvm } from './jvm';
 import { withMonitor } from './natives/util';
 import type { JMethod } from './loader';
-import { getStatic, monitorOf } from './object';
+import { classOf, getStatic, monitorOf } from './object';
 import type { JThread } from './threads';
 import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
@@ -382,7 +382,7 @@ describe('suspension', () => {
     spawn('holdAndScale');
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
-    expect(b.uncaught?.cls.name).toBe('java/lang/IllegalStateException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/IllegalStateException');
   });
   it('a success-path continuation that throws runs exactly once', async () => {
     const { jvm, clock, spawn } = setup();
@@ -404,7 +404,7 @@ describe('suspension', () => {
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
     expect(runs).toBe(1);
-    expect(b.uncaught?.cls.name).toBe('java/lang/RuntimeException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/RuntimeException');
   });
 });
 

@@ -12,7 +12,7 @@ import type { JObject, JValue } from './values';
 import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
-import { chars, elements, getRef, isArray, monitorOf, nativeData, setInt, setMonitor } from './object';
+import { chars, classOf, elements, getRef, isArray, monitorOf, nativeData, setInt, setMonitor } from './object';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -486,7 +486,7 @@ export class Scheduler {
   private threadName(t: JThread): string {
     const o = t.javaThread;
     if (!o) return '(attached)';
-    const f = o.cls.findField('name', 'Ljava/lang/String;') ?? o.cls.findField('name', '[C');
+    const f = classOf(o).findField('name', 'Ljava/lang/String;') ?? classOf(o).findField('name', '[C');
     const v = f && !f.isStatic ? getRef(o, f.slot) : null;
     if (!v) return '?';
     if (isArray(v) && elements(v) instanceof Uint16Array) return String.fromCharCode(...chars(v));
@@ -684,8 +684,8 @@ export class Scheduler {
 /** An object as a thread dump names it: its class and identity hash, or the class a mirror stands for. */
 function objectText(heap: Heap, o: JObject): string {
   const c = nativeData(o) as JClass | null | undefined;
-  if (o.cls.name === 'java/lang/Class' && c && typeof c === 'object' && 'name' in c) return `class ${c.name.replace(/\//g, '.')}`;
-  return `${o.cls.name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
+  if (classOf(o).name === 'java/lang/Class' && c && typeof c === 'object' && 'name' in c) return `class ${c.name.replace(/\//g, '.')}`;
+  return `${classOf(o).name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
 }
 
 function ensureMonitor(o: JObject): Monitor {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
-import { setStatic } from '@seikou/bdj/jvm/object';
+import { classOf, setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JObject } from '@seikou/bdj/jvm/values';
@@ -163,7 +163,7 @@ describe('method handles and invokedynamic', () => {
   it('invokeExact needs the exact type; invoke converts with asType', async () => {
     expect(await call('Mh', 'exact', '()I')).toBe(42);
     const boxed = (await call('Mh', 'generic', '()Ljava/lang/Object;')) as JObject;
-    expect(boxed.cls.name).toBe('java/lang/Integer');
+    expect(classOf(boxed).name).toBe('java/lang/Integer');
     expect(jvm.getField(boxed, 'value', 'I')).toBe(42);
     await expect(call('Mh', 'wrong', '()Ljava/lang/Object;')).rejects.toThrow(/WrongMethodTypeException/);
   });

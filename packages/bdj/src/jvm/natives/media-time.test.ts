@@ -7,7 +7,7 @@ import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JField, JMethod } from '../loader';
-import { getStatic, setStatic } from '../object';
+import { classOf, getStatic, setStatic } from '../object';
 import type { JObject, JValue } from '../values';
 import { MEDIA_TIME_POLL_MS, NOTIFY_WHEN, NOTIFY_WHEN_ID, registerMediaTimeNatives } from './media-time';
 
@@ -44,7 +44,7 @@ describe('media-time events (MediaTimeEventControl.notifyWhen)', () => {
     const t = jvm.threads.spawnWith(jvm.mainThread, (t) => jvm.withInit(t, c, () => new Invoke(method, args, () => undefined)));
     if (t.state !== 'terminated') await jvm.threads.run();
     if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish`);
-    if (t.uncaught) throw new Error(`${cls}.${key} threw ${t.uncaught.cls.name}`);
+    if (t.uncaught) throw new Error(`${cls}.${key} threw ${classOf(t.uncaught).name}`);
   }
 
   const make = (cls: string): JObject => jvm.heap.newObject(jvm.loader.loadBoot(cls) ?? jvm.bootClass(cls));

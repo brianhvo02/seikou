@@ -13,6 +13,7 @@ import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
 import { DISPLAY_IMAGE, registerHaviNatives } from './havi';
 import { byteArray } from './util';
+import { classOf } from '../object';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const RT = file('../../../../bdj-classlib/rt-bdj.jar');
@@ -39,7 +40,7 @@ describe('HStillImageBackgroundConfiguration.displayImage (background stills)', 
     if (t.state !== 'terminated') await jvm.threads.run(ended.signal);
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish`);
-    if (t.uncaught) throw new Error(`${cls}.${key} threw ${t.uncaught.cls.name}`);
+    if (t.uncaught) throw new Error(`${cls}.${key} threw ${classOf(t.uncaught).name}`);
   }
 
   /** An object of `cls` with the given fields set, without running its constructors. */

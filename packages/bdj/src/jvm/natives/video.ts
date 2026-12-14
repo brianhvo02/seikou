@@ -22,8 +22,9 @@
 import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
 import { Invoke, type NativeResult } from '../interpreter';
+import type { JClass } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, refAt } from '../object';
+import { arrayLength, classOf, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { virtual } from './util';
@@ -42,7 +43,7 @@ const PLAYLIST_PLAYER = 'org/videolan/media/content/playlist/Handler';
 const WHOLE: ScreenRect = { x: 0, y: 0, width: 1, height: 1 };
 
 const isA = (o: JObject, name: string): boolean => {
-  for (let c: typeof o.cls | null = o.cls; c; c = c.superClass) if (c.name === name) return true;
+  for (let c: JClass | null = classOf(o); c; c = c.superClass) if (c.name === name) return true;
   return false;
 };
 

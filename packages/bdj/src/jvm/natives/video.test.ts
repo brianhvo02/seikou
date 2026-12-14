@@ -7,7 +7,7 @@ import type { BdjHost } from '../../host';
 import { Invoke } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JMethod } from '../loader';
-import { setRefAt } from '../object';
+import { classOf, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { DO_CLOSE, SET_VIDEO_AREA, SET_VIDEO_TRANSFORMATION, registerVideoNatives } from './video';
 
@@ -33,7 +33,7 @@ describe("the primary video's rectangle (VideoControl.setVideoArea)", () => {
     if (t.state !== 'terminated') await jvm.threads.run(ended.signal);
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish`);
-    if (t.uncaught) throw new Error(`${cls}.${key} threw ${t.uncaught.cls.name}`);
+    if (t.uncaught) throw new Error(`${cls}.${key} threw ${classOf(t.uncaught).name}`);
   }
 
   /** An object of `cls` with the given fields set, without running its constructors. */

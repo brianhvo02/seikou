@@ -805,7 +805,7 @@ describe('String methods and the UTF-8 decoder', () => {
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
         const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.jvm.heap.newString('UTF-8')])).ret as JObject;
-        const decoder = (await s.call(charset.cls.name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
+        const decoder = (await s.call(O.classOf(charset).name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
         const da = s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), daLen);
         const out = await s.call('sun/nio/cs/UTF_8$Decoder', 'decode([BII[C)I', [decoder, s.byteArray(bytes), sp, len, da]);
         return { out, da: [...O.chars(da)] };
@@ -956,7 +956,7 @@ function plain(s: Side, o: Outcome): { ret: unknown; thrown: string | null } {
   if (v === null || v === undefined || typeof v !== 'object') return { ret: v, thrown: o.thrown };
   if (O.isArray(v as JObject)) return { ret: [...O.elements(v as JObject)] as unknown[], thrown: o.thrown };
   const obj = v as JObject;
-  return { ret: obj.cls.name === 'java/lang/String' ? `"${s.jvm.heap.jsString(obj)}"` : `<${obj.cls.name}>`, thrown: o.thrown };
+  return { ret: O.classOf(obj).name === 'java/lang/String' ? `"${s.jvm.heap.jsString(obj)}"` : `<${O.classOf(obj).name}>`, thrown: o.thrown };
 }
 
 /** A random string: ASCII letters, digits and punctuation mostly, sometimes Latin-1 or beyond. */
@@ -1330,7 +1330,7 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
         const str = s.jvm.heap.newObject(s.cls('java/lang/String'));
         const made = await s.call('java/lang/String', '<init>([BIII)V', [str, s.byteArray(bytes), hibyte, off, count]);
         const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.jvm.heap.newString('UTF-8')])).ret as JObject;
-        const decoder = (await s.call(charset.cls.name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
+        const decoder = (await s.call(O.classOf(charset).name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
         const buf = (await s.call('java/nio/ByteBuffer', 'wrap([B)Ljava/nio/ByteBuffer;', [s.byteArray(bytes)])).ret as JObject;
         const decoded = await s.call('java/nio/charset/CharsetDecoder', 'decode(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;', [decoder, buf]);
         const text = decoded.thrown ?? plain(s, await s.call('java/nio/CharBuffer', 'toString()Ljava/lang/String;', [decoded.ret as JObject]));

@@ -12,7 +12,7 @@ import type { DiscModel } from '@seikou/engine/disc/open-disc';
 import { BdjError } from './errors';
 import { RecordingHost } from './host';
 import type { BdjHost, TraceEntry } from './host';
-import { getRef } from './jvm/object';
+import { classOf, getRef } from './jvm/object';
 import type { JThread } from './jvm/threads';
 import type { JObject } from './jvm/values';
 import { ZipArchive } from './jvm/zip';
@@ -160,7 +160,7 @@ describe('BdjRuntime on disc-bdj', () => {
   it("passes the disc's id.bdmv disc ID to Libbluray.init, or 32 zeros without one, as _bdj_init does", async () => {
     const currentDisc = async (rt: BdjRuntime): Promise<string | null> => {
       const dm = (await rt.jvm.callStatic('org/bluray/ti/DiscManager', 'getDiscManager', '()Lorg/bluray/ti/DiscManager;')) as JObject;
-      const field = dm.cls.findField('discId', 'Ljava/lang/String;')!;
+      const field = classOf(dm).findField('discId', 'Ljava/lang/String;')!;
       return rt.jvm.heap.jsString(getRef(dm, field.slot));
     };
     const withId = runtime({ discId: '88000000000000000000000000139561' }).rt;

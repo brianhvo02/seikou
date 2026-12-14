@@ -16,7 +16,7 @@ import type { JClass, JMethod } from '../../loader';
 import type { JThread } from '../../threads';
 import type { JObject } from '../../values';
 import type { Jvm } from '../../jvm';
-import { arrayLength, getFloat, getInt, getRef, ints, setInt } from '../../object';
+import { arrayLength, classOf, getFloat, getInt, getRef, ints, setInt } from '../../object';
 import { DECLINE, f2i, monitorFree, perClass, slotOf } from './common';
 import type { IntrinsicFn, Span } from './common';
 
@@ -95,12 +95,12 @@ function intersect(jvm: Jvm, clip: JObject, x: number, y: number, w: number, h: 
 
 /** Whether `dirty.add(rect)` can be done here: libbluray's Area, its monitor free for `t`. */
 function canAddDirty(t: JThread, dirty: JObject | null): dirty is JObject {
-  return dirty !== null && areaSlots(dirty.cls) !== null && monitorFree(t, dirty);
+  return dirty !== null && areaSlots(classOf(dirty)) !== null && monitorFree(t, dirty);
 }
 
 /** Area.add(Rectangle) with the span. */
 function addDirty(dirty: JObject, s: Span): void {
-  const a = areaSlots(dirty.cls)!;
+  const a = areaSlots(classOf(dirty))!;
   if ((s.x | s.width | s.y | s.height) >= 0) {
     setInt(dirty, a.x0, Math.min(getInt(dirty, a.x0), s.x));
     setInt(dirty, a.x1, Math.max(getInt(dirty, a.x1), (s.x + s.width - 1) | 0));
@@ -130,7 +130,7 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   if (start < 0 || start + length > data.length) return DECLINE; // the bytecode throws partway
   const xor = getRef(self, g.xorColor);
   if (xor !== null) {
-    const value = colorValueSlot(xor.cls);
+    const value = colorValueSlot(classOf(xor));
     if (value === null) return DECLINE;
     const v = getInt(xor, value) ^ rgb;
     for (let i = 0; i < length; i++) data[start + i] ^= v;
@@ -139,7 +139,7 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   }
   const composite = getRef(self, g.composite);
   if (composite === null) return DECLINE;
-  const c = compositeSlots(composite.cls);
+  const c = compositeSlots(classOf(composite));
   switch (getInt(composite, c.rule)) {
     case CLEAR:
       data.fill(0, start, start + length);
@@ -195,13 +195,13 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
   let extraAlpha = 0;
   let value = 0;
   if (xor !== null) {
-    const slot = colorValueSlot(xor.cls);
+    const slot = colorValueSlot(classOf(xor));
     if (slot === null) return DECLINE;
     value = getInt(xor, slot);
   } else {
     const composite = getRef(self, g.composite);
     if (composite === null) return DECLINE;
-    const c = compositeSlots(composite.cls);
+    const c = compositeSlots(classOf(composite));
     rule = getInt(composite, c.rule);
     extraAlpha = getFloat(composite, c.extraAlpha);
   }
@@ -260,15 +260,15 @@ const dvbImageSlot = perClass((cls): number =>
  * DVBBufferedImage's image. Null where that is not a BDImage or BDImageConsumer (the bytecode then decides).
  */
 function pixelImage(img: JObject): JObject | null {
-  if (imageSlots(img.cls) !== null) return img;
+  if (imageSlots(classOf(img)) !== null) return img;
   let buffered: JObject | null = img;
-  const dvb = dvbImageSlot(img.cls);
+  const dvb = dvbImageSlot(classOf(img));
   if (dvb >= 0) buffered = getRef(img, dvb);
   if (buffered === null) return null;
-  const peer = bufferedPeerSlot(buffered.cls);
+  const peer = bufferedPeerSlot(classOf(buffered));
   if (peer < 0) return null;
   const held = getRef(buffered, peer);
-  return held !== null && imageSlots(held.cls) !== null ? held : null;
+  return held !== null && imageSlots(classOf(held)) !== null ? held : null;
 }
 
 /**
@@ -294,7 +294,7 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   if (img === null || stack[base + 12] !== null) return DECLINE;
   const held = pixelImage(img);
   if (held === null) return DECLINE;
-  const i = imageSlots(held.cls)!;
+  const i = imageSlots(classOf(held))!;
   if (i.status >= 0 && (getInt(held, i.status) & ALLBITS) === 0) return DECLINE;
   const stride = getInt(held, i.width);
   if (sw < 0) sw = stride;

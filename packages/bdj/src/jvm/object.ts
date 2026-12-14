@@ -13,7 +13,7 @@ import type { ArrayData, JArray, JValue, Ref } from './values';
 
 /** The class of an object (for an array, its array class). */
 export function classOf(o: Ref): JClass {
-  return o.cls;
+  return o.klass;
 }
 
 /** Reads a boolean, byte, char, short or int field by slot. */

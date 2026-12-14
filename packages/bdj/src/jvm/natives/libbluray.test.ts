@@ -8,7 +8,7 @@ import { RecordingHost } from '../../host';
 import type { BdjHost } from '../../host';
 import { parseClassFile } from '../classfile';
 import { Jvm } from '../jvm';
-import { arrayLength, refAt } from '../object';
+import { arrayLength, classOf, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
@@ -82,7 +82,7 @@ describe('libbluray natives', () => {
 
   it('getBdjoN builds org.videolan.bdjo.Bdjo as bdjo_make_jobj does', async () => {
     const bdjo = await call('getBdjoN', '(JLjava/lang/String;)Lorg/videolan/bdjo/Bdjo;', [str('00000.bdjo')]);
-    expect((bdjo as JObject).cls.name).toBe('org/videolan/bdjo/Bdjo');
+    expect(classOf((bdjo as JObject)).name).toBe('org/videolan/bdjo/Bdjo');
     const apps = field(bdjo!, 'appTable', '[Lorg/videolan/bdjo/AppEntry;') as JArray;
     expect(arrayLength(apps)).toBe(1);
     expect(jstr(field(refAt(apps, 0), 'initialClass', 'Ljava/lang/String;'))).toBe('bdjweb.test.FirstPlayXlet');

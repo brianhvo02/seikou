@@ -20,7 +20,7 @@ import { openZipStats } from './natives/zip';
 import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
-import { getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
+import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
@@ -250,7 +250,7 @@ export class Jvm {
     const frames = t?.frames ?? [];
     let i = frames.length - 1;
     while (i >= 0 && frames[i]!.method.name.startsWith('fillInStackTrace')) i--;
-    while (i >= 0 && frames[i]!.method.name === '<init>' && e.cls.isSubclassOf(frames[i]!.method.cls)) i--;
+    while (i >= 0 && frames[i]!.method.name === '<init>' && classOf(e).isSubclassOf(frames[i]!.method.cls)) i--;
     for (; i >= 0 && methods.length < MAX_TRACE_DEPTH; i--) {
       methods.push(frames[i]!.method);
       pcs.push(frames[i]!.pc);
@@ -276,21 +276,21 @@ export class Jvm {
 
   /** Reads an instance field by name and descriptor (searching superclasses); throws a JS Error when there is none. */
   getField(o: JObject, name: string, desc: string): JValue {
-    const f = o.cls.findField(name, desc);
-    if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
+    const f = classOf(o).findField(name, desc);
+    if (!f || f.isStatic) throw new Error(`${classOf(o).name} has no field ${name} ${desc}`);
     return getValue(o, f);
   }
 
   /** Writes an instance field by name and descriptor (searching superclasses); throws a JS Error when there is none. */
   setField(o: JObject, name: string, desc: string, value: JValue): void {
-    const f = o.cls.findField(name, desc);
-    if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
+    const f = classOf(o).findField(name, desc);
+    if (!f || f.isStatic) throw new Error(`${classOf(o).name} has no field ${name} ${desc}`);
     setValue(o, f, value);
   }
 
   /** Throwable.toString(), computed natively: the class name, then ': ' and the detail message if there is one. */
   describe(e: JObject): string {
     const message = this.heap.jsString(this.getField(e, 'detailMessage', 'Ljava/lang/String;') as JObject | null);
-    return message === null ? externalName(e.cls.name) : `${externalName(e.cls.name)}: ${message}`;
+    return message === null ? externalName(classOf(e).name) : `${externalName(classOf(e).name)}: ${message}`;
   }
 }

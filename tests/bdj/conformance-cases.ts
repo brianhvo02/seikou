@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JvmOptions } from '@seikou/bdj/jvm/jvm';
-import { bytes, getStatic, setRefAt, setStatic } from '@seikou/bdj/jvm/object';
+import { bytes, classOf, getStatic, setRefAt, setStatic } from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
@@ -206,7 +206,7 @@ export function defineConformance(): void {
         null,
       );
       const e = (await jvm.callStatic('NativeTop', 'copy', '()Ljava/lang/Throwable;')) as JObject;
-      expect(e.cls.name).toBe('java/lang/ArrayIndexOutOfBoundsException');
+      expect(classOf(e).name).toBe('java/lang/ArrayIndexOutOfBoundsException');
       const top = (await jvm.callStatic('NativeTop', 'top', '(Ljava/lang/Throwable;)Ljava/lang/StackTraceElement;', [e])) as JObject;
       const text = (f: string): string | null => jvm.heap.jsString(jvm.getField(top, f, 'Ljava/lang/String;') as JObject | null);
       expect(text('declaringClass')).toBe('java.lang.System');

@@ -14,7 +14,7 @@
 import type { JClass } from '../../loader';
 import type { Jvm } from '../../jvm';
 import type { JArray, JObject } from '../../values';
-import { arrayLength, bytes as bytesOf, chars as charsOf, getInt, getRef, setInt, setRef } from '../../object';
+import { arrayLength, bytes as bytesOf, chars as charsOf, classOf, getInt, getRef, setInt, setRef } from '../../object';
 import { DECLINE, perClass, slotOf } from './common';
 import type { IntrinsicFn } from './common';
 
@@ -71,7 +71,7 @@ const equals: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const other = stack[base + 1] as JObject | null;
   if (self === other) return 1;
-  if (other === null || other.cls !== m.cls) return 0; // String is final: instanceof String is this class
+  if (other === null || classOf(other) !== m.cls) return 0; // String is final: instanceof String is this class
   const s = stringSlots(m.cls);
   const a = chars(self, s.value);
   const b = chars(other, s.value);
@@ -162,7 +162,7 @@ const appendString: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const str = stack[base + 1] as JObject | null;
   if (str === null) return DECLINE;
-  const src = chars(str, stringSlots(str.cls).value);
+  const src = chars(str, stringSlots(classOf(str)).value);
   const b = builderSlots(m.cls);
   const valueArr = getRef(self, b.value);
   const count = getInt(self, b.count);
@@ -195,7 +195,7 @@ const parseIntWith =
     const str = stack[base] as JObject | null;
     const radix = fixedRadix ?? (stack[base + 1] as number);
     if (str === null || radix < 2 || radix > 36) return DECLINE;
-    const s = chars(str, stringSlots(str.cls).value);
+    const s = chars(str, stringSlots(classOf(str)).value);
     if (s === null || s.length === 0) return DECLINE;
     // the digits go through Character.digit, whose classes the bytecode would initialise
     if (!classReady(jvm, 'java/lang/Character') || !classReady(jvm, 'java/lang/CharacterData') || !classReady(jvm, 'java/lang/CharacterDataLatin1')) return DECLINE;
@@ -245,7 +245,7 @@ const stringFromUtf8: IntrinsicFn = (jvm, _t, m, stack, base) => {
   const length = stack[base + 3] as number;
   const name = stack[base + 4] as JObject | null;
   if (bytesArr === null || name === null || offset < 0 || length < 0 || offset > arrayLength(bytesArr) - length) return DECLINE;
-  const n = chars(name, stringSlots(name.cls).value);
+  const n = chars(name, stringSlots(classOf(name)).value);
   if (n === null || n.length > 5) return DECLINE;
   if (!UTF8_NAMES.has(String.fromCharCode(...n).toLowerCase())) return DECLINE;
   if (!classReady(jvm, 'java/lang/StringCoding') || !classReady(jvm, 'java/lang/StringCoding$StringDecoder') || !classReady(jvm, 'sun/nio/cs/UTF_8')) return DECLINE;
@@ -283,10 +283,10 @@ const asciiCase =
       if (first < 0 && c >= from && c <= from + 25) first = i;
     }
     if (first < 0) return self;
-    const baseLocale = getRef(locale, localeSlots(locale.cls).baseLocale);
+    const baseLocale = getRef(locale, localeSlots(classOf(locale)).baseLocale);
     if (baseLocale === null) return DECLINE;
-    const language = getRef(baseLocale, baseLocaleSlots(baseLocale.cls).language);
-    const lang = language === null ? null : chars(language, stringSlots(language.cls).value);
+    const language = getRef(baseLocale, baseLocaleSlots(classOf(baseLocale)).language);
+    const lang = language === null ? null : chars(language, stringSlots(classOf(language)).value);
     if (lang === null || SPECIAL_CASING.has(String.fromCharCode(...lang))) return DECLINE;
     let out = '';
     for (let i = 0; i < value.length; i++) {

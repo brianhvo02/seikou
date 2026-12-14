@@ -17,7 +17,7 @@ import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import { Jvm } from '../jvm';
 import type { JMethod } from '../loader';
-import { arrayLength, chars as charsOf, ints, refAt } from '../object';
+import { arrayLength, chars as charsOf, classOf, ints, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
@@ -109,7 +109,7 @@ async function runIn(jvm: Jvm, cls: string, key: string, args: readonly JValue[]
   t.onTerminate = null;
   if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish (${outcome})`);
   if (!t.uncaught) return { ret: t.result, thrown: null };
-  return { ret: undefined, thrown: t.uncaught.cls.name };
+  return { ret: undefined, thrown: classOf(t.uncaught).name };
 }
 
 /**

@@ -20,7 +20,7 @@
 import type { JClass } from '@seikou/bdj/jvm/loader';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
-import { arrayLength, bytes as bytesOf, chars as charsOf, getInt, getRef, ints as intsOf, setInt } from '@seikou/bdj/jvm/object';
+import { arrayLength, bytes as bytesOf, chars as charsOf, classOf, getInt, getRef, ints as intsOf, setInt } from '@seikou/bdj/jvm/object';
 import { DECLINE, monitorFree, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { mulAdd } from '@seikou/bdj/jvm/natives/intrinsics/crypto';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
@@ -30,7 +30,7 @@ const stringValue = perClass((cls) => slotOf(cls, 'value', '[C'));
 /** The chars of a java.lang.String, or null (a null string, or one without its value). */
 function chars(s: JValue | undefined): Uint16Array | null {
   if (s === null || s === undefined || typeof s !== 'object') return null;
-  const v = getRef(s, stringValue(s.cls));
+  const v = getRef(s, stringValue(classOf(s)));
   return v === null ? null : charsOf(v);
 }
 
@@ -272,7 +272,7 @@ const byteStreamClasses = new WeakMap<Jvm, JClass>();
  * with nothing changed.
  */
 function takeBytes(jvm: Jvm, t: Parameters<IntrinsicFn>[1], self: JObject, n: number): { readonly buf: Int8Array; readonly at: number } | null {
-  const input = getRef(self, filterSlots(self.cls).in);
+  const input = getRef(self, filterSlots(classOf(self)).in);
   if (input === null) return null;
   let bais = byteStreamClasses.get(jvm);
   if (!bais) {
@@ -280,7 +280,7 @@ function takeBytes(jvm: Jvm, t: Parameters<IntrinsicFn>[1], self: JObject, n: nu
     if (!c) return null;
     byteStreamClasses.set(jvm, (bais = c));
   }
-  if (input.cls !== bais || !monitorFree(t, input)) return null;
+  if (classOf(input) !== bais || !monitorFree(t, input)) return null;
   const s = byteStreamSlots(bais);
   const bufArr = getRef(input, s.buf);
   const pos = getInt(input, s.pos);
@@ -420,7 +420,7 @@ const hashMapHash: IntrinsicFn = (jvm, _t, _m, stack, base) => {
     if (!c) return DECLINE;
     stringClasses.set(jvm, (str = c));
   }
-  if (key.cls !== str) return DECLINE;
+  if (classOf(key) !== str) return DECLINE;
   const s = hashMapStringSlots(str);
   let h = getInt(key, s.hashAt);
   if (h === 0) {

@@ -15,6 +15,7 @@ import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
 import { HSOUND_KEYS, registerSoundNatives } from './sound';
 import { byteArray } from './util';
+import { classOf } from '../object';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
 const RT = file('../../../../bdj-classlib/rt-bdj.jar');
@@ -40,7 +41,7 @@ describe('HSound (a BD-J title playing its own sound clips)', () => {
     if (t.state !== 'terminated') await jvm.threads.run(ended.signal);
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`HSound.${key} did not finish`);
-    return t.uncaught ? t.uncaught.cls.name : null;
+    return t.uncaught ? classOf(t.uncaught).name : null;
   }
 
   const sound = (): JObject => jvm.heap.newObject(jvm.bootClass(HSOUND));

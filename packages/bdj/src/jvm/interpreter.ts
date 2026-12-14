@@ -332,10 +332,10 @@ function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
       if (!(e instanceof LoadPending)) throw e;
       // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
       const name = utf8(f.method.cls, (cpEntry(f.method.cls, h.catchType) as { name: number }).name);
-      for (let c: JClass | null = exc.cls; c; c = c.superClass) if (c.name === name) return h.handlerPc;
+      for (let c: JClass | null = exc.klass; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
     }
-    if (exc.cls.isSubclassOf(type)) return h.handlerPc;
+    if (exc.klass.isSubclassOf(type)) return h.handlerPc;
   }
   return -1;
 }
@@ -940,7 +940,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const v = stack[--sp] as number;
             const i = stack[--sp] as number;
             const arr = checkIndex(stack[--sp] as JArray | null, i);
-            (arr.data as Int8Array)[i] = arr.cls.name === '[Z' ? v & 1 : v;
+            (arr.data as Int8Array)[i] = arr.klass.name === '[Z' ? v & 1 : v;
             pc++;
             break;
           }
@@ -957,8 +957,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const v = stack[--sp] as JObject | null;
             const i = stack[--sp] as number;
             const arr = checkIndex(stack[--sp] as JArray | null, i);
-            if (v !== null && !v.cls.isSubclassOf(arr.cls.componentType!)) {
-              throw new PendingThrow('java/lang/ArrayStoreException', externalName(v.cls.name));
+            if (v !== null && !v.klass.isSubclassOf(arr.klass.componentType!)) {
+              throw new PendingThrow('java/lang/ArrayStoreException', externalName(v.klass.name));
             }
             (arr.data as (JObject | null)[])[i] = v;
             pc++;
@@ -1491,10 +1491,10 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
             if (!m.cls.isInterface) quickenRef(code, refs, pc, Q_INVOKEVIRTUAL, m);
             let target = m;
-            if (m.cls.isInterface) target = selectMethod(recv.cls, m) ?? m;
-            else if (m.vtableIndex >= 0) target = recv.cls.vtable[m.vtableIndex]!;
+            if (m.cls.isInterface) target = selectMethod(recv.klass, m) ?? m;
+            else if (m.vtableIndex >= 0) target = recv.klass.vtable[m.vtableIndex]!;
             if (target.access & ACC_ABSTRACT) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 3);
@@ -1534,15 +1534,15 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
-            if (!recv.cls.isSubclassOf(m.cls)) {
+            if (!recv.klass.isSubclassOf(m.cls)) {
               throw new PendingThrow(
                 'java/lang/IncompatibleClassChangeError',
-                `Class ${externalName(recv.cls.name)} does not implement the requested interface ${externalName(m.cls.name)}`,
+                `Class ${externalName(recv.klass.name)} does not implement the requested interface ${externalName(m.cls.name)}`,
               );
             }
-            const target = selectMethod(recv.cls, m);
+            const target = selectMethod(recv.klass, m);
             if (!target || target.isAbstract) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 5);
@@ -1606,8 +1606,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const o = stack[sp - 1] as JObject | null;
             if (o !== null) {
               const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
-              if (!o.cls.isSubclassOf(c)) {
-                throw new PendingThrow('java/lang/ClassCastException', `${externalName(o.cls.name)} cannot be cast to ${externalName(c.name)}`);
+              if (!o.klass.isSubclassOf(c)) {
+                throw new PendingThrow('java/lang/ClassCastException', `${externalName(o.klass.name)} cannot be cast to ${externalName(c.name)}`);
               }
             }
             pc += 3;
@@ -1616,7 +1616,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           case 0xc1: { // instanceof
             f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
-            stack[sp - 1] = o !== null && o.cls.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
+            stack[sp - 1] = o !== null && o.klass.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
             pc += 3;
             break;
           }
@@ -1867,7 +1867,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const m = refs[code[pc + 1]!] as JMethod;
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
-            const target = m.vtableIndex >= 0 ? recv.cls.vtable[m.vtableIndex]! : m;
+            const target = m.vtableIndex >= 0 ? recv.klass.vtable[m.vtableIndex]! : m;
             if (target.plain === true && prof === null && frames.length < MAX_FRAMES && sp - target.argSlots + target.frameSlots! <= stack.length) {
               // a plain call: the same as call() and the loop's start, in place
               const base = sp - target.argSlots;
@@ -1884,7 +1884,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               break;
             }
             if (target.access & ACC_ABSTRACT) {
-              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.klass.name)}.${m.name}${m.desc}`);
             }
             f.sp = sp;
             call(jvm, t, f, target, pc + 3);

@@ -18,12 +18,12 @@ import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, getStatic, getValue, nativeData, refAt, setNativeData, setStatic, setValue } from '../object';
+import { arrayLength, getStatic, getValue, nativeData, refAt, setNativeData, setStatic, setValue, classOf } from '../object';
 import type { JThread } from '../threads';
 import { isWide } from '../values';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeFn, NativeTable } from './index';
-import { classOf } from './lang';
+import { mirroredClass } from './lang';
 import { fieldOf, methodList, methodOf, typeOf } from './reflect';
 import { staticFieldBase } from './unsafe';
 import { box, jsStr, method, unbox } from './util';
@@ -111,25 +111,25 @@ function internalError(jvm: Jvm, message: string): ThrowResult {
 /** The descriptors of the classes in an array of Class objects, joined. */
 function classDescriptors(classes: JArray): string {
   let out = '';
-  for (let i = 0, n = arrayLength(classes); i < n; i++) out += classOf(refAt(classes, i) as JObject).descriptor;
+  for (let i = 0, n = arrayLength(classes); i < n; i++) out += mirroredClass(refAt(classes, i) as JObject).descriptor;
   return out;
 }
 
 /** The descriptor of a MemberName's type: a MethodType, a Class (a field), a descriptor String or {rtype, ptypes}. */
 function typeDescriptor(jvm: Jvm, type: JObject): string {
-  switch (type.cls.name) {
+  switch (classOf(type).name) {
     case 'java/lang/String':
       return jsStr(jvm, type);
     case 'java/lang/Class':
-      return classOf(type).descriptor;
+      return mirroredClass(type).descriptor;
     case 'java/lang/invoke/MethodType': {
       const r = get(jvm, type, 'java/lang/invoke/MethodType', 'rtype', 'Ljava/lang/Class;') as JObject;
       const p = get(jvm, type, 'java/lang/invoke/MethodType', 'ptypes', '[Ljava/lang/Class;') as JArray;
-      return `(${classDescriptors(p)})${classOf(r).descriptor}`;
+      return `(${classDescriptors(p)})${mirroredClass(r).descriptor}`;
     }
     default: {
       const p = refAt(type, 1) as JArray;
-      return `(${classDescriptors(p)})${classOf(refAt(type, 0)!).descriptor}`;
+      return `(${classDescriptors(p)})${mirroredClass(refAt(type, 0)!).descriptor}`;
     }
   }
 }
@@ -211,8 +211,8 @@ function polymorphicMethod(owner: JClass, name: string): JMethod | null {
 /** Method selection for a receiver, as invokevirtual and invokeinterface do it. */
 function select(recv: JObject, m: JMethod): JMethod {
   if (m.isStatic || m.access & ACC_PRIVATE || m.name === '<init>') return m;
-  if (m.cls.isInterface) return selectMethod(recv.cls, m) ?? m;
-  if (m.vtableIndex >= 0) return recv.cls.vtable[m.vtableIndex] ?? m;
+  if (m.cls.isInterface) return selectMethod(classOf(recv), m) ?? m;
+  if (m.vtableIndex >= 0) return classOf(recv).vtable[m.vtableIndex] ?? m;
   return m;
 }
 
@@ -256,11 +256,11 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
       // As invokeinterface: the receiver must implement the interface, and selection must find a method.
       const recv = args[0] as JObject | null;
       if (recv === null) return npe(jvm);
-      if (!recv.cls.isSubclassOf(m.cls)) {
-        return jvm.throwNew('java/lang/IncompatibleClassChangeError', `Class ${externalName(recv.cls.name)} does not implement the requested interface ${externalName(m.cls.name)}`);
+      if (!classOf(recv).isSubclassOf(m.cls)) {
+        return jvm.throwNew('java/lang/IncompatibleClassChangeError', `Class ${externalName(classOf(recv).name)} does not implement the requested interface ${externalName(m.cls.name)}`);
       }
-      const target = m.cls.isInterface ? selectMethod(recv.cls, m) : select(recv, m);
-      if (!target || target.isAbstract) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+      const target = m.cls.isInterface ? selectMethod(classOf(recv), m) : select(recv, m);
+      if (!target || target.isAbstract) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(classOf(recv).name)}.${m.name}${m.desc}`);
       return new Invoke(target, args, same);
     }
     default: {
@@ -308,7 +308,7 @@ function compileForm(jvm: Jvm, form: JObject): CompiledForm {
     const argArray = get(jvm, n, NAME, 'arguments', '[Ljava/lang/Object;') as JArray;
     const args = Array.from({ length: arrayLength(argArray) }, (_, k) => {
       const a = refAt(argArray, k) as JObject | null;
-      return a !== null && a.cls === nameClass ? new Ref(get(jvm, a, NAME, 'index', 'S') as number) : a;
+      return a !== null && classOf(a) === nameClass ? new Ref(get(jvm, a, NAME, 'index', 'S') as number) : a;
     });
     steps.push({ fn: get(jvm, n, NAME, 'function', `L${NF};`) as JObject, args, call: null });
   }
@@ -332,7 +332,7 @@ function calleeOf(jvm: Jvm, step: Step): Callee {
     return (ctx, a) => invokeBasic(ctx, handle, a);
   }
   const clazz = get(jvm, member, MN, 'clazz', 'Ljava/lang/Class;') as JObject | null;
-  if (clazz !== null && classOf(clazz).name === MH) {
+  if (clazz !== null && mirroredClass(clazz).name === MH) {
     const name = jsStr(jvm, get(jvm, member, MN, 'name', 'Ljava/lang/String;'));
     if (name === 'invokeBasic') return (ctx, a) => invokeBasic(ctx, a[0] as JObject | null, a.slice(1));
     const link = LINKERS[name];
@@ -661,7 +661,7 @@ function resolve(ctx: NativeContext, self: JValue): NativeResult {
   const nameObj = get(jvm, mn, MN, 'name', 'Ljava/lang/String;') as JObject | null;
   const type = get(jvm, mn, MN, 'type', 'Ljava/lang/Object;') as JObject | null;
   if (clazz === null || nameObj === null || type === null) return jvm.throwNew('java/lang/IllegalArgumentException', 'nothing to resolve');
-  const defc = classOf(clazz);
+  const defc = mirroredClass(clazz);
   const name = jsStr(jvm, nameObj);
   const desc = typeDescriptor(jvm, type);
   const flags = mnFlags(jvm, mn);
@@ -701,7 +701,7 @@ function init(ctx: NativeContext, self: JValue, ref: JValue): NativeResult {
   const mn = self as JObject;
   const r = ref as JObject | null;
   if (r === null) return npe(jvm);
-  switch (r.cls.name) {
+  switch (classOf(r).name) {
     case 'java/lang/reflect/Method': {
       const m = methodOf(jvm, r);
       initMethod(jvm, mn, m, m.isStatic ? REF_invokeStatic : m.cls.isInterface ? REF_invokeInterface : REF_invokeVirtual);
@@ -717,14 +717,14 @@ function init(ctx: NativeContext, self: JValue, ref: JValue): NativeResult {
       return undefined;
     }
     default:
-      return internalError(jvm, `MemberName from a ${externalName(r.cls.name)}`);
+      return internalError(jvm, `MemberName from a ${externalName(classOf(r).name)}`);
   }
 }
 
 /** MethodHandleNatives.getMembers: the class's own members of the kinds asked for (Doppio src/natives/java_lang.ts). */
 function getMembers(ctx: NativeContext, defc: JValue, matchName: JValue, matchSig: JValue, matchFlags: JValue, _caller: JValue, skip: JValue, results: JValue): NativeResult {
   const jvm = ctx.jvm;
-  const c = classOf(defc);
+  const c = mirroredClass(defc);
   const name = matchName === null ? null : jsStr(jvm, matchName);
   const sig = matchSig === null ? null : jsStr(jvm, matchSig);
   const flags = matchFlags as number;

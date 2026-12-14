@@ -16,7 +16,7 @@
  */
 
 import type { JObject } from '@seikou/bdj/jvm/values';
-import { getInt, setInt } from '@seikou/bdj/jvm/object';
+import { classOf, getInt, setInt } from '@seikou/bdj/jvm/object';
 import { DECLINE, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import type { IntrinsicFn, Span } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
@@ -33,8 +33,8 @@ const rectangleSlots = perClass((cls) =>
  * `new Rectangle` would initialise it).
  */
 export function rectangleIntersection(clip: JObject, x: number, y: number, w: number, h: number, span: Span): boolean {
-  const r = rectangleSlots(clip.cls);
-  if (r === null || clip.cls.state !== 'initialized') return false;
+  const r = rectangleSlots(classOf(clip));
+  if (r === null || classOf(clip).state !== 'initialized') return false;
   const f = clip;
   let tx1 = getInt(f, r.x);
   let ty1 = getInt(f, r.y);
@@ -90,7 +90,7 @@ const isEmpty: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 const add: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const r = stack[base + 1] as JObject | null;
-  if (r === null || rectangleSlots(self.cls) === null) return DECLINE;
+  if (r === null || rectangleSlots(classOf(self)) === null) return DECLINE;
   const s = slots(m.cls);
   const f = self;
   const g = r;
@@ -144,11 +144,11 @@ const copyFour: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 
 /** setBounds(Rectangle r) on a plain Rectangle (it calls setBounds(int, int, int, int) and that reshape, virtually). */
 const setBoundsFrom: IntrinsicFn = (jvm, t, m, stack, base) =>
-  rectangleSlots((stack[base] as JObject).cls) === null ? DECLINE : copyFour(jvm, t, m, stack, base);
+  rectangleSlots(classOf((stack[base] as JObject))) === null ? DECLINE : copyFour(jvm, t, m, stack, base);
 
 /** setBounds(int, int, int, int) on a plain Rectangle (it calls reshape virtually). */
 const setBounds: IntrinsicFn = (jvm, t, m, stack, base) =>
-  rectangleSlots((stack[base] as JObject).cls) === null ? DECLINE : setFour(jvm, t, m, stack, base);
+  rectangleSlots(classOf((stack[base] as JObject))) === null ? DECLINE : setFour(jvm, t, m, stack, base);
 
 /** resize(int width, int height): stores the two fields. */
 const resize: IntrinsicFn = (_jvm, _t, m, stack, base) => {
@@ -161,7 +161,7 @@ const resize: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 
 /** setSize(int, int) on a plain Rectangle (it calls resize virtually). */
 const setSize: IntrinsicFn = (jvm, t, m, stack, base) =>
-  rectangleSlots((stack[base] as JObject).cls) === null ? DECLINE : resize(jvm, t, m, stack, base);
+  rectangleSlots(classOf((stack[base] as JObject))) === null ? DECLINE : resize(jvm, t, m, stack, base);
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;

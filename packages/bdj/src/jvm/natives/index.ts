@@ -22,6 +22,7 @@ import { registerStrictMathNatives } from './strictmath';
 import { registerUnsafeNatives } from './unsafe';
 import { registerZipNatives } from './zip';
 import type { ClassLibraryHelpers, IntrinsicFn, LoopHook } from './intrinsics/index';
+import { classOf } from '../object';
 
 /** What a native function is called with besides its arguments: the JVM, the calling thread and the native method. */
 export interface NativeContext {
@@ -103,7 +104,7 @@ export function registerBootstrapNatives(table: NativeTable): void {
   table.register({
     'java/lang/Object.registerNatives()V': none,
     'java/lang/Object.hashCode()I': (ctx, self) => ctx.jvm.heap.identityHash(self as JObject),
-    'java/lang/Object.getClass()Ljava/lang/Class;': (ctx, self) => ctx.jvm.mirror((self as JObject).cls),
+    'java/lang/Object.getClass()Ljava/lang/Class;': (ctx, self) => ctx.jvm.mirror(classOf((self as JObject))),
     'java/lang/System.registerNatives()V': none,
     'java/lang/Class.registerNatives()V': none,
     'java/lang/Class.desiredAssertionStatus0(Ljava/lang/Class;)Z': () => 0,

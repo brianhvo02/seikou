@@ -25,7 +25,7 @@ const CONVERTED: string[] = [
  */
 const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts', 'packages/bdj/src/jvm/interpreter.ts'];
 
-const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/;
+const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b|\.klass\b/;
 const EXEMPT = '// not a Java object';
 /** A string-keyed probe of an object's storage, such as `'data' in v`, which the first check cannot see. */
 const PROBE = /['"](data|fields|staticValues|monitor|nativeData|hash)['"]\s+in\b/;
@@ -142,6 +142,7 @@ describe('object access convention', () => {
     expect(check('const a = 1;\n// o.fields[1] in a comment\n/* x.data\n o.hash */\nfoo(o);\n').violations).toEqual([]);
     const bad = check('const a = 1;\nconst b = o.fields[1];\n');
     expect(bad.violations).toEqual([{ line: 2, text: 'const b = o.fields[1];' }]);
+    expect(check('const c = o.klass;\n').violations).toEqual([{ line: 1, text: 'const c = o.klass;' }]);
     const ex = check(`const m = x.data ${EXEMPT}\n`);
     expect(ex.violations).toEqual([]);
     expect(ex.exempt).toBe(1);

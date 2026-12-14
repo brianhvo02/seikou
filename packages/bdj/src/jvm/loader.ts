@@ -16,7 +16,7 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
-import { declareStatic, nativeData, setStatic } from './object';
+import { classOf, declareStatic, nativeData, setStatic } from './object';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
@@ -636,7 +636,7 @@ export class Loader {
    */
   loadVia(loader: JObject, name: string, forResolution: boolean): NativeResult {
     const base = this.loadBoot('java/lang/ClassLoader')!.methods.get('loadClass(Ljava/lang/String;)Ljava/lang/Class;')!;
-    const target = loader.cls.vtable[base.vtableIndex] ?? base;
+    const target = classOf(loader).vtable[base.vtableIndex] ?? base;
     return new Invoke(
       target,
       [loader, this.jvm.heap.newString(externalName(name))],
@@ -647,7 +647,7 @@ export class Loader {
       },
       (e) => {
         const cnfe = this.loadBoot('java/lang/ClassNotFoundException');
-        if (forResolution && cnfe && e.cls.isSubclassOf(cnfe)) {
+        if (forResolution && cnfe && classOf(e).isSubclassOf(cnfe)) {
           const ncdfe = this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
           this.jvm.setField(ncdfe.exception, 'cause', 'Ljava/lang/Throwable;', e);
           return ncdfe;
@@ -694,7 +694,7 @@ export class Loader {
     for (let i = 0; patches && i < patches.length; i++) {
       const p = patches[i];
       if (!p) continue;
-      cls.resolved[i] = file.cp[i]?.tag === 'class' && p.cls.name === 'java/lang/Class' ? nativeData(p) : p;
+      cls.resolved[i] = file.cp[i]?.tag === 'class' && classOf(p).name === 'java/lang/Class' ? nativeData(p) : p;
     }
     this.setConstants(cls);
     this.counted(file);
@@ -918,7 +918,7 @@ export class Loader {
 
   private initError(e: JObject): JObject {
     const error = this.loadBoot('java/lang/Error');
-    if (error && e.cls.isSubclassOf(error)) return e;
+    if (error && classOf(e).isSubclassOf(error)) return e;
     const wrapper = this.jvm.throwNew('java/lang/ExceptionInInitializerError').exception;
     this.jvm.setField(wrapper, 'exception', 'Ljava/lang/Throwable;', e);
     return wrapper;

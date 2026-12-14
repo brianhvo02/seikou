@@ -7,6 +7,7 @@
  */
 
 import type { JClass } from './loader';
+import { classOf } from './object';
 import type { Monitor } from './threads';
 
 /**
@@ -19,7 +20,7 @@ export type JValue = number | bigint | JObject | null;
 /** A Java object on the heap (`heap.ts`). Objects live only in the BD-J worker; the JS garbage collector frees them. */
 export interface JObject {
   /** The object's class (for an array, its array class). */
-  readonly cls: JClass;
+  readonly klass: JClass;
   /** Instance fields, superclass fields first, indexed by `JField.slot`; empty for arrays. */
   readonly fields: JValue[];
   /** The object's monitor (§2.11.10), made on the first `monitorenter`, synchronized call or wait for class initialisation; null until then. */
@@ -59,7 +60,7 @@ export interface JArray extends JObject {
 /** Carries a Java exception through JS frames (loader and native code) to the interpreter. */
 export class JavaThrowable extends Error {
   constructor(readonly obj: JObject) {
-    super(obj.cls.name);
+    super(classOf(obj).name);
   }
 }
 

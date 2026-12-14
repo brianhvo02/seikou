@@ -31,7 +31,7 @@ import { registerVideoNatives } from './jvm/natives/video';
 import { registerLibblurayNatives } from './jvm/natives/libbluray';
 import type { StackTrace } from './jvm/jvm';
 import type { JThread } from './jvm/threads';
-import { nativeData, setNativeData } from './jvm/object';
+import { classOf, nativeData, setNativeData } from './jvm/object';
 import { JavaThrowable } from './jvm/values';
 import type { JObject, JValue } from './jvm/values';
 import { Vfs, type VfsChange } from './jvm/vfs';
@@ -501,7 +501,7 @@ export class BdjRuntime {
     let code: BdjErrorCode = 'internal';
     for (const [name, c] of ERROR_CODES) {
       const cls = this.jvm.loader.loadBoot(name);
-      if (cls && exc.cls.isSubclassOf(cls)) {
+      if (cls && classOf(exc).isSubclassOf(cls)) {
         code = c;
         break;
       }

@@ -18,7 +18,7 @@ import { FreeTypeError } from '@seikou/engine/fonts/freetype';
 import { Invoke, Suspend } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import type { JClass, JMethod } from '../loader';
-import { chars as charView, setRefAt } from '../object';
+import { chars as charView, classOf, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { absolute, readVfsFile } from './io';
@@ -257,7 +257,7 @@ export function registerFontNatives(table: NativeTable, deps: FontNativeDeps = {
 
 /** GetMethodID(GetObjectClass(obj), name, sig): the class's own method or its superclasses'. */
 function findMethod(obj: JObject, key: string): JMethod | null {
-  for (let c: JClass | null = obj.cls; c; c = c.superClass) {
+  for (let c: JClass | null = classOf(obj); c; c = c.superClass) {
     const m = c.methods.get(key);
     if (m) return m;
   }

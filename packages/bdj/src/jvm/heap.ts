@@ -16,7 +16,7 @@ class Obj implements JObject {
   hash = 0;
   nativeData: unknown = null;
   constructor(
-    readonly cls: JClass,
+    readonly klass: JClass,
     readonly fields: JValue[],
   ) {}
 }
@@ -29,7 +29,7 @@ class Arr implements JArray {
   hash = 0;
   nativeData: unknown = null;
   constructor(
-    readonly cls: JClass,
+    readonly klass: JClass,
     readonly data: ArrayData,
   ) {}
 }
@@ -112,8 +112,8 @@ export class Heap {
 
   /** Object.clone: a shallow copy with a fresh monitor and identity hash; VM data goes along, as HotSpot's injected fields do. */
   clone(o: JObject): JObject {
-    if ('data' in o) return new Arr(o.cls, (o as JArray).data.slice());
-    const c = new Obj(o.cls, o.fields.slice());
+    if ('data' in o) return new Arr(o.klass, (o as JArray).data.slice());
+    const c = new Obj(o.klass, o.fields.slice());
     c.nativeData = o.nativeData;
     return c;
   }

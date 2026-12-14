@@ -10,7 +10,7 @@
 
 import type { JClass } from '../../loader';
 import type { JObject } from '../../values';
-import { arrayLength, getInt, getRef, ints } from '../../object';
+import { arrayLength, classOf, getInt, getRef, ints } from '../../object';
 import { perClass, slotOf } from './common';
 import type { ClassLibraryHelpers } from './common';
 
@@ -18,7 +18,7 @@ const indexSlots = perClass((cls) => ({ rgb: slotOf(cls, 'rgb', '[I'), pixelMask
 
 /** IndexColorModel.getRGB(int) (final): rgb[pixel & pixel_mask], when no pixel can index outside rgb. */
 function indexRGB(cm: JObject): ((pixel: number) => number) | null {
-  const s = indexSlots(cm.cls);
+  const s = indexSlots(classOf(cm));
   const rgbArr = getRef(cm, s.rgb);
   const mask = getInt(cm, s.pixelMask);
   if (rgbArr === null || mask < 0 || mask >= arrayLength(rgbArr)) return null;
@@ -41,7 +41,7 @@ const getRGBClass = perClass((cls): string | null => {
  * it throw; null otherwise (the caller declines).
  */
 export function pixelToRGB(helpers: ClassLibraryHelpers, cm: JObject): ((pixel: number) => number) | null {
-  const name = getRGBClass(cm.cls);
+  const name = getRGBClass(classOf(cm));
   const convert = name === null ? undefined : helpers.pixelConverters.get(name);
   return convert ? convert(cm) : null;
 }
