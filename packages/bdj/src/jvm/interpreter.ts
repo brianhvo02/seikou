@@ -805,6 +805,7 @@ function retryAfterCollection(t: JThread): boolean {
     t.allocFailedAt = -1;
     return false;
   }
+  // (an instruction that allocates clears allocFailedAt, so only a failure with no allocation since the last one counts)
   t.allocFailedAt = c;
   return true;
 }
@@ -1832,6 +1833,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               if (retryAfterCollection(t)) return 'budget';
               throw jvm.heap.outOfMemory();
             }
+            t.allocFailedAt = -1;
             stack[sp++] = at as Ref;
             pc += 3;
             break;
@@ -1849,6 +1851,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               if (retryAfterCollection(t)) return 'budget';
               throw jvm.heap.outOfMemory();
             }
+            t.allocFailedAt = -1;
             stack[sp - 1] = at as Ref;
             pc += 2;
             break;
@@ -1865,6 +1868,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               if (retryAfterCollection(t)) return 'budget';
               throw jvm.heap.outOfMemory();
             }
+            t.allocFailedAt = -1;
             stack[sp - 1] = at as Ref;
             pc += 3;
             break;
@@ -1976,6 +1980,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               if (retryAfterCollection(t)) return 'budget';
               throw jvm.heap.outOfMemory();
             }
+            t.allocFailedAt = -1;
             stack[sp++] = at as Ref;
             pc += 4;
             break;

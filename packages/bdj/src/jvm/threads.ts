@@ -92,7 +92,7 @@ export class JThread {
   retired = false;
   /** Above 0 while what the thread's JS code allocates need not be held (store.ts Holder.quiet). */
   quiet = 0;
-  /** The collection count when an instruction of the thread last found no room (-1: none pending): see the interpreter's retryAfterCollection. */
+  /** The collection count when an instruction of the thread last found no room (-1: none pending; every allocation an instruction makes clears it): see the interpreter's retryAfterCollection. */
   allocFailedAt = -1;
   constructor(
     readonly id: number,
