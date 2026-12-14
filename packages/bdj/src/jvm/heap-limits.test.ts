@@ -45,6 +45,21 @@ const OBJECT = ['class', 'java/lang/Object'] as const;
 const KEEP = ['field', 'T', 'keep', '[Ljava/lang/Object;'] as const;
 
 describe('the heap and its collector', () => {
+  it('the memory figures carry the heap in use, its block, its maximum, and the collections and the time they took', () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 8 * MB });
+    jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    const before = jvm.memoryStats();
+    jvm.collect();
+    jvm.collect();
+    const after = jvm.memoryStats();
+    expect(after.heapCollections - before.heapCollections).toBe(2);
+    expect(after.heapCollectMs).toBeGreaterThanOrEqual(before.heapCollectMs);
+    expect(before.heapUsedBytes).toBeGreaterThan(0);
+    expect(after.heapUsedBytes).toBeLessThan(before.heapUsedBytes);
+    expect(after.heapBlockBytes).toBeGreaterThanOrEqual(before.heapUsedBytes);
+    expect(after.heapMaxBytes).toBe(8 * MB);
+  });
+
   it('a loop that makes 200,000 arrays, keeping the last 10, runs in an 8 MB heap and leaves under 2 MB in use', async () => {
     const jvm = newJvm({ initial: 1 * MB, max: 8 * MB });
     // keep = new Object[10]; for (int i = 200000; i > 0; i--) keep[i % 10] = new int[16];

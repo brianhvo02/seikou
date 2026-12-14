@@ -215,6 +215,8 @@ export class Jvm {
       heapUsedBytes: heap.usedBytes,
       heapBlockBytes: heap.blockBytes,
       heapMaxBytes: heap.maxBytes,
+      heapCollections: heap.collections,
+      heapCollectMs: heap.collectMs,
       bootJarBytes: this.opts.bootJars.reduce((n, b) => n + b.byteLength, 0),
       classes: classes.classes,
       classFileBytes: classes.retainedBytes,

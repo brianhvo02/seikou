@@ -165,6 +165,9 @@ export interface JvmMemoryStats {
   readonly heapUsedBytes: number;
   readonly heapBlockBytes: number;
   readonly heapMaxBytes: number;
+  /** Collections the heap has run, and the milliseconds they took in all. */
+  readonly heapCollections: number;
+  readonly heapCollectMs: number;
 }
 
 /** What went wrong when BD-J failed: a class the library lacks, a native method missing, a class that failed verification, or an error in the JVM itself. */
