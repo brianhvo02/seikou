@@ -79,26 +79,61 @@ export function nativeData(o: Ref): unknown;               // and setNativeData
 - [ ] **Step 5:** Write `tests/bdj/object-access.test.ts`: it reads every non-test `.ts` file under a list `CONVERTED` of directories and files (empty at first, except `object.ts` and `heap.ts` as the two allowed) and fails on any match of `/\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/` outside comments in a converted file, naming file and line. A line whose `.data` or `.hash` belongs to something else (a worker message, a typed array's own field) is exempted by ending it with `// not a Java object`; the test counts those and prints the count. Run it. Expected: PASS (nothing listed yet).
 - [ ] **Step 6:** Commit: `refactor(bdj): an accessor module for Java objects, and a test that will hold files to it`.
 
-### Tasks 2 to 5: Convert the callers, one group a task
+### Task 2: Convert natives
 
-Each of these tasks has the same shape. For its files: replace every direct use with the accessor of the field's own type (the descriptor is at hand wherever the slot was looked up: `slotOf(cls, name, desc)`, `declaredField`, `JField.desc`), add the files to `CONVERTED`, run the task's tests, measure, commit. No behaviour changes; no accessor is added without a caller.
+The same shape as the other conversion tasks (2 to 5). Replace every direct use of a Java object's storage in this task's files with the accessor of the field's own type (the descriptor is at hand wherever the slot was looked up: `slotOf(cls, name, desc)`, `declaredField`, `JField.desc`). No behaviour changes; no accessor is added without a caller.
 
-**Interfaces — Consumes:** Task 1's module. **Produces:** nothing new, except where a task's table says so.
+**Files:** `packages/bdj/src/jvm/natives/*.ts` (not `intrinsics/`). Modify `tests/bdj/object-access.test.ts` (`CONVERTED`).
 
-| Task | Files | Tests that must pass | Notes |
-| --- | --- | --- | --- |
-| 2 | `packages/bdj/src/jvm/natives/*.ts` (not `intrinsics/`) | `npx vitest run packages/bdj/src/jvm tests/bdj` | `lang.ts`, `reflect.ts`, `invoke.ts` and `unsafe.ts` read fields generically: use `getValue`/`setValue` by `JField`. `unsafe.ts` addresses fields by offset: keep its own offset-to-field map. |
-| 3 | `packages/bdj/src/jvm/natives/intrinsics/*.ts`, `packages/bdj-classlib/intrinsics/*.ts` | `npx vitest run tests/bdj/intrinsics.test.ts tests/bdj/conformance.test.ts` | `perClass` caches hold slots and stay. A helper that returned `arr.data` returns the typed view. Hot loops take the view once, before the loop. |
-| 4 | `heap.ts` callers' leftovers, `loader.ts`, `threads.ts`, `jvm.ts`, `runtime.ts`, `session.ts`, `player-host.ts`, `graphics-plane.ts`, `input.ts`, `background.ts`, `store/`, `bdj-worker.ts` | `npx vitest run tests/bdj packages/bdj` | `jvm.getField`/`setField` (by name and descriptor) are kept and implemented on the accessors. The graphics plane reads a Java `int[]` of pixels: it takes the view at each copy, not once. |
-| 5 | `interpreter.ts`; `tests/helpers/`, `tests/bdj/*.ts` and the `*.test.ts` files that build or inspect objects by hand | all of the above, and `npm test` | Field instructions get one quick form per kind (int-like, float, double, long, reference, each narrow or wide as today) so each calls the typed accessor: **Produces** quick opcodes `0x110`–`0x11f` in place of `0x100`–`0x103`, documented in `interpreter.ts`. Array instructions use the views. The thread's `values` array stays a JavaScript array in this stage. |
+**Interfaces:** Consumes Task 1's module (`packages/bdj/src/jvm/object.ts`). `lang.ts`, `reflect.ts`, `invoke.ts` and `unsafe.ts` read fields generically: use `getValue`/`setValue` by `JField`. `unsafe.ts` addresses fields by offset: keep its own offset-to-field map.
 
-- [ ] **Each task, step 1:** add the task's files to `CONVERTED` and run `npx vitest run tests/bdj/object-access.test.ts`. Expected: FAIL, listing every use to convert.
+- [ ] **Step 1:** add this task's files to `CONVERTED` and run `npx vitest run tests/bdj/object-access.test.ts`. Expected: FAIL, listing every use to convert.
 - [ ] **Step 2:** convert them.
-- [ ] **Step 3:** run the convention test and the task's tests. Expected: PASS.
-- [ ] **Step 4:** `npm run devsite:model`, `npx tsc -b`, then the speed gate. Record both numbers in the spec's section 8.
-- [ ] **Step 5:** commit: `refactor(bdj): <group> reach Java objects through the accessor module`.
+- [ ] **Step 3:** run the convention test and `npx vitest run packages/bdj/src/jvm tests/bdj`. Expected: PASS.
+- [ ] **Step 4:** `npm run devsite:model`, `npx tsc -b`, then the speed gate (Global Constraints). Record both numbers in the spec's section 8.
+- [ ] **Step 5:** commit: `refactor(bdj): natives reach Java objects through the accessor module`.
 
-After Task 5 the convention test covers `packages/bdj/src` and `packages/bdj-classlib/intrinsics` whole, with `object.ts` and `heap.ts` the only exceptions.
+### Task 3: Convert intrinsics
+
+The same shape as the other conversion tasks (2 to 5). Replace every direct use of a Java object's storage in this task's files with the accessor of the field's own type (the descriptor is at hand wherever the slot was looked up: `slotOf(cls, name, desc)`, `declaredField`, `JField.desc`). No behaviour changes; no accessor is added without a caller.
+
+**Files:** `packages/bdj/src/jvm/natives/intrinsics/*.ts`, `packages/bdj-classlib/intrinsics/*.ts`. Modify `tests/bdj/object-access.test.ts` (`CONVERTED`).
+
+**Interfaces:** Consumes Task 1's module (`packages/bdj/src/jvm/object.ts`). `perClass` caches hold slots and stay. A helper that returned `arr.data` returns the typed view. Hot loops take the view once, before the loop. The classlib files keep their GPL headers.
+
+- [ ] **Step 1:** add this task's files to `CONVERTED` and run `npx vitest run tests/bdj/object-access.test.ts`. Expected: FAIL, listing every use to convert.
+- [ ] **Step 2:** convert them.
+- [ ] **Step 3:** run the convention test and `npx vitest run tests/bdj/intrinsics.test.ts tests/bdj/conformance.test.ts`. Expected: PASS.
+- [ ] **Step 4:** `npm run devsite:model`, `npx tsc -b`, then the speed gate (Global Constraints). Record both numbers in the spec's section 8.
+- [ ] **Step 5:** commit: `refactor(bdj): intrinsics reach Java objects through the accessor module`.
+
+### Task 4: Convert the loader, threads, runtime and session
+
+The same shape as the other conversion tasks (2 to 5). Replace every direct use of a Java object's storage in this task's files with the accessor of the field's own type (the descriptor is at hand wherever the slot was looked up: `slotOf(cls, name, desc)`, `declaredField`, `JField.desc`). No behaviour changes; no accessor is added without a caller.
+
+**Files:** `loader.ts`, `threads.ts`, `jvm.ts` and `heap.ts`'s callers' leftovers under `packages/bdj/src/jvm/`; `runtime.ts`, `session.ts`, `player-host.ts`, `graphics-plane.ts`, `input.ts`, `background.ts`, `store/`, `bdj-worker.ts` and every other non-test file left under `packages/bdj/src/` except `jvm/interpreter.ts`. Modify `tests/bdj/object-access.test.ts` (`CONVERTED`).
+
+**Interfaces:** Consumes Task 1's module (`packages/bdj/src/jvm/object.ts`). `jvm.getField`/`setField` (by name and descriptor) are kept and implemented on the accessors. The graphics plane reads a Java `int[]` of pixels: it takes the view at each copy, not once.
+
+- [ ] **Step 1:** add this task's files to `CONVERTED` and run `npx vitest run tests/bdj/object-access.test.ts`. Expected: FAIL, listing every use to convert.
+- [ ] **Step 2:** convert them.
+- [ ] **Step 3:** run the convention test and `npx vitest run tests/bdj packages/bdj`. Expected: PASS.
+- [ ] **Step 4:** `npm run devsite:model`, `npx tsc -b`, then the speed gate (Global Constraints). Record both numbers in the spec's section 8.
+- [ ] **Step 5:** commit: `refactor(bdj): the loader, threads, runtime and session reach Java objects through the accessor module`.
+
+### Task 5: Convert the interpreter and the tests
+
+The same shape as the other conversion tasks (2 to 5). Replace every direct use of a Java object's storage in this task's files with the accessor of the field's own type (the descriptor is at hand wherever the slot was looked up: `slotOf(cls, name, desc)`, `declaredField`, `JField.desc`). No behaviour changes; no accessor is added without a caller.
+
+**Files:** `packages/bdj/src/jvm/interpreter.ts`; `tests/helpers/`, `tests/bdj/*.ts` and the `*.test.ts` files that build or inspect objects by hand (these are converted but not listed in `CONVERTED`, which holds only non-test sources). Modify `tests/bdj/object-access.test.ts` (`CONVERTED`).
+
+**Interfaces:** Consumes Task 1's module (`packages/bdj/src/jvm/object.ts`). Field instructions get one quick form per kind (int-like, float, double, long, reference; wide for long and double as today) so each calls the typed accessor: **Produces** quick opcodes `0x110`–`0x11f` in place of `0x100`–`0x103`, documented in `interpreter.ts`, with number-literal `case` labels. Array instructions use the views. The thread's `values` array stays a JavaScript array in this stage. After this task the convention test covers `packages/bdj/src` and `packages/bdj-classlib/intrinsics` whole, with `object.ts` and `heap.ts` the only exceptions.
+
+- [ ] **Step 1:** add this task's files to `CONVERTED` and run `npx vitest run tests/bdj/object-access.test.ts`. Expected: FAIL, listing every use to convert.
+- [ ] **Step 2:** convert them.
+- [ ] **Step 3:** run the convention test and all of the above, and `npm test`. Expected: PASS.
+- [ ] **Step 4:** `npm run devsite:model`, `npx tsc -b`, then the speed gate (Global Constraints). Record both numbers in the spec's section 8.
+- [ ] **Step 5:** commit: `refactor(bdj): the interpreter and the tests reach Java objects through the accessor module`.
 
 ---
 
