@@ -20,7 +20,7 @@ const g = globalThis as any;
 let awayMs = 0; let awaySince = 0; let active = true;
 /** The time the engine lives by: the host's, less the time the app spent off screen. */
 const time = (): number => now() - awayMs;
-declare const vtResume: () => void; declare const vtDrain: () => void;
+declare const vtResume: () => void; declare const vtDrain: () => void; declare const vtClear: () => void;
 interface Timer { id: number; due: number; fn: () => void }
 let timers: Timer[] = []; let nextTimer = 1;
 g.setTimeout = (fn: () => void, ms = 0): number => { timers.push({ id: nextTimer, due: time() + ms, fn }); return nextTimer++; };
@@ -261,6 +261,7 @@ async function openNasDisc(id: string): Promise<void> {
   if (shown.screen === 'library') { libraryPath = shown.path; front({ ...shown, busy: true, message: '' }); }
   const manifest = await nasGet('discs/' + encodeURIComponent(id) + '/manifest');
   say(`manifest: ${manifest.files.length} files, ${(manifest.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB`);
+  vtClear();
   front({ screen: 'playing' });
   await play({ kind: 'remote', base: session!.base + 'discs/' + encodeURIComponent(id) + '/', token: session!.token, manifest });
 }
@@ -273,7 +274,7 @@ async function play(disc: any): Promise<void> {
 function command(line: string): void {
   const at = line.indexOf(' '); const verb = at < 0 ? line : line.slice(0, at); const arg = at < 0 ? '' : line.slice(at + 1);
   const run = verb === 'pair' ? pairByCode(arg) : verb === 'list' ? showLibrary(arg) : verb === 'open' ? openNasDisc(arg) : verb === 'openfirst' ? openNasDisc(shown.discs?.find((d: any) => d.name === arg)?.id ?? shown.discs?.[0]?.id)
-    : verb === 'close' ? player.handle({ type: 'close' } as any).then(() => { vtFlush(); showPaused(false); if (!active) release(); return showLibrary(libraryPath); })
+    : verb === 'close' ? player.handle({ type: 'close' } as any).then(() => { vtClear(); showPaused(false); if (!active) release(); return showLibrary(libraryPath); })
     : verb === 'forget' ? Promise.resolve().then(() => { storeSet('nas', ''); session = null; front({ screen: 'pair' }); }) : Promise.resolve();
   run.catch(fail);
 }

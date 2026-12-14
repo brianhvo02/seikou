@@ -132,6 +132,8 @@ final class Bench: ObservableObject {
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
         let resumeFn: @convention(block) () -> Void = { VideoOut.shared.resume() }
         let drainFn: @convention(block) () -> Void = { VideoOut.shared.drain() }
+        let clearFn: @convention(block) () -> Void = { VideoOut.shared.clear() }
+        ctx.setObject(clearFn, forKeyedSubscript: "vtClear" as NSString)
         ctx.setObject(drainFn, forKeyedSubscript: "vtDrain" as NSString)
         ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)

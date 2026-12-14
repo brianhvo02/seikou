@@ -119,6 +119,12 @@ final class VideoOut {
         if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
     }
 
+    /** A disc ends: the picture on screen goes too, so the next disc does not start on the last one's frame. */
+    func clear() {
+        flush()
+        layer.flushAndRemoveImage()
+    }
+
     /** The end of a stream, or a still: every picture decoded goes to the screen (the reordering holds a few back). */
     func drain() { if own { decoder.drain() } }
 
