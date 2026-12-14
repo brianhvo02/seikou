@@ -107,6 +107,50 @@ describe('the heap and its collector', () => {
     await expect(jvm.callStatic('T', 'm', '()V')).rejects.toThrow('java.lang.OutOfMemoryError: Java heap space');
   });
 
+  it('two threads that each keep everything they make on a 1 MB heap both get OutOfMemoryError within a few collections', { timeout: 20_000 }, async () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 1 * MB });
+    let b: JThread | null = null;
+    let caughtByA = '';
+    let bEnded: () => void = () => {};
+    const bDone = new Promise<undefined>((r) => (bEnded = () => r(undefined)));
+    const T = (): JClass => jvm.loader.loadBoot('T')!;
+    jvm.natives.register({
+      'T.spawnB()V': (ctx) => {
+        b = ctx.jvm.threads.spawn(null, T().methods.get('chain()V')!, []);
+        b.onTerminate = bEnded;
+        return undefined;
+      },
+      'T.gotA(Ljava/lang/Throwable;)V': (ctx, e) => void (caughtByA = ctx.jvm.describe(e as JObject)),
+      'T.waitB()V': () => new Suspend(bDone),
+    });
+    // chain(): Object[] list = null; for (;;) { Object[] node = new Object[2]; node[0] = list; list = node; }
+    const chain = [ACONST_NULL, ASTORE_0, ICONST_2, ANEWARRAY, { c: OBJECT }, DUP, ICONST_0, ALOAD_0, AASTORE, ASTORE_0, GOTO, 0xff, 0xf7];
+    // m(): spawnB(); try { chain(); } catch (Throwable e) { gotA(e); } waitB();
+    const m = [
+      INVOKESTATIC, { c: ['method', 'T', 'spawnB', '()V'] }, // 0..2
+      INVOKESTATIC, { c: ['method', 'T', 'chain', '()V'] }, // 3..5
+      GOTO, 0, 6, // 6..8: to 12
+      INVOKESTATIC, { c: ['method', 'T', 'gotA', '(Ljava/lang/Throwable;)V'] }, // 9..11
+      INVOKESTATIC, { c: ['method', 'T', 'waitB', '()V'] }, // 12..14
+      RETURN, // 15
+    ];
+    jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()V', code: m, handlers: [[3, 6, 9, 'java/lang/Throwable']] },
+      { name: 'chain', desc: '()V', code: chain },
+      { name: 'spawnB', desc: '()V' },
+      { name: 'gotA', desc: '(Ljava/lang/Throwable;)V' },
+      { name: 'waitB', desc: '()V' },
+    ]), null, null);
+    const before = heapStats().collections;
+    await jvm.callStatic('T', 'm', '()V');
+    expect(caughtByA).toBe('java.lang.OutOfMemoryError: Java heap space');
+    const bt = b as JThread | null;
+    expect(bt!.state).toBe('terminated');
+    expect(bt!.uncaught).not.toBeNull();
+    expect(jvm.describe(bt!.uncaught!)).toBe('java.lang.OutOfMemoryError: Java heap space');
+    expect(heapStats().collections - before).toBeLessThan(100);
+  });
+
   it("keeps an object a native holds only in its continuation across the Java call it makes, through a collection", async () => {
     const jvm = newJvm();
     setStress(true);

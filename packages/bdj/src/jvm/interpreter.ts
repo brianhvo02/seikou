@@ -869,11 +869,13 @@ function multiArray(cls: JClass, counts: readonly number[], d: number): number {
 /**
  * After an allocation of an instruction found no room: true to end the slice with the instruction to run again, so
  * that the scheduler collects first (the failed allocation makes a collection due); false, so that it throws
- * OutOfMemoryError, when it failed again right after the collection that followed its last failure.
+ * OutOfMemoryError, when it failed before and a collection has run since with no allocation of its own succeeding in
+ * between. Any collection counts, not only the next: with several threads failing in turn, each one's retry follows
+ * other threads' collections, and waiting for one right after its own failure would never throw.
  */
 function retryAfterCollection(t: JThread): boolean {
   const c = collectionCount();
-  if (t.allocFailedAt >= 0 && t.allocFailedAt === c - 1) {
+  if (t.allocFailedAt >= 0 && c > t.allocFailedAt) {
     t.allocFailedAt = -1;
     return false;
   }
