@@ -44,6 +44,14 @@ describe('places on a disc', () => {
       .toEqual([{ titleId: 'anilist:30', titleName: 'Starfall Wanderer', season: null, seasonLabel: null, what: { kind: 'whole' }, found: null, own: false }]);
   });
 
+  it('labels the own filing from the screen only when the screen shows its series and season', () => {
+    const own = { titleId: 'anilist:10', season: 1, label: null, titleName: 'Lantern Road', fromMatch: false };
+    const answer = { own, listings: [], playlists: PLAYLISTS };
+    expect(startRows(answer, { ...CURRENT, seriesId: 'anilist:10' })[0]!.seasonLabel).toBe('Season 1');
+    // a joined title's season 1 of its second series is another season
+    expect(startRows(answer, { ...CURRENT, id: 'anilist:10', seriesId: 'anilist:50', seasonLabel: 'Season 2' })[0]!.seasonLabel).toBeNull();
+  });
+
   it('turns rows back into listings, leaving out an own filing that keeps the whole disc', () => {
     const answer: DiscListings = {
       own: { titleId: 'anilist:10', season: 1, label: 'Season 1', titleName: 'Lantern Road', fromMatch: false },

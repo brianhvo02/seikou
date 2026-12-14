@@ -44,7 +44,7 @@ interface DiscListProps {
  * with the reason.
  */
 export function DiscList({ season, discs, onOpen, owner, title }: DiscListProps): ReactElement {
-  const current = title && { ...title, season: season.number, seasonLabel: season.seasonNumber === null ? null : seasonLabel(season) };
+  const current = title && { ...title, season: season.number, seriesId: season.seriesId, seasonLabel: season.seasonNumber === null ? null : seasonLabel(season) };
   return (
     <ul className="title-list">
       {discs.map((d, i) => {

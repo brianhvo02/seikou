@@ -22,9 +22,11 @@ interface Fakes {
   readonly held: DiscListings | Error;
   readonly answer?: (listings: readonly DiscListing[]) => DiscListings;
   readonly current?: { id: string; name: string; season: number | null; seasonLabel: string | null };
+  readonly seasons?: readonly SeasonDetail[];
+  readonly library?: readonly TitleSummary[];
 }
 
-function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road', season: 1, seasonLabel: 'Season 1' } }: Fakes) {
+function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road', season: 1, seasonLabel: 'Season 1' }, seasons, library }: Fakes) {
   const setDiscListings = vi.fn(async (_id: string, listings: readonly DiscListing[]) => (answer ? answer(listings) : (held as DiscListings)));
   const onChanged = vi.fn();
   const nas = {
@@ -37,13 +39,21 @@ function setup({ held, answer, current = { id: 'anilist:10', name: 'Lantern Road
       lookup: async () => [summary('anilist:9', 'Paper Kite: The Feast', 'movie')],
       anilistSeasons: async () => 'not-found',
     },
-    titles: async () => [summary('anilist:1', 'Paper Kite: The Vow', 'movie'), summary('anilist:2', 'Paper Kite: The Oath', 'movie'), TIDE_POOL],
-    title: async (id: string) => ({ title: TIDE_POOL, seasons: id === 'tmdb:tv:5' ? [season('s1', 1, 'tmdb:tv:5'), season('s2', 2, 'tmdb:tv:5')] : [] }) as unknown as TitleDetail,
+    titles: async () => library ?? [summary('anilist:1', 'Paper Kite: The Vow', 'movie'), summary('anilist:2', 'Paper Kite: The Oath', 'movie'), TIDE_POOL],
+    title: async (id: string) => ({ title: TIDE_POOL, seasons: seasons ?? (id === 'tmdb:tv:5' ? [season('s1', 1, 'tmdb:tv:5'), season('s2', 2, 'tmdb:tv:5')] : []) }) as unknown as TitleDetail,
   };
   const owner = { nas, tmdb: false, onChanged } as unknown as OwnerFiling;
   render(<DiscListingsPanel owner={owner} disc={DISC} title={current} label="Lantern Road Vol.5" />);
   fireEvent.click(screen.getByRole('button', { name: 'Where Lantern Road Vol.5 is listed' }));
   return { setDiscListings, onChanged };
+}
+
+/** Picks a season in the add-a-place list by the label it shows. */
+function chooseSeason(label: string): void {
+  const select = screen.getByTestId('listing-season') as HTMLSelectElement;
+  const option = [...select.options].find((o) => o.textContent === label);
+  if (!option) throw new Error(`no season ${label}`);
+  fireEvent.change(select, { target: { value: option.value } });
 }
 
 const SERIES_HELD: DiscListings = {
@@ -68,7 +78,7 @@ describe('where a disc is listed', () => {
     fireEvent.click(await screen.findByTestId('listing-pick-tmdb:tv:5'));
     const seasons = (await screen.findByTestId('listing-season')) as HTMLSelectElement;
     await waitFor(() => expect([...seasons.options].map((o) => o.textContent)).toEqual(['Choose a season', 'Season 1', 'Season 2']));
-    fireEvent.change(seasons, { target: { value: '2' } });
+    chooseSeason('Season 2');
     const rows = screen.getAllByTestId('listing-row');
     expect(rows).toHaveLength(2);
     expect(rows[1]!.textContent).toContain('Tide Pool Diaries');
@@ -98,7 +108,7 @@ describe('where a disc is listed', () => {
     fireEvent.change(screen.getByTestId('listing-search'), { target: { value: 'tide' } });
     fireEvent.click(await screen.findByTestId('listing-pick-tmdb:tv:5'));
     await waitFor(() => expect((screen.getByTestId('listing-season') as HTMLSelectElement).options).toHaveLength(3));
-    fireEvent.change(screen.getByTestId('listing-season'), { target: { value: '2' } });
+    chooseSeason('Season 2');
     const added = screen.getAllByTestId('listing-row')[1]!;
     fireEvent.change(within(added).getByTestId('listing-what'), { target: { value: 'episodes' } });
     fireEvent.change(within(added).getByTestId('listing-to'), { target: { value: '4' } });
@@ -108,6 +118,36 @@ describe('where a disc is listed', () => {
     expect(onChanged).toHaveBeenCalled();
     expect(screen.getByTestId('listings-panel')).toBeTruthy();
     expect((screen.getByTestId('listings-save') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('adds the season of the series picked on a joined title, whose series repeat season numbers', async () => {
+    const joined = summary('anilist:40', 'Starfall Wanderer', 'series');
+    const { setDiscListings } = setup({
+      held: SERIES_HELD,
+      library: [joined],
+      seasons: [season('j1', 1, 'anilist:40'), { ...season('j2', 1, 'anilist:50'), seasonNumber: 2 } as SeasonDetail],
+    });
+    await screen.findAllByTestId('listing-row');
+    fireEvent.change(screen.getByTestId('listing-search'), { target: { value: 'starfall' } });
+    fireEvent.click(await screen.findByTestId('listing-pick-anilist:40'));
+    await waitFor(() => expect((screen.getByTestId('listing-season') as HTMLSelectElement).options).toHaveLength(3));
+    chooseSeason('Season 2');
+    fireEvent.click(screen.getByTestId('listings-save'));
+    await waitFor(() => expect(setDiscListings).toHaveBeenCalled());
+    expect(setDiscListings).toHaveBeenCalledWith('VOL5', [
+      { titleId: 'anilist:10', season: 1, playlistId: null, episodes: { from: 1, to: 3 } },
+      { titleId: 'anilist:50', season: 1, playlistId: null, episodes: null },
+    ]);
+  });
+
+  it('names a typed place of an AniList series whose chain the NAS could not list by its position', async () => {
+    setup({ held: SERIES_HELD, library: [summary('anilist:60', 'Lantern Road Again', 'series')] });
+    await screen.findAllByTestId('listing-row');
+    fireEvent.change(screen.getByTestId('listing-search'), { target: { value: 'again' } });
+    fireEvent.click(await screen.findByTestId('listing-pick-anilist:60'));
+    fireEvent.change(await screen.findByTestId('listing-season-number'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add this season' }));
+    expect(screen.getAllByTestId('listing-row')[1]!.textContent).toContain('Position 3 in the AniList chain');
   });
 
   it('says an older NAS needs an update', async () => {

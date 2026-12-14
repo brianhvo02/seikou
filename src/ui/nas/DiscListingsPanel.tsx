@@ -23,6 +23,8 @@ interface Current {
   readonly name: string;
   readonly season: number | null;
   readonly seasonLabel: string | null;
+  /** The raw series the season on screen belongs to (a joined title holds two). */
+  readonly seriesId?: string;
 }
 
 interface PanelProps {
@@ -64,8 +66,11 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
   const [failed, setFailed] = useState<string | null>(null);
   const addingId = useRef<string | null>(null);
   const ids = useId();
-  const { id: titleId, name: titleName, season: titleSeason, seasonLabel: titleSeasonLabel } = title;
-  const current = useMemo(() => ({ id: titleId, name: titleName, season: titleSeason, seasonLabel: titleSeasonLabel }), [titleId, titleName, titleSeason, titleSeasonLabel]);
+  const { id: titleId, name: titleName, season: titleSeason, seasonLabel: titleSeasonLabel, seriesId: titleSeriesId } = title;
+  const current = useMemo(
+    () => ({ id: titleId, name: titleName, season: titleSeason, seasonLabel: titleSeasonLabel, ...(titleSeriesId !== undefined ? { seriesId: titleSeriesId } : {}) }),
+    [titleId, titleName, titleSeason, titleSeasonLabel, titleSeriesId],
+  );
 
   /** Labels the rows' AniList seasons by their chain, which the NAS's answer names only by place. */
   const labelChains = (start: readonly ListingRow[], isOn: () => boolean): void => {
@@ -300,23 +305,24 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
                   data-testid="listing-season"
                   aria-label={`Season of ${displayName(adding.title)}`}
                   onChange={(e) => {
-                    const choice = seasonsLeft.find((c) => String(c.season) === e.target.value);
+                    // a joined title repeats season numbers across its series, so an option is its place in the list
+                    const choice = e.target.value === '' ? undefined : seasonsLeft[Number(e.target.value)];
                     if (choice) addSeason(adding.title, choice);
                   }}
                 >
                   <option value="">Choose a season</option>
-                  {seasonsLeft.map((c) => (
-                    <option key={`${c.titleId}\n${c.season}`} value={String(c.season)}>{c.label}</option>
+                  {seasonsLeft.map((c, k) => (
+                    <option key={`${c.titleId}\n${c.season}`} value={String(k)}>{c.label}</option>
                   ))}
                 </select>
               )}
               {adding.seasons === 'none' && (
                 <span className="listing-what">
-                  <input type="number" inputMode="numeric" min={1} value={typedSeason} data-testid="listing-season-number" aria-label="Season number" onChange={(e) => setTypedSeason(e.target.value)} />
+                  <input type="number" inputMode="numeric" min={1} value={typedSeason} data-testid="listing-season-number" aria-label={anilistEntryNumber(adding.title.id) !== null ? 'Position in the AniList chain' : 'Season number'} onChange={(e) => setTypedSeason(e.target.value)} />
                   <button
                     type="button"
                     disabled={!Number.isInteger(typed) || typed < 1 || rows.some((r) => sameSeason(r, { titleId: adding.title.id, season: typed }))}
-                    onClick={() => addSeason(adding.title, { titleId: adding.title.id, season: typed, label: `Season ${typed}` })}
+                    onClick={() => addSeason(adding.title, { titleId: adding.title.id, season: typed, label: anilistEntryNumber(adding.title.id) !== null ? `Position ${typed} in the AniList chain` : `Season ${typed}` })}
                   >
                     Add this season
                   </button>

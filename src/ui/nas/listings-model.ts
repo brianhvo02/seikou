@@ -41,13 +41,14 @@ const whatOf = (l: DiscListing): ListingWhat =>
 /**
  * The rows the panel opens with: the disc's own filing first (as the whole disc, or as the listing that names its
  * title and season and so narrows it), then every other listing in the NAS's order. A disc filed nowhere has no own
- * row. `current` is the title and season on screen, which names the own filing where the NAS gives no name or label.
+ * row. `current` is the title and season on screen (with the raw series the season belongs to), which names the own
+ * filing where the NAS gives no name or label, the label only when that series and season are the own filing's.
  * A listed season of an AniList chain has no label until the panel asks for the chain; any other season's number is
  * its label.
  */
 export function startRows(
   answer: DiscListings,
-  current: { readonly id: string; readonly name: string; readonly season: number | null; readonly seasonLabel: string | null },
+  current: { readonly id: string; readonly name: string; readonly season: number | null; readonly seasonLabel: string | null; readonly seriesId?: string },
 ): ListingRow[] {
   const { own } = answer;
   const narrowing = own === null ? undefined : answer.listings.find((l) => l.titleId === own.titleId && l.season === own.season);
@@ -57,7 +58,7 @@ export function startRows(
       titleId: own.titleId,
       titleName: own.titleName ?? (own.titleId === current.id ? current.name : own.titleId),
       season: own.season,
-      seasonLabel: own.label ?? (own.season !== null && own.season === current.season ? current.seasonLabel : null),
+      seasonLabel: own.label ?? (own.season !== null && own.season === current.season && (current.seriesId ?? current.id) === own.titleId ? current.seasonLabel : null),
       what: narrowing ? whatOf(narrowing) : { kind: 'whole' },
       found: narrowing?.found ?? null,
       own: true,
