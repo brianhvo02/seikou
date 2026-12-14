@@ -67,6 +67,7 @@ final class Bench: ObservableObject {
         ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
         if let n = Int(at("--slice", 1)) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
         if args.contains("--bdj-profile") { ctx.setObject(true, forKeyedSubscript: "BDJ_PROFILE" as NSString) }
+        if args.contains("--bdj-profile-keys") { ctx.setObject("keys", forKeyedSubscript: "BDJ_PROFILE" as NSString) }
         if !at("--bdj-jit", 1).isEmpty { ctx.setObject(at("--bdj-jit", 1), forKeyedSubscript: "BDJ_JIT" as NSString) }
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
         for (i, a) in args.enumerated() where a == "--key-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let k = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Keys.shared.push(k) } } }
@@ -206,6 +207,11 @@ final class Bench: ObservableObject {
         }
         ctx.setObject(allZeroFn, forKeyedSubscript: "pxAllZero" as NSString)
         ctx.setObject(crcFn, forKeyedSubscript: "pxCrc" as NSString)
+        let unfilterFn: @convention(block) (JSValue, JSValue, Int, Int, Int) -> Bool = { row, prev, type, width, bpp in
+            guard let r = bytes(row) else { return false }
+            return Png.unfilter(r, prev.isNull ? nil : bytes(prev).map { UnsafePointer($0) }, type, width, bpp)
+        }
+        ctx.setObject(unfilterFn, forKeyedSubscript: "pxUnfilter" as NSString)
         ctx.setObject(hideFn, forKeyedSubscript: "overlayHide" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }

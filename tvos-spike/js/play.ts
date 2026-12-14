@@ -82,7 +82,7 @@ const immediates: Array<() => void> = [];
 g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
 declare const idleWorst: () => number; declare const idleTotal: () => number;
 g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
-const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, keyToDraw: [] as number[] };
+const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[] };
 /**
  * Bytecodes in each of Java's time slices. The scheduler lets the event loop in every 50 slices; at its usual 10,000
  * that was a quarter of a second without a JIT, which held up the picture and the sound.
@@ -136,7 +136,8 @@ declare const pxPlaneDraw: (plane: ArrayBuffer, argb: Int32Array, stride: number
 };
 // --bdj-profile: bytecodes per Java method until the first drawing, the twelve busiest by class and method
 const profile = (globalThis as any).BDJ_PROFILE ? { bytecodes: new Map<any, number>(), calls: new Map<any, number>() } : null;
-if (profile) setBytecodeProfile(profile);
+const profileKeys = (globalThis as any).BDJ_PROFILE === 'keys';
+if (profile && !profileKeys) setBytecodeProfile(profile);
 function reportProfile(): void {
   if (!profile) return;
   setBytecodeProfile(null);
@@ -146,6 +147,13 @@ function reportProfile(): void {
   say(`BD-J profile: ${(total / 1e6).toFixed(1)} M bytecodes; packages: ` + [...byClass].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, n]) => `${c} ${(100 * n / total).toFixed(0)}%`).join(', '));
   const top = [...profile.bytecodes].sort((a, b) => b[1] - a[1]).slice(0, 12);
   for (const [m, n] of top) say(`  ${(100 * n / total).toFixed(1)}% ${m.cls.name.split('/').pop()}.${m.name}${m.desc ?? m.descriptor ?? ''} (${profile.calls.get(m) ?? 0} calls)`);
+}
+/**
+ * Java runs several times slower here than in a browser with a JIT, so a disc gets 60 s, not 20, to show something or
+ * pick a playlist before the player falls back to its title list (the session's selectTimeoutMs).
+ */
+function slowerStart(p: any): any {
+  return { ...p, createSession: (deps: any) => p.createSession({ ...deps, selectTimeoutMs: 60_000 }) };
 }
 /** Time spent in each native method (its synchronous part), for the log: where Java's long turns go. */
 const nativeMs = new Map<string, { ms: number; n: number }>();
@@ -205,8 +213,8 @@ function drawBdj(plane: any): void {
       const width = hd[1]!, height = hd[2]!;
       overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
       bdjStat.draws++;
-      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); reportProfile(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`); }
-      if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(time() - bdjStat.lastKeyAt); bdjStat.lastKeyAt = 0; }
+      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`); }
+      if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
     }
   }
   const shown = bdjPlane === plane && plane.visible();
@@ -239,11 +247,11 @@ const player = new Player({
   createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
   createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p),
     drawBdj, clearBdj: () => { bdjPlane = null; bdjShown = false; overlayHide(2); } }),
-  bdj: seikouBdjProvider({
+  bdj: slowerStart(seikouBdjProvider({
     missing: [],
     createWorker: bdjWorker,
     loadClassLibrary: async () => { const t0 = now(); const c = { rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }; say(`BD-J: class library read in ${(now() - t0).toFixed(0)} ms`); return c; },
-  } as any),
+  } as any)),
   bdjLog: (line: string) => { if (/error|exception|fail/i.test(line)) say('BD-J log: ' + line.slice(0, 160)); },
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
@@ -339,7 +347,7 @@ g.frame = (): void => {
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
     if (nativeMs.size) { const top = [...nativeMs].sort((a, b) => b[1].ms - a[1].ms).slice(0, 6); say('BD-J natives: ' + top.map(([k, v]) => `${k.replace(/\(.*$/, '').split('/').pop()} ${v.ms.toFixed(0)} ms/${v.n}`).join('; ')); nativeMs.clear(); }
-    if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.map((x) => x.toFixed(0)).join(', ') + ' ms' : '-'}`); }
+    if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.join(', ') + ' ms' : '-'}`); }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
@@ -366,7 +374,8 @@ g.setActive = (on: boolean): void => {
 };
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
-  keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time();
+  keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal();
+  if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {
     if (!active) release();
     else if (state === 'paused') { void player.handle({ type: 'play' } as any); showPaused(false); }

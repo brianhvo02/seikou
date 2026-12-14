@@ -252,12 +252,29 @@ const updateCrc: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   return pxCrc(crc, buf, offset, len) | 0;
 };
 
+declare const pxUnfilter: (row: Int8Array, prev: Int8Array | null, type: number, width: number, bpp: number) => boolean;
+
+/**
+ * PNGImageDecoder.filterRow(byte[] row, byte[] prev, int filter, int width, int bytesPerSample), undone in the app
+ * (Sources/Png.swift, from the PNG specification). Anything out of bounds, or an unknown filter, declines, so the
+ * bytecode raises what it would.
+ */
+const filterRow: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
+  const row = stack[base + 1] as JArray | null;
+  const prev = stack[base + 2] as JArray | null;
+  const type = stack[base + 3] as number, width = stack[base + 4] as number, bpp = stack[base + 5] as number;
+  if (row === null || type < 0 || type > 4 || width < 0 || bpp < 1 || width > row.data.length) return DECLINE;
+  if (prev !== null && width > prev.data.length) return DECLINE;
+  return pxUnfilter(row.data as Int8Array, prev === null ? null : (prev.data as Int8Array), type, width, bpp) ? undefined : DECLINE;
+};
+
 /** The two drawSpanN intrinsics, for NativeTable.intrinsify in place of the JVM's own. */
 export const nativeSpanIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': drawSpanColor,
   'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V': drawSpanPixels,
   'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,
   'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': updateCrc,
+  'sun/awt/image/PNGImageDecoder.filterRow([B[BIII)V': filterRow,
 };
 // the types the derived code names
 export type { JClass, JThread, Jvm, JArray };
