@@ -1,6 +1,6 @@
 # A native interpreter loop for BD-J — Design Spec
 
-Status: Proposed 2026-12-14, for the owner's review. Nothing here is built except the loop prototype
+Status: Approved by the owner 2026-12-14; stage 0 under way. Nothing here is built except the loop prototypes
 (`tools/bdj-bench/swift-loop/`). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
 measurements at its end).
 
@@ -193,9 +193,43 @@ made unnecessary.
 - `tools/bdj-bench/interp-bench.ts` gains the native loop as a third engine; the television measurements are
   repeated on both discs.
 
-## 8. Open questions for the owner
+## 8. Stage 0 results (2026-12-14)
 
-- The Apple TV app is still a local spike. This work serves browsers too, but its largest gain is there. Is the
-  television app meant to become a real part of the project, so that this effort has its main user?
-- Stage 1 changes about 40 files of the BD-J package over weeks, on a long-lived branch. Other BD-J work in that
-  time would have to wait or be merged into it. Is that acceptable?
+The loop prototype in C (`tools/bdj-bench/c-loop/`, `sh run.sh`), one source built natively and to WebAssembly,
+against `interp-bench.ts micro`. All on an M-series Mac unless said.
+
+| | A simple instruction | A call with its return |
+| --- | --- | --- |
+| TypeScript interpreter, JIT on (today's browsers) | about 7 ns | |
+| TypeScript interpreter, JavaScriptCore JIT off | 29 ns | about 200 ns |
+| C, native | 0.6 ns | about 1.5 ns |
+| C as WebAssembly, Node | 0.7 ns | about 2 ns |
+| C as WebAssembly, JavaScriptCore | 0.6 ns | about 2 ns |
+| C as WebAssembly, JavaScriptCore JIT off | 24 ns | about 250 ns |
+| Swift, native (the first prototype) | 1.3 ns | about 8 ns |
+| Swift, native, Apple TV (A12) | 2.2 ns | about 24 ns |
+
+- **Browsers with a JIT gain too**: the loop as WebAssembly is about ten times faster than the TypeScript interpreter
+  there. The first gate passes.
+- **A browser with no JIT gains nothing**: WebAssembly interpreted is as slow as the TypeScript interpreter
+  interpreted. Lockdown Mode is therefore no longer a reason for this work, and whether it allows WebAssembly does
+  not matter; such browsers stay on the TypeScript interpreter.
+- **C is about twice as fast as the Swift prototype** natively, so the television should do better than the 2.2 ns
+  measured with Swift.
+- **A crossing** (a call from the script into the app and back) costs 540 ns on the television through
+  JavaScriptCore's C API and 1,115 ns through a block, against a gate of 2,000 ns. A warm benchmark round makes
+  about one native or intrinsic call per 190 instructions, so a menu frame of 300,000 instructions pays about 1 ms
+  in crossings. The app must use the C API for the loop's entry.
+- **The heap** (`tests/bdj/heap-census.ts` on the two local BD-J discs): start-up allocates 280,000 to 300,000 objects
+  (38 to 60 MB in the layout of 4.1) and 70,000 to 80,000 are alive at the first playlist (21 to 44 MB, most of it a
+  few 8 MB pixel arrays the collector does not scan). Marking that many objects is a few milliseconds natively, so a
+  whole collection fits between two frames and incremental marking is not expected to be needed.
+
+Both gates pass. Stage 1 is next.
+
+## 8. Decisions (the owner, 2026-12-14)
+
+- The Apple TV app is meant to become a real part of the project, given that it is feasible; this work has its main
+  user there.
+- A long-lived branch that changes about 40 files of the BD-J package over weeks is accepted; other BD-J work waits
+  or is merged into it.
