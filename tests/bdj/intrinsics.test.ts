@@ -407,6 +407,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
       const consumer = r() < 0.5;
       const status = r() < 0.85 ? 32 | int(r, 0, 31) : int(r, 0, 31);
       const noImage = r() < 0.02;
+      const kind = pick(r, ['plain', 'plain', 'buffered', 'dvb', 'empty'] as const);
       const sw = pick(r, [-1, -1, w, int(r, 0, w + 1)]);
       const sh = pick(r, [-1, -1, h, int(r, 0, h + 1)]);
       const dw = r() < 0.9 ? sw : pick(r, [-1, 0, int(r, 1, w + 2)]);
@@ -420,7 +421,16 @@ describe('BDGraphicsBase.drawSpanN', () => {
         s.jvm.setField(o, 'originX', 'I', origin[0]!);
         s.jvm.setField(o, 'originY', 'I', origin[1]!);
         const fields = { width: ['I', w], height: ['I', h], backBuffer: ['[I', pixels ? s.intArray(pixels) : null] } as const;
-        const img = noImage ? null : consumer ? s.object('java/awt/BDImageConsumer', { ...fields, status: ['I', status] }) : s.object('java/awt/BDImage', fields);
+        const held = consumer ? s.object('java/awt/BDImageConsumer', { ...fields, status: ['I', status] }) : s.object('java/awt/BDImage', fields);
+        // the image itself, or one a BufferedImage or a DVBBufferedImage holds (or would: 'empty' holds none)
+        const buffered = (peer: JObject | null): JObject => s.object('java/awt/image/BufferedImage', { peer: ['Lsun/awt/image/BufferedImagePeer;', peer] });
+        const img = noImage
+          ? null
+          : kind === 'plain'
+            ? held
+            : kind === 'buffered'
+              ? buffered(held)
+              : s.object('org/dvb/ui/DVBBufferedImage', { bufferedImage: ['Ljava/awt/image/BufferedImage;', kind === 'empty' ? (i % 2 ? null : buffered(null)) : buffered(held)] });
         const colour = bg === null ? null : await s.construct('java/awt/Color', '(IZ)V', [bg, 1]);
         const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, img, ...ints, colour, null]);
         return { out, state: state(s, o) };
