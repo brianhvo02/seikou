@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { OwnerChoice, OwnTitle } from '@seikou/nas/nas-api';
-import { anilistSeries, artIdOf, buildCatalogue } from './catalogue';
+import { anilistSeries, artIdOf } from './catalogue';
 import type { Catalogue, FolderCover } from './catalogue';
+import { build, entry, ev, id, LR1, LR2, LR_ONE, LR_PARTS, LR_SPLIT, LR_TWO, lrByVolume, lrListed, lrVols, owner, pl } from './catalogue-fixtures';
+import type { Playlist } from './catalogue-fixtures';
 import type { DiscDbHit } from './discdb';
 import type { DiscEvidence } from './disc-evidence';
 import type { DiscMatch } from './match';
@@ -10,83 +12,20 @@ import type { OwnerSnapshot } from './owner-store';
 import type { TmdbSeasonIndex } from './season-labels';
 import { joinKey, joinLinks, joinedLinks } from './series-join';
 import { linkKey, linkSignals, splitLinks } from './series-split';
-import type { Entry, EntryNames } from './sources';
+import type { Entry } from './sources';
 
 // Every title and path here is made up (ruling R4).
 
-function entry(id: string, names: Partial<EntryNames>, more: Partial<Entry> = {}): Entry {
-  const source = id.startsWith('anilist:') ? 'anilist' : 'tmdb';
-  return {
-    source,
-    id,
-    kind: id.startsWith('tmdb-movie:') ? 'movie' : 'series',
-    format: source === 'anilist' ? 'TV' : null,
-    names: { english: null, romaji: null, native: null, synonyms: [], ...names },
-    animation: true,
-    year: null,
-    episodes: null,
-    runtimeMin: null,
-    seasons: [],
-    relations: [],
-    poster: null,
-    banner: null,
-    ...more,
-  };
-}
 
-type Playlist = DiscEvidence['playlists'][number];
-const pl = (id: string, minutes: number, clips: readonly string[]): Playlist => ({ id, durationS: minutes * 60, chapters: 6, clips });
 /** Three 24-minute episodes and a play-all. */
 const THREE_EPISODES = [pl('00001', 24, ['00001']), pl('00002', 24, ['00002']), pl('00003', 24, ['00003']), pl('00004', 72, ['00001', '00002', '00003'])];
 
-const id = (path: string): string => `id:${path}`;
 
-function ev(path: string, more: Partial<DiscEvidence> = {}): DiscEvidence {
-  return { discId: id(path), path, fingerprint: null, discTitles: [], segments: path.split('/').slice(1), catalogueNumbers: [], playlists: [], dynamicRange: null, languages: null, ...more };
-}
 
 const filed = (path: string, entryId: string, season: number | null, disc: number | null, bonus = false): DiscMatch =>
   ({ discId: id(path), status: 'filed', entryId, season, disc, bonus, via: ['folder'] });
 
-function owner(choices: Record<string, OwnerChoice> = {}, ownTitles: OwnTitle[] = [], displayNames: Record<string, string> = {}): OwnerSnapshot {
-  return { choices: new Map(Object.entries(choices)), ownTitles, displayNames: new Map(Object.entries(displayNames)), gate: null, seasonLinks: new Map(), seriesLinks: new Map(), seriesJoins: new Map(), keepAsFiled: new Set(), editions: { moves: new Map(), names: new Map(), merged: new Map(), preferred: new Map() } };
-}
 
-function build(input: {
-  matches: DiscMatch[];
-  entries?: Entry[];
-  evidence: DiscEvidence[];
-  owner?: OwnerSnapshot;
-  discdb?: Record<string, DiscDbHit>;
-  addedAt?: Record<string, number>;
-  downloadRoots?: string[];
-  music?: Record<string, MusicRelease | null>;
-  folderCovers?: Record<string, FolderCover | null>;
-  tmdbSeasons?: TmdbSeasonIndex | null;
-  splitLinks?: readonly string[];
-  joinLinks?: readonly string[];
-  firstSeen?: Record<string, number>;
-  editionPick?: (titleId: string) => string | null;
-  editions?: boolean;
-}): Catalogue {
-  return buildCatalogue({
-    matches: input.matches,
-    entries: new Map((input.entries ?? []).map((en) => [en.id, en])),
-    evidence: input.evidence,
-    owner: input.owner ?? owner(),
-    discdb: { lookup: (fp) => input.discdb?.[fp] ?? null },
-    addedAt: new Map(Object.entries(input.addedAt ?? {})),
-    downloadRoots: new Set(input.downloadRoots ?? []),
-    music: new Map(Object.entries(input.music ?? {})),
-    folderCovers: new Map(Object.entries(input.folderCovers ?? {})),
-    tmdbSeasons: input.tmdbSeasons ?? null,
-    splitLinks: new Set(input.splitLinks ?? []),
-    joinLinks: new Set(input.joinLinks ?? []),
-    firstSeen: (discId) => input.firstSeen?.[discId] ?? input.addedAt?.[discId] ?? 0,
-    ...(input.editionPick ? { editionPick: input.editionPick } : {}),
-    ...(input.editions !== undefined ? { editions: input.editions } : {}),
-  });
-}
 
 // An AniList chain whose ids don't follow its start dates: 300 (2019) → 120 (2021) → 450 (2023), and a film after 120.
 const S1 = entry('anilist:300', { english: 'Ember Blade', native: '火斬りの剣' }, {
@@ -1981,24 +1920,15 @@ describe('a disc of more than one film', () => {
 });
 
 describe('a disc in more than one place', () => {
-  const ONE = 'anilist:990710';
-  const TWO = 'anilist:990711';
-  const LR1 = entry(ONE, { english: 'Lantern Road' }, { episodes: 12, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: TWO, format: 'TV', startDate: 20210101 }] });
-  const LR2 = entry(TWO, { english: 'Lantern Road Season 2' }, { episodes: 14, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: ONE, format: 'TV', startDate: 20200101 }] });
-  /** A disc whose one playlist is a play-all of `n` 24-minute parts. */
-  const playAll = (vol: number, n: number): Playlist[] => [{
-    id: '00001', durationS: n * 24 * 60, chapters: n, clips: Array.from({ length: n }, (_, i) => `${vol}0${i}`), items: Array.from({ length: n }, () => 24 * 60),
-  }];
-  const PARTS = [2, 3, 3, 3, 3, 3, 3, 3, 3];
-  const vols = PARTS.map((n, i) => ev(`media7/Lantern Road/Lantern Road Vol.${i + 1}`, { fingerprint: `FP-LR${i + 1}`, playlists: playAll(i + 1, n) }));
+  const ONE = LR_ONE;
+  const TWO = LR_TWO;
+  const PARTS = LR_PARTS;
+  const SPLIT = LR_SPLIT;
+  const vols = lrVols();
   const v = (n: number): DiscEvidence => vols[n - 1]!;
-  const SPLIT = [
-    { titleId: ONE, season: 1, playlistId: null, episodes: { from: 1, to: 1 } },
-    { titleId: ONE, season: 2, playlistId: null, episodes: { from: 2, to: 3 } },
-  ];
-  const byVolume = (): Record<string, OwnerChoice> => Object.fromEntries(vols.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: i < 4 ? 1 : 2, disc: null, volume: i + 1 } as OwnerChoice]));
+  const byVolume = (): Record<string, OwnerChoice> => lrByVolume(vols);
   const byNumber = (): Record<string, OwnerChoice> => Object.fromEntries(vols.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: i < 4 ? 1 : 2, disc: i < 4 ? i + 1 : i === 4 ? 5 : i - 4 } as OwnerChoice]));
-  const listed = (choices: Record<string, OwnerChoice>, listings = SPLIT): OwnerSnapshot => ({ ...owner(choices), discListings: new Map([[v(5).discId, listings]]) });
+  const listed = (choices: Record<string, OwnerChoice>, listings = SPLIT): OwnerSnapshot => lrListed(vols, choices, listings);
   const run = (o: OwnerSnapshot, discdb?: Record<string, DiscDbHit>) => {
     const cat = build({ matches: [], entries: [LR1, LR2], evidence: vols, owner: o, ...(discdb ? { discdb } : {}) });
     const seasons = cat.detail(ONE)!.seasons;

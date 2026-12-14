@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DiscSlot, EpisodeRef, PlaybackPlace, SeasonDetail, TitleDetail, TitleKind, TitleSummary } from '@seikou/nas/nas-api';
 import { buildCatalogue } from './catalogue';
 import type { Catalogue } from './catalogue';
+import { build, LR1, LR2, LR_ONE, lrByVolume, lrListed, lrVols } from './catalogue-fixtures';
 import type { DiscEvidence } from './disc-evidence';
 import type { DiscMatch } from './match';
 import type { Entry } from './sources';
@@ -321,5 +322,33 @@ describe('episodes inside a play-all', () => {
   it('leads on from a finished play-all to the episode after its last', () => {
     const [card] = go([place('dW', '00009', { timeUs: 2870e6, durationUs: 2880e6, finished: true })]);
     expect(card).toMatchObject({ kind: 'up-next', discId: 'dX', playlistId: '00009', episode: 3 });
+  });
+});
+
+describe('a play-all listed in two seasons', () => {
+  const vols = lrVols();
+  const cat = build({ matches: [], entries: [LR1, LR2], evidence: vols, owner: lrListed(vols, lrByVolume(vols)) });
+  const v5 = vols[4]!;
+  const at = (minutes: number, over: Partial<PlaybackPlace> = {}): PlaybackPlace =>
+    place(v5.discId, '00001', { discKey: `d.${v5.discId}`, timeUs: minutes * 60_000_000, durationUs: 72 * 60_000_000, ...over });
+  const go = (p: PlaybackPlace) => continueWatching([p], cat, () => [], (d) => `d.${d}`);
+  const seasonOf = (n: number): string => `anilist:99071${n - 1}#season`;
+
+  it('names Season 1 episode 12 in the first part', () => {
+    expect(go(at(12))).toEqual([expect.objectContaining({ kind: 'resume', titleId: LR_ONE, seasonId: seasonOf(1), seasonNumber: 1, episode: 12 })]);
+  });
+
+  it('names Season 2 episode 1 in the second part', () => {
+    expect(go(at(36))).toEqual([expect.objectContaining({ kind: 'resume', seasonId: seasonOf(2), seasonNumber: 2, episode: 1 })]);
+  });
+
+  it('names Season 2 episode 2 in the third part', () => {
+    expect(go(at(60))).toEqual([expect.objectContaining({ kind: 'resume', seasonNumber: 2, episode: 2 })]);
+  });
+
+  it('leads on to Season 2 episode 3 on Vol.6 once the play-all is finished', () => {
+    expect(go(at(72, { finished: true }))).toEqual([
+      expect.objectContaining({ kind: 'up-next', discId: vols[5]!.discId, playlistId: '00001', seasonId: seasonOf(2), seasonNumber: 2, episode: 3 }),
+    ]);
   });
 });
