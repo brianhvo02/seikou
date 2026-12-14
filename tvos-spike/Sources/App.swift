@@ -32,7 +32,7 @@ final class Bench: ObservableObject {
         // --script audio|engine|bench runs a measurement in place of the player
         let args = ProcessInfo.processInfo.arguments
         let script = args.firstIndex(of: "--script").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "play"
-        if CommandLine.arguments.contains("--swift-loop") { swiftLoopBench { self.say($0) }; say("swift loop done"); return }
+        if CommandLine.arguments.contains("--swift-loop") { swiftLoopBench { self.say($0) }; crossingBench { self.say($0) }; say("swift loop done"); return }
         guard let ctx = JSContext() else { return say("no JSContext") }
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
