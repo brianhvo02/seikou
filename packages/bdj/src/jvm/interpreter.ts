@@ -432,6 +432,7 @@ function ldc2(cls: JClass, index: number): number | bigint {
  * A method whose whole bytecode is one of a few shapes that cannot throw or call anything (javac's empty methods and
  * constructors chaining to one, constant returns, field getters and setters on `this`), which a call can do without a
  * frame. Shapes with a constant-pool reference count only once it is resolved, so recognising one has no effects.
+ * The `get`, `set` and `length` shapes read or write a field's slot without knowing its type.
  */
 export type Tiny =
   | { readonly kind: 'void' }
@@ -710,20 +711,35 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
  * (numbered above every real opcode). The interpreter's cases name them by number: JavaScriptCore makes a jump table
  * of a switch only when every case is a number literal, and without one each instruction tests the cases in turn. The word after the opcode is an index into `JMethod.refs` (the field or method
  * resolved), or for the instance field forms the field's slot.
+ *
+ * Each field instruction has one form per kind of field, its base plus the kind's offset (`fieldKind`): int-like
+ * (`Z B C S I`) +0, float +1, double +2, long +3, reference +4. getfield is 0x110–0x114, putfield 0x118–0x11c,
+ * getstatic 0x120–0x124 and putstatic 0x128–0x12c, so the instruction loop knows a field's type without looking at the
+ * field. Long and double take two stack slots. `Q_GETFIELD` and the others below name each instruction's int-like
+ * form, the base the kind's offset is added to.
  */
-const Q_GETFIELD = 0x100;
-const Q_GETFIELD_WIDE = 0x101;
-const Q_PUTFIELD = 0x102;
-const Q_PUTFIELD_WIDE = 0x103;
+const Q_GETFIELD = 0x110;
+const Q_PUTFIELD = 0x118;
 /** A static field of an initialised class: refs holds the field. */
-const Q_GETSTATIC = 0x104;
-const Q_PUTSTATIC = 0x105;
+const Q_GETSTATIC = 0x120;
+const Q_PUTSTATIC = 0x128;
 /** refs holds the method resolved; the target is picked from the receiver's vtable. */
 const Q_INVOKEVIRTUAL = 0x106;
 /** refs holds the method called (after invokespecial's superclass rule). */
 const Q_INVOKESPECIAL = 0x107;
 /** refs holds the method called, of an initialised class. */
 const Q_INVOKESTATIC = 0x108;
+
+/** The offset of a field's kind from its instruction's first quick form: int-like 0, float 1, double 2, long 3, reference 4. */
+function fieldKind(desc: string): number {
+  switch (desc.charCodeAt(0)) {
+    case 0x46: return 1; // F
+    case 0x44: return 2; // D
+    case 0x4a: return 3; // J
+    case 0x4c: case 0x5b: return 4; // L [
+    default: return 0;
+  }
+}
 
 /** Makes `m`'s quick code: a copy of its bytecode at the same pcs, with no instruction quickened yet. */
 function quicken(m: JMethod): Int32Array {
@@ -1421,7 +1437,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
-            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_GETSTATIC, fld);
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_GETSTATIC + fieldKind(fld.desc), fld);
             stack[sp] = fld.cls.staticValues[fld.slot]!;
             sp += fld.wide ? 2 : 1;
             pc += 3;
@@ -1435,7 +1451,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
-            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_PUTSTATIC, fld);
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_PUTSTATIC + fieldKind(fld.desc), fld);
             sp -= fld.wide ? 2 : 1;
             fld.cls.staticValues[fld.slot] = stack[sp]!;
             pc += 3;
@@ -1446,7 +1462,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
             code[pc + 1] = fld.slot;
-            code[pc] = fld.wide ? Q_GETFIELD_WIDE : Q_GETFIELD;
+            code[pc] = Q_GETFIELD + fieldKind(fld.desc);
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             stack[sp - 1] = o.fields[fld.slot]!;
@@ -1459,7 +1475,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
             code[pc + 1] = fld.slot;
-            code[pc] = fld.wide ? Q_PUTFIELD_WIDE : Q_PUTFIELD;
+            code[pc] = Q_PUTFIELD + fieldKind(fld.desc);
             sp -= fld.wide ? 2 : 1;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
@@ -1697,14 +1713,21 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             stack[sp++] = pc + 5;
             pc += s32(code, pc + 1);
             break;
-          case 0x100: { // Q_GETFIELD
+          case 0x110: { // Q_GETFIELD_INT
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             stack[sp - 1] = o.fields[code[pc + 1]!]!;
             pc += 3;
             break;
           }
-          case 0x101: { // Q_GETFIELD_WIDE
+          case 0x111: { // Q_GETFIELD_FLOAT
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            pc += 3;
+            break;
+          }
+          case 0x112: { // Q_GETFIELD_DOUBLE
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             stack[sp - 1] = o.fields[code[pc + 1]!]!;
@@ -1712,7 +1735,22 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           }
-          case 0x102: { // Q_PUTFIELD
+          case 0x113: { // Q_GETFIELD_LONG
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            sp++;
+            pc += 3;
+            break;
+          }
+          case 0x114: { // Q_GETFIELD_REF
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            pc += 3;
+            break;
+          }
+          case 0x118: { // Q_PUTFIELD_INT
             const v = stack[--sp]!;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
@@ -1720,7 +1758,15 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           }
-          case 0x103: { // Q_PUTFIELD_WIDE
+          case 0x119: { // Q_PUTFIELD_FLOAT
+            const v = stack[--sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x11a: { // Q_PUTFIELD_DOUBLE
             sp -= 2;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
@@ -1729,16 +1775,89 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           }
-          case 0x104: { // Q_GETSTATIC
-            const fld = refs[code[pc + 1]!] as JField;
-            stack[sp] = fld.cls.staticValues[fld.slot]!;
-            sp += fld.wide ? 2 : 1;
+          case 0x11b: { // Q_PUTFIELD_LONG
+            sp -= 2;
+            const v = stack[sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
             pc += 3;
             break;
           }
-          case 0x105: { // Q_PUTSTATIC
+          case 0x11c: { // Q_PUTFIELD_REF
+            const v = stack[--sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x120: { // Q_GETSTATIC_INT
             const fld = refs[code[pc + 1]!] as JField;
-            sp -= fld.wide ? 2 : 1;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += 1;
+            pc += 3;
+            break;
+          }
+          case 0x121: { // Q_GETSTATIC_FLOAT
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += 1;
+            pc += 3;
+            break;
+          }
+          case 0x122: { // Q_GETSTATIC_DOUBLE
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += 2;
+            pc += 3;
+            break;
+          }
+          case 0x123: { // Q_GETSTATIC_LONG
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += 2;
+            pc += 3;
+            break;
+          }
+          case 0x124: { // Q_GETSTATIC_REF
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += 1;
+            pc += 3;
+            break;
+          }
+          case 0x128: { // Q_PUTSTATIC_INT
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= 1;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x129: { // Q_PUTSTATIC_FLOAT
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= 1;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x12a: { // Q_PUTSTATIC_DOUBLE
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= 2;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x12b: { // Q_PUTSTATIC_LONG
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= 2;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x12c: { // Q_PUTSTATIC_REF
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= 1;
             fld.cls.staticValues[fld.slot] = stack[sp]!;
             pc += 3;
             break;

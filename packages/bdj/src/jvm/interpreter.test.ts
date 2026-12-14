@@ -171,6 +171,53 @@ describe('quick forms', () => {
     await expect(jvm.callStatic('A', 'wide', '(LA;J)J', [null, 1n, null])).rejects.toThrow('java.lang.NullPointerException');
   });
 
+  it('each kind of field has its own quick form, which reads and writes the field\'s value', async () => {
+    const jvm = newJvm();
+    const obj = jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!);
+    // [descriptor, load of local 0, return, value, quick getfield, putfield, getstatic, putstatic]
+    const kinds = [
+      ['I', 0x1a, 0xac, 7, 0x110, 0x118, 0x120, 0x128],
+      ['F', 0x22, 0xae, Math.fround(1.1), 0x111, 0x119, 0x121, 0x129],
+      ['D', 0x26, 0xaf, 1.1, 0x112, 0x11a, 0x122, 0x12a],
+      ['J', 0x1e, 0xad, 2n ** 40n, 0x113, 0x11b, 0x123, 0x12b],
+      ['Ljava/lang/Object;', 0x2a, 0xb0, obj, 0x114, 0x11c, 0x124, 0x12c],
+    ] as const;
+    const name = (d: string): string => d[0]!;
+    const methods: AsmMethod[] = [];
+    for (const [d, load0, ret] of kinds) {
+      const n = name(d);
+      const fld = { c: ['field', 'K', `i${n}`, d] } as const;
+      const sfld = { c: ['field', 'K', `s${n}`, d] } as const;
+      methods.push(
+        { name: `get${n}`, desc: `(LK;)${d}`, code: [ALOAD_0, GETFIELD, fld, ret] },
+        { name: `set${n}`, desc: `(LK;${d})V`, code: [ALOAD_0, load0 + 1, PUTFIELD, fld, RETURN] },
+        { name: `sget${n}`, desc: `()${d}`, code: [GETSTATIC, sfld, ret] },
+        { name: `sput${n}`, desc: `(${d})V`, code: [load0, PUTSTATIC, sfld, RETURN] },
+      );
+    }
+    jvm.loader.define('K', assembleClass('K', methods, kinds.map(([d]) => [`s${name(d)}`, d]), 'java/lang/Object', {
+      instanceFields: kinds.map(([d]) => [`i${name(d)}`, d]),
+    }), null, null);
+    const k = jvm.heap.newObject(jvm.loader.loadBoot('K')!);
+    for (const [d, , , value, qGet, qPut, qSget, qSput] of kinds) {
+      const n = name(d);
+      const wide = d === 'J' || d === 'D';
+      const arg = wide ? [value, null] : [value];
+      for (let i = 0; i < 2; i++) {
+        await jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [k, ...arg]);
+        expect(await jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [k])).toBe(value);
+        await jvm.callStatic('K', `sput${n}`, `(${d})V`, arg);
+        expect(await jvm.callStatic('K', `sget${n}`, `()${d}`)).toBe(value);
+      }
+      expect(quickOp(jvm, 'K', `get${n}`, `(LK;)${d}`, 1)).toBe(qGet);
+      expect(quickOp(jvm, 'K', `set${n}`, `(LK;${d})V`, 2)).toBe(qPut);
+      expect(quickOp(jvm, 'K', `sget${n}`, `()${d}`, 0)).toBe(qSget);
+      expect(quickOp(jvm, 'K', `sput${n}`, `(${d})V`, 1)).toBe(qSput);
+      await expect(jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [null])).rejects.toThrow('java.lang.NullPointerException');
+      await expect(jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [null, ...arg])).rejects.toThrow('java.lang.NullPointerException');
+    }
+  });
+
   it('a quickened virtual call still picks the receiver\'s method, and a quickened invokespecial the named one', async () => {
     const jvm = newJvm();
     defineShapes(jvm);
