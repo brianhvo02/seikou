@@ -311,6 +311,23 @@ describe('Collector', () => {
     }
   });
 
+  it('in stress, throws for an unreachable array whose length covers the next object, though it ends inside the block', () => {
+    const b = newBlock();
+    const bad = make(b, INTS, 2); // 24 bytes
+    const live = make(b, PLAIN); // 40 bytes, right after it
+    make(b, PLAIN); // so that the raised length still ends inside the used block
+    b.i8.fill(0x42, live + 16, live + 40);
+    b.u32[(bad >>> 2) + 3] = 6; // 40 bytes: over the live object's start
+    expect(bad + objectBytes(SHAPES.get(INTS)!, 6)).toBeLessThanOrEqual(b.highWater);
+    const col = new Collector(b, shapeOf);
+    col.stress = true;
+    col.addRoots(rootsOf([live]));
+    expect(() => col.collect()).toThrow(new RegExp(`object ${bad} of class id ${INTS} has length 6.*${live}.*corrupt`));
+    expect(b.isObject(live)).toBe(true);
+    for (let k = live + 16; k < live + 40; k++) expect(b.i8[k]).toBe(0x42);
+    expect(col.marksClear()).toBe(true);
+  });
+
   it('in stress, fills freed objects with 0xDD and check throws for them', () => {
     const b = newBlock();
     const a = make(b, NODE);

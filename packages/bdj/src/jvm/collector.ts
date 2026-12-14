@@ -85,8 +85,8 @@ export class Collector {
    *
    * Throws for a root or a reference inside an object that is neither 0 nor a live object's start, for an object
    * whose class has no shape, and for an unreachable object whose size (an array's length word is not trusted) would
-   * reach past the used part of the block; after a throw, every mark bit is cleared again (and nothing has been
-   * freed when it came while marking).
+   * reach past the used part of the block, or, in stress mode, over another object's start; after a throw, every
+   * mark bit is cleared again (and nothing has been freed when it came while marking).
    */
   collect(onFree?: (at: number) => void): number {
     const starts = this.block.startBits;
@@ -201,6 +201,18 @@ export class Collector {
     throw new Error(`object ${holder} of class id ${id} holds ${ref}, which is not a live object: the heap is corrupt`);
   }
 
+  /**
+   * Stress mode: throws when another object's start bit lies strictly inside the span an unreachable object is about
+   * to be freed with, which means its length or class says it is larger than the space it was given.
+   */
+  private checkSpan(starts: Uint8Array, at: number, n: number, id: number, length: number): void {
+    for (let p = at + 8; p < at + n; p += 8) {
+      if ((starts[p >>> 6]! & (1 << ((p >>> 3) & 7))) !== 0) {
+        throw new Error(`object ${at} of class id ${id} has length ${length}, which covers the start of object ${p}: the heap is corrupt`);
+      }
+    }
+  }
+
   private sweep(onFree: ((at: number) => void) | undefined): number {
     const block = this.block;
     const u32 = block.u32;
@@ -230,6 +242,7 @@ export class Collector {
           if (at + n > end) {
             throw new Error(`object ${at} of class id ${id} has length ${length}, which reaches past the used block: the heap is corrupt`);
           }
+          if (this.stress) this.checkSpan(starts, at, n, id, length);
           if (onFree !== undefined) onFree(at);
           if (this.stress) block.i8.fill(-0x23, at, at + n);
           if (n <= MAX_CLASS_BYTES) {
