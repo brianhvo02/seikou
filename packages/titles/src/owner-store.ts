@@ -123,7 +123,11 @@ export function parseDiscListings(v: unknown): DiscListing[] | null {
 
 const asListing = (f: DiscFilm): DiscListing => ({ titleId: f.titleId, season: null, playlistId: f.playlistId, episodes: null });
 const asFilm = (l: DiscListing): DiscFilm => ({ titleId: l.titleId, playlistId: l.playlistId });
-const filmShaped = (l: DiscListing): boolean => l.season === null && l.episodes === null;
+/**
+ * Whether a listing is a film: no season and no share of episodes.
+ * @internal
+ */
+export const filmShaped = (l: DiscListing): boolean => l.season === null && l.episodes === null;
 
 /** A disc's listings from either record. */
 function currentListings(d: OwnerData, discId: string): DiscListing[] {
@@ -473,7 +477,7 @@ export class OwnerStore {
     this.update((d) => {
       const kept = currentListings(d, discId).filter((l) => !filmShaped(l));
       const next = [...kept, ...parsed.map(asListing)];
-      if (next.length > MAX_DISC_FILMS) throw new Error('bad disc films');
+      if (parseDiscListings(next) === null) throw new Error('bad disc films');
       writeListings(d, discId, next, fingerprint);
     });
   }

@@ -14,7 +14,7 @@ import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
 import { foundEpisodeCount } from '@seikou/titles/episodes';
-import { MergeCycleError, parseDiscFilms, parseDiscListings, parseEditionTag } from '@seikou/titles/owner-store';
+import { filmShaped, MergeCycleError, parseDiscFilms, parseDiscListings, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import { discVolume } from '@seikou/titles/volume';
@@ -601,13 +601,17 @@ async function filmsRoute(method: string | undefined, discId: string, req: Param
     const films = isObject(body) && hasKeys(body, ['films']) ? parseDiscFilms(body.films) : null;
     if (films === null || films.some((f) => !TITLE_ID.test(f.titleId))) throw new HttpError(400, 'bad films');
     checkListings(films.map((f) => ({ ...f, season: null, episodes: null })), titles, disc);
-    owner.setDiscFilms(discId, films, disc.fingerprint);
+    try {
+      owner.setDiscFilms(discId, films, disc.fingerprint);
+    } catch {
+      throw new HttpError(400, 'bad films');
+    }
     rebuildAfter(titles, library);
     // a film the library holds no entry for yet is looked up
     lookUpUnknown(films.map((f) => ({ ...f, season: null, episodes: null })), titles);
   }
   const names = titleNames(titles);
-  const films = (owner.snapshot().discListings?.get(discId) ?? []).filter((l) => l.season === null);
+  const films = (owner.snapshot().discListings?.get(discId) ?? []).filter(filmShaped);
   const answer: DiscFilms = {
     films: films.map((l): DiscFilm & { titleName: string | null } => ({ titleId: l.titleId, playlistId: l.playlistId, titleName: names.get(l.titleId) ?? null })),
     playlists: choosablePlaylists(disc),
@@ -653,6 +657,15 @@ function shownAt(titles: TitleLibrary, discId: string, entryId: string | null): 
   return first;
 }
 
+/** The label of the season a choice names (its raw series id and season number), as the catalogue shows it; null when it shows none. */
+function choiceSeasonLabel(catalogue: ReturnType<TitleLibrary['service']['catalogue']>, seriesId: string, number: number | null): string | null {
+  for (const t of catalogue.titles) {
+    const season = catalogue.detail(t.id)?.seasons.find((x) => x.seriesId === seriesId && x.number === number);
+    if (season) return seasonText(season);
+  }
+  return null;
+}
+
 /**
  * `GET admin/discs/<id>/listings` answers the places the owner listed a disc in besides its own filing (`DiscListings`:
  * each with its title's name and, for a season, how many of the disc's episodes that season's runtime finds), the
@@ -674,7 +687,8 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
     const listings = isObject(body) && hasKeys(body, ['listings']) ? parseDiscListings(body.listings) : null;
     if (listings === null) throw new HttpError(400, 'bad listings');
     checkListings(listings, titles, disc);
-    // the own filing from the match becomes the owner's choice, never over one the owner made
+    // the own filing from the match becomes the owner's choice, never over one the owner made; written after the
+    // listings so a refused listings write leaves no choice behind
     let pinned: OwnerChoice | undefined;
     if (listings.length > 0 && matched !== null && !owner.snapshot().choices.has(discId)) {
       const at = shownAt(titles, discId, matched.entryId);
@@ -683,10 +697,10 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
         pinned = {
           kind: 'title', titleId: at.season.seriesId, season: at.season.number, disc: volume !== null ? volume.disc : matched.disc, ...(volume !== null ? { volume: volume.volume } : {}),
         };
-        owner.setChoice(discId, disc.fingerprint, pinned);
       }
     }
     owner.setDiscListings(discId, listings, disc.fingerprint);
+    if (pinned !== undefined) owner.setChoice(discId, disc.fingerprint, pinned);
     rebuildAfter(titles, library, discId, pinned);
     lookUpUnknown(listings, titles);
   }
@@ -695,10 +709,9 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
   const choice = owner.snapshot().choices.get(discId);
   let own: DiscListings['own'] = null;
   if (choice?.kind === 'title') {
-    const at = shownAt(titles, discId, null);
     own = {
       titleId: choice.titleId, season: choice.season, titleName: listedTitleName(titles, names, choice.titleId), fromMatch: false,
-      label: at !== null && at.season.number === choice.season ? seasonText(at.season) : null,
+      label: choiceSeasonLabel(catalogue, choice.titleId, choice.season),
     };
   } else if (choice === undefined && matched !== null) {
     const at = shownAt(titles, discId, matched.entryId);

@@ -1440,4 +1440,32 @@ describe('admin disc listings', () => {
     const left = (await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings;
     expect(left.listings.map((l) => [l.titleId, l.season])).toEqual([['anilist:991', 2]]);
   });
+  it('refuses a film that repeats a season-null listing with episodes, keeping the file loadable, and answers it as no film', async () => {
+    const t = await ownerToken();
+    const share = { titleId: FILM.id, season: null, playlistId: null, episodes: { from: 1, to: 2 } };
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: [share] })).status).toBe(200);
+    const films = (await (await call('GET', pathOf(CHOSEN, 'films'), t)).json()) as DiscFilms;
+    expect(films.films).toEqual([]);
+    const res = await call('PUT', pathOf(CHOSEN, 'films'), t, { films: [{ titleId: FILM.id, playlistId: null }] });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, 'bad films']);
+    expect(owner.snapshot().discListings!.get(CHOSEN.discId)).toEqual([share]);
+  });
+
+  it('refuses films that would take the kept listings past eight', async () => {
+    const t = await ownerToken();
+    const six = Array.from({ length: 6 }, (_, i) => season(`anilist:${1000 + i}`, 1));
+    expect((await call('PUT', pathOf(CHOSEN), t, { listings: six })).status).toBe(200);
+    const res = await call('PUT', pathOf(CHOSEN, 'films'), t, { films: [1, 2, 3].map((n) => ({ titleId: `tmdb-movie:${n}`, playlistId: null })) });
+    expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, 'bad films']);
+    expect(owner.snapshot().discListings!.get(CHOSEN.discId)).toHaveLength(6);
+  });
+
+  it('labels an owner choice by the season it names, not the first season showing the disc', async () => {
+    const t = await ownerToken();
+    owner.setChoice(CHOSEN.discId, CHOSEN.fingerprint, { kind: 'title', titleId: 'anilist:990', season: 2, disc: null, volume: 3 });
+    await service.runNow();
+    const own = ((await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings).own;
+    expect(own).toMatchObject({ titleId: 'anilist:990', season: 2, fromMatch: false });
+    expect(own?.label).toBe('Season 2');
+  });
 });

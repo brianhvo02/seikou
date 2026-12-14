@@ -585,6 +585,19 @@ describe('disc listings', () => {
     expect(s.snapshot().discListings!.get('d1')).toEqual(seasons);
   });
 
+  it('setDiscFilms refuses a film that would repeat a kept listing or pass eight, and writes nothing', () => {
+    const s = new OwnerStore(dir);
+    const share = { titleId: 'anilist:5', season: null, playlistId: null, episodes: { from: 1, to: 2 } };
+    s.setDiscListings('d1', [share], 'FP');
+    expect(() => s.setDiscFilms('d1', [{ titleId: 'anilist:5', playlistId: null }], 'FP')).toThrow('bad disc films');
+    expect(s.snapshot().discListings!.get('d1')).toEqual([share]);
+    expect(file().discListings!.d1).toBeDefined();
+    const six = Array.from({ length: 6 }, (_, i) => ({ titleId: `anilist:${i + 10}`, season: 1, playlistId: null, episodes: null }));
+    s.setDiscListings('d2', six, 'FP2');
+    expect(() => s.setDiscFilms('d2', [1, 2, 3].map((n) => ({ titleId: `tmdb-movie:${n}`, playlistId: null })), 'FP2')).toThrow('bad disc films');
+    expect(s.snapshot().discListings!.get('d2')).toEqual(six);
+  });
+
   it('reattach gives a copy the newest listings for its fingerprint', () => {
     const s = new OwnerStore(dir);
     s.setDiscListings('d1', seasons, 'FP');
