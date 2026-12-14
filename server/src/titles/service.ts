@@ -1880,8 +1880,8 @@ export class TitleService {
   }
 
   /**
-   * Loads the entries owner choices name (a choice must show its title), every entry on the TV PREQUEL/SEQUEL chain of a
-   * filed AniList entry (so its series has its root), and each TMDB series' full entry with its seasons where only a
+   * Loads the entries owner choices and a disc's listings name (a choice or listing must show its title), every entry on
+   * the TV PREQUEL/SEQUEL chain of a filed or listed AniList season (so its series has its root), and each TMDB series' full entry with its seasons where only a
    * search's copy is known. Answers the ids to keep, and whether a lookup failed.
    */
   private async loadEntries(entries: Map<string, Dated<Entry>>, matches: ReadonlyMap<string, DiscMatch>, cache: Map<string, Entry[]>, now: number): Promise<{ keep: Set<string>; failed: boolean }> {
@@ -1913,12 +1913,13 @@ export class TitleService {
         keep.add(c.titleId);
         if ((await load(c.titleId)) && sourceOf(c.titleId) === 'anilist') anilistStarts.push(c.titleId);
       }
-      // the films of a disc of more than one: each must show its title too
-      for (const films of this.opts.owner.snapshot().discFilms?.values() ?? []) {
-        for (const film of films) {
-          if (sourceOf(film.titleId) === null) continue;
-          keep.add(film.titleId);
-          await load(film.titleId);
+      // every listing of a disc in more than one place (films and seasons): each must show its title too, and a
+      // season's AniList entry has its chain walked as a filed one's is
+      for (const listings of this.opts.owner.snapshot().discListings?.values() ?? []) {
+        for (const listing of listings) {
+          if (sourceOf(listing.titleId) === null) continue;
+          keep.add(listing.titleId);
+          if ((await load(listing.titleId)) && listing.season !== null && sourceOf(listing.titleId) === 'anilist') anilistStarts.push(listing.titleId);
         }
       }
       for (const m of matches.values()) {

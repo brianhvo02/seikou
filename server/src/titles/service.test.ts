@@ -2022,3 +2022,34 @@ describe('TitleService editions', () => {
     s.close();
   });
 });
+
+describe('TitleService places on a disc', () => {
+  // Lantern Road (a film with no disc of its own) and Tide Pool Diaries (a series with no disc in the library, followed
+  // by its second season) are listed beside Ember Blade's disc in one record of film and season listings
+  const LANTERN = entry('anilist:960', { english: 'Lantern Road' }, { format: 'MOVIE', kind: 'movie', year: 2021 });
+  const TIDE2 = entry('anilist:971', { english: 'Tide Pool Diaries Season 2' }, { episodes: 12, runtimeMin: 24 });
+  const TIDE = entry('anilist:970', { english: 'Tide Pool Diaries' }, {
+    episodes: 12,
+    runtimeMin: 24,
+    relations: [{ type: 'SEQUEL', id: 'anilist:971', format: 'TV' }] as Entry['relations'],
+  });
+
+  it('loads and keeps the titles of a record with a film and a season listing, walking the season\'s chain', async () => {
+    const owner = new OwnerStore(dir);
+    owner.setDiscListings(A.discId, [
+      { titleId: 'anilist:960', season: null, playlistId: null, episodes: null },
+      { titleId: 'anilist:970', season: 1, playlistId: null, episodes: { from: 1, to: 1 } },
+    ], null);
+    const anilist = fake({ 火斬りの剣: [EMBER] }, [LANTERN, TIDE, TIDE2]);
+    const s = service({ evidence: () => [A], anilist, owner });
+    await s.runNow();
+    expect(anilist.calls).toEqual(expect.arrayContaining(['entry:anilist:960', 'entry:anilist:970', 'entry:anilist:971']));
+    const ids = (): string[] => s.catalogue().titles.map((t) => t.id);
+    expect(ids()).toEqual(expect.arrayContaining(['anilist:100', 'anilist:960', 'anilist:970']));
+    // the next matching run keeps them
+    clock += 8 * DAY;
+    await s.runNow();
+    expect(ids()).toEqual(expect.arrayContaining(['anilist:100', 'anilist:960', 'anilist:970']));
+    s.close();
+  });
+});
