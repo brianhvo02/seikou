@@ -27,6 +27,13 @@ function rng(seed: number): () => number {
 
 const round8 = (n: number): number => (n + 7) & ~7;
 
+/** How many of the `length` bytes from `at` are not `value`, counted in a plain loop so a test needs one `expect`. */
+function mismatches(b: Block, at: number, length: number, value: number): number {
+  let count = 0;
+  for (let k = 0; k < length; k++) if (b.i8[at + k] !== value) count++;
+  return count;
+}
+
 describe('Block', () => {
   it('has a 16-byte header', () => {
     expect(HEADER_BYTES).toBe(16);
@@ -62,6 +69,16 @@ describe('Block', () => {
     const bigAgain = b.alloc(1000);
     expect(bigAgain).toBe(big);
     for (let i = 0; i < 1000; i++) expect(b.i8[bigAgain + i]).toBe(0);
+  });
+
+  it('reports the offset just past the last byte ever handed out', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    const start = b.highWater;
+    const a = b.alloc(40);
+    expect(b.highWater).toBe(a + 40);
+    b.free(a, 40);
+    expect(b.highWater).toBe(a + 40);
+    expect(start).toBeLessThanOrEqual(a);
   });
 
   it('knows exactly the starts of live objects', () => {
@@ -195,7 +212,7 @@ describe('Block', () => {
         const keys = [...live.keys()];
         const at = keys[Math.floor(next() * keys.length)]!;
         const { n, fill } = live.get(at)!;
-        for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(fill);
+        expect(mismatches(b, at, round8(n), fill)).toBe(0);
         b.free(at, n);
         live.delete(at);
         sum -= round8(n);
@@ -205,7 +222,7 @@ describe('Block', () => {
         const at = b.alloc(n);
         expect(at).toBeGreaterThan(0);
         expect(live.has(at)).toBe(false);
-        for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(0);
+        expect(mismatches(b, at, round8(n), 0)).toBe(0);
         const fill = (++counter % 127) + 1;
         b.i8.fill(fill, at, at + round8(n));
         live.set(at, { n, fill });
@@ -215,9 +232,9 @@ describe('Block', () => {
     }
     for (const [at, { n, fill }] of live) {
       expect(b.isObject(at)).toBe(true);
-      for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(fill);
+      expect(mismatches(b, at, round8(n), fill)).toBe(0);
     }
-  }, 30_000);
+  });
 });
 
 describe('class layout facts', () => {

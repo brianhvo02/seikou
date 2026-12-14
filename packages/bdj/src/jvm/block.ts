@@ -83,6 +83,9 @@ export class Block {
   /** The block as signed 64-bit integers. */
   get i64(): BigInt64Array { return this.v64; }
 
+  /** The offset just past the last byte ever handed out; no allocation, live or freed, reaches beyond it. */
+  get highWater(): number { return this.top; }
+
   /** The sum of the sizes (rounded up to 8) of the allocations not yet freed. */
   get usedBytes(): number { return this.used; }
 

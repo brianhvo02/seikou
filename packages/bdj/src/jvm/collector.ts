@@ -71,9 +71,16 @@ export class Collector {
 
   /**
    * Marks from every source and frees the rest; returns the bytes freed (each object's size rounded up to 8, as the
-   * block rounds). `onFree` runs for each freed object before it is freed. Throws for a root or a reference inside an
-   * object that is neither 0 nor a live object's start, and for an object whose class has no shape; after a throw,
-   * every mark bit is cleared again (and nothing has been freed when it came while marking).
+   * block rounds).
+   *
+   * `onFree` runs once for each object freed, before that object's memory is released. It must not allocate, free
+   * or collect. If it throws, the objects already swept stay freed and the object it threw for stays allocated, so
+   * it may run again for that object at the next collection.
+   *
+   * Throws for a root or a reference inside an object that is neither 0 nor a live object's start, for an object
+   * whose class has no shape, and for an unreachable object whose size (an array's length word is not trusted) would
+   * reach past the used part of the block; after a throw, every mark bit is cleared again (and nothing has been
+   * freed when it came while marking).
    */
   collect(onFree?: (at: number) => void): number {
     try {
@@ -171,7 +178,11 @@ export class Collector {
       const id = u32[at >>> 2]!;
       const shape = this.shapeOf(id);
       if (shape === undefined) throw new Error(`object ${at} has class id ${id}, which has no shape`);
-      const bytes = objectBytes(shape, u32[(at >>> 2) + 3]!);
+      const length = u32[(at >>> 2) + 3]!;
+      const bytes = objectBytes(shape, length);
+      if (at + Math.ceil(bytes / 8) * 8 > block.highWater) {
+        throw new Error(`object ${at} of class id ${id} has length ${length}, which reaches past the used block: the heap is corrupt`);
+      }
       onFree?.(at);
       if (this.stress) block.i8.fill(-0x23, at, at + Math.ceil(bytes / 8) * 8);
       block.free(at, bytes);

@@ -260,12 +260,14 @@ describe('Collector', () => {
     const col = new Collector(b, shapeOf);
     col.addRoots(rootsOf([a]));
     expect(() => col.collect()).toThrow(new RegExp(`${a}.*${NODE}.*12344`));
+    expect(b.u32[(a >>> 2) + 1]! & 0x80000000).toBe(0);
     const arr = make(b, REFS, 1);
     setElem(b, arr, 0, arr + 8);
     setField(b, a, 1, 0);
     const col2 = new Collector(b, shapeOf);
     col2.addRoots(rootsOf([arr]));
     expect(() => col2.collect()).toThrow(new RegExp(`${arr}.*${REFS}.*${arr + 8}`));
+    for (const at of [a, arr]) expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
   });
 
   it('throws for an object whose class has no shape, whether marked or swept', () => {
@@ -282,6 +284,25 @@ describe('Collector', () => {
     col2.addRoots(rootsOf([kept, after]));
     expect(() => col2.collect()).toThrow(new RegExp(`${odd2}.*77`));
     for (const at of [kept, after]) expect(b2.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+  });
+
+  it('throws for an unreachable array whose length runs past the block, freeing nothing and leaving no mark', () => {
+    for (const stress of [false, true]) {
+      const b = newBlock();
+      const kept = make(b, NODE);
+      const bad = make(b, INTS, 2);
+      const after = make(b, PLAIN);
+      b.i8.fill(0x42, after + 16, after + 40);
+      setField(b, kept, 1, 0);
+      b.u32[(bad >>> 2) + 3] = 0x7fffffff;
+      const col = new Collector(b, shapeOf);
+      col.stress = stress;
+      col.addRoots(rootsOf([kept, after]));
+      expect(() => col.collect()).toThrow(new RegExp(`${bad}.*${INTS}.*2147483647`));
+      expect(b.isObject(bad)).toBe(true);
+      for (const at of [kept, bad, after]) expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+      for (let k = after + 16; k < after + 40; k++) expect(b.i8[k]).toBe(0x42);
+    }
   });
 
   it('in stress, fills freed objects with 0xDD and check throws for them', () => {
@@ -303,6 +324,15 @@ describe('Collector', () => {
   });
 
   it('frees exactly the unreachable objects of 200 random graphs and leaves survivors unchanged', () => {
+    randomGraphs(false);
+  });
+
+  it('does the same under stress, where freed memory is poisoned', () => {
+    randomGraphs(true);
+  });
+
+  /** Builds 200 random graphs and checks a collection (with `stress` as given) against a walk of the test's own. */
+  function randomGraphs(stress: boolean): void {
     const ids = [NODE, INTS, REFS, PLAIN, PAIR, LONGS];
     for (let seed = 1; seed <= 200; seed++) {
       const next = rng(seed);
@@ -362,6 +392,7 @@ describe('Collector', () => {
       let expectFreed = 0;
       for (const at of objs) if (!expected.has(at)) expectFreed += sizeOf(b, at);
       const col = new Collector(b, shapeOf);
+      col.stress = stress;
       col.addRoots(rootsOf(exact, maybe));
       const freedList: number[] = [];
       expect(col.collect((at) => freedList.push(at))).toBe(expectFreed);
@@ -373,5 +404,5 @@ describe('Collector', () => {
         expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
       }
     }
-  });
+  }
 });
