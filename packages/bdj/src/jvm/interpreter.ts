@@ -679,6 +679,39 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
   throwInto(jvm, t, exc);
 }
 
+/**
+ * Quick forms: what an instruction becomes once its reference is resolved, written over it in `JMethod.quick`
+ * (numbered above every real opcode). The interpreter's cases name them by number: JavaScriptCore makes a jump table
+ * of a switch only when every case is a number literal, and without one each instruction tests the cases in turn. The word after the opcode is an index into `JMethod.refs` (the field or method
+ * resolved), or for the instance field forms the field's slot.
+ */
+const Q_GETFIELD = 0x100;
+const Q_GETFIELD_WIDE = 0x101;
+const Q_PUTFIELD = 0x102;
+const Q_PUTFIELD_WIDE = 0x103;
+/** A static field of an initialised class: refs holds the field. */
+const Q_GETSTATIC = 0x104;
+const Q_PUTSTATIC = 0x105;
+/** refs holds the method resolved; the target is picked from the receiver's vtable. */
+const Q_INVOKEVIRTUAL = 0x106;
+/** refs holds the method called (after invokespecial's superclass rule). */
+const Q_INVOKESPECIAL = 0x107;
+/** refs holds the method called, of an initialised class. */
+const Q_INVOKESTATIC = 0x108;
+
+/** Makes `m`'s quick code: a copy of its bytecode at the same pcs, with no instruction quickened yet. */
+function quicken(m: JMethod): Int32Array {
+  m.refs = [];
+  return (m.quick = Int32Array.from(m.code!.code));
+}
+
+/** Rewrites the instruction at `pc` of `code` to quick form `op`, referring to `ref` through `refs`. */
+function quickenRef(code: Int32Array, refs: unknown[], pc: number, op: number, ref: unknown): void {
+  code[pc + 1] = refs.length;
+  refs.push(ref);
+  code[pc] = op;
+}
+
 function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   const prof = profile;
   let profMethod: JMethod | null = null;
@@ -701,7 +734,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
       profBudget = budget;
     }
     const cls = f.method.cls;
-    const code = f.method.code!.code;
+    const code = f.method.quick ?? quicken(f.method);
+    const refs = f.method.refs!;
     const stack = f.stack;
     const locals = f.locals;
     let pc = f.pc;
@@ -1313,6 +1347,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_GETSTATIC, fld);
             stack[sp] = fld.cls.staticValues[fld.slot]!;
             sp += fld.wide ? 2 : 1;
             pc += 3;
@@ -1326,6 +1361,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               f.sp = sp;
               if (!ensureInit(jvm, t, f, fld.cls)) continue outer;
             }
+            if (fld.cls.state === 'initialized') quickenRef(code, refs, pc, Q_PUTSTATIC, fld);
             sp -= fld.wide ? 2 : 1;
             fld.cls.staticValues[fld.slot] = stack[sp]!;
             pc += 3;
@@ -1335,6 +1371,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            code[pc + 1] = fld.slot;
+            code[pc] = fld.wide ? Q_GETFIELD_WIDE : Q_GETFIELD;
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             stack[sp - 1] = o.fields[fld.slot]!;
@@ -1346,6 +1384,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
+            code[pc + 1] = fld.slot;
+            code[pc] = fld.wide ? Q_PUTFIELD_WIDE : Q_PUTFIELD;
             sp -= fld.wide ? 2 : 1;
             const v = stack[sp]!;
             const o = stack[--sp] as JObject | null;
@@ -1359,6 +1399,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
+            if (!m.cls.isInterface) quickenRef(code, refs, pc, Q_INVOKEVIRTUAL, m);
             let target = m;
             if (m.cls.isInterface) target = selectMethod(recv.cls, m) ?? m;
             else if (m.vtableIndex >= 0) target = recv.cls.vtable[m.vtableIndex]!;
@@ -1383,6 +1424,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             ) {
               m = cls.superClass!.findMethod(m.name, m.desc) ?? m;
             }
+            quickenRef(code, refs, pc, Q_INVOKESPECIAL, m);
             f.sp = sp;
             call(jvm, t, f, m, pc + 3);
             continue outer;
@@ -1393,6 +1435,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             if (!m.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
             f.sp = sp;
             if (m.cls.state !== 'initialized' && !ensureInit(jvm, t, f, m.cls)) continue outer;
+            if (m.cls.state === 'initialized') quickenRef(code, refs, pc, Q_INVOKESTATIC, m);
             call(jvm, t, f, m, pc + 3);
             continue outer;
           }
@@ -1576,6 +1619,79 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             stack[sp++] = pc + 5;
             pc += s32(code, pc + 1);
             break;
+          case 0x100: { // Q_GETFIELD
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            pc += 3;
+            break;
+          }
+          case 0x101: { // Q_GETFIELD_WIDE
+            const o = stack[sp - 1] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            stack[sp - 1] = o.fields[code[pc + 1]!]!;
+            sp++;
+            pc += 3;
+            break;
+          }
+          case 0x102: { // Q_PUTFIELD
+            const v = stack[--sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x103: { // Q_PUTFIELD_WIDE
+            sp -= 2;
+            const v = stack[sp]!;
+            const o = stack[--sp] as JObject | null;
+            if (o === null) throw new PendingThrow('java/lang/NullPointerException');
+            o.fields[code[pc + 1]!] = v;
+            pc += 3;
+            break;
+          }
+          case 0x104: { // Q_GETSTATIC
+            const fld = refs[code[pc + 1]!] as JField;
+            stack[sp] = fld.cls.staticValues[fld.slot]!;
+            sp += fld.wide ? 2 : 1;
+            pc += 3;
+            break;
+          }
+          case 0x105: { // Q_PUTSTATIC
+            const fld = refs[code[pc + 1]!] as JField;
+            sp -= fld.wide ? 2 : 1;
+            fld.cls.staticValues[fld.slot] = stack[sp]!;
+            pc += 3;
+            break;
+          }
+          case 0x106: { // Q_INVOKEVIRTUAL
+            f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            const recv = stack[sp - m.argSlots] as JObject | null;
+            if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
+            const target = m.vtableIndex >= 0 ? recv.cls.vtable[m.vtableIndex]! : m;
+            if (target.access & ACC_ABSTRACT) {
+              throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+            }
+            f.sp = sp;
+            call(jvm, t, f, target, pc + 3);
+            continue outer;
+          }
+          case 0x107: { // Q_INVOKESPECIAL
+            f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
+            f.sp = sp;
+            call(jvm, t, f, m, pc + 3);
+            continue outer;
+          }
+          case 0x108: { // Q_INVOKESTATIC
+            f.pc = pc;
+            f.sp = sp;
+            call(jvm, t, f, refs[code[pc + 1]!] as JMethod, pc + 3);
+            continue outer;
+          }
           default:
             throw new PendingThrow('java/lang/VerifyError', `bad opcode ${op} in ${externalName(cls.name)}.${f.method.name}`);
         }
@@ -1588,7 +1704,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
 }
 
 
-function s32(code: Uint8Array, p: number): number {
+function s32(code: Int32Array, p: number): number {
   return (code[p]! << 24) | (code[p + 1]! << 16) | (code[p + 2]! << 8) | code[p + 3]!;
 }
 

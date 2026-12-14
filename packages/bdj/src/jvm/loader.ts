@@ -96,6 +96,13 @@ export interface JMethod {
   readonly loopHooks?: ReadonlyMap<number, LoopHookFn> | undefined;
   /** The interpreter's frameless shape of a trivial method (null: none; undefined: not known yet). */
   tiny?: Tiny | null | undefined;
+  /**
+   * The interpreter's copy of `code`, at the same pcs, made on the method's first run: instructions whose reference
+   * has been resolved are rewritten in it to quick forms (interpreter.ts), with what they resolved in `refs`.
+   */
+  quick?: Int32Array | undefined;
+  /** The fields and methods the quick forms in `quick` refer to, by the index their instruction carries. */
+  refs?: unknown[] | undefined;
   /** Null-filled locals and operand stack a new frame copies (the interpreter's cache). */
   frameTemplate?: { readonly locals: readonly JValue[]; readonly stack: readonly JValue[] } | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
@@ -282,6 +289,8 @@ export class JClass {
         loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
         frameTemplate: undefined,
         tiny: undefined,
+        quick: undefined,
+        refs: undefined,
       });
     }
     this.methods = methods;
