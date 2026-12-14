@@ -18,12 +18,15 @@ import type { NativeTable } from '@seikou/bdj/jvm/natives/index';
 import { colorModelIntrinsics, directRGB } from './color-model';
 import { jarTextIntrinsics, jarTextLoopHooks } from './jar-text';
 import { pngLoopHooks } from './png-rows';
-import { rectangleIntersection } from './rectangle';
+import { arrayListIntrinsics } from './array-list';
+import { rectangleIntersection, rectangleIntrinsics } from './rectangle';
 
 /** Installs the class library's intrinsics, loop hooks and helpers (JvmOptions.extraIntrinsics). */
 export function registerClassLibraryIntrinsics(table: NativeTable): void {
   table.intrinsify(colorModelIntrinsics);
   table.intrinsify(jarTextIntrinsics);
+  table.intrinsify(rectangleIntrinsics);
+  table.intrinsify(arrayListIntrinsics);
   table.hookLoops(pngLoopHooks);
   table.hookLoops(jarTextLoopHooks);
   table.helpers.rectangleIntersection = rectangleIntersection;

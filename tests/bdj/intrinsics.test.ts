@@ -394,6 +394,104 @@ describe('BDGraphicsBase.drawSpanN', () => {
     expect(counts.drawn).toBeGreaterThan(100);
     expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.7);
   });
+
+  it('a whole image (drawImageN): identical pixels, dirty area, result and exceptions, complete or not, flipped or not', async () => {
+    const key = 'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z';
+    const counts = { thrown: 0, drawn: 0, intrinsic: 0 };
+    for (let i = 0; i < 800; i++) {
+      const r = rng(7000 + i);
+      const g = randomGraphics(r);
+      const w = int(r, 1, 12);
+      const h = int(r, 1, 5);
+      const pixels = r() < 0.03 ? null : Array.from({ length: w * h - (r() < 0.05 ? int(r, 1, 3) : 0) }, () => pixel(r));
+      const consumer = r() < 0.5;
+      const status = r() < 0.85 ? 32 | int(r, 0, 31) : int(r, 0, 31);
+      const noImage = r() < 0.02;
+      const sw = pick(r, [-1, -1, w, int(r, 0, w + 1)]);
+      const sh = pick(r, [-1, -1, h, int(r, 0, h + 1)]);
+      const dw = r() < 0.9 ? sw : pick(r, [-1, 0, int(r, 1, w + 2)]);
+      const dh = r() < 0.9 ? sh : pick(r, [-1, 0, int(r, 1, h + 2)]);
+      const origin = [int(r, -2, 3), int(r, -1, 2)];
+      const bg = r() < 0.05 ? pixel(r) : null;
+      const ints = [int(r, -4, g.width - 1), int(r, -2, g.height - 1), dw, dh, pick(r, [0, 0, int(r, -1, 3)]), pick(r, [0, 0, int(r, -1, 2)]), sw, sh, int(r, 0, 1), int(r, 0, 1)];
+      const before = bytecodesIn(key);
+      const res = await both(async (s) => {
+        const o = await build(s, g);
+        s.jvm.setField(o, 'originX', 'I', origin[0]!);
+        s.jvm.setField(o, 'originY', 'I', origin[1]!);
+        const fields = { width: ['I', w], height: ['I', h], backBuffer: ['[I', pixels ? s.intArray(pixels) : null] } as const;
+        const img = noImage ? null : consumer ? s.object('java/awt/BDImageConsumer', { ...fields, status: ['I', status] }) : s.object('java/awt/BDImage', fields);
+        const colour = bg === null ? null : await s.construct('java/awt/Color', '(IZ)V', [bg, 1]);
+        const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, img, ...ints, colour, null]);
+        return { out, state: state(s, o) };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      tally(counts, g, res.off, bytecodesIn(key) === before);
+    }
+    expect(counts.thrown).toBeGreaterThan(5);
+    expect(counts.drawn).toBeGreaterThan(100);
+    expect(counts.intrinsic).toBeGreaterThan(counts.drawn * 0.5);
+  });
+});
+
+describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
+  it('leave the fields the Java code leaves, and throw where it throws', async () => {
+    const R = 'java/awt/Rectangle';
+    const edge = (r: () => number): number => pick(r, [int(r, -20, 60), int(r, -20, 60), int(r, 0, 2000), 0x7fffffff, -0x80000000, 0x7ffffff0, -1, 0]);
+    let intrinsic = 0;
+    for (let i = 0; i < 400; i++) {
+      const r = rng(52000 + i);
+      const a = [edge(r), edge(r), edge(r), edge(r)];
+      const b = [edge(r), edge(r), edge(r), edge(r)];
+      const c = [edge(r), edge(r), edge(r), edge(r)];
+      const other = pick(r, ['rect', 'rect', 'rect', 'rect', 'self', 'null'] as const);
+      const before = bytecodesIn(`${R}.add(Ljava/awt/Rectangle;)V`);
+      const res = await both(async (s) => {
+        const four = (o: JObject): JValue[] => ['x', 'y', 'width', 'height'].map((f) => s.field(o, f, 'I'));
+        const t = await s.construct(R, '(IIII)V', a);
+        const made = four(t);
+        const empty = (await s.call(R, 'isEmpty()Z', [t])).ret;
+        const o = other === 'null' ? null : other === 'self' ? t : await s.construct(R, '(IIII)V', b);
+        const added = await s.call(R, 'add(Ljava/awt/Rectangle;)V', [t, o]);
+        const sum = four(t);
+        await s.call(R, 'reshape(IIII)V', [t, ...c]);
+        return { made, empty, added, sum, reshaped: four(t), emptyAfter: (await s.call(R, 'isEmpty()Z', [t])).ret };
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      if (bytecodesIn(`${R}.add(Ljava/awt/Rectangle;)V`) === before) intrinsic++;
+    }
+    expect(intrinsic).toBeGreaterThan(300);
+    expect(bytecodesIn(`${R}.<init>(IIII)V`)).toBe(0);
+    expect(bytecodesIn(`${R}.reshape(IIII)V`)).toBe(0);
+    expect(bytecodesIn(`${R}.isEmpty()Z`)).toBe(0);
+  });
+});
+
+describe('ArrayList.get', () => {
+  it('returns the element the Java code returns, and throws where it throws', async () => {
+    const L = 'java/util/ArrayList';
+    const key = `${L}.get(I)Ljava/lang/Object;`;
+    let intrinsic = 0;
+    for (let i = 0; i < 60; i++) {
+      const r = rng(53000 + i);
+      const items = Array.from({ length: int(r, 0, 12) }, () => (r() < 0.1 ? null : `item ${int(r, 0, 99)}`));
+      const indexes = Array.from({ length: 6 }, () => (r() < 0.8 ? int(r, 0, Math.max(0, items.length - 1)) : int(r, -2, items.length + 12)));
+      const before = bytecodesIn(key);
+      const res = await both(async (s) => {
+        const list = await s.construct(L, '()V', []);
+        for (const item of items) await s.call(L, 'add(Ljava/lang/Object;)Z', [list, item === null ? null : s.jvm.heap.newString(item)]);
+        const outs: unknown[] = [];
+        for (const index of indexes) {
+          const o = await s.call(L, 'get(I)Ljava/lang/Object;', [list, index]);
+          outs.push(o.thrown ?? (o.ret === null ? null : s.jvm.heap.jsString(o.ret as JObject)));
+        }
+        return outs;
+      });
+      expect(res.on, `case ${i}`).toEqual(res.off);
+      if (bytecodesIn(key) === before) intrinsic++;
+    }
+    expect(intrinsic).toBeGreaterThan(15);
+  });
 });
 
 describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases backBuffer)', () => {

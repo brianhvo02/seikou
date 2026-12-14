@@ -23,6 +23,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
 - **More discs file themselves.** A new disc on the NAS is now filed without asking in five more cases: a name that fits one anime and otherwise only live-action works, in a library that is mostly anime; a folder that says `Season 2` beside the first season's name; a volume's folder holding one disc, whatever the disc is called; a folder of discs whose names end in 1, 2, 3; and a DVD in a folder of its own inside a Blu-ray set, which goes to that title's extras. Discs you filed yourself stay where you put them.
 
+### Changed
+
+- **Blu-ray Java menus respond faster**, most of all where the browser runs without its JavaScript compiler (Lockdown Mode on iPhone, iPad and Mac).
+
 ### Fixed
 
 - **A season's discs no longer split into two editions over one repeated episode.** Where a disc ends on an episode and the next disc opens with it again (its extended cut, say), the NAS showed the first of the two as a separate one-disc edition, so the season looked like it was missing a disc.
