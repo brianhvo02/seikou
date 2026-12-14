@@ -360,8 +360,10 @@ export function defineConformance(options: Partial<JvmOptions> = {}): void {
       const slice = jvm.threads.slice;
       const every = jvm.threads.collectEvery;
       jvm.threads.slice = 1;
-      // under the collector's stress run, a collection every `slice` bytecodes still, not one per bytecode
-      jvm.threads.collectEvery = every * slice;
+      // under the collector's stress run, not a collection per bytecode (hours) but one every 997 slices: a prime, so
+      // that the collections fall at a different point of the four putters' lockstep each time, not always after the
+      // same thread's same instruction as a round interval would
+      if (every > 0) jvm.threads.collectEvery = 997;
       try {
         await runCapturing(jvm, io, 'conformance/Concurrent');
       } finally {
