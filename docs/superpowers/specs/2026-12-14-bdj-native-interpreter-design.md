@@ -284,6 +284,34 @@ figures now carry the heap's use, block, maximum, collections and collecting tim
 Stress mode now also checks the reference a store writes, and under it a thread holding more than 10,000 entries
 outside any native scope throws (a leak detector for start chains that never use `inScope`).
 
+### What stage 2 inherits
+
+Facts about the storage as stage 1 left it, for whoever writes the C loop:
+
+- The header is four 32-bit words: the class id at +0; the identity hash at +4 (low 31 bits; the top bit is reserved
+  and stays 0, since the collector marks in a bitmap of its own); at +8 an index into the monitor side table (0: no
+  monitor), not an owner and count as section 4.2 planned, so an uncontended monitor in C needs that table or a new
+  header word; at +12 an array's length, or, for an object that is not an array, an index into the native-data
+  table (0: none).
+- The allocator's state lives in JavaScript, outside the block: the size classes' free-list heads, the object-start
+  bitmap, the bump pointer and the byte counters. Before a C allocation fast path exists it must move into the block
+  with one owner, read and written by C and TypeScript alike.
+- A thread's values (its frames' locals and operand stacks) are still a JavaScript array, scanned conservatively.
+  Once they are 8-byte untyped slots in the block, the low words of longs and doubles will look like references
+  and pin objects too.
+- The held lists and the natives' scopes are keyed by the thread's frame count, and depend on the marker frame a
+  native call pushes.
+- A quickened `getstatic` or `putstatic` holds the absolute address of its field. Statics objects never move: a
+  class's statics are laid out before its statics object is made, and none is added after.
+- `Unsafe`'s offsets are field slots and element indexes, not byte offsets.
+- A typed view of the block must be taken after the last thing that can allocate (an allocation, a class load, an
+  `Invoke`, a `Suspend`): the block is replaced when it grows. Stress mode detaches the old buffer then, so a stale
+  view reads as empty, as a WebAssembly memory's old buffer will.
+- Collections run only at slice boundaries, from the scheduler, and through the allocating instructions' retry (an
+  instruction that finds no room ends the slice so that a collection runs, then tries once more).
+- Whether a collection's pause shows in a menu animation depends on the bytes allocated per frame, which has not
+  been measured.
+
 ## 10. Decisions (the owner, 2026-12-14)
 
 - The Apple TV app is meant to become a real part of the project, given that it is feasible; this work has its main

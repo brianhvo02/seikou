@@ -14,7 +14,10 @@ import type { JArray, JObject, Ref } from './values';
 import { CLASSES, U16, U32, U8, allocate, allocateObject, inEmergency } from './store';
 import { nativeData, setNativeData } from './object';
 
-/** The identity hash's bits in the header's second word; the top bit is the collector's mark. */
+/**
+ * The identity hash's bits in the header's second word; the top bit is reserved and stays 0 (the collector keeps its
+ * marks in a bitmap of its own).
+ */
 const HASH = 0x7fffffff;
 
 /**

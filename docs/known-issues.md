@@ -726,6 +726,11 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   garbage a collection would free. A class's statics object is taken from the reserve when the heap is at its limit,
   and class loading throws `OutOfMemoryError` when even the reserve has no room. A disc that needs more than the
   limit fails inside Java, where libbluray's JVM would grow.
+- **The Java heap's block never shrinks, and its free space is not merged.** A small request is served only from its
+  own size class's free list (or the block's unused end), and large free spans are split but never joined, so over a
+  long session the block's size can creep toward the sum of each size class's peak use rather than the peak of the
+  whole. The phone memory budget checks do not count the block. *Revisit when* a long replay has measured the
+  block's growth, and decide it with the native loop's allocator.
 - **With no JavaScript JIT the interpreter is about 8% slower than before the objects moved into the block, and a
   collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
   nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
