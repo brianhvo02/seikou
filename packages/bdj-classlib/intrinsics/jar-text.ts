@@ -20,6 +20,7 @@
 import type { JClass } from '@seikou/bdj/jvm/loader';
 import type { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
+import { arrayLength, bytes as bytesOf, chars as charsOf, getInt, getRef, ints as intsOf, setInt } from '@seikou/bdj/jvm/object';
 import { DECLINE, monitorFree, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { mulAdd } from '@seikou/bdj/jvm/natives/intrinsics/crypto';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
@@ -28,9 +29,9 @@ const stringValue = perClass((cls) => slotOf(cls, 'value', '[C'));
 
 /** The chars of a java.lang.String, or null (a null string, or one without its value). */
 function chars(s: JValue | undefined): Uint16Array | null {
-  if (s === null || s === undefined || typeof s !== 'object' || !('fields' in s)) return null;
-  const v = s.fields[stringValue(s.cls)] as JArray | null;
-  return v === null ? null : (v.data as Uint16Array);
+  if (s === null || s === undefined || typeof s !== 'object') return null;
+  const v = getRef(s, stringValue(s.cls));
+  return v === null ? null : charsOf(v);
 }
 
 const readyClasses = new WeakMap<Jvm, Map<string, JClass>>();
@@ -60,7 +61,7 @@ const fastReadLineScan: LoopHookFn = (_jvm, _t, _m, locals) => {
   let tpos = locals[8] as number;
   const maxpos = locals[9] as number;
   if (bufArr === null) return DECLINE;
-  const buf = bufArr.data as Int8Array;
+  const buf = bytesOf(bufArr);
   if (tpos < 0 || maxpos > buf.length) return DECLINE; // the bytecode throws (or reads) where the hook would not
   while (tpos < maxpos && buf[tpos++] !== 10);
   locals[8] = tpos;
@@ -81,11 +82,11 @@ const fastReadLine: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const len = stack[base + 3] as number;
   if (len <= 0) return 0; // the loop does not run
   const s = fastStreamSlots(m.cls);
-  const bufArr = self.fields[s.buf] as JArray | null;
-  const count = self.fields[s.count] as number;
-  const pos = self.fields[s.pos] as number;
+  const bufArr = getRef(self, s.buf);
+  const count = getInt(self, s.count);
+  const pos = getInt(self, s.pos);
   if (bufArr === null || bArr === null) return DECLINE;
-  const buf = bufArr.data as Int8Array;
+  const buf = bytesOf(bufArr);
   const avail = count - pos;
   if (avail <= 0 || pos < 0 || count > buf.length) return DECLINE; // fill() first
   const n = Math.min(len, avail);
@@ -94,10 +95,10 @@ const fastReadLine: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const got = tpos - pos;
   // the line goes on past the buffer: the bytecode refills it and loops
   if (buf[tpos - 1] !== 10 && got < len) return DECLINE;
-  const out = bArr.data as Int8Array;
+  const out = bytesOf(bArr);
   if (off < 0 || off + got > out.length) return DECLINE; // System.arraycopy throws
   out.set(buf.subarray(pos, tpos), off);
-  self.fields[s.pos] = tpos;
+  setInt(self, s.pos, tpos);
   return got;
 };
 
@@ -122,15 +123,14 @@ const lineReaderSlots = perClass((cls) => ({
 const lineReaderChars: LoopHookFn = (_jvm, _t, m, locals) => {
   const self = locals[0] as JObject;
   const s = lineReaderSlots(m.cls);
-  const f = self.fields;
-  if (f[s.inStream] === null) return DECLINE; // a Reader's chars: left to the bytecode
-  const inArr = f[s.inByteBuf] as JArray | null;
-  const lineArr = f[s.lineBuf] as JArray | null;
+  if (getRef(self, s.inStream) === null) return DECLINE; // a Reader's chars: left to the bytecode
+  const inArr = getRef(self, s.inByteBuf);
+  const lineArr = getRef(self, s.lineBuf);
   if (inArr === null || lineArr === null) return DECLINE;
-  const inBuf = inArr.data as Int8Array;
-  const line = lineArr.data as Uint16Array;
-  let inOff = f[s.inOff] as number;
-  const inLimit = f[s.inLimit] as number;
+  const inBuf = bytesOf(inArr);
+  const line = charsOf(lineArr);
+  let inOff = getInt(self, s.inOff);
+  const inLimit = getInt(self, s.inLimit);
   let len = locals[1] as number;
   let c = locals[2] as number;
   if (inOff < 0 || len < 0) return DECLINE;
@@ -142,7 +142,7 @@ const lineReaderChars: LoopHookFn = (_jvm, _t, m, locals) => {
     line[len++] = c;
     inOff++;
   }
-  f[s.inOff] = inOff;
+  setInt(self, s.inOff, inOff);
   locals[1] = len;
   locals[2] = c;
   return 21;
@@ -160,9 +160,9 @@ const digesterSlots = perClass((cls) => ({ rawBytes: slotOf(cls, 'rawBytes', '[B
  * and goes back to the loop head (pc 23) at the first line end, or at len.
  */
 const findSectionScan: LoopHookFn = (_jvm, _t, m, locals) => {
-  const rawArr = (locals[0] as JObject).fields[digesterSlots(m.cls).rawBytes] as JArray | null;
+  const rawArr = getRef(locals[0] as JObject, digesterSlots(m.cls).rawBytes);
   if (rawArr === null) return DECLINE;
-  const raw = rawArr.data as Int8Array;
+  const raw = bytesOf(rawArr);
   let i = locals[3] as number;
   const len = locals[4] as number;
   if (i < 0) return DECLINE;
@@ -196,8 +196,8 @@ const asciiStringCopy: LoopHookFn = (_jvm, _t, _m, locals) => {
   const valueArr = locals[5] as JArray | null;
   const i = locals[6] as number;
   if (asciiArr === null || valueArr === null) return DECLINE;
-  const ascii = asciiArr.data as Int8Array;
-  const value = valueArr.data as Uint16Array;
+  const ascii = bytesOf(asciiArr);
+  const value = charsOf(valueArr);
   if (i < 0 || i > value.length || offset < 0 || offset + i > ascii.length) return DECLINE;
   for (let k = i - 1; k >= 0; k--) value[k] = ascii[k + offset]! & 0xff;
   locals[6] = -1;
@@ -219,8 +219,8 @@ const utfAsciiRun: LoopHookFn = (_jvm, _t, _m, locals) => {
   let count = locals[7] as number;
   let cc = locals[8] as number;
   if (bytesArr === null || charsArr === null) return DECLINE;
-  const bytes = bytesArr.data as Int8Array;
-  const out = charsArr.data as Uint16Array;
+  const bytes = bytesOf(bytesArr);
+  const out = charsOf(charsArr);
   if (count < 0 || cc < 0 || utflen > bytes.length || cc + (utflen - count) > out.length) return DECLINE;
   let c = locals[4] as number;
   while (count < utflen) {
@@ -250,8 +250,8 @@ const utf8AsciiRun: LoopHookFn = (_jvm, _t, _m, locals) => {
   let dp = locals[7] as number;
   const end = locals[9] as number;
   if (saArr === null || daArr === null) return DECLINE;
-  const sa = saArr.data as Int8Array;
-  const da = daArr.data as Uint16Array;
+  const sa = bytesOf(saArr);
+  const da = charsOf(daArr);
   if (sp < 0 || dp < 0 || end > da.length || sp + (end - dp) > sa.length) return DECLINE;
   while (dp < end && sa[sp]! >= 0) da[dp++] = sa[sp++]!;
   locals[4] = sp;
@@ -272,7 +272,7 @@ const byteStreamClasses = new WeakMap<Jvm, JClass>();
  * with nothing changed.
  */
 function takeBytes(jvm: Jvm, t: Parameters<IntrinsicFn>[1], self: JObject, n: number): { readonly buf: Int8Array; readonly at: number } | null {
-  const input = self.fields[filterSlots(self.cls).in] as JObject | null;
+  const input = getRef(self, filterSlots(self.cls).in);
   if (input === null) return null;
   let bais = byteStreamClasses.get(jvm);
   if (!bais) {
@@ -282,12 +282,12 @@ function takeBytes(jvm: Jvm, t: Parameters<IntrinsicFn>[1], self: JObject, n: nu
   }
   if (input.cls !== bais || !monitorFree(t, input)) return null;
   const s = byteStreamSlots(bais);
-  const bufArr = input.fields[s.buf] as JArray | null;
-  const pos = input.fields[s.pos] as number;
-  const count = input.fields[s.count] as number;
-  if (bufArr === null || pos < 0 || pos + n > count || pos + n > bufArr.data.length) return null;
-  input.fields[s.pos] = pos + n;
-  return { buf: bufArr.data as Int8Array, at: pos };
+  const bufArr = getRef(input, s.buf);
+  const pos = getInt(input, s.pos);
+  const count = getInt(input, s.count);
+  if (bufArr === null || pos < 0 || pos + n > count || pos + n > arrayLength(bufArr)) return null;
+  setInt(input, s.pos, pos + n);
+  return { buf: bytesOf(bufArr), at: pos };
 }
 
 /** DataInputStream.readInt(): four read() calls, big-endian. */
@@ -317,10 +317,10 @@ const jarMatch: IntrinsicFn = (jvm, _t, _m, stack, base) => {
   const lastArr = stack[base + 3] as JArray | null;
   const sftArr = stack[base + 4] as JArray | null;
   if (srcArr === null || bArr === null || lastArr === null || sftArr === null || !ready(jvm, 'java/lang/Math')) return DECLINE;
-  const src = srcArr.data as Uint16Array;
-  const b = bArr.data as Int8Array;
-  const lastOcc = lastArr.data as Int32Array;
-  const optoSft = sftArr.data as Int32Array;
+  const src = charsOf(srcArr);
+  const b = bytesOf(bArr);
+  const lastOcc = intsOf(lastArr);
+  const optoSft = intsOf(sftArr);
   const len = src.length;
   // lastOcc is indexed by c & 0x7f, optoSft by j < len: either too short would throw in the bytecode
   if (lastOcc.length < 128 || optoSft.length < len) return DECLINE;
@@ -392,8 +392,8 @@ const b2iBig: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   const outOfs = stack[base + 3] as number;
   const len = stack[base + 4] as number;
   if (inArr === null || outArr === null) return DECLINE;
-  const src = inArr.data as Int8Array;
-  const out = outArr.data as Int32Array;
+  const src = bytesOf(inArr);
+  const out = intsOf(outArr);
   // the bounds check that throws, and a length the loops would not end on a word boundary of
   if (inOfs < 0 || src.length - inOfs < len || outOfs < 0 || out.length - outOfs < ((len / 4) | 0)) return DECLINE;
   if (len <= 0) return undefined; // no word to convert, on every path
@@ -404,7 +404,7 @@ const b2iBig: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   return undefined;
 };
 
-const hashMapStringSlots = perClass((cls) => ({ value: slotOf(cls, 'value', '[C'), hash: slotOf(cls, 'hash', 'I') }));
+const hashMapStringSlots = perClass((cls) => ({ value: slotOf(cls, 'value', '[C'), hashAt: slotOf(cls, 'hash', 'I') }));
 const stringClasses = new WeakMap<Jvm, JClass>();
 
 /**
@@ -422,31 +422,31 @@ const hashMapHash: IntrinsicFn = (jvm, _t, _m, stack, base) => {
   }
   if (key.cls !== str) return DECLINE;
   const s = hashMapStringSlots(str);
-  let h = key.fields[s.hash] as number;
+  let h = getInt(key, s.hashAt);
   if (h === 0) {
-    const valueArr = key.fields[s.value] as JArray | null;
+    const valueArr = getRef(key, s.value);
     if (valueArr === null) return DECLINE;
-    const value = valueArr.data as Uint16Array;
+    const value = charsOf(valueArr);
     for (let i = 0; i < value.length; i++) h = (Math.imul(31, h) + value[i]!) | 0;
-    if (value.length > 0) key.fields[s.hash] = h;
+    if (value.length > 0) setInt(key, s.hashAt, h);
   }
   return h ^ (h >>> 16);
 };
 
-const equalBytesSlots = perClass((cls) => ({ b: slotOf(cls, 'b', '[B'), hash: slotOf(cls, 'hash', 'I') }));
+const equalBytesSlots = perClass((cls) => ({ b: slotOf(cls, 'b', '[B'), hashAt: slotOf(cls, 'hash', 'I') }));
 
 /** sun.security.util.Cache$EqualByteArray.hashCode(): the cached hash, or b.length + 1 + 37 * each unsigned byte. */
 const equalBytesHash: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const self = stack[base] as JObject;
   const s = equalBytesSlots(m.cls);
-  let h = self.fields[s.hash] as number;
+  let h = getInt(self, s.hashAt);
   if (h !== 0) return h;
-  const bArr = self.fields[s.b] as JArray | null;
+  const bArr = getRef(self, s.b);
   if (bArr === null) return DECLINE;
-  const b = bArr.data as Int8Array;
+  const b = bytesOf(bArr);
   h = b.length + 1;
   for (let i = 0; i < b.length; i++) h = (h + (b[i]! & 255) * 37) | 0;
-  self.fields[s.hash] = h;
+  setInt(self, s.hashAt, h);
   return h;
 };
 
@@ -471,7 +471,7 @@ const checkedMulAdd: IntrinsicFn = (jvm, t, m, stack, base) => {
   const offset = stack[base + 2] as number;
   const len = stack[base + 3] as number;
   if (out === null || input === null) return DECLINE;
-  if (len > input.data.length || offset < 0 || offset > out.data.length - 1 || len > out.data.length - offset) return DECLINE;
+  if (len > arrayLength(input) || offset < 0 || offset > arrayLength(out) - 1 || len > arrayLength(out) - offset) return DECLINE;
   return mulAdd(jvm, t, m, stack, base);
 };
 
@@ -484,7 +484,7 @@ const addOne: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   let mlen = stack[base + 2] as number;
   const carry = stack[base + 3] as number;
   if (aArr === null) return DECLINE;
-  const a = aArr.data as Int32Array;
+  const a = intsOf(aArr);
   let offset = (a.length - 1 - mlen - (stack[base + 1] as number)) | 0;
   if (offset < 0 || offset >= a.length) return DECLINE; // the first access throws
   const sum = (a[offset]! >>> 0) + (carry >>> 0);
@@ -505,8 +505,8 @@ const addOne: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
  */
 const destructiveMulAdd: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   const xArr = stack[base] as JArray | null;
-  if (xArr === null || xArr.data.length === 0) return DECLINE; // the bytecode throws
-  const x = xArr.data as Int32Array;
+  if (xArr === null || arrayLength(xArr) === 0) return DECLINE; // the bytecode throws
+  const x = intsOf(xArr);
   const y = (stack[base + 1] as number) >>> 0;
   const z = (stack[base + 2] as number) >>> 0;
   const yl = y & 0xffff;

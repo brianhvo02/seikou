@@ -15,7 +15,8 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH Classpath-exception-2.0
  */
 
-import type { JArray, JObject } from '@seikou/bdj/jvm/values';
+import type { JObject } from '@seikou/bdj/jvm/values';
+import { floats, getInt, getRef, ints } from '@seikou/bdj/jvm/object';
 import { DECLINE, f2i, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import type { IntrinsicFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
@@ -44,18 +45,17 @@ function component(pixel: number, idx: number, masks: Int32Array, offsets: Int32
 
 /** DirectColorModel.getRGB as a function of the pixel, when is_sRGB and no pixel can make the bytecode throw. */
 export function directRGB(cm: JObject): ((pixel: number) => number) | null {
-  const fields = cm.fields;
   const s = slots(cm.cls);
-  if (fields[s.isSRGB] === 0) return null;
-  const supportsAlpha = fields[s.supportsAlpha] !== 0;
-  const premultiplied = fields[s.isAlphaPremultiplied] !== 0;
-  const masksArr = fields[s.maskArray] as JArray | null;
-  const offsetsArr = fields[s.maskOffsets] as JArray | null;
-  const scaleArr = fields[s.scaleFactors] as JArray | null;
+  if (getInt(cm, s.isSRGB) === 0) return null;
+  const supportsAlpha = getInt(cm, s.supportsAlpha) !== 0;
+  const premultiplied = getInt(cm, s.isAlphaPremultiplied) !== 0;
+  const masksArr = getRef(cm, s.maskArray);
+  const offsetsArr = getRef(cm, s.maskOffsets);
+  const scaleArr = getRef(cm, s.scaleFactors);
   if (masksArr === null || offsetsArr === null || scaleArr === null) return null;
-  const masks = masksArr.data as Int32Array;
-  const offsets = offsetsArr.data as Int32Array;
-  const scale = scaleArr.data as Float32Array;
+  const masks = ints(masksArr);
+  const offsets = ints(offsetsArr);
+  const scale = floats(scaleArr);
   const needed = supportsAlpha || premultiplied ? 4 : 3;
   if (masks.length < needed || offsets.length < needed || scale.length < needed) return null;
   return (pixel) => {

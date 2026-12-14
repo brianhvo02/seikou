@@ -9,7 +9,8 @@
  */
 
 import type { JClass } from '../../loader';
-import type { JArray, JObject } from '../../values';
+import type { JObject } from '../../values';
+import { arrayLength, getInt, getRef, ints } from '../../object';
 import { perClass, slotOf } from './common';
 import type { ClassLibraryHelpers } from './common';
 
@@ -18,10 +19,10 @@ const indexSlots = perClass((cls) => ({ rgb: slotOf(cls, 'rgb', '[I'), pixelMask
 /** IndexColorModel.getRGB(int) (final): rgb[pixel & pixel_mask], when no pixel can index outside rgb. */
 function indexRGB(cm: JObject): ((pixel: number) => number) | null {
   const s = indexSlots(cm.cls);
-  const rgbArr = cm.fields[s.rgb] as JArray | null;
-  const mask = cm.fields[s.pixelMask] as number;
-  if (rgbArr === null || mask < 0 || mask >= rgbArr.data.length) return null;
-  const rgb = rgbArr.data as Int32Array;
+  const rgbArr = getRef(cm, s.rgb);
+  const mask = getInt(cm, s.pixelMask);
+  if (rgbArr === null || mask < 0 || mask >= arrayLength(rgbArr)) return null;
+  const rgb = ints(rgbArr);
   return (pixel) => rgb[pixel & mask]!;
 }
 

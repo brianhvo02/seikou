@@ -16,6 +16,7 @@
  */
 
 import type { JObject } from '@seikou/bdj/jvm/values';
+import { getInt, setInt } from '@seikou/bdj/jvm/object';
 import { DECLINE, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import type { IntrinsicFn, Span } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
@@ -34,11 +35,11 @@ const rectangleSlots = perClass((cls) =>
 export function rectangleIntersection(clip: JObject, x: number, y: number, w: number, h: number, span: Span): boolean {
   const r = rectangleSlots(clip.cls);
   if (r === null || clip.cls.state !== 'initialized') return false;
-  const f = clip.fields;
-  let tx1 = f[r.x] as number;
-  let ty1 = f[r.y] as number;
-  let tx2 = tx1 + (f[r.width] as number); // exact: the sums of two ints are the longs Java computes
-  let ty2 = ty1 + (f[r.height] as number);
+  const f = clip;
+  let tx1 = getInt(f, r.x);
+  let ty1 = getInt(f, r.y);
+  let tx2 = tx1 + getInt(f, r.width); // exact: the sums of two ints are the longs Java computes
+  let ty2 = ty1 + getInt(f, r.height);
   const rx2 = x + w;
   const ry2 = y + h;
   if (tx1 < x) tx1 = x;
@@ -66,19 +67,19 @@ const slots = perClass((cls) => ({ x: slotOf(cls, 'x', 'I'), y: slotOf(cls, 'y',
  */
 const setFour: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  f[s.x] = stack[base + 1]!;
-  f[s.y] = stack[base + 2]!;
-  f[s.width] = stack[base + 3]!;
-  f[s.height] = stack[base + 4]!;
+  const f = stack[base] as JObject;
+  setInt(f, s.x, stack[base + 1] as number);
+  setInt(f, s.y, stack[base + 2] as number);
+  setInt(f, s.width, stack[base + 3] as number);
+  setInt(f, s.height, stack[base + 4] as number);
   return undefined;
 };
 
 /** Rectangle.isEmpty(). */
 const isEmpty: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  return (f[s.width] as number) <= 0 || (f[s.height] as number) <= 0 ? 1 : 0;
+  const f = stack[base] as JObject;
+  return getInt(f, s.width) <= 0 || getInt(f, s.height) <= 0 ? 1 : 0;
 };
 
 /**
@@ -91,25 +92,25 @@ const add: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const r = stack[base + 1] as JObject | null;
   if (r === null || rectangleSlots(self.cls) === null) return DECLINE;
   const s = slots(m.cls);
-  const f = self.fields;
-  const g = r.fields;
-  let tx2 = f[s.width] as number; // exact below: every sum and difference of ints fits a double
-  let ty2 = f[s.height] as number;
+  const f = self;
+  const g = r;
+  let tx2 = getInt(f, s.width); // exact below: every sum and difference of ints fits a double
+  let ty2 = getInt(f, s.height);
   if (tx2 < 0 || ty2 < 0) {
-    f[s.x] = g[s.x]!;
-    f[s.y] = g[s.y]!;
-    f[s.width] = g[s.width]!;
-    f[s.height] = g[s.height]!;
+    setInt(f, s.x, getInt(g, s.x));
+    setInt(f, s.y, getInt(g, s.y));
+    setInt(f, s.width, getInt(g, s.width));
+    setInt(f, s.height, getInt(g, s.height));
   }
-  let rx2 = g[s.width] as number;
-  let ry2 = g[s.height] as number;
+  let rx2 = getInt(g, s.width);
+  let ry2 = getInt(g, s.height);
   if (rx2 < 0 || ry2 < 0) return undefined;
-  let tx1 = f[s.x] as number;
-  let ty1 = f[s.y] as number;
+  let tx1 = getInt(f, s.x);
+  let ty1 = getInt(f, s.y);
   tx2 += tx1;
   ty2 += ty1;
-  const rx1 = g[s.x] as number;
-  const ry1 = g[s.y] as number;
+  const rx1 = getInt(g, s.x);
+  const ry1 = getInt(g, s.y);
   rx2 += rx1;
   ry2 += ry1;
   if (tx1 > rx1) tx1 = rx1;
@@ -120,10 +121,10 @@ const add: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   ty2 -= ty1;
   if (tx2 > 2147483647) tx2 = 2147483647;
   if (ty2 > 2147483647) ty2 = 2147483647;
-  f[s.x] = tx1;
-  f[s.y] = ty1;
-  f[s.width] = tx2 | 0; // l2i keeps the low 32 bits
-  f[s.height] = ty2 | 0;
+  setInt(f, s.x, tx1);
+  setInt(f, s.y, ty1);
+  setInt(f, s.width, tx2 | 0); // l2i keeps the low 32 bits
+  setInt(f, s.height, ty2 | 0);
   return undefined;
 };
 
@@ -132,12 +133,12 @@ const copyFour: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const r = stack[base + 1] as JObject | null;
   if (r === null) return DECLINE;
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  const g = r.fields;
-  f[s.x] = g[s.x]!;
-  f[s.y] = g[s.y]!;
-  f[s.width] = g[s.width]!;
-  f[s.height] = g[s.height]!;
+  const f = stack[base] as JObject;
+  const g = r;
+  setInt(f, s.x, getInt(g, s.x));
+  setInt(f, s.y, getInt(g, s.y));
+  setInt(f, s.width, getInt(g, s.width));
+  setInt(f, s.height, getInt(g, s.height));
   return undefined;
 };
 
@@ -152,9 +153,9 @@ const setBounds: IntrinsicFn = (jvm, t, m, stack, base) =>
 /** resize(int width, int height): stores the two fields. */
 const resize: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  f[s.width] = stack[base + 1]!;
-  f[s.height] = stack[base + 2]!;
+  const f = stack[base] as JObject;
+  setInt(f, s.width, stack[base + 1] as number);
+  setInt(f, s.height, stack[base + 2] as number);
   return undefined;
 };
 
@@ -166,30 +167,30 @@ const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
 
 /** translate's step for one axis: the moved position, clamped on overflow, with the size adjusted as the bytecode does. */
-function moved(f: JObject['fields'], at: number, size: number, d: number): void {
-  const old = f[at] as number;
+function moved(f: JObject, at: number, size: number, d: number): void {
+  const old = getInt(f, at);
   let v = (old + d) | 0;
   if (d < 0) {
     if (v > old) {
       // moved left or up past the smallest int
-      if ((f[size] as number) >= 0) f[size] = ((f[size] as number) + ((v - INT_MIN) | 0)) | 0;
+      if (getInt(f, size) >= 0) setInt(f, size, (getInt(f, size) + ((v - INT_MIN) | 0)) | 0);
       v = INT_MIN;
     }
   } else if (v < old) {
     // moved right or down past the largest int
-    if ((f[size] as number) >= 0) {
-      f[size] = ((f[size] as number) + ((v - INT_MAX) | 0)) | 0;
-      if ((f[size] as number) < 0) f[size] = INT_MAX;
+    if (getInt(f, size) >= 0) {
+      setInt(f, size, (getInt(f, size) + ((v - INT_MAX) | 0)) | 0);
+      if (getInt(f, size) < 0) setInt(f, size, INT_MAX);
     }
     v = INT_MAX;
   }
-  f[at] = v;
+  setInt(f, at, v);
 }
 
 /** translate(int dx, int dy). */
 const translate: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
+  const f = stack[base] as JObject;
   moved(f, s.x, s.width, stack[base + 1] as number);
   moved(f, s.y, s.height, stack[base + 2] as number);
   return undefined;
@@ -200,17 +201,17 @@ const intersects: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const r = stack[base + 1] as JObject | null;
   if (r === null) return DECLINE;
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  const g = r.fields;
-  let tw = f[s.width] as number;
-  let th = f[s.height] as number;
-  let rw = g[s.width] as number;
-  let rh = g[s.height] as number;
+  const f = stack[base] as JObject;
+  const g = r;
+  let tw = getInt(f, s.width);
+  let th = getInt(f, s.height);
+  let rw = getInt(g, s.width);
+  let rh = getInt(g, s.height);
   if (rw <= 0 || rh <= 0 || tw <= 0 || th <= 0) return 0;
-  const tx = f[s.x] as number;
-  const ty = f[s.y] as number;
-  const rx = g[s.x] as number;
-  const ry = g[s.y] as number;
+  const tx = getInt(f, s.x);
+  const ty = getInt(f, s.y);
+  const rx = getInt(g, s.x);
+  const ry = getInt(g, s.y);
   rw = (rw + rx) | 0;
   rh = (rh + ry) | 0;
   tw = (tw + tx) | 0;
@@ -222,10 +223,10 @@ const intersects: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 function made(jvm: Parameters<IntrinsicFn>[0], m: Parameters<IntrinsicFn>[2], x: number, y: number, width: number, height: number): JObject {
   const s = slots(m.cls);
   const o = jvm.heap.newObject(m.cls);
-  o.fields[s.x] = x;
-  o.fields[s.y] = y;
-  o.fields[s.width] = width;
-  o.fields[s.height] = height;
+  setInt(o, s.x, x);
+  setInt(o, s.y, y);
+  setInt(o, s.width, width);
+  setInt(o, s.height, height);
   return o;
 }
 
@@ -234,20 +235,20 @@ const union: IntrinsicFn = (jvm, _t, m, stack, base) => {
   const r = stack[base + 1] as JObject | null;
   if (r === null) return DECLINE;
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  const g = r.fields;
-  let tx2 = f[s.width] as number; // exact below: every sum and difference of ints fits a double
-  let ty2 = f[s.height] as number;
-  if (tx2 < 0 || ty2 < 0) return made(jvm, m, g[s.x] as number, g[s.y] as number, g[s.width] as number, g[s.height] as number);
-  let rx2 = g[s.width] as number;
-  let ry2 = g[s.height] as number;
-  if (rx2 < 0 || ry2 < 0) return made(jvm, m, f[s.x] as number, f[s.y] as number, f[s.width] as number, f[s.height] as number);
-  let tx1 = f[s.x] as number;
-  let ty1 = f[s.y] as number;
+  const f = stack[base] as JObject;
+  const g = r;
+  let tx2 = getInt(f, s.width); // exact below: every sum and difference of ints fits a double
+  let ty2 = getInt(f, s.height);
+  if (tx2 < 0 || ty2 < 0) return made(jvm, m, getInt(g, s.x), getInt(g, s.y), getInt(g, s.width), getInt(g, s.height));
+  let rx2 = getInt(g, s.width);
+  let ry2 = getInt(g, s.height);
+  if (rx2 < 0 || ry2 < 0) return made(jvm, m, getInt(f, s.x), getInt(f, s.y), getInt(f, s.width), getInt(f, s.height));
+  let tx1 = getInt(f, s.x);
+  let ty1 = getInt(f, s.y);
   tx2 += tx1;
   ty2 += ty1;
-  const rx1 = g[s.x] as number;
-  const ry1 = g[s.y] as number;
+  const rx1 = getInt(g, s.x);
+  const ry1 = getInt(g, s.y);
   rx2 += rx1;
   ry2 += ry1;
   if (tx1 > rx1) tx1 = rx1;
@@ -266,16 +267,16 @@ const intersection: IntrinsicFn = (jvm, _t, m, stack, base) => {
   const r = stack[base + 1] as JObject | null;
   if (r === null) return DECLINE;
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
-  const g = r.fields;
-  const rx = g[s.x] as number;
-  const ry = g[s.y] as number;
-  let tx1 = f[s.x] as number;
-  let ty1 = f[s.y] as number;
-  let tx2 = tx1 + (f[s.width] as number);
-  let ty2 = ty1 + (f[s.height] as number);
-  const rx2 = rx + (g[s.width] as number);
-  const ry2 = ry + (g[s.height] as number);
+  const f = stack[base] as JObject;
+  const g = r;
+  const rx = getInt(g, s.x);
+  const ry = getInt(g, s.y);
+  let tx1 = getInt(f, s.x);
+  let ty1 = getInt(f, s.y);
+  let tx2 = tx1 + getInt(f, s.width);
+  let ty2 = ty1 + getInt(f, s.height);
+  const rx2 = rx + getInt(g, s.width);
+  const ry2 = ry + getInt(g, s.height);
   if (tx1 < rx) tx1 = rx;
   if (ty1 < ry) ty1 = ry;
   if (tx2 > rx2) tx2 = rx2;

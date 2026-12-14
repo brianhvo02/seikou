@@ -6,7 +6,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import type { JClass, JMethod } from '../../loader';
+import type { JClass, JField, JMethod } from '../../loader';
+import { monitorOf } from '../../object';
 import type { JThread } from '../../threads';
 import type { Jvm } from '../../jvm';
 import type { JObject, JValue } from '../../values';
@@ -71,6 +72,13 @@ export function slotOf(cls: JClass, name: string, desc: string, isStatic = false
   return f.slot;
 }
 
+/** The static field `name` of `cls` itself or an ancestor, as getstatic resolves it, for `getStatic`. */
+export function staticFieldOf(cls: JClass, name: string, desc: string): JField {
+  const f = cls.findField(name, desc);
+  if (!f || !f.isStatic) throw new Error(`intrinsic: ${cls.name} has no static field ${name} ${desc}`);
+  return f;
+}
+
 /** Every perClass cache's reset of its one-entry fast path. */
 const fastPaths: (() => void)[] = [];
 
@@ -106,7 +114,7 @@ export function perClass<T>(make: (cls: JClass) => T): (cls: JClass) => T {
 
 /** True when `t` could enter and leave `o`'s monitor at once, with nothing else to see (no owner, no waiting entrants). */
 export function monitorFree(t: JThread, o: JObject): boolean {
-  const m = o.monitor;
+  const m = monitorOf(o);
   return m === null || m.owner === t || (m.owner === null && m.entrySet.length === 0);
 }
 

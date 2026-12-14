@@ -14,6 +14,8 @@ const ROOT = resolve(import.meta.dirname, '../..');
 
 /** Directories and files (relative to the repository) whose code must reach Java objects only through `object.ts`. */
 const CONVERTED: string[] = [
+  'packages/bdj-classlib/intrinsics',
+  'packages/bdj/src/jvm/natives/intrinsics',
   'packages/bdj/src/jvm/natives/awt.ts',
   'packages/bdj/src/jvm/natives/fonts.ts',
   'packages/bdj/src/jvm/natives/havi.ts',
