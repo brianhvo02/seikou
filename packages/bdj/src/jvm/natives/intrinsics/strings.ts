@@ -195,10 +195,13 @@ const parseIntWith =
     const str = stack[base] as JObject | null;
     const radix = fixedRadix ?? (stack[base + 1] as number);
     if (str === null || radix < 2 || radix > 36) return DECLINE;
-    const s = chars(str, stringSlots(classOf(str)).value);
-    if (s === null || s.length === 0) return DECLINE;
+    const slot = stringSlots(classOf(str)).value;
+    const before = chars(str, slot);
+    if (before === null || before.length === 0) return DECLINE;
     // the digits go through Character.digit, whose classes the bytecode would initialise
     if (!classReady(jvm, 'java/lang/Character') || !classReady(jvm, 'java/lang/CharacterData') || !classReady(jvm, 'java/lang/CharacterDataLatin1')) return DECLINE;
+    // taken again: classReady may load a class, whose statics object can grow the block and replace every view
+    const s = chars(str, slot)!;
     let i = 0;
     let negative = false;
     const first = s[0]!;

@@ -18,15 +18,16 @@ import { method, none } from './util';
 
 /**
  * ByteBuffer.allocate(n), for sun.misc.Perf's counters; a long counter is direct, as HotSpot's are, since PerfCounter
- * views it with asLongBuffer.
+ * views it with asLongBuffer. `fill`'s bytes are read in the continuation, after ByteBuffer.allocate has run: a view
+ * taken before it would be stale once the block grew.
  */
-function allocateBuffer(jvm: Jvm, t: JThread, n: number, fill?: Int8Array): NativeResult {
+function allocateBuffer(jvm: Jvm, t: JThread, n: number, fill?: JArray): NativeResult {
   const bb = jvm.bootClass('java/nio/ByteBuffer');
   return jvm.withInit(t, bb, () =>
     new Invoke(method(bb, fill ? 'allocate(I)Ljava/nio/ByteBuffer;' : 'allocateDirect(I)Ljava/nio/ByteBuffer;'), [n], (buf) => {
       if (fill) {
         const hb = jvm.getField(buf as JObject, 'hb', '[B') as JArray;
-        bytes(hb).set(fill.subarray(0, n));
+        bytes(hb).set(bytes(fill).subarray(0, n));
       }
       return buf;
     }),
@@ -60,7 +61,7 @@ export function registerMiscNatives(table: NativeTable): void {
     'sun/misc/Perf.detach(Ljava/nio/ByteBuffer;)V': none,
     'sun/misc/Perf.createLong(Ljava/lang/String;IIJ)Ljava/nio/ByteBuffer;': (ctx) => allocateBuffer(ctx.jvm, ctx.thread, 8),
     'sun/misc/Perf.createByteArray(Ljava/lang/String;II[BI)Ljava/nio/ByteBuffer;': (ctx, _self, _name, _v, _u, value, max) =>
-      allocateBuffer(ctx.jvm, ctx.thread, max as number, bytes(value as JArray)),
+      allocateBuffer(ctx.jvm, ctx.thread, max as number, value as JArray),
     'sun/misc/Perf.highResCounter()J': (ctx) => BigInt(Math.round(ctx.jvm.opts.nowMs() * 1e6)),
     'sun/misc/Perf.highResFrequency()J': () => 1_000_000_000n,
     'sun/misc/URLClassPath.getLookupCacheURLs(Ljava/lang/ClassLoader;)[Ljava/net/URL;': () => null,

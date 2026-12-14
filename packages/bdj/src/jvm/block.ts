@@ -60,6 +60,12 @@ export class Block {
   grows = 0;
   /** The buffer's size in bytes (kept apart: reading an ArrayBuffer's byteLength is a call without a JIT). */
   capacity: number;
+  /**
+   * Test mode (the store's stress mode): growing detaches the old buffer, so that a view taken before the growth reads
+   * as empty and writes nothing, as a WebAssembly memory's old buffer would once it grows. Off otherwise: a stale view
+   * still reads the values copied at the growth, so detaching would only turn a quiet bug into lost reads for people.
+   */
+  detachOnGrow = false;
 
   constructor(opts: { initialBytes: number; maxBytes: number }) {
     this.maxBytes = Math.min(Math.floor(opts.maxBytes / 8) * 8, MAX_BLOCK);
@@ -218,8 +224,13 @@ export class Block {
   private grow(needed: number): boolean {
     if (needed > this.maxBytes) return false;
     const size = Math.min(Math.max(this.buffer.byteLength * 2, round8(needed)), this.maxBytes);
-    const buffer = new ArrayBuffer(size);
-    new Uint8Array(buffer).set(this.v8);
+    let buffer: ArrayBuffer;
+    // ArrayBuffer.prototype.transfer (ES2024, in every supported browser and Node 24; not in the project's type lib)
+    if (this.detachOnGrow) buffer = (this.buffer as ArrayBuffer & { transfer(length: number): ArrayBuffer }).transfer(size);
+    else {
+      buffer = new ArrayBuffer(size);
+      new Uint8Array(buffer).set(this.v8);
+    }
     const starts = new Uint8Array(Math.ceil(size / 64));
     starts.set(this.starts);
     this.buffer = buffer;

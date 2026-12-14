@@ -220,6 +220,7 @@ function create(s: HeapSizes): Block {
   softMax = s.max;
   collector = new Collector(b, shapeOf, SHAPES);
   collector.stress = STRESS;
+  b.detachOnGrow = STRESS;
   collector.addRoots(allRoots);
   refresh(b);
   return b;
@@ -295,10 +296,14 @@ export function resetHeap(opts?: HeapSizes): void {
   sizes = opts ?? null;
 }
 
-/** Turns the stress test mode on or off: accessors check their object, and freed memory is poisoned. */
+/**
+ * Turns the stress test mode on or off: accessors check their object, freed memory is poisoned, and the block's old
+ * buffer is detached when it grows (a view kept across an allocation then reads as empty).
+ */
 export function setStress(on: boolean): void {
   STRESS = on;
   if (collector) collector.stress = on;
+  if (block) block.detachOnGrow = on;
 }
 
 /** Throws unless `at` is a live object's offset (the stress mode's check). */

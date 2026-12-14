@@ -202,6 +202,21 @@ describe('the heap and its collector', () => {
     expect(heapStats().collections - before).toBeGreaterThan(1);
   });
 
+  it('in stress, a view of the block taken before it grows is empty after, and the data is in the new block', () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 64 * MB });
+    setStress(true);
+    const intArray = jvm.loader.arrayOf(jvm.loader.primitive('I'));
+    const a = jvm.heap.newArray(intArray, 4);
+    const stale = ints(a);
+    stale.set([1, 2, 3, 4]);
+    const blockBefore = heapStats().blockBytes;
+    jvm.heap.newArray(intArray, blockBefore / 4); // more than the whole block: it grows
+    expect(heapStats().blockBytes).toBeGreaterThan(blockBefore);
+    expect(stale.length).toBe(0);
+    stale[0] = 99; // writes nothing
+    expect([...ints(a)]).toEqual([1, 2, 3, 4]);
+  });
+
   it("keeps an object a native holds only in its continuation across the Java call it makes, through a collection", async () => {
     const jvm = newJvm();
     setStress(true);
