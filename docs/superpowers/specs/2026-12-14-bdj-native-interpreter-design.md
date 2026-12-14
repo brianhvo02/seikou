@@ -13,7 +13,7 @@ Java instruction costs about 7 ns and menus feel immediate. Where it is not, the
   work of the earlier spec. One disc is fine at that speed. Another starts in 25 s (19 s of it Java) and animates a
   change of menu at 8 to 10 frames a second, each frame about 100 ms of Java with no hot spot left: 61% is the disc's
   own menu toolkit, tens of thousands of small calls;
-- Safari in Lockdown Mode and any other browser without a JIT;
+- Safari in Lockdown Mode and any other browser without a JIT (which stage 0 showed this work cannot help: section 8);
 - iPhone and iPad start-up, which misses its 10 s target by about a second even with a JIT (`docs/roadmap.md`).
 
 The loop prototype runs a simple instruction in 2.2 ns and a call with its return in about 24 ns on the same A12,
