@@ -200,16 +200,22 @@ export class BdjRuntime {
       systemProperties: JVM_PROPERTIES,
     });
     const host = this.logging(inner);
-    registerLibblurayNatives(
-      this.jvm.natives,
-      host,
-      fonts ? { loadFreeType: fonts.loadFreeType, fallbackFontPath: DEFAULT_FONT_PATH, log: deps.log } : { log: deps.log },
-    );
-    registerHaviNatives(this.jvm.natives, host);
-    registerVideoNatives(this.jvm.natives, host);
-    registerMediaTimeNatives(this.jvm.natives, host);
-    registerSoundNatives(this.jvm.natives, host);
-    registerJpegNatives(this.jvm.natives, host);
+    try {
+      registerLibblurayNatives(
+        this.jvm.natives,
+        host,
+        fonts ? { loadFreeType: fonts.loadFreeType, fallbackFontPath: DEFAULT_FONT_PATH, log: deps.log } : { log: deps.log },
+      );
+      registerHaviNatives(this.jvm.natives, host);
+      registerVideoNatives(this.jvm.natives, host);
+      registerMediaTimeNatives(this.jvm.natives, host);
+      registerSoundNatives(this.jvm.natives, host);
+      registerJpegNatives(this.jvm.natives, host);
+    } catch (e) {
+      // a runtime that cannot be set up gives its JVM's heap back at once: nothing else could close it
+      this.jvm.dispose();
+      throw e;
+    }
   }
 
   /**

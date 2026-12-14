@@ -130,17 +130,24 @@ export class Jvm {
     configureHeap(opts.heapBytes);
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
     addJvm(this.disposal.token, this.disposal.roots);
-    this.heap = new Heap(this);
-    this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
-    this.natives = new NativeTable();
-    registerBootstrapNatives(this.natives);
-    registerSchedulerNatives(this.natives);
-    registerJdkNatives(this.natives);
-    if (opts.intrinsics !== false) {
-      registerIntrinsics(this.natives);
-      opts.extraIntrinsics?.(this.natives);
+    // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
+    // cannot be read
+    try {
+      this.heap = new Heap(this);
+      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
+      this.natives = new NativeTable();
+      registerBootstrapNatives(this.natives);
+      registerSchedulerNatives(this.natives);
+      registerJdkNatives(this.natives);
+      if (opts.intrinsics !== false) {
+        registerIntrinsics(this.natives);
+        opts.extraIntrinsics?.(this.natives);
+      }
+      this.threads = new Scheduler(this, { slice: TIME_SLICE, nowMs: opts.nowMs, setTimer: opts.setTimer, ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}) });
+    } catch (e) {
+      dispose(this.disposal);
+      throw e;
     }
-    this.threads = new Scheduler(this, { slice: TIME_SLICE, nowMs: opts.nowMs, setTimer: opts.setTimer, ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}) });
   }
 
   /**

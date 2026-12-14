@@ -261,6 +261,17 @@ describe('the heap and its collector', () => {
     await done;
   });
 
+  it('leaves nothing registered with the heap when a JVM cannot be built (an unreadable boot jar)', () => {
+    const clock = new VirtualClock();
+    expect(() => new Jvm({ bootJars: [new Uint8Array(16)], nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} })).toThrow();
+    // the next collection reads only whole JVMs' roots, and no JVM is left undisposed
+    const jvm = newJvm();
+    expect(() => jvm.collect()).not.toThrow();
+    jvm.dispose();
+    made.splice(made.indexOf(jvm), 1);
+    expect(() => resetHeap()).not.toThrow();
+  });
+
   it('refuses to dispose a JVM from inside one of its natives', async () => {
     const jvm = newJvm();
     jvm.natives.register({ 'T.closeMe()V': (ctx) => void ctx.jvm.dispose() });
