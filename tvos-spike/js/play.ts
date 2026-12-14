@@ -82,6 +82,8 @@ const immediates: Array<() => void> = [];
 g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
 declare const idleWorst: () => number; declare const idleTotal: () => number;
 g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+/** The last key press: every drawing in the eight seconds after it is logged, to time a change of menu. */
+const trail = { at: 0, busy: 0 };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, busyAtKey: 0, keyToDraw: [] as string[] };
 /**
  * Bytecodes in each of Java's time slices. The scheduler lets the event loop in every 50 slices; at its usual 10,000
@@ -213,6 +215,7 @@ function drawBdj(plane: any): void {
       overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
       bdjStat.draws++;
       if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); if (!profileKeys) reportProfile(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`); }
+      if (trail.at && time() - trail.at < 8000) say(`  drawing ${(time() - trail.at).toFixed(0)} ms after the key (Java ${(idleTotal() - trail.busy).toFixed(0)} ms)`);
       if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(`${(time() - bdjStat.lastKeyAt).toFixed(0)} (Java ${(idleTotal() - bdjStat.busyAtKey).toFixed(0)})`); bdjStat.lastKeyAt = 0; }
     }
   }
@@ -373,7 +376,7 @@ g.setActive = (on: boolean): void => {
 };
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
-  keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal();
+  keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time(); bdjStat.busyAtKey = idleTotal(); trail.at = time(); trail.busy = idleTotal();
   if (profile && profileKeys && bdjStat.keys === 1) { setBytecodeProfile(profile); setTimeout(reportProfile, 25_000); }
   if (k === 'playpause') {
     if (!active) release();
