@@ -68,6 +68,8 @@ function moduleOf(file: string, spec: string): string | null {
  * The storage a source text (the file at `file`, relative to the repository) imports: each `import` or `export ... from`
  * of a storage name (STORAGE_NAMES from store.ts, any value from block.ts or collector.ts), and any namespace or
  * whole-module import of those modules, as `line: text`. Type-only imports and specifiers are skipped.
+ * The rule reads imports with a regular expression: `.js` specifiers, template-literal dynamic imports and `require`
+ * are not seen (the BD-J sources use none).
  */
 export function storageImports(file: string, src: string): string[] {
   const text = stripComments(src, true);
