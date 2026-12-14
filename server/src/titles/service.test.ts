@@ -2031,7 +2031,7 @@ describe('TitleService places on a disc', () => {
   const TIDE = entry('anilist:970', { english: 'Tide Pool Diaries' }, {
     episodes: 12,
     runtimeMin: 24,
-    relations: [{ type: 'SEQUEL', id: 'anilist:971', format: 'TV' }] as Entry['relations'],
+    relations: [{ type: 'SEQUEL', id: 'anilist:971', format: 'TV', startDate: 20220101 }],
   });
 
   it('loads and keeps the titles of a record with a film and a season listing, walking the season\'s chain', async () => {

@@ -456,6 +456,11 @@ export interface DiscListings {
     readonly label: string | null;
     readonly titleName: string | null;
     readonly fromMatch: boolean;
+    /**
+     * How many episodes the disc holds in its own filing's season, by that season's runtime; null when the season has
+     * no runtime or none is found, and from older NAS servers (absent).
+     */
+    readonly found?: number | null;
   } | null;
   readonly listings: readonly (DiscListing & { readonly titleName: string | null; readonly found: number | null })[];
   readonly playlists: DiscFilms['playlists'];

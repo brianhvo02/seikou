@@ -73,6 +73,11 @@ export interface Catalogue {
    * resolved it for a disc's listing; null for a listing the build didn't see, a film, or a season with no runtime.
    */
   listingRuntime(titleId: string, season: number): number | null;
+  /**
+   * The runtime in minutes of the season disc `discId` is filed in itself (an owner's choice or the match, not a
+   * listing); null for a disc filed in no season, or a season with no runtime.
+   */
+  ownRuntime(discId: string): number | null;
 }
 
 /**
@@ -804,6 +809,12 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   }
   numberByVolume(filedDiscs);
   orderByShares(filedDiscs);
+  /** The runtime of the season each disc is filed in itself, by disc id. */
+  const ownRuntimes = new Map<string, number | null>();
+  for (const f of filedDiscs) {
+    if (f.also === true || f.extras || ownRuntimes.has(f.e.discId)) continue;
+    ownRuntimes.set(f.e.discId, f.target.season?.info?.runtimeMin ?? null);
+  }
 
   // editions: each season's discs sorted into the releases they come from, before re-reading, which then reads each
   // edition's discs on their own; a disc keeps its edition wherever a re-reading shows it
@@ -1375,6 +1386,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     editionKey,
     seasonEdition,
     listingRuntime: (titleId, season) => listedRuntime.get(`${titleId}\n${season}`) ?? null,
+    ownRuntime: (discId) => ownRuntimes.get(discId) ?? null,
   };
 }
 

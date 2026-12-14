@@ -688,6 +688,16 @@ describe('admin series links', () => {
     expect(service.catalogue().unsorted.map((u) => u.discId)).not.toContain(DISC.discId);
   });
 
+  it('a season listing naming the display id is stored as the raw series, as a choice is', async () => {
+    const t = await ownerToken();
+    const res = await call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/listings`, t, {
+      listings: [{ titleId: 'anilist:600~split', season: 3, playlistId: null, episodes: null }, { titleId: 'anilist:600~split', season: null, playlistId: null, episodes: null }],
+    });
+    expect(res.status).toBe(200);
+    // with no season the id itself says which part holds the disc, so it is kept as sent
+    expect(owner.snapshot().discListings!.get(DISC.discId)!.map((l) => [l.titleId, l.season])).toEqual([['anilist:500', 3], ['anilist:600~split', null]]);
+  });
+
   it('a title choice may carry an edition, and a malformed one is refused', async () => {
     const t = await ownerToken();
     const put = (edition: unknown) => call('PUT', `/admin/discs/${encodeURIComponent(DISC.discId)}/choice`, t, { choice: { kind: 'title', titleId: 'anilist:601', season: 1, disc: 1, edition } });
@@ -1353,13 +1363,22 @@ describe('admin disc listings', () => {
   it('answers the own filing from the match, null for an unsorted disc, and the playlists', async () => {
     const t = await ownerToken();
     const matched = (await (await call('GET', pathOf(MATCHED), t)).json()) as DiscListings;
-    expect(matched.own).toEqual({ titleId: 'anilist:990', season: 1, label: 'Season 1', titleName: 'Paper Kite', fromMatch: true });
+    expect(matched.own).toEqual({ titleId: 'anilist:990', season: 1, label: 'Season 1', titleName: 'Paper Kite', fromMatch: true, found: 3 });
     expect(matched.listings).toEqual([]);
     expect(matched.playlists.map((p) => p.id)).toEqual(['00001', '00002', '00003', '00004']);
     const lost = (await (await call('GET', pathOf(LOST), t)).json()) as DiscListings;
     expect(lost.own).toBeNull();
     const chosen = (await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings;
-    expect(chosen.own).toMatchObject({ titleId: 'anilist:990', season: 1, fromMatch: false });
+    expect(chosen.own).toMatchObject({ titleId: 'anilist:990', season: 1, fromMatch: false, found: 3 });
+  });
+
+  it('answers found null for an own filing in a season with no runtime', async () => {
+    const t = await ownerToken();
+    const series = owner.createTitle('series', 'Lantern Road', 2);
+    owner.setChoice(CHOSEN.discId, CHOSEN.fingerprint, { kind: 'title', titleId: series.id, season: 1, disc: null });
+    await service.runNow();
+    const own = ((await (await call('GET', pathOf(CHOSEN), t)).json()) as DiscListings).own;
+    expect(own).toMatchObject({ titleId: series.id, season: 1, fromMatch: false, found: null });
   });
 
   it('sets season listings with names and found, and clears them', async () => {
@@ -1449,6 +1468,15 @@ describe('admin disc listings', () => {
     const res = await call('PUT', pathOf(CHOSEN, 'films'), t, { films: [{ titleId: FILM.id, playlistId: null }] });
     expect([res.status, ((await res.json()) as { error: string }).error]).toEqual([400, 'bad films']);
     expect(owner.snapshot().discListings!.get(CHOSEN.discId)).toEqual([share]);
+  });
+
+  it('answers a failed write of the films as a server error, not as bad films', async () => {
+    const t = await ownerToken();
+    vi.spyOn(owner, 'setDiscFilms').mockImplementation(() => {
+      throw new Error('disk full');
+    });
+    const res = await call('PUT', pathOf(CHOSEN, 'films'), t, { films: [{ titleId: FILM.id, playlistId: null }] });
+    expect(res.status).toBe(500);
   });
 
   it('refuses films that would take the kept listings past eight', async () => {

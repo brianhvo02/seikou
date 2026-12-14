@@ -37,7 +37,7 @@ const filmDetail: TitleDetail = { title: film, banner: null, related: [], extras
 const catalogue: Catalogue = {
   titles: [star, unknown, film],
   detail: (id) => ({ star: starDetail, unk: unknownDetail, film: filmDetail })[id] ?? null,
-  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => k, seasonEdition: () => null, listingRuntime: () => null,
+  unsorted: [], hidden: [], art: () => null, provisional: [], aliasOf: () => null, rereadings: [], editionOf: () => null, editionKey: (_t: string, _s: string, k: string) => k, seasonEdition: () => null, listingRuntime: () => null, ownRuntime: () => null,
 };
 
 const settings = { pgLanguage: null, textFiles: [], audioLanguage: null, psr1: 1, psr2: 2, psr3: 3, textOn: false, textScale: 1, shaderSet: null, volume: 1, muted: false };

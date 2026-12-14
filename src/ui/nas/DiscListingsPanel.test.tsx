@@ -120,6 +120,38 @@ describe('where a disc is listed', () => {
     expect((screen.getByTestId('listings-save') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('keeps the panel open on a share the NAS can\'t count in its season', async () => {
+    const { setDiscListings, onChanged } = setup({
+      held: SERIES_HELD,
+      answer: (listings) => ({ ...SERIES_HELD, listings: listings.map((l) => ({ ...l, titleName: 'Tide Pool Diaries', found: l.titleId === 'tmdb:tv:5' ? null : 3 })) }),
+    });
+    await screen.findAllByTestId('listing-row');
+    fireEvent.change(screen.getByTestId('listing-search'), { target: { value: 'tide' } });
+    fireEvent.click(await screen.findByTestId('listing-pick-tmdb:tv:5'));
+    await waitFor(() => expect((screen.getByTestId('listing-season') as HTMLSelectElement).options).toHaveLength(3));
+    chooseSeason('Season 2');
+    const added = screen.getAllByTestId('listing-row')[1]!;
+    fireEvent.change(within(added).getByTestId('listing-what'), { target: { value: 'episodes' } });
+    fireEvent.change(within(added).getByTestId('listing-to'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('listings-save'));
+    await waitFor(() => expect(setDiscListings).toHaveBeenCalled());
+    expect(await screen.findByText("The NAS can't tell this disc's episodes in this season.")).toBeTruthy();
+    expect(onChanged).toHaveBeenCalled();
+    expect(screen.getByTestId('listings-panel')).toBeTruthy();
+    expect((screen.getByTestId('listings-save') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('opens the own filing\'s share at every episode its season finds, before any listing narrows it', async () => {
+    setup({ held: { own: { ...SERIES_HELD.own!, found: 3 }, listings: [], playlists: PLAYLISTS } });
+    const [own] = await screen.findAllByTestId('listing-row');
+    expect(within(own!).queryByTestId('listing-from')).toBeNull();
+    fireEvent.change(within(own!).getByTestId('listing-what'), { target: { value: 'episodes' } });
+    expect((within(own!).getByTestId('listing-from') as HTMLInputElement).value).toBe('1');
+    expect((within(own!).getByTestId('listing-to') as HTMLInputElement).value).toBe('3');
+    expect(own!.textContent).toContain('of 3');
+    expect(screen.queryByTestId('listing-problem')).toBeNull();
+  });
+
   it('adds the season of the series picked on a joined title, whose series repeat season numbers', async () => {
     const joined = summary('anilist:40', 'Starfall Wanderer', 'series');
     const { setDiscListings } = setup({

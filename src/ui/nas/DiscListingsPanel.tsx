@@ -135,7 +135,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
   const pick = (t: TitleSummary): void => {
     setQ('');
     if (t.kind !== 'series') {
-      addRow({ titleId: t.id, titleName: displayName(t), season: null, seasonLabel: null, what: { kind: 'whole' }, found: null, own: false });
+      addRow({ titleId: t.id, titleName: displayName(t), season: null, seasonLabel: null, what: { kind: 'whole' }, found: null, counted: false, own: false });
       return;
     }
     addingId.current = t.id;
@@ -146,7 +146,7 @@ function Panel({ owner, disc, title, onDone }: PanelProps): ReactElement {
     });
   };
   const addSeason = (t: TitleSummary, choice: SeasonChoice): void =>
-    addRow({ titleId: choice.titleId, titleName: displayName(t), season: choice.season, seasonLabel: choice.label, what: { kind: 'whole' }, found: null, own: false });
+    addRow({ titleId: choice.titleId, titleName: displayName(t), season: choice.season, seasonLabel: choice.label, what: { kind: 'whole' }, found: null, counted: false, own: false });
 
   /** Looks the words up on AniList, and TMDB where the NAS has a key, for a title the library holds no disc of. */
   const lookUp = (): void => {

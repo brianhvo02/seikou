@@ -28,20 +28,26 @@ describe('places on a disc', () => {
       playlists: PLAYLISTS,
     };
     expect(startRows(answer, CURRENT)).toEqual([
-      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 1, seasonLabel: 'Season 1', what: { kind: 'episodes', from: 1, to: 1 }, found: 3, own: true },
-      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 2, seasonLabel: null, what: { kind: 'episodes', from: 2, to: 3 }, found: 3, own: false },
-      { titleId: 'tmdb:tv:5', titleName: 'Tide Pool Diaries', season: 2, seasonLabel: 'Season 2', what: { kind: 'whole' }, found: null, own: false },
-      { titleId: 'anilist:30', titleName: 'anilist:30', season: null, seasonLabel: null, what: { kind: 'playlist', id: '00001' }, found: null, own: false },
+      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 1, seasonLabel: 'Season 1', what: { kind: 'episodes', from: 1, to: 1 }, found: 3, counted: true, own: true },
+      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 2, seasonLabel: null, what: { kind: 'episodes', from: 2, to: 3 }, found: 3, counted: true, own: false },
+      { titleId: 'tmdb:tv:5', titleName: 'Tide Pool Diaries', season: 2, seasonLabel: 'Season 2', what: { kind: 'whole' }, found: null, counted: true, own: false },
+      { titleId: 'anilist:30', titleName: 'anilist:30', season: null, seasonLabel: null, what: { kind: 'playlist', id: '00001' }, found: null, counted: true, own: false },
     ]);
   });
 
   it('shows the own filing as the whole disc without a listing, and no own row for a disc filed nowhere', () => {
     const own = { titleId: 'anilist:10', season: 1, label: null, titleName: null, fromMatch: true };
     expect(startRows({ own, listings: [], playlists: PLAYLISTS }, CURRENT)).toEqual([
-      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 1, seasonLabel: 'Season 1', what: { kind: 'whole' }, found: null, own: true },
+      { titleId: 'anilist:10', titleName: 'Lantern Road', season: 1, seasonLabel: 'Season 1', what: { kind: 'whole' }, found: null, counted: false, own: true },
     ]);
     expect(startRows({ own: null, listings: [{ titleId: 'anilist:30', season: null, playlistId: null, episodes: null, titleName: 'Starfall Wanderer', found: null }], playlists: PLAYLISTS }, CURRENT))
-      .toEqual([{ titleId: 'anilist:30', titleName: 'Starfall Wanderer', season: null, seasonLabel: null, what: { kind: 'whole' }, found: null, own: false }]);
+      .toEqual([{ titleId: 'anilist:30', titleName: 'Starfall Wanderer', season: null, seasonLabel: null, what: { kind: 'whole' }, found: null, counted: true, own: false }]);
+  });
+
+  it('counts the own filing\'s episodes from the NAS\'s answer, without any listing narrowing it', () => {
+    const own = { titleId: 'anilist:10', season: 1, label: 'Season 1', titleName: 'Lantern Road', fromMatch: false, found: 4 };
+    expect(startRows({ own, listings: [], playlists: PLAYLISTS }, CURRENT)[0]).toMatchObject({ own: true, what: { kind: 'whole' }, found: 4, counted: true });
+    expect(startRows({ own: { ...own, found: null }, listings: [], playlists: PLAYLISTS }, CURRENT)[0]).toMatchObject({ found: null, counted: true });
   });
 
   it('labels the own filing from the screen only when the screen shows its series and season', () => {
@@ -69,10 +75,13 @@ describe('places on a disc', () => {
   });
 
   it('says when a row runs past the episodes its season finds, or its numbers are out of order', () => {
-    const row: ListingRow = { titleId: 'anilist:10', titleName: 'Lantern Road', season: 2, seasonLabel: 'Season 2', what: { kind: 'episodes', from: 2, to: 4 }, found: 3, own: false };
+    const row: ListingRow = { titleId: 'anilist:10', titleName: 'Lantern Road', season: 2, seasonLabel: 'Season 2', what: { kind: 'episodes', from: 2, to: 4 }, found: 3, counted: true, own: false };
     expect(rowProblem(row)).toBe('This season finds only 3 episodes on this disc');
     expect(rowProblem({ ...row, what: { kind: 'episodes', from: 2, to: 3 } })).toBeNull();
-    expect(rowProblem({ ...row, found: null })).toBeNull();
+    // a row added since the last answer has no count yet; one the NAS answered with none can't hold a share
+    expect(rowProblem({ ...row, found: null, counted: false })).toBeNull();
+    expect(rowProblem({ ...row, found: null })).toBe("The NAS can't tell this disc's episodes in this season.");
+    expect(rowProblem({ ...row, found: null, what: { kind: 'whole' } })).toBeNull();
     expect(rowProblem({ ...row, what: { kind: 'episodes', from: 3, to: 2 } })).not.toBeNull();
     expect(rowProblem({ ...row, what: { kind: 'episodes', from: 0, to: 2 } })).not.toBeNull();
     expect(rowProblem({ ...row, what: { kind: 'whole' } })).toBeNull();

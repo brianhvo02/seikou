@@ -191,6 +191,18 @@ function pruneEditions(d: OwnerData): void {
 }
 
 /**
+ * Thrown by `OwnerStore.setDiscFilms` and `setDiscListings` when the list is not a valid one, so a caller can tell it
+ * from a failed write.
+ * @internal
+ */
+export class DiscListingsError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DiscListingsError';
+  }
+}
+
+/**
  * Thrown by `OwnerStore.setEditionMerge` when the merge would make a cycle, so a caller can tell it from a failed write.
  * @internal
  */
@@ -466,18 +478,18 @@ export class OwnerStore {
 
   /**
    * Says which films a disc holds, each on a playlist or as the whole disc (`DiscFilm`), or with null or none clears it. The fingerprint
-   * lets it reach copies of the disc at the next `reattach`; clearing it clears the copies' too. Throws when `films`
-   * is not a valid list (`parseDiscFilms`).
+   * lets it reach copies of the disc at the next `reattach`; clearing it clears the copies' too. Throws
+   * `DiscListingsError` when `films` is not a valid list (`parseDiscFilms`).
    * @internal
    * @example ../examples/owner-store.ts#setDiscFilms
    */
   setDiscFilms(discId: string, films: readonly DiscFilm[] | null, fingerprint: string | null): void {
     const parsed = films === null ? [] : parseDiscFilms(films);
-    if (parsed === null) throw new Error('bad disc films');
+    if (parsed === null) throw new DiscListingsError('bad disc films');
     this.update((d) => {
       const kept = currentListings(d, discId).filter((l) => !filmShaped(l));
       const next = [...kept, ...parsed.map(asListing)];
-      if (parseDiscListings(next) === null) throw new Error('bad disc films');
+      if (parseDiscListings(next) === null) throw new DiscListingsError('bad disc films');
       writeListings(d, discId, next, fingerprint);
     });
   }
@@ -486,13 +498,14 @@ export class OwnerStore {
    * Says where a disc is listed besides its own filing: up to eight titles, each with a season, a playlist or a share
    * of the disc's episodes (`DiscListing`), or with null or none clears them. A disc whose listings are all films is
    * kept in the films record, any other in the listings record. The fingerprint lets it reach copies of the disc at the
-   * next `reattach`; clearing it clears the copies' too. Throws when `listings` is not a valid list (`parseDiscListings`).
+   * next `reattach`; clearing it clears the copies' too. Throws `DiscListingsError` when `listings` is not a valid list
+   * (`parseDiscListings`).
    * @internal
    * @example ../examples/owner-store.ts#setDiscListings
    */
   setDiscListings(discId: string, listings: readonly DiscListing[] | null, fingerprint: string | null): void {
     const parsed = listings === null ? [] : parseDiscListings(listings);
-    if (parsed === null) throw new Error('bad disc listings');
+    if (parsed === null) throw new DiscListingsError('bad disc listings');
     this.update((d) => writeListings(d, discId, parsed, fingerprint));
   }
 
@@ -580,6 +593,8 @@ export class OwnerStore {
    *   propagates; ties keep the first in file order.
    * - No direct entry is ever deleted, even one whose disc is absent: a disc that is only offline (a mount down during
    *   the scan) keeps its choice for when it returns. A choice with a null fingerprint stays under its id.
+   * - A disc's listings reach its copies the same way, the newest for a fingerprint winning; a disc found in both the
+   *   films and the listings record (left so by an older server) keeps its listings record, as `snapshot` reads it.
    * The file is written only when something changed.
    * @example ../examples/owner-store.ts#reattach
    */
@@ -635,8 +650,10 @@ export class OwnerStore {
       const films = d.discFilms ?? {};
       const lists = d.discListings ?? {};
       if (Object.keys(films).length > 0 || Object.keys(lists).length > 0) {
+        // a disc an older server left in both records keeps its listings record, as the snapshot reads it
+        for (const id of Object.keys(lists)) delete films[id];
         for (const disc of discs) {
-          const own = films[disc.id] ?? lists[disc.id];
+          const own = lists[disc.id] ?? films[disc.id];
           if (own && disc.fingerprint !== null && own.fingerprint !== disc.fingerprint) own.fingerprint = disc.fingerprint;
         }
         const newest = new Map<string, { listings: DiscListing[]; setAt: number }>();
@@ -648,7 +665,7 @@ export class OwnerStore {
         for (const disc of discs) {
           if (disc.fingerprint === null) continue;
           const from = newest.get(disc.fingerprint);
-          const own = films[disc.id] ?? lists[disc.id];
+          const own = lists[disc.id] ?? films[disc.id];
           if (!from || (own !== undefined && own.setAt >= from.setAt)) continue;
           delete films[disc.id];
           delete lists[disc.id];

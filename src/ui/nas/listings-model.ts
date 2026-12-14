@@ -9,7 +9,8 @@ export type ListingWhat = { readonly kind: 'whole' } | { readonly kind: 'playlis
 /**
  * One place a disc is listed in, as the owner's panel edits it: a title, its season (null for a film or a title with no
  * seasons) and the label shown for that season, what of the disc it holds, how many episodes the NAS finds on the disc
- * for that season (null when unknown or not yet asked), and whether it is the disc's own filing.
+ * for that season (null when unknown or not yet asked), whether the NAS has answered that count, and whether it is the
+ * disc's own filing.
  */
 export interface ListingRow {
   readonly titleId: string;
@@ -18,6 +19,8 @@ export interface ListingRow {
   readonly seasonLabel: string | null;
   readonly what: ListingWhat;
   readonly found: number | null;
+  /** Whether `found` is the NAS's answer: false for a row added since, or an own filing an older NAS gives no count for. */
+  readonly counted: boolean;
   readonly own: boolean;
 }
 
@@ -60,7 +63,8 @@ export function startRows(
       season: own.season,
       seasonLabel: own.label ?? (own.season !== null && own.season === current.season && (current.seriesId ?? current.id) === own.titleId ? current.seasonLabel : null),
       what: narrowing ? whatOf(narrowing) : { kind: 'whole' },
-      found: narrowing?.found ?? null,
+      found: narrowing?.found ?? own.found ?? null,
+      counted: narrowing !== undefined || own.found !== undefined,
       own: true,
     });
   }
@@ -73,6 +77,7 @@ export function startRows(
       seasonLabel: l.season === null || anilistEntryNumber(l.titleId) !== null ? null : `Season ${l.season}`,
       what: whatOf(l),
       found: l.found,
+      counted: true,
       own: false,
     });
   }
@@ -98,6 +103,8 @@ export function rowProblem(row: ListingRow): string | null {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 1) return 'Episodes are counted from 1.';
   if (from > to) return 'The first episode comes after the last.';
   if (row.found !== null && to > row.found) return `This season finds only ${row.found} episodes on this disc`;
+  // a share the NAS can't count is shown nowhere: the season's guess finds none of the disc's episodes
+  if (row.found === null && row.counted) return "The NAS can't tell this disc's episodes in this season.";
   return null;
 }
 

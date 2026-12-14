@@ -631,4 +631,21 @@ describe('disc listings', () => {
     expect(file().discFilms!.copy).toBeDefined();
     expect(s.snapshot().discListings!.get('copy')).toEqual(films);
   });
+
+  it('reattach keeps the listings record of a disc an older server left in both records, as the snapshot reads it', () => {
+    const asFilms = films.map((f) => ({ titleId: f.titleId, playlistId: f.playlistId }));
+    writeFileSync(join(dir, 'owner.json'), JSON.stringify({
+      choices: {}, ownTitles: [], displayNames: {}, gate: null,
+      // the films record is the newer: an older server wrote it without seeing the listings
+      discFilms: { d1: { films: asFilms, fingerprint: 'OLD', setAt: 20 } },
+      discListings: { d1: { listings: seasons, fingerprint: 'OLD', setAt: 10 } },
+    }));
+    const s = new OwnerStore(dir);
+    expect(s.snapshot().discListings!.get('d1')).toEqual(seasons);
+    s.reattach([{ id: 'd1', fingerprint: 'FP' }, { id: 'copy', fingerprint: 'FP' }]);
+    expect(s.snapshot().discListings!.get('d1')).toEqual(seasons);
+    expect(s.snapshot().discListings!.get('copy')).toEqual(seasons);
+    expect(file().discFilms).toBeUndefined();
+    expect(file().discListings!.d1).toMatchObject({ fingerprint: 'FP' });
+  });
 });

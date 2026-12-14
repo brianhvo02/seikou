@@ -14,7 +14,7 @@ import type { RelayState } from '../rtc/relay';
 import type { DiscEvidence } from '../titles/evidence';
 import { groupKey } from '@seikou/titles/match';
 import { foundEpisodeCount } from '@seikou/titles/episodes';
-import { filmShaped, MergeCycleError, parseDiscFilms, parseDiscListings, parseEditionTag } from '@seikou/titles/owner-store';
+import { DiscListingsError, filmShaped, MergeCycleError, parseDiscFilms, parseDiscListings, parseEditionTag } from '@seikou/titles/owner-store';
 import { parseName } from '@seikou/titles/parse-name';
 import { SourceUnavailable } from '@seikou/titles/sources';
 import { discVolume } from '@seikou/titles/volume';
@@ -603,8 +603,10 @@ async function filmsRoute(method: string | undefined, discId: string, req: Param
     checkListings(films.map((f) => ({ ...f, season: null, episodes: null })), titles, disc);
     try {
       owner.setDiscFilms(discId, films, disc.fingerprint);
-    } catch {
-      throw new HttpError(400, 'bad films');
+    } catch (err) {
+      // only a list the store refuses is the request's fault; a failed write is the server's
+      if (err instanceof DiscListingsError) throw new HttpError(400, 'bad films');
+      throw err;
     }
     rebuildAfter(titles, library);
     // a film the library holds no entry for yet is looked up
@@ -684,7 +686,10 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
   const matched = match?.status === 'filed' && !match.bonus ? match : null;
   if (method === 'PUT') {
     const body = await readJson(req);
-    const listings = isObject(body) && hasKeys(body, ['listings']) ? parseDiscListings(body.listings) : null;
+    const parsed = isObject(body) && hasKeys(body, ['listings']) ? parseDiscListings(body.listings) : null;
+    // a spin-off's display id is stored as its raw series when the listing names a season, as a choice's is; two
+    // listings that then name one season are refused
+    const listings = parsed === null ? null : parseDiscListings(parsed.map((l) => (l.season !== null ? { ...l, titleId: service.rawTitleId(l.titleId) } : l)));
     if (listings === null) throw new HttpError(400, 'bad listings');
     checkListings(listings, titles, disc);
     // the own filing from the match becomes the owner's choice, never over one the owner made; written after the
@@ -708,14 +713,22 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
   const names = titleNames(titles);
   const choice = owner.snapshot().choices.get(discId);
   let own: DiscListings['own'] = null;
+  // how many episodes the disc holds in its own filing's season, so the panel can offer a share before any listing
+  const ownRuntime = catalogue.ownRuntime(discId);
+  const ownFound = ownRuntime === null ? null : foundEpisodeCount(disc.playlists, ownRuntime);
   if (choice?.kind === 'title') {
     own = {
       titleId: choice.titleId, season: choice.season, titleName: listedTitleName(titles, names, choice.titleId), fromMatch: false,
-      label: choiceSeasonLabel(catalogue, choice.titleId, choice.season),
+      label: choiceSeasonLabel(catalogue, choice.titleId, choice.season), found: choice.season === null ? null : ownFound,
     };
   } else if (choice === undefined && matched !== null) {
     const at = shownAt(titles, discId, matched.entryId);
-    if (at !== null) own = { titleId: at.season.seriesId, season: at.season.number, titleName: names.get(at.detail.title.id) ?? null, fromMatch: true, label: seasonText(at.season) };
+    if (at !== null) {
+      own = {
+        titleId: at.season.seriesId, season: at.season.number, titleName: names.get(at.detail.title.id) ?? null, fromMatch: true, label: seasonText(at.season),
+        found: at.season.number === null ? null : ownFound,
+      };
+    }
   }
   const answer: DiscListings = {
     own,
