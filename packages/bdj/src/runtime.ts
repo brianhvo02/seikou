@@ -429,10 +429,10 @@ export class BdjRuntime {
   /**
    * Ends the runtime for good: the JVM halts and gives its heap back (the next collection frees its objects, and a
    * runtime with other heap sizes may start). Safe to call more than once and in any state; nothing of the runtime
-   * may run afterwards.
+   * may run afterwards. Throws, tearing nothing down, when called from inside Java code or a native (Jvm.dispose).
    */
   close(): void {
-    this.jvm.threads.halt();
+    // dispose halts the threads itself, after its check that no Java code or native runs
     this.jvm.dispose();
   }
 
