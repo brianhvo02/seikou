@@ -62,6 +62,22 @@ describe('the heap and its collector', () => {
     expect(heapStats().usedBytes).toBeLessThan(2 * MB);
   });
 
+  it('a loop that allocates twice the heap within one time slice, keeping nothing, collects and goes on', async () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 8 * MB });
+    jvm.threads.slice = 1e9; // the whole loop in one slice: no collection between slices to rely on
+    const code = [
+      BIPUSH, 10, ANEWARRAY, { c: OBJECT }, PUTSTATIC, { c: KEEP },
+      LDC_W, { c: ['int', 200_000] as const }, ISTORE_0,
+      ILOAD_0, IFLE, 0, 21,
+      GETSTATIC, { c: KEEP }, ILOAD_0, BIPUSH, 10, IREM, BIPUSH, 16, NEWARRAY, T_INT, AASTORE,
+      IINC, 0, 0xff, GOTO, 0xff, 0xed,
+      RETURN,
+    ];
+    jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    await jvm.callStatic('T', 'm', '()V');
+    expect(heapStats().collections).toBeGreaterThan(0);
+  });
+
   it('a heap of 1 MB that every object stays reachable from throws OutOfMemoryError', async () => {
     const jvm = newJvm({ initial: 1 * MB, max: 1 * MB });
     // Object[] list = null; for (;;) { Object[] node = new Object[2]; node[0] = list; list = node; }

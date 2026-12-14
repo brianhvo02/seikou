@@ -64,13 +64,12 @@ export interface JvmOptions {
   readonly heapBytes?: HeapSizes;
 }
 
-/** What the collector reads of one JVM; it holds the JVM weakly, so that it does not keep a dropped JVM alive. */
+/** What the collector reads of one JVM, until the JVM is disposed. */
 class JvmRoots implements RootSource {
-  constructor(private readonly jvm: WeakRef<Jvm>) {}
+  constructor(private readonly jvm: Jvm) {}
 
   roots(exact: (at: number) => void, maybe: (n: number) => void): void {
-    const jvm = this.jvm.deref();
-    if (!jvm) return;
+    const jvm = this.jvm;
     for (const s of jvm.heap.internedStrings()) exact(s);
     jvm.loader.roots(exact);
     jvm.threads.roots(exact, maybe);
@@ -80,7 +79,7 @@ class JvmRoots implements RootSource {
   }
 }
 
-/** What disposing a JVM needs, kept apart from the JVM so that its FinalizationRegistry entry does not keep it alive. */
+/** What disposing a JVM needs. */
 interface Disposal {
   readonly token: object;
   readonly roots: RootSource;
@@ -94,7 +93,6 @@ function dispose(d: Disposal): void {
   removeJvm(d.token, d.roots, d.ids);
 }
 
-const dropped = new FinalizationRegistry<Disposal>(dispose);
 
 /** A Throwable's stack, innermost first, kept in its nativeData. */
 export interface StackTrace {
@@ -130,9 +128,8 @@ export class Jvm {
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
-    this.disposal = { token: {}, roots: new JvmRoots(new WeakRef(this)), ids: [], disposed: false };
+    this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
     addJvm(this.disposal.token, this.disposal.roots);
-    dropped.register(this, this.disposal, this.disposal);
     this.heap = new Heap(this);
     this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
     this.natives = new NativeTable();
@@ -159,11 +156,10 @@ export class Jvm {
 
   /**
    * Ends the JVM's claim on the heap: its roots go, so the next collection frees its objects, and its classes' ids are
-   * released after that. Nothing of the JVM may run afterwards. A JVM that is dropped without it is disposed when the
-   * JS engine finalizes it.
+   * released after that. Nothing of the JVM may run afterwards. A JVM must be disposed for its objects ever to be
+   * freed: the heap's class table keeps every JVM that is not, and with it everything it holds.
    */
   dispose(): void {
-    dropped.unregister(this.disposal);
     this.threads.retire();
     this.natives.dispose();
     dispose(this.disposal);

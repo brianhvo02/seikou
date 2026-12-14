@@ -44,16 +44,6 @@ export class Heap {
   }
 
   /**
-   * A new instance or array for the interpreter's own new, newarray, anewarray and multianewarray: the running
-   * thread's held list does not record it, since it goes straight onto the operand stack.
-   */
-  newForInstruction(cls: JClass, length: number): JObject {
-    const at = allocate(cls.classId, length, false);
-    if (at === 0) throw this.outOfMemory();
-    return at as Ref;
-  }
-
-  /**
    * The java.lang.OutOfMemoryError a full heap throws (as a JavaThrowable), made from the block's reserve; the next
    * safe point collects.
    */

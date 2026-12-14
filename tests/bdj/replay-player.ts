@@ -145,7 +145,7 @@ function inProcessWorker(onToBdj: (m: ToBdj) => void, onFromBdj: (m: FromBdj) =>
     },
     terminate: () => {
       closed = true;
-      handle?.runtime?.jvm.threads.halt();
+      handle?.runtime?.close();
     },
   };
   handle = runBdjWorker(port, { extraIntrinsics: registerClassLibraryIntrinsics, ...testBdjFonts, createStore: () => store });
@@ -225,6 +225,8 @@ export async function replayPlayerBdj(
   let stepIdx = 0;
   let stepFrom = { events: 0, flushes: 0, at: 0 };
   let lastWorker: BdjWorkerHandle | null = null;
+  /** Every in-process BD-J worker of the run: their JVMs give the process's heap back when the run ends. */
+  const workers: BdjWorkerHandle[] = [];
 
   const onFromBdj = (m: FromBdj): void => {
     if (m.type !== 'call') return;
@@ -268,6 +270,7 @@ export async function replayPlayerBdj(
           onFromBdj,
           (h) => {
             lastWorker = h;
+            workers.push(h);
           },
           store,
         ),
@@ -406,5 +409,7 @@ export async function replayPlayerBdj(
   } finally {
     await player.handle({ type: 'close' });
     unhook();
+    // the player's stop of BD-J waits on this run's virtual clock, which no longer moves: end the JVMs here
+    for (const w of workers) w.runtime?.close();
   }
 }

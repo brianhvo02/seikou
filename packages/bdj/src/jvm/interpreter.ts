@@ -16,7 +16,7 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
-import { CLASSES, F32, F64, I16, I32, I64, I8, U16, U32, allocate, allocateObject, hold, setHolder } from './store';
+import { CLASSES, F32, F64, I16, I32, I64, I8, U16, U32, allocate, allocateObject, collectionCount, hold, setHolder } from './store';
 import { getStatic, getValue, setStatic, setValue } from './object';
 
 /**
@@ -751,17 +751,35 @@ function checkIndex(arr: number | null, i: number): number {
   return arr;
 }
 
-/** multianewarray's arrays, the outermost first; each inner array is stored in its parent as soon as it is made. */
-function multiArray(jvm: Jvm, cls: JClass, counts: readonly number[], d: number): number {
-  const arr = jvm.heap.newForInstruction(cls, counts[d]!);
-  if (d + 1 < counts.length) {
-    const n = counts[d]!;
-    for (let i = 0; i < n; i++) {
-      const inner = multiArray(jvm, cls.componentType!, counts, d + 1);
-      U32[((arr + 16) >>> 2) + i] = inner;
-    }
+/**
+ * multianewarray's arrays, the outermost first; each inner array is stored in its parent as soon as it is made. 0
+ * when the heap has no room (what was made is garbage then).
+ */
+function multiArray(cls: JClass, counts: readonly number[], d: number): number {
+  const arr = allocate(cls.classId, counts[d]!, false);
+  if (arr === 0 || d + 1 >= counts.length) return arr;
+  const n = counts[d]!;
+  for (let i = 0; i < n; i++) {
+    const inner = multiArray(cls.componentType!, counts, d + 1);
+    if (inner === 0) return 0;
+    U32[((arr + 16) >>> 2) + i] = inner;
   }
   return arr;
+}
+
+/**
+ * After an allocation of an instruction found no room: true to end the slice with the instruction to run again, so
+ * that the scheduler collects first (the failed allocation makes a collection due); false, so that it throws
+ * OutOfMemoryError, when it failed again right after the collection that followed its last failure.
+ */
+function retryAfterCollection(t: JThread): boolean {
+  const c = collectionCount();
+  if (t.allocFailedAt >= 0 && t.allocFailedAt === c - 1) {
+    t.allocFailedAt = -1;
+    return false;
+  }
+  t.allocFailedAt = c;
+  return true;
 }
 
 const NEWARRAY_TYPES = ['', '', '', '', 'Z', 'C', 'F', 'D', 'B', 'S', 'I', 'J'];
@@ -1780,7 +1798,12 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
               if (!ensureInit(jvm, t, f, c)) continue outer;
             }
             const at = allocateObject(c.classId, false);
-            if (at === 0) throw jvm.heap.outOfMemory();
+            if (at === 0) {
+              f.pc = pc;
+              f.sp = sp;
+              if (retryAfterCollection(t)) return 'budget';
+              throw jvm.heap.outOfMemory();
+            }
             stack[sp++] = at as Ref;
             pc += 3;
             break;
@@ -1792,7 +1815,12 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const loader = jvm.loader;
             const type = NEWARRAY_TYPES[code[pc + 1]!] as 'Z' | 'C' | 'F' | 'D' | 'B' | 'S' | 'I' | 'J';
             const at = allocate(loader.arrayOf(loader.primitive(type)).classId, n, false);
-            if (at === 0) throw jvm.heap.outOfMemory();
+            if (at === 0) {
+              f.pc = pc;
+              f.sp = sp;
+              if (retryAfterCollection(t)) return 'budget';
+              throw jvm.heap.outOfMemory();
+            }
             stack[sp - 1] = at as Ref;
             pc += 2;
             break;
@@ -1803,7 +1831,12 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
             const at = allocate(jvm.loader.arrayOf(c).classId, n, false);
-            if (at === 0) throw jvm.heap.outOfMemory();
+            if (at === 0) {
+              f.pc = pc;
+              f.sp = sp;
+              if (retryAfterCollection(t)) return 'budget';
+              throw jvm.heap.outOfMemory();
+            }
             stack[sp - 1] = at as Ref;
             pc += 3;
             break;
@@ -1908,7 +1941,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             sp -= dims;
             const counts = stack.slice(sp, sp + dims) as number[];
             if (counts.some((n) => n < 0)) throw new PendingThrow('java/lang/NegativeArraySizeException');
-            stack[sp++] = multiArray(jvm, c, counts, 0) as Ref;
+            const at = multiArray(c, counts, 0);
+            if (at === 0) {
+              f.pc = pc;
+              f.sp = sp + dims;
+              if (retryAfterCollection(t)) return 'budget';
+              throw jvm.heap.outOfMemory();
+            }
+            stack[sp++] = at as Ref;
             pc += 4;
             break;
           }

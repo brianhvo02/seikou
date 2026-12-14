@@ -261,7 +261,7 @@ export class BdjRuntime {
       ]);
     } catch (e) {
       // bdj_open closes the VM when _bdj_init fails
-      this.endJvm();
+      this.close();
       throw this.bootError(e);
     }
     this.booted = true;
@@ -408,13 +408,17 @@ export class BdjRuntime {
         }
       } finally {
         cancel();
-        this.endJvm();
+        this.close();
       }
     });
   }
 
-  /** Halts the JVM for good and gives its heap back: the next collection frees its objects. */
-  private endJvm(): void {
+  /**
+   * Ends the runtime for good: the JVM halts and gives its heap back (the next collection frees its objects, and a
+   * runtime with other heap sizes may start). Safe to call more than once and in any state; nothing of the runtime
+   * may run afterwards.
+   */
+  close(): void {
     this.jvm.threads.halt();
     this.jvm.dispose();
   }
@@ -588,7 +592,7 @@ export class BdjRuntime {
   private internal(e: unknown): BdjError {
     const t = this.jvm.threads.faulted;
     const stack = t ? [...t.frames].reverse().map((f) => frameText(f.method, f.pc)) : [];
-    this.endJvm();
+    this.close();
     if (e instanceof BdjError) return e;
     const message = e instanceof Error ? e.message : String(e);
     return new BdjError('internal', stack[0] ? `${message} (in ${stack[0]})` : message, stack);

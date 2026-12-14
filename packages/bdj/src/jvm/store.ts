@@ -238,7 +238,9 @@ export function configureHeap(want: HeapSizes | undefined): void {
   if (sizes !== null && sizes.initial === want.initial && sizes.max === want.max) return;
   if (block !== null) {
     if (live.size > 0) {
-      throw new Error(`the BD-J heap is already ${sizes!.max} bytes at most and holds a live JVM's objects; a JVM cannot ask for ${want.max}`);
+      throw new Error(
+        `the BD-J heap is already ${sizes!.max} bytes at most and holds a live JVM's objects; a JVM cannot ask for ${want.max}: dispose the earlier JVM first (Jvm.dispose)`,
+      );
     }
     discard();
   }
@@ -412,6 +414,11 @@ export function inEmergency<T>(fn: () => T): T {
   } finally {
     emergency--;
   }
+}
+
+/** How many collections have run. */
+export function collectionCount(): number {
+  return collections;
 }
 
 /** Whether no thread's code runs now (no Java code, native or continuation): where a collection is safe. */
