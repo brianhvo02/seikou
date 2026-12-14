@@ -188,9 +188,8 @@ function bdjWorker(): any {
     loadDefaultFont: async () => readBin('default-font.ttf'),
     createStore: () => new MemoryBdjStore(),
     fetch: g.fetch,
-    ...(g.BDJ_JIT ? { jit: g.BDJ_JIT } : {}),
   } as any);
-  say('BD-J: a worker on this thread' + (g.BDJ_JIT ? ', JIT ' + g.BDJ_JIT : ''));
+  say('BD-J: a worker on this thread');
   return worker;
 }
 /**

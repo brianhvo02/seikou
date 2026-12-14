@@ -26,7 +26,7 @@ async function jvm(): Promise<void> {
   const t0 = now();
   const vm = new Jvm({ bootJars: [j('libbluray-j2se.jar'), j('libbluray-awt-j2se.jar'), RT, j('conformance.jar')], nowMs: () => Date.now(),
     setTimer: (_ms: number, fn: () => void) => { let live = true; Promise.resolve().then(() => { if (live) fn(); }); return () => { live = false; }; },
-    stdout: (s: string) => { out += s; }, stderr: () => {}, jit: 'off',
+    stdout: (s: string) => { out += s; }, stderr: () => {},
     vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }), systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]) } as any);
   await vm.boot();
   const t1 = now(); say('jvm boot: ' + ((t1 - t0) / 1000).toFixed(2) + ' s');
