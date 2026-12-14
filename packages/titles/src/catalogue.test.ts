@@ -1979,3 +1979,75 @@ describe('a disc of more than one film', () => {
     expect((season.episodes ?? []).every((e) => e.playlistId === '00002')).toBe(true);
   });
 });
+
+describe('a disc in more than one place', () => {
+  const ONE = 'anilist:990710';
+  const TWO = 'anilist:990711';
+  const LR1 = entry(ONE, { english: 'Lantern Road' }, { episodes: 12, runtimeMin: 24, relations: [{ type: 'SEQUEL', id: TWO, format: 'TV', startDate: 20210101 }] });
+  const LR2 = entry(TWO, { english: 'Lantern Road Season 2' }, { episodes: 14, runtimeMin: 24, relations: [{ type: 'PREQUEL', id: ONE, format: 'TV', startDate: 20200101 }] });
+  /** A disc whose one playlist is a play-all of `n` 24-minute parts. */
+  const playAll = (vol: number, n: number): Playlist[] => [{
+    id: '00001', durationS: n * 24 * 60, chapters: n, clips: Array.from({ length: n }, (_, i) => `${vol}0${i}`), items: Array.from({ length: n }, () => 24 * 60),
+  }];
+  const PARTS = [2, 3, 3, 3, 3, 3, 3, 3, 3];
+  const vols = PARTS.map((n, i) => ev(`media7/Lantern Road/Lantern Road Vol.${i + 1}`, { fingerprint: `FP-LR${i + 1}`, playlists: playAll(i + 1, n) }));
+  const v = (n: number): DiscEvidence => vols[n - 1]!;
+  const SPLIT = [
+    { titleId: ONE, season: 1, playlistId: null, episodes: { from: 1, to: 1 } },
+    { titleId: ONE, season: 2, playlistId: null, episodes: { from: 2, to: 3 } },
+  ];
+  const byVolume = (): Record<string, OwnerChoice> => Object.fromEntries(vols.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: i < 4 ? 1 : 2, disc: null, volume: i + 1 } as OwnerChoice]));
+  const byNumber = (): Record<string, OwnerChoice> => Object.fromEntries(vols.map((d, i) => [d.discId, { kind: 'title', titleId: ONE, season: i < 4 ? 1 : 2, disc: i < 4 ? i + 1 : i === 4 ? 5 : i - 4 } as OwnerChoice]));
+  const listed = (choices: Record<string, OwnerChoice>, listings = SPLIT): OwnerSnapshot => ({ ...owner(choices), discListings: new Map([[v(5).discId, listings]]) });
+  const run = (o: OwnerSnapshot, discdb?: Record<string, DiscDbHit>) => {
+    const cat = build({ matches: [], entries: [LR1, LR2], evidence: vols, owner: o, ...(discdb ? { discdb } : {}) });
+    const seasons = cat.detail(ONE)!.seasons;
+    return { cat, one: seasons.find((s) => s.id === `${ONE}#season`)!, two: seasons.find((s) => s.id === `${TWO}#season`)! };
+  };
+
+  it('lists Vol.5 last in Season 1 with its first episode, and first in Season 2 with the other two', () => {
+    const { one, two } = run(listed(byVolume()));
+    expect(one.discs.map((d) => d.copies[0]!.discId)).toEqual([1, 2, 3, 4, 5].map((n) => v(n).discId));
+    expect(one.discs[4]).toMatchObject({ also: true, label: 'Vol.5', episodes: { first: 12, last: 12 } });
+    expect(one.discs.slice(0, 4).every((d) => d.also === undefined)).toBe(true);
+    expect(one.episodes).toHaveLength(12);
+    expect(two.discs.map((d) => d.copies[0]!.discId)).toEqual([5, 6, 7, 8, 9].map((n) => v(n).discId));
+    expect(two.discs[0]).not.toHaveProperty('also');
+    expect(two.discs[0]!.episodes).toEqual({ first: 1, last: 2 });
+    expect(two.episodes).toHaveLength(14);
+    expect(two.episodes!.slice(0, 2).map((e) => [e.discId, e.startS])).toEqual([[v(5).discId, 24 * 60], [v(5).discId, 48 * 60]]);
+  });
+
+  it('orders Vol.5 the same way when the seasons number their discs by position', () => {
+    const { one, two } = run(listed(byNumber()));
+    expect(one.discs.map((d) => d.copies[0]!.discId)).toEqual([1, 2, 3, 4, 5].map((n) => v(n).discId));
+    expect(one.discs[4]).toMatchObject({ also: true, label: 'Vol.5' });
+    expect(one.episodes).toHaveLength(12);
+    expect(two.discs).toHaveLength(5);
+    expect(two.discs.map((d) => d.copies.map((c) => c.discId))).toEqual([5, 6, 7, 8, 9].map((n) => [v(n).discId]));
+    expect(two.discs.map((d) => d.number)).toEqual([1, 2, 3, 4, 5]);
+    expect(two.episodes).toHaveLength(14);
+  });
+
+  it('passes over a share past the episodes the disc has', () => {
+    const { one, two } = run(listed(byVolume(), [{ titleId: ONE, season: 1, playlistId: null, episodes: { from: 3, to: 4 } }, SPLIT[1]!]));
+    expect(one.discs.map((d) => d.copies[0]!.discId)).toEqual([1, 2, 3, 4].map((n) => v(n).discId));
+    expect(one.episodes).toBeNull();
+    expect(two.discs[0]!.copies[0]!.discId).toBe(v(5).discId);
+    expect(two.episodes).toHaveLength(14);
+  });
+
+  it('leaves a narrowing share past the episodes found whole', () => {
+    const { two } = run(listed(byVolume(), [{ titleId: ONE, season: 2, playlistId: null, episodes: { from: 3, to: 4 } }]));
+    // the whole disc: 3 + 12 = 15 episodes, not the season's 14
+    expect(two.discs[0]!.copies[0]!.discId).toBe(v(5).discId);
+    expect(two.episodes).toBeNull();
+  });
+
+  it('skips TheDiscDB in a season where a disc holds a share', () => {
+    const hit = (n: number): DiscDbHit => ({ title: 'Lantern Road', year: null, kind: 'series', tmdbId: null, season: 2, episodes: [{ playlist: '00001', season: 2, episode: n, name: `Hit ${n}` }] });
+    const { two } = run(listed(byVolume()), Object.fromEntries([5, 6, 7, 8, 9].map((n) => [`FP-LR${n}`, hit(n)])));
+    expect(two.episodes).toHaveLength(14);
+    expect(two.episodes!.every((e) => e.name === null)).toBe(true);
+  });
+});

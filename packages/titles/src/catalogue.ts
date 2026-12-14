@@ -5,12 +5,13 @@
  */
 import { createHash } from 'node:crypto';
 import type {
-  DiscLanguages, DiscRef, DiscSlot, EditionSummary, EpisodeRef, OwnerChoice, OwnTitle, SeasonDetail, TitleDetail, TitleKind, TitleMusic, TitleNames, TitleSummary, UnsortedItem, UnsortedReason,
+  DiscFilm, DiscLanguages, DiscListing, DiscRef, DiscSlot, EditionSummary, EpisodeRef, OwnerChoice, OwnTitle, SeasonDetail, TitleDetail, TitleKind, TitleMusic, TitleNames, TitleSummary, UnsortedItem, UnsortedReason,
   UnsortedSuggestion,
 } from '@seikou/nas/nas-api';
 import { bestDynamicRange } from '@seikou/nas/dynamic-range';
 import type { DiscDbHit } from './discdb';
-import { discEpisodeCount, guessEpisodes } from './episodes';
+import { discEpisodeCount, foundEpisodeCount, guessEpisodes } from './episodes';
+import type { EpisodeShare } from './episodes';
 import type { DiscEvidence } from './disc-evidence';
 import { setOf } from './edition-facts';
 import { discVolume, releaseVolume, type DiscVolume } from './volume';
@@ -225,6 +226,12 @@ interface Placed {
   readonly edition?: string;
   /** On a disc of more than one film, the playlist that is this title's (`DiscFilm`). */
   readonly playlist?: string;
+  /** The disc's episodes this place holds, by their order on the disc (`DiscListing.episodes`). */
+  readonly share?: EpisodeShare;
+  /** Listed here beside the disc's own filing: a slot of its own, never a copy in another disc's. */
+  readonly also?: true;
+  /** A listed disc's own label (its volume, else its own disc number), kept whatever number it takes here. */
+  readonly label?: string;
 }
 
 interface SeasonBuild {
@@ -610,6 +617,22 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     return { title: b, season: numbered(b, n, s ? { episodes: s.episodes, runtimeMin: s.runtimeMin } : null, n) };
   };
 
+  /** The season a listing names, resolved as an owner's choice's season is; null when it doesn't resolve to a season. */
+  const listingSeason = (titleId: string, seasonNo: number): Target | null => {
+    const t = resolve(titleId, seasonNo, false, true);
+    return typeof t === 'string' || t.season === null ? null : t;
+  };
+  /**
+   * A listing's share of the disc's episodes in `target`, with how many episodes the disc has there (found with the
+   * season's runtime); null when that runtime is unknown or the share runs past them.
+   */
+  const shareIn = (e: DiscEvidence, target: Target, share: EpisodeShare): { share: EpisodeShare; found: number } | null => {
+    const row = target.title.row;
+    const runtime = target.season !== null ? target.season.info?.runtimeMin ?? null : row !== null && row.format !== 'MOVIE' ? row.runtimeMin : null;
+    const found = runtime !== null ? foundEpisodeCount(e.playlists, runtime) : null;
+    return found === null || found < share.to ? null : { share, found };
+  };
+
   const put = (target: Target, p: Placed, extras: boolean): void => {
     const { title: b, season: s } = target;
     if (s !== null) (extras ? s.extras : s.discs).push(p);
@@ -659,6 +682,16 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
 
   const hidden: DiscRef[] = [];
   /**
+   * Where a disc listed in a season sits among that season's discs: its own number and volume (its own choice's
+   * volume, else what its names give), and the label they make.
+   */
+  const ownPlace = (e: DiscEvidence, own: { disc: number | null; vol: DiscVolume | null } | undefined): { disc: number | null; vol: DiscVolume | null; label?: string } => {
+    const disc = own?.disc ?? null;
+    const vol = own?.vol ?? discVolume(e.path);
+    const label = vol !== null ? volumeLabel(vol) : disc !== null ? `Disc ${disc}` : null;
+    return { disc, vol, ...(label !== null ? { label } : {}) };
+  };
+  /**
    * Discs with a place in a title, before re-reading, with the owner's `title` choice that put them there, and `vol`, the
    * volume and disc the disc is labelled with: its choice's volume, else (for a disc the matcher filed) what its names
    * give; never for a choice without a volume, whose number is the owner's own.
@@ -667,8 +700,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     e: DiscEvidence; target: Target; disc: number | null; extras: boolean; choice: TitleChoice | null; vol: DiscVolume | null;
     /** The playlist that is the title's film, on a disc of more than one (`DiscFilm`). */
     playlist?: string;
-    /** Filed here by a `DiscFilm` beside the disc's own place: it is in no re-reading, and `editionOf` answers for the own place. */
+    /** Filed here by a listing beside the disc's own place: it is in no re-reading, and `editionOf` answers for the own place. */
     also?: boolean;
+    /** The disc's episodes this place holds, and how many the disc has in this place's season (`found`). */
+    share?: EpisodeShare;
+    found?: number;
+    /** A second filing in a season: the disc's own label (see `Placed.label`). */
+    label?: string;
   }[] = [];
   /** `seasons`: the matcher's season for a suggestion, by entry id, where it worked one out. */
   const unsortedDiscs: { e: DiscEvidence; reason: UnsortedReason; suggestions: readonly string[]; seasons: Readonly<Record<string, number>> }[] = [];
@@ -720,10 +758,13 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const release = releaseVolume(e.path);
     filedDiscs.push({ e, target, disc, extras, choice: null, vol: extras ? null : discVolume(e.path) ?? (release !== null && release.volume === disc ? release : null) });
   }
-  // a disc of more than one film: each film's title lists the disc, at the film's playlist where the owner named one,
-  // the title the disc is filed under too when it is one of them. Only a title that is one film or one entry takes a
-  // disc this way (a movie, an AniList film or OVA row, an own movie), and only at a playlist the disc has.
-  if (owner.discFilms && owner.discFilms.size > 0) {
+  // a disc listed in more than one place: a film's title lists the disc as films on a disc do (at the film's playlist
+  // where the owner named one), a season of a series takes it holding the share of its episodes the listing names. A
+  // listing at the disc's own title and season narrows the own filing instead of adding one.
+  const listings = discListingsOf(owner);
+  if (listings.size > 0) {
+    // only a title that is one film or one entry takes a disc without a season (a movie, an AniList film or OVA row, an
+    // own movie), and only at a playlist the disc has
     const filmTitle = (titleId: string): Target | null => {
       if (titleId.startsWith('own:')) {
         if (owner.ownTitles.find((o) => o.id === titleId)?.kind !== 'movie') return null;
@@ -735,21 +776,25 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       return typeof t !== 'string' && t.season === null && t.title.single && t.title.kind === 'movie' ? t : null;
     };
     for (const e of input.evidence) {
-      const films = owner.discFilms.get(e.discId);
-      if (!films || owner.choices.get(e.discId)?.kind === 'hidden') continue;
+      const list = listings.get(e.discId);
+      if (!list || owner.choices.get(e.discId)?.kind === 'hidden') continue;
       const own = filedDiscs.find((f) => f.e === e);
-      for (const film of films) {
-        const playlist = film.playlistId;
+      for (const l of list) {
+        const playlist = l.playlistId;
         if (playlist !== null && !e.playlists.some((p) => p.id === playlist)) continue;
-        const target = filmTitle(film.titleId);
+        const target = l.season === null ? filmTitle(l.titleId) : listingSeason(l.titleId, l.season);
         if (!target) continue;
-        const at = playlist !== null ? { playlist } : {};
-        if (own && own.target.title === target.title) Object.assign(own, own.extras ? {} : at);
-        else filedDiscs.push({ e, target, disc: null, extras: false, choice: null, vol: null, ...at, also: true });
+        const shared = l.episodes !== null ? shareIn(e, target, l.episodes) : {};
+        if (shared === null) continue;
+        const at = { ...(playlist !== null ? { playlist } : {}), ...shared };
+        if (own && own.target.title === target.title && own.target.season === target.season) Object.assign(own, own.extras ? {} : at);
+        else if (l.season === null) filedDiscs.push({ e, target, disc: null, extras: false, choice: null, vol: null, ...at, also: true });
+        else filedDiscs.push({ e, target, extras: false, choice: null, ...ownPlace(e, own), ...at, also: true });
       }
     }
   }
   numberByVolume(filedDiscs);
+  orderByShares(filedDiscs);
 
   // editions: each season's discs sorted into the releases they come from, before re-reading, which then reads each
   // edition's discs on their own; a disc keeps its edition wherever a re-reading shows it
@@ -837,7 +882,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     }
     for (const set of sets.values()) {
       // copies count once
-      const byDisc = new Map<string, { disc: number | null; playlists: DiscEvidence['playlists']; ids: string[] }>();
+      const byDisc = new Map<string, { disc: number | null; playlists: DiscEvidence['playlists']; share: EpisodeShare | undefined; ids: string[] }>();
       let mixed = false;
       for (const f of set) {
         const same = f.e.fingerprint ?? `id:${f.e.discId}`;
@@ -845,11 +890,11 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         if (known) {
           mixed ||= known.disc !== f.disc;
           known.ids.push(f.e.discId);
-        } else byDisc.set(same, { disc: f.disc, playlists: f.e.playlists, ids: [f.e.discId] });
+        } else byDisc.set(same, { disc: f.disc, playlists: f.e.playlists, share: f.share, ids: [f.e.discId] });
       }
       const ordered = [...byDisc.values()].sort((a, b) => (a.disc ?? Infinity) - (b.disc ?? Infinity));
       if (mixed || ordered.length < 2 || ordered.some((d, i) => d.disc !== i + 1)) continue;
-      const counts = ordered.map((d) => discEpisodeCount(d.playlists, runtime));
+      const counts = ordered.map((d) => episodeCount(d.playlists, runtime, d.share));
       if (counts.some((n) => n === null)) continue;
       const total = counts.reduce<number>((a, n) => a + n!, 0);
       if (total === 0 || (count !== null && total > count)) continue;
@@ -927,6 +972,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
       disc, folder: discRef(e).folder, playlists: e.playlists,
       choice: !f.extras && f.choice !== null && f.choice.season !== null && raw !== null ? { seriesId: raw.seriesId, place: f.choice.season } : null,
       keep: owner.keepAsFiled.has(e.discId),
+      ...(listings.has(e.discId) ? { shared: true as const } : {}),
       shownAt: !f.extras && raw !== null && s!.member !== null ? raw : null,
       plainAt: raw !== null && s!.member === null ? raw : null,
     };
@@ -952,7 +998,10 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
     const r = f.also ? undefined : moved.get(f.e.discId);
     const shown = r ? resolve(r.target.seriesId, r.target.place, false, true) : null;
     const edition = editionOfFiled.get(f);
-    const placed: Placed = { e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}), ...(f.playlist !== undefined ? { playlist: f.playlist } : {}) };
+    const placed: Placed = {
+      e: f.e, disc: f.disc, vol: f.vol, ...(edition !== undefined ? { edition } : {}), ...(f.playlist !== undefined ? { playlist: f.playlist } : {}),
+      ...(f.share !== undefined ? { share: f.share } : {}), ...(f.also ? { also: true as const } : {}), ...(f.label !== undefined ? { label: f.label } : {}),
+    };
     if (r && shown !== null && typeof shown !== 'string') put(shown, { ...placed, reread: r.reasonText }, false);
     else put(f.target, placed, f.extras);
   }
@@ -978,11 +1027,15 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
   const download = (root: string): number => Number(input.downloadRoots.has(root));
   const copyOrder = (a: DiscRef, b: DiscRef): number =>
     download(a.root) - download(b.root) || naturalOrder(a.root, b.root) || naturalOrder(a.folder, b.folder);
+  /** A slot's share of its disc's episodes, and the copy that holds it, for the slots `slots` makes. */
+  const slotShares = new WeakMap<DiscSlot, { share: EpisodeShare; discId: string }>();
   const slots = (placed: readonly Placed[]): DiscSlot[] => {
     const byKey = new Map<string, Placed[]>();
     for (const p of placed) {
-      // the same disc number, or the same content without one, is one disc with several copies
-      const key = p.disc !== null ? `n${p.disc}` : p.e.fingerprint !== null ? `f${p.e.fingerprint}` : `d${p.e.discId}`;
+      // the same disc number, or the same content without one, is one disc with several copies; a disc listed here
+      // beside its own filing is a slot of its own, with its copies
+      const content = p.e.fingerprint !== null ? `f${p.e.fingerprint}` : `d${p.e.discId}`;
+      const key = p.also ? `a${content}` : p.disc !== null ? `n${p.disc}` : content;
       byKey.set(key, [...(byKey.get(key) ?? []), p]);
     }
     return [...byKey.values()]
@@ -990,31 +1043,43 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         const copies = ps.map((p) => discRef(p.e)).sort(copyOrder);
         const number = ps[0]!.disc;
         const vol = ps.find((p) => p.vol)?.vol ?? null;
-        const label = vol ? volumeLabel(vol) : number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder));
+        const own = ps.find((p) => p.label !== undefined)?.label;
+        const label = own ?? (vol ? volumeLabel(vol) : number !== null ? `Disc ${number}` : (copies[0]!.displayName ?? lastSegment(copies[0]!.folder)));
         const playlist = ps.find((p) => p.playlist !== undefined)?.playlist;
-        return {
+        const shared = ps.find((p) => p.share !== undefined);
+        const slot: DiscSlot = {
           number, label, copies,
           rereadReason: ps.find((p) => p.reread !== undefined)?.reread ?? null, episodes: null,
           ...(playlist !== undefined ? { playlistId: playlist } : {}),
+          ...(ps[0]!.also ? { also: true as const } : {}),
         };
+        if (shared) slotShares.set(slot, { share: shared.share!, discId: shared.e.discId });
+        return slot;
       })
       .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || naturalOrder(a.copies[0]!.folder, b.copies[0]!.folder));
   };
 
   /**
-   * TheDiscDB's episodes when every disc's first copy has a hit, else the guess. Episodes play from the
-   * first copy; a TheDiscDB episode whose playlist that copy lacks plays from a copy that has it, or is left out.
+   * TheDiscDB's episodes when every disc's first copy has a hit and no slot holds a share of its disc's episodes, else
+   * the guess. Episodes play from the first copy, or from the copy holding the slot's share; a TheDiscDB episode whose
+   * playlist that copy lacks plays from a copy that has it, or is left out.
    */
   const episodes = (s: SeasonBuild, discs: readonly DiscSlot[]): EpisodeRef[] | null => {
     if (s.info === null || discs.length === 0) return null;
-    // a slot that is one film of its disc holds that playlist alone
-    const copies = discs.map((d) => d.copies.map((c): DiscEvidence => {
-      const e = evidenceById.get(c.discId)!;
-      return d.playlistId === undefined ? e : { ...e, playlists: e.playlists.filter((p) => p.id === d.playlistId) };
-    }));
+    const shares = discs.map((d) => slotShares.get(d));
+    // a slot that is one film of its disc holds that playlist alone; a slot's share is guessed from its own copy
+    const copies = discs.map((d, i) => {
+      const cs = d.copies.map((c): DiscEvidence => {
+        const e = evidenceById.get(c.discId)!;
+        return d.playlistId === undefined ? e : { ...e, playlists: e.playlists.filter((p) => p.id === d.playlistId) };
+      });
+      const holder = shares[i]?.discId;
+      return holder === undefined ? cs : [...cs.filter((e) => e.discId === holder), ...cs.filter((e) => e.discId !== holder)];
+    });
     const firsts = copies.map((cs) => cs[0]!);
     const hits = firsts.map((e) => (e.fingerprint !== null ? input.discdb.lookup(e.fingerprint) : null));
-    if (hits.every((h) => h !== null && h.episodes.length > 0)) {
+    // TheDiscDB numbers a disc's episodes, which a share by their order on the disc can't slice
+    if (shares.every((x) => x === undefined) && hits.every((h) => h !== null && h.episodes.length > 0)) {
       const kept = hits.map((h) => h!.episodes.filter((ep) => s.discDbSeason === null || ep.season === s.discDbSeason));
       // TheDiscDB numbers by TMDB's seasons: numbers past this season's episode count belong to another numbering
       const count = s.info.episodes;
@@ -1029,7 +1094,7 @@ export function buildCatalogue(input: CatalogueInput): Catalogue {
         }));
       if (out.length > 0) return out.sort((a, b) => a.number - b.number);
     }
-    return guessEpisodes(s.info, firsts.map((e) => ({ discId: e.discId, playlists: e.playlists })), 1);
+    return guessEpisodes(s.info, firsts.map((e, i) => ({ discId: e.discId, playlists: e.playlists, ...(shares[i] ? { share: shares[i].share } : {}) })), 1);
   };
 
   /** Each slot with the first and last episode it holds in `list`, else as it is. */
@@ -1484,4 +1549,62 @@ function numberByVolume(filed: { target: Target; disc: number | null; extras: bo
     });
     for (const f of discs) if (f.vol) f.disc = order.indexOf(pair(f.vol)) + 1;
   }
+}
+
+/** Every disc's listings: the snapshot's, else its film records read as listings with no season and no episodes. */
+function discListingsOf(owner: OwnerSnapshot): ReadonlyMap<string, readonly DiscListing[]> {
+  if (owner.discListings) return owner.discListings;
+  const films: ReadonlyMap<string, readonly DiscFilm[]> = owner.discFilms ?? new Map();
+  return new Map([...films].map(([discId, list]) => [discId, list.map((f) => ({ titleId: f.titleId, season: null, playlistId: f.playlistId, episodes: null }))]));
+}
+
+/**
+ * Which end of a disc's episodes a share holds: `first` for one that holds the last but not the first (the disc began
+ * in another season), `last` for one that holds the first but not the last (it runs on into another); else null.
+ */
+function shareEdge(f: { share?: EpisodeShare; found?: number }): 'first' | 'last' | null {
+  if (f.share === undefined || f.found === undefined) return null;
+  if (f.share.from === 1 && f.share.to < f.found) return 'last';
+  if (f.share.from > 1 && f.share.to === f.found) return 'first';
+  return null;
+}
+
+/**
+ * In each season holding a disc that runs on into another season or began in one, that disc sorts last or first, and
+ * the season's numbered discs take running numbers from 1 in that order (copies keep sharing theirs). A disc with no
+ * number keeps none. A season without such a disc is left as it is.
+ */
+function orderByShares(filed: { e: DiscEvidence; target: Target; disc: number | null; extras: boolean; share?: EpisodeShare; found?: number }[]): void {
+  const seasons = new Map<string, typeof filed>();
+  for (const f of filed) {
+    if (f.extras) continue;
+    const key = `${f.target.title.id}\u0000${f.target.season?.id ?? ''}`;
+    seasons.set(key, [...(seasons.get(key) ?? []), f]);
+  }
+  for (const discs of seasons.values()) {
+    if (!discs.some((f) => shareEdge(f) !== null)) continue;
+    const rank = (f: (typeof filed)[number]): number => {
+      const edge = shareEdge(f);
+      return edge === 'first' ? 0 : edge === 'last' ? 2 : 1;
+    };
+    const unit = (f: (typeof filed)[number]): string | null => (shareEdge(f) !== null ? `x${f.e.fingerprint ?? f.e.discId}` : f.disc !== null ? `n${f.disc}` : null);
+    const ordered = discs.filter((f) => unit(f) !== null)
+      .sort((a, b) => rank(a) - rank(b) || (a.disc ?? Infinity) - (b.disc ?? Infinity) || a.e.path.localeCompare(b.e.path, undefined, { numeric: true }));
+    const units = [...new Set(ordered.map(unit))];
+    for (const f of discs) {
+      const u = unit(f);
+      if (u !== null) f.disc = units.indexOf(u) + 1;
+    }
+  }
+}
+
+/**
+ * How many episodes a disc holds for the edition sort: the ones the guess finds (its episode playlists, else its
+ * play-all's parts, else none), and of those only its share where it holds one; null when unknown or the share runs
+ * past them.
+ */
+function episodeCount(playlists: DiscEvidence['playlists'], runtimeMin: number, share: EpisodeShare | undefined): number | null {
+  const n = foundEpisodeCount(playlists, runtimeMin) ?? discEpisodeCount(playlists, runtimeMin);
+  if (share === undefined) return n;
+  return n === null || n < share.to ? null : share.to - share.from + 1;
 }
