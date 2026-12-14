@@ -465,7 +465,26 @@ describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
         const added = await s.call(R, 'add(Ljava/awt/Rectangle;)V', [t, o]);
         const sum = four(t);
         await s.call(R, 'reshape(IIII)V', [t, ...c]);
-        return { made, empty, added, sum, reshaped: four(t), emptyAfter: (await s.call(R, 'isEmpty()Z', [t])).ret };
+        const reshaped = four(t);
+        const emptyAfter = (await s.call(R, 'isEmpty()Z', [t])).ret;
+        // the rest of the bookkeeping methods, each on the rectangle as the one before left it
+        const more: unknown[] = [];
+        const result = async (key: string, args: JValue[]): Promise<void> => {
+          const out = await s.call(R, key, [t, ...args]);
+          more.push(key, out.thrown ?? (out.ret === undefined || typeof out.ret !== 'object' || out.ret === null ? out.ret : [out.ret === t ? 'this' : 'new', ...four(out.ret as JObject)]), four(t));
+        };
+        await result('intersects(Ljava/awt/Rectangle;)Z', [o]);
+        await result('union(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', [o]);
+        await result('intersection(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', [o]);
+        await result('translate(II)V', [b[0]!, a[1]!]);
+        await result('setSize(II)V', [a[2]!, b[3]!]);
+        await result('resize(II)V', [c[2]!, a[3]!]);
+        await result('setBounds(IIII)V', b);
+        await result('intersects(Ljava/awt/Rectangle;)Z', [o]);
+        await result('setBounds(Ljava/awt/Rectangle;)V', [o]);
+        const copy = s.jvm.heap.newObject(s.cls(R));
+        const copied = await s.call(R, '<init>(Ljava/awt/Rectangle;)V', [copy, o]);
+        return { made, empty, added, sum, reshaped, emptyAfter, more, copied: copied.thrown ?? four(copy) };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(`${R}.add(Ljava/awt/Rectangle;)V`) === before) intrinsic++;
@@ -474,6 +493,7 @@ describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
     expect(bytecodesIn(`${R}.<init>(IIII)V`)).toBe(0);
     expect(bytecodesIn(`${R}.reshape(IIII)V`)).toBe(0);
     expect(bytecodesIn(`${R}.isEmpty()Z`)).toBe(0);
+    for (const key of ['resize(II)V', 'translate(II)V']) expect(bytecodesIn(`${R}.${key}`), key).toBe(0);
   });
 });
 

@@ -31,6 +31,12 @@ export interface JObject {
 }
 
 /**
+ * A reference to a Java object. Today the object itself; code outside `object.ts` and `heap.ts` reaches an object's
+ * contents only through the accessors of `object.ts`, so the representation can change in one place.
+ */
+export type Ref = JObject;
+
+/**
  * The elements of an array, by component type: boolean and byte in Int8Array, char in Uint16Array, short in
  * Int16Array, int in Int32Array, float in Float32Array, double in Float64Array, long in BigInt64Array and references
  * in a plain array.

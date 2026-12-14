@@ -12,6 +12,7 @@ import { selectMethod } from '../loader';
 import type { JClass, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
+import { bytes as byteView, getValue, setValue } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 
 /** A native that does nothing and returns void, for the JDK's registerNatives and initIDs methods. */
@@ -71,7 +72,7 @@ export function byteArray(jvm: Jvm, bytes: Uint8Array | null): JArray | null {
   if (!bytes) return null;
   const loader = jvm.loader;
   const arr = jvm.heap.newArray(loader.arrayOf(loader.primitive('B')), bytes.length);
-  (arr.data as Int8Array).set(new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length));
+  byteView(arr).set(new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length));
   return arr;
 }
 
@@ -92,7 +93,7 @@ export function box(jvm: Jvm, desc: string, v: JValue | undefined): JValue {
   const name = BOXES[desc];
   if (!name) return v ?? null;
   const o = jvm.heap.newObject(jvm.bootClass(name));
-  o.fields[o.cls.declaredField('value', desc)!.slot] = v!;
+  setValue(o, o.cls.declaredField('value', desc)!, v!);
   return o;
 }
 
@@ -127,5 +128,5 @@ export function unbox(o: JValue, to: string): JValue | undefined {
   if (o === null || typeof o !== 'object') return undefined;
   const from = boxedType(o);
   if (!from) return undefined;
-  return widen(o.fields[o.cls.declaredField('value', from)!.slot]!, from, to);
+  return widen(getValue(o, o.cls.declaredField('value', from)!), from, to);
 }

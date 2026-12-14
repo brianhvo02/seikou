@@ -1,0 +1,122 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { Jvm } from './jvm';
+import * as O from './object';
+import type { Ref } from './values';
+import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
+
+const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
+const BOOT = [
+  jar('../../../bdj-classlib/libbluray-j2se.jar'),
+  jar('../../../bdj-classlib/libbluray-awt-j2se.jar'),
+  jar('../../../bdj-classlib/rt-bdj.jar'),
+];
+const newJvm = (): Jvm => {
+  const clock = new VirtualClock();
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
+};
+
+const FIELDS: [string, string][] = [
+  ['z', 'Z'], ['b', 'B'], ['c', 'C'], ['s', 'S'], ['i', 'I'], ['f', 'F'], ['j', 'J'], ['d', 'D'], ['r', 'Ljava/lang/String;'],
+];
+const make = (): { jvm: Jvm; o: Ref; slot: (n: string) => number } => {
+  const jvm = newJvm();
+  const cls = jvm.loader.define('Acc', assembleClass('Acc', [], [['sv', 'I'], ['sl', 'J']], 'java/lang/Object', { instanceFields: FIELDS }), null, null);
+  const o = jvm.heap.newObject(cls);
+  const slot = (n: string): number => cls.declaredField(n, FIELDS.find((f) => f[0] === n)![1])!.slot;
+  return { jvm, o, slot };
+};
+
+describe('object accessors', () => {
+  it('typed setters then getters round-trip on each field kind', () => {
+    const { jvm, o, slot } = make();
+    expect(O.classOf(o).name).toBe('Acc');
+    O.setInt(o, slot('z'), 1); expect(O.getInt(o, slot('z'))).toBe(1);
+    O.setInt(o, slot('b'), -7); expect(O.getInt(o, slot('b'))).toBe(-7);
+    O.setInt(o, slot('c'), 65535); expect(O.getInt(o, slot('c'))).toBe(65535);
+    O.setInt(o, slot('s'), -300); expect(O.getInt(o, slot('s'))).toBe(-300);
+    O.setInt(o, slot('i'), -2147483648); expect(O.getInt(o, slot('i'))).toBe(-2147483648);
+    O.setFloat(o, slot('f'), Math.fround(1.1)); expect(O.getFloat(o, slot('f'))).toBe(Math.fround(1.1));
+    O.setLong(o, slot('j'), 2n ** 40n); expect(O.getLong(o, slot('j'))).toBe(2n ** 40n);
+    O.setDouble(o, slot('d'), 1.1); expect(O.getDouble(o, slot('d'))).toBe(1.1);
+    expect(O.getRef(o, slot('r'))).toBeNull();
+    const str = jvm.heap.newObject(jvm.loader.loadBoot('java/lang/String')!);
+    O.setRef(o, slot('r'), str); expect(O.getRef(o, slot('r'))).toBe(str);
+    O.setRef(o, slot('r'), null); expect(O.getRef(o, slot('r'))).toBeNull();
+  });
+
+  it('getValue and setValue pick by descriptor', () => {
+    const { o } = make();
+    const f = (n: string) => O.classOf(o).declaredField(n, FIELDS.find((x) => x[0] === n)![1])!;
+    O.setValue(o, f('j'), 5n); expect(O.getValue(o, f('j'))).toBe(5n);
+    O.setValue(o, f('d'), 2.5); expect(O.getValue(o, f('d'))).toBe(2.5);
+    O.setValue(o, f('f'), Math.fround(0.1)); expect(O.getValue(o, f('f'))).toBe(Math.fround(0.1));
+    O.setValue(o, f('i'), 9); expect(O.getValue(o, f('i'))).toBe(9);
+    O.setValue(o, f('r'), null); expect(O.getValue(o, f('r'))).toBeNull();
+  });
+
+  it('statics by field', () => {
+    const { o } = make();
+    const c = O.classOf(o);
+    const sv = c.declaredField('sv', 'I')!, sl = c.declaredField('sl', 'J')!;
+    O.setStatic(c, sv, 4); expect(O.getStatic(c, sv)).toBe(4);
+    O.setStatic(c, sl, 6n); expect(O.getStatic(c, sl)).toBe(6n);
+  });
+
+  it('monitor and native data', () => {
+    const { o } = make();
+    expect(O.monitorOf(o)).toBeNull();
+    O.setMonitor(o, null);
+    expect(O.nativeData(o)).toBeNull();
+    O.setNativeData(o, { a: 1 });
+    expect(O.nativeData(o)).toEqual({ a: 1 });
+    expect(O.isArray(o)).toBe(false);
+  });
+
+  it('arrays of each primitive type', () => {
+    const { jvm } = make();
+    const mk = (d: string, n: number): Ref => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(d as 'I')), n);
+    const check = (d: string, view: (a: Ref) => unknown, ctor: unknown): void => {
+      const a = mk(d, 3);
+      expect(O.isArray(a)).toBe(true);
+      expect(O.arrayLength(a)).toBe(3);
+      expect(view(a)).toBeInstanceOf(ctor as new () => unknown);
+    };
+    check('B', O.bytes, Int8Array);
+    check('Z', O.bytes, Int8Array);
+    check('C', O.chars, Uint16Array);
+    check('S', O.shorts, Int16Array);
+    check('I', O.ints, Int32Array);
+    check('F', O.floats, Float32Array);
+    check('D', O.doubles, Float64Array);
+    check('J', O.longs, BigInt64Array);
+    const ints = mk('I', 2);
+    O.ints(ints)[1] = 42;
+    expect(O.ints(ints)[1]).toBe(42);
+  });
+
+  it('elements gives the view of any array', () => {
+    const { jvm } = make();
+    const mk = (d: string, n: number): Ref => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(d as 'I')), n);
+    const i = mk('I', 2);
+    expect(O.elements(i)).toBe(O.ints(i));
+    const a = mk('J', 2);
+    expect(O.elements(a)).toBe(O.longs(a));
+    const string = jvm.loader.loadBoot('java/lang/String')!;
+    const r = jvm.heap.newArray(jvm.loader.arrayOf(string), 2);
+    expect(Array.isArray(O.elements(r))).toBe(true);
+    expect(O.elements(r).length).toBe(2);
+  });
+
+  it('refAt and setRefAt on a String[]', () => {
+    const { jvm } = make();
+    const string = jvm.loader.loadBoot('java/lang/String')!;
+    const arr = jvm.heap.newArray(jvm.loader.arrayOf(string), 2);
+    expect(O.arrayLength(arr)).toBe(2);
+    expect(O.refAt(arr, 0)).toBeNull();
+    const s = jvm.heap.newObject(string);
+    O.setRefAt(arr, 1, s);
+    expect(O.refAt(arr, 1)).toBe(s);
+  });
+});

@@ -183,3 +183,27 @@ Still open in 5.1: decoded operands (branch targets, local indexes), `ldc` of a 
 **The decision point of §6 is reached.** The TypeScript stages left would bring warm to perhaps 1,050 ms, not 800. The
 next step by this spec is the WebAssembly loop prototype for the arithmetic program, and a measurement on the Apple
 TV of a menu move with this branch (it was 90 to 220 ms before).
+
+### After the decision point (2026-12-14)
+
+On the Apple TV with this branch, the first of two BD-J discs tried draws its menu in 9.6 s and feels right. The second
+still starts in 25 s (19 s of it Java) and animates a change of menu at 8 to 10 frames a second: each frame is about
+100 ms of Java, 61% of it the disc's own menu toolkit (tens of thousands of small calls doing rectangle arithmetic).
+Three hot spots of its profile were given native stand-ins (a whole image drawn at once, buffered images included;
+`Rectangle`'s constructor, `reshape`, `isEmpty` and `add`; `ArrayList.get`), which helped a little. What is left has no
+hot spot: it needs the interpreter itself three to four times faster.
+
+The loop prototype of section 6 (`tools/bdj-bench/swift-loop/main.swift`: the loop alone, the same code layout and
+frame layout as the TypeScript interpreter, a toy heap) against `interp-bench.ts micro` with JavaScriptCore's JIT off:
+
+| | TypeScript, Mac | Swift, Mac | Swift, Apple TV (A12) |
+| --- | --- | --- | --- |
+| A simple instruction | 29 ns | 1.3 ns | 2.2 ns |
+| A call with its return | about 200 ns | about 8 ns | about 24 ns |
+
+The TypeScript interpreter on the television averages about 40 ns an instruction with everything counted. A native
+loop is some fifteen times faster on the loop itself; natives, allocation and collection will take part of that back.
+The owner chose to go on to the native interpreter (2026-12-14). It needs its own design: where the heap lives, how
+the natives written in TypeScript reach it, collection, and whether one source can serve the television (native) and
+the browsers (WebAssembly).
+

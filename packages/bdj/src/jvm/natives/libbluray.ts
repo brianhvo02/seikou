@@ -21,6 +21,7 @@ import type { BdjHost, PlaylistInfo, StreamInfo, TitleInfo, TraceEntry } from '.
 import { Invoke, andThen } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
+import { bytes, ints, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { Vfs } from '../vfs';
 import type { NativeContext, NativeTable } from './index';
@@ -62,7 +63,7 @@ function makeArray<T>(ctx: NativeContext, name: string, items: readonly T[], mak
     i >= items.length
       ? arr
       : andThen(make(items[i]!, i), (v) => {
-          (arr.data as JValue[])[i] = v ?? null;
+          setRefAt(arr, i, (v ?? null) as JObject | null);
           return step(i + 1);
         });
   return step(0);
@@ -305,7 +306,7 @@ export function registerLibblurayNatives(table: NativeTable, host: BdjHost, font
       const data = host.getAacsData(type as number);
       if (!data) return null;
       const arr = ctx.jvm.heap.newArray(ctx.jvm.loader.arrayOf(ctx.jvm.loader.primitive('B')), data.length);
-      (arr.data as Int8Array).set(new Int8Array(data.buffer, data.byteOffset, data.length));
+      bytes(arr).set(new Int8Array(data.buffer, data.byteOffset, data.length));
       return arr;
     },
     'org/videolan/Libbluray.getUOMaskN(J)J': () => BigInt.asIntN(64, host.getUOMask()),
@@ -356,7 +357,7 @@ export function registerLibblurayNatives(table: NativeTable, host: BdjHost, font
       void host.updateGraphic(
         width as number,
         height as number,
-        rgb === null ? null : ((rgb as JArray).data as Int32Array),
+        rgb === null ? null : ints(rgb as JArray),
         x0 as number,
         y0 as number,
         x1 as number,

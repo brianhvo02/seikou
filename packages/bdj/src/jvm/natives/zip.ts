@@ -14,6 +14,7 @@ import type { Jvm } from '../jvm';
 import type { Vfs } from '../vfs';
 import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateRaw } from '../zip';
 import type { InflateCoroutine, ZipEntry } from '../zip';
+import { arrayLength, bytes } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { offHeap } from './unsafe';
@@ -67,13 +68,13 @@ const latin1 = (b: Uint8Array): string => String.fromCharCode(...b);
 
 /** The bytes of a Java byte[] range, as an unsigned view. */
 function bytesOf(a: JValue, off = 0, len?: number): Uint8Array {
-  const d = (a as JArray).data as Int8Array;
+  const d = bytes(a as JArray);
   return new Uint8Array(d.buffer, d.byteOffset + off, len ?? d.length - off);
 }
 
 function checkRange(jvm: Jvm, a: JValue, off: number, len: number): NativeResult | null {
   if (a === null) return jvm.throwNew('java/lang/NullPointerException');
-  const n = ((a as JArray).data as Int8Array).length;
+  const n = arrayLength(a as JArray);
   if (off < 0 || len < 0 || off + len > n) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
   return null;
 }

@@ -21,6 +21,7 @@ import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
 import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
+import { bytes, getValue } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { ZipArchive } from '../zip';
 import type { NativeTable } from './index';
@@ -50,7 +51,7 @@ export type StillSource =
 /** The field `name` of `o`, or undefined when its class has no such instance field. */
 function fieldOf(o: JObject, name: string, desc: string): JValue | undefined {
   const f = o.cls.findField(name, desc);
-  return f && !f.isStatic ? o.fields[f.slot] : undefined;
+  return f && !f.isStatic ? getValue(o, f) : undefined;
 }
 
 const isA = (o: JObject, name: string): boolean => {
@@ -101,7 +102,7 @@ function sourceOf(jvm: Jvm, image: JObject): StillSource {
   if (isA(producer, BYTE_ARRAY_IMAGE_SOURCE)) {
     const data = fieldOf(producer, 'imagedata', '[B') as JArray | null | undefined;
     if (!data) return { kind: 'none' };
-    const all = data.data as Int8Array;
+    const all = bytes(data);
     const off = fieldOf(producer, 'imageoffset', 'I') as number;
     const len = fieldOf(producer, 'imagelength', 'I') as number;
     if (off < 0 || len <= 0 || off + len > all.length) return { kind: 'unreadable', what: `byte[${all.length}] at ${off}, ${len} long` };

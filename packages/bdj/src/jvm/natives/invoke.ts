@@ -18,6 +18,7 @@ import type { NativeResult } from '../interpreter';
 import { ACC_PRIVATE, externalName, parseMethodDescriptor, retrying, selectMethod } from '../loader';
 import type { JClass, JField, JMethod } from '../loader';
 import type { Jvm } from '../jvm';
+import { arrayLength, getStatic, getValue, nativeData, refAt, setNativeData, setStatic, setValue } from '../object';
 import type { JThread } from '../threads';
 import { isWide } from '../values';
 import type { JArray, JObject, JValue } from '../values';
@@ -76,9 +77,9 @@ class FormEntry {
 }
 
 /** Instance-field slots of the java.lang.invoke classes, looked up once per VM. */
-const slotCache = new WeakMap<Jvm, Map<string, number>>();
+const slotCache = new WeakMap<Jvm, Map<string, JField>>();
 
-function slot(jvm: Jvm, cls: string, name: string, desc: string): number {
+function slot(jvm: Jvm, cls: string, name: string, desc: string): JField {
   let map = slotCache.get(jvm);
   if (!map) slotCache.set(jvm, (map = new Map()));
   const key = `${cls}.${name}`;
@@ -86,15 +87,15 @@ function slot(jvm: Jvm, cls: string, name: string, desc: string): number {
   if (s === undefined) {
     const f = jvm.bootClass(cls).findField(name, desc);
     if (!f || f.isStatic) throw new Error(`${cls} has no field ${name} ${desc}`);
-    map.set(key, (s = f.slot));
+    map.set(key, (s = f));
   }
   return s;
 }
 
-const get = (jvm: Jvm, o: JObject, cls: string, name: string, desc: string): JValue => o.fields[slot(jvm, cls, name, desc)]!;
+const get = (jvm: Jvm, o: JObject, cls: string, name: string, desc: string): JValue => getValue(o, slot(jvm, cls, name, desc));
 
 function set(jvm: Jvm, o: JObject, cls: string, name: string, desc: string, v: JValue): void {
-  o.fields[slot(jvm, cls, name, desc)] = v;
+  setValue(o, slot(jvm, cls, name, desc), v);
 }
 
 const mnFlags = (jvm: Jvm, mn: JObject): number => get(jvm, mn, MN, 'flags', 'I') as number;
@@ -107,6 +108,13 @@ function internalError(jvm: Jvm, message: string): ThrowResult {
   return jvm.throwNew('java/lang/InternalError', message);
 }
 
+/** The descriptors of the classes in an array of Class objects, joined. */
+function classDescriptors(classes: JArray): string {
+  let out = '';
+  for (let i = 0, n = arrayLength(classes); i < n; i++) out += classOf(refAt(classes, i) as JObject).descriptor;
+  return out;
+}
+
 /** The descriptor of a MemberName's type: a MethodType, a Class (a field), a descriptor String or {rtype, ptypes}. */
 function typeDescriptor(jvm: Jvm, type: JObject): string {
   switch (type.cls.name) {
@@ -117,12 +125,11 @@ function typeDescriptor(jvm: Jvm, type: JObject): string {
     case 'java/lang/invoke/MethodType': {
       const r = get(jvm, type, 'java/lang/invoke/MethodType', 'rtype', 'Ljava/lang/Class;') as JObject;
       const p = get(jvm, type, 'java/lang/invoke/MethodType', 'ptypes', '[Ljava/lang/Class;') as JArray;
-      return `(${(p.data as JObject[]).map((c) => classOf(c).descriptor).join('')})${classOf(r).descriptor}`;
+      return `(${classDescriptors(p)})${classOf(r).descriptor}`;
     }
     default: {
-      const parts = (type as JArray).data as JObject[];
-      const p = parts[1] as JArray;
-      return `(${(p.data as JObject[]).map((c) => classOf(c).descriptor).join('')})${classOf(parts[0]!).descriptor}`;
+      const p = refAt(type, 1) as JArray;
+      return `(${classDescriptors(p)})${classOf(refAt(type, 0)!).descriptor}`;
     }
   }
 }
@@ -173,13 +180,13 @@ function initMethod(jvm: Jvm, mn: JObject, m: JMethod, refKind: number): void {
   if (isCallerSensitive(m)) flags |= CALLER_SENSITIVE;
   set(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;', jvm.mirror(m.cls));
   set(jvm, mn, MN, 'flags', 'I', flags);
-  mn.nativeData = new MethodTarget(m);
+  setNativeData(mn, new MethodTarget(m));
 }
 
 function initField(jvm: Jvm, mn: JObject, f: JField, refKind: number): void {
   set(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;', jvm.mirror(f.cls));
   set(jvm, mn, MN, 'flags', 'I', IS_FIELD | (refKind << REF_SHIFT) | (f.access & FIELD_MODIFIERS));
-  mn.nativeData = new FieldTarget(f);
+  setNativeData(mn, new FieldTarget(f));
 }
 
 function setNameAndType(jvm: Jvm, mn: JObject, name: string, desc: string): void {
@@ -219,19 +226,19 @@ function callMember(ctx: NativeContext, refKind: number, target: MethodTarget | 
     if (f.isStatic) {
       return jvm.withInit(ctx.thread, f.cls, () => {
         if (refKind === REF_putStatic) {
-          f.cls.staticValues[f.slot] = args[0]!;
+          setStatic(f.cls, f, args[0]!);
           return undefined;
         }
-        return f.cls.staticValues[f.slot]!;
+        return getStatic(f.cls, f);
       });
     }
     const o = args[0] as JObject | null;
     if (o === null) return npe(jvm);
     if (refKind === REF_putField) {
-      o.fields[f.slot] = args[1]!;
+      setValue(o, f, args[1]!);
       return undefined;
     }
-    return o.fields[f.slot]!;
+    return getValue(o, f);
   }
   const m = target.method;
   switch (refKind) {
@@ -293,14 +300,16 @@ const NF = 'java/lang/invoke/LambdaForm$NamedFunction';
 function compileForm(jvm: Jvm, form: JObject): CompiledForm {
   const arity = get(jvm, form, LF, 'arity', 'I') as number;
   const result = get(jvm, form, LF, 'result', 'I') as number;
-  const names = (get(jvm, form, LF, 'names', `[L${NAME};`) as JArray).data as JObject[];
+  const names = get(jvm, form, LF, 'names', `[L${NAME};`) as JArray;
   const nameClass = jvm.bootClass(NAME);
   const steps: Step[] = [];
-  for (let i = arity; i < names.length; i++) {
-    const n = names[i]!;
-    const args = ((get(jvm, n, NAME, 'arguments', '[Ljava/lang/Object;') as JArray).data as (JObject | null)[]).map((a) =>
-      a !== null && a.cls === nameClass ? new Ref(get(jvm, a, NAME, 'index', 'S') as number) : a,
-    );
+  for (let i = arity; i < arrayLength(names); i++) {
+    const n = refAt(names, i) as JObject;
+    const argArray = get(jvm, n, NAME, 'arguments', '[Ljava/lang/Object;') as JArray;
+    const args = Array.from({ length: arrayLength(argArray) }, (_, k) => {
+      const a = refAt(argArray, k) as JObject | null;
+      return a !== null && a.cls === nameClass ? new Ref(get(jvm, a, NAME, 'index', 'S') as number) : a;
+    });
     steps.push({ fn: get(jvm, n, NAME, 'function', `L${NF};`) as JObject, args, call: null });
   }
   return new CompiledForm(arity, result, steps);
@@ -329,7 +338,7 @@ function calleeOf(jvm: Jvm, step: Step): Callee {
     const link = LINKERS[name];
     if (link !== undefined) return (ctx, a) => linkTo(ctx, link, a);
   }
-  const target = member.nativeData;
+  const target = nativeData(member);
   if (!(target instanceof MethodTarget || target instanceof FieldTarget)) {
     return (ctx) => internalError(ctx.jvm, `unresolved LambdaForm function ${jsStr(jvm, get(jvm, member, MN, 'name', 'Ljava/lang/String;'))}`);
   }
@@ -343,8 +352,8 @@ function calleeOf(jvm: Jvm, step: Step): Callee {
 
 /** Evaluates a LambdaForm on its arguments (LambdaForm.interpretWithArguments, in JS). */
 function interpret(ctx: NativeContext, form: JObject, args: readonly JValue[]): NativeResult {
-  let c = form.nativeData;
-  if (!(c instanceof CompiledForm)) form.nativeData = c = compileForm(ctx.jvm, form);
+  let c = nativeData(form);
+  if (!(c instanceof CompiledForm)) setNativeData(form, (c = compileForm(ctx.jvm, form)));
   const compiled = c as CompiledForm;
   if (args.length !== compiled.arity) return internalError(ctx.jvm, `LambdaForm arity ${compiled.arity}, called with ${args.length}`);
   const values: JValue[] = args.slice();
@@ -380,14 +389,14 @@ function invokeBasic(ctx: NativeContext, handle: JObject | null, args: readonly 
 function linkTo(ctx: NativeContext, refKind: number, args: readonly JValue[]): NativeResult {
   const mn = args[args.length - 1] as JObject | null;
   if (mn === null) return npe(ctx.jvm);
-  const target = mn.nativeData;
+  const target = nativeData(mn);
   if (!(target instanceof MethodTarget)) return internalError(ctx.jvm, 'linkTo* with an unresolved MemberName');
   return callMember(ctx, refKind, target, args.slice(0, -1));
 }
 
 /** Calls what a linker MemberName (from linkCallSite or linkMethod) stands for. */
 function invokeLinked(ctx: NativeContext, mn: JObject, args: readonly JValue[]): NativeResult {
-  const target = mn.nativeData;
+  const target = nativeData(mn);
   if (target instanceof FormEntry) return interpret(ctx, target.form, args);
   if (target instanceof MethodTarget) return callMember(ctx, REF_invokeStatic, target, args);
   return internalError(ctx.jvm, 'linked MemberName without a target');
@@ -568,7 +577,7 @@ export function linkCallSite(jvm: Jvm, t: JThread, m: JMethod, pc: number, index
             appendix,
           ]),
           (mn) => {
-            const extra = (appendix.data as (JObject | null)[])[0]!;
+            const extra = refAt(appendix, 0)!;
             const linker = mn as JObject;
             const { ret } = parseMethodDescriptor(desc);
             const site = syntheticMethod(jvm.bootClass(MH), 'invokeExact', desc, true, (ctx, ...args) =>
@@ -622,7 +631,7 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
         (mn) => {
           if (!linker) {
             linker = mn as JObject;
-            extra = (appendix.data as (JObject | null)[])[0]!;
+            extra = refAt(appendix, 0)!;
           }
           return run(ctx, args);
         },
@@ -635,13 +644,13 @@ export function signaturePolymorphic(jvm: Jvm, caller: JClass, owner: JClass, na
 function formDescriptor(jvm: Jvm, form: JObject): string {
   const arity = get(jvm, form, LF, 'arity', 'I') as number;
   const result = get(jvm, form, LF, 'result', 'I') as number;
-  const names = (get(jvm, form, LF, 'names', `[L${NAME};`) as JArray).data as JObject[];
+  const names = get(jvm, form, LF, 'names', `[L${NAME};`) as JArray;
   const BT = 'java/lang/invoke/LambdaForm$BasicType';
   const char = (n: JObject): string => {
     const c = String.fromCharCode(get(jvm, get(jvm, n, NAME, 'type', `L${BT};`) as JObject, BT, 'btChar', 'C') as number);
     return c === 'L' ? 'Ljava/lang/Object;' : c;
   };
-  return `(${names.slice(0, arity).map(char).join('')})${result < 0 ? 'V' : char(names[result]!)}`;
+  return `(${Array.from({ length: arity }, (_, i) => char(refAt(names, i) as JObject)).join('')})${result < 0 ? 'V' : char(refAt(names, result) as JObject)}`;
 }
 
 /** Resolves a MemberName's method or field (MethodHandleNatives.resolve's contract), written from the JVM specification. */
@@ -719,12 +728,12 @@ function getMembers(ctx: NativeContext, defc: JValue, matchName: JValue, matchSi
   const name = matchName === null ? null : jsStr(jvm, matchName);
   const sig = matchSig === null ? null : jsStr(jvm, matchSig);
   const flags = matchFlags as number;
-  const out = (results as JArray).data as (JObject | null)[];
+  const out = results as JArray;
   let matched = 0;
   const add = (fill: (mn: JObject) => void): void => {
     const i = matched - (skip as number);
     matched++;
-    if (i >= 0 && i < out.length && out[i]) fill(out[i]!);
+    if (i >= 0 && i < arrayLength(out) && refAt(out, i)) fill(refAt(out, i) as JObject);
   };
   for (const m of methodList(c)) {
     const ctor = m.name === '<init>';
@@ -752,12 +761,12 @@ function compileToBytecode(ctx: NativeContext, self: JValue): NativeResult {
   const jvm = ctx.jvm;
   const form = self as JObject;
   const current = get(jvm, form, LF, 'vmentry', `L${MN};`) as JObject | null;
-  if (current?.nativeData instanceof FormEntry) return current;
+  if (current !== null && nativeData(current) instanceof FormEntry) return current;
   const mn = jvm.heap.newObject(jvm.bootClass(MN));
   set(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;', jvm.mirror(jvm.bootClass(LF)));
   set(jvm, mn, MN, 'flags', 'I', IS_METHOD | (REF_invokeStatic << REF_SHIFT) | 0x0008);
   setNameAndType(jvm, mn, 'interpret', formDescriptor(jvm, form));
-  mn.nativeData = new FormEntry(form);
+  setNativeData(mn, new FormEntry(form));
   set(jvm, form, LF, 'vmentry', `L${MN};`, mn);
   set(jvm, form, LF, 'isCompiled', 'Z', 1);
   return mn;
@@ -784,7 +793,7 @@ export function registerInvokeNatives(table: NativeTable): void {
     'java/lang/invoke/MethodHandleNatives.expand(Ljava/lang/invoke/MemberName;)V': (ctx, self) => {
       const jvm = ctx.jvm;
       const mn = self as JObject;
-      const t = mn.nativeData;
+      const t = nativeData(mn);
       const member = t instanceof MethodTarget ? t.method : t instanceof FieldTarget ? t.field : null;
       if (!member) return jvm.throwNew('java/lang/IllegalArgumentException', 'nothing to expand');
       if (get(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;') === null) set(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;', jvm.mirror(member.cls));
@@ -800,7 +809,7 @@ export function registerInvokeNatives(table: NativeTable): void {
     'java/lang/invoke/MethodHandleNatives.objectFieldOffset(Ljava/lang/invoke/MemberName;)J': (ctx, self) => fieldOffset(ctx, self),
     'java/lang/invoke/MethodHandleNatives.staticFieldOffset(Ljava/lang/invoke/MemberName;)J': (ctx, self) => fieldOffset(ctx, self),
     'java/lang/invoke/MethodHandleNatives.staticFieldBase(Ljava/lang/invoke/MemberName;)Ljava/lang/Object;': (ctx, self) => {
-      const t = (self as JObject).nativeData;
+      const t = nativeData(self as JObject);
       if (!(t instanceof FieldTarget)) return ctx.jvm.throwNew('java/lang/IllegalStateException', 'not a resolved field');
       return staticFieldBase(ctx.jvm, t.field.cls);
     },
@@ -808,7 +817,7 @@ export function registerInvokeNatives(table: NativeTable): void {
     'java/lang/invoke/MethodHandleNatives.getMemberVMInfo(Ljava/lang/invoke/MemberName;)Ljava/lang/Object;': (ctx, self) => {
       const jvm = ctx.jvm;
       const mn = self as JObject;
-      const t = mn.nativeData;
+      const t = nativeData(mn);
       const index = t instanceof FieldTarget ? BigInt(t.field.slot) : t instanceof MethodTarget ? BigInt(t.method.vtableIndex) : -1n;
       const target = t instanceof FieldTarget ? get(jvm, mn, MN, 'clazz', 'Ljava/lang/Class;') : mn;
       return jvm.newArray(jvm.bootClass('java/lang/Object'), [box(jvm, 'J', index), target]);
@@ -824,7 +833,7 @@ export function registerInvokeNatives(table: NativeTable): void {
 }
 
 function fieldOffset(ctx: NativeContext, self: JValue): NativeResult {
-  const t = (self as JObject).nativeData;
+  const t = nativeData(self as JObject);
   if (!(t instanceof FieldTarget)) return ctx.jvm.throwNew('java/lang/IllegalStateException', 'not a resolved field');
   return BigInt(t.field.slot);
 }
