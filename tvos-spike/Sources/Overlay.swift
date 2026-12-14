@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 final class Overlay {
-    static let planes = [Overlay(), Overlay()] // subtitles, then the menu above them
+    static let planes = [Overlay(), Overlay(), Overlay()] // subtitles, then the menu above them, then BD-J's plane
     let layer = CALayer()
     private var pixels = [UInt8]()
     private var width = 0, height = 0
@@ -14,6 +14,24 @@ final class Overlay {
     init() { layer.contentsGravity = .resize; layer.actions = ["contents": NSNull()] }
 
     /** A changed rectangle of the plane as the engine keeps it (Y, Cr, Cb, T a pixel, limited range), made RGBA here. */
+    /** A changed rectangle of BD-J's plane, already RGBA (straight alpha); the plane is `planeW`×`planeH` of a 1920×1080 picture. */
+    func updateRgba(_ src: UnsafePointer<UInt8>, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int) {
+        if width != 1920 || height != 1080 { width = 1920; height = 1080; pixels = [UInt8](repeating: 0, count: 1920 * 1080 * 4) }
+        guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }
+        pixels.withUnsafeMutableBytes { dst in
+            let d = dst.bindMemory(to: UInt8.self).baseAddress!
+            for row in 0..<h { memcpy(d + ((y + row) * width + x) * 4, src + row * w * 4, w * 4) }
+        }
+        updates += 1
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
+        // a plane smaller than the screen fills it, as the compositor fits it
+        let crop = CGRect(x: 0, y: 0, width: Double(planeW) / 1920, height: Double(planeH) / 1080)
+        DispatchQueue.main.async { self.layer.contentsRect = crop; self.layer.contents = image }
+    }
+
+    func hide() { DispatchQueue.main.async { self.layer.contents = nil } }
+
     func update(_ src: UnsafePointer<UInt8>, x: Int, y: Int, w: Int, h: Int, planeW: Int, planeH: Int, bt601: Bool) {
         if planeW != width || planeH != height { width = planeW; height = planeH; pixels = [UInt8](repeating: 0, count: planeW * planeH * 4) }
         guard x >= 0, y >= 0, w > 0, h > 0, x + w <= width, y + h <= height else { return }

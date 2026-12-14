@@ -6,6 +6,8 @@ import SwiftUI
 final class Bench: ObservableObject {
     /** Whether the app is on screen (set on the main thread, read by the script's thread). */
     static var active = true
+    /** The longest turn of queued work since the script last asked (milliseconds). */
+    static var idleWorst = 0.0
 
     @Published var lines: [String] = ["starting…"]
     @Published var paused = false
@@ -112,6 +114,8 @@ final class Bench: ObservableObject {
         let latencyFn: @convention(block) () -> Double = { AudioOut.shared.latency() }
         let routeFn: @convention(block) () -> String = { AudioOut.shared.route() }
         ctx.setObject(routeFn, forKeyedSubscript: "audioRoute" as NSString)
+        let idleWorstFn: @convention(block) () -> Double = { let w = Bench.idleWorst; Bench.idleWorst = 0; return w }
+        ctx.setObject(idleWorstFn, forKeyedSubscript: "idleWorst" as NSString)
         let audioStateFn: @convention(block) () -> String = { AudioOut.shared.failure.isEmpty ? (AudioOut.shared.started ? "on" : "off") : "FAILED " + AudioOut.shared.failure }
         ctx.setObject(pushFn, forKeyedSubscript: "audioPush" as NSString)
         ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
@@ -125,6 +129,14 @@ final class Bench: ObservableObject {
         }
         let keysFn: @convention(block) () -> String = { Keys.shared.take() }
         ctx.setObject(overlayFn, forKeyedSubscript: "overlayRect" as NSString)
+        let rgbaFn: @convention(block) (Int, JSValue, Int, Int, Int, Int, Int, Int) -> Void = { which, rgba, x, y, w, h, pw, ph in
+            let c = JSContext.current()!.jsGlobalContextRef
+            guard which >= 0, which < Overlay.planes.count, let obj = rgba.jsValueRef, let base = JSObjectGetTypedArrayBytesPtr(c, obj, nil), JSObjectGetTypedArrayByteLength(c, obj, nil) >= w * h * 4 else { return }
+            Overlay.planes[which].updateRgba(UnsafePointer(base.assumingMemoryBound(to: UInt8.self)), x: x, y: y, w: w, h: h, planeW: pw, planeH: ph)
+        }
+        let hideFn: @convention(block) (Int) -> Void = { which in if which >= 0, which < Overlay.planes.count { Overlay.planes[which].hide() } }
+        ctx.setObject(rgbaFn, forKeyedSubscript: "overlayRgba" as NSString)
+        ctx.setObject(hideFn, forKeyedSubscript: "overlayHide" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }
         let pausedFn: @convention(block) (Bool) -> Void = { [weak self] p in DispatchQueue.main.async { self?.paused = p } }
@@ -162,6 +174,16 @@ final class Bench: ObservableObject {
             }
             frame.call(withArguments: [])
             next += 1.0 / 60
+            // the rest of the frame goes to queued work (BD-J's Java), a turn at a time, so its promises settle between
+            if let idle = ctx.objectForKeyedSubscript("idle"), !idle.isUndefined {
+                // (the promises a turn settles run before call returns, so a turn's whole cost is timed here)
+                while CACurrentMediaTime() < next - 0.003 {
+                    let t0 = CACurrentMediaTime()
+                    let more = idle.call(withArguments: []).toBool()
+                    Bench.idleWorst = max(Bench.idleWorst, (CACurrentMediaTime() - t0) * 1000)
+                    if !more { break }
+                }
+            }
             let wait = next - CACurrentMediaTime()
             // the wait runs this thread's run loop: a WebAssembly module's compilation settles its promise there
             if wait > 0 { if !RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: wait)) { Thread.sleep(forTimeInterval: max(0, next - CACurrentMediaTime())) } } else { next = CACurrentMediaTime() }

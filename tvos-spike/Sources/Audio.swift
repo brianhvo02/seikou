@@ -28,6 +28,11 @@ final class AudioOut {
         guard started, n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let ch = buffer.floatChannelData else { return }
         memcpy(ch[0], l, n * 4); memcpy(ch[1], r, n * 4)
         buffer.frameLength = AVAudioFrameCount(n)
+        // the node's time runs on through a gap with nothing queued (the script busy for longer than the queue lasts):
+        // the gap is silence, and what is queued after it plays that much later than the node's time says
+        let t = nodeTime()
+        if t > scheduledEnd { if scheduledEnd > 0 { gaps += t - scheduledEnd; runOuts += 1 }; scheduledEnd = t }
+        scheduledEnd += Double(n)
         node.scheduleBuffer(buffer, completionHandler: nil)
     }
 
@@ -39,10 +44,20 @@ final class AudioOut {
         if !node.isPlaying { node.play() }
     }
 
-    /** Frames the output has played so far. */
-    func played() -> Double {
+    private var scheduledEnd = 0.0
+    private var gaps = 0.0
+    /** Times the queue ran out, and the silence that made, for the log. */
+    private(set) var runOuts = 0
+    var gapMs: Int { Int(gaps / 48) }
+    private func nodeTime() -> Double {
         guard started, let t = node.lastRenderTime, t.isSampleTimeValid, let p = node.playerTime(forNodeTime: t) else { return 0 }
         return max(0, Double(p.sampleTime) * 48_000 / p.sampleRate)
+    }
+
+    /** Frames of the engine's sound the output has played so far: the node's time, less the silences in it. */
+    func played() -> Double {
+        let t = nodeTime()
+        return max(0, min(t, scheduledEnd) - gaps)
     }
 
     /**
@@ -63,7 +78,7 @@ final class AudioOut {
     func route() -> String {
         let s = AVAudioSession.sharedInstance()
         let kind = s.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: "+")
-        return "\(kind), \(Int(s.outputLatency * 1000)) ms reported, \(Int(s.ioBufferDuration * 1000)) ms buffer, \(offsetMs) ms set"
+        return "\(kind), \(runOuts) run-outs (\(gapMs) ms), \(Int(s.outputLatency * 1000)) ms reported, \(Int(s.ioBufferDuration * 1000)) ms buffer, \(offsetMs) ms set"
     }
 }
 

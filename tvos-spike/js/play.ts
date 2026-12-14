@@ -6,6 +6,11 @@ import { createAudioDecoderFactory } from '../../packages/engine/src/decode/audi
 import { loadAudioWasm } from '../../packages/engine/src/decode/wasm-audio';
 import { Player } from '../../packages/engine/src/player';
 import type { EngineEvent } from '../../packages/engine/src/protocol';
+import { loadFreeType } from '../../packages/engine/src/fonts/freetype';
+import { registerClassLibraryIntrinsics } from '../../packages/bdj-classlib/intrinsics/index';
+import { runBdjWorker, type BdjPort } from '../../packages/bdj/src/bdj-worker';
+import { seikouBdjProvider } from '../../packages/bdj/src/provider';
+import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
 declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean, hevc: boolean) => void;
@@ -14,6 +19,7 @@ declare const vtClock: (us: number, playing: boolean) => void;
 declare const vtStatus: () => string;
 declare const overlayRect: (which: number, ycrcbt: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number, bt601: boolean) => void;
 declare const keysTake: () => string;
+declare const overlayRgba: (which: number, rgba: Uint8Array, x: number, y: number, w: number, h: number, planeW: number, planeH: number) => void; declare const overlayHide: (which: number) => void;
 declare const audioPush: (l: Float32Array, r: Float32Array) => void; declare const audioPlayed: () => number; declare const audioLatency: () => number; declare const audioRoute: () => string; let lastRoute = ''; declare const audioState: () => string;
 
 const g = globalThis as any;
@@ -63,6 +69,60 @@ function overlay(which: number, plane: any): void {
   drawn[which]!++;
 }
 const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
+
+// ---- BD-J on this thread ----
+// A macrotask queue: the JVM yields to it every few dozen time slices, and messages between the engine and Java go
+// through it. The app calls idle() again and again for the rest of each frame while it holds work; each call returns
+// before the next, so the promises a turn settles run in between.
+const immediates: Array<() => void> = [];
+g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
+declare const idleWorst: () => number;
+g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
+const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, keyToDraw: [] as number[] };
+/** The engine's end and Java's end of one in-process BD-J worker, as the bdj-trace replay joins them. */
+function bdjWorker(): any {
+  let closed = false; let handle: any = null;
+  const port: BdjPort = { onmessage: null, postMessage: (m: any) => g.setImmediate(() => { if (!closed) worker.onmessage?.({ data: m }); }) };
+  const worker: any = {
+    onmessage: null,
+    postMessage: (m: any) => g.setImmediate(() => { if (!closed) port.onmessage?.({ data: m } as any); }),
+    terminate: () => { closed = true; handle?.runtime?.jvm.threads.halt(); },
+  };
+  bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
+  handle = runBdjWorker(port, {
+    extraIntrinsics: registerClassLibraryIntrinsics,
+    loadFreeType: () => loadFreeType(readBin('freetype.wasm')),
+    loadDefaultFont: async () => readBin('default-font.ttf'),
+    createStore: () => new MemoryBdjStore(),
+    fetch: g.fetch,
+  } as any);
+  say('BD-J: a worker on this thread');
+  return worker;
+}
+/** The BD-J plane: copied as it changes into a picture the size of the screen, and its changed rectangle sent on. */
+const bdjImage = { data: new Uint8ClampedArray(1920 * 1080 * 4), width: 1920, height: 1080 } as any;
+let bdjPlane: any = null; let bdjShown = false;
+function drawBdj(plane: any): void {
+  const r = plane.copyDirtyInto(bdjImage, bdjPlane !== plane);
+  if (r) {
+    bdjPlane = plane;
+    const row = r.width * 4; const raw = new Uint8Array(row * r.height);
+    for (let j = 0; j < r.height; j++) { const at = ((r.y + j) * 1920 + r.x) * 4; raw.set(bdjImage.data.subarray(at, at + row), j * row); }
+    const { width, height } = plane.size();
+    overlayRgba(2, raw, r.x, r.y, r.width, r.height, width || 1920, height || 1080);
+    bdjStat.draws++;
+    if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start, plane ${width}x${height}`); }
+    if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(time() - bdjStat.lastKeyAt); bdjStat.lastKeyAt = 0; }
+  }
+  const shown = bdjPlane === plane && plane.visible();
+  if (shown !== bdjShown) {
+    bdjShown = shown; if (!shown) overlayHide(2);
+    // Java drawing on the screen counts as a menu up: select is OK to it, and back closes the pop-up the viewer opened
+    if (!shown && !menuUp) popupAsked = false;
+    say('BD-J plane ' + (shown ? 'shown' : 'hidden'));
+    menuShown(menuUp || shown, (menuUp || shown) && popupAsked);
+  }
+}
 const player = new Player({
   emit: (e: EngineEvent) => { events.push(e); if ((e as any).type === 'remoteTokenNeeded') renewToken('the NAS asked'); if ((e as any).type === 'audioDecoding') say('sound: ' + (e as any).description + ' (' + (e as any).part + ')'); if ((e as any).type === 'error' || (e as any).type === 'unsupported') say('engine: ' + JSON.stringify(e).slice(0, 300)); if ((e as any).type === 'state') state = (e as any).state; if ((e as any).type === 'menuActive') { menuUp = (e as any).active; say('menu ' + (menuUp ? 'up' : 'down') + (popupAsked ? ' (pop-up asked)' : '')); if (!menuUp) popupAsked = false; menuShown(menuUp, menuUp && popupAsked); } if ((e as any).type === 'chapters') { say('playlist ' + (e as any).playlistId); if (g.DEMO && (e as any).playlistId === '00000') for (const [at, key] of [[10, 'popup'], [12, 'down'], [13, 'right'], [18, 'popup']] as const) g.setTimeout(() => { keys++; void player.handle({ type: 'menuKey', key } as any); }, at * 1000); g.setTimeout(() => void player.handle({ type: 'selectSubtitle', choice: { kind: 'pg', stream: 1 } } as any).catch(() => undefined), 1500); } if ((e as any).type === 'notice' || (e as any).type === 'error') say(JSON.stringify(e).slice(0, 200)); },
   videoCodecApi: {
@@ -82,7 +142,14 @@ const player = new Player({
   fetch: g.fetch,
   requestFrame: () => undefined,
   createAudioDecoder: createAudioDecoderFactory(() => loadAudioWasm(readBin('audio.wasm'))),
-  createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p) }),
+  createCompositor: () => ({ resize: () => undefined, drawVideo: () => undefined, drawPg: (p: any) => overlay(0, p), drawIg: (p: any) => overlay(1, p),
+    drawBdj, clearBdj: () => { bdjPlane = null; bdjShown = false; overlayHide(2); } }),
+  bdj: seikouBdjProvider({
+    missing: [],
+    createWorker: bdjWorker,
+    loadClassLibrary: async () => ({ rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }),
+  } as any),
+  bdjLog: (line: string) => { if (/error|exception|fail/i.test(line)) say('BD-J log: ' + line.slice(0, 160)); },
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },
 } as any);
 
@@ -175,6 +242,7 @@ g.frame = (): void => {
   if (a - lastSay >= 1000) { const r = audioRoute(); if (r !== lastRoute) { lastRoute = r; say('sound out: ' + r); } }
   if (a - lastSay >= 5000) {
     say(`clock ${(us / 1e6).toFixed(1)} s; sent ${sent.units} pictures (${sent.keys} key, ${(sent.bytes / 1e6).toFixed(0)} MB, ${sent.flushes} flushes); script ${(work / 50).toFixed(0)}% of a core, worst frame ${worst.toFixed(0)} ms; network ${net.requests} reads, ${(net.bytes / 1e6).toFixed(0)} MB; subtitles ${drawn[0]}, menu ${drawn[1]}, keys ${keys}; sound ${audioState()}, peak ${peak.toFixed(2)}, ${(played / 48_000).toFixed(1)} s played, ${(lead * 1000).toFixed(0)} ms ahead (${(audioLatency() * 1000).toFixed(0)} ms output); ${vtStatus()}`);
+    if (bdjStat.boots) { const k = bdjStat.keyToDraw.splice(0); say(`BD-J: longest Java turn ${idleWorst().toFixed(0)} ms; ${bdjStat.draws} drawings; key to drawing ${k.length ? k.map((x) => x.toFixed(0)).join(', ') + ' ms' : '-'}`); }
     lastSay = a; worst = 0; work = 0; peak = 0; still = 0;
   }
 };
@@ -201,7 +269,7 @@ g.setActive = (on: boolean): void => {
 };
 /** The remote: play/pause pauses and plays; select opens the pop-up menu when no menu is up; back closes a menu. */
 function remote(k: string): void {
-  keys++; say('key ' + k);
+  keys++; say('key ' + k); bdjStat.keys++; bdjStat.lastKeyAt = time();
   if (k === 'playpause') {
     if (!active) release();
     else if (state === 'paused') { void player.handle({ type: 'play' } as any); showPaused(false); }
@@ -209,8 +277,9 @@ function remote(k: string): void {
     return;
   }
   if (!active) return;
-  const key = k === 'back' ? 'popup' : k === 'ok' && !menuUp ? 'popup' : k;
-  if (k === 'ok' && !menuUp) popupAsked = true; // the menu that comes up next is the pop-up menu
+  const up = menuUp || bdjShown;
+  const key = k === 'back' ? 'popup' : k === 'ok' && !up ? 'popup' : k;
+  if (k === 'ok' && !up) popupAsked = true; // the menu that comes up next is the pop-up menu
   void player.handle({ type: 'menuKey', key } as any).catch((e) => say('key failed ' + e));
 }
 // The screens (Sources/Front.swift): the script says what is on screen and takes what they ask.

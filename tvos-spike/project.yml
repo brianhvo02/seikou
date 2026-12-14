@@ -46,6 +46,10 @@ targets:
         buildPhase: resources
       - path: ../tests/bdj/conformance.jar
         buildPhase: resources
+      - path: ../packages/engine/wasm/freetype/freetype.wasm
+        buildPhase: resources
+      - path: ../packages/ass/src/default-font.ttf
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.seikou.spike.bench

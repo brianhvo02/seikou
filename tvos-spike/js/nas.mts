@@ -49,6 +49,7 @@ if (cmd === 'pair') {
       const jars = m.files.filter((f: any) => /\.JAR$/i.test(f.path)).length;
       if (!clips.length) continue;
       if (process.env.FILES && Number(process.env.FILES) !== m.files.length) continue;
+      if (process.env.JARS && !jars) continue;
       console.log(`${d.id}  ${m.files.length} files ${(m.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB  largest clip ${(clips[0]!.size / 1e9).toFixed(1)} GB (${clips[0]!.path.slice(-10, -5)})  clips ${clips.length}  jars ${jars}`);
       shown++;
     }
