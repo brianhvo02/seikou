@@ -197,6 +197,7 @@ describe('Collector', () => {
     expect(col.collect()).toBe(0);
     expect(liveSet(b)).toEqual(new Set([o]));
     expect(b.u32[(o >>> 2) + 1]! & 0x80000000).toBe(0);
+    expect(col.marksClear()).toBe(true);
   });
 
   it('keeps identity hashes and leaves no mark bit set', () => {
@@ -251,6 +252,7 @@ describe('Collector', () => {
     expect(() => col.collect()).toThrow(String(a + 8));
     expect(liveSet(b)).toEqual(new Set([a, c]));
     for (const at of [a, c]) expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+    expect(col.marksClear()).toBe(true);
   });
 
   it('throws for a field holding something that is not an object, naming holder, class and value', () => {
@@ -261,6 +263,7 @@ describe('Collector', () => {
     col.addRoots(rootsOf([a]));
     expect(() => col.collect()).toThrow(new RegExp(`${a}.*${NODE}.*12344`));
     expect(b.u32[(a >>> 2) + 1]! & 0x80000000).toBe(0);
+    expect(col.marksClear()).toBe(true);
     const arr = make(b, REFS, 1);
     setElem(b, arr, 0, arr + 8);
     setField(b, a, 1, 0);
@@ -268,6 +271,7 @@ describe('Collector', () => {
     col2.addRoots(rootsOf([arr]));
     expect(() => col2.collect()).toThrow(new RegExp(`${arr}.*${REFS}.*${arr + 8}`));
     for (const at of [a, arr]) expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+    expect(col2.marksClear()).toBe(true);
   });
 
   it('throws for an object whose class has no shape, whether marked or swept', () => {
@@ -284,6 +288,7 @@ describe('Collector', () => {
     col2.addRoots(rootsOf([kept, after]));
     expect(() => col2.collect()).toThrow(new RegExp(`${odd2}.*77`));
     for (const at of [kept, after]) expect(b2.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+    expect(col2.marksClear()).toBe(true);
   });
 
   it('throws for an unreachable array whose length runs past the block, freeing nothing and leaving no mark', () => {
@@ -301,6 +306,7 @@ describe('Collector', () => {
       expect(() => col.collect()).toThrow(new RegExp(`${bad}.*${INTS}.*2147483647`));
       expect(b.isObject(bad)).toBe(true);
       for (const at of [kept, bad, after]) expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+      expect(col.marksClear()).toBe(true);
       for (let k = after + 16; k < after + 40; k++) expect(b.i8[k]).toBe(0x42);
     }
   });
@@ -402,6 +408,7 @@ describe('Collector', () => {
       for (const [at, bytes] of before) {
         expect(b.i8.slice(at, at + bytes.length)).toEqual(bytes);
         expect(b.u32[(at >>> 2) + 1]! & 0x80000000).toBe(0);
+        expect(col.marksClear()).toBe(true);
       }
     }
   }

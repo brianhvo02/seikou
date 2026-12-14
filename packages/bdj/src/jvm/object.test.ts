@@ -134,6 +134,13 @@ describe('object accessors', () => {
     expect(O.arrayLength(r)).toBe(2);
   });
 
+  it('charAt reads one char of a char array without a view', () => {
+    const { jvm } = make();
+    const a = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), 3);
+    O.chars(a).set([0x41, 0xffff, 0x7a]);
+    expect([O.charAt(a, 0), O.charAt(a, 1), O.charAt(a, 2)]).toEqual([0x41, 0xffff, 0x7a]);
+  });
+
   it('refAt and setRefAt on a String[]', () => {
     const { jvm } = make();
     const string = jvm.loader.loadBoot('java/lang/String')!;

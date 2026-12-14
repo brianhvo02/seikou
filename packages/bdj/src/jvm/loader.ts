@@ -601,6 +601,7 @@ export class Loader {
   private readonly defining = new Set<string>();
   private readonly primitives = new Map<string, JClass>();
   private anonymousCount = 0;
+  private booleans = 0;
   /** Classes defined from class files, and the class-file bytes they keep (memory accounting). */
   private definedClasses = 0;
   private classFileBytes = 0;
@@ -629,6 +630,11 @@ export class Loader {
       for (const r of c.constantRefs) exact(r);
     }
     for (const l of this.byLoader.keys()) exact(l);
+  }
+
+  /** The class id of boolean[] (bastore stores the low bit only into one), made on first use. */
+  get booleanArrayId(): number {
+    return (this.booleans ||= this.arrayOf(this.primitive('Z')).classId);
   }
 
   /** Bootstrap loading (§5.3.1); null when the class path has no such class. Throws ClassFormatError and the like for a bad class file. */

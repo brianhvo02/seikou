@@ -10,16 +10,17 @@
  * The object layout the collector works on, which is the block's contract:
  *
  * - The header, `HEADER_BYTES` (16): class id u32 at +0; flags and identity hash u32 at +4; monitor word u32 at +8;
- *   array length u32 at +12. The mark bit is the top bit (0x80000000) of the word at +4; its low 31 bits are the
- *   identity hash, which marking and unmarking leave alone. Outside a collection no object has the mark bit set.
+ *   array length u32 at +12. The top bit (0x80000000) of the word at +4 is reserved and always 0; its low 31 bits are
+ *   the identity hash. The collector marks in a bitmap of its own, never in the header.
  * - An object that is not an array: `slots` fields of 8 bytes each from +16. A reference field holds the referenced
  *   object's offset in the low 4 bytes of its slot, 0 for null.
  * - An array: `length` elements of `elementBytes` each, packed from +16. A reference array's elements are 4-byte
  *   offsets, 0 for null.
  * - An object's size is `objectBytes(shape, length)`, the number it is allocated and freed with.
  *
- * Marking is iterative, with an explicit stack, so a deep object graph cannot overflow the JavaScript stack. The
- * sweep walks every live allocation through `Block.objects`, clears the mark bit of each survivor and frees the rest.
+ * Marking is iterative, with an explicit stack, so a deep object graph cannot overflow the JavaScript stack. The marks
+ * are a bitmap laid out as the block's start bits (one bit per 8 bytes): the sweep takes `starts & ~marks` a byte at a
+ * time, so it touches the dead objects only, and the survivors need no unmarking (the bitmap is cleared at the end).
  */
 
 import { HEADER_BYTES, MAX_CLASS_BYTES, type Block } from './block';
@@ -47,14 +48,14 @@ export function objectBytes(shape: ObjectShape, arrayLength: number): number {
   return shape.elementBytes > 0 ? HEADER_BYTES + arrayLength * shape.elementBytes : HEADER_BYTES + 8 * shape.slots;
 }
 
-const MARK = 0x80000000;
-const HASH = 0x7fffffff;
 
 /** A mark-and-sweep collector over one block; it never moves an object, so an offset stays valid while it is live. */
 export class Collector {
   private readonly sources: RootSource[] = [];
   private stack = new Uint32Array(1024);
   private depth = 0;
+  /** The mark bitmap, as long as the block's start bits; all clear outside a collection. */
+  private marks = new Uint8Array(0);
 
   /** Test mode: freed memory is filled with 0xDD before it is freed, so a use of a freed object shows. */
   stress = false;
@@ -88,14 +89,22 @@ export class Collector {
    * freed when it came while marking).
    */
   collect(onFree?: (at: number) => void): number {
+    const starts = this.block.startBits;
+    if (this.marks.length !== starts.length) this.marks = new Uint8Array(starts.length);
     try {
       this.mark();
       return this.sweep(onFree);
     } catch (err) {
       this.depth = 0;
-      this.unmarkAll();
       throw err;
+    } finally {
+      this.marks.fill(0);
     }
+  }
+
+  /** Whether no object is marked (true outside a collection, even after one that threw). */
+  marksClear(): boolean {
+    return this.marks.every((b) => b === 0);
   }
 
   /** Throws unless `at` is the start of a live object; its message names the offset. */
@@ -121,11 +130,11 @@ export class Collector {
 
   /** Sets the mark bit of `at` and stacks it to be traced, unless it is marked already. */
   private push(at: number): void {
-    const u32 = this.block.u32;
-    const word = (at >>> 2) + 1;
-    const flags = u32[word]!;
-    if ((flags & MARK) !== 0) return;
-    u32[word] = (flags | MARK) >>> 0;
+    const marks = this.marks;
+    const bit = 1 << ((at >>> 3) & 7);
+    const byte = at >>> 6;
+    if ((marks[byte]! & bit) !== 0) return;
+    marks[byte] = marks[byte]! | bit;
     if (this.depth === this.stack.length) this.growStack();
     this.stack[this.depth++] = at;
   }
@@ -148,6 +157,7 @@ export class Collector {
     const starts = block.startBits;
     const top = block.highWater;
     const shapes = this.shapes;
+    const marks = this.marks;
     while (this.depth > 0) {
       const at = this.stack[--this.depth]!;
       const id = u32[at >>> 2]!;
@@ -161,10 +171,10 @@ export class Collector {
           const ref = u32[first + i]!;
           if (ref === 0) continue;
           if ((ref & 7) !== 0 || ref >= top || (starts[ref >>> 6]! & (1 << ((ref >>> 3) & 7))) === 0) this.corrupt(at, id, ref);
-          const word = (ref >>> 2) + 1;
-          const flags = u32[word]!;
-          if ((flags & MARK) !== 0) continue;
-          u32[word] = (flags | MARK) >>> 0;
+          const bit = 1 << ((ref >>> 3) & 7);
+          const byte = ref >>> 6;
+          if ((marks[byte]! & bit) !== 0) continue;
+          marks[byte] = marks[byte]! | bit;
           if (this.depth === this.stack.length) this.growStack();
           this.stack[this.depth++] = ref;
         }
@@ -175,10 +185,10 @@ export class Collector {
           const ref = u32[fields + 2 * refSlots[i]!]!;
           if (ref === 0) continue;
           if ((ref & 7) !== 0 || ref >= top || (starts[ref >>> 6]! & (1 << ((ref >>> 3) & 7))) === 0) this.corrupt(at, id, ref);
-          const word = (ref >>> 2) + 1;
-          const flags = u32[word]!;
-          if ((flags & MARK) !== 0) continue;
-          u32[word] = (flags | MARK) >>> 0;
+          const bit = 1 << ((ref >>> 3) & 7);
+          const byte = ref >>> 6;
+          if ((marks[byte]! & bit) !== 0) continue;
+          marks[byte] = marks[byte]! | bit;
           if (this.depth === this.stack.length) this.growStack();
           this.stack[this.depth++] = ref;
         }
@@ -199,23 +209,18 @@ export class Collector {
     const last = (end - 1) >>> 6;
     const shapes = this.shapes;
     const heads = block.heads;
+    const marks = this.marks;
     let freed = 0;
     // the size-class frees are done here, inline (as Block.freeSpan does them), and counted off the block at the end
     let small = 0;
     try {
       for (let i = 0; i <= last; i++) {
-        const bits = starts[i]!;
-        if (bits === 0) continue;
+        const dead = starts[i]! & ~marks[i]!;
+        if (dead === 0) continue;
         for (let bit = 0; bit < 8; bit++) {
-          if ((bits & (1 << bit)) === 0) continue;
+          if ((dead & (1 << bit)) === 0) continue;
           const at = (i << 6) + (bit << 3);
           if (at >= end) break;
-          const word = (at >>> 2) + 1;
-          const flags = u32[word]!;
-          if ((flags & MARK) !== 0) {
-            u32[word] = flags & HASH;
-            continue;
-          }
           const id = u32[at >>> 2]!;
           const shape = shapes !== null ? shapes[id] : this.shapeOf(id);
           if (shape === undefined) throw new Error(`object ${at} has class id ${id}, which has no shape`);
@@ -242,13 +247,5 @@ export class Collector {
       block.used -= small;
     }
     return freed;
-  }
-
-  private unmarkAll(): void {
-    const block = this.block;
-    block.objects((at) => {
-      const word = (at >>> 2) + 1;
-      block.u32[word] = block.u32[word]! & HASH;
-    });
   }
 }

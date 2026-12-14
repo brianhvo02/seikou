@@ -75,13 +75,12 @@ let emergency = 0;
 /** An allocation failed for room: the next safe point collects. */
 let starved = false;
 let allocatedSince = 0;
-/** The bytes the live and not yet collected objects take (Block.usedBytes, kept here to read it without a call). */
-let used = 0;
 /** Block.grows when the views were last made. */
 let viewsAt = 0;
 let liveAfter = 0;
 let allocations = 0;
-let allocatedBytes = 0;
+/** The bytes allocated before the last collection (allocatedBytes is this plus allocatedSince). */
+let allocatedBefore = 0;
 let collections = 0;
 let collectMs = 0;
 
@@ -265,11 +264,10 @@ function discard(): void {
   sources.clear();
   allocatedSince = 0;
   liveAfter = 0;
-  used = 0;
   viewsAt = 0;
   starved = false;
   allocations = 0;
-  allocatedBytes = 0;
+  allocatedBefore = 0;
   collections = 0;
   collectMs = 0;
   I8 = new Int8Array(0);
@@ -352,7 +350,7 @@ export function allocate(id: number, length: number, record: boolean): number {
   const bytes = eb > 0 ? HEADER_BYTES + length * eb : HEADER_BYTES + 8 * shape.slots;
   const n = bytes < 0x40000000 ? (bytes + 7) & ~7 : Math.ceil(bytes / 8) * 8;
   const b = block ?? ensure();
-  if (used + n > softMax && emergency === 0) {
+  if (liveAfter + allocatedSince + n > softMax && emergency === 0) {
     starved = true;
     return 0;
   }
@@ -366,10 +364,8 @@ export function allocate(id: number, length: number, record: boolean): number {
   U32[w] = id;
   // the length word of an array; for any other object it is the native-data index, which starts at 0
   if (eb > 0) U32[w + 3] = length;
-  used += n;
   allocatedSince += n;
   allocations++;
-  allocatedBytes += n;
   if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
   return at;
 }
@@ -382,7 +378,8 @@ export function allocate(id: number, length: number, record: boolean): number {
 export function allocateObject(id: number, record: boolean): number {
   const n = OBJECT_BYTES[id]!;
   const b = block;
-  if (b === null || n > 256 || used + n > softMax) return allocate(id, 0, record);
+  // nothing is freed outside a collection, so what is in use is what lived after the last one and what came since
+  if (b === null || n > 256 || liveAfter + allocatedSince + n > softMax) return allocate(id, 0, record);
   const k = n >>> 3;
   const heads = b.heads;
   let at = heads[k]!;
@@ -398,10 +395,8 @@ export function allocateObject(id: number, record: boolean): number {
   b.starts[at >>> 6]! |= 1 << ((at >>> 3) & 7);
   b.used += n;
   U32[at >>> 2] = id;
-  used += n;
   allocatedSince += n;
   allocations++;
-  allocatedBytes += n;
   if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
   return at;
 }
@@ -453,7 +448,7 @@ export function heapStats(): {
     blockBytes: block ? I8.length : 0,
     maxBytes: softMax || (sizes ?? DESKTOP_HEAP).max,
     allocations,
-    allocatedBytes,
+    allocatedBytes: allocatedBefore + allocatedSince,
     collections,
     collectMs,
   };
@@ -532,8 +527,8 @@ export function collectNow(): number {
   dropFreed(block);
   collectMs += performance.now() - t0;
   collections++;
-  used = block.usedBytes;
-  liveAfter = used;
+  allocatedBefore += allocatedSince;
+  liveAfter = block.usedBytes;
   allocatedSince = 0;
   starved = false;
   if (releasing.length > 0) releaseIds(block);
@@ -549,7 +544,7 @@ export function collectDue(): boolean {
   if (block === null) return false;
   if (starved) return true;
   if (allocatedSince >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
-  return used > softMax * 0.75 && allocatedSince >= softMax / 32;
+  return liveAfter + allocatedSince > softMax * 0.75 && allocatedSince >= softMax / 32;
 }
 
 /** Collects when one is due (collectDue); the scheduler calls it between slices, when no Java code or native runs. */

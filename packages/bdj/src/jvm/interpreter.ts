@@ -520,16 +520,23 @@ function ldc2(cls: JClass, index: number): number | bigint {
  * A method whose whole bytecode is one of a few shapes that cannot throw or call anything (javac's empty methods and
  * constructors chaining to one, constant returns, field getters and setters on `this`), which a call can do without a
  * frame. Shapes with a constant-pool reference count only once it is resolved, so recognising one has no effects.
- * The `get` and `set` shapes carry the field's byte offset in the object and its kind (`fieldKind`).
+ * Every shape has the one layout, so that reading it is one property access whatever the shape: `op` names it (see
+ * the TINY_ constants), `offset` is a field's byte offset in the object and `value` a constant.
  */
-export type Tiny =
-  | { readonly kind: 'void' }
-  | { readonly kind: 'const'; readonly value: JValue }
-  | { readonly kind: 'get'; readonly offset: number; readonly type: number }
-  | { readonly kind: 'length'; readonly offset: number }
-  | { readonly kind: 'set'; readonly offset: number; readonly type: number };
+export interface Tiny {
+  readonly op: number;
+  readonly offset: number;
+  readonly value: JValue;
+}
 
-const TINY_VOID: Tiny = { kind: 'void' };
+/** Tiny ops: an empty method; a constant; an array field's length; a field get, or set, plus the field's kind (`fieldKind`). */
+const TINY_VOID_OP = 0;
+const TINY_CONST = 1;
+const TINY_LENGTH = 2;
+const TINY_GET = 10;
+const TINY_SET = 20;
+
+const TINY_VOID: Tiny = { op: TINY_VOID_OP, offset: 0, value: null };
 const RETURNS = new Set([0xac, 0xad, 0xae, 0xaf, 0xb0]);
 
 /** m's Tiny shape, null when it has none; undefined (and nothing cached) while a reference it needs is unresolved. */
@@ -545,24 +552,24 @@ function tinyOf(m: JMethod): Tiny | null | undefined {
   };
   let tiny: Tiny | null | undefined = null;
   if (code.length === 1 && code[0] === 0xb1) tiny = TINY_VOID;
-  else if (code.length === 2 && code[0]! >= 0x02 && code[0]! <= 0x08 && code[1] === 0xac) tiny = { kind: 'const', value: code[0]! - 0x03 };
-  else if (code.length === 2 && code[0] === 0x01 && code[1] === 0xb0) tiny = { kind: 'const', value: null };
+  else if (code.length === 2 && code[0]! >= 0x02 && code[0]! <= 0x08 && code[1] === 0xac) tiny = { op: TINY_CONST, offset: 0, value: code[0]! - 0x03 };
+  else if (code.length === 2 && code[0] === 0x01 && code[1] === 0xb0) tiny = { op: TINY_CONST, offset: 0, value: null };
   else if (!m.isStatic && code[0] === 0x2a && code[1] === 0xb4 && code.length === 5 && RETURNS.has(code[4]!)) {
     const fld = resolvedField(2);
-    tiny = fld ? { kind: 'get', offset: 16 + 8 * fld.slot, type: fieldKind(fld.desc) } : fld;
+    tiny = fld ? { op: TINY_GET + fieldKind(fld.desc), offset: 16 + 8 * fld.slot, value: null } : fld;
   } else if (!m.isStatic && code[0] === 0x2a && code[1] === 0xb4 && code.length === 6 && code[4] === 0xbe && code[5] === 0xac) {
     const fld = resolvedField(2);
-    tiny = fld ? { kind: 'length', offset: 16 + 8 * fld.slot } : fld;
+    tiny = fld ? { op: TINY_LENGTH, offset: 16 + 8 * fld.slot, value: null } : fld;
   } else if (!m.isStatic && code[0] === 0x2a && code.length === 6 && code[2] === 0xb5 && code[5] === 0xb1 && [0x1b, 0x1f, 0x23, 0x27, 0x2b].includes(code[1]!)) {
     const fld = resolvedField(3);
-    tiny = fld ? { kind: 'set', offset: 16 + 8 * fld.slot, type: fieldKind(fld.desc) } : fld;
+    tiny = fld ? { op: TINY_SET + fieldKind(fld.desc), offset: 16 + 8 * fld.slot, value: null } : fld;
   } else if (!m.isStatic && m.name === '<init>' && code.length === 5 && code[0] === 0x2a && code[1] === 0xb7 && code[4] === 0xb1) {
     // a constructor that only chains to an empty no-argument one
     const hit = m.cls.resolved[(code[2]! << 8) | code[3]!] as JMethod | undefined;
     if (hit === undefined) tiny = undefined;
     else if (hit.name === '<init>' && hit.desc === '()V') {
       const inner = tinyOf(hit);
-      tiny = inner === undefined ? undefined : inner?.kind === 'void' ? TINY_VOID : null;
+      tiny = inner === undefined ? undefined : inner?.op === TINY_VOID_OP ? TINY_VOID : null;
     }
   }
   if (tiny !== undefined) m.tiny = tiny;
@@ -576,41 +583,61 @@ function call(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number): void
   if (tiny && t.frames.length < MAX_FRAMES) {
     const base = f.sp - m.argSlots;
     const stack = t.values;
-    switch (tiny.kind) {
-      case 'void':
+    // the cases are number literals, so that the switch is a jump table (see the TINY_ constants)
+    switch (tiny.op) {
+      case 0: // TINY_VOID_OP
         f.sp = base;
         break;
-      case 'const':
+      case 1: // TINY_CONST
         stack[base] = tiny.value;
         f.sp = base + 1;
         break;
-      case 'get': {
-        const at = (stack[base] as number) + tiny.offset;
-        const type = tiny.type;
-        if (type === 0) stack[base] = I32[at >>> 2]!;
-        else if (type === 1) stack[base] = F32[at >>> 2]!;
-        else if (type === 2) stack[base] = F64[at >>> 3]!;
-        else if (type === 3) stack[base] = I64[at >>> 3]!;
-        else stack[base] = U32[at >>> 2] || null;
-        f.sp = base + (type === 2 || type === 3 ? 2 : 1);
-        break;
-      }
-      case 'length': {
+      case 2: { // TINY_LENGTH
         const arr = U32[((stack[base] as number) + tiny.offset) >>> 2]!;
         if (arr === 0) return callFrame(jvm, t, f, m, nextPc); // the bytecode throws the NullPointerException
         stack[base] = U32[(arr >>> 2) + 3]!;
         f.sp = base + 1;
         break;
       }
-      case 'set': {
-        const at = (stack[base] as number) + tiny.offset;
-        const v = stack[base + 1]!;
-        const type = tiny.type;
-        if (type === 0) I32[at >>> 2] = v as number;
-        else if (type === 1) F32[at >>> 2] = v as number;
-        else if (type === 2) F64[at >>> 3] = v as number;
-        else if (type === 3) I64[at >>> 3] = v as bigint;
-        else U32[at >>> 2] = v === null ? 0 : (v as number);
+      case 10: // TINY_GET, int-like
+        stack[base] = I32[((stack[base] as number) + tiny.offset) >>> 2]!;
+        f.sp = base + 1;
+        break;
+      case 11: // float
+        stack[base] = F32[((stack[base] as number) + tiny.offset) >>> 2]!;
+        f.sp = base + 1;
+        break;
+      case 12: // double
+        stack[base] = F64[((stack[base] as number) + tiny.offset) >>> 3]!;
+        f.sp = base + 2;
+        break;
+      case 13: // long
+        stack[base] = I64[((stack[base] as number) + tiny.offset) >>> 3]!;
+        f.sp = base + 2;
+        break;
+      case 14: // reference
+        stack[base] = U32[((stack[base] as number) + tiny.offset) >>> 2] || null;
+        f.sp = base + 1;
+        break;
+      case 20: // TINY_SET, int-like
+        I32[((stack[base] as number) + tiny.offset) >>> 2] = stack[base + 1] as number;
+        f.sp = base;
+        break;
+      case 21: // float
+        F32[((stack[base] as number) + tiny.offset) >>> 2] = stack[base + 1] as number;
+        f.sp = base;
+        break;
+      case 22: // double
+        F64[((stack[base] as number) + tiny.offset) >>> 3] = stack[base + 1] as number;
+        f.sp = base;
+        break;
+      case 23: // long
+        I64[((stack[base] as number) + tiny.offset) >>> 3] = stack[base + 1] as bigint;
+        f.sp = base;
+        break;
+      case 24: { // reference
+        const v = stack[base + 1];
+        U32[((stack[base] as number) + tiny.offset) >>> 2] = v === null ? 0 : (v as number);
         f.sp = base;
         break;
       }
@@ -1159,7 +1186,8 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const v = stack[--sp] as number;
             const i = stack[--sp] as number;
             const arr = checkIndex(stack[--sp] as number | null, i);
-            I8[arr + 16 + i] = CLASSES[U32[arr >>> 2]!]!.name === '[Z' ? v & 1 : v;
+            // boolean[] keeps the low bit only (a class id compared, not a name)
+            I8[arr + 16 + i] = U32[arr >>> 2] === jvm.loader.booleanArrayId ? v & 1 : v;
             pc++;
             break;
           }
