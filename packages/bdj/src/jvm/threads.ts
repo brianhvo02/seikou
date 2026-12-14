@@ -280,7 +280,12 @@ export class Scheduler {
     });
   }
 
-  /** A new thread whose work is `start`'s result, usually an Invoke chain. */
+  /**
+   * A new thread whose work is `start`'s result, usually an Invoke chain. What the thread's JS code makes or keeps is
+   * held (JThread.held) until the thread ends, unless it is made inside a native's scope. A chain that keeps running
+   * (a watcher that loops on sleeps) must put each unit of its work in `inScope`, or its holds grow for ever; under
+   * the stress mode a thread holding more than 10,000 entries outside any scope throws.
+   */
   spawnWith(javaThread: JObject | null, start: (t: JThread) => NativeResult): JThread {
     const t = new JThread(this.nextId++, javaThread);
     if (this.halted) {

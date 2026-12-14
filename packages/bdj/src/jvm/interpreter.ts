@@ -2068,6 +2068,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             // a hook takes the locals as an array of their own; hooks are rare and each stands for a whole loop
             const n = f.method.frameLocals!;
             const locals = stack.slice(lb, lb + n);
+            // the locals written back are not checked as references: a hook only stores values it read from this frame
             t.quiet++;
             const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
             t.quiet--;

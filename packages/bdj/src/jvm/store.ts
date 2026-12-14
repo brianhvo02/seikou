@@ -170,6 +170,10 @@ export interface Holder {
   /** Pairs of (offset or value that may be one, the stack depth when recorded). */
   readonly held: number[];
   readonly frames: { readonly length: number };
+  /** The natives' scopes open on the thread (pairs; none while the thread's JS code runs outside any). */
+  readonly scopes: { readonly length: number };
+  /** The thread's number, for the stress mode's report of a leak. */
+  readonly id: number;
   /**
    * While above 0, what the thread's JS code allocates is not recorded: an intrinsic's or an exception the interpreter
    * throws, which go straight onto the stack or to a handler. The interpreter counts it up and down around them.
@@ -366,7 +370,10 @@ export function allocate(id: number, length: number, record: boolean): number {
   if (eb > 0) U32[w + 3] = length;
   allocatedSince += n;
   allocations++;
-  if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
+  if (record && holder !== null && holder.quiet === 0) {
+    holder.held.push(at, holder.frames.length);
+    if (STRESS) noteHold(holder);
+  }
   return at;
 }
 
@@ -397,7 +404,10 @@ export function allocateObject(id: number, record: boolean): number {
   U32[at >>> 2] = id;
   allocatedSince += n;
   allocations++;
-  if (record && holder !== null && holder.quiet === 0) holder.held.push(at, holder.frames.length);
+  if (record && holder !== null && holder.quiet === 0) {
+    holder.held.push(at, holder.frames.length);
+    if (STRESS) noteHold(holder);
+  }
   return at;
 }
 
@@ -430,7 +440,24 @@ export function setHolder(h: Holder | null): Holder | null {
 
 /** Records `v` in `h`'s held list when it is a number that may be an object (a value JS code keeps). */
 export function hold(h: Holder, v: unknown): void {
-  if (typeof v === 'number' && v !== 0) h.held.push(v, h.frames.length);
+  if (typeof v === 'number' && v !== 0) {
+    h.held.push(v, h.frames.length);
+    if (STRESS) noteHold(h);
+  }
+}
+
+/** How many entries a thread may hold outside any native scope before the stress mode calls it a leak. */
+const LEAK_LIMIT = 10_000;
+
+/**
+ * Stress mode only: throws when a thread holds more than LEAK_LIMIT entries outside any native scope, which is a
+ * start chain that keeps running without putting each unit of its work in `inScope` (its holds then last until it
+ * ends).
+ */
+function noteHold(h: Holder): void {
+  if (h.scopes.length === 0 && h.held.length > 2 * LEAK_LIMIT) {
+    throw new Error(`thread ${h.id} holds more than ${LEAK_LIMIT} objects outside any native scope: a chain that keeps running must put each unit of its work in inScope`);
+  }
 }
 
 /** The bytes the objects take now, the bytes the block has, the most it may take, and allocation counts. */

@@ -81,7 +81,10 @@ export function setLong(o: Ref, slot: number, v: bigint): void {
 
 /** Writes a reference field by slot. */
 export function setRef(o: Ref, slot: number, v: Ref | null): void {
-  if (STRESS) check(o);
+  if (STRESS) {
+    check(o);
+    if (v !== null) check(v);
+  }
   U32[(o + 16 + 8 * slot) >>> 2] = v === null ? 0 : v;
 }
 
@@ -209,7 +212,10 @@ export function refAt(a: Ref, i: number): Ref | null {
 
 /** Sets the element of a reference array at an index. */
 export function setRefAt(a: Ref, i: number, v: Ref | null): void {
-  if (STRESS) check(a);
+  if (STRESS) {
+    check(a);
+    if (v !== null) check(v);
+  }
   U32[((a + 16) >>> 2) + i] = v === null ? 0 : v;
 }
 
