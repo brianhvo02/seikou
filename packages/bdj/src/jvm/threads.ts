@@ -83,8 +83,11 @@ export class JThread {
    * d - 1, since no continuation made at that depth can still be pending.
    */
   readonly held: number[] = [];
-  /** The positions in `held` where each native's scope (callNative) began, innermost last. */
-  readonly marks: number[] = [];
+  /**
+   * The natives' scopes still open (callNative), innermost last: pairs of the position in `held` where each began and
+   * the depth (frames) of the frame that called the native.
+   */
+  readonly scopes: number[] = [];
   /** The thread's JVM is disposed: whatever monitors it holds or waits on no longer keep their objects. */
   retired = false;
   /** Above 0 while what the thread's JS code allocates need not be held (store.ts Holder.quiet). */
@@ -767,18 +770,21 @@ function takeInterrupt(t: JThread): boolean {
  */
 function prune(t: JThread): void {
   const held = t.held;
-  const marks = t.marks;
+  const scopes = t.scopes;
   const limit = t.frames.length + 1;
   let w = 0;
   let m = 0;
   for (let r = 0; r < held.length; r += 2) {
-    while (m < marks.length && marks[m]! <= r) marks[m++] = w;
+    while (m < scopes.length && scopes[m]! <= r) {
+      scopes[m] = w;
+      m += 2;
+    }
     if (held[r + 1]! <= limit) {
       held[w] = held[r]!;
       held[w + 1] = held[r + 1]!;
       w += 2;
     }
   }
-  while (m < marks.length) marks[m++] = w;
+  for (; m < scopes.length; m += 2) scopes[m] = w;
   held.length = w;
 }

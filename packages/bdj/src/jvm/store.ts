@@ -414,6 +414,11 @@ export function inEmergency<T>(fn: () => T): T {
   }
 }
 
+/** Whether no thread's code runs now (no Java code, native or continuation): where a collection is safe. */
+export function atSafePoint(): boolean {
+  return holder === null;
+}
+
 /** Sets the thread whose JS code runs now (or none); returns the one before, to be set back. */
 export function setHolder(h: Holder | null): Holder | null {
   const previous = holder;

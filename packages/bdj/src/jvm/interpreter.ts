@@ -178,18 +178,29 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         }
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
         const onThrow = inv.onThrow;
-        r = andThen(
-          unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args)),
-          (v) => {
-            hold(t, v);
-            return inv.then(v);
-          },
-          onThrow &&
-            ((e) => {
-              hold(t, e);
-              return onThrow(e);
-            }),
-        );
+        const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true));
+        if (typeof done !== 'object' || done === null) {
+          hold(t, done);
+          r = inv.then(done);
+        } else if (done instanceof ThrowResult) {
+          if (onThrow) {
+            hold(t, done.exception);
+            r = onThrow(done.exception);
+          } else r = done;
+        } else {
+          r = andThen(
+            done,
+            (v) => {
+              hold(t, v);
+              return inv.then(v);
+            },
+            onThrow &&
+              ((e) => {
+                hold(t, e);
+                return onThrow(e);
+              }),
+          );
+        }
         continue;
       }
       if (m.intrinsic !== undefined && m.argSlots === inv.args.length && t.frames.length < MAX_FRAMES) {
@@ -279,11 +290,14 @@ function unlocking(jvm: Jvm, t: JThread, lock: JObject | null, r: NativeResult):
  * Runs a native with a marker frame on the thread while it runs synchronously, so stack walks (exceptions it
  * throws, getCallerClass) see it as HotSpot's native frame; the marker is gone before its result is applied.
  */
-function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[]): NativeResult {
+function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], holdArgs = false): NativeResult {
   const top = freeBase(t);
   t.frames.push(new JFrame(m, top, top, top));
-  // the native's scope: what it and its continuations allocate is held until its final result
-  const mark = t.held.length;
+  // the native's scope: what it allocates (and, called from a continuation, its arguments) is held until its final
+  // result; a native that returns a value at once needs no more than a truncation
+  const held = t.held;
+  const mark = held.length;
+  if (holdArgs) for (const a of args) hold(t, a);
   let failed = false;
   let r: NativeResult;
   try {
@@ -298,29 +312,47 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[]): 
   } finally {
     if (!failed && t.frames[t.frames.length - 1]?.method === m) t.frames.pop();
   }
-  // a value or a ThrowResult is final: the scope closes now (an object is what only Invoke, Suspend and ThrowResult are)
+  // a value or a ThrowResult is final (an object is what only Invoke, Suspend and ThrowResult are)
   if (typeof r !== 'object' || r === null || r instanceof ThrowResult) {
-    if (t.held.length > mark) t.held.length = mark;
+    if (held.length > mark) held.length = mark;
     return r;
   }
-  t.marks.push(mark);
+  // the scope stays open until the chain's final result: it is the scopes' entry at `at`, (mark, the caller's depth)
+  const scopes = t.scopes;
+  const at = scopes.length;
+  scopes.push(mark, t.frames.length);
   return andThen(
     r,
     (v) => {
-      closeScope(t);
+      closeScope(t, at);
       return v;
     },
     (e) => {
-      closeScope(t);
+      closeScope(t, at);
       return new ThrowResult(e);
     },
   );
 }
 
-/** Ends the innermost native scope of `t`: what was held since it opened is let go. */
-function closeScope(t: JThread): void {
-  const mark = t.marks.pop()!;
+/** Closes the native scope at `at` in `t.scopes` and any opened after it: what was held since it opened is let go. */
+function closeScope(t: JThread, at: number): void {
+  const scopes = t.scopes;
+  if (scopes.length <= at) return;
+  const mark = scopes[at]!;
+  scopes.length = at;
   if (t.held.length > mark) t.held.length = mark;
+}
+
+/**
+ * Closes the scopes of the natives called from deeper than `depth` frames: an exception unwound past them, so their
+ * continuations will never run (and never close them).
+ */
+function dropScopes(t: JThread, depth: number): void {
+  const scopes = t.scopes;
+  let n = scopes.length;
+  if (n === 0 || scopes[n - 1]! <= depth) return;
+  while (n > 0 && scopes[n - 1]! > depth) n -= 2;
+  closeScope(t, n);
 }
 
 /**
@@ -343,6 +375,7 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     const f = t.frames[t.frames.length - 1] as JFrame | undefined;
     if (!f) {
       unwindObserver?.(exc, null, false);
+      dropScopes(t, -1);
       t.uncaught = exc;
       t.state = 'terminated';
       return;
@@ -350,6 +383,8 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     const handler = findHandler(jvm, f, exc);
     unwindObserver?.(exc, f.method, handler >= 0);
     if (handler >= 0) {
+      // the natives this frame called are done, whatever their continuations were doing
+      dropScopes(t, t.frames.length - 1);
       const bottom = f.base + f.method.frameLocals!;
       t.values[bottom] = exc;
       f.sp = bottom + 1;
@@ -359,6 +394,8 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
     t.frames.pop();
     if (f.lock) jvm.threads.monitorExit(t, f.lock);
     if (f.then) {
+      // what ran above this frame is over, natives included; the native this frame belongs to goes on
+      dropScopes(t, t.frames.length);
       hold(t, exc);
       const r = f.then(undefined, exc);
       if (r instanceof ThrowResult) {

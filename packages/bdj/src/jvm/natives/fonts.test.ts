@@ -85,15 +85,16 @@ function fnv(words: ArrayLike<number>): string {
   return h.toString(16).padStart(8, '0');
 }
 
-/** Runs `cls.key` with `args` on a new Java thread (initialising `cls` first); the uncaught exception's class, or null. */
 /** Per JVM, what the test keeps alive across collections (the objects it holds in JS). */
 const keepers = new WeakMap<Jvm, ReturnType<typeof keepAlive>>();
+/** Keeps `v` alive across `jvm`'s collections until the file's tests end. */
 function keep<T>(jvm: Jvm, v: T): T {
   let k = keepers.get(jvm);
   if (!k) keepers.set(jvm, (k = keepAlive(jvm)));
   return k.keep(v);
 }
 
+/** Runs `cls.key` with `args` on a new Java thread (initialising `cls` first); the uncaught exception's class, or null. */
 async function runIn(jvm: Jvm, cls: string, key: string, args: readonly JValue[]): Promise<{ ret: JValue | undefined; thrown: string | null }> {
   for (const a of args) keep(jvm, a);
   const c = jvm.bootClass(cls);

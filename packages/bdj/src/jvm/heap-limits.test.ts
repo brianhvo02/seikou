@@ -4,9 +4,10 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { Invoke } from './interpreter';
+import { Invoke, Suspend } from './interpreter';
+import { JavaThrowable } from './values';
 import { Jvm } from './jvm';
-import { arrayLength, classOf, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
+import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
 import { check, heapStats, resetHeap, setStress, sideTableSizes } from './store';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
@@ -37,7 +38,7 @@ afterEach(() => {
 const BIPUSH = 0x10, LDC_W = 0x13, ISTORE_0 = 0x3b, ILOAD_0 = 0x1a, IFLE = 0x9e, IREM = 0x70, NEWARRAY = 0xbc;
 const ANEWARRAY = 0xbd, AASTORE = 0x53, IINC = 0x84, GOTO = 0xa7, RETURN = 0xb1, GETSTATIC = 0xb2, PUTSTATIC = 0xb3;
 const ACONST_NULL = 0x01, ASTORE_0 = 0x4b, ALOAD_0 = 0x2a, ICONST_0 = 0x03, ICONST_2 = 0x05, DUP = 0x59;
-const INVOKESTATIC = 0xb8, IRETURN = 0xac, T_INT = 10;
+const INVOKESTATIC = 0xb8, IRETURN = 0xac, T_INT = 10, POP = 0x57;
 const OBJECT = ['class', 'java/lang/Object'] as const;
 const KEEP = ['field', 'T', 'keep', '[Ljava/lang/Object;'] as const;
 
@@ -78,18 +79,25 @@ describe('the heap and its collector', () => {
     setStress(true);
     const object = jvm.bootClass('java/lang/Object');
     let checked = false;
+    let waiting = false;
+    let resume: () => void = () => {};
     jvm.natives.register({
-      // makes a string, calls T.gc() and reads the string afterwards
+      // makes a string, calls T.wait() and reads the string afterwards
       'T.hold()I': (ctx) => {
         const s = ctx.jvm.heap.newString('kept by a continuation');
         ctx.jvm.heap.newObject(object); // garbage, which the collection frees
-        return new Invoke(gc, [], () => {
+        return new Invoke(pause, [], () => {
           check(s);
           checked = true;
           return ctx.jvm.heap.jsString(s) === 'kept by a continuation' ? 1 : 0;
         });
       },
-      'T.gc()V': (ctx) => {
+      // the thread suspends here, so the test can collect at a safe point
+      'T.pause()V': () => {
+        waiting = true;
+        return new Suspend(new Promise<undefined>((r) => (resume = () => r(undefined))));
+      },
+      'T.collectHere()V': (ctx) => {
         ctx.jvm.collect();
         return undefined;
       },
@@ -97,13 +105,73 @@ describe('the heap and its collector', () => {
     const cls = jvm.loader.define('T', assembleClass('T', [
       { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'hold', '()I'] }, IRETURN] },
       { name: 'hold', desc: '()I' },
-      { name: 'gc', desc: '()V' },
+      { name: 'pause', desc: '()V' },
+      { name: 'collectHere', desc: '()V' },
+      { name: 'unsafe', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'collectHere', '()V'] }, RETURN] },
     ]), null, null);
-    const gc = cls.methods.get('gc()V')!;
-    const freedBefore = heapStats().collections;
-    expect(await jvm.callStatic('T', 'm', '()I')).toBe(1);
+    const pause = cls.methods.get('pause()V')!;
+    const done = jvm.callStatic('T', 'm', '()I');
+    while (!waiting) await new Promise((r) => setTimeout(r, 1));
+    const before = heapStats().collections;
+    jvm.collect();
+    expect(heapStats().collections).toBe(before + 1);
+    resume();
+    expect(await done).toBe(1);
     expect(checked).toBe(true);
-    expect(heapStats().collections).toBeGreaterThan(freedBefore);
+    // a collection while Java code or a native runs is refused
+    await expect(jvm.callStatic('T', 'unsafe', '()V')).rejects.toThrow(/not at a safe point/);
+  });
+
+  it("lets go of a native's scope whose continuation threw, and keeps a still-suspended outer native's object", async () => {
+    const jvm = newJvm();
+    let resume: () => void = () => {};
+    let heldAtStart = -1;
+    let heldInSuspend = -1;
+    let heldAfterOuterAlloc = -1;
+    let outerObject = 0;
+    jvm.natives.register({
+      // makes an object, then runs mid(), and reads the object when mid() returns
+      'T.outer()I': (ctx) => {
+        heldAtStart = ctx.thread.held.length;
+        const x = ctx.jvm.heap.newString('kept by the outer native');
+        outerObject = x;
+        heldAfterOuterAlloc = ctx.thread.held.length;
+        return new Invoke(ctx.jvm.loader.loadBoot('T')!.methods.get('mid()V')!, [], () => {
+          check(x);
+          return ctx.jvm.heap.jsString(x) === 'kept by the outer native' ? 1 : 0;
+        });
+      },
+      // makes an object and runs nop(); its continuation makes another and throws
+      'T.inner()V': (ctx) => {
+        ctx.jvm.heap.newString('the inner native\'s');
+        return new Invoke(ctx.jvm.loader.loadBoot('T')!.methods.get('nop()V')!, [], () => {
+          ctx.jvm.heap.newString('dropped');
+          throw new JavaThrowable(ctx.jvm.throwNew('java/lang/RuntimeException', 'from a continuation').exception);
+        });
+      },
+      'T.susp()V': (ctx) => {
+        heldInSuspend = ctx.thread.held.length;
+        return new Suspend(new Promise<undefined>((r) => (resume = () => r(undefined))));
+      },
+    });
+    jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'outer', '()I'] }, IRETURN] },
+      // try { inner(); } catch (Throwable e) {} susp();
+      { name: 'mid', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'inner', '()V'] }, GOTO, 0, 4, POP, INVOKESTATIC, { c: ['method', 'T', 'susp', '()V'] }, RETURN], handlers: [[0, 3, 6, 'java/lang/Throwable']] },
+      { name: 'nop', desc: '()V', code: [RETURN] },
+      { name: 'outer', desc: '()I' },
+      { name: 'inner', desc: '()V' },
+      { name: 'susp', desc: '()V' },
+    ]), null, null);
+    const done = jvm.callStatic('T', 'm', '()I');
+    while (heldInSuspend < 0) await new Promise((r) => setTimeout(r, 1));
+    // the inner native's scope is gone with its continuation: only what the outer one holds is left
+    expect(heldInSuspend).toBe(heldAfterOuterAlloc);
+    expect(heldAtStart).toBeGreaterThanOrEqual(0);
+    jvm.collect(); // the thread is suspended: a safe point
+    check(outerObject);
+    resume();
+    expect(await done).toBe(1);
   });
 
   it("frees an unreachable object's monitor and native data with it", () => {
@@ -161,6 +229,13 @@ describe('the heap and its collector', () => {
     const b = jvm.heap.clone(a);
     expect(arrayLength(b)).toBe(3);
     expect([...ints(b)]).toEqual([4, 5, 6]);
+  });
+
+  it('in stress, an accessor refuses a null or 0 object instead of reading the block', () => {
+    newJvm();
+    setStress(true);
+    expect(() => getInt(null as unknown as JObject, 0)).toThrow(/not a live object/);
+    expect(() => getInt(0 as JObject, 0)).toThrow(/not a live object/);
   });
 
   it('keeps interned strings through a collection', () => {

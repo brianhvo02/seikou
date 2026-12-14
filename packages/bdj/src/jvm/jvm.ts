@@ -21,7 +21,7 @@ import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
 import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
-import { addJvm, collectNow, configureHeap, heapStats, removeJvm } from './store';
+import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm } from './store';
 import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
@@ -147,10 +147,13 @@ export class Jvm {
   }
 
   /**
-   * Collects the process's heap now (every JVM's garbage, not this one's alone); returns the bytes freed. Java code
-   * and natives must not be running (the scheduler collects between slices by itself).
+   * Collects the process's heap now (every JVM's garbage, not this one's alone); returns the bytes freed. Throws
+   * while Java code, a native or a continuation runs (the scheduler collects between slices by itself).
    */
   collect(): number {
+    if (this.currentThread !== null || !atSafePoint()) {
+      throw new Error('Jvm.collect was called while Java code or a native runs, not at a safe point: collect between runs of the scheduler');
+    }
     return collectNow();
   }
 
