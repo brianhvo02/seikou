@@ -1,0 +1,175 @@
+/*
+ * Original code for Seikou: tests of the block of memory and its allocator.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { Block, HEADER_BYTES } from './block';
+import { Jvm } from './jvm';
+import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
+
+/** mulberry32. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const round8 = (n: number): number => (n + 7) & ~7;
+
+describe('Block', () => {
+  it('has a 16-byte header', () => {
+    expect(HEADER_BYTES).toBe(16);
+  });
+
+  it('hands out zeroed, aligned, disjoint spans, never at 0', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    const spans: [number, number][] = [];
+    for (const n of [16, 24, 1, 100, 256, 300, 8]) {
+      const at = b.alloc(n);
+      expect(at).toBeGreaterThan(0);
+      expect(at % 8).toBe(0);
+      for (let i = 0; i < round8(n); i++) expect(b.i8[at + i]).toBe(0);
+      b.i8.fill(0x55, at, at + round8(n));
+      spans.push([at, round8(n)]);
+    }
+    spans.sort((x, y) => x[0] - y[0]);
+    for (let i = 1; i < spans.length; i++) expect(spans[i - 1]![0] + spans[i - 1]![1]).toBeLessThanOrEqual(spans[i]![0]);
+  });
+
+  it('reuses a freed span for a same-size allocation, zeroed', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    b.alloc(32);
+    const at = b.alloc(48);
+    b.i8.fill(0x77, at, at + 48);
+    b.free(at, 48);
+    const again = b.alloc(48);
+    expect(again).toBe(at);
+    for (let i = 0; i < 48; i++) expect(b.i8[again + i]).toBe(0);
+    const big = b.alloc(1000);
+    b.i8.fill(1, big, big + 1000);
+    b.free(big, 1000);
+    const bigAgain = b.alloc(1000);
+    expect(bigAgain).toBe(big);
+    for (let i = 0; i < 1000; i++) expect(b.i8[bigAgain + i]).toBe(0);
+  });
+
+  it('knows exactly the starts of live objects', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    const at = b.alloc(40);
+    expect(b.isObject(at)).toBe(true);
+    expect(b.isObject(at - 8)).toBe(false);
+    expect(b.isObject(at + 8)).toBe(false);
+    expect(b.isObject(at + 4)).toBe(false);
+    b.free(at, 40);
+    expect(b.isObject(at)).toBe(false);
+  });
+
+  it('answers false for any number that is not an object', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    const at = b.alloc(16);
+    for (const x of [-8, -1, 0, 0.5, at + 0.5, NaN, Infinity, -Infinity, 1e12, 2 ** 32 + at, b.i8.length, b.i8.length + 8]) {
+      expect(b.isObject(x)).toBe(false);
+    }
+  });
+
+  it('grows past the initial size and keeps earlier contents and views current', () => {
+    const b = new Block({ initialBytes: 256, maxBytes: 1 << 20 });
+    const first = b.alloc(64);
+    b.i32[first >> 2] = 0x1234567;
+    b.f64[(first + 8) >> 3] = 2.5;
+    const before = b.i8.length;
+    const second = b.alloc(1000);
+    expect(second).toBeGreaterThan(0);
+    expect(b.i8.length).toBeGreaterThan(before);
+    expect(b.i32.length * 4).toBe(b.i8.length);
+    expect(b.i32[first >> 2]).toBe(0x1234567);
+    expect(b.f64[(first + 8) >> 3]).toBe(2.5);
+    expect(b.isObject(first)).toBe(true);
+    expect(b.isObject(second)).toBe(true);
+    for (const v of [b.u16, b.i16, b.u32, b.f32, b.i64]) expect(v.buffer).toBe(b.i8.buffer);
+  });
+
+  it('returns 0 past maxBytes', () => {
+    const b = new Block({ initialBytes: 256, maxBytes: 1024 });
+    expect(b.alloc(2000)).toBe(0);
+    let last = 1;
+    for (let i = 0; i < 100 && last !== 0; i++) last = b.alloc(64);
+    expect(last).toBe(0);
+    expect(b.i8.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('keeps usedBytes equal to the sum of live sizes over random allocations and frees', () => {
+    const b = new Block({ initialBytes: 1024, maxBytes: 1 << 24 });
+    const next = rng(12345);
+    const live = new Map<number, number>();
+    let sum = 0;
+    for (let i = 0; i < 10000; i++) {
+      if (live.size > 0 && next() < 0.45) {
+        const keys = [...live.keys()];
+        const at = keys[Math.floor(next() * keys.length)]!;
+        const n = live.get(at)!;
+        b.free(at, n);
+        live.delete(at);
+        sum -= round8(n);
+        expect(b.isObject(at)).toBe(false);
+      } else {
+        const n = next() < 0.8 ? 1 + Math.floor(next() * 256) : 257 + Math.floor(next() * 2000);
+        const at = b.alloc(n);
+        expect(at).toBeGreaterThan(0);
+        expect(live.has(at)).toBe(false);
+        for (let k = 0; k < round8(n); k += 8) expect(b.i32[(at + k) >> 2]).toBe(0);
+        b.i8.fill(0xa5, at, at + round8(n));
+        live.set(at, n);
+        sum += round8(n);
+      }
+      expect(b.usedBytes).toBe(sum);
+    }
+    for (const at of live.keys()) expect(b.isObject(at)).toBe(true);
+  });
+});
+
+describe('class layout facts', () => {
+  const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
+  const newJvm = (): Jvm => {
+    const clock = new VirtualClock();
+    return new Jvm({
+      bootJars: [
+        jar('../../../bdj-classlib/libbluray-j2se.jar'),
+        jar('../../../bdj-classlib/libbluray-awt-j2se.jar'),
+        jar('../../../bdj-classlib/rt-bdj.jar'),
+      ],
+      nowMs: clock.nowMs,
+      setTimer: clock.setTimer,
+      stdout: () => {},
+      stderr: () => {},
+    });
+  };
+
+  it('names the reference slots, the superclass first, and numbers classes densely', () => {
+    const jvm = newJvm();
+    const a = jvm.loader.define('A', assembleClass('A', [], [], 'java/lang/Object', { instanceFields: [['x', 'I'], ['o', 'Ljava/lang/Object;'], ['l', 'J'], ['a', '[I']] }), null, null);
+    expect([...a.refSlots]).toEqual([1, 3]);
+    const b = jvm.loader.define('B', assembleClass('B', [], [], 'A', { instanceFields: [['p', 'F'], ['q', 'Ljava/lang/String;']] }), null, null);
+    expect([...b.refSlots]).toEqual([1, 3, 5]);
+    const arr = jvm.loader.arrayOf(a);
+    expect(arr.refSlots.length).toBe(0);
+    expect(jvm.loader.primitive('I').refSlots.length).toBe(0);
+    for (const c of [a, b, arr]) {
+      expect(c.classId).toBeGreaterThan(0);
+      expect(jvm.loader.classById[c.classId]).toBe(c);
+    }
+    expect(b.classId).not.toBe(a.classId);
+    jvm.loader.classById.forEach((c, i) => { if (i > 0) expect(c.classId).toBe(i); });
+  });
+});

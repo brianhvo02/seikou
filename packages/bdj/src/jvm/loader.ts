@@ -174,6 +174,8 @@ interface JClassInit {
   readonly intrinsics?: ReadonlyMap<string, IntrinsicFn>;
   /** Loop hooks by native-table key. */
   readonly loopHooks?: ReadonlyMap<string, readonly LoopHook[]>;
+  /** The loader's table of classes by id; the new class takes the next index. Without one the class has id 0. */
+  readonly classById?: JClass[];
 }
 
 /**
@@ -222,6 +224,10 @@ export class JClass {
   readonly resolved: unknown[];
   /** Initial `fields` of a new instance. */
   readonly fieldTemplate: readonly JValue[];
+  /** A number identifying the class within its loader, dense from 1; 0 for a class made without a loader's table. */
+  readonly classId: number;
+  /** The slots of the instance fields that hold references (descriptors starting `L` or `[`), the superclass's first. */
+  readonly refSlots: Int32Array;
   /** The array class whose components are this class, once created. */
   arrayType: JClass | null = null;
   /** Receiver-class dispatch cache for interface methods. */
@@ -248,6 +254,13 @@ export class JClass {
     this.resolved = file ? new Array<unknown>(file.cp.length) : [];
     if (!file) this.state = 'initialized';
 
+    if (init.classById) {
+      this.classId = init.classById.length;
+      init.classById.push(this);
+    } else {
+      this.classId = 0;
+    }
+
     const instanceFields = init.superClass ? [...init.superClass.instanceFields] : [];
     const template = init.superClass ? [...init.superClass.fieldTemplate] : [];
     for (const f of file?.fields ?? []) { // not a Java object
@@ -262,6 +275,12 @@ export class JClass {
     }
     this.instanceFields = instanceFields;
     this.fieldTemplate = template;
+    const refSlots: number[] = [];
+    instanceFields.forEach((f, slot) => {
+      const c = f.desc.charCodeAt(0);
+      if (c === 0x4c || c === 0x5b) refSlots.push(slot);
+    });
+    this.refSlots = Int32Array.from(refSlots);
 
     const methods = new Map<string, JMethod>();
     for (const m of file?.methods ?? []) {
@@ -529,6 +548,11 @@ type PrimitiveCode = keyof typeof PRIMITIVE_NAMES;
  * LoadPending.
  */
 export class Loader {
+  /**
+   * Every class this loader has made, by `classId`; index 0 is unused (an id of 0 means no class), so the entry
+   * there is a placeholder that is never read.
+   */
+  readonly classById: JClass[] = [null as unknown as JClass];
   private readonly boot = new Map<string, JClass>();
   /** Per Java class loader, the classes it defined or initiated loading of (§5.3). */
   private readonly byLoader = new Map<JObject, Map<string, JClass>>();
@@ -761,6 +785,7 @@ export class Loader {
       replaced: this.jvm.natives.replaced,
       intrinsics: this.jvm.natives.intrinsics,
       loopHooks: this.jvm.natives.loopHooks,
+      classById: this.classById,
     });
   }
 
@@ -815,6 +840,7 @@ export class Loader {
       componentType: component,
       primitive: false,
       objectClass: object,
+      classById: this.classById,
     });
     component.arrayType = cls;
     return cls;
@@ -835,6 +861,7 @@ export class Loader {
         primitive: true,
         descriptor: code,
         objectClass: null,
+        classById: this.classById,
       });
       this.primitives.set(code, cls);
     }
