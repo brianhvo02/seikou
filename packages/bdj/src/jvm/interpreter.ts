@@ -715,10 +715,9 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
           return 'budget';
         }
         const op = code[pc]!;
-        // The frame's pc is needed by what can see it: calls, class initialisation and loading, exceptions made on
-        // the spot, monitors (all from getstatic on, and ldc). The other instructions throw only PendingThrow, whose
+        // An instruction that calls, loads or initialises a class, makes an exception on the spot or waits on a monitor
+        // stores the frame's pc first (`f.pc = pc`), since those can see it; the others throw only PendingThrow, whose
         // catch below stores it.
-        if (op >= 0xb2 || op === 0x12 || op === 0x13) f.pc = pc;
         switch (op) {
           case 0x00: // nop
             pc++;
@@ -754,12 +753,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             pc += 3;
             break;
           case 0x12: { // ldc
+            f.pc = pc;
             const v = resolveLdc(jvm, t, cls, code[pc + 1]!);
             stack[sp++] = v;
             pc += 2;
             break;
           }
           case 0x13: { // ldc_w
+            f.pc = pc;
             const v = resolveLdc(jvm, t, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             stack[sp++] = v;
             pc += 3;
@@ -1305,6 +1306,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             ret(jvm, t, f, undefined, false);
             continue outer;
           case 0xb2: { // getstatic
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
             if (fld.cls.state !== 'initialized') {
@@ -1317,6 +1319,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb3: { // putstatic
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static field ${externalName(fld.cls.name)}.${fld.name}`);
             if (fld.cls.state !== 'initialized') {
@@ -1329,6 +1332,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb4: { // getfield
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
             const o = stack[sp - 1] as JObject | null;
@@ -1339,6 +1343,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb5: { // putfield
+            f.pc = pc;
             const fld = resolveField(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (fld.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected non-static field ${externalName(fld.cls.name)}.${fld.name}`);
             sp -= fld.wide ? 2 : 1;
@@ -1350,6 +1355,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xb6: { // invokevirtual
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
@@ -1364,6 +1370,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xb7: { // invokespecial
+            f.pc = pc;
             let m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
             if (
@@ -1381,6 +1388,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xb8: { // invokestatic
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (!m.isStatic) throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Expected static method ${externalName(m.cls.name)}.${m.name}${m.desc}`);
             f.sp = sp;
@@ -1389,6 +1397,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xb9: { // invokeinterface
+            f.pc = pc;
             const m = resolveMethod(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
@@ -1407,6 +1416,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xba: { // invokedynamic: linked once per instruction, then a call of its call site
+            f.pc = pc;
             const site = f.method.callSites?.get(pc);
             if (!site) throw new LoadPending(linkCallSite(jvm, t, f.method, pc, (code[pc + 1]! << 8) | code[pc + 2]!));
             f.sp = sp;
@@ -1414,6 +1424,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             continue outer;
           }
           case 0xbb: { // new
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             if (c.isInterface || c.access & ACC_ABSTRACT) throw new PendingThrow('java/lang/InstantiationError', externalName(c.name));
             if (c.state !== 'initialized') {
@@ -1425,6 +1436,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbc: { // newarray
+            f.pc = pc;
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
             const loader = jvm.loader;
@@ -1434,6 +1446,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbd: { // anewarray
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const n = stack[sp - 1] as number;
             if (n < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
@@ -1449,12 +1462,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xbf: { // athrow
+            f.pc = pc;
             const e = stack[sp - 1] as JObject | null;
             if (e === null) throw new PendingThrow('java/lang/NullPointerException');
             throwInto(jvm, t, e);
             continue outer;
           }
           case 0xc0: { // checkcast
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             if (o !== null) {
               const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
@@ -1466,12 +1481,14 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc1: { // instanceof
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             stack[sp - 1] = o !== null && o.cls.isSubclassOf(resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!)) ? 1 : 0;
             pc += 3;
             break;
           }
           case 0xc2: { // monitorenter
+            f.pc = pc;
             const o = stack[sp - 1] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             if (!jvm.threads.monitorEnter(t, o)) {
@@ -1483,6 +1500,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc3: { // monitorexit
+            f.pc = pc;
             const o = stack[--sp] as JObject | null;
             if (o === null) throw new PendingThrow('java/lang/NullPointerException');
             jvm.threads.monitorExit(t, o);
@@ -1529,6 +1547,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xc5: { // multianewarray
+            f.pc = pc;
             const c = resolveClass(jvm, cls, (code[pc + 1]! << 8) | code[pc + 2]!);
             const dims = code[pc + 3]!;
             sp -= dims;
@@ -1545,6 +1564,7 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xcb: { // a goto with a loop hook (natives/intrinsics)
+            f.pc = pc;
             const next = f.method.loopHooks!.get(pc)!(jvm, t, f.method, locals);
             pc = next === DECLINE ? pc + ((((code[pc + 1]! << 8) | code[pc + 2]!) << 16) >> 16) : next;
             break;
