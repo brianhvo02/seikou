@@ -94,7 +94,7 @@ export function parseDiscFilms(v: unknown): DiscFilm[] | null {
 
 /**
  * The listings in `v` (an array of at most `MAX_DISC_FILMS` of `{titleId, season, playlistId, episodes}` with no other
- * keys, each (title id, season) once, a season an integer or null, a playlist id of digits or null, and episodes null or
+ * keys, each (title id, season) once, a season an integer of 1 or more, or null, a playlist id of digits or null, and episodes null or
  * `{from, to}` with `1 <= from <= to` and no playlist id), or null when it is not that.
  * @internal
  */
@@ -106,7 +106,7 @@ export function parseDiscListings(v: unknown): DiscListing[] | null {
     const o = x as Record<string, unknown>;
     if (Object.keys(o).some((k) => k !== 'titleId' && k !== 'season' && k !== 'playlistId' && k !== 'episodes')) return null;
     if (typeof o.titleId !== 'string' || o.titleId.length < 1 || o.titleId.length > 200) return null;
-    if (!(o.season === null || (typeof o.season === 'number' && Number.isInteger(o.season) && o.season >= 0))) return null;
+    if (!(o.season === null || (typeof o.season === 'number' && Number.isInteger(o.season) && o.season >= 1))) return null;
     if (!(o.playlistId === null || (typeof o.playlistId === 'string' && PLAYLIST_ID.test(o.playlistId)))) return null;
     let episodes: { from: number; to: number } | null = null;
     if (o.episodes !== null) {
@@ -122,6 +122,7 @@ export function parseDiscListings(v: unknown): DiscListing[] | null {
 }
 
 const asListing = (f: DiscFilm): DiscListing => ({ titleId: f.titleId, season: null, playlistId: f.playlistId, episodes: null });
+const asFilm = (l: DiscListing): DiscFilm => ({ titleId: l.titleId, playlistId: l.playlistId });
 const filmShaped = (l: DiscListing): boolean => l.season === null && l.episodes === null;
 
 /** A disc's listings from either record. */
@@ -139,7 +140,7 @@ function writeListings(d: OwnerData, discId: string, listings: readonly DiscList
     const entry = { fingerprint, setAt: Date.now() };
     delete films[discId];
     delete lists[discId];
-    if (listings.every(filmShaped)) films[discId] = { films: listings.map((l) => ({ titleId: l.titleId, playlistId: l.playlistId })), ...entry };
+    if (listings.every(filmShaped)) films[discId] = { films: listings.map(asFilm), ...entry };
     else lists[discId] = { listings: [...listings], ...entry };
   } else {
     const fp = fingerprint ?? films[discId]?.fingerprint ?? lists[discId]?.fingerprint ?? null;
@@ -648,11 +649,13 @@ export class OwnerStore {
           delete films[disc.id];
           delete lists[disc.id];
           const entry = { fingerprint: disc.fingerprint, setAt: from.setAt };
-          if (from.listings.every(filmShaped)) films[disc.id] = { films: from.listings.map((l) => ({ titleId: l.titleId, playlistId: l.playlistId })), ...entry };
+          if (from.listings.every(filmShaped)) films[disc.id] = { films: from.listings.map(asFilm), ...entry };
           else lists[disc.id] = { listings: from.listings, ...entry };
         }
         if (Object.keys(films).length > 0) d.discFilms = films;
+        else delete d.discFilms;
         if (Object.keys(lists).length > 0) d.discListings = lists;
+        else delete d.discListings;
       }
       for (const disc of discs) {
         if (disc.fingerprint === null || d.choices[disc.id] !== undefined) continue;

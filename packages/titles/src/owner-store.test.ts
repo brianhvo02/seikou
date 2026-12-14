@@ -538,6 +538,7 @@ describe('disc listings', () => {
       [l({ playlistId: '00001', episodes: { from: 1, to: 1 } })],
       [l({ extra: 1 })],
       [l({ season: 1.5 })],
+      [l({ season: 0 })],
     ];
     for (const b of bad) expect(parseDiscListings(b)).toBeNull();
   });
@@ -595,5 +596,26 @@ describe('disc listings', () => {
   it('refuses a file whose listing has an unknown key', () => {
     writeFileSync(join(dir, 'owner.json'), JSON.stringify({ choices: {}, ownTitles: [], displayNames: {}, gate: null, discListings: { d1: { listings: [{ ...seasons[0], extra: 1 }], fingerprint: null, setAt: 1 } } }));
     expect(() => new OwnerStore(dir).snapshot()).toThrow();
+  });
+
+  it('setDiscFilms refuses films that would take a disc past eight listings, leaving the file as it was', () => {
+    const s = new OwnerStore(dir);
+    const seven = Array.from({ length: 7 }, (_, i) => ({ titleId: 'anilist:990', season: i + 1, playlistId: null, episodes: { from: i + 1, to: i + 1 } }));
+    s.setDiscListings('d1', seven, 'FP');
+    const before = readFileSync(join(dir, 'owner.json'), 'utf8');
+    expect(() => s.setDiscFilms('d1', [{ titleId: 'tmdb-movie:5', playlistId: null }, { titleId: 'tmdb-movie:6', playlistId: null }], 'FP')).toThrow('bad disc films');
+    expect(readFileSync(join(dir, 'owner.json'), 'utf8')).toBe(before);
+  });
+
+  it('reattach moves a copy from discListings to discFilms when the newest entry is film-shaped', () => {
+    const s = new OwnerStore(dir);
+    s.setDiscListings('copy', seasons, 'FP');
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+    s.setDiscListings('d1', films, 'FP');
+    vi.restoreAllMocks();
+    s.reattach([{ id: 'd1', fingerprint: 'FP' }, { id: 'copy', fingerprint: 'FP' }]);
+    expect(file().discListings).toBeUndefined();
+    expect(file().discFilms!.copy).toBeDefined();
+    expect(s.snapshot().discListings!.get('copy')).toEqual(films);
   });
 });

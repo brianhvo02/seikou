@@ -433,7 +433,7 @@ export interface DiscFilms {
 }
 /**
  * One place a disc is listed by the owner: a title and, for a series, a season, with the playlist that is the film or
- * the share of the disc's episodes it holds. A film has season, playlist and episodes null or the playlist alone.
+ * the share of the disc's episodes it holds. A film has a null season and null episodes, and may name a playlist.
  * @internal
  */
 export interface DiscListing {
