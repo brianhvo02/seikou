@@ -12,7 +12,7 @@
 
 import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
-import { bytes as byteView, elements, setRefAt } from '../object';
+import { bytes as byteView, elements, isArray as objectIsArray, setRefAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { each, jsStr, method, none, virtual } from './util';
@@ -23,7 +23,7 @@ const UNREACHABLE = 'Network is unreachable';
 const REFUSED = 'Connection refused (Connection refused)';
 
 const isObject = (v: JValue): v is JObject => typeof v === 'object' && v !== null;
-const isArray = (v: JValue): v is JArray => isObject(v) && 'data' in v;
+const isArray = (v: JValue): v is JArray => isObject(v) && objectIsArray(v);
 
 /** getaddrinfo with no network: localhost is 127.0.0.1, then ::1 (/etc/hosts); any other name is unknown. */
 function lookupAllHostAddr(ctx: NativeContext, _self: JValue, host: JValue): NativeResult {

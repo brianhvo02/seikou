@@ -40,6 +40,8 @@ const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts
 
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/;
 const EXEMPT = '// not a Java object';
+/** A string-keyed probe of an object's storage, such as `'data' in v`, which the first check cannot see. */
+const PROBE = /['"](data|fields|staticValues|monitor|nativeData|hash)['"]\s+in\b/;
 
 /** What stands in the stripped text for an exempt line's comment. */
 const EXEMPT_MARK = '/*E*/';
@@ -49,7 +51,7 @@ const EXEMPT_MARK = '/*E*/';
  * stray quote (in a regular expression, say) cannot hide the lines after it; template literals span lines, and the
  * code inside their `${...}` stays visible.
  */
-function stripComments(src: string): string {
+function stripComments(src: string, keepStrings = false): string {
   let out = '';
   let i = 0;
   const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
@@ -76,7 +78,7 @@ function stripComments(src: string): string {
         let j = i + 1;
         while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
         j = src[j] === c ? j + 1 : j;
-        out += blank(src.slice(i, j));
+        out += keepStrings ? src.slice(i, j) : blank(src.slice(i, j));
         i = j;
       } else if (c === '`') {
         template();
@@ -113,7 +115,7 @@ function stripComments(src: string): string {
           i++;
         }
       } else {
-        out += c === '\n' ? c : ' ';
+        out += c === '\n' || keepStrings ? c : ' ';
         i++;
       }
     }
@@ -126,13 +128,14 @@ function stripComments(src: string): string {
 /** Findings of one source text: lines that touch an object's representation, and how many lines are exempt. */
 export function check(src: string): { violations: { line: number; text: string }[]; exempt: number } {
   const stripped = stripComments(src).split('\n');
+  const withStrings = stripComments(src, true).split('\n');
   const raw = src.split('\n');
   const violations: { line: number; text: string }[] = [];
   let exempt = 0;
   stripped.forEach((line, idx) => {
     const marked = line.includes(EXEMPT_MARK);
     const code = line.replace(EXEMPT_MARK, '');
-    if (!FORBIDDEN.test(code)) return;
+    if (!FORBIDDEN.test(code) && !PROBE.test(withStrings[idx]!.replace(EXEMPT_MARK, ''))) return;
     if (marked) exempt++;
     else violations.push({ line: idx + 1, text: raw[idx]!.trim() });
   });
@@ -155,6 +158,17 @@ describe('object access convention', () => {
     const ex = check(`const m = x.data ${EXEMPT}\n`);
     expect(ex.violations).toEqual([]);
     expect(ex.exempt).toBe(1);
+  });
+
+  it('string-keyed probes of an object are found, unless exempt or in a comment', () => {
+    expect(check("const isArray = (v) => 'data' in v;\n").violations).toEqual([
+      { line: 1, text: "const isArray = (v) => 'data' in v;" },
+    ]);
+    expect(check('if ("nativeData" in o) x();\n').violations.length).toBe(1);
+    const ex = check(`const p = 'data' in msg; ${EXEMPT}\n`);
+    expect(ex.violations).toEqual([]);
+    expect(ex.exempt).toBe(1);
+    expect(check("// 'data' in v\n/* 'fields' in v */\nconst k = 'data' + 'in';\n").violations).toEqual([]);
   });
 
   it('a quote does not hide the lines after it', () => {
