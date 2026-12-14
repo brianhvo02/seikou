@@ -135,6 +135,33 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
     expect((await load(jpegBytes(64))).pixels).toBeNull();
   });
 
+  it('lets go of each row once Java has it: what the thread holds stays bounded, not one row per row of the picture', async () => {
+    const height = 300;
+    const width = 4;
+    const rgba = new Uint8Array(width * height * 4).fill(200);
+    // the decoding thread's held list, read whenever the native reads a pixel
+    let first = -1;
+    let most = 0;
+    const thread = (): { held: readonly number[] } | null => jvm.currentThread;
+    const watched = new Proxy(rgba, {
+      get: (target, key) => {
+        const t = thread();
+        if (t !== null) {
+          if (first < 0) first = t.held.length;
+          most = Math.max(most, t.held.length);
+        }
+        const v = Reflect.get(target, key) as unknown;
+        return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+    answer = { width, height, rgba: watched };
+    const got = await load(jpegBytes(64));
+    expect(got.thrown).toBeNull();
+    expect(got.pixels!.length).toBe(width * height);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(most - first).toBeLessThan(8);
+  });
+
   it('without a host decoder a JPEG loads no image, and nothing else fails', async () => {
     withDecoder = false;
     answer = { width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255) };
