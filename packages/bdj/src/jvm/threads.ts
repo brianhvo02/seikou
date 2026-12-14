@@ -13,8 +13,8 @@ import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
 import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor } from './object';
-import { collectIfDue, collectNow, hold, setHolder } from './store';
-import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, complete, execute } from './interpreter';
+import { STRESS, collectIfDue, collectNow, hold, setHolder } from './store';
+import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, checkArgs, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
 
@@ -263,6 +263,7 @@ export class Scheduler {
    * initialised first, as invokestatic would. After halt() the thread is made terminated and never runs.
    */
   spawn(javaThread: JObject | null, method: JMethod, args: readonly JValue[]): JThread {
+    if (STRESS) checkArgs(method, args);
     return this.spawnWith(javaThread, (t) => {
       // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
       for (const a of args) hold(t, a);

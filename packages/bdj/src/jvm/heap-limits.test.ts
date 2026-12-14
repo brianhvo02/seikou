@@ -392,3 +392,57 @@ describe('the heap and its collector', () => {
     expect(jvm.heap.intern('a survivor')).toBe(s);
   });
 });
+
+describe('in stress, a reference is checked where it enters Java from the TypeScript side', () => {
+  const ARETURN = 0xb0;
+  /** A JVM in stress with class T, and an object made, then freed by a collection, whose offset is still known. */
+  const setUp = (natives: Parameters<Jvm['natives']['register']>[0]): { jvm: Jvm; freed: number; ran: () => boolean } => {
+    const jvm = newJvm();
+    setStress(true);
+    let ran = false;
+    jvm.natives.register({ 'T.mark()V': () => void (ran = true), ...natives });
+    jvm.loader.define('T', assembleClass('T', [
+      // take(o) { mark(); }: its bytecode runs only if the call goes through
+      { name: 'take', desc: '(Ljava/lang/Object;)V', code: [INVOKESTATIC, { c: ['method', 'T', 'mark', '()V'] }, RETURN] },
+      { name: 'id', desc: '(I)I', code: [ILOAD_0, IRETURN] },
+      { name: 'callTake', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'go', '()V'] }, RETURN] },
+      { name: 'callGive', desc: '()Ljava/lang/Object;', code: [INVOKESTATIC, { c: ['method', 'T', 'give', '()Ljava/lang/Object;'] }, ARETURN] },
+      { name: 'callId', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'goInt', '()I'] }, IRETURN] },
+      { name: 'mark', desc: '()V' },
+      { name: 'go', desc: '()V' },
+      { name: 'give', desc: '()Ljava/lang/Object;' },
+      { name: 'goInt', desc: '()I' },
+    ]), null, null);
+    const freed = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    jvm.collect();
+    expect(() => check(freed)).toThrow(/not a live object/);
+    return { jvm, freed, ran: () => ran };
+  };
+
+  it('a freed object passed as an Invoke argument throws at the call, before any bytecode of the callee runs', async () => {
+    let freed = 0;
+    const s = setUp({ 'T.go()V': (ctx) => new Invoke(ctx.jvm.loader.loadBoot('T')!.methods.get('take(Ljava/lang/Object;)V')!, [freed as JObject], () => undefined) });
+    freed = s.freed;
+    await expect(s.jvm.callStatic('T', 'callTake', '()V')).rejects.toThrow(`${freed} is not a live object`);
+    expect(s.ran()).toBe(false);
+  });
+
+  it('a native returning a freed object throws at the return', async () => {
+    let freed = 0;
+    const s = setUp({ 'T.give()Ljava/lang/Object;': () => freed });
+    freed = s.freed;
+    await expect(s.jvm.callStatic('T', 'callGive', '()Ljava/lang/Object;')).rejects.toThrow(`${freed} is not a live object`);
+  });
+
+  it('a freed object handed to a new thread throws at the spawn', () => {
+    const s = setUp({});
+    expect(() => s.jvm.threads.spawn(null, s.jvm.loader.loadBoot('T')!.methods.get('take(Ljava/lang/Object;)V')!, [s.freed as JObject])).toThrow(/not a live object/);
+  });
+
+  it('an int whose value equals a freed offset is no reference: it passes and returns unchecked', async () => {
+    let freed = 0;
+    const s = setUp({ 'T.goInt()I': (ctx) => new Invoke(ctx.jvm.loader.loadBoot('T')!.methods.get('id(I)I')!, [freed], (v) => v) });
+    freed = s.freed;
+    expect(await s.jvm.callStatic('T', 'callId', '()I')).toBe(freed);
+  });
+});

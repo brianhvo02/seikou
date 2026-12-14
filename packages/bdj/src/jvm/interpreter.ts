@@ -16,7 +16,7 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { linkCallSite, resolveConstant, signaturePolymorphic } from './natives/invoke';
 import { DECLINE } from './natives/intrinsics/common';
-import { CLASSES, F32, F64, I16, I32, I64, I8, U16, U32, allocate, allocateObject, collectionCount, hold, setHolder } from './store';
+import { CLASSES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, allocate, allocateObject, check, collectionCount, hold, setHolder } from './store';
 import { getStatic, getValue, setStatic, setValue } from './object';
 
 /**
@@ -159,6 +159,31 @@ function freeBase(t: JThread): number {
   return n === 0 ? 0 : (t.frames[n - 1] as JFrame).end;
 }
 
+/** Whether a field, parameter or return descriptor names a reference (`L…;` or an array). */
+const isRefDesc = (d: string): boolean => d.charCodeAt(0) === 0x4c || d.charCodeAt(0) === 0x5b;
+
+/**
+ * Stress mode (store.setStress): throws unless every reference among `args`, by `m`'s descriptor (the receiver, then
+ * the `L…;` and array parameters; null skipped), is a live object. Called where values from the TypeScript side
+ * become Java-visible: an Invoke's arguments, a new thread's. One entry per argument, as Invoke carries them.
+ */
+export function checkArgs(m: JMethod, args: readonly (JValue | undefined)[]): void {
+  let k = 0;
+  if (!m.isStatic) {
+    const v = args[k++];
+    if (v !== null && v !== undefined) check(v as number);
+  }
+  for (const a of m.argTypes) {
+    const v = args[k++];
+    if (v !== null && v !== undefined && isRefDesc(a)) check(v as number);
+  }
+}
+
+/** Stress mode: throws unless `v`, what `m` returns, is a live object when `m` returns a reference (null skipped). */
+export function checkResult(m: JMethod, v: unknown): void {
+  if (v !== null && v !== undefined && isRefDesc(m.returnType)) check(v as number);
+}
+
 /** Applies a native's result to the thread's top frame, or ends the thread when it has none. */
 export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
   if (t.state === 'suspended-native') t.state = 'runnable';
@@ -176,6 +201,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
           jvm.threads.later(t, inv);
           return;
         }
+        if (STRESS) checkArgs(m, inv.args);
         // the continuation may keep what the native gives it across a later suspension: the thread holds it
         const onThrow = inv.onThrow;
         const done = unlocking(jvm, t, lock, callNative(jvm, t, m, inv.args, true));
@@ -206,6 +232,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
       if (m.intrinsic !== undefined && m.argSlots === inv.args.length && t.frames.length < MAX_FRAMES) {
         // one slot per argument (no long or double), so the arguments are laid out as on an operand stack; what the
         // intrinsic allocates is handed straight on, so the thread lets it go
+        if (STRESS) checkArgs(m, inv.args);
         t.quiet++;
         let v;
         try {
@@ -214,6 +241,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
           t.quiet--;
         }
         if (v !== DECLINE) {
+          if (STRESS) checkResult(m, v);
           hold(t, v);
           r = inv.then(v);
           continue;
@@ -228,6 +256,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
       }
+      if (STRESS) checkArgs(m, inv.args);
       const callee = newFrame(t, m, freeBase(t));
       const values = t.values;
       let s = callee.base;
@@ -249,6 +278,7 @@ export function complete(jvm: Jvm, t: JThread, r: NativeResult): void {
       return;
     }
     if (r instanceof ThrowResult) {
+      if (STRESS) check(r.exception);
       throwInto(jvm, t, r.exception);
       return;
     }
@@ -314,6 +344,10 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   }
   // a value or a ThrowResult is final (an object is what only Invoke, Suspend and ThrowResult are)
   if (typeof r !== 'object' || r === null || r instanceof ThrowResult) {
+    if (STRESS) {
+      if (r instanceof ThrowResult) check(r.exception);
+      else checkResult(m, r);
+    }
     if (held.length > mark) held.length = mark;
     return r;
   }
@@ -324,10 +358,12 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
   return andThen(
     r,
     (v) => {
+      if (STRESS) checkResult(m, v);
       closeScope(t, at);
       return v;
     },
     (e) => {
+      if (STRESS) check(e);
       closeScope(t, at);
       return new ThrowResult(e);
     },
@@ -400,6 +436,7 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
       const r = f.then(undefined, exc);
       if (r instanceof ThrowResult) {
         exc = r.exception;
+        if (STRESS) check(exc);
         continue;
       }
       complete(jvm, t, r);
@@ -660,6 +697,7 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
     const v = intrinsic(jvm, t, m, stack, base);
     t.quiet--;
     if (v !== DECLINE) {
+      if (STRESS) checkResult(m, v);
       f.sp = base;
       if (v !== undefined) {
         stack[base] = v;
