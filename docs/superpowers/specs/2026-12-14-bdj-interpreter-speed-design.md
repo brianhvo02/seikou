@@ -148,6 +148,38 @@ What this plan does to keep the route open:
 
 ## 8. Measurements and status
 
+`sh tools/bdj-bench/run-jsc.sh` (JavaScriptCore, JIT off) and `npx tsx tools/bdj-bench/interp-bench.ts` (Node, JIT on),
+M-series Mac, medians of 5, base and new run in turn.
+
 | Stage | JSC no JIT cold | JSC no JIT warm | Node JIT warm | Notes |
 | --- | --- | --- | --- | --- |
-| Baseline | 417 ms | 1,747 ms | 134 ms | |
+| Baseline | 435 ms | 1,770 ms | 135 ms | the same day's runs; the first day's read 417 and 1,747 |
+| The JIT removed; the frame's pc stored only where needed | 436 ms | 1,800 ms | | within noise |
+| 5.1, first part: quick forms for fields, statics and the three non-interface calls | 423 ms | 1,590 ms | 130 ms | |
+| 5.2, first part: one value array per thread, frames as windows | 417 ms | 1,490 ms | | |
+| 5.2, second part: plain calls and returns change frame in place; frame fields assigned in the constructor | 396 ms | 1,235 ms | 107 ms | |
+
+Warm is 30% faster than the baseline and cold 9%; with a JIT, warm is 21% faster. The goals (§2: warm under 800 ms,
+cold under 300 ms) are not met.
+
+What the time is made of now (`run-jsc.sh 1 micro` and `1 each`, JIT off):
+
+- A simple instruction (a load, an add, a branch) costs about 29 ns: about eight of JavaScriptCore's own interpreter
+  steps at 3 to 5 ns each (the 1.3 ns of §3 was too low). Only fewer steps per instruction, or fewer instructions,
+  lowers it.
+- A plain call with its return costs about 200 ns (575 ns before 5.2). Of a warm round's 56,000 calls about two
+  thirds are plain; the rest are frameless shapes, intrinsics, natives, synchronized methods and interface calls.
+- The per-instruction budget count costs about 2%, so 5.3 is worth little and is not done.
+- `new` costs about 200 ns, a field read about 27 ns, and `long` arithmetic (BigInt) makes the arithmetic program the
+  slowest per instruction of the seven.
+
+Learned on the way: JavaScriptCore with no JIT makes a jump table of a `switch` only when every case is a number
+literal (a named constant as a case made every instruction test the cases in turn, twice as slow overall), and makes
+an object whose class has field initialisers at half the speed of one assigned in its constructor.
+
+Still open in 5.1: decoded operands (branch targets, local indexes), `ldc` of a resolved constant, a quick
+`invokeinterface`. Each is worth a few percent. 5.4 (combined instructions) is estimated at about 10%.
+
+**The decision point of §6 is reached.** The TypeScript stages left would bring warm to perhaps 1,050 ms, not 800. The
+next step by this spec is the WebAssembly loop prototype for the arithmetic program, and a measurement on the Apple
+TV of a menu move with this branch (it was 90 to 220 ms before).

@@ -224,4 +224,28 @@ describe('quick forms', () => {
     await expect(jvm.callStatic('U', 'get', '()I')).rejects.toThrow('java.lang.NoClassDefFoundError');
     expect(quickOp(jvm, 'U', 'get', '()I', 0)).toBe(GETSTATIC);
   });
+
+  it('a plain call made in place passes wide arguments and returns wide values like the first, slower one', async () => {
+    const jvm = newJvm();
+    const I2L = 0x85, LADD = 0x61, ILOAD_0 = 0x1a, LLOAD_1b = 0x1f;
+    jvm.loader.define('W', assembleClass('W', [
+      { name: 'add', desc: '(IJ)J', code: [ILOAD_0, I2L, LLOAD_1b, LADD, LRETURN] },
+      { name: 'go', desc: '()J', code: [ICONST_2, LDC2_W, { c: ['long', 2n ** 40n] }, INVOKESTATIC, { c: ['method', 'W', 'add', '(IJ)J'] }, LRETURN] },
+    ]), null, null);
+    for (let i = 0; i < 3; i++) expect(await jvm.callStatic('W', 'go', '()J')).toBe(2n ** 40n + 2n);
+    expect(jvm.loader.loadBoot('W')!.findMethod('add', '(IJ)J')!.plain).toBe(true);
+  });
+
+  it('an exception from a callee entered in place reaches the caller\'s handler with a clean stack', async () => {
+    const jvm = newJvm();
+    jvm.loader.define('X', assembleClass('X', [
+      { name: 'boom', desc: '()I', code: [ICONST_1, ICONST_0, IDIV, IRETURN] },
+      {
+        name: 'safe', desc: '()I',
+        code: [ICONST_2, INVOKESTATIC, { c: ['method', 'X', 'boom', '()I'] }, IADD, IRETURN, POP, BIPUSH, 7, IRETURN],
+        handlers: [[0, 5, 6, 'java/lang/ArithmeticException']],
+      },
+    ]), null, null);
+    for (let i = 0; i < 3; i++) expect(await jvm.callStatic('X', 'safe', '()I')).toBe(7);
+  });
 });
