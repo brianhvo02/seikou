@@ -141,6 +141,26 @@ describe('where a disc is listed', () => {
     expect((screen.getByTestId('listings-save') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('closes after saving a share whose title the NAS is still looking up', async () => {
+    const { setDiscListings, onChanged } = setup({
+      held: SERIES_HELD,
+      // the NAS answers the new title's listing without a count until its matching run ends
+      answer: (listings) => ({ ...SERIES_HELD, listings: listings.map((l) => (l.titleId === 'tmdb:tv:5' ? { ...l, titleName: null } : { ...l, titleName: 'Lantern Road', found: 3 })) }),
+    });
+    await screen.findAllByTestId('listing-row');
+    fireEvent.change(screen.getByTestId('listing-search'), { target: { value: 'tide' } });
+    fireEvent.click(await screen.findByTestId('listing-pick-tmdb:tv:5'));
+    await waitFor(() => expect((screen.getByTestId('listing-season') as HTMLSelectElement).options).toHaveLength(3));
+    chooseSeason('Season 2');
+    const added = screen.getAllByTestId('listing-row')[1]!;
+    fireEvent.change(within(added).getByTestId('listing-what'), { target: { value: 'episodes' } });
+    fireEvent.change(within(added).getByTestId('listing-to'), { target: { value: '2' } });
+    fireEvent.click(screen.getByTestId('listings-save'));
+    await waitFor(() => expect(setDiscListings).toHaveBeenCalled());
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.queryByTestId('listings-panel')).toBeNull();
+  });
+
   it('opens the own filing\'s share at every episode its season finds, before any listing narrows it', async () => {
     setup({ held: { own: { ...SERIES_HELD.own!, found: 3 }, listings: [], playlists: PLAYLISTS } });
     const [own] = await screen.findAllByTestId('listing-row');

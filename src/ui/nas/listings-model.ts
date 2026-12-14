@@ -19,7 +19,10 @@ export interface ListingRow {
   readonly seasonLabel: string | null;
   readonly what: ListingWhat;
   readonly found: number | null;
-  /** Whether `found` is the NAS's answer: false for a row added since, or an own filing an older NAS gives no count for. */
+  /**
+   * Whether `found` is the NAS's answer: false for a row added since, a listing whose title the NAS is still looking up,
+   * or an own filing an older NAS gives no count for.
+   */
   readonly counted: boolean;
   readonly own: boolean;
 }
@@ -63,8 +66,8 @@ export function startRows(
       season: own.season,
       seasonLabel: own.label ?? (own.season !== null && own.season === current.season && (current.seriesId ?? current.id) === own.titleId ? current.seasonLabel : null),
       what: narrowing ? whatOf(narrowing) : { kind: 'whole' },
-      found: narrowing?.found ?? own.found ?? null,
-      counted: narrowing !== undefined || own.found !== undefined,
+      found: (narrowing !== undefined ? narrowing.found : own.found) ?? null,
+      counted: (narrowing !== undefined ? narrowing.found : own.found) !== undefined,
       own: true,
     });
   }
@@ -76,8 +79,8 @@ export function startRows(
       season: l.season,
       seasonLabel: l.season === null || anilistEntryNumber(l.titleId) !== null ? null : `Season ${l.season}`,
       what: whatOf(l),
-      found: l.found,
-      counted: true,
+      found: l.found ?? null,
+      counted: l.found !== undefined,
       own: false,
     });
   }

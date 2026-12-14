@@ -1395,6 +1395,13 @@ describe('admin disc listings', () => {
     expect(owner.snapshot().discListings?.has(CHOSEN.discId) ?? false).toBe(false);
   });
 
+  it('leaves found out for a listing whose title the catalogue doesn\'t hold yet', async () => {
+    const t = await ownerToken();
+    const body = (await (await call('PUT', pathOf(CHOSEN), t, { listings: [season('anilist:5000', 1, { episodes: { from: 1, to: 1 } })] })).json()) as DiscListings;
+    expect(body.listings[0]).toMatchObject({ titleId: 'anilist:5000', season: 1 });
+    expect('found' in body.listings[0]!).toBe(false);
+  });
+
   it('gives found null for a season with no runtime', async () => {
     const t = await ownerToken();
     const series = owner.createTitle('series', 'Lantern Road', 2);

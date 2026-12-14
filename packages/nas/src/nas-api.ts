@@ -462,7 +462,11 @@ export interface DiscListings {
      */
     readonly found?: number | null;
   } | null;
-  readonly listings: readonly (DiscListing & { readonly titleName: string | null; readonly found: number | null })[];
+  /**
+   * Each listing with its title's name and how many of the disc's episodes its season finds: null when it finds none
+   * or the season has no runtime, and absent while the NAS doesn't hold the title yet (a matching run is looking it up).
+   */
+  readonly listings: readonly (DiscListing & { readonly titleName: string | null; readonly found?: number | null })[];
   readonly playlists: DiscFilms['playlists'];
 }
 /**

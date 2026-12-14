@@ -1509,6 +1509,17 @@ Fill in from `probe.html` on each device.
   alone, the shared disc is a second edition of that film, so the edition switch appears. A film's Continue watching
   card shows the disc, not which film was opened. *Revisit if* such discs turn up often enough that a guess is worth it.
 
+- **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
+- **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.
+- **The first view of a picked edition rebuilds the library once.** After a library refresh, a viewer's first look at an edition other than the preferred one builds the catalogue for that pick, about 0.1 to 0.3 s.
+- **A film extras disc with any playlist of 15 minutes or more that isn't marked as extras shows as its own edition.** Such a disc in a film's extras folder (a feature-length documentary, say) looks like a second release; the owner merges it.
+- **The first deploy reads every disc again once.** Evidence from before editions has no languages, so each disc's evidence is read again once after the first deploy. Until an edition of unknown region has its languages, it can't count as Japanese or US for the preferred rule, so the preferred edition can change when they arrive.
+- **Grabs of two releases that fit can merge.** A Shūkō grab whose key the season doesn't hold yet joins an edition it fits (one grab per volume is one release), so a grab of another release that clashes with nothing there (different disc numbers, episodes unknown) joins it too; the owner splits it by moving its discs. A film's grab never joins: every tagged release of a film is its own edition. A grab's key is read in each season on its own, so one that joined an edition in one season and is an edition of its own in another names each where it is.
+- **A lone later volume joins the first edition.** A volume whose folder name matches neither set (a flat "Vol.7" after both sets) joins the first edition; the owner moves it.
+- **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
+- **A lone disc keeps two sets from numbering apart.** Two sets numbered two ways are numbered each on its own only when each holds two discs or more and neither set folder sits in the other's. A single disc beside them could be either set's, so the season keeps one numbering and the differently numbered discs go to Unsorted with no disc number; the owner files them.
+- **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
+
 ## A disc in more than one place
 
 Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
@@ -1529,7 +1540,7 @@ Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
 - **A disc filed in Unsorted shows only in its other places.** Its own filing stays in Unsorted, and the places the
   owner added list it as second filings. File it to have it shown in its own place too.
 - **On a disc with both episode playlists and a play-all whose counts differ, a share counts whichever list the
-  season's guess uses.** The guess may read either list, so positions 2 to 3 are counted in that list; the panel's
+  season's guess uses.** The guess may read either list, so a share's positions are counted in that list; the panel's
   count is the larger of the two.
 - **A disc under two different series names the first one in Continue watching.** When a disc holds episodes of Tide
   Pool Diaries and of another series, Continue watching and Up next name the episode of the first title that lists
@@ -1542,17 +1553,6 @@ Spec `superpowers/specs/2026-12-13-places-on-a-disc-design.md`.
 - **The panel is checked by component tests; the browser test sets places through the API.** The NAS browser test
   lists a disc in two seasons by calling the route, and the panel's own steps (search, season, episodes, Save) are
   covered by its component tests only.
-
-- **An edition's key comes from its first set.** The key is built from the set's lowest-numbered disc when the edition formed, so a lower-numbered disc arriving later starts a key the owner's settings (name, region, preferred, moved discs) don't name. The owner re-applies them.
-- **Picks follow the shown title.** A viewer's edition pick and the owner's preferred edition belong to the title as it is shown, so undoing a spin-off split drops them; pick again.
-- **The first view of a picked edition rebuilds the library once.** After a library refresh, a viewer's first look at an edition other than the preferred one builds the catalogue for that pick, about 0.1 to 0.3 s.
-- **A film extras disc with any playlist of 15 minutes or more that isn't marked as extras shows as its own edition.** Such a disc in a film's extras folder (a feature-length documentary, say) looks like a second release; the owner merges it.
-- **The first deploy reads every disc again once.** Evidence from before editions has no languages, so each disc's evidence is read again once after the first deploy. Until an edition of unknown region has its languages, it can't count as Japanese or US for the preferred rule, so the preferred edition can change when they arrive.
-- **Grabs of two releases that fit can merge.** A Shūkō grab whose key the season doesn't hold yet joins an edition it fits (one grab per volume is one release), so a grab of another release that clashes with nothing there (different disc numbers, episodes unknown) joins it too; the owner splits it by moving its discs. A film's grab never joins: every tagged release of a film is its own edition. A grab's key is read in each season on its own, so one that joined an edition in one season and is an edition of its own in another names each where it is.
-- **A lone later volume joins the first edition.** A volume whose folder name matches neither set (a flat "Vol.7" after both sets) joins the first edition; the owner moves it.
-- **One release re-read across parts can get two keys.** When season parts split a release's discs across two seasons, each season keys the edition from its own lowest disc.
-- **A lone disc keeps two sets from numbering apart.** Two sets numbered two ways are numbered each on its own only when each holds two discs or more and neither set folder sits in the other's. A single disc beside them could be either set's, so the season keeps one numbering and the differently numbered discs go to Unsorted with no disc number; the owner files them.
-- **Edition counts in lists.** A title card's disc count includes every edition's discs, and an unknown-region edition is labelled by its disc count alone.
 
 ## Resolved (for reference)
 

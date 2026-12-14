@@ -641,6 +641,16 @@ function listedTitleName(titles: TitleLibrary, names: ReadonlyMap<string, string
 }
 
 /**
+ * Whether the library holds listing title `titleId` (a raw id): an own title, a title of the catalogue, or a member of
+ * one of its AniList chains. False while a matching run is still looking it up.
+ */
+function heldTitle(titles: TitleLibrary, titleId: string): boolean {
+  if (titleId.startsWith('own:')) return titles.owner.snapshot().ownTitles.some((t) => t.id === titleId);
+  const catalogue = titles.service.catalogue();
+  return catalogue.titles.some((t) => t.id === titleId || catalogue.detail(t.id)?.seasons.some((s) => s.seriesId === titleId || s.id.startsWith(`${titleId}#`)) === true);
+}
+
+/**
  * Where the catalogue shows disc `discId` in its own filing (not as a listing): its title and the season holding it.
  * A match names an entry, and a season of that entry (`<entry>#season`) is preferred when the disc is shown in more
  * than one, as an AniList film is under its series too.
@@ -670,7 +680,8 @@ function choiceSeasonLabel(catalogue: ReturnType<TitleLibrary['service']['catalo
 
 /**
  * `GET admin/discs/<id>/listings` answers the places the owner listed a disc in besides its own filing (`DiscListings`:
- * each with its title's name and, for a season, how many of the disc's episodes that season's runtime finds), the
+ * each with its title's name and, for a season, how many of the disc's episodes that season's runtime finds, left out
+ * while the catalogue doesn't hold the title yet), the
  * disc's own filing (an owner choice, else the match, with `fromMatch`) and its playlists to choose from. `PUT …
  * {listings}` sets them (an empty list clears them) and answers the same; when it leaves at least one listing and the
  * own filing comes from the match, the match is saved as the disc's owner choice, so a later change of match can't
@@ -733,8 +744,11 @@ async function listingsRoute(method: string | undefined, discId: string, req: Pa
   const answer: DiscListings = {
     own,
     listings: (owner.snapshot().discListings?.get(discId) ?? []).map((l) => {
+      const titleName = listedTitleName(titles, names, l.titleId);
+      // a title the catalogue doesn't hold yet (a matching run is looking it up) can't be counted yet: no `found`
+      if (!heldTitle(titles, l.titleId)) return { ...l, titleName };
       const runtime = l.season === null ? null : catalogue.listingRuntime(l.titleId, l.season);
-      return { ...l, titleName: listedTitleName(titles, names, l.titleId), found: runtime === null ? null : foundEpisodeCount(disc.playlists, runtime) };
+      return { ...l, titleName, found: runtime === null ? null : foundEpisodeCount(disc.playlists, runtime) };
     }),
     playlists: choosablePlaylists(disc),
   };

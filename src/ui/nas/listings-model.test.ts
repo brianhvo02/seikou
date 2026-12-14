@@ -50,6 +50,17 @@ describe('places on a disc', () => {
     expect(startRows({ own: { ...own, found: null }, listings: [], playlists: PLAYLISTS }, CURRENT)[0]).toMatchObject({ found: null, counted: true });
   });
 
+  it('takes a listing the NAS answers without a count as not counted yet, so it shows no problem', () => {
+    const answer: DiscListings = {
+      own: { titleId: 'anilist:10', season: 1, label: 'Season 1', titleName: 'Lantern Road', fromMatch: false, found: 3 },
+      listings: [{ titleId: 'anilist:70', season: 1, playlistId: null, episodes: { from: 1, to: 2 }, titleName: null }],
+      playlists: PLAYLISTS,
+    };
+    const rows = startRows(answer, CURRENT);
+    expect(rows[1]).toMatchObject({ titleId: 'anilist:70', found: null, counted: false });
+    expect(rowProblem(rows[1]!)).toBeNull();
+  });
+
   it('labels the own filing from the screen only when the screen shows its series and season', () => {
     const own = { titleId: 'anilist:10', season: 1, label: null, titleName: 'Lantern Road', fromMatch: false };
     const answer = { own, listings: [], playlists: PLAYLISTS };
