@@ -11,6 +11,8 @@ import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
 import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
+import type { Heap } from './heap';
+import { chars, elements, getRef, isArray, monitorOf, nativeData, setInt, setMonitor } from './object';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -86,7 +88,7 @@ export class JThread {
   set state(s: ThreadState) {
     this.current = s;
     if (s !== 'sleeping') this.yielding = false;
-    if (this.statusSlot >= 0 && this.javaThread) this.javaThread.fields[this.statusSlot] = this.status();
+    if (this.statusSlot >= 0 && this.javaThread) setInt(this.javaThread, this.statusSlot, this.status());
     if (s === 'terminated') this.onTerminate?.();
   }
 
@@ -258,7 +260,7 @@ export class Scheduler {
    * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs.
    */
   monitorEnter(t: JThread, o: JObject): boolean {
-    const m = monitorOf(o);
+    const m = ensureMonitor(o);
     if (m.owner === null) {
       m.owner = t;
       m.count = 1;
@@ -276,7 +278,7 @@ export class Scheduler {
 
   /** monitorexit (§6.5): leaves `o`'s monitor once, freeing it at count 0. Throws IllegalMonitorStateException (a JavaThrowable) when `t` does not own it. */
   monitorExit(t: JThread, o: JObject): void {
-    const m = o.monitor;
+    const m = monitorOf(o);
     if (m?.owner !== t) throw this.illegalMonitorState();
     if (--m.count === 0) this.release(m);
   }
@@ -288,7 +290,7 @@ export class Scheduler {
    * InterruptedException when the thread was already interrupted.
    */
   wait(t: JThread, o: JObject, ms: number): NativeResult {
-    const m = o.monitor;
+    const m = monitorOf(o);
     if (m?.owner !== t) return this.jvm.throwNew('java/lang/IllegalMonitorStateException');
     if (ms < 0) return this.jvm.throwNew('java/lang/IllegalArgumentException', 'timeout value is negative');
     if (takeInterrupt(t)) return this.jvm.throwNew('java/lang/InterruptedException');
@@ -303,7 +305,7 @@ export class Scheduler {
 
   /** Object.notify (the first waiter) and notifyAll (`all`). Throws IllegalMonitorStateException when `t` does not own the monitor. */
   notify(o: JObject, all: boolean, t: JThread): void {
-    const m = o.monitor;
+    const m = monitorOf(o);
     if (m?.owner !== t) throw this.illegalMonitorState();
     this.wakeWaiters(m, all);
   }
@@ -376,7 +378,7 @@ export class Scheduler {
   /** JVM Specification §5.5, step 2: waits on the class's monitor until the initialising thread finishes; the caller then retries. */
   awaitInit(t: JThread, c: JClass): NativeResult {
     const o = this.jvm.mirror(c);
-    monitorOf(o).waitSet.push(t);
+    ensureMonitor(o).waitSet.push(t);
     this.waiting.set(t, { o, count: 0 });
     t.blocker = o;
     t.state = 'waiting';
@@ -385,7 +387,7 @@ export class Scheduler {
 
   /** Wakes the threads waiting for the class's initialisation, which has just completed or failed. */
   initFinished(c: JClass): void {
-    const m = c.mirror?.monitor;
+    const m = c.mirror ? monitorOf(c.mirror) : null;
     if (!m) return;
     for (const w of m.waitSet.filter((x) => this.waiting.get(x)!.count === 0)) this.endWait(w, () => undefined);
   }
@@ -470,8 +472,8 @@ export class Scheduler {
       let on = '';
       const o = t.blocker;
       if (o && (t.state === 'blocked-monitor' || t.state === 'waiting' || t.state === 'timed-waiting')) {
-        const owner = o.monitor?.owner;
-        on = ` on ${objectText(o)}${this.waiting.get(t)?.count === 0 ? ' (class initialisation)' : ''}${owner ? `, owned by #${owner.id}` : ''}`;
+        const owner = monitorOf(o)?.owner;
+        on = ` on ${objectText(this.jvm.heap, o)}${this.waiting.get(t)?.count === 0 ? ' (class initialisation)' : ''}${owner ? `, owned by #${owner.id}` : ''}`;
       }
       const flags = `${this.timers.has(t) ? ', timer' : ''}${this.queued.has(t) ? ', queued' : ''}${this.pending.has(t) ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
       lines.push(`#${t.id} "${this.threadName(t)}" ${t.yielding ? 'yielding' : t.state}${on}${flags}`);
@@ -485,9 +487,9 @@ export class Scheduler {
     const o = t.javaThread;
     if (!o) return '(attached)';
     const f = o.cls.findField('name', 'Ljava/lang/String;') ?? o.cls.findField('name', '[C');
-    const v = f && !f.isStatic ? o.fields[f.slot] : null;
-    if (!v || typeof v !== 'object') return '?';
-    if ('data' in v && v.data instanceof Uint16Array) return String.fromCharCode(...v.data);
+    const v = f && !f.isStatic ? getRef(o, f.slot) : null;
+    if (!v) return '?';
+    if (isArray(v) && elements(v) instanceof Uint16Array) return String.fromCharCode(...chars(v));
     return this.jvm.heap.jsString(v) ?? '?';
   }
 
@@ -637,7 +639,7 @@ export class Scheduler {
     if (!w) return;
     this.waiting.delete(t);
     this.cancelTimer(t);
-    const m = w.o.monitor!;
+    const m = monitorOf(w.o)!;
     m.waitSet.splice(m.waitSet.indexOf(t), 1);
     if (w.count === 0) {
       this.resume(t, result);
@@ -680,14 +682,19 @@ export class Scheduler {
 }
 
 /** An object as a thread dump names it: its class and identity hash, or the class a mirror stands for. */
-function objectText(o: JObject): string {
-  const c = o.nativeData as JClass | null | undefined;
+function objectText(heap: Heap, o: JObject): string {
+  const c = nativeData(o) as JClass | null | undefined;
   if (o.cls.name === 'java/lang/Class' && c && typeof c === 'object' && 'name' in c) return `class ${c.name.replace(/\//g, '.')}`;
-  return `${o.cls.name.replace(/\//g, '.')}@${(o.hash >>> 0).toString(16)}`;
+  return `${o.cls.name.replace(/\//g, '.')}@${(heap.identityHash(o) >>> 0).toString(16)}`;
 }
 
-function monitorOf(o: JObject): Monitor {
-  return (o.monitor ??= { owner: null, count: 0, entrySet: [], waitSet: [] });
+function ensureMonitor(o: JObject): Monitor {
+  let m = monitorOf(o);
+  if (m === null) {
+    m = { owner: null, count: 0, entrySet: [], waitSet: [] };
+    setMonitor(o, m);
+  }
+  return m;
 }
 
 function takeInterrupt(t: JThread): boolean {

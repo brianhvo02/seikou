@@ -163,6 +163,11 @@ export function setStatic(c: JClass, f: JField, v: JValue): void {
   c.staticValues[f.slot] = v;
 }
 
+/** Adds a static field to a class under construction, holding `initial`, and returns its slot. */
+export function declareStatic(c: JClass, initial: JValue): number {
+  return c.staticValues.push(initial) - 1;
+}
+
 /** The object's monitor, or null before it has one. */
 export function monitorOf(o: Ref): Monitor | null {
   return o.monitor;

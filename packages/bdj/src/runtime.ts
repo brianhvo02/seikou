@@ -31,6 +31,7 @@ import { registerVideoNatives } from './jvm/natives/video';
 import { registerLibblurayNatives } from './jvm/natives/libbluray';
 import type { StackTrace } from './jvm/jvm';
 import type { JThread } from './jvm/threads';
+import { nativeData, setNativeData } from './jvm/object';
 import { JavaThrowable } from './jvm/values';
 import type { JObject, JValue } from './jvm/values';
 import { Vfs, type VfsChange } from './jvm/vfs';
@@ -320,7 +321,7 @@ export class BdjRuntime {
       };
       return start();
     });
-    if (this.jvm.mainThread) this.jvm.mainThread.nativeData = t;
+    if (this.jvm.mainThread) setNativeData(this.jvm.mainThread, t);
     return t;
   }
 
@@ -451,7 +452,7 @@ export class BdjRuntime {
   private spawn(name: string, desc: string, args: readonly JValue[]): JThread {
     const m = this.method(name, desc);
     const t = this.jvm.threads.spawn(this.jvm.mainThread, m, args);
-    if (this.jvm.mainThread) this.jvm.mainThread.nativeData = t;
+    if (this.jvm.mainThread) setNativeData(this.jvm.mainThread, t);
     return t;
   }
 
@@ -511,7 +512,7 @@ export class BdjRuntime {
   }
 
   private exceptionStack(exc: JObject): string[] {
-    const trace = exc.nativeData as StackTrace | null | undefined;
+    const trace = nativeData(exc) as StackTrace | null | undefined;
     if (!trace?.methods) return [];
     return trace.methods.map((m, i) => frameText(m, trace.pcs[i]!));
   }

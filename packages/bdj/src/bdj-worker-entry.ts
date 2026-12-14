@@ -37,7 +37,7 @@ const decodeJpeg = async (bytes: Uint8Array): Promise<{ width: number; height: n
     const ctx = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('no 2D canvas in this worker');
     ctx.drawImage(bitmap, 0, 0);
-    return { width, height, rgba: ctx.getImageData(0, 0, width, height).data };
+    return { width, height, rgba: ctx.getImageData(0, 0, width, height).data }; // not a Java object
   } finally {
     bitmap.close();
   }

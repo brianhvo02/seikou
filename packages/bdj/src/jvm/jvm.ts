@@ -20,6 +20,7 @@ import { openZipStats } from './natives/zip';
 import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
+import { getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
@@ -124,7 +125,7 @@ export class Jvm {
       const m = c.methods.get(name + desc);
       if (!m?.isStatic) throw new Error(`java.lang.NoSuchMethodError: ${externalName(cls)}.${name}${desc}`);
       t = this.threads.spawn(this.mainThread, m, args);
-      if (this.mainThread) this.mainThread.nativeData = t;
+      if (this.mainThread) setNativeData(this.mainThread, t);
     } catch (e) {
       if (e instanceof JavaThrowable) throw new Error(this.describe(e.obj));
       throw e;
@@ -178,7 +179,7 @@ export class Jvm {
               const main = this.heap.newObject(thread);
               this.setField(main, 'priority', 'I', 5);
               t.javaThread = main;
-              main.nativeData = t;
+              setNativeData(main, t);
               this.mainThread = main;
               return new Invoke(method(thread, '<init>(Ljava/lang/ThreadGroup;Ljava/lang/String;)V'), [main, mainGroup, this.heap.intern('main')], () => {
                 this.setField(main, 'threadStatus', 'I', 5);
@@ -206,13 +207,13 @@ export class Jvm {
 
   /** The class a java.lang.Class instance stands for. */
   classOf(mirror: JObject): JClass {
-    return mirror.nativeData as JClass;
+    return nativeData(mirror) as JClass;
   }
 
   /** A new array of `component` holding `items`. */
   newArray(component: JClass, items: readonly JValue[]): JArray {
     const arr = this.heap.newArray(this.loader.arrayOf(component), items.length);
-    for (let i = 0; i < items.length; i++) (arr.data as JValue[])[i] = items[i]!;
+    for (let i = 0; i < items.length; i++) setRefAt(arr, i, items[i] as JObject | null);
     return arr;
   }
 
@@ -233,7 +234,7 @@ export class Jvm {
     const throwable = this.loader.loadBoot('java/lang/Throwable')!;
     if (throwable.state === 'initialized') {
       const sentinel = throwable.findField('SUPPRESSED_SENTINEL', 'Ljava/util/List;');
-      if (sentinel) this.setField(e, 'suppressedExceptions', 'Ljava/util/List;', throwable.staticValues[sentinel.slot]!);
+      if (sentinel) this.setField(e, 'suppressedExceptions', 'Ljava/util/List;', getStatic(sentinel.cls, sentinel));
     }
     this.fillInStackTrace(e, this.currentThread);
     return new ThrowResult(e);
@@ -255,7 +256,7 @@ export class Jvm {
       pcs.push(frames[i]!.pc);
     }
     const trace: StackTrace = { methods, pcs };
-    e.nativeData = trace;
+    setNativeData(e, trace);
     this.setField(e, 'backtrace', 'Ljava/lang/Object;', e);
   }
 
@@ -265,9 +266,9 @@ export class Jvm {
       const classClass = this.loader.loadBoot('java/lang/Class');
       if (!classClass) throw new Error('java/lang/Class is not on the boot class path');
       const m = this.heap.newObject(classClass);
-      m.nativeData = cls;
+      setNativeData(m, cls);
       const loaderField = classClass.findField('classLoader', 'Ljava/lang/ClassLoader;');
-      if (loaderField) m.fields[loaderField.slot] = cls.loader;
+      if (loaderField) setRef(m, loaderField.slot, cls.loader);
       cls.mirror = m;
     }
     return cls.mirror;
@@ -277,14 +278,14 @@ export class Jvm {
   getField(o: JObject, name: string, desc: string): JValue {
     const f = o.cls.findField(name, desc);
     if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
-    return o.fields[f.slot]!;
+    return getValue(o, f);
   }
 
   /** Writes an instance field by name and descriptor (searching superclasses); throws a JS Error when there is none. */
   setField(o: JObject, name: string, desc: string, value: JValue): void {
     const f = o.cls.findField(name, desc);
     if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
-    o.fields[f.slot] = value;
+    setValue(o, f, value);
   }
 
   /** Throwable.toString(), computed natively: the class name, then ': ' and the detail message if there is one. */

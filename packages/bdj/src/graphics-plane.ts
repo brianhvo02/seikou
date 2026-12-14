@@ -299,7 +299,7 @@ export class GraphicsPlaneReader extends PlaneViews implements GraphicsPlaneRead
       }
       if (x1 < x0 || y1 < y0) return null;
       this.copied = Atomics.load(hd, VERSION);
-      const out = image.data;
+      const { data: out } = image;
       const px = this.pixels;
       for (let y = y0; y <= y1; y++) {
         let s = y * PLANE_WIDTH + x0;

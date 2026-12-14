@@ -23,7 +23,8 @@ const updateCrc: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const offset = stack[base + 2] as number;
   const len = stack[base + 3] as number;
   if (len <= 0) return crc;
-  const tableArr = getStatic(m.cls, crcTableField(m.cls)) as JArray | null;
+  const tableField = crcTableField(m.cls);
+  const tableArr = getStatic(tableField.cls, tableField) as JArray | null;
   if (bufArr === null || tableArr === null || arrayLength(tableArr) < 256) return DECLINE;
   const buf = bytes(bufArr);
   if (offset < 0 || offset + len > buf.length) return DECLINE;

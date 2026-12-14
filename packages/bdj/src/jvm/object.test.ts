@@ -64,6 +64,17 @@ describe('object accessors', () => {
     O.setStatic(c, sl, 6n); expect(O.getStatic(c, sl)).toBe(6n);
   });
 
+  it('a class under construction gets static slots in order, holding their initial values', () => {
+    const { o } = make();
+    const c = O.classOf(o);
+    const sv = c.declaredField('sv', 'I')!, sl = c.declaredField('sl', 'J')!;
+    expect([sv.slot, sl.slot]).toEqual([0, 1]);
+    expect(O.getStatic(c, sv)).toBe(0);
+    expect(O.getStatic(c, sl)).toBe(0n);
+    expect(O.declareStatic(c, 5)).toBe(2);
+    expect(c.staticValues[2]).toBe(5);
+  });
+
   it('monitor and native data', () => {
     const { o } = make();
     expect(O.monitorOf(o)).toBeNull();

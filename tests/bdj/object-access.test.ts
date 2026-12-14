@@ -15,30 +15,14 @@ const ROOT = resolve(import.meta.dirname, '../..');
 /** Directories and files (relative to the repository) whose code must reach Java objects only through `object.ts`. */
 const CONVERTED: string[] = [
   'packages/bdj-classlib/intrinsics',
-  'packages/bdj/src/jvm/natives/intrinsics',
-  'packages/bdj/src/jvm/natives/awt.ts',
-  'packages/bdj/src/jvm/natives/fonts.ts',
-  'packages/bdj/src/jvm/natives/havi.ts',
-  'packages/bdj/src/jvm/natives/index.ts',
-  'packages/bdj/src/jvm/natives/invoke.ts',
-  'packages/bdj/src/jvm/natives/io.ts',
-  'packages/bdj/src/jvm/natives/jpeg.ts',
-  'packages/bdj/src/jvm/natives/lang.ts',
-  'packages/bdj/src/jvm/natives/libbluray.ts',
-  'packages/bdj/src/jvm/natives/media-time.ts',
-  'packages/bdj/src/jvm/natives/misc.ts',
-  'packages/bdj/src/jvm/natives/net.ts',
-  'packages/bdj/src/jvm/natives/reflect.ts',
-  'packages/bdj/src/jvm/natives/sound.ts',
-  'packages/bdj/src/jvm/natives/strictmath.ts',
-  'packages/bdj/src/jvm/natives/unsafe.ts',
-  'packages/bdj/src/jvm/natives/util.ts',
-  'packages/bdj/src/jvm/natives/video.ts',
-  'packages/bdj/src/jvm/natives/zip.ts',
+  'packages/bdj/src',
 ];
 
 /** Files that may touch an object's representation: the accessors and the heap. */
 const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts'];
+
+/** Files not yet converted. */
+const PENDING = ['packages/bdj/src/jvm/interpreter.ts'];
 
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/;
 const EXEMPT = '// not a Java object';
@@ -199,7 +183,7 @@ describe('object access convention', () => {
   });
 
   it('converted files reach Java objects only through object.ts', () => {
-    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f));
+    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f) && !PENDING.includes(f));
     const found: string[] = [];
     let exempt = 0;
     for (const f of files) {

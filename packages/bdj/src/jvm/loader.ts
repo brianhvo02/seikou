@@ -16,6 +16,7 @@ import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
+import { declareStatic, nativeData, setStatic } from './object';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
@@ -200,7 +201,7 @@ export class JClass {
   /** Every instance field, the superclass's first, in slot order. */
   readonly instanceFields: readonly JField[];
   /** The values of the class's own static fields, by slot. */
-  readonly staticValues: JValue[];
+  readonly staticValues: JValue[] = [];
   /** Virtual methods by vtable index, for invokevirtual; empty for interfaces. */
   readonly vtable: JMethod[];
   /** The declared methods, keyed by name and descriptor (`toString()Ljava/lang/String;`). */
@@ -249,21 +250,18 @@ export class JClass {
 
     const instanceFields = init.superClass ? [...init.superClass.instanceFields] : [];
     const template = init.superClass ? [...init.superClass.fieldTemplate] : [];
-    const staticValues: JValue[] = [];
-    for (const f of file?.fields ?? []) {
+    for (const f of file?.fields ?? []) { // not a Java object
       const isStatic = (f.access & ACC_STATIC) !== 0;
-      const slot = isStatic ? staticValues.length : template.length;
+      const slot = isStatic ? declareStatic(this, defaultValue(f.desc)) : template.length;
       const field: JField = { cls: this, name: f.name, desc: f.desc, access: f.access, slot, isStatic, wide: isWide(f.desc) };
       this.declared.set(f.name + f.desc, field);
-      if (isStatic) staticValues.push(defaultValue(f.desc));
-      else {
+      if (!isStatic) {
         instanceFields.push(field);
         template.push(defaultValue(f.desc));
       }
     }
     this.instanceFields = instanceFields;
     this.fieldTemplate = template;
-    this.staticValues = staticValues;
 
     const methods = new Map<string, JMethod>();
     for (const m of file?.methods ?? []) {
@@ -620,7 +618,7 @@ export class Loader {
       [loader, this.jvm.heap.newString(externalName(name))],
       (ret) => {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
-        this.record(loader, name, (ret as JObject).nativeData as JClass);
+        this.record(loader, name, nativeData(ret as JObject) as JClass);
         return ret;
       },
       (e) => {
@@ -672,7 +670,7 @@ export class Loader {
     for (let i = 0; patches && i < patches.length; i++) {
       const p = patches[i];
       if (!p) continue;
-      cls.resolved[i] = file.cp[i]?.tag === 'class' && p.cls.name === 'java/lang/Class' ? p.nativeData : p;
+      cls.resolved[i] = file.cp[i]?.tag === 'class' && p.cls.name === 'java/lang/Class' ? nativeData(p) : p;
     }
     this.setConstants(cls);
     this.counted(file);
@@ -768,9 +766,9 @@ export class Loader {
 
   private setConstants(cls: JClass): void {
     const file = cls.file!;
-    for (const f of file.fields) {
+    for (const f of file.fields) { // not a Java object
       const field = cls.declaredField(f.name, f.desc);
-      if (field?.isStatic && f.constantValue !== null) cls.staticValues[field.slot] = this.constant(cls, f.constantValue);
+      if (field?.isStatic && f.constantValue !== null) setStatic(field.cls, field, this.constant(cls, f.constantValue));
     }
   }
 

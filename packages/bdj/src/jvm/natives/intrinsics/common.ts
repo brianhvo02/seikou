@@ -65,14 +65,17 @@ export interface ClassLibraryHelpers {
   readonly pixelConverters: Map<string, (cm: JObject) => ((pixel: number) => number) | null>;
 }
 
-/** The slot of an instance field (or, with `isStatic`, a static one) found from `cls` as getfield resolves it. */
-export function slotOf(cls: JClass, name: string, desc: string, isStatic = false): number {
+/** The slot of an instance field found from `cls` as getfield resolves it. */
+export function slotOf(cls: JClass, name: string, desc: string): number {
   const f = cls.findField(name, desc);
-  if (!f || f.isStatic !== isStatic) throw new Error(`intrinsic: ${cls.name} has no ${isStatic ? 'static' : 'instance'} field ${name} ${desc}`);
+  if (!f || f.isStatic) throw new Error(`intrinsic: ${cls.name} has no instance field ${name} ${desc}`);
   return f.slot;
 }
 
-/** The static field `name` of `cls` itself or an ancestor, as getstatic resolves it, for `getStatic`. */
+/**
+ * The static field `name` declared by `cls` or an ancestor, as getstatic resolves it. Read it with
+ * `getStatic(field.cls, field)`: the class that declares the field holds its value.
+ */
 export function staticFieldOf(cls: JClass, name: string, desc: string): JField {
   const f = cls.findField(name, desc);
   if (!f || !f.isStatic) throw new Error(`intrinsic: ${cls.name} has no static field ${name} ${desc}`);
