@@ -245,10 +245,11 @@ warm, medians of three runs before and after each step.
 
 The storage change misses the 5% limit with no JIT (about 5.7%): a field, array or class read through a typed array
 costs a few nanoseconds more than a JavaScript property read when nothing is compiled. A collection at about 10 MB
-live takes 2 to 5 ms in Node and 41 to 82 ms in Node with `--jitless`. The owner accepted the miss (2026-12-14):
-stage 1 is finished and stage 2 follows at once, and stage 1 is not put on the television in between.
+live takes 2 to 5 ms in Node and 41 to 82 ms in Node with `--jitless`. The owner accepted this step's miss of 5.7%
+(2026-12-14): stage 1 is finished and stage 2 follows at once, and stage 1 is not put on the television in between.
+The whole stage's figure is in the closing table below.
 The last step was measured base and changed alternately, three times each (the machine's own drift between runs was
-about 2 per cent). JavaScriptCore without a JIT stays about 5 per cent slower: a field, array element or class read
+about 1 to 2 per cent). For this step JavaScriptCore without a JIT stays about 5 per cent slower: a field, array element or class read
 through a typed array costs a few nanoseconds more than through a JavaScript object there (an isolated `getfield`
 about 5 ns, about 20 ns in the bench's loop), and a collection costs 40 to 50 ms for a heap of 6 to 9 MB, nearly all of
 it the sweep's walk over dead objects.
@@ -265,8 +266,9 @@ three times each, the median of the three runs' medians of five rounds; the base
 | Node, JIT, warm | 104 ms (107 104 102) | 104 ms (104 104 103) | 0% |
 | Node, JIT, cold | 40 ms | 42 ms | +5% |
 
-The no-JIT figure is above the 5% limit, and above the 5.7% of the step table: the machine's drift between runs is
-about 1%, and the three runs of each side lie apart by far less than the 97 ms between them. Single instructions
+The no-JIT figure is above the 5% limit, and above the 5.7% of the storage step alone, which is what the owner
+accepted: the 8.1% for the whole stage has been reported to the owner and is not yet accepted. The machine's drift
+between runs is about 1 to 2%, and the three runs of each side lie apart by far less than the 97 ms between them. Single instructions
 (`run-jsc.sh 1 micro`, ns over the empty loop, stage start then end): an add 101 → 102, a static call 390 → 386, a
 virtual call 438 → 450, `getfield` 86 → 95, `getstatic` 67 → 56, `new Object` 212 → 350 (the allocation now writes a
 header and records the object in the thread's holds). Per program (`run-jsc.sh 1 each`, ns an instruction): Arith 65 →
@@ -274,7 +276,7 @@ header and records the object in the thread's holds). Per program (`run-jsc.sh 1
 
 The heap (`tests/bdj/heap-census.ts`, the two local BD-J discs): start-up allocates 295,360 and 314,058 objects (61.0
 and 38.8 MB), and 79,416 and 88,365 are alive at the first playlist (44.1 and 21.2 MB, the largest object 8.29 MB).
-These match the stage 0 estimate. The benchmark's heap line, with the JSC no-JIT run: 25 collections took 1,108 ms in
+These are close to the stage 0 estimate (70,000 to 80,000 alive, 38 to 60 MB allocated). The benchmark's heap line, with the JSC no-JIT run: 25 collections took 1,108 ms in
 all (about 44 ms each) for 216 MB allocated, 6.3 MB in use after the last, in a block of 34 MB. The JVM's memory
 figures now carry the heap's use, block, maximum, collections and collecting time.
 

@@ -165,8 +165,9 @@ export interface JvmMemoryStats {
   readonly heapUsedBytes: number;
   readonly heapBlockBytes: number;
   readonly heapMaxBytes: number;
-  /** Collections the heap has run, and the milliseconds they took in all. */
+  /** Collections the heap has run. The heap is the process's, so every JVM in it is counted. */
   readonly heapCollections: number;
+  /** The milliseconds those collections took in all. */
   readonly heapCollectMs: number;
 }
 

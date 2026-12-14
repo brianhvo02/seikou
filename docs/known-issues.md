@@ -721,11 +721,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   96 MB on a phone or tablet. At the limit the allocation makes a collection and tries once more; if there is still
   no room Java gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. A disc that needs more than the limit
   fails inside Java, where libbluray's JVM would grow.
-- **With no JavaScript JIT the interpreter is 6 to 8% slower than before the objects moved into the block, and a
+- **With no JavaScript JIT the interpreter is about 8% slower than before the objects moved into the block, and a
   collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
   nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
-  to 80 ms there (2 to 5 ms with a JIT), nearly all of it the sweep's walk over dead objects. The owner accepted it on
-  2026-12-14 because the native loop follows. *Revisit if* an Apple TV menu stutters at a collection.
+  to 80 ms there (2 to 5 ms with a JIT), nearly all of it the sweep's walk over dead objects; `new` costs 350 ns
+  where it cost 212. Measured over the whole change the slowdown is 8.1% (with a JIT, none). The owner accepted 5.7%
+  for the move into the block itself on 2026-12-14, because the native loop follows; the 8.1% total has been reported
+  to the owner and is not yet accepted. *Revisit if* an Apple TV menu stutters at a collection.
 - **Stress mode has limits.** Memory reused by an object of the same class hides a stale reference from the check,
   and the instruction loop's fast paths read the block directly, so they are checked only where a value crosses a
   boundary (a native's argument, a store through `object.ts`, a slice boundary). A thread that holds more than 10,000
