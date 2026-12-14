@@ -79,21 +79,29 @@ export type ExitReason = 'budget' | 'blocked' | 'finished';
 export const MAX_FRAMES = 4000;
 
 class JFrame implements Frame {
-  pc = 0;
+  pc: number;
   /** Where to continue once the call made at `pc` completes; `pc` itself to retry the instruction. */
-  nextPc = 0;
+  nextPc: number;
   /** The pending native call returns a double, which takes two slots (a number alone does not say so). */
-  wideResult = false;
-  then: ((ret: JValue | undefined, thrown: JObject | null) => NativeResult) | undefined = undefined;
+  wideResult: boolean;
+  then: ((ret: JValue | undefined, thrown: JObject | null) => NativeResult) | undefined;
   /** The monitor a synchronized method holds. */
-  lock: JObject | null = null;
+  lock: JObject | null;
   constructor(
     readonly method: JMethod,
     readonly base: number,
     public sp: number,
     /** One past the frame's last slot: where the next frame's slots may start when this one is not calling it. */
     readonly end: number,
-  ) {}
+  ) {
+    // assigned here, not as field initialisers: JavaScriptCore without a JIT makes an object with initialisers at
+    // half the speed, and a frame is made for every call
+    this.pc = 0;
+    this.nextPc = 0;
+    this.wideResult = false;
+    this.then = undefined;
+    this.lock = null;
+  }
 }
 
 /** An exception the interpreter raises, created once the frame's pc is saved so the stack trace is right. */
@@ -549,6 +557,7 @@ function callFrame(jvm: Jvm, t: JThread, f: JFrame, m: JMethod, nextPc: number):
     lock = m.isStatic ? jvm.mirror(m.cls) : (stack[f.sp - m.argSlots] as JObject);
     if (!jvm.threads.monitorEnter(t, lock)) return; // blocked: the instruction runs again
   }
+  if (m.plain === undefined) m.plain = !m.isSynchronized && intrinsic === undefined && m.tiny === null;
   // the arguments on the caller's stack become the callee's first locals where they lie
   const base = f.sp - m.argSlots;
   const callee = newFrame(t, m, base);
@@ -731,6 +740,7 @@ function quickenRef(code: Int32Array, refs: unknown[], pc: number, op: number, r
 
 function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
   const prof = profile;
+  const frames = t.frames;
   let profMethod: JMethod | null = null;
   let profBudget = budget;
   outer: for (;;) {
@@ -741,20 +751,23 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
     if (t.state === 'terminated') return 'finished';
     if (t.state !== 'runnable') return 'blocked';
     if (jvm.threads.preempted) return 'budget';
-    const f = t.frames[t.frames.length - 1] as JFrame | undefined;
-    if (!f) {
+    const top = frames[frames.length - 1] as JFrame | undefined;
+    if (!top) {
       t.state = 'terminated';
       return 'finished';
     }
+    // The frame running and what the loop keeps of it. A plain call or return changes them in place (below); every
+    // other change of frame comes back through here.
+    let f = top;
     if (prof) {
       profMethod = f.method;
       profBudget = budget;
     }
-    const cls = f.method.cls;
-    const code = f.method.quick ?? quicken(f.method);
-    const refs = f.method.refs!;
+    let cls = f.method.cls;
+    let code = f.method.quick ?? quicken(f.method);
+    let refs = f.method.refs!;
     const stack = t.values;
-    const lb = f.base;
+    let lb = f.base;
     let pc = f.pc;
     let sp = f.sp;
     try {
@@ -1348,12 +1361,56 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             break;
           }
           case 0xac: case 0xae: case 0xb0: // ireturn, freturn, areturn
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              const v = stack[sp - 1]!;
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              stack[sp++] = v;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, stack[sp - 1]!, false);
             continue outer;
           case 0xad: case 0xaf: // lreturn, dreturn
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              const v = stack[sp - 2]!;
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              stack[sp] = v;
+              sp += 2;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, stack[sp - 2]!, true);
             continue outer;
           case 0xb1: // return
+            if (f.lock === null && f.then === undefined && prof === null && frames.length > 1) {
+              // a plain return to the Java frame that called: the same as ret() and the loop's start, in place
+              frames.pop();
+              f = frames[frames.length - 1] as JFrame;
+              sp = f.sp;
+              pc = f.nextPc;
+              const m = f.method;
+              cls = m.cls;
+              code = m.quick!;
+              refs = m.refs!;
+              lb = f.base;
+              break;
+            }
             ret(jvm, t, f, undefined, false);
             continue outer;
           case 0xb2: { // getstatic
@@ -1692,6 +1749,21 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             const recv = stack[sp - m.argSlots] as JObject | null;
             if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
             const target = m.vtableIndex >= 0 ? recv.cls.vtable[m.vtableIndex]! : m;
+            if (target.plain === true && prof === null && frames.length < MAX_FRAMES && sp - target.argSlots + target.frameSlots! <= stack.length) {
+              // a plain call: the same as call() and the loop's start, in place
+              const base = sp - target.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(target, base, base + target.frameLocals!, base + target.frameSlots!);
+              frames.push(f);
+              cls = target.cls;
+              code = target.quick ?? quicken(target);
+              refs = target.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
             if (target.access & ACC_ABSTRACT) {
               throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
             }
@@ -1703,14 +1775,43 @@ function run(jvm: Jvm, t: JThread, budget: number): ExitReason {
             f.pc = pc;
             const m = refs[code[pc + 1]!] as JMethod;
             if (stack[sp - m.argSlots] === null) throw new PendingThrow('java/lang/NullPointerException');
+            if (m.plain === true && prof === null && frames.length < MAX_FRAMES && sp - m.argSlots + m.frameSlots! <= stack.length) {
+              const base = sp - m.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
+              frames.push(f);
+              cls = m.cls;
+              code = m.quick ?? quicken(m);
+              refs = m.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
             f.sp = sp;
             call(jvm, t, f, m, pc + 3);
             continue outer;
           }
           case 0x108: { // Q_INVOKESTATIC
             f.pc = pc;
+            const m = refs[code[pc + 1]!] as JMethod;
+            if (m.plain === true && prof === null && frames.length < MAX_FRAMES && sp - m.argSlots + m.frameSlots! <= stack.length) {
+              const base = sp - m.argSlots;
+              f.sp = base;
+              f.nextPc = pc + 3;
+              f = new JFrame(m, base, base + m.frameLocals!, base + m.frameSlots!);
+              frames.push(f);
+              cls = m.cls;
+              code = m.quick ?? quicken(m);
+              refs = m.refs!;
+              lb = base;
+              sp = f.sp;
+              pc = 0;
+              break;
+            }
             f.sp = sp;
-            call(jvm, t, f, refs[code[pc + 1]!] as JMethod, pc + 3);
+            call(jvm, t, f, m, pc + 3);
             continue outer;
           }
           default:

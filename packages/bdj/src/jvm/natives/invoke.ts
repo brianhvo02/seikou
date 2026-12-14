@@ -416,6 +416,7 @@ function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: bool
     native: fn,
     intrinsic: undefined,
     loopHooks: undefined,
+    plain: undefined,
     frameLocals: undefined,
     frameSlots: undefined,
     tiny: undefined,

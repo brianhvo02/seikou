@@ -103,6 +103,11 @@ export interface JMethod {
   quick?: Int32Array | undefined;
   /** The fields and methods the quick forms in `quick` refer to, by the index their instruction carries. */
   refs?: unknown[] | undefined;
+  /**
+   * True once the method is known to be called by pushing a frame and nothing more: bytecode that is not
+   * synchronized, with no intrinsic and no frameless shape (the interpreter's cache).
+   */
+  plain?: boolean | undefined;
   /** How many slots a frame's local variables take (the interpreter's cache; undefined until the first call). */
   frameLocals?: number | undefined;
   /** How many slots a frame takes in all: its local variables, then its operand stack. */
@@ -289,6 +294,7 @@ export class JClass {
         native: undefined,
         intrinsic: boot ? init.intrinsics?.get(key) : undefined,
         loopHooks: hooks ? new Map(hooks.map((h) => [h.pc, h.fn])) : undefined,
+        plain: undefined,
         frameLocals: undefined,
         frameSlots: undefined,
         tiny: undefined,
