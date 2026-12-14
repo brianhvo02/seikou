@@ -448,10 +448,16 @@ export class Scheduler {
     );
   }
 
-  /** Runtime.halt: every thread ends where it is; run() returns 'idle' and later wakeups are ignored. */
+  /**
+   * Runtime.halt: every thread ends where it is; run() returns 'idle' and later wakeups are ignored. Once only: the
+   * threads' java.lang.Thread objects may be freed after it (a disposed JVM's are), so a second halt touches nothing.
+   */
   halt(): void {
+    if (this.halted) return;
     this.halted = true;
     for (const t of this.threads) {
+      // a thread that has ended is left alone: its java.lang.Thread is no root once it has ended, and may be freed
+      if (t.state === 'terminated') continue;
       this.cancelTimer(t);
       t.frames.length = 0;
       t.state = 'terminated';

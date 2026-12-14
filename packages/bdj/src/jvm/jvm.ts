@@ -156,10 +156,18 @@ export class Jvm {
 
   /**
    * Ends the JVM's claim on the heap: its roots go, so the next collection frees its objects, and its classes' ids are
-   * released after that. Nothing of the JVM may run afterwards. A JVM must be disposed for its objects ever to be
-   * freed: the heap's class table keeps every JVM that is not, and with it everything it holds.
+   * released after that. Its threads are halted first; nothing of the JVM may run afterwards, and disposing again does
+   * nothing. Throws while Java code, a native or a continuation runs (a native cannot dispose its own JVM: its objects
+   * would be freed under it). A JVM must be disposed for its objects ever to be freed: the heap's class table keeps
+   * every JVM that is not, and with it everything it holds.
    */
   dispose(): void {
+    if (this.disposal.disposed) return;
+    if (this.currentThread !== null || !atSafePoint()) {
+      throw new Error('Jvm.dispose was called while Java code or a native runs: dispose between runs of the scheduler');
+    }
+    // the threads end first, while their objects are still there to be told (threadStatus)
+    this.threads.halt();
     this.threads.retire();
     this.natives.dispose();
     dispose(this.disposal);

@@ -11,6 +11,7 @@ import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, 
 import { check, heapStats, resetHeap, setStress, sideTableSizes } from './store';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
+import type { JThread } from './threads';
 import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -213,6 +214,61 @@ describe('the heap and its collector', () => {
     made.splice(made.indexOf(jvm), 1);
     jvm.collect();
     expect(heapStats().usedBytes).toBe(0);
+  });
+
+  it("halts a disposed JVM's threads once: a later halt or dispose touches none of its freed objects", async () => {
+    for (const haltFirst of [true, false]) {
+      const a = newJvm();
+      await a.boot();
+      setStress(true);
+      // as BdjRuntime.close does on a stop, and again when the worker is terminated
+      if (haltFirst) a.threads.halt();
+      a.dispose();
+      made.splice(made.indexOf(a), 1);
+      newJvm().collect(); // another JVM's collection frees the disposed JVM's objects, its java.lang.Threads among them
+      expect(() => a.threads.halt()).not.toThrow();
+      expect(() => a.dispose()).not.toThrow();
+      setStress(false);
+      for (const jvm of made.splice(0)) jvm.dispose();
+    }
+  });
+
+  it("halts while a run is under way without touching an ended thread's freed java.lang.Thread", async () => {
+    const jvm = newJvm();
+    setStress(true);
+    // a java.lang.Thread nothing in Java reaches, made outside any thread's code: only thread B holds it, while B lives
+    const threadObject = jvm.heap.newObject(jvm.bootClass('java/lang/Thread'));
+    let b: JThread | null = null;
+    jvm.natives.register({
+      // thread A starts thread B, then waits on the host
+      'T.go()V': (ctx) => {
+        b = ctx.jvm.threads.spawn(threadObject, ctx.jvm.loader.loadBoot('T')!.methods.get('nop()V')!, []);
+        b.syncStatus(ctx.jvm.threadStatusSlot);
+        return new Suspend(new Promise<undefined>(() => {}));
+      },
+    });
+    jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'go', '()V'] }, RETURN] },
+      { name: 'nop', desc: '()V', code: [RETURN] },
+      { name: 'go', desc: '()V' },
+    ]), null, null);
+    const done = jvm.callStatic('T', 'm', '()V');
+    while ((b as JThread | null)?.state !== 'terminated') await new Promise((r) => setTimeout(r, 1));
+    // B has ended, and a collection frees its Thread: A is suspended, the run still under way
+    jvm.collect();
+    expect(() => check(threadObject)).toThrow(/not a live object/);
+    expect(() => jvm.threads.halt()).not.toThrow();
+    await done;
+  });
+
+  it('refuses to dispose a JVM from inside one of its natives', async () => {
+    const jvm = newJvm();
+    jvm.natives.register({ 'T.closeMe()V': (ctx) => void ctx.jvm.dispose() });
+    jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'closeMe', '()V'] }, RETURN] },
+      { name: 'closeMe', desc: '()V' },
+    ]), null, null);
+    await expect(jvm.callStatic('T', 'm', '()V')).rejects.toThrow(/Jvm.dispose was called while Java code or a native runs/);
   });
 
   it('gives a cloned object its own native data, which outlives the original', () => {
