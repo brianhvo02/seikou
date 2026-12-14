@@ -194,6 +194,16 @@ final class Bench: ObservableObject {
             return Pixels.planeDraw(pb.advanced(by: 64).assumingMemoryBound(to: UInt32.self), UnsafePointer(a), count, stride, x0, y0, x1, y1)
         }
         ctx.setObject(spanColorFn, forKeyedSubscript: "pxSpanColor" as NSString)
+        // a whole image's rows in one call: `rows` spans of `length`, `dstStep` apart in the plane and `srcStep` in the image
+        let imageRowsFn: @convention(block) (JSValue, Int, Int, JSValue, Int, Int, Int, Int, Int, Double, Bool, Double) -> Bool = { data, dst, dstStep, src, srcOff, srcStep, length, rows, rule, extra, flip, xor in
+            guard let (d, dc) = words(data), let (s, sc) = words(src), length > 0, rows > 0 else { return false }
+            let lastDst = dst + (rows - 1) * dstStep, lastSrc = srcOff + (rows - 1) * srcStep
+            guard min(dst, lastDst) >= 0, max(dst, lastDst) + length <= dc, min(srcOff, lastSrc) >= 0, max(srcOff, lastSrc) + length <= sc else { return false }
+            let e = Float(extra), x = UInt32(truncatingIfNeeded: Int64(xor))
+            for r in 0..<rows { Pixels.spanPixels(d + dst + r * dstStep, UnsafePointer(s + srcOff + r * srcStep), length, rule, e, flip, x) }
+            return true
+        }
+        ctx.setObject(imageRowsFn, forKeyedSubscript: "pxImageRows" as NSString)
         ctx.setObject(spanPixelsFn, forKeyedSubscript: "pxSpanPixels" as NSString)
         ctx.setObject(planeDrawFn, forKeyedSubscript: "pxPlaneDraw" as NSString)
         let allZeroFn: @convention(block) (JSValue, Int) -> Bool = { data, n in

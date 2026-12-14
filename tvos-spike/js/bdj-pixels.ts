@@ -166,7 +166,12 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) =>
   spanPixels(jvm, t, m.cls, stack[base] as JObject, stack[base + 1] as number, stack[base + 2] as number, stack[base + 3] as number, stack[base + 4] as JArray | null, stack[base + 5] as number, (stack[base + 6] as number) !== 0, false);
 
 /** drawSpanN's pixels form; with `dry`, draws nothing and only says whether it would decline. */
+/** What the last dry spanPixels would draw: nothing when `length` is 0. */
+const planned = { length: 0, dst: 0, src: 0, rule: 0, extra: 0, value: 0, x: 0, y: 0 };
+declare const pxImageRows: (data: Int32Array, dst: number, dstStep: number, src: Int32Array, srcOffset: number, srcStep: number, length: number, rows: number, rule: number, extraAlpha: number, flipX: boolean, xorValue: number) => boolean;
+
 function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: number, length: number, srcArr: JArray | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
+  if (dry) planned.length = 0;
   if (srcArr === null) return DECLINE;
   const src = srcArr.data as Int32Array;
   // avoid overreading source
@@ -209,7 +214,13 @@ function spanPixels(jvm: any, t: any, cls: any, self: JObject, x: number, y: num
   }
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
   if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
-  if (dry) return undefined;
+  if (dry) {
+    if (xor !== null || rule === CLEAR || rule === SRC || rule === SRC_OVER) {
+      planned.length = length; planned.dst = dst; planned.src = srcOffset; planned.rule = xor !== null ? 0 : rule; planned.extra = extraAlpha; planned.value = value;
+    } else planned.length = -1; // a rule that draws nothing but still marks the area: left to the row-by-row pass
+    planned.x = span.x; planned.y = span.y;
+    return undefined;
+  }
   if (xor !== null || rule === CLEAR || rule === SRC || rule === SRC_OVER) pxSpanPixels(data, dst, src, srcOffset, length, xor !== null ? 0 : rule, extraAlpha, flipX, value);
   addDirty(dirty, span);
   return undefined;
@@ -279,11 +290,36 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   const g = graphicsSlots(m.cls);
   const x = (dx + (self.fields[g.originX] as number)) | 0;
   const top = (dy + (self.fields[g.originY] as number)) | 0;
-  for (let pass = 0; pass < 2; pass++) {
+  // The dry pass: no row may decline. It also finds whether the rows that draw are one regular block (the same
+  // length each, one row of the plane and one of the image apart), which the app then draws in a single call.
+  let rows = 0, regular = true, dst0 = 0, src0 = 0, length = 0, dstStep = 0, lastDst = 0, lastSrc = 0, rule = 0, extra = 0, value = 0;
+  let x0 = 0, y0 = 0, y1 = 0, ended = false;
+  for (let row = 0; row < dh; row++) {
+    const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
+    const from = (Math.imul(stride, (row + sy) | 0) + sx) | 0;
+    if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, true) === DECLINE) return note('row');
+    if (planned.length === 0) { if (rows > 0) ended = true; continue; } // clipped away: fine before the block or after it
+    if (planned.length < 0 || ended) { regular = false; continue; }
+    if (rows === 0) { dst0 = planned.dst; src0 = planned.src; length = planned.length; rule = planned.rule; extra = planned.extra; value = planned.value; x0 = planned.x; y0 = planned.y; }
+    else if (rows === 1) { dstStep = planned.dst - lastDst; if (planned.length !== length || planned.src - lastSrc !== stride) regular = false; }
+    else if (planned.length !== length || planned.dst - lastDst !== dstStep || planned.src - lastSrc !== stride) regular = false;
+    lastDst = planned.dst; lastSrc = planned.src; y1 = planned.y;
+    rows++;
+  }
+  const g2 = graphicsSlots(m.cls);
+  const buf = self.fields[g2.backBuffer] as JArray | null;
+  if (regular && rows > 1 && src !== null && buf !== null && src !== buf && stride > 0
+    && pxImageRows(buf.data as Int32Array, dst0, dstStep, src.data as Int32Array, src0, stride, length, rows, rule, extra, flipX, value)) {
+    const dirty = self.fields[g2.dirty] as JObject;
+    span.x = x0; span.width = length; span.height = 1;
+    span.y = y0; addDirty(dirty, span);
+    span.y = y1; addDirty(dirty, span);
+    imageStat.blocks = (imageStat.blocks ?? 0) + 1;
+  } else {
     for (let row = 0; row < dh; row++) {
       const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
       const from = (Math.imul(stride, (row + sy) | 0) + sx) | 0;
-      if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, pass === 0) === DECLINE) return note('row');
+      if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, false) === DECLINE) return note('row');
     }
   }
   imageStat.drawn = (imageStat.drawn ?? 0) + 1;
