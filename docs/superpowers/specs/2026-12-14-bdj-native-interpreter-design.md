@@ -267,7 +267,8 @@ three times each, the median of the three runs' medians of five rounds; the base
 | Node, JIT, cold | 40 ms | 42 ms | +5% |
 
 The no-JIT figure is above the 5% limit, and above the 5.7% of the storage step alone, which is what the owner
-accepted: the 8.1% for the whole stage has been reported to the owner and is not yet accepted. The machine's drift
+accepted first; the owner accepted the 8.1% for the whole stage on 2026-12-14, on the same footing (stage 2 follows at
+once, and stage 1 is not put on the television in between). The machine's drift
 between runs is about 1 to 2%, and the three runs of each side lie apart by far less than the 97 ms between them. Single instructions
 (`run-jsc.sh 1 micro`, ns over the empty loop, stage start then end): an add 101 → 102, a static call 390 → 386, a
 virtual call 438 → 450, `getfield` 86 → 95, `getstatic` 67 → 56, `new Object` 212 → 350 (the allocation now writes a
