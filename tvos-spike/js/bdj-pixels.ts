@@ -3,7 +3,7 @@
  * (Sources/Pixels.swift): without a JIT those loops took most of a second of a menu's fade on the television. What
  * they compute is unchanged: libbluray's BDGraphicsBase.drawSpanN, applyComposite and alphaBlend.
  *
- * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java and Area.java.
+ * Derived from libbluray, src/libbluray/bdj/java/java/awt/BDGraphicsBase.java, Area.java and BDRootWindow.java.
  * Copyright (C) 2012  libbluray
  * Copyright (C) 2012-2019  Petri Hintukainen <phintuka@users.sourceforge.net>
  * Modified for Seikou (2026).
@@ -216,10 +216,48 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
 };
 
 
+declare const pxAllZero: (data: Int32Array, n: number) => boolean;
+declare const pxCrc: (crc: number, buf: Int8Array, offset: number, len: number) => number;
+
+/** BDRootWindow's fields. */
+const rootWindowSlots = perClass((cls) => ({ width: slotOf(cls, 'width', 'I'), height: slotOf(cls, 'height', 'I'), backBuffer: slotOf(cls, 'backBuffer', '[I') }));
+
+/** BDRootWindow.isBackBufferClear: whether the first height * width pixels are all 0 (the scan in the app). */
+const isBackBufferClear: IntrinsicFn = (_jvm, _t, m, stack, base) => {
+  const fields = (stack[base] as JObject).fields;
+  const w = rootWindowSlots(m.cls);
+  const n = Math.imul(fields[w.height] as number, fields[w.width] as number);
+  if (n <= 0) return 1;
+  const buf = fields[w.backBuffer] as JArray | null;
+  if (buf === null || n > buf.data.length) return DECLINE;
+  return pxAllZero(buf.data as Int32Array, n) ? 1 : 0;
+};
+
+const crcTableSlot = perClass((cls) => slotOf(cls, 'crc_table', '[I', true));
+
+/**
+ * PNGImageDecoder.update_crc(int crc, byte[] buf, int offset, int len): the PNG CRC-32 step without its inversions,
+ * which the app's zlib crc32 applies (so the step is ~crc32(~crc)). Original code for Seikou.
+ */
+const updateCrc: IntrinsicFn = (_jvm, _t, m, stack, base) => {
+  const crc = stack[base] as number;
+  const bufArr = stack[base + 1] as JArray | null;
+  const offset = stack[base + 2] as number;
+  const len = stack[base + 3] as number;
+  if (len <= 0) return crc;
+  const tableArr = m.cls.staticValues[crcTableSlot(m.cls)] as JArray | null;
+  if (bufArr === null || tableArr === null || tableArr.data.length < 256 || (tableArr.data as Int32Array)[1] !== 0x77073096) return DECLINE; // the standard table only
+  const buf = bufArr.data as Int8Array;
+  if (offset < 0 || offset + len > buf.length) return DECLINE;
+  return pxCrc(crc, buf, offset, len) | 0;
+};
+
 /** The two drawSpanN intrinsics, for NativeTable.intrinsify in place of the JVM's own. */
 export const nativeSpanIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': drawSpanColor,
   'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V': drawSpanPixels,
+  'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,
+  'sun/awt/image/PNGImageDecoder.update_crc(I[BII)I': updateCrc,
 };
 // the types the derived code names
 export type { JClass, JThread, Jvm, JArray };

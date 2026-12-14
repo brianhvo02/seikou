@@ -13,6 +13,8 @@ import { seikouBdjProvider } from '../../packages/bdj/src/provider';
 import { MemoryBdjStore } from '../../packages/bdj/src/store/bdj-store';
 import { GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
 import { nativeSpanIntrinsics } from './bdj-pixels';
+import { fillIntrinsics } from './bdj-fills';
+import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
 declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean, hevc: boolean) => void;
@@ -78,7 +80,7 @@ const sent = { units: 0, bytes: 0, keys: 0, flushes: 0 };
 // before the next, so the promises a turn settles run in between.
 const immediates: Array<() => void> = [];
 g.setImmediate = (fn: () => void): number => { immediates.push(fn); return 0; };
-declare const idleWorst: () => number;
+declare const idleWorst: () => number; declare const idleTotal: () => number;
 g.idle = (): boolean => { const batch = immediates.splice(0); for (const f of batch) f(); return immediates.length > 0; };
 const bdjStat = { boots: 0, turns: 0, draws: 0, keys: 0, bootMs: 0, firstDrawMs: 0, lastKeyAt: 0, keyToDraw: [] as number[] };
 /**
@@ -132,6 +134,19 @@ declare const pxPlaneDraw: (plane: ArrayBuffer, argb: Int32Array, stride: number
     this.px1 = Math.max(this.px1, cx1); this.py1 = Math.max(this.py1, cy1);
   } finally { this.unlock(); }
 };
+// --bdj-profile: bytecodes per Java method until the first drawing, the twelve busiest by class and method
+const profile = (globalThis as any).BDJ_PROFILE ? { bytecodes: new Map<any, number>(), calls: new Map<any, number>() } : null;
+if (profile) setBytecodeProfile(profile);
+function reportProfile(): void {
+  if (!profile) return;
+  setBytecodeProfile(null);
+  const total = [...profile.bytecodes.values()].reduce((a, b) => a + b, 0);
+  const byClass = new Map<string, number>();
+  for (const [m, n] of profile.bytecodes) { const c = m.cls.name.split('/').slice(0, -1).join('/') || '(default)'; byClass.set(c, (byClass.get(c) ?? 0) + n); }
+  say(`BD-J profile: ${(total / 1e6).toFixed(1)} M bytecodes; packages: ` + [...byClass].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, n]) => `${c} ${(100 * n / total).toFixed(0)}%`).join(', '));
+  const top = [...profile.bytecodes].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  for (const [m, n] of top) say(`  ${(100 * n / total).toFixed(1)}% ${m.cls.name.split('/').pop()}.${m.name}${m.desc ?? m.descriptor ?? ''} (${profile.calls.get(m) ?? 0} calls)`);
+}
 /** Time spent in each native method (its synchronous part), for the log: where Java's long turns go. */
 const nativeMs = new Map<string, { ms: number; n: number }>();
 function timeNatives(table: any): void {
@@ -160,13 +175,14 @@ function bdjWorker(): any {
   };
   bdjStat.boots++; bdjStat.bootMs = time(); bdjStat.firstDrawMs = 0;
   handle = runBdjWorker(port, {
-    extraIntrinsics: (table: any) => { registerClassLibraryIntrinsics(table); nativeInflater(table); table.intrinsify(nativeSpanIntrinsics); timeNatives(table); },
-    loadFreeType: () => loadFreeType(readBin('freetype.wasm')),
+    extraIntrinsics: (table: any) => { registerClassLibraryIntrinsics(table); nativeInflater(table); table.intrinsify(nativeSpanIntrinsics); table.intrinsify(fillIntrinsics); timeNatives(table); },
+    loadFreeType: () => { const t0 = now(); return loadFreeType(readBin('freetype.wasm')).then((f) => { say(`BD-J: FreeType ready in ${(now() - t0).toFixed(0)} ms`); return f; }); },
     loadDefaultFont: async () => readBin('default-font.ttf'),
     createStore: () => new MemoryBdjStore(),
     fetch: g.fetch,
+    ...(g.BDJ_JIT ? { jit: g.BDJ_JIT } : {}),
   } as any);
-  say('BD-J: a worker on this thread');
+  say('BD-J: a worker on this thread' + (g.BDJ_JIT ? ', JIT ' + g.BDJ_JIT : ''));
   return worker;
 }
 /**
@@ -189,7 +205,7 @@ function drawBdj(plane: any): void {
       const width = hd[1]!, height = hd[2]!;
       overlayArgb(2, plane.buffer, x0, y0, x1 - x0 + 1, y1 - y0 + 1, width || 1920, height || 1080);
       bdjStat.draws++;
-      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start, plane ${width}x${height}`); }
+      if (!bdjStat.firstDrawMs) { bdjStat.firstDrawMs = time(); reportProfile(); say(`BD-J: first drawing ${((bdjStat.firstDrawMs - bdjStat.bootMs) / 1000).toFixed(1)} s after the start (Java busy ${(idleTotal() / 1000).toFixed(1)} s of it), plane ${width}x${height}`); }
       if (bdjStat.lastKeyAt) { bdjStat.keyToDraw.push(time() - bdjStat.lastKeyAt); bdjStat.lastKeyAt = 0; }
     }
   }
@@ -226,7 +242,7 @@ const player = new Player({
   bdj: seikouBdjProvider({
     missing: [],
     createWorker: bdjWorker,
-    loadClassLibrary: async () => ({ rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }),
+    loadClassLibrary: async () => { const t0 = now(); const c = { rt: readBin('rt-bdj.jar'), libbluray: readBin('libbluray-j2se.jar'), libblurayAwt: readBin('libbluray-awt-j2se.jar') }; say(`BD-J: class library read in ${(now() - t0).toFixed(0)} ms`); return c; },
   } as any),
   bdjLog: (line: string) => { if (/error|exception|fail/i.test(line)) say('BD-J log: ' + line.slice(0, 160)); },
   setTimer: (ms: number, fn: () => void) => { const id = g.setTimeout(fn, ms); return () => g.clearTimeout(id); },

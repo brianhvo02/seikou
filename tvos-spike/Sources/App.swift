@@ -8,6 +8,8 @@ final class Bench: ObservableObject {
     static var active = true
     /** The longest turn of queued work since the script last asked (milliseconds). */
     static var idleWorst = 0.0
+    /** All the time queued work has taken (milliseconds). */
+    static var idleTotal = 0.0
 
     @Published var lines: [String] = ["starting…"]
     @Published var paused = false
@@ -64,6 +66,8 @@ final class Bench: ObservableObject {
         let at = { (k: String, n: Int) -> String in args.firstIndex(of: k).flatMap { $0 + n < args.count ? args[$0 + n] : nil } ?? "" }
         ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
         if let n = Int(at("--slice", 1)) { ctx.setObject(n, forKeyedSubscript: "BDJ_SLICE" as NSString) }
+        if args.contains("--bdj-profile") { ctx.setObject(true, forKeyedSubscript: "BDJ_PROFILE" as NSString) }
+        if !at("--bdj-jit", 1).isEmpty { ctx.setObject(at("--bdj-jit", 1), forKeyedSubscript: "BDJ_JIT" as NSString) }
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
         for (i, a) in args.enumerated() where a == "--key-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let k = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Keys.shared.push(k) } } }
         for (i, a) in args.enumerated() where a == "--ui-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let c = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Front.shared.push(c) } } }
@@ -117,6 +121,8 @@ final class Bench: ObservableObject {
         ctx.setObject(routeFn, forKeyedSubscript: "audioRoute" as NSString)
         let idleWorstFn: @convention(block) () -> Double = { let w = Bench.idleWorst; Bench.idleWorst = 0; return w }
         ctx.setObject(idleWorstFn, forKeyedSubscript: "idleWorst" as NSString)
+        let idleTotalFn: @convention(block) () -> Double = { Bench.idleTotal }
+        ctx.setObject(idleTotalFn, forKeyedSubscript: "idleTotal" as NSString)
         let audioStateFn: @convention(block) () -> String = { AudioOut.shared.failure.isEmpty ? (AudioOut.shared.started ? "on" : "off") : "FAILED " + AudioOut.shared.failure }
         ctx.setObject(pushFn, forKeyedSubscript: "audioPush" as NSString)
         ctx.setObject(playedFn, forKeyedSubscript: "audioPlayed" as NSString)
@@ -188,6 +194,18 @@ final class Bench: ObservableObject {
         ctx.setObject(spanColorFn, forKeyedSubscript: "pxSpanColor" as NSString)
         ctx.setObject(spanPixelsFn, forKeyedSubscript: "pxSpanPixels" as NSString)
         ctx.setObject(planeDrawFn, forKeyedSubscript: "pxPlaneDraw" as NSString)
+        let allZeroFn: @convention(block) (JSValue, Int) -> Bool = { data, n in
+            guard let (d, count) = words(data), n <= count else { return false }
+            for i in 0..<n where d[i] != 0 { return false }
+            return true
+        }
+        let crcFn: @convention(block) (Double, JSValue, Int, Int) -> Double = { crc, buf, off, len in
+            guard let p = bytes(buf) else { return crc }
+            let c = UInt32(truncatingIfNeeded: Int64(crc))
+            return Double(~UInt32(crc32(uLong(~c), p + off, uInt(len))))
+        }
+        ctx.setObject(allZeroFn, forKeyedSubscript: "pxAllZero" as NSString)
+        ctx.setObject(crcFn, forKeyedSubscript: "pxCrc" as NSString)
         ctx.setObject(hideFn, forKeyedSubscript: "overlayHide" as NSString)
         ctx.setObject(keysFn, forKeyedSubscript: "keysTake" as NSString)
         let menuFn: @convention(block) (Bool, Bool) -> Void = { up, popup in Keys.shared.menuUp = up; Keys.shared.popupUp = popup }
@@ -232,7 +250,7 @@ final class Bench: ObservableObject {
                 while CACurrentMediaTime() < next - 0.003 {
                     let t0 = CACurrentMediaTime()
                     let more = idle.call(withArguments: []).toBool()
-                    Bench.idleWorst = max(Bench.idleWorst, (CACurrentMediaTime() - t0) * 1000)
+                    Bench.idleWorst = max(Bench.idleWorst, (CACurrentMediaTime() - t0) * 1000); Bench.idleTotal += (CACurrentMediaTime() - t0) * 1000
                     if !more { break }
                 }
             }
