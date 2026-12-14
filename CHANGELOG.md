@@ -22,6 +22,10 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 - **A Back button in the player:** a ‹ button at the top left, shown with the controls, closes what is playing and returns to the screen you opened it from. It hides while a disc menu is on screen.
 - **3D and DVD labels in the NAS library:** a title with a 3D Blu-ray or a DVD among its discs shows a short `3D` or `DVD` label beside its HDR label, and each copy of a disc shows its own. The labels sit side by side on one line, each only as wide as its text (they used to stretch across the card). A NAS reads each Blu-ray once more to learn whether it is 3D, so the `3D` label appears over its next scans.
 
+### Changed
+
+- **Blu-ray Java menus respond faster**, most of all where the browser runs without its JavaScript compiler (Lockdown Mode on iPhone, iPad and Mac).
+
 ### Fixed
 
 - **A song or chapter picked from a pop-up menu no longer sends some discs back to the beginning.** A menu button that jumps to a chapter now ends there, as on a player; before, the commands after the jump ran too, and on some concert discs they restarted the title.

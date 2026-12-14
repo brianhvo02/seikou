@@ -31,6 +31,8 @@ const graphicsSlots = perClass((cls) => ({
   composite: slotOf(cls, 'composite', 'Ljava/awt/AlphaComposite;'),
   xorColor: slotOf(cls, 'xorColor', 'Ljava/awt/Color;'),
   actualClip: slotOf(cls, 'actualClip', 'Ljava/awt/Rectangle;'),
+  originX: slotOf(cls, 'originX', 'I'),
+  originY: slotOf(cls, 'originY', 'I'),
 }));
 
 /** libbluray's java.awt.Area; null for anything else. */
@@ -157,14 +159,14 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
 };
 
 /** BDGraphicsBase.drawSpanN(int x, int y, int length, int[] src, int srcOffset, boolean flipX): pixels along a span. */
-const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
-  const self = stack[base] as JObject;
-  let x = stack[base + 1] as number;
-  const y = stack[base + 2] as number;
-  let length = stack[base + 3] as number;
-  const srcArr = stack[base + 4] as JArray | null;
-  let srcOffset = stack[base + 5] as number;
-  const flipX = (stack[base + 6] as number) !== 0;
+const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) =>
+  spanPixels(jvm, t, m.cls, stack[base] as JObject, stack[base + 1] as number, stack[base + 2] as number, stack[base + 3] as number, stack[base + 4] as JArray | null, stack[base + 5] as number, (stack[base + 6] as number) !== 0, false);
+
+/**
+ * drawSpanN's pixels form for `self` (a BDGraphicsBase, whose fields `cls` declares): draws and returns undefined, or
+ * returns DECLINE with nothing drawn where the bytecode must run. With `dry`, draws nothing and only says which.
+ */
+function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number, y: number, length: number, srcArr: JArray | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
   if (srcArr === null) return DECLINE;
   const src = srcArr.data as Int32Array;
   // avoid overreading source
@@ -176,7 +178,7 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
     srcOffset = 0;
   }
   if (length <= 0) return undefined;
-  const g = graphicsSlots(m.cls);
+  const g = graphicsSlots(cls);
   const fields = self.fields;
   const clip = fields[g.actualClip] as JObject | null;
   if (clip === null || !intersect(jvm, clip, x, y, length, 1)) return DECLINE;
@@ -207,6 +209,7 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   }
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
   if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
+  if (dry) return undefined;
   if (xor !== null) {
     if (flipX) for (let i = 0; i < length; i++) data[dst + length - 1 - i] ^= value ^ src[srcOffset + i]!;
     else for (let i = 0; i < length; i++) data[dst + i] ^= value ^ src[srcOffset + i]!;
@@ -227,6 +230,65 @@ const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   }
   addDirty(dirty, span);
   return undefined;
+}
+
+const ALLBITS = 32;
+
+/** libbluray's BDImage and BDImageConsumer (which adds `status`); null for any other image class. */
+const imageSlots = perClass((cls) => {
+  if (cls.loader !== null || (cls.name !== 'java/awt/BDImage' && cls.name !== 'java/awt/BDImageConsumer')) return null;
+  const image = cls.name === 'java/awt/BDImage' ? cls : cls.superClass!;
+  return {
+    width: slotOf(image, 'width', 'I'),
+    height: slotOf(image, 'height', 'I'),
+    backBuffer: slotOf(image, 'backBuffer', '[I'),
+    status: cls === image ? -1 : slotOf(cls, 'status', 'I'),
+  };
+});
+
+/**
+ * BDGraphicsBase.drawImageN(Image, dx, dy, dw, dh, sx, sy, sw, sh, flipX, flipY, Color bg, ImageObserver): a complete
+ * BDImage drawn at its own size with no background colour, each row as drawSpanN draws it. Declines for anything
+ * else (an image still loading, a resize, a background, another image class), and when any row's span would decline,
+ * before drawing: the bytecode then draws every row.
+ */
+const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
+  const self = stack[base] as JObject;
+  const img = stack[base + 1] as JObject | null;
+  const dx = stack[base + 2] as number;
+  const dy = stack[base + 3] as number;
+  let dw = stack[base + 4] as number;
+  let dh = stack[base + 5] as number;
+  const sx = stack[base + 6] as number;
+  const sy = stack[base + 7] as number;
+  let sw = stack[base + 8] as number;
+  let sh = stack[base + 9] as number;
+  const flipX = (stack[base + 10] as number) !== 0;
+  const flipY = (stack[base + 11] as number) !== 0;
+  if (sw === 0 || sh === 0 || dw === 0 || dh === 0) return 0;
+  if (img === null || stack[base + 12] !== null) return DECLINE;
+  const i = imageSlots(img.cls);
+  if (i === null) return DECLINE;
+  const image = img.fields;
+  if (i.status >= 0 && ((image[i.status] as number) & ALLBITS) === 0) return DECLINE;
+  const stride = image[i.width] as number;
+  if (sw < 0) sw = stride;
+  if (sh < 0) sh = image[i.height] as number;
+  if (dw < 0) dw = stride;
+  if (dh < 0) dh = image[i.height] as number;
+  if (dw !== sw || dh !== sh) return DECLINE;
+  const src = image[i.backBuffer] as JArray | null;
+  const g = graphicsSlots(m.cls);
+  const x = (dx + (self.fields[g.originX] as number)) | 0;
+  const top = (dy + (self.fields[g.originY] as number)) | 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let row = 0; row < dh; row++) {
+      const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
+      const from = (Math.imul(stride, (row + sy) | 0) + sx) | 0;
+      if (spanPixels(jvm, t, m.cls, self, x, y, dw, src, from, flipX, pass === 0) === DECLINE) return DECLINE;
+    }
+  }
+  return 1;
 };
 
 /** BDRootWindow's fields. */
@@ -249,5 +311,6 @@ const isBackBufferClear: IntrinsicFn = (_jvm, _t, m, stack, base) => {
 export const graphicsIntrinsics: Readonly<Record<string, IntrinsicFn>> = {
   'java/awt/BDGraphicsBase.drawSpanN(IIII)V': drawSpanColor,
   'java/awt/BDGraphicsBase.drawSpanN(III[IIZ)V': drawSpanPixels,
+  'java/awt/BDGraphicsBase.drawImageN(Ljava/awt/Image;IIIIIIIIZZLjava/awt/Color;Ljava/awt/image/ImageObserver;)Z': drawImage,
   'java/awt/BDRootWindow.isBackBufferClear()Z': isBackBufferClear,
 };
