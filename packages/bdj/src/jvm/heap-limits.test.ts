@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Invoke } from './interpreter';
 import { Jvm } from './jvm';
-import { classOf, monitorOf, nativeData, setMonitor, setNativeData } from './object';
+import { arrayLength, classOf, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
 import { check, heapStats, resetHeap, setStress, sideTableSizes } from './store';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
-import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const BOOT = [
@@ -129,6 +129,38 @@ describe('the heap and its collector', () => {
     made.splice(made.indexOf(jvm), 1);
     jvm.collect();
     expect(heapStats().usedBytes).toBe(0);
+  });
+
+  it('gives a cloned object its own native data, which outlives the original', () => {
+    const jvm = newJvm();
+    const o = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    const original = { note: 'the original' };
+    setNativeData(o, original);
+    const copy = jvm.heap.clone(o);
+    expect(nativeData(copy)).toBe(original);
+    setNativeData(copy, { note: 'the copy' });
+    expect(nativeData(o)).toBe(original);
+    setNativeData(copy, null);
+    expect(nativeData(o)).toBe(original);
+    expect(nativeData(copy)).toBeNull();
+    const kept = { note: 'kept' };
+    setNativeData(copy, kept);
+    const k = keepAlive(jvm);
+    k.keep(copy);
+    jvm.collect(); // frees the original
+    expect(nativeData(copy)).toBe(kept);
+    const other = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    setNativeData(other, { note: 'another' });
+    expect(nativeData(copy)).toBe(kept);
+  });
+
+  it('clones an array with its length and contents', () => {
+    const jvm = newJvm();
+    const a = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), 3);
+    ints(a).set([4, 5, 6]);
+    const b = jvm.heap.clone(a);
+    expect(arrayLength(b)).toBe(3);
+    expect([...ints(b)]).toEqual([4, 5, 6]);
   });
 
   it('keeps interned strings through a collection', () => {

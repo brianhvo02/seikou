@@ -112,10 +112,12 @@ export class Heap {
    */
   clone(o: JObject): JObject {
     const id = U32[o >>> 2]!;
-    const length = U32[(o >>> 2) + 3]!;
+    const cls = CLASSES[id]!;
+    // the fourth header word is an array's length, but a native-data index for any other object: the copy gets its
+    // own entry below, never the original's index
+    const length = cls.componentType ? U32[(o >>> 2) + 3]! : 0;
     const at = allocate(id, length, true);
     if (at === 0) throw this.outOfMemory();
-    const cls = CLASSES[id]!;
     const bytes = cls.componentType ? length * cls.elementBytes : 8 * cls.instanceFields.length;
     U8.copyWithin(at + 16, o + 16, o + 16 + bytes);
     if (!cls.componentType) {

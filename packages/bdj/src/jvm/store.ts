@@ -362,7 +362,8 @@ export function allocate(id: number, length: number, record: boolean): number {
   if (b.grows !== viewsAt) refresh(b);
   const w = at >>> 2;
   U32[w] = id;
-  U32[w + 3] = length;
+  // the length word of an array; for any other object it is the native-data index, which starts at 0
+  if (eb > 0) U32[w + 3] = length;
   used += n;
   allocatedSince += n;
   allocations++;
