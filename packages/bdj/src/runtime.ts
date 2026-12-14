@@ -19,6 +19,7 @@ import type { BdjErrorCode } from './errors';
 import type { BdjHost, TraceEntry } from './host';
 import { Invoke, andThen, type NativeResult } from './jvm/interpreter';
 import { Jvm } from './jvm/jvm';
+import type { JvmOptions } from './jvm/jvm';
 import { externalName } from './jvm/loader';
 import type { JMethod } from './jvm/loader';
 import { lineNumber } from './jvm/natives/lang';
@@ -70,6 +71,11 @@ export interface BdjRuntimeDeps {
   readonly onVfsChange?: (path: string, change: VfsChange, to?: string) => void;
   /** A write refused for room, by the memory budget or a scope's quota (VfsOptions.onFull). */
   readonly onVfsFull?: (path: string) => void;
+  /**
+   * Tests only: the JVM's heap sizes and collection rate (JvmOptions.heapBytes, collectEvery), over what `memory`
+   * gives; the collector's stress runs set them.
+   */
+  readonly jvm?: Pick<JvmOptions, 'heapBytes' | 'collectEvery'>;
 }
 
 /** Where BD-J text comes from; each is called when text first needs it, not at boot. */
@@ -186,6 +192,7 @@ export class BdjRuntime {
       stderr: (s) => this.output(s),
       ...(deps.memory ? { classBytesBudget: deps.memory.classBytes } : {}),
       ...(deps.memory?.heapBytes ? { heapBytes: { initial: Math.min(HEAP_INITIAL, deps.memory.heapBytes), max: deps.memory.heapBytes } } : {}),
+      ...deps.jvm,
       warn: (line) => deps.log(line),
       vfs: new Vfs({
         disc: deps.disc,

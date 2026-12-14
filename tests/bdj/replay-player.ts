@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRing, renderQuantum, ringViews } from '@seikou/engine/audio/ring';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
-import { runBdjWorker, type BdjPort, type BdjWorkerHandle } from '@seikou/bdj/bdj-worker';
+import { runBdjWorker, type BdjPort, type BdjWorkerHandle, type BdjWorkerOptions } from '@seikou/bdj/bdj-worker';
 import { GraphicsPlaneReader, GraphicsPlaneWriter, planeHash } from '@seikou/bdj/graphics-plane';
 import type { TraceEntry } from '@seikou/bdj/host';
 import type { ClassLibrarySource } from '@seikou/bdj/runtime';
@@ -123,7 +123,13 @@ export function traceEntryOf(name: BdjCallName, args: readonly BdjWireValue[], v
  * Two ends of an in-process channel between the engine and runBdjWorker: messages are delivered by reference (the
  * disc's Blob stand-ins for clips over 4 GiB cannot be cloned) on a later macrotask, in order, as a MessagePort does.
  */
-function inProcessWorker(onToBdj: (m: ToBdj) => void, onFromBdj: (m: FromBdj) => void, onHandle: (h: BdjWorkerHandle) => void, store: BdjStore): WorkerLike {
+function inProcessWorker(
+  onToBdj: (m: ToBdj) => void,
+  onFromBdj: (m: FromBdj) => void,
+  onHandle: (h: BdjWorkerHandle) => void,
+  store: BdjStore,
+  jvm: BdjWorkerOptions['jvm'],
+): WorkerLike {
   let closed = false;
   let handle: BdjWorkerHandle | null = null;
   const port: BdjPort = {
@@ -148,7 +154,7 @@ function inProcessWorker(onToBdj: (m: ToBdj) => void, onFromBdj: (m: FromBdj) =>
       handle?.runtime?.close();
     },
   };
-  handle = runBdjWorker(port, { extraIntrinsics: registerClassLibraryIntrinsics, ...testBdjFonts, createStore: () => store });
+  handle = runBdjWorker(port, { extraIntrinsics: registerClassLibraryIntrinsics, ...testBdjFonts, createStore: () => store, ...(jvm ? { jvm } : {}) });
   onHandle(handle);
   return worker;
 }
@@ -193,6 +199,8 @@ export async function replayPlayerBdj(
     loopClock?: LoopClock;
     /** The disc's saved data (default: a new, empty one, as in a browser that never played it); a test passes one store to several runs as to several viewings. */
     store?: BdjStore;
+    /** The BD-J JVM's heap sizes and collection rate (the collector's stress runs); the player's by default. */
+    jvm?: BdjWorkerOptions['jvm'];
   },
 ): Promise<PlayerBdjReplay> {
   const dir = typeof discDir === 'string' ? discDir : fileURLToPath(discDir);
@@ -273,6 +281,7 @@ export async function replayPlayerBdj(
             workers.push(h);
           },
           store,
+          opts.jvm,
         ),
       loadClassLibrary: async () => classes,
       ...(opts.decodeImage ? { decodeImage: opts.decodeImage } : {}),

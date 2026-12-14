@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { execute } from './interpreter';
 import { Jvm } from './jvm';
-import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
 import type { AsmMethod } from '../../../../tests/helpers/jvm-asm';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -157,7 +157,9 @@ describe('quick forms', () => {
   it('instance fields read and write the same after quickening, and still throw on null', async () => {
     const jvm = newJvm();
     defineShapes(jvm);
-    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const a = keep(jvm.heap.newObject(jvm.loader.loadBoot('A')!));
     for (let i = 0; i < 2; i++) {
       expect(await jvm.callStatic('A', 'get', '(LA;)I', [a])).toBe(i === 0 ? 0 : 9);
       await jvm.callStatic('A', 'set', '(LA;)V', [a]);
@@ -173,7 +175,9 @@ describe('quick forms', () => {
 
   it('each kind of field has its own quick form, which reads and writes the field\'s value', async () => {
     const jvm = newJvm();
-    const obj = jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!);
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const obj = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
     // [descriptor, load of local 0, return, value, quick getfield, putfield, getstatic, putstatic]
     const kinds = [
       ['I', 0x1a, 0xac, 7, 0x110, 0x118, 0x120, 0x128],
@@ -198,7 +202,7 @@ describe('quick forms', () => {
     jvm.loader.define('K', assembleClass('K', methods, kinds.map(([d]) => [`s${name(d)}`, d]), 'java/lang/Object', {
       instanceFields: kinds.map(([d]) => [`i${name(d)}`, d]),
     }), null, null);
-    const k = jvm.heap.newObject(jvm.loader.loadBoot('K')!);
+    const k = keep(jvm.heap.newObject(jvm.loader.loadBoot('K')!));
     for (const [d, , , value, qGet, qPut, qSget, qSput] of kinds) {
       const n = name(d);
       const wide = d === 'J' || d === 'D';
@@ -221,8 +225,10 @@ describe('quick forms', () => {
   it('a quickened virtual call still picks the receiver\'s method, and a quickened invokespecial the named one', async () => {
     const jvm = newJvm();
     defineShapes(jvm);
-    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
-    const b = jvm.heap.newObject(jvm.loader.loadBoot('B')!);
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const a = keep(jvm.heap.newObject(jvm.loader.loadBoot('A')!));
+    const b = keep(jvm.heap.newObject(jvm.loader.loadBoot('B')!));
     for (let i = 0; i < 2; i++) {
       expect(await jvm.callStatic('A', 'call', '(LA;)I', [a])).toBe(1);
       expect(await jvm.callStatic('A', 'call', '(LA;)I', [b])).toBe(2);

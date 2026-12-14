@@ -13,7 +13,7 @@ import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
 import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor } from './object';
-import { collectIfDue, hold, setHolder } from './store';
+import { collectIfDue, collectNow, hold, setHolder } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -166,6 +166,8 @@ export interface SchedulerOptions {
    * 4 ms once timers nest.
    */
   readonly yieldTask?: () => Promise<void>;
+  /** Tests only (JvmOptions.collectEvery): collect at every n-th slice boundary, whatever was allocated; 0 or absent never. */
+  readonly collectEvery?: number;
 }
 
 /** Slices between yields to the event loop, so that I/O promises settle. */
@@ -220,11 +222,20 @@ export class Scheduler {
   /** Bytecodes per turn; tests shrink it to force preemption at awkward points. */
   slice: number;
 
+  /**
+   * SchedulerOptions.collectEvery, 0 for never: collect at every n-th slice boundary. Tests only; a test that shrinks
+   * `slice` to a few bytecodes may raise it to keep the collections as far apart in bytecodes as before.
+   */
+  collectEvery: number;
+  /** Slice boundaries passed, counted only while collectEvery is set. */
+  private boundaries = 0;
+
   constructor(
     private readonly jvm: Jvm,
     private readonly opts: SchedulerOptions,
   ) {
     this.slice = opts.slice;
+    this.collectEvery = opts.collectEvery ?? 0;
   }
 
   /** Retires every thread (Jvm.dispose): none of them runs again, and the monitors they hold keep nothing alive. */
@@ -563,7 +574,8 @@ export class Scheduler {
             if (t.state === 'runnable') this.enqueue(t);
           }
           // between slices no Java code or native runs: the one place a collection may
-          collectIfDue();
+          if (this.collectEvery > 0 && ++this.boundaries % this.collectEvery === 0) collectNow();
+          else collectIfDue();
           if (++slices % YIELD_EVERY === 0) await (this.opts.yieldTask ? this.opts.yieldTask() : new Promise<void>((r) => this.opts.setTimer(0, r)));
           continue;
         }

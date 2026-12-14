@@ -11,6 +11,7 @@ import { ints } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { Vfs } from '../vfs';
 import { ZipArchive } from '../zip';
+import { keepAlive } from '../../../../../tests/helpers/jvm-asm';
 import { READ_IMAGE, registerJpegNatives } from './jpeg';
 
 const file = (rel: string): Uint8Array => new Uint8Array(readFileSync(fileURLToPath(new URL(rel, import.meta.url))));
@@ -21,6 +22,8 @@ const jpegBytes = (n: number): Uint8Array<ArrayBuffer> => Uint8Array.from({ leng
 
 describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
   let jvm: Jvm;
+  /** The objects the test makes and holds across runs of the scheduler, which the collector cannot see. */
+  let keep: <T>(v: T) => T;
   /** What the host's decoder was given, and what it answers (null: it cannot decode). */
   const asked: Uint8Array[] = [];
   let answer: DecodedPicture | null = null;
@@ -46,7 +49,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
   }
 
   async function construct(cls: string, desc: string, args: readonly JValue[]): Promise<JObject> {
-    const o = jvm.heap.newObject(jvm.bootClass(cls));
+    const o = keep(jvm.heap.newObject(jvm.bootClass(cls)));
     const thrown = await call(cls, `<init>${desc}`, [o, ...args]);
     if (thrown) throw new Error(thrown);
     return o;
@@ -60,7 +63,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
     const h = vfs.open(path, 'w')!;
     vfs.write(h, bytes, 0, bytes.length);
     vfs.close(h);
-    const src = await construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [jvm.heap.newString(path)]);
+    const src = await construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [keep(jvm.heap.newString(path))]);
     const image = await construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [src]);
     jvm.setField(src, 'awaitingFetch', 'Z', 1); // fetch here, not on an ImageFetcher thread
     await call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
@@ -90,6 +93,7 @@ describe('JPEG images loaded in Java (JPEGImageDecoder.readImage)', () => {
       },
     };
     const view = new Proxy(host, { get: (t, key) => (key === 'decodeJpeg' && !withDecoder ? undefined : Reflect.get(t, key)) });
+    keep = keepAlive(jvm).keep;
     registerJpegNatives(jvm.natives, view as unknown as BdjHost);
     jvm.natives.register({
       // libbluray's own natives, which this bare JVM does not have

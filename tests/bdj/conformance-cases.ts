@@ -24,8 +24,11 @@ const T_INT = 10;
 const GETSTATIC = 0xb2, ISTORE_1 = 0x3c, ILOAD_1 = 0x1b, IFLE = 0x9e, IINC = 0x84, GOTO = 0xa7;
 const ACC_PUBLIC = 0x0001;
 
+/** What defineConformance adds to every JVM's options (the collector's stress run sets heap sizes and a collection rate). */
+let extra: Partial<JvmOptions> = {};
+
 function newJvm(opts: JvmOptions): Jvm {
-  return new Jvm(opts);
+  return new Jvm({ ...opts, ...extra });
 }
 
 function bootedJvm(
@@ -54,8 +57,9 @@ function bootedJvm(
   });
 }
 
-/** The conformance suite: each program's output against HotSpot's. */
-export function defineConformance(): void {
+/** The conformance suite: each program's output against HotSpot's; `options` are added to every JVM's. */
+export function defineConformance(options: Partial<JvmOptions> = {}): void {
+  extra = options;
 
   describe('Bare (before boot)', () => {
     const jvm = newJvm({
@@ -354,11 +358,15 @@ export function defineConformance(): void {
       const jvm = bootedJvm((s) => (io.out += s), (s) => (io.err += s), [RT, file('./conformance.jar')]);
       await jvm.boot();
       const slice = jvm.threads.slice;
+      const every = jvm.threads.collectEvery;
       jvm.threads.slice = 1;
+      // under the collector's stress run, a collection every `slice` bytecodes still, not one per bytecode
+      jvm.threads.collectEvery = every * slice;
       try {
         await runCapturing(jvm, io, 'conformance/Concurrent');
       } finally {
         jvm.threads.slice = slice;
+        jvm.threads.collectEvery = every;
       }
       expect(io.err).toBe('');
       expect(io.out).toBe(new TextDecoder().decode(file('./conformance/Concurrent.out')));

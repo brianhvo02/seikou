@@ -11,6 +11,7 @@ import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, 
 import { check, heapStats, resetHeap, setStress, sideTableSizes } from './store';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
+import type { JClass } from './loader';
 import type { JThread } from './threads';
 import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
 
@@ -186,6 +187,64 @@ describe('the heap and its collector', () => {
     expect(heldInSuspend).toBe(heldAfterOuterAlloc);
     expect(heldAtStart).toBeGreaterThanOrEqual(0);
     jvm.collect(); // the thread is suspended: a safe point
+    check(outerObject);
+    resume();
+    expect(await done).toBe(1);
+  });
+
+  it("leaves a suspended thread's native scopes alone while another thread's exception unwinds through its own", async () => {
+    const jvm = newJvm();
+    setStress(true);
+    jvm.threads.collectEvery = 1;
+    let resume: () => void = () => {};
+    let suspended: { scopes: number[]; held: number } | null = null;
+    let a: JThread | null = null;
+    let b: JThread | null = null;
+    let outerObject = 0;
+    const T = (): JClass => jvm.loader.loadBoot('T')!;
+    jvm.natives.register({
+      // thread A: makes an object, starts thread B, then runs mid() (which suspends), and reads the object after
+      'T.outer()I': (ctx) => {
+        a = ctx.thread;
+        const x = ctx.jvm.heap.newString('kept by the suspended native');
+        outerObject = x;
+        b = ctx.jvm.threads.spawn(null, T().methods.get('b()V')!, []);
+        return new Invoke(T().methods.get('mid()V')!, [], () => (ctx.jvm.heap.jsString(x) === 'kept by the suspended native' ? 1 : 0));
+      },
+      // thread B: makes objects in a native whose continuation throws, unwinding past its scope to a handler
+      'T.inner()V': (ctx) => {
+        // thread A is suspended by now: what its scopes are while it waits
+        const at = a as JThread | null;
+        if (at?.state === 'suspended-native') suspended = { scopes: [...at.scopes], held: at.held.length };
+        ctx.jvm.heap.newString("thread B's");
+        return new Invoke(T().methods.get('nop()V')!, [], () => {
+          throw new JavaThrowable(ctx.jvm.throwNew('java/lang/RuntimeException', 'from a continuation').exception);
+        });
+      },
+      'T.susp()V': () => {
+        return new Suspend(new Promise<undefined>((r) => (resume = () => r(undefined))));
+      },
+    });
+    jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()I', code: [INVOKESTATIC, { c: ['method', 'T', 'outer', '()I'] }, IRETURN] },
+      { name: 'mid', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'susp', '()V'] }, RETURN] },
+      // try { inner(); } catch (Throwable e) {}
+      { name: 'b', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'inner', '()V'] }, GOTO, 0, 4, POP, RETURN], handlers: [[0, 3, 6, 'java/lang/Throwable']] },
+      { name: 'nop', desc: '()V', code: [RETURN] },
+      { name: 'outer', desc: '()I' },
+      { name: 'inner', desc: '()V' },
+      { name: 'susp', desc: '()V' },
+    ]), null, null);
+    const done = jvm.callStatic('T', 'm', '()I');
+    while (suspended === null || (b as JThread | null)?.state !== 'terminated') await new Promise((r) => setTimeout(r, 1));
+    const s = suspended as { scopes: number[]; held: number };
+    // thread B's exception closed its own scope; thread A's (the outer and the suspended natives', open while it
+    // waits) are as they were
+    expect(s.scopes.length).toBe(4);
+    expect((a as JThread | null)!.scopes).toEqual(s.scopes);
+    expect((a as JThread | null)!.held.length).toBe(s.held);
+    expect((b as JThread | null)!.scopes).toEqual([]);
+    jvm.collect();
     check(outerObject);
     resume();
     expect(await done).toBe(1);

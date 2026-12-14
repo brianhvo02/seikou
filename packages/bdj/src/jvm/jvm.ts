@@ -21,7 +21,7 @@ import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
 import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
-import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm } from './store';
+import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm, setStress } from './store';
 import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
@@ -62,6 +62,23 @@ export interface JvmOptions {
    * one is alive is an error.
    */
   readonly heapBytes?: HeapSizes;
+  /**
+   * Tests only: the scheduler collects at every n-th slice boundary, whatever was allocated (1 = every boundary), so
+   * an object the collector cannot see is freed while still in use as soon as possible. The heap is the process's, so
+   * such a collection reads every live JVM's roots. Unset, collections run only when due.
+   */
+  readonly collectEvery?: number;
+}
+
+/**
+ * Tests only: `BDJ_GC_STRESS=1` in the environment (Node's `process.env`; there is none in a browser) runs every JVM
+ * under the collector's stress mode (freed memory poisoned, every object access checked; store.setStress) and makes
+ * `collectEvery` default to 1, so an existing suite runs under a collection at every safe point unchanged. Read once
+ * per JVM, at its construction; unset, it costs nothing more.
+ */
+function stressFromEnvironment(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.['BDJ_GC_STRESS'] === '1';
 }
 
 /** What the collector reads of one JVM, until the JVM is disposed. */
@@ -128,6 +145,8 @@ export class Jvm {
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
+    const stress = stressFromEnvironment();
+    if (stress) setStress(true);
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
     addJvm(this.disposal.token, this.disposal.roots);
     // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
@@ -143,7 +162,13 @@ export class Jvm {
         registerIntrinsics(this.natives);
         opts.extraIntrinsics?.(this.natives);
       }
-      this.threads = new Scheduler(this, { slice: TIME_SLICE, nowMs: opts.nowMs, setTimer: opts.setTimer, ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}) });
+      this.threads = new Scheduler(this, {
+        slice: TIME_SLICE,
+        nowMs: opts.nowMs,
+        setTimer: opts.setTimer,
+        ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}),
+        collectEvery: opts.collectEvery ?? (stress ? 1 : 0),
+      });
     } catch (e) {
       dispose(this.disposal);
       throw e;

@@ -173,7 +173,7 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
         workers++;
         if (opts.worker) return opts.worker;
         const { port1, port2 } = new MessageChannel();
-        runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
+        const handle = runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
         toEngine = port2;
         const worker: WorkerLike = {
           postMessage: (m: ToBdj, transfer: Transferable[] = []) => {
@@ -190,6 +190,8 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
             terminated = true;
             port1.close();
             port2.close();
+            // a terminated worker's JVM is gone with it: in this process its runtime gives the heap back
+            handle.runtime?.close();
           },
         };
         return worker;
