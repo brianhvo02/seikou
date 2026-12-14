@@ -273,6 +273,8 @@ export interface DiscSlot {
    * films on a disc.
    */
   readonly playlistId?: string;
+  /** A second listing of a disc filed elsewhere (`DiscListing`); absent on its own filing and from older NAS servers. */
+  readonly also?: true;
 }
 /** One episode of a season and where it plays (server to app). */
 export interface EpisodeRef {
@@ -428,6 +430,35 @@ export interface DiscFilm {
 export interface DiscFilms {
   readonly films: readonly (DiscFilm & { readonly titleName: string | null })[];
   readonly playlists: readonly { readonly id: string; readonly durationS: number; readonly chapters: number }[];
+}
+/**
+ * One place a disc is listed by the owner: a title and, for a series, a season, with the playlist that is the film or
+ * the share of the disc's episodes it holds. A film has season, playlist and episodes null or the playlist alone.
+ * @internal
+ */
+export interface DiscListing {
+  readonly titleId: string;
+  readonly season: number | null;
+  readonly playlistId: string | null;
+  /** The disc's episodes, 1-based and inclusive, that this listing holds; null for all of them. Never set with a `playlistId`. */
+  readonly episodes: { readonly from: number; readonly to: number } | null;
+}
+/**
+ * A disc's listings as the owner set them, each with its title's name and how many of the disc's episodes the listing
+ * finds, beside the disc's own filing and its playlists to choose from.
+ * @internal
+ */
+export interface DiscListings {
+  /** Where the disc is filed itself (its own choice or the match), null when it is filed nowhere. */
+  readonly own: {
+    readonly titleId: string;
+    readonly season: number | null;
+    readonly label: string | null;
+    readonly titleName: string | null;
+    readonly fromMatch: boolean;
+  } | null;
+  readonly listings: readonly (DiscListing & { readonly titleName: string | null; readonly found: number | null })[];
+  readonly playlists: DiscFilms['playlists'];
 }
 /**
  * A season as the library shows it: its number and, for a split season, which part this is.

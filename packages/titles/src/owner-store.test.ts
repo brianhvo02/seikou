@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OwnerChoice } from '@seikou/nas/nas-api';
-import { MergeCycleError, OwnerStore } from './owner-store';
+import { MergeCycleError, OwnerStore, parseDiscListings } from './owner-store';
 
 let dir: string;
 beforeEach(() => {
@@ -508,5 +508,92 @@ describe('OwnerStore films on a disc', () => {
     ];
     for (const films of bad) expect(() => s.setDiscFilms('d1', films as never, null)).toThrow('bad disc films');
     expect(s.snapshot().discFilms!.size).toBe(0);
+  });
+});
+
+describe('disc listings', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'owner-listings-'));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const file = (): Record<string, Record<string, unknown>> => JSON.parse(readFileSync(join(dir, 'owner.json'), 'utf8'));
+  const seasons = [
+    { titleId: 'anilist:990', season: 6, playlistId: null, episodes: { from: 1, to: 1 } },
+    { titleId: 'anilist:990', season: 7, playlistId: null, episodes: { from: 2, to: 3 } },
+  ];
+  const films = [
+    { titleId: 'tmdb-movie:5', season: null, playlistId: '00001', episodes: null },
+    { titleId: 'tmdb-movie:6', season: null, playlistId: null, episodes: null },
+  ];
+
+  it('parses a list of listings and refuses the malformed', () => {
+    expect(parseDiscListings(seasons)).toEqual(seasons);
+    const l = (o: Record<string, unknown>): unknown => ({ titleId: 'a', season: 1, playlistId: null, episodes: null, ...o });
+    const bad: unknown[] = [
+      Array.from({ length: 9 }, (_, i) => l({ titleId: `t${i}` })),
+      [l({}), l({})],
+      [l({ episodes: { from: 0, to: 1 } })],
+      [l({ episodes: { from: 3, to: 2 } })],
+      [l({ playlistId: '00001', episodes: { from: 1, to: 1 } })],
+      [l({ extra: 1 })],
+      [l({ season: 1.5 })],
+    ];
+    for (const b of bad) expect(parseDiscListings(b)).toBeNull();
+  });
+
+  it('keeps season listings in discListings and film-shaped ones in discFilms', () => {
+    const s = new OwnerStore(dir);
+    s.setDiscListings('d1', seasons, 'FP');
+    expect(file().discListings!.d1).toMatchObject({ listings: seasons, fingerprint: 'FP' });
+    expect(file().discFilms).toBeUndefined();
+    s.setDiscListings('d2', films, 'FP2');
+    expect(file().discFilms!.d2).toMatchObject({ films: [{ titleId: 'tmdb-movie:5', playlistId: '00001' }, { titleId: 'tmdb-movie:6', playlistId: null }], fingerprint: 'FP2' });
+    expect(file().discListings!.d2).toBeUndefined();
+    expect(s.snapshot().discListings!.get('d2')).toEqual(films);
+    expect(s.snapshot().discListings!.get('d1')).toEqual(seasons);
+  });
+
+  it('moves a disc between the records as its shape changes, and clears copies', () => {
+    const s = new OwnerStore(dir);
+    s.setDiscListings('d2', films, 'FP2');
+    s.setDiscListings('d2', [...films, seasons[0]!], 'FP2');
+    expect(file().discFilms).toBeUndefined();
+    expect(file().discListings!.d2).toBeDefined();
+    s.setDiscListings('d2', films, 'FP2');
+    expect(file().discListings).toBeUndefined();
+    expect(file().discFilms!.d2).toBeDefined();
+    s.reattach([{ id: 'd2', fingerprint: 'FP2' }, { id: 'd2-copy', fingerprint: 'FP2' }]);
+    expect(s.snapshot().discListings!.has('d2-copy')).toBe(true);
+    s.setDiscListings('d2', null, 'FP2');
+    expect(s.snapshot().discListings!.size).toBe(0);
+    expect(file().discFilms).toBeUndefined();
+  });
+
+  it('refuses a bad list', () => {
+    const s = new OwnerStore(dir);
+    expect(() => s.setDiscListings('d1', [seasons[0]!, seasons[0]!], null)).toThrow('bad disc listings');
+  });
+
+  it('setDiscFilms replaces only the film-shaped listings', () => {
+    const s = new OwnerStore(dir);
+    s.setDiscListings('d1', seasons, 'FP');
+    s.setDiscFilms('d1', [{ titleId: 'tmdb-movie:5', playlistId: null }], 'FP');
+    expect(s.snapshot().discListings!.get('d1')).toEqual([...seasons, { titleId: 'tmdb-movie:5', season: null, playlistId: null, episodes: null }]);
+    s.setDiscFilms('d1', null, 'FP');
+    expect(s.snapshot().discListings!.get('d1')).toEqual(seasons);
+  });
+
+  it('reattach gives a copy the newest listings for its fingerprint', () => {
+    const s = new OwnerStore(dir);
+    s.setDiscListings('d1', seasons, 'FP');
+    s.reattach([{ id: 'd1', fingerprint: 'FP' }, { id: 'copy', fingerprint: 'FP' }]);
+    expect(s.snapshot().discListings!.get('copy')).toEqual(seasons);
+    expect(file().discListings!.copy).toBeDefined();
+  });
+
+  it('refuses a file whose listing has an unknown key', () => {
+    writeFileSync(join(dir, 'owner.json'), JSON.stringify({ choices: {}, ownTitles: [], displayNames: {}, gate: null, discListings: { d1: { listings: [{ ...seasons[0], extra: 1 }], fingerprint: null, setAt: 1 } } }));
+    expect(() => new OwnerStore(dir).snapshot()).toThrow();
   });
 });
