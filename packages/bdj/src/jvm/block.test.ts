@@ -100,25 +100,73 @@ describe('Block', () => {
     for (const v of [b.u16, b.i16, b.u32, b.f32, b.i64]) expect(v.buffer).toBe(b.i8.buffer);
   });
 
-  it('returns 0 past maxBytes', () => {
+  it('returns 0 past maxBytes and changes nothing', () => {
     const b = new Block({ initialBytes: 256, maxBytes: 1024 });
-    expect(b.alloc(2000)).toBe(0);
+    const unchanged = (n: number): void => {
+      const used = b.usedBytes;
+      const len = b.i8.length;
+      expect(b.alloc(n)).toBe(0);
+      expect(b.usedBytes).toBe(used);
+      expect(b.i8.length).toBe(len);
+    };
+    unchanged(2000);
     let last = 1;
     for (let i = 0; i < 100 && last !== 0; i++) last = b.alloc(64);
     expect(last).toBe(0);
     expect(b.i8.length).toBeLessThanOrEqual(1024);
+    unchanged(64);
   });
 
-  it('keeps usedBytes equal to the sum of live sizes over random allocations and frees', () => {
+  it('refuses sizes it cannot hold without wrapping', () => {
+    const b = new Block({ initialBytes: 256, maxBytes: 1 << 20 });
+    for (const n of [2 ** 31, 2 ** 32 + 16, (1 << 20) + 1, -5, NaN, Infinity, -Infinity, 2 ** 53]) {
+      const used = b.usedBytes;
+      const len = b.i8.length;
+      expect(b.alloc(n)).toBe(0);
+      expect(b.usedBytes).toBe(used);
+      expect(b.i8.length).toBe(len);
+    }
+    // a zero-byte request still gets the smallest span
+    const z = b.alloc(0);
+    expect(z).toBeGreaterThan(0);
+    expect(b.usedBytes).toBe(8);
+  });
+
+  it('rounds the maximum down to a multiple of 8', () => {
+    const b = new Block({ initialBytes: 64, maxBytes: 1001 });
+    expect(b.alloc(1001)).toBe(0);
+    let n = 0;
+    while (b.alloc(8) !== 0) n++;
+    expect(b.i8.length).toBe(1000);
+    expect(n).toBe((1000 - 8) / 8);
+  });
+
+  it('refuses frees that are not an allocation start', () => {
+    const b = new Block({ initialBytes: 1024, maxBytes: 1 << 20 });
+    const at = b.alloc(32);
+    expect(() => b.free(at + 8, 24)).toThrow(Error);
+    expect(() => b.free(0, 8)).toThrow(Error);
+    expect(() => b.free(NaN, 8)).toThrow(Error);
+    b.free(at, 32);
+    expect(() => b.free(at, 32)).toThrow(Error);
+    expect(b.usedBytes).toBe(0);
+    const x = b.alloc(32);
+    const y = b.alloc(32);
+    expect(x).not.toBe(y);
+  });
+
+  it('keeps live allocations disjoint over random allocations and frees', () => {
     const b = new Block({ initialBytes: 1024, maxBytes: 1 << 24 });
     const next = rng(12345);
-    const live = new Map<number, number>();
+    const live = new Map<number, { n: number; fill: number }>();
     let sum = 0;
+    let counter = 0;
     for (let i = 0; i < 10000; i++) {
       if (live.size > 0 && next() < 0.45) {
         const keys = [...live.keys()];
         const at = keys[Math.floor(next() * keys.length)]!;
-        const n = live.get(at)!;
+        const { n, fill } = live.get(at)!;
+        for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(fill);
         b.free(at, n);
         live.delete(at);
         sum -= round8(n);
@@ -128,14 +176,18 @@ describe('Block', () => {
         const at = b.alloc(n);
         expect(at).toBeGreaterThan(0);
         expect(live.has(at)).toBe(false);
-        for (let k = 0; k < round8(n); k += 8) expect(b.i32[(at + k) >> 2]).toBe(0);
-        b.i8.fill(0xa5, at, at + round8(n));
-        live.set(at, n);
+        for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(0);
+        const fill = (++counter % 127) + 1;
+        b.i8.fill(fill, at, at + round8(n));
+        live.set(at, { n, fill });
         sum += round8(n);
       }
       expect(b.usedBytes).toBe(sum);
     }
-    for (const at of live.keys()) expect(b.isObject(at)).toBe(true);
+    for (const [at, { n, fill }] of live) {
+      expect(b.isObject(at)).toBe(true);
+      for (let k = 0; k < round8(n); k++) expect(b.i8[at + k]).toBe(fill);
+    }
   });
 });
 

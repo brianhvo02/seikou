@@ -19,7 +19,8 @@ const RESERVED = 8;
 const MAX_CLASS_BYTES = 256;
 const CLASS_COUNT = MAX_CLASS_BYTES / 8 + 1;
 
-const round8 = (n: number): number => (n + 7) & ~7;
+/** Rounds up to a multiple of 8 with arithmetic that does not wrap at 32 bits. */
+const round8 = (n: number): number => Math.ceil(n / 8) * 8;
 
 /**
  * One contiguous block of memory with an allocator. A reference is an object's byte offset in the block and 0 is
@@ -51,7 +52,7 @@ export class Block {
   private largeHead = 0;
 
   constructor(opts: { initialBytes: number; maxBytes: number }) {
-    this.maxBytes = round8(opts.maxBytes);
+    this.maxBytes = Math.floor(opts.maxBytes / 8) * 8;
     const initial = Math.min(Math.max(round8(opts.initialBytes), 64), this.maxBytes);
     this.buffer = new ArrayBuffer(initial);
     this.starts = new Uint8Array(Math.ceil(initial / 64));
@@ -86,10 +87,12 @@ export class Block {
   get usedBytes(): number { return this.used; }
 
   /**
-   * Bytes for an object, zeroed and 8-byte aligned; 0 when there is no room even after growing to the maximum.
-   * `bytes` is rounded up to a multiple of 8.
+   * Bytes for an object, zeroed and 8-byte aligned; 0 when there is no room even after growing to the maximum, and
+   * for any `bytes` that is not a finite number from 0 to the maximum (nothing changes then). `bytes` is rounded up
+   * to a multiple of 8; 0 gets the smallest span, 8 bytes, since an object always has a header.
    */
   alloc(bytes: number): number {
+    if (!(bytes >= 0 && bytes <= this.maxBytes)) return 0;
     const n = Math.max(round8(bytes), 8);
     let at = n <= MAX_CLASS_BYTES ? this.takeClass(n) : this.takeLarge(n);
     if (at === 0) {
@@ -103,8 +106,12 @@ export class Block {
     return at;
   }
 
-  /** Gives back an allocation; `bytes` is what `alloc` was asked for. */
+  /**
+   * Gives back an allocation; `bytes` must be what `alloc` was asked for (only the start is checked, not the size).
+   * Throws when `at` is not the start of a live allocation, so a double free cannot corrupt the free lists.
+   */
   free(at: number, bytes: number): void {
+    if (!this.isObject(at)) throw new Error(`free of ${at}, which is not the start of a live allocation`);
     const n = Math.max(round8(bytes), 8);
     this.starts[at >>> 6] &= ~(1 << ((at >>> 3) & 7));
     this.used -= n;

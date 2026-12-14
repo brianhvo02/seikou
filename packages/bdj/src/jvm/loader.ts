@@ -224,7 +224,7 @@ export class JClass {
   readonly resolved: unknown[];
   /** Initial `fields` of a new instance. */
   readonly fieldTemplate: readonly JValue[];
-  /** A number identifying the class within its loader, dense from 1; 0 for a class made without a loader's table. */
+  /** A number identifying the class within its loader, dense from 1. 0 means not registered (made without a loader's table) and is an error wherever a class is looked up by id. */
   readonly classId: number;
   /** The slots of the instance fields that hold references (descriptors starting `L` or `[`), the superclass's first. */
   readonly refSlots: Int32Array;
@@ -276,10 +276,10 @@ export class JClass {
     this.instanceFields = instanceFields;
     this.fieldTemplate = template;
     const refSlots: number[] = [];
-    instanceFields.forEach((f, slot) => {
+    for (const f of instanceFields) {
       const c = f.desc.charCodeAt(0);
-      if (c === 0x4c || c === 0x5b) refSlots.push(slot);
-    });
+      if (c === 0x4c || c === 0x5b) refSlots.push(f.slot);
+    }
     this.refSlots = Int32Array.from(refSlots);
 
     const methods = new Map<string, JMethod>();
