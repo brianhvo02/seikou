@@ -21,38 +21,87 @@ const ALLOWED = ['packages/bdj/src/jvm/object.ts', 'packages/bdj/src/jvm/heap.ts
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b/;
 const EXEMPT = '// not a Java object';
 
-/** Replaces comments with spaces, keeping line structure and string contents out of the way of `//` and `/*` checks. */
+/** What stands in the stripped text for an exempt line's comment. */
+const EXEMPT_MARK = '/*E*/';
+
+/**
+ * Replaces comments and string contents with spaces, keeping line structure. Quoted strings end at a newline, so a
+ * stray quote (in a regular expression, say) cannot hide the lines after it; template literals span lines, and the
+ * code inside their `${...}` stays visible.
+ */
 function stripComments(src: string): string {
   let out = '';
   let i = 0;
-  while (i < src.length) {
-    const c = src[i]!;
-    const n = src[i + 1];
-    if (c === '/' && n === '/') {
-      // Keep the exemption marker, which is itself a line comment the checker must see.
-      let j = i;
-      while (j < src.length && src[j] !== '\n') j++;
-      const text = src.slice(i, j);
-      out += text.endsWith(EXEMPT) ? EXEMPT_MARK : ' '.repeat(text.length);
-      i = j;
-    } else if (c === '/' && n === '*') {
-      let j = src.indexOf('*/', i + 2);
-      j = j < 0 ? src.length : j + 2;
-      out += src.slice(i, j).replace(/[^\n]/g, ' ');
-      i = j;
-    } else if (c === '"' || c === "'" || c === '`') {
-      let j = i + 1;
-      while (j < src.length && src[j] !== c) j += src[j] === '\\' ? 2 : 1;
-      out += src.slice(i, j + 1).replace(/[^\n]/g, ' ');
-      i = j + 1;
-    } else {
-      out += c;
-      i++;
+  const blank = (text: string): string => text.replace(/[^\n]/g, ' ');
+
+  /** Scans code from `i`; in a `${...}` expression, stops at its closing brace. */
+  const code = (inExpr: boolean): void => {
+    let depth = 0;
+    while (i < src.length) {
+      const c = src[i]!;
+      const n = src[i + 1];
+      if (c === '/' && n === '/') {
+        // Keep the exemption marker, which is itself a line comment the checker must see.
+        let j = i;
+        while (j < src.length && src[j] !== '\n') j++;
+        const text = src.slice(i, j);
+        out += text.endsWith(EXEMPT) ? EXEMPT_MARK : ' '.repeat(text.length);
+        i = j;
+      } else if (c === '/' && n === '*') {
+        let j = src.indexOf('*/', i + 2);
+        j = j < 0 ? src.length : j + 2;
+        out += blank(src.slice(i, j));
+        i = j;
+      } else if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < src.length && src[j] !== c && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+        j = src[j] === c ? j + 1 : j;
+        out += blank(src.slice(i, j));
+        i = j;
+      } else if (c === '`') {
+        template();
+      } else if (inExpr && c === '}' && depth === 0) {
+        return;
+      } else {
+        if (c === '{') depth++;
+        else if (c === '}') depth--;
+        out += c;
+        i++;
+      }
     }
-  }
+  };
+
+  /** Scans a template literal from its opening backtick. */
+  const template = (): void => {
+    out += ' ';
+    i++;
+    while (i < src.length) {
+      const c = src[i]!;
+      if (c === '\\') {
+        out += blank(src.slice(i, i + 2));
+        i += 2;
+      } else if (c === '`') {
+        out += ' ';
+        i++;
+        return;
+      } else if (c === '$' && src[i + 1] === '{') {
+        out += '  ';
+        i += 2;
+        code(true);
+        if (i < src.length) {
+          out += ' ';
+          i++;
+        }
+      } else {
+        out += c === '\n' ? c : ' ';
+        i++;
+      }
+    }
+  };
+
+  code(false);
   return out;
 }
-const EXEMPT_MARK = '/*E*/';
 
 /** Findings of one source text: lines that touch an object's representation, and how many lines are exempt. */
 export function check(src: string): { violations: { line: number; text: string }[]; exempt: number } {
@@ -86,6 +135,31 @@ describe('object access convention', () => {
     const ex = check(`const m = x.data ${EXEMPT}\n`);
     expect(ex.violations).toEqual([]);
     expect(ex.exempt).toBe(1);
+  });
+
+  it('a quote does not hide the lines after it', () => {
+    // An apostrophe inside a regular expression, then a violation on the next line.
+    expect(check("const r = /it's/;\nconst b = o.fields[1];\n").violations).toEqual([
+      { line: 2, text: 'const b = o.fields[1];' },
+    ]);
+    // An unterminated string ends at the newline.
+    expect(check('const s = "open;\nconst b = o.hash;\n').violations).toEqual([{ line: 2, text: 'const b = o.hash;' }]);
+    // A quote in a string of the other kind.
+    expect(check(`const s = "it's"; const t = 'say "x"';\nfoo(o.data);\n`).violations).toEqual([
+      { line: 2, text: 'foo(o.data);' },
+    ]);
+  });
+
+  it('template literals span lines, and their expressions are code', () => {
+    expect(check('const t = `a\n o.fields\n b`;\nok();\n').violations).toEqual([]);
+    expect(check('const t = `x ${o.fields[1]} y`;\n').violations).toEqual([
+      { line: 1, text: 'const t = `x ${o.fields[1]} y`;' },
+    ]);
+    expect(check('const t = `x ${f({ a: 1 }, `n ${o.hash}`)} y`;\nconst u = o.data;\n').violations.map((v) => v.line)).toEqual([
+      1,
+      2,
+    ]);
+    expect(check('const t = `x ${a} \\` o.data`;\nz();\n').violations).toEqual([]);
   });
 
   it('converted files reach Java objects only through object.ts', () => {
