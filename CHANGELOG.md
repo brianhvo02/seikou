@@ -9,7 +9,8 @@ There are two channels. **Stable** is <https://bluray.pages.dev> and the server 
 ### Added
 
 - **Episode lists for discs that keep their episodes in one play-all.** A season of such discs (most Japanese volumes) now has its Episodes tab: each episode starts at its own place in the playlist, shows its own progress, and can carry subtitles and fansubs. Needs the NAS updated, and shows up after its next scan has read the discs again. Episodes of one disc share one saved place, so jumping ahead to a later episode drops the place in an earlier one.
-- **A disc that holds two movies** can be listed under both: on a movie's disc, owners have **Films on this disc…** to add the other movie, and optionally the playlist each one plays. Needs the NAS updated.
+- **A disc that holds two movies** can be listed under both: on a movie's disc, owners have **Where this disc is listed…** to add the other movie, and optionally the playlist each one plays. Needs the NAS updated.
+- A disc can be listed in more than one season or film, each with its own episodes: for a volume that holds the end of one season and the start of the next.
 - **Audio tracks kept in a separate file on the disc** can be chosen and played; they were listed as unplayable.
 - **Movies in the library's list:** the NAS library's front page lists series and movies together from A to Z (movies were only on their own shelf).
 - **Fold Continue watching and Recently added:** click either heading in the library to fold that row away or bring it back; the device remembers.

@@ -263,7 +263,7 @@ export function SeriesScreen({ nas, detail, onBack, onSeason, onExtras, onTitle,
         detail.seasons.map((s) => (
           <Fragment key={s.id}>
             {onPickEdition && <EditionSwitch titleId={title.id} season={s} onPick={onPickEdition} />}
-            <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} {...(title.kind === 'movie' ? { movie: { id: title.id, name } } : {})} />
+            <DiscList season={s} discs={s.discs} onOpen={onOpen} owner={owner} {...(title.kind !== 'music' ? { title: { id: title.id, name } } : {})} />
           </Fragment>
         ))
       )}

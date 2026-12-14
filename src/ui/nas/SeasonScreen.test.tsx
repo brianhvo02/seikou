@@ -168,6 +168,31 @@ describe('re-filed discs', () => {
   });
 });
 
+describe('where a disc is listed', () => {
+  const copy = { discId: 'd1', root: 'Anime', folder: 'Lantern Road Vol.5', displayName: null };
+  const withDisc = { ...SEASON, discs: [{ number: 5, label: 'Vol.5', copies: [copy], rereadReason: null, episodes: null }] };
+  const show1 = (owner: boolean): void => {
+    const nas = fakeNas();
+    render(
+      <SeasonScreen nas={nas} titleId="t1" seriesName="Lantern Road" heading="Season 1" season={withDisc} seasonIds={['s1']}
+        onBack={() => {}} onOpen={() => {}} owner={owner ? { nas, tmdb: false, onChanged: () => {} } : undefined} />,
+    );
+  };
+
+  it('offers an owner Where this disc is listed on a series season’s disc copy', async () => {
+    show1(true);
+    fireEvent.click(await screen.findByRole('tab', { name: /Discs/ }));
+    expect(screen.getByRole('button', { name: 'Where Lantern Road Vol.5 is listed' }).textContent).toBe('Where this disc is listed…');
+  });
+
+  it('offers a guest no such button', async () => {
+    show1(false);
+    fireEvent.click(await screen.findByRole('tab', { name: /Discs/ }));
+    await screen.findAllByTestId('disc-card');
+    expect(screen.queryByTestId('disc-listings')).toBeNull();
+  });
+});
+
 describe('editions', () => {
   const copy = (id: string, folder: string): DiscRef => ({ discId: id, root: 'Anime', folder, displayName: null });
   const slot = (n: number, id: string, folder: string, episodes: DiscSlot['episodes']): DiscSlot => ({ number: n, label: `Disc ${n}`, copies: [copy(id, folder)], rereadReason: null, episodes });

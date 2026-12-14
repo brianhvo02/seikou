@@ -808,6 +808,9 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .films-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; }
 .films-rows label { grid-column: 1 / -1; font-weight: 600; }
 .films-rows select { font: inherit; padding: 6px 8px; min-width: 0; }
+.films-rows .owner-message { grid-column: 1 / -1; }
+.listing-what { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.listing-what input { font: inherit; width: 4.5em; padding: 6px 8px; }
 .season-row-item.has-menu { display: flex; align-items: center; gap: 6px; position: relative; }
 .season-row-item.has-menu > .title-row { flex: 1; min-width: 0; }
 .season-link { align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
