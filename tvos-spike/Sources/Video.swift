@@ -18,6 +18,7 @@ final class VideoOut {
     private var gop: [CMSampleBuffer] = []
     private var lastPts = 0.0
     private var lastDts = 0.0
+    private var parked = false
     private let own = !ProcessInfo.processInfo.arguments.contains("--layer-decode")
     private let decoder = OwnDecoder()
     private var probed = false
@@ -109,7 +110,17 @@ final class VideoOut {
         if CMTimebaseGetRate(tb) != rate { CMTimebaseSetRate(tb, rate: rate) }
     }
 
-    func flush() { if own { decoder.flush() }; layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false }
+    func flush() {
+        if own { decoder.flush() }
+        layer.flush(); gop.removeAll(); firstTimes.removeAll(); rateAsked = false
+        // until the engine's clock reaches the new stream, the picture clock waits at its first picture, so that the
+        // pictures decoded meanwhile are not late (a late picture is dropped)
+        parked = true
+        if let tb = timebase { CMTimebaseSetRate(tb, rate: 0) }
+    }
+
+    /** The end of a stream, or a still: every picture decoded goes to the screen (the reordering holds a few back). */
+    func drain() { if own { decoder.drain() } }
 
     /** Back on screen: the layer has dropped what it held, so it gets the pictures since the last key picture again. */
     func resume() {
@@ -201,6 +212,7 @@ final class VideoOut {
         askRate(ptsUs, fmt)
         if key && !probed { probed = true; probe(sb, fmt) }
         lastPts = ptsUs
+        if parked, let tb = timebase { parked = false; CMTimebaseSetRate(tb, rate: 0); CMTimebaseSetTime(tb, time: CMTime(value: CMTimeValue(ptsUs), timescale: 1_000_000)) }
         if own {
             if key { gop.removeAll() }
             if gop.count < 600 { gop.append(sb) }
@@ -222,6 +234,21 @@ final class VideoOut {
 
 final class VideoUIView: UIView {
     override var canBecomeFocused: Bool { true }
+
+    private var swipes = false
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard !swipes, window != nil else { return }
+        swipes = true
+        // a swipe on the remote's touch surface, or on the phone's remote, is a move like an arrow press
+        for (dir, key) in [(UISwipeGestureRecognizer.Direction.up, "up"), (.down, "down"), (.left, "left"), (.right, "right")] {
+            let g = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+            g.direction = dir
+            g.name = key
+            addGestureRecognizer(g)
+        }
+    }
+    @objc private func swiped(_ g: UISwipeGestureRecognizer) { if let k = g.name { Keys.shared.push(k) } }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -246,7 +273,9 @@ final class VideoUIView: UIView {
             case .rightArrow: Keys.shared.push("right")
             case .select: Keys.shared.push("ok")
             case .playPause: Keys.shared.push("playpause")
-            case .menu where Keys.shared.popupUp: Keys.shared.push("back") // closes the disc's menu; with none up, the system leaves the app
+            // back closes the pop-up menu the viewer opened; at any other time it ends the disc (handled here, not by a
+            // SwiftUI exit command, which took the arrows away from this view)
+            case .menu: if Keys.shared.popupUp { Keys.shared.push("back") } else { Front.shared.push("close") }
             default: rest.insert(p)
             }
         }

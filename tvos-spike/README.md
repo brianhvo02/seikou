@@ -149,3 +149,11 @@ black screen: the system takes the hardware decoder away while the app is off sc
 new one and decodes the pictures since the last key picture again (`VideoOut.resume`). From the Mac (Settings for
 8 s and back, 4K film from the NAS) the new decoder decoded them with no failure; the picture itself is the
 owner's to confirm.
+
+The pop-up menu's main-menu entry froze the picture on the film's last frame. The engine makes a new decoder for a
+new playlist without resetting the old one, so the screen still held the film's pictures at later times than the
+menu's and showed nothing new. A new decoder now flushes the screen first; the picture clock waits at the new
+stream's first picture until the engine's clock reaches it, so pictures decoded meanwhile are not late; and the
+engine's flush at a stream's end hands on the pictures the reordering held back (a still menu has only a few).
+Replayed from the Mac on the same disc with `--key-after` (pop-up, main menu, a button): the menu's picture held at
+its still and the film played on after it. Swipes (the touch surface, the phone's remote) are arrow moves now.

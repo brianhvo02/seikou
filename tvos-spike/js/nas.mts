@@ -48,7 +48,8 @@ if (cmd === 'pair') {
       const clips = (m.files as Array<{ path: string; size: number }>).filter((f) => /STREAM\/\d+\.M2TS$/i.test(f.path)).sort((a, b) => b.size - a.size);
       const jars = m.files.filter((f: any) => /\.JAR$/i.test(f.path)).length;
       if (!clips.length) continue;
-      console.log(`${d.id}  largest clip ${(clips[0]!.size / 1e9).toFixed(1)} GB (${clips[0]!.path.slice(-10, -5)})  clips ${clips.length}  jars ${jars}`);
+      if (process.env.FILES && Number(process.env.FILES) !== m.files.length) continue;
+      console.log(`${d.id}  ${m.files.length} files ${(m.files.reduce((n: number, f: any) => n + f.size, 0) / 1e9).toFixed(1)} GB  largest clip ${(clips[0]!.size / 1e9).toFixed(1)} GB (${clips[0]!.path.slice(-10, -5)})  clips ${clips.length}  jars ${jars}`);
       shown++;
     }
     for (const f of l.folders ?? []) { if (shown >= want) return; await walk(f.path ?? `${path}/${f.name}`); }

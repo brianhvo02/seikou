@@ -62,6 +62,7 @@ final class Bench: ObservableObject {
         let at = { (k: String, n: Int) -> String in args.firstIndex(of: k).flatMap { $0 + n < args.count ? args[$0 + n] : nil } ?? "" }
         ctx.setObject(at("--nas", 1), forKeyedSubscript: "PAIR_NAS" as NSString)
         if !at("--ui", 1).isEmpty { Front.shared.push(at("--ui", 1)) }
+        for (i, a) in args.enumerated() where a == "--key-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let k = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Keys.shared.push(k) } } }
         for (i, a) in args.enumerated() where a == "--ui-after" && i + 2 < args.count { if let secs = Double(args[i + 1]) { let c = args[i + 2]; DispatchQueue.main.asyncAfter(deadline: .now() + secs) { Front.shared.push(c) } } }
         ctx.setObject(jwkFn, forKeyedSubscript: "authJwk" as NSString)
         ctx.setObject(signFn, forKeyedSubscript: "authSign" as NSString)
@@ -130,6 +131,8 @@ final class Bench: ObservableObject {
         ctx.setObject(decodeFn, forKeyedSubscript: "vtDecode" as NSString)
         ctx.setObject(flushFn, forKeyedSubscript: "vtFlush" as NSString)
         let resumeFn: @convention(block) () -> Void = { VideoOut.shared.resume() }
+        let drainFn: @convention(block) () -> Void = { VideoOut.shared.drain() }
+        ctx.setObject(drainFn, forKeyedSubscript: "vtDrain" as NSString)
         ctx.setObject(resumeFn, forKeyedSubscript: "vtResume" as NSString)
         ctx.setObject(clockFn, forKeyedSubscript: "vtClock" as NSString)
         ctx.setObject(statusFn, forKeyedSubscript: "vtStatus" as NSString)
@@ -171,7 +174,7 @@ struct ContentView: View {
             case "library": LibraryView(state: bench.front)
             case "playing":
                 // the remote's back button closes a disc menu (the video view takes it); with none up it ends the disc
-                VideoView().ignoresSafeArea().onExitCommand { Front.shared.push("close") }
+                VideoView().ignoresSafeArea()
                 if bench.paused {
                     Image(systemName: "pause.fill").font(.system(size: 90)).foregroundColor(.white).padding(44).background(Color.black.opacity(0.45)).clipShape(Circle()).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
