@@ -112,6 +112,49 @@ setProperty(ctx, global, "readFile", JSObjectMakeFunctionWithCallback(ctx, nil) 
     return JSObjectMakeArrayBufferWithBytesNoCopy(c, bytes, data.count, { b, _ in free(b) }, nil, exception)
 })
 
+// listFiles(dir): every file under `dir` as JSON, [[path relative to dir with "/" separators, size], ...] (hidden
+// files left out), or null when `dir` is not a directory; readRange(path, offset, length): those bytes of the file in a
+// new ArrayBuffer (shorter at its end). A disc reaches JavaScript through these, read where it lies.
+setProperty(ctx, global, "listFiles", JSObjectMakeFunctionWithCallback(ctx, nil) { c, _, _, n, a, exception in
+    guard n >= 1, let a, let s = JSValueToStringCopy(c, a[0], nil) else { return throwError(c, exception, "listFiles: no path") }
+    let dir = JSStringCopyCFString(nil, s) as String
+    JSStringRelease(s)
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue,
+          let walk = FileManager.default.enumerator(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles])
+    else { return JSValueMakeNull(c) }
+    let base = URL(fileURLWithPath: dir).standardizedFileURL.resolvingSymlinksInPath().path
+    var files: [[Any]] = []
+    for case let url as URL in walk {
+        guard let v = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), v.isRegularFile == true else { continue }
+        let full = url.standardizedFileURL.resolvingSymlinksInPath().path
+        guard full.hasPrefix(base + "/") else { continue }
+        files.append([String(full.dropFirst(base.count + 1)), v.fileSize ?? 0])
+    }
+    let json = String(data: try! JSONSerialization.data(withJSONObject: files), encoding: .utf8)!
+    let js = jsString(json)
+    defer { JSStringRelease(js) }
+    return JSValueMakeString(c, js)
+})
+setProperty(ctx, global, "readRange", JSObjectMakeFunctionWithCallback(ctx, nil) { c, _, _, n, a, exception in
+    guard n >= 3, let a, let s = JSValueToStringCopy(c, a[0], nil) else { return throwError(c, exception, "readRange: path, offset, length") }
+    let path = JSStringCopyCFString(nil, s) as String
+    JSStringRelease(s)
+    let offset = arg(c, n, a, 1), length = arg(c, n, a, 2)
+    guard offset >= 0, length >= 0, length < Double(1 << 31) else { return throwError(c, exception, "readRange: bad range") }
+    let fd = open(path, O_RDONLY)
+    if fd < 0 { return throwError(c, exception, "readRange: cannot open a file (errno \(errno))") }
+    defer { close(fd) }
+    let bytes = malloc(max(Int(length), 1))!
+    var got = 0
+    while got < Int(length) {
+        let r = pread(fd, bytes + got, Int(length) - got, off_t(offset) + off_t(got))
+        if r <= 0 { break }
+        got += r
+    }
+    return JSObjectMakeArrayBufferWithBytesNoCopy(c, bytes, got, { b, _ in free(b) }, nil, exception)
+})
+
 // MARK: __bdjNative
 
 let native = JSObjectMake(ctx, nil, nil)
@@ -152,6 +195,20 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))
         host_stats_read(&out)
         var values: [JSValueRef?] = out.map { JSValueMakeNumber(c, $0) }
+        return JSObjectMakeArray(c, values.count, &values, nil)
+    }),
+    ("stats_peek", { c, _, _, _, _, _ in
+        var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))
+        host_stats_peek(&out)
+        var values: [JSValueRef?] = out.map { JSValueMakeNumber(c, $0) }
+        return JSObjectMakeArray(c, values.count, &values, nil)
+    }),
+    ("mark", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(host_mark(Int32(bitPattern: u32(arg(c, n, a, 0)))))) }),
+    ("keys_read", { c, _, _, _, _, _ in
+        var count = host_keys_read(nil, 0)
+        var out = [Double](repeating: 0, count: Int(count) * 4)
+        count = min(count, host_keys_read(&out, count))
+        var values: [JSValueRef?] = out.prefix(Int(count) * 4).map { JSValueMakeNumber(c, $0) }
         return JSObjectMakeArray(c, values.count, &values, nil)
     }),
     ("timer_cost_ns", { c, _, _, _, _, _ in JSValueMakeNumber(c, host_timer_cost_ns()) }),
@@ -209,7 +266,12 @@ guard let runTimers = context.objectForKeyedSubscript("__runTimers"), !runTimers
 while true {
     let next = runTimers.call(withArguments: [])!.toDouble()
     if next < 0 { break }
-    if next > 0 { usleep(useconds_t(min(next, 1000) * 1000)) }
+    if next > 0 {
+        // the sleep is charged to its own kind while the counters are on (host.h host_mark)
+        let was = host_mark(HOST_MARK_IDLE)
+        usleep(useconds_t(min(next, 1000) * 1000))
+        if was >= 0 { host_mark(was) }
+    }
 }
 if !settled {
     print("host: the bundle neither finished nor failed, with no timer left")
