@@ -541,7 +541,11 @@ export function resolveField(jvm: Jvm, cls: JClass, index: number): JField {
   return f;
 }
 
-function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
+/**
+ * The method constant `index` of `cls` resolved (§5.4.3.3, §5.4.3.4), cached in `cls.resolved`; throws PendingThrow or
+ * the loader's errors.
+ */
+export function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
   const hit = cls.resolved[index];
   if (hit) return hit as JMethod;
   const e = cpEntry(cls, index);

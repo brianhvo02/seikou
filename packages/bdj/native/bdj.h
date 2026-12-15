@@ -163,6 +163,13 @@ uint32_t bdj_selftest(uint32_t x);
  */
 uint32_t bdj_assignable(uint32_t from, uint32_t to);
 
+/*
+ * The method C selects for resolved method id `method` on a receiver of class id `receiver`: invokeinterface's
+ * selection (tables.h bdj_select_interface) when `interface` is not 0, invokevirtual's (bdj_select_virtual) otherwise;
+ * 0 for none. A check of the tables, comparing C's answer with tables.ts recordSelectVirtual and recordSelectInterface.
+ */
+uint32_t bdj_select(uint32_t receiver, uint32_t method, uint32_t interface);
+
 /* The address of the class record of class id `id` (tables.h); 0 when it has no place yet. A check of the tables. */
 uint32_t bdj_class_record(uint32_t id);
 

@@ -174,6 +174,16 @@ export class JvmTables {
   }
 }
 
+/**
+ * The method with method id `id` when its record is live and it belongs to the same virtual machine as `m` (a method
+ * with a record); undefined otherwise. What a quick form's method operand may name.
+ */
+export function methodBeside(m: JMethod, id: number): JMethod | undefined {
+  const s = state;
+  if (s === null || m.id === 0) return undefined;
+  return s.methodOwners[m.id]?.methodById(id);
+}
+
 /** The tables a JVM keeps, if it was made with the C module. */
 export function tablesFor(jvm: { readonly tables: JvmTables | undefined }): JvmTables | undefined {
   return jvm.tables;

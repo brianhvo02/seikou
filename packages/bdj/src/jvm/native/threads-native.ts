@@ -24,8 +24,8 @@
  * nothing and says so (the caller turns that into OutOfMemoryError, or collects and tries again).
  *
  * Roots. One root source for the heap keeps every live native thread's record, areas and held monitors (exactly),
- * and its values conservatively: the low word of every slot from 0 up to the top frame's FRAME_END, as the TypeScript
- * scheduler scans a TypeScript thread's values up to its top frame's `end` (threads.ts Scheduler.roots). A reference
+ * the exception an unwind holds (THREAD_EXCEPTION, conservatively), and its values conservatively: the low word of
+ * every slot from 0 up to the top frame's FRAME_END, as the TypeScript scheduler scans a TypeScript thread's values up to its top frame's `end` (threads.ts Scheduler.roots). A reference
  * is only ever in a slot's low word, and a long's or a double's high word lies in the upper 4 bytes of the same slot,
  * so reading low words only never misses a reference; a long's, a double's or an int's low word that happens to equal
  * a live object's offset keeps that object alive, which a conservative scan may do, while a number naming no live
@@ -73,6 +73,7 @@ import {
   THREAD_DEPTH,
   THREAD_EXIT_A,
   THREAD_EXIT_B,
+  THREAD_EXCEPTION,
   THREAD_EXIT_KIND,
   THREAD_FLAGS,
   THREAD_FRAMES,
@@ -179,6 +180,9 @@ function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => vo
     exact(values - TABLE_PAYLOAD);
     exact(frames - TABLE_PAYLOAD);
     for (const lock of n.locks) if (lock !== null && lock !== undefined) exact(lock);
+    // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
+    const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
+    if (exc !== 0) maybe(exc);
     const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
     if (depth === 0) continue;
     const end = u32[(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END) >>> 2]!;

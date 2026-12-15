@@ -126,6 +126,26 @@
     return (kind);                                        \
   } while (0)
 
+/* Records the exception an unwind holds (0 for none) and the exception table entry it goes on at, in the thread record. */
+#define PEND(e, i)                                  \
+  do {                                              \
+    bdj_set_u32(t + BDJ_THREAD_EXCEPTION, (e));     \
+    bdj_set_u32(t + BDJ_THREAD_UNWIND_FROM, (i));   \
+  } while (0)
+
+/*
+ * Takes the frame record at `f` as the frame running, with pc, sp and lb already its own: its method's live record
+ * and code. A marker frame, or one whose method has no live record or no code written, exits with EXIT_UNSUPPORTED.
+ */
+#define ENTER_FRAME()                                                                \
+  do {                                                                               \
+    m = bdj_live_method(bdj_frame_method(f));                                        \
+    code_off = m == 0 ? 0 : bdj_u32(m + BDJ_METHOD_CODE);                            \
+    if ((bdj_frame_flags(f) & BDJ_FRAME_MARKER) != 0 || code_off == 0) EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0); \
+    code_length = bdj_u32(m + BDJ_METHOD_CODE_LENGTH);                               \
+    ret_targets = bdj_u32(m + BDJ_METHOD_RET_TARGETS);                               \
+  } while (0)
+
 /*
  * A reference's `bytes` bytes, tested (bdj.h BDJ_REF_OK) against the first object and HEAP_TOP as the loop holds them;
  * outside them the instruction exits with VerifyError, its detail the reference.
@@ -205,22 +225,112 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     bdj_thread_exit(t, BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
     return BDJ_EXIT_UNSUPPORTED;
   }
-  uint32_t f = bdj_frame_at(t, depth - 1);
+  /* the frame a return or an unwind does not leave in C (its depth and those below) */
+  uint32_t entry = bdj_u32(t + BDJ_THREAD_ENTRY_DEPTH);
+  if (entry == 0) entry = 1;
+  /* the thread's areas, which TypeScript replaces only between runs */
+  uint32_t frames_off = bdj_thread_frames(t);
+  uint32_t frames_cap = bdj_thread_frames_capacity(t);
+  uint32_t vals_off = bdj_thread_values(t);
+  uint32_t vals_limit = bdj_thread_values_limit(t);
+  uint32_t f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
   uint32_t pc = bdj_frame_pc(f);
   uint32_t sp = bdj_frame_sp(f);
   uint32_t lb = bdj_frame_base(f);
-  uint32_t m = bdj_method_at(bdj_frame_method(f));
-  uint32_t code_at = m == 0 ? 0 : bdj_u32(m + BDJ_METHOD_CODE);
-  if ((bdj_frame_flags(f) & BDJ_FRAME_MARKER) != 0 || code_at == 0 || (bdj_u32(m + BDJ_METHOD_FLAGS) & BDJ_METHOD_IS_LIVE) == 0) {
-    EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
-  }
-  uint32_t code_length = bdj_u32(m + BDJ_METHOD_CODE_LENGTH);
-  uint32_t ret_targets = bdj_u32(m + BDJ_METHOD_RET_TARGETS);
-  uint32_t code_off = code_at;
-  uint32_t vals_off = bdj_thread_values(t);
+  uint32_t m;
+  uint32_t code_off;
+  uint32_t code_length;
+  uint32_t ret_targets;
+  ENTER_FRAME();
   /* where the block's objects begin and end (bdj.h BDJ_REF_OK); the top moves only when the loop allocates */
   uint32_t first = bdj_u32(BDJ_HEAP_MARKS) + bdj_u32(BDJ_HEAP_MARKS_BYTES);
   uint32_t top = bdj_u32(BDJ_HEAP_TOP);
+  /* a call's state between its case and `invoke`: the method selected, the one resolved, the pc after the call */
+  uint32_t callee = 0;
+  uint32_t resolved = 0;
+  uint32_t next = 0;
+  /* a return's value slots, between its case and `ret` */
+  uint32_t nret = 0;
+  /* an unwind's state: the exception, and the exception table entry its search goes on at */
+  uint32_t exc = bdj_u32(t + BDJ_THREAD_EXCEPTION);
+  uint32_t from = exc != 0 ? bdj_u32(t + BDJ_THREAD_UNWIND_FROM) : 0;
+
+  /*
+   * The outer loop runs once per exception thrown: the unwind at its head, then the instructions (the inner loop) from
+   * the handler, or from the top frame's pc when there is no exception. An athrow or a pending exception leaves the
+   * inner loop forward to `unwound`, so both loops stay reducible (a jump into the middle of the instruction loop from
+   * outside it would make it irreducible, and the compiler's dispatch for that slows every instruction).
+   */
+  for (;;) {
+  if (exc != 0) {
+    /*
+     * Throwing `exc` from the instruction at pc: the frame's exception table is searched from entry `from` for the
+     * first entry whose range covers pc and whose catch class takes the exception (0 takes any); a match empties the
+     * operand stack to the exception alone and continues at the handler. With none, the frame is popped and the
+     * search goes on in its caller at its call's pc, until a frame TypeScript must pop (EXIT_THROW). Each entry looked
+     * at and each frame popped costs one instruction of the budget, so an unwind ends with the budget like a run of
+     * instructions (the exception and the entry to go on at kept in the thread record). An entry whose catch class is
+     * not resolved exits for TypeScript to resolve it (EXIT_RESOLVE, RESOLVE_CATCH).
+     */
+    if (!BDJ_REF_OK(first, top, exc, BDJ_OBJECT_HEADER_BYTES)) {
+      PEND(0, 0);
+      EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, exc);
+    }
+    uint32_t ec = bdj_u32(exc + BDJ_OBJECT_CLASS);
+    for (;;) {
+      uint32_t count = bdj_u32(m + BDJ_METHOD_HANDLER_COUNT);
+      uint32_t table = bdj_u32(m + BDJ_METHOD_HANDLERS);
+      uint32_t handler = UINT32_MAX;
+      for (uint32_t i = from; i < count; i++) {
+        if (budget <= 0) {
+          budget = 0;
+          PEND(exc, i);
+          EXIT(BDJ_EXIT_BUDGET, 0, 0);
+        }
+        budget--;
+        uint32_t e = table + i * BDJ_HANDLER_BYTES;
+        if (pc < bdj_u32(e + BDJ_HANDLER_START) || pc >= bdj_u32(e + BDJ_HANDLER_END)) continue;
+        uint32_t c = bdj_u32(e + BDJ_HANDLER_CATCH);
+        if ((c & BDJ_TABLE_UNRESOLVED) != 0) {
+          PEND(exc, i);
+          EXIT(BDJ_EXIT_RESOLVE, BDJ_RESOLVE_CATCH, i);
+        }
+        if (c == 0 || bdj_is_assignable(ec, c)) {
+          handler = bdj_u32(e + BDJ_HANDLER_PC);
+          break;
+        }
+      }
+      if (handler != UINT32_MAX) {
+        uint32_t locals = bdj_u32(m + BDJ_METHOD_MAX_LOCALS);
+        uint32_t args = bdj_u32(m + BDJ_METHOD_ARG_SLOTS);
+        sp = lb + (locals > args ? locals : args);
+        SET_U(sp, exc);
+        sp++;
+        pc = handler;
+        PEND(0, 0);
+        exc = 0;
+        break;
+      }
+      if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
+        PEND(exc, 0);
+        EXIT(BDJ_EXIT_THROW, exc, 0);
+      }
+      if (budget <= 0) {
+        budget = 0;
+        PEND(exc, count);
+        EXIT(BDJ_EXIT_BUDGET, 0, 0);
+      }
+      budget--;
+      depth--;
+      bdj_thread_set_depth(t, depth);
+      f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
+      pc = bdj_frame_pc(f);
+      sp = bdj_frame_sp(f);
+      lb = bdj_frame_base(f);
+      ENTER_FRAME();
+      from = 0;
+    }
+  }
 
   for (;;) {
     if (budget <= 0) {
@@ -960,14 +1070,17 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case 176: /* areturn */
         sp--;
         RAW(lb) = RAW(sp);
-        EXIT(BDJ_EXIT_RETURNED, 1, op);
+        nret = 1;
+        goto ret;
       case 173: /* lreturn */
       case 175: /* dreturn */
         sp -= 2;
         RAW(lb) = RAW(sp);
-        EXIT(BDJ_EXIT_RETURNED, 2, op);
+        nret = 2;
+        goto ret;
       case 177: /* return */
-        EXIT(BDJ_EXIT_RETURNED, 0, op);
+        nret = 0;
+        goto ret;
       case 178: /* getstatic */
       case 179: /* putstatic */
       case 180: /* getfield */
@@ -1001,11 +1114,24 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case 183: /* invokespecial */
       case 184: /* invokestatic */
       case 185: /* invokeinterface */
+        EXIT(BDJ_EXIT_RESOLVE, op, U2(pc + 1));
       case 186: /* invokedynamic */
-      case 191: /* athrow */
-      case 194: /* monitorenter */
-      case 195: /* monitorexit */
         EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 191: { /* athrow: null throws NullPointerException */
+        uint32_t e = GET_U(sp - 1);
+        if (e == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
+        NEED_REF(e, BDJ_OBJECT_HEADER_BYTES);
+        exc = e;
+        from = 0;
+        goto unwound;
+      }
+      case 194: /* monitorenter */
+      case 195: { /* monitorexit */
+        uint32_t o = GET_U(sp - 1);
+        if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
+        NEED_REF(o, BDJ_OBJECT_HEADER_BYTES);
+        EXIT(BDJ_EXIT_MONITOR, op == 194 ? BDJ_MONITOR_ENTER : BDJ_MONITOR_EXIT, o);
+      }
       case 196: { /* wide */
         uint32_t wop = U1(pc + 1);
         uint32_t n = lb + U2(pc + 2);
@@ -1213,8 +1339,113 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       }
       case BDJ_QUICK_NEEDS_INIT:
         EXIT(BDJ_EXIT_INIT_CLASS, CODE(pc + 1), 0);
+      case BDJ_QUICK_INVOKEVIRTUAL:
+      case BDJ_QUICK_INVOKESPECIAL:
+      case BDJ_QUICK_INVOKEINTERFACE: {
+        resolved = CODE(pc + 1);
+        uint32_t rm = bdj_live_method(resolved);
+        if (rm == 0) EXIT(BDJ_EXIT_CALL, 0, resolved);
+        /* the receiver, under the arguments the call site's descriptor names (the resolved method's) */
+        uint32_t recv = GET_U(sp - bdj_u32(rm + BDJ_METHOD_ARG_SLOTS));
+        if (recv == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
+        next = pc + 3;
+        if (op == BDJ_QUICK_INVOKESPECIAL) {
+          callee = resolved;
+          goto invoke;
+        }
+        uint32_t rc;
+        uint32_t rrec;
+        CLASS_OF(rc, rrec, recv);
+        (void)rrec;
+        if (op == BDJ_QUICK_INVOKEVIRTUAL) {
+          /*
+           * A receiver that is no instance of the method's class (code the check passes, which knows no types, can
+           * call a method on anything) would select a method of another descriptor, and the stack would no longer be
+           * the one the check proved: VerifyError, as a verifier would have refused the code.
+           */
+          if (!bdj_is_assignable(rc, bdj_u32(rm + BDJ_METHOD_CLASS))) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, recv);
+          callee = bdj_select_virtual(rc, resolved);
+          goto invoke;
+        }
+        if (!bdj_is_assignable(rc, bdj_u32(rm + BDJ_METHOD_CLASS))) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_INCOMPATIBLE_CLASS_CHANGE, resolved);
+        callee = bdj_select_interface(rc, resolved);
+        next = pc + 5;
+        goto invoke;
+      }
+      case BDJ_QUICK_INVOKESTATIC:
+        callee = resolved = CODE(pc + 1);
+        next = pc + 3;
+        goto invoke;
       default: /* an undefined opcode: checked code has none */
         EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
     }
+    continue;
+
+  invoke : {
+    /*
+     * A call of `callee` (0 for none selected) from the instruction at pc, its arguments on the stack: entered here
+     * when its method is plain bytecode with code written, else left to TypeScript (EXIT_CALL). The frame is pushed as
+     * threads-native.ts pushNativeFrame pushes one, after the caller's pc, next pc and sp (the arguments' base, which
+     * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call.
+     */
+    uint32_t cm = callee == 0 ? 0 : bdj_live_method(callee);
+    uint32_t cflags = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_FLAGS);
+    uint32_t ccode = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_CODE);
+    if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_IS_SYNCHRONIZED | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
+      EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
+    }
+    uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
+    uint32_t base = sp - args;
+    if (depth >= BDJ_THREAD_MAX_FRAMES) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
+    uint64_t end = (uint64_t)base + bdj_u32(cm + BDJ_METHOD_FRAME_SLOTS);
+    if (end > BDJ_THREAD_MAX_SLOTS) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
+    if (end > vals_limit || depth >= frames_cap) EXIT(BDJ_EXIT_NEEDS_STACK, (uint32_t)end, depth + 1);
+    bdj_frame_set_pc(f, pc);
+    bdj_frame_set_next_pc(f, next);
+    bdj_frame_set_sp(f, base);
+    uint32_t locals = bdj_u32(cm + BDJ_METHOD_MAX_LOCALS);
+    if (locals < args) locals = args;
+    f = frames_off + depth * BDJ_FRAME_RECORD_BYTES;
+    bdj_set_u32(f + BDJ_FRAME_METHOD, callee);
+    bdj_set_u32(f + BDJ_FRAME_BASE, base);
+    bdj_set_u32(f + BDJ_FRAME_SP, base + locals);
+    bdj_set_u32(f + BDJ_FRAME_PC, 0);
+    bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
+    bdj_set_u32(f + BDJ_FRAME_END, (uint32_t)end);
+    bdj_set_u32(f + BDJ_FRAME_FLAGS, 0);
+    depth++;
+    bdj_thread_set_depth(t, depth);
+    m = cm;
+    code_off = ccode;
+    code_length = bdj_u32(cm + BDJ_METHOD_CODE_LENGTH);
+    ret_targets = bdj_u32(cm + BDJ_METHOD_RET_TARGETS);
+    lb = base;
+    sp = base + locals;
+    pc = 0;
+    continue;
+  }
+
+  ret : {
+    /*
+     * A return of `nret` value slots, the value already at the frame's base. A frame at the entry depth or below, or
+     * one with a continuation or a monitor, is TypeScript's to pop; any other is popped here, and its caller goes on
+     * at its next pc with the value on its stack where the arguments began.
+     */
+    if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
+      EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+    }
+    uint32_t value_at = lb;
+    depth--;
+    bdj_thread_set_depth(t, depth);
+    f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
+    pc = bdj_frame_next_pc(f);
+    sp = value_at + nret;
+    lb = bdj_frame_base(f);
+    ENTER_FRAME();
+    continue;
+  }
+
+  }
+  unwound:;
   }
 }

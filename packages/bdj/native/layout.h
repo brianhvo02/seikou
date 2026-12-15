@@ -547,8 +547,33 @@
  */
 #define BDJ_THREAD_BUDGET 48
 
-/* The bytes of a thread record (its last 4 are unused). */
-#define BDJ_THREAD_RECORD_BYTES 56
+/*
+ * The offset of a 4-byte field of the thread record: The exception being thrown on the thread (an object's offset; 0
+ * for none): set by the loop when it stops an unwind (EXIT_THROW, or EXIT_BUDGET or EXIT_RESOLVE in the middle of one),
+ * and by TypeScript to have the loop throw it (an exception TypeScript made, or one a native threw). While it is not 0,
+ * the next run first unwinds it from the top frame's pc, searching that frame's exception table from entry
+ * THREAD_UNWIND_FROM; the loop sets it back to 0 at the handler that takes it. A root of the collector while not 0.
+ */
+#define BDJ_THREAD_EXCEPTION 52
+
+/*
+ * The offset of a 4-byte field of the thread record: The depth of the frame a run of the loop was entered at, set by
+ * TypeScript before the run (at least 1): a return from a frame at that depth or below, or an unwind out of one, exits
+ * to TypeScript (EXIT_RETURNED, EXIT_THROW) instead of continuing in the caller.
+ */
+#define BDJ_THREAD_ENTRY_DEPTH 56
+
+/*
+ * The offset of a 4-byte field of the thread record: While THREAD_EXCEPTION is not 0: the entry of the top frame's
+ * exception table the unwind's search continues at (0 to search it whole). The loop sets it when it stops an unwind in
+ * the middle of a table (EXIT_RESOLVE for a catch class, EXIT_BUDGET), and to 0 when it moves to a caller or a handler
+ * takes the exception; TypeScript sets it past an entry whose catch class could not be resolved, so that the search
+ * goes on without it, as the TypeScript interpreter's goes on.
+ */
+#define BDJ_THREAD_UNWIND_FROM 60
+
+/* The bytes of a thread record. */
+#define BDJ_THREAD_RECORD_BYTES 64
 
 /* Flag: the thread's areas are kept; its record and areas may be read. */
 #define BDJ_THREAD_IS_LIVE 1
@@ -598,7 +623,9 @@
 
 /*
  * The offset of a 4-byte field of the frame record: Where to continue once the call made at FRAME_PC completes;
- * FRAME_PC itself to retry the instruction.
+ * FRAME_PC itself to retry the instruction. Written with FRAME_PC (the invoke's pc) and FRAME_SP (the arguments' base,
+ * which becomes the callee's FRAME_BASE) whenever a call is made, by C or by TypeScript, before the callee's frame is
+ * pushed; a return in C continues the caller here, its sp the callee's FRAME_BASE plus the value's slots.
  */
 #define BDJ_FRAME_NEXT_PC 16
 
@@ -722,11 +749,39 @@
 #define BDJ_QUICK_INSTANCEOF 327
 
 /*
- * A getstatic, putstatic or new resolved while its class was not initialised: word pc + 1 is the class id, word pc + 2
- * the original opcode in its high 16 bits and the constant-pool index in its low 16. C exits EXIT_INIT_CLASS at it
- * every time; TypeScript rewrites it to the quick form once the class is initialised.
+ * A getstatic, putstatic, new or invokestatic resolved while its class was not initialised: word pc + 1 is the class
+ * id, word pc + 2 the original opcode in its high 16 bits and the constant-pool index in its low 16. C exits
+ * EXIT_INIT_CLASS at it every time; TypeScript rewrites it to the quick form once the class is initialised.
  */
 #define BDJ_QUICK_NEEDS_INIT 328
+
+/*
+ * invokevirtual (the TypeScript interpreter's number for it): word pc + 1 is the resolved method's id, a method with a
+ * live record whose descriptor is the call site's. The receiver is at sp minus the method's METHOD_ARG_SLOTS; the
+ * method run is selected from the receiver's class as tables.ts recordSelectVirtual selects it. A receiver whose class
+ * is not assignable to the method's class throws VerifyError (THROW_NEW_VERIFY, detail the receiver): the selection
+ * would find a method of another descriptor.
+ */
+#define BDJ_QUICK_INVOKEVIRTUAL 262
+
+/*
+ * invokespecial (the TypeScript interpreter's number): word pc + 1 is the id of the method called, after
+ * invokespecial's superclass rule.
+ */
+#define BDJ_QUICK_INVOKESPECIAL 263
+
+/*
+ * invokestatic (the TypeScript interpreter's number) of a method whose class is initialised: word pc + 1 is the
+ * method's id.
+ */
+#define BDJ_QUICK_INVOKESTATIC 264
+
+/*
+ * invokeinterface (five words): word pc + 1 is the resolved method's id; the receiver's class must implement the
+ * method's class (else IncompatibleClassChangeError), and the method run is selected as tables.ts recordSelectInterface
+ * selects it. Words pc + 3 and pc + 4 keep the count and the 0 of the class file.
+ */
+#define BDJ_QUICK_INVOKEINTERFACE 329
 
 /*
  * exit: Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and
@@ -749,26 +804,36 @@
 #define BDJ_EXIT_BUDGET 2
 
 /*
- * The top frame carried out a return instruction (its pc is at it). Its value, if any, is in the slot at the frame's
- * FRAME_BASE (where its caller's operand stack continues: the caller's sp for a call pushed by pushNativeFrame), as the
- * slot layout holds a value of its kind; THREAD_EXIT_A is the slots the value takes (0 for return, 1, or 2 for a long
- * or a double) and THREAD_EXIT_B the return instruction's opcode. The frame is still on the thread: TypeScript pops it
- * and hands the value on (to its continuation, or to a caller), and releases its monitor.
+ * The top frame carried out a return instruction (its pc is at it) and is a frame the loop does not pop itself: at
+ * THREAD_ENTRY_DEPTH or below, or with a continuation or a monitor (FRAME_HAS_CONTINUATION, FRAME_HOLDS_LOCK). Its
+ * value, if any, is in the slot at the frame's FRAME_BASE (where its caller's operand stack continues: the caller's sp
+ * for a call pushed by pushNativeFrame), as the slot layout holds a value of its kind; THREAD_EXIT_A is the slots the
+ * value takes (0 for return, 1, or 2 for a long or a double) and THREAD_EXIT_B the return instruction's opcode. The
+ * frame is still on the thread: TypeScript pops it and hands the value on (to its continuation, or to a caller), and
+ * releases its monitor.
  */
 #define BDJ_EXIT_RETURNED 3
 
 /*
- * The instruction at pc calls a method TypeScript must enter or run (a native, an intrinsic, a method made while Java
- * runs, or any call the loop does not make itself): THREAD_EXIT_A is its method id (0 for a method with no record),
- * THREAD_EXIT_B 0.
+ * The instruction at pc (an invoke in quick form, its operands still on the stack) calls a method the loop does not
+ * enter itself: THREAD_EXIT_A is the method selected (0 when the selection found none in the receiver's tables, or
+ * found a method with no live record), THREAD_EXIT_B the resolved method (the quick form's operand). The loop exits so
+ * for a method that is native, abstract, synchronized, has an intrinsic, has no code written yet (METHOD_CODE 0, which
+ * includes code the check rejected: METHOD_CODE_REJECTED) or no record. TypeScript selects again when THREAD_EXIT_A is
+ * 0, then carries out the call (a native or an intrinsic run; AbstractMethodError; VerifyError; a monitor entered and
+ * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again.
  */
 #define BDJ_EXIT_CALL 4
 
 /*
  * The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type
- * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). The
- * frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes, or
- * throw), rewrites the instruction's words in place to its quick form (the "quick forms" section: same length, same
+ * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). Or, with
+ * THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception table that covers
+ * its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and THREAD_UNWIND_FROM is it too;
+ * TypeScript resolves the class as the TypeScript interpreter's handler search does and writes its id into the entry
+ * (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when the class cannot be resolved.
+ * The frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes,
+ * or throw), rewrites the instruction's words in place to its quick form (the "quick forms" section: same length, same
  * stack effect, no branch moved), and runs the thread again at the same instruction.
  */
 #define BDJ_EXIT_RESOLVE 5
@@ -791,14 +856,19 @@
 #define BDJ_EXIT_THROW_NEW 7
 
 /*
- * An exception object is to be thrown from the instruction at pc and its frame has no handler the loop can take:
- * THREAD_EXIT_A is the exception's offset, THREAD_EXIT_B 0. TypeScript unwinds.
+ * An unwind reached a frame the loop does not pop itself and found no handler in it: a frame at THREAD_ENTRY_DEPTH or
+ * below, or one with a continuation or a monitor. THREAD_EXCEPTION and THREAD_EXIT_A are the exception's offset,
+ * THREAD_EXIT_B 0; the frame is still on the thread, at the pc the exception was thrown from or passed through.
+ * TypeScript pops it (releasing its monitor, calling its continuation) and, unless that ends the exception, runs the
+ * thread again with THREAD_EXCEPTION set, and the unwind goes on in the caller.
  */
 #define BDJ_EXIT_THROW 8
 
 /*
- * The instruction at pc enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT,
- * THREAD_EXIT_B the object's offset.
+ * The instruction at pc (monitorenter or monitorexit, its object not null and a reference inside the objects,
+ * BDJ_REF_OK, still on the stack at sp - 1) enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER
+ * or MONITOR_EXIT, THREAD_EXIT_B the object's offset. TypeScript carries out the instruction (or its exception) and
+ * resumes the thread after it.
  */
 #define BDJ_EXIT_MONITOR 9
 
@@ -814,14 +884,17 @@
 #define BDJ_EXIT_NO_ROOM 10
 
 /*
- * The loop does not carry out the instruction at pc, a valid instruction of checked code (an invoke, athrow, a monitor
- * instruction, or any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame
- * cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of
- * a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check
- * rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the
- * virtual machine, not as anything Java can see.
+ * The loop does not carry out the instruction at pc, a valid instruction of checked code (invokedynamic, or any other
+ * the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no
+ * frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else
+ * 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method
+ * (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as
+ * anything Java can see.
  */
 #define BDJ_EXIT_UNSUPPORTED 11
+
+/* EXIT_RESOLVE's THREAD_EXIT_A for an exception table entry's catch class (above every opcode). */
+#define BDJ_RESOLVE_CATCH 65536
 
 /* EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name. */
 #define BDJ_NO_OPCODE 2147483647
@@ -878,6 +951,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x2819eb06u
+#define BDJ_LAYOUT_VERSION 0xcfe201c3u
 
 #endif

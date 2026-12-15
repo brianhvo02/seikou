@@ -6,8 +6,9 @@
  * finds them, and reads and writes a thread's slots and frame records through threads.h; then runs the instruction
  * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices,
  * and over a second one in quick forms that allocates an object and an int array through the allocator, stores into
- * and loads from both, and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and
- * run by native-check.sh (npm run bdj-native:check).
+ * and loads from both, and over two that call, return and throw (a static call, an exception caught in the caller
+ * and one that leaves the entry frame); and compares the module's fmod and fmodf (fmod.c) with this machine's C
+ * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -285,6 +286,105 @@ static void check_objects(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/*
+ * Calls, returns and an unwind in the loop alone, over two static methods laid out by hand: caller(n, e) calls
+ * callee(n, e) by QUICK_INVOKESTATIC inside a range whose handler catches class `catch_id` and answers -1; callee
+ * answers n + 1, or throws e when n is 0. With n = 5 the call and the return run in C (6); with n = 0 the exception
+ * is thrown in the callee, which is popped, and caught in the caller (-1); with an unrelated catch class the unwind
+ * stops at the entry frame with EXIT_THROW and the exception in the thread record. The block is left as it was.
+ */
+static void check_calls(uint32_t first) {
+  const uint32_t EXC_ID = 3, OTHER_ID = 5;
+  const uint32_t caller_words[] = {
+    0x1a, 0x2b, BDJ_QUICK_INVOKESTATIC, 2, 0, /* 0 iload_0 aload_1 invokestatic callee */
+    0xac,                                      /* 5 ireturn */
+    0x57, 0x10, 0xff, 0xac,                    /* 6 pop bipush -1 ireturn */
+  };
+  const uint32_t callee_words[] = {
+    0x1a, 0x9a, 0x00, 0x05, /* 0 iload_0 ifne +5 (6) */
+    0x2b, 0xbf,             /* 4 aload_1 athrow */
+    0x1a, 0x04, 0x60, 0xac, /* 6 iload_0 iconst_1 iadd ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4, ne = sizeof callee_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, caller_code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t callee_code = caller_code + 4 * nc, table = callee_code + 4 * ne, display = table + BDJ_HANDLER_BYTES;
+  uint32_t rec = (display + 16 + 7) & ~7u, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  const uint32_t ids[2] = {EXC_ID, OTHER_ID};
+  for (int k = 0; k < 2; k++) {
+    uint32_t c = bdj_class_record(ids[k]);
+    set_word(c + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+    set_word(c + BDJ_CLASS_DEPTH, 0);
+    set_word(c + BDJ_CLASS_DISPLAY, display + 4 * k);
+    set_word(display + 4 * k, ids[k]);
+  }
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(caller_code + 4 * i, caller_words[i]);
+  for (uint32_t i = 0; i < ne; i++) set_word(callee_code + 4 * i, callee_words[i]);
+  set_word(table + BDJ_HANDLER_START, 0);
+  set_word(table + BDJ_HANDLER_END, 6);
+  set_word(table + BDJ_HANDLER_PC, 6);
+  uint32_t mc = bdj_method_record(1), me = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, caller_code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_HANDLERS, table);
+  set_word(mc + BDJ_METHOD_HANDLER_COUNT, 1);
+  set_word(me + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(me + BDJ_METHOD_CODE, callee_code);
+  set_word(me + BDJ_METHOD_CODE_LENGTH, ne);
+  set_word(me + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(me + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(me + BDJ_METHOD_FRAME_SLOTS, 4);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  /* the tables are below the top, as the heap's own are; the exception object above them */
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t exc = bdj_alloc(16);
+  set_word(exc + BDJ_OBJECT_CLASS, EXC_ID);
+  const int32_t ns[3] = {5, 0, 0};
+  const uint32_t catches[3] = {EXC_ID, EXC_ID, OTHER_ID};
+  const int32_t wants[3] = {6, -1, 0};
+  for (int k = 0; k < 3; k++) {
+    set_word(table + BDJ_HANDLER_CATCH, catches[k]);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 2);
+    set_word(frames + BDJ_FRAME_END, 5);
+    bdj_slot_set_int(rec, 0, ns[k]);
+    bdj_slot_set_ref(rec, 1, exc);
+    int32_t exit = bdj_run(rec, 1000);
+    if (k < 2) {
+      if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != wants[k] || bdj_thread_depth(rec) != 1) fail("a call in C did not return its value", (unsigned)k);
+      if (word(rec + BDJ_THREAD_EXCEPTION) != 0) fail("a caught exception was left in the thread record", (unsigned)k);
+    } else if (exit != BDJ_EXIT_THROW || word(rec + BDJ_THREAD_EXIT_A) != exc || word(rec + BDJ_THREAD_EXCEPTION) != exc ||
+               bdj_thread_depth(rec) != 1 || word(frames + BDJ_FRAME_PC) != 2) {
+      fail("an uncaught exception did not stop at the entry frame", (unsigned)exit);
+    }
+  }
+  printf("native-check: a static call and its return, an exception caught in the caller and one passed out, in C alone\n");
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, exc + 16 - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* The module's fmod and fmodf against this machine's C library, bit for bit (any NaN equal), on random bit patterns. */
 static void check_fmod(void) {
   uint64_t x = 0x9e3779b97f4a7c15ull;
@@ -439,6 +539,7 @@ int main(void) {
   check_threads(first);
   check_loop(first);
   check_objects(first);
+  check_calls(first);
   check_free_spans(first);
   check_fmod();
 

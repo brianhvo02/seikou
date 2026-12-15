@@ -17,7 +17,8 @@
  *   hold an abstract method's id or 0 (both AbstractMethodError); a public method of java/lang/Object (no interface
  *   id, slot -1) takes the receiver's vtable at its vtable index.
  * - Method id 0 is no method: a method made while Java runs has no record, and its call goes to TypeScript.
- * C makes the assignability decision with bdj_is_assignable below, a transcription of recordIsAssignable.
+ * C makes these decisions with bdj_is_assignable, bdj_select_virtual and bdj_select_interface below, transcriptions of
+ * recordIsAssignable, recordSelectVirtual and recordSelectInterface with the same bounds and liveness checks.
  *
  * What the caller of a selection guarantees: the method id is one resolved against a class the receiver's class is
  * assignable to (a quick form's operand, a receiver from the heap). What the selection guarantees whatever it is
@@ -91,12 +92,21 @@ static inline uint32_t bdj_itable_entry(uint32_t record, uint32_t interface_id) 
 }
 
 /*
- * Whether an object of class `from` is an instance of class `to` (checkcast, instanceof, aastore): tables.ts
- * recordIsAssignable, rule for rule (the file's head lists them). Both records must be live before anything else,
- * equal ids included; an array's question becomes its components' by the loop, never by recursion.
+ * The most array dimensions bdj_is_assignable follows: a question still open after this many steps from an array
+ * class to its component answers false. No class the loader makes has more than 255 dimensions (the class-file
+ * format's limit), so only records corrupted to name a chain of components, or a component that is the class itself,
+ * reach it; the loop then ends instead of running on with no budget to stop it.
+ */
+#define BDJ_ASSIGNABLE_STEPS 256
+
+/*
+ * Whether an object of class `from` is an instance of class `to` (checkcast, instanceof, aastore, a handler's catch
+ * class): tables.ts recordIsAssignable, rule for rule (the file's head lists them). Both records must be live before
+ * anything else, equal ids included; an array's question becomes its components' by the loop, never by recursion, for
+ * at most BDJ_ASSIGNABLE_STEPS steps.
  */
 static inline int bdj_is_assignable(uint32_t from_id, uint32_t to_id) {
-  for (;;) {
+  for (uint32_t step = 0; step < BDJ_ASSIGNABLE_STEPS; step++) {
     uint32_t from = bdj_live_class(from_id);
     uint32_t to = bdj_live_class(to_id);
     if (from == 0 || to == 0) return 0;
@@ -118,6 +128,72 @@ static inline int bdj_is_assignable(uint32_t from_id, uint32_t to_id) {
     uint32_t depth = bdj_u32(to + BDJ_CLASS_DEPTH);
     return depth <= bdj_u32(from + BDJ_CLASS_DEPTH) && bdj_u32(bdj_u32(from + BDJ_CLASS_DISPLAY) + 4u * depth) == to_id;
   }
+  return 0;
+}
+
+/* The address of method id `id`'s record when the record is live; 0 otherwise. */
+static inline uint32_t bdj_live_method(uint32_t id) {
+  uint32_t at = bdj_method_at(id);
+  return at != 0 && (bdj_u32(at + BDJ_METHOD_FLAGS) & BDJ_METHOD_IS_LIVE) != 0 ? at : 0;
+}
+
+/*
+ * The receiver's (live record `receiver`) method table entry for the interface method whose live record is `method`:
+ * a method id, or 0 when the receiver has no table for the interface or the slot is outside it (tables.ts
+ * interfaceSlot).
+ */
+static inline uint32_t bdj_interface_slot(uint32_t receiver, uint32_t method) {
+  uint32_t entry = bdj_itable_entry(receiver, bdj_u32(method + BDJ_METHOD_INTERFACE));
+  if (entry == 0) return 0;
+  uint32_t table = bdj_u32(entry + 4);
+  int32_t slot = bdj_i32(method + BDJ_METHOD_INTERFACE_SLOT);
+  return table == 0 || slot < 0 || (uint32_t)slot >= bdj_table_length(table) ? 0 : bdj_u32(table + 4u * (uint32_t)slot);
+}
+
+/* The receiver's vtable at `index`; 0 when the index is outside it (tables.ts vtableAt). */
+static inline uint32_t bdj_vtable_at(uint32_t receiver, int32_t index) {
+  uint32_t vtable = bdj_u32(receiver + BDJ_CLASS_VTABLE);
+  return vtable == 0 || index < 0 || (uint32_t)index >= bdj_u32(receiver + BDJ_CLASS_VTABLE_LENGTH) ? 0 : bdj_u32(vtable + 4u * (uint32_t)index);
+}
+
+/*
+ * `method_id` itself when its class is in the receiver's own hierarchy (the receiver's class, a class its display
+ * holds, an interface its interface table holds), else 0 (tables.ts itself).
+ */
+static inline uint32_t bdj_select_itself(uint32_t receiver_id, uint32_t receiver, uint32_t method, uint32_t method_id) {
+  uint32_t owner = bdj_u32(method + BDJ_METHOD_CLASS);
+  if (owner == receiver_id) return method_id;
+  if ((bdj_u32(receiver + BDJ_CLASS_FLAGS) & (BDJ_CLASS_IS_INTERFACE | BDJ_CLASS_IS_PRIMITIVE)) != 0) return 0;
+  if (bdj_itable_entry(receiver, owner) != 0) return method_id;
+  uint32_t depth = bdj_u32(receiver + BDJ_CLASS_DEPTH);
+  uint32_t display = bdj_u32(receiver + BDJ_CLASS_DISPLAY);
+  for (uint32_t d = 0; d < depth; d++) {
+    if (bdj_u32(display + 4u * d) == owner) return method_id;
+  }
+  return 0;
+}
+
+/* The method invokevirtual runs for resolved method `method_id` on a receiver of class `receiver_id` (tables.ts recordSelectVirtual); 0 for none. */
+static inline uint32_t bdj_select_virtual(uint32_t receiver_id, uint32_t method_id) {
+  uint32_t receiver = bdj_live_class(receiver_id);
+  uint32_t method = bdj_live_method(method_id);
+  if (receiver == 0 || method == 0) return 0;
+  int32_t index = bdj_i32(method + BDJ_METHOD_VTABLE_INDEX);
+  if (index >= 0) return bdj_vtable_at(receiver, index);
+  if (bdj_u32(method + BDJ_METHOD_INTERFACE) != 0) {
+    uint32_t sel = bdj_interface_slot(receiver, method);
+    if (sel != 0) return sel;
+  }
+  return bdj_select_itself(receiver_id, receiver, method, method_id);
+}
+
+/* The method invokeinterface runs for resolved method `method_id` on a receiver of class `receiver_id` (tables.ts recordSelectInterface); 0 for none. */
+static inline uint32_t bdj_select_interface(uint32_t receiver_id, uint32_t method_id) {
+  uint32_t receiver = bdj_live_class(receiver_id);
+  uint32_t method = bdj_live_method(method_id);
+  if (receiver == 0 || method == 0) return 0;
+  if (bdj_u32(method + BDJ_METHOD_INTERFACE) != 0) return bdj_interface_slot(receiver, method);
+  return bdj_vtable_at(receiver, bdj_i32(method + BDJ_METHOD_VTABLE_INDEX));
 }
 
 #endif
