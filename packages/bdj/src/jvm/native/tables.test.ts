@@ -14,7 +14,18 @@ import { memoryBacking } from '../block';
 import { JClass, selectMethod, type JMethod } from '../loader';
 import { Jvm } from '../jvm';
 import { wordCode } from '../interpreter';
-import { CLASSES, U32, collectNow, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '../store';
+import {
+  CLASSES,
+  U32,
+  collectNow,
+  createHeapOn,
+  heapBlockSizes,
+  instanceBytes,
+  refuseStatics,
+  registerClass,
+  resetHeap,
+  type HeapSizes,
+} from '../store';
 import { JavaThrowable } from '../values';
 import {
   CLASS_COMPONENT,
@@ -550,6 +561,54 @@ describe('class and method records in the block', () => {
     expect(theirs.methodById(om.id)).toBeUndefined();
   });
 
+  it('answers nothing for an id that is not live: dead, unwritten, 0 or beyond the directory', () => {
+    const gone = newJvm(native);
+    defineHierarchy(gone);
+    const goneClasses = gone.loader.classById.filter((c) => !c.isPrimitive).map((c) => c);
+    const deadClasses = goneClasses.map((c) => c.classId);
+    const deadMethods = goneClasses.flatMap((c) => [...c.methods.values()].map((m) => m.id));
+    // the dead receivers' Object methods and the dead classes' own
+    expect(deadClasses.length).toBeGreaterThan(5);
+    gone.dispose();
+    const object = jvm.loader.loadBoot('java/lang/Object')!;
+    const a = jvm.loader.loadBoot('t/A')!;
+    const liveClasses = [object.classId, a.classId, jvm.loader.loadBoot('t/C1')!.classId, jvm.loader.loadBoot('[I')!.classId];
+    const liveMethods = [...object.methods.values(), ...a.methods.values()].map((m) => m.id);
+    // an unwritten class id inside a chunk the directory has: an id with no record yet
+    let unwrittenClass = 0;
+    while (unwrittenClass === 0) {
+      const id = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 0, refElements: false });
+      if (classRecordAt(id) !== 0 && word(classRecordAt(id) + CLASS_FLAGS) === 0) unwrittenClass = id;
+    }
+    let unwrittenMethod = tableCounters().nextMethodId;
+    while (methodRecordAt(unwrittenMethod) === 0 || word(methodRecordAt(unwrittenMethod) + METHOD_FLAGS) !== 0) unwrittenMethod++;
+    expect(unwrittenMethod).toBeLessThan(word(HEAP_METHOD_DIRECTORY_CAPACITY) * TABLE_CHUNK_RECORDS);
+    const notLiveClasses = [...deadClasses, 0, unwrittenClass, word(HEAP_CLASS_DIRECTORY_CAPACITY) * TABLE_CHUNK_RECORDS];
+    const notLiveMethods = [...deadMethods, 0, unwrittenMethod, word(HEAP_METHOD_DIRECTORY_CAPACITY) * TABLE_CHUNK_RECORDS];
+    const wrong: string[] = [];
+    for (const d of notLiveClasses) {
+      if (recordIsAssignable(d, d)) wrong.push(`assignable ${d} ${d}`);
+      for (const l of [...liveClasses, ...notLiveClasses]) {
+        if (recordIsAssignable(d, l)) wrong.push(`assignable ${d} ${l}`);
+        if (recordIsAssignable(l, d)) wrong.push(`assignable ${l} ${d}`);
+      }
+      for (const m of [...liveMethods, ...notLiveMethods]) {
+        if (recordSelectVirtual(d, m) !== 0) wrong.push(`virtual ${d} ${m}: ${recordSelectVirtual(d, m)}`);
+        if (recordSelectInterface(d, m) !== 0) wrong.push(`interface ${d} ${m}`);
+      }
+    }
+    for (const m of notLiveMethods) {
+      for (const l of liveClasses) {
+        if (recordSelectVirtual(l, m) !== 0) wrong.push(`virtual ${l} ${m}`);
+        if (recordSelectInterface(l, m) !== 0) wrong.push(`interface ${l} ${m}`);
+      }
+    }
+    expect(wrong.slice(0, 10)).toEqual([]);
+    // the live ones still answer
+    expect(recordIsAssignable(a.classId, a.classId)).toBe(true);
+    expect(recordIsAssignable(a.classId, object.classId)).toBe(true);
+  });
+
   it('enters a catch class in the block\'s exception table once a handler search resolves it', async () => {
     const runtime = { c: ['class', 'java/lang/RuntimeException'] } as const;
     jvm.loader.define('t/H', assembleClass('t/H', [{
@@ -680,22 +739,79 @@ describe('tables written whole or not at all', () => {
   });
 
   it('fails each step of linking a class with OutOfMemoryError, changing nothing, then links it whole', () => {
-    // 300 methods: their ids need another chunk of method records, and a larger method directory
+    const CHUNK = TABLE_CHUNK_RECORDS;
+    // the method ids pad to the end of the method directory, so that the class's 302 methods need it larger and two
+    // new chunks
+    expect(tableCounters().freeMethodIds).toBe(0);
+    const methodCapacity = word(HEAP_METHOD_DIRECTORY_CAPACITY);
+    const padding = methodCapacity * CHUNK - tableCounters().nextMethodId;
+    if (padding > 0) {
+      const pad: AsmMethod[] = [];
+      for (let i = 0; i < padding; i++) pad.push(returns(`p${i}`, ICONST_1));
+      jvm.loader.define('t/PadMethods', assembleClass('t/PadMethods', pad), null, null);
+    }
+    expect(tableCounters().nextMethodId).toBe(methodCapacity * CHUNK);
+    // the class ids pad to the end of the class directory, so that each attempt's class id needs it larger and a new
+    // chunk (the ids are taken with no record, as a statics object's are)
+    const classCapacity = word(HEAP_CLASS_DIRECTORY_CAPACITY);
+    let id = 0;
+    while (id < classCapacity * CHUNK - 1) id = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 0, refElements: false });
+    expect(id).toBe(classCapacity * CHUNK - 1);
+
     const many: AsmMethod[] = [init('t/A'), returns('h', ICONST_1)];
     for (let i = 0; i < 300; i++) many.push(returns(`m${i}`, ICONST_2));
     const bytes = assembleClass('t/Many', many, [], 't/A', { interfaces: ['t/I'] });
-    const capacity = word(HEAP_METHOD_DIRECTORY_CAPACITY);
     const named = (): JClass[] => jvm.loader.classById.filter((c) => c.name === 't/Many');
+    const live = (classId: number): boolean => {
+      const r = classRecordAt(classId);
+      return r !== 0 && (word(r + CLASS_FLAGS) & CLASS_IS_LIVE) !== 0;
+    };
     const steps = failEachStep(jvm, () => void jvm.loader.define('t/Many', bytes, null, null), () => {
       expect(jvm.loader.findLoaded(null, 't/Many')).toBeNull();
       expect(named()).toEqual([]);
-      // the classes the failures made have no live record
-      for (const c of CLASSES) if (c?.name === 't/Many') expect(word(classRecordAt(c.classId) + CLASS_FLAGS) & CLASS_IS_LIVE).toBe(0);
+      // the classes the failures made have no live record, nor any place in the class directory
+      for (const c of CLASSES) {
+        if (c?.name !== 't/Many') continue;
+        expect(c.classId).toBeGreaterThanOrEqual(classCapacity * CHUNK);
+        expect(live(c.classId)).toBe(false);
+      }
+      expect(word(HEAP_CLASS_DIRECTORY_CAPACITY)).toBe(classCapacity);
+      expect(word(HEAP_METHOD_DIRECTORY_CAPACITY)).toBe(methodCapacity);
     });
-    // display, vtable, interface table, the method table for t/I, a chunk and a larger directory
-    expect(steps).toBeGreaterThanOrEqual(6);
-    expect(word(HEAP_METHOD_DIRECTORY_CAPACITY)).toBeGreaterThan(capacity);
-    expect(named()).toHaveLength(1);
+    // display, vtable, interface table, the method table for t/I, a larger method directory, two method chunks, a
+    // larger class directory and a class chunk
+    expect(steps).toBe(9);
+    expect(word(HEAP_METHOD_DIRECTORY_CAPACITY)).toBeGreaterThanOrEqual(methodCapacity + 2);
+    expect(word(HEAP_CLASS_DIRECTORY_CAPACITY)).toBeGreaterThan(classCapacity);
+    const made = named();
+    expect(made).toHaveLength(1);
+    expect(live(made[0]!.classId)).toBe(true);
+    const ids = [...made[0]!.methods.values()].map((m) => m.id);
+    expect(Math.min(...ids)).toBe(methodCapacity * CHUNK);
+    expect(Math.max(...ids)).toBeGreaterThanOrEqual((methodCapacity + 1) * CHUNK);
+    checkRecords(jvm, native);
+    checkReturnable(jvm);
+  });
+
+  it('forgets a class whose statics find no room, as it forgets one whose tables find none', () => {
+    const bytes = assembleClass('t/Statics', [returns('f', ICONST_1)], [['s', 'I']]);
+    const before = tableState();
+    refuseStatics(1);
+    let thrown: unknown = null;
+    try {
+      jvm.loader.define('t/Statics', bytes, null, null);
+    } catch (e) {
+      thrown = e;
+    }
+    refuseStatics(0);
+    expect(isOutOfMemory(jvm, thrown)).toBe(true);
+    expect(tableState()).toEqual(before);
+    expect(jvm.loader.findLoaded(null, 't/Statics')).toBeNull();
+    expect(jvm.loader.classById.filter((c) => c.name === 't/Statics')).toEqual([]);
+    // every class in the loader's list has its record
+    checkReturnable(jvm);
+    const cls = jvm.loader.define('t/Statics', bytes, null, null);
+    expect(cls.statics).not.toBe(0);
     checkRecords(jvm, native);
     checkReturnable(jvm);
   });

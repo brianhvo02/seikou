@@ -560,6 +560,18 @@ export function closeTables(t: JvmTables): void {
  * are the rules the records are written for.
  */
 
+/** The address of class id `id`'s record when the record is live; 0 for an id with no live record (0, dead, unwritten, beyond the directory). */
+function liveClassRecord(id: number): number {
+  const at = classRecordAt(id);
+  return at !== 0 && (U32[(at + CLASS_FLAGS) >>> 2]! & CLASS_IS_LIVE) !== 0 ? at : 0;
+}
+
+/** The address of method id `id`'s record when the record is live; 0 otherwise. */
+function liveMethodRecord(id: number): number {
+  const at = methodRecordAt(id);
+  return at !== 0 && (U32[(at + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0 ? at : 0;
+}
+
 /** Binary search of a class record's interface table for `interfaceId`: the entry's address, or 0. */
 function itableEntry(record: number, interfaceId: number): number {
   const table = U32[(record + CLASS_ITABLE) >>> 2]!;
@@ -582,17 +594,18 @@ function itableEntry(record: number, interfaceId: number): number {
  * interface); java/lang/Object takes any class; an array only to an array, by its component (equal ids when either is
  * primitive, else the same question for the components); otherwise the display: `toId`'s depth at most `fromId`'s and
  * `fromId`'s display holding `toId` at that depth. Arrays reach Cloneable and Serializable through their interface
- * tables. False for an id with no live record.
+ * tables. False when either id has no live record (0, dead, unwritten or beyond the directory), equal ids included.
  */
 export function recordIsAssignable(fromId: number, toId: number): boolean {
   for (;;) {
-    if (fromId === toId) return true;
-    const from = classRecordAt(fromId);
-    const to = classRecordAt(toId);
+    // both records live before anything else, equal ids included
+    const from = liveClassRecord(fromId);
+    const to = liveClassRecord(toId);
     if (from === 0 || to === 0) return false;
+    if (fromId === toId) return true;
     const ff = U32[(from + CLASS_FLAGS) >>> 2]!;
     const tf = U32[(to + CLASS_FLAGS) >>> 2]!;
-    if ((ff & tf & CLASS_IS_LIVE) === 0 || ((ff | tf) & CLASS_IS_PRIMITIVE) !== 0) return false;
+    if (((ff | tf) & CLASS_IS_PRIMITIVE) !== 0) return false;
     if ((tf & CLASS_IS_INTERFACE) !== 0) return itableEntry(from, toId) !== 0;
     if ((tf & CLASS_IS_ROOT) !== 0) return true;
     if (((ff | tf) & CLASS_IS_ARRAY) !== 0) {
@@ -622,12 +635,14 @@ function interfaceSlot(receiver: number, method: number): number {
  * receiver's vtable at the method's vtable index; for an interface's method (vtable index -1, an interface id), the
  * receiver's method table for that interface at the method's slot, or the resolved method itself when that has none;
  * otherwise (a private or final method with no vtable index) the resolved method. The caller throws
- * AbstractMethodError when the method it gets is abstract. 0 for an id with no live record.
+ * AbstractMethodError when the method it gets is abstract. 0 when either id has no live record, before any table is
+ * read.
  */
 export function recordSelectVirtual(receiverId: number, methodId: number): number {
-  const receiver = classRecordAt(receiverId);
-  const method = methodRecordAt(methodId);
-  if (receiver === 0 || method === 0 || (U32[(method + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) return 0;
+  // both records live first: a dead or unwritten record has no vtable, and reading one would read the block's header
+  const receiver = liveClassRecord(receiverId);
+  const method = liveMethodRecord(methodId);
+  if (receiver === 0 || method === 0) return 0;
   const index = U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0;
   if (index >= 0) return U32[(U32[(receiver + CLASS_VTABLE) >>> 2]! >>> 2) + index]!;
   if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method) || methodId;
@@ -640,12 +655,14 @@ export function recordSelectVirtual(receiverId: number, methodId: number): numbe
  * for an interface's method, the receiver's method table for that interface at the method's slot, which is the
  * selected method's id, possibly an abstract method's (the class's own abstract declaration), or 0 when none is
  * selected; for a public method of java/lang/Object (no interface id, slot -1), the receiver's vtable at its vtable
- * index. The caller throws AbstractMethodError for 0 and for an abstract method. 0 for an id with no live record.
+ * index. The caller throws AbstractMethodError for 0 and for an abstract method. 0 when either id has no live record,
+ * before any table is read.
  */
 export function recordSelectInterface(receiverId: number, methodId: number): number {
-  const receiver = classRecordAt(receiverId);
-  const method = methodRecordAt(methodId);
-  if (receiver === 0 || method === 0 || (U32[(method + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) return 0;
+  // both records live first: a dead or unwritten record has no vtable, and reading one would read the block's header
+  const receiver = liveClassRecord(receiverId);
+  const method = liveMethodRecord(methodId);
+  if (receiver === 0 || method === 0) return 0;
   if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method);
   const index = U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0;
   return index >= 0 ? U32[(U32[(receiver + CLASS_VTABLE) >>> 2]! >>> 2) + index]! : 0;

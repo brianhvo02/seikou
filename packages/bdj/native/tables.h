@@ -4,7 +4,9 @@
  * (packages/bdj/src/jvm/native/tables.ts, recordAt) computes the same address the same way.
  *
  * The decisions the records are written for, as tables.ts's recordIsAssignable, recordSelectVirtual and
- * recordSelectInterface make them from the records alone:
+ * recordSelectInterface make them from the records alone, each only after both ids' records are found and LIVE (a
+ * record address of 0, a dead record and an unwritten one answer false or 0 at once: their tables are 0, and reading
+ * through them would read the block's header):
  * - Assignability: a primitive class only to itself; to an interface, a search of the sorted interface table (an
  *   interface's depth is 0 and its display holds only itself: test the target's interface flag before the display);
  *   anything to java/lang/Object; an array only to an array, by components (equal ids when either is primitive);

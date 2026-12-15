@@ -507,7 +507,9 @@ export function allocateObject(id: number, record: boolean): number {
  */
 export function allocateStatics(slots: number, refSlots: Int32Array): { readonly at: number; readonly id: number } | null {
   const id = registerClass(undefined, { slots, refSlots, elementBytes: 0, refElements: false });
-  const at = allocate(id, 0, false) || inEmergency(() => allocate(id, 0, false));
+  const refused = staticsRefusals > 0;
+  if (refused) staticsRefusals--;
+  const at = refused ? 0 : allocate(id, 0, false) || inEmergency(() => allocate(id, 0, false));
   if (at === 0) {
     // no object has the id: it is free again at once
     SHAPES[id] = undefined;
@@ -515,6 +517,14 @@ export function allocateStatics(slots: number, refSlots: Int32Array): { readonly
     return null;
   }
   return { at, id };
+}
+
+/** Tests: how many of the next statics objects `allocateStatics` refuses, as if the heap and its reserve had no room. */
+let staticsRefusals = 0;
+
+/** Tests: the next `n` statics objects find no room (0 takes it back). */
+export function refuseStatics(n: number): void {
+  staticsRefusals = n;
 }
 
 /** Runs `fn` with the reserve open, for making the OutOfMemoryError. */

@@ -192,8 +192,9 @@ interface JClassInit {
 
 /** A class's statics object found no room in the heap: the loader throws OutOfMemoryError for it. */
 class NoRoomForStatics extends Error {
-  constructor(className: string) {
-    super(`no room in the BD-J heap for the static fields of ${className}`);
+  /** `cls` is the class, made only in part, whose statics found no room. */
+  constructor(readonly cls: JClass) {
+    super(`no room in the BD-J heap for the static fields of ${cls.name}`);
   }
 }
 
@@ -393,7 +394,7 @@ export class JClass {
     const refSlots: number[] = [];
     this.staticRefs.forEach((r, i) => r && refSlots.push(i));
     const made = allocateStatics(n, Int32Array.from(refSlots));
-    if (made === null) throw new NoRoomForStatics(this.name);
+    if (made === null) throw new NoRoomForStatics(this);
     this.statics = made.at;
     this.staticsId = made.id;
     this.ids?.push(made.id);
@@ -863,6 +864,7 @@ export class Loader {
     try {
       return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass));
     } catch (e) {
+      if (e instanceof NoRoomForStatics) this.forget(e.cls);
       if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
       throw e;
     }
@@ -878,12 +880,22 @@ export class Loader {
       try {
         tableClassLinked(tables, cls);
       } catch (e) {
-        // the class is not made: the loader forgets it (its ids are released with the JVM's)
-        if (e instanceof NoRoomForTables) this.classById.splice(this.classById.lastIndexOf(cls) >>> 0, 1);
+        if (e instanceof NoRoomForTables) this.forget(cls);
         throw e;
       }
     }
     return cls;
+  }
+
+  /**
+   * A class that failed to link for want of room (its statics or its tables) is not one of the loader's: it leaves
+   * the class list, so nothing roots its loader or protection domain and code over the block never meets a class
+   * with no record. Nothing else holds it, since the link threw before any cache or table took it; its ids stay in
+   * the JVM's list until the JVM is disposed.
+   */
+  private forget(cls: JClass): void {
+    const i = this.classById.lastIndexOf(cls);
+    if (i >= 0) this.classById.splice(i, 1);
   }
 
   /** `linked`, for a class whose tables find no room: OutOfMemoryError. */

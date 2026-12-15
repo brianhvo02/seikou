@@ -726,9 +726,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   garbage a collection would free. A class's statics object is taken from the reserve when the heap is at its limit,
   and class loading throws `OutOfMemoryError` when even the reserve has no room. A disc that needs more than the
   limit fails inside Java, where libbluray's JVM would grow.
-- **A class whose static fields find no room is left behind until its JVM is disposed.** It stays in its loader's
-  class list with its class id, keeping its defining loader and protection domain alive; each failed load costs one
-  id and one class record. Statics are taken from the heap's reserve, so loading a class on a heap full only of
+- **A class whose static fields find no room keeps its class id until its JVM is disposed.** It leaves its
+  loader's class list, so its defining loader and protection domain are not kept alive by it, but each failed load
+  costs one class id until the JVM goes. Statics are taken from the heap's reserve, so loading a class on a heap full only of
   garbage gets no collection and retry, and can leave too little of the reserve to make the `OutOfMemoryError`
   itself, which then stops the runtime. *Revisit if* a disc is seen to fill the heap while still loading classes.
 - **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
