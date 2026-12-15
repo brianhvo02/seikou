@@ -136,6 +136,21 @@ export class Block {
   }
 
   /**
+   * The maximum a block needs for its objects to take `room` bytes (a multiple of 8) beside its header and bitmaps:
+   * the fixed point of `room + overhead(max)`, since the bitmaps are sized for the maximum they are part of. It is
+   * reached from below in a step or two (the overhead grows by 1/32 of what it is added to), and capped at the
+   * largest block.
+   */
+  static maxFor(room: number): number {
+    let max = room;
+    for (;;) {
+      const next = Math.min(room + Block.overhead(max), BLOCK_MAX_BYTES);
+      if (next === max) return max;
+      max = next;
+    }
+  }
+
+  /**
    * A block over `buffer`, whose header already describes it (a block's bytes, or memory another party laid out the
    * same way): everything is read from the header and nothing is written. Throws when the header does not fit the
    * buffer.

@@ -238,8 +238,9 @@ const allRoots: RootSource = {
 };
 
 function create(s: HeapSizes): Block {
-  const max = s.max + RESERVE;
-  // the initial size is the room for objects: the header and the bitmaps, sized for the maximum, come on top
+  // the sizes are the room for objects: the header and the bitmaps (sized for the maximum) come on top of both, so that
+  // objects can fill the soft maximum and the reserve stays whole behind it
+  const max = Block.maxFor(s.max + RESERVE);
   const b = new Block({ initialBytes: s.initial + Block.overhead(max), maxBytes: max });
   block = b;
   softMax = s.max;

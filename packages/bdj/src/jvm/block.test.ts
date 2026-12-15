@@ -296,6 +296,15 @@ describe('Block', () => {
     }
   });
 
+  it('maxFor gives the maximum whose objects can take exactly the room asked for', () => {
+    for (const room of [8, 1024, 1 << 20, 33 * (1 << 20) + 512 * 1024, 100 * (1 << 20) + 8]) {
+      const max = Block.maxFor(room);
+      const b = new Block({ initialBytes: 64, maxBytes: max });
+      expect(b.maxBytes).toBe(max);
+      expect(max - b.firstObject).toBe(room);
+    }
+  });
+
   it('attaching reads the header and changes nothing', () => {
     const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
     b.alloc(24);
