@@ -33,6 +33,7 @@ import {
   andThen,
   complete,
   execute,
+  type Frame,
   fieldKind,
   ldc2,
   multiArray,
@@ -501,24 +502,65 @@ function initThenQuicken(jvm: Jvm, t: JThread, m: JMethod, pc: number, id: numbe
   return true;
 }
 
+/** The threads the driver runs initialisers on, by Jvm: roots of its collections while they run (they are not the scheduler's). */
+const helpers = new WeakMap<Jvm, Set<JThread>>();
+
+/** The set of `jvm`'s helper threads, its root source added to the Jvm the first time. */
+function helpersOf(jvm: Jvm): Set<JThread> {
+  let set = helpers.get(jvm);
+  if (set === undefined) {
+    const threads = new Set<JThread>();
+    set = threads;
+    helpers.set(jvm, threads);
+    // as the scheduler reads a thread's roots (threads.ts Scheduler.roots): its values up to its top frame's end, the
+    // monitors its frames hold, and what its JS code holds
+    jvm.natives.addRoots({
+      roots: (exact, maybe) => {
+        for (const t of threads) {
+          const frames = t.frames as readonly (Frame & { readonly end?: number; readonly lock?: JObject | null })[];
+          const end = frames[frames.length - 1]?.end ?? 0;
+          for (let i = 0; i < end && i < t.values.length; i++) {
+            const v = t.values[i];
+            if (typeof v === 'number') maybe(v);
+          }
+          for (const f of frames) if (f.lock) exact(f.lock);
+          for (let i = 0; i < t.held.length; i += 2) maybe(t.held[i]!);
+        }
+      },
+    });
+  }
+  return set;
+}
+
 /**
  * Initialises class `c` through the loader (JVM Specification §5.5) on a TypeScript thread of its own, run to its
- * end; throws the exception initialisation ends with. Throws an Error for an initialisation another thread has in
- * progress (the driver cannot wait).
+ * end; throws the exception initialisation ends with. The thread is a root of the Jvm's collections while it runs
+ * (the driver collects when a slice ends for want of room) and is ended and dropped after. Throws an Error for an
+ * initialisation another thread has in progress (the driver cannot wait). A driver that runs whole programs runs an
+ * initialiser on the thread that triggered it, as the TypeScript interpreter does; this one, which runs one method,
+ * uses a thread of its own.
  */
 function initialise(jvm: Jvm, c: JClass): void {
   if (c.state === 'initialized') return;
   if (c.state === 'initializing') throw new Error(`${c.name} is being initialised by another thread: the test driver cannot wait`);
   const helper = new JThread(nextThreadId++, null);
+  const running = helpersOf(jvm);
+  running.add(helper);
   let thrown: JObject | null = null;
-  const r = jvm.loader.initialize(helper, c);
-  complete(jvm, helper, andThen(r ?? undefined, () => undefined, (e) => ((thrown = e), undefined)));
-  while (helper.state !== 'terminated') {
-    const reason = execute(jvm, helper, 1_000_000);
-    if (reason === 'blocked') throw new Error(`the initialisation of ${c.name} blocked`);
-    // a slice ended for want of room: the scheduler would collect before the next
-    if (reason === 'budget') jvm.collect();
+  try {
+    const r = jvm.loader.initialize(helper, c);
+    complete(jvm, helper, andThen(r ?? undefined, () => undefined, (e) => ((thrown = e), undefined)));
+    while (helper.state !== 'terminated') {
+      const reason = execute(jvm, helper, 1_000_000);
+      if (reason === 'blocked') throw new Error(`the initialisation of ${c.name} blocked`);
+      // a slice ended for want of room: the scheduler would collect before the next
+      if (reason === 'budget') jvm.collect();
+    }
+  } finally {
+    helper.state = 'terminated';
+    running.delete(helper);
   }
+  // nothing between here and the throw's reader allocates or collects
   if (thrown !== null) throw new JavaThrowable(thrown);
 }
 

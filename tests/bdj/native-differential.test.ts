@@ -1389,6 +1389,23 @@ describe('constants by ldc', () => {
 });
 
 describe('allocation', () => {
+  it('an initialiser that allocates past the heap keeps what its own locals hold across the collections', () => {
+    // <clinit>: a = new int[1]; a[0] = 42; 25,000 times new int[1024]; v = a[0]
+    const cls = 'd/KeepsLocal';
+    const clinit = asm([
+      ICONST_0 + 1, NEWARRAY, 10, ASTORE, 0, ALOAD, 0, ICONST_0, BIPUSH, 42, 0x4f,
+      ICONST_0, ISTORE, 1,
+      { at: 'top' }, ILOAD, 1, SIPUSH, ...be2(25_000), { jump: IF_ICMPGE, to: 'end' },
+      SIPUSH, 4, 0, NEWARRAY, 10, POP, IINC, 1, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ALOAD, 0, ICONST_0, 0x2e, 0xff, 0xff, 0xff, RETURN,
+    ]);
+    // the three placeholder bytes before the return are putstatic
+    const code: Code = [...clinit.slice(0, clinit.length - 4), PUTSTATIC, { c: ['field', cls, 'v', 'I'] }, RETURN];
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 2, maxStack: 4, code }], cls, [['v', 'I']]);
+    const pair = defineBoth([{ name: 'v', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', cls, 'v', 'I'] }, IRETURN] }]);
+    expect(sameInBothModes(pair, 'v', '()I', [[], []])).toEqual([{ kind: 'value', value: 42 }, { kind: 'value', value: 42 }]);
+  });
+
   it('a loop that allocates far more than the heap holds: no room, a collection, the instruction again', () => {
     // for (i = 0; i < n; i++) { a = new int[1024]; a[0] = i; s += a[0]; } return s
     const code = asm([
