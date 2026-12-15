@@ -31,10 +31,12 @@ final class Bench: ObservableObject {
     private func run() {
         // --script audio|engine|bench runs a measurement in place of the player
         let args = ProcessInfo.processInfo.arguments
-        let script = args.firstIndex(of: "--script").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "play"
+        let script = args.contains("--native-smoke") ? "native-smoke" : args.firstIndex(of: "--script").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "play"
+        say(NativeLoop.status)
         if CommandLine.arguments.contains("--reserve") { reserveProbe { self.say($0) }; return }
         if CommandLine.arguments.contains("--swift-loop") { swiftLoopBench { self.say($0) }; crossingBench { self.say($0) }; say("swift loop done"); return }
         guard let ctx = JSContext() else { return say("no JSContext") }
+        NativeLoop.install(ctx)
         ctx.exceptionHandler = { [weak self] _, e in self?.say("exception: \(e?.toString() ?? "?") \(e?.objectForKeyedSubscript("stack")?.toString() ?? "")") }
         let sayFn: @convention(block) (String) -> Void = { [weak self] s in self?.say(s) }
         let nowFn: @convention(block) () -> Double = { CACurrentMediaTime() * 1000 }
@@ -307,6 +309,8 @@ struct ContentView: View {
 
 @main
 struct SeikouSpikeApp: App {
+    // the BD-J C module's block is reserved before anything else, and before any JavaScript context exists
+    init() { NativeLoop.reserve() }
     var body: some Scene { WindowGroup { ContentView() } }
 }
 

@@ -11,6 +11,18 @@ targets:
       - sdk: libz.tbd
     sources:
       - Sources
+      # the BD-J C module: exports.c includes alloc.c, fmod.c and loop.c, so it alone is compiled; the native check's
+      # flags (tools/bdj-native/native-check.sh), the optimisation level whatever the configuration
+      - path: ../packages/bdj/native/exports.c
+        compilerFlags: [-std=c11, -O2, -Wall, -Wextra, -Werror, -Wframe-larger-than=1024, -fno-strict-aliasing]
+      - path: ../packages/bdj/native/alloc.c
+        buildPhase: none
+      - path: ../packages/bdj/native/fmod.c
+        buildPhase: none
+      - path: ../packages/bdj/native/loop.c
+        buildPhase: none
+      - path: build/native-smoke.js
+        buildPhase: resources
       - path: build/bench.js
         buildPhase: resources
       - path: build/engine.js
@@ -62,3 +74,4 @@ targets:
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
+        HEADER_SEARCH_PATHS: [$(SRCROOT)/../packages/bdj/native]
