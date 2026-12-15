@@ -405,6 +405,14 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
   return id;
 }
 
+/**
+ * The bytes an instance of class id `id` is allocated with (its header and fields, rounded up to 8), as `allocate`
+ * and `allocateObject` take them; 0 for an array class.
+ */
+export function instanceBytes(id: number): number {
+  return OBJECT_BYTES[id] ?? 0;
+}
+
 /** The class with this id, if it is registered. */
 export function classForId(id: number): JClass | undefined {
   return CLASSES[id];

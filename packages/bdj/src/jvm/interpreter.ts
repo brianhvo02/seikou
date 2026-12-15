@@ -9,6 +9,7 @@
 
 import type { CpEntry } from './classfile';
 import { ACC_ABSTRACT, ACC_PRIVATE, LoadPending, externalName, selectMethod } from './loader';
+import { tableHandlerResolved } from './native/tables';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue, Ref } from './values';
@@ -480,12 +481,16 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
 }
 
 function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
-  for (const h of f.method.code!.handlers) {
+  const handlers = f.method.code!.handlers;
+  for (let i = 0; i < handlers.length; i++) {
+    const h = handlers[i]!;
     if (f.pc < h.startPc || f.pc >= h.endPc) continue;
     if (h.catchType === 0) return h.handlerPc;
     let type: JClass;
     try {
       type = resolveClass(jvm, f.method.cls, h.catchType);
+      // the block's copy of the exception table, if the JVM keeps one, learns the class too
+      if (jvm.tables !== undefined) tableHandlerResolved(f.method, i, type);
     } catch (e) {
       if (e instanceof JavaThrowable) continue;
       if (!(e instanceof LoadPending)) throw e;

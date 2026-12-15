@@ -870,11 +870,19 @@ export class Loader {
 
   /**
    * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it. May
-   * throw NoRoomForTables.
+   * throw NoRoomForTables, having written nothing; the class is then not one of the loader's.
    */
   private linked(cls: JClass): JClass {
     const tables = this.jvm.tables;
-    if (tables !== undefined) tableClassLinked(tables, cls);
+    if (tables !== undefined) {
+      try {
+        tableClassLinked(tables, cls);
+      } catch (e) {
+        // the class is not made: the loader forgets it (its ids are released with the JVM's)
+        if (e instanceof NoRoomForTables) this.classById.splice(this.classById.lastIndexOf(cls) >>> 0, 1);
+        throw e;
+      }
+    }
     return cls;
   }
 
@@ -970,8 +978,9 @@ export class Loader {
       classById: this.classById,
       ids: this.ids,
     });
-    component.arrayType = cls;
-    return this.linkedOrOutOfMemory(cls);
+    // cached only once its records are written: a class the loader returns always has them
+    component.arrayType = this.linkedOrOutOfMemory(cls);
+    return cls;
   }
 
   /** The primitive class for a descriptor letter (`I` gives `int`), as `int.class` stands for it. */
@@ -992,8 +1001,7 @@ export class Loader {
         classById: this.classById,
         ids: this.ids,
       });
-      this.primitives.set(code, cls);
-      this.linkedOrOutOfMemory(cls);
+      this.primitives.set(code, this.linkedOrOutOfMemory(cls));
     }
     return cls;
   }

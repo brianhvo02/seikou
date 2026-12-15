@@ -14,7 +14,8 @@ import { memoryBacking } from '../block';
 import { JClass, selectMethod, type JMethod } from '../loader';
 import { Jvm } from '../jvm';
 import { wordCode } from '../interpreter';
-import { U32, collectNow, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '../store';
+import { CLASSES, U32, collectNow, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '../store';
+import { JavaThrowable } from '../values';
 import {
   CLASS_COMPONENT,
   CLASS_DEPTH,
@@ -47,6 +48,13 @@ import {
   HEAP_CLASS_DIRECTORY_CAPACITY,
   HEAP_METHOD_DIRECTORY,
   HEAP_METHOD_DIRECTORY_CAPACITY,
+  HEAP_LIMIT,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_MAX,
+  HEAP_SIZE,
+  HEAP_STARTS,
+  HEAP_STARTS_BYTES,
   HEAP_TABLE_CLASS,
   METHOD_ARG_SLOTS,
   METHOD_CLASS,
@@ -73,8 +81,21 @@ import {
   TABLE_UNRESOLVED,
 } from './layout';
 import { loadNativeModule, type NativeModule } from './module';
-import { classRecordAt, codeFor, methodRecordAt, setInitialTableChunks, tableMemory, tablesFor } from './tables';
-import { VirtualClock, assembleClass, type AsmMethod } from '../../../../../tests/helpers/jvm-asm';
+import {
+  NoRoomForTables,
+  classRecordAt,
+  codeFor,
+  failTableAllocation,
+  methodRecordAt,
+  recordIsAssignable,
+  recordSelectInterface,
+  recordSelectVirtual,
+  setInitialTableChunks,
+  tableCounters,
+  tableMemory,
+  tablesFor,
+} from './tables';
+import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../../../../../tests/helpers/jvm-asm';
 import { readNativeModule } from '../../../../../tests/helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -153,40 +174,6 @@ function defineHierarchy(jvm: Jvm): void {
 const interfaceMethods = (i: JClass): JMethod[] =>
   [...i.methods.values()].filter((m) => !m.isStatic && (m.access & 0x0002) === 0 && m.name !== '<clinit>' && m.name !== '<init>');
 
-/** Assignability answered from the records alone, as code over the block alone answers it: no walk of JS objects. */
-function assignable(a: number, b: number): boolean {
-  if (a === b) return true;
-  const ra = classRecordAt(a);
-  const rb = classRecordAt(b);
-  const fa = word(ra + CLASS_FLAGS);
-  const fb = word(rb + CLASS_FLAGS);
-  if (((fa | fb) & CLASS_IS_PRIMITIVE) !== 0) return false;
-  if ((fb & CLASS_IS_INTERFACE) !== 0) {
-    // a binary search of the sorted interface table
-    const table = word(ra + CLASS_ITABLE);
-    let lo = 0;
-    let hi = word(ra + CLASS_ITABLE_LENGTH) - 1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      const id = word(table + 8 * mid);
-      if (id === b) return true;
-      if (id < b) lo = mid + 1;
-      else hi = mid - 1;
-    }
-    return false;
-  }
-  if ((fb & CLASS_IS_ROOT) !== 0) return true;
-  if ((fa & CLASS_IS_ARRAY) !== 0 || (fb & CLASS_IS_ARRAY) !== 0) {
-    if ((fa & fb & CLASS_IS_ARRAY) === 0) return false;
-    const ca = word(ra + CLASS_COMPONENT);
-    const cb = word(rb + CLASS_COMPONENT);
-    const primitive = ((word(classRecordAt(ca) + CLASS_FLAGS) | word(classRecordAt(cb) + CLASS_FLAGS)) & CLASS_IS_PRIMITIVE) !== 0;
-    return primitive ? ca === cb : assignable(ca, cb);
-  }
-  const depth = word(rb + CLASS_DEPTH);
-  return depth <= word(ra + CLASS_DEPTH) && word(word(ra + CLASS_DISPLAY) + 4 * depth) === b;
-}
-
 /** Checks every record of `jvm`'s classes and methods against the loader's own objects. */
 function checkRecords(jvm: Jvm, native: NativeModule): void {
   const classes = jvm.loader.classById;
@@ -230,7 +217,8 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
       vtable: c.vtable.map((m) => m.id),
       itable: itable.map((i) => i.classId),
       interfaceMethods: c.isInterface ? interfaceMethods(c).length : 0,
-      instanceBytes: plain ? (16 + 8 * c.instanceFields.length + 7) & ~7 : 0,
+      // what the heap allocates an instance with
+      instanceBytes: plain ? instanceBytes(c.classId) : 0,
     });
     // each interface's method table: the method invokeinterface selects for each slot
     itable.forEach((i, k) => {
@@ -270,7 +258,8 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
         codeLength: m.code?.code.length ?? 0,
         maxLocals: m.code?.maxLocals ?? 0,
         argSlots: m.argSlots,
-        frameSlots: m.code ? Math.max(m.code.maxLocals, m.argSlots) + m.code.maxStack : 0,
+        // the interpreter's own frame size once it has called the method
+        frameSlots: m.frameSlots ?? (m.code ? Math.max(m.code.maxLocals, m.argSlots) + m.code.maxStack : 0),
         vtableIndex: m.vtableIndex,
         iface: slot >= 0 ? c.classId : 0,
         slot,
@@ -307,11 +296,94 @@ function checkAssignability(jvm: Jvm): number {
   for (const a of classes) {
     for (const b of classes) {
       pairs++;
-      if (assignable(a.classId, b.classId) !== a.isSubclassOf(b)) wrong.push(`${a.name} -> ${b.name}`);
+      if (recordIsAssignable(a.classId, b.classId) !== a.isSubclassOf(b)) wrong.push(`${a.name} -> ${b.name}`);
     }
   }
   expect(wrong.slice(0, 10)).toEqual([]);
   return pairs;
+}
+
+
+/**
+ * For every receiver class and every method invokevirtual or invokeinterface can name on it, the records' choice equals
+ * the interpreter's: invokevirtual takes selectMethod for an interface's method (or the method itself when none),
+ * else the receiver's vtable at the method's index, else the method; invokeinterface takes selectMethod (0 for none).
+ */
+function checkDispatch(jvm: Jvm): { virtual: number; iface: number } {
+  const object = jvm.loader.loadBoot('java/lang/Object')!;
+  const objectMethods = [...object.methods.values()].filter((m) => !m.isStatic && (m.access & 0x0001) !== 0 && m.name !== '<init>');
+  let virtual = 0;
+  let iface = 0;
+  const wrong: string[] = [];
+  for (const c of jvm.loader.classById) {
+    if (c.isInterface || c.isPrimitive) continue;
+    const named: JMethod[] = [];
+    for (let s: JClass | null = c; s; s = s.superClass) for (const m of s.methods.values()) if (!m.isStatic && m.name !== '<init>' && m.name !== '<clinit>') named.push(m);
+    for (const i of c.allInterfaces()) for (const m of i.methods.values()) if (!m.isStatic && (m.access & 0x0002) === 0 && m.name !== '<clinit>') named.push(m);
+    for (const m of named) {
+      virtual++;
+      const want = m.cls.isInterface ? (selectMethod(c, m) ?? m) : m.vtableIndex >= 0 ? c.vtable[m.vtableIndex]! : m;
+      if (recordSelectVirtual(c.classId, m.id) !== want.id) wrong.push(`invokevirtual ${c.name} ${m.nativeKey}`);
+    }
+    for (const m of [...[...c.allInterfaces()].flatMap((i) => [...i.methods.values()].filter((x) => !x.isStatic && (x.access & 0x0002) === 0 && x.name !== '<clinit>')), ...objectMethods]) {
+      iface++;
+      const want = selectMethod(c, m)?.id ?? 0;
+      if (recordSelectInterface(c.classId, m.id) !== want) wrong.push(`invokeinterface ${c.name} ${m.nativeKey}`);
+    }
+  }
+  expect(wrong.slice(0, 10)).toEqual([]);
+  return { virtual, iface };
+}
+
+/**
+ * The invariant code over the block relies on: every class the loader can return (by name, as a primitive, as an
+ * array of another) has a live, whole record, and every method it declares a live record (no vtable or method table
+ * holds 0 for a method).
+ */
+function checkReturnable(jvm: Jvm): void {
+  const loader = jvm.loader;
+  const returnable = new Set<JClass>(loader.classById);
+  for (const p of loader['primitives'].values()) returnable.add(p);
+  for (const c of [...returnable]) for (let a = c.arrayType; a; a = a.arrayType) returnable.add(a);
+  for (const c of returnable) {
+    expect(loader.classById, c.name).toContain(c);
+    const r = classRecordAt(c.classId);
+    expect(r, c.name).not.toBe(0);
+    expect(word(r + CLASS_FLAGS) & CLASS_IS_LIVE, c.name).toBe(CLASS_IS_LIVE);
+    expect(word(r + CLASS_DISPLAY), c.name).not.toBe(0);
+    expect(word(r + CLASS_ELEMENT_BYTES), c.name).toBe(c.elementBytes);
+    for (const id of words(word(r + CLASS_VTABLE), word(r + CLASS_VTABLE_LENGTH))) expect(id, c.name).not.toBe(0);
+    for (const m of c.methods.values()) expect(word(methodRecordAt(m.id) + METHOD_FLAGS) & METHOD_IS_LIVE, m.nativeKey).toBe(METHOD_IS_LIVE);
+  }
+}
+
+/** Whether `e` is the OutOfMemoryError the loader throws. */
+const isOutOfMemory = (jvm: Jvm, e: unknown): boolean => e instanceof JavaThrowable && jvm.describe(e.obj).startsWith('java.lang.OutOfMemoryError');
+
+/** What a failed link must leave as it was: the tables' counters and the header's table words. */
+const tableState = (): unknown => ({ counters: tableCounters(), memory: tableMemory().classes + tableMemory().methods });
+
+/**
+ * Makes the `n`-th table allocation of `link` fail for every n until `link` needs no more: each failure is an
+ * OutOfMemoryError that changes nothing (`unchanged` holds and `tableState` is as before). Returns the allocations
+ * the link makes.
+ */
+function failEachStep(jvm: Jvm, link: () => void, unchanged: () => void): number {
+  for (let n = 1; ; n++) {
+    const before = tableState();
+    failTableAllocation(n);
+    let thrown: unknown = null;
+    try {
+      link();
+    } catch (e) {
+      thrown = e;
+    }
+    failTableAllocation(undefined);
+    if (thrown === null) return n - 1;
+    expect(isOutOfMemory(jvm, thrown), String(thrown)).toBe(true);
+    expect(tableState()).toEqual(before);
+    unchanged();
+  }
 }
 
 describe('class and method records in the block', () => {
@@ -361,6 +433,26 @@ describe('class and method records in the block', () => {
 
   it('answers assignability for every pair of loaded classes from the display and the interface table', () => {
     expect(checkAssignability(jvm)).toBeGreaterThan(9 * TABLE_CHUNK_RECORDS * TABLE_CHUNK_RECORDS);
+  });
+
+  it('selects what invokevirtual and invokeinterface select, for every receiver and every method it can be sent', () => {
+    const n = checkDispatch(jvm);
+    expect(n.virtual).toBeGreaterThan(10_000);
+    expect(n.iface).toBeGreaterThan(5_000);
+  });
+
+  it('has a live, whole record for every class the loader can return and every method of it', () => {
+    checkReturnable(jvm);
+    // the frame sizes the interpreter itself worked out for the methods it has called
+    let called = 0;
+    for (const c of jvm.loader.classById) {
+      for (const m of c.methods.values()) {
+        if (m.frameSlots === undefined) continue;
+        called++;
+        expect(word(methodRecordAt(m.id) + METHOD_FRAME_SLOTS), m.nativeKey).toBe(m.frameSlots);
+      }
+    }
+    expect(called).toBeGreaterThan(300);
   });
 
   it('keeps the word code and exception table, unchanged when the method runs and is quickened', async () => {
@@ -415,13 +507,264 @@ describe('class and method records in the block', () => {
     };
     round(20);
     collectNow();
-    const after20 = { memory: tableMemory().bytes, classes: word(HEAP_CLASS_DIRECTORY_CAPACITY), methods: word(HEAP_METHOD_DIRECTORY_CAPACITY) };
+    const mark = (): unknown => ({
+      memory: tableMemory().bytes,
+      classes: word(HEAP_CLASS_DIRECTORY_CAPACITY),
+      methods: word(HEAP_METHOD_DIRECTORY_CAPACITY),
+      nextMethodId: tableCounters().nextMethodId,
+      classIds: CLASSES.length,
+    });
+    const after20 = mark();
     round(180);
     collectNow();
-    const after200 = { memory: tableMemory().bytes, classes: word(HEAP_CLASS_DIRECTORY_CAPACITY), methods: word(HEAP_METHOD_DIRECTORY_CAPACITY) };
+    const after200 = mark();
     expect(after200).toEqual(after20);
     checkRecords(jvm, native);
   }, 120_000);
+
+  it('hands a class or method only to the Jvm it belongs to, and none of a disposed one', () => {
+    const other = newJvm(native);
+    other.loader.define('t/O', assembleClass('t/O', [init('java/lang/Object'), returns('f', ICONST_1)]), null, null);
+    const gone = newJvm(native);
+    gone.loader.define('t/O', assembleClass('t/O', [init('java/lang/Object'), returns('f', ICONST_1)]), null, null);
+    const o = other.loader.loadBoot('t/O')!;
+    const g = gone.loader.loadBoot('t/O')!;
+    const om = o.methods.get('f()I')!;
+    const gm = g.methods.get('f()I')!;
+    gone.dispose();
+    const mine = tablesFor(jvm)!;
+    const theirs = tablesFor(other)!;
+    expect(theirs.classById(o.classId)).toBe(o);
+    expect(theirs.methodById(om.id)).toBe(om);
+    expect(mine.classById(o.classId)).toBeUndefined();
+    expect(mine.methodById(om.id)).toBeUndefined();
+    const a = jvm.loader.loadBoot('t/A')!;
+    expect(mine.classById(a.classId)).toBe(a);
+    expect(theirs.classById(a.classId)).toBeUndefined();
+    for (const t of [mine, theirs, tablesFor(gone)!]) {
+      expect(t.classById(g.classId)).toBeUndefined();
+      expect(t.methodById(gm.id)).toBeUndefined();
+    }
+    other.dispose();
+    expect(theirs.classById(o.classId)).toBeUndefined();
+    expect(theirs.methodById(om.id)).toBeUndefined();
+  });
+
+  it('enters a catch class in the block\'s exception table once a handler search resolves it', async () => {
+    const runtime = { c: ['class', 'java/lang/RuntimeException'] } as const;
+    jvm.loader.define('t/H', assembleClass('t/H', [{
+      name: 'c', desc: '()I',
+      // new RuntimeException, thrown, caught as an Exception
+      code: [0xbb, runtime, 0x59, INVOKESPECIAL, { c: ['method', 'java/lang/RuntimeException', '<init>', '()V'] }, 0xbf, POP, ICONST_1, IRETURN],
+      handlers: [[0, 8, 8, 'java/lang/Exception']],
+    }]), null, null);
+    const c = jvm.loader.loadBoot('t/H')!.methods.get('c()I')!;
+    expect(codeFor(c)).not.toBe(0);
+    const entry = word(methodRecordAt(c.id) + METHOD_HANDLERS);
+    const catchType = c.code!.handlers[0]!.catchType;
+    expect(word(entry + HANDLER_CATCH)).toBe(TABLE_UNRESOLVED | catchType);
+    expect(await jvm.callStatic('t/H', 'c', '()I')).toBe(1);
+    expect(word(entry + HANDLER_CATCH)).toBe(jvm.loader.loadBoot('java/lang/Exception')!.classId);
+    checkCode(c);
+  });
+
+  it('dispatches from the records as the interpreter does, case by case', async () => {
+    const define = (name: string, methods: AsmMethod[], sup = 'java/lang/Object', opts = {}): JClass =>
+      jvm.loader.define(name, assembleClass(name, methods, [], sup, opts), null, null);
+    const ARETURN = 0xb0, INVOKEINTERFACE = 0xb9, NEW = 0xbb, DUP = 0x59, BIPUSH = 0x10;
+    const value = (name: string, v: number, access = PUBLIC): AsmMethod => ({ name, desc: '()I', access, code: [BIPUSH, v, IRETURN] });
+    const P = define('p1/P', [init('java/lang/Object'), value('pp', 10, 0), {
+      name: 'callPp', desc: '()I', access: PUBLIC, maxLocals: 1, code: [ALOAD_0, INVOKEVIRTUAL, { c: ['method', 'p1/P', 'pp', '()I'] }, IRETURN],
+    }]);
+    const Q = define('p2/Q', [init('p1/P'), value('pp', 20, 0)], 'p1/P');
+    const J = define('t2/J', [{ name: 'j', desc: '()I', access: PUBLIC | ABSTRACT }], 'java/lang/Object', { access: 0x0601 });
+    const S = define('t2/S', [init('java/lang/Object'), value('j', 30)]);
+    const T = define('t2/T', [init('t2/S')], 't2/S', { interfaces: ['t2/J'] });
+    const K = define('t2/K', [], 'java/lang/Object', { access: 0x0601, interfaces: ['t2/J'] });
+    const U = define('t2/U', [init('java/lang/Object'), value('j', 40)], 'java/lang/Object', { interfaces: ['t2/K'] });
+    const D = define('t2/D', [value('dd', 50)], 'java/lang/Object', { access: 0x0601 });
+    const V = define('t2/V', [init('java/lang/Object')], 'java/lang/Object', { interfaces: ['t2/D'] });
+    const W = define('t2/W', [init('java/lang/Object'), value('j', 60), {
+      name: 'toString', desc: '()Ljava/lang/String;', access: PUBLIC, code: [0x13, { c: ['string', 'W'] }, ARETURN],
+    }], 'java/lang/Object', { interfaces: ['t2/J'] });
+    const AbsDecl = define('t2/AbsDecl', [init('java/lang/Object'), { name: 'j', desc: '()I', access: PUBLIC | ABSTRACT }], 'java/lang/Object', { access: 0x0421, interfaces: ['t2/J'] });
+    const AbsNone = define('t2/AbsNone', [init('java/lang/Object')], 'java/lang/Object', { access: 0x0421, interfaces: ['t2/J'] });
+    const AbsSub = define('t2/AbsSub', [init('t2/AbsNone'), value('j', 70)], 't2/AbsNone');
+    const make = (cls: string): (number | { c: Const })[] => [NEW, { c: ['class', cls] }, DUP, INVOKESPECIAL, { c: ['method', cls, '<init>', '()V'] }];
+    const iface = (cls: string, name: string, desc: string): (number | { c: Const })[] => [INVOKEINTERFACE, { c: ['imethod', cls, name, desc] }, 1, 0];
+    define('t2/Run', [
+      { name: 'r1', desc: '()I', code: [...make('p2/Q'), INVOKEVIRTUAL, { c: ['method', 'p1/P', 'callPp', '()I'] }, IRETURN] },
+      { name: 'r2', desc: '()I', code: [...make('t2/T'), ...iface('t2/J', 'j', '()I'), IRETURN] },
+      { name: 'r3', desc: '()I', code: [...make('t2/U'), ...iface('t2/K', 'j', '()I'), IRETURN] },
+      { name: 'r4', desc: '()I', code: [...make('t2/V'), ...iface('t2/D', 'dd', '()I'), IRETURN] },
+      { name: 'r5', desc: '()Ljava/lang/String;', code: [...make('t2/W'), ...iface('t2/J', 'toString', '()Ljava/lang/String;'), ARETURN] },
+      { name: 'r6', desc: '()I', code: [...make('t2/AbsSub'), INVOKEVIRTUAL, { c: ['method', 't2/AbsNone', 'j', '()I'] }, IRETURN] },
+    ]);
+    const jj = J.methods.get('j()I')!;
+    const toString = jvm.loader.loadBoot('java/lang/Object')!.methods.get('toString()Ljava/lang/String;')!;
+    const pp = P.methods.get('pp()I')!;
+    // a package-private method overridden from another package takes a new vtable slot
+    expect(Q.methods.get('pp()I')!.vtableIndex).not.toBe(pp.vtableIndex);
+    expect(recordSelectVirtual(Q.classId, pp.id)).toBe(pp.id);
+    expect(recordSelectVirtual(Q.classId, Q.methods.get('pp()I')!.id)).toBe(Q.methods.get('pp()I')!.id);
+    expect(await jvm.callStatic('t2/Run', 'r1', '()I')).toBe(10);
+    // implemented only in a superclass
+    expect(recordSelectInterface(T.classId, jj.id)).toBe(S.methods.get('j()I')!.id);
+    expect(await jvm.callStatic('t2/Run', 'r2', '()I')).toBe(30);
+    // inherited through a superinterface: K.j resolves to J.j
+    expect(K.findInterfaceMethod('j', '()I')).toBe(jj);
+    expect(recordSelectInterface(U.classId, jj.id)).toBe(U.methods.get('j()I')!.id);
+    expect(await jvm.callStatic('t2/Run', 'r3', '()I')).toBe(40);
+    // a default method (class files of version 52 may have them)
+    expect(recordSelectInterface(V.classId, D.methods.get('dd()I')!.id)).toBe(D.methods.get('dd()I')!.id);
+    expect(await jvm.callStatic('t2/Run', 'r4', '()I')).toBe(50);
+    // Object's method through an interface reference: no interface id, the vtable
+    expect(J.findInterfaceMethod('toString', '()Ljava/lang/String;')).toBe(toString);
+    expect(signed(methodRecordAt(toString.id) + METHOD_INTERFACE_SLOT)).toBe(-1);
+    expect(recordSelectInterface(W.classId, toString.id)).toBe(W.methods.get('toString()Ljava/lang/String;')!.id);
+    expect(jvm.heap.jsString((await jvm.callStatic('t2/Run', 'r5', '()Ljava/lang/String;')) as never)).toBe('W');
+    // invokevirtual of an interface's method, through the interface table
+    expect(AbsNone.findMethod('j', '()I')).toBe(jj);
+    expect(recordSelectVirtual(AbsSub.classId, jj.id)).toBe(AbsSub.methods.get('j()I')!.id);
+    expect(await jvm.callStatic('t2/Run', 'r6', '()I')).toBe(70);
+    // an abstract class: its own abstract declaration is selected (abstract flag set); none at all is 0
+    const declared = recordSelectInterface(AbsDecl.classId, jj.id);
+    expect(declared).toBe(AbsDecl.methods.get('j()I')!.id);
+    expect(word(methodRecordAt(declared) + METHOD_FLAGS) & METHOD_IS_ABSTRACT).toBe(METHOD_IS_ABSTRACT);
+    expect(recordSelectInterface(AbsNone.classId, jj.id)).toBe(0);
+    expect(recordSelectVirtual(AbsNone.classId, jj.id)).toBe(jj.id);
+    // arrays
+    const c = (name: string): number => jvm.loader.loadBoot(name)!.classId;
+    const cases: [string, string, boolean][] = [
+      ['[Ljava/lang/String;', '[Ljava/lang/Object;', true],
+      ['[[Ljava/lang/String;', '[Ljava/lang/Object;', true],
+      ['[[I', '[Ljava/lang/Object;', true],
+      ['[I', '[Ljava/lang/Object;', false],
+      ['[Lt/B;', '[Lt/A;', true],
+      ['[Lt/C1;', '[Lt/I;', true],
+      ['[Lt/A;', '[Lt/B;', false],
+      ['[I', 'java/lang/Cloneable', true],
+      ['[[Ljava/lang/String;', 'java/io/Serializable', true],
+      ['[Lt/C1;', 'java/lang/Cloneable', true],
+      ['[I', '[J', false],
+      ['[I', 'java/lang/Object', true],
+      ['[I', '[I', true],
+    ];
+    for (const [from, to, want] of cases) {
+      expect(jvm.loader.loadBoot(from)!.isSubclassOf(jvm.loader.loadBoot(to)!), `${from} -> ${to}`).toBe(want);
+      expect(recordIsAssignable(c(from), c(to)), `${from} -> ${to}`).toBe(want);
+    }
+    checkRecords(jvm, native);
+  });
+});
+
+
+describe('tables written whole or not at all', () => {
+  let native: NativeModule;
+  let jvm: Jvm;
+
+  beforeAll(async () => {
+    native = await moduleHeap();
+    setInitialTableChunks(1);
+    jvm = newJvm(native);
+    defineHierarchy(jvm);
+    await jvm.boot();
+    // what making an OutOfMemoryError loads, loaded before any failure is counted
+    jvm.heap.outOfMemory();
+  }, 120_000);
+
+  afterAll(() => {
+    jvm.dispose();
+    setInitialTableChunks(undefined);
+    resetHeap();
+  });
+
+  it('fails each step of linking a class with OutOfMemoryError, changing nothing, then links it whole', () => {
+    // 300 methods: their ids need another chunk of method records, and a larger method directory
+    const many: AsmMethod[] = [init('t/A'), returns('h', ICONST_1)];
+    for (let i = 0; i < 300; i++) many.push(returns(`m${i}`, ICONST_2));
+    const bytes = assembleClass('t/Many', many, [], 't/A', { interfaces: ['t/I'] });
+    const capacity = word(HEAP_METHOD_DIRECTORY_CAPACITY);
+    const named = (): JClass[] => jvm.loader.classById.filter((c) => c.name === 't/Many');
+    const steps = failEachStep(jvm, () => void jvm.loader.define('t/Many', bytes, null, null), () => {
+      expect(jvm.loader.findLoaded(null, 't/Many')).toBeNull();
+      expect(named()).toEqual([]);
+      // the classes the failures made have no live record
+      for (const c of CLASSES) if (c?.name === 't/Many') expect(word(classRecordAt(c.classId) + CLASS_FLAGS) & CLASS_IS_LIVE).toBe(0);
+    });
+    // display, vtable, interface table, the method table for t/I, a chunk and a larger directory
+    expect(steps).toBeGreaterThanOrEqual(6);
+    expect(word(HEAP_METHOD_DIRECTORY_CAPACITY)).toBeGreaterThan(capacity);
+    expect(named()).toHaveLength(1);
+    checkRecords(jvm, native);
+    checkReturnable(jvm);
+  });
+
+  it('fails each step of making an array class, and caches it only once whole', () => {
+    const e = jvm.loader.define('t/E', assembleClass('t/E', [init('java/lang/Object')]), null, null);
+    const steps = failEachStep(jvm, () => void jvm.loader.loadBoot('[Lt/E;'), () => expect(e.arrayType).toBeNull());
+    expect(steps).toBeGreaterThanOrEqual(3);
+    expect(e.arrayType).not.toBeNull();
+    checkRecords(jvm, native);
+    checkReturnable(jvm);
+  });
+
+  it('fails each step of making a primitive class, and caches it only once whole', () => {
+    // a Jvm that has made few primitive classes yet
+    const fresh = newJvm(native);
+    fresh.heap.outOfMemory();
+    const primitives = fresh.loader['primitives'];
+    const code = (['Z', 'B', 'C', 'S', 'I', 'J', 'F', 'D'] as const).find((p) => !primitives.has(p));
+    expect(code).toBeDefined();
+    const steps = failEachStep(fresh, () => void fresh.loader.primitive(code!), () => expect(primitives.has(code!)).toBe(false));
+    expect(steps).toBeGreaterThanOrEqual(1);
+    expect(primitives.has(code!)).toBe(true);
+    checkRecords(fresh, native);
+    checkReturnable(fresh);
+    fresh.dispose();
+  });
+
+  it('writes a method\'s code whole or not at all', () => {
+    const s = jvm.loader.loadBoot('t/A')!.methods.get('s()I')!;
+    for (const n of [1, 2]) {
+      failTableAllocation(n);
+      expect(() => codeFor(s)).toThrow(NoRoomForTables);
+      failTableAllocation(undefined);
+      const r = methodRecordAt(s.id);
+      expect([word(r + METHOD_CODE), word(r + METHOD_HANDLERS), word(r + METHOD_HANDLER_COUNT)]).toEqual([0, 0, 0]);
+    }
+    expect(codeFor(s)).not.toBe(0);
+    checkCode(s);
+  });
+});
+
+describe('the directories of a heap', () => {
+  afterAll(() => {
+    failTableAllocation(undefined);
+    resetHeap();
+  });
+
+  it('are made whole or not at all, never writing over the header', async () => {
+    const native = await moduleHeap();
+    const header = (): number[] => Array.from(U32.subarray(0, HEAP_TABLE_CLASS / 4 + 1));
+    const before = header();
+    failTableAllocation(1);
+    expect(() => newJvm(native)).toThrow(NoRoomForTables);
+    expect(header()).toEqual(before);
+    // the second directory fails: the first is garbage, and the header's table words and limits stay
+    failTableAllocation(2);
+    expect(() => newJvm(native)).toThrow(NoRoomForTables);
+    const after = header();
+    for (const w of [HEAP_CLASS_DIRECTORY, HEAP_CLASS_DIRECTORY_CAPACITY, HEAP_METHOD_DIRECTORY, HEAP_METHOD_DIRECTORY_CAPACITY, HEAP_TABLE_CLASS]) {
+      expect(after[w / 4], `word ${w}`).toBe(0);
+    }
+    for (const w of [HEAP_LIMIT, HEAP_SIZE, HEAP_MAX, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES]) expect(after[w / 4]).toBe(before[w / 4]);
+    failTableAllocation(undefined);
+    const jvm = newJvm(native);
+    defineHierarchy(jvm);
+    checkRecords(jvm, native);
+    jvm.dispose();
+  });
 });
 
 describe('a Jvm without the C module', () => {
