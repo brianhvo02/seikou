@@ -1,9 +1,10 @@
 # A native interpreter loop for BD-J — Design Spec
 
 Status: Approved by the owner 2026-12-14. Stage 0 done; stage 1 (Java's objects in one block of memory, with their
-own collector) complete 2026-12-14. The thread's values (frames, locals and operand stack) are still a JavaScript
-array: they move into the block with the C loop in stage 2, because only that loop reads them there and a move before
-it would only add cost (4.2). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
+own collector) complete 2026-12-14; stage 2 (the C loop, its collector in C, and a native host on the Mac) built and
+measured 2026-12-15 (section 10), not yet switched on in the player. A thread the C loop runs keeps its values (frames,
+locals and operand stack) in the block; a thread the TypeScript interpreter runs keeps them in a JavaScript array, since
+only the loop reads them there. Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
 measurements at its end).
 
 ## 1. Why
@@ -81,9 +82,20 @@ array view across a call that may grow it. It holds:
   has it).
 - **Frame records**: per thread, a small fixed record per frame (method, base, sp, pc, next pc, flags), in place of
   `JFrame` objects. Stack traces and reflection read them.
-- **Objects**: a 16-byte header (class id; flags and identity hash; monitor word; array length), then fields at
-  fixed offsets by type size, or the array's elements packed by element type. A reference is the object's offset in
-  the block, 0 for null.
+- **Objects**: a 16-byte header (class id; identity hash; the index of the object's monitor in the monitor table, 0
+  for none; an array's length, or another object's index in the native-data table), then fields at fixed offsets by
+  type size, or the array's elements packed by element type. A reference is the object's offset in the block, 0 for
+  null.
+- **Monitors**: a table in the block, one entry per object whose monitor has been used (owner thread's token, count,
+  flags, the object), given by TypeScript at the monitor's first use and freed when a collection frees the object.
+  Both interpreters read and write it, so a monitor taken in either is taken for both; the threads blocked on a
+  monitor or waiting on it stay TypeScript's, and a flag in the entry tells the loop that a release must be
+  TypeScript's. Since the table is memory a forged reference can write, TypeScript keeps its own copy of each entry's
+  object, and the collector's roots, the sweep and every lookup go by that copy; each collection writes a changed
+  word back, and until then the loop leaves that monitor to TypeScript.
+- **The heap's header**: the allocator's state (bump pointer, free-list heads, bytes in use, collection accounting),
+  the start and mark bitmaps, and the collector's reserve (4.4), all read and written by C and TypeScript alike, as
+  `packages/bdj/native/layout.json` lays them out.
 - **Method code**: each method's quick code (the `Int32Array` of the earlier spec, same pcs), its exception table and
   the table its quick forms index.
 - **Class tables**: per class, the vtable, the field layout the collector needs (which offsets hold references),
@@ -103,14 +115,28 @@ the loop reads.
 | An unresolved reference | resolves it, rewrites the instruction to its quick form (as the TypeScript interpreter does now) |
 | A class to initialise or load | runs the initialiser or the loader |
 | An exception to raise that needs an object made (most do) | makes it and unwinds |
-| A monitor that is held, `wait`, `notify` | the scheduler's existing code |
-| No room to allocate | collects (4.4), then calls `run` again |
+| A monitor that is held, has threads queued or has no entry yet, `wait`, `notify` | the scheduler's existing code |
+| An allocation the fast path does not take (no room, a large span, the block to grow, every `multianewarray`) | carries out the instruction with TypeScript's allocator, which collects (4.4), grows the block or throws `OutOfMemoryError`, then calls `run` again after it |
+| A `goto` carrying one of the class library's loop hooks | runs the hook over the frame's locals |
+
+For a plain native (not synchronized, no intrinsic) the loop pushes the native's marker frame itself before it
+returns; TypeScript runs the native and hands back a value through `bdj_native_done`, which pops the marker, and only
+a native that throws, suspends or calls Java takes TypeScript's general path. Some small class-library calls the loop
+finishes itself in their easy cases (`METHOD_C_CALL`: `Math.min` and `max` of ints, `System.arraycopy`, `String`'s `charAt`,
+`getChars`, `indexOf`, `lastIndexOf`, `hashCode`, `equals`, `startsWith` and `String(char[], int, int)`, the two
+`append(String)`, `HashMap.hash`, `Object.getClass` and `hashCode`, `Unsafe`'s object get, put and compare-and-swap
+on reference arrays, and the float bits); every other case of the same call is left to TypeScript with the stack
+untouched. A call that needs a class initialised first is given to C only once that class is.
 
 The loop itself does: every arithmetic, stack, local, branch and switch instruction; field and array access with
 their checks; `new` and `newarray` from the allocator's fast path; plain calls and returns; `checkcast` and
-`instanceof` against the class tables; uncontended monitors (owner and count in the header's monitor word);
-finding the handler of an exception already made. Longs are real 64-bit integers there; BigInt remains only where
-TypeScript reads or writes one.
+`instanceof` against the class tables; uncontended monitors and synchronized methods (owner and count in the monitor
+table's entry); finding the handler of an exception already made. Longs are real 64-bit integers there; BigInt
+remains only where TypeScript reads or writes one. Every method's code passes a structural check in TypeScript
+before it is first written into the block (`code-check.ts`: instructions, locals, constant kinds, branch targets and
+operand stack depths), and every address the loop forms from a reference is checked against the objects; natively
+the block lies before an inaccessible reservation of at least 4 GiB, and C addresses it only as the block's base plus
+a 32-bit offset, so code that forges a reference can fault but not reach outside.
 
 There are no calls from C back into TypeScript: the loop only returns. That keeps the WebAssembly and the native
 builds identical in shape and makes the crossing cost one call per exit.
@@ -128,6 +154,12 @@ unnecessary; the pixel loops stay.
 The TypeScript interpreter is changed to the same memory too. It is how the heap is proven before any C runs, and
 it remains the fallback.
 
+`Unsafe`'s accessors refuse an offset outside the object they name (an instance offset is a field's slot, an array
+offset an element's index) or of the wrong kind for the place, with `java.lang.InternalError`, in both modes: forged
+data never reaches outside its object, and an offset out of range is undefined in Java. The loop finishes the
+reference-array forms only for an index inside the array and leaves every other case to TypeScript; under the
+collector's stress mode the puts and compare-and-swaps go to TypeScript, so that the stored reference is checked.
+
 ### 4.4 Collection
 
 Java's objects are no longer JavaScript's to free. The collector is mark and sweep and does not move objects, so
@@ -140,6 +172,15 @@ TypeScript may hold offsets and the layout of 4.1 never shifts under a view. Fre
 - It runs only when the loop has returned: when allocation fails, and by preference between a menu's frames once
   enough has been allocated since the last run. Its pause on a real disc's heap is measured in stage 0; if it would
   show in an animation, marking is split across the scheduler's slices before stage 2 ships.
+- With the C loop, the marking and sweeping are C's (`collect.c`, `bdj_collect`). TypeScript still gathers the roots
+  (validating the exact ones), and writes a collection record, each class id's reference layout from its own copy,
+  the thread records, the roots and a mark stack into the room past the bump pointer; C checks every region, marks
+  (threads conservatively, as TypeScript scans them), sweeps onto the same free lists, and answers; TypeScript then
+  zeroes what it wrote and drops the side-table entries of freed objects. That room is the collector's reserve, a
+  header word (8,264 bytes in a heap on the C module's memory, 0 in any other) that every allocator, C's and
+  TypeScript's, leaves free past the bump pointer, so a collection never grows the block and never finds no room
+  however full the heap; roots that do not fit go to C in several calls. The two collectors leave byte-identical
+  blocks. A heap the TypeScript interpreter runs keeps the TypeScript collector.
 
 ### 4.5 Builds and layout
 
@@ -312,9 +353,143 @@ Facts about the storage as stage 1 left it, for whoever writes the C loop:
 - Whether a collection's pause shows in a menu animation depends on the bytes allocated per frame, which has not
   been measured.
 
-## 10. Decisions (the owner, 2026-12-14)
+Stage 2 settled the first three: monitors went into a table in the block (4.1), the allocator's state and bitmaps
+into the block's header, and a thread the loop runs keeps its values and frame records in the block, scanned
+conservatively by both collectors.
+
+## 10. Stage 2 measurements (2026-12-15)
+
+All on an M-series Mac, with nothing else heavy running. Four engines run `interp-bench.ts`:
+
+- the TypeScript interpreter in JavaScriptCore with the JIT off (`sh tools/bdj-bench/run-jsc.sh`);
+- the native host (`sh tools/bdj-bench/native-host/run.sh`): the C compiled for the machine, in a `JSContext` with
+  `JSC_useJIT=0`, the block reserved by the program and handed to JavaScript as an `ArrayBuffer` without a copy, and
+  the loop's entry, the allocator and the collector given to JavaScript through JavaScriptCore's C API, as the Apple
+  TV app will host them. The host is signed with the right to a JIT, so that the variable is what turns it off; it
+  checks, by timing a counting loop, that the JIT is off;
+- Node in TypeScript mode (`npx tsx tools/bdj-bench/interp-bench.ts`);
+- Node with the C loop as WebAssembly (the same with `BDJ_NATIVE=1`).
+
+`run.sh disc <alias>` runs a local BD-J disc's start-up in the host instead (`ENGINE=c` or `ts`; `PROFILE=natives`
+times every native, intrinsic and loop hook). Figures are the medians of three runs taken alternately, each run's
+own figure the median of its five rounds.
+
+### The figures at the end of the stage
+
+| `interp-bench.ts` | cold | warm | collections in the five rounds |
+| --- | --- | --- | --- |
+| TypeScript, JavaScriptCore, no JIT | 402 ms (394 402 402) | 1,292 ms (1,292 1,286 1,300) | 2, 55 to 58 ms |
+| C loop, native host, no JIT | 396 ms (394 396 403) | 136 ms (135 136 137) | 4, 8 to 9 ms |
+| TypeScript, Node | 42 ms (43 42 42) | 104 ms (106 103 104) | 2, 6 to 7 ms |
+| C loop as WebAssembly, Node | 56 ms (56 56 60) | 64 ms (64 64 63) | 4, 7 to 8 ms |
+
+Every run printed every program's output right. A warm round makes 25,795 exits for 20.03 M instructions (1.3 per
+1,000), the same in the host and in Node: CALL 22,863, BUDGET 1,920, NO_ROOM 360, RETURNED 300, THROW_NEW 220,
+MONITOR 60, RESOLVE 52, THROW 20. In the host that round is 54 ms inside the loop (2.7 ns an instruction, 39% of the
+round) and 83 ms of JavaScript after its exits (3.2 µs an exit; a CALL exit 3.0 µs). A call of a C function from
+JavaScript costs about 21 ns there.
+
+Single instructions (`micro`, ns a turn over the empty loop; the empty loop's own turn first):
+
+| | empty loop | add | static call | virtual call | `getfield` | `new Object` | native `hashCode` | synchronized call | `charAt` | `Integer.valueOf` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TypeScript, JSC no JIT | 114 | 101 | 379 | 459 | 88 | 395 | 968 | 995 | 584 | 1,676 |
+| C loop, native host | 4 | 3 | 11 | 14 | 3 | 7 | 9 | 15 | 11 | 50 |
+| TypeScript, Node | 22 | 17 | 58 | 85 | 25 | 41 | 71 | 67 | 56 | 207 |
+| C loop as WebAssembly, Node | 14 | 14 | 32 | 54 | 23 | 31 | 48 | 87 | 70 | 192 |
+
+`micro` makes 25 collections: 1,210 ms in all in TypeScript without a JIT (48 ms each), 35 ms in C in the host (1.4 ms
+each). Per program (`each`, ns an instruction, TypeScript without a JIT / the host / Node TypeScript / Node
+WebAssembly): Arith 73 / 7 / 10 / 3, Arrays 47 / 3 / 5 / 2, Exceptions 82 / 17 / 37 / 5, Strings 72 / 7 / 11 / 4,
+Collections 71 / 6 / 6 / 3, Reflect 83 / 15 / 7 / 5, Sorted 71 / 6 / 5 / 3.
+
+**The gate.** Warm in the native host: 136 ms, under the 400 ms set (the stage 1 figure for TypeScript without a JIT
+was 1,291 ms, and the design's goal 800 ms). Node in native mode against TypeScript mode, warm: 64 against 104 ms.
+Both are met. The benchmark's cold round is slower with the C loop in Node (56 against 42 ms): a new JVM writes every
+class's and method's records and checks each method's code before it runs. A disc's start-up in Node is faster with
+the C loop all the same (below). The section 2 goals on the television itself are measured in the Apple TV app.
+
+### Real discs (Java's time to the first playlist call)
+
+The two local BD-J discs, BDJ_DISC_A and BDJ_DISC_B. In the host with the JIT off (`run.sh disc`); in Node with its
+JIT (`tests/bdj/bench-startup.ts`).
+
+| | BDJ_DISC_A | BDJ_DISC_B |
+| --- | --- | --- |
+| host, no JIT: C loop / TypeScript | 8,809 / 11,071 ms (1.26×) | 2,502 / 3,968 ms (1.59×) |
+| host, no JIT, wall to the same point: C / TypeScript | 10,636 / 13,595 ms | 2,777 / 4,325 ms |
+| Node, JIT: C loop as WebAssembly / TypeScript | 886 / 1,052 ms (1.19×) | 468 / 681 ms (1.46×) |
+| instructions (C loop's count) | 43.06 M | 30.08 M |
+| exits per 1,000 instructions | 8.9 | 10.6 |
+| collections: C (C engine) / TypeScript (TypeScript engine), each | 6, 8.5 / 27 ms | 4, 7.8 / 28 ms |
+
+Where the C engine's Java time goes in the host, from one run with every native timed (its own Java time 9,077 and
+2,679 ms):
+
+| | BDJ_DISC_A | BDJ_DISC_B |
+| --- | --- | --- |
+| inside the C loop | 161 ms (1.8%), 3.7 ns an instruction | 113 ms (4.2%), 3.8 ns an instruction |
+| natives', intrinsics' and loop hooks' own work (JavaScript, as in the TypeScript engine) | 6,915 ms (76%) | 787 ms (29%) |
+| exit overhead (the JavaScript around that work, resolution and class loading) | 1,949 ms (21%) | 1,747 ms (65%) |
+| collector (C) | 52 ms (0.6%) | 32 ms (1.2%) |
+
+| exit overhead by kind | BDJ_DISC_A | BDJ_DISC_B |
+| --- | --- | --- |
+| RESOLVE (61,135 and 57,822 exits; most of it class loading, which TypeScript mode pays too) | 1,080 ms | 1,039 ms |
+| CALL, beyond the callee's own work (264,945 and 205,632 exits) | 673 ms (2.5 µs each) | 525 ms (2.6 µs each) |
+| HOOK, beyond the hook (23,447 and 25,215) | 92 ms (3.9 µs each) | 76 ms (3.0 µs each) |
+| INIT_CLASS (16,547 and 16,403) | 51 ms | 51 ms |
+| RETURNED, MONITOR, NO_ROOM, BUDGET and THROW | 97 ms | 83 ms |
+
+The rows sum to about 2% more than the total: natives run while a class loads are charged to RESOLVE and also taken
+out of the CALL row with the rest of the natives' own work.
+
+The own work of BDJ_DISC_A is mostly decompressing jars (`Inflater.inflateBytes`, 2.4 s), decoding and drawing images
+(`drawImageN` 1.9 s, the `setPixels` and `PNGImageDecoder.produceImage` hooks 1.4 s, `Libbluray.updateGraphicN` 0.4
+s), the same in both engines; BDJ_DISC_B's is class loading and decompressing.
+
+**The benchmark's gain does not carry to real discs.** The C loop runs the benchmark's warm round 9.5 times faster
+than the TypeScript interpreter without a JIT, and a disc's start-up only 1.26 and 1.59 times. The benchmark is
+almost all instructions; a disc's start-up is not. The loop itself is a few per cent of a disc's Java time; the rest
+is the natives' own JavaScript work, resolution and class loading, and the exits around them, which neither the loop
+nor a faster exit removes. A menu key press, measured on the same discs with the host on 2026-12-15 before the exit
+work below, took the same 22 to 26 ms in both engines: about 90,000 instructions at about 20 exits per 1,000.
+
+### How each piece moved the figures
+
+| Piece (2026-12-14 to 2026-12-15) | Figures, before → after |
+| --- | --- |
+| The driver complete, every suite in native mode | Node warm with the C loop 217 ms against 111 for TypeScript; 14.8 exits per 1,000 |
+| Monitors in the block (C takes uncontended monitors and synchronized methods), a cheaper call of a native | Node warm 218 → 91 ms, cold 82 → 72 ms; exits 14.8 → 6.8 per 1,000 (MONITOR 120,717 → 81 a round) |
+| The first twelve library calls finished in C | Node warm 91 → 77 ms; exits 6.8 → 2.8 per 1,000 |
+| The native host, first measured | host warm 250 ms, cold 490 ms; 5.1 µs of JavaScript a CALL exit; a native `hashCode` 3,354 ns, against 1,122 in TypeScript without a JIT |
+| The driver's exit path made lean (no argument arrays, records read directly) | host warm 246 → 188 ms; a CALL exit 5.0 → 3.4 µs; native `hashCode` 3,365 → 1,411 ns; Node warm 77 → 71 ms |
+| The first disc start-ups in the host (on a loaded machine) | Java C / TypeScript: BDJ_DISC_A 10,165 / 12,170 ms, BDJ_DISC_B 3,041 / 4,340 ms |
+| The collector in C | per collection without a JIT: the bench 20 → 2.3 ms, `micro` 49.5 → 1.4 ms, BDJ_DISC_A 36 → 9 ms, BDJ_DISC_B 33 → 8 ms; disc Java (C / TypeScript, a quiet machine) 9,083 / 10,780 and 2,894 / 4,120 ms |
+| Exits cut: the marker frame pushed by C, the next pc from the caller's record, eight more library calls in C, a cheaper code check | host warm 187 → 145 ms; disc Java 9,083 → 8,824 and 2,894 → 2,612 ms; exit overhead 2,269 → 1,993 ms (−12%) and 2,078 → 1,796 ms (−14%) |
+
+The exit work missed both of its bars: exit overhead was to fall by 40% and fell by 12% and 14%; Java's time was to
+fall to 8,311 and 2,188 ms and fell to 8,824 and 2,612 (−2.9% and −9.7%). What it left is class loading and the
+natives that do the host's work (decompressing, images, jar manifests, reads), which the exits cannot remove.
+
+### Costs accepted
+
+- TypeScript mode, JavaScriptCore without a JIT: +8.1% for stage 1 (accepted 2026-12-14), and a further +2.0% for
+  monitors in the block (accepted 2026-12-15). Node with a JIT shows neither.
+- The C loop allocates more than TypeScript mode over the benchmark's rounds (40 against 25 MB: the records and code
+  it writes into the block) and collects twice as often, each collection far cheaper.
+
+## 11. Decisions (the owner)
+
+2026-12-14:
 
 - The Apple TV app is meant to become a real part of the project, given that it is feasible; this work has its main
   user there.
 - A long-lived branch that changes about 40 files of the BD-J package over weeks is accepted; other BD-J work waits
   or is merged into it.
+
+2026-12-15:
+
+- The further +2.0% of TypeScript mode without a JIT is accepted (section 10).
+- The next stage moves natives into C or host code: image decoding and drawing, and decompression, which are most of
+  a disc's start-up in either engine. It is designed separately.
