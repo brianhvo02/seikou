@@ -1088,6 +1088,68 @@ describe('what the loop leaves to the driver', () => {
     }
     sameInBothModes(pair, 'caller', '()I', [[]]);
   });
+
+  it('an exception the loop leaves to the driver to unwind (a lock it cannot give back) stays a root while a catch class is linked', () => {
+    const rte = 'java/lang/RuntimeException';
+    // another catch class of the class library no other test loads
+    const unloaded = 'java/io/UTFDataFormatException';
+    expect(nJvm.loader.findLoaded(null, unloaded)).toBeFalsy();
+    const make = [0xbb, { c: ['class', rte] as Const }, 0x59, 0xb7, { c: ['method', rte, '<init>', '()V'] as Const }];
+    const name = `d/C${classCount++}`;
+    const pair = defineBoth([
+      { name: 'thrower', desc: '()V', access: 0x0029, maxLocals: 4, maxStack: 2, code: [...make, 0xbf] },
+      {
+        name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1,
+        code: [INVOKESTATIC, { c: ['method', name, 'thrower', '()V'] }, ICONST_0, IRETURN, 0xc1, { c: ['class', rte] }, IRETURN],
+        handlers: [[0, 3, 5, unloaded], [0, 3, 5, rte]],
+      },
+      { name: 'warm', desc: '()V', maxLocals: 0, maxStack: 2, code: [...make, 0x57, RETURN] },
+    ], name);
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    expect(executeMethodNative(nJvm, native, pair.nat.methods.get('warm()V')!, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED });
+    const caller = pair.nat.methods.get('caller()I')!;
+    expect(codeFor(caller)).not.toBe(0);
+    expect(codeFor(pair.nat.methods.get('thrower()V')!)).not.toBe(0);
+    // the class's monitor made, then another thread put in its entry set: the loop takes the monitor at the call
+    // (it is free), but cannot give it back at the unwind (a release must hand it on), and exits there
+    const mirror = nJvm.mirror(pair.nat);
+    const waiter = new JThread(nextId++, null);
+    expect(nJvm.threads.monitorEnter(waiter, mirror)).toBe(true);
+    nJvm.threads.monitorExit(waiter, mirror);
+    const m = monitorOf(mirror)!;
+    m.entrySet.push(waiter);
+    m.entrySetChanged();
+    const before = collectionCount();
+    const exits: number[] = [];
+    let armed = false;
+    try {
+      const o = executeMethodNative(nJvm, native, caller, [], {
+        thread: t,
+        observe: (exit) => {
+          exits.push(exit);
+          if (exit === EXIT_THROW && !armed) {
+            armed = true;
+            // the waiter goes (it never runs), so that the release the driver makes hands the monitor to no one
+            m.entrySet.length = 0;
+            m.entrySetChanged();
+            failTableAllocation(1);
+          }
+        },
+      });
+      expect(exits).toContain(EXIT_THROW);
+      expect(armed).toBe(true);
+      expect(collectionCount()).toBeGreaterThan(before);
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: 1 });
+      expect(monitorOf(mirror)?.owner ?? null).toBeNull();
+    } finally {
+      m.entrySet.length = 0;
+      m.entrySetChanged();
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
+    sameInBothModes(pair, 'caller', '()I', [[]]);
+  });
 });
 
 // --- calls, returns and exceptions ---------------------------------------------------------------------------------

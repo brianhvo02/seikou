@@ -7,8 +7,9 @@
  * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices,
  * and over a second one in quick forms that allocates an object and an int array through the allocator, stores into
  * and loads from both, and over two that call, return and throw (a static call, an exception caught in the caller
- * and one that leaves the entry frame); and compares the module's fmod and fmodf (fmod.c) with this machine's C
- * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
+ * and one that leaves the entry frame), and over two that take and give back monitors (recursive entries, a
+ * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript); and compares the
+ * module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -387,6 +388,147 @@ static void check_calls(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/*
+ * Monitors in the loop alone, over two static methods laid out by hand with a monitor table of 4 entries: caller(n, o)
+ * enters o's monitor twice, calls callee(n, o) (static synchronized, on its class's mirror) inside a range whose
+ * handler catches anything, and leaves o's monitor twice, answering callee's value or -1; callee answers n + 1, or
+ * throws o when n is 0. Free monitors are taken and given back in C (the call and its return, the unwind through the
+ * synchronized frame), and a held count is entered and left again; a monitor another thread holds, a count at its
+ * limit, an entry index past the table and an entry naming another object each exit EXIT_MONITOR changing nothing;
+ * a release that must be handed on (MONITOR_QUEUED) leaves the return, and the unwind, to TypeScript. The block is left
+ * as it was.
+ */
+static void check_monitors(uint32_t first) {
+  const uint32_t CLASS_ID = 6, TOKEN = 7, OTHER = 9;
+  const uint32_t caller_words[] = {
+    0x2b, 0xc2, 0x2b, 0xc2,                         /*  0 aload_1 monitorenter aload_1 monitorenter */
+    0x1a, 0x2b, BDJ_QUICK_INVOKESTATIC, 2, 0,       /*  4 iload_0 aload_1 invokestatic callee */
+    0x2b, 0xc3, 0x2b, 0xc3, 0xac,                   /*  9 aload_1 monitorexit aload_1 monitorexit ireturn */
+    0x57, 0x2b, 0xc3, 0x2b, 0xc3, 0x10, 0xff, 0xac, /* 14 pop, the same exits, bipush -1 ireturn */
+  };
+  const uint32_t callee_words[] = {
+    0x1a, 0x9a, 0x00, 0x05, /* 0 iload_0 ifne +5 (6) */
+    0x2b, 0xbf,             /* 4 aload_1 athrow */
+    0x1a, 0x04, 0x60, 0xac, /* 6 iload_0 iconst_1 iadd ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4, ne = sizeof callee_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, caller_code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t callee_code = caller_code + 4 * nc, table = callee_code + 4 * ne;
+  uint32_t monitors = (table + BDJ_HANDLER_BYTES + 7) & ~7u;
+  uint32_t rec = monitors + 4 * BDJ_MONITOR_ENTRY_BYTES, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(caller_code + 4 * i, caller_words[i]);
+  for (uint32_t i = 0; i < ne; i++) set_word(callee_code + 4 * i, callee_words[i]);
+  set_word(table + BDJ_HANDLER_START, 4);
+  set_word(table + BDJ_HANDLER_END, 9);
+  set_word(table + BDJ_HANDLER_PC, 14);
+  set_word(table + BDJ_HANDLER_CATCH, 0);
+  uint32_t mc = bdj_method_record(1), me = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, caller_code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 5);
+  set_word(mc + BDJ_METHOD_HANDLERS, table);
+  set_word(mc + BDJ_METHOD_HANDLER_COUNT, 1);
+  set_word(me + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_SYNCHRONIZED);
+  set_word(me + BDJ_METHOD_CLASS, CLASS_ID);
+  set_word(me + BDJ_METHOD_CODE, callee_code);
+  set_word(me + BDJ_METHOD_CODE_LENGTH, ne);
+  set_word(me + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(me + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(me + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(me + BDJ_METHOD_FRAME_SLOTS, 4);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(rec + BDJ_THREAD_TOKEN, TOKEN);
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t o = bdj_alloc(16), mirror = bdj_alloc(16), stranger = bdj_alloc(16);
+  /* the class's mirror, and the monitor table: entry 1 is o's, entry 2 the mirror's, entry 3 another object's */
+  set_word(bdj_class_record(CLASS_ID) + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE);
+  set_word(bdj_class_record(CLASS_ID) + BDJ_CLASS_MIRROR, mirror);
+  set_word(BDJ_HEAP_MONITORS, monitors);
+  set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+  const uint32_t objects[3] = {o, mirror, stranger};
+  for (uint32_t i = 0; i < 3; i++) {
+    set_word(objects[i] + BDJ_OBJECT_MONITOR, i + 1);
+    set_word(monitors + (i + 1) * BDJ_MONITOR_ENTRY_BYTES + BDJ_MONITOR_OBJECT, objects[i]);
+  }
+  uint32_t eo = monitors + BDJ_MONITOR_ENTRY_BYTES, em = eo + BDJ_MONITOR_ENTRY_BYTES;
+  /* one case: the entries' owner, count and flags set, a run of caller(n, o), its exit and value */
+  struct { int32_t n; uint32_t o_owner, o_count, m_flags, o_index; int32_t exit; uint32_t depth; int32_t value; } cases[] = {
+    {5, 0, 0, 0, 1, BDJ_EXIT_RETURNED, 1, 6},                         /* a call and its return, all in C */
+    {0, 0, 0, 0, 1, BDJ_EXIT_RETURNED, 1, -1},                        /* an unwind through the synchronized frame */
+    {5, TOKEN, 3, 0, 1, BDJ_EXIT_RETURNED, 1, 6},                     /* held 3 times already: entered and left again */
+    {5, OTHER, 1, 0, 1, BDJ_EXIT_MONITOR, 1, 0},                      /* another thread holds it */
+    {5, TOKEN, UINT32_MAX, 0, 1, BDJ_EXIT_MONITOR, 1, 0},             /* its count at its limit */
+    {5, 0, 0, 0, 4, BDJ_EXIT_MONITOR, 1, 0},                          /* an index past the table */
+    {5, 0, 0, 0, 3, BDJ_EXIT_MONITOR, 1, 0},                          /* another object's entry */
+    {5, 0, 0, BDJ_MONITOR_QUEUED, 1, BDJ_EXIT_RETURNED, 2, 6},        /* the callee's last release must be handed on */
+    {0, 0, 0, BDJ_MONITOR_QUEUED, 1, BDJ_EXIT_THROW, 2, 0},           /* and so must the unwind's */
+  };
+  for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+    set_word(eo + BDJ_MONITOR_OWNER, cases[k].o_owner);
+    set_word(eo + BDJ_MONITOR_COUNT, cases[k].o_count);
+    set_word(em + BDJ_MONITOR_OWNER, 0);
+    set_word(em + BDJ_MONITOR_COUNT, 0);
+    set_word(em + BDJ_MONITOR_FLAGS, cases[k].m_flags);
+    set_word(o + BDJ_OBJECT_MONITOR, cases[k].o_index);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(rec + BDJ_THREAD_EXCEPTION, 0);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 2);
+    set_word(frames + BDJ_FRAME_END, 5);
+    set_word(frames + BDJ_FRAME_FLAGS, 0);
+    bdj_slot_set_int(rec, 0, cases[k].n);
+    bdj_slot_set_ref(rec, 1, o);
+    uint8_t before[4 * BDJ_MONITOR_ENTRY_BYTES];
+    memcpy(before, block + monitors, sizeof before);
+    int32_t exit = bdj_run(rec, 1000);
+    uint32_t depth = bdj_thread_depth(rec);
+    if (exit != cases[k].exit || depth != cases[k].depth) {
+      fail("a monitor case exited otherwise", k);
+      continue;
+    }
+    if (exit == BDJ_EXIT_RETURNED && depth == 1) {
+      if (bdj_slot_int(rec, 0) != cases[k].value) fail("a monitor case's value is wrong", k);
+      if (word(eo + BDJ_MONITOR_OWNER) != cases[k].o_owner || word(eo + BDJ_MONITOR_COUNT) != cases[k].o_count) fail("o's monitor was not given back as it was", k);
+      if (word(em + BDJ_MONITOR_OWNER) != 0 || word(em + BDJ_MONITOR_COUNT) != 0) fail("the mirror's monitor was not given back", k);
+    } else if (exit == BDJ_EXIT_MONITOR) {
+      if (word(rec + BDJ_THREAD_EXIT_A) != BDJ_MONITOR_ENTER || word(rec + BDJ_THREAD_EXIT_B) != o || word(frames + BDJ_FRAME_PC) != 1) fail("a refused monitorenter's exit is wrong", k);
+      if (memcmp(before, block + monitors, sizeof before) != 0) fail("a refused monitorenter changed the table", k);
+    } else {
+      /* the callee's frame left to TypeScript, holding the mirror's monitor, which the loop did not give back */
+      uint32_t f = frames + BDJ_FRAME_RECORD_BYTES;
+      if (bdj_frame_flags(f) != BDJ_FRAME_HOLDS_LOCK || word(f + BDJ_FRAME_LOCK) != mirror) fail("the synchronized frame does not name its lock", k);
+      if (word(em + BDJ_MONITOR_OWNER) != TOKEN || word(em + BDJ_MONITOR_COUNT) != 1) fail("the mirror's monitor is not held once", k);
+      if (word(eo + BDJ_MONITOR_OWNER) != TOKEN || word(eo + BDJ_MONITOR_COUNT) != 2) fail("o's monitor is not held twice", k);
+      if (exit == BDJ_EXIT_THROW && word(rec + BDJ_THREAD_EXCEPTION) != o) fail("the exception is not pending", k);
+    }
+  }
+  printf("native-check: monitors entered, left, refused and left to TypeScript in the loop as the cases require\n");
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, stranger + 16 - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* The module's fmod and fmodf against this machine's C library, bit for bit (any NaN equal), on random bit patterns. */
 static void check_fmod(void) {
   uint64_t x = 0x9e3779b97f4a7c15ull;
@@ -458,7 +600,10 @@ static void check_free_spans(uint32_t first) {
  * start, cannot be touched: the method record's code address, or the thread's values area address, overwritten with
  * an offset near 4 GiB (`which` 0 or 1), where the run must fault (SIGSEGV or SIGBUS) in the child process it runs
  * in, rather than reach anything beyond the mapping; or the frame's pc set to 2^30 with a code length that allows it
- * (`which` 2), whose code word's offset wraps to the code's start: the run returns 0 (exit status 0).
+ * (`which` 2), whose code word's offset wraps to the code's start: the run returns 0 (exit status 0). With `which` 3
+ * and 4 the run is a monitorenter of an object whose monitor table address (HEAP_MONITORS) is forged: near 4 GiB, its
+ * entry past the block, where the run must fault; or 16 bytes short of 4 GiB, its entry 1 wrapping to the block's
+ * header, which names no object: the enter is refused (EXIT_MONITOR, exit status 0).
  */
 static void reach_child(int which) {
   size_t page = (size_t)getpagesize();
@@ -470,13 +615,14 @@ static void reach_child(int which) {
   block = map;
   uint32_t first = lay_out();
   if (bdj_attach(block) != 0) _exit(5);
-  static const uint32_t CODE[] = {0x03, 0xac}; /* iconst_0 ireturn */
+  static const uint32_t CODE[] = {0x03, 0xac};             /* iconst_0 ireturn */
+  static const uint32_t ENTER[] = {0x2a, 0xc2, 0x03, 0xac}; /* aload_0 monitorenter iconst_0 ireturn */
   uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
   uint32_t rec = code + 16, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
   set_word(directory, chunk);
   set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
   set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
-  for (uint32_t i = 0; i < 2; i++) set_word(code + 4 * i, CODE[i]);
+  for (uint32_t i = 0; i < 4; i++) set_word(code + 4 * i, which >= 3 ? ENTER[i] : i < 2 ? CODE[i] : 0);
   uint32_t m = bdj_method_record(1);
   set_word(m + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
   set_word(m + BDJ_METHOD_CODE, which == 0 ? 0xfffffff0u : code);
@@ -493,8 +639,21 @@ static void reach_child(int which) {
   set_word(frames + BDJ_FRAME_SP, 1);
   set_word(frames + BDJ_FRAME_END, 2);
   if (which == 2) set_word(frames + BDJ_FRAME_PC, 0x40000000u);
+  if (which >= 3) {
+    /* an object whose monitor is entry 1 of a table whose address is forged: near 4 GiB, or wrapping to the header */
+    uint32_t obj = frames + 4 * BDJ_FRAME_RECORD_BYTES;
+    set_word(BDJ_HEAP_TOP, obj + 16);
+    set_word(obj + BDJ_OBJECT_MONITOR, 1);
+    set_word(BDJ_HEAP_MONITORS, which == 3 ? 0xffffff00u : 0xfffffff0u);
+    set_word(BDJ_HEAP_MONITORS_CAPACITY, 4);
+    set_word(m + BDJ_METHOD_CODE_LENGTH, 4);
+    set_word(rec + BDJ_THREAD_TOKEN, 7);
+    set_word(frames + BDJ_FRAME_SP, 1);
+    set_word(values, obj);
+  }
   int32_t exit = bdj_run(rec, 1000);
-  /* for 0 and 1, not faulting is the failure: the run read or wrote where it should have trapped */
+  /* for 0, 1 and 3, not faulting is the failure: the run read or wrote where it should have trapped */
+  if (which == 4) _exit(exit == BDJ_EXIT_MONITOR && word(rec + BDJ_THREAD_EXIT_A) == BDJ_MONITOR_ENTER ? 0 : 7);
   _exit(which == 2 && exit == BDJ_EXIT_RETURNED ? 0 : 6);
 }
 
@@ -505,7 +664,7 @@ static void reach_child(int which) {
  */
 static void check_reach(void) {
   int ran = 0;
-  for (int which = 0; which < 3; which++) {
+  for (int which = 0; which < 5; which++) {
     fflush(stdout);
     pid_t child = fork();
     if (child == 0) reach_child(which);
@@ -518,14 +677,17 @@ static void check_reach(void) {
       printf("native-check: no 4 GiB reservation could be made: the reach check is the traced offsets only\n");
       break;
     }
-    if (which == 2) {
-      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail("a pc of 2^30 did not wrap to the code's start", (unsigned)status);
-      else ran++;
+    if (which == 2 || which == 4) {
+      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fail(which == 2 ? "a pc of 2^30 did not wrap to the code's start" : "a monitor table address that wraps to the header was not refused", (unsigned)status);
+      } else ran++;
     } else if (!WIFSIGNALED(status) || (WTERMSIG(status) != SIGSEGV && WTERMSIG(status) != SIGBUS)) {
       fail("a run on a forged record did not fault in the reservation", (unsigned)which);
     } else ran++;
   }
-  if (ran == 3) printf("native-check: a forged code address and a forged values address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start\n");
+  if (ran == 5) {
+    printf("native-check: a forged code address, values address and monitor table address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start, and a monitor table address that wraps to the header is refused\n");
+  }
   printf("native-check: the largest offset any access was made at: %u (of 4294967295)\n", bdj_trace_max);
 }
 
@@ -542,6 +704,7 @@ int main(void) {
   check_loop(first);
   check_objects(first);
   check_calls(first);
+  check_monitors(first);
   check_free_spans(first);
   check_fmod();
 

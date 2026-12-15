@@ -44,6 +44,7 @@ import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
 import { executeMethodNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { JThread } from '@seikou/bdj/jvm/threads';
+import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
   EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
@@ -920,10 +921,15 @@ describe('random call graphs and exception tables through the driver', () => {
     // a small hierarchy, an interface, and a native that returns or throws
     if (loader.loadBoot(CALL_I) === null) {
       loader.define(CALL_I, assembleClass(CALL_I, [{ name: 'w', desc: '()V', access: 0x0401 }], [], 'java/lang/Object', { access: 0x0601 }), null, null);
-      loader.define(CALL_A, assembleClass(CALL_A, [{ name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] }]), null, null);
+      // sv, synchronized on its receiver: A's returns, B's throws, and A's enters its receiver's monitor again inside
+      loader.define(CALL_A, assembleClass(CALL_A, [
+        { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] },
+        { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0x2a, 0xc2, 0x2a, 0xc3, 0xb1] },
+      ]), null, null);
       loader.define(CALL_B, assembleClass(CALL_B, [
         { name: 'v', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
         { name: 'w', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 1, code: [0xb1] },
+        { name: 'sv', desc: '()V', access: 0x0021, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
       ], [], CALL_A, { interfaces: [CALL_I] }), null, null);
       let n = 0;
       jvm.natives.register({ [`${CALL_NATIVE}.n()V`]: (ctx) => (n++ % 3 === 0 ? ctx.jvm.throwNew('java/lang/IllegalStateException', 'from a native') : undefined) });
@@ -963,6 +969,11 @@ describe('random call graphs and exception tables through the driver', () => {
           ? objEffect(c, 1, 0, c.r(2) === 0 ? [0x59, 0xc2, 0xc3] : [0x59, 0x59, 0xc2, 0x59, 0xc2, 0xc3, 0xc3])
           : null) },
         { name: 'invokestatic synchronized', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb8, { c: ['method', cls, `s${c.r(SYNCHRONIZED_PER_CLASS)}`, '()V'] }]) },
+        // a synchronized instance method, on a new receiver or on whatever the stack holds (a target, which may be
+        // contended, or no CallA at all)
+        { name: 'invokevirtual synchronized', weight: 3, make: (c) => (c.r(2) === 0 && room(c, 1)
+          ? objEffect(c, 0, 0, [0xbb, { c: ['class', c.r(2) === 0 ? CALL_A : CALL_B] }, 0xb6, { c: ['method', CALL_A, 'sv', '()V'] }])
+          : objEffect(c, 1, 0, [0xb6, { c: ['method', CALL_A, 'sv', '()V'] }])) },
         { name: 'return', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb1]) },
         // a return instruction of another kind than the method's descriptor's (V): the code check rejects the method
         { name: 'wrong return', weight: 1, make: (c) => {
@@ -1035,6 +1046,37 @@ describe('random call graphs and exception tables through the driver', () => {
     }
 
     const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0, 'accepted with a wrong return': wrongReturns };
+    /**
+     * Contention, for one run in three: a thread (which never runs) put in the entry set of the class's monitor and of
+     * the targets' monitors, so that MONITOR_QUEUED is set and the loop leaves each last release to the scheduler,
+     * which hands the monitor on to it. Taken away again after the run; the number of monitors handed on is counted.
+     */
+    let waiterId = 4_000_000;
+    const contend = (cls: string): (() => void) => {
+      const waiter = new JThread(waiterId++, null);
+      const objects = [jvm.mirror(loader.loadBoot(cls)!), ...targets];
+      const monitors = objects.map((o) => {
+        if (monitorOf(o) === null) {
+          expect(jvm.threads.monitorEnter(waiter, o)).toBe(true);
+          jvm.threads.monitorExit(waiter, o);
+        }
+        const m = monitorOf(o)!;
+        m.entrySet.push(waiter);
+        m.entrySetChanged();
+        return m;
+      });
+      waiter.state = 'blocked-monitor';
+      return () => {
+        for (const m of monitors) {
+          const i = m.entrySet.indexOf(waiter);
+          if (i >= 0) m.entrySet.splice(i, 1);
+          else count('monitor handed on');
+          m.entrySetChanged();
+        }
+        // made runnable by a release, it is in the scheduler's queue: ended, it is passed over there
+        waiter.state = 'terminated';
+      };
+    };
     const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
     const wrong: string[] = [];
     let ran = 0;
@@ -1051,6 +1093,7 @@ describe('random call graphs and exception tables through the driver', () => {
           const why = framesConsistent(thread);
           if (why !== null) bad ??= `at exit ${exit} (${nativeRecord(thread).exitA}, ${nativeRecord(thread).exitB}), depth ${nativeRecord(thread).depth}: ${why}`;
         };
+        const uncontend = ran % 3 === 0 ? contend(x.cls) : null;
         try {
           const o = executeMethodNative(jvm, native, x.m, [], { thread, budget: CALL_BUDGET, observe });
           if (o.exit === 'rejected') wrong.push(`${what}: rejected (${o.reason})`);
@@ -1060,6 +1103,8 @@ describe('random call graphs and exception tables through the driver', () => {
           else wrong.push(`${what}: exit ${o.exit}`);
         } catch (e) {
           wrong.push(`${what}: ${(e as Error).message}`);
+        } finally {
+          uncontend?.();
         }
         if (bad !== null) wrong.push(`${what}: ${bad}`);
         const monitors = monitorsConsistent();
@@ -1129,7 +1174,7 @@ describe('random call graphs and exception tables through the driver', () => {
     expect(counts['wrong return thrown in a loop'] ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
-    for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
+    for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);
