@@ -55,8 +55,9 @@ const STORAGE_MODULES = new Set([
 /**
  * What of store.ts is storage, which only the ALLOWED files may import as a value: the block's typed views (an object
  * is an offset into them, so whoever holds a view can read and write any object's bytes and must know the layout),
- * the raw allocators (they hand out bare offsets with only the header written) and the reserve they may open, the
- * header's word numbers and the side tables they index, with the functions that write those words. Everything else
+ * the raw allocators (they hand out bare offsets with only the header written) and the reserve they may open, the heap
+ * made on a given memory (createHeapOn hands back its block), the header's word numbers and the side tables they
+ * index, with the functions that write those words. Everything else
  * store.ts exports is not storage, and any file may import it: the stress switch and check, heap sizes and figures,
  * JVM and root registration, the class table by id and class registration (a class's shape, no offsets), the
  * held lists and safe points, the collection triggers, sweep hooks, and allocateStatics (a class's statics object,
@@ -69,7 +70,7 @@ const STORAGE_MODULES = new Set([
  */
 const STORAGE_NAMES = new Set([
   'I8', 'U8', 'U16', 'I16', 'I32', 'U32', 'F32', 'F64', 'I64',
-  'allocate', 'allocateObject', 'inEmergency',
+  'allocate', 'allocateObject', 'inEmergency', 'createHeapOn',
   'MONITOR_WORD', 'DATA_WORD', 'MONITOR_VALUES', 'DATA_VALUES', 'ARRAY_DATA', 'bindMonitor', 'unbindMonitor', 'bindData',
 ]);
 

@@ -1,0 +1,15 @@
+bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, bdj.h, and layout.h generated from layout.json), for
+Seikou's BD-J.
+
+All of it is original code for Seikou, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from
+any other allocator, virtual machine or runtime.
+
+Built with the clang and wasm-ld of the Emscripten SDK image pinned in build.sh (by digest), freestanding: no libc,
+no compiler runtime, no Emscripten runtime and no start files are linked, so no third-party code is in the module and
+no third-party licence applies to it. build.sh checks this on every build: the module must have only a type, import,
+function, export and code section and the compiler's target_features section (no data, globals, table, start or
+elements); its one import is the memory it works on (env.memory), and its exports are bdj_alloc and
+bdj_layout_version.
+
+Rebuild: npm run wasm:build:bdj (Docker). The output is reproducible; CI rebuilds it and checks bdj.wasm and
+bdj.wasm.sha256.

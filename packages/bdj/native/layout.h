@@ -4,8 +4,8 @@
  *
  * The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that
  * the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and
- * packages/bdj/src/jvm/native/layout.ts from it. An entry with an offset is a field of its section's structure, `bytes`
- * long; an entry with a value is a constant.
+ * packages/bdj/src/jvm/native/layout.ts from it, and LAYOUT_VERSION is raised by one whenever anything in it changes.
+ * An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -35,6 +35,12 @@
 
 /* The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic. */
 #define BDJ_BLOCK_MAX_BYTES 2147483640
+
+/*
+ * The version of this layout, which the C module reports (bdj_layout_version) so that a host refuses a module built
+ * from another layout: raise it by one whenever any offset, size or value in this file changes.
+ */
+#define BDJ_LAYOUT_VERSION 1
 
 /*
  * heap header: The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The start

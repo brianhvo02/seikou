@@ -1,6 +1,6 @@
 {
   "licence": "SPDX-License-Identifier: LGPL-3.0-or-later",
-  "about": "The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and packages/bdj/src/jvm/native/layout.ts from it. An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.",
+  "about": "The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and packages/bdj/src/jvm/native/layout.ts from it, and LAYOUT_VERSION is raised by one whenever anything in it changes. An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.",
   "sections": [
     {
       "name": "block",
@@ -11,7 +11,8 @@
         { "name": "SIZE_CLASS_MAX_BYTES", "value": 256, "doc": "The largest span served from a size class; a larger one is kept on the first-fit list." },
         { "name": "SIZE_CLASS_COUNT", "value": 33, "doc": "The size classes' list heads, indexed by span bytes / 8 (index 0 is never used)." },
         { "name": "BITMAP_BYTES_PER_BYTE", "value": 64, "doc": "The block bytes one bitmap byte covers: one bit per 8 bytes, so a block of M bytes at most needs M / 64 bytes of bitmap." },
-        { "name": "BLOCK_MAX_BYTES", "value": 2147483640, "doc": "The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic." }
+        { "name": "BLOCK_MAX_BYTES", "value": 2147483640, "doc": "The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic." },
+        { "name": "LAYOUT_VERSION", "value": 1, "doc": "The version of this layout, which the C module reports (bdj_layout_version) so that a host refuses a module built from another layout: raise it by one whenever any offset, size or value in this file changes." }
       ]
     },
     {

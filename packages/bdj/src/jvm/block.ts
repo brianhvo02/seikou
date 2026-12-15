@@ -60,21 +60,86 @@ const round8 = (n: number): number => Math.ceil(n / 8) * 8;
 /** The bytes of each bitmap for a block of at most `max` bytes: one bit per 8 bytes, rounded up to 8. */
 const bitmapBytes = (max: number): number => round8(Math.ceil(max / BITMAP_BYTES_PER_BYTE));
 
+/** The block's size in `buffer`: its length rounded down to 8, at most the block's maximum. */
+const sizeOf = (buffer: ArrayBuffer, max: number): number => Math.min(Math.floor(buffer.byteLength / 8) * 8, max);
+
+/**
+ * The memory a block lives in. `buffer` is the memory now; `grow` makes it at least `toBytes` long, keeping its bytes,
+ * or answers false when it cannot (a memory may come out longer than asked, as a WebAssembly memory grows by pages).
+ * After a growth the old buffer may be detached, so the block makes every view afresh from `buffer`.
+ */
+export interface BlockBacking {
+  buffer(): ArrayBuffer;
+  grow(toBytes: number): boolean;
+}
+
+/**
+ * The default backing: an `ArrayBuffer` replaced by a larger copy at each growth, or, with `detach` set (the stress
+ * mode), by `ArrayBuffer.prototype.transfer`, which detaches the old one.
+ */
+class CopyingBacking implements BlockBacking {
+  detach = false;
+  constructor(private current: ArrayBuffer) {}
+
+  buffer(): ArrayBuffer {
+    return this.current;
+  }
+
+  grow(toBytes: number): boolean {
+    let next: ArrayBuffer;
+    // ArrayBuffer.prototype.transfer (ES2024, in every supported browser and Node 24; not in the project's type lib)
+    if (this.detach) next = (this.current as ArrayBuffer & { transfer(length: number): ArrayBuffer }).transfer(toBytes);
+    else {
+      next = new ArrayBuffer(toBytes);
+      new Uint8Array(next).set(new Uint8Array(this.current));
+    }
+    this.current = next;
+    return true;
+  }
+}
+
+/** The bytes of a WebAssembly page. */
+const PAGE_BYTES = 65536;
+
+/**
+ * A backing on a WebAssembly memory, as the C module gets it: growing calls `memory.grow` by the pages needed (false
+ * when that throws, at the memory's maximum) and copies nothing, since the memory keeps its bytes; the old
+ * `memory.buffer` is detached then.
+ */
+export function memoryBacking(memory: WebAssembly.Memory): BlockBacking {
+  return {
+    buffer: () => memory.buffer,
+    grow(toBytes) {
+      const pages = Math.ceil(toBytes / PAGE_BYTES) - memory.buffer.byteLength / PAGE_BYTES;
+      if (pages <= 0) return true;
+      try {
+        memory.grow(pages);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 /**
  * One contiguous block of memory with an allocator. A reference is an object's byte offset in the block and 0 is
  * null. All of the allocator's state is in the block itself, laid out by `native/layout.ts`: after 8 reserved bytes, a
  * header of 32-bit words (the bump pointer, the bytes in use, the collection accounting, the block's size and maximum,
  * the free lists' heads, and where the two bitmaps are), then the start bitmap and the collector's mark bitmap, each
  * sized for the block's maximum, then the objects. Another party that reads and writes the same words, or a second
- * `Block` attached to the same bytes (`Block.attach`), allocates from the same heap. The block grows by making a new,
- * larger `ArrayBuffer` and copying, so every view is replaced then: code must read the view fields afresh after
- * anything that may allocate and never keep a view across one.
+ * `Block` attached to the same bytes (`Block.attach`), allocates from the same heap. The bytes are a backing's
+ * (`BlockBacking`): by default an `ArrayBuffer` that grows by making a larger one and copying, or a WebAssembly memory
+ * (`memoryBacking`) that grows in place. Either way every view is replaced at a growth: code must read the view fields
+ * afresh after anything that may allocate and never keep a view across one. The block's size (the header's) is the
+ * backing's length rounded down to 8 and capped at the maximum.
  *
  * Free spans are kept in size classes for 8 to 256 bytes, each a list threaded through the freed spans themselves
  * (the first 4 bytes of a free span hold the next span's offset), and one first-fit list for larger spans (next
  * offset, then size). Neighbouring free spans are not merged: coalescing is left out.
  */
 export class Block {
+  private readonly backing: BlockBacking;
   private buffer: ArrayBuffer;
   private v8: Int8Array;
   private v16u: Uint16Array;
@@ -95,16 +160,26 @@ export class Block {
    * as empty and writes nothing, as a WebAssembly memory's old buffer would once it grows. Off otherwise: a stale view
    * still reads the values copied at the growth, so detaching would only turn a quiet bug into lost reads for people.
    */
-  detachOnGrow = false;
+  get detachOnGrow(): boolean {
+    return this.backing instanceof CopyingBacking && this.backing.detach;
+  }
+
+  set detachOnGrow(on: boolean) {
+    // a WebAssembly memory always detaches its old buffer when it grows
+    if (this.backing instanceof CopyingBacking) this.backing.detach = on;
+  }
 
   /**
-   * A new, empty block of `initialBytes` that may grow to `maxBytes` (rounded down to 8). The header and both bitmaps
-   * (each `maxBytes / 64` bytes) come first, so a block asked to start smaller than they are and 64 bytes more starts
-   * at that size; a maximum too small to hold them and one object is refused with a RangeError.
+   * A new, empty block of `initialBytes` that may grow to `maxBytes` (rounded down to 8), in a new `ArrayBuffer` or on
+   * `backing`, whose bytes must all be zero (a fresh WebAssembly memory is) and which is grown to `initialBytes` if it
+   * is shorter. The header and both bitmaps (each `maxBytes / 64` bytes) come first, so a block asked to start
+   * smaller than they are and 64 bytes more starts at that size; a maximum too small to hold them and one object is
+   * refused with a RangeError.
    */
-  constructor(opts: { initialBytes: number; maxBytes: number } | { attach: ArrayBuffer }) {
+  constructor(opts: { initialBytes: number; maxBytes: number; backing?: BlockBacking } | { attach: ArrayBuffer | BlockBacking }) {
     if ('attach' in opts) {
-      this.buffer = opts.attach;
+      this.backing = opts.attach instanceof ArrayBuffer ? new CopyingBacking(opts.attach) : opts.attach;
+      this.buffer = this.backing.buffer();
       Block.validate(this.buffer);
     } else {
       const max = Math.min(Math.floor(opts.maxBytes / 8) * 8, BLOCK_MAX_BYTES);
@@ -112,10 +187,14 @@ export class Block {
       const first = Block.overhead(max);
       if (!(max >= first + 8)) throw new RangeError(`a block of at most ${opts.maxBytes} bytes cannot hold its header, its bitmaps and an object`);
       const initial = Math.min(Math.max(round8(opts.initialBytes), first + 64), max);
-      this.buffer = new ArrayBuffer(initial);
+      this.backing = opts.backing ?? new CopyingBacking(new ArrayBuffer(initial));
+      if (this.backing.buffer().byteLength < initial && !this.backing.grow(initial)) {
+        throw new RangeError(`the block's memory cannot grow to its first ${initial} bytes`);
+      }
+      this.buffer = this.backing.buffer();
       const h = new Int32Array(this.buffer);
       h[TOP] = first;
-      h[SIZE] = initial;
+      h[SIZE] = sizeOf(this.buffer, max);
       h[MAX] = max;
       h[STARTS] = HEAP_HEADER_BYTES;
       h[STARTS_BYTES] = bitmap;
@@ -157,15 +236,15 @@ export class Block {
   }
 
   /**
-   * A block over `buffer`, whose header already describes it (a block's bytes, or memory another party laid out the
-   * same way): everything is read from the header and nothing is written. Throws when the header does not fit the
-   * buffer.
+   * A block over `buffer` or a backing's bytes, whose header already describes them (a block's bytes, or memory
+   * another party laid out the same way): everything is read from the header and nothing is written. Throws when the
+   * header does not fit the bytes.
    */
-  static attach(buffer: ArrayBuffer): Block {
+  static attach(buffer: ArrayBuffer | BlockBacking): Block {
     return new Block({ attach: buffer });
   }
 
-  /** Throws unless the header in `h` describes a block of `h`'s length laid out as `native/layout.ts` says. */
+  /** Throws unless the header in `buffer` describes a block of its length laid out as `native/layout.ts` says. */
   private static validate(buffer: ArrayBuffer): void {
     const bytes = buffer.byteLength;
     const fail = (why: string): never => {
@@ -174,8 +253,8 @@ export class Block {
     if (bytes < HEAP_HEADER_BYTES || bytes % 8 !== 0) fail('too short, or not a multiple of 8');
     const h = new Int32Array(buffer);
     const max = h[MAX]!;
-    if (h[SIZE] !== bytes) fail(`the header gives a size of ${h[SIZE]}`);
-    if (max < bytes || max > BLOCK_MAX_BYTES || max % 8 !== 0) fail(`the header gives a maximum of ${max}`);
+    if (max > BLOCK_MAX_BYTES || max % 8 !== 0) fail(`the header gives a maximum of ${max}`);
+    if (h[SIZE] !== sizeOf(buffer, max)) fail(`the header gives a size of ${h[SIZE]}`);
     const bitmap = bitmapBytes(max);
     if (h[STARTS] !== HEAP_HEADER_BYTES || h[STARTS_BYTES] !== bitmap || h[MARKS] !== HEAP_HEADER_BYTES + bitmap || h[MARKS_BYTES] !== bitmap) {
       fail('the bitmaps are not where the layout puts them');
@@ -350,20 +429,18 @@ export class Block {
     return 0;
   }
 
-  /** Replaces the buffer and every view with a larger copy holding at least `needed` bytes; false at the maximum. */
+  /**
+   * Grows the backing to hold at least `needed` bytes (twice the size, when the maximum allows) and makes every view
+   * afresh from its buffer; false at the maximum, or when the backing cannot grow.
+   */
   private grow(needed: number): boolean {
     const max = this.v32[MAX]!;
     if (needed > max) return false;
     const size = Math.min(Math.max(this.v32[SIZE]! * 2, round8(needed)), max);
-    let buffer: ArrayBuffer;
-    // ArrayBuffer.prototype.transfer (ES2024, in every supported browser and Node 24; not in the project's type lib)
-    if (this.detachOnGrow) buffer = (this.buffer as ArrayBuffer & { transfer(length: number): ArrayBuffer }).transfer(size);
-    else {
-      buffer = new ArrayBuffer(size);
-      new Uint8Array(buffer).set(this.v8);
-    }
+    if (!this.backing.grow(size)) return false;
+    const buffer = this.backing.buffer();
     const h = new Int32Array(buffer);
-    h[SIZE] = size;
+    h[SIZE] = sizeOf(buffer, max);
     this.buffer = buffer;
     this.v8 = new Int8Array(buffer);
     this.v16u = new Uint16Array(buffer);

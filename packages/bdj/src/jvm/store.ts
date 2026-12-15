@@ -19,7 +19,7 @@
  * continuation) records it in its thread's held list (hold), which the thread's root source reads.
  */
 
-import { Block, HEADER_BYTES } from './block';
+import { Block, HEADER_BYTES, type BlockBacking } from './block';
 import { Collector, type ObjectShape, type RootSource } from './collector';
 import {
   HEAP_ALLOCATIONS,
@@ -244,11 +244,19 @@ const allRoots: RootSource = {
   },
 };
 
-function create(s: HeapSizes): Block {
-  // the sizes are the room for objects: the header and the bitmaps (sized for the maximum) come on top of both, so that
-  // objects can fill the soft maximum and the reserve stays whole behind it
+/**
+ * The block a heap of `s` takes: the sizes are the room for objects, and the header and the bitmaps (sized for the
+ * maximum) come on top of both, so that objects can fill the soft maximum and the reserve stays whole behind it.
+ * A memory given to `createHeapOn` is made for these.
+ */
+export function heapBlockSizes(s: HeapSizes): { readonly initialBytes: number; readonly maxBytes: number } {
   const max = Block.maxFor(s.max + RESERVE);
-  const b = new Block({ initialBytes: s.initial + Block.overhead(max), maxBytes: max });
+  return { initialBytes: s.initial + Block.overhead(max), maxBytes: max };
+}
+
+function create(s: HeapSizes, backing?: BlockBacking): Block {
+  const { initialBytes, maxBytes } = heapBlockSizes(s);
+  const b = new Block({ initialBytes, maxBytes, backing });
   block = b;
   const h = b.i32;
   h[LIMIT] = s.max;
@@ -317,6 +325,18 @@ function discard(): void {
   F32 = new Float32Array(0);
   F64 = new Float64Array(0);
   I64 = new BigInt64Array(0);
+}
+
+/**
+ * Makes the process's heap afresh, of sizes `s`, on `backing` (zeroed memory made for `heapBlockSizes(s)`, such as the
+ * C module's), and returns its block. Throws while any JVM is not disposed. The heap is otherwise made on first use in
+ * an `ArrayBuffer` of its own.
+ */
+export function createHeapOn(s: HeapSizes, backing: BlockBacking): Block {
+  if (live.size > 0) throw new Error(`${live.size} JVM(s) are not disposed; the heap cannot be made again`);
+  discard();
+  sizes = s;
+  return create(s, backing);
 }
 
 /**
