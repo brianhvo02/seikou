@@ -26,9 +26,9 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
-import { codeFor, codeRejection, methodRecordAt, recordIsAssignable } from '@seikou/bdj/jvm/native/tables';
+import { codeFor, codeRejection, failTableAllocation, methodRecordAt, recordIsAssignable } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -1251,6 +1251,22 @@ describe('arrays', () => {
     expect(got.objectsIntoStringArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: '[Ljava.lang.Object;' });
   });
 
+  it('a negative count is NegativeArraySizeException before the array class is made, as TypeScript orders it', () => {
+    // anewarray of a class whose array class does not exist yet: making it allocates tables, which here fail
+    defineBoth([], 'd/NeverArrayed');
+    const pair = defineBoth([{ name: 'neg', desc: '(I)I', maxLocals: 1, code: [ILOAD, 0, ANEWARRAY, { c: ['class', 'd/NeverArrayed'] }, ARRAYLENGTH, IRETURN] }]);
+    // the method's code is in the block first (codeFor allocates), so the next table allocation is the array class's
+    expect(codeFor(pair.nat.methods.get('neg(I)I')!)).not.toBe(0);
+    failTableAllocation(1);
+    try {
+      expect(sameInBothModes(pair, 'neg', '(I)I', [[-1]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 2 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // newarray's primitive array classes exist from the start: the same order there is not visible
+    expect(sameInBothModes(pair, 'neg', '(I)I', [[3], [-2]]).map((o) => o.kind)).toEqual(['value', 'throw']);
+  });
+
   it('multianewarray of three dimensions, counts zero and negative, always through TypeScript', () => {
     const m3: Code = [ILOAD, 0, ILOAD, 1, ILOAD, 2, MULTIANEWARRAY, { c: ['class', '[[[I'] }, 3, ASTORE, 3];
     const pair = defineBoth([
@@ -1327,6 +1343,14 @@ describe('type tests', () => {
     }
     // ids past the end, and one that never was
     ids.push(ids[ids.length - 1]! + 1, 0xfffff, 0xffffffff);
+    // ids with no Java class: what statics objects and the tables are made of (both answers false, but each to itself
+    // when it has a live record)
+    const strange = new Set<number>([U32[HEAP_TABLE_CLASS >>> 2]!]);
+    for (const c of [nJvm.loader.loadBoot('java/lang/String')!, nJvm.loader.loadBoot('java/lang/Object')!, tsJvm.loader.loadBoot('java/lang/String')!]) {
+      if (c.statics !== 0) strange.add(U32[c.statics >>> 2]!);
+    }
+    for (const id of strange) expect(classForId(id), `id ${id}`).toBeUndefined();
+    ids.push(...strange);
     let n = 0;
     const wrong: string[] = [];
     for (const a of ids) {
@@ -1337,6 +1361,14 @@ describe('type tests', () => {
     }
     expect(wrong.slice(0, 8), `${wrong.length} of ${n}`).toEqual([]);
     expect(ids.length).toBeGreaterThan(100);
+    for (const a of strange) {
+      for (const b of ids) {
+        if (a === b) continue;
+        expect(native.assignable(a, b), `${a} -> ${b}`).toBe(false);
+        expect(native.assignable(b, a), `${b} -> ${a}`).toBe(false);
+      }
+    }
+    console.log(`assignability: ${ids.length} ids, ${strange.size} with no Java class`);
   });
 });
 
@@ -1362,6 +1394,23 @@ describe('constants by ldc', () => {
     floats.forEach((_, i) => quickensInBothModes(pair, `f${i}`, '()F', [[], []], [0]));
     LONG_EXTREMES.forEach((v, i) => expect(quickensInBothModes(wpair, `l${i}`, '()J', [[], []], [0])[1]).toEqual({ kind: 'value', value: v }));
     DOUBLE_EXTREMES.forEach((_, i) => quickensInBothModes(wpair, `d${i}`, '()D', [[], []], [0]));
+  });
+
+  it('a String constant is one object across methods and classes, and is what String.intern gives an equal string', () => {
+    const text = 'shared by two classes';
+    const a = defineBoth([{ name: 's', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', text] }, ARETURN] }]);
+    const b = defineBoth([
+      { name: 's', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC_W, { c: ['string', text] }, ARETURN] },
+      { name: 't', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', text] }, ARETURN] },
+    ]);
+    for (const [jvm, run, pa, pb] of [[nJvm, runNative, a.nat, b.nat], [tsJvm, runTs, a.ts, b.ts]] as const) {
+      const got = [pa.methods.get('s()Ljava/lang/String;')!, pb.methods.get('s()Ljava/lang/String;')!, pb.methods.get('t()Ljava/lang/String;')!]
+        .flatMap((m) => [run(m, []), run(m, [])])
+        .map((o) => (o as { value: number }).value);
+      expect(new Set(got).size).toBe(1);
+      // String.intern of a string made at run time with the same text
+      expect(jvm.heap.internObject(jvm.heap.newString(text))).toBe(got[0]);
+    }
   });
 
   it('a String constant is the same object each time, by ldc and ldc_w, and stays so across collections; a Class constant is the mirror', () => {
@@ -1477,4 +1526,44 @@ describe('quickening', () => {
     expect(words()).toEqual(after);
     expect(runNative(m, [])).toEqual({ kind: 'value', value: 0, used: 8 });
   });
+});
+
+// Last in the file: neighbouring free spans are not merged, so once these loops have filled the heap with 504-byte
+// objects, no larger object fits until the heap is made again.
+describe('allocation of objects', () => {
+  it('objects by new: a loop through no room, a collection and the instruction again; one that keeps them ends in OutOfMemoryError', () => {
+    tsJvm.collect();
+    // objects of 16 + 61 * 8 = 504 bytes, past the C allocator's size classes: made and dropped, then made and kept
+    const big = 'd/Big';
+    defineBoth([], big, [], undefined, { instanceFields: [...Array.from({ length: 60 }, (_, i) => [`l${i}`, 'J'] as [string, string]), ['next', OBJ]] });
+    // what the error is made of, loaded while there is room
+    for (const jvm of [tsJvm, nJvm]) for (const name of ['java/lang/String', 'java/lang/OutOfMemoryError']) jvm.loader.loadBoot(name);
+    const churn = asm([
+      ICONST_0, ISTORE, 1,
+      { at: 'top' }, ILOAD, 1, ILOAD, 0, { jump: IF_ICMPGE, to: 'end' },
+      NEW, 0xfe, 0xfe, POP, IINC, 1, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 1, IRETURN,
+    ]);
+    const newAt = churn.indexOf(NEW);
+    const churnCode: Code = [...churn.slice(0, newAt), NEW, { c: ['class', big] }, ...churn.slice(newAt + 3)];
+    // a = null; for (;;) { b = new Big; b.next = a; a = b; }
+    const keepCode: Code = [ACONST_NULL, ASTORE, 0, NEW, { c: ['class', big] }, DUP, ALOAD, 0, PUTFIELD, { c: ['field', big, 'next', OBJ] }, ASTORE, 0, GOTO, ...be2(3 - 14)];
+    const pair = defineBoth([
+      { name: 'churn', desc: '(I)I', maxLocals: 2, maxStack: 3, code: churnCode },
+      { name: 'keep', desc: '()I', maxLocals: 1, maxStack: 3, code: keepCode },
+    ]);
+    const n = 800_000;
+    let before = collectionCount();
+    expect(runTs(pair.ts.methods.get('churn(I)I')!, [n])).toEqual({ kind: 'value', value: n });
+    const tsCollections = collectionCount() - before;
+    before = collectionCount();
+    expect(runNative(pair.nat.methods.get('churn(I)I')!, [n])).toMatchObject({ kind: 'value', value: n });
+    const cCollections = collectionCount() - before;
+    console.log(`object allocation loop: ${tsCollections} collections in TypeScript, ${cCollections} in C`);
+    expect(tsCollections).toBeGreaterThanOrEqual(2);
+    expect(cCollections).toBeGreaterThanOrEqual(2);
+    expect(blockWord(pair.nat.methods.get('churn(I)I')!, newAt).word).toBe(QUICK_NEW);
+    expect(sameInBothModes(pair, 'keep', '()I', [[]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 3 });
+  });
+
 });

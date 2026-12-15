@@ -423,14 +423,20 @@ function resolveInBlock(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number
       return;
     }
     case 0xbc: {
+      // as the TypeScript interpreter orders it: the count, then the array class
+      if (stackInt(t, 1) < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
       const loader = jvm.loader;
       const type = NEWARRAY_TYPES[bytes[pc + 1]!] as 'Z' | 'C' | 'F' | 'D' | 'B' | 'S' | 'I' | 'J';
       quickenInBlock(m, pc, QUICK_NEWARRAY, [loader.arrayOf(loader.primitive(type)).classId]);
       return;
     }
-    case 0xbd:
-      quickenInBlock(m, pc, QUICK_ANEWARRAY, [jvm.loader.arrayOf(resolveClass(jvm, cls, index)).classId]);
+    case 0xbd: {
+      // as the TypeScript interpreter orders it: the class, the count, then the array class
+      const component = resolveClass(jvm, cls, index);
+      if (stackInt(t, 1) < 0) throw new PendingThrow('java/lang/NegativeArraySizeException');
+      quickenInBlock(m, pc, QUICK_ANEWARRAY, [jvm.loader.arrayOf(component).classId]);
       return;
+    }
     case 0xc0:
     case 0xc1:
       quickenInBlock(m, pc, op === 0xc0 ? QUICK_CHECKCAST : QUICK_INSTANCEOF, [resolveClass(jvm, cls, index).classId]);
@@ -438,6 +444,12 @@ function resolveInBlock(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number
     default:
       throw new Error(`the C loop asked to resolve opcode 0x${op.toString(16)} at pc ${pc} of ${m.nativeKey}`);
   }
+}
+
+/** The int `depth` slots below the top of `t`'s top frame's operand stack (1 is the top). */
+function stackInt(t: JThread, depth: number): number {
+  const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+  return I32[slotAddress(t, sp - depth) >>> 2]!;
 }
 
 /** A double's IEEE bits as an unsigned 64-bit bigint. */
