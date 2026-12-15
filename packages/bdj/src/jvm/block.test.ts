@@ -14,7 +14,12 @@ import { Jvm } from './jvm';
 import { classForId } from './store';
 import {
   BITMAP_BYTES_PER_BYTE,
+  HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
+  HEAP_LARGE_HEAD,
+  HEAP_LIMIT,
+  HEAP_LIVE_AFTER,
+  HEAP_ROOM,
   HEAP_MARKS,
   HEAP_MARKS_BYTES,
   HEAP_MAX,
@@ -170,7 +175,7 @@ describe('Block', () => {
     expect(b.i8.length).toBe(1000);
     // every byte past the header and the bitmaps, which are sized for the maximum
     expect(n).toBe((1000 - b.firstObject) / 8);
-    expect(b.firstObject).toBe(216);
+    expect(b.firstObject).toBe(HEAP_HEADER_BYTES + 2 * 16);
   });
 
   it('refuses frees that are not an allocation start', () => {
@@ -318,6 +323,24 @@ describe('Block', () => {
     const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
     expect(() => Block.attach(new ArrayBuffer(4096))).toThrow(Error);
     expect(() => Block.attach(b.i8.buffer.slice(0, 2048) as ArrayBuffer)).toThrow(Error);
+    // a length that is not a multiple of 8 gets the same plain refusal, not a typed array's RangeError
+    const odd = (): Block => Block.attach(b.i8.buffer.slice(0, b.i8.length - 3) as ArrayBuffer);
+    expect(odd).toThrow(/not a block/);
+    expect(odd).not.toThrow(RangeError);
+    const spoiled = (word: number, value: number): void => {
+      const copy = b.i8.buffer.slice(0) as ArrayBuffer;
+      new Int32Array(copy)[word >>> 2] = value;
+      expect(() => Block.attach(copy)).toThrow(/not a block/);
+    };
+    spoiled(HEAP_LARGE_HEAD, 12); // inside the header, and not 8-aligned
+    spoiled(HEAP_LARGE_HEAD, b.highWater + 8); // past the top
+    spoiled(HEAP_LIVE_AFTER, -8);
+    spoiled(HEAP_LIMIT, -1);
+    spoiled(HEAP_ALLOCATIONS, -1);
+    // the room alone may be below 0 (the reserve was used)
+    const copy = b.i8.buffer.slice(0) as ArrayBuffer;
+    new Int32Array(copy)[HEAP_ROOM >>> 2] = -64;
+    expect(() => Block.attach(copy)).not.toThrow();
   });
 
   it('reserves the two bitmaps, sized for the maximum, before the first object, outside the used bytes', () => {

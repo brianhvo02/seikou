@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// The heap's soft maximum and its OutOfMemoryError reserve, on a heap of 32 MB: the heap is the process's, so these
-// tests run in a file of their own, each with its own sizes.
+// The heap's soft maximum, its OutOfMemoryError reserve and the room left kept in the block, on a heap of 32 MB: the
+// heap is the process's, so these tests run in a file of their own, each with its own sizes.
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { Block } from './block';
 import { Jvm } from './jvm';
-import { allocateObject, heapStats, inEmergency, registerClass, resetHeap } from './store';
+import { HEAP_ALLOCATIONS, HEAP_ROOM } from './native/layout';
+import { I8, allocateObject, heapStats, inEmergency, registerClass, resetHeap } from './store';
 import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
 
 const MB = 1 << 20;
@@ -38,6 +40,26 @@ describe('a 32 MB heap', () => {
     expect(used).toBeGreaterThan(MAX - 32);
     const reserve = inEmergency(() => fill(id)) * 32;
     expect(reserve).toBeGreaterThanOrEqual(RESERVE - 32);
+  });
+
+  it('the allocation that the soft maximum refuses is the one a copy of the block\'s header says it will', () => {
+    resetHeap({ initial: 1 * MB, max: MAX });
+    const id = plainClass(5); // 56 bytes
+    const big = plainClass(30); // 256 bytes
+    // most of the way, in two sizes
+    for (let i = 0; i < 100_000; i++) expect(allocateObject(i % 3 === 0 ? big : id, false)).not.toBe(0);
+    const copy = Block.attach(I8.buffer.slice(0) as ArrayBuffer);
+    const header = copy.i32;
+    const room = header[HEAP_ROOM >>> 2]!;
+    const counted = header[HEAP_ALLOCATIONS >>> 2]!;
+    expect(counted).toBe(100_000);
+    expect(heapStats().allocations).toBe(100_000);
+    const fits = Math.floor(room / 56);
+    expect(fits).toBeGreaterThan(1000);
+    let made = 0;
+    while (allocateObject(id, false) !== 0) made++;
+    expect(made).toBe(fits);
+    expect(heapStats().allocations).toBe(100_000 + fits);
   });
 
   it('a Java loop that keeps everything it makes ends in a catchable OutOfMemoryError', { timeout: 120_000 }, async () => {

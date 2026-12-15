@@ -37,8 +37,9 @@
 #define BDJ_BLOCK_MAX_BYTES 2147483640
 
 /*
- * heap header: The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The two
- * bitmaps follow it, then the first object.
+ * heap header: The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The start
+ * bitmap begins where the header ends, the mark bitmap follows it, each sized for the block's maximum, and the first
+ * object follows them; a block laid out otherwise is not one.
  */
 
 /*
@@ -53,50 +54,72 @@
  */
 #define BDJ_HEAP_USED 12
 
-/* The offset of a 4-byte field of the heap header: The bytes allocated since the last collection. */
-#define BDJ_HEAP_ALLOCATED_SINCE 16
+/*
+ * The offset of a 4-byte field of the heap header: The bytes that may still be allocated before a collection is needed:
+ * HEAP_LIMIT less HEAP_LIVE_AFTER less the bytes allocated since the last collection. Signed: an allocation that would
+ * take it below 0 takes the slow path, which may go past it only while an OutOfMemoryError is being made.
+ */
+#define BDJ_HEAP_ROOM 16
 
 /* The offset of a 4-byte field of the heap header: The bytes in use just after the last collection. */
 #define BDJ_HEAP_LIVE_AFTER 20
 
+/*
+ * The offset of a 4-byte field of the heap header: The heap's soft maximum: the most bytes objects may take outside the
+ * OutOfMemoryError reserve. The bytes allocated since the last collection are HEAP_LIMIT - HEAP_LIVE_AFTER - HEAP_ROOM.
+ */
+#define BDJ_HEAP_LIMIT 24
+
+/*
+ * The offset of a 4-byte field of the heap header: How many allocations have been made since the last collection, by
+ * any allocator (a statistic).
+ */
+#define BDJ_HEAP_ALLOCATIONS 28
+
 /* The offset of a 4-byte field of the heap header: The block's size in bytes now. */
-#define BDJ_HEAP_SIZE 24
+#define BDJ_HEAP_SIZE 32
 
 /* The offset of a 4-byte field of the heap header: The most bytes the block may grow to (a multiple of 8). */
-#define BDJ_HEAP_MAX 28
+#define BDJ_HEAP_MAX 36
 
 /*
  * The offset of a 4-byte field of the heap header: The head of the first-fit list of free spans over 256 bytes (next
  * offset, then size, at the span's start); 0 is an empty list.
  */
-#define BDJ_HEAP_LARGE_HEAD 32
+#define BDJ_HEAP_LARGE_HEAD 40
 
 /*
- * The offset of a 4-byte field of the heap header: The offset of the start bitmap: bit (at >> 3) & 7 of byte at >> 6 is
- * set at the start of every live allocation.
+ * The offset of a 4-byte field of the heap header: The offset of the start bitmap, always HEAP_HEADER_BYTES (it begins
+ * where the header ends): bit (at >> 3) & 7 of its byte at >> 6 is set at the start of every live allocation.
  */
-#define BDJ_HEAP_STARTS 36
-
-/* The offset of a 4-byte field of the heap header: The start bitmap's length in bytes, sized for the maximum. */
-#define BDJ_HEAP_STARTS_BYTES 40
+#define BDJ_HEAP_STARTS 44
 
 /*
- * The offset of a 4-byte field of the heap header: The offset of the collector's mark bitmap, laid out as the start
- * bitmap; all clear outside a collection.
+ * The offset of a 4-byte field of the heap header: The start bitmap's length in bytes: HEAP_MAX / BITMAP_BYTES_PER_BYTE
+ * rounded up to a multiple of 8.
  */
-#define BDJ_HEAP_MARKS 44
+#define BDJ_HEAP_STARTS_BYTES 48
 
-/* The offset of a 4-byte field of the heap header: The mark bitmap's length in bytes, sized for the maximum. */
-#define BDJ_HEAP_MARKS_BYTES 48
+/*
+ * The offset of a 4-byte field of the heap header: The offset of the collector's mark bitmap, always HEAP_STARTS +
+ * HEAP_STARTS_BYTES (right after the start bitmap) and laid out as it; all clear outside a collection.
+ */
+#define BDJ_HEAP_MARKS 52
+
+/*
+ * The offset of a 4-byte field of the heap header: The mark bitmap's length in bytes, equal to the start bitmap's; the
+ * first object may begin at HEAP_MARKS + HEAP_MARKS_BYTES.
+ */
+#define BDJ_HEAP_MARKS_BYTES 56
 
 /*
  * The offset of a 132-byte field of the heap header: The size classes' free-list heads, one 32-bit word each by span
  * bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list.
  */
-#define BDJ_HEAP_HEADS 52
+#define BDJ_HEAP_HEADS 60
 
 /* The header's size, reserved bytes included: the start bitmap begins here. */
-#define BDJ_HEAP_HEADER_BYTES 184
+#define BDJ_HEAP_HEADER_BYTES 192
 
 /*
  * object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;

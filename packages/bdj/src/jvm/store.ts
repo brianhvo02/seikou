@@ -22,10 +22,12 @@
 import { Block, HEADER_BYTES } from './block';
 import { Collector, type ObjectShape, type RootSource } from './collector';
 import {
-  HEAP_ALLOCATED_SINCE,
+  HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
   HEAP_HEADS,
+  HEAP_LIMIT,
   HEAP_LIVE_AFTER,
+  HEAP_ROOM,
   HEAP_SIZE,
   HEAP_TOP,
   HEAP_USED,
@@ -81,15 +83,15 @@ const MIN_COLLECT_BYTES = 8 * MB;
 let block: Block | null = null;
 let collector: Collector | null = null;
 let sizes: HeapSizes | null = null;
-let softMax = 0;
 /** While above 0, allocation may use the reserve (an OutOfMemoryError is being made). */
 let emergency = 0;
 /** An allocation failed for room: the next safe point collects. */
 let starved = false;
 /** Block.grows when the views were last made. */
 let viewsAt = 0;
-let allocations = 0;
-/** The bytes allocated before the last collection (allocatedBytes is this plus the header's allocated-since word). */
+/** The allocations made before the last collection (the header counts those since). */
+let allocationsBefore = 0;
+/** The bytes allocated before the last collection (the header gives those since: limit less live-after less room). */
 let allocatedBefore = 0;
 let collections = 0;
 let collectMs = 0;
@@ -125,8 +127,13 @@ const TOP = HEAP_TOP >>> 2;
 const USED = HEAP_USED >>> 2;
 const SIZE = HEAP_SIZE >>> 2;
 const HEADS = HEAP_HEADS >>> 2;
-const SINCE = HEAP_ALLOCATED_SINCE >>> 2;
+const ROOM = HEAP_ROOM >>> 2;
 const LIVE_AFTER = HEAP_LIVE_AFTER >>> 2;
+const LIMIT = HEAP_LIMIT >>> 2;
+const ALLOCATIONS = HEAP_ALLOCATIONS >>> 2;
+
+/** The bytes allocated since the last collection, from the header (0 before the block exists). */
+const allocatedSince = (): number => (block === null ? 0 : I32[LIMIT]! - I32[LIVE_AFTER]! - I32[ROOM]!);
 /** The start bitmap's offset: it always follows the header (Block checks the layout). */
 const STARTS = HEAP_HEADER_BYTES;
 /** Monitors by index; index 0 is never used. */
@@ -243,7 +250,9 @@ function create(s: HeapSizes): Block {
   const max = Block.maxFor(s.max + RESERVE);
   const b = new Block({ initialBytes: s.initial + Block.overhead(max), maxBytes: max });
   block = b;
-  softMax = s.max;
+  const h = b.i32;
+  h[LIMIT] = s.max;
+  h[ROOM] = s.max;
   collector = new Collector(b, shapeOf, SHAPES);
   collector.stress = STRESS;
   b.detachOnGrow = STRESS;
@@ -295,7 +304,7 @@ function discard(): void {
   sources.clear();
   viewsAt = 0;
   starved = false;
-  allocations = 0;
+  allocationsBefore = 0;
   allocatedBefore = 0;
   collections = 0;
   collectMs = 0;
@@ -383,7 +392,9 @@ export function allocate(id: number, length: number, record: boolean): number {
   const bytes = eb > 0 ? HEADER_BYTES + length * eb : HEADER_BYTES + 8 * shape.slots;
   const n = bytes < 0x40000000 ? (bytes + 7) & ~7 : Math.ceil(bytes / 8) * 8;
   const b = block ?? ensure();
-  if (I32[LIVE_AFTER]! + I32[SINCE]! + n > softMax && emergency === 0) {
+  // the room may go below 0 only while the reserve is open
+  const room = I32[ROOM]! - n;
+  if (room < 0 && emergency === 0) {
     starved = true;
     return 0;
   }
@@ -397,8 +408,8 @@ export function allocate(id: number, length: number, record: boolean): number {
   U32[w] = id;
   // the length word of an array; for any other object it is the native-data index, which starts at 0
   if (eb > 0) U32[w + 3] = length;
-  I32[SINCE] = I32[SINCE]! + n;
-  allocations++;
+  I32[ROOM] = room;
+  I32[ALLOCATIONS] = I32[ALLOCATIONS]! + 1;
   if (record && holder !== null && holder.quiet === 0) {
     holder.held.push(at, holder.frames.length);
     if (STRESS) noteHold(holder);
@@ -415,9 +426,9 @@ export function allocateObject(id: number, record: boolean): number {
   const n = OBJECT_BYTES[id]!;
   // the header's words, through the one view (empty before the block exists, so the first check sends it to allocate)
   const h = I32;
-  const since = h[SINCE]!;
-  // nothing is freed outside a collection, so what is in use is what lived after the last one and what came since
-  if (n > SIZE_CLASS_MAX_BYTES || !(h[LIVE_AFTER]! + since + n <= softMax)) return allocate(id, 0, record);
+  // the room left before a collection is due, taken down by every allocation (NaN before the block exists)
+  const room = h[ROOM]! - n;
+  if (n > SIZE_CLASS_MAX_BYTES || !(room >= 0)) return allocate(id, 0, record);
   const k = HEADS + (n >>> 3);
   let at = h[k]!;
   if (at !== 0) {
@@ -432,8 +443,8 @@ export function allocateObject(id: number, record: boolean): number {
   U8[STARTS + (at >>> 6)]! |= 1 << ((at >>> 3) & 7);
   h[USED] = h[USED]! + n;
   h[at >>> 2] = id;
-  h[SINCE] = since + n;
-  allocations++;
+  h[ROOM] = room;
+  h[ALLOCATIONS] = h[ALLOCATIONS]! + 1;
   if (record && holder !== null && holder.quiet === 0) {
     holder.held.push(at, holder.frames.length);
     if (STRESS) noteHold(holder);
@@ -521,9 +532,9 @@ export function heapStats(): {
   return {
     usedBytes: block?.usedBytes ?? 0,
     blockBytes: block ? I8.length : 0,
-    maxBytes: softMax || (sizes ?? DESKTOP_HEAP).max,
-    allocations,
-    allocatedBytes: allocatedBefore + (block !== null ? I32[SINCE]! : 0),
+    maxBytes: block !== null ? I32[LIMIT]! : (sizes ?? DESKTOP_HEAP).max,
+    allocations: allocationsBefore + (block !== null ? I32[ALLOCATIONS]! : 0),
+    allocatedBytes: allocatedBefore + allocatedSince(),
     collections,
     collectMs,
   };
@@ -602,9 +613,12 @@ export function collectNow(): number {
   dropFreed(block);
   collectMs += performance.now() - t0;
   collections++;
-  allocatedBefore += I32[SINCE]!;
-  I32[LIVE_AFTER] = block.usedBytes;
-  I32[SINCE] = 0;
+  allocatedBefore += allocatedSince();
+  allocationsBefore += I32[ALLOCATIONS]!;
+  const liveBytes = block.usedBytes;
+  I32[LIVE_AFTER] = liveBytes;
+  I32[ROOM] = I32[LIMIT]! - liveBytes;
+  I32[ALLOCATIONS] = 0;
   starved = false;
   if (releasing.length > 0) releaseIds(block);
   return n;
@@ -619,7 +633,8 @@ export function collectDue(): boolean {
   if (block === null) return false;
   if (starved) return true;
   const liveAfter = I32[LIVE_AFTER]!;
-  const since = I32[SINCE]!;
+  const softMax = I32[LIMIT]!;
+  const since = allocatedSince();
   if (since >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
   return liveAfter + since > softMax * 0.75 && since >= softMax / 32;
 }

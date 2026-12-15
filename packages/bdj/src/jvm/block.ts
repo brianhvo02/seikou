@@ -10,9 +10,12 @@ import {
   BITMAP_BYTES_PER_BYTE,
   BLOCK_MAX_BYTES,
   BLOCK_RESERVED_BYTES,
+  HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
   HEAP_HEADS,
   HEAP_LARGE_HEAD,
+  HEAP_LIMIT,
+  HEAP_LIVE_AFTER,
   HEAP_MARKS,
   HEAP_MARKS_BYTES,
   HEAP_MAX,
@@ -47,6 +50,9 @@ const STARTS = HEAP_STARTS >>> 2;
 const STARTS_BYTES = HEAP_STARTS_BYTES >>> 2;
 const MARKS = HEAP_MARKS >>> 2;
 const MARKS_BYTES = HEAP_MARKS_BYTES >>> 2;
+const LIVE_AFTER = HEAP_LIVE_AFTER >>> 2;
+const LIMIT = HEAP_LIMIT >>> 2;
+const ALLOCATIONS = HEAP_ALLOCATIONS >>> 2;
 
 /** Rounds up to a multiple of 8 with arithmetic that does not wrap at 32 bits. */
 const round8 = (n: number): number => Math.ceil(n / 8) * 8;
@@ -99,7 +105,7 @@ export class Block {
   constructor(opts: { initialBytes: number; maxBytes: number } | { attach: ArrayBuffer }) {
     if ('attach' in opts) {
       this.buffer = opts.attach;
-      Block.validate(new Int32Array(this.buffer));
+      Block.validate(this.buffer);
     } else {
       const max = Math.min(Math.floor(opts.maxBytes / 8) * 8, BLOCK_MAX_BYTES);
       const bitmap = bitmapBytes(max);
@@ -160,12 +166,13 @@ export class Block {
   }
 
   /** Throws unless the header in `h` describes a block of `h`'s length laid out as `native/layout.ts` says. */
-  private static validate(h: Int32Array): void {
-    const bytes = h.length * 4;
+  private static validate(buffer: ArrayBuffer): void {
+    const bytes = buffer.byteLength;
     const fail = (why: string): never => {
       throw new Error(`these ${bytes} bytes are not a block: ${why}`);
     };
     if (bytes < HEAP_HEADER_BYTES || bytes % 8 !== 0) fail('too short, or not a multiple of 8');
+    const h = new Int32Array(buffer);
     const max = h[MAX]!;
     if (h[SIZE] !== bytes) fail(`the header gives a size of ${h[SIZE]}`);
     if (max < bytes || max > BLOCK_MAX_BYTES || max % 8 !== 0) fail(`the header gives a maximum of ${max}`);
@@ -176,6 +183,10 @@ export class Block {
     const top = h[TOP]!;
     if (top < HEAP_HEADER_BYTES + 2 * bitmap || top > bytes || top % 8 !== 0) fail(`the header gives a top of ${top}`);
     if (h[USED]! < 0 || h[USED]! > top) fail(`the header gives ${h[USED]} bytes in use`);
+    // the room may be below 0 (an OutOfMemoryError was made from the reserve); the other accounting may not
+    if (h[LIVE_AFTER]! < 0 || h[LIMIT]! < 0 || h[ALLOCATIONS]! < 0) fail('the header\'s accounting is negative');
+    const large = h[LARGE]!;
+    if (large !== 0 && (large < HEAP_HEADER_BYTES + 2 * bitmap || large >= top || large % 8 !== 0)) fail(`the large list starts at ${large}`);
     for (let k = 0; k < SIZE_CLASS_COUNT; k++) {
       const at = h[HEADS + k]!;
       if (at !== 0 && (at < 0 || at >= top || at % 8 !== 0)) fail(`size class ${k} starts at ${at}`);

@@ -16,21 +16,23 @@
     },
     {
       "name": "heap header",
-      "about": "The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The two bitmaps follow it, then the first object.",
+      "about": "The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The start bitmap begins where the header ends, the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise is not one.",
       "entries": [
         { "name": "HEAP_TOP", "offset": 8, "bytes": 4, "doc": "The next never-used byte (the bump pointer); no allocation, live or freed, reaches beyond it." },
         { "name": "HEAP_USED", "offset": 12, "bytes": 4, "doc": "The bytes allocated and not freed, each allocation rounded up to 8; the header and bitmaps are not counted." },
-        { "name": "HEAP_ALLOCATED_SINCE", "offset": 16, "bytes": 4, "doc": "The bytes allocated since the last collection." },
+        { "name": "HEAP_ROOM", "offset": 16, "bytes": 4, "doc": "The bytes that may still be allocated before a collection is needed: HEAP_LIMIT less HEAP_LIVE_AFTER less the bytes allocated since the last collection. Signed: an allocation that would take it below 0 takes the slow path, which may go past it only while an OutOfMemoryError is being made." },
         { "name": "HEAP_LIVE_AFTER", "offset": 20, "bytes": 4, "doc": "The bytes in use just after the last collection." },
-        { "name": "HEAP_SIZE", "offset": 24, "bytes": 4, "doc": "The block's size in bytes now." },
-        { "name": "HEAP_MAX", "offset": 28, "bytes": 4, "doc": "The most bytes the block may grow to (a multiple of 8)." },
-        { "name": "HEAP_LARGE_HEAD", "offset": 32, "bytes": 4, "doc": "The head of the first-fit list of free spans over 256 bytes (next offset, then size, at the span's start); 0 is an empty list." },
-        { "name": "HEAP_STARTS", "offset": 36, "bytes": 4, "doc": "The offset of the start bitmap: bit (at >> 3) & 7 of byte at >> 6 is set at the start of every live allocation." },
-        { "name": "HEAP_STARTS_BYTES", "offset": 40, "bytes": 4, "doc": "The start bitmap's length in bytes, sized for the maximum." },
-        { "name": "HEAP_MARKS", "offset": 44, "bytes": 4, "doc": "The offset of the collector's mark bitmap, laid out as the start bitmap; all clear outside a collection." },
-        { "name": "HEAP_MARKS_BYTES", "offset": 48, "bytes": 4, "doc": "The mark bitmap's length in bytes, sized for the maximum." },
-        { "name": "HEAP_HEADS", "offset": 52, "bytes": 132, "doc": "The size classes' free-list heads, one 32-bit word each by span bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list." },
-        { "name": "HEAP_HEADER_BYTES", "value": 184, "doc": "The header's size, reserved bytes included: the start bitmap begins here." }
+        { "name": "HEAP_LIMIT", "offset": 24, "bytes": 4, "doc": "The heap's soft maximum: the most bytes objects may take outside the OutOfMemoryError reserve. The bytes allocated since the last collection are HEAP_LIMIT - HEAP_LIVE_AFTER - HEAP_ROOM." },
+        { "name": "HEAP_ALLOCATIONS", "offset": 28, "bytes": 4, "doc": "How many allocations have been made since the last collection, by any allocator (a statistic)." },
+        { "name": "HEAP_SIZE", "offset": 32, "bytes": 4, "doc": "The block's size in bytes now." },
+        { "name": "HEAP_MAX", "offset": 36, "bytes": 4, "doc": "The most bytes the block may grow to (a multiple of 8)." },
+        { "name": "HEAP_LARGE_HEAD", "offset": 40, "bytes": 4, "doc": "The head of the first-fit list of free spans over 256 bytes (next offset, then size, at the span's start); 0 is an empty list." },
+        { "name": "HEAP_STARTS", "offset": 44, "bytes": 4, "doc": "The offset of the start bitmap, always HEAP_HEADER_BYTES (it begins where the header ends): bit (at >> 3) & 7 of its byte at >> 6 is set at the start of every live allocation." },
+        { "name": "HEAP_STARTS_BYTES", "offset": 48, "bytes": 4, "doc": "The start bitmap's length in bytes: HEAP_MAX / BITMAP_BYTES_PER_BYTE rounded up to a multiple of 8." },
+        { "name": "HEAP_MARKS", "offset": 52, "bytes": 4, "doc": "The offset of the collector's mark bitmap, always HEAP_STARTS + HEAP_STARTS_BYTES (right after the start bitmap) and laid out as it; all clear outside a collection." },
+        { "name": "HEAP_MARKS_BYTES", "offset": 56, "bytes": 4, "doc": "The mark bitmap's length in bytes, equal to the start bitmap's; the first object may begin at HEAP_MARKS + HEAP_MARKS_BYTES." },
+        { "name": "HEAP_HEADS", "offset": 60, "bytes": 132, "doc": "The size classes' free-list heads, one 32-bit word each by span bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list." },
+        { "name": "HEAP_HEADER_BYTES", "value": 192, "doc": "The header's size, reserved bytes included: the start bitmap begins here." }
       ]
     },
     {
