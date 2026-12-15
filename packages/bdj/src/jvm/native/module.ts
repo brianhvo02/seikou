@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { HEAP_MAX, LAYOUT_VERSION } from './layout';
+import { HEAP_HEADER_BYTES, HEAP_MAX, LAYOUT_VERSION } from './layout';
 
 /** The bytes of a WebAssembly page. */
 const PAGE_BYTES = 65536;
@@ -16,7 +16,11 @@ const PAGE_BYTES = 65536;
 interface Exports {
   bdj_alloc(bytes: number): number;
   bdj_layout_version(): number;
+  bdj_selftest(x: number): number;
 }
+
+/** The exports a module must have. */
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -34,26 +38,37 @@ export interface NativeModule {
   alloc(bytes: number): number;
   /** The layout version the module was built from (`LAYOUT_VERSION` of the layout it was built with). */
   layoutVersion(): number;
+  /**
+   * A check of the build: a value the C code computes from a table in its static data and an array on its stack, both
+   * in the block's NATIVE_AREA (a test compares it with the same computation in TypeScript).
+   */
+  selftest(x: number): number;
 }
 
 /**
  * Instantiates the C module from its bytes over a new memory of `initialBytes` that may grow to `maxBytes` (each
- * rounded up to 64 KiB pages; `maxBytes` is the block's maximum, header and bitmaps included). The memory starts
- * zeroed and the module puts nothing in it. Rejects a module built from another layout than this code's.
+ * rounded up to 64 KiB pages, and at least the pages that hold the block's header, the module's area included;
+ * `maxBytes` is the block's maximum, header and bitmaps included). The memory starts zeroed but for the module's
+ * static data, which lies in the header's NATIVE_AREA with its stack. Rejects a module that lacks an export, naming
+ * it, and one built from another layout than this code's.
  */
 export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes: number; maxBytes: number }): Promise<NativeModule> {
-  const initial = Math.ceil(opts.initialBytes / PAGE_BYTES);
+  const initial = Math.max(Math.ceil(opts.initialBytes / PAGE_BYTES), Math.ceil(HEAP_HEADER_BYTES / PAGE_BYTES));
   const maximum = Math.max(initial, Math.ceil(opts.maxBytes / PAGE_BYTES));
   const memory = new WebAssembly.Memory({ initial, maximum });
   const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
   const e = instance.exports as unknown as Exports;
-  const version = e.bdj_layout_version();
+  for (const name of EXPORTS) {
+    if (typeof e[name] !== 'function') throw new Error(`bdj.wasm has no export ${name}: it is not this code's module`);
+  }
+  const version = e.bdj_layout_version() >>> 0;
   if (version !== LAYOUT_VERSION) {
     throw new Error(`bdj.wasm was built from layout version ${version}, but this code has layout version ${LAYOUT_VERSION}: rebuild it (npm run wasm:build:bdj)`);
   }
   return {
     memory,
     alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
-    layoutVersion: () => e.bdj_layout_version(),
+    layoutVersion: () => e.bdj_layout_version() >>> 0,
+    selftest: (x) => e.bdj_selftest(x) >>> 0,
   };
 }

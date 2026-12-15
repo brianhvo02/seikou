@@ -126,8 +126,9 @@ export function memoryBacking(memory: WebAssembly.Memory): BlockBacking {
  * One contiguous block of memory with an allocator. A reference is an object's byte offset in the block and 0 is
  * null. All of the allocator's state is in the block itself, laid out by `native/layout.ts`: after 8 reserved bytes, a
  * header of 32-bit words (the bump pointer, the bytes in use, the collection accounting, the block's size and maximum,
- * the free lists' heads, and where the two bitmaps are), then the start bitmap and the collector's mark bitmap, each
- * sized for the block's maximum, then the objects. Another party that reads and writes the same words, or a second
+ * the free lists' heads, and where the two bitmaps are), then the C module's own area (NATIVE_AREA: its static data
+ * and stack when it runs over this memory; the block never touches it), then the start bitmap and the collector's mark
+ * bitmap, each sized for the block's maximum, then the objects. Another party that reads and writes the same words, or a second
  * `Block` attached to the same bytes (`Block.attach`), allocates from the same heap. The bytes are a backing's
  * (`BlockBacking`): by default an `ArrayBuffer` that grows by making a larger one and copying, or a WebAssembly memory
  * (`memoryBacking`) that grows in place. Either way every view is replaced at a growth: code must read the view fields
@@ -260,7 +261,8 @@ export class Block {
       fail('the bitmaps are not where the layout puts them');
     }
     const top = h[TOP]!;
-    if (top < HEAP_HEADER_BYTES + 2 * bitmap || top > bytes || top % 8 !== 0) fail(`the header gives a top of ${top}`);
+    // the top within the block's own size (a memory in whole pages may be longer), so the list heads below it are too
+    if (top < HEAP_HEADER_BYTES + 2 * bitmap || top > h[SIZE]! || top % 8 !== 0) fail(`the header gives a top of ${top}`);
     if (h[USED]! < 0 || h[USED]! > top) fail(`the header gives ${h[USED]} bytes in use`);
     // the room may be below 0 (an OutOfMemoryError was made from the reserve); the other accounting may not
     if (h[LIVE_AFTER]! < 0 || h[LIMIT]! < 0 || h[ALLOCATIONS]! < 0) fail('the header\'s accounting is negative');

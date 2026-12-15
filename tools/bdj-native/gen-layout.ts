@@ -44,10 +44,25 @@ const MODULE = 'packages/bdj/src/jvm/native/layout.ts';
 
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0x7fffffff;
 
+/** The name the generator gives the layout's identity; no entry may take it. */
+const VERSION_NAME = 'LAYOUT_VERSION';
+
+/**
+ * The layout's identity: FNV-1a (32 bits) of every entry's name, offset, size and value in order, as JSON. The
+ * descriptions are left out, so rewording one changes nothing; any other change gives another number (almost surely),
+ * and a module built from another layout is refused without anyone having to remember to raise a version.
+ */
+export function layoutVersion(layout: Layout): number {
+  const text = JSON.stringify(layout.sections.map((s) => s.entries.map((e) => [e.name, e.offset ?? null, e.bytes ?? null, e.value ?? null])));
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h;
+}
+
 /** Throws unless the layout is well formed: unique names, whole numbers, aligned fields that do not overlap. */
 function validate(layout: Layout): void {
   if (!/SPDX-License-Identifier: \S+/.test(layout.licence)) throw new Error('layout.json: the licence must be an SPDX line');
-  const seen = new Set<string>();
+  const seen = new Set<string>([VERSION_NAME]);
   for (const section of layout.sections) {
     const fields: { name: string; from: number; to: number }[] = [];
     for (const e of section.entries) {
@@ -112,6 +127,11 @@ export function generate(layout: Layout): { header: string; module: string } {
       ts.push('', ...comment(wrap(docOf(e, section), ' *'), '/**'), `export const ${e.name} = ${numberOf(e)};`);
     }
   }
+  const version = layoutVersion(layout);
+  const hex = `0x${version.toString(16).padStart(8, '0')}`;
+  const about = `The layout's identity, computed by the generator from every name, offset, size and value above (not the descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.`;
+  h.push('', ...comment(wrap(about, ' *'), '/*'), `#define BDJ_${VERSION_NAME} ${hex}u`);
+  ts.push('', ...comment(wrap(about, ' *'), '/**'), `export const ${VERSION_NAME} = ${hex};`);
   h.push('', '#endif', '');
   ts.push('');
   return { header: h.join('\n'), module: ts.join('\n') };

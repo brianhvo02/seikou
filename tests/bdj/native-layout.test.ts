@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { generate, type Layout } from '../../tools/bdj-native/gen-layout';
+import { generate, layoutVersion, type Layout } from '../../tools/bdj-native/gen-layout';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const read = (rel: string): string => readFileSync(resolve(ROOT, rel), 'utf8');
@@ -38,12 +38,36 @@ describe('the native layout', () => {
     expect(() => generate(twice)).toThrow(/HEAP_TOP/);
   });
 
+  it('the layout\'s version is computed: any number changes it, a description does not, and no entry may take its name', () => {
+    const base = layoutVersion(layout());
+    const moved = layout();
+    moved.sections[1]!.entries[0]!.offset = 4096;
+    expect(layoutVersion(moved)).not.toBe(base);
+    const resized = layout();
+    resized.sections[0]!.entries[2]!.value = 512;
+    expect(layoutVersion(resized)).not.toBe(base);
+    const reworded = layout();
+    reworded.sections[1]!.entries[0]!.doc = 'Reworded.';
+    reworded.about = 'Reworded.';
+    expect(layoutVersion(reworded)).toBe(base);
+    expect(generate(layout()).header).toContain(`#define BDJ_LAYOUT_VERSION 0x${base.toString(16).padStart(8, '0')}u`);
+    const taken = layout();
+    taken.sections[0]!.entries.push({ name: 'LAYOUT_VERSION', value: 1, doc: 'x.' });
+    expect(() => generate(taken)).toThrow(/LAYOUT_VERSION/);
+  });
+
   it('the header and the bitmaps\' place agree', () => {
     const entries = layout().sections.flatMap((s) => s.entries);
     const byName = new Map(entries.map((e) => [e.name, e]));
     const heads = byName.get('HEAP_HEADS')!;
     expect(heads.bytes).toBe(4 * byName.get('SIZE_CLASS_COUNT')!.value!);
-    expect(heads.offset! + heads.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
+    const area = byName.get('NATIVE_AREA')!;
+    // the C module's area follows the allocator's words, and the bitmaps follow it
+    expect(area.offset).toBe(heads.offset! + heads.bytes!);
+    expect(area.bytes).toBe(byName.get('NATIVE_AREA_BYTES')!.value);
+    expect(area.offset! + area.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
+    expect(area.offset! % 16).toBe(0);
+    expect(byName.get('HEAP_HEADER_BYTES')!.value! % 16).toBe(0);
     expect(byName.get('HEAP_TOP')!.offset).toBe(byName.get('BLOCK_RESERVED_BYTES')!.value);
     expect(byName.get('HEAP_HEADER_BYTES')!.value! % 8).toBe(0);
   });

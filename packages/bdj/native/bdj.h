@@ -2,6 +2,12 @@
  * Original code for Seikou: what the BD-J C module's files share: how they reach the block of memory, and the
  * functions the hosts call.
  *
+ * What the module may link. Nothing from Emscripten's libc or from compiler-rt is linked today, and nothing may be
+ * without being recorded in native/NOTICE under its own licence. memcpy and memset (and the loops the compiler turns
+ * into them) lower to WebAssembly's bulk-memory instructions, so they need no library. Floating-point remainder
+ * (fmod, for Java's frem and drem) has no instruction: it needs the module's own original implementation, not libc's.
+ * long double and __int128 are not to be used: on wasm32 they call compiler-rt.
+ *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
@@ -16,17 +22,34 @@
 
 /*
  * The block's address. In WebAssembly the block is the module's linear memory from byte 0, so an offset in the block
- * is its address; a native host that links the C files defines BDJ_BASE as the block's address instead.
+ * is its address. In a native build the block is wherever the host put it: bdj_attach records its address in
+ * bdj_base, the one piece of the module's state that is not in the block (the module is one translation unit,
+ * exports.c, so there is one copy of it).
  */
-#ifndef BDJ_BASE
-#define BDJ_BASE ((uintptr_t)0)
+#ifdef __wasm__
+static inline void *bdj_addr(uint32_t at) {
+  return (void *)(uintptr_t)at;
+}
+#else
+static uint8_t *bdj_base;
+static inline void *bdj_addr(uint32_t at) {
+  return bdj_base + at;
+}
 #endif
 
-/* The 32-bit word, the unsigned 32-bit word, the byte and the 64-bit word at offset `at` of the block. */
-#define BDJ_I32(at) (*(int32_t *)(BDJ_BASE + (uint32_t)(at)))
-#define BDJ_U32(at) (*(uint32_t *)(BDJ_BASE + (uint32_t)(at)))
-#define BDJ_U8(at) (*(uint8_t *)(BDJ_BASE + (uint32_t)(at)))
-#define BDJ_U64(at) (*(uint64_t *)(BDJ_BASE + (uint32_t)(at)))
+/* Reading and writing the block at offset `at`: every access the C code makes goes through these. */
+static inline uint8_t bdj_u8(uint32_t at) { return *(const uint8_t *)bdj_addr(at); }
+static inline void bdj_set_u8(uint32_t at, uint8_t v) { *(uint8_t *)bdj_addr(at) = v; }
+static inline uint32_t bdj_u32(uint32_t at) { return *(const uint32_t *)bdj_addr(at); }
+static inline void bdj_set_u32(uint32_t at, uint32_t v) { *(uint32_t *)bdj_addr(at) = v; }
+static inline int32_t bdj_i32(uint32_t at) { return *(const int32_t *)bdj_addr(at); }
+static inline void bdj_set_i32(uint32_t at, int32_t v) { *(int32_t *)bdj_addr(at) = v; }
+static inline int64_t bdj_i64(uint32_t at) { return *(const int64_t *)bdj_addr(at); }
+static inline void bdj_set_i64(uint32_t at, int64_t v) { *(int64_t *)bdj_addr(at) = v; }
+static inline float bdj_f32(uint32_t at) { return *(const float *)bdj_addr(at); }
+static inline void bdj_set_f32(uint32_t at, float v) { *(float *)bdj_addr(at) = v; }
+static inline double bdj_f64(uint32_t at) { return *(const double *)bdj_addr(at); }
+static inline void bdj_set_f64(uint32_t at, double v) { *(double *)bdj_addr(at) = v; }
 
 /*
  * Allocates `bytes` (rounded up to 8, at least 8) from the block: a span from the size class's free list (zeroed),
@@ -37,7 +60,18 @@
  */
 uint32_t bdj_alloc(uint32_t bytes);
 
-/* The layout version the module was built from (BDJ_LAYOUT_VERSION), so that a host can refuse another layout's. */
+/* The layout's identity the module was built from (BDJ_LAYOUT_VERSION), so that a host can refuse another layout's. */
 uint32_t bdj_layout_version(void);
+
+/*
+ * A check of the build, kept in the module: a value computed through a constant table (static data) and a local
+ * array whose address is taken (the stack), so that a test can see both work where the build put them.
+ */
+uint32_t bdj_selftest(uint32_t x);
+
+#ifndef __wasm__
+/* A native build: the block is at `base` (8-aligned) from now on. */
+void bdj_attach(uint8_t *base);
+#endif
 
 #endif

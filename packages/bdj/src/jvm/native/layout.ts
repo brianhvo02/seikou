@@ -4,8 +4,9 @@
  *
  * The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that
  * the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and
- * packages/bdj/src/jvm/native/layout.ts from it, and LAYOUT_VERSION is raised by one whenever anything in it changes.
- * An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.
+ * packages/bdj/src/jvm/native/layout.ts from it, with LAYOUT_VERSION, a hash of every name, offset, size and value here
+ * (not the descriptions), which the C module reports so that a host refuses a module built from another layout. An
+ * entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
@@ -33,15 +34,10 @@ export const BITMAP_BYTES_PER_BYTE = 64;
 /** The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic. */
 export const BLOCK_MAX_BYTES = 2147483640;
 
-/**
- * The version of this layout, which the C module reports (bdj_layout_version) so that a host refuses a module built
- * from another layout: raise it by one whenever any offset, size or value in this file changes.
- */
-export const LAYOUT_VERSION = 1;
-
-// heap header: The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The start
-// bitmap begins where the header ends, the mark bitmap follows it, each sized for the block's maximum, and the first
-// object follows them; a block laid out otherwise is not one.
+// heap header: The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's
+// own area. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark
+// bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise
+// is not one.
 
 /**
  * The offset of a 4-byte field of the heap header: The next never-used byte (the bump pointer); no allocation, live or
@@ -119,8 +115,18 @@ export const HEAP_MARKS_BYTES = 56;
  */
 export const HEAP_HEADS = 60;
 
-/** The header's size, reserved bytes included: the start bitmap begins here. */
-export const HEAP_HEADER_BYTES = 192;
+/**
+ * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
+ * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
+ * process provides them. TypeScript never reads or writes it.
+ */
+export const NATIVE_AREA = 192;
+
+/** The size of NATIVE_AREA. */
+export const NATIVE_AREA_BYTES = 65536;
+
+/** The header's size, reserved bytes and the C module's area included: the start bitmap begins here. */
+export const HEAP_HEADER_BYTES = 65728;
 
 // object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
 // array elements are packed by type from the header's end, a reference element taking 4 bytes.
@@ -151,3 +157,9 @@ export const OBJECT_HEADER_BYTES = 16;
 
 /** The bytes of one field slot. */
 export const SLOT_BYTES = 8;
+
+/**
+ * The layout's identity, computed by the generator from every name, offset, size and value above (not the
+ * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
+ */
+export const LAYOUT_VERSION = 0x99978941;

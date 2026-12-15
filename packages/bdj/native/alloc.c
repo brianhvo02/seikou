@@ -16,32 +16,33 @@ uint32_t bdj_alloc(uint32_t bytes) {
   /* 64-bit arithmetic, so that rounding a size near 4 GiB cannot wrap */
   uint64_t n = bytes <= 8 ? 8 : ((uint64_t)bytes + 7) & ~(uint64_t)7;
   /* the room left before a collection is due may not go below 0 here: only TypeScript opens the reserve */
-  int64_t room = (int64_t)BDJ_I32(BDJ_HEAP_ROOM) - (int64_t)n;
+  int64_t room = (int64_t)bdj_i32(BDJ_HEAP_ROOM) - (int64_t)n;
   if (room < 0) return 0;
   uint32_t at = 0;
   if (n <= BDJ_SIZE_CLASS_MAX_BYTES) {
     uint32_t head = BDJ_HEAP_HEADS + (uint32_t)(n >> 3) * 4;
-    at = BDJ_U32(head);
+    at = bdj_u32(head);
     if (at != 0) {
       /* a free span's first word is the next one's offset */
-      BDJ_U32(head) = BDJ_U32(at);
-      for (uint32_t p = at, end = at + (uint32_t)n; p < end; p += 8) BDJ_U64(p) = 0;
+      bdj_set_u32(head, bdj_u32(at));
+      for (uint32_t p = at, end = at + (uint32_t)n; p < end; p += 8) bdj_set_i64(p, 0);
     }
-  } else if (BDJ_U32(BDJ_HEAP_LARGE_HEAD) != 0) {
+  } else if (bdj_u32(BDJ_HEAP_LARGE_HEAD) != 0) {
     /* TypeScript would try the large list first, and might split a span from it */
     return 0;
   }
   if (at == 0) {
-    uint32_t top = BDJ_U32(BDJ_HEAP_TOP);
+    uint32_t top = bdj_u32(BDJ_HEAP_TOP);
     /* past the block's size now: TypeScript grows it */
-    if ((uint64_t)top + n > BDJ_U32(BDJ_HEAP_SIZE)) return 0;
+    if ((uint64_t)top + n > bdj_u32(BDJ_HEAP_SIZE)) return 0;
     /* never handed out before, so still zero */
     at = top;
-    BDJ_U32(BDJ_HEAP_TOP) = top + (uint32_t)n;
+    bdj_set_u32(BDJ_HEAP_TOP, top + (uint32_t)n);
   }
-  BDJ_U8(BDJ_HEAP_HEADER_BYTES + (at >> 6)) |= (uint8_t)(1u << ((at >> 3) & 7));
-  BDJ_I32(BDJ_HEAP_USED) += (int32_t)n;
-  BDJ_I32(BDJ_HEAP_ROOM) = (int32_t)room;
-  BDJ_I32(BDJ_HEAP_ALLOCATIONS) += 1;
+  uint32_t bits = BDJ_HEAP_HEADER_BYTES + (at >> 6);
+  bdj_set_u8(bits, (uint8_t)(bdj_u8(bits) | (1u << ((at >> 3) & 7))));
+  bdj_set_i32(BDJ_HEAP_USED, bdj_i32(BDJ_HEAP_USED) + (int32_t)n);
+  bdj_set_i32(BDJ_HEAP_ROOM, (int32_t)room);
+  bdj_set_i32(BDJ_HEAP_ALLOCATIONS, bdj_i32(BDJ_HEAP_ALLOCATIONS) + 1);
   return at;
 }

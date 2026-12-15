@@ -9,13 +9,14 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { Block, HEADER_BYTES } from './block';
+import { Block, HEADER_BYTES, memoryBacking } from './block';
 import { Jvm } from './jvm';
 import { classForId } from './store';
 import {
   BITMAP_BYTES_PER_BYTE,
   HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
+  HEAP_HEADS,
   HEAP_LARGE_HEAD,
   HEAP_LIMIT,
   HEAP_LIVE_AFTER,
@@ -136,7 +137,9 @@ describe('Block', () => {
   });
 
   it('returns 0 past maxBytes and changes nothing', () => {
-    const b = new Block({ initialBytes: 256, maxBytes: 1024 });
+    // room for 1024 bytes of objects beside the header and the bitmaps
+    const max = Block.maxFor(1024);
+    const b = new Block({ initialBytes: 256, maxBytes: max });
     const unchanged = (n: number): void => {
       const used = b.usedBytes;
       const len = b.i8.length;
@@ -148,7 +151,7 @@ describe('Block', () => {
     let last = 1;
     for (let i = 0; i < 100 && last !== 0; i++) last = b.alloc(64);
     expect(last).toBe(0);
-    expect(b.i8.length).toBeLessThanOrEqual(1024);
+    expect(b.i8.length).toBeLessThanOrEqual(max);
     unchanged(64);
   });
 
@@ -168,14 +171,15 @@ describe('Block', () => {
   });
 
   it('rounds the maximum down to a multiple of 8', () => {
-    const b = new Block({ initialBytes: 64, maxBytes: 1001 });
-    expect(b.alloc(1001)).toBe(0);
+    const max = HEAP_HEADER_BYTES + 4096;
+    const b = new Block({ initialBytes: 64, maxBytes: max + 1 });
+    expect(b.alloc(max + 1)).toBe(0);
     let n = 0;
     while (b.alloc(8) !== 0) n++;
-    expect(b.i8.length).toBe(1000);
+    expect(b.i8.length).toBe(max);
     // every byte past the header and the bitmaps, which are sized for the maximum
-    expect(n).toBe((1000 - b.firstObject) / 8);
-    expect(b.firstObject).toBe(HEAP_HEADER_BYTES + 2 * 16);
+    expect(n).toBe((max - b.firstObject) / 8);
+    expect(b.firstObject).toBe(HEAP_HEADER_BYTES + 2 * Math.ceil(Math.ceil(max / BITMAP_BYTES_PER_BYTE) / 8) * 8);
   });
 
   it('refuses frees that are not an allocation start', () => {
@@ -217,7 +221,7 @@ describe('Block', () => {
     const after: number[] = [];
     b.objects((at) => after.push(at));
     expect(after).toEqual(seen.filter((at) => !freed.includes(at)));
-    const empty = new Block({ initialBytes: 64, maxBytes: 1024 });
+    const empty = new Block({ initialBytes: 64, maxBytes: Block.maxFor(1024) });
     empty.objects(() => { throw new Error('no objects'); });
   });
 
@@ -341,6 +345,26 @@ describe('Block', () => {
     const copy = b.i8.buffer.slice(0) as ArrayBuffer;
     new Int32Array(copy)[HEAP_ROOM >>> 2] = -64;
     expect(() => Block.attach(copy)).not.toThrow();
+  });
+
+  it('on a memory longer than the block\'s maximum, refuses a header whose top or a list head passes its own size', () => {
+    // a maximum that is not a whole number of pages: the memory, in pages, is longer than the block may be
+    const max = Block.maxFor(100_000) + 8;
+    const memory = new WebAssembly.Memory({ initial: Math.ceil(max / 65536), maximum: Math.ceil(max / 65536) });
+    const b = new Block({ initialBytes: max, maxBytes: max, backing: memoryBacking(memory) });
+    expect(b.i32[HEAP_SIZE >>> 2]).toBe(b.maxBytes);
+    expect(memory.buffer.byteLength).toBeGreaterThan(b.maxBytes);
+    expect(() => Block.attach(memoryBacking(memory))).not.toThrow();
+    const size = b.i32[HEAP_SIZE >>> 2]!;
+    const spoiled = (word: number, value: number): void => {
+      const keep = b.i32[word >>> 2]!;
+      b.i32[word >>> 2] = value;
+      expect(() => Block.attach(memoryBacking(memory))).toThrow(/not a block/);
+      b.i32[word >>> 2] = keep;
+    };
+    spoiled(HEAP_TOP, size + 8); // inside the memory, but past the block's own size
+    spoiled(HEAP_LARGE_HEAD, size + 8);
+    spoiled(HEAP_HEADS + 4 * 2, size);
   });
 
   it('reserves the two bitmaps, sized for the maximum, before the first object, outside the used bytes', () => {
