@@ -21,6 +21,7 @@ import { allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
+import { NoRoomForTables, tableClassInitialised, tableClassLinked } from './native/tables';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -116,6 +117,11 @@ export interface JMethod {
   frameSlots?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
+  /**
+   * The method's id in the block's method records (native/tables.ts), given when its class is linked in a JVM that
+   * keeps them; 0 in one that does not, and for a method no class declares.
+   */
+  id: number;
 }
 
 /**
@@ -345,6 +351,7 @@ export class JClass {
         tiny: undefined,
         quick: undefined,
         refs: undefined,
+        id: 0,
       });
     }
     this.methods = methods;
@@ -854,9 +861,29 @@ export class Loader {
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
     try {
-      return this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass);
+      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass));
     } catch (e) {
-      if (e instanceof NoRoomForStatics) throw this.jvm.heap.outOfMemory();
+      if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
+      throw e;
+    }
+  }
+
+  /**
+   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it. May
+   * throw NoRoomForTables.
+   */
+  private linked(cls: JClass): JClass {
+    const tables = this.jvm.tables;
+    if (tables !== undefined) tableClassLinked(tables, cls);
+    return cls;
+  }
+
+  /** `linked`, for a class whose tables find no room: OutOfMemoryError. */
+  private linkedOrOutOfMemory(cls: JClass): JClass {
+    try {
+      return this.linked(cls);
+    } catch (e) {
+      if (e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
       throw e;
     }
   }
@@ -944,7 +971,7 @@ export class Loader {
       ids: this.ids,
     });
     component.arrayType = cls;
-    return cls;
+    return this.linkedOrOutOfMemory(cls);
   }
 
   /** The primitive class for a descriptor letter (`I` gives `int`), as `int.class` stands for it. */
@@ -963,9 +990,10 @@ export class Loader {
         descriptor: code,
         objectClass: null,
         classById: this.classById,
-      ids: this.ids,
+        ids: this.ids,
       });
       this.primitives.set(code, cls);
+      this.linkedOrOutOfMemory(cls);
     }
     return cls;
   }
@@ -1006,6 +1034,8 @@ export class Loader {
   private initDone(c: JClass): undefined {
     c.state = 'initialized';
     c.initThread = null;
+    const tables = this.jvm.tables;
+    if (tables !== undefined) tableClassInitialised(c);
     this.jvm.threads.initFinished(c);
     return undefined;
   }

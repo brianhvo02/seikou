@@ -17,10 +17,12 @@ interface Exports {
   bdj_alloc(bytes: number): number;
   bdj_layout_version(): number;
   bdj_selftest(x: number): number;
+  bdj_class_record(id: number): number;
+  bdj_method_record(id: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest'];
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -43,6 +45,14 @@ export interface NativeModule {
    * in the block's NATIVE_AREA (a test compares it with the same computation in TypeScript).
    */
   selftest(x: number): number;
+  /**
+   * The address the C code computes for the class record of class id `id` (packages/bdj/native/tables.h), through the
+   * directory the heap's header points to; 0 when the directory has no place for it. A check that both sides find a
+   * record in the same place.
+   */
+  classRecord(id: number): number;
+  /** The address the C code computes for the method record of method id `id`, as `classRecord` does for classes. */
+  methodRecord(id: number): number;
 }
 
 /**
@@ -70,5 +80,7 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
     alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
     layoutVersion: () => e.bdj_layout_version() >>> 0,
     selftest: (x) => e.bdj_selftest(x) >>> 0,
+    classRecord: (id) => e.bdj_class_record(id) >>> 0,
+    methodRecord: (id) => e.bdj_method_record(id) >>> 0,
   };
 }

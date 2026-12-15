@@ -25,6 +25,8 @@ import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm, s
 import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
+import type { NativeModule } from './native/module';
+import { closeTables, openTables, type JvmTables } from './native/tables';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -68,6 +70,14 @@ export interface JvmOptions {
    * such a collection reads every live JVM's roots. Unset, collections run only when due.
    */
   readonly collectEvery?: number;
+  /**
+   * The C module whose memory backs the heap and, once a driver exists, runs Java code. Today such a Jvm still runs
+   * the TypeScript interpreter and only keeps the tables: each class's and method's record in the block
+   * (native/tables.ts). The process's heap must already be on the module's memory: `createHeapOn(sizes,
+   * memoryBacking(native.memory))`, called once before the first such Jvm, on a memory made for
+   * `heapBlockSizes(sizes)`; the constructor throws otherwise. Without it the Jvm keeps no tables at all.
+   */
+  readonly native?: NativeModule;
 }
 
 /**
@@ -140,11 +150,15 @@ export class Jvm {
   exitStatus: number | null = null;
   /** Objects the JVM's natives keep for the JVM's life (a linked call site's target); roots of the collector. */
   readonly pinned = new Set<JObject>();
+  /** The records this JVM keeps in the block (native/tables.ts); undefined without `JvmOptions.native`. */
+  readonly tables: JvmTables | undefined;
   private statusSlot = -1;
   private readonly disposal: Disposal;
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
+    // before anything else is registered: it throws when the heap is not on the module's memory
+    this.tables = opts.native !== undefined ? openTables(opts.native) : undefined;
     const stress = stressFromEnvironment();
     if (stress) setStress(true);
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
@@ -170,6 +184,7 @@ export class Jvm {
         collectEvery: opts.collectEvery ?? (stress ? 1 : 0),
       });
     } catch (e) {
+      if (this.tables !== undefined) closeTables(this.tables);
       dispose(this.disposal);
       throw e;
     }
@@ -202,6 +217,7 @@ export class Jvm {
     this.threads.halt();
     this.threads.retire();
     this.natives.dispose();
+    if (this.tables !== undefined) closeTables(this.tables);
     dispose(this.disposal);
   }
 

@@ -432,6 +432,7 @@ function syntheticMethod(cls: JClass, name: string, desc: string, isStatic: bool
     tiny: undefined,
     quick: undefined,
     refs: undefined,
+    id: 0,
   };
 }
 

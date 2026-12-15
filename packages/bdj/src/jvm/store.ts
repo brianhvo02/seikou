@@ -95,6 +95,8 @@ let allocationsBefore = 0;
 let allocatedBefore = 0;
 let collections = 0;
 let collectMs = 0;
+/** How many blocks have been made: a block's number while it is the heap's (heapGeneration). */
+let generation = 0;
 
 /** Classes by id; index 0 is never used (a class id of 0 means none). Holds an entry for every class not released. */
 export const CLASSES: (JClass | undefined)[] = [undefined];
@@ -258,6 +260,7 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
   const { initialBytes, maxBytes } = heapBlockSizes(s);
   const b = new Block({ initialBytes, maxBytes, backing });
   block = b;
+  generation++;
   const h = b.i32;
   h[LIMIT] = s.max;
   h[ROOM] = s.max;
@@ -362,6 +365,22 @@ export function setStress(on: boolean): void {
 /** Throws unless `at` is a live object's offset (the stress mode's check). */
 export function check(at: number): void {
   if (collector === null || !block!.isObject(at)) throw new Error(`${at} is not a live object`);
+}
+
+/**
+ * The number of the heap's block now, different for every block made (a heap made again gets another); 0 while there
+ * is none. What keeps state about the block's contents outside it compares this to know the block is still its own.
+ */
+export function heapGeneration(): number {
+  return block === null ? 0 : generation;
+}
+
+/**
+ * Adds a source of roots read at every collection for as long as the heap's block is this one (a heap made again
+ * starts with none): for state of the process's that is not any one JVM's.
+ */
+export function addHeapRoots(roots: RootSource): void {
+  sources.add(roots);
 }
 
 /** Registers a JVM: its roots are read at every collection until it is disposed. */

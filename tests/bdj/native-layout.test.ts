@@ -62,8 +62,12 @@ describe('the native layout', () => {
     const heads = byName.get('HEAP_HEADS')!;
     expect(heads.bytes).toBe(4 * byName.get('SIZE_CLASS_COUNT')!.value!);
     const area = byName.get('NATIVE_AREA')!;
-    // the C module's area follows the allocator's words, and the bitmaps follow it
-    expect(area.offset).toBe(heads.offset! + heads.bytes!);
+    // the C module's area follows the header's words (the allocator's, then the tables'), at the next multiple of 64,
+    // and the bitmaps follow it
+    const header = layout().sections.find((s) => s.name === 'heap header')!.entries.filter((e) => e.offset !== undefined && e.name !== 'NATIVE_AREA');
+    const wordsEnd = Math.max(...header.map((e) => e.offset! + e.bytes!));
+    expect(wordsEnd).toBeGreaterThanOrEqual(heads.offset! + heads.bytes!);
+    expect(area.offset).toBe(Math.ceil(wordsEnd / 64) * 64);
     expect(area.bytes).toBe(byName.get('NATIVE_AREA_BYTES')!.value);
     expect(area.offset! + area.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
     expect(area.offset! % 16).toBe(0);

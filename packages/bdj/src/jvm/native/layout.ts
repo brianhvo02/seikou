@@ -116,17 +116,47 @@ export const HEAP_MARKS_BYTES = 56;
 export const HEAP_HEADS = 60;
 
 /**
+ * The offset of a 4-byte field of the heap header: The address of the class records' directory (a table's payload,
+ * TABLE_PAYLOAD bytes into its table object): HEAP_CLASS_DIRECTORY_CAPACITY words, each the address of a chunk of
+ * TABLE_CHUNK_RECORDS class records or 0. 0 while no class records are kept (a heap whose virtual machines keep no
+ * tables).
+ */
+export const HEAP_CLASS_DIRECTORY = 192;
+
+/**
+ * The offset of a 4-byte field of the heap header: How many chunk addresses the class directory holds: class ids from 0
+ * to HEAP_CLASS_DIRECTORY_CAPACITY * TABLE_CHUNK_RECORDS - 1 have a place.
+ */
+export const HEAP_CLASS_DIRECTORY_CAPACITY = 196;
+
+/**
+ * The offset of a 4-byte field of the heap header: The address of the method records' directory, laid out as the class
+ * directory's; 0 while no method records are kept.
+ */
+export const HEAP_METHOD_DIRECTORY = 200;
+
+/** The offset of a 4-byte field of the heap header: How many chunk addresses the method directory holds. */
+export const HEAP_METHOD_DIRECTORY_CAPACITY = 204;
+
+/**
+ * The offset of a 4-byte field of the heap header: The class id of table objects: the untraced int[]-like objects every
+ * table (directory, chunk, display, vtable, interface table, method table, code, exception table) is allocated as; 0
+ * while none exists.
+ */
+export const HEAP_TABLE_CLASS = 208;
+
+/**
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
  * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
  * process provides them. TypeScript never reads or writes it.
  */
-export const NATIVE_AREA = 192;
+export const NATIVE_AREA = 256;
 
 /** The size of NATIVE_AREA. */
 export const NATIVE_AREA_BYTES = 65536;
 
 /** The header's size, reserved bytes and the C module's area included: the start bitmap begins here. */
-export const HEAP_HEADER_BYTES = 65728;
+export const HEAP_HEADER_BYTES = 65792;
 
 // object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
 // array elements are packed by type from the header's end, a reference element taking 4 bytes.
@@ -158,8 +188,254 @@ export const OBJECT_HEADER_BYTES = 16;
 /** The bytes of one field slot. */
 export const SLOT_BYTES = 8;
 
+// tables: Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no
+// record ever moves: the record of id i is at directory[i >> TABLE_CHUNK_SHIFT] + (i & TABLE_CHUNK_MASK) * its record's
+// bytes, where directory is HEAP_CLASS_DIRECTORY or HEAP_METHOD_DIRECTORY. Every table is a table object (class id
+// HEAP_TABLE_CLASS: a header, then 32-bit words; the collector does not trace it, and the tables' own root source keeps
+// alive every table a live record or a directory points to). Every address stored in a record, a directory or another
+// table is a table's payload address, TABLE_PAYLOAD bytes past its object's start, where its first word is; 0 is none.
+
+/**
+ * The bytes from a table object's start to its first word: an address kept in the tables is the object's start plus
+ * this.
+ */
+export const TABLE_PAYLOAD = 16;
+
+/** An id's chunk in a directory is id >> TABLE_CHUNK_SHIFT. */
+export const TABLE_CHUNK_SHIFT = 8;
+
+/** The records in one chunk (1 << TABLE_CHUNK_SHIFT). */
+export const TABLE_CHUNK_RECORDS = 256;
+
+/** An id's place in its chunk is id & TABLE_CHUNK_MASK. */
+export const TABLE_CHUNK_MASK = 255;
+
+/**
+ * In an exception table entry's catch word: bit 30 set means the catch class is not resolved yet, and the low 16 bits
+ * are its constant-pool index (class ids stay below it).
+ */
+export const TABLE_UNRESOLVED = 1073741824;
+
+// class record: A class's record, by class id. Ids are the heap's class ids (the word at OBJECT_CLASS); an id that
+// names no class (a statics object's shape, a table's, a free id) has a record of all zeros or a dead one.
+
+/** The offset of a 4-byte field of the class record: The CLASS_IS_ bits; 0 for an id with no record. */
+export const CLASS_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the class record: The superclass's id; 0 for java/lang/Object, interfaces and
+ * primitive classes.
+ */
+export const CLASS_SUPER = 4;
+
+/**
+ * The offset of a 4-byte field of the class record: How many superclasses the class has: 0 for java/lang/Object,
+ * interfaces and primitive classes.
+ */
+export const CLASS_DEPTH = 8;
+
+/**
+ * The offset of a 4-byte field of the class record: The address of the display: CLASS_DEPTH + 1 words, the ids of the
+ * class's superclasses from the root down, then its own. A class B that is not an interface, not an array and not
+ * primitive is a superclass of (or is) A exactly when B's depth is at most A's and A's display holds B's id at B's
+ * depth.
+ */
+export const CLASS_DISPLAY = 12;
+
+/**
+ * The offset of a 4-byte field of the class record: The instance field slots of an object of the class (8 bytes each
+ * after the object header); 0 for an array class.
+ */
+export const CLASS_SLOTS = 16;
+
+/**
+ * The offset of a 4-byte field of the class record: An array class's bytes per element (1, 2, 4 or 8, a reference
+ * taking 4); 0 otherwise.
+ */
+export const CLASS_ELEMENT_BYTES = 20;
+
+/** The offset of a 4-byte field of the class record: An array class's component class id; 0 otherwise. */
+export const CLASS_COMPONENT = 24;
+
+/**
+ * The offset of a 4-byte field of the class record: The class's statics object (a Java object's offset, a root of the
+ * collector while the record is live); 0 for a class with no static fields.
+ */
+export const CLASS_STATICS = 28;
+
+/**
+ * The offset of a 4-byte field of the class record: The address of the vtable: CLASS_VTABLE_LENGTH method ids by vtable
+ * index, the method invokevirtual runs for each; 0 when empty.
+ */
+export const CLASS_VTABLE = 32;
+
+/** The offset of a 4-byte field of the class record: The vtable's length. */
+export const CLASS_VTABLE_LENGTH = 36;
+
+/**
+ * The offset of a 4-byte field of the class record: The address of the interface table: CLASS_ITABLE_LENGTH pairs of
+ * words, sorted by the first, (interface id, address of the class's method table for that interface: one method id per
+ * interface method slot, the method invokeinterface runs, 0 for none) for every interface the class, its superclasses
+ * and their interfaces implement, directly or not; for an interface, its superinterfaces, with no method tables. 0 when
+ * empty.
+ */
+export const CLASS_ITABLE = 40;
+
+/** The offset of a 4-byte field of the class record: The interface table's pairs. */
+export const CLASS_ITABLE_LENGTH = 44;
+
+/**
+ * The offset of a 4-byte field of the class record: For an interface, how many interface method slots it has (the
+ * length of every class's method table for it); 0 otherwise.
+ */
+export const CLASS_INTERFACE_METHODS = 48;
+
+/**
+ * The offset of a 4-byte field of the class record: The bytes an instance takes, the object header included and rounded
+ * up to 8; 0 for array, interface and primitive classes.
+ */
+export const CLASS_INSTANCE_BYTES = 52;
+
+/** The bytes of a class record (its last 8 are unused). */
+export const CLASS_RECORD_BYTES = 64;
+
+/** Flag: the record describes a class of a live virtual machine. */
+export const CLASS_IS_LIVE = 1;
+
+/** Flag: the record's class belonged to a disposed virtual machine; nothing else in the record is kept. */
+export const CLASS_IS_DEAD = 2;
+
+/** Flag: an interface. */
+export const CLASS_IS_INTERFACE = 4;
+
+/** Flag: an array class. */
+export const CLASS_IS_ARRAY = 8;
+
+/** Flag: the class is initialised (its static initialiser has run, or it needs none: array and primitive classes). */
+export const CLASS_IS_INITIALISED = 16;
+
+/** Flag: a primitive class (int and the like). */
+export const CLASS_IS_PRIMITIVE = 32;
+
+/** Flag: java/lang/Object, which every class that is not primitive is assignable to. */
+export const CLASS_IS_ROOT = 64;
+
+/** Flag: an array class whose elements are references. */
+export const CLASS_IS_REF_ARRAY = 128;
+
+// method record: A method's record, by method id (a number the tables give each method of a class whose record they
+// keep, unique among live records; never 0).
+
+/** The offset of a 4-byte field of the method record: The METHOD_IS_ bits; 0 for an id with no record. */
+export const METHOD_FLAGS = 0;
+
+/** The offset of a 4-byte field of the method record: The id of the class that declares it. */
+export const METHOD_CLASS = 4;
+
+/**
+ * The offset of a 4-byte field of the method record: The address of its code, once written (0 before): one 32-bit word
+ * per bytecode byte, at the same pcs, before any instruction is rewritten; a constant-pool operand is still its
+ * constant-pool index.
+ */
+export const METHOD_CODE = 8;
+
+/**
+ * The offset of a 4-byte field of the method record: The code's words (its bytecode's length); 0 for an abstract or
+ * native method.
+ */
+export const METHOD_CODE_LENGTH = 12;
+
+/** The offset of a 4-byte field of the method record: max_locals of its Code attribute; 0 without one. */
+export const METHOD_MAX_LOCALS = 16;
+
+/** The offset of a 4-byte field of the method record: The local variable slots its arguments take, this included. */
+export const METHOD_ARG_SLOTS = 20;
+
+/**
+ * The offset of a 4-byte field of the method record: The slots a frame of it takes: its locals (max_locals, at least
+ * its argument slots), then its operand stack (max_stack); 0 without code.
+ */
+export const METHOD_FRAME_SLOTS = 24;
+
+/**
+ * The offset of a 4-byte field of the method record: The address of its exception table, once its code is written
+ * (HANDLER_BYTES per entry, in the class file's order); 0 when it has none.
+ */
+export const METHOD_HANDLERS = 28;
+
+/** The offset of a 4-byte field of the method record: The exception table's entries. */
+export const METHOD_HANDLER_COUNT = 32;
+
+/**
+ * The offset of a 4-byte field of the method record: Its index in its class's vtable, a signed word: -1 for static,
+ * private and initialiser methods and interface methods.
+ */
+export const METHOD_VTABLE_INDEX = 36;
+
+/**
+ * The offset of a 4-byte field of the method record: For a method of an interface that invokeinterface can name (not
+ * static, not private, not an initialiser), the interface's id; 0 otherwise.
+ */
+export const METHOD_INTERFACE = 40;
+
+/**
+ * The offset of a 4-byte field of the method record: Its slot in that interface's method tables (the order the
+ * interface declares such methods in), a signed word; -1 otherwise.
+ */
+export const METHOD_INTERFACE_SLOT = 44;
+
+/** The bytes of a method record. */
+export const METHOD_RECORD_BYTES = 48;
+
+/** Flag: the record describes a method of a live virtual machine. */
+export const METHOD_IS_LIVE = 1;
+
+/** Flag: the method belonged to a disposed virtual machine; nothing else in the record is kept. */
+export const METHOD_IS_DEAD = 2;
+
+/** Flag: static. */
+export const METHOD_IS_STATIC = 4;
+
+/** Flag: declared native, or a Java method the virtual machine runs natively instead. */
+export const METHOD_IS_NATIVE = 8;
+
+/** Flag: synchronized. */
+export const METHOD_IS_SYNCHRONIZED = 16;
+
+/** Flag: abstract. */
+export const METHOD_IS_ABSTRACT = 32;
+
+/** Flag: a JavaScript fast path is tried before its bytecode. */
+export const METHOD_HAS_INTRINSIC = 64;
+
+/** Flag: returns a long or double (two slots). */
+export const METHOD_RETURNS_WIDE = 128;
+
+/** Flag: returns nothing. */
+export const METHOD_RETURNS_VOID = 256;
+
+// exception table entry: One entry of a method's exception table, in the units of its code's pcs.
+
+/** The offset of a 4-byte field of the exception table entry: The first pc the entry covers. */
+export const HANDLER_START = 0;
+
+/** The offset of a 4-byte field of the exception table entry: The pc just past the last it covers. */
+export const HANDLER_END = 4;
+
+/** The offset of a 4-byte field of the exception table entry: Where the handler begins. */
+export const HANDLER_PC = 8;
+
+/**
+ * The offset of a 4-byte field of the exception table entry: 0 to catch anything; the catch class's id once resolved;
+ * otherwise TABLE_UNRESOLVED with the class's constant-pool index in the low 16 bits.
+ */
+export const HANDLER_CATCH = 12;
+
+/** The bytes of an entry. */
+export const HANDLER_BYTES = 16;
+
 /**
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x99978941;
+export const LAYOUT_VERSION = 0x11a001d8;

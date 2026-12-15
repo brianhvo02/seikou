@@ -986,10 +986,19 @@ function fieldKind(desc: string): number {
   }
 }
 
-/** Makes `m`'s quick code: a copy of its bytecode at the same pcs, with no instruction quickened yet. */
+/**
+ * A method's word code: one 32-bit word per byte of its bytecode (with any loop-hooked gotos rewritten), at the same
+ * pcs, before any instruction is rewritten to a quick form; a constant-pool operand is still its index's two bytes.
+ * The interpreter's quick code starts as this, and so does the copy of a method's code in the block (native/tables.ts).
+ */
+export function wordCode(m: JMethod): Int32Array {
+  return Int32Array.from(m.code!.code);
+}
+
+/** Makes `m`'s quick code: its word code, with no instruction quickened yet. */
 function quicken(m: JMethod): Int32Array {
   m.refs = [];
-  return (m.quick = Int32Array.from(m.code!.code));
+  return (m.quick = wordCode(m));
 }
 
 /**

@@ -19,8 +19,19 @@
 BDJ_EXPORT("bdj_alloc") uint32_t bdj_alloc(uint32_t bytes);
 BDJ_EXPORT("bdj_layout_version") uint32_t bdj_layout_version(void);
 BDJ_EXPORT("bdj_selftest") uint32_t bdj_selftest(uint32_t x);
+BDJ_EXPORT("bdj_class_record") uint32_t bdj_class_record(uint32_t id);
+BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
 
 #include "alloc.c"
+#include "tables.h"
+
+uint32_t bdj_class_record(uint32_t id) {
+  return bdj_class_at(id);
+}
+
+uint32_t bdj_method_record(uint32_t id) {
+  return bdj_method_at(id);
+}
 
 uint32_t bdj_layout_version(void) {
   return BDJ_LAYOUT_VERSION;

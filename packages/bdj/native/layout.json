@@ -32,9 +32,14 @@
         { "name": "HEAP_MARKS", "offset": 52, "bytes": 4, "doc": "The offset of the collector's mark bitmap, always HEAP_STARTS + HEAP_STARTS_BYTES (right after the start bitmap) and laid out as it; all clear outside a collection." },
         { "name": "HEAP_MARKS_BYTES", "offset": 56, "bytes": 4, "doc": "The mark bitmap's length in bytes, equal to the start bitmap's; the first object may begin at HEAP_MARKS + HEAP_MARKS_BYTES." },
         { "name": "HEAP_HEADS", "offset": 60, "bytes": 132, "doc": "The size classes' free-list heads, one 32-bit word each by span bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list." },
-        { "name": "NATIVE_AREA", "offset": 192, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
+        { "name": "HEAP_CLASS_DIRECTORY", "offset": 192, "bytes": 4, "doc": "The address of the class records' directory (a table's payload, TABLE_PAYLOAD bytes into its table object): HEAP_CLASS_DIRECTORY_CAPACITY words, each the address of a chunk of TABLE_CHUNK_RECORDS class records or 0. 0 while no class records are kept (a heap whose virtual machines keep no tables)." },
+        { "name": "HEAP_CLASS_DIRECTORY_CAPACITY", "offset": 196, "bytes": 4, "doc": "How many chunk addresses the class directory holds: class ids from 0 to HEAP_CLASS_DIRECTORY_CAPACITY * TABLE_CHUNK_RECORDS - 1 have a place." },
+        { "name": "HEAP_METHOD_DIRECTORY", "offset": 200, "bytes": 4, "doc": "The address of the method records' directory, laid out as the class directory's; 0 while no method records are kept." },
+        { "name": "HEAP_METHOD_DIRECTORY_CAPACITY", "offset": 204, "bytes": 4, "doc": "How many chunk addresses the method directory holds." },
+        { "name": "HEAP_TABLE_CLASS", "offset": 208, "bytes": 4, "doc": "The class id of table objects: the untraced int[]-like objects every table (directory, chunk, display, vtable, interface table, method table, code, exception table) is allocated as; 0 while none exists." },
+        { "name": "NATIVE_AREA", "offset": 256, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
         { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
-        { "name": "HEAP_HEADER_BYTES", "value": 65728, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
+        { "name": "HEAP_HEADER_BYTES", "value": 65792, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
       ]
     },
     {
@@ -47,6 +52,85 @@
         { "name": "OBJECT_LENGTH", "offset": 12, "bytes": 4, "doc": "An array's length; for any other object, the index of its native data in the data table, 0 for none." },
         { "name": "OBJECT_HEADER_BYTES", "value": 16, "doc": "The bytes of an object's header." },
         { "name": "SLOT_BYTES", "value": 8, "doc": "The bytes of one field slot." }
+      ]
+    },
+    {
+      "name": "tables",
+      "about": "Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no record ever moves: the record of id i is at directory[i >> TABLE_CHUNK_SHIFT] + (i & TABLE_CHUNK_MASK) * its record's bytes, where directory is HEAP_CLASS_DIRECTORY or HEAP_METHOD_DIRECTORY. Every table is a table object (class id HEAP_TABLE_CLASS: a header, then 32-bit words; the collector does not trace it, and the tables' own root source keeps alive every table a live record or a directory points to). Every address stored in a record, a directory or another table is a table's payload address, TABLE_PAYLOAD bytes past its object's start, where its first word is; 0 is none.",
+      "entries": [
+        { "name": "TABLE_PAYLOAD", "value": 16, "doc": "The bytes from a table object's start to its first word: an address kept in the tables is the object's start plus this." },
+        { "name": "TABLE_CHUNK_SHIFT", "value": 8, "doc": "An id's chunk in a directory is id >> TABLE_CHUNK_SHIFT." },
+        { "name": "TABLE_CHUNK_RECORDS", "value": 256, "doc": "The records in one chunk (1 << TABLE_CHUNK_SHIFT)." },
+        { "name": "TABLE_CHUNK_MASK", "value": 255, "doc": "An id's place in its chunk is id & TABLE_CHUNK_MASK." },
+        { "name": "TABLE_UNRESOLVED", "value": 1073741824, "doc": "In an exception table entry's catch word: bit 30 set means the catch class is not resolved yet, and the low 16 bits are its constant-pool index (class ids stay below it)." }
+      ]
+    },
+    {
+      "name": "class record",
+      "about": "A class's record, by class id. Ids are the heap's class ids (the word at OBJECT_CLASS); an id that names no class (a statics object's shape, a table's, a free id) has a record of all zeros or a dead one.",
+      "entries": [
+        { "name": "CLASS_FLAGS", "offset": 0, "bytes": 4, "doc": "The CLASS_IS_ bits; 0 for an id with no record." },
+        { "name": "CLASS_SUPER", "offset": 4, "bytes": 4, "doc": "The superclass's id; 0 for java/lang/Object, interfaces and primitive classes." },
+        { "name": "CLASS_DEPTH", "offset": 8, "bytes": 4, "doc": "How many superclasses the class has: 0 for java/lang/Object, interfaces and primitive classes." },
+        { "name": "CLASS_DISPLAY", "offset": 12, "bytes": 4, "doc": "The address of the display: CLASS_DEPTH + 1 words, the ids of the class's superclasses from the root down, then its own. A class B that is not an interface, not an array and not primitive is a superclass of (or is) A exactly when B's depth is at most A's and A's display holds B's id at B's depth." },
+        { "name": "CLASS_SLOTS", "offset": 16, "bytes": 4, "doc": "The instance field slots of an object of the class (8 bytes each after the object header); 0 for an array class." },
+        { "name": "CLASS_ELEMENT_BYTES", "offset": 20, "bytes": 4, "doc": "An array class's bytes per element (1, 2, 4 or 8, a reference taking 4); 0 otherwise." },
+        { "name": "CLASS_COMPONENT", "offset": 24, "bytes": 4, "doc": "An array class's component class id; 0 otherwise." },
+        { "name": "CLASS_STATICS", "offset": 28, "bytes": 4, "doc": "The class's statics object (a Java object's offset, a root of the collector while the record is live); 0 for a class with no static fields." },
+        { "name": "CLASS_VTABLE", "offset": 32, "bytes": 4, "doc": "The address of the vtable: CLASS_VTABLE_LENGTH method ids by vtable index, the method invokevirtual runs for each; 0 when empty." },
+        { "name": "CLASS_VTABLE_LENGTH", "offset": 36, "bytes": 4, "doc": "The vtable's length." },
+        { "name": "CLASS_ITABLE", "offset": 40, "bytes": 4, "doc": "The address of the interface table: CLASS_ITABLE_LENGTH pairs of words, sorted by the first, (interface id, address of the class's method table for that interface: one method id per interface method slot, the method invokeinterface runs, 0 for none) for every interface the class, its superclasses and their interfaces implement, directly or not; for an interface, its superinterfaces, with no method tables. 0 when empty." },
+        { "name": "CLASS_ITABLE_LENGTH", "offset": 44, "bytes": 4, "doc": "The interface table's pairs." },
+        { "name": "CLASS_INTERFACE_METHODS", "offset": 48, "bytes": 4, "doc": "For an interface, how many interface method slots it has (the length of every class's method table for it); 0 otherwise." },
+        { "name": "CLASS_INSTANCE_BYTES", "offset": 52, "bytes": 4, "doc": "The bytes an instance takes, the object header included and rounded up to 8; 0 for array, interface and primitive classes." },
+        { "name": "CLASS_RECORD_BYTES", "value": 64, "doc": "The bytes of a class record (its last 8 are unused)." },
+        { "name": "CLASS_IS_LIVE", "value": 1, "doc": "Flag: the record describes a class of a live virtual machine." },
+        { "name": "CLASS_IS_DEAD", "value": 2, "doc": "Flag: the record's class belonged to a disposed virtual machine; nothing else in the record is kept." },
+        { "name": "CLASS_IS_INTERFACE", "value": 4, "doc": "Flag: an interface." },
+        { "name": "CLASS_IS_ARRAY", "value": 8, "doc": "Flag: an array class." },
+        { "name": "CLASS_IS_INITIALISED", "value": 16, "doc": "Flag: the class is initialised (its static initialiser has run, or it needs none: array and primitive classes)." },
+        { "name": "CLASS_IS_PRIMITIVE", "value": 32, "doc": "Flag: a primitive class (int and the like)." },
+        { "name": "CLASS_IS_ROOT", "value": 64, "doc": "Flag: java/lang/Object, which every class that is not primitive is assignable to." },
+        { "name": "CLASS_IS_REF_ARRAY", "value": 128, "doc": "Flag: an array class whose elements are references." }
+      ]
+    },
+    {
+      "name": "method record",
+      "about": "A method's record, by method id (a number the tables give each method of a class whose record they keep, unique among live records; never 0).",
+      "entries": [
+        { "name": "METHOD_FLAGS", "offset": 0, "bytes": 4, "doc": "The METHOD_IS_ bits; 0 for an id with no record." },
+        { "name": "METHOD_CLASS", "offset": 4, "bytes": 4, "doc": "The id of the class that declares it." },
+        { "name": "METHOD_CODE", "offset": 8, "bytes": 4, "doc": "The address of its code, once written (0 before): one 32-bit word per bytecode byte, at the same pcs, before any instruction is rewritten; a constant-pool operand is still its constant-pool index." },
+        { "name": "METHOD_CODE_LENGTH", "offset": 12, "bytes": 4, "doc": "The code's words (its bytecode's length); 0 for an abstract or native method." },
+        { "name": "METHOD_MAX_LOCALS", "offset": 16, "bytes": 4, "doc": "max_locals of its Code attribute; 0 without one." },
+        { "name": "METHOD_ARG_SLOTS", "offset": 20, "bytes": 4, "doc": "The local variable slots its arguments take, this included." },
+        { "name": "METHOD_FRAME_SLOTS", "offset": 24, "bytes": 4, "doc": "The slots a frame of it takes: its locals (max_locals, at least its argument slots), then its operand stack (max_stack); 0 without code." },
+        { "name": "METHOD_HANDLERS", "offset": 28, "bytes": 4, "doc": "The address of its exception table, once its code is written (HANDLER_BYTES per entry, in the class file's order); 0 when it has none." },
+        { "name": "METHOD_HANDLER_COUNT", "offset": 32, "bytes": 4, "doc": "The exception table's entries." },
+        { "name": "METHOD_VTABLE_INDEX", "offset": 36, "bytes": 4, "doc": "Its index in its class's vtable, a signed word: -1 for static, private and initialiser methods and interface methods." },
+        { "name": "METHOD_INTERFACE", "offset": 40, "bytes": 4, "doc": "For a method of an interface that invokeinterface can name (not static, not private, not an initialiser), the interface's id; 0 otherwise." },
+        { "name": "METHOD_INTERFACE_SLOT", "offset": 44, "bytes": 4, "doc": "Its slot in that interface's method tables (the order the interface declares such methods in), a signed word; -1 otherwise." },
+        { "name": "METHOD_RECORD_BYTES", "value": 48, "doc": "The bytes of a method record." },
+        { "name": "METHOD_IS_LIVE", "value": 1, "doc": "Flag: the record describes a method of a live virtual machine." },
+        { "name": "METHOD_IS_DEAD", "value": 2, "doc": "Flag: the method belonged to a disposed virtual machine; nothing else in the record is kept." },
+        { "name": "METHOD_IS_STATIC", "value": 4, "doc": "Flag: static." },
+        { "name": "METHOD_IS_NATIVE", "value": 8, "doc": "Flag: declared native, or a Java method the virtual machine runs natively instead." },
+        { "name": "METHOD_IS_SYNCHRONIZED", "value": 16, "doc": "Flag: synchronized." },
+        { "name": "METHOD_IS_ABSTRACT", "value": 32, "doc": "Flag: abstract." },
+        { "name": "METHOD_HAS_INTRINSIC", "value": 64, "doc": "Flag: a JavaScript fast path is tried before its bytecode." },
+        { "name": "METHOD_RETURNS_WIDE", "value": 128, "doc": "Flag: returns a long or double (two slots)." },
+        { "name": "METHOD_RETURNS_VOID", "value": 256, "doc": "Flag: returns nothing." }
+      ]
+    },
+    {
+      "name": "exception table entry",
+      "about": "One entry of a method's exception table, in the units of its code's pcs.",
+      "entries": [
+        { "name": "HANDLER_START", "offset": 0, "bytes": 4, "doc": "The first pc the entry covers." },
+        { "name": "HANDLER_END", "offset": 4, "bytes": 4, "doc": "The pc just past the last it covers." },
+        { "name": "HANDLER_PC", "offset": 8, "bytes": 4, "doc": "Where the handler begins." },
+        { "name": "HANDLER_CATCH", "offset": 12, "bytes": 4, "doc": "0 to catch anything; the catch class's id once resolved; otherwise TABLE_UNRESOLVED with the class's constant-pool index in the low 16 bits." },
+        { "name": "HANDLER_BYTES", "value": 16, "doc": "The bytes of an entry." }
       ]
     }
   ]

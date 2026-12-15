@@ -69,6 +69,12 @@ uint32_t bdj_layout_version(void);
  */
 uint32_t bdj_selftest(uint32_t x);
 
+/* The address of the class record of class id `id` (tables.h); 0 when it has no place yet. A check of the tables. */
+uint32_t bdj_class_record(uint32_t id);
+
+/* The address of the method record of method id `id` (tables.h); 0 when it has no place yet. A check of the tables. */
+uint32_t bdj_method_record(uint32_t id);
+
 #ifndef __wasm__
 /* A native build: the block is at `base` (8-aligned) from now on. */
 void bdj_attach(uint8_t *base);
