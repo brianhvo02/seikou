@@ -2180,6 +2180,41 @@ describe('monitors on the C loop', () => {
   });
 });
 
+// --- intrinsics and natives the loop calls -------------------------------------------------------------------------
+
+describe('intrinsics and natives the loop selects', () => {
+  const CALOAD = 0x34, NEWARRAY_ = 0xbc, T_CHAR = 5, INVOKEVIRTUAL_ = 0xb6, INVOKESTATIC_ = 0xb8;
+  const GET_CHARS: Const = ['method', 'java/lang/String', 'getChars', '(II[CI)V'];
+  const ARRAYCOPY: Const = ['method', 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V'];
+  const CHAR_AT: Const = ['method', 'java/lang/String', 'charAt', '(I)C'];
+
+  it('an intrinsic that answers, one that declines and throws, and a native that returns or throws, warm, in slices', () => {
+    const cls = callName('Calls');
+    // getChars(0, n, new char[size], 0), then the array's last char
+    const chars = (n: number, size: number): Code => [
+      LDC_W, { c: ['string', 'abc'] }, 0x03, BIPUSH, n, BIPUSH, size, NEWARRAY_, T_CHAR, DUP, ASTORE, 1, 0x03, INVOKEVIRTUAL_, { c: GET_CHARS },
+      ALOAD, 1, BIPUSH, size - 1, CALOAD, IRETURN,
+    ];
+    // arraycopy of `len` chars of a char[3] into a char[2], then the copy's first char
+    const copy: Code = [
+      0x06, NEWARRAY_, T_CHAR, DUP, 0x03, BIPUSH, 0x41, 0x55, ASTORE, 0, ALOAD, 0, 0x03,
+      0x05, NEWARRAY_, T_CHAR, DUP, ASTORE, 1, 0x03, ILOAD, 2, INVOKESTATIC_, { c: ARRAYCOPY },
+      ALOAD, 1, 0x03, CALOAD, IRETURN,
+    ];
+    const pair = defineBoth([
+      { name: 'fits', desc: '()I', maxLocals: 2, maxStack: 6, code: chars(3, 3) },
+      { name: 'short', desc: '()I', maxLocals: 2, maxStack: 6, code: chars(3, 2) },
+      { name: 'copy', desc: '(I)I', maxLocals: 3, maxStack: 6, code: [ILOAD, 0, ISTORE, 2, ...copy] },
+      { name: 'at', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [LDC_W, { c: ['string', 'xyz'] }, ILOAD, 0, INVOKEVIRTUAL_, { c: CHAR_AT }, IRETURN] },
+    ], cls);
+    expect(twice(pair, 'fits', '()I')[0]).toEqual({ kind: 'value', value: 0x63 });
+    expect(twice(pair, 'short', '()I')[0]).toMatchObject({ kind: 'throw' });
+    const kinds = (name: string, args: readonly number[]): string[] => args.map((a) => twice(pair, name, '(I)I', [[a]])[0]!.kind);
+    expect(kinds('copy', [1, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
+    expect(kinds('at', [0, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
+  });
+});
+
 // --- objects and arrays --------------------------------------------------------------------------------------------
 
 const LDC = 0x12, LDC2_W = 0x14, POP = 0x57, DUP = 0x59, IF_ACMPEQ = 0xa5, ATHROW = 0xbf;

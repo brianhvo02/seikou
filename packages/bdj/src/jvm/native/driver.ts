@@ -104,6 +104,12 @@ import {
   EXIT_UNSUPPORTED,
   FRAME_HAS_CONTINUATION,
   FRAME_HOLDS_LOCK,
+  FRAME_METHOD,
+  FRAME_NEXT_PC,
+  FRAME_PC,
+  FRAME_RECORD_BYTES,
+  FRAME_SP,
+  METHOD_CODE,
   METHOD_CODE_LENGTH,
   METHOD_FLAGS,
   METHOD_IS_LIVE,
@@ -127,8 +133,14 @@ import {
   QUICK_NEWARRAY,
   RESOLVE_CATCH,
   THREAD_BUDGET,
+  THREAD_DEPTH,
   THREAD_ENTRY_DEPTH,
   THREAD_EXCEPTION,
+  THREAD_EXIT_A,
+  THREAD_EXIT_B,
+  THREAD_FRAMES,
+  THREAD_PC,
+  THREAD_SP,
   THREAD_UNWIND_FROM,
   THROW_NEW_ARITHMETIC,
   THROW_NEW_ARRAY_INDEX,
@@ -388,6 +400,10 @@ const pending = (t: JThread): number => U32[(t.native!.at + THREAD_EXCEPTION) >>
  * slice ends here (an allocation found no room: the scheduler collects first).
  */
 function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
+  if (exit === EXIT_CALL) {
+    callExit(jvm, t);
+    return false;
+  }
   const rec = nativeRecord(t);
   switch (exit) {
     case EXIT_BUDGET:
@@ -435,9 +451,6 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
       if (allocateInTypeScript(jvm, t, topMethod(jvm, t), rec.pc, run)) return false;
       retrying.add(t);
       return true;
-    case EXIT_CALL:
-      callFromExit(jvm, t, rec.pc, rec.exitA, rec.exitB);
-      return false;
     case EXIT_MONITOR: {
       const o = rec.exitB as JObject;
       // the loop checked that the reference lies inside the objects; code that forges one may still name no object
@@ -1152,6 +1165,58 @@ function hasRecord(m: JMethod): boolean {
 }
 
 /**
+ * EXIT_CALL: the call at the top frame's pc, of the method the loop selected (`exitA`, 0 for none) through the one it
+ * resolved (`exitB`). An intrinsic or a native the loop selected is called here straight from the thread's records,
+ * with none of the general path's lookups (callFromExit), which takes every other call, and an intrinsic that
+ * declines.
+ */
+function callExit(jvm: Jvm, t: JThread): void {
+  const at = t.native!.at;
+  const u32 = U32;
+  const pc = u32[(at + THREAD_PC) >>> 2]!;
+  const selected = u32[(at + THREAD_EXIT_A) >>> 2]!;
+  const resolved = u32[(at + THREAD_EXIT_B) >>> 2]!;
+  const m = selected === 0 ? undefined : jvm.tables!.methodById(selected);
+  const depth = u32[(at + THREAD_DEPTH) >>> 2]!;
+  if (m === undefined || depth >= MAX_FRAMES || (m.intrinsic === undefined && !m.isNative)) {
+    callFromExit(jvm, t, pc, selected, resolved);
+    return;
+  }
+  const f = u32[(at + THREAD_FRAMES) >>> 2]! + (depth - 1) * FRAME_RECORD_BYTES;
+  const code = u32[(methodRecordAt(u32[(f + FRAME_METHOD) >>> 2]!) + METHOD_CODE) >>> 2]!;
+  const next = pc + (u32[(code >>> 2) + pc] === QUICK_INVOKEINTERFACE ? 5 : 3);
+  const argsBase = u32[(at + THREAD_SP) >>> 2]! - m.argSlots;
+  const intrinsic = m.intrinsic;
+  if (intrinsic === undefined) {
+    callNative(jvm, t, m, argsBase, pc, next);
+    return;
+  }
+  t.quiet++;
+  let v;
+  try {
+    v = intrinsic(jvm, t, m, stackAt(t, m, argsBase), 0);
+  } finally {
+    t.quiet--;
+  }
+  if (v === DECLINE) {
+    callMethod(jvm, t, m, pc, next, true);
+    return;
+  }
+  if (STRESS) checkResult(m, v);
+  // through the views as they are now: the intrinsic may have allocated, and the block grown
+  let top = argsBase;
+  if (v !== undefined) {
+    writeSlot(t, argsBase, m.returnType, m.returnType === 'J' ? BigInt.asIntN(64, v as bigint) : v);
+    top += slotsOf(m.returnType);
+  }
+  U32[(f + FRAME_SP) >>> 2] = top;
+  U32[(at + THREAD_SP) >>> 2] = top;
+  U32[(f + FRAME_PC) >>> 2] = next;
+  U32[(f + FRAME_NEXT_PC) >>> 2] = next;
+  U32[(at + THREAD_PC) >>> 2] = next;
+}
+
+/**
  * EXIT_CALL at `pc` of the top frame: the selection again in TypeScript when the loop found none (`selected` 0), as
  * the TypeScript interpreter selects (AbstractMethodError when it finds none or an abstract method, for invokevirtual
  * and invokeinterface), then the call.
@@ -1203,14 +1268,14 @@ function checkShape(t: JThread, sp: number, resolved: JMethod, target: JMethod |
  * intrinsic, unless it declines; a native; AbstractMethodError for a method with no code; StackOverflowError at the
  * frame limit; the method's monitor entered, or the thread blocked with the call to run again; a frame pushed for the
  * loop to run, its caller's pc and next pc stored first). A method with no record is given one; one whose code the
- * check rejected throws VerifyError.
+ * check rejected throws VerifyError. `declined`: the method's intrinsic has declined this call already.
  */
-function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number): void {
+function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number, declined = false): void {
   const n = t.native!;
   const depth = n.depth();
   const argsBase = nativeFrame(t, depth - 1).sp - m.argSlots;
   const intrinsic = m.intrinsic;
-  if (intrinsic !== undefined && depth < MAX_FRAMES) {
+  if (intrinsic !== undefined && depth < MAX_FRAMES && !declined) {
     t.quiet++;
     let v;
     try {
