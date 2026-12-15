@@ -23,7 +23,7 @@ import { environmentModule } from '@seikou/bdj/jvm/native/environment';
 import type { NativeModule } from '@seikou/bdj/jvm/native/module';
 import {
   EXIT_BUDGET, EXIT_CALL, EXIT_HOOK, EXIT_INIT_CLASS, EXIT_MONITOR, EXIT_NEEDS_STACK, EXIT_NO_ROOM, EXIT_NONE, EXIT_RESOLVE,
-  EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, EXIT_UNSUPPORTED, THREAD_BUDGET,
+  EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, EXIT_UNSUPPORTED, THREAD_BUDGET, THREAD_EXIT_A,
 } from '@seikou/bdj/jvm/native/layout';
 import { assembleClass, type AsmMethod } from '../../tests/helpers/jvm-asm';
 import { hostModule, hostNative } from './native-host/native-module';
@@ -58,7 +58,7 @@ const EXIT_KINDS = 16;
 const appNative = hostNative();
 const engine = appNative !== undefined ? 'the C loop in the native host' : g.process?.env['BDJ_NATIVE'] === '1' ? 'the C loop as WebAssembly' : 'the TypeScript interpreter';
 /** The exit counter of the WebAssembly module (the native host counts in C): on only for the counted round. */
-const counter = { on: false, runs: 0, instructions: 0, exits: new Array<number>(EXIT_KINDS).fill(0) };
+const counter = { on: false, runs: 0, instructions: 0, exits: new Array<number>(EXIT_KINDS).fill(0), callees: new Map<number, number>() };
 /** A module whose run counts its exits and the instructions the loop used while the counter is on. */
 const counted = (m: NativeModule): NativeModule => ({
   ...m,
@@ -68,6 +68,10 @@ const counted = (m: NativeModule): NativeModule => ({
       counter.runs++;
       counter.exits[exit >>> 0 < EXIT_KINDS ? exit : EXIT_KINDS - 1]!++;
       counter.instructions += exit === EXIT_BUDGET ? budget : budget - I32[(thread + THREAD_BUDGET) >>> 2]!;
+      if (exit === EXIT_CALL) {
+        const selected = I32[(thread + THREAD_EXIT_A) >>> 2]!;
+        counter.callees.set(selected, (counter.callees.get(selected) ?? 0) + 1);
+      }
     }
     return exit;
   },
@@ -224,6 +228,12 @@ if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && native()
   if (appNative !== undefined) stats = appNative.stats_read();
   counter.on = false;
   const ms = performance.now() - w0;
+  // the methods the C loop left to TypeScript most often (EXIT_CALL's selected method), named while the JVM is alive
+  const callees = [...counter.callees].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([id, n]) => {
+    const m = id === 0 ? undefined : jvm.tables!.methodById(id);
+    const what = m === undefined ? 'none selected' : `${m.cls.name}.${m.name}${m.desc}${m.isNative ? ' native' : ''}${m.intrinsic !== undefined ? ' intrinsic' : ''}${m.isSynchronized ? ' synchronized' : ''}`;
+    return `${n} ${what}`;
+  });
   jvm.dispose();
   const runs = stats !== null ? stats[2]! : counter.runs;
   const instructions = stats !== null ? stats[3]! : counter.instructions;
@@ -231,7 +241,10 @@ if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && native()
   const fmt = (x: number, d = 0): string => x.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
   host.log(`counted warm round: ${ms.toFixed(0)} ms, ${fmt(instructions / 1e6, 2)} M instructions in ${fmt(runs)} calls of the C loop, ${fmt(runs * 1000 / instructions, 1)} exits per 1,000 instructions`);
   const kinds = exits.map((n, k) => [k, n] as const).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
-  if (stats === null) host.log(`  exits by kind: ${kinds.map(([k, n]) => `${EXIT_NAMES[k] ?? k} ${fmt(n)}`).join(', ')}`);
+  if (stats === null) {
+    host.log(`  exits by kind: ${kinds.map(([k, n]) => `${EXIT_NAMES[k] ?? k} ${fmt(n)}`).join(', ')}`);
+    host.log(`  the calls left to TypeScript most often:\n    ${callees.join('\n    ')}`);
+  }
   else {
     const wall = stats[0]!, inside = stats[1]!, outside = stats.slice(4 + EXIT_KINDS, 4 + 2 * EXIT_KINDS);
     const out = outside.reduce((a, b) => a + b, 0);
