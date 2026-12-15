@@ -3,6 +3,19 @@
  * of chunks the heap's header points to (layout.h, the "tables" section). The TypeScript side
  * (packages/bdj/src/jvm/native/tables.ts, recordAt) computes the same address the same way.
  *
+ * The decisions the records are written for, as tables.ts's recordIsAssignable, recordSelectVirtual and
+ * recordSelectInterface make them from the records alone:
+ * - Assignability: a primitive class only to itself; to an interface, a search of the sorted interface table (an
+ *   interface's depth is 0 and its display holds only itself: test the target's interface flag before the display);
+ *   anything to java/lang/Object; an array only to an array, by components (equal ids when either is primitive);
+ *   otherwise the display at the target's depth.
+ * - invokevirtual: a method with a vtable index takes the receiver's vtable at it; an interface's method (index -1),
+ *   the receiver's method table for its interface at its slot, or itself when that holds 0; any other method itself.
+ * - invokeinterface: an interface's method takes the receiver's method table for its interface at its slot, which may
+ *   hold an abstract method's id or 0 (both AbstractMethodError); a public method of java/lang/Object (no interface
+ *   id, slot -1) takes the receiver's vtable at its vtable index.
+ * - Method id 0 is no method: a method made while Java runs has no record, and its call goes to TypeScript.
+ *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later

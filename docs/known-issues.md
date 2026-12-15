@@ -731,6 +731,9 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   id and one class record. Statics are taken from the heap's reserve, so loading a class on a heap full only of
   garbage gets no collection and retry, and can leave too little of the reserve to make the `OutOfMemoryError`
   itself, which then stops the runtime. *Revisit if* a disc is seen to fill the heap while still loading classes.
+- **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
+  module keeps each class's and method's record, and each method's code once asked for, in the block as untraced
+  objects: about 0.26 MB after start-up, up to about 0.8 MB with every method's code written.
 - **The Java heap's block never shrinks, and its free space is not merged.** A small request is served only from its
   own size class's free list (or the block's unused end), and large free spans are split but never joined, so over a
   long session the block's size can creep toward the sum of each size class's peak use rather than the peak of the

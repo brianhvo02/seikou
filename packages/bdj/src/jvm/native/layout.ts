@@ -236,9 +236,10 @@ export const CLASS_DEPTH = 8;
 
 /**
  * The offset of a 4-byte field of the class record: The address of the display: CLASS_DEPTH + 1 words, the ids of the
- * class's superclasses from the root down, then its own. A class B that is not an interface, not an array and not
- * primitive is a superclass of (or is) A exactly when B's depth is at most A's and A's display holds B's id at B's
- * depth.
+ * class's superclasses from the root down, then its own. For a class B that is not an interface, not an array, not
+ * primitive and not java/lang/Object, A is B or a subclass of B exactly when B's depth is at most A's and A's display
+ * holds B's id at B's depth. An interface's depth is 0 and its display holds only itself, so a reader tests the
+ * target's interface flag before the display.
  */
 export const CLASS_DISPLAY = 12;
 
@@ -274,10 +275,12 @@ export const CLASS_VTABLE_LENGTH = 36;
 
 /**
  * The offset of a 4-byte field of the class record: The address of the interface table: CLASS_ITABLE_LENGTH pairs of
- * words, sorted by the first, (interface id, address of the class's method table for that interface: one method id per
- * interface method slot, the method invokeinterface runs, 0 for none) for every interface the class, its superclasses
- * and their interfaces implement, directly or not; for an interface, its superinterfaces, with no method tables. 0 when
- * empty.
+ * words sorted by the first, (interface id, address of the class's method table for that interface), for every
+ * interface the class, its superclasses and their interfaces implement, directly or not (an array's: Cloneable and
+ * Serializable); for an interface, its superinterfaces, with no method tables (0). A method table has one word per
+ * interface method slot (CLASS_INTERFACE_METHODS of the interface): the id of the method selected for it, which may be
+ * an abstract method's (the class's own abstract declaration), so a reader checks METHOD_IS_ABSTRACT as well as 0; 0
+ * when no method is selected. 0 when the class implements no interface.
  */
 export const CLASS_ITABLE = 40;
 
@@ -323,8 +326,10 @@ export const CLASS_IS_ROOT = 64;
 /** Flag: an array class whose elements are references. */
 export const CLASS_IS_REF_ARRAY = 128;
 
-// method record: A method's record, by method id (a number the tables give each method of a class whose record they
-// keep, unique among live records; never 0).
+// method record: A method's record, by method id (a number the tables give each method a class declares when they keep
+// the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a
+// method handle's) has id 0 and no record, and its call is handed to TypeScript; no vtable or method table holds such a
+// method.
 
 /** The offset of a 4-byte field of the method record: The METHOD_IS_ bits; 0 for an id with no record. */
 export const METHOD_FLAGS = 0;
@@ -368,13 +373,18 @@ export const METHOD_HANDLER_COUNT = 32;
 
 /**
  * The offset of a 4-byte field of the method record: Its index in its class's vtable, a signed word: -1 for static,
- * private and initialiser methods and interface methods.
+ * private and initialiser methods and interface methods. invokevirtual of a method with an index takes the receiver's
+ * vtable at it; of an interface's method (index -1, METHOD_INTERFACE set), the receiver's method table for that
+ * interface at METHOD_INTERFACE_SLOT, or the method itself when that holds 0; of any other method, the method itself.
  */
 export const METHOD_VTABLE_INDEX = 36;
 
 /**
  * The offset of a 4-byte field of the method record: For a method of an interface that invokeinterface can name (not
- * static, not private, not an initialiser), the interface's id; 0 otherwise.
+ * static, not private, not an initialiser), the interface's id; 0 otherwise. invokeinterface of such a method takes the
+ * receiver's method table for the interface at METHOD_INTERFACE_SLOT; an interface method reference that resolves to a
+ * public method of java/lang/Object has no interface id (slot -1) and goes through the receiver's vtable at its vtable
+ * index.
  */
 export const METHOD_INTERFACE = 40;
 

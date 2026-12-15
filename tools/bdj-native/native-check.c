@@ -2,7 +2,8 @@
  * Original code for Seikou: runs the BD-J C module's allocator natively, over a block in the process's own memory
  * (malloc), as a native host would: lays out a header as Block does for a small maximum, attaches the block, and
  * allocates and frees a few thousand times, checking that allocations never overlap, come zeroed, and leave the
- * header's accounting right. Built and run by native-check.sh (npm run bdj-native:check).
+ * header's accounting right; and, first, finds class and method records through a directory built by hand, as tables.h
+ * finds them. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -55,6 +56,39 @@ static void release(uint32_t at, uint32_t n) {
   }
 }
 
+/*
+ * The record functions over a directory built by hand at `first`: chunk 0 and chunk 2 present, chunk 1 absent, a
+ * capacity of 3. Every id gets the address the layout's arithmetic gives, or 0 where it has no place; the block is
+ * left as it was.
+ */
+static void check_records(uint32_t first) {
+  uint32_t directory = first, chunk0 = first + 64, chunk2 = first + 64 + 4096;
+  set_word(directory, chunk0);
+  set_word(directory + 4, 0);
+  set_word(directory + 8, chunk2);
+  const uint32_t words[2] = {BDJ_HEAP_CLASS_DIRECTORY, BDJ_HEAP_METHOD_DIRECTORY};
+  const uint32_t capacities[2] = {BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, BDJ_HEAP_METHOD_DIRECTORY_CAPACITY};
+  const uint32_t sizes[2] = {BDJ_CLASS_RECORD_BYTES, BDJ_METHOD_RECORD_BYTES};
+  for (int k = 0; k < 2; k++) {
+    if ((k == 0 ? bdj_class_record(5) : bdj_method_record(5)) != 0) fail("a record found with no directory", 0);
+    set_word(words[k], directory);
+    set_word(capacities[k], 3);
+    for (uint32_t id = 0; id < 5 * BDJ_TABLE_CHUNK_RECORDS; id++) {
+      uint32_t chunk = id >> BDJ_TABLE_CHUNK_SHIFT;
+      uint32_t base = chunk == 0 ? chunk0 : chunk == 2 ? chunk2 : 0;
+      uint32_t want = base == 0 ? 0 : base + (id & BDJ_TABLE_CHUNK_MASK) * sizes[k];
+      uint32_t got = k == 0 ? bdj_class_record(id) : bdj_method_record(id);
+      if (got != want) {
+        fail(k == 0 ? "a class record's address is wrong" : "a method record's address is wrong", id);
+        break;
+      }
+    }
+    set_word(words[k], 0);
+    set_word(capacities[k], 0);
+  }
+  memset(block + directory, 0, 12);
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -71,6 +105,7 @@ int main(void) {
   set_word(BDJ_HEAP_LIMIT, LIMIT);
   set_word(BDJ_HEAP_ROOM, LIMIT);
   bdj_attach(block);
+  check_records(first);
 
   static uint32_t at_of[LIVE], n_of[LIVE];
   static uint8_t fill_of[LIVE];
