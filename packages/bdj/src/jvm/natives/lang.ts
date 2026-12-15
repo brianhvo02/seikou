@@ -221,6 +221,10 @@ function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, conte
   // the top frame is this native's marker; the one under it called doPrivileged
   const depth = frameCount(t) - 2;
   const caller = depth >= 0 ? frameMethod(t, depth) : null;
+  // The record is removed by the action's continuation (its return or its throw path, `done` below) before the
+  // caller's frame can be popped, so a record never outlives its frame and a later frame at the same depth with the
+  // same method is never taken for it. That rests on every popped frame with a continuation having its continuation
+  // called: whoever pops frames (the interpreter, or a driver over frames in the block) must uphold it.
   let stack = privilegedFrames.get(t);
   if (!stack) privilegedFrames.set(t, (stack = []));
   const entry: PrivilegedFrame | null = caller ? { depth, method: caller, domain: caller.cls.protectionDomain, context: context as JObject | null } : null;
