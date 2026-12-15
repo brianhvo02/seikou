@@ -15,3 +15,6 @@ cat js/shims.js build/play.bundle.js > build/play.js
 # the WASM audio decoder's speed (js/audio-bench.ts)
 ../node_modules/.bin/esbuild js/audio-bench.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/audio.bundle.js --log-level=warning
 cat js/shims.js build/audio.bundle.js > build/audio.js
+# the BD-J C module compiled into the app, its smoke (js/native-smoke.ts; launch argument --native-smoke)
+../node_modules/.bin/esbuild js/native-smoke.ts --bundle --format=iife --platform=neutral --main-fields=module,main --outfile=build/native-smoke.bundle.js --log-level=warning
+cat js/shims.js build/native-smoke.bundle.js > build/native-smoke.js
