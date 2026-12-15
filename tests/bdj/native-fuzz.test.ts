@@ -918,7 +918,8 @@ const SYNCHRONIZED_PER_CLASS = 4;
  * valid or not (negative, past the end, Integer.MIN_VALUE and MAX_VALUE, null, arrays of other kinds, the same array
  * overlapping), and drops what it answers: the stack as before. No ldc, so that no operand is quickened into a target,
  * and every reference made here is a real object of the kind its call names or null, so that TypeScript's form, which
- * takes the calls the loop leaves, sees only what Java code can pass. Needs 6 slots of stack.
+ * takes the calls the loop leaves, sees only what Java code can pass (an Unsafe index inside its array). Needs 6
+ * slots of stack.
  */
 function cCallCode(r: (n: number) => number): Item[] {
   const STRING = 'java/lang/String';
@@ -942,7 +943,11 @@ function cCallCode(r: (n: number) => number): Item[] {
   };
   const call = (op: number, cls: string, name: string, desc: string): Item[] => [op, { c: ['method', cls, name, desc] }];
   const POP = 0x57;
-  switch (r(10)) {
+  // Unsafe's object accessors on an Object[] or String[] of 8, at an index inside it (outside, TypeScript's native
+  // would read past the array: Java code cannot pass one through the class library)
+  const unsafe: Item[] = [0xb2, { c: ['field', 'sun/misc/Unsafe', 'theUnsafe', 'Lsun/misc/Unsafe;'] }, 0x10, 8, 0xbd, { c: ['class', r(2) === 0 ? STRING : 'java/lang/Object'] }, 0x10, r(8), 0x85];
+  const UNSAFE = (name: string, desc: string): Item[] => call(0xb6, 'sun/misc/Unsafe', name, desc);
+  switch (r(16)) {
     case 0: return [...int(), ...int(), ...call(0xb8, 'java/lang/Math', r(2) === 0 ? 'min' : 'max', '(II)I'), POP];
     case 1: {
       const copy = call(0xb8, 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V');
@@ -958,6 +963,15 @@ function cCallCode(r: (n: number) => number): Item[] {
     case 7: return [...str(), ...int(), ...int(), ...(r(8) === 0 ? [0x01] : [0x10, r(12), 0xbc, 5]), ...int(), ...call(0xb6, STRING, 'getChars', '(II[CI)V')];
     case 8: return [0xbb, { c: ['class', SB] }, 0x59, ...int(), ...call(0xb7, SB, '<init>', '(I)V'), ...str(), ...call(0xb6, SB, 'append', `(Ljava/lang/String;)L${SB};`),
       ...str(), ...call(0xb6, SB, 'append', `(Ljava/lang/String;)L${SB};`), POP];
+    case 9: return [0xbb, { c: ['class', STRING] }, 0x59, ...(r(8) === 0 ? [0x01] : [0x10, r(12), 0xbc, 5]), ...int(), ...int(), ...call(0xb7, STRING, '<init>', '([CII)V'), POP];
+    case 10: return [...str(), ...int(), ...int(), ...call(0xb6, STRING, 'lastIndexOf', '(II)I'), POP];
+    case 11: return [...(r(2) === 0 ? str() : array()), ...call(0xb6, 'java/lang/Object', 'hashCode', '()I'), POP];
+    case 12: return [...int(), ...call(0xb8, 'java/lang/Float', 'intBitsToFloat', '(I)F'), ...call(0xb8, 'java/lang/Float', 'floatToRawIntBits', '(F)I'), POP];
+    case 13: return [...unsafe, ...UNSAFE(r(2) === 0 ? 'getObject' : 'getObjectVolatile', '(Ljava/lang/Object;J)Ljava/lang/Object;'), POP];
+    case 14: return [...unsafe, ...(r(2) === 0 ? [0x01] : [0x10, 1, 0xbd, { c: ['class', 'java/lang/Object'] }]),
+      ...UNSAFE(['putObject', 'putObjectVolatile', 'putOrderedObject'][r(3)]!, '(Ljava/lang/Object;JLjava/lang/Object;)V')];
+    case 15: return [...unsafe, 0x01, ...(r(2) === 0 ? [0x01] : [0x10, 1, 0xbd, { c: ['class', 'java/lang/Object'] }]),
+      ...UNSAFE('compareAndSwapObject', '(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z'), POP];
     default: return [...(r(2) === 0 ? str() : array()), ...call(0xb6, 'java/lang/Object', 'getClass', '()Ljava/lang/Class;'), POP];
   }
 }

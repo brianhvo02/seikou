@@ -45,6 +45,14 @@ import {
   C_CALL_APPEND_STRING,
   C_CALL_ARRAYCOPY,
   C_CALL_GET_CLASS,
+  C_CALL_FLOAT_TO_RAW_INT_BITS,
+  C_CALL_INT_BITS_TO_FLOAT,
+  C_CALL_OBJECT_HASH_CODE,
+  C_CALL_STRING_FROM_CHARS,
+  C_CALL_STRING_LAST_INDEX_OF,
+  C_CALL_UNSAFE_CAS_OBJECT,
+  C_CALL_UNSAFE_GET_OBJECT,
+  C_CALL_UNSAFE_PUT_OBJECT,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -208,8 +216,8 @@ function defineHierarchy(jvm: Jvm): void {
 const interfaceMethods = (i: JClass): JMethod[] =>
   [...i.methods.values()].filter((m) => !m.isStatic && (m.access & 0x0002) === 0 && m.name !== '<clinit>' && m.name !== '<init>');
 
-/** The calls the loop finishes itself, by key, and whether each is a native (else an intrinsic). */
-const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean]>> = {
+/** The calls the loop finishes itself, by key: the number, whether it is a native (else an intrinsic), and the classes it waits for. */
+const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean, (readonly string[])?]>> = {
   'java/lang/Math.min(II)I': [C_CALL_MATH_MIN_INT, false],
   'java/lang/Math.max(II)I': [C_CALL_MATH_MAX_INT, false],
   'java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V': [C_CALL_ARRAYCOPY, true],
@@ -223,6 +231,17 @@ const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean]>> = {
   'java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;': [C_CALL_APPEND_STRING, false],
   'java/util/HashMap.hash(Ljava/lang/Object;)I': [C_CALL_HASHMAP_HASH, false],
   'java/lang/Object.getClass()Ljava/lang/Class;': [C_CALL_GET_CLASS, true],
+  'java/lang/String.<init>([CII)V': [C_CALL_STRING_FROM_CHARS, false, ['java/lang/Math', 'java/util/Arrays']],
+  'java/lang/String.lastIndexOf(II)I': [C_CALL_STRING_LAST_INDEX_OF, false, ['java/lang/Math']],
+  'sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object;': [C_CALL_UNSAFE_GET_OBJECT, true],
+  'sun/misc/Unsafe.getObjectVolatile(Ljava/lang/Object;J)Ljava/lang/Object;': [C_CALL_UNSAFE_GET_OBJECT, true],
+  'sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V': [C_CALL_UNSAFE_PUT_OBJECT, true],
+  'sun/misc/Unsafe.putObjectVolatile(Ljava/lang/Object;JLjava/lang/Object;)V': [C_CALL_UNSAFE_PUT_OBJECT, true],
+  'sun/misc/Unsafe.putOrderedObject(Ljava/lang/Object;JLjava/lang/Object;)V': [C_CALL_UNSAFE_PUT_OBJECT, true],
+  'sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z': [C_CALL_UNSAFE_CAS_OBJECT, true],
+  'java/lang/Object.hashCode()I': [C_CALL_OBJECT_HASH_CODE, true],
+  'java/lang/Float.intBitsToFloat(I)F': [C_CALL_INT_BITS_TO_FLOAT, true],
+  'java/lang/Float.floatToRawIntBits(F)I': [C_CALL_FLOAT_TO_RAW_INT_BITS, true],
 };
 
 /** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
@@ -338,7 +357,9 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
         // the boot class's method, with its intrinsic or as the native the call stands for
         cCall: (() => {
           const k = c.loader === null && !m.isSynchronized ? C_CALL_KEYS[m.nativeKey] : undefined;
-          return k !== undefined && (k[1] ? m.isNative && m.intrinsic === undefined : m.intrinsic !== undefined) ? k[0] : 0;
+          // a call that waits for classes has its number once they are initialised
+          const ready = (k?.[2] ?? []).every((name) => jvm.loader.loadBoot(name)?.state === 'initialized');
+          return k !== undefined && ready && (k[1] ? m.isNative && m.intrinsic === undefined : m.intrinsic !== undefined) ? k[0] : 0;
         })(),
       });
       if (word(mr + METHOD_CODE) !== 0) checkCode(m);

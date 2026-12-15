@@ -3068,7 +3068,9 @@ describe('quickening', () => {
 describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
   const STRING = 'java/lang/String';
   const T_CHAR = 5, CALOAD_ = 0x34, CASTORE = 0x55, IALOAD = 0x2e, SWAP = 0x5f, IADD_ = 0x60;
-  const NEWARRAY_ = 0xbc, ANEWARRAY_ = 0xbd, ICONST_0_ = 0x03, IF_ACMPNE = 0xa6;
+  const NEWARRAY_ = 0xbc, ANEWARRAY_ = 0xbd, ICONST_0_ = 0x03, IF_ACMPNE = 0xa6, IAND_ = 0x7e, GOTO_ = 0xa7;
+  /** The bytes `code` takes: a constant operand two. */
+  const bytesOf = (code: Code): number => code.reduce<number>((n, x) => n + (typeof x === 'number' ? 1 : 2), 0);
   const m = (cls: string, name: string, desc: string): Const => ['method', cls, name, desc];
   const MIN = m('java/lang/Math', 'min', '(II)I');
   const MAX = m('java/lang/Math', 'max', '(II)I');
@@ -3362,6 +3364,131 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     expect(callsIn(pair, 'hmLiteral', '()I', [])).toBe(false);
     expect(callsIn(pair, 'hmObject', '()I', [])).toBe(true);
     expect(callsIn(pair, 'gcObject', '()I', [])).toBe(false);
+  });
+
+  it('String(char[], int, int) and lastIndexOf: edge strings, offsets and counts, nulls; a copy of its own', () => {
+    const FROM_CHARS = m(STRING, '<init>', '([CII)V');
+    const LAST_INDEX_OF = m(STRING, 'lastIndexOf', '(II)I');
+    /** Code that leaves a char[] of `codes` on the stack. */
+    const charsOf = (codes: readonly number[]): Code => {
+      const out: Code = [SIPUSH, ...be2(codes.length), NEWARRAY_, T_CHAR];
+      codes.forEach((c, i) => out.push(DUP, SIPUSH, ...be2(i), SIPUSH, ...be2(c), CASTORE));
+      return out;
+    };
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      // new String(chars, offset, count): its hash, and after a change to the chars the string's hash again (a copy)
+      methods.push({
+        name: `fc${k}`, desc: '(II)I', maxLocals: 3, maxStack: 12,
+        code: [...charsOf(s), ASTORE, 2, NEW, { c: ['class', STRING] }, DUP, ALOAD, 2, ILOAD, 0, ILOAD, 1, INVOKESPECIAL, { c: FROM_CHARS },
+          DUP, INVOKEVIRTUAL, { c: m(STRING, 'length', '()I') }, SWAP, ALOAD, 2, ARRAYLENGTH, IFEQ, ...be2(10),
+          ALOAD, 2, ICONST_0_, SIPUSH, ...be2(0x7a), CASTORE, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN],
+      });
+      methods.push({ name: `li${k}`, desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(s), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: LAST_INDEX_OF }, IRETURN] });
+    });
+    methods.push({ name: 'fcNull', desc: '(II)I', maxLocals: 2, maxStack: 8, code: [NEW, { c: ['class', STRING] }, DUP, ACONST_NULL, ILOAD, 0, ILOAD, 1, INVOKESPECIAL, { c: FROM_CHARS }, POP, ICONST_0_ + 1, IRETURN] });
+    const pair = defineBoth(methods, callName('CFromChars'));
+    STRINGS.forEach((s, k) => {
+      const n = s.length;
+      const tuples: number[][] = [];
+      for (const offset of [0, 1, n - 1, n, n + 1, -1, INT_MIN, INT_MAX]) for (const count of [0, 1, n, n - 1, n + 1, -1, INT_MAX, INT_MIN]) tuples.push([offset, count]);
+      const outs = sameInBothModes(pair, `fc${k}`, '(II)I', tuples, k === 6 ? SLICES : [1, 7]);
+      outs.forEach((o, i) => expect(o.kind, `fc${k}(${tuples[i]})`).toMatch(/value|throw/));
+      const chs = [0x61, 0x62, 0x79, 0xd83d, 0xde00, 0xd800, 0xdfff, 0, 0xffff, 0x10000, 0x1f600, -1, INT_MIN];
+      const froms = [INT_MIN, -1, 0, 1, 3, n - 1, n, n + 1, INT_MAX];
+      sameInBothModes(pair, `li${k}`, '(II)I', chs.flatMap((c) => froms.map((f) => [c, f])), k === 3 ? [1, 3] : []);
+    });
+    expect(sameInBothModes(pair, 'fcNull', '(II)I', [[0, 1], [0, 0], [-1, 1]]).map((o) => o.kind)).toEqual(['throw', 'throw', 'throw']);
+    // the easy cases take no exit once Math and Arrays are initialised; an empty or out-of-range count is TypeScript's
+    expect(callsIn(pair, 'fc6', '(II)I', [2, 30])).toBe(false);
+    expect(callsIn(pair, 'fc6', '(II)I', [2, 0])).toBe(true);
+    expect(callsIn(pair, 'fc2', '(II)I', [2, 2])).toBe(true);
+    expect(callsIn(pair, 'li3', '(II)I', [0x61, 5])).toBe(false);
+    expect(callsIn(pair, 'li4', '(II)I', [0x1f600, 5])).toBe(true);
+  });
+
+  it('Unsafe getObject, putObject and compareAndSwapObject on reference arrays, and on what is not one', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
+    const GET = m(UNSAFE, 'getObject', '(Ljava/lang/Object;J)Ljava/lang/Object;');
+    const GET_V = m(UNSAFE, 'getObjectVolatile', '(Ljava/lang/Object;J)Ljava/lang/Object;');
+    const PUT = m(UNSAFE, 'putObject', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const PUT_V = m(UNSAFE, 'putObjectVolatile', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const PUT_O = m(UNSAFE, 'putOrderedObject', '(Ljava/lang/Object;JLjava/lang/Object;)V');
+    const CAS = m(UNSAFE, 'compareAndSwapObject', '(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z');
+    const N = 6;
+    /** A String[] (or an Object[]) of N one-char strings in local `slot`. */
+    const arrayIn = (cls: string, slot: number): Code => {
+      const out: Code = [BIPUSH, N, ANEWARRAY_, { c: ['class', cls] }];
+      for (let i = 0; i < N; i++) out.push(DUP, BIPUSH, i, ...str([0x41 + i]), AASTORE);
+      out.push(ASTORE, slot);
+      return out;
+    };
+    /** The hash of the String the stack holds, or 7 for null. */
+    const hashOrSeven: Code = [DUP, IFNULL, ...be2(7), INVOKEVIRTUAL, { c: HASH }, IRETURN, POP, BIPUSH, 7, IRETURN];
+    const methods: AsmMethod[] = [];
+    for (const [tag, cls] of [['s', STRING], ['o', 'java/lang/Object']] as const) {
+      for (const [g, get] of [['g', GET], ['gv', GET_V]] as const) {
+        methods.push({ name: `${g}${tag}`, desc: '(I)I', maxLocals: 2, maxStack: 10, code: [...arrayIn(cls, 1), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 1, ILOAD, 0, I2L, INVOKEVIRTUAL, { c: get }, ...hashOrSeven] });
+      }
+      for (const [p, put] of [['p', PUT], ['pv', PUT_V], ['po', PUT_O]] as const) {
+        // put a new string, or null with an odd index, then read the element back with aaload
+        methods.push({
+          name: `${p}${tag}`, desc: '(I)I', maxLocals: 2, maxStack: 12,
+          code: [...arrayIn(cls, 1), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 1, ILOAD, 0, I2L, ILOAD, 0, ICONST_0_ + 1, IAND_, IFEQ, ...be2(7), ACONST_NULL, GOTO_, ...be2(3 + bytesOf(str([0x7a, 0x7a]))), ...str([0x7a, 0x7a]),
+            INVOKEVIRTUAL, { c: put }, ALOAD, 1, ILOAD, 0, AALOAD, ...hashOrSeven],
+        });
+      }
+      // compareAndSwap with the element itself (it swaps) or another string (it does not): the answer times 1000 plus the element's hash
+      methods.push({
+        name: `cas${tag}`, desc: '(II)I', maxLocals: 3, maxStack: 14,
+        code: [...arrayIn(cls, 2), GETSTATIC, { c: THE_UNSAFE }, ALOAD, 2, ILOAD, 0, I2L, ALOAD, 2, ILOAD, 1, AALOAD, ...str([0x79]),
+          INVOKEVIRTUAL, { c: CAS }, SIPUSH, ...be2(1000), IMUL, ALOAD, 2, ILOAD, 0, AALOAD, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN],
+      });
+    }
+    // not a reference array: a String's field by its slot (its value), TypeScript's
+    methods.push({ name: 'gField', desc: '()I', maxLocals: 2, maxStack: 10, code: [GETSTATIC, { c: THE_UNSAFE }, ...str([0x61]), LCONST_0, INVOKEVIRTUAL, { c: GET }, IFNULL, ...be2(5), ICONST_0_ + 1, IRETURN, ICONST_0_, IRETURN] });
+    const pair = defineBoth(methods, callName('CUnsafe'));
+    const indexes = Array.from({ length: N }, (_, i) => [i]);
+    for (const tag of ['s', 'o']) {
+      for (const g of ['g', 'gv']) {
+        const outs = sameInBothModes(pair, `${g}${tag}`, '(I)I', indexes);
+        outs.forEach((o, i) => expect(o).toEqual({ kind: 'value', value: 0x41 + i }));
+      }
+      for (const p of ['p', 'pv', 'po']) sameInBothModes(pair, `${p}${tag}`, '(I)I', indexes);
+      const casOuts = sameInBothModes(pair, `cas${tag}`, '(II)I', indexes.flatMap(([i]) => [[i!, i!], [i!, (i! + 1) % N]]));
+      casOuts.forEach((o, k) => expect((o as { value: number }).value >= 1000, `cas${tag} ${k}`).toBe(k % 2 === 0));
+    }
+    expect(sameInBothModes(pair, 'gField', '()I', [[]])[0]).toEqual({ kind: 'value', value: 1 });
+    expect(callsIn(pair, 'gs', '(I)I', [3])).toBe(false);
+    expect(callsIn(pair, 'pvo', '(I)I', [2])).toBe(false);
+    expect(callsIn(pair, 'cass', '(II)I', [1, 1])).toBe(false);
+    expect(callsIn(pair, 'gField', '()I', [])).toBe(true);
+  });
+
+  it('Object.hashCode once given, and Float.intBitsToFloat and floatToRawIntBits but for NaNs', () => {
+    const OBJECT_HASH = m('java/lang/Object', 'hashCode', '()I');
+    const methods: AsmMethod[] = [
+      // the hash twice: 1 when both are the same (the first gives it, in TypeScript)
+      { name: 'oh', desc: '()I', maxLocals: 0, maxStack: 6, code: [...make('java/lang/Object'), DUP, INVOKEVIRTUAL, { c: OBJECT_HASH }, SWAP, INVOKEVIRTUAL, { c: OBJECT_HASH }, ISUB, IFEQ, ...be2(5), ICONST_0_, IRETURN, ICONST_0_ + 1, IRETURN] },
+      {
+        name: 'bits', desc: '(I)I', maxLocals: 1, maxStack: 2,
+        code: [ILOAD, 0, INVOKESTATIC, { c: m('java/lang/Float', 'intBitsToFloat', '(I)F') }, INVOKESTATIC, { c: m('java/lang/Float', 'floatToRawIntBits', '(F)I') }, IRETURN],
+      },
+    ];
+    const pair = defineBoth(methods, callName('CBits'));
+    expect(sameInBothModes(pair, 'oh', '()I', [[], []])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const bits = [...EDGES, 0x3f800000, 0x7f800000, 0xff800000 | 0, 0x80000000 | 0, 0x00000001, 0x007fffff, 0x7f7fffff, 0x7fc00000, 0x7f800001, 0xffc00001 | 0, 0x7fffffff];
+    const outs = sameInBothModes(pair, 'bits', '(I)I', bits.map((b) => [b]));
+    outs.forEach((o, i) => {
+      const b = bits[i]!;
+      const nan = (b & 0x7f800000) === 0x7f800000 && (b & 0x7fffff) !== 0;
+      if (!nan) expect(o, `bits ${b}`).toEqual({ kind: 'value', value: b });
+    });
+    // the second hash is C's; a NaN's bits are TypeScript's
+    expect(exitsOf(pair.nat.methods.get('oh()I')!, []).filter((e) => e === EXIT_CALL)).toHaveLength(1);
+    expect(callsIn(pair, 'bits', '(I)I', [0x3f800000])).toBe(false);
+    expect(callsIn(pair, 'bits', '(I)I', [0x7fc00000])).toBe(true);
   });
 
   it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {

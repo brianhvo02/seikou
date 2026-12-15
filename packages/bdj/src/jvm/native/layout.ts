@@ -1100,6 +1100,57 @@ export const C_CALL_HASHMAP_HASH = 11;
  */
 export const C_CALL_GET_CLASS = 12;
 
+/**
+ * java/lang/String.<init>([CII)V: given only once java/lang/Math and java/util/Arrays of the method's virtual machine
+ * are initialised (as TypeScript's intrinsic requires; until then METHOD_C_CALL is 0). The receiver a CLASS_IS_STRING
+ * instance, the chars a char[] (CLASS_IS_CHAR_ARRAY), the count above 0 and offset to offset + count inside it: a new
+ * array of the chars' class allocated through bdj_alloc (its header written as newarray writes one), the chars copied
+ * into it and it stored in the receiver's value field. When bdj_alloc finds no room, TypeScript's, with nothing
+ * changed.
+ */
+export const C_CALL_STRING_FROM_CHARS = 13;
+
+/**
+ * java/lang/String.lastIndexOf(II)I: given only once java/lang/Math is initialised, as C_CALL_STRING_FROM_CHARS. The
+ * receiver's value a char[] and the char below 0x10000: the last index at or below the start (clamped to the last char)
+ * holding it, or -1.
+ */
+export const C_CALL_STRING_LAST_INDEX_OF = 14;
+
+/**
+ * sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object; and getObjectVolatile (the natives): the object a
+ * reference array (CLASS_IS_REF_ARRAY, not a table object) and the offset, a long, an index inside it (the scheme
+ * natives/unsafe.ts gives arrays): the element. Any other object, and an offset outside, is TypeScript's.
+ */
+export const C_CALL_UNSAFE_GET_OBJECT = 15;
+
+/**
+ * sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V, putObjectVolatile and putOrderedObject (the
+ * natives): as C_CALL_UNSAFE_GET_OBJECT, the value stored at the index with no store check, as TypeScript's native
+ * stores it.
+ */
+export const C_CALL_UNSAFE_PUT_OBJECT = 16;
+
+/**
+ * sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z (the native): as
+ * C_CALL_UNSAFE_GET_OBJECT; the new value stored when the element is the expected reference, answering 1, else 0.
+ */
+export const C_CALL_UNSAFE_CAS_OBJECT = 17;
+
+/**
+ * java/lang/Object.hashCode()I (the native): the receiver's identity hash once it has one (OBJECT_HASH's low 31 bits
+ * not 0). Giving one is TypeScript's, whose generator it is.
+ */
+export const C_CALL_OBJECT_HASH_CODE = 18;
+
+/**
+ * java/lang/Float.intBitsToFloat(I)F (the native): bits that are no NaN, as they are. A NaN's bits are TypeScript's.
+ */
+export const C_CALL_INT_BITS_TO_FLOAT = 19;
+
+/** java/lang/Float.floatToRawIntBits(F)I (the native): a float that is no NaN, its bits. A NaN is TypeScript's. */
+export const C_CALL_FLOAT_TO_RAW_INT_BITS = 20;
+
 // quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
 // EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
 // needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still
@@ -1412,4 +1463,4 @@ export const MONITOR_EXIT = 2;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0xc6d04ad8;
+export const LAYOUT_VERSION = 0xdb1501aa;

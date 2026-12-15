@@ -74,6 +74,14 @@ import {
   C_CALL_APPEND_STRING,
   C_CALL_ARRAYCOPY,
   C_CALL_GET_CLASS,
+  C_CALL_STRING_FROM_CHARS,
+  C_CALL_STRING_LAST_INDEX_OF,
+  C_CALL_UNSAFE_GET_OBJECT,
+  C_CALL_UNSAFE_PUT_OBJECT,
+  C_CALL_UNSAFE_CAS_OBJECT,
+  C_CALL_OBJECT_HASH_CODE,
+  C_CALL_INT_BITS_TO_FLOAT,
+  C_CALL_FLOAT_TO_RAW_INT_BITS,
   C_CALL_HASHMAP_HASH,
   C_CALL_MATH_MAX_INT,
   C_CALL_MATH_MIN_INT,
@@ -179,6 +187,10 @@ export class JvmTables {
   readonly methodIds: number[] = [];
   /** Whether closeTables has closed them. */
   closed = false;
+  /** The class loader's own classes some C call waits for that are initialised (tableClassInitialised). */
+  readonly initialisedBoot = new Set<string>();
+  /** The methods whose C call waits for classes to be initialised: method id to the call's number. */
+  readonly waitingCCalls = new Map<number, number>();
 
   /** `native` is the module whose memory the heap lives on. */
   constructor(readonly native: NativeModule) {}
@@ -548,7 +560,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     m.id = id;
     t.methodIds.push(id);
     const ifaceSlot = cls.isInterface && isInterfaceMethod(m) ? slot++ : -1;
-    writeMethodRecord(id, m, ifaceSlot);
+    writeMethodRecord(t, id, m, ifaceSlot);
   }
 
   const array = cls.componentType !== null;
@@ -587,7 +599,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
 }
 
 /** Writes method `m`'s record, id `id`, whose place exists: `ifaceSlot` its slot among its interface's methods, else -1. */
-function writeMethodRecord(id: number, m: JMethod, ifaceSlot: number): void {
+function writeMethodRecord(t: JvmTables, id: number, m: JMethod, ifaceSlot: number): void {
   const code = m.code;
   writeRecord(methodRecordAt(id), METHOD_RECORD_BYTES, [
     METHOD_FLAGS, methodFlags(m),
@@ -601,12 +613,20 @@ function writeMethodRecord(id: number, m: JMethod, ifaceSlot: number): void {
     METHOD_INTERFACE, ifaceSlot >= 0 ? m.cls.classId : 0,
     METHOD_INTERFACE_SLOT, ifaceSlot,
     METHOD_SHAPE, methodShape(m),
-    METHOD_C_CALL, cCallOf(m),
+    METHOD_C_CALL, cCallOf(m, t),
   ]);
 }
 
+/** What a C call stands beside: its number, whether it is a native (else an intrinsic), and the boot classes it waits for. */
+interface CCall {
+  readonly n: number;
+  readonly native: boolean;
+  /** The class loader's own classes that must be initialised first (the intrinsic declines until they are). */
+  readonly needs?: readonly string[];
+}
+
 /** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
-const C_CALLS: ReadonlyMap<string, { readonly n: number; readonly native: boolean }> = new Map([
+const C_CALLS: ReadonlyMap<string, CCall> = new Map([
   ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
   ['java/lang/Math.max(II)I', { n: C_CALL_MATH_MAX_INT, native: false }],
   ['java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V', { n: C_CALL_ARRAYCOPY, native: true }],
@@ -620,19 +640,41 @@ const C_CALLS: ReadonlyMap<string, { readonly n: number; readonly native: boolea
   ['java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;', { n: C_CALL_APPEND_STRING, native: false }],
   ['java/util/HashMap.hash(Ljava/lang/Object;)I', { n: C_CALL_HASHMAP_HASH, native: false }],
   ['java/lang/Object.getClass()Ljava/lang/Class;', { n: C_CALL_GET_CLASS, native: true }],
+  ['java/lang/String.<init>([CII)V', { n: C_CALL_STRING_FROM_CHARS, native: false, needs: ['java/lang/Math', 'java/util/Arrays'] }],
+  ['java/lang/String.lastIndexOf(II)I', { n: C_CALL_STRING_LAST_INDEX_OF, native: false, needs: ['java/lang/Math'] }],
+  ['sun/misc/Unsafe.getObject(Ljava/lang/Object;J)Ljava/lang/Object;', { n: C_CALL_UNSAFE_GET_OBJECT, native: true }],
+  ['sun/misc/Unsafe.getObjectVolatile(Ljava/lang/Object;J)Ljava/lang/Object;', { n: C_CALL_UNSAFE_GET_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putObject(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putObjectVolatile(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.putOrderedObject(Ljava/lang/Object;JLjava/lang/Object;)V', { n: C_CALL_UNSAFE_PUT_OBJECT, native: true }],
+  ['sun/misc/Unsafe.compareAndSwapObject(Ljava/lang/Object;JLjava/lang/Object;Ljava/lang/Object;)Z', { n: C_CALL_UNSAFE_CAS_OBJECT, native: true }],
+  ['java/lang/Object.hashCode()I', { n: C_CALL_OBJECT_HASH_CODE, native: true }],
+  ['java/lang/Float.intBitsToFloat(I)F', { n: C_CALL_INT_BITS_TO_FLOAT, native: true }],
+  ['java/lang/Float.floatToRawIntBits(F)I', { n: C_CALL_FLOAT_TO_RAW_INT_BITS, native: true }],
 ]);
+
+/** The classes some C call waits for (CCall.needs), and the calls that wait, by number. */
+const NEEDED = new Set([...C_CALLS.values()].flatMap((c) => c.needs ?? []));
+const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== undefined).map((c) => [c.n, c.needs!]));
 
 /**
  * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
  * the same name), its class, name and descriptor are exactly the call's, it is not synchronized, and the TypeScript
  * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
- * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself.
+ * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself. A
+ * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine (always
+ * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then.
  */
-export function cCallOf(m: JMethod): number {
+export function cCallOf(m: JMethod, t?: JvmTables): number {
   if (m.cls.loader !== null || m.isSynchronized) return 0;
   const c = C_CALLS.get(m.nativeKey);
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
   if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
+  if (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) {
+    // given once the classes are initialised (tableClassInitialised)
+    if (t !== undefined && m.id !== 0) t.waitingCCalls.set(m.id, c.n);
+    return 0;
+  }
   return c.n;
 }
 
@@ -682,16 +724,32 @@ export function tableLoneMethod(t: JvmTables, m: JMethod): void {
   s.methodOwners[id] = t;
   m.id = id;
   t.methodIds.push(id);
-  writeMethodRecord(id, m, -1);
+  writeMethodRecord(t, id, m, -1);
 }
 
-/** Marks a class's record initialised (its static initialiser has run). */
+/**
+ * Marks a class's record initialised (its static initialiser has run). For a class some C call waits for (the class
+ * loader's own java/lang/Math, java/util/Arrays), the methods of its virtual machine waiting on it take their C call
+ * once everything they wait for is initialised.
+ */
 export function tableClassInitialised(cls: JClass): void {
   const at = classRecordAt(cls.classId);
   if (at === 0) return;
   const w = (at + CLASS_FLAGS) >>> 2;
   const flags = U32[w]!;
-  if ((flags & CLASS_IS_LIVE) !== 0) U32[w] = flags | CLASS_IS_INITIALISED;
+  if ((flags & CLASS_IS_LIVE) === 0) return;
+  U32[w] = flags | CLASS_IS_INITIALISED;
+  if (cls.loader !== null || !NEEDED.has(cls.name)) return;
+  const s = state;
+  const t = s?.classOwners[cls.classId];
+  if (s === null || t === undefined) return;
+  t.initialisedBoot.add(cls.name);
+  for (const [id, n] of t.waitingCCalls) {
+    if (!NEEDS_BY_NUMBER.get(n)!.every((name) => t.initialisedBoot.has(name))) continue;
+    t.waitingCCalls.delete(id);
+    const rec = s.methodOwners[id] === t ? methodRecordAt(id) : 0;
+    if (rec !== 0 && (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0) U32[(rec + METHOD_C_CALL) >>> 2] = n;
+  }
 }
 
 /** The catch word of an exception table entry whose catch class constant is at `catchType`. */
