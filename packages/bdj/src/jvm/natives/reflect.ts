@@ -14,6 +14,7 @@ import type { JClass, JField, JMethod } from '../loader';
 import type { MemberInfo } from '../classfile';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
+import { frameCount, frameMethod } from '../native/frames';
 import { arrayLength, bytes as byteView, elements, ints, refAt, setRefAt, classOf } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
@@ -303,9 +304,9 @@ export function registerReflectNatives(table: NativeTable): void {
 
     // Frame 0 is getCallerClass itself, frame 1 the caller-sensitive method that called it.
     'sun/reflect/Reflection.getCallerClass()Ljava/lang/Class;': (ctx) => {
-      const frames = ctx.thread.frames;
-      for (let i = frames.length - 3; i >= 0; i--) {
-        const m = frames[i]!.method;
+      const t = ctx.thread;
+      for (let i = frameCount(t) - 3; i >= 0; i--) {
+        const m = frameMethod(t, i);
         if (!ignoredFrame(ctx.jvm, m)) return ctx.jvm.mirror(m.cls);
       }
       return null;
@@ -313,8 +314,11 @@ export function registerReflectNatives(table: NativeTable): void {
     'sun/reflect/Reflection.getCallerClass(I)Ljava/lang/Class;': (ctx, depth) => {
       const jvm = ctx.jvm;
       const list: JClass[] = [];
-      const frames = ctx.thread.frames;
-      for (let i = frames.length - 1; i >= 0; i--) if (!ignoredFrame(jvm, frames[i]!.method)) list.push(frames[i]!.method.cls);
+      const t = ctx.thread;
+      for (let i = frameCount(t) - 1; i >= 0; i--) {
+        const m = frameMethod(t, i);
+        if (!ignoredFrame(jvm, m)) list.push(m.cls);
+      }
       const c = list[depth as number];
       return c ? jvm.mirror(c) : null;
     },

@@ -19,10 +19,11 @@ interface Exports {
   bdj_selftest(x: number): number;
   bdj_class_record(id: number): number;
   bdj_method_record(id: number): number;
+  bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record'];
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record', 'bdj_slot_check'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -53,6 +54,15 @@ export interface NativeModule {
   classRecord(id: number): number;
   /** The address the C code computes for the method record of method id `id`, as `classRecord` does for classes. */
   methodRecord(id: number): number;
+  /**
+   * A check that the C code's slot accessors (packages/bdj/native/threads.h) and threads-native.ts lay out every kind
+   * of value alike, over the values area of the thread whose record is at `thread`: with `mode` 0 the C code first
+   * writes `n` ints from slot `at` and then, from slot at + n, a long Long.MIN_VALUE, a long Long.MAX_VALUE, a double
+   * -0.0, a double NaN with bits 0x7ff80000deadbeef, a float NaN with bits 0x7fa00001, a float -0.0, the reference
+   * `ref` and null (packages/bdj/native/bdj.h says which ints); with any mode it reads them all back through its
+   * getters and answers how many differ (with a mode other than 0 a NaN need only be a NaN).
+   */
+  slotCheck(thread: number, at: number, n: number, ref: number, mode: number): number;
 }
 
 /**
@@ -82,5 +92,6 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
     selftest: (x) => e.bdj_selftest(x) >>> 0,
     classRecord: (id) => e.bdj_class_record(id) >>> 0,
     methodRecord: (id) => e.bdj_method_record(id) >>> 0,
+    slotCheck: (thread, at, n, ref, mode) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
   };
 }

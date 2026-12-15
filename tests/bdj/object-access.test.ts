@@ -121,6 +121,26 @@ export function storageImports(file: string, src: string): string[] {
   return found;
 }
 
+/**
+ * The files that may read a thread's frames directly (`.frames`): the TypeScript interpreter and its scheduler, which
+ * own a TypeScript thread's frames, and `jvm/native/`, whose frames.ts answers for a thread of either kind (frames in
+ * JavaScript or records in the block). Everything else reads a thread's frames through frames.ts.
+ */
+const FRAMES_ALLOWED = ['packages/bdj/src/jvm/interpreter.ts', 'packages/bdj/src/jvm/threads.ts'];
+
+/** Whether `file` (relative to the repository) may read `.frames`. */
+const framesAllowed = (file: string): boolean => FRAMES_ALLOWED.includes(file) || ALLOWED_DIRS.some((d) => file.startsWith(d));
+
+/** The lines of a source text that read a `.frames` property, outside comments and strings. */
+export function framesReads(src: string): { line: number; text: string }[] {
+  const raw = src.split('\n');
+  const found: { line: number; text: string }[] = [];
+  stripComments(src).split('\n').forEach((line, idx) => {
+    if (/\.frames\b/.test(line)) found.push({ line: idx + 1, text: raw[idx]!.trim() });
+  });
+  return found;
+}
+
 const FORBIDDEN = /\.(fields|staticValues)\b|\.data\b(?!\w)|\.nativeData\b|\.monitor\b|\.hash\b|\.klass\b/;
 const EXEMPT = '// not a Java object';
 /** A string-keyed probe of an object's storage, such as `'data' in v`, which the first check cannot see. */
@@ -309,6 +329,21 @@ describe('object access convention', () => {
     const files = CONVERTED.flatMap(sources).filter((f) => !allowed(f));
     const found: string[] = [];
     for (const f of files) for (const v of storageImports(f, readFileSync(join(ROOT, f), 'utf8'))) found.push(`${f}:${v}`);
+    expect(found).toEqual([]);
+  });
+
+  it('the frames rule finds reads of .frames, and not comments, strings, declarations or longer names', () => {
+    expect(framesReads('const n = t.frames.length;\nconst f = ctx.thread.frames;\nconst g = t?.frames ?? [];\n').map((r) => r.line)).toEqual([1, 2, 3]);
+    expect(framesReads('// t.frames\n/* t.frames */\nconst s = "t.frames";\nreadonly frames: Frame[] = [];\nx.framesPresented++;\n')).toEqual([]);
+    expect(allowed('packages/bdj/src/jvm/native/frames.ts') && framesAllowed('packages/bdj/src/jvm/native/frames.ts')).toBe(true);
+    expect(framesAllowed('packages/bdj/src/jvm/natives/lang.ts')).toBe(false);
+    expect(framesAllowed('packages/bdj/src/jvm/store.ts')).toBe(false);
+  });
+
+  it('nothing outside the interpreter, the scheduler and jvm/native/ reads a thread\'s frames', () => {
+    const files = CONVERTED.flatMap(sources).filter((f) => !framesAllowed(f));
+    const found: string[] = [];
+    for (const f of files) for (const r of framesReads(readFileSync(join(ROOT, f), 'utf8'))) found.push(`${f}:${r.line}: ${r.text}`);
     expect(found).toEqual([]);
   });
 

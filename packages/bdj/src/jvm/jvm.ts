@@ -27,6 +27,8 @@ import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
 import { closeTables, openTables, type JvmTables } from './native/tables';
+import { frameCount, frameMethod, framePc } from './native/frames';
+import { closeNativeThreads } from './native/threads-native';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -217,7 +219,10 @@ export class Jvm {
     this.threads.halt();
     this.threads.retire();
     this.natives.dispose();
-    if (this.tables !== undefined) closeTables(this.tables);
+    if (this.tables !== undefined) {
+      closeNativeThreads(this.tables);
+      closeTables(this.tables);
+    }
     dispose(this.disposal);
   }
 
@@ -376,13 +381,12 @@ export class Jvm {
   fillInStackTrace(e: JObject, t: JThread | null): void {
     const methods: JMethod[] = [];
     const pcs: number[] = [];
-    const frames = t?.frames ?? [];
-    let i = frames.length - 1;
-    while (i >= 0 && frames[i]!.method.name.startsWith('fillInStackTrace')) i--;
-    while (i >= 0 && frames[i]!.method.name === '<init>' && classOf(e).isSubclassOf(frames[i]!.method.cls)) i--;
+    let i = t === null ? -1 : frameCount(t) - 1;
+    while (i >= 0 && frameMethod(t!, i).name.startsWith('fillInStackTrace')) i--;
+    while (i >= 0 && frameMethod(t!, i).name === '<init>' && classOf(e).isSubclassOf(frameMethod(t!, i).cls)) i--;
     for (; i >= 0 && methods.length < MAX_TRACE_DEPTH; i--) {
-      methods.push(frames[i]!.method);
-      pcs.push(frames[i]!.pc);
+      methods.push(frameMethod(t!, i));
+      pcs.push(framePc(t!, i));
     }
     const trace: StackTrace = { methods, pcs };
     setNativeData(e, trace);

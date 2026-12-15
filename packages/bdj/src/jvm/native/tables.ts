@@ -250,11 +250,21 @@ function ensureState(): State {
  */
 function table(words: number): number {
   if (words === 0) return 0;
-  if (failAfter > 0 && --failAfter === 0) throw new NoRoomForTables();
-  const id = tableClass!.id;
-  const at = allocate(id, words, false) || inEmergency(() => allocate(id, words, false));
+  const at = tableObject(words, true);
   if (at === 0) throw new NoRoomForTables();
-  return at + TABLE_PAYLOAD;
+  return at;
+}
+
+/**
+ * A new table object of `words` (at least 1) 32-bit words, zeroed, its payload address; 0 when there is no room (from
+ * the heap, then, when `reserve`, from its reserve), or when a test's failTableAllocation says so. Never collects.
+ * The caller keeps it alive through a root source of its own. Needs the heap's tables: a Jvm made with the C module.
+ */
+export function tableObject(words: number, reserve: boolean): number {
+  if (failAfter > 0 && --failAfter === 0) return 0;
+  const id = tableClass!.id;
+  const at = allocate(id, words, false) || (reserve ? inEmergency(() => allocate(id, words, false)) : 0);
+  return at === 0 ? 0 : at + TABLE_PAYLOAD;
 }
 
 /** Writes `values` into the table at `at` (allocated for them). */

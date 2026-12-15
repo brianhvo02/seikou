@@ -14,6 +14,7 @@ import type { JClass, JMethod } from '../loader';
 import type { Jvm, StackTrace } from '../jvm';
 import { arrayLength, bytes as byteView, classOf, elements, monitorOf, nativeData, refAt, setNativeData, setRefAt, setStatic as writeStatic } from '../object';
 import { JThread } from '../threads';
+import { frameCount, frameMethod, framePc } from '../native/frames';
 import { JavaThrowable } from '../values';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
@@ -101,8 +102,7 @@ export function stackTraceElement(jvm: Jvm, m: JMethod, pc: number): JObject {
 
 function threadTrace(jvm: Jvm, t: JThread | null): JArray {
   const items: JObject[] = [];
-  const frames = t?.frames ?? [];
-  for (let i = frames.length - 1; i >= 0; i--) items.push(stackTraceElement(jvm, frames[i]!.method, frames[i]!.pc));
+  if (t) for (let i = frameCount(t) - 1; i >= 0; i--) items.push(stackTraceElement(jvm, frameMethod(t, i), framePc(t, i)));
   return jvm.newArray(jvm.bootClass('java/lang/StackTraceElement'), items);
 }
 
@@ -194,7 +194,12 @@ function defineClass(jvm: Jvm, loader: JObject | null, name: JValue, b: JValue, 
  * manager happen here too.
  */
 interface PrivilegedFrame {
-  readonly frame: object;
+  /**
+   * The frame by its depth (frame index, 0 the outermost) and method: while the action runs the frames below it do not
+   * change, so no other frame matches both.
+   */
+  readonly depth: number;
+  readonly method: JMethod;
   /** The protection domain of the class that called doPrivileged (null: a boot class, fully trusted). */
   readonly domain: JObject | null;
   /** The AccessControlContext passed to doPrivileged, or null. */
@@ -214,10 +219,11 @@ function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, conte
   const m = selectMethod(classOf(a), method(jvm.bootClass(iface), 'run()Ljava/lang/Object;'));
   if (!m) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(classOf(a).name)}.run()`);
   // the top frame is this native's marker; the one under it called doPrivileged
-  const caller = t.frames[t.frames.length - 2];
+  const depth = frameCount(t) - 2;
+  const caller = depth >= 0 ? frameMethod(t, depth) : null;
   let stack = privilegedFrames.get(t);
   if (!stack) privilegedFrames.set(t, (stack = []));
-  const entry: PrivilegedFrame | null = caller ? { frame: caller, domain: caller.method.cls.protectionDomain, context: context as JObject | null } : null;
+  const entry: PrivilegedFrame | null = caller ? { depth, method: caller, domain: caller.cls.protectionDomain, context: context as JObject | null } : null;
   if (entry) stack.push(entry);
   const marks = stack;
   const done = (): void => {
@@ -254,24 +260,23 @@ function doPrivileged(jvm: Jvm, t: JThread, action: JValue, iface: string, conte
  * code stays restricted), as the JDK specifies.
  */
 function stackAccessControlContext(jvm: Jvm, t: JThread): JObject | null {
-  const frames = t.frames;
   const privileged = privilegedFrames.get(t);
   const domains: JObject[] = [];
   let isPrivileged = false;
   let privilegedContext: JObject | null = null;
   // the top frame is this native's marker
-  for (let i = frames.length - 2; i >= 0; i--) {
-    const f = frames[i]!;
+  for (let i = frameCount(t) - 2; i >= 0; i--) {
+    const fm = frameMethod(t, i);
     let mark: PrivilegedFrame | undefined;
     if (privileged?.length) {
       for (let k = privileged.length - 1; k >= 0; k--) {
-        if (privileged[k]!.frame === f) {
+        if (privileged[k]!.depth === i && privileged[k]!.method === fm) {
           mark = privileged[k];
           break;
         }
       }
     }
-    const domain = mark ? mark.domain : f.method.cls.protectionDomain;
+    const domain = mark ? mark.domain : fm.cls.protectionDomain;
     // de-duplicated over the whole stack (HotSpot drops only consecutive repeats): a check against a set of domains is
     // the same either way, so neither side needs "fixing" to match the other
     if (domain !== null && !domains.includes(domain)) domains.push(domain);
@@ -335,8 +340,8 @@ function startThread(jvm: Jvm, self: JObject): NativeResult {
 /** The classes of the calling thread's frames below the native itself, innermost first, without Method.invoke. */
 function contextClasses(t: JThread): JClass[] {
   const out: JClass[] = [];
-  for (let i = t.frames.length - 2; i >= 0; i--) {
-    const m = t.frames[i]!.method;
+  for (let i = frameCount(t) - 2; i >= 0; i--) {
+    const m = frameMethod(t, i);
     if (m.cls.name === 'java/lang/reflect/Method' && m.name === 'invoke') continue;
     out.push(m.cls);
   }

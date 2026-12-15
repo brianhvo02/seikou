@@ -3,7 +3,7 @@
  * (malloc), as a native host would: lays out a header as Block does for a small maximum, attaches the block, and
  * allocates and frees a few thousand times, checking that allocations never overlap, come zeroed, and leave the
  * header's accounting right; and, first, finds class and method records through a directory built by hand, as tables.h
- * finds them. Built and run by native-check.sh (npm run bdj-native:check).
+ * finds them, and reads and writes a thread's slots and frame records through threads.h. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "bdj.h"
+#include "threads.h"
 
 #define MAX_BYTES (BDJ_HEAP_HEADER_BYTES + 4u * 1024 * 1024)
 #define LIMIT (3 * 1024 * 1024)
@@ -89,6 +90,56 @@ static void check_records(uint32_t first) {
   memset(block + directory, 0, 12);
 }
 
+/*
+ * The slot accessors of threads.h over a thread record and a values area laid out by hand at `first`: bdj_slot_check
+ * writes every kind of value and reads it back through the getters, and the bytes it leaves are the layout's
+ * (little-endian; a float's bits in the low word and 0 above; a long's and a double's 8 bytes in their first slot; a
+ * NaN's payload kept). The frame accessors find a record laid out by hand. The block is left as it was.
+ */
+static void check_threads(uint32_t first) {
+  uint32_t rec = first, values = first + 64, frames = values + 64 * BDJ_SLOT_BYTES, ref = first + 8;
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  if (bdj_slot_check(rec, 3, 6, ref, 0) != 0) fail("the slot accessors do not read back what they wrote", 0);
+  if (bdj_slot_check(rec, 3, 6, ref, 1) != 0) fail("the slot accessors do not read back what they wrote (as written by TypeScript)", 0);
+  static const uint8_t want[][8] = {
+    {0x00, 0x00, 0x00, 0x80, 0, 0, 0, 0},                   /* INT32_MIN */
+    {0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0},                   /* INT32_MAX */
+    {0, 0, 0, 0, 0, 0, 0, 0x80},                            /* INT64_MIN, at 3 + 6 */
+    {0, 0, 0, 0, 0, 0, 0, 0},                               /* its second slot, unused */
+    {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f},       /* INT64_MAX */
+    {0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0x80},                            /* -0.0 */
+    {0, 0, 0, 0, 0, 0, 0, 0},
+    {0xef, 0xbe, 0xad, 0xde, 0x00, 0x00, 0xf8, 0x7f},       /* a double NaN with a payload */
+    {0, 0, 0, 0, 0, 0, 0, 0},
+    {0x01, 0x00, 0xa0, 0x7f, 0, 0, 0, 0},                   /* a float NaN with a payload */
+    {0x00, 0x00, 0x00, 0x80, 0, 0, 0, 0},                   /* -0.0f */
+  };
+  const uint32_t slots[12] = {3, 4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+  for (unsigned i = 0; i < 12; i++) {
+    if (memcmp(block + values + slots[i] * BDJ_SLOT_BYTES, want[i], 8) != 0) fail("a slot's bytes are not the layout's", slots[i]);
+  }
+  if (word(values + 19 * BDJ_SLOT_BYTES) != ref || word(values + 20 * BDJ_SLOT_BYTES) != 0) fail("a reference slot is wrong", 19);
+  /* a frame record, then the frame accessors */
+  uint32_t f = frames + BDJ_FRAME_RECORD_BYTES;
+  set_word(f + BDJ_FRAME_METHOD, 7);
+  set_word(f + BDJ_FRAME_BASE, 2);
+  set_word(f + BDJ_FRAME_SP, 5);
+  set_word(f + BDJ_FRAME_END, 9);
+  set_word(f + BDJ_FRAME_FLAGS, BDJ_FRAME_HOLDS_LOCK);
+  bdj_thread_set_depth(rec, 2);
+  bdj_frame_set_pc(bdj_frame_at(rec, 1), 33);
+  if (bdj_frame_at(rec, 1) != f || bdj_frame_method(f) != 7 || bdj_frame_base(f) != 2 || bdj_frame_sp(f) != 5 ||
+      bdj_frame_end(f) != 9 || bdj_frame_flags(f) != BDJ_FRAME_HOLDS_LOCK || word(f + BDJ_FRAME_PC) != 33 || bdj_thread_depth(rec) != 2) {
+    fail("a frame record is not where the accessors read it", 0);
+  }
+  memset(block + first, 0, frames + 4 * BDJ_FRAME_RECORD_BYTES - first);
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -105,7 +156,10 @@ int main(void) {
   set_word(BDJ_HEAP_LIMIT, LIMIT);
   set_word(BDJ_HEAP_ROOM, LIMIT);
   bdj_attach(block);
+  /* bdj.h's bdj_base is per translation unit: this file's own calls of the inline accessors (threads.h) read it too */
+  bdj_base = block;
   check_records(first);
+  check_threads(first);
 
   static uint32_t at_of[LIVE], n_of[LIVE];
   static uint8_t fill_of[LIVE];

@@ -75,6 +75,18 @@ uint32_t bdj_class_record(uint32_t id);
 /* The address of the method record of method id `id` (tables.h); 0 when it has no place yet. A check of the tables. */
 uint32_t bdj_method_record(uint32_t id);
 
+/*
+ * A check of the slot layout (threads.h), for tests only, over thread record `thread` (its values area must hold
+ * at + n + 12 slots). With `mode` 0 it first writes, through the slot setters, `n` ints from slot `at` (INT32_MIN,
+ * INT32_MAX, then k * 2654435761 truncated to 32 bits for the k-th), then from slot at + n: a long INT64_MIN, a long
+ * INT64_MAX, a double -0.0 and a double NaN with bits 0x7ff80000deadbeef (each in the first of two slots), a float NaN
+ * with bits 0x7fa00001, a float -0.0, the reference `ref` and null. With any `mode` it then reads them all back
+ * through the slot getters, and the high words of the 4-byte kinds' slots, and returns how many differ; with `mode`
+ * other than 0 (values TypeScript wrote) the two NaNs need only be NaNs, since a JavaScript number need not keep a
+ * NaN's payload.
+ */
+uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
+
 #ifndef __wasm__
 /* A native build: the block is at `base` (8-aligned) from now on. */
 void bdj_attach(uint8_t *base);

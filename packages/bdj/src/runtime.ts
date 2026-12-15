@@ -32,6 +32,7 @@ import { registerVideoNatives } from './jvm/natives/video';
 import { registerLibblurayNatives } from './jvm/natives/libbluray';
 import type { StackTrace } from './jvm/jvm';
 import type { JThread } from './jvm/threads';
+import { frameCount, frameMethod, framePc } from './jvm/native/frames';
 import { classOf, nativeData, setNativeData } from './jvm/object';
 import { JavaThrowable } from './jvm/values';
 import type { JObject, JValue } from './jvm/values';
@@ -604,7 +605,8 @@ export class BdjRuntime {
   /** An interpreter or host failure: the runtime stops, and the error carries the Java stack of the thread at fault. */
   private internal(e: unknown): BdjError {
     const t = this.jvm.threads.faulted;
-    const stack = t ? [...t.frames].reverse().map((f) => frameText(f.method, f.pc)) : [];
+    const stack: string[] = [];
+    if (t) for (let i = frameCount(t) - 1; i >= 0; i--) stack.push(frameText(frameMethod(t, i), framePc(t, i)));
     this.close();
     if (e instanceof BdjError) return e;
     const message = e instanceof Error ? e.message : String(e);

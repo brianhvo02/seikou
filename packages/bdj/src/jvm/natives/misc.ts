@@ -11,6 +11,7 @@ import { Invoke } from '../interpreter';
 import type { NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
+import { frameCount, frameMethod } from '../native/frames';
 import { bytes } from '../object';
 import type { JArray, JObject } from '../values';
 import type { NativeTable } from './index';
@@ -43,8 +44,11 @@ export function registerMiscNatives(table: NativeTable): void {
   table.register({
     'sun/misc/VM.initialize()V': none,
     'sun/misc/VM.latestUserDefinedLoader0()Ljava/lang/ClassLoader;': (ctx) => {
-      const frames = ctx.thread.frames;
-      for (let i = frames.length - 1; i >= 0; i--) if (frames[i]!.method.cls.loader) return frames[i]!.method.cls.loader;
+      const t = ctx.thread;
+      for (let i = frameCount(t) - 1; i >= 0; i--) {
+        const loader = frameMethod(t, i).cls.loader;
+        if (loader) return loader;
+      }
       return null;
     },
     'sun/misc/Signal.findSignal(Ljava/lang/String;)I': () => -1,

@@ -17,6 +17,8 @@ import { STRESS, collectIfDue, collectNow, hold, setHolder } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, checkArgs, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
+import { frameCount, frameMethod, framePc } from './native/frames';
+import type { NativeThread } from './native/threads-native';
 
 /**
  * What a green thread is doing: running or ready (`runnable`), blocked entering a monitor, in Object.wait (untimed,
@@ -94,6 +96,12 @@ export class JThread {
   quiet = 0;
   /** The collection count when an instruction of the thread last found no room (-1: none pending; every allocation an instruction makes clears it): see the interpreter's retryAfterCollection. */
   allocFailedAt = -1;
+  /**
+   * The thread's values and frames as records in the block (native/threads-native.ts), when they are there; then
+   * `frames` and `values` stay empty. Null for a thread the TypeScript interpreter runs. Read the frames through
+   * native/frames.ts, which answers for either kind.
+   */
+  native: NativeThread | null = null;
   constructor(
     readonly id: number,
     public javaThread: JObject | null,
@@ -108,7 +116,10 @@ export class JThread {
     this.current = s;
     if (s !== 'sleeping') this.yielding = false;
     if (this.statusSlot >= 0 && this.javaThread) setInt(this.javaThread, this.statusSlot, this.status());
-    if (s === 'terminated') this.onTerminate?.();
+    if (s === 'terminated') {
+      this.native?.finish();
+      this.onTerminate?.();
+    }
   }
 
   /** Starts keeping `javaThread`'s threadStatus field in sync with the scheduler's state. */
@@ -529,8 +540,9 @@ export class Scheduler {
       }
       const flags = `${this.timers.has(t) ? ', timer' : ''}${this.queued.has(t) ? ', queued' : ''}${this.pending.has(t) ? ', woken' : ''}${this.permits.has(t) ? ', permit' : ''}`;
       lines.push(`#${t.id} "${this.threadName(t)}" ${t.yielding ? 'yielding' : t.state}${on}${flags}`);
-      for (const f of t.frames.slice(-depth).reverse()) lines.push(`    at ${frameText(f.method, f.pc)}`);
-      if (t.frames.length > depth) lines.push(`    ... ${t.frames.length - depth} more`);
+      const n = frameCount(t);
+      for (let i = n - 1; i >= Math.max(0, n - depth); i--) lines.push(`    at ${frameText(frameMethod(t, i), framePc(t, i))}`);
+      if (n > depth) lines.push(`    ... ${n - depth} more`);
     }
     return lines;
   }
@@ -648,7 +660,7 @@ export class Scheduler {
 
   /**
    * The collector's roots the threads hold: each live thread's slots up to its top frame's end (any number there may
-   * be a reference), its frames' monitors, its java.lang.Thread, uncaught exception, blocker and result, what its JS
+   * be a reference; a thread whose frames are in the block has its slots scanned by native/threads-native.ts), its frames' monitors, its java.lang.Thread, uncaught exception, blocker and result, what its JS
    * code holds (JThread.held, let go first where the stack has unwound past it), and the objects waited on.
    */
   roots(exact: (at: number) => void, maybe: (n: number) => void): void {
@@ -797,7 +809,7 @@ function takeInterrupt(t: JThread): boolean {
 function prune(t: JThread): void {
   const held = t.held;
   const scopes = t.scopes;
-  const limit = t.frames.length + 1;
+  const limit = frameCount(t) + 1;
   let w = 0;
   let m = 0;
   for (let r = 0; r < held.length; r += 2) {

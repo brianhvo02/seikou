@@ -447,8 +447,173 @@ export const HANDLER_CATCH = 12;
 /** The bytes of an entry. */
 export const HANDLER_BYTES = 16;
 
+// thread record: A Java thread's record, for a thread whose values and frames are in the block: the payload of a table
+// object of its own (TABLE_PAYLOAD bytes into it), which never moves, so its address names the thread to code over the
+// block for the thread's life. Between runs of that code the cached pc, sp and base equal the top frame record's.
+
+/** The offset of a 4-byte field of the thread record: The THREAD_IS_ bits. */
+export const THREAD_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the thread record: The address of the values area: THREAD_VALUES_LIMIT slots of
+ * SLOT_BYTES each, the payload of a table object; slot i is at THREAD_VALUES + i * SLOT_BYTES.
+ */
+export const THREAD_VALUES = 4;
+
+/**
+ * The offset of a 4-byte field of the thread record: The slots the values area holds: no frame's slots reach this
+ * index.
+ */
+export const THREAD_VALUES_LIMIT = 8;
+
+/**
+ * The offset of a 4-byte field of the thread record: The address of the frame records' area: THREAD_FRAMES_CAPACITY
+ * records of FRAME_RECORD_BYTES, outermost first, the payload of a table object.
+ */
+export const THREAD_FRAMES = 12;
+
+/** The offset of a 4-byte field of the thread record: The frame records the area holds. */
+export const THREAD_FRAMES_CAPACITY = 16;
+
+/**
+ * The offset of a 4-byte field of the thread record: The frames on the thread; the top one is record THREAD_DEPTH - 1.
+ */
+export const THREAD_DEPTH = 20;
+
+/**
+ * The offset of a 4-byte field of the thread record: The top frame's pc, as the loop keeps it while it runs; written
+ * back to the frame record at every exit.
+ */
+export const THREAD_PC = 24;
+
+/**
+ * The offset of a 4-byte field of the thread record: The top frame's sp (a slot index), as the loop keeps it; written
+ * back to the frame record at every exit.
+ */
+export const THREAD_SP = 28;
+
+/** The offset of a 4-byte field of the thread record: The top frame's base (a slot index), as the loop keeps it. */
+export const THREAD_BASE = 32;
+
+/**
+ * The offset of a 4-byte field of the thread record: Why code over the block last returned for the thread: one of the
+ * EXIT_ values.
+ */
+export const THREAD_EXIT_KIND = 36;
+
+/** The offset of a 4-byte field of the thread record: The exit's first detail (its meaning is the exit kind's). */
+export const THREAD_EXIT_A = 40;
+
+/** The offset of a 4-byte field of the thread record: The exit's second detail. */
+export const THREAD_EXIT_B = 44;
+
+/** The bytes of a thread record. */
+export const THREAD_RECORD_BYTES = 48;
+
+/** Flag: the thread's areas are kept; its record and areas may be read. */
+export const THREAD_IS_LIVE = 1;
+
+/**
+ * Flag: the thread finished or its virtual machine was disposed; its areas are no longer kept and every other word of
+ * the record is 0.
+ */
+export const THREAD_IS_DEAD = 2;
+
+/** The slots a new thread's values area holds (64 KiB). */
+export const THREAD_INITIAL_SLOTS = 8192;
+
+/** The frame records a new thread's frame area holds. */
+export const THREAD_INITIAL_FRAMES = 128;
+
+/** The most slots a values area grows to (8 MiB): a call whose frame would reach beyond it overflows the stack. */
+export const THREAD_MAX_SLOTS = 1048576;
+
+/**
+ * The deepest a thread's stack gets, as the TypeScript interpreter's MAX_FRAMES: a call beyond it throws
+ * StackOverflowError.
+ */
+export const THREAD_MAX_FRAMES = 4000;
+
+// frame record: One frame of a thread whose frames are in the block. A frame is a window on the thread's values: its
+// locals from FRAME_BASE, its operand stack after them, and a call's arguments become the callee's first locals where
+// they lie. What a frame keeps that is a TypeScript value (a native call's continuation, the monitor a synchronized
+// method holds) is kept by TypeScript by depth, and the record's flags say which there are.
+
+/** The offset of a 4-byte field of the frame record: The method's id (its method record). */
+export const FRAME_METHOD = 0;
+
+/** The offset of a 4-byte field of the frame record: The slot index where its local variables start. */
+export const FRAME_BASE = 4;
+
+/** The offset of a 4-byte field of the frame record: The slot index one past the top of its operand stack. */
+export const FRAME_SP = 8;
+
+/**
+ * The offset of a 4-byte field of the frame record: The bytecode offset of the instruction running, or to run next once
+ * the frame resumes.
+ */
+export const FRAME_PC = 12;
+
+/**
+ * The offset of a 4-byte field of the frame record: Where to continue once the call made at FRAME_PC completes;
+ * FRAME_PC itself to retry the instruction.
+ */
+export const FRAME_NEXT_PC = 16;
+
+/**
+ * The offset of a 4-byte field of the frame record: The slot index one past the frame's last slot (FRAME_BASE plus the
+ * method's METHOD_FRAME_SLOTS; FRAME_BASE for a marker): the collector reads the thread's slots up to the top frame's.
+ */
+export const FRAME_END = 20;
+
+/** The offset of a 4-byte field of the frame record: The FRAME_ bits below. */
+export const FRAME_FLAGS = 24;
+
+/** The bytes of a frame record (its last 4 are unused). */
+export const FRAME_RECORD_BYTES = 32;
+
+/**
+ * Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its
+ * caller.
+ */
+export const FRAME_HAS_CONTINUATION = 1;
+
+/** Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it. */
+export const FRAME_HOLDS_LOCK = 2;
+
+/** Flag: the native call pending at FRAME_PC returns a double, which takes two slots. */
+export const FRAME_WIDE_RESULT = 4;
+
+/** Flag: a native method's frame while it runs, with no slots (FRAME_BASE = FRAME_SP = FRAME_END). */
+export const FRAME_MARKER = 8;
+
+// values: A slot of a thread's values area, SLOT_BYTES long, little-endian. An int, a short, a char, a byte, a boolean,
+// a float (its IEEE bits) or a reference (an object's offset, null 0) is in the low 4 bytes, with the high 4 bytes 0
+// when written. A long or a double takes all 8 bytes of its first slot; its second slot is unused. A reference is
+// therefore only ever in a slot's low 4 bytes.
+
+/** The offset of a 4-byte field of the values: An int-like value, a float's bits or a reference. */
+export const SLOT_LOW = 0;
+
+/**
+ * The offset of a 4-byte field of the values: The high half of a long or a double held whole in the slot; 0 otherwise.
+ */
+export const SLOT_HIGH = 4;
+
+// exit: Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and
+// THREAD_EXIT_B then hold.
+
+/** No exit recorded. */
+export const EXIT_NONE = 0;
+
+/**
+ * A call would not fit the thread's areas: THREAD_EXIT_A is the slots the values area must hold and THREAD_EXIT_B the
+ * frame records the frame area must hold; TypeScript grows them and runs the thread again at the same instruction.
+ */
+export const EXIT_NEEDS_STACK = 1;
+
 /**
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x11a001d8;
+export const LAYOUT_VERSION = 0x9ea0a8e0;

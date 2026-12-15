@@ -17,7 +17,7 @@
 
 import { readFileSync } from 'node:fs';
 
-const EXPORTS = ['bdj_alloc', 'bdj_class_record', 'bdj_layout_version', 'bdj_method_record', 'bdj_selftest'];
+const EXPORTS = ['bdj_alloc', 'bdj_class_record', 'bdj_layout_version', 'bdj_method_record', 'bdj_selftest', 'bdj_slot_check'];
 const SECTION_NAMES = { 0: 'custom', 1: 'type', 2: 'import', 3: 'function', 4: 'table', 5: 'memory', 6: 'global', 7: 'export', 8: 'start', 9: 'element', 10: 'code', 11: 'data', 12: 'data count' };
 const ALLOWED = new Set([0, 1, 2, 3, 6, 7, 10, 11, 12]);
 

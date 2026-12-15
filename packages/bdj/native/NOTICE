@@ -1,5 +1,5 @@
-bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, bdj.h, and layout.h generated from layout.json), for
-Seikou's BD-J. check-module.mjs and build.sh build and check it.
+bdj.wasm: the BD-J virtual machine's C code (exports.c, alloc.c, bdj.h, tables.h, threads.h, and layout.h generated
+from layout.json), for Seikou's BD-J. check-module.mjs and build.sh build and check it.
 
 All of it is original code for Seikou, LGPL-3.0-or-later (LICENSE and COPYING in the package). It holds nothing from
 any other allocator, virtual machine or runtime.
@@ -9,7 +9,8 @@ no compiler-rt, no Emscripten runtime and no start files are linked, so no third
 third-party licence applies to it. check-module.mjs checks this on every build: the module's one import is the memory
 it works on (env.memory); it has no memory, table, start function or elements of its own; at most one global, the
 stack pointer; and its data lies wholly in the block's NATIVE_AREA, which also holds its stack. Its exports are
-bdj_alloc, bdj_layout_version and bdj_selftest (a check of the build).
+bdj_alloc, bdj_layout_version, and the checks bdj_selftest (the build), bdj_class_record and bdj_method_record (the
+tables) and bdj_slot_check (a thread's slots).
 
 What it may link in future, and what then must be recorded here: nothing from Emscripten's libc or compiler-rt is
 linked today, and anything that ever is must be named here with its licence. memcpy and memset lower to WebAssembly's

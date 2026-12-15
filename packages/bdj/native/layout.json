@@ -132,6 +132,65 @@
         { "name": "HANDLER_CATCH", "offset": 12, "bytes": 4, "doc": "0 to catch anything; the catch class's id once resolved; otherwise TABLE_UNRESOLVED with the class's constant-pool index in the low 16 bits." },
         { "name": "HANDLER_BYTES", "value": 16, "doc": "The bytes of an entry." }
       ]
+    },
+    {
+      "name": "thread record",
+      "about": "A Java thread's record, for a thread whose values and frames are in the block: the payload of a table object of its own (TABLE_PAYLOAD bytes into it), which never moves, so its address names the thread to code over the block for the thread's life. Between runs of that code the cached pc, sp and base equal the top frame record's.",
+      "entries": [
+        { "name": "THREAD_FLAGS", "offset": 0, "bytes": 4, "doc": "The THREAD_IS_ bits." },
+        { "name": "THREAD_VALUES", "offset": 4, "bytes": 4, "doc": "The address of the values area: THREAD_VALUES_LIMIT slots of SLOT_BYTES each, the payload of a table object; slot i is at THREAD_VALUES + i * SLOT_BYTES." },
+        { "name": "THREAD_VALUES_LIMIT", "offset": 8, "bytes": 4, "doc": "The slots the values area holds: no frame's slots reach this index." },
+        { "name": "THREAD_FRAMES", "offset": 12, "bytes": 4, "doc": "The address of the frame records' area: THREAD_FRAMES_CAPACITY records of FRAME_RECORD_BYTES, outermost first, the payload of a table object." },
+        { "name": "THREAD_FRAMES_CAPACITY", "offset": 16, "bytes": 4, "doc": "The frame records the area holds." },
+        { "name": "THREAD_DEPTH", "offset": 20, "bytes": 4, "doc": "The frames on the thread; the top one is record THREAD_DEPTH - 1." },
+        { "name": "THREAD_PC", "offset": 24, "bytes": 4, "doc": "The top frame's pc, as the loop keeps it while it runs; written back to the frame record at every exit." },
+        { "name": "THREAD_SP", "offset": 28, "bytes": 4, "doc": "The top frame's sp (a slot index), as the loop keeps it; written back to the frame record at every exit." },
+        { "name": "THREAD_BASE", "offset": 32, "bytes": 4, "doc": "The top frame's base (a slot index), as the loop keeps it." },
+        { "name": "THREAD_EXIT_KIND", "offset": 36, "bytes": 4, "doc": "Why code over the block last returned for the thread: one of the EXIT_ values." },
+        { "name": "THREAD_EXIT_A", "offset": 40, "bytes": 4, "doc": "The exit's first detail (its meaning is the exit kind's)." },
+        { "name": "THREAD_EXIT_B", "offset": 44, "bytes": 4, "doc": "The exit's second detail." },
+        { "name": "THREAD_RECORD_BYTES", "value": 48, "doc": "The bytes of a thread record." },
+        { "name": "THREAD_IS_LIVE", "value": 1, "doc": "Flag: the thread's areas are kept; its record and areas may be read." },
+        { "name": "THREAD_IS_DEAD", "value": 2, "doc": "Flag: the thread finished or its virtual machine was disposed; its areas are no longer kept and every other word of the record is 0." },
+        { "name": "THREAD_INITIAL_SLOTS", "value": 8192, "doc": "The slots a new thread's values area holds (64 KiB)." },
+        { "name": "THREAD_INITIAL_FRAMES", "value": 128, "doc": "The frame records a new thread's frame area holds." },
+        { "name": "THREAD_MAX_SLOTS", "value": 1048576, "doc": "The most slots a values area grows to (8 MiB): a call whose frame would reach beyond it overflows the stack." },
+        { "name": "THREAD_MAX_FRAMES", "value": 4000, "doc": "The deepest a thread's stack gets, as the TypeScript interpreter's MAX_FRAMES: a call beyond it throws StackOverflowError." }
+      ]
+    },
+    {
+      "name": "frame record",
+      "about": "One frame of a thread whose frames are in the block. A frame is a window on the thread's values: its locals from FRAME_BASE, its operand stack after them, and a call's arguments become the callee's first locals where they lie. What a frame keeps that is a TypeScript value (a native call's continuation, the monitor a synchronized method holds) is kept by TypeScript by depth, and the record's flags say which there are.",
+      "entries": [
+        { "name": "FRAME_METHOD", "offset": 0, "bytes": 4, "doc": "The method's id (its method record)." },
+        { "name": "FRAME_BASE", "offset": 4, "bytes": 4, "doc": "The slot index where its local variables start." },
+        { "name": "FRAME_SP", "offset": 8, "bytes": 4, "doc": "The slot index one past the top of its operand stack." },
+        { "name": "FRAME_PC", "offset": 12, "bytes": 4, "doc": "The bytecode offset of the instruction running, or to run next once the frame resumes." },
+        { "name": "FRAME_NEXT_PC", "offset": 16, "bytes": 4, "doc": "Where to continue once the call made at FRAME_PC completes; FRAME_PC itself to retry the instruction." },
+        { "name": "FRAME_END", "offset": 20, "bytes": 4, "doc": "The slot index one past the frame's last slot (FRAME_BASE plus the method's METHOD_FRAME_SLOTS; FRAME_BASE for a marker): the collector reads the thread's slots up to the top frame's." },
+        { "name": "FRAME_FLAGS", "offset": 24, "bytes": 4, "doc": "The FRAME_ bits below." },
+        { "name": "FRAME_RECORD_BYTES", "value": 32, "doc": "The bytes of a frame record (its last 4 are unused)." },
+        { "name": "FRAME_HAS_CONTINUATION", "value": 1, "doc": "Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its caller." },
+        { "name": "FRAME_HOLDS_LOCK", "value": 2, "doc": "Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it." },
+        { "name": "FRAME_WIDE_RESULT", "value": 4, "doc": "Flag: the native call pending at FRAME_PC returns a double, which takes two slots." },
+        { "name": "FRAME_MARKER", "value": 8, "doc": "Flag: a native method's frame while it runs, with no slots (FRAME_BASE = FRAME_SP = FRAME_END)." }
+      ]
+    },
+    {
+      "name": "values",
+      "about": "A slot of a thread's values area, SLOT_BYTES long, little-endian. An int, a short, a char, a byte, a boolean, a float (its IEEE bits) or a reference (an object's offset, null 0) is in the low 4 bytes, with the high 4 bytes 0 when written. A long or a double takes all 8 bytes of its first slot; its second slot is unused. A reference is therefore only ever in a slot's low 4 bytes.",
+      "entries": [
+        { "name": "SLOT_LOW", "offset": 0, "bytes": 4, "doc": "An int-like value, a float's bits or a reference." },
+        { "name": "SLOT_HIGH", "offset": 4, "bytes": 4, "doc": "The high half of a long or a double held whole in the slot; 0 otherwise." }
+      ]
+    },
+    {
+      "name": "exit",
+      "about": "Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and THREAD_EXIT_B then hold.",
+      "entries": [
+        { "name": "EXIT_NONE", "value": 0, "doc": "No exit recorded." },
+        { "name": "EXIT_NEEDS_STACK", "value": 1, "doc": "A call would not fit the thread's areas: THREAD_EXIT_A is the slots the values area must hold and THREAD_EXIT_B the frame records the frame area must hold; TypeScript grows them and runs the thread again at the same instruction." }
+      ]
     }
   ]
 }
