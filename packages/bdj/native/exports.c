@@ -95,6 +95,10 @@ uint32_t bdj_layout_version(void) {
 #ifndef __wasm__
 /* The block's address in a native build (bdj.h). */
 uint8_t *bdj_base;
+#ifdef BDJ_TRACE_ADDR
+/* The largest offset bdj_addr has been given (the native check's tracing build only). */
+uint32_t bdj_trace_max;
+#endif
 
 int bdj_attach(uint8_t *base) {
   if (((uintptr_t)base & 7) != 0) return 1;

@@ -5,7 +5,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/tools/bdj-native/build"
 mkdir -p "$OUT"
-CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -Wframe-larger-than=1024 -fno-strict-aliasing -I$ROOT/packages/bdj/native"
+# BDJ_TRACE_ADDR: bdj_addr records the largest offset it is given (bdj.h), for the check of the 32-bit offsets
+CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -Wframe-larger-than=1024 -fno-strict-aliasing -DBDJ_TRACE_ADDR -I$ROOT/packages/bdj/native"
 # the module's own sources on their own, as an object for this machine
 clang $CFLAGS -c "$ROOT/packages/bdj/native/exports.c" -o "$OUT/exports.o"
 clang $CFLAGS "$ROOT/tools/bdj-native/native-check.c" "$OUT/exports.o" -o "$OUT/native-check"

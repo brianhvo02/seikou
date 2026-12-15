@@ -19,6 +19,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "bdj.h"
 #include "threads.h"
@@ -301,10 +305,8 @@ static void check_fmod(void) {
   else printf("native-check: fmod and fmodf equal the C library's on a million operand pairs each\n");
 }
 
-int main(void) {
-  /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
-  block = calloc(1, MAX_BYTES);
-  if (block == NULL) return 2;
+/* Lays out `block`'s header as Block does for a new block of MAX_BYTES at most; answers the first object's offset. */
+static uint32_t lay_out(void) {
   uint32_t bitmap = ((MAX_BYTES + 63) / 64 + 7) / 8 * 8;
   uint32_t first = BDJ_HEAP_HEADER_BYTES + 2 * bitmap;
   set_word(BDJ_HEAP_TOP, first);
@@ -316,6 +318,120 @@ int main(void) {
   set_word(BDJ_HEAP_MARKS_BYTES, bitmap);
   set_word(BDJ_HEAP_LIMIT, LIMIT);
   set_word(BDJ_HEAP_ROOM, LIMIT);
+  return first;
+}
+
+/*
+ * The allocator's test of a free span it takes from a size class's list (alloc.c): a head below the first object,
+ * misaligned, or whose span runs past HEAP_TOP is refused (bdj_alloc answers 0 and the header is as it was); a real
+ * span on the same list is then taken. The block is left as it was.
+ */
+static void check_free_spans(uint32_t first) {
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  uint32_t head = BDJ_HEAP_HEADS + (32 >> 3) * 4;
+  uint32_t top = word(BDJ_HEAP_TOP);
+  const uint32_t forged[3] = {first - 32, first + 4, top - 16};
+  for (int k = 0; k < 3; k++) {
+    set_word(head, forged[k]);
+    uint8_t before[256];
+    memcpy(before, block, sizeof before);
+    if (bdj_alloc(32) != 0) fail("a forged free span was taken", (unsigned)k);
+    if (memcmp(before, block, sizeof before) != 0) fail("a refused free span changed the header", (unsigned)k);
+  }
+  /* a real span: 32 bytes taken from the top, released onto the list, and taken again */
+  set_word(head, 0);
+  uint32_t at = bdj_alloc(32);
+  if (at == 0) fail("no room for a span", 0);
+  release(at, 32);
+  if (word(head) != at || bdj_alloc(32) != at) fail("a real free span was not taken", at);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top + 32 - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+  printf("native-check: free spans below the first object, misaligned or past the top refused; a real one taken\n");
+}
+
+/*
+ * One run of the loop on a block placed at the start of a mapping whose rest, at least 4 GiB + 64 KiB from the block's
+ * start, cannot be touched: the method record's code address, or the thread's values area address, overwritten with
+ * an offset near 4 GiB (`which` 0 or 1), where the run must fault (SIGSEGV or SIGBUS) in the child process it runs
+ * in, rather than reach anything beyond the mapping; or the frame's pc set to 2^30 with a code length that allows it
+ * (`which` 2), whose code word's offset wraps to the code's start: the run returns 0 (exit status 0).
+ */
+static void reach_child(int which) {
+  size_t page = (size_t)getpagesize();
+  size_t block_bytes = (MAX_BYTES + page - 1) / page * page;
+  size_t reserve = block_bytes + ((size_t)4 << 30) + 65536;
+  uint8_t *map = mmap(NULL, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (map == MAP_FAILED) _exit(3);
+  if (mprotect(map, block_bytes, PROT_READ | PROT_WRITE) != 0) _exit(4);
+  block = map;
+  uint32_t first = lay_out();
+  if (bdj_attach(block) != 0) _exit(5);
+  static const uint32_t CODE[] = {0x03, 0xac}; /* iconst_0 ireturn */
+  uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = code + 16, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  set_word(directory, chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < 2; i++) set_word(code + 4 * i, CODE[i]);
+  uint32_t m = bdj_method_record(1);
+  set_word(m + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(m + BDJ_METHOD_CODE, which == 0 ? 0xfffffff0u : code);
+  set_word(m + BDJ_METHOD_CODE_LENGTH, which != 1 ? 0xffffffffu : 2);
+  set_word(m + BDJ_METHOD_MAX_LOCALS, 1);
+  set_word(m + BDJ_METHOD_FRAME_SLOTS, 2);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, which == 1 ? 0xffffff00u : values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_DEPTH, 1);
+  set_word(frames + BDJ_FRAME_METHOD, 1);
+  set_word(frames + BDJ_FRAME_SP, 1);
+  set_word(frames + BDJ_FRAME_END, 2);
+  if (which == 2) set_word(frames + BDJ_FRAME_PC, 0x40000000u);
+  int32_t exit = bdj_run(rec, 1000);
+  /* for 0 and 1, not faulting is the failure: the run read or wrote where it should have trapped */
+  _exit(which == 2 && exit == BDJ_EXIT_RETURNED ? 0 : 6);
+}
+
+/*
+ * The invariant of bdj.h, as far as a check can show it: every offset bdj_addr was given fits 32 bits (by its type;
+ * the tracing build records the largest), and a run on a block whose records point near 4 GiB faults in the
+ * reservation behind the block instead of reaching past it.
+ */
+static void check_reach(void) {
+  int ran = 0;
+  for (int which = 0; which < 3; which++) {
+    fflush(stdout);
+    pid_t child = fork();
+    if (child == 0) reach_child(which);
+    int status = 0;
+    if (child < 0 || waitpid(child, &status, 0) != child) {
+      fail("the reach check could not run its child", (unsigned)which);
+      continue;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 3) {
+      printf("native-check: no 4 GiB reservation could be made: the reach check is the traced offsets only\n");
+      break;
+    }
+    if (which == 2) {
+      if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) fail("a pc of 2^30 did not wrap to the code's start", (unsigned)status);
+      else ran++;
+    } else if (!WIFSIGNALED(status) || (WTERMSIG(status) != SIGSEGV && WTERMSIG(status) != SIGBUS)) {
+      fail("a run on a forged record did not fault in the reservation", (unsigned)which);
+    } else ran++;
+  }
+  if (ran == 3) printf("native-check: a forged code address and a forged values address each fault in the reservation behind the block; a pc of 2^30 wraps to the code's start\n");
+  printf("native-check: the largest offset any access was made at: %u (of 4294967295)\n", bdj_trace_max);
+}
+
+int main(void) {
+  /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
+  block = calloc(1, MAX_BYTES);
+  if (block == NULL) return 2;
+  uint32_t first = lay_out();
   /* a base that is not 8-aligned is refused, leaving the block unattached */
   if (bdj_attach(block + 4) == 0 || bdj_base != NULL) fail("a block at an address that is not 8-aligned was attached", 0);
   if (bdj_attach(block) != 0 || bdj_base != block) fail("the block was not attached", 0);
@@ -323,6 +439,7 @@ int main(void) {
   check_threads(first);
   check_loop(first);
   check_objects(first);
+  check_free_spans(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];
@@ -393,6 +510,7 @@ int main(void) {
     }
   }
   if (allocations < 3000 || frees < 500 || refusals == 0) fail("too few allocations or frees to mean anything", 8000);
+  check_reach();
   printf("native-check: %u allocations, %u frees, %u refused, %u live (%llu bytes), top %u of %u: %s\n", allocations, frees,
     refusals, live, (unsigned long long)live_sum, word(BDJ_HEAP_TOP), MAX_BYTES, failures == 0 ? "ok" : "FAILED");
   free(block);

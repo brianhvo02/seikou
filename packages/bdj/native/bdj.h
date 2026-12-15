@@ -32,10 +32,26 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the module's code ass
  * is its address. In a native build the block is wherever the host put it: bdj_attach records its address in
  * bdj_base, the one piece of the module's state that is not in the block, defined once in exports.c and declared here
  * for every file that reads the block.
+ *
+ * Every access is at the block's base plus a 32-bit offset: bdj_addr takes a uint32_t, no pointer derived from the
+ * block's contents is kept or indexed, and offsets are formed in uint32_t arithmetic, which wraps. An access therefore
+ * reaches at most 4 GiB plus its own size (8 bytes at most) past the base, whatever the block holds. A native host
+ * places the block before a reservation at least 4 GiB + 16 bytes long that faults on access, so that code which
+ * corrupts the block cannot reach anything outside it (tools/bdj-native/native-check.c makes one and shows a run
+ * faulting in it). In WebAssembly any address is in the module's memory or traps, and the loop's slot and code
+ * accesses there use plain pointer arithmetic, for speed (loop.c says why).
  */
 #ifdef __wasm__
 static inline void *bdj_addr(uint32_t at) {
   return (void *)(uintptr_t)at;
+}
+#elif defined(BDJ_TRACE_ADDR)
+/* The native check's build only: records the largest offset any access is made at (bdj_trace_max, in exports.c). */
+extern uint8_t *bdj_base;
+extern uint32_t bdj_trace_max;
+static inline void *bdj_addr(uint32_t at) {
+  if (at > bdj_trace_max) bdj_trace_max = at;
+  return bdj_base + at;
 }
 #else
 extern uint8_t *bdj_base;

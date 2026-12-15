@@ -81,8 +81,20 @@
 #include "tables.h"
 #include "threads.h"
 
-/* A slot of the values area by index: its address, and its value read or written as each kind. */
-#define SLOT(i) (vals + ((uint32_t)(i) << 3))
+/*
+ * A slot of the values area by index, and the code's word at `at`. In a native build each address is the block's base
+ * plus an offset formed in uint32_t arithmetic, which wraps (bdj.h: every access is at the base plus a 32-bit offset).
+ * In WebAssembly an address is an offset already and anything past the memory traps, so the forms are plain pointer
+ * arithmetic, which lets the compiler fold a constant part (pc + 1, sp - 2) into the load or store instruction's own
+ * offset; with the wrapping form it cannot, and the loop measured 4 to 14 per cent slower.
+ */
+#ifdef __wasm__
+#define SLOT(i) ((uint8_t *)(uintptr_t)vals_off + ((uint32_t)(i) << 3))
+#define CODE(at) (((const uint32_t *)(uintptr_t)code_off)[at])
+#else
+#define SLOT(i) bdj_addr((uint32_t)(vals_off + ((uint32_t)(i) << 3)))
+#define CODE(at) bdj_u32((uint32_t)(code_off + ((uint32_t)(at) << 2)))
+#endif
 #define RAW(i) (*(uint64_t *)SLOT(i))
 #define GET_I(i) (*(const int32_t *)SLOT(i))
 #define GET_U(i) (*(const uint32_t *)SLOT(i))
@@ -95,7 +107,7 @@
 #define SET_D(i, v) (*(double *)SLOT(i) = (v))
 
 /* Operands from the code: an unsigned byte, a signed byte, a signed 16-bit and a signed 32-bit big-endian value. */
-#define U1(at) ((uint32_t)code[at])
+#define U1(at) CODE(at)
 #define S1(at) (as_i32((U1(at) ^ 0x80u) - 0x80u))
 #define U2(at) ((U1(at) << 8) | U1((at) + 1))
 #define S2(at) (as_i32((U2(at) ^ 0x8000u) - 0x8000u))
@@ -204,8 +216,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   }
   uint32_t code_length = bdj_u32(m + BDJ_METHOD_CODE_LENGTH);
   uint32_t ret_targets = bdj_u32(m + BDJ_METHOD_RET_TARGETS);
-  const int32_t *code = (const int32_t *)bdj_addr(code_at);
-  uint8_t *vals = (uint8_t *)bdj_addr(bdj_thread_values(t));
+  uint32_t code_off = code_at;
+  uint32_t vals_off = bdj_thread_values(t);
   /* where the block's objects begin and end (bdj.h BDJ_REF_OK); the top moves only when the loop allocates */
   uint32_t first = bdj_u32(BDJ_HEAP_MARKS) + bdj_u32(BDJ_HEAP_MARKS_BYTES);
   uint32_t top = bdj_u32(BDJ_HEAP_TOP);
@@ -217,7 +229,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     }
     budget--;
     if (pc >= code_length) EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
-    uint32_t op = (uint32_t)code[pc];
+    uint32_t op = CODE(pc);
     switch (op) {
       case 0: /* nop */
         pc++;
@@ -1061,7 +1073,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_REF: {
         uint32_t o = GET_U(sp - 1);
-        uint32_t off = (uint32_t)code[pc + 1];
+        uint32_t off = CODE(pc + 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, (uint64_t)off + 4);
         SET_U(sp - 1, bdj_u32(o + off));
@@ -1071,7 +1083,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_DOUBLE:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_LONG: {
         uint32_t o = GET_U(sp - 1);
-        uint32_t off = (uint32_t)code[pc + 1];
+        uint32_t off = CODE(pc + 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, (uint64_t)off + 8);
         RAW(sp - 1) = bdj_u64(o + off);
@@ -1083,7 +1095,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_PUTFIELD + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_PUTFIELD + BDJ_QUICK_KIND_REF: {
         uint32_t o = GET_U(sp - 2);
-        uint32_t off = (uint32_t)code[pc + 1];
+        uint32_t off = CODE(pc + 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, (uint64_t)off + 4);
         bdj_set_u32(o + off, GET_U(sp - 1));
@@ -1094,7 +1106,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_PUTFIELD + BDJ_QUICK_KIND_DOUBLE:
       case BDJ_QUICK_PUTFIELD + BDJ_QUICK_KIND_LONG: {
         uint32_t o = GET_U(sp - 3);
-        uint32_t off = (uint32_t)code[pc + 1];
+        uint32_t off = CODE(pc + 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, (uint64_t)off + 8);
         bdj_set_u64(o + off, RAW(sp - 2));
@@ -1105,13 +1117,13 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_GETSTATIC + BDJ_QUICK_KIND_INT:
       case BDJ_QUICK_GETSTATIC + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_GETSTATIC + BDJ_QUICK_KIND_REF:
-        SET_U(sp, bdj_u32((uint32_t)code[pc + 1]));
+        SET_U(sp, bdj_u32(CODE(pc + 1)));
         sp++;
         pc += 3;
         break;
       case BDJ_QUICK_GETSTATIC + BDJ_QUICK_KIND_DOUBLE:
       case BDJ_QUICK_GETSTATIC + BDJ_QUICK_KIND_LONG:
-        RAW(sp) = bdj_u64((uint32_t)code[pc + 1]);
+        RAW(sp) = bdj_u64(CODE(pc + 1));
         sp += 2;
         pc += 3;
         break;
@@ -1119,36 +1131,36 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_PUTSTATIC + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_PUTSTATIC + BDJ_QUICK_KIND_REF:
         sp--;
-        bdj_set_u32((uint32_t)code[pc + 1], GET_U(sp));
+        bdj_set_u32(CODE(pc + 1), GET_U(sp));
         pc += 3;
         break;
       case BDJ_QUICK_PUTSTATIC + BDJ_QUICK_KIND_DOUBLE:
       case BDJ_QUICK_PUTSTATIC + BDJ_QUICK_KIND_LONG:
         sp -= 2;
-        bdj_set_u64((uint32_t)code[pc + 1], RAW(sp));
+        bdj_set_u64(CODE(pc + 1), RAW(sp));
         pc += 3;
         break;
       case BDJ_QUICK_LDC:
-        SET_U(sp, (uint32_t)code[pc + 1]);
+        SET_U(sp, CODE(pc + 1));
         sp++;
         pc += 2;
         break;
       case BDJ_QUICK_LDC_W:
-        SET_U(sp, (uint32_t)code[pc + 1]);
+        SET_U(sp, CODE(pc + 1));
         sp++;
         pc += 3;
         break;
       case BDJ_QUICK_LDC2_W:
-        RAW(sp) = ((uint64_t)(uint32_t)code[pc + 2] << 32) | (uint32_t)code[pc + 1];
+        RAW(sp) = ((uint64_t)CODE(pc + 2) << 32) | CODE(pc + 1);
         sp += 2;
         pc += 3;
         break;
       case BDJ_QUICK_NEW: {
-        uint32_t n = (uint32_t)code[pc + 2];
+        uint32_t n = CODE(pc + 2);
         uint32_t at = bdj_alloc(n);
         if (at == 0) EXIT(BDJ_EXIT_NO_ROOM, n, 0);
         /* the whole header first; the payload is zero already (alloc.c) */
-        bdj_set_u32(at + BDJ_OBJECT_CLASS, (uint32_t)code[pc + 1]);
+        bdj_set_u32(at + BDJ_OBJECT_CLASS, CODE(pc + 1));
         bdj_set_u32(at + BDJ_OBJECT_HASH, 0);
         bdj_set_u32(at + BDJ_OBJECT_MONITOR, 0);
         bdj_set_u32(at + BDJ_OBJECT_LENGTH, 0);
@@ -1162,7 +1174,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case BDJ_QUICK_ANEWARRAY: {
         int32_t n = GET_I(sp - 1);
         if (n < 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NEGATIVE_ARRAY_SIZE, n);
-        uint32_t id = (uint32_t)code[pc + 1];
+        uint32_t id = CODE(pc + 1);
         uint32_t eb = 4;
         if (op == BDJ_QUICK_NEWARRAY) {
           uint32_t rec = bdj_class_at(id);
@@ -1192,15 +1204,15 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
           uint32_t orec;
           CLASS_OF(oc, orec, o);
           (void)orec;
-          is = bdj_is_assignable(oc, (uint32_t)code[pc + 1]);
-          if (!is && op == BDJ_QUICK_CHECKCAST) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_CLASS_CAST, (uint32_t)code[pc + 1]);
+          is = bdj_is_assignable(oc, CODE(pc + 1));
+          if (!is && op == BDJ_QUICK_CHECKCAST) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_CLASS_CAST, CODE(pc + 1));
         }
         if (op == BDJ_QUICK_INSTANCEOF) SET_U(sp - 1, (uint32_t)is);
         pc += 3;
         break;
       }
       case BDJ_QUICK_NEEDS_INIT:
-        EXIT(BDJ_EXIT_INIT_CLASS, (uint32_t)code[pc + 1], 0);
+        EXIT(BDJ_EXIT_INIT_CLASS, CODE(pc + 1), 0);
       default: /* an undefined opcode: checked code has none */
         EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
     }
