@@ -25,15 +25,20 @@
  *
  * Two collectors decide alike. This file's, in TypeScript; and, when the block is on the C module's memory, the C
  * module's (packages/bdj/native/collect.c), which this class drives: it gathers the roots from its sources (checking
- * each exact root here, as its own marking does), writes them with the shape of every class id and a mark stack into
- * the block's never-used memory past its top, and the C code marks (the native threads' values conservatively too,
- * which their root source hands over instead of scanning them) and sweeps, leaving the same bytes this file's would.
- * Its errors come back as numbers, turned here into the very Errors this file throws. A third mode, for tests, runs
- * both markers on the same heap and compares their marks before the C code sweeps.
+ * each exact root here, as its own marking does) and writes them, with a mark stack, into the block's collector
+ * reserve (HEAP_RESERVE: the bytes past the top that no allocation takes, so they are always there), in as many calls
+ * as they need; the shape of every class id is in an object of this class's own in the block (the shape table), which
+ * it writes again before every collection and keeps as an exact root. The C code marks (the native threads' values
+ * conservatively too, which their root source hands over instead of scanning them) and sweeps, leaving the same bytes
+ * this file's would. Its errors come back as numbers, turned here into the very Errors this file throws. A third mode,
+ * for tests, runs both markers on the same heap and compares their marks before the C code sweeps.
  */
 
 import { HEADER_BYTES, MAX_CLASS_BYTES, type Block } from './block';
 import {
+  COLLECT_MIN_STACK_WORDS,
+  COLLECT_MORE,
+  COLLECT_RESERVE_BYTES,
   COLLECT_BAD_HEAP,
   COLLECT_BAD_ROOT,
   COLLECT_CORRUPT,
@@ -45,7 +50,6 @@ import {
   COLLECT_DETAIL_D,
   COLLECT_DONE,
   COLLECT_FLAGS,
-  COLLECT_FREED,
   COLLECT_FREED_BYTES,
   COLLECT_HIGH,
   COLLECT_MARK_ONLY,
@@ -66,6 +70,9 @@ import {
   HEAP_COLLECTION,
   HEAP_HEADS,
   HEAP_USED,
+  OBJECT_CLASS,
+  OBJECT_HEADER_BYTES,
+  OBJECT_LENGTH,
   SHAPE_ELEMENT_SHIFT,
   SHAPE_ENTRY_BYTES,
   SHAPE_KNOWN,
@@ -133,8 +140,6 @@ export function deepThreadError(record: number, depth: number): Error {
   return new Error(`the thread record at ${record} has ${depth} frames, more than ${THREAD_MAX_FRAMES}: the heap is corrupt`);
 }
 
-/** The fewest words of mark stack the C collector is given: with fewer free past the top, this file's collector runs. */
-const MIN_STACK_WORDS = 256;
 /** The mark stack the C collector is first given, in words; doubled after a collection whose stack overflowed. */
 const FIRST_STACK_WORDS = 16384;
 /** The most the mark stack is grown to by overflows, in words. */
@@ -145,8 +150,8 @@ const counts = { native: 0, typescript: 0, crossChecked: 0, fallbacks: 0, rescan
 
 /**
  * How many collections of blocks on the C module's memory the C collector made, how many this file's made, how many
- * compared both markers, how many fell back to this file's for want of memory past the top, and how many passes an
- * overflowing mark stack took, since the process started.
+ * compared both markers, how many fell back to this file's (with no shape table that holds every class id), and how
+ * many passes an overflowing mark stack took, since the process started.
  */
 export function collectorCounts(): { readonly native: number; readonly typescript: number; readonly crossChecked: number; readonly fallbacks: number; readonly rescans: number } {
   return { ...counts };
@@ -165,6 +170,18 @@ export class Collector {
   /** Which collector collects, when the block is on the C module's memory (`native` given); otherwise this file's. */
   mode: CollectorMode = 'c';
 
+  /**
+   * The shape table: an object of class id `tableClass` (an untraced array of 32-bit words) whose payload is the C
+   * collector's shape entries and reference slots; 0 while there is none. Its payload words.
+   */
+  private table = 0;
+  private tableWords = 0;
+  /**
+   * Whether the shape table is kept after a collection: while false (no JVM is alive, say), the table is freed at the
+   * end of each collection, so that an empty heap holds nothing.
+   */
+  keepShapeTable: () => boolean = () => true;
+
   /** The roots gathered for the C collector, reused from one collection to the next. */
   private exactRoots = new Uint32Array(4096);
   private maybeRoots = new Uint32Array(4096);
@@ -172,33 +189,75 @@ export class Collector {
   private maybeCount = 0;
   private readonly threads: number[] = [];
   /** The shape entries and their reference slots as the C collector reads them; null until made, or after a change. */
-  private shapeTable: { readonly entries: Uint32Array; readonly refs: Uint32Array } | null = null;
+  private entryCache: { readonly entries: Uint32Array; readonly refs: Uint32Array } | null = null;
   /**
-   * The words of mark stack the C collector asks for next (it takes fewer when the block has no more room past its
-   * top, but at least the smaller of this and 256); doubled after a collection whose stack overflowed, up to 4 Mi.
-   * Tests set it low to make the stack overflow.
+   * The words of mark stack the C collector asks for next: it takes what the block has past the reserve's roots, up to
+   * this, which is never fewer than the reserve's COLLECT_MIN_STACK_WORDS unless this is set lower; doubled after a
+   * collection whose stack overflowed, up to 4 Mi. Tests set it low to make the stack overflow.
    */
   stackWords = FIRST_STACK_WORDS;
+  /** Tests: the most roots and thread records one call of the C collector is given (more calls make the rest). */
+  rootWords = Number.POSITIVE_INFINITY;
   /** The passes an overflowing mark stack took in the last C collection. */
   lastRescans = 0;
-  /**
-   * Called when the C collector's scratch memory grew the block, so that whoever keeps views of it makes them afresh
-   * before the cross-check's roots are read again (store.ts keeps its own).
-   */
-  blockGrew: (() => void) | null = null;
+  /** How many calls the last C collection made (more than one when its roots did not fit the reserve at once). */
+  lastCalls = 0;
 
   /**
    * `shapeOf` gives a class id's shape; `shapes`, when given, is the same as an array indexed by class id, which the
    * marking and sweeping loops read instead of calling `shapeOf` once per object, and which the C collector's shape
-   * entries are made from (without it, from `shapeOf` of every id up to the largest class id in the block). `native`
-   * is the C module whose memory the block is on.
+   * table is made from. `native` is the C module whose memory the block is on; the C collector runs only with `shapes`,
+   * a block made with a collector reserve of COLLECT_RESERVE_BYTES or more, and `tableClass`: the class id of the
+   * shape table's object, whose shape must be an untraced array of 4-byte elements. With `tableClass` and no `native`,
+   * this collector still keeps the table it is given (useShapeTable) alive.
    */
   constructor(
     private readonly block: Block,
     private readonly shapeOf: (classId: number) => ObjectShape | undefined,
     private readonly shapes: readonly (ObjectShape | undefined)[] | null = null,
     private readonly native: NativeCollector | null = null,
-  ) {}
+    private readonly tableClass = 0,
+  ) {
+    // the shape table is an exact root of both collectors, first of all
+    this.sources.push({ roots: (exact) => { if (this.table !== 0) exact(this.table); } });
+  }
+
+  /**
+   * Makes sure the shape table holds every class id's shape, allocating a larger one (and giving back the old) when it
+   * does not: an allocation, made when a class is registered or a JVM made, never during a collection. False, with the
+   * table as it was, when the block has no room for it; the C collector then waits for one, and this file's collects.
+   */
+  ensureShapeTable(): boolean {
+    if (this.tableClass === 0 || this.shapes === null) return false;
+    const { entries, refs } = this.shapeEntries();
+    const words = entries.length + refs.length;
+    if (this.table === 0 || words > this.tableWords) {
+      const want = words + (words >>> 1) + 64;
+      const at = this.block.alloc(OBJECT_HEADER_BYTES + 4 * want);
+      if (at === 0) return false;
+      if (this.table !== 0) this.block.free(this.table, OBJECT_HEADER_BYTES + 4 * this.tableWords);
+      this.table = at;
+      this.tableWords = want;
+    }
+    this.writeShapeTable();
+    return true;
+  }
+
+  /** Tests: the shape table's object (0 for none), which a collector given `useShapeTable` keeps alive too. */
+  get shapeTable(): number {
+    return this.table;
+  }
+
+  /** Tests: keeps `at`, another collector's shape table in a copy of its block, alive as this collector's. */
+  useShapeTable(at: number, words: number): void {
+    this.table = at;
+    this.tableWords = words;
+  }
+
+  /** Tests: the shape table's payload words. */
+  get shapeTableWords(): number {
+    return this.tableWords;
+  }
 
   /** Adds a source of roots, read at every collection. */
   addRoots(source: RootSource): void {
@@ -207,17 +266,17 @@ export class Collector {
 
   /** A class id's shape changed (registered, released): the C collector's shape entries are made again. */
   shapesChanged(): void {
-    this.shapeTable = null;
+    this.entryCache = null;
   }
 
   /**
    * Marks from every source and frees the rest; returns the bytes freed (each object's size rounded up to 8, as the
    * block rounds).
    *
-   * `onFree` runs once for each object freed. In this file's collector it runs before that object's memory is
-   * released, and if it throws, the objects already swept stay freed and the object it threw for stays allocated, so
-   * it may run again for that object at the next collection. In the C collector it runs after the sweep, for each
-   * object freed, in address order. It must not allocate, free or collect.
+   * `onFree` runs once for each object freed, before that object's memory is released (with `onFree`, the C collector
+   * marks and this file sweeps), and if it throws, the objects already swept stay freed and the object it threw for
+   * stays allocated, so it may run again for that object at the next collection. It must not allocate, free or
+   * collect.
    *
    * Throws for a root or a reference inside an object that is neither 0 nor a live object's start, for an object
    * whose class has no shape, for a reachable object whose references would be read past the used part of the block,
@@ -227,21 +286,38 @@ export class Collector {
    * while marking).
    */
   collect(onFree?: (at: number) => void): number {
-    if (this.native !== null && this.mode !== 'typescript') {
-      const freed = this.collectNative(onFree);
-      if (freed !== null) return freed;
-      counts.fallbacks++;
-    }
-    if (this.native !== null) counts.typescript++;
-    this.marks = this.block.markBits;
     try {
-      this.mark();
-      return this.sweep(onFree);
-    } catch (err) {
-      this.depth = 0;
-      throw err;
+      if (this.native !== null && this.mode !== 'typescript') {
+        const freed = this.collectNative(onFree);
+        if (freed !== null) return freed;
+        counts.fallbacks++;
+      }
+      if (this.native !== null) counts.typescript++;
+      this.marks = this.block.markBits;
+      try {
+        this.mark();
+        return this.sweep(onFree);
+      } catch (err) {
+        this.depth = 0;
+        throw err;
+      } finally {
+        this.clearMarks();
+      }
     } finally {
-      this.clearMarks();
+      this.afterCollection();
+    }
+  }
+
+  /** Gives the shape table back when it is not to be kept, or makes it hold every shape when it is (an allocation). */
+  private afterCollection(): void {
+    if (this.tableClass === 0 || this.native === null) return;
+    if (this.keepShapeTable()) {
+      const { entries, refs } = this.shapeEntries();
+      if (this.table === 0 || entries.length + refs.length > this.tableWords) this.ensureShapeTable();
+    } else if (this.table !== 0) {
+      this.block.free(this.table, OBJECT_HEADER_BYTES + 4 * this.tableWords);
+      this.table = 0;
+      this.tableWords = 0;
     }
   }
 
@@ -406,88 +482,130 @@ export class Collector {
   }
 
   /*
-   * The C collector. Its memory is the block's never-used part from the top, which the block keeps zero: the
-   * collection record, the shape entries, the threads' records, the roots and the mark stack are written there, and
-   * zeroed again once the call returns, whatever it answered.
+   * The C collector. Its memory is the block's collector reserve, from the top: the collection record, the roots (in
+   * as many calls as they need: the thread records, then the exact roots, then the maybe roots) and the mark stack,
+   * zeroed again once the calls return, whatever they answered. The block keeps the reserve free past its top, so
+   * nothing here allocates or grows the block.
    */
 
   /**
-   * Collects with the C module; null, having changed nothing, when the block cannot make room past its top for even
-   * the smallest mark stack (or, with `onFree`, for a list of every object), which this file's collector then makes.
+   * Collects with the C module; null, having changed nothing, when it cannot: no shapes array, no shape table that
+   * holds every class id, or a block made without a collector reserve. With `onFree`, the C code marks and this file
+   * sweeps, so that `onFree` runs before each object is freed.
    */
   private collectNative(onFree: ((at: number) => void) | undefined): number | null {
     const block = this.block;
+    if (this.shapes === null || this.table === 0 || block.collectorReserve < COLLECT_RESERVE_BYTES) return null;
+    const { entries, refs } = this.shapeEntries();
+    if (entries.length + refs.length > this.tableWords) return null;
+    this.writeShapeTable();
     this.gather();
-    const table = this.shapeEntries();
     const top = block.highWater;
-    const fixed = COLLECT_RECORD_BYTES + 4 * (table.entries.length + table.refs.length + this.threads.length + this.exactCount + this.maybeCount);
-    // with onFree, the stack's room must hold a list of every object the sweep could free
-    const all = onFree === undefined ? 1 : ((top - block.firstObject) >>> 3) + 1;
-    const want = Math.max(this.stackWords, all);
-    const least = Math.max(Math.min(want, MIN_STACK_WORDS), all);
-    const grows = block.grows;
-    if (!block.reserveAboveTop(fixed + 4 * want) && !block.reserveAboveTop(fixed + 4 * least)) return null;
-    if (block.grows !== grows) this.blockGrew?.();
-    const room = Math.floor((block.sizeBytes - top - fixed) / 4);
-    const capacity = Math.min(want, room);
-    // the regions, in order from the top: record, shape entries, reference slots, threads, roots, stack
+    // the allocators keep the reserve free past the top: a block that does not is not collected here
+    if (block.sizeBytes - top < COLLECT_RESERVE_BYTES) return null;
+    // the words past the record, up to the block's size: at least the reserve's roots and smallest stack
+    const free = ((block.sizeBytes - top) >>> 2) - (COLLECT_RECORD_BYTES >>> 2);
+    const items = this.threads.length + this.exactCount + this.maybeCount;
+    const chunk = Math.max(1, Math.min(items, free - COLLECT_MIN_STACK_WORDS, this.rootWords));
+    const capacity = Math.max(1, Math.min(this.stackWords, free - chunk));
     const record = top;
-    const shapesAt = record + COLLECT_RECORD_BYTES;
-    const refsAt = shapesAt + 4 * table.entries.length;
-    const threadsAt = refsAt + 4 * table.refs.length;
-    const rootsAt = threadsAt + 4 * this.threads.length;
-    const stackAt = rootsAt + 4 * (this.exactCount + this.maybeCount);
+    const chunkAt = record + COLLECT_RECORD_BYTES;
+    const stackAt = chunkAt + 4 * chunk;
     const u32 = block.u32;
     const r = record >>> 2;
-    u32[r + (COLLECT_SHAPES >>> 2)] = shapesAt;
-    u32[r + (COLLECT_SHAPE_COUNT >>> 2)] = table.entries.length / (SHAPE_ENTRY_BYTES >>> 2);
-    u32[r + (COLLECT_REFS >>> 2)] = refsAt;
-    u32[r + (COLLECT_REF_COUNT >>> 2)] = table.refs.length;
-    u32[r + (COLLECT_THREADS >>> 2)] = threadsAt;
-    u32[r + (COLLECT_THREAD_COUNT >>> 2)] = this.threads.length;
+    u32.fill(0, r, r + (COLLECT_RECORD_BYTES >>> 2));
+    const payload = this.table + OBJECT_HEADER_BYTES;
+    u32[r + (COLLECT_SHAPES >>> 2)] = payload;
+    u32[r + (COLLECT_SHAPE_COUNT >>> 2)] = entries.length / (SHAPE_ENTRY_BYTES >>> 2);
+    u32[r + (COLLECT_REFS >>> 2)] = payload + 4 * entries.length;
+    u32[r + (COLLECT_REF_COUNT >>> 2)] = refs.length;
     u32[r + (COLLECT_STACK >>> 2)] = stackAt;
     u32[r + (COLLECT_STACK_CAPACITY >>> 2)] = capacity;
-    u32.set(table.entries, shapesAt >>> 2);
-    u32.set(table.refs, refsAt >>> 2);
-    for (let i = 0; i < this.threads.length; i++) u32[(threadsAt >>> 2) + i] = this.threads[i]!;
-    u32.set(this.exactRoots.subarray(0, this.exactCount), rootsAt >>> 2);
-    u32.set(this.maybeRoots.subarray(0, this.maybeCount), (rootsAt >>> 2) + this.exactCount);
     u32[HEAP_COLLECTION >>> 2] = record;
     const stress = this.stress ? COLLECT_STRESS : 0;
-    const call = (flags: number): number => {
-      u32[r + (COLLECT_FLAGS >>> 2)] = flags | stress;
-      return this.native!.collect(rootsAt, this.exactCount, this.maybeCount) >>> 0;
-    };
-    let high = 0;
-    try {
-      let result: number;
-      if (this.mode === 'crosscheck') {
-        result = call(COLLECT_MARK_ONLY);
-        high = u32[r + (COLLECT_HIGH >>> 2)]!;
-        this.compareMarks(result, record);
-        result = call(COLLECT_SWEEP_ONLY);
-      } else {
-        result = call(0);
+    const markOnly = this.mode === 'crosscheck' || onFree !== undefined ? COLLECT_MARK_ONLY : 0;
+    let calls = 0;
+    /** One call over the items from `from`, as many as the chunk holds; its result. */
+    const call = (flags: number, from: number): number => {
+      const n = Math.min(chunk, items - from);
+      const c = chunkAt >>> 2;
+      let k = 0;
+      let t = 0;
+      let e = 0;
+      let m = 0;
+      for (let i = from; i < from + n; i++, k++) {
+        if (i < this.threads.length) {
+          u32[c + k] = this.threads[i]!;
+          t++;
+        } else if (i < this.threads.length + this.exactCount) {
+          u32[c + k] = this.exactRoots[i - this.threads.length]!;
+          e++;
+        } else {
+          u32[c + k] = this.maybeRoots[i - this.threads.length - this.exactCount]!;
+          m++;
+        }
       }
-      high = Math.max(high, u32[r + (COLLECT_HIGH >>> 2)]!);
-      const rescans = u32[r + (COLLECT_RESCANS >>> 2)]!;
-      this.lastRescans = rescans;
-      counts.rescans += rescans;
-      if (rescans > 0) this.stackWords = Math.min(MAX_STACK_WORDS, 2 * this.stackWords);
+      u32[r + (COLLECT_THREADS >>> 2)] = chunkAt;
+      u32[r + (COLLECT_THREAD_COUNT >>> 2)] = t;
+      u32[r + (COLLECT_FLAGS >>> 2)] = flags | stress;
+      calls++;
+      return this.native!.collect(chunkAt + 4 * t, e, m) >>> 0;
+    };
+    try {
+      // marking: one call per chunk of the items (one with none when there are none), all but the last with MORE
+      let result = COLLECT_DONE;
+      let from = 0;
+      do {
+        const more = items - from > chunk ? COLLECT_MORE : 0;
+        result = call(more | markOnly, from);
+        from += chunk;
+      } while (result === COLLECT_DONE && from < items);
+      if (markOnly !== 0) {
+        if (this.mode === 'crosscheck') this.compareMarks(result, record);
+        else if (result !== COLLECT_DONE) throw this.nativeError(result, record);
+        if (onFree !== undefined) {
+          // the C marks stand; this file sweeps
+          this.marks = block.markBits;
+          const freed = this.sweep(onFree);
+          this.noteCalls(record, calls);
+          return freed;
+        }
+        result = call(COLLECT_SWEEP_ONLY, items);
+      }
+      this.noteCalls(record, calls);
       if (result !== COLLECT_DONE) throw this.nativeError(result, record);
       counts.native++;
-      if (onFree !== undefined) {
-        const n = u32[r + (COLLECT_FREED >>> 2)]!;
-        if (n > capacity) throw new Error(`the C collector freed ${n} objects, more than the ${capacity} its list holds`);
-        const list = u32.slice(stackAt >>> 2, (stackAt >>> 2) + n);
-        for (let i = 0; i < n; i++) onFree(list[i]!);
-      }
       return u32[r + (COLLECT_FREED_BYTES >>> 2)]!;
     } finally {
+      const high = u32[r + (COLLECT_HIGH >>> 2)]!;
       u32[HEAP_COLLECTION >>> 2] = 0;
-      u32.fill(0, record >>> 2, (stackAt >>> 2) + Math.max(high, 1));
+      u32.fill(0, r, (stackAt >>> 2) + Math.max(high, 1));
       this.clearMarks();
     }
+  }
+
+  /** Notes the calls and the passes of the C collection whose record is at `record`, and sizes the next mark stack. */
+  private noteCalls(record: number, calls: number): void {
+    const rescans = this.block.u32[(record + COLLECT_RESCANS) >>> 2]!;
+    this.lastRescans = rescans;
+    this.lastCalls = calls;
+    counts.rescans += rescans;
+    if (rescans > 0) this.stackWords = Math.min(MAX_STACK_WORDS, 2 * this.stackWords);
+  }
+
+  /**
+   * Writes the shape table's header and payload from this collector's own shapes, so that what the C code reads is
+   * this file's copy whatever the heap's contents were made to say.
+   */
+  private writeShapeTable(): void {
+    const { entries, refs } = this.shapeEntries();
+    const u32 = this.block.u32;
+    const w = this.table >>> 2;
+    u32[w + (OBJECT_CLASS >>> 2)] = this.tableClass;
+    u32[w + (OBJECT_LENGTH >>> 2)] = this.tableWords;
+    const payload = w + (OBJECT_HEADER_BYTES >>> 2);
+    u32.set(entries, payload);
+    u32.set(refs, payload + entries.length);
   }
 
   /** The Error the C collector's result `result` stands for, from the details in the record at `record`. */
@@ -570,28 +688,19 @@ export class Collector {
     for (const source of this.sources) source.roots(exact, maybe, thread);
   }
 
-  /** The C collector's shape entries and reference slots, made from the shapes when they changed. */
+  /** The C collector's shape entries and reference slots, made from the shapes array when it changed. */
   private shapeEntries(): { readonly entries: Uint32Array; readonly refs: Uint32Array } {
-    if (this.shapeTable !== null) return this.shapeTable;
-    let ids: number;
-    if (this.shapes !== null) ids = this.shapes.length;
-    else {
-      // without the array, every id an object in the block has, up to the largest
-      ids = 0;
-      const u32 = this.block.u32;
-      this.block.objects((at) => {
-        ids = Math.max(ids, u32[at >>> 2]! + 1);
-      });
-    }
-    const shapeAt = (id: number): ObjectShape | undefined => (this.shapes !== null ? this.shapes[id] : this.shapeOf(id));
+    if (this.entryCache !== null) return this.entryCache;
+    const shapes = this.shapes ?? [];
+    const ids = shapes.length;
     let refCount = 0;
-    for (let id = 0; id < ids; id++) refCount += shapeAt(id)?.refSlots.length ?? 0;
+    for (let id = 0; id < ids; id++) refCount += shapes[id]?.refSlots.length ?? 0;
     const words = SHAPE_ENTRY_BYTES >>> 2;
     const entries = new Uint32Array(ids * words);
     const refs = new Uint32Array(refCount);
     let next = 0;
     for (let id = 0; id < ids; id++) {
-      const s = shapeAt(id);
+      const s = shapes[id];
       if (s === undefined) continue;
       const e = id * words;
       entries[e] = SHAPE_KNOWN | (s.refElements ? SHAPE_REF_ELEMENTS : 0) | (s.elementBytes << SHAPE_ELEMENT_SHIFT);
@@ -601,10 +710,8 @@ export class Collector {
       refs.set(s.refSlots, next);
       next += s.refSlots.length;
     }
-    // without the array the shapes cannot say when they change: made again at every collection
-    const table = { entries, refs };
-    if (this.shapes !== null) this.shapeTable = table;
-    return table;
+    this.entryCache = { entries, refs };
+    return this.entryCache;
   }
 }
 

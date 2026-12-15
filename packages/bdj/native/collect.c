@@ -5,21 +5,26 @@
  * same error, by a COLLECT_ result TypeScript turns into the Error its own collector throws.
  *
  * What it is given. TypeScript gathers the roots its sources name (it has checked every exact root already) and writes
- * them, with a collection record (layout.json, "collection record"), the shape of every class id, the list of the
- * native threads' records and room for a mark stack, into the never-used memory at HEAP_TOP; HEAP_COLLECTION names the
- * record. The C code marks from the roots and, conservatively, from every listed thread's values (as threads-native.ts
- * scan does), then sweeps, writing the freed objects' offsets into the mark stack's room for TypeScript to read.
+ * them, with a collection record (layout.json, "collection record"), the list of the native threads' records and room
+ * for a mark stack, into the collector's reserve at HEAP_TOP (HEAP_RESERVE, which no allocation takes); HEAP_COLLECTION
+ * names the record. The shape of every class id is the payload of a table object of TypeScript's, written again before
+ * every collection. The C code marks from the roots and, conservatively, from every listed thread's values (as
+ * threads-native.ts scanThread does), then sweeps. When the roots do not fit the reserve at once, TypeScript makes
+ * several calls, all but the last with COLLECT_MORE: each marks and drains, and the last finishes the marking and sweeps.
  *
- * Trust. The record and its regions are TypeScript's, written just before the call, and still checked: every region
- * between HEAP_TOP and HEAP_SIZE, every shape entry well formed. Everything else it reads is heap contents, which code
- * that forges references can overwrite (class words, lengths, reference fields, thread records and frames), so:
+ * Trust. The record and its regions are TypeScript's, written just before the call, and still checked: the record's
+ * regions between HEAP_TOP and HEAP_SIZE, the shapes inside one live object below HEAP_TOP, every shape entry well
+ * formed. Everything else it reads is heap contents, which code that forges references can overwrite (class words,
+ * lengths, reference fields, thread records and frames), so:
  * - an object is read only after its start bit is found (a start bit is set only by an allocation: nothing Java can
  *   write reaches the bitmaps), and its fields or elements only once its whole extent, by its class's shape and its
  *   length word in 64-bit arithmetic, lies below HEAP_TOP (COLLECT_PAST_TOP otherwise, which the TypeScript collector
  *   answers too);
- * - a thread's frames and values are read only below HEAP_SIZE, a word past it counting as 0 (what TypeScript's view
- *   reads there, or nothing), with offsets in 32-bit arithmetic that wraps as TypeScript's `>>> 2` does; a depth past
- *   THREAD_MAX_FRAMES is an error, so a forged one cannot make either side loop for billions of frames;
+ * - a thread's frames and values are read only where a thread's areas can be, among the objects below HEAP_TOP, a word
+ *   anywhere else counting as 0 (as threads-native.ts reads it, so that both collectors read the same words whatever
+ *   the record says, and neither reads the reserve or the C module's own area), with offsets in 32-bit arithmetic that
+ *   wraps as TypeScript's `>>> 2` does, from the 4-aligned word an address falls in; a depth past THREAD_MAX_FRAMES is
+ *   an error, so a forged one cannot make either side loop for billions of frames;
  * - the heap's header is checked first (COLLECT_BAD_HEAP);
  * - nothing follows a free list: the sweep pushes onto the lists' heads and never reads a link, so a forged list,
  *   cycles included, cannot stop it.
@@ -62,9 +67,14 @@ static inline int collect_is_object(const collect_state *s, uint32_t n) {
   return n >= BDJ_BLOCK_RESERVED_BYTES && n < s->top && (n & 7u) == 0 && (bdj_u8(s->starts + (n >> 6)) & collect_bit(n)) != 0;
 }
 
-/* The word at `at`, or 0 when it is not wholly below the block's size (a word TypeScript reads there is 0 or none). */
+/*
+ * A thread area's word: the 4-aligned word `at` falls in, or 0 when that word is not among the objects (from the first
+ * object to HEAP_TOP), where a thread's record, values and frames always are; threads-native.ts threadWord reads the
+ * same.
+ */
 static inline uint32_t collect_word(const collect_state *s, uint32_t at) {
-  return (uint64_t)at + 4 <= s->size ? bdj_u32(at) : 0;
+  at &= ~3u;
+  return at >= s->first && at < s->top ? bdj_u32(at) : 0;
 }
 
 static inline uint32_t collect_error(collect_state *s, uint32_t code, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
@@ -108,8 +118,8 @@ static uint32_t collect_trace(collect_state *s, uint32_t at) {
   if (eb > 0 && (flags & BDJ_SHAPE_REF_ELEMENTS) == 0) return BDJ_COLLECT_DONE;
   uint32_t count = eb > 0 ? 0 : bdj_u32(entry + BDJ_SHAPE_REF_COUNT);
   if (eb == 0 && count == 0) return BDJ_COLLECT_DONE;
-  /* every object is at least a header long, but its length word is read as any word near the size is */
-  uint32_t length = collect_word(s, at + BDJ_OBJECT_LENGTH);
+  /* an object starts at least 8 bytes below HEAP_TOP; its length word is read only once it lies below HEAP_TOP too */
+  uint32_t length = (uint64_t)at + BDJ_OBJECT_HEADER_BYTES <= s->top ? bdj_u32(at + BDJ_OBJECT_LENGTH) : 0;
   uint32_t slots = bdj_u32(entry + BDJ_SHAPE_SLOTS);
   if ((uint64_t)at + collect_bytes(flags, slots, length) > s->top) return collect_error(s, BDJ_COLLECT_PAST_TOP, at, id, length, 0);
   uint32_t top = s->top;
@@ -198,17 +208,23 @@ static uint32_t collect_thread(collect_state *s, uint32_t rec) {
   uint32_t end = collect_word(s, frames + (depth - 1) * BDJ_FRAME_RECORD_BYTES + BDJ_FRAME_END);
   /* as TypeScript's `values >>> 2` reads, from the word that holds a forged unaligned address */
   uint32_t values = bdj_u32(rec + BDJ_THREAD_VALUES) & ~3u;
+  /* the slots that lie among the objects: from the first object, or the values if later, to HEAP_TOP at most */
   uint64_t stop = (uint64_t)values + (uint64_t)end * BDJ_SLOT_BYTES;
-  if (stop > s->size) stop = s->size;
-  for (uint64_t w = values; w + 4 <= stop; w += BDJ_SLOT_BYTES) {
+  if (stop > s->top) stop = s->top;
+  uint64_t w = values;
+  if (w < s->first) w += ((uint64_t)(s->first - values) + BDJ_SLOT_BYTES - 1) / BDJ_SLOT_BYTES * BDJ_SLOT_BYTES;
+  for (; w + 4 <= stop; w += BDJ_SLOT_BYTES) {
     uint32_t v = bdj_u32((uint32_t)w);
     if (v != 0) collect_maybe(s, v);
   }
   return BDJ_COLLECT_DONE;
 }
 
-/* Marks from the roots and the threads, then drains; a COLLECT_ result. */
-static uint32_t collect_mark(collect_state *s, uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count, uint32_t threads, uint32_t thread_count) {
+/*
+ * Marks from the roots and the threads, then drains, and (unless more roots follow, `more`) makes the passes an
+ * overflow left; a COLLECT_ result.
+ */
+static uint32_t collect_mark(collect_state *s, uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count, uint32_t threads, uint32_t thread_count, uint32_t more) {
   for (uint32_t i = 0; i < exact_count; i++) {
     uint32_t at = bdj_u32(roots_at + 4u * i);
     if (at == 0) continue;
@@ -222,13 +238,13 @@ static uint32_t collect_mark(collect_state *s, uint32_t roots_at, uint32_t exact
     if (r != BDJ_COLLECT_DONE) return r;
   }
   uint32_t r = collect_drain(s);
-  return r != BDJ_COLLECT_DONE ? r : collect_rescan(s);
+  return r != BDJ_COLLECT_DONE || more != 0 ? r : collect_rescan(s);
 }
 
 /*
  * Frees every object with a start bit and no mark, in address order, as collector.ts sweep does (onto the size class's
- * list, or the large list past SIZE_CLASS_MAX_BYTES), listing each in the stack's room; the bytes in use go down by
- * what was freed even when it stops at an error.
+ * list, or the large list past SIZE_CLASS_MAX_BYTES); the bytes in use go down by what was freed even when it stops at
+ * an error.
  */
 static uint32_t collect_sweep(collect_state *s, uint32_t stress, uint32_t *freed_count, uint64_t *freed_bytes) {
   uint32_t end = s->top;
@@ -249,8 +265,7 @@ static uint32_t collect_sweep(collect_state *s, uint32_t stress, uint32_t *freed
         result = collect_error(s, BDJ_COLLECT_NO_SHAPE, at, id, 0, 0);
         break;
       }
-      /* the length word is below the block's size: at is 8-aligned below the top, which is at most the size */
-      uint32_t length = collect_word(s, at + BDJ_OBJECT_LENGTH);
+      uint32_t length = (uint64_t)at + BDJ_OBJECT_HEADER_BYTES <= end ? bdj_u32(at + BDJ_OBJECT_LENGTH) : 0;
       uint64_t n = collect_bytes(flags, bdj_u32(entry + BDJ_SHAPE_SLOTS), length);
       if ((uint64_t)at + n > end) {
         result = collect_error(s, BDJ_COLLECT_PAST_TOP, at, id, length, 0);
@@ -280,10 +295,6 @@ static uint32_t collect_sweep(collect_state *s, uint32_t stress, uint32_t *freed
         bdj_set_u32(at + 4, bytes);
         bdj_set_u32(BDJ_HEAP_LARGE_HEAD, at);
       }
-      if (*freed_count < s->capacity) {
-        bdj_set_u32(s->stack + 4u * *freed_count, at);
-        if (*freed_count + 1 > s->high) s->high = *freed_count + 1;
-      }
       (*freed_count)++;
       *freed_bytes += bytes;
     }
@@ -311,7 +322,7 @@ static uint32_t collect_begin(collect_state *s, uint32_t record, uint32_t roots_
   if (starts != BDJ_HEAP_HEADER_BYTES || max > BDJ_BLOCK_MAX_BYTES || (max & 7u) != 0 || starts_bytes > max ||
       (uint64_t)starts_bytes * BDJ_BITMAP_BYTES_PER_BYTE < max || marks != starts + starts_bytes ||
       bdj_u32(BDJ_HEAP_MARKS_BYTES) != starts_bytes || s->size > max || (s->size & 7u) != 0 || (s->top & 7u) != 0 ||
-      s->top <= s->first || s->top > s->size) {
+      s->top < s->first || s->top > s->size) {
     return BDJ_COLLECT_BAD_HEAP;
   }
   if (!collect_scratch(s, record, BDJ_COLLECT_RECORD_BYTES)) return BDJ_COLLECT_BAD_RECORD;
@@ -323,8 +334,18 @@ static uint32_t collect_begin(collect_state *s, uint32_t record, uint32_t roots_
   s->capacity = bdj_u32(record + BDJ_COLLECT_STACK_CAPACITY);
   uint32_t threads = bdj_u32(record + BDJ_COLLECT_THREADS);
   uint32_t thread_count = bdj_u32(record + BDJ_COLLECT_THREAD_COUNT);
-  if (!collect_scratch(s, s->shapes, (uint64_t)s->shape_count * BDJ_SHAPE_ENTRY_BYTES) ||
-      !collect_scratch(s, s->refs, 4 * (uint64_t)s->ref_count) || !collect_scratch(s, threads, 4 * (uint64_t)thread_count) ||
+  /* the shapes and their reference slots: in the payload of one live object, which lies below the top */
+  uint32_t holder = s->shapes - BDJ_OBJECT_HEADER_BYTES;
+  if (s->shapes < BDJ_OBJECT_HEADER_BYTES || !collect_is_object(s, holder) || (uint64_t)holder + BDJ_OBJECT_HEADER_BYTES > s->top) {
+    return BDJ_COLLECT_BAD_RECORD;
+  }
+  uint64_t holder_end = (uint64_t)s->shapes + 4 * (uint64_t)bdj_u32(holder + BDJ_OBJECT_LENGTH);
+  uint64_t shapes_end = (uint64_t)s->shapes + (uint64_t)s->shape_count * BDJ_SHAPE_ENTRY_BYTES;
+  uint64_t refs_end = (uint64_t)s->refs + 4 * (uint64_t)s->ref_count;
+  if (holder_end > s->top || shapes_end > holder_end || s->refs < s->shapes || (s->refs & 3u) != 0 || refs_end > holder_end) {
+    return BDJ_COLLECT_BAD_RECORD;
+  }
+  if (!collect_scratch(s, threads, 4 * (uint64_t)thread_count) ||
       !collect_scratch(s, roots_at, 4 * ((uint64_t)exact_count + maybe_count)) || s->capacity == 0 ||
       !collect_scratch(s, s->stack, 4 * (uint64_t)s->capacity)) {
     return BDJ_COLLECT_BAD_RECORD;
@@ -349,27 +370,37 @@ static uint32_t collect_begin(collect_state *s, uint32_t record, uint32_t roots_
     uint32_t rec = bdj_u32(threads + 4u * i);
     if (rec < s->first || (rec & 3u) != 0 || (uint64_t)rec + BDJ_THREAD_RECORD_BYTES > s->top) return BDJ_COLLECT_BAD_RECORD;
   }
+  /* carried from the calls before this one of the same collection (0 at its first) */
   s->depth = 0;
-  s->high = 0;
-  s->overflow = 0;
-  s->rescans = 0;
+  s->high = bdj_u32(record + BDJ_COLLECT_HIGH);
+  s->overflow = bdj_u32(record + BDJ_COLLECT_OVERFLOW) != 0;
+  s->rescans = bdj_u32(record + BDJ_COLLECT_RESCANS);
   return BDJ_COLLECT_DONE;
 }
 
 uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count) {
+  /* collect_begin sets every field it is read for; the details are set here, field by field (no memset to call) */
   collect_state s;
-  __builtin_memset(&s, 0, sizeof s);
+  s.detail[0] = 0;
+  s.detail[1] = 0;
+  s.detail[2] = 0;
+  s.detail[3] = 0;
   uint32_t record = bdj_u32(BDJ_HEAP_COLLECTION);
   uint32_t r = collect_begin(&s, record, roots_at, exact_count, maybe_count);
   if (r != BDJ_COLLECT_DONE) return r;
   uint32_t flags = bdj_u32(record + BDJ_COLLECT_FLAGS);
+  uint32_t more = flags & BDJ_COLLECT_MORE;
+  uint32_t sweeps = more == 0 && (flags & BDJ_COLLECT_MARK_ONLY) == 0;
   uint32_t freed_count = 0;
   uint64_t freed_bytes = 0;
   if ((flags & BDJ_COLLECT_SWEEP_ONLY) == 0) {
-    r = collect_mark(&s, roots_at, exact_count, maybe_count, bdj_u32(record + BDJ_COLLECT_THREADS), bdj_u32(record + BDJ_COLLECT_THREAD_COUNT));
+    r = collect_mark(&s, roots_at, exact_count, maybe_count, bdj_u32(record + BDJ_COLLECT_THREADS), bdj_u32(record + BDJ_COLLECT_THREAD_COUNT), more);
   }
-  if (r == BDJ_COLLECT_DONE && (flags & BDJ_COLLECT_MARK_ONLY) == 0) r = collect_sweep(&s, flags & BDJ_COLLECT_STRESS, &freed_count, &freed_bytes);
-  if (r != BDJ_COLLECT_DONE || (flags & BDJ_COLLECT_MARK_ONLY) == 0) {
+  /* the shapes' own object must be marked, or the sweep would free the entries it reads */
+  uint32_t holder = s.shapes - BDJ_OBJECT_HEADER_BYTES;
+  if (r == BDJ_COLLECT_DONE && sweeps && (bdj_u8(s.marks + (holder >> 6)) & collect_bit(holder)) == 0) r = BDJ_COLLECT_BAD_RECORD;
+  if (r == BDJ_COLLECT_DONE && sweeps) r = collect_sweep(&s, flags & BDJ_COLLECT_STRESS, &freed_count, &freed_bytes);
+  if (r != BDJ_COLLECT_DONE || sweeps) {
     /* a mark is set only at an object's start, below the top (as collector.ts clears them) */
     uint32_t from = s.first >> 6, to = (s.top + 63) >> 6;
     for (uint32_t i = from; i < to; i++) bdj_set_u8(s.marks + i, 0);
@@ -378,6 +409,7 @@ uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_cou
   bdj_set_u32(record + BDJ_COLLECT_FREED_BYTES, (uint32_t)freed_bytes);
   bdj_set_u32(record + BDJ_COLLECT_HIGH, s.high);
   bdj_set_u32(record + BDJ_COLLECT_RESCANS, s.rescans);
+  bdj_set_u32(record + BDJ_COLLECT_OVERFLOW, s.overflow);
   bdj_set_u32(record + BDJ_COLLECT_DETAIL_A, s.detail[0]);
   bdj_set_u32(record + BDJ_COLLECT_DETAIL_B, s.detail[1]);
   bdj_set_u32(record + BDJ_COLLECT_DETAIL_C, s.detail[2]);

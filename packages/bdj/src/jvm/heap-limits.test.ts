@@ -8,7 +8,8 @@ import { Invoke, Suspend } from './interpreter';
 import { JavaThrowable } from './values';
 import { Jvm } from './jvm';
 import { arrayLength, classOf, getInt, ints, monitorOf, nativeData, setMonitor, setNativeData } from './object';
-import { U32, check, heapStats, inEmergency, resetHeap, setStress, sideTableSizes } from './store';
+import { U32, check, collectorStats, heapBuffer, heapStats, inEmergency, resetHeap, setStress, sideTableSizes } from './store';
+import { moduleOfBuffer } from './native/module';
 import { HEAP_MONITORS, MONITOR_ENTRY_BYTES, MONITOR_OBJECT, OBJECT_MONITOR } from './native/layout';
 import type { HeapSizes } from './store';
 import type { JObject } from './values';
@@ -94,6 +95,44 @@ describe('the heap and its collector', () => {
     jvm.loader.define('T', assembleClass('T', [{ name: 'm', desc: '()V', code }], [['keep', '[Ljava/lang/Object;']]), null, null);
     await jvm.callStatic('T', 'm', '()V');
     expect(heapStats().collections).toBeGreaterThan(2);
+  });
+
+  it('a heap filled to its maximum and then freed is collected by the C collector afterwards, in the C mode', async () => {
+    const jvm = newJvm({ initial: 1 * MB, max: 1 * MB });
+    // Object[] list = null; for (;;) { Object[] node = new Object[2]; node[0] = list; list = node; }: to the maximum
+    const fill = [
+      ACONST_NULL, ASTORE_0,
+      ICONST_2, ANEWARRAY, { c: OBJECT }, DUP, ICONST_0, ALOAD_0, AASTORE, ASTORE_0,
+      GOTO, 0xff, 0xf7,
+    ];
+    // keep = new Object[10]; for (int i = 50000; i > 0; i--) keep[i % 10] = new int[16];
+    const churn = [
+      BIPUSH, 10, ANEWARRAY, { c: OBJECT }, PUTSTATIC, { c: KEEP },
+      LDC_W, { c: ['int', 50_000] as const }, ISTORE_0,
+      ILOAD_0, IFLE, 0, 21,
+      GETSTATIC, { c: KEEP }, ILOAD_0, BIPUSH, 10, IREM, BIPUSH, 16, NEWARRAY, T_INT, AASTORE,
+      IINC, 0, 0xff, GOTO, 0xff, 0xed,
+      RETURN,
+    ];
+    jvm.loader.define('T', assembleClass('T', [{ name: 'fill', desc: '()V', code: fill }, { name: 'churn', desc: '()V', code: churn }], [['keep', '[Ljava/lang/Object;']]), null, null);
+    await expect(jvm.callStatic('T', 'fill', '()V')).rejects.toThrow('java.lang.OutOfMemoryError: Java heap space');
+    const before = collectorStats();
+    const collectionsBefore = heapStats().collections;
+    // the list is garbage now: 50,000 arrays of 80 bytes (4 MB) through the freed heap, then one more collection
+    await jvm.callStatic('T', 'churn', '()V');
+    jvm.collect();
+    const after = collectorStats();
+    const collections = heapStats().collections - collectionsBefore;
+    expect(collections).toBeGreaterThan(2);
+    expect(heapStats().usedBytes).toBeLessThan(MB / 2);
+    // the C mode: the heap is on the C module's memory (BDJ_NATIVE=1)
+    if (moduleOfBuffer(heapBuffer()!) !== undefined) {
+      // every one in C: none fell back to the TypeScript collector
+      expect(after.native - before.native).toBe(collections);
+      expect(after.fallbacks - before.fallbacks).toBe(0);
+    } else {
+      expect(after.native - before.native).toBe(0);
+    }
   });
 
   it('a heap of 1 MB that every object stays reachable from throws OutOfMemoryError', async () => {

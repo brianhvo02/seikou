@@ -19,6 +19,7 @@ import {
   HEAP_MARKS,
   HEAP_MARKS_BYTES,
   HEAP_MAX,
+  HEAP_RESERVE,
   HEAP_SIZE,
   HEAP_STARTS,
   HEAP_STARTS_BYTES,
@@ -44,6 +45,7 @@ const TOP = HEAP_TOP >>> 2;
 const USED = HEAP_USED >>> 2;
 const SIZE = HEAP_SIZE >>> 2;
 const MAX = HEAP_MAX >>> 2;
+const RESERVE = HEAP_RESERVE >>> 2;
 const LARGE = HEAP_LARGE_HEAD >>> 2;
 const HEADS = HEAP_HEADS >>> 2;
 const STARTS = HEAP_STARTS >>> 2;
@@ -175,9 +177,13 @@ export class Block {
    * `backing`, whose bytes must all be zero (a fresh WebAssembly memory is) and which is grown to `initialBytes` if it
    * is shorter. The header and both bitmaps (each `maxBytes / 64` bytes) come first, so a block asked to start
    * smaller than they are and 64 bytes more starts at that size; a maximum too small to hold them and one object is
-   * refused with a RangeError.
+   * refused with a RangeError. `collectorReserve` (a multiple of 8, 0 by default) is HEAP_RESERVE: the bytes past the
+   * top no allocation takes, kept for the C collector's record, roots and mark stack (collector.ts); the block starts
+   * large enough to hold them, and a maximum too small to hold them and one object too is refused.
    */
-  constructor(opts: { initialBytes: number; maxBytes: number; backing?: BlockBacking } | { attach: ArrayBuffer | BlockBacking }) {
+  constructor(
+    opts: { initialBytes: number; maxBytes: number; backing?: BlockBacking; collectorReserve?: number } | { attach: ArrayBuffer | BlockBacking },
+  ) {
     if ('attach' in opts) {
       this.backing = opts.attach instanceof ArrayBuffer ? new CopyingBacking(opts.attach) : opts.attach;
       this.buffer = this.backing.buffer();
@@ -186,8 +192,12 @@ export class Block {
       const max = Math.min(Math.floor(opts.maxBytes / 8) * 8, BLOCK_MAX_BYTES);
       const bitmap = bitmapBytes(max);
       const first = Block.overhead(max);
-      if (!(max >= first + 8)) throw new RangeError(`a block of at most ${opts.maxBytes} bytes cannot hold its header, its bitmaps and an object`);
-      const initial = Math.min(Math.max(round8(opts.initialBytes), first + 64), max);
+      const reserve = opts.collectorReserve ?? 0;
+      if (!(reserve >= 0 && reserve % 8 === 0)) throw new RangeError(`a collector reserve of ${reserve} bytes is not a multiple of 8`);
+      if (!(max >= first + 8 + reserve)) {
+        throw new RangeError(`a block of at most ${opts.maxBytes} bytes cannot hold its header, its bitmaps, an object and the collector's reserve`);
+      }
+      const initial = Math.min(Math.max(round8(opts.initialBytes), first + 64 + reserve), max);
       this.backing = opts.backing ?? new CopyingBacking(new ArrayBuffer(initial));
       if (this.backing.buffer().byteLength < initial && !this.backing.grow(initial)) {
         throw new RangeError(`the block's memory cannot grow to its first ${initial} bytes`);
@@ -197,6 +207,7 @@ export class Block {
       h[TOP] = first;
       h[SIZE] = sizeOf(this.buffer, max);
       h[MAX] = max;
+      h[RESERVE] = reserve;
       h[STARTS] = HEAP_HEADER_BYTES;
       h[STARTS_BYTES] = bitmap;
       h[MARKS] = HEAP_HEADER_BYTES + bitmap;
@@ -263,6 +274,8 @@ export class Block {
     const top = h[TOP]!;
     // the top within the block's own size (a memory in whole pages may be longer), so the list heads below it are too
     if (top < HEAP_HEADER_BYTES + 2 * bitmap || top > h[SIZE]! || top % 8 !== 0) fail(`the header gives a top of ${top}`);
+    const reserve = h[RESERVE]!;
+    if (reserve < 0 || reserve % 8 !== 0 || top + reserve > h[SIZE]!) fail(`the header gives a collector reserve of ${reserve}`);
     if (h[USED]! < 0 || h[USED]! > top) fail(`the header gives ${h[USED]} bytes in use`);
     // the room may be below 0 (an OutOfMemoryError was made from the reserve); the other accounting may not
     if (h[LIVE_AFTER]! < 0 || h[LIMIT]! < 0 || h[ALLOCATIONS]! < 0) fail('the header\'s accounting is negative');
@@ -307,15 +320,10 @@ export class Block {
   get sizeBytes(): number { return this.v32[SIZE]!; }
 
   /**
-   * Makes at least `bytes` of the block's never-used memory, from the top, part of the block, growing it when it is
-   * shorter (every view is replaced then); false when the maximum or the backing does not allow it. That memory is zero
-   * and stays the allocator's: whoever writes there (the collector's scratch memory) zeroes it again before anything
-   * allocates.
+   * HEAP_RESERVE: the bytes past the top that no allocation takes, always within the block's size. The C collector's
+   * memory; zero, as the never-used end is, outside a collection.
    */
-  reserveAboveTop(bytes: number): boolean {
-    const needed = this.v32[TOP]! + bytes;
-    return needed <= this.v32[SIZE]! || this.grow(needed);
-  }
+  get collectorReserve(): number { return this.v32[RESERVE]!; }
 
   /**
    * Bytes for an object, zeroed and 8-byte aligned; 0 when there is no room even after growing to the maximum, and
@@ -343,8 +351,10 @@ export class Block {
     }
     if (at === 0) {
       at = h[TOP]!;
-      if (at + n > h[SIZE]!) {
-        if (!this.grow(at + n)) return 0;
+      // the collector's reserve stays free past the new top
+      const end = at + n + h[RESERVE]!;
+      if (end > h[SIZE]!) {
+        if (!this.grow(end)) return 0;
         h = this.v32;
       }
       // never handed out before, so still zero

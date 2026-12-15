@@ -166,10 +166,20 @@
 
 /*
  * The offset of a 4-byte field of the heap header: While the C module collects (bdj_collect), the address of the
- * collection record (the "collection record" section) TypeScript wrote for it, in the never-used memory at or past
- * HEAP_TOP; 0 at every other time.
+ * collection record (the "collection record" section) TypeScript wrote for it, in the collector's reserve at HEAP_TOP;
+ * 0 at every other time.
  */
 #define BDJ_HEAP_COLLECTION 220
+
+/*
+ * The offset of a 4-byte field of the heap header: The bytes past HEAP_TOP that no allocation takes: both allocators
+ * (block.ts Block.alloc, store.ts allocateObject, alloc.c bdj_alloc) take the never-used end of the block only while
+ * HEAP_TOP plus the span plus this stays within HEAP_SIZE, growing the block for it as they grow it for the span. A
+ * heap on the C module's memory keeps COLLECT_RESERVE_BYTES here from its creation, so the C collector's record, roots
+ * and mark stack always fit between HEAP_TOP and HEAP_SIZE, and a collection never grows the block; 0 in any other
+ * heap, whose allocators then behave as before.
+ */
+#define BDJ_HEAP_RESERVE 224
 
 /*
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
@@ -803,11 +813,14 @@
 
 /*
  * collection record: What TypeScript gives the C collector (bdj_collect) and what it answers, written just before the
- * call in the never-used memory from HEAP_TOP (which TypeScript zeroes again once the call returns, so the allocators
- * still find it zero), with the regions it names after it: the shape entries, the reference slots they list, the thread
- * records, the roots (bdj_collect's own arguments name them) and the mark stack. Nothing runs between the write and the
- * call, so the record is TypeScript's own; the C code still checks that every region lies between HEAP_TOP and
- * HEAP_SIZE and that every shape entry is well formed, and answers COLLECT_BAD_RECORD otherwise.
+ * call in the collector's reserve from HEAP_TOP (HEAP_RESERVE; TypeScript zeroes it again once the call returns, so the
+ * allocators still find it zero), with the regions it names after it: the thread records, the roots (bdj_collect's own
+ * arguments name them) and the mark stack. A collection is one call, or several with COLLECT_MORE when the roots do not
+ * fit at once. The shape entries and the reference slots they list are the payload of a table object of the collector's
+ * own (collector.ts), which TypeScript writes again, header included, before every collection and keeps as an exact
+ * root. Nothing runs between the writes and the call, so the record is TypeScript's own; the C code still checks that
+ * the record's regions lie between HEAP_TOP and HEAP_SIZE, that the shapes lie in one live object below HEAP_TOP and
+ * that every shape entry is well formed, and answers COLLECT_BAD_RECORD otherwise.
  */
 
 /*
@@ -817,7 +830,7 @@
 
 /*
  * The offset of a 4-byte field of the collection record: The address of the shape entries (SHAPE_ENTRY_BYTES each), by
- * class id from 0.
+ * class id from 0: inside the payload of a live object below HEAP_TOP.
  */
 #define BDJ_COLLECT_SHAPES 4
 
@@ -829,7 +842,7 @@
 
 /*
  * The offset of a 4-byte field of the collection record: The address of the reference slots the shape entries list
- * (SHAPE_REFS), one 32-bit slot number each.
+ * (SHAPE_REFS), one 32-bit slot number each: in the same object as the shape entries.
  */
 #define BDJ_COLLECT_REFS 12
 
@@ -849,7 +862,7 @@
 
 /*
  * The offset of a 4-byte field of the collection record: The address of the mark stack: COLLECT_STACK_CAPACITY 32-bit
- * words. The sweep writes the freed objects' offsets there, in address order, as many as fit.
+ * words.
  */
 #define BDJ_COLLECT_STACK 28
 
@@ -860,10 +873,7 @@
  */
 #define BDJ_COLLECT_STACK_CAPACITY 32
 
-/*
- * The offset of a 4-byte field of the collection record: Answer: how many objects the sweep freed (the list at
- * COLLECT_STACK holds the first COLLECT_STACK_CAPACITY of them).
- */
+/* The offset of a 4-byte field of the collection record: Answer: how many objects the sweep freed. */
 #define BDJ_COLLECT_FREED 36
 
 /*
@@ -873,14 +883,14 @@
 #define BDJ_COLLECT_FREED_BYTES 40
 
 /*
- * The offset of a 4-byte field of the collection record: Answer: the most words of the mark stack written at once, by
- * marking or by the freed list: TypeScript zeroes the scratch memory up to there.
+ * The offset of a 4-byte field of the collection record: Answer, carried from one call to the next: the most words of
+ * the mark stack written at once: TypeScript zeroes the scratch memory up to there.
  */
 #define BDJ_COLLECT_HIGH 44
 
 /*
- * The offset of a 4-byte field of the collection record: Answer: how many passes over the marked objects an overflowing
- * mark stack took (0 when it never overflowed).
+ * The offset of a 4-byte field of the collection record: Answer, carried from one call to the next: how many passes
+ * over the marked objects an overflowing mark stack took (0 when it never overflowed).
  */
 #define BDJ_COLLECT_RESCANS 48
 
@@ -899,12 +909,40 @@
 /* The offset of a 4-byte field of the collection record: Answer with an error: its fourth detail. */
 #define BDJ_COLLECT_DETAIL_D 64
 
-/* The bytes of the collection record (its last 4 are unused). */
+/*
+ * The offset of a 4-byte field of the collection record: Carried from one call to the next of one collection: 1 when a
+ * marked object was left unstacked and the passes over the marked objects are still to be made. TypeScript writes 0
+ * before the first call.
+ */
+#define BDJ_COLLECT_OVERFLOW 68
+
+/* The bytes of the collection record. */
 #define BDJ_COLLECT_RECORD_BYTES 72
 
 /*
+ * The words of roots and thread records the reserve holds for one call at least: TypeScript gives more in calls of this
+ * many (or more, when the block has the room) with COLLECT_MORE.
+ */
+#define BDJ_COLLECT_ROOT_WORDS 1024
+
+/*
+ * The mark stack's words the reserve holds at least; TypeScript gives it more when the block has the room past the
+ * reserve.
+ */
+#define BDJ_COLLECT_MIN_STACK_WORDS 1024
+
+/* HEAP_RESERVE of a heap on the C module's memory: the record, COLLECT_ROOT_WORDS and COLLECT_MIN_STACK_WORDS. */
+#define BDJ_COLLECT_RESERVE_BYTES 8264
+
+/*
+ * Flag: more roots follow in another call: mark from these and drain, keeping the marks and COLLECT_OVERFLOW, and
+ * neither make the passes over the marked objects nor sweep.
+ */
+#define BDJ_COLLECT_MORE 8
+
+/*
  * Flag: the stress mode: before an unreachable object is freed, no other object's start may lie inside it
- * (COLLECT_COVERS), and its bytes are filled with 0xDD before it is listed.
+ * (COLLECT_COVERS), and its bytes are filled with 0xDD.
  */
 #define BDJ_COLLECT_STRESS 1
 
@@ -1393,6 +1431,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xbe4a5edau
+#define BDJ_LAYOUT_VERSION 0xc6d04ad8u
 
 #endif

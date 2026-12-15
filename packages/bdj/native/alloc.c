@@ -11,9 +11,13 @@
  * and the C code never writes outside the block's objects through a corrupted list.
  *
  * Memory it hands out is zero: a span from a list is zeroed here, and the never-used end of the block (from HEAP_TOP,
- * which never goes down) is zero as the memory was made: the C code writes nothing at or above HEAP_TOP (every
- * write it makes through a reference is tested against it), and TypeScript's allocator takes the same end of the
- * block as zero (block.ts, Block.alloc).
+ * which never goes down) is zero as the memory was made. Nothing of the C code but the collector writes at or above
+ * HEAP_TOP (every write the loop makes through a reference is tested against it), and the collector writes only the
+ * reserve's bytes there (HEAP_RESERVE, past HEAP_TOP: its record, roots and mark stack), which TypeScript zeroes again
+ * when the call returns; TypeScript's allocator takes the same end of the block as zero (block.ts, Block.alloc).
+ *
+ * The never-used end is taken only while HEAP_RESERVE bytes stay free past the new HEAP_TOP within HEAP_SIZE, as
+ * TypeScript's allocators take it, so that the collector's reserve is always there.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -45,8 +49,8 @@ uint32_t bdj_alloc(uint32_t bytes) {
   }
   if (at == 0) {
     uint32_t top = bdj_u32(BDJ_HEAP_TOP);
-    /* past the block's size now: TypeScript grows it */
-    if ((uint64_t)top + n > bdj_u32(BDJ_HEAP_SIZE)) return 0;
+    /* past the block's size now, with the collector's reserve: TypeScript grows it */
+    if ((uint64_t)top + n + bdj_u32(BDJ_HEAP_RESERVE) > bdj_u32(BDJ_HEAP_SIZE)) return 0;
     /* never handed out before, so still zero */
     at = top;
     bdj_set_u32(BDJ_HEAP_TOP, top + (uint32_t)n);

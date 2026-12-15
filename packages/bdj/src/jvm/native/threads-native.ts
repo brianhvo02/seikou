@@ -64,7 +64,9 @@ import {
   FRAME_RECORD_BYTES,
   FRAME_SP,
   FRAME_WIDE_RESULT,
-  HEAP_SIZE,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_TOP,
   METHOD_ARG_SLOTS,
   METHOD_FLAGS,
   METHOD_FRAME_SLOTS,
@@ -194,41 +196,59 @@ function ensureRegistry(): Registry {
 
 /**
  * The roots of every live native thread (see the file's head): its record and areas exactly, its monitors, exception
- * and slots conservatively, or, given `thread` (the C collector's), its record handed to `thread` for the C code to
- * scan them as this does (packages/bdj/native/collect.c collect_thread). A depth past THREAD_MAX_FRAMES, which only a
- * forged record has, is an error, in both.
+ * and slots conservatively (scanThread), or, given `thread` (the C collector's), its record handed to `thread` for the
+ * C code to scan them as scanThread does (packages/bdj/native/collect.c collect_thread). A depth past
+ * THREAD_MAX_FRAMES, which only a forged record has, is an error, in both.
  */
 function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => void, thread?: (record: number) => void): void {
   const u32 = U32;
   for (const n of r.threads) {
     const rec = n.at;
-    const values = u32[(rec + THREAD_VALUES) >>> 2]!;
-    const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
     exact(rec - TABLE_PAYLOAD);
-    exact(values - TABLE_PAYLOAD);
-    exact(frames - TABLE_PAYLOAD);
-    if (thread !== undefined) {
-      thread(rec);
-      continue;
-    }
-    // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
-    const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
-    if (exc !== 0) maybe(exc);
-    const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
-    if (depth === 0) continue;
-    if (depth > THREAD_MAX_FRAMES) throw deepThreadError(rec, depth);
-    // the monitors the frames hold, which their objects' entries name too while the thread is alive
-    for (let i = 0, f = frames; i < depth; i++, f += FRAME_RECORD_BYTES) {
-      if ((u32[(f + FRAME_FLAGS) >>> 2]! & FRAME_HOLDS_LOCK) !== 0) maybe(u32[(f + FRAME_LOCK) >>> 2]!);
-    }
-    const end = u32[(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END) >>> 2]!;
-    // the low word of each slot only: a reference is never anywhere else; nothing at or past the block's size, which a
-    // forged FRAME_END would otherwise have this read for billions of words (as collect.c stops there)
-    const size = u32[HEAP_SIZE >>> 2]! >>> 2;
-    for (let w = values >>> 2, stop = Math.min(w + end * SLOT_WORDS, size); w < stop; w += SLOT_WORDS) {
-      const v = u32[w]!;
-      if (v !== 0) maybe(v);
-    }
+    exact(u32[(rec + THREAD_VALUES) >>> 2]! - TABLE_PAYLOAD);
+    exact(u32[(rec + THREAD_FRAMES) >>> 2]! - TABLE_PAYLOAD);
+    if (thread !== undefined) thread(rec);
+    else scanThread(u32, rec, maybe);
+  }
+}
+
+/**
+ * A native thread's conservative roots, from its record at `rec` in the block whose 32-bit view is `u32`: the
+ * exception an unwind holds, the objects whose monitors its frames hold, and the low word of every slot up to the top
+ * frame's FRAME_END. The record's own words are trusted (the registry's); every other word is read only where a
+ * thread's areas can be, among the objects (from the first object to HEAP_TOP), and is 0 anywhere else, so that a
+ * forged address reads neither the collector's reserve nor the C module's own area, and both collectors read the same
+ * words (collect.c collect_word). Offsets wrap at 32 bits, and an unaligned one reads the 4-aligned word it falls in.
+ * Throws deepThreadError for a depth past THREAD_MAX_FRAMES.
+ */
+export function scanThread(u32: Uint32Array, rec: number, maybe: (n: number) => void): void {
+  const first = u32[HEAP_MARKS >>> 2]! + u32[HEAP_MARKS_BYTES >>> 2]!;
+  const top = u32[HEAP_TOP >>> 2]!;
+  /** A thread area's word at `at`, or 0 outside the objects. */
+  const word = (at: number): number => {
+    const a = (at >>> 0) & ~3;
+    return a >= first && a < top ? u32[a >>> 2]! : 0;
+  };
+  // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
+  const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
+  if (exc !== 0) maybe(exc);
+  const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
+  if (depth === 0) return;
+  if (depth > THREAD_MAX_FRAMES) throw deepThreadError(rec, depth);
+  const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
+  // the monitors the frames hold, which their objects' entries name too while the thread is alive
+  for (let i = 0, f = frames; i < depth; i++, f = (f + FRAME_RECORD_BYTES) >>> 0) {
+    if ((word(f + FRAME_FLAGS) & FRAME_HOLDS_LOCK) !== 0) maybe(word(f + FRAME_LOCK));
+  }
+  const end = word(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END);
+  // the low word of each slot only (a reference is never anywhere else), among the objects only
+  const values = u32[(rec + THREAD_VALUES) >>> 2]! & ~3;
+  const stop = Math.min(values + end * SLOT_BYTES, top);
+  let w = values;
+  if (w < first) w += Math.ceil((first - values) / SLOT_BYTES) * SLOT_BYTES;
+  for (; w + 4 <= stop; w += SLOT_BYTES) {
+    const v = u32[w >>> 2]!;
+    if (v !== 0) maybe(v);
   }
 }
 

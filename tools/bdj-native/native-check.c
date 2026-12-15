@@ -705,15 +705,22 @@ static int gc_live(uint32_t at) {
   return (block[BDJ_HEAP_HEADER_BYTES + (at >> 6)] & (1u << ((at >> 3) & 7))) != 0;
 }
 
+/* The shape table's object (collector.ts keeps one): its payload holds the entries of SHAPE_IDS ids and one ref slot. */
+static uint32_t gc_table;
+
 /*
- * Collects with the exact roots `exact`, the numbers `maybe` and the thread records `threads`, a mark stack of
- * `capacity` words and the collection flags `flags`, from scratch memory written at the top as collector.ts writes it
- * (zeroed again afterwards); fails the check when any access reaches the block's size or the marks are left set.
+ * Collects with the exact roots `exact` (and the shape table), the numbers `maybe` and the thread records `threads`,
+ * a mark stack of `capacity` words and the collection flags `flags`, in calls of `per_call` roots at most (all but
+ * the last with COLLECT_MORE), from scratch memory written at the top as collector.ts writes it (zeroed again
+ * afterwards); fails the check when any access reaches the block's size or the marks are left set.
  */
-static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *maybe, uint32_t nm, const uint32_t *threads, uint32_t nt, uint32_t capacity, uint32_t flags) {
+static collected gc_run_calls(const uint32_t *exact, uint32_t ne, const uint32_t *maybe, uint32_t nm, const uint32_t *threads, uint32_t nt, uint32_t capacity, uint32_t flags, uint32_t per_call) {
+  if (gc_table == 0 || !gc_live(gc_table)) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+  }
   uint32_t top = word(BDJ_HEAP_TOP);
-  uint32_t record = top, shapes = record + BDJ_COLLECT_RECORD_BYTES, refs = shapes + SHAPE_IDS * BDJ_SHAPE_ENTRY_BYTES;
-  uint32_t thread_list = refs + 4, roots = thread_list + 4 * nt, stack = roots + 4 * (ne + nm);
+  uint32_t shapes = gc_table + 16, refs = shapes + SHAPE_IDS * BDJ_SHAPE_ENTRY_BYTES;
+  uint32_t record = top, thread_list = record + BDJ_COLLECT_RECORD_BYTES, roots = thread_list + 4 * nt, stack = roots + 4 * (ne + 1 + nm);
   uint32_t end = stack + 4 * capacity;
   set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_FLAGS, BDJ_SHAPE_KNOWN);
   set_word(shapes + SHAPE_NODE * 16 + BDJ_SHAPE_SLOTS, 2);
@@ -733,12 +740,23 @@ static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *mayb
   set_word(record + BDJ_COLLECT_STACK, stack);
   set_word(record + BDJ_COLLECT_STACK_CAPACITY, capacity);
   for (uint32_t i = 0; i < nt; i++) set_word(thread_list + 4 * i, threads[i]);
-  for (uint32_t i = 0; i < ne; i++) set_word(roots + 4 * i, exact[i]);
-  for (uint32_t i = 0; i < nm; i++) set_word(roots + 4 * (ne + i), maybe[i]);
+  set_word(roots, gc_table);
+  for (uint32_t i = 0; i < ne; i++) set_word(roots + 4 * (1 + i), exact[i]);
+  for (uint32_t i = 0; i < nm; i++) set_word(roots + 4 * (1 + ne + i), maybe[i]);
   set_word(BDJ_HEAP_COLLECTION, record);
   bdj_trace_max = 0;
   collected c = {0};
-  c.result = bdj_collect(roots, ne, nm);
+  /* the exact roots (the table first), then the maybe roots, `per_call` at a time; the threads with the first call */
+  uint32_t total = 1 + ne + nm, from = 0;
+  do {
+    uint32_t n = total - from < per_call ? total - from : per_call;
+    uint32_t e = from < 1 + ne ? (1 + ne - from < n ? 1 + ne - from : n) : 0;
+    uint32_t more = from + n < total ? BDJ_COLLECT_MORE : 0;
+    set_word(record + BDJ_COLLECT_FLAGS, flags | more);
+    set_word(record + BDJ_COLLECT_THREAD_COUNT, from == 0 ? nt : 0);
+    c.result = bdj_collect(roots + 4 * from, e, n - e);
+    from += n;
+  } while (c.result == BDJ_COLLECT_DONE && from < total);
   if (bdj_trace_max >= MAX_BYTES - 3) fail("a collection read or wrote at or past the block's size", c.result);
   c.freed = word(record + BDJ_COLLECT_FREED);
   c.freed_bytes = word(record + BDJ_COLLECT_FREED_BYTES);
@@ -746,6 +764,7 @@ static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *mayb
   for (int k = 0; k < 4; k++) c.detail[k] = word(record + BDJ_COLLECT_DETAIL_A + 4 * k);
   set_word(BDJ_HEAP_COLLECTION, 0);
   memset(block + record, 0, (end < MAX_BYTES ? end : MAX_BYTES) - record);
+  if (c.result == BDJ_COLLECT_DONE && !gc_live(gc_table)) fail("a collection freed the shape table, an exact root", 0);
   uint32_t bitmap = word(BDJ_HEAP_MARKS_BYTES);
   if ((flags & BDJ_COLLECT_MARK_ONLY) == 0) {
     for (uint32_t i = 0; i < bitmap; i++) {
@@ -758,6 +777,10 @@ static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *mayb
   return c;
 }
 
+static collected gc_run(const uint32_t *exact, uint32_t ne, const uint32_t *maybe, uint32_t nm, const uint32_t *threads, uint32_t nt, uint32_t capacity, uint32_t flags) {
+  return gc_run_calls(exact, ne, maybe, nm, threads, nt, capacity, flags, 0xffffffffu);
+}
+
 static void check_collect(uint32_t first) {
   uint8_t header[256];
   memcpy(header, block, sizeof header);
@@ -766,6 +789,7 @@ static void check_collect(uint32_t first) {
   /* a chain kept by an exact root, a cycle and a large array lost, under stress and not, with a large and a tiny stack */
   for (int round = 0; round < 4; round++) {
     uint32_t stress = round & 1 ? BDJ_COLLECT_STRESS : 0, capacity = round < 2 ? 1024 : 1;
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
     uint32_t a = gc_object(SHAPE_NODE, 0), b = gc_object(SHAPE_NODE, 0), c = gc_object(SHAPE_REFS, 3);
     uint32_t x = gc_object(SHAPE_NODE, 0), y = gc_object(SHAPE_NODE, 0), big = gc_object(SHAPE_INTS, 100);
     uint32_t d = gc_object(SHAPE_NODE, 0), e = gc_object(SHAPE_NODE, 0);
@@ -795,6 +819,7 @@ static void check_collect(uint32_t first) {
   /* forged headers: each collection stops with its error, frees nothing it should not, and reads nothing past the size */
   struct { uint32_t expect; } forged[6] = {{BDJ_COLLECT_PAST_TOP}, {BDJ_COLLECT_NO_SHAPE}, {BDJ_COLLECT_CORRUPT}, {BDJ_COLLECT_PAST_TOP}, {BDJ_COLLECT_COVERS}, {BDJ_COLLECT_BAD_ROOT}};
   for (int k = 0; k < 6; k++) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
     uint32_t a = gc_object(SHAPE_NODE, 0), arr = gc_object(SHAPE_REFS, 2), lost = gc_object(SHAPE_INTS, 2), after = gc_object(SHAPE_NODE, 0);
     set_word(a + 24, arr);
     uint32_t roots[2] = {a, after};
@@ -820,6 +845,7 @@ static void check_collect(uint32_t first) {
   }
   /* a forged free list cycle on a size class and on the large list: the sweep pushes onto them and never follows one */
   {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
     uint32_t s1 = gc_object(SHAPE_NODE, 0), l1 = gc_object(SHAPE_INTS, 100), keep = gc_object(SHAPE_NODE, 0), lost = gc_object(SHAPE_NODE, 0);
     block[BDJ_HEAP_HEADER_BYTES + (s1 >> 6)] &= (uint8_t)~(1u << ((s1 >> 3) & 7));
     block[BDJ_HEAP_HEADER_BYTES + (l1 >> 6)] &= (uint8_t)~(1u << ((l1 >> 3) & 7));
@@ -839,6 +865,7 @@ static void check_collect(uint32_t first) {
   }
   /* forged thread areas: a depth past the maximum; areas whose frames and values lie near the size or wrap */
   for (int k = 0; k < 4; k++) {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
     uint32_t rec = gc_object(SHAPE_TABLE, BDJ_THREAD_RECORD_BYTES / 4) + 16;
     uint32_t values = gc_object(SHAPE_TABLE, 8) + 16, frames = gc_object(SHAPE_TABLE, 20) + 16;
     uint32_t held = gc_object(SHAPE_NODE, 0), locked = gc_object(SHAPE_NODE, 0), thrown = gc_object(SHAPE_NODE, 0), lost = gc_object(SHAPE_NODE, 0);
@@ -866,6 +893,7 @@ static void check_collect(uint32_t first) {
   }
   /* a header that is not a block's, and a record whose stack lies past the size: refused, nothing changed */
   {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
     uint32_t a = gc_object(SHAPE_NODE, 0);
     const uint32_t roots[1] = {a};
     uint32_t top = word(BDJ_HEAP_TOP);
@@ -881,8 +909,75 @@ static void check_collect(uint32_t first) {
     memset(block + first, 0, top + 4096 - first);
     memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
   }
-  if (passed == 4 + 6 + 1 + 4 + 2) {
-    printf("native-check: the collector kept exactly the reachable objects (stress, a one-word stack); forged headers, a free list cycle and forged thread areas each ended in their error or a bounded scan, nothing read past the block's size\n");
+  /*
+   * The shapes outside one live object below the top: in the never-used memory, or in an object whose length word
+   * says it is shorter than the shapes: refused, nothing changed.
+   */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t a = gc_object(SHAPE_NODE, 0);
+    const uint32_t roots[1] = {a};
+    set_word(gc_table + BDJ_OBJECT_LENGTH, 3);
+    collected r = gc_run(roots, 1, NULL, 0, NULL, 0, 64, 0);
+    set_word(gc_table + BDJ_OBJECT_LENGTH, SHAPE_IDS * 4 + 1);
+    if (r.result != BDJ_COLLECT_BAD_RECORD || !gc_live(a)) fail("shapes past their object's length were not refused", r.result);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /*
+   * An empty block (the top at the first object): its header is a block's (no COLLECT_BAD_HEAP); with no object, no
+   * shape table can be there, so the record is refused for its shapes, as any record naming shapes outside an object.
+   */
+  {
+    uint32_t record = first, stack = record + BDJ_COLLECT_RECORD_BYTES;
+    set_word(record + BDJ_COLLECT_STACK, stack);
+    set_word(record + BDJ_COLLECT_STACK_CAPACITY, 1);
+    set_word(BDJ_HEAP_COLLECTION, record);
+    /* no shape table can be in an empty block: shapes at the record itself are refused, never read as an object */
+    set_word(record + BDJ_COLLECT_SHAPES, record + 16);
+    uint32_t r = bdj_collect(stack, 0, 0);
+    set_word(BDJ_HEAP_COLLECTION, 0);
+    memset(block + record, 0, BDJ_COLLECT_RECORD_BYTES + 4);
+    if (r != BDJ_COLLECT_BAD_RECORD || word(BDJ_HEAP_TOP) != first) fail("an empty block's record was not checked as any other", r);
+    else passed++;
+  }
+  /* roots in several calls (COLLECT_MORE): the same objects kept and freed as in one, an overflow carried between calls */
+  {
+    gc_table = gc_object(SHAPE_TABLE, SHAPE_IDS * 4 + 1);
+    uint32_t nodes[40];
+    for (int i = 0; i < 40; i++) nodes[i] = gc_object(SHAPE_NODE, 0);
+    for (int i = 0; i + 1 < 40; i++) set_word(nodes[i] + 24, i % 4 == 3 ? 0 : nodes[i + 1]);
+    uint32_t roots[10];
+    for (int i = 0; i < 10; i++) roots[i] = nodes[4 * i];
+    /* every other root as a maybe root, a stack of one word, two roots per call */
+    collected r = gc_run_calls(roots, 5, roots + 5, 5, NULL, 0, 1, 0, 2);
+    int ok = r.result == BDJ_COLLECT_DONE && r.freed == 0 && r.rescans > 0;
+    for (int i = 0; i < 40; i++) ok = ok && gc_live(nodes[i]);
+    collected q = gc_run_calls(roots, 2, NULL, 0, NULL, 0, 1, 0, 1);
+    ok = ok && q.result == BDJ_COLLECT_DONE && q.freed == 32;
+    for (int i = 0; i < 40; i++) ok = ok && gc_live(nodes[i]) == (i < 8);
+    if (!ok) fail("a collection in several calls did not keep exactly the reachable objects", r.result);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + first, 0, word(BDJ_HEAP_TOP) + 4096 - first);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+  }
+  /* the allocator keeps HEAP_RESERVE free past the top: a span that would reach into it is refused, one short of it taken */
+  {
+    uint32_t size = word(BDJ_HEAP_SIZE);
+    set_word(BDJ_HEAP_RESERVE, 4096);
+    set_word(BDJ_HEAP_TOP, size - 4096 - 64);
+    uint32_t refused = bdj_alloc(72), taken = bdj_alloc(64);
+    if (refused != 0 || taken != size - 4096 - 64 || word(BDJ_HEAP_TOP) != size - 4096) fail("the allocator took the collector's reserve", refused);
+    else passed++;
+    memcpy(block, header, sizeof header);
+    memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * bitmap);
+    memset(block + size - 4096 - 64, 0, 64);
+  }
+  if (passed == 4 + 6 + 1 + 4 + 2 + 4) {
+    printf("native-check: the collector kept exactly the reachable objects (stress, a one-word stack, roots in several calls); an empty block's header accepted; forged headers, a free list cycle, forged thread areas and misplaced shapes each ended in their error or a bounded scan, nothing read past the block's size; the allocator kept the collector's reserve\n");
   }
 }
 

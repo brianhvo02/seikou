@@ -28,6 +28,7 @@ import { Block, HEADER_BYTES, type BlockBacking } from './block';
 import { Collector, collectorCounts, type CollectorMode, type ObjectShape, type RootSource } from './collector';
 import { moduleOfBuffer } from './native/module';
 import {
+  COLLECT_RESERVE_BYTES,
   HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
   HEAP_HEADS,
@@ -35,6 +36,7 @@ import {
   HEAP_LIVE_AFTER,
   HEAP_MONITORS,
   HEAP_MONITORS_CAPACITY,
+  HEAP_RESERVE,
   HEAP_ROOM,
   HEAP_SIZE,
   HEAP_TOP,
@@ -153,6 +155,7 @@ export const DATA_WORD = OBJECT_LENGTH >>> 2;
 const TOP = HEAP_TOP >>> 2;
 const USED = HEAP_USED >>> 2;
 const SIZE = HEAP_SIZE >>> 2;
+const COLLECTOR_RESERVE = HEAP_RESERVE >>> 2;
 const HEADS = HEAP_HEADS >>> 2;
 const ROOM = HEAP_ROOM >>> 2;
 const LIVE_AFTER = HEAP_LIVE_AFTER >>> 2;
@@ -483,32 +486,61 @@ const allRoots: RootSource = {
 };
 
 /**
- * The block a heap of `s` takes: the sizes are the room for objects, and the header and the bitmaps (sized for the
- * maximum) come on top of both, so that objects can fill the soft maximum and the reserve stays whole behind it.
- * A memory given to `createHeapOn` is made for these.
+ * The block a heap of `s` takes on the C module's memory: the sizes are the room for objects, and the header and the
+ * bitmaps (sized for the maximum) come on top of both, so that objects can fill the soft maximum and the reserve stays
+ * whole behind it; and so does the C collector's reserve (COLLECT_RESERVE_BYTES, HEAP_RESERVE), which no allocation
+ * takes, so that Java's objects have the room they have in a heap of its own. A memory given to `createHeapOn` is made
+ * for these.
  */
 export function heapBlockSizes(s: HeapSizes): { readonly initialBytes: number; readonly maxBytes: number } {
-  const max = Block.maxFor(s.max + RESERVE);
-  return { initialBytes: s.initial + Block.overhead(max), maxBytes: max };
+  return blockSizes(s, COLLECT_RESERVE_BYTES);
 }
 
+/** The block a heap of `s` takes with a collector reserve of `reserve` bytes (0 for a heap of its own). */
+function blockSizes(s: HeapSizes, reserve: number): { readonly initialBytes: number; readonly maxBytes: number } {
+  const max = Block.maxFor(s.max + RESERVE + reserve);
+  return { initialBytes: s.initial + Block.overhead(max) + reserve, maxBytes: max };
+}
+
+/**
+ * The class id of the C collector's shape table (collector.ts): an untraced array of 32-bit words, registered once
+ * for the process when a heap is first made on the C module's memory.
+ */
+let shapeTableClass = 0;
+
 function create(s: HeapSizes, backing?: BlockBacking): Block {
-  const { initialBytes, maxBytes } = heapBlockSizes(s);
-  const b = new Block({ initialBytes, maxBytes, backing });
+  // a block on the C module's memory is collected by the module's collector, which has a reserve past the top
+  const module = backing !== undefined ? (moduleOfBuffer(backing.buffer()) ?? null) : null;
+  const reserve = module !== null ? COLLECT_RESERVE_BYTES : 0;
+  const { initialBytes, maxBytes } = blockSizes(s, reserve);
+  const b = new Block({ initialBytes, maxBytes, backing, collectorReserve: reserve });
   block = b;
   generation++;
   const h = b.i32;
   h[LIMIT] = s.max;
   h[ROOM] = s.max;
-  // a block on the C module's memory is collected by the module's collector
-  collector = new Collector(b, shapeOf, SHAPES, moduleOfBuffer(b.i8.buffer) ?? null);
+  if (module !== null && shapeTableClass === 0) {
+    shapeTableClass = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 4, refElements: false });
+  }
+  collector = new Collector(b, shapeOf, SHAPES, module, module !== null ? shapeTableClass : 0);
   collector.stress = STRESS;
   collector.mode = collectorMode;
-  collector.blockGrew = () => refresh(b);
+  collector.keepShapeTable = () => live.size > 0;
   b.detachOnGrow = STRESS;
   collector.addRoots(allRoots);
   refresh(b);
   return b;
+}
+
+/**
+ * Makes the C collector's shape table hold every class id's shape (an allocation) while a JVM is alive; nothing in a
+ * heap of its own, or with no JVM (a JVM's construction that fails before it is added leaves the heap as it was).
+ */
+function ensureShapeTable(): void {
+  const b = block;
+  if (b === null || collector === null || live.size === 0) return;
+  collector.ensureShapeTable();
+  if (b.grows !== viewsAt) refresh(b);
 }
 
 function ensure(): Block {
@@ -539,6 +571,7 @@ export function configureHeap(want: HeapSizes | undefined): void {
 function discard(): void {
   block = null;
   collector = null;
+  shapeTableClass = 0;
   CLASSES.length = 1;
   SHAPES.length = 1;
   OBJECT_BYTES.length = 1;
@@ -654,6 +687,7 @@ export function addHeapRoots(roots: RootSource): void {
 export function addJvm(owner: object, roots: RootSource): void {
   live.add(owner);
   sources.add(roots);
+  ensureShapeTable();
 }
 
 /** Disposes a JVM: its roots go, and its classes' ids are released once the next collection has freed its objects. */
@@ -670,6 +704,7 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
   SHAPES[id] = shape;
   collector?.shapesChanged();
   OBJECT_BYTES[id] = shape.elementBytes > 0 ? 0 : (HEADER_BYTES + 8 * shape.slots + 7) & ~7;
+  ensureShapeTable();
   return id;
 }
 
@@ -752,7 +787,8 @@ export function allocateObject(id: number, record: boolean): number {
     for (let i = at >>> 3, end = (at + n) >>> 3; i < end; i++) f[i] = 0;
   } else {
     at = h[TOP]!;
-    if (at + n > h[SIZE]!) return allocate(id, 0, record);
+    // the collector's reserve stays free past the new top (block.ts Block.alloc)
+    if (at + n + h[COLLECTOR_RESERVE]! > h[SIZE]!) return allocate(id, 0, record);
     h[TOP] = at + n;
   }
   U8[STARTS + (at >>> 6)]! |= 1 << ((at >>> 3) & 7);

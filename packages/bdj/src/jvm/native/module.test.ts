@@ -18,6 +18,7 @@ import {
   HEAP_ROOM,
   HEAP_STARTS_BYTES,
   HEAP_TOP,
+  HEAP_RESERVE,
   HEAP_SIZE,
   LAYOUT_VERSION,
   NATIVE_AREA,
@@ -258,7 +259,8 @@ describe('the C module', () => {
     // the block's size: an allocation that ends exactly at it is the fast path's; the next is TypeScript's, which grows
     {
       const { t, c, same, both, downTo } = await pair({ initial: 256 * 1024, max: 4 * 1024 * 1024 });
-      const left = (): number => c.i32[HEAP_SIZE >>> 2]! - c.i32[HEAP_TOP >>> 2]!;
+      // the collector's reserve past the top is no one's to allocate: the fast path ends where it starts
+      const left = (): number => c.i32[HEAP_SIZE >>> 2]! - c.i32[HEAP_TOP >>> 2]! - c.i32[HEAP_RESERVE >>> 2]!;
       downTo(left);
       const exact = left();
       const [ft, fc] = both(exact);
