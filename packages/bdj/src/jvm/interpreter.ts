@@ -10,6 +10,7 @@
 import type { CpEntry } from './classfile';
 import { ACC_ABSTRACT, ACC_PRIVATE, LoadPending, externalName, selectMethod } from './loader';
 import { tableHandlerResolved } from './native/tables';
+import { frameCount } from './native/frames';
 import type { JClass, JField, JMethod } from './loader';
 import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue, Ref } from './values';
@@ -380,7 +381,7 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], h
 export function inScope(t: JThread, work: () => NativeResult): NativeResult {
   const scopes = t.scopes;
   const at = scopes.length;
-  scopes.push(t.held.length, t.frames.length);
+  scopes.push(t.held.length, frameCount(t));
   let r: NativeResult;
   try {
     r = work();
@@ -418,7 +419,7 @@ function closeScope(t: JThread, at: number): void {
  * Closes the scopes of the natives called from deeper than `depth` frames: an exception unwound past them, so their
  * continuations will never run (and never close them).
  */
-function dropScopes(t: JThread, depth: number): void {
+export function dropScopes(t: JThread, depth: number): void {
   const scopes = t.scopes;
   let n = scopes.length;
   if (n === 0 || scopes[n - 1]! <= depth) return;
@@ -440,15 +441,28 @@ export function setUnwindObserver(o: UnwindObserver | null): void {
   unwindObserver = o;
 }
 
+/** Tells the unwind observer (setUnwindObserver), if any, that `exc` passes through `m` (null: no frame took it), caught there or not. */
+export function observeUnwind(exc: JObject, m: JMethod | null, caught: boolean): void {
+  unwindObserver?.(exc, m, caught);
+}
+
+/**
+ * Ends thread `t` with `exc`, an exception no frame took: the unwind observer sees it, every native scope still open
+ * closes, and the thread terminates with it as its uncaught exception.
+ */
+export function endUncaught(t: JThread, exc: JObject): void {
+  unwindObserver?.(exc, null, false);
+  dropScopes(t, -1);
+  t.uncaught = exc;
+  t.state = 'terminated';
+}
+
 /** Unwinds to the nearest handler for `exc` (JVM §2.10); a frame with `then` receives the exception instead. */
 export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
   for (;;) {
     const f = t.frames[t.frames.length - 1] as JFrame | undefined;
     if (!f) {
-      unwindObserver?.(exc, null, false);
-      dropScopes(t, -1);
-      t.uncaught = exc;
-      t.state = 'terminated';
+      endUncaught(t, exc);
       return;
     }
     const handler = findHandler(jvm, f, exc);
@@ -481,21 +495,30 @@ export function throwInto(jvm: Jvm, t: JThread, exc: JObject): void {
 }
 
 function findHandler(jvm: Jvm, f: JFrame, exc: JObject): number {
-  const handlers = f.method.code!.handlers;
+  return handlerFor(jvm, f.method, f.pc, exc);
+}
+
+/**
+ * The pc of the handler of `m` at `pc` that takes `exc` (§2.10), or -1: the entries in order, a catch class resolved
+ * when first needed (an unresolvable one passed over; one its loader has not loaded yet decided by name against the
+ * exception's own superclasses), and the block's copy of the exception table told of each class resolved.
+ */
+export function handlerFor(jvm: Jvm, m: JMethod, pc: number, exc: JObject): number {
+  const handlers = m.code!.handlers;
   for (let i = 0; i < handlers.length; i++) {
     const h = handlers[i]!;
-    if (f.pc < h.startPc || f.pc >= h.endPc) continue;
+    if (pc < h.startPc || pc >= h.endPc) continue;
     if (h.catchType === 0) return h.handlerPc;
     let type: JClass;
     try {
-      type = resolveClass(jvm, f.method.cls, h.catchType);
+      type = resolveClass(jvm, m.cls, h.catchType);
       // the block's copy of the exception table, if the JVM keeps one, learns the class too
-      if (jvm.tables !== undefined) tableHandlerResolved(f.method, i, type);
+      if (jvm.tables !== undefined) tableHandlerResolved(m, i, type);
     } catch (e) {
       if (e instanceof JavaThrowable) continue;
       if (!(e instanceof LoadPending)) throw e;
       // The frame's loader has not loaded the catch type yet; the exception's own superclasses decide by name.
-      const name = utf8(f.method.cls, (cpEntry(f.method.cls, h.catchType) as { name: number }).name);
+      const name = utf8(m.cls, (cpEntry(m.cls, h.catchType) as { name: number }).name);
       for (let c: JClass | null = CLASSES[U32[exc >>> 2]!]!; c; c = c.superClass) if (c.name === name) return h.handlerPc;
       continue;
     }
@@ -910,6 +933,11 @@ let profile: BytecodeProfile | null = null;
 /** Starts counting bytecodes and calls per method (null stops); the counts slow the interpreter down. */
 export function setBytecodeProfile(p: BytecodeProfile | null): void {
   profile = p;
+}
+
+/** The profile setBytecodeProfile started, if any: native/driver.ts counts into it too. */
+export function bytecodeProfile(): BytecodeProfile | null {
+  return profile;
 }
 
 /**

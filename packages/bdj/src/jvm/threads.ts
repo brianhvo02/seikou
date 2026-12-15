@@ -19,6 +19,7 @@ import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import type { NativeThread } from './native/threads-native';
+import { completeNative, executeNative, startNativeThread } from './native/driver';
 
 /**
  * What a green thread is doing: running or ready (`runnable`), blocked entering a monitor, in Object.wait (untimed,
@@ -303,8 +304,10 @@ export class Scheduler {
       t.state = 'terminated';
       return t;
     }
+    // in the native mode every thread's frames are in the block, and the C loop runs them
+    if (this.jvm.onLoop) startNativeThread(this.jvm, t);
     this.threads.push(t);
-    this.inThread(t, () => complete(this.jvm, t, start(t)));
+    this.inThread(t, () => this.complete(t, start(t)));
     if (t.state === 'runnable') this.enqueue(t);
     return t;
   }
@@ -635,15 +638,27 @@ export class Scheduler {
           if (!(e instanceof JavaThrowable)) throw e;
           r = new ThrowResult(e.obj);
         }
-        complete(this.jvm, t, r);
+        this.complete(t, r);
       });
       if (t.state !== 'runnable') return;
     }
     if (Scheduler.timeRuns) {
       const start = performance.now();
-      execute(this.jvm, t, this.slice);
+      this.execute(t);
       this.runMs += performance.now() - start;
-    } else execute(this.jvm, t, this.slice);
+    } else this.execute(t);
+  }
+
+  /** Applies a native's result to `t`, by the interpreter whose frames `t` has (the C loop's in the native mode). */
+  private complete(t: JThread, r: NativeResult): void {
+    if (t.native !== null) completeNative(this.jvm, t, r);
+    else complete(this.jvm, t, r);
+  }
+
+  /** Runs `t` for a slice, on the C loop when its frames are in the block. */
+  private execute(t: JThread): void {
+    if (t.native !== null) executeNative(this.jvm, t, this.slice);
+    else execute(this.jvm, t, this.slice);
   }
 
   private inThread(t: JThread, fn: () => void): void {
@@ -806,7 +821,7 @@ function takeInterrupt(t: JThread): boolean {
  * Lets go of what `t` holds that no pending continuation can need: entries recorded deeper than one frame below the
  * stack's top. The scopes' marks move down with the entries let go below them.
  */
-function prune(t: JThread): void {
+export function prune(t: JThread): void {
   const held = t.held;
   const scopes = t.scopes;
   const limit = frameCount(t) + 1;

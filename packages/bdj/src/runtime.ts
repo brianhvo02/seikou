@@ -37,6 +37,7 @@ import { classOf, nativeData, setNativeData } from './jvm/object';
 import { JavaThrowable } from './jvm/values';
 import type { JObject, JValue } from './jvm/values';
 import { Vfs, type VfsChange } from './jvm/vfs';
+import { DESKTOP_HEAP, type HeapSizes } from './jvm/store';
 import { ZipArchive } from './jvm/zip';
 import type { ClassLibrarySource, BdjMemoryBudgets } from '@seikou/engine/bdj-types';
 export type { ClassLibrarySource, BdjMemoryBudgets } from '@seikou/engine/bdj-types';
@@ -77,6 +78,16 @@ export interface BdjRuntimeDeps {
    * gives; the collector's stress runs set them.
    */
   readonly jvm?: Pick<JvmOptions, 'heapBytes' | 'collectEvery'>;
+  /**
+   * JvmOptions.native: the C module whose memory the heap is on (made for runtimeHeapSizes(memory)), whose instruction
+   * loop then runs every Java thread. Without it the TypeScript interpreter runs them.
+   */
+  readonly native?: NonNullable<JvmOptions['native']>;
+}
+
+/** The heap sizes a runtime with memory budgets `memory` asks its JVM for (JvmOptions.heapBytes). */
+export function runtimeHeapSizes(memory: BdjMemoryBudgets | undefined): HeapSizes {
+  return memory?.heapBytes ? { initial: Math.min(HEAP_INITIAL, memory.heapBytes), max: memory.heapBytes } : DESKTOP_HEAP;
 }
 
 /** Where BD-J text comes from; each is called when text first needs it, not at boot. */
@@ -192,7 +203,8 @@ export class BdjRuntime {
       stdout: (s) => this.output(s),
       stderr: (s) => this.output(s),
       ...(deps.memory ? { classBytesBudget: deps.memory.classBytes } : {}),
-      ...(deps.memory?.heapBytes ? { heapBytes: { initial: Math.min(HEAP_INITIAL, deps.memory.heapBytes), max: deps.memory.heapBytes } } : {}),
+      ...(deps.memory?.heapBytes ? { heapBytes: runtimeHeapSizes(deps.memory) } : {}),
+      ...(deps.native ? { native: deps.native } : {}),
       ...deps.jvm,
       warn: (line) => deps.log(line),
       vfs: new Vfs({

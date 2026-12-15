@@ -17,7 +17,7 @@ import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
-import { allocateStatics, registerClass } from './store';
+import { allocateStatics, collectNow, registerClass } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
@@ -871,14 +871,21 @@ export class Loader {
   }
 
   /**
-   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it. May
+   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it; with
+   * no room for them, a collection (the class is one of the loader's, so a root, while it runs) and one more try. May
    * throw NoRoomForTables, having written nothing; the class is then not one of the loader's.
    */
   private linked(cls: JClass): JClass {
     const tables = this.jvm.tables;
     if (tables !== undefined) {
       try {
-        tableClassLinked(tables, cls);
+        try {
+          tableClassLinked(tables, cls);
+        } catch (e) {
+          if (!(e instanceof NoRoomForTables)) throw e;
+          collectNow();
+          tableClassLinked(tables, cls);
+        }
       } catch (e) {
         if (e instanceof NoRoomForTables) this.forget(cls);
         throw e;

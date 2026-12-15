@@ -220,16 +220,17 @@ const framesWords = (frames: number): number => frames * FRAME_WORDS;
  * THREAD_INITIAL_FRAMES frame records), empty, kept by the heap's root source until the thread terminates or `jvm` is
  * disposed. `t` must have no frames yet, and `jvm` must have been made with the C module. Returns the thread's
  * record, or null when the heap has no room for all three (then nothing was entered anywhere: what was allocated is
- * garbage, and `t` is as before).
+ * garbage, and `t` is as before). With `reserve`, the areas may come from the heap's reserve when the heap has no
+ * room (a thread's stack is not Java's heap, which the TypeScript interpreter's threads never take from).
  */
-export function createNativeThread(jvm: { readonly tables: JvmTables | undefined }, t: JThread): NativeThread | null {
+export function createNativeThread(jvm: { readonly tables: JvmTables | undefined }, t: JThread, reserve = false): NativeThread | null {
   const tables = jvm.tables;
   if (tables === undefined) throw new Error('a native thread needs a Jvm made with the C module (JvmOptions.native)');
   if (t.native !== null || t.frames.length !== 0) throw new Error(`thread #${t.id} already has frames`);
   const r = ensureRegistry();
-  const rec = tableObject(THREAD_RECORD_BYTES >>> 2, false);
-  const values = rec === 0 ? 0 : tableObject(valuesWords(THREAD_INITIAL_SLOTS), false);
-  const frames = values === 0 ? 0 : tableObject(framesWords(THREAD_INITIAL_FRAMES), false);
+  const rec = tableObject(THREAD_RECORD_BYTES >>> 2, reserve);
+  const values = rec === 0 ? 0 : tableObject(valuesWords(THREAD_INITIAL_SLOTS), reserve);
+  const frames = values === 0 ? 0 : tableObject(framesWords(THREAD_INITIAL_FRAMES), reserve);
   if (frames === 0) return null;
   // nothing below allocates
   const u32 = U32;

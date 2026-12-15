@@ -25,8 +25,8 @@ import { I32, U32, classForId, collectionCount, createHeapOn, heapBlockSizes, re
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
-import { executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, EXIT_INIT_CLASS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
+import { CLASS_COMPONENT, EXIT_INIT_CLASS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, pushNativeFrame, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
@@ -238,7 +238,7 @@ let objB: number;
 
 function newJvm(module?: NativeModule): Jvm {
   const clock = new VirtualClock();
-  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, ...(module ? { native: module } : {}) });
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: module ?? null });
 }
 
 /** The same class in both Jvms. */
@@ -305,7 +305,7 @@ function runTs(m: JMethod, args: readonly JValue[], budget = 1e9, count = false)
 
 /** Runs `m` in C through the driver on the reused native thread. */
 function runNative(m: JMethod, args: readonly JValue[], budget = 1e9, slice?: number): Outcome {
-  const o = executeNative(nJvm, native, m, args, { thread: nThread, budget, ...(slice !== undefined ? { slice } : {}) });
+  const o = executeMethodNative(nJvm, native, m, args, { thread: nThread, budget, ...(slice !== undefined ? { slice } : {}) });
   if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}: ${o.reason}`);
   if (o.exit === EXIT_BUDGET) return { kind: 'budget', pc: o.pc };
   if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) return { kind: 'throw', cls: o.exception!.cls, message: o.exception!.message, pc: o.pc };
@@ -387,7 +387,10 @@ beforeAll(async () => {
   tsJvm = newJvm();
   nJvm = newJvm(native);
   tsJvm.natives.addRoots({
-    roots: (_exact, maybe) => {
+    roots: (exact, maybe) => {
+      // the objects the tuples pass, kept for the whole file (a link that finds no room for its tables collects)
+      if (objA !== undefined) exact(objA);
+      if (objB !== undefined) exact(objB);
       const t = tsThread;
       if (t === null) return;
       for (const v of t.values) if (typeof v === 'number') maybe(v);
@@ -559,11 +562,11 @@ describe('raw bits', () => {
     const dm = pair.nat.methods.get('dneg(J)J')!;
     const fm = pair.nat.methods.get('fneg(I)I')!;
     for (const bits of [0x7ff0000000000001n, 0x7ff8deadbeef0001n, 0x7fffffffffffffffn, BigInt.asIntN(64, 0xfff0000000000123n), BigInt.asIntN(64, 0xfff8000000000000n)]) {
-      const o = executeNative(nJvm, native, dm, [bits], { thread: nThread });
+      const o = executeMethodNative(nJvm, native, dm, [bits], { thread: nThread });
       expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: BigInt.asIntN(64, bits ^ (1n << 63n)) });
     }
     for (const bits of [0x7f800001, 0x7fc12345, 0x7fffffff, 0xff800abc | 0, 0xffc00000 | 0]) {
-      const o = executeNative(nJvm, native, fm, [bits], { thread: nThread });
+      const o = executeMethodNative(nJvm, native, fm, [bits], { thread: nThread });
       expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: (bits ^ 0x80000000) | 0 });
     }
   });
@@ -574,7 +577,7 @@ describe('the code check', () => {
     // iconst_0; wide istore 65534; return, in a method of one local
     const pair = defineBoth([{ name: 'probe', desc: '()V', maxLocals: 1, maxStack: 1, code: [ICONST_0, WIDE, ISTORE, 0xff, 0xfe, RETURN] }]);
     const m = pair.nat.methods.get('probe()V')!;
-    const o = executeNative(nJvm, native, m, [], { thread: nThread });
+    const o = executeMethodNative(nJvm, native, m, [], { thread: nThread });
     expect(o).toEqual({ exit: 'rejected', reason: 'pc 1: local 65534 past max_locals 1' });
     expect(codeFor(m)).toBe(0);
     expect(codeRejection(m)).toBe('pc 1: local 65534 past max_locals 1');
@@ -606,15 +609,15 @@ describe('the code check', () => {
     for (const name of ['ret', 'wideRet']) {
       const m = pair.nat.methods.get(`${name}(I)I`)!;
       // 5 follows the jsr: a ret may go there
-      expect(executeNative(nJvm, native, m, [5], { thread: nThread })).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
+      expect(executeMethodNative(nJvm, native, m, [5], { thread: nThread })).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
       for (const forged of [0, 2, 3, 6, 7, 8, 9, 100, -1, INT_MIN]) {
-        const o = executeNative(nJvm, native, m, [forged], { thread: nThread });
+        const o = executeMethodNative(nJvm, native, m, [forged], { thread: nThread });
         expect(o, `${name} to ${forged}`).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 9 });
         expect((o as { exitB: number }).exitB | 0).toBe(forged);
       }
     }
     const m = pair.nat.methods.get('noJsr(I)I')!;
-    for (const forged of [0, 1, 2, 3, 4]) expect(executeNative(nJvm, native, m, [forged], { thread: nThread })).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 2 });
+    for (const forged of [0, 1, 2, 3, 4]) expect(executeMethodNative(nJvm, native, m, [forged], { thread: nThread })).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 2 });
   });
 });
 
@@ -990,22 +993,50 @@ describe('the budget', () => {
   });
 });
 
-describe('what the loop does not carry out', () => {
-  it('exits with UNSUPPORTED naming the opcode, which the driver throws, and leaves the thread to run again', () => {
+describe('what the loop leaves to the driver', () => {
+  it('a trap of the C code (a forged thread record) is a fatal error of the virtual machine, not a WebAssembly error', () => {
+    const pair = defineBoth([{ name: 'one', desc: '()I', maxLocals: 0, code: [ICONST_0 + 1, IRETURN] }]);
+    const m = pair.nat.methods.get('one()I')!;
+    expect(codeFor(m)).not.toBe(0);
+    const t = new JThread(nextId++, null);
+    const n = createNativeThread(nJvm, t)!;
+    expect(pushNativeFrame(t, m, 0)).toBe('pushed');
+    // the values area moved past the end of the memory
+    const word = (n.at + THREAD_VALUES) >>> 2;
+    const values = U32[word]!;
+    U32[word] = 0xfffffff0;
+    try {
+      expect(() => executeNative(nJvm, t, 100)).toThrow(/^fatal: the C loop trapped/);
+    } finally {
+      U32[word] = values;
+      n.finish();
+    }
+    // the virtual machine runs on
+    sameInBothModes(pair, 'one', '()I', [[]]);
+  });
+
+  it('invokedynamic: the call site linked once by Java code, then called every time, as the TypeScript interpreter does', () => {
+    const name = `d/C${classCount++}`;
     const bsm: Const = ['mhandle', 6, ['method', 'java/lang/invoke/LambdaMetafactory', 'metafactory', '(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;']];
+    const args: Const[] = [['mtype', '()V'], ['mhandle', 6, ['method', name, 'r', '()V']], ['mtype', '()V']];
     const pair = defineBoth(
       [
-        { name: 'k', desc: '()I', maxLocals: 0, code: [NOP, 0xba, { c: ['indy', 0, 'run', '()Ljava/lang/Runnable;'] }, 0, 0, POP, ICONST_0, IRETURN] },
-        { name: 'one', desc: '()I', maxLocals: 0, code: [ICONST_0 + 1, IRETURN] },
+        // k(n): n times, a Runnable from the call site, run; then 0
+        { name: 'k', desc: '(I)I', maxLocals: 1, maxStack: 2, code: lasm([
+          { at: 'top' }, ILOAD, 0, { jump: IFEQ, to: 'out' },
+          0xba, { c: ['indy', 0, 'run', '()Ljava/lang/Runnable;'] }, 0, 0,
+          INVOKEINTERFACE, { c: ['imethod', 'java/lang/Runnable', 'run', '()V'] }, 1, 0,
+          0x84, 0, 0xff, { jump: 0xa7, to: 'top' },
+          { at: 'out' }, ICONST_0, IRETURN,
+        ]).code },
+        { name: 'r', desc: '()V', maxLocals: 0, code: [RETURN] },
       ],
-      undefined,
+      name,
       [],
       undefined,
-      { bootstrapMethods: [{ ref: bsm, args: [] }] },
+      { bootstrapMethods: [{ ref: bsm, args }] },
     );
-    expect(() => runNative(pair.nat.methods.get('k()I')!, [])).toThrow(/does not carry out opcode 0xba at pc 1/);
-    // the thread is free again
-    sameInBothModes(pair, 'one', '()I', [[]]);
+    sameInBothModes(pair, 'k', '(I)I', [[0], [1], [5]]);
   });
 });
 
@@ -1602,7 +1633,7 @@ describe('call shapes', () => {
       // thrown at the return itself, every time; caught by the caller, whose stack is as it was
       let atReturn = 0;
       let worst = -Infinity;
-      const o = executeNative(nJvm, native, pair.nat.methods.get('outer(J)J')!, [1n << 40n], {
+      const o = executeMethodNative(nJvm, native, pair.nat.methods.get('outer(J)J')!, [1n << 40n], {
         thread: nThread,
         ...(slice === undefined ? {} : { slice }),
         observe: (exit) => {
@@ -1631,7 +1662,7 @@ describe('call shapes', () => {
     expect(runNative(pair.nat.methods.get('ok(I)I')!, [1])).toMatchObject({ kind: 'throw', cls: 'java/lang/VerifyError', pc: 6 });
   });
 
-  it('no room for a called method\'s code in the block is OutOfMemoryError at the call, not an error of the driver', () => {
+  it('no room for a called method\'s code in the block is a collection and one more try, then OutOfMemoryError at the call, not an error of the driver', () => {
     const cls = callName('NoRoom');
     const pair = defineBoth([
       { name: 'callee', desc: '()I', maxLocals: 0, maxStack: 1, code: [BIPUSH, 9, IRETURN_] },
@@ -1640,9 +1671,24 @@ describe('call shapes', () => {
     const caller = pair.nat.methods.get('caller()I')!;
     nJvm.loader.loadBoot('java/lang/OutOfMemoryError');
     codeFor(caller);
-    failTableAllocation(1);
+    // no room twice: before the collection and after it
+    failTableAllocation(1, 2);
     try {
       expect(runNative(caller, [])).toMatchObject({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', pc: 1 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // no room once: the collection makes room, and the call runs
+    const once = callName('NoRoomOnce');
+    const again = defineBoth([
+      { name: 'callee', desc: '()I', maxLocals: 0, maxStack: 1, code: [BIPUSH, 7, IRETURN_] },
+      { name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1, code: [NOP, INVOKESTATIC, { c: ['method', once, 'callee', '()I'] }, IRETURN_] },
+    ], once);
+    const caller2 = again.nat.methods.get('caller()I')!;
+    codeFor(caller2);
+    failTableAllocation(1);
+    try {
+      expect(runNative(caller2, [])).toMatchObject({ kind: 'value', value: 7 });
     } finally {
       failTableAllocation(undefined);
     }
@@ -1672,7 +1718,7 @@ describe('call shapes', () => {
       for (const slice of [1, 3, 1_000_000]) {
         // at every exit the running frame's sp is inside its frame
         let worst = 0;
-        const o = executeNative(nJvm, native, outer, [1n << 40n], {
+        const o = executeMethodNative(nJvm, native, outer, [1n << 40n], {
           thread: nThread,
           slice,
           observe: () => {
@@ -1787,7 +1833,7 @@ describe('call shapes', () => {
     let forced = 0;
     // the exit for the class's initialisation, met while `nThread` is the class's initialising thread (as when its
     // static initialiser calls code that calls the class's methods)
-    const o = executeNative(nJvm, native, pair.nat.methods.get('cw(I)I')!, [4], {
+    const o = executeMethodNative(nJvm, native, pair.nat.methods.get('cw(I)I')!, [4], {
       thread: nThread,
       observe: (exit) => {
         if (exit !== EXIT_INIT_CLASS || forced++ > 0) return;

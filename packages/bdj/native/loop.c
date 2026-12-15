@@ -13,8 +13,8 @@
  * Code. A method's code in the block is one 32-bit word per bytecode byte at the same pcs (tables.ts, codeFor): an
  * opcode's word, then one word per operand byte, so a two-byte operand is two words, high byte first. A goto that the
  * class library's loop hooks replace (opcode word 0xcb: a TypeScript fast path for a whole known loop, which may
- * decline and then takes the goto) keeps the goto's operand, and the loop takes it as that goto: the hook stands for
- * running the same loop, so running the loop gives the same result.
+ * decline and then takes the goto) keeps the goto's operand; the loop exits at it (EXIT_HOOK) for TypeScript to run
+ * the hook over the frame's locals and set the pc it answers, as the TypeScript interpreter does.
  *
  * Values. A slot is 8 bytes (threads.h): an int, a float, a reference or a return address in its low 4 bytes with the
  * high 4 bytes written 0; a long or a double in all 8 bytes of its first slot, the second unused. Java's two-slot
@@ -1119,8 +1119,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case 184: /* invokestatic */
       case 185: /* invokeinterface */
         EXIT(BDJ_EXIT_RESOLVE, op, U2(pc + 1));
-      case 186: /* invokedynamic */
-        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 186: /* invokedynamic: TypeScript links the call site and carries out the call, every time */
+        EXIT(BDJ_EXIT_RESOLVE, op, U2(pc + 1));
       case 191: { /* athrow: null throws NullPointerException */
         uint32_t e = GET_U(sp - 1);
         if (e == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
@@ -1196,9 +1196,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         sp++;
         pc += (uint32_t)S4(pc + 1);
         break;
-      case 203: /* goto with a loop hook: the goto it replaced (see the file's head) */
-        pc += (uint32_t)S2(pc + 1);
-        break;
+      case 203: /* goto with a loop hook: TypeScript runs the hook (see the file's head) */
+        EXIT(BDJ_EXIT_HOOK, 0, 0);
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_INT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_FLOAT:
       case BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_REF: {

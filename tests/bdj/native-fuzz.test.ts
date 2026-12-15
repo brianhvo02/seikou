@@ -42,7 +42,7 @@ import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { I32, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
-import { executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
+import { executeMethodNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
@@ -446,7 +446,7 @@ function defineBox(): JClass {
     ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }), null, null);
   }
   const box = jvm.loader.loadBoot(BOX)!;
-  expect(executeNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
+  expect(executeMethodNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
   for (const name of TYPE_CLASSES) jvm.loader.loadBoot(name);
   return box;
 }
@@ -777,7 +777,7 @@ describe('random methods of objects and arrays through the driver', () => {
         const what = describeMethod(x.cls, x.am);
         const quickBefore = quickCount(x.m);
         try {
-          const o = executeNative(jvm, native, x.m, [], { thread, budget: BUDGET });
+          const o = executeMethodNative(jvm, native, x.m, [], { thread, budget: BUDGET });
           if (o.exit === 'rejected') wrong.push(`${what}: rejected (${o.reason})`);
           else if (o.exit === EXIT_RETURNED) count('returned');
           else if (o.exit === EXIT_BUDGET) count('budget');
@@ -1008,7 +1008,7 @@ describe('random call graphs and exception tables through the driver', () => {
           if (why !== null) bad ??= `at exit ${exit} (${nativeRecord(thread).exitA}, ${nativeRecord(thread).exitB}), depth ${nativeRecord(thread).depth}: ${why}`;
         };
         try {
-          const o = executeNative(jvm, native, x.m, [], { thread, budget: CALL_BUDGET, observe });
+          const o = executeMethodNative(jvm, native, x.m, [], { thread, budget: CALL_BUDGET, observe });
           if (o.exit === 'rejected') wrong.push(`${what}: rejected (${o.reason})`);
           else if (o.exit === EXIT_RETURNED) count('returned');
           else if (o.exit === EXIT_BUDGET) count('budget');
@@ -1054,7 +1054,7 @@ describe('random call graphs and exception tables through the driver', () => {
       loops.forEach((x, k) => {
         const what = `a loop of calls of ${describeMethod(x.cls, x.am)}`;
         let bad: string | null = null;
-        const o = executeNative(jvm, native, loopCls.methods.get(`loop${k}()I`)!, [], {
+        const o = executeMethodNative(jvm, native, loopCls.methods.get(`loop${k}()I`)!, [], {
           thread,
           budget: 2_000_000,
           observe: (exit) => {

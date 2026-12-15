@@ -18,6 +18,12 @@ const newJvm = (): Jvm => {
   return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {} });
 };
 
+/** A JVM the TypeScript interpreter runs whatever the environment asks: for what only that interpreter keeps (t.frames, its quick forms). */
+const tsJvm = (): Jvm => {
+  const clock = new VirtualClock();
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native: null });
+};
+
 /** Defines a class `T` with one static method `m` and calls it. */
 async function run1(desc: string, code: AsmMethod['code'], maxLocals?: number): Promise<unknown> {
   const jvm = newJvm();
@@ -120,7 +126,7 @@ describe('conversions', () => {
 
 describe('time slice', () => {
   it('execute returns budget on a spinning thread and keeps its place', () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     jvm.loader.define('S', assembleClass('S', [{ name: 'spin', desc: '()V', code: [0xa7, 0, 0] }]), null, null);
     const t = jvm.threads.spawn(null, jvm.loader.loadBoot('S')!.methods.get('spin()V')!, []);
     expect(execute(jvm, t, 1000)).toBe('budget');
@@ -155,7 +161,7 @@ describe('quick forms', () => {
   }
 
   it('instance fields read and write the same after quickening, and still throw on null', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     defineShapes(jvm);
     // the test holds its objects across runs of the scheduler, where the collector cannot see them
     const { keep } = keepAlive(jvm);
@@ -174,7 +180,7 @@ describe('quick forms', () => {
   });
 
   it('each kind of field has its own quick form, which reads and writes the field\'s value', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     // the test holds its objects across runs of the scheduler, where the collector cannot see them
     const { keep } = keepAlive(jvm);
     const obj = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
@@ -226,7 +232,7 @@ describe('quick forms', () => {
   });
 
   it('a quickened virtual call still picks the receiver\'s method, and a quickened invokespecial the named one', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     defineShapes(jvm);
     // the test holds its objects across runs of the scheduler, where the collector cannot see them
     const { keep } = keepAlive(jvm);
@@ -244,7 +250,7 @@ describe('quick forms', () => {
   });
 
   it('a static access is quickened only once its class is initialised, and the initialiser runs once', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     const sx = { c: ['field', 'S', 'x', 'I'] } as const;
     const sn = { c: ['field', 'S', 'n', 'I'] } as const;
     jvm.loader.define('S', assembleClass('S', [
@@ -270,7 +276,7 @@ describe('quick forms', () => {
   });
 
   it('a static access whose class fails to initialise is never quickened', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     const rte = 'java/lang/RuntimeException';
     jvm.loader.define('Bad', assembleClass('Bad', [
       { name: '<clinit>', desc: '()V', code: [NEW, { c: ['class', rte] }, DUP, INVOKESPECIAL, { c: ['method', rte, '<init>', '()V'] }, ATHROW] },
@@ -282,7 +288,7 @@ describe('quick forms', () => {
   });
 
   it('a plain call made in place passes wide arguments and returns wide values like the first, slower one', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     const I2L = 0x85, LADD = 0x61, ILOAD_0 = 0x1a, LLOAD_1b = 0x1f;
     jvm.loader.define('W', assembleClass('W', [
       { name: 'add', desc: '(IJ)J', code: [ILOAD_0, I2L, LLOAD_1b, LADD, LRETURN] },
@@ -293,7 +299,7 @@ describe('quick forms', () => {
   });
 
   it('an exception from a callee entered in place reaches the caller\'s handler with a clean stack', async () => {
-    const jvm = newJvm();
+    const jvm = tsJvm();
     jvm.loader.define('X', assembleClass('X', [
       { name: 'boom', desc: '()I', code: [ICONST_1, ICONST_0, IDIV, IRETURN] },
       {

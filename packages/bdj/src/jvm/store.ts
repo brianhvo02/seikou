@@ -379,6 +379,16 @@ export function heapGeneration(): number {
   return block === null ? 0 : generation;
 }
 
+/** The sizes of the heap now, or of the next one made (configureHeap; the desktop's when none were named). */
+export function configuredHeapSizes(): HeapSizes {
+  return sizes ?? DESKTOP_HEAP;
+}
+
+/** The memory the heap's block is in now; null while there is no block. */
+export function heapBuffer(): ArrayBufferLike | null {
+  return block === null ? null : I8.buffer;
+}
+
 /**
  * Adds a source of roots read at every collection for as long as the heap's block is this one (a heap made again
  * starts with none): for state of the process's that is not any one JVM's.

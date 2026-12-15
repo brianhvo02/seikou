@@ -56,7 +56,7 @@ const SIZES: HeapSizes = { initial: 16 * 1024 * 1024, max: 96 * 1024 * 1024 };
 
 function newJvm(native: NativeModule): Jvm {
   const clock = new VirtualClock();
-  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native });
+  return new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native, typescriptThreads: true });
 }
 
 const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, LLOAD_1 = 0x1f, DLOAD_3 = 0x29, ALOAD = 0x19, ALOAD_0 = 0x2a, ICONST_1 = 0x04;

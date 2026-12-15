@@ -26,6 +26,7 @@ import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
+import { environmentModule } from './native/environment';
 import { closeTables, openTables, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
@@ -73,13 +74,21 @@ export interface JvmOptions {
    */
   readonly collectEvery?: number;
   /**
-   * The C module whose memory backs the heap and, once a driver exists, runs Java code. Today such a Jvm still runs
-   * the TypeScript interpreter and only keeps the tables: each class's and method's record in the block
+   * The C module whose memory backs the heap and whose instruction loop runs every Java thread the scheduler runs
+   * (native/driver.ts executeNative), the Jvm keeping each class's and method's record in the block
    * (native/tables.ts). The process's heap must already be on the module's memory: `createHeapOn(sizes,
    * memoryBacking(native.memory))`, called once before the first such Jvm, on a memory made for
-   * `heapBlockSizes(sizes)`; the constructor throws otherwise. Without it the Jvm keeps no tables at all.
+   * `heapBlockSizes(sizes)`; the constructor throws otherwise. The mode is the process's, as the heap is: every Jvm
+   * alive at once is on the same module. Without it the Jvm keeps no tables and the TypeScript interpreter runs its
+   * threads, unless the environment asks for the C module (nativeFromEnvironment); null is the TypeScript interpreter
+   * whatever the environment asks (a test's reference run beside the C loop's).
    */
-  readonly native?: NativeModule;
+  readonly native?: NativeModule | null;
+  /**
+   * Tests of the tables: the Jvm keeps its records in the block of `native`, but the TypeScript interpreter runs every
+   * thread, as it ran them before the C loop could. Default false.
+   */
+  readonly typescriptThreads?: boolean;
 }
 
 /**
@@ -91,6 +100,17 @@ export interface JvmOptions {
 function stressFromEnvironment(): boolean {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
   return env?.['BDJ_GC_STRESS'] === '1';
+}
+
+/**
+ * Tests only: `BDJ_NATIVE=1` in the environment (Node's `process.env`) runs every JVM made without `JvmOptions.native`
+ * on the C module (packages/bdj/native/bdj.wasm, read from the repository): the heap is made on a module's memory
+ * when it is next made, and every Java thread runs on the C loop, so an existing suite runs in that mode unchanged.
+ * Read once per JVM, at its construction, beside `BDJ_GC_STRESS`.
+ */
+function nativeFromEnvironment(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.['BDJ_NATIVE'] === '1';
 }
 
 /** What the collector reads of one JVM, until the JVM is disposed. */
@@ -154,13 +174,17 @@ export class Jvm {
   readonly pinned = new Set<JObject>();
   /** The records this JVM keeps in the block (native/tables.ts); undefined without `JvmOptions.native`. */
   readonly tables: JvmTables | undefined;
+  /** Whether the C loop runs this JVM's threads (their frames records in the block): with tables, unless `typescriptThreads`. */
+  readonly onLoop: boolean;
   private statusSlot = -1;
   private readonly disposal: Disposal;
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
+    const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory
-    this.tables = opts.native !== undefined ? openTables(opts.native) : undefined;
+    this.tables = native !== undefined ? openTables(native) : undefined;
+    this.onLoop = this.tables !== undefined && opts.typescriptThreads !== true;
     const stress = stressFromEnvironment();
     if (stress) setStress(true);
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };

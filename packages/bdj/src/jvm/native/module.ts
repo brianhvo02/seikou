@@ -105,10 +105,46 @@ export interface NativeModule {
  * it, and one built from another layout than this code's.
  */
 export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes: number; maxBytes: number }): Promise<NativeModule> {
+  const memory = memoryFor(opts);
+  const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
+  return wrap(instance, memory);
+}
+
+/**
+ * loadNativeModule done at once, from a module already compiled (`WebAssembly.Module`): what makes a heap on the
+ * module's memory where waiting for a promise is not possible (a Jvm's constructor). Compiling and instantiating at
+ * once is allowed for a module this small everywhere the JVM runs.
+ */
+export function loadNativeModuleSync(compiled: WebAssembly.Module, opts: { initialBytes: number; maxBytes: number }): NativeModule {
+  const memory = memoryFor(opts);
+  return wrap(new WebAssembly.Instance(compiled, { env: { memory } }), memory);
+}
+
+/**
+ * The module whose memory the heap's block is in now (its buffer `buffer`), among every module loaded in this process
+ * whose memory is still reachable; undefined when the block is on none.
+ */
+export function moduleOfBuffer(buffer: ArrayBufferLike): NativeModule | undefined {
+  for (let i = loaded.length - 1; i >= 0; i--) {
+    const m = loaded[i]!.deref();
+    if (m === undefined) loaded.splice(i, 1);
+    else if (m.memory.buffer === buffer) return m;
+  }
+  return undefined;
+}
+
+/** Every module this process has loaded, kept weakly. */
+const loaded: WeakRef<NativeModule>[] = [];
+
+/** A memory for the module: pages for `initialBytes`, growing to `maxBytes`, at least the header's. */
+function memoryFor(opts: { initialBytes: number; maxBytes: number }): WebAssembly.Memory {
   const initial = Math.max(Math.ceil(opts.initialBytes / PAGE_BYTES), Math.ceil(HEAP_HEADER_BYTES / PAGE_BYTES));
   const maximum = Math.max(initial, Math.ceil(opts.maxBytes / PAGE_BYTES));
-  const memory = new WebAssembly.Memory({ initial, maximum });
-  const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
+  return new WebAssembly.Memory({ initial, maximum });
+}
+
+/** The module's exports as a NativeModule, checked; registered for moduleOfBuffer. */
+function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): NativeModule {
   const e = instance.exports as unknown as Exports;
   for (const name of EXPORTS) {
     if (typeof e[name] !== 'function') throw new Error(`bdj.wasm has no export ${name}: it is not this code's module`);
@@ -117,7 +153,7 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
   if (version !== LAYOUT_VERSION) {
     throw new Error(`bdj.wasm was built from layout version ${version}, but this code has layout version ${LAYOUT_VERSION}: rebuild it (npm run wasm:build:bdj)`);
   }
-  return {
+  const module: NativeModule = {
     memory,
     alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
     layoutVersion: () => e.bdj_layout_version() >>> 0,
@@ -131,4 +167,6 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
     fmod: (x, y) => e.bdj_fmod(x, y),
     fmodf: (x, y) => e.bdj_fmodf(x, y),
   };
+  loaded.push(new WeakRef(module));
+  return module;
 }

@@ -582,8 +582,11 @@ export const THREAD_IS_LIVE = 1;
  */
 export const THREAD_IS_DEAD = 2;
 
-/** The slots a new thread's values area holds (64 KiB). */
-export const THREAD_INITIAL_SLOTS = 8192;
+/**
+ * The slots a new thread's values area holds (8 KiB): small, since a thread's areas are in the heap, and most threads
+ * stay shallow.
+ */
+export const THREAD_INITIAL_SLOTS = 1024;
 
 /** The frame records a new thread's frame area holds. */
 export const THREAD_INITIAL_FRAMES = 128;
@@ -838,14 +841,15 @@ export const EXIT_CALL = 4;
 
 /**
  * The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type
- * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). Or, with
- * THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception table that covers
- * its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and THREAD_UNWIND_FROM is it too;
- * TypeScript resolves the class as the TypeScript interpreter's handler search does and writes its id into the entry
- * (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when the class cannot be resolved.
- * The frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes,
- * or throw), rewrites the instruction's words in place to its quick form (the "quick forms" section: same length, same
- * stack effect, no branch moved), and runs the thread again at the same instruction.
+ * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). An
+ * invokedynamic always exits so, and TypeScript links its call site and carries out the call itself, never rewriting
+ * it. Or, with THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception
+ * table that covers its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and
+ * THREAD_UNWIND_FROM is it too; TypeScript resolves the class as the TypeScript interpreter's handler search does and
+ * writes its id into the entry (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when
+ * the class cannot be resolved. The frame's sp is as it was before the instruction. TypeScript resolves the operand
+ * (which may load and link classes, or throw), rewrites the instruction's words in place to its quick form (the "quick
+ * forms" section: same length, same stack effect, no branch moved), and runs the thread again at the same instruction.
  */
 export const EXIT_RESOLVE = 5;
 
@@ -895,14 +899,21 @@ export const EXIT_MONITOR = 9;
 export const EXIT_NO_ROOM = 10;
 
 /**
- * The loop does not carry out the instruction at pc, a valid instruction of checked code (invokedynamic, or any other
- * the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no
- * frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else
- * 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method
- * (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as
- * anything Java can see.
+ * The loop does not carry out the instruction at pc, a valid instruction of checked code that the loop has no case for:
+ * THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code
+ * written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode
+ * or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever
+ * runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see.
  */
 export const EXIT_UNSUPPORTED = 11;
+
+/**
+ * The instruction at pc is a goto with a loop hook (opcode word 0xcb, where the class library's loop hooks put one):
+ * TypeScript runs the hook over the top frame's locals, writes back the locals it changed, and runs the thread again at
+ * the pc the hook answers, or at the goto's target when the hook declines. THREAD_EXIT_A and THREAD_EXIT_B are 0; the
+ * frame's sp is as it was before the instruction.
+ */
+export const EXIT_HOOK = 12;
 
 /** EXIT_RESOLVE's THREAD_EXIT_A for an exception table entry's catch class (above every opcode). */
 export const RESOLVE_CATCH = 65536;
@@ -970,4 +981,4 @@ export const MONITOR_EXIT = 2;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x1e6b973d;
+export const LAYOUT_VERSION = 0x49cfa69d;

@@ -140,7 +140,9 @@ function newJvm(native?: NativeModule, collectEvery?: number): Jvm {
     setTimer: clock.setTimer,
     stdout: () => {},
     stderr: () => {},
-    ...(native ? { native } : {}),
+    // the tables are under test, kept while the TypeScript interpreter runs the threads; none without the module
+    native: native ?? null,
+    typescriptThreads: true,
     ...(collectEvery !== undefined ? { collectEvery } : {}),
   });
 }
@@ -390,7 +392,8 @@ const tableState = (): unknown => ({ counters: tableCounters(), memory: tableMem
 function failEachStep(jvm: Jvm, link: () => void, unchanged: () => void): number {
   for (let n = 1; ; n++) {
     const before = tableState();
-    failTableAllocation(n);
+    // the n-th allocation and every one after it, so that the try after a collection fails too
+    failTableAllocation(n, Infinity);
     let thrown: unknown = null;
     try {
       link();
@@ -860,6 +863,21 @@ describe('tables written whole or not at all', () => {
     expect(Math.max(...ids)).toBeGreaterThanOrEqual((methodCapacity + 1) * CHUNK);
     checkRecords(jvm, native);
     checkReturnable(jvm);
+  });
+
+  it('links a class whose tables find no room once after a collection, whole', () => {
+    const bytes = assembleClass('t/Once', [returns('f', ICONST_1)]);
+    failTableAllocation(1);
+    try {
+      jvm.loader.define('t/Once', bytes, null, null);
+    } finally {
+      failTableAllocation(undefined);
+    }
+    const c = jvm.loader.findLoaded(null, 't/Once')!;
+    expect(c).not.toBeNull();
+    const r = classRecordAt(c.classId);
+    expect(r !== 0 && (word(r + CLASS_FLAGS) & CLASS_IS_LIVE) !== 0).toBe(true);
+    checkRecords(jvm, native);
   });
 
   it('forgets a class whose statics find no room, as it forgets one whose tables find none', () => {
