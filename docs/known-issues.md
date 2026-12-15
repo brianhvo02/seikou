@@ -734,6 +734,13 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
 - **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
   module keeps each class's and method's record, and each method's code once asked for, in the block as untraced
   objects: about 0.26 MB after start-up, up to about 0.8 MB with every method's code written.
+- **A thread whose frames are in the block has a smaller stack and costs heap.** A thread given its values and frame
+  records in the block (`jvm/native/threads-native.ts`) holds at most 1,048,576 slots of values (8 MiB) and 4,000
+  frames, where a thread run by the TypeScript interpreter has the same frame limit but values that grow without one,
+  so a deep recursion of methods with hundreds of locals each can throw `StackOverflowError` sooner there. Each such
+  thread takes about 68 KiB of the Java heap from its start (64 KiB of values, 4 KiB of frame records, the record),
+  more as it grows, given back when it ends. *Revisit if* a disc is seen to overflow there and not on the TypeScript
+  interpreter, or to start enough threads that their areas crowd the heap.
 - **The Java heap's block never shrinks, and its free space is not merged.** A small request is served only from its
   own size class's free list (or the block's unused end), and large free spans are split but never joined, so over a
   long session the block's size can creep toward the sum of each size class's peak use rather than the peak of the

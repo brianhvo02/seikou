@@ -13,7 +13,7 @@ import { Jvm, type StackTrace } from '../jvm';
 import { nativeData } from '../object';
 import type { JClass, JMethod } from '../loader';
 import { JThread } from '../threads';
-import type { Frame } from '../interpreter';
+import { Invoke, type Frame } from '../interpreter';
 import { STRESS, U32, U8, check, setStress, createHeapOn, heapBlockSizes, heapStats, resetHeap, type HeapSizes } from '../store';
 import type { JObject, JValue } from '../values';
 import { frameCount, frameMethod, framePc } from './frames';
@@ -28,12 +28,15 @@ import {
   nativeRecord,
   nativeThreadAt,
   nativeThreadCount,
+  nativeThreadCountOf,
   popNativeFrame,
   pushNativeFrame,
+  pushNativeFrameOnTop,
   readSlot,
   setNativeFrameContinuation,
   setNativeFrameLock,
   setNativeFramePc,
+  setNativeSp,
   slotAddress,
   writeSlot,
   type NativeThread,
@@ -74,6 +77,9 @@ const METHODS: AsmMethod[] = [
   // 0 iload_0; 1 ifle 11; 4 iload_0; 5 iconst_1; 6 isub; 7 invokestatic d; 10 return; 11 invokestatic probe; 14 return
   { name: 'd', desc: '(I)V', maxLocals: 1, maxStack: 2, code: [ILOAD_0, IFLE, 0, 10, ILOAD_0, ICONST_1, ISUB, INVOKESTATIC, N('d', '(I)V'), RETURN, INVOKESTATIC, N('probe', '()V'), RETURN] },
   { name: 'probe', desc: '()V' },
+  // e(k) calls the native cont(k), whose continuation calls d(k), or probe when k < 0 (a native called from a continuation)
+  { name: 'e', desc: '(I)V', maxLocals: 1, maxStack: 1, code: [ILOAD_0, INVOKESTATIC, N('cont', '(I)V'), RETURN] },
+  { name: 'cont', desc: '(I)V' },
   { name: 'tiny', desc: '()V', maxLocals: 0, maxStack: 1, code: [RETURN] },
 ];
 
@@ -127,6 +133,7 @@ beforeAll(async () => {
       };
       return undefined;
     },
+    't/N.cont(I)V': (_ctx, k) => ((k as number) < 0 ? new Invoke(method('probe', '()V'), [], () => undefined) : new Invoke(method('d', '(I)V'), [k as number], () => undefined)),
   });
 }, 120_000);
 
@@ -295,6 +302,65 @@ describe('frames', () => {
     t.state = 'terminated';
   });
 
+  for (const [what, k] of [['a method', 3], ['a native', -1]] as const) {
+    it(`${what} a continuation calls is pushed through pushNativeFrameOnTop at the top frame's end, the caller's sp left alone, as the TypeScript interpreter lays it`, async () => {
+      seen = null;
+      await jvm.callStatic('t/N', 'e', '(I)V', [k]);
+      const s = seen!;
+      expect(s).not.toBeNull();
+      const { t } = nativeThread();
+      const e = method('e', '(I)V');
+      expect(pushNativeFrame(t, e, 0)).toBe('pushed');
+      writeSlot(t, 0, 'I', k);
+      // e's call of cont, from bytecode: the argument goes on e's operand stack, then the call takes it off
+      const argsBase = nativeFrame(t, 0).sp;
+      writeSlot(t, argsBase, 'I', k);
+      setNativeSp(t, argsBase + 1);
+      expect(nativeRecord(t).sp).toBe(argsBase + 1);
+      expect(pushNativeFrame(t, method('cont', '(I)V'), argsBase)).toBe('pushed');
+      expect(nativeFrame(t, 0).sp).toBe(argsBase);
+      // cont returns its Invoke: its marker is gone before the continuation's call is made
+      popNativeFrame(t);
+      const eEnd = nativeFrame(t, 0).end;
+      if (k < 0) {
+        expect(pushNativeFrameOnTop(t, method('probe', '()V'))).toBe('pushed');
+      } else {
+        expect(pushNativeFrameOnTop(t, method('d', '(I)V'))).toBe('pushed');
+        expect(nativeFrame(t, 1).base).toBe(eEnd);
+        writeSlot(t, eEnd, 'I', k);
+        for (let j = k - 1; j >= 0; j--) {
+          const at = nativeFrame(t, frameCount(t) - 1).sp;
+          writeSlot(t, at, 'I', j);
+          expect(pushNativeFrame(t, method('d', '(I)V'), at)).toBe('pushed');
+        }
+        expect(pushNativeFrame(t, method('probe', '()V'), nativeFrame(t, frameCount(t) - 1).sp)).toBe('pushed');
+      }
+      expect(nativeFrame(t, 0).sp).toBe(argsBase);
+      expect(frameCount(t)).toBe(s.frames.length);
+      for (let i = 0; i < s.frames.length; i++) {
+        const ts = s.frames[i]!;
+        const nf = nativeFrame(t, i);
+        expect(frameMethod(t, i)).toBe(ts.method);
+        expect({ base: nf.base, sp: nf.sp, end: nf.end }, `frame ${i} ${ts.method.name}`).toEqual({ base: ts.base, sp: ts.sp, end: ts.end });
+        if (!ts.method.isNative && ts.method.name === 'd') expect(readSlot(t, ts.base, 'I')).toBe(s.values[ts.base]);
+      }
+      t.state = 'terminated';
+    });
+  }
+
+  it('setNativeSp keeps the sp within the top frame', () => {
+    const { t } = nativeThread();
+    expect(() => setNativeSp(t, 0)).toThrow(/no frame/);
+    pushNativeFrame(t, method('c', '(I)V'), 0);
+    const f = nativeFrame(t, 0);
+    setNativeSp(t, f.end);
+    expect(nativeFrame(t, 0).sp).toBe(f.end);
+    expect(() => setNativeSp(t, f.end + 1)).toThrow(RangeError);
+    expect(() => setNativeSp(t, f.base - 1)).toThrow(RangeError);
+    expect(nativeRecord(t).sp).toBe(f.end);
+    t.state = 'terminated';
+  });
+
   it('a stack trace and a thread dump read a native thread\'s frames through the same functions', () => {
     const obj = jvm.heap.newObject(cls);
     const { t } = nativeThread();
@@ -385,13 +451,23 @@ describe('roots', () => {
     expect(() => check(kept)).not.toThrow();
     expect(() => check(gone)).toThrow(/not a live object/);
     writeSlot(t, 1, 'I', gone);
-    // a long whose low word is an offset is as conservative; its high word is never read as a reference
-    writeSlot(t, 2, 'J', (BigInt(kept) << 32n) | 8n);
-    const used = heapStats().usedBytes;
     jvm.collect();
     expect(() => check(gone)).toThrow(/not a live object/);
     expect(() => check(kept)).not.toThrow();
-    expect(heapStats().usedBytes).toBeLessThanOrEqual(used);
+    t.state = 'terminated';
+  });
+
+  it("a long's high word is never read as a reference: an object named only there is freed", () => {
+    const { t } = nativeThread();
+    pushNativeFrame(t, method('a', A_DESC), 0);
+    const high = jvm.heap.newObject(cls);
+    const low = jvm.heap.newObject(cls);
+    // slot 2 holds `high` in its high word only; slot 4's low word is `low`, as conservative as an int
+    writeSlot(t, 2, 'J', BigInt(high) << 32n);
+    writeSlot(t, 4, 'J', (5n << 32n) | BigInt(low));
+    jvm.collect();
+    expect(() => check(high)).toThrow(/not a live object/);
+    expect(() => check(low)).not.toThrow();
     t.state = 'terminated';
   });
 });
@@ -496,6 +572,7 @@ describe('creation and release', () => {
     jvm.collect();
     const base = heapStats().usedBytes;
     const count = nativeThreadCount();
+    const owned = nativeThreadCountOf(jvm.tables!);
     const obj = jvm.heap.newObject(cls);
     const records: number[] = [];
     for (let i = 0; i < 2000; i++) {
@@ -516,6 +593,7 @@ describe('creation and release', () => {
         jvm.collect();
         expect(heapStats().usedBytes - base).toBeLessThan(64 * 1024);
         expect(nativeThreadCount()).toBe(count);
+        expect(nativeThreadCountOf(jvm.tables!)).toBe(owned);
       }
     }
     for (const at of records) expect(() => check(at - TABLE_PAYLOAD)).toThrow(/not a live object/);

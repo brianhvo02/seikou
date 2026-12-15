@@ -195,6 +195,7 @@ function release(n: NativeThread): void {
   n.live = false;
   n.continuations.length = 0;
   n.locks.length = 0;
+  owners.get(n.tables)?.delete(n);
   const r = registry;
   if (r === null || r.generation !== n.generation || !r.threads.delete(n)) return;
   const u32 = U32;
@@ -253,6 +254,11 @@ export function closeNativeThreads(tables: JvmTables): void {
   if (s === undefined) return;
   for (const n of s) release(n);
   owners.delete(tables);
+}
+
+/** The live native threads of the virtual machine `tables` belongs to (tests: what finishing leaves it holding). */
+export function nativeThreadCountOf(tables: JvmTables): number {
+  return owners.get(tables)?.size ?? 0;
 }
 
 /** The heap's live native threads (tests: what finishing and disposing leave). */
@@ -315,17 +321,34 @@ export function growNativeThread(t: JThread, slots: number, frames: number): Gro
 export type PushResult = 'pushed' | 'grow' | 'overflow';
 
 /**
- * Pushes a frame for `m` on `t`, as the TypeScript interpreter enters a call: a call's arguments, at slots `argsBase`
- * onwards of the caller's operand stack, become the new frame's first locals where they lie; the caller's sp becomes
- * `argsBase` (its arguments taken off); the frame's sp is past its locals (at least its arguments, at least max_locals)
- * and it ends past its operand stack. For a native method, a marker frame with no slots at the top frame's end, as
- * the interpreter's marker for a native while it runs. The frame starts at pc 0, with no continuation or monitor.
- * 'overflow', changing nothing, at THREAD_MAX_FRAMES frames or when the frame would end past THREAD_MAX_SLOTS (the
- * caller throws StackOverflowError); 'grow', changing nothing, when the frame does not fit the areas now
- * (growNativeThread with what the frame needs, then push again). `m` must have a live record (a method made while
- * Java runs has none, and its calls are TypeScript's).
+ * Pushes a frame for `m` on `t` for a call made by bytecode, as the TypeScript interpreter enters one: the call's
+ * arguments, at slots `argsBase` onwards of the caller's operand stack (placed with writeSlot and setNativeSp), become
+ * the new frame's first locals where they lie; the caller's sp becomes `argsBase` (its arguments taken off); the
+ * frame's sp is past its locals (at least its arguments, at least max_locals) and it ends past its operand stack. For
+ * a native method, the caller's sp becomes `argsBase` too, and the frame is a marker with no slots at the top frame's
+ * end, as the interpreter's marker for a native while it runs. A call a native's continuation makes (an Invoke), and a
+ * native it calls, is pushed by pushNativeFrameOnTop instead. The frame starts at pc 0, with no continuation or
+ * monitor. 'overflow', changing nothing, at THREAD_MAX_FRAMES frames or when the frame would end past
+ * THREAD_MAX_SLOTS (the caller throws StackOverflowError); 'grow', changing nothing, when the frame does not fit the
+ * areas now (growNativeThread with what the frame needs, then push again). `m` must have a live record (a method
+ * made while Java runs has none, and its calls are TypeScript's).
  */
 export function pushNativeFrame(t: JThread, m: JMethod, argsBase: number): PushResult {
+  return push(t, m, argsBase);
+}
+
+/**
+ * Pushes a frame for `m` on `t` for a call a native's continuation makes (an Invoke), as the TypeScript interpreter
+ * does: at the top frame's end, past every slot in use, leaving the caller's sp alone. The frame's locals start at
+ * its base, where the caller then writes the call's arguments (writeSlot); a native method gets a marker with no
+ * slots there. Otherwise as pushNativeFrame, with the same answers.
+ */
+export function pushNativeFrameOnTop(t: JThread, m: JMethod): PushResult {
+  return push(t, m, -1);
+}
+
+/** pushNativeFrame, or with `argsBase` -1 pushNativeFrameOnTop. */
+function push(t: JThread, m: JMethod, argsBase: number): PushResult {
   const rec = live(t).at;
   const u32 = U32;
   const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
@@ -336,19 +359,20 @@ export function pushNativeFrame(t: JThread, m: JMethod, argsBase: number): PushR
   const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
   const caller = depth === 0 ? 0 : frames + (depth - 1) * FRAME_RECORD_BYTES;
   const marker = (mflags & METHOD_IS_NATIVE) !== 0;
+  const top = caller === 0 ? 0 : u32[(caller + FRAME_END) >>> 2]!;
   let base: number;
   let sp: number;
   let end: number;
   if (marker) {
-    base = sp = end = caller === 0 ? 0 : u32[(caller + FRAME_END) >>> 2]!;
+    base = sp = end = top;
   } else {
-    base = argsBase;
+    base = argsBase < 0 ? top : argsBase;
     sp = base + Math.max(u32[(mr + METHOD_MAX_LOCALS) >>> 2]!, u32[(mr + METHOD_ARG_SLOTS) >>> 2]!);
     end = base + u32[(mr + METHOD_FRAME_SLOTS) >>> 2]!;
   }
   if (end > THREAD_MAX_SLOTS) return 'overflow';
   if (end > u32[(rec + THREAD_VALUES_LIMIT) >>> 2]! || depth >= u32[(rec + THREAD_FRAMES_CAPACITY) >>> 2]!) return 'grow';
-  if (caller !== 0) u32[(caller + FRAME_SP) >>> 2] = argsBase;
+  if (caller !== 0 && argsBase >= 0) u32[(caller + FRAME_SP) >>> 2] = argsBase;
   const f = frames + depth * FRAME_RECORD_BYTES;
   u32[(f + FRAME_METHOD) >>> 2] = m.id;
   u32[(f + FRAME_BASE) >>> 2] = base;
@@ -403,6 +427,19 @@ export function setNativeFramePc(t: JThread, pc: number, nextPc: number): void {
   U32[(f + FRAME_PC) >>> 2] = pc;
   U32[(f + FRAME_NEXT_PC) >>> 2] = nextPc;
   U32[(t.native!.at + THREAD_PC) >>> 2] = pc;
+}
+
+/**
+ * Sets the top frame's sp (the thread record's copy too): how a driver puts values on its operand stack (writeSlot at
+ * the sp, then the sp past them), such as a call's arguments before pushNativeFrame. Throws a RangeError for an sp
+ * below the frame's base or past its end.
+ */
+export function setNativeSp(t: JThread, sp: number): void {
+  const f = topFrame(t);
+  const u32 = U32;
+  if (!(sp >= u32[(f + FRAME_BASE) >>> 2]! && sp <= u32[(f + FRAME_END) >>> 2]!)) throw new RangeError(`sp ${sp} outside the top frame`);
+  u32[(f + FRAME_SP) >>> 2] = sp;
+  u32[(t.native!.at + THREAD_SP) >>> 2] = sp;
 }
 
 /** Gives the top frame the continuation `k` (FRAME_HAS_CONTINUATION), or takes it away (undefined). */
@@ -463,7 +500,9 @@ export function slotAddress(t: JThread, at: number): number {
  * The value in slot `at` of `t` as the TypeScript side holds a value of descriptor `desc`: a long (`J`) a bigint, a
  * reference (`L…;` or an array) an object or null for 0, a float or a double a number, any other (int, short, char,
  * byte, boolean) the int in the slot's low word. A float or a double goes through a JavaScript number, which need not
- * keep a NaN's payload (Java requires only that it stays a NaN).
+ * keep a NaN's payload (Java requires only that it stays a NaN). An int-like value is read raw, with no narrowing to
+ * its descriptor, so whatever writes a slot (writeSlot, C) must keep it canonical, as `JValue` holds it: a byte, short
+ * or int sign-extended to 32 bits, a char zero-extended, a boolean 0 or 1.
  */
 export function readSlot(t: JThread, at: number, desc: string): JValue {
   const a = slotAddress(t, at);
