@@ -89,9 +89,11 @@ import {
   METHOD_RETURNS_VOID,
   METHOD_RETURNS_WIDE,
   METHOD_VTABLE_INDEX,
+  QUICK_WRONG_RETURN,
   TABLE_CHUNK_RECORDS,
   TABLE_UNRESOLVED,
 } from './layout';
+import { checkMethodCode } from './code-check';
 import { loadNativeModule, type NativeModule } from './module';
 import {
   NoRoomForTables,
@@ -285,7 +287,11 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
 /** The block's copy of `m`'s code and exception table against its word code and its Code attribute. */
 function checkCode(m: JMethod): void {
   const mr = methodRecordAt(m.id);
-  expect(words(word(mr + METHOD_CODE), word(mr + METHOD_CODE_LENGTH)), m.nativeKey).toEqual(Array.from(wordCode(m)));
+  // the word code, each return of another kind than the descriptor's written as the form that throws
+  const want = Array.from(wordCode(m));
+  const verdict = checkMethodCode(m);
+  if (verdict.ok) for (const pc of verdict.wrongReturns) want[pc] = QUICK_WRONG_RETURN;
+  expect(words(word(mr + METHOD_CODE), word(mr + METHOD_CODE_LENGTH)), m.nativeKey).toEqual(want);
   const handlers = m.code!.handlers;
   expect(word(mr + METHOD_HANDLER_COUNT)).toBe(handlers.length);
   const table = word(mr + METHOD_HANDLERS);

@@ -1343,6 +1343,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       }
       case BDJ_QUICK_NEEDS_INIT:
         EXIT(BDJ_EXIT_INIT_CLASS, CODE(pc + 1), 0);
+      case BDJ_QUICK_WRONG_RETURN: /* a return its method's descriptor does not name: it throws, and never returns */
+        EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_WRONG_RETURN, 0);
       case BDJ_QUICK_INVOKEVIRTUAL:
       case BDJ_QUICK_INVOKESPECIAL:
       case BDJ_QUICK_INVOKEINTERFACE: {

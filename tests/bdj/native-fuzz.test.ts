@@ -49,7 +49,7 @@ import {
   EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, FRAME_MARKER, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
-  THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY,
+  THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { codeFor, codeRejection, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
@@ -397,7 +397,7 @@ describe('random methods the check accepts', () => {
 
   it(`never reach outside their frame in C (${METHODS} methods, seed ${SEED})`, () => {
     const r = rng(SEED);
-    const counts = { methods: 0, accepted: 0, budget: 0, returned: 0, arithmetic: 0, verify: 0 };
+    const counts = { methods: 0, accepted: 0, budget: 0, returned: 0, arithmetic: 0, verify: 0, wrongReturn: 0 };
     const wrong: string[] = [];
     const perClass = 100;
     for (let c = 0; c * perClass < METHODS; c++) {
@@ -420,6 +420,7 @@ describe('random methods the check accepts', () => {
         else if (o.exit === EXIT_RETURNED) counts.returned++;
         else if (o.exit === EXIT_THROW_NEW && o.exitA === THROW_NEW_ARITHMETIC) counts.arithmetic++;
         else if (o.exit === EXIT_THROW_NEW && o.exitA === THROW_NEW_VERIFY) counts.verify++;
+        else if (o.exit === EXIT_THROW_NEW && o.exitA === THROW_NEW_WRONG_RETURN) counts.wrongReturn++;
         else wrong.push(`${what}: exit ${o.exit} (${o.exitA})`);
       }
     }
@@ -427,7 +428,7 @@ describe('random methods the check accepts', () => {
     expect(wrong.slice(0, 5), `${wrong.length} of ${counts.accepted} accepted methods`).toEqual([]);
     // the fuzz means something only if a good share is accepted and every way out is seen
     expect(counts.accepted).toBeGreaterThan(counts.methods / 4);
-    expect(Math.min(counts.budget, counts.returned, counts.arithmetic, counts.verify)).toBeGreaterThan(0);
+    expect(Math.min(counts.budget, counts.returned, counts.arithmetic, counts.verify, counts.wrongReturn)).toBeGreaterThan(0);
   }, 600_000);
 });
 
@@ -635,7 +636,7 @@ describe('random methods of objects and arrays, references forged', () => {
     const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
     const THROWS: Record<number, string> = {
       [THROW_NEW_NULL_POINTER]: 'null', [THROW_NEW_ARRAY_INDEX]: 'index', [THROW_NEW_NEGATIVE_ARRAY_SIZE]: 'negative', [THROW_NEW_CLASS_CAST]: 'cast',
-      [THROW_NEW_ARRAY_STORE]: 'store', [THROW_NEW_VERIFY]: 'verify', [THROW_NEW_ARITHMETIC]: 'arithmetic',
+      [THROW_NEW_ARRAY_STORE]: 'store', [THROW_NEW_VERIFY]: 'verify', [THROW_NEW_ARITHMETIC]: 'arithmetic', [THROW_NEW_WRONG_RETURN]: 'wrong return',
     };
     const wrong: string[] = [];
     let startsBefore = starts();
@@ -940,10 +941,10 @@ describe('random call graphs and exception tables through the driver', () => {
     };
 
     const perClass = 40;
-    const made: { cls: string; am: AsmMethod; m: JMethod }[] = [];
+    const made: { cls: string; am: AsmMethod; m: JMethod; wrongReturn: boolean }[] = [];
     let generated = 0;
-    let returnRejected = 0;
-    const returnAccepted: string[] = [];
+    let wrongReturns = 0;
+    const returnRejected: string[] = [];
     for (let c = 0; c * perClass < CALL_METHODS; c++) {
       const name = `z/Calls${c}`;
       const n = Math.min(perClass, CALL_METHODS - c * perClass);
@@ -977,19 +978,19 @@ describe('random call graphs and exception tables through the driver', () => {
         const bytes = m.code!.code;
         const wrongReturn = callPcs(bytes).some((pc) => bytes[pc]! >= 0xac && bytes[pc]! <= 0xb0);
         if (codeFor(m) === 0) {
-          if (/return in a method of descriptor/.test(codeRejection(m) ?? '')) returnRejected++;
+          if (/return/.test(codeRejection(m) ?? '')) returnRejected.push(`${describeMethod(name, am)}: ${codeRejection(m)}`);
           continue;
         }
-        if (wrongReturn) returnAccepted.push(describeMethod(name, am));
+        if (wrongReturn) wrongReturns++;
         for (const pc of callPcs(bytes)) {
           const op = bytes[pc]!;
           if ((op === 0x12 || op === 0x13) && r(2) === 0) quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [targets[r(targets.length)]!]);
         }
-        made.push({ cls: name, am, m });
+        made.push({ cls: name, am, m, wrongReturn });
       }
     }
 
-    const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0, 'rejected for a return': returnRejected };
+    const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0, 'accepted with a wrong return': wrongReturns };
     const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
     const wrong: string[] = [];
     let ran = 0;
@@ -1002,6 +1003,7 @@ describe('random call graphs and exception tables through the driver', () => {
           if (exit === EXIT_CALL) count('exit CALL');
           if (exit === EXIT_THROW) count('exit THROW');
           if (exit === EXIT_MONITOR) count('exit MONITOR');
+          if (exit === EXIT_THROW_NEW && nativeRecord(thread).exitA === THROW_NEW_WRONG_RETURN) count('wrong return thrown');
           const why = framesConsistent(thread);
           if (why !== null) bad ??= `at exit ${exit} (${nativeRecord(thread).exitA}, ${nativeRecord(thread).exitB}), depth ${nativeRecord(thread).depth}: ${why}`;
         };
@@ -1030,13 +1032,55 @@ describe('random call graphs and exception tables through the driver', () => {
         if (thread.native!.depth() !== 0) wrong.push(`${what}: the thread was left with frames`);
         if (wrong.length > 20) break;
       }
+
+      // 10,000 calls in a loop of each of the first methods with a wrong return, each call's exception caught: a
+      // return that ran would leave a slot behind at each call
+      const loops = made.filter((x) => x.wrongReturn).slice(0, 20);
+      const loopName = 'z/CallLoops';
+      // for (i = 0; i < 10000; i++) { try { k(); } catch (Throwable t) {} } return i
+      const loopCode = (x: (typeof made)[number]): Item[] => [
+        0x03, 0x3b, 0x1a, 0x11, 0x27, 0x10, 0xa2, 0, 16,
+        0xb8, { c: ['method', x.cls, x.am.name, x.am.desc] }, 0xa7, 0, 4,
+        0x57,
+        0x84, 0, 1, 0xa7, 0xff, 0xef,
+        0x1a, 0xac,
+      ];
+      if (loader.loadBoot(loopName) === null) {
+        loader.define(loopName, assembleClass(loopName, loops.map((x, k): AsmMethod => ({
+          name: `loop${k}`, desc: '()I', access: 0x0009, maxLocals: 1, maxStack: 2, code: loopCode(x), handlers: [[9, 12, 15, null]],
+        }))), null, null);
+      }
+      const loopCls = loader.loadBoot(loopName)!;
+      loops.forEach((x, k) => {
+        const what = `a loop of calls of ${describeMethod(x.cls, x.am)}`;
+        let bad: string | null = null;
+        const o = executeNative(jvm, native, loopCls.methods.get(`loop${k}()I`)!, [], {
+          thread,
+          budget: 2_000_000,
+          observe: (exit) => {
+            if (exit === EXIT_THROW_NEW && nativeRecord(thread).exitA === THROW_NEW_WRONG_RETURN) count('wrong return thrown in a loop');
+            bad ??= framesConsistent(thread);
+          },
+        });
+        if (o.exit === EXIT_RETURNED) {
+          count('loops ended');
+          if (o.value !== 10_000) wrong.push(`${what}: ${String(o.value)}`);
+        } else if (o.exit === EXIT_BUDGET) count('loops out of budget');
+        else wrong.push(`${what}: exit ${o.exit}${o.exit === 'rejected' ? ` (${o.reason})` : ''}`);
+        if (bad !== null) wrong.push(`${what}: ${bad}`);
+        if (canaryWords().some((w) => w !== 0x5ca1ab1e)) wrong.push(`${what}: the canary changed`);
+        if (thread.native!.depth() !== 0) wrong.push(`${what}: the thread was left with frames`);
+      });
     } finally {
       holding = false;
     }
     console.log(`native call fuzz: ${JSON.stringify(counts)}`);
     expect(wrong.slice(0, 5), `${wrong.length} of ${made.length} accepted methods`).toEqual([]);
-    expect(returnAccepted, 'methods with a return of another kind than their descriptor\'s that the check passed').toEqual([]);
-    expect(returnRejected).toBeGreaterThan(0);
+    expect(returnRejected, 'methods rejected for a return of another kind than their descriptor\'s').toEqual([]);
+    expect(wrongReturns).toBeGreaterThan(0);
+    expect(counts['wrong return thrown'] ?? 0).toBeGreaterThan(0);
+    expect(counts['loops ended'] ?? 0).toBeGreaterThan(0);
+    expect(counts['wrong return thrown in a loop'] ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
     for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {

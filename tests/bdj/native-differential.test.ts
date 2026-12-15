@@ -1571,20 +1571,83 @@ describe('call shapes', () => {
     ]).code;
   }
 
-  it('a method whose return instruction is not its descriptor\'s is never run: the check rejects it and its call throws VerifyError', () => {
+  it('a return of another kind than its method\'s descriptor\'s is accepted and fails when it runs: VerifyError at the return, caught in the caller, no slot gained', () => {
     const cls = callName('BadRet');
+    // for (i = 0; i < 10000; i++) { try { bad(); } catch (VerifyError e) {} } return i
+    const c = lasm([
+      ICONST_0, ISTORE, 0,
+      { at: 'top' }, ILOAD, 0, SIPUSH, ...be2(10_000), { jump: IF_ICMPGE, to: 'end' },
+      { at: 's' }, INVOKESTATIC, { c: ['method', cls, 'bad', '()I'] }, POP, { at: 'e' }, { jump: GOTO, to: 'next' },
+      { at: 'h' }, POP,
+      { at: 'next' }, IINC, 0, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 0, IRETURN_,
+    ]);
     const pair = defineBoth([
       // bad()I { lconst_0; lreturn }
       { name: 'bad', desc: '()I', maxLocals: 0, maxStack: 2, code: [LCONST_0, LRETURN] },
       { name: 'churn', desc: '()I', maxLocals: 1, maxStack: 101, code: churnCalls(['method', cls, 'bad', '()I']) },
+      { name: 'catcher', desc: '()I', maxLocals: 1, maxStack: 2, code: c.code, handlers: [[c.at('s'), c.at('e'), c.at('h'), 'java/lang/VerifyError']] },
+      // the frames below: a long the calls must leave alone
+      { name: 'outer', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [INVOKESTATIC, { c: ['method', cls, 'catcher', '()I'] }, I2L_, LLOAD, 0, LADD, LRETURN] },
     ], cls);
-    const churn = pair.nat.methods.get('churn()I')!;
+    const bad = pair.nat.methods.get('bad()I')!;
+    expect(codeFor(bad)).not.toBe(0);
+    expect(codeRejection(bad)).toBeUndefined();
+    const message = `${cls.replace(/\//g, '.')}.bad()I returns the wrong kind: lreturn, where its descriptor returns by ireturn`;
     const before = nativeRecord(nThread).depth;
     for (const slice of [undefined, 1, 7]) {
-      expect(runNative(churn, [], 1e9, slice)).toEqual({ kind: 'throw', cls: 'java/lang/VerifyError', message: 'pc 1: lreturn in a method of descriptor ()I, which returns by ireturn', pc: 11 });
+      // uncaught, it passes out of the entry method at its call
+      expect(runNative(pair.nat.methods.get('churn()I')!, [], 1e9, slice)).toEqual({ kind: 'throw', cls: 'java/lang/VerifyError', message, pc: 11 });
+      expect(nativeRecord(nThread).depth).toBe(before);
+      // thrown at the return itself, every time; caught by the caller, whose stack is as it was
+      let atReturn = 0;
+      let worst = -Infinity;
+      const o = executeNative(nJvm, native, pair.nat.methods.get('outer(J)J')!, [1n << 40n], {
+        thread: nThread,
+        ...(slice === undefined ? {} : { slice }),
+        observe: (exit) => {
+          const rec = nativeRecord(nThread);
+          const top = nativeFrame(nThread, rec.depth - 1);
+          worst = Math.max(worst, rec.sp - top.end);
+          if (exit === EXIT_THROW_NEW && top.method === bad.id && top.pc === 1) atReturn++;
+        },
+      });
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: (1n << 40n) + 10_000n });
+      expect(atReturn).toBe(10_000);
+      expect(worst).toBeLessThanOrEqual(0);
       expect(nativeRecord(nThread).depth).toBe(before);
     }
-    expect(codeRejection(pair.nat.methods.get('bad()I')!)).toMatch(/lreturn/);
+  });
+
+  it('a return of the wrong kind on a path not taken: the method runs and returns its value, in both modes', () => {
+    const pair = defineBoth([
+      // ok(I)I { if (i != 0) { lconst_0; lreturn } return 5 }
+      { name: 'ok', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, IFEQ, ...be2(5), LCONST_0, LRETURN, BIPUSH, 5, IRETURN_] },
+      // ref(I)Ljava/lang/Object; { if (i != 0) return; return null }
+      { name: 'ref', desc: '(I)Ljava/lang/Object;', maxLocals: 1, maxStack: 1, code: [ILOAD, 0, IFEQ, ...be2(4), RETURN, ACONST_NULL, ARETURN] },
+    ], callName('NotTaken'));
+    expect(sameInBothModes(pair, 'ok', '(I)I', [[0]])).toEqual([{ kind: 'value', value: 5 }]);
+    expect(sameInBothModes(pair, 'ref', '(I)Ljava/lang/Object;', [[0]])).toEqual([{ kind: 'value', value: null }]);
+    expect(runNative(pair.nat.methods.get('ok(I)I')!, [1])).toMatchObject({ kind: 'throw', cls: 'java/lang/VerifyError', pc: 6 });
+  });
+
+  it('no room for a called method\'s code in the block is OutOfMemoryError at the call, not an error of the driver', () => {
+    const cls = callName('NoRoom');
+    const pair = defineBoth([
+      { name: 'callee', desc: '()I', maxLocals: 0, maxStack: 1, code: [BIPUSH, 9, IRETURN_] },
+      { name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1, code: [NOP, INVOKESTATIC, { c: ['method', cls, 'callee', '()I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller()I')!;
+    nJvm.loader.loadBoot('java/lang/OutOfMemoryError');
+    codeFor(caller);
+    failTableAllocation(1);
+    try {
+      expect(runNative(caller, [])).toMatchObject({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', pc: 1 });
+    } finally {
+      failTableAllocation(undefined);
+    }
+    // with room, the same call runs
+    expect(runNative(caller, [])).toMatchObject({ kind: 'value', value: 9 });
   });
 
   it('a return leaves its caller\'s sp by the call site\'s result, whatever slots a forged return instruction moved', () => {

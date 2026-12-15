@@ -806,6 +806,14 @@
 #define BDJ_QUICK_INVOKEINTERFACE 329
 
 /*
+ * A return instruction of another kind than the one its method's descriptor returns by: the code check passes it and
+ * lists its pc, and codeFor writes it so with the code (not a rewrite at run time). Still one word long; the original
+ * return instruction is the method's class-file byte at pc. C exits EXIT_THROW_NEW with THROW_NEW_WRONG_RETURN at it
+ * every time, so a return C carries out is always the one its method's descriptor names.
+ */
+#define BDJ_QUICK_WRONG_RETURN 330
+
+/*
  * exit: Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and
  * THREAD_EXIT_B then hold.
  */
@@ -964,6 +972,13 @@
  */
 #define BDJ_THROW_NEW_VERIFY 11
 
+/*
+ * EXIT_THROW_NEW: java/lang/VerifyError, at a QUICK_WRONG_RETURN (a return of another kind than its method's
+ * descriptor's); detail 0. The frame is as it was before the return, so the exception is thrown at the return's pc and
+ * a handler of the method or of its callers may catch it.
+ */
+#define BDJ_THROW_NEW_WRONG_RETURN 12
+
 /* EXIT_MONITOR: monitorenter (or a synchronized method's entry). */
 #define BDJ_MONITOR_ENTER 1
 
@@ -974,6 +989,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x806c0d0au
+#define BDJ_LAYOUT_VERSION 0x1e6b973du
 
 #endif

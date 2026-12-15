@@ -69,9 +69,9 @@ import { CLASSES, I32, U32, allocate, allocateObject, check, classForId, hold, i
 import { JThread } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
-import { OPCODE_LENGTH } from './code-check';
+import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
-import { codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved } from './tables';
+import { NoRoomForTables, codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved } from './tables';
 import {
   EXIT_BUDGET,
   EXIT_CALL,
@@ -120,6 +120,7 @@ import {
   THROW_NEW_NULL_POINTER,
   THROW_NEW_STACK_OVERFLOW,
   THROW_NEW_VERIFY,
+  THROW_NEW_WRONG_RETURN,
 } from './layout';
 import {
   createNativeThread,
@@ -422,6 +423,19 @@ function run(jvm: Jvm, native: NativeModule, t: JThread, m: JMethod, args: reado
 }
 
 /**
+ * codeFor for a method a running thread calls: no room for its tables is OutOfMemoryError, as at a class's link (the
+ * scheduler's driver would collect and try again first).
+ */
+function codeDuringRun(jvm: Jvm, m: JMethod): number {
+  try {
+    return codeFor(m);
+  } catch (e) {
+    if (e instanceof NoRoomForTables) throw jvm.heap.outOfMemory();
+    throw e;
+  }
+}
+
+/**
  * An exception from the driver's work at the top frame's pc: a PendingThrow is made into an exception object (its
  * stack trace read from the block's frames), and it or a JavaThrowable's object becomes the exception the next run
  * unwinds. Anything else propagates.
@@ -506,6 +520,14 @@ function throwNewException(jvm: Jvm, t: JThread, kind: number, detail: number): 
     }
     case THROW_NEW_VERIFY:
       return { cls: 'java/lang/VerifyError', message: `a value used as what it is not (${detail | 0})` };
+    case THROW_NEW_WRONG_RETURN: {
+      // the return instruction as the class file has it, at the frame's pc
+      const f = nativeFrame(t, t.native!.depth() - 1);
+      const m = methodOf(jvm, f.method);
+      const op = m.code!.code[f.pc]!;
+      const want = returnOpcode(m.desc)!;
+      return { cls: 'java/lang/VerifyError', message: `${externalName(m.cls.name)}.${m.name}${m.desc} returns the wrong kind: ${RETURN_NAMES[op - 0xac]}, where its descriptor returns by ${RETURN_NAMES[want - 0xac]}` };
+    }
     default:
       throw new Error(`the C loop named exception kind ${kind}, which this driver does not make`);
   }
@@ -660,7 +682,7 @@ function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number
     setNativeFramePc(t, nextPc, nextPc);
     return;
   }
-  if (codeFor(m) === 0) throw new PendingThrow('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`);
+  if (codeDuringRun(jvm, m) === 0) throw new PendingThrow('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`);
   let lock: JObject | null = null;
   if (m.isSynchronized) {
     lock = m.isStatic ? jvm.mirror(m.cls) : (readSlot(t, argsBase, 'L') as JObject);
@@ -837,7 +859,15 @@ function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         }
         continue;
       }
-      if (codeFor(m) === 0) {
+      let code: number;
+      try {
+        code = codeDuringRun(jvm, m);
+      } catch (e) {
+        if (!(e instanceof JavaThrowable)) throw e;
+        r = thrown(e.obj);
+        continue;
+      }
+      if (code === 0) {
         r = thrown(jvm.throwNew('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`).exception);
         continue;
       }

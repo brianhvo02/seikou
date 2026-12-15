@@ -21,9 +21,11 @@
  *      second slot of a long or double) is below max_locals; every constant-pool operand is of the kind its
  *      instruction needs, with a well-formed descriptor; newarray names a primitive type and multianewarray at least
  *      one dimension; invokeinterface's count byte is its argument slots plus one and its last byte 0, and
- *      invokedynamic's two last bytes are 0, as the format requires; every return instruction is the one the method's
- *      descriptor returns by (return for V; ireturn for Z, B, C, S and I; lreturn for J; freturn for F; dreturn for
- *      D; areturn for a reference). The last instruction cannot fall through (a
+ *      invokedynamic's two last bytes are 0, as the format requires. A return instruction of another kind than the
+ *      one the method's descriptor returns by (return for V; ireturn for Z, B, C, S and I; lreturn for J; freturn
+ *      for F; dreturn for D; areturn for a reference) passes, checked by its own stack effect, and its pc is listed
+ *      in the verdict (wrongReturns): codeFor writes it as QUICK_WRONG_RETURN, a VerifyError when it runs, as the
+ *      TypeScript interpreter runs such a method until that path is taken. The last instruction cannot fall through (a
  *      return, athrow, goto, goto_w, ret, or a switch). The code is 1 to 65,535 bytes, the arguments fit max_locals,
  *      and the frame fits a thread's values area; the
  *      method's descriptor is well formed.
@@ -49,12 +51,12 @@
  *   - On resuming after an exit, the frame's sp is exactly what the instruction's effect as checked here gives: for a
  *     call, the arguments its call site's descriptor names popped and the result that descriptor names pushed (a
  *     method run for the call has the call site's argument and result slots, and a return leaves the caller's sp by
- *     the call site's result slots, whatever the return instruction: a method's return instructions are checked
- *     against its own descriptor only); for field access and ldc, the slots their constant's descriptor or kind
+ *     the call site's result slots, whatever the return instruction); for field access and ldc, the slots their constant's descriptor or kind
  *     gives; at an exception handler's entry, the locals' end plus one (depth 1, the exception), whatever the depth
  *     was where it was thrown.
- *   - A method's return instructions return by its descriptor: TypeScript reads a returned value by the method's
- *     descriptor, and the loop moves the slots its return instruction names.
+ *   - A return instruction the loop carries out is always the one its method's descriptor returns by: every other
+ *     one is written into the block as QUICK_WRONG_RETURN, which throws. TypeScript reads a returned value by the
+ *     method's descriptor, and the loop moves the slots its return instruction names.
  *   - A call site whose resolved method's descriptor differs from the site's own (a signature-polymorphic call such as
  *     MethodHandle.invoke) still leaves the site's descriptor's effect: the site's descriptor is what was checked.
  *   - A pc the loop resumes at is one the check reached: the instruction after the one that exited, a branch target,
@@ -95,9 +97,12 @@ export interface CodeInput {
   readonly hookedGotos?: { has(pc: number): boolean } | undefined;
 }
 
-/** The check's answer: accepted, with the ret targets bitmap (null when the method has no jsr), or rejected, with the reason. */
+/**
+ * The check's answer: accepted, with the ret targets bitmap (null when the method has no jsr) and the pcs of the
+ * return instructions of another kind than the descriptor's, ascending; or rejected, with the reason.
+ */
 export type CodeVerdict =
-  | { readonly ok: true; readonly retTargets: Uint32Array | null }
+  | { readonly ok: true; readonly retTargets: Uint32Array | null; readonly wrongReturns: readonly number[] }
   | { readonly ok: false; readonly reason: string };
 
 /** Raised inside the check with the reason. */
@@ -278,12 +283,13 @@ export function returnOpcode(d: string): number | null {
 }
 
 /** The return instructions' names, from ireturn (0xac). */
-const RETURN_NAMES = ['ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn', 'return'];
+export const RETURN_NAMES: readonly string[] = ['ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn', 'return'];
 
 /** Checks `input`'s code: see the comment at the top of the file. Never throws. */
 export function checkCode(input: CodeInput): CodeVerdict {
   try {
-    return { ok: true, retTargets: check(input) };
+    const wrongReturns: number[] = [];
+    return { ok: true, retTargets: check(input, wrongReturns), wrongReturns };
   } catch (e) {
     if (e instanceof Reject) return { ok: false, reason: e.message };
     throw e;
@@ -378,7 +384,7 @@ class Handlers {
   }
 }
 
-function check(input: CodeInput): Uint32Array | null {
+function check(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
   const { code, maxStack, maxLocals, handlers, cp } = input;
   const n = code.length;
   const fail = (why: string): never => {
@@ -471,7 +477,7 @@ function check(input: CodeInput): Uint32Array | null {
     else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
     else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
     else if (op >= 0xac && op <= 0xb1) {
-      if (op !== returns) fail(`pc ${pc}: ${RETURN_NAMES[op - 0xac]} in a method of descriptor ${input.desc}, which returns by ${RETURN_NAMES[returns! - 0xac]}`);
+      if (op !== returns) wrongReturns.push(pc);
     } else if (op === 0x12 || op === 0x13) {
       constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
       pop = 0;

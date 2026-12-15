@@ -788,6 +788,14 @@ export const QUICK_INVOKESTATIC = 264;
  */
 export const QUICK_INVOKEINTERFACE = 329;
 
+/**
+ * A return instruction of another kind than the one its method's descriptor returns by: the code check passes it and
+ * lists its pc, and codeFor writes it so with the code (not a rewrite at run time). Still one word long; the original
+ * return instruction is the method's class-file byte at pc. C exits EXIT_THROW_NEW with THROW_NEW_WRONG_RETURN at it
+ * every time, so a return C carries out is always the one its method's descriptor names.
+ */
+export const QUICK_WRONG_RETURN = 330;
+
 // exit: Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and
 // THREAD_EXIT_B then hold.
 
@@ -945,6 +953,13 @@ export const THROW_NEW_ABSTRACT_METHOD = 10;
  */
 export const THROW_NEW_VERIFY = 11;
 
+/**
+ * EXIT_THROW_NEW: java/lang/VerifyError, at a QUICK_WRONG_RETURN (a return of another kind than its method's
+ * descriptor's); detail 0. The frame is as it was before the return, so the exception is thrown at the return's pc and
+ * a handler of the method or of its callers may catch it.
+ */
+export const THROW_NEW_WRONG_RETURN = 12;
+
 /** EXIT_MONITOR: monitorenter (or a synchronized method's entry). */
 export const MONITOR_ENTER = 1;
 
@@ -955,4 +970,4 @@ export const MONITOR_EXIT = 2;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x806c0d0a;
+export const LAYOUT_VERSION = 0x1e6b973d;

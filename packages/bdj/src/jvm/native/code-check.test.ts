@@ -58,6 +58,12 @@ function reason(i: CodeInput): string {
   return v.reason;
 }
 const accepted = (i: CodeInput): boolean => checkCode(i).ok;
+/** The pcs of the return instructions of another kind than the descriptor's; fails the test when the method is rejected. */
+function wrongReturns(i: CodeInput): number[] {
+  const v = checkCode(i);
+  if (!v.ok) throw new Error(`rejected: ${v.reason}`);
+  return [...v.wrongReturns];
+}
 
 describe('a rejected method, by each rule', () => {
   it('a local past max_locals, by every form that names one', () => {
@@ -244,7 +250,7 @@ describe('descriptors', () => {
 });
 
 describe('return instructions', () => {
-  it("are each the one the method's descriptor returns by", () => {
+  it("of another kind than the method's descriptor's pass, each listed by its pc", () => {
     const ops: Record<string, number> = { V: 0xb1, Z: 0xac, B: 0xac, C: 0xac, S: 0xac, I: 0xac, J: 0xad, F: 0xae, D: 0xaf, 'Ljava/lang/String;': 0xb0, '[I': 0xb0, '[[Ljava/lang/Object;': 0xb0 };
     // a value of each kind to return: nothing, an int, a long, a float, a double, null
     const pushFor: Record<number, number[]> = { 0xb1: [], 0xac: [0x03], 0xad: [0x09], 0xae: [0x0b], 0xaf: [0x0e], 0xb0: [0x01] };
@@ -252,30 +258,34 @@ describe('return instructions', () => {
       expect(returnOpcode(`(IJ)${type}`)).toBe(op);
       for (const other of [0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1]) {
         const i = input([...pushFor[other]!, other], { desc: `()${type}` });
-        if (other === op) expect(accepted(i), `${type} by 0x${other.toString(16)}`).toBe(true);
-        else expect(reason(i), `${type} by 0x${other.toString(16)}`).toMatch(/pc \d+: \w*return in a method of descriptor/);
+        expect(wrongReturns(i), `${type} by 0x${other.toString(16)}`).toEqual(other === op ? [] : [pushFor[other]!.length]);
       }
     }
   });
 
-  it('rejects a method returning a long where its descriptor returns an int, wherever the return is', () => {
-    // bad()I { lconst_0; lreturn }: the call's caller would gain a slot at each return
-    expect(reason(input([0x09, 0xad], { desc: '()I' }))).toBe('pc 1: lreturn in a method of descriptor ()I, which returns by ireturn');
+  it('lists a return of the wrong kind wherever it is, checked by its own stack effect; a malformed descriptor is rejected', () => {
+    // bad()I { lconst_0; lreturn }: passes, its lreturn listed, which the block makes a VerifyError when it runs
+    expect(wrongReturns(input([0x09, 0xad], { desc: '()I' }))).toEqual([1]);
     // a void method with an ireturn behind a branch, reachable or not
-    expect(reason(input([0x03, 0x99, 0, 4, 0xb1, 0x03, 0xac], { desc: '()V' }))).toMatch(/pc 6: ireturn .*\(\)V/);
-    expect(reason(input([0xb1, 0x03, 0xac], { desc: '()V' }))).toMatch(/pc 2: ireturn/);
+    expect(wrongReturns(input([0x03, 0x99, 0, 4, 0xb1, 0x03, 0xac], { desc: '()V' }))).toEqual([6]);
+    expect(wrongReturns(input([0xb1, 0x03, 0xac], { desc: '()V' }))).toEqual([2]);
+    // a reference method with a reachable return and an areturn
+    expect(wrongReturns(input([0x03, 0x99, 0, 4, 0xb1, 0x01, 0xb0], { desc: '()[I' }))).toEqual([4]);
+    // the wrong return still pops its own slots: an lreturn with one slot on the stack is rejected
+    expect(reason(input([0x03, 0xad], { desc: '()I' }))).toMatch(/pc 1: .*stack/);
     expect(reason(input([0xb1], { desc: '(I' }))).toMatch(/descriptor \(I is not one/);
   });
 });
 
 describe('real code', () => {
   /** Every method with code in every class of `jar`, checked from its class file: the count, and each rejection. */
-  function checkJar(bytes: Uint8Array): { methods: number; bytes: number; ms: number; rejected: string[] } {
+  function checkJar(bytes: Uint8Array): { methods: number; bytes: number; ms: number; rejected: string[]; wrongReturns: number } {
     const zip = ZipArchive.open(bytes);
     const files = zip.names.filter((n) => n.endsWith('.class')).map((n) => [n, parseClassFile(zip.read(n)!)] as const);
     let methods = 0;
     let codeBytes = 0;
     const rejected: string[] = [];
+    let wrongReturns = 0;
     const start = performance.now();
     for (const [name, file] of files) {
       for (const m of file.methods) {
@@ -286,9 +296,10 @@ describe('real code', () => {
         methods++;
         codeBytes += m.code.code.length;
         if (!v.ok) rejected.push(`${name} ${m.name}${m.desc}: ${v.reason}`);
+        else if (v.wrongReturns.length > 0) wrongReturns++;
       }
     }
-    return { methods, bytes: codeBytes, ms: performance.now() - start, rejected };
+    return { methods, bytes: codeBytes, ms: performance.now() - start, rejected, wrongReturns };
   }
 
   it('every method of the class library and of the synthetic discs passes', () => {
@@ -305,6 +316,7 @@ describe('real code', () => {
     let methods = 0;
     let bytes = 0;
     let ms = 0;
+    let wrongReturns = 0;
     const rejected: string[] = [];
     for (const jar of jars) {
       const r = checkJar(readFileSync(jar));
@@ -312,8 +324,9 @@ describe('real code', () => {
       bytes += r.bytes;
       ms += r.ms;
       rejected.push(...r.rejected);
+      wrongReturns += r.wrongReturns;
     }
-    console.log(`code check: ${methods} methods (${bytes} bytes of code) in ${jars.length} jars, ${rejected.length} rejected; ${ms.toFixed(0)} ms, ${((ms * 1000) / methods).toFixed(1)} us a method`);
+    console.log(`code check: ${methods} methods (${bytes} bytes of code) in ${jars.length} jars, ${rejected.length} rejected, ${wrongReturns} with a return of the wrong kind; ${ms.toFixed(0)} ms, ${((ms * 1000) / methods).toFixed(1)} us a method`);
     expect(rejected).toEqual([]);
     expect(methods).toBeGreaterThan(5000);
   });
@@ -329,14 +342,15 @@ class ReferenceReject extends Error {}
  */
 function reference(input: CodeInput): CodeVerdict {
   try {
-    return { ok: true, retTargets: referenceCheck(input) };
+    const wrongReturns: number[] = [];
+    return { ok: true, retTargets: referenceCheck(input, wrongReturns), wrongReturns };
   } catch (e) {
     if (e instanceof ReferenceReject) return { ok: false, reason: e.message };
     throw e;
   }
 }
 
-function referenceCheck(input: CodeInput): Uint32Array | null {
+function referenceCheck(input: CodeInput, wrongReturns: number[]): Uint32Array | null {
   const { code, maxStack, maxLocals, handlers, cp } = input;
   const n = code.length;
   const fail = (why: string): never => {
@@ -347,7 +361,6 @@ function referenceCheck(input: CodeInput): Uint32Array | null {
   if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
   const returns = returnOpcode(input.desc);
   if (returns === null) fail(`the method's descriptor ${input.desc} is not one`);
-  const returnNames = ['ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn', 'return'];
 
   const u1 = (i: number): number => code[i]!;
   const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
@@ -430,7 +443,7 @@ function referenceCheck(input: CodeInput): Uint32Array | null {
     else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
     else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
     else if (op >= 0xac && op <= 0xb1) {
-      if (op !== returns) fail(`pc ${pc}: ${returnNames[op - 0xac]} in a method of descriptor ${input.desc}, which returns by ${returnNames[returns! - 0xac]}`);
+      if (op !== returns) wrongReturns.push(pc);
     } else if (op === 0x12 || op === 0x13) {
       constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
       pop = 0;
@@ -570,7 +583,12 @@ function libraryInputs(): CodeInput[] {
 }
 
 const same = (a: CodeVerdict, b: CodeVerdict): boolean =>
-  a.ok === b.ok && (a.ok ? JSON.stringify([...(a.retTargets ?? [])]) === JSON.stringify([...((b as typeof a).retTargets ?? [])]) && (a.retTargets === null) === ((b as typeof a).retTargets === null) : a.reason === (b as { reason: string }).reason);
+  a.ok === b.ok &&
+  (a.ok
+    ? JSON.stringify([...(a.retTargets ?? [])]) === JSON.stringify([...((b as typeof a).retTargets ?? [])]) &&
+      (a.retTargets === null) === ((b as typeof a).retTargets === null) &&
+      JSON.stringify(a.wrongReturns) === JSON.stringify((b as typeof a).wrongReturns)
+    : a.reason === (b as { reason: string }).reason);
 
 describe('exception tables of any size', () => {
   it('checks a method of 65,535 instructions and 65,535 handlers covering all of it in well under a second', () => {

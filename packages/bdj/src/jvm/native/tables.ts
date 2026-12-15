@@ -108,6 +108,7 @@ import {
   METHOD_RETURNS_WIDE,
   METHOD_VTABLE_INDEX,
   OBJECT_HEADER_BYTES,
+  QUICK_WRONG_RETURN,
   OBJECT_LENGTH,
   TABLE_CHUNK_MASK,
   TABLE_CHUNK_RECORDS,
@@ -522,8 +523,8 @@ export function codeRejection(m: JMethod): string | undefined {
 
 /**
  * The address of a method's code in the block, written on the first request: its word code (interpreter.ts
- * `wordCode`, one 32-bit word per bytecode byte at the same pcs, no instruction rewritten, constant-pool operands as
- * their indices), with its exception table in the same pcs (an entry's catch word is the class id when the class's
+ * `wordCode`, one 32-bit word per bytecode byte at the same pcs, no instruction rewritten but each return of another
+ * kind than the method's descriptor's, written as QUICK_WRONG_RETURN, constant-pool operands as their indices), with its exception table in the same pcs (an entry's catch word is the class id when the class's
  * constant is resolved by then or once a handler search resolves it, else TABLE_UNRESOLVED with the constant-pool
  * index) and, for a method with jsr, the bitmap of its ret targets. 0 for a method without code or without a record.
  *
@@ -549,6 +550,7 @@ export function codeFor(m: JMethod): number {
     return 0;
   }
   const words = wordCode(m);
+  for (const pc of verdict.wrongReturns) words[pc] = QUICK_WRONG_RETURN;
   const handlers = code.handlers;
   const at = table(words.length);
   const handlerTable = table((handlers.length * HANDLER_BYTES) >>> 2);
