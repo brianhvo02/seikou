@@ -733,9 +733,11 @@ export function writtenCode(m: JMethod): number {
  * METHOD_CODE_REJECTED in its record and no code, the reason is kept (codeRejection), and 0 is answered then and on
  * every request after it. The tables are allocated before the record changes, as linking allocates (the reserve, never
  * a collection), so it may be called wherever a class may be linked; throws NoRoomForTables, with the record
- * unchanged.
+ * unchanged. The address, once known, is kept on the method (JMethod.loopCode) and answered from there.
  */
 export function codeFor(m: JMethod): number {
+  const known = m.loopCode;
+  if (known !== undefined) return known;
   const code = m.code;
   if (code === null || m.id === 0) return 0;
   const rec = methodRecordAt(m.id);
@@ -743,7 +745,7 @@ export function codeFor(m: JMethod): number {
   const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
   if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
   const written = U32[(rec + METHOD_CODE) >>> 2]!;
-  if (written !== 0) return written;
+  if (written !== 0) return (m.loopCode = written);
   const verdict = checkMethodCode(m);
   if (!verdict.ok) {
     rejections.set(m, verdict.reason);
@@ -772,6 +774,7 @@ export function codeFor(m: JMethod): number {
   U32[(rec + METHOD_RET_TARGETS) >>> 2] = retTargets;
   U32[(rec + METHOD_CODE) >>> 2] = at;
   keptChanged();
+  m.loopCode = at;
   return at;
 }
 

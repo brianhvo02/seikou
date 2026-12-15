@@ -120,6 +120,12 @@ export interface JMethod {
    * method, so that it goes with it and no other method can be handed it.
    */
   loopCall?: object | undefined;
+  /**
+   * The address of the method's code in the block once native/tables.ts codeFor has written it (undefined until then):
+   * kept on the method, so that repeated lookups need not read its record. Code once written never moves or changes
+   * its address while the method's record is live.
+   */
+  loopCode?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
   /**
@@ -355,6 +361,7 @@ export class JClass {
         frameLocals: undefined,
         frameSlots: undefined,
         loopCall: undefined,
+        loopCode: undefined,
         tiny: undefined,
         quick: undefined,
         refs: undefined,

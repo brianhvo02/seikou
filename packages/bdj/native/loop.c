@@ -1809,6 +1809,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         lb = end;
         EXIT(BDJ_EXIT_CALL, callee, resolved);
       }
+      /* the instruction after the call in the caller's record, for TypeScript (driver.ts callExit) */
+      bdj_frame_set_next_pc(f, next);
       EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
     }
     uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
@@ -1821,6 +1823,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       lock = (cflags & BDJ_METHOD_IS_STATIC) != 0 ? (lr == 0 ? 0 : bdj_u32(lr + BDJ_CLASS_MIRROR)) : GET_U(base);
       uint32_t le = lock == 0 || token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
       if (le == 0 || end > BDJ_THREAD_MAX_SLOTS || end > vals_limit || depth >= frames_cap || !monitor_enter(le, token)) {
+        bdj_frame_set_next_pc(f, next);
         EXIT(BDJ_EXIT_CALL, callee, resolved);
       }
     }

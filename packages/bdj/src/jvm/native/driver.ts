@@ -114,7 +114,6 @@ import {
   FRAME_PC,
   FRAME_RECORD_BYTES,
   FRAME_SP,
-  METHOD_CODE,
   METHOD_CODE_LENGTH,
   METHOD_FLAGS,
   METHOD_IS_LIVE,
@@ -996,9 +995,15 @@ function methodOf(jvm: Jvm, id: number): JMethod {
   return m;
 }
 
-/** The method of `t`'s top frame. */
+/**
+ * The method of `t`'s top frame, which the loop ran (its record live when it entered the frame): JvmTables.methodOfLoop,
+ * without reading the record again.
+ */
 function topMethod(jvm: Jvm, t: JThread): JMethod {
-  return methodOf(jvm, U32[(nativeTopFrame(t) + FRAME_METHOD) >>> 2]!);
+  const id = U32[(nativeTopFrame(t) + FRAME_METHOD) >>> 2]!;
+  const m = jvm.tables?.methodOfLoop(id);
+  if (m === undefined) throw new Error(`method id ${id} is not one of this virtual machine's`);
+  return m;
 }
 
 /** Whether `at` is a live object's offset. */
@@ -1082,19 +1087,13 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   const m = topMethod(jvm, t);
   const hook = m.loopHooks?.get(pc);
   if (hook === undefined) throw new Error(`fatal: no loop hook at pc ${pc} of ${m.nativeKey}`);
-  const f = nativeFrame(t, t.native!.depth() - 1);
-  const count = Math.max(m.code!.maxLocals, m.argSlots);
-  const descs: (string | null)[] = [];
-  if (!m.isStatic) descs.push('L');
-  for (const a of m.argTypes) {
-    descs.push(a);
-    if (slotsOf(a) === 2) descs.push(null);
-  }
-  while (descs.length < count) descs.push('I');
+  const base = U32[(nativeTopFrame(t) + FRAME_BASE) >>> 2]!;
+  const descs = hookLocalsOf(m);
+  const count = descs.length;
   const locals: JValue[] = [];
   for (let i = 0; i < count; i++) {
     const d = descs[i]!;
-    locals.push(d === null ? null : readSlot(t, f.base + i, d));
+    locals.push(d === null ? null : readSlot(t, base + i, d));
   }
   const before = locals.slice();
   t.quiet++;
@@ -1106,11 +1105,33 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
   }
   for (let i = 0; i < count; i++) {
     const d = descs[i]!;
-    if (d !== null && !Object.is(locals[i], before[i])) writeSlot(t, f.base + i, d, locals[i]!);
+    if (d !== null && !Object.is(locals[i], before[i])) writeSlot(t, base + i, d, locals[i]!);
   }
   const bytes = m.code!.code;
   const to = next === DECLINE ? pc + ((((bytes[pc + 1]! << 8) | bytes[pc + 2]!) << 16) >> 16) : next;
   setNativeFramePc(t, to, to);
+}
+
+/** The methods' local variables' descriptors a hook reads (hookLocalsOf), made once per method. */
+const hookLocals = new WeakMap<JMethod, readonly (string | null)[]>();
+
+/**
+ * The descriptor of each of `m`'s local variables as a loop hook reads them: the receiver's, the arguments' (a long's
+ * or a double's second slot null), then int for the rest of its max locals. Made once per method and kept.
+ */
+function hookLocalsOf(m: JMethod): readonly (string | null)[] {
+  const known = hookLocals.get(m);
+  if (known !== undefined) return known;
+  const count = Math.max(m.code!.maxLocals, m.argSlots);
+  const descs: (string | null)[] = [];
+  if (!m.isStatic) descs.push('L');
+  for (const a of m.argTypes) {
+    descs.push(a);
+    if (slotsOf(a) === 2) descs.push(null);
+  }
+  while (descs.length < count) descs.push('I');
+  hookLocals.set(m, descs);
+  return descs;
 }
 
 // --- calls ---------------------------------------------------------------------------------------------------------
@@ -1307,8 +1328,8 @@ function callExit(jvm: Jvm, t: JThread): void {
     callFromExit(jvm, t, pc, selected, u32[(at + THREAD_EXIT_B) >>> 2]!);
     return;
   }
-  const code = u32[(methodRecordAt(u32[(f + FRAME_METHOD) >>> 2]!) + METHOD_CODE) >>> 2]!;
-  const next = pc + (u32[(code >>> 2) + pc] === QUICK_INVOKEINTERFACE ? 5 : 3);
+  // the loop leaves the instruction after the call in the caller's record
+  const next = u32[(f + FRAME_NEXT_PC) >>> 2]!;
   const argsBase = u32[(at + THREAD_SP) >>> 2]! - m.argSlots;
   if (!(argsBase >= u32[(f + FRAME_BASE) >>> 2]! && argsBase + m.argSlots <= u32[(f + FRAME_END) >>> 2]!)) {
     throw new RangeError(`the arguments at ${argsBase} are outside the top frame`);

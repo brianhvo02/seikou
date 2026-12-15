@@ -685,7 +685,8 @@ static void check_c_calls(uint32_t first) {
  * bdj_native_done writes the value and the caller returns it. No marker is pushed for a synchronized native, one with an intrinsic, or when the frames area is full;
  * and bdj_native_done changes nothing for a depth below 2 or past the frames area or the limit, slots over 2, a top
  * frame that is no marker, or a caller whose frame has no room for the value or passes the values area. No access of
- * any run is made at or past the top. The block is left as it was.
+ * any run is made at or past the top. Where no marker is pushed, the caller's record holds the instruction after the
+ * call as its next pc. The block is left as it was.
  */
 static void check_native_marker(uint32_t first) {
   const uint32_t caller_words[] = {
@@ -776,19 +777,20 @@ static void check_native_marker(uint32_t first) {
   }
   exit = bdj_run(rec, 1000);
   if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 42) fail("the caller did not return the native's value", (unsigned)exit);
-  /* no marker: a synchronized native, one with an intrinsic, a full frames area */
+  /* no marker: a synchronized native, one with an intrinsic, a full frames area; the caller's next pc for TypeScript */
   const uint32_t flags[3] = {native | BDJ_METHOD_IS_SYNCHRONIZED, native | BDJ_METHOD_HAS_INTRINSIC, native};
   const uint32_t capacities[3] = {4, 4, 1};
   for (int k = 0; k < 3; k++) {
     ENTER(flags[k], capacities[k]);
     exit = bdj_run(rec, 1000);
-    if (exit != BDJ_EXIT_CALL || bdj_thread_depth(rec) != 1 || word(frames + BDJ_FRAME_SP) != 4 || word(frames + BDJ_FRAME_PC) != 2 || word(marker) != 0xeeeeeeeeu) {
+    if (exit != BDJ_EXIT_CALL || bdj_thread_depth(rec) != 1 || word(frames + BDJ_FRAME_SP) != 4 || word(frames + BDJ_FRAME_PC) != 2 ||
+        word(frames + BDJ_FRAME_NEXT_PC) != 5 || word(marker) != 0xeeeeeeeeu) {
       fail("the loop pushed a marker it must leave to TypeScript", (unsigned)k);
     }
   }
   if (bdj_trace_max >= end) fail("a native's marker read or wrote at or past the top", bdj_trace_max);
   if (refused == sizeof forged / sizeof forged[0]) {
-    printf("native-check: a native's marker pushed by the loop and popped with its value; forged threads refused, no marker where TypeScript takes the call\n");
+    printf("native-check: a native's marker pushed by the loop and popped with its value; forged threads refused, no marker where TypeScript takes the call, the instruction after it in the caller's record\n");
   }
   #undef ENTER
   #undef SAME

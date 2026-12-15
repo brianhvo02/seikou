@@ -1283,7 +1283,8 @@
  * enter itself: THREAD_EXIT_A is the method selected (0 when the selection found none in the receiver's tables, or
  * found a method with no live record), THREAD_EXIT_B the resolved method (the quick form's operand). The loop exits so
  * for a method that is native, abstract, synchronized, has an intrinsic, has no code written yet (METHOD_CODE 0, which
- * includes code the check rejected: METHOD_CODE_REJECTED) or no record. TypeScript selects again when THREAD_EXIT_A is
+ * includes code the check rejected: METHOD_CODE_REJECTED) or no record. Without a marker, the caller's record holds the
+ * call's pc and the instruction after it as its next pc (FRAME_NEXT_PC). TypeScript selects again when THREAD_EXIT_A is
  * 0, then carries out the call (a native or an intrinsic run; AbstractMethodError; VerifyError; a monitor entered and
  * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again. For a native that is
  * not synchronized and has no intrinsic (METHOD_IS_NATIVE without METHOD_IS_SYNCHRONIZED or METHOD_HAS_INTRINSIC), when
