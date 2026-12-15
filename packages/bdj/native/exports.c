@@ -19,6 +19,7 @@
 BDJ_EXPORT("bdj_alloc") uint32_t bdj_alloc(uint32_t bytes);
 BDJ_EXPORT("bdj_layout_version") uint32_t bdj_layout_version(void);
 BDJ_EXPORT("bdj_selftest") uint32_t bdj_selftest(uint32_t x);
+BDJ_EXPORT("bdj_assignable") uint32_t bdj_assignable(uint32_t from, uint32_t to);
 BDJ_EXPORT("bdj_class_record") uint32_t bdj_class_record(uint32_t id);
 BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
 BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
@@ -38,6 +39,10 @@ uint32_t bdj_class_record(uint32_t id) {
 
 uint32_t bdj_method_record(uint32_t id) {
   return bdj_method_at(id);
+}
+
+uint32_t bdj_assignable(uint32_t from, uint32_t to) {
+  return bdj_is_assignable(from, to) ? 1u : 0u;
 }
 
 /* The int bdj_slot_check puts at the k-th of its int slots. */

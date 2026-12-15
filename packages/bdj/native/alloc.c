@@ -5,6 +5,16 @@
  * TypeScript (growing the block, the large free list, splitting a span, allocating from the reserve) it refuses with
  * 0 before writing anything.
  *
+ * A free span's first word, the next span's offset, lies in memory Java code could reach through a forged reference
+ * (code over the block is not checked for its types; bdj.h BDJ_REF_OK). So a span taken from a list is used only when
+ * it lies, 8-aligned, between the first object and HEAP_TOP; otherwise the allocation is refused, changing nothing,
+ * and the C code never writes outside the block's objects through a corrupted list.
+ *
+ * Memory it hands out is zero: a span from a list is zeroed here, and the never-used end of the block (from HEAP_TOP,
+ * which never goes down) is zero as the memory was made: the C code writes nothing at or above HEAP_TOP (every
+ * write it makes through a reference is tested against it), and TypeScript's allocator takes the same end of the
+ * block as zero (block.ts, Block.alloc).
+ *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
@@ -23,6 +33,8 @@ uint32_t bdj_alloc(uint32_t bytes) {
     uint32_t head = BDJ_HEAP_HEADS + (uint32_t)(n >> 3) * 4;
     at = bdj_u32(head);
     if (at != 0) {
+      uint32_t first = bdj_u32(BDJ_HEAP_MARKS) + bdj_u32(BDJ_HEAP_MARKS_BYTES);
+      if (at < first || (at & 7u) != 0 || (uint64_t)at + n > bdj_u32(BDJ_HEAP_TOP)) return 0;
       /* a free span's first word is the next one's offset */
       bdj_set_u32(head, bdj_u32(at));
       for (uint32_t p = at, end = at + (uint32_t)n; p < end; p += 8) bdj_set_i64(p, 0);

@@ -5,7 +5,7 @@
  * bits, except that any NaN equals any NaN: NaN bit patterns are not compared, since Java defines no arithmetic NaN's
  * payload and a JavaScript number need not keep one; the one rule Java does give for a NaN's bits, that fneg and
  * dneg flip only the sign, is checked in C on raw slot bits that never pass through a number), or the same exception
- * at the same pc, or, stopped by the budget, the same pc. Both Jvms run on one heap, on the C module's memory. Every
+ * at the same pc (its class and message), or, stopped by the budget, the same pc. Both Jvms run on one heap, on the C module's memory. Every
  * method also passes through the code check before C runs it (codeFor); a rejection fails the comparison.
  *
  * Copyright (C) 2026 Seikou contributors
@@ -21,16 +21,16 @@ import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
 import { classOf } from '@seikou/bdj/jvm/object';
-import { I32, U32, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, U32, classForId, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
-import { executeNative } from '@seikou/bdj/jvm/native/driver';
-import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_REJECTED, METHOD_FLAGS, THROW_NEW_ARITHMETIC, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
+import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
-import { codeFor, codeRejection, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
+import { codeFor, codeRejection, methodRecordAt, recordIsAssignable } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread } from '@seikou/bdj/jvm/native/threads-native';
-import { VirtualClock, assembleClass, type AsmMethod } from '../helpers/jvm-asm';
+import { VirtualClock, assembleClass, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -41,8 +41,6 @@ const BOOT = [
 ];
 const SIZES: HeapSizes = { initial: 32 * 1024 * 1024, max: 128 * 1024 * 1024 };
 
-/** The exceptions the C loop names by THROW_NEW_ value. */
-const THROW_NEW_CLASSES: Readonly<Record<number, string>> = { [THROW_NEW_ARITHMETIC]: 'java/lang/ArithmeticException' };
 
 // --- a small assembler with labels ---------------------------------------------------------------------------------
 
@@ -250,9 +248,9 @@ interface Pair {
 }
 
 let classCount = 0;
-/** Defines a class of `methods` (named uniquely) in both Jvms, on the boot loader. */
-function defineBoth(methods: readonly AsmMethod[], name = `d/C${classCount++}`): Pair {
-  const bytes = assembleClass(name, methods);
+/** Defines a class of `methods` (named uniquely) in both Jvms, on the boot loader, with `statics`, a superclass and `opts`. */
+function defineBoth(methods: readonly AsmMethod[], name = `d/C${classCount++}`, statics: readonly [string, string][] = [], superName?: string, opts?: AsmClassOptions): Pair {
+  const bytes = assembleClass(name, methods, statics, superName, opts);
   tsJvm.loader.define(name, bytes, null, null);
   nJvm.loader.define(name, bytes, null, null);
   return { ts: tsJvm.loader.loadBoot(name)!, nat: nJvm.loader.loadBoot(name)! };
@@ -261,31 +259,46 @@ function defineBoth(methods: readonly AsmMethod[], name = `d/C${classCount++}`):
 /** How a run ended, in terms both modes share. */
 type Outcome =
   | { readonly kind: 'value'; readonly value: JValue | undefined; readonly used?: number }
-  | { readonly kind: 'throw'; readonly cls: string; readonly pc: number }
+  | { readonly kind: 'throw'; readonly cls: string; readonly message: string | null; readonly pc: number }
   | { readonly kind: 'budget'; readonly pc: number };
 
-/** Runs `m` in the TypeScript interpreter on a thread of its own, with `budget` instructions at most. */
+/** The thread runTs runs, whose values are roots of tsJvm's collections while it runs (it is not the scheduler's). */
+let tsThread: JThread | null = null;
+
+/**
+ * Runs `m` in the TypeScript interpreter on a thread of its own, with `budget` instructions at most. A slice the
+ * interpreter ends for want of room is followed by a collection, as the scheduler makes, and the run goes on.
+ */
 function runTs(m: JMethod, args: readonly JValue[], budget = 1e9, count = false): Outcome {
   const t = new JThread(nextId++, null);
+  tsThread = t;
   let value: JValue | undefined;
   let thrown: number | null = null;
   let throwPc = -1;
   complete(tsJvm, t, new Invoke(m, args, (ret) => ((value = ret), undefined), (e) => ((thrown = e), undefined)));
   setUnwindObserver((_e, method) => {
-    if (throwPc < 0 && method !== null) throwPc = (t.frames[t.frames.length - 1] as Frame).pc;
+    if (throwPc < 0 && method === m) throwPc = (t.frames[t.frames.length - 1] as Frame).pc;
   });
   const profile: BytecodeProfile | null = count ? { bytecodes: new Map(), calls: new Map() } : null;
   setBytecodeProfile(profile);
   let reason;
   try {
-    reason = execute(tsJvm, t, budget);
+    for (;;) {
+      reason = execute(tsJvm, t, budget);
+      if (reason !== 'budget' || t.allocFailedAt < 0) break;
+      tsJvm.collect();
+    }
   } finally {
     setUnwindObserver(null);
     setBytecodeProfile(null);
+    tsThread = null;
   }
   if (reason === 'budget') return { kind: 'budget', pc: (t.frames[t.frames.length - 1] as Frame).pc };
   if (reason !== 'finished') throw new Error(`the TypeScript run of ${m.nativeKey} ended ${reason}`);
-  if (thrown !== null) return { kind: 'throw', cls: classOf(thrown).name, pc: throwPc };
+  if (thrown !== null) {
+    const message = tsJvm.heap.jsString(tsJvm.getField(thrown, 'detailMessage', 'Ljava/lang/String;') as number | null);
+    return { kind: 'throw', cls: classOf(thrown).name, message, pc: throwPc };
+  }
   return { kind: 'value', value, ...(profile ? { used: profile.bytecodes.get(m) ?? 0 } : {}) };
 }
 
@@ -294,7 +307,7 @@ function runNative(m: JMethod, args: readonly JValue[], budget = 1e9, slice?: nu
   const o = executeNative(nJvm, native, m, args, { thread: nThread, budget, ...(slice !== undefined ? { slice } : {}) });
   if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}: ${o.reason}`);
   if (o.exit === EXIT_BUDGET) return { kind: 'budget', pc: o.pc };
-  if (o.exit === EXIT_THROW_NEW) return { kind: 'throw', cls: THROW_NEW_CLASSES[o.exitA] ?? `THROW_NEW ${o.exitA}`, pc: o.pc };
+  if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) return { kind: 'throw', cls: o.exception!.cls, message: o.exception!.message, pc: o.pc };
   expect(o.exit).toBe(EXIT_RETURNED);
   return { kind: 'value', value: o.value, used: budget - o.budgetLeft };
 }
@@ -308,7 +321,7 @@ function sameValue(a: JValue | undefined, b: JValue | undefined): boolean {
 function sameOutcome(a: Outcome, b: Outcome): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind === 'value') return sameValue(a.value, (b as typeof a).value);
-  if (a.kind === 'throw') return a.cls === (b as typeof a).cls && a.pc === (b as typeof a).pc;
+  if (a.kind === 'throw') return a.cls === (b as typeof a).cls && a.message === (b as typeof a).message && a.pc === (b as typeof a).pc;
   return a.pc === (b as typeof a).pc;
 }
 
@@ -352,6 +365,14 @@ beforeAll(async () => {
   createHeapOn(SIZES, memoryBacking(native.memory));
   tsJvm = newJvm();
   nJvm = newJvm(native);
+  tsJvm.natives.addRoots({
+    roots: (_exact, maybe) => {
+      const t = tsThread;
+      if (t === null) return;
+      for (const v of t.values) if (typeof v === 'number') maybe(v);
+      for (let i = 0; i < t.held.length; i += 2) maybe(t.held[i]!);
+    },
+  });
   nThread = new JThread(nextId++, null);
   expect(createNativeThread(nJvm, nThread)).not.toBeNull();
   const object = tsJvm.loader.loadBoot('java/lang/Object')!;
@@ -460,7 +481,7 @@ describe('arithmetic, logic, conversions and comparisons', () => {
     const o = sameInBothModes(pair2, 'i', '(II)I', [[5, 0], [INT_MIN, 0], [0, 0]]);
     expect(o.every((x) => x.kind === 'throw' && x.pc === 6 && x.cls === 'java/lang/ArithmeticException')).toBe(true);
     const p = sameInBothModes(pair2, 'r', '(JJ)J', [[5n, 0n], [LONG_MIN, -1n]]);
-    expect(p[0]).toEqual({ kind: 'throw', cls: 'java/lang/ArithmeticException', pc: 4 });
+    expect(p[0]).toEqual({ kind: 'throw', cls: 'java/lang/ArithmeticException', message: '/ by zero', pc: 4 });
     expect(p[1]).toEqual({ kind: 'value', value: 0n });
   });
 
@@ -951,12 +972,492 @@ describe('the budget', () => {
 describe('what the loop does not carry out', () => {
   it('exits with UNSUPPORTED naming the opcode, which the driver throws, and leaves the thread to run again', () => {
     const pair = defineBoth([
-      { name: 'k', desc: '()I', maxLocals: 0, code: [LDC_W, { c: ['int', 12345] }, IRETURN] },
+      { name: 'k', desc: '()I', maxLocals: 0, code: [ACONST_NULL, 0xbf] },
       { name: 'one', desc: '()I', maxLocals: 0, code: [ICONST_0 + 1, IRETURN] },
     ]);
-    expect(runTs(pair.ts.methods.get('k()I')!, [])).toEqual({ kind: 'value', value: 12345 });
-    expect(() => runNative(pair.nat.methods.get('k()I')!, [])).toThrow(/does not carry out opcode 0x13 at pc 0/);
+    expect(runTs(pair.ts.methods.get('k()I')!, [])).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    expect(() => runNative(pair.nat.methods.get('k()I')!, [])).toThrow(/does not carry out opcode 0xbf at pc 1/);
     // the thread is free again
     sameInBothModes(pair, 'one', '()I', [[]]);
+  });
+});
+
+// --- objects and arrays --------------------------------------------------------------------------------------------
+
+const LDC = 0x12, LDC2_W = 0x14, POP = 0x57, DUP = 0x59, IF_ACMPEQ = 0xa5, ATHROW = 0xbf;
+const GETSTATIC = 0xb2, PUTSTATIC = 0xb3, GETFIELD = 0xb4, PUTFIELD = 0xb5, NEW = 0xbb, NEWARRAY = 0xbc, ANEWARRAY = 0xbd;
+const ARRAYLENGTH = 0xbe, CHECKCAST = 0xc0, INSTANCEOF = 0xc1, MULTIANEWARRAY = 0xc5, AALOAD = 0x32, AASTORE = 0x53, IFNULL = 0xc6;
+
+/** Code: bytes and constant-pool operands (2-byte, or 1-byte for ldc). */
+type Code = (number | { readonly c: Const } | { readonly c1: Const })[];
+/** The bytes `code` takes. */
+const codeBytes = (code: Code): number => code.reduce<number>((n, x) => n + (typeof x === 'number' ? 1 : 'c' in x ? 2 : 1), 0);
+
+/** A field's descriptor letter and the kind of value that carries it on the stack. */
+const FIELD_KINDS = ['Z', 'B', 'C', 'S', 'I', 'F', 'J', 'D', 'L'] as const;
+type FieldKind = (typeof FIELD_KINDS)[number];
+const stackKind = (k: FieldKind): Kind => (k === 'Z' || k === 'B' || k === 'C' || k === 'S' ? 'I' : k);
+const fieldDesc = (k: FieldKind): string => (k === 'L' ? OBJ : k);
+/** Values for a field of kind `k`: what Java code may store there, including ints beyond a narrow field's range. */
+function fieldValues(k: FieldKind, seed: number): JValue[][] {
+  if (k === 'L') return [[null], [objA], [objB]];
+  const sk = stackKind(k) as Exclude<Kind, 'L'>;
+  const extra = sk === 'I' ? [0x1ff, 0x1ffff, -129, 128, 255, 256, 65535, 65536, -32769, 32768].map((v) => [v]) : [];
+  return [...tuples([sk], seed, 12), ...extra];
+}
+
+/** The word at `pc` of `m`'s code in the block, and the code's length there. */
+function blockWord(m: JMethod, pc: number): { word: number; length: number } {
+  return { word: U32[(codeFor(m) >>> 2) + pc]!, length: U32[(methodRecordAt(m.id) + METHOD_CODE_LENGTH) >>> 2]! };
+}
+
+/**
+ * sameInBothModes, with the instructions at `pcs` of the C mode's method checked: their opcodes as the class file has
+ * them before the first run (which resolves and rewrites them), quick forms after, the code's length unchanged; the
+ * later tuples run the quick forms.
+ */
+function quickensInBothModes(pair: Pair, name: string, desc: string, argTuples: readonly (readonly JValue[])[], pcs: readonly number[]): Outcome[] {
+  const m = pair.nat.methods.get(name + desc)!;
+  // the code is written into the block at the first run: write it now to see the words before
+  expect(codeFor(m)).not.toBe(0);
+  const bytes = m.code!.code;
+  const before = pcs.map((pc) => blockWord(m, pc));
+  pcs.forEach((pc, i) => expect(before[i]!.word, `${name} pc ${pc} before`).toBe(bytes[pc]));
+  const out = sameInBothModes(pair, name, desc, argTuples);
+  pcs.forEach((pc, i) => {
+    const after = blockWord(m, pc);
+    expect(after.word, `${name} pc ${pc} after`).toBeGreaterThanOrEqual(0x100);
+    expect(after.length).toBe(before[i]!.length);
+  });
+  return out;
+}
+
+const LOAD_OF: Record<Kind, number> = LOAD;
+const RET_OF: Record<Kind, number> = RETURNS;
+
+describe('fields', () => {
+  let n = 0;
+  const unique = (base: string): string => `${base}${n++}`;
+
+  /** A class with an instance field and a static field of every kind, named f<kind>, and a subclass of it. */
+  function fieldClasses(): { f: string; g: string; s: string } {
+    const f = unique('d/F');
+    const g = unique('d/G');
+    const s = unique('d/S');
+    const fields = FIELD_KINDS.map((k) => [`f${k}`, fieldDesc(k)] as [string, string]);
+    defineBoth([], f, [], undefined, { instanceFields: fields });
+    defineBoth([], g, [], f);
+    defineBoth([], s, fields);
+    return { f, g, s };
+  }
+
+  it('every kind of instance and static field, written and read, through the class and through a subclass, then quick', () => {
+    const { f, g, s } = fieldClasses();
+    const methods: AsmMethod[] = [];
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const slots = wide(sk) ? 2 : 1;
+      const ref = (cls: string): { c: Const } => ({ c: ['field', cls, `f${k}`, fieldDesc(k)] });
+      const inst = (cls: string, owner: string): Code => [
+        NEW, { c: ['class', cls] }, ASTORE, slots, ALOAD, slots, LOAD_OF[sk], 0, PUTFIELD, ref(owner), ALOAD, slots, GETFIELD, ref(owner), RET_OF[sk],
+      ];
+      methods.push({ name: `inst${k}`, desc: methodDesc([sk], sk), maxLocals: slots + 1, maxStack: 4, code: inst(f, f) });
+      methods.push({ name: `sub${k}`, desc: methodDesc([sk], sk), maxLocals: slots + 1, maxStack: 4, code: inst(g, g) });
+      methods.push({ name: `stat${k}`, desc: methodDesc([sk], sk), maxLocals: slots, maxStack: 4, code: [LOAD_OF[sk], 0, PUTSTATIC, ref(s), GETSTATIC, ref(s), RET_OF[sk]] });
+      methods.push({ name: `zero${k}`, desc: methodDesc([], sk), maxLocals: 0, maxStack: 2, code: [NEW, { c: ['class', f] }, GETFIELD, ref(f), RET_OF[sk]] });
+    }
+    const pair = defineBoth(methods);
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const desc = methodDesc([sk], sk);
+      quickensInBothModes(pair, `inst${k}`, desc, fieldValues(k, 40), [0, 9, 14]);
+      quickensInBothModes(pair, `sub${k}`, desc, fieldValues(k, 41), [0, 9, 14]);
+      quickensInBothModes(pair, `stat${k}`, desc, fieldValues(k, 42), [2, 5]);
+      const z = quickensInBothModes(pair, `zero${k}`, methodDesc([], sk), [[], []], [0, 3]);
+      expect(sameValue((z[0] as { value: JValue }).value, k === 'L' ? null : k === 'J' ? 0n : 0)).toBe(true);
+    }
+  });
+
+  it('a null receiver for every field instruction, and a static instruction on an instance field and back', () => {
+    const { f, s } = fieldClasses();
+    const methods: AsmMethod[] = [];
+    const zeroOf: Record<Kind, number> = { I: ICONST_0, J: LCONST_0, F: 0x0b, D: 0x0e, L: ACONST_NULL };
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      const ref: { c: Const } = { c: ['field', f, `f${k}`, fieldDesc(k)] };
+      methods.push({ name: `get${k}`, desc: methodDesc([], sk), maxLocals: 0, code: [ACONST_NULL, GETFIELD, ref, RET_OF[sk]] });
+      methods.push({ name: `put${k}`, desc: '()V', maxLocals: 0, code: [ACONST_NULL, zeroOf[sk], PUTFIELD, ref, RETURN] });
+    }
+    methods.push({ name: 'staticAsInstance', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', f, 'fI', 'I'] }, IRETURN] });
+    methods.push({ name: 'instanceAsStatic', desc: '()I', maxLocals: 0, code: [ACONST_NULL, GETFIELD, { c: ['field', s, 'fI', 'I'] }, IRETURN] });
+    methods.push({ name: 'noField', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', s, 'missing', 'I'] }, IRETURN] });
+    const pair = defineBoth(methods);
+    for (const k of FIELD_KINDS) {
+      const sk = stackKind(k);
+      for (const [name, desc, pc] of [[`get${k}`, methodDesc([], sk), 1], [`put${k}`, '()V', 2]] as const) {
+        const [o] = sameInBothModes(pair, name, desc, [[], []]);
+        expect(o).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc });
+      }
+    }
+    expect(sameInBothModes(pair, 'staticAsInstance', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IncompatibleClassChangeError' });
+    expect(sameInBothModes(pair, 'instanceAsStatic', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IncompatibleClassChangeError' });
+    expect(sameInBothModes(pair, 'noField', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoSuchFieldError' });
+  });
+
+  it('a static of a class not yet initialised: its initialiser runs once; one whose initialiser throws; new of such a class', () => {
+    const count = unique('d/Count');
+    const u = unique('d/U');
+    const w = unique('d/W');
+    const t = unique('d/T');
+    const bump: Code = [GETSTATIC, { c: ['field', count, 'n', 'I'] }, ICONST_0 + 1, IADD, PUTSTATIC, { c: ['field', count, 'n', 'I'] }];
+    defineBoth([], count, [['n', 'I']]);
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [...bump, BIPUSH, 42, PUTSTATIC, { c: ['field', u, 'v', 'I'] }, RETURN] }], u, [['v', 'I']]);
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [...bump, RETURN] }], w, [], undefined, { instanceFields: [['x', 'I']] });
+    defineBoth([{ name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, code: [ACONST_NULL, ATHROW] }], t, [['v', 'I']]);
+    const pair = defineBoth([
+      { name: 'u', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', u, 'v', 'I'] }, IRETURN] },
+      { name: 'w', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', w] }, GETFIELD, { c: ['field', w, 'x', 'I'] }, IRETURN] },
+      { name: 'n', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', count, 'n', 'I'] }, IRETURN] },
+      { name: 't', desc: '()I', maxLocals: 0, code: [GETSTATIC, { c: ['field', t, 'v', 'I'] }, IRETURN] },
+      { name: 'tput', desc: '()V', maxLocals: 0, code: [ICONST_0, PUTSTATIC, { c: ['field', t, 'v', 'I'] }, RETURN] },
+    ]);
+    expect(quickensInBothModes(pair, 'u', '()I', [[], [], []], [0]).map((o) => (o as { value: number }).value)).toEqual([42, 42, 42]);
+    expect(quickensInBothModes(pair, 'w', '()I', [[], []], [0, 3]).map((o) => (o as { value: number }).value)).toEqual([0, 0]);
+    expect(sameInBothModes(pair, 'n', '()I', [[]])).toEqual([{ kind: 'value', value: 2 }]);
+    const [first, second] = sameInBothModes(pair, 't', '()I', [[], []]);
+    expect(first).toMatchObject({ kind: 'throw', cls: 'java/lang/ExceptionInInitializerError', pc: 0 });
+    expect(second).toEqual({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', message: `Could not initialize class ${t.replace('/', '.')}`, pc: 0 });
+    expect(sameInBothModes(pair, 'tput', '()V', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', pc: 1 });
+    // a static access never initialised stays unquickened in the block
+    expect(blockWord(pair.nat.methods.get('t()I')!, 0).word).toBe(QUICK_NEEDS_INIT);
+  });
+
+  it('new of an interface or an abstract class, and of a class that does not exist', () => {
+    const i = unique('d/I');
+    const a = unique('d/A');
+    defineBoth([], i, [], undefined, { access: 0x0601 });
+    defineBoth([], a, [], undefined, { access: 0x0421 });
+    const pair = defineBoth([
+      { name: 'i', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', i] }, POP, ICONST_0, IRETURN] },
+      { name: 'a', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', a] }, POP, ICONST_0, IRETURN] },
+      { name: 'x', desc: '()I', maxLocals: 0, code: [NEW, { c: ['class', 'd/NoSuchClass'] }, POP, ICONST_0, IRETURN] },
+    ]);
+    expect(sameInBothModes(pair, 'i', '()I', [[]])[0]).toEqual({ kind: 'throw', cls: 'java/lang/InstantiationError', message: i.replace('/', '.'), pc: 0 });
+    expect(sameInBothModes(pair, 'a', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/InstantiationError', pc: 0 });
+    expect(sameInBothModes(pair, 'x', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NoClassDefFoundError', pc: 0 });
+  });
+});
+
+describe('arrays', () => {
+  /** Each array type: newarray's code (0 for Object[] through anewarray), the element kind, load and store opcodes. */
+  const TYPES = [
+    { t: 'Z', code: 4, k: 'I', load: 0x33, store: 0x54 },
+    { t: 'C', code: 5, k: 'I', load: 0x34, store: 0x55 },
+    { t: 'F', code: 6, k: 'F', load: 0x30, store: 0x51 },
+    { t: 'D', code: 7, k: 'D', load: 0x31, store: 0x52 },
+    { t: 'B', code: 8, k: 'I', load: 0x33, store: 0x54 },
+    { t: 'S', code: 9, k: 'I', load: 0x35, store: 0x56 },
+    { t: 'I', code: 10, k: 'I', load: 0x2e, store: 0x4f },
+    { t: 'J', code: 11, k: 'J', load: 0x2f, store: 0x50 },
+    { t: 'L', code: 0, k: 'L', load: AALOAD, store: AASTORE },
+  ] as const;
+  const make = (code: number): Code => (code === 0 ? [ANEWARRAY, { c: ['class', 'java/lang/Object'] }] : [NEWARRAY, code]);
+  const LENGTHS = [0, 1, 3, 1000, -1];
+  const INDEXES = [0, 1, 2, 999, 1000, -1, INT_MAX, INT_MIN];
+
+  it('every array type made, stored into and loaded from, values truncated as Java does, indexes in and out of range', () => {
+    const methods: AsmMethod[] = [];
+    for (const { t, code, k, load, store } of TYPES) {
+      const slots = wide(k) ? 2 : 1;
+      const arr = 2 + slots;
+      methods.push({
+        name: `rw${t}`, desc: methodDesc(['I', 'I', k], k), maxLocals: arr + 1, maxStack: 5,
+        code: [ILOAD, 0, ...make(code), ASTORE, arr, ALOAD, arr, ILOAD, 1, LOAD_OF[k], 2, store, ALOAD, arr, ILOAD, 1, load, RET_OF[k]],
+      });
+      methods.push({ name: `ld${t}`, desc: methodDesc(['I', 'I'], k), maxLocals: 2, maxStack: 3, code: [ILOAD, 0, ...make(code), ILOAD, 1, load, RET_OF[k]] });
+      methods.push({ name: `len${t}`, desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, ...make(code), ARRAYLENGTH, IRETURN] });
+    }
+    // an object of the mode's own made and stored (an object made by one Jvm is of a class the other does not have)
+    methods.push({
+      name: 'rwObject', desc: '(II)I', maxLocals: 3, maxStack: 5,
+      code: [ILOAD, 0, ...make(0), ASTORE, 2, ALOAD, 2, ILOAD, 1, NEW, { c: ['class', 'java/lang/Object'] }, AASTORE, ALOAD, 2, ILOAD, 1, AALOAD, INSTANCEOF, { c: ['class', 'java/lang/Object'] }, IRETURN],
+    });
+    const pair = defineBoth(methods);
+    for (const { t, code, k } of TYPES) {
+      const vs = k === 'L' ? [[null]] : [...tuples([k], 50 + code, 6), ...(k === 'I' ? [[0x1ff], [0x1ffff], [-129], [0x18000], [3]] : [])];
+      const rw: JValue[][] = [];
+      let i = 0;
+      for (const len of LENGTHS) for (const idx of INDEXES) rw.push([len, idx, vs[i++ % vs.length]![0]!]);
+      // and every value at a good index
+      for (const v of vs) rw.push([4, 3, v[0]!]);
+      quickensInBothModes(pair, `rw${t}`, methodDesc(['I', 'I', k], k), rw, [2]);
+      quickensInBothModes(pair, `ld${t}`, methodDesc(['I', 'I'], k), LENGTHS.flatMap((len) => INDEXES.map((idx) => [len, idx])), [2]);
+      const lens = quickensInBothModes(pair, `len${t}`, '(I)I', [...LENGTHS.map((l) => [l]), [100_000]], [2]);
+      expect(lens.slice(0, 4).map((o) => (o as { value: number }).value)).toEqual([0, 1, 3, 1000]);
+      expect(lens[4]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 2 });
+    }
+    const objs = quickensInBothModes(pair, 'rwObject', '(II)I', LENGTHS.flatMap((len) => INDEXES.map((idx) => [len, idx])), [2, 11, 20]);
+    expect(objs.filter((o) => o.kind === 'value' && o.value === 1).length).toBeGreaterThan(4);
+  });
+
+  it('a null array for every load, store and arraylength', () => {
+    const zeroOf: Record<Kind, number> = { I: ICONST_0, J: LCONST_0, F: 0x0b, D: 0x0e, L: ACONST_NULL };
+    const methods: AsmMethod[] = [{ name: 'len', desc: '()I', maxLocals: 0, code: [ACONST_NULL, ARRAYLENGTH, IRETURN] }];
+    for (const { t, k, load, store } of TYPES) {
+      methods.push({ name: `ld${t}`, desc: methodDesc([], k), maxLocals: 0, code: [ACONST_NULL, ICONST_0, load, RET_OF[k]] });
+      methods.push({ name: `st${t}`, desc: '()V', maxLocals: 0, code: [ACONST_NULL, ICONST_0, zeroOf[k], store, RETURN] });
+    }
+    const pair = defineBoth(methods);
+    expect(sameInBothModes(pair, 'len', '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 1 });
+    for (const { t, k } of TYPES) {
+      expect(sameInBothModes(pair, `ld${t}`, methodDesc([], k), [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 2 });
+      expect(sameInBothModes(pair, `st${t}`, '()V', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException', pc: 3 });
+    }
+  });
+
+  it('aastore: the wrong type, null, a subtype, into Object[], an interface array, int[][]', () => {
+    /** An array of `cls` with one element, then a store of what `value` pushes; returns 1 when it is stored. */
+    const store = (name: string, cls: string, value: Code): AsmMethod => ({
+      name, desc: '()I', maxLocals: 1, maxStack: 4,
+      code: [ICONST_0 + 1, ANEWARRAY, { c: ['class', cls] }, ASTORE, 0, ALOAD, 0, ICONST_0, ...value, AASTORE, ICONST_0 + 1, IRETURN],
+    });
+    const obj: Code = [NEW, { c: ['class', 'java/lang/Object'] }];
+    const str: Code = [LDC, { c1: ['string', 'a string'] }];
+    const methods = [
+      store('objIntoObjects', 'java/lang/Object', obj),
+      store('stringIntoObjects', 'java/lang/Object', str),
+      store('intsIntoObjects', 'java/lang/Object', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('objIntoStrings', 'java/lang/String', obj),
+      store('nullIntoStrings', 'java/lang/String', [ACONST_NULL]),
+      store('stringIntoStrings', 'java/lang/String', str),
+      store('stringIntoComparables', 'java/lang/Comparable', str),
+      store('objIntoComparables', 'java/lang/Comparable', obj),
+      store('intsIntoIntArrays', '[I', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('longsIntoIntArrays', '[I', [ICONST_0 + 2, NEWARRAY, 11]),
+      store('objIntoIntArrays', '[I', obj),
+      store('intArraysIntoCloneables', 'java/lang/Cloneable', [ICONST_0 + 2, NEWARRAY, 10]),
+      store('stringsIntoObjectArrays', '[Ljava/lang/Object;', [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/String'] }]),
+      store('objectsIntoStringArrays', '[Ljava/lang/String;', [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/Object'] }]),
+    ];
+    const pair = defineBoth(methods);
+    const got = Object.fromEntries(methods.map((m) => [m.name, quickensInBothModes(pair, m.name, m.desc, [[], []], [1])[0]!]));
+    for (const ok of ['objIntoObjects', 'stringIntoObjects', 'intsIntoObjects', 'nullIntoStrings', 'stringIntoStrings', 'stringIntoComparables', 'intsIntoIntArrays', 'intArraysIntoCloneables', 'stringsIntoObjectArrays']) {
+      expect(got[ok], ok).toEqual({ kind: 'value', value: 1 });
+    }
+    expect(got.objIntoStrings).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: 'java.lang.Object' });
+    expect(got.objIntoComparables).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: 'java.lang.Object' });
+    expect(got.longsIntoIntArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: '[J' });
+    expect(got.objIntoIntArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException' });
+    expect(got.objectsIntoStringArrays).toMatchObject({ kind: 'throw', cls: 'java/lang/ArrayStoreException', message: '[Ljava.lang.Object;' });
+  });
+
+  it('multianewarray of three dimensions, counts zero and negative, always through TypeScript', () => {
+    const m3: Code = [ILOAD, 0, ILOAD, 1, ILOAD, 2, MULTIANEWARRAY, { c: ['class', '[[[I'] }, 3, ASTORE, 3];
+    const pair = defineBoth([
+      { name: 'outer', desc: '(III)I', maxLocals: 4, code: [...m3, ALOAD, 3, ARRAYLENGTH, IRETURN] },
+      { name: 'inner', desc: '(III)I', maxLocals: 4, code: [...m3, ALOAD, 3, ICONST_0, AALOAD, ICONST_0, AALOAD, ARRAYLENGTH, IRETURN] },
+      { name: 'two', desc: '(II)I', maxLocals: 4, code: [ILOAD, 0, ILOAD, 1, MULTIANEWARRAY, { c: ['class', '[[[J'] }, 2, ICONST_0, AALOAD, ARRAYLENGTH, IRETURN] },
+    ]);
+    const counts3 = [[2, 3, 4], [0, 3, 4], [2, 0, 4], [2, 3, 0], [-1, 3, 4], [2, -1, 4], [2, 3, -1], [0, -1, 4], [0, 0, 0]];
+    const outer = sameInBothModes(pair, 'outer', '(III)I', counts3);
+    expect(outer[0]).toEqual({ kind: 'value', value: 2 });
+    expect(outer[4]).toEqual({ kind: 'throw', cls: 'java/lang/NegativeArraySizeException', message: null, pc: 6 });
+    const inner = sameInBothModes(pair, 'inner', '(III)I', counts3);
+    expect(inner[0]).toEqual({ kind: 'value', value: 4 });
+    expect(sameInBothModes(pair, 'two', '(II)I', [[2, 5], [1, 0], [0, 1]])[0]).toEqual({ kind: 'value', value: 5 });
+  });
+});
+
+describe('type tests', () => {
+  it('checkcast and instanceof over a hierarchy with interfaces, arrays of arrays, primitive arrays and null', () => {
+    const iface = 'd/TIface';
+    const base = 'd/TBase';
+    const sub = 'd/TSub';
+    defineBoth([], iface, [], undefined, { access: 0x0601 });
+    defineBoth([], base);
+    defineBoth([], sub, [], base, { interfaces: [iface] });
+    const OBJECTS: Record<string, Code> = {
+      null: [ACONST_NULL],
+      object: [NEW, { c: ['class', 'java/lang/Object'] }],
+      string: [LDC, { c1: ['string', 'a string'] }],
+      ints: [ICONST_0 + 1, NEWARRAY, 10],
+      intArrays: [ICONST_0 + 1, ANEWARRAY, { c: ['class', '[I'] }],
+      strings: [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/String'] }],
+      objects: [ICONST_0 + 1, ANEWARRAY, { c: ['class', 'java/lang/Object'] }],
+      base: [NEW, { c: ['class', base] }],
+      sub: [NEW, { c: ['class', sub] }],
+      subs: [ICONST_0 + 1, ANEWARRAY, { c: ['class', sub] }],
+    };
+    const TARGETS = [
+      'java/lang/Object', 'java/lang/String', 'java/lang/Comparable', iface, base, sub, '[I', '[J', '[Ljava/lang/Object;', '[Ljava/lang/String;',
+      '[[I', 'java/lang/Cloneable', 'java/io/Serializable', `[L${iface};`, `[L${base};`,
+    ];
+    let yes = 0;
+    let casts = 0;
+    for (const [what, push] of Object.entries(OBJECTS)) {
+      const methods: AsmMethod[] = [];
+      TARGETS.forEach((target, i) => {
+        methods.push({ name: `is${i}`, desc: '()I', maxLocals: 0, code: [...push, INSTANCEOF, { c: ['class', target] }, IRETURN] });
+        methods.push({ name: `cast${i}`, desc: '()I', maxLocals: 0, code: [...push, CHECKCAST, { c: ['class', target] }, POP, ICONST_0 + 1, IRETURN] });
+      });
+      const pair = defineBoth(methods);
+      TARGETS.forEach((target, i) => {
+        const pcs = what === 'null' ? [] : [codeBytes(push)];
+        const [is] = quickensInBothModes(pair, `is${i}`, '()I', [[], []], pcs);
+        const [cast] = quickensInBothModes(pair, `cast${i}`, '()I', [[], []], pcs);
+        if ((is as { value: number }).value === 1) yes++;
+        if (cast!.kind === 'throw') {
+          casts++;
+          expect(cast!.cls, `${what} as ${target}`).toBe('java/lang/ClassCastException');
+        } else expect((is as { value: number }).value === 1 || what === 'null', `${what} as ${target}`).toBe(true);
+      });
+    }
+    // both answers happen, and null is an instance of nothing
+    expect(yes).toBeGreaterThan(20);
+    expect(casts).toBeGreaterThan(50);
+  });
+
+  it('the C answer of assignability equals recordIsAssignable over every pair of loaded classes', () => {
+    const ids: number[] = [0];
+    for (let id = 1, gap = 0; gap < 500; id++) {
+      if (classForId(id) !== undefined) {
+        ids.push(id);
+        gap = 0;
+      } else gap++;
+    }
+    // ids past the end, and one that never was
+    ids.push(ids[ids.length - 1]! + 1, 0xfffff, 0xffffffff);
+    let n = 0;
+    const wrong: string[] = [];
+    for (const a of ids) {
+      for (const b of ids) {
+        n++;
+        if (native.assignable(a, b) !== recordIsAssignable(a, b)) wrong.push(`${a} -> ${b}`);
+      }
+    }
+    expect(wrong.slice(0, 8), `${wrong.length} of ${n}`).toEqual([]);
+    expect(ids.length).toBeGreaterThan(100);
+  });
+});
+
+describe('constants by ldc', () => {
+  it('int, float, long and double constants at their extremes, by ldc, ldc_w and ldc2_w, then quick', () => {
+    const ints = INT_EXTREMES;
+    const floats = FLOAT_EXTREMES;
+    const methods: AsmMethod[] = [
+      ...ints.map((v, i) => ({ name: `i${i}`, desc: '()I', maxLocals: 0, code: [LDC, { c1: ['int', v] as Const }, IRETURN] })),
+      ...ints.map((v, i) => ({ name: `iw${i}`, desc: '()I', maxLocals: 0, code: [LDC_W, { c: ['int', v] as Const }, IRETURN] })),
+      ...floats.map((v, i) => ({ name: `f${i}`, desc: '()F', maxLocals: 0, code: [LDC, { c1: ['float', v] as Const }, FRETURN] })),
+    ];
+    const wides: AsmMethod[] = [
+      ...LONG_EXTREMES.map((v, i) => ({ name: `l${i}`, desc: '()J', maxLocals: 0, code: [LDC2_W, { c: ['long', v] as Const }, LRETURN] })),
+      ...DOUBLE_EXTREMES.map((v, i) => ({ name: `d${i}`, desc: '()D', maxLocals: 0, code: [LDC2_W, { c: ['double', v] as Const }, DRETURN] })),
+    ];
+    const pair = defineBoth(methods);
+    const wpair = defineBoth(wides);
+    ints.forEach((v, i) => {
+      expect(quickensInBothModes(pair, `i${i}`, '()I', [[], []], [0])).toEqual([{ kind: 'value', value: v }, { kind: 'value', value: v }]);
+      quickensInBothModes(pair, `iw${i}`, '()I', [[], []], [0]);
+    });
+    floats.forEach((_, i) => quickensInBothModes(pair, `f${i}`, '()F', [[], []], [0]));
+    LONG_EXTREMES.forEach((v, i) => expect(quickensInBothModes(wpair, `l${i}`, '()J', [[], []], [0])[1]).toEqual({ kind: 'value', value: v }));
+    DOUBLE_EXTREMES.forEach((_, i) => quickensInBothModes(wpair, `d${i}`, '()D', [[], []], [0]));
+  });
+
+  it('a String constant is the same object each time, by ldc and ldc_w, and stays so across collections; a Class constant is the mirror', () => {
+    const pair = defineBoth([
+      { name: 'same', desc: '()I', maxLocals: 0, code: [LDC, { c1: ['string', 'kept by ldc'] }, LDC_W, { c: ['string', 'kept by ldc'] }, IF_ACMPEQ, 0, 5, ICONST_0, IRETURN, ICONST_0 + 1, IRETURN] },
+      { name: 'str', desc: '()Ljava/lang/String;', maxLocals: 0, code: [LDC, { c1: ['string', 'a constant for the collector'] }, ARETURN] },
+      { name: 'cls', desc: '()Ljava/lang/Class;', maxLocals: 0, code: [LDC, { c1: ['class', 'java/lang/String'] }, ARETURN] },
+    ]);
+    expect(quickensInBothModes(pair, 'same', '()I', [[], []], [0, 2])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const m = pair.nat.methods.get('str()Ljava/lang/String;')!;
+    const first = runNative(m, []) as { value: number };
+    expect(blockWord(m, 0).word).toBe(QUICK_LDC);
+    expect(U32[(codeFor(m) >>> 2) + 1]).toBe(first.value);
+    nJvm.collect();
+    nJvm.collect();
+    const again = runNative(m, []) as { value: number };
+    expect(again.value).toBe(first.value);
+    expect(nJvm.heap.jsString(again.value)).toBe('a constant for the collector');
+    const c = pair.nat.methods.get('cls()Ljava/lang/Class;')!;
+    expect(runNative(c, [])).toMatchObject({ value: nJvm.mirror(nJvm.loader.loadBoot('java/lang/String')!) });
+    nJvm.collect();
+    expect(runNative(c, [])).toMatchObject({ value: nJvm.mirror(nJvm.loader.loadBoot('java/lang/String')!) });
+    expect(runTs(pair.ts.methods.get('cls()Ljava/lang/Class;')!, [])).toMatchObject({ value: tsJvm.mirror(tsJvm.loader.loadBoot('java/lang/String')!) });
+  });
+});
+
+describe('allocation', () => {
+  it('a loop that allocates far more than the heap holds: no room, a collection, the instruction again', () => {
+    // for (i = 0; i < n; i++) { a = new int[1024]; a[0] = i; s += a[0]; } return s
+    const code = asm([
+      ICONST_0, ISTORE, 1, ICONST_0, ISTORE, 2,
+      { at: 'top' }, ILOAD, 2, ILOAD, 0, { jump: IF_ICMPGE, to: 'end' },
+      SIPUSH, 4, 0, NEWARRAY, 10, DUP, ICONST_0, ILOAD, 2, 0x4f, ICONST_0, 0x2e, ILOAD, 1, IADD, ISTORE, 1,
+      IINC, 2, 1, { jump: GOTO, to: 'top' },
+      { at: 'end' }, ILOAD, 1, IRETURN,
+    ]);
+    const pair = defineBoth([{ name: 'churn', desc: '(I)I', maxLocals: 3, maxStack: 4, code }]);
+    const n = 100_000;
+    const want = { kind: 'value', value: ((n * (n - 1)) / 2) | 0 };
+    // 400 MB of arrays through a heap that starts at 32: collections run in each mode
+    let before = collectionCount();
+    expect(runTs(pair.ts.methods.get('churn(I)I')!, [n])).toEqual(want);
+    const tsCollections = collectionCount() - before;
+    before = collectionCount();
+    expect(runNative(pair.nat.methods.get('churn(I)I')!, [n])).toMatchObject(want);
+    const cCollections = collectionCount() - before;
+    console.log(`allocation loop: ${tsCollections} collections in TypeScript, ${cCollections} in C`);
+    expect(tsCollections).toBeGreaterThanOrEqual(2);
+    expect(cCollections).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a loop that keeps all it allocates ends in OutOfMemoryError in both modes, at the same instruction', () => {
+    // a = null; for (;;) { b = new Object[2]; b[0] = a; b[1] = new int[1 << 20]; a = b; }
+    const body: Code = [
+      ACONST_NULL, ASTORE, 0,
+      ICONST_0 + 2, ANEWARRAY, { c: ['class', 'java/lang/Object'] }, ASTORE, 1,
+      ALOAD, 1, ICONST_0, ALOAD, 0, AASTORE,
+      ALOAD, 1, ICONST_0 + 1, LDC_W, { c: ['int', 1 << 20] }, NEWARRAY, 10, AASTORE,
+      ALOAD, 1, ASTORE, 0, GOTO, ...be2(3 - 28),
+    ];
+    const pair = defineBoth([{ name: 'hog', desc: '()I', maxLocals: 2, maxStack: 4, code: body }]);
+    const [o] = sameInBothModes(pair, 'hog', '()I', [[]]);
+    expect(o).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 21 });
+    // and the heap is usable after: what the loop kept is garbage now
+    tsJvm.collect();
+    expect(sameInBothModes(defineBoth([{ name: 'k', desc: '()I', maxLocals: 0, code: [SIPUSH, 4, 0, NEWARRAY, 10, ARRAYLENGTH, IRETURN] }]), 'k', '()I', [[]])[0]).toEqual({ kind: 'value', value: 1024 });
+  });
+});
+
+describe('quickening', () => {
+  it('rewrites an instruction only to a quick form of it, of its length and stack effect, and again to the same form', () => {
+    defineBoth([], 'd/QBox', [], undefined, { instanceFields: [['i', 'I'], ['j', 'J']] });
+    const pair = defineBoth([{
+      name: 'q', desc: '()I', maxLocals: 1, maxStack: 4,
+      code: [NEW, { c: ['class', 'd/QBox'] }, DUP, GETFIELD, { c: ['field', 'd/QBox', 'j', 'J'] }, 0x88, POP, CHECKCAST, { c: ['class', 'java/lang/Object'] }, GETFIELD, { c: ['field', 'd/QBox', 'i', 'I'] }, IRETURN],
+    }]);
+    const m = pair.nat.methods.get('q()I')!;
+    expect(codeFor(m)).not.toBe(0);
+    const words = (): number[] => Array.from({ length: m.code!.code.length }, (_, pc) => U32[(codeFor(m) >>> 2) + pc]!);
+    const before = words();
+    // another instruction's form, a field form of the wrong width, operands past the instruction, a pc outside
+    expect(() => quickenInBlock(m, 0, QUICK_CHECKCAST, [1])).toThrow(/not a quick form of opcode 0xbb/);
+    expect(() => quickenInBlock(m, 4, 0x110 + QUICK_KIND_INT, [24])).toThrow(/does not take the slots of a field of type J/);
+    expect(() => quickenInBlock(m, 12, 0x110 + QUICK_KIND_LONG, [16])).toThrow(/does not take the slots of a field of type I/);
+    expect(() => quickenInBlock(m, 0, QUICK_NEW, [1, 2, 3])).toThrow(/do not fit/);
+    expect(() => quickenInBlock(m, 0, QUICK_LDC2_W, [1, 2])).toThrow(/not a quick form/);
+    expect(() => quickenInBlock(m, 99, QUICK_NEW, [1, 2])).toThrow(/outside/);
+    expect(() => quickenInBlock(m, 9, QUICK_INSTANCEOF, [1])).toThrow(/not a quick form of opcode 0xc0/);
+    expect(words()).toEqual(before);
+    // the run rewrites each, once; a second rewrite to the same form is allowed and changes nothing more
+    expect(runNative(m, [])).toEqual({ kind: 'value', value: 0, used: 8 });
+    const after = words();
+    expect(after.length).toBe(before.length);
+    expect([0, 4, 9, 12].map((pc) => after[pc]! >= 0x100)).toEqual([true, true, true, true]);
+    quickenInBlock(m, 12, after[12]!, [after[13]!]);
+    expect(words()).toEqual(after);
+    expect(runNative(m, [])).toEqual({ kind: 'value', value: 0, used: 8 });
   });
 });

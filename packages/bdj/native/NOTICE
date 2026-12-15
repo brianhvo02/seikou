@@ -12,8 +12,8 @@ third-party licence applies to it. check-module.mjs checks this on every build: 
 it works on (env.memory); it has no memory, table, start function or elements of its own; at most one global, the
 stack pointer; and its data lies wholly in the block's NATIVE_AREA, which also holds its stack. Its exports are
 bdj_alloc, bdj_run (the instruction loop), bdj_layout_version, bdj_fmod and bdj_fmodf (the remainder, exported so
-that tests can compare it with JavaScript's), and the checks bdj_selftest (the build), bdj_class_record and
-bdj_method_record (the tables) and bdj_slot_check (a thread's slots).
+that tests can compare it with JavaScript's), and the checks bdj_selftest (the build), bdj_class_record,
+bdj_method_record and bdj_assignable (the tables), and bdj_slot_check (a thread's slots).
 
 What it may link in future, and what then must be recorded here: nothing from Emscripten's libc or compiler-rt is
 linked today, and anything that ever is must be named here with its licence. memcpy and memset lower to WebAssembly's

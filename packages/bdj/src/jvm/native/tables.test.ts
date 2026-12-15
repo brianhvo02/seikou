@@ -36,6 +36,7 @@ import {
   CLASS_INSTANCE_BYTES,
   CLASS_INTERFACE_METHODS,
   CLASS_IS_ARRAY,
+  CLASS_IS_BOOLEAN_ARRAY,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -198,6 +199,7 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
     if (c.isPrimitive) flags |= CLASS_IS_PRIMITIVE;
     if (c.name === 'java/lang/Object' && c.loader === null) flags |= CLASS_IS_ROOT;
     if (c.componentType && !c.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
+    if (c.componentType?.isPrimitive && c.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
     const supers: number[] = [];
     for (let s = c.superClass; s; s = s.superClass) supers.unshift(s.classId);
     const plain = !c.componentType && !c.isInterface && !c.isPrimitive;

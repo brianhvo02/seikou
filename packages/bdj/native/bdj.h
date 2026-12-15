@@ -47,16 +47,45 @@ static inline void *bdj_addr(uint32_t at) {
 /* Reading and writing the block at offset `at`: every access the C code makes goes through these. */
 static inline uint8_t bdj_u8(uint32_t at) { return *(const uint8_t *)bdj_addr(at); }
 static inline void bdj_set_u8(uint32_t at, uint8_t v) { *(uint8_t *)bdj_addr(at) = v; }
+static inline uint16_t bdj_u16(uint32_t at) { return *(const uint16_t *)bdj_addr(at); }
+static inline void bdj_set_u16(uint32_t at, uint16_t v) { *(uint16_t *)bdj_addr(at) = v; }
 static inline uint32_t bdj_u32(uint32_t at) { return *(const uint32_t *)bdj_addr(at); }
 static inline void bdj_set_u32(uint32_t at, uint32_t v) { *(uint32_t *)bdj_addr(at) = v; }
 static inline int32_t bdj_i32(uint32_t at) { return *(const int32_t *)bdj_addr(at); }
 static inline void bdj_set_i32(uint32_t at, int32_t v) { *(int32_t *)bdj_addr(at) = v; }
+static inline uint64_t bdj_u64(uint32_t at) { return *(const uint64_t *)bdj_addr(at); }
+static inline void bdj_set_u64(uint32_t at, uint64_t v) { *(uint64_t *)bdj_addr(at) = v; }
 static inline int64_t bdj_i64(uint32_t at) { return *(const int64_t *)bdj_addr(at); }
 static inline void bdj_set_i64(uint32_t at, int64_t v) { *(int64_t *)bdj_addr(at) = v; }
 static inline float bdj_f32(uint32_t at) { return *(const float *)bdj_addr(at); }
 static inline void bdj_set_f32(uint32_t at, float v) { *(float *)bdj_addr(at) = v; }
 static inline double bdj_f64(uint32_t at) { return *(const double *)bdj_addr(at); }
 static inline void bdj_set_f64(uint32_t at, double v) { *(double *)bdj_addr(at) = v; }
+
+/*
+ * Whether an address C forms from a Java reference lies in the block's objects. Code over the block is checked for
+ * its structure but not for its types (code-check.ts): a method may present an int as a reference, or one class's
+ * object as another's, and C must then touch nothing but the block's objects, never a wild address. Every address the
+ * loop forms from a reference (an object's header, a field, an array's length or element) is tested by one of these
+ * first, against `first`, the first object's offset (HEAP_MARKS + HEAP_MARKS_BYTES), and `top`, HEAP_TOP (no object,
+ * live or freed, reaches beyond it, so neither the header and bitmaps below the objects nor the never-used memory above
+ * them can be reached):
+ *   BDJ_REF_OK(first, top, ref, bytes)   `ref` is 8-aligned, at or past `first`, and its first `bytes` bytes end at or
+ *                                        before `top`: an object header or a field at a known offset;
+ *   BDJ_SPAN_OK(top, at, bytes)          `bytes` bytes at `at` (a 64-bit address, past an object checked with
+ *                                        BDJ_REF_OK) end at or before `top`: an array element, whose index the length
+ *                                        word allows but whose length a forged header can set to anything.
+ * Both are tested in both builds: in WebAssembly an access out of the memory would trap rather than stray, but one
+ * inside it could still reach the block's header, bitmaps or a thread's areas. Measured in WebAssembly under Node on
+ * hot loops of field and array accesses, the tests cost 1 to 2.5 per cent of the loop's time, so they stay.
+ *
+ * They keep references between the first object and the top, not away from every structure there: the class and
+ * method tables and the threads' areas are objects of the block too. Code that forms a reference by arithmetic can
+ * write over them, as it can over any object, and the loop reads its tables as written.
+ */
+#define BDJ_REF_OK(first, top, ref, bytes) \
+  ((ref) >= (first) && ((ref) & 7u) == 0 && (uint64_t)(ref) + (uint64_t)(bytes) <= (uint64_t)(top))
+#define BDJ_SPAN_OK(top, at, bytes) ((uint64_t)(at) + (uint64_t)(bytes) <= (uint64_t)(top))
 
 /*
  * Bits as other types, without arithmetic on the value (a NaN's payload is kept): a float's or a double's IEEE bits
@@ -111,6 +140,12 @@ uint32_t bdj_layout_version(void);
  * array whose address is taken (the stack), so that a test can see both work where the build put them.
  */
 uint32_t bdj_selftest(uint32_t x);
+
+/*
+ * Whether an object of class id `from` is an instance of class id `to` (tables.h bdj_is_assignable, the rules of
+ * tables.ts recordIsAssignable): 1 or 0. A check of the tables, comparing C's answer with TypeScript's.
+ */
+uint32_t bdj_assignable(uint32_t from, uint32_t to);
 
 /* The address of the class record of class id `id` (tables.h); 0 when it has no place yet. A check of the tables. */
 uint32_t bdj_class_record(uint32_t id);

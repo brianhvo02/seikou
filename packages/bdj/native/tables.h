@@ -17,6 +17,7 @@
  *   hold an abstract method's id or 0 (both AbstractMethodError); a public method of java/lang/Object (no interface
  *   id, slot -1) takes the receiver's vtable at its vtable index.
  * - Method id 0 is no method: a method made while Java runs has no record, and its call goes to TypeScript.
+ * C makes the assignability decision with bdj_is_assignable below, a transcription of recordIsAssignable.
  *
  * What the caller of a selection guarantees: the method id is one resolved against a class the receiver's class is
  * assignable to (a quick form's operand, a receiver from the heap). What the selection guarantees whatever it is
@@ -66,6 +67,57 @@ static inline uint32_t bdj_method_at(uint32_t id) {
  */
 static inline uint32_t bdj_table_length(uint32_t table) {
   return bdj_u32(table - BDJ_TABLE_PAYLOAD + BDJ_OBJECT_LENGTH);
+}
+
+/* The address of class id `id`'s record when the record is live; 0 for an id with no live record. */
+static inline uint32_t bdj_live_class(uint32_t id) {
+  uint32_t at = bdj_class_at(id);
+  return at != 0 && (bdj_u32(at + BDJ_CLASS_FLAGS) & BDJ_CLASS_IS_LIVE) != 0 ? at : 0;
+}
+
+/* A binary search of class record `record`'s interface table for `interface_id`: the entry's address, or 0. */
+static inline uint32_t bdj_itable_entry(uint32_t record, uint32_t interface_id) {
+  uint32_t table = bdj_u32(record + BDJ_CLASS_ITABLE);
+  int64_t lo = 0;
+  int64_t hi = (int64_t)bdj_u32(record + BDJ_CLASS_ITABLE_LENGTH) - 1;
+  while (lo <= hi) {
+    int64_t mid = (lo + hi) >> 1;
+    uint32_t id = bdj_u32(table + 8u * (uint32_t)mid);
+    if (id == interface_id) return table + 8u * (uint32_t)mid;
+    if (id < interface_id) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return 0;
+}
+
+/*
+ * Whether an object of class `from` is an instance of class `to` (checkcast, instanceof, aastore): tables.ts
+ * recordIsAssignable, rule for rule (the file's head lists them). Both records must be live before anything else,
+ * equal ids included; an array's question becomes its components' by the loop, never by recursion.
+ */
+static inline int bdj_is_assignable(uint32_t from_id, uint32_t to_id) {
+  for (;;) {
+    uint32_t from = bdj_live_class(from_id);
+    uint32_t to = bdj_live_class(to_id);
+    if (from == 0 || to == 0) return 0;
+    if (from_id == to_id) return 1;
+    uint32_t ff = bdj_u32(from + BDJ_CLASS_FLAGS);
+    uint32_t tf = bdj_u32(to + BDJ_CLASS_FLAGS);
+    if (((ff | tf) & BDJ_CLASS_IS_PRIMITIVE) != 0) return 0;
+    if ((tf & BDJ_CLASS_IS_INTERFACE) != 0) return bdj_itable_entry(from, to_id) != 0;
+    if ((tf & BDJ_CLASS_IS_ROOT) != 0) return 1;
+    if (((ff | tf) & BDJ_CLASS_IS_ARRAY) != 0) {
+      if ((ff & tf & BDJ_CLASS_IS_ARRAY) == 0) return 0;
+      uint32_t fc = bdj_u32(from + BDJ_CLASS_COMPONENT);
+      uint32_t tc = bdj_u32(to + BDJ_CLASS_COMPONENT);
+      if ((ff & tf & BDJ_CLASS_IS_REF_ARRAY) == 0) return fc == tc;
+      from_id = fc;
+      to_id = tc;
+      continue;
+    }
+    uint32_t depth = bdj_u32(to + BDJ_CLASS_DEPTH);
+    return depth <= bdj_u32(from + BDJ_CLASS_DEPTH) && bdj_u32(bdj_u32(from + BDJ_CLASS_DISPLAY) + 4u * depth) == to_id;
+  }
 }
 
 #endif

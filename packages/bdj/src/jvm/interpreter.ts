@@ -108,7 +108,7 @@ class JFrame implements Frame {
 }
 
 /** An exception the interpreter raises, created once the frame's pc is saved so the stack trace is right. */
-class PendingThrow {
+export class PendingThrow {
   constructor(
     readonly cls: string,
     readonly message?: string,
@@ -514,7 +514,8 @@ function utf8(cls: JClass, index: number): string {
   return e.value;
 }
 
-function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
+/** The class constant `index` of `cls` resolved (§5.4.3.1), cached in `cls.resolved`; throws PendingThrow or the loader's errors. */
+export function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
   const hit = cls.resolved[index];
   if (hit) return hit as JClass;
   const e = cpEntry(cls, index);
@@ -524,7 +525,8 @@ function resolveClass(jvm: Jvm, cls: JClass, index: number): JClass {
   return c;
 }
 
-function resolveField(jvm: Jvm, cls: JClass, index: number): JField {
+/** The field constant `index` of `cls` resolved (§5.4.3.2), cached in `cls.resolved`; throws PendingThrow or the loader's errors. */
+export function resolveField(jvm: Jvm, cls: JClass, index: number): JField {
   const hit = cls.resolved[index];
   if (hit) return hit as JField;
   const e = cpEntry(cls, index);
@@ -560,7 +562,7 @@ function resolveMethod(jvm: Jvm, cls: JClass, index: number): JMethod {
 }
 
 /** ldc and ldc_w: int, float, String, Class, MethodType or MethodHandle. */
-function resolveLdc(jvm: Jvm, t: JThread, cls: JClass, index: number): JValue {
+export function resolveLdc(jvm: Jvm, t: JThread, cls: JClass, index: number): JValue {
   const e = cpEntry(cls, index);
   switch (e?.tag) {
     case 'int':
@@ -586,7 +588,8 @@ function resolveLdc(jvm: Jvm, t: JThread, cls: JClass, index: number): JValue {
   }
 }
 
-function ldc2(cls: JClass, index: number): number | bigint {
+/** ldc2_w: the long or double constant `index` of `cls`. */
+export function ldc2(cls: JClass, index: number): number | bigint {
   const e = cpEntry(cls, index);
   if (e?.tag === 'long' || e?.tag === 'double') return e.value;
   throw new PendingThrow('java/lang/ClassFormatError', `bad ldc2_w constant ${index}`);
@@ -859,7 +862,7 @@ function checkIndex(arr: number | null, i: number): number {
  * multianewarray's arrays, the outermost first; each inner array is stored in its parent as soon as it is made. 0
  * when the heap has no room (what was made is garbage then).
  */
-function multiArray(cls: JClass, counts: readonly number[], d: number): number {
+export function multiArray(cls: JClass, counts: readonly number[], d: number): number {
   const arr = allocate(cls.classId, counts[d]!, false);
   if (arr === 0 || d + 1 >= counts.length) return arr;
   const n = counts[d]!;
@@ -878,7 +881,7 @@ function multiArray(cls: JClass, counts: readonly number[], d: number): number {
  * between. Any collection counts, not only the next: with several threads failing in turn, each one's retry follows
  * other threads' collections, and waiting for one right after its own failure would never throw.
  */
-function retryAfterCollection(t: JThread): boolean {
+export function retryAfterCollection(t: JThread): boolean {
   const c = collectionCount();
   if (t.allocFailedAt >= 0 && c > t.allocFailedAt) {
     t.allocFailedAt = -1;
@@ -889,7 +892,8 @@ function retryAfterCollection(t: JThread): boolean {
   return true;
 }
 
-const NEWARRAY_TYPES = ['', '', '', '', 'Z', 'C', 'F', 'D', 'B', 'S', 'I', 'J'];
+/** newarray's type codes (§6.5 newarray, 4 to 11) as primitive descriptors. */
+export const NEWARRAY_TYPES = ['', '', '', '', 'Z', 'C', 'F', 'D', 'B', 'S', 'I', 'J'];
 
 /** Per-method counts while profiling (a debug aid): bytecodes run in the method itself, and calls of it. */
 export interface BytecodeProfile {
@@ -968,11 +972,13 @@ function caught(jvm: Jvm, t: JThread, f: JFrame, e: unknown, sp: number): void {
  * field. Long and double take two stack slots. `Q_GETFIELD` and the others below name each instruction's int-like
  * form, the base the kind's offset is added to.
  */
-const Q_GETFIELD = 0x110;
-const Q_PUTFIELD = 0x118;
-/** A static field of an initialised class: refs holds the field. */
-const Q_GETSTATIC = 0x120;
-const Q_PUTSTATIC = 0x128;
+export const Q_GETFIELD = 0x110;
+/** putfield's int-like quick form, the base of its kinds; the word after it is the field's byte offset. */
+export const Q_PUTFIELD = 0x118;
+/** A static field of an initialised class: the word after it is the address of the field's slot in the statics object. */
+export const Q_GETSTATIC = 0x120;
+/** putstatic's int-like quick form, as Q_GETSTATIC. */
+export const Q_PUTSTATIC = 0x128;
 /** refs holds the method resolved; the target is picked from the receiver's vtable. */
 const Q_INVOKEVIRTUAL = 0x106;
 /** refs holds the method called (after invokespecial's superclass rule). */
@@ -981,7 +987,7 @@ const Q_INVOKESPECIAL = 0x107;
 const Q_INVOKESTATIC = 0x108;
 
 /** The offset of a field's kind from its instruction's first quick form: int-like 0, float 1, double 2, long 3, reference 4. */
-function fieldKind(desc: string): number {
+export function fieldKind(desc: string): number {
   switch (desc.charCodeAt(0)) {
     case 0x46: return 1; // F
     case 0x44: return 2; // D

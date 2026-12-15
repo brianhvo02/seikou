@@ -19,8 +19,11 @@ export interface AsmClassOptions {
 export interface AsmMethod {
   readonly name: string;
   readonly desc: string;
-  /** Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index. Absent for a native or abstract method. */
-  readonly code?: readonly (number | { readonly c: Const })[];
+  /**
+   * Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index, a `{ c1: Const }` entry its 1-byte index
+   * (ldc's; the index must be below 256). Absent for a native or abstract method.
+   */
+  readonly code?: readonly (number | { readonly c: Const } | { readonly c1: Const })[];
   /** Defaults to public static (0x0009); ACC_NATIVE is added when there is no code. */
   readonly access?: number;
   readonly maxStack?: number;
@@ -92,7 +95,17 @@ export function assembleClass(
   const codeName = cp(['utf8', 'Code']);
   const bodies = methods.map((m) => {
     const code: number[] | null = m.code ? [] : null;
-    for (const op of m.code ?? []) if (typeof op === 'number') code!.push(op & 0xff); else { const i = cp(op.c); code!.push(i >> 8, i & 0xff); }
+    for (const op of m.code ?? []) {
+      if (typeof op === 'number') code!.push(op & 0xff);
+      else if ('c1' in op) {
+        const i = cp(op.c1);
+        if (i > 255) throw new Error(`constant ${i} does not fit ldc's one-byte index`);
+        code!.push(i);
+      } else {
+        const i = cp(op.c);
+        code!.push(i >> 8, i & 0xff);
+      }
+    }
     const handlers = (m.handlers ?? []).map(([s, e, h, t]) => [s, e, h, t === null ? 0 : cp(['class', t])] as const);
     const access = (m.access ?? ACC_PUBLIC_STATIC) | (code || (m.access ?? 0) & 0x0400 ? 0 : ACC_NATIVE);
     return { access, name: cp(['utf8', m.name]), desc: cp(['utf8', m.desc]), code, handlers, maxStack: m.maxStack ?? 8, maxLocals: m.maxLocals ?? 4 };

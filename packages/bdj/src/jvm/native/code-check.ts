@@ -50,7 +50,10 @@
  *   - A call site whose resolved method's descriptor differs from the site's own (a signature-polymorphic call such as
  *     MethodHandle.invoke) still leaves the site's descriptor's effect: the site's descriptor is what was checked.
  *   - A pc the loop resumes at is one the check reached: the instruction after the one that exited, a branch target,
- *     a handler's entry, or a ret target from the bitmap.
+ *     a handler's entry, or a ret target from the bitmap; or the instruction that exited itself, with the frame as the
+ *     exit left it, after its operand is resolved, its class initialised or a collection made room.
+ *   - An instruction in the block is rewritten only to a quick form of itself (driver.ts quickenInBlock): the same
+ *     length, the same branches and, for field access and ldc, the same slots its constant gives.
  *   - A method record whose code address (METHOD_CODE) is 0 has no code the loop may run: never set one but through
  *     codeFor, which writes it only after the method passes.
  *

@@ -91,7 +91,8 @@
         { "name": "CLASS_IS_INITIALISED", "value": 16, "doc": "Flag: the class is initialised (its static initialiser has run, or it needs none: array and primitive classes)." },
         { "name": "CLASS_IS_PRIMITIVE", "value": 32, "doc": "Flag: a primitive class (int and the like)." },
         { "name": "CLASS_IS_ROOT", "value": 64, "doc": "Flag: java/lang/Object, which every class that is not primitive is assignable to." },
-        { "name": "CLASS_IS_REF_ARRAY", "value": 128, "doc": "Flag: an array class whose elements are references." }
+        { "name": "CLASS_IS_REF_ARRAY", "value": 128, "doc": "Flag: an array class whose elements are references." },
+        { "name": "CLASS_IS_BOOLEAN_ARRAY", "value": 256, "doc": "Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8)." }
       ]
     },
     {
@@ -188,6 +189,30 @@
       ]
     },
     {
+      "name": "quick forms",
+      "about": "What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still holds. Code is shared by every thread of its virtual machine: a rewrite is idempotent, and a thread reaching an already rewritten word runs it. The field forms are the TypeScript interpreter's own numbers (interpreter.ts): each field instruction has one form per kind of field, its base plus QUICK_KIND_ of the field's descriptor. The others exist only in the block, numbered from 0x140, above every quick form of the TypeScript interpreter. Operand words a form does not name keep what they held.",
+      "entries": [
+        { "name": "QUICK_GETFIELD", "value": 272, "doc": "getfield (0x110 plus the kind): word pc + 1 is the field's byte offset in its object." },
+        { "name": "QUICK_PUTFIELD", "value": 280, "doc": "putfield (0x118 plus the kind): word pc + 1 is the field's byte offset in its object." },
+        { "name": "QUICK_GETSTATIC", "value": 288, "doc": "getstatic (0x120 plus the kind) of an initialised class: word pc + 1 is the address of the field's 8-byte slot in its class's statics object, which never moves and lives as long as the class (CLASS_STATICS keeps it)." },
+        { "name": "QUICK_PUTSTATIC", "value": 296, "doc": "putstatic (0x128 plus the kind) of an initialised class: word pc + 1 is the address of the field's slot." },
+        { "name": "QUICK_KIND_INT", "value": 0, "doc": "A field form's kind for boolean, byte, char, short and int: 4 bytes, read and written whole (as the TypeScript interpreter does, with no narrowing)." },
+        { "name": "QUICK_KIND_FLOAT", "value": 1, "doc": "A field form's kind for float: 4 bytes." },
+        { "name": "QUICK_KIND_DOUBLE", "value": 2, "doc": "A field form's kind for double: 8 bytes, two stack slots." },
+        { "name": "QUICK_KIND_LONG", "value": 3, "doc": "A field form's kind for long: 8 bytes, two stack slots." },
+        { "name": "QUICK_KIND_REF", "value": 4, "doc": "A field form's kind for a reference: 4 bytes." },
+        { "name": "QUICK_LDC", "value": 320, "doc": "ldc (two words) of an int, a float, a String or a Class: word pc + 1 holds the value's 32 bits (a String's or a Class's address: the interned string or the class's mirror, which the virtual machine keeps alive for its life)." },
+        { "name": "QUICK_LDC_W", "value": 321, "doc": "ldc_w (three words), as QUICK_LDC: word pc + 1 holds the value's 32 bits." },
+        { "name": "QUICK_LDC2_W", "value": 322, "doc": "ldc2_w (three words): word pc + 1 holds the low 32 bits of the long's or the double's 64, word pc + 2 the high 32." },
+        { "name": "QUICK_NEW", "value": 323, "doc": "new of an initialised class: word pc + 1 is its class id, word pc + 2 the bytes an instance takes (CLASS_INSTANCE_BYTES)." },
+        { "name": "QUICK_NEWARRAY", "value": 324, "doc": "newarray (two words): word pc + 1 is the class id of the primitive array class; its element size is its record's CLASS_ELEMENT_BYTES." },
+        { "name": "QUICK_ANEWARRAY", "value": 325, "doc": "anewarray: word pc + 1 is the class id of the array class (of the resolved class); its elements take 4 bytes." },
+        { "name": "QUICK_CHECKCAST", "value": 326, "doc": "checkcast: word pc + 1 is the class id of the class cast to." },
+        { "name": "QUICK_INSTANCEOF", "value": 327, "doc": "instanceof: word pc + 1 is the class id of the class tested." },
+        { "name": "QUICK_NEEDS_INIT", "value": 328, "doc": "A getstatic, putstatic or new resolved while its class was not initialised: word pc + 1 is the class id, word pc + 2 the original opcode in its high 16 bits and the constant-pool index in its low 16. C exits EXIT_INIT_CLASS at it every time; TypeScript rewrites it to the quick form once the class is initialised." }
+      ]
+    },
+    {
       "name": "exit",
       "about": "Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and THREAD_EXIT_B then hold.",
       "entries": [
@@ -196,25 +221,25 @@
         { "name": "EXIT_BUDGET", "value": 2, "doc": "The budget ran out before the instruction at the top frame's pc, which has not run (the TypeScript interpreter stops at the same instruction). THREAD_EXIT_A and THREAD_EXIT_B are 0." },
         { "name": "EXIT_RETURNED", "value": 3, "doc": "The top frame carried out a return instruction (its pc is at it). Its value, if any, is in the slot at the frame's FRAME_BASE (where its caller's operand stack continues: the caller's sp for a call pushed by pushNativeFrame), as the slot layout holds a value of its kind; THREAD_EXIT_A is the slots the value takes (0 for return, 1, or 2 for a long or a double) and THREAD_EXIT_B the return instruction's opcode. The frame is still on the thread: TypeScript pops it and hands the value on (to its continuation, or to a caller), and releases its monitor." },
         { "name": "EXIT_CALL", "value": 4, "doc": "The instruction at pc calls a method TypeScript must enter or run (a native, an intrinsic, a method made while Java runs, or any call the loop does not make itself): THREAD_EXIT_A is its method id (0 for a method with no record), THREAD_EXIT_B 0." },
-        { "name": "EXIT_RESOLVE", "value": 5, "doc": "The instruction at pc needs a constant-pool reference resolved first: THREAD_EXIT_A is its opcode, THREAD_EXIT_B the constant-pool index. TypeScript resolves it and runs the thread again at the same instruction." },
-        { "name": "EXIT_INIT_CLASS", "value": 6, "doc": "The instruction at pc needs a class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0. TypeScript initialises it and runs the thread again at the same instruction." },
+        { "name": "EXIT_RESOLVE", "value": 5, "doc": "The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). The frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes, or throw), rewrites the instruction's words in place to its quick form (the \"quick forms\" section: same length, same stack effect, no branch moved), and runs the thread again at the same instruction." },
+        { "name": "EXIT_INIT_CLASS", "value": 6, "doc": "The instruction at pc (QUICK_NEEDS_INIT: a getstatic, putstatic or new whose class was not initialised when it was resolved) needs its class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0; the frame's sp is as it was before the instruction. TypeScript initialises the class; once it is initialised it rewrites the instruction to its quick form and runs the thread again at the same instruction. While the class's initialisation is in progress on the same thread (its static initialiser reaching its own statics), TypeScript carries out the instruction itself and resumes after it, leaving it unquickened." },
         { "name": "EXIT_THROW_NEW", "value": 7, "doc": "The instruction at pc throws an exception the virtual machine makes: THREAD_EXIT_A is which (a THROW_NEW_ value), THREAD_EXIT_B its detail (see each). The frame's sp is as it was before the instruction. TypeScript makes the exception and unwinds." },
         { "name": "EXIT_THROW", "value": 8, "doc": "An exception object is to be thrown from the instruction at pc and its frame has no handler the loop can take: THREAD_EXIT_A is the exception's offset, THREAD_EXIT_B 0. TypeScript unwinds." },
         { "name": "EXIT_MONITOR", "value": 9, "doc": "The instruction at pc enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT, THREAD_EXIT_B the object's offset." },
-        { "name": "EXIT_NO_ROOM", "value": 10, "doc": "An allocation at pc found no room on the block's fast path (bdj_alloc answered 0): THREAD_EXIT_A is the bytes asked for, THREAD_EXIT_B 0. TypeScript allocates or collects and runs the thread again at the same instruction." },
-        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc, a valid instruction of checked code (ldc, ldc_w, ldc2_w and any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see." },
+        { "name": "EXIT_NO_ROOM", "value": 10, "doc": "The allocating instruction at pc is TypeScript's to carry out: a new, newarray or anewarray in quick form for which bdj_alloc answered 0 (which does not mean the heap is full: it also refuses to grow the block, to take a span from the large free list and to split one) or whose size passes what the fast path takes, and every multianewarray. THREAD_EXIT_A is the bytes asked for (0 for multianewarray; 0xffffffff for more than 32 bits hold), THREAD_EXIT_B 0. The frame's sp is as it was before the instruction, its operands still on the stack. TypeScript carries out the whole instruction through its own allocator, which collects and tries again, grows the block, or throws OutOfMemoryError, exactly as the TypeScript interpreter does, and resumes the thread after the instruction." },
+        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc, a valid instruction of checked code (an invoke, athrow, a monitor instruction, or any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see." },
         { "name": "NO_OPCODE", "value": 2147483647, "doc": "EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name." },
         { "name": "THROW_NEW_ARITHMETIC", "value": 1, "doc": "EXIT_THROW_NEW: java/lang/ArithmeticException (an integer division or remainder by zero); detail 0." },
         { "name": "THROW_NEW_NULL_POINTER", "value": 2, "doc": "EXIT_THROW_NEW: java/lang/NullPointerException; detail 0." },
         { "name": "THROW_NEW_ARRAY_INDEX", "value": 3, "doc": "EXIT_THROW_NEW: java/lang/ArrayIndexOutOfBoundsException; detail the index, a signed word." },
         { "name": "THROW_NEW_NEGATIVE_ARRAY_SIZE", "value": 4, "doc": "EXIT_THROW_NEW: java/lang/NegativeArraySizeException; detail the size asked for, a signed word." },
-        { "name": "THROW_NEW_CLASS_CAST", "value": 5, "doc": "EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the object that could not be cast." },
+        { "name": "THROW_NEW_CLASS_CAST", "value": 5, "doc": "EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the class cast to (the object that could not be cast is still on the operand stack, at sp - 1)." },
         { "name": "THROW_NEW_ARRAY_STORE", "value": 6, "doc": "EXIT_THROW_NEW: java/lang/ArrayStoreException; detail the class id of the value that could not be stored." },
         { "name": "THROW_NEW_ILLEGAL_MONITOR_STATE", "value": 7, "doc": "EXIT_THROW_NEW: java/lang/IllegalMonitorStateException; detail 0." },
         { "name": "THROW_NEW_STACK_OVERFLOW", "value": 8, "doc": "EXIT_THROW_NEW: java/lang/StackOverflowError; detail 0." },
         { "name": "THROW_NEW_INCOMPATIBLE_CLASS_CHANGE", "value": 9, "doc": "EXIT_THROW_NEW: java/lang/IncompatibleClassChangeError; detail the method id or class id concerned, 0 for none." },
         { "name": "THROW_NEW_ABSTRACT_METHOD", "value": 10, "doc": "EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected." },
-        { "name": "THROW_NEW_VERIFY", "value": 11, "doc": "EXIT_THROW_NEW: java/lang/VerifyError (a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the method); detail the value the local held, a signed word." },
+        { "name": "THROW_NEW_VERIFY", "value": 11, "doc": "EXIT_THROW_NEW: java/lang/VerifyError, for code that uses a value as what it is not: a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the method (detail the value the local held, a signed word); a reference that is not 8-aligned or does not lie, with the bytes read or written through it, between the first object and HEAP_TOP (detail the reference); an array element whose bytes would not lie below HEAP_TOP (detail the array); an object whose class id has no live class record (detail the class id)." },
         { "name": "MONITOR_ENTER", "value": 1, "doc": "EXIT_MONITOR: monitorenter (or a synchronized method's entry)." },
         { "name": "MONITOR_EXIT", "value": 2, "doc": "EXIT_MONITOR: monitorexit (or a synchronized method's return)." }
       ]

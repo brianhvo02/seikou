@@ -53,6 +53,7 @@ import {
   CLASS_INSTANCE_BYTES,
   CLASS_INTERFACE_METHODS,
   CLASS_IS_ARRAY,
+  CLASS_IS_BOOLEAN_ARRAY,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -461,6 +462,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (cls.isPrimitive) flags |= CLASS_IS_PRIMITIVE;
   if (cls.name === 'java/lang/Object' && cls.loader === null) flags |= CLASS_IS_ROOT;
   if (array && !cls.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
+  if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
   writeRecord(classRecordAt(cls.classId), CLASS_RECORD_BYTES, [
     CLASS_FLAGS, flags,
     CLASS_SUPER, cls.superClass?.classId ?? 0,

@@ -338,6 +338,9 @@
 /* Flag: an array class whose elements are references. */
 #define BDJ_CLASS_IS_REF_ARRAY 128
 
+/* Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8). */
+#define BDJ_CLASS_IS_BOOLEAN_ARRAY 256
+
 /*
  * method record: A method's record, by method id (a number the tables give each method a class declares when they keep
  * the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a
@@ -642,6 +645,90 @@
 #define BDJ_SLOT_HIGH 4
 
 /*
+ * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
+ * EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C
+ * needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still
+ * holds. Code is shared by every thread of its virtual machine: a rewrite is idempotent, and a thread reaching an
+ * already rewritten word runs it. The field forms are the TypeScript interpreter's own numbers (interpreter.ts): each
+ * field instruction has one form per kind of field, its base plus QUICK_KIND_ of the field's descriptor. The others
+ * exist only in the block, numbered from 0x140, above every quick form of the TypeScript interpreter. Operand words a
+ * form does not name keep what they held.
+ */
+
+/* getfield (0x110 plus the kind): word pc + 1 is the field's byte offset in its object. */
+#define BDJ_QUICK_GETFIELD 272
+
+/* putfield (0x118 plus the kind): word pc + 1 is the field's byte offset in its object. */
+#define BDJ_QUICK_PUTFIELD 280
+
+/*
+ * getstatic (0x120 plus the kind) of an initialised class: word pc + 1 is the address of the field's 8-byte slot in its
+ * class's statics object, which never moves and lives as long as the class (CLASS_STATICS keeps it).
+ */
+#define BDJ_QUICK_GETSTATIC 288
+
+/* putstatic (0x128 plus the kind) of an initialised class: word pc + 1 is the address of the field's slot. */
+#define BDJ_QUICK_PUTSTATIC 296
+
+/*
+ * A field form's kind for boolean, byte, char, short and int: 4 bytes, read and written whole (as the TypeScript
+ * interpreter does, with no narrowing).
+ */
+#define BDJ_QUICK_KIND_INT 0
+
+/* A field form's kind for float: 4 bytes. */
+#define BDJ_QUICK_KIND_FLOAT 1
+
+/* A field form's kind for double: 8 bytes, two stack slots. */
+#define BDJ_QUICK_KIND_DOUBLE 2
+
+/* A field form's kind for long: 8 bytes, two stack slots. */
+#define BDJ_QUICK_KIND_LONG 3
+
+/* A field form's kind for a reference: 4 bytes. */
+#define BDJ_QUICK_KIND_REF 4
+
+/*
+ * ldc (two words) of an int, a float, a String or a Class: word pc + 1 holds the value's 32 bits (a String's or a
+ * Class's address: the interned string or the class's mirror, which the virtual machine keeps alive for its life).
+ */
+#define BDJ_QUICK_LDC 320
+
+/* ldc_w (three words), as QUICK_LDC: word pc + 1 holds the value's 32 bits. */
+#define BDJ_QUICK_LDC_W 321
+
+/* ldc2_w (three words): word pc + 1 holds the low 32 bits of the long's or the double's 64, word pc + 2 the high 32. */
+#define BDJ_QUICK_LDC2_W 322
+
+/*
+ * new of an initialised class: word pc + 1 is its class id, word pc + 2 the bytes an instance takes
+ * (CLASS_INSTANCE_BYTES).
+ */
+#define BDJ_QUICK_NEW 323
+
+/*
+ * newarray (two words): word pc + 1 is the class id of the primitive array class; its element size is its record's
+ * CLASS_ELEMENT_BYTES.
+ */
+#define BDJ_QUICK_NEWARRAY 324
+
+/* anewarray: word pc + 1 is the class id of the array class (of the resolved class); its elements take 4 bytes. */
+#define BDJ_QUICK_ANEWARRAY 325
+
+/* checkcast: word pc + 1 is the class id of the class cast to. */
+#define BDJ_QUICK_CHECKCAST 326
+
+/* instanceof: word pc + 1 is the class id of the class tested. */
+#define BDJ_QUICK_INSTANCEOF 327
+
+/*
+ * A getstatic, putstatic or new resolved while its class was not initialised: word pc + 1 is the class id, word pc + 2
+ * the original opcode in its high 16 bits and the constant-pool index in its low 16. C exits EXIT_INIT_CLASS at it
+ * every time; TypeScript rewrites it to the quick form once the class is initialised.
+ */
+#define BDJ_QUICK_NEEDS_INIT 328
+
+/*
  * exit: Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and
  * THREAD_EXIT_B then hold.
  */
@@ -678,14 +765,21 @@
 #define BDJ_EXIT_CALL 4
 
 /*
- * The instruction at pc needs a constant-pool reference resolved first: THREAD_EXIT_A is its opcode, THREAD_EXIT_B the
- * constant-pool index. TypeScript resolves it and runs the thread again at the same instruction.
+ * The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type
+ * code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). The
+ * frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes, or
+ * throw), rewrites the instruction's words in place to its quick form (the "quick forms" section: same length, same
+ * stack effect, no branch moved), and runs the thread again at the same instruction.
  */
 #define BDJ_EXIT_RESOLVE 5
 
 /*
- * The instruction at pc needs a class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0. TypeScript
- * initialises it and runs the thread again at the same instruction.
+ * The instruction at pc (QUICK_NEEDS_INIT: a getstatic, putstatic or new whose class was not initialised when it was
+ * resolved) needs its class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0; the frame's sp is as it
+ * was before the instruction. TypeScript initialises the class; once it is initialised it rewrites the instruction to
+ * its quick form and runs the thread again at the same instruction. While the class's initialisation is in progress on
+ * the same thread (its static initialiser reaching its own statics), TypeScript carries out the instruction itself and
+ * resumes after it, leaving it unquickened.
  */
 #define BDJ_EXIT_INIT_CLASS 6
 
@@ -709,18 +803,23 @@
 #define BDJ_EXIT_MONITOR 9
 
 /*
- * An allocation at pc found no room on the block's fast path (bdj_alloc answered 0): THREAD_EXIT_A is the bytes asked
- * for, THREAD_EXIT_B 0. TypeScript allocates or collects and runs the thread again at the same instruction.
+ * The allocating instruction at pc is TypeScript's to carry out: a new, newarray or anewarray in quick form for which
+ * bdj_alloc answered 0 (which does not mean the heap is full: it also refuses to grow the block, to take a span from
+ * the large free list and to split one) or whose size passes what the fast path takes, and every multianewarray.
+ * THREAD_EXIT_A is the bytes asked for (0 for multianewarray; 0xffffffff for more than 32 bits hold), THREAD_EXIT_B 0.
+ * The frame's sp is as it was before the instruction, its operands still on the stack. TypeScript carries out the whole
+ * instruction through its own allocator, which collects and tries again, grows the block, or throws OutOfMemoryError,
+ * exactly as the TypeScript interpreter does, and resumes the thread after the instruction.
  */
 #define BDJ_EXIT_NO_ROOM 10
 
 /*
- * The loop does not carry out the instruction at pc, a valid instruction of checked code (ldc, ldc_w, ldc2_w and any
- * other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all:
- * no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction,
- * else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method
- * (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as
- * anything Java can see.
+ * The loop does not carry out the instruction at pc, a valid instruction of checked code (an invoke, athrow, a monitor
+ * instruction, or any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame
+ * cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of
+ * a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check
+ * rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the
+ * virtual machine, not as anything Java can see.
  */
 #define BDJ_EXIT_UNSUPPORTED 11
 
@@ -739,7 +838,10 @@
 /* EXIT_THROW_NEW: java/lang/NegativeArraySizeException; detail the size asked for, a signed word. */
 #define BDJ_THROW_NEW_NEGATIVE_ARRAY_SIZE 4
 
-/* EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the object that could not be cast. */
+/*
+ * EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the class cast to (the object that could not be
+ * cast is still on the operand stack, at sp - 1).
+ */
 #define BDJ_THROW_NEW_CLASS_CAST 5
 
 /* EXIT_THROW_NEW: java/lang/ArrayStoreException; detail the class id of the value that could not be stored. */
@@ -758,8 +860,11 @@
 #define BDJ_THROW_NEW_ABSTRACT_METHOD 10
 
 /*
- * EXIT_THROW_NEW: java/lang/VerifyError (a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the
- * method); detail the value the local held, a signed word.
+ * EXIT_THROW_NEW: java/lang/VerifyError, for code that uses a value as what it is not: a ret or wide ret whose local
+ * holds no pc that follows a jsr or jsr_w of the method (detail the value the local held, a signed word); a reference
+ * that is not 8-aligned or does not lie, with the bytes read or written through it, between the first object and
+ * HEAP_TOP (detail the reference); an array element whose bytes would not lie below HEAP_TOP (detail the array); an
+ * object whose class id has no live class record (detail the class id).
  */
 #define BDJ_THROW_NEW_VERIFY 11
 
@@ -773,6 +878,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x65f2aa17u
+#define BDJ_LAYOUT_VERSION 0x2819eb06u
 
 #endif

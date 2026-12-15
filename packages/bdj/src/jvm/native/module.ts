@@ -18,6 +18,7 @@ interface Exports {
   bdj_layout_version(): number;
   bdj_selftest(x: number): number;
   bdj_class_record(id: number): number;
+  bdj_assignable(from: number, to: number): number;
   bdj_method_record(id: number): number;
   bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
   bdj_run(thread: number, budget: number): number;
@@ -26,7 +27,7 @@ interface Exports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf'];
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -57,6 +58,12 @@ export interface NativeModule {
   classRecord(id: number): number;
   /** The address the C code computes for the method record of method id `id`, as `classRecord` does for classes. */
   methodRecord(id: number): number;
+  /**
+   * Whether the C code takes an object of class id `from` to be an instance of class id `to` (packages/bdj/native/
+   * tables.h bdj_is_assignable, what checkcast, instanceof and aastore decide by): a check that it answers as
+   * tables.ts recordIsAssignable does.
+   */
+  assignable(from: number, to: number): boolean;
   /**
    * A check that the C code's slot accessors (packages/bdj/native/threads.h) and threads-native.ts lay out every kind
    * of value alike, over the values area of the thread whose record is at `thread`: with `mode` 0 the C code first
@@ -110,6 +117,7 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
     selftest: (x) => e.bdj_selftest(x) >>> 0,
     classRecord: (id) => e.bdj_class_record(id) >>> 0,
     methodRecord: (id) => e.bdj_method_record(id) >>> 0,
+    assignable: (from, to) => e.bdj_assignable(from, to) !== 0,
     slotCheck: (thread, at, n, ref, mode) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
     run: (thread, budget) => e.bdj_run(thread, budget),
     fmod: (x, y) => e.bdj_fmod(x, y),
