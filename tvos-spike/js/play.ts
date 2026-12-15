@@ -15,6 +15,7 @@ import { GraphicsPlaneWriter } from '../../packages/bdj/src/graphics-plane';
 import { nativeSpanIntrinsics, imageStat } from './bdj-pixels';
 import { fillIntrinsics } from './bdj-fills';
 import { setBytecodeProfile } from '../../packages/bdj/src/jvm/interpreter';
+import { arrayLength, bytes as arrayBytes } from '../../packages/bdj/src/jvm/object';
 
 declare const readBin: (p: string) => Uint8Array<ArrayBuffer>; declare const say: (s: string) => void; declare const now: () => number;
 declare const vtDecode: (data: Uint8Array, ptsUs: number, key: boolean, hevc: boolean) => void;
@@ -99,13 +100,14 @@ declare const zInit: (nowrap: boolean) => number; declare const zError: () => st
 declare const zReset: (id: number) => void; declare const zEnd: (id: number) => void;
 declare const zInflate: (id: number, input: Uint8Array | null, inOff: number, inLen: number, out: Uint8Array, outOff: number, outLen: number) => number[];
 function nativeInflater(table: any): void {
-  const bytes = (a: any): Uint8Array => { const d = a.data as Int8Array; return new Uint8Array(d.buffer, d.byteOffset, d.length); };
+  // the views are taken after the last allocation of the call (getField allocates nothing) and before the setFields
+  const bytes = (a: any): Uint8Array => { const d = arrayBytes(a); return new Uint8Array(d.buffer, d.byteOffset, d.length); };
   table.register({
     'java/util/zip/Inflater.init(Z)J': (_ctx: any, nowrap: number) => BigInt(zInit(nowrap === 1)),
     'java/util/zip/Inflater.inflateBytes(J[BII)I': (ctx: any, self: any, addr: bigint, b: any, off: number, len: number) => {
       const jvm = ctx.jvm;
       if (b === null) return jvm.throwNew('java/lang/NullPointerException');
-      if (off < 0 || len < 0 || off + len > b.data.length) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
+      if (off < 0 || len < 0 || off + len > arrayLength(b)) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
       const buf = jvm.getField(self, 'buf', '[B');
       const inOff = jvm.getField(self, 'off', 'I') as number; const inLen = jvm.getField(self, 'len', 'I') as number;
       const [n, used, flags] = zInflate(Number(addr), buf === null ? null : bytes(buf), inOff, buf === null ? 0 : inLen, bytes(b), off, len) as [number, number, number];
