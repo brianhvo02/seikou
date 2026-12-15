@@ -369,7 +369,17 @@
  */
 #define BDJ_CLASS_MIRROR 56
 
-/* The bytes of a class record (its last 4 are unused). */
+/*
+ * The offset of a 4-byte field of the class record: For the class loader's own java/lang/String (CLASS_IS_STRING), the
+ * byte offsets in an instance of its value field (char[], the low 16 bits) and its hash field (int, the high 16); for
+ * its own java/lang/AbstractStringBuilder, StringBuilder and StringBuffer, of the value field (char[], low) and the
+ * count field (int, high) they share; 0 for every other class. The loop's string and builder call forms (C_CALL_) read
+ * an instance's fields only at these offsets and only of an instance of such a class, and leave a call to TypeScript
+ * when the word is 0.
+ */
+#define BDJ_CLASS_STRING_FIELDS 60
+
+/* The bytes of a class record. */
 #define BDJ_CLASS_RECORD_BYTES 64
 
 /* Flag: the record describes a class of a live virtual machine. */
@@ -398,6 +408,15 @@
 
 /* Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8). */
 #define BDJ_CLASS_IS_BOOLEAN_ARRAY 256
+
+/* Flag: char[] (a short[] has the same element bytes and no such flag). */
+#define BDJ_CLASS_IS_CHAR_ARRAY 512
+
+/*
+ * Flag: java/lang/String as the class loader itself defines it (no other loader's class of that name), with
+ * CLASS_STRING_FIELDS set.
+ */
+#define BDJ_CLASS_IS_STRING 1024
 
 /*
  * method record: A method's record, by method id (a number the tables give each method a class declares when they keep
@@ -485,8 +504,18 @@
  */
 #define BDJ_METHOD_SHAPE 52
 
+/*
+ * The offset of a 4-byte field of the method record: A C_CALL_ number: the loop finishes a call of this method itself
+ * in the easy cases that number names, and leaves every other call of it to TypeScript (EXIT_CALL) with the stack
+ * untouched, so TypeScript's intrinsic or native stays the one definition of what the call does. Set by the tables when
+ * they write the record, only for a method of a class the class loader itself defines (no other loader's) whose class,
+ * name and descriptor are exactly the number's and which has the TypeScript intrinsic (METHOD_HAS_INTRINSIC) or is the
+ * native the number stands for, and never for a synchronized one; 0 for every other method.
+ */
+#define BDJ_METHOD_C_CALL 56
+
 /* The bytes of a method record. */
-#define BDJ_METHOD_RECORD_BYTES 56
+#define BDJ_METHOD_RECORD_BYTES 60
 
 /* Flag: the record describes a method of a live virtual machine. */
 #define BDJ_METHOD_IS_LIVE 1
@@ -764,6 +793,90 @@
  * The offset of a 4-byte field of the values: The high half of a long or a double held whole in the slot; 0 otherwise.
  */
 #define BDJ_SLOT_HIGH 4
+
+/*
+ * C calls: The numbers METHOD_C_CALL holds: calls the loop finishes itself, each in the easy cases its entry names,
+ * everything else left to TypeScript (EXIT_CALL) with the stack untouched. Every reference is tested as the loop tests
+ * one (BDJ_REF_OK, BDJ_SPAN_OK) before it is read; one that fails leaves the call to TypeScript. A call that touches n
+ * elements (copied, compared, scanned or hashed) takes n / 8 instructions more of the budget, at most what is left,
+ * after the one its invoke took: the work is never split or begun again, so a slice of any size ends, and the next
+ * instruction finds the budget spent.
+ */
+
+/* java/lang/Math.min(II)I: always (the smaller int). */
+#define BDJ_C_CALL_MATH_MIN_INT 1
+
+/* java/lang/Math.max(II)I: always (the larger int). */
+#define BDJ_C_CALL_MATH_MAX_INT 2
+
+/*
+ * java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V (the native): both arrays not null and live
+ * arrays, not table objects; of one primitive component class, or both of references where the source is the
+ * destination, the components are one class or the destination's is java/lang/Object (no element needs a store check);
+ * every position and the length at least 0 and the ranges inside both lengths; both arrays' elements, by their length
+ * words, below HEAP_TOP. Overlapping ranges copy as if through a temporary array. Anything else (a null, a wrong kind,
+ * a bound, a store check) is TypeScript's, which throws.
+ */
+#define BDJ_C_CALL_ARRAYCOPY 3
+
+/*
+ * java/lang/String.charAt(I)C: the receiver a CLASS_IS_STRING instance whose value is a char[] (CLASS_IS_CHAR_ARRAY)
+ * and the index inside it.
+ */
+#define BDJ_C_CALL_STRING_CHAR_AT 4
+
+/*
+ * java/lang/String.getChars(II[CI)V: the receiver's value and the destination both char[]; 0 <= begin <= end <= the
+ * value's length; the destination position at least 0 and the chars fitting after it. The chars are copied as if
+ * through a temporary array.
+ */
+#define BDJ_C_CALL_STRING_GET_CHARS 5
+
+/*
+ * java/lang/String.indexOf(II)I: the receiver's value a char[]; a start past the end answers -1; otherwise the char
+ * below 0x10000 (a supplementary code point is TypeScript's).
+ */
+#define BDJ_C_CALL_STRING_INDEX_OF 6
+
+/*
+ * java/lang/String.hashCode()I: a cached hash (not 0) answers itself; otherwise the value a char[], whose 31-based hash
+ * is computed and cached (an empty value answers 0, caching nothing).
+ */
+#define BDJ_C_CALL_STRING_HASH_CODE 7
+
+/*
+ * java/lang/String.equals(Ljava/lang/Object;)Z: the same reference answers 1 and null 0, and an argument of another
+ * class than the method's 0; otherwise both values char[] and compared.
+ */
+#define BDJ_C_CALL_STRING_EQUALS 8
+
+/*
+ * java/lang/String.startsWith(Ljava/lang/String;I)Z: the prefix a CLASS_IS_STRING instance and both values char[]; an
+ * offset outside the receiver answers 0.
+ */
+#define BDJ_C_CALL_STRING_STARTS_WITH 9
+
+/*
+ * java/lang/AbstractStringBuilder.append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder; and
+ * java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;: the receiver of a class whose
+ * CLASS_STRING_FIELDS is the method class's (not 0, not a String), the argument a CLASS_IS_STRING instance, both values
+ * char[], the count at least 0 and the chars fitting in the builder's value as it is (no growth): copied after the
+ * count, the count raised, the receiver answered.
+ */
+#define BDJ_C_CALL_APPEND_STRING 10
+
+/*
+ * java/util/HashMap.hash(Ljava/lang/Object;)I: a null key answers 0; a CLASS_IS_STRING key its hash (cached, or
+ * computed and cached as C_CALL_STRING_HASH_CODE, an empty value caching nothing) spread as h ^ (h >>> 16). Any other
+ * key's hashCode may be overridden: TypeScript's.
+ */
+#define BDJ_C_CALL_HASHMAP_HASH 11
+
+/*
+ * java/lang/Object.getClass()Ljava/lang/Class; (the native): the receiver's class record has its java.lang.Class object
+ * (CLASS_MIRROR not 0).
+ */
+#define BDJ_C_CALL_GET_CLASS 12
 
 /*
  * quick forms: What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on
@@ -1071,6 +1184,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xf903b432u
+#define BDJ_LAYOUT_VERSION 0x6476e16eu
 
 #endif

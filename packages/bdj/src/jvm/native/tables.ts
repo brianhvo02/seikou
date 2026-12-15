@@ -55,6 +55,8 @@ import {
   CLASS_INTERFACE_METHODS,
   CLASS_IS_ARRAY,
   CLASS_IS_BOOLEAN_ARRAY,
+  CLASS_IS_CHAR_ARRAY,
+  CLASS_IS_STRING,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -68,6 +70,19 @@ import {
   CLASS_RECORD_BYTES,
   CLASS_SLOTS,
   CLASS_STATICS,
+  CLASS_STRING_FIELDS,
+  C_CALL_APPEND_STRING,
+  C_CALL_ARRAYCOPY,
+  C_CALL_GET_CLASS,
+  C_CALL_HASHMAP_HASH,
+  C_CALL_MATH_MAX_INT,
+  C_CALL_MATH_MIN_INT,
+  C_CALL_STRING_CHAR_AT,
+  C_CALL_STRING_EQUALS,
+  C_CALL_STRING_GET_CHARS,
+  C_CALL_STRING_HASH_CODE,
+  C_CALL_STRING_INDEX_OF,
+  C_CALL_STRING_STARTS_WITH,
   CLASS_SUPER,
   CLASS_VTABLE,
   CLASS_VTABLE_LENGTH,
@@ -85,6 +100,7 @@ import {
   HEAP_TABLE_CLASS,
   HEAP_TOP,
   METHOD_ARG_SLOTS,
+  METHOD_C_CALL,
   METHOD_CLASS,
   METHOD_CODE,
   METHOD_CODE_LENGTH,
@@ -535,6 +551,9 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
   if (cls.name === 'java/lang/Object' && cls.loader === null) flags |= CLASS_IS_ROOT;
   if (array && !cls.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
   if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
+  if (array && cls.componentType.isPrimitive && cls.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
+  const stringFields = stringFieldsOf(cls);
+  if (stringFields !== 0 && cls.name === 'java/lang/String') flags |= CLASS_IS_STRING;
   writeRecord(classRecordAt(cls.classId), CLASS_RECORD_BYTES, [
     CLASS_FLAGS, flags,
     CLASS_SUPER, cls.superClass?.classId ?? 0,
@@ -552,6 +571,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     // what the heap allocates an instance with (store.ts), for a class that has instances of its own shape
     CLASS_INSTANCE_BYTES, !array && !cls.isInterface && !cls.isPrimitive ? instanceBytes(cls.classId) : 0,
     CLASS_MIRROR, cls.mirror ?? 0,
+    CLASS_STRING_FIELDS, stringFields,
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
@@ -572,7 +592,64 @@ function writeMethodRecord(id: number, m: JMethod, ifaceSlot: number): void {
     METHOD_INTERFACE, ifaceSlot >= 0 ? m.cls.classId : 0,
     METHOD_INTERFACE_SLOT, ifaceSlot,
     METHOD_SHAPE, methodShape(m),
+    METHOD_C_CALL, cCallOf(m),
   ]);
+}
+
+/** The calls the C loop finishes itself in their easy cases (layout.json's C calls), by native-table key. */
+const C_CALLS: ReadonlyMap<string, { readonly n: number; readonly native: boolean }> = new Map([
+  ['java/lang/Math.min(II)I', { n: C_CALL_MATH_MIN_INT, native: false }],
+  ['java/lang/Math.max(II)I', { n: C_CALL_MATH_MAX_INT, native: false }],
+  ['java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V', { n: C_CALL_ARRAYCOPY, native: true }],
+  ['java/lang/String.charAt(I)C', { n: C_CALL_STRING_CHAR_AT, native: false }],
+  ['java/lang/String.getChars(II[CI)V', { n: C_CALL_STRING_GET_CHARS, native: false }],
+  ['java/lang/String.indexOf(II)I', { n: C_CALL_STRING_INDEX_OF, native: false }],
+  ['java/lang/String.hashCode()I', { n: C_CALL_STRING_HASH_CODE, native: false }],
+  ['java/lang/String.equals(Ljava/lang/Object;)Z', { n: C_CALL_STRING_EQUALS, native: false }],
+  ['java/lang/String.startsWith(Ljava/lang/String;I)Z', { n: C_CALL_STRING_STARTS_WITH, native: false }],
+  ['java/lang/AbstractStringBuilder.append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder;', { n: C_CALL_APPEND_STRING, native: false }],
+  ['java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;', { n: C_CALL_APPEND_STRING, native: false }],
+  ['java/util/HashMap.hash(Ljava/lang/Object;)I', { n: C_CALL_HASHMAP_HASH, native: false }],
+  ['java/lang/Object.getClass()Ljava/lang/Class;', { n: C_CALL_GET_CLASS, native: true }],
+]);
+
+/**
+ * A method's METHOD_C_CALL: its C call's number when its class is the class loader's own (no other loader's class of
+ * the same name), its class, name and descriptor are exactly the call's, it is not synchronized, and the TypeScript
+ * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
+ * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself.
+ */
+export function cCallOf(m: JMethod): number {
+  if (m.cls.loader !== null || m.isSynchronized) return 0;
+  const c = C_CALLS.get(m.nativeKey);
+  if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
+  if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
+  return c.n;
+}
+
+/** The class loader's own classes CLASS_STRING_FIELDS describes, with the two fields each packs (low, then high). */
+const STRING_FIELD_CLASSES: ReadonlyMap<string, readonly [string, string, string, string]> = new Map([
+  ['java/lang/String', ['value', '[C', 'hash', 'I']],
+  ['java/lang/AbstractStringBuilder', ['value', '[C', 'count', 'I']],
+  ['java/lang/StringBuilder', ['value', '[C', 'count', 'I']],
+  ['java/lang/StringBuffer', ['value', '[C', 'count', 'I']],
+]);
+
+/**
+ * A class's CLASS_STRING_FIELDS: for the class loader's own String and builder classes, the byte offsets in an
+ * instance of their two fields (a value char[] in the low 16 bits, String's hash or a builder's count in the high 16),
+ * as object.ts addresses an instance field (OBJECT_HEADER_BYTES plus 8 bytes a slot); 0 for any other class, and for
+ * one of those whose fields are not both found as instance fields of those descriptors.
+ */
+function stringFieldsOf(cls: JClass): number {
+  const names = cls.loader === null ? STRING_FIELD_CLASSES.get(cls.name) : undefined;
+  if (names === undefined) return 0;
+  const low = cls.findField(names[0], names[1]);
+  const high = cls.findField(names[2], names[3]);
+  if (!low || !high || low.isStatic || high.isStatic) return 0;
+  const at = (slot: number): number => OBJECT_HEADER_BYTES + 8 * slot;
+  if (at(low.slot) > 0xfff8 || at(high.slot) > 0xfff8) return 0;
+  return (at(low.slot) | (at(high.slot) << 16)) >>> 0;
 }
 
 /**

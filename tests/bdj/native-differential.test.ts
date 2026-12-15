@@ -26,7 +26,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, pushNativeFrame, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
@@ -2763,6 +2763,377 @@ describe('quickening', () => {
   });
 });
 
+// --- calls the loop finishes itself --------------------------------------------------------------------------------
+
+describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
+  const STRING = 'java/lang/String';
+  const T_CHAR = 5, CALOAD_ = 0x34, CASTORE = 0x55, IALOAD = 0x2e, SWAP = 0x5f, IADD_ = 0x60;
+  const NEWARRAY_ = 0xbc, ANEWARRAY_ = 0xbd, ICONST_0_ = 0x03, IF_ACMPNE = 0xa6;
+  const m = (cls: string, name: string, desc: string): Const => ['method', cls, name, desc];
+  const MIN = m('java/lang/Math', 'min', '(II)I');
+  const MAX = m('java/lang/Math', 'max', '(II)I');
+  const ARRAYCOPY = m('java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V');
+  const CHAR_AT = m(STRING, 'charAt', '(I)C');
+  const GET_CHARS = m(STRING, 'getChars', '(II[CI)V');
+  const INDEX_OF = m(STRING, 'indexOf', '(II)I');
+  const HASH = m(STRING, 'hashCode', '()I');
+  const EQUALS = m(STRING, 'equals', '(Ljava/lang/Object;)Z');
+  const STARTS_WITH = m(STRING, 'startsWith', '(Ljava/lang/String;I)Z');
+  const STRING_INIT = m(STRING, '<init>', '([C)V');
+  const SB = 'java/lang/StringBuilder';
+  const SBUF = 'java/lang/StringBuffer';
+  const GET_CLASS = m('java/lang/Object', 'getClass', '()Ljava/lang/Class;');
+  const EDGES = [0, 1, 2, 3, 5, 7, 8, -1, -2, INT_MIN, INT_MAX, INT_MIN + 1, INT_MAX - 1];
+  /** Strings as char codes: empty, plain, repeated, with a surrogate pair and lone surrogates, NUL and U+FFFF, long. */
+  const STRINGS: readonly (readonly number[])[] = [
+    [],
+    [0x61],
+    [0x61, 0x62, 0x63],
+    [0x61, 0x62, 0x63, 0x61, 0x62, 0x63],
+    [0xd83d, 0xde00, 0x78, 0xd800, 0xdc00, 0xdfff],
+    [0x00, 0xffff, 0xe9, 0x7f, 0x80],
+    [...Array.from({ length: 40 }, (_, i) => 0x41 + (i % 26)), 0x79],
+  ];
+
+  /** Code that leaves a new String of `codes` on the stack (its hash not yet cached). */
+  const str = (codes: readonly number[]): Code => {
+    const out: Code = [NEW, { c: ['class', STRING] }, DUP, SIPUSH, ...be2(codes.length), NEWARRAY_, T_CHAR];
+    codes.forEach((c, i) => out.push(DUP, SIPUSH, ...be2(i), SIPUSH, ...be2(c), CASTORE));
+    out.push(INVOKESPECIAL, { c: STRING_INIT });
+    return out;
+  };
+  /** Code that leaves Arrays.hashCode of the char[] in local `slot`. */
+  const hashChars = (slot: number): Code => [ALOAD, slot, INVOKESTATIC, { c: m('java/util/Arrays', 'hashCode', '([C)I') }];
+
+  /** Runs each tuple twice in both modes, and natively once more with the exits observed: whether any was EXIT_CALL. */
+  function callsIn(pair: Pair, name: string, desc: string, args: readonly JValue[]): boolean {
+    twice(pair, name, desc, [args]);
+    // the run's last exit is its return or throw, never a call: every exit counts
+    return exitsOf(pair.nat.methods.get(name + desc)!, args).includes(EXIT_CALL);
+  }
+
+  it('Math.min and Math.max on ints: every pair of edges, and no exit', () => {
+    const pair = defineBoth([
+      { name: 'min', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MIN }, IRETURN] },
+      { name: 'max', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MAX }, IRETURN] },
+    ], callName('CMath'));
+    const pairs = EDGES.flatMap((a) => EDGES.map((b) => [a, b]));
+    const mins = sameInBothModes(pair, 'min', '(II)I', pairs);
+    expect(mins.map((o) => (o as { value: number }).value)).toEqual(pairs.map(([a, b]) => Math.min(a!, b!)));
+    sameInBothModes(pair, 'max', '(II)I', pairs);
+    expect(callsIn(pair, 'min', '(II)I', [INT_MIN, 3])).toBe(false);
+    expect(callsIn(pair, 'max', '(II)I', [INT_MAX, -3])).toBe(false);
+  });
+
+  it('String.charAt, indexOf, hashCode, equals and startsWith over edge strings and indexes', () => {
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      methods.push({ name: `at${k}`, desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(s), ILOAD, 0, INVOKEVIRTUAL, { c: CHAR_AT }, IRETURN] });
+      methods.push({ name: `idx${k}`, desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(s), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: INDEX_OF }, IRETURN] });
+      // twice: the second answers from the cached hash
+      methods.push({ name: `hash${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), DUP, INVOKEVIRTUAL, { c: HASH }, SWAP, INVOKEVIRTUAL, { c: HASH }, IADD_, IRETURN] });
+      methods.push({ name: `eqNull${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ACONST_NULL, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqSelf${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), DUP, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqObject${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ...make('java/lang/Object'), INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `eqChars${k}`, desc: '()I', maxLocals: 0, maxStack: 8, code: [...str(s), ICONST_0_ + 2, NEWARRAY_, T_CHAR, INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+      methods.push({ name: `swNull${k}`, desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(s), ACONST_NULL, ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] });
+      STRINGS.forEach((t, j) => {
+        methods.push({ name: `eq${k}_${j}`, desc: '()I', maxLocals: 0, maxStack: 12, code: [...str(s), ...str(t), INVOKEVIRTUAL, { c: EQUALS }, IRETURN] });
+        methods.push({ name: `sw${k}_${j}`, desc: '(I)I', maxLocals: 1, maxStack: 12, code: [...str(s), ...str(t), ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] });
+      });
+    });
+    const pair = defineBoth(methods, callName('CStr'));
+    STRINGS.forEach((s, k) => {
+      const at = sameInBothModes(pair, `at${k}`, '(I)I', [...EDGES, s.length - 1, s.length, s.length + 1].map((i) => [i]));
+      at.forEach((o, i) => {
+        const idx = [...EDGES, s.length - 1, s.length, s.length + 1][i]!;
+        if (idx >= 0 && idx < s.length) expect(o).toEqual({ kind: 'value', value: s[idx] });
+        else expect(o).toMatchObject({ kind: 'throw', cls: 'java/lang/StringIndexOutOfBoundsException' });
+      });
+      const chs = [0x61, 0x62, 0x79, 0xd83d, 0xde00, 0xd800, 0xdfff, 0, 0xffff, 0x10000, 0x1f600, -1, INT_MIN];
+      const froms = [INT_MIN, -1, 0, 1, 3, s.length - 1, s.length, s.length + 1, INT_MAX];
+      sameInBothModes(pair, `idx${k}`, '(II)I', chs.flatMap((c) => froms.map((f) => [c, f])), [1, 3]);
+      const [h] = sameInBothModes(pair, `hash${k}`, '()I', [[]]);
+      let want = 0;
+      for (const c of s) want = (Math.imul(31, want) + c) | 0;
+      expect(h).toEqual({ kind: 'value', value: (2 * want) | 0 });
+      for (const name of ['eqNull', 'eqSelf', 'eqObject', 'eqChars']) {
+        expect(sameInBothModes(pair, `${name}${k}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: name === 'eqSelf' ? 1 : 0 });
+      }
+      sameInBothModes(pair, `swNull${k}`, '(I)I', [[0], [-1]]);
+      STRINGS.forEach((t, j) => {
+        expect(sameInBothModes(pair, `eq${k}_${j}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: k === j ? 1 : 0 });
+        sameInBothModes(pair, `sw${k}_${j}`, '(I)I', [...EDGES, s.length - t.length, s.length - t.length + 1].map((i) => [i]), j === k ? SLICES : []);
+      });
+    });
+    // the easy cases take no exit; an index outside the string is TypeScript's
+    expect(callsIn(pair, 'at2', '(I)I', [1])).toBe(false);
+    expect(callsIn(pair, 'at2', '(I)I', [3])).toBe(true);
+    expect(callsIn(pair, 'idx3', '(II)I', [0x63, 1])).toBe(false);
+    expect(callsIn(pair, 'idx4', '(II)I', [0x1f600, 0])).toBe(true);
+    expect(callsIn(pair, 'hash6', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'eq3_3', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'eqObject3', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'sw3_2', '(I)I', [3])).toBe(false);
+    expect(callsIn(pair, 'swNull3', '(I)I', [0])).toBe(true);
+  });
+
+  it('String.getChars: bounds one past, overlapping no, null and short destinations', () => {
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      // getChars(begin, end, new char[size], at), then the destination's hash
+      methods.push({
+        name: `gc${k}`, desc: '(IIII)I', maxLocals: 5, maxStack: 12,
+        code: [...str(s), ILOAD, 0, ILOAD, 1, ILOAD, 2, NEWARRAY_, T_CHAR, DUP, ASTORE, 4, ILOAD, 3, INVOKEVIRTUAL, { c: GET_CHARS }, ...hashChars(4), IRETURN],
+      });
+      methods.push({ name: `gcNull${k}`, desc: '()I', maxLocals: 0, maxStack: 12, code: [...str(s), ICONST_0_, ICONST_0_, ACONST_NULL, ICONST_0_, INVOKEVIRTUAL, { c: GET_CHARS }, ICONST_0_ + 1, IRETURN] });
+    });
+    const pair = defineBoth(methods, callName('CChars'));
+    STRINGS.forEach((s, k) => {
+      const n = s.length;
+      const tuples4: number[][] = [];
+      for (const begin of [0, 1, -1, n, n + 1]) {
+        for (const end of [0, n, n - 1, n + 1, 1]) for (const [size, at] of [[n, 0], [n + 3, 3], [n + 3, 4], [n, 1], [n + 1, -1], [0, 0], [n + 3, INT_MAX]]) tuples4.push([begin, end, size!, at!]);
+      }
+      sameInBothModes(pair, `gc${k}`, '(IIII)I', tuples4, k === 6 ? SLICES : [1]);
+      expect(sameInBothModes(pair, `gcNull${k}`, '()I', [[]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/NullPointerException' });
+    });
+    expect(callsIn(pair, 'gc6', '(IIII)I', [0, 41, 45, 4])).toBe(false);
+    expect(callsIn(pair, 'gc6', '(IIII)I', [0, 41, 44, 4])).toBe(true);
+  });
+
+  it('StringBuilder and StringBuffer append(String): below, exactly at and past capacity, null', () => {
+    const methods: AsmMethod[] = [];
+    for (const [tag, cls] of [['b', SB], ['f', SBUF]] as const) {
+      const APPEND = m(cls, 'append', `(Ljava/lang/String;)L${cls};`);
+      STRINGS.forEach((s, k) => {
+        STRINGS.forEach((t, j) => {
+          // new <cls>(capacity).append(s).append(t).toString().hashCode()
+          methods.push({
+            name: `${tag}${k}_${j}`, desc: '(I)I', maxLocals: 1, maxStack: 14,
+            code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ...str(s), INVOKEVIRTUAL, { c: APPEND }, ...str(t), INVOKEVIRTUAL, { c: APPEND },
+              INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+          });
+        });
+      });
+      methods.push({
+        name: `${tag}Null`, desc: '(I)I', maxLocals: 1, maxStack: 6,
+        code: [NEW, { c: ['class', cls] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(cls, '<init>', '(I)V') }, ACONST_NULL, INVOKEVIRTUAL, { c: APPEND },
+          INVOKEVIRTUAL, { c: m(cls, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+      });
+    }
+    // the count after one append of `s` into a builder of capacity 1 + s's length: no other call
+    methods.push({
+      name: 'count', desc: '(I)I', maxLocals: 1, maxStack: 14,
+      code: [NEW, { c: ['class', SB] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(SB, '<init>', '(I)V') }, ...str(STRINGS[3]!), INVOKEVIRTUAL, { c: m(SB, 'append', `(Ljava/lang/String;)L${SB};`) },
+        INVOKEVIRTUAL, { c: m(SB, 'length', '()I') }, IRETURN],
+    });
+    const pair = defineBoth(methods, callName('CAppend'));
+    for (const tag of ['b', 'f']) {
+      STRINGS.forEach((s, k) => {
+        STRINGS.forEach((t, j) => {
+          const caps = [0, 1, s.length, s.length + t.length - 1, s.length + t.length, s.length + t.length + 1, -1];
+          const outs = sameInBothModes(pair, `${tag}${k}_${j}`, '(I)I', caps.map((c) => [c]), (k + j) % 3 === 0 ? SLICES : []);
+          outs.forEach((o, i) => expect(o, `${tag}${k}_${j}(${caps[i]})`).toMatchObject({ kind: caps[i]! >= 0 ? 'value' : 'throw' }));
+        });
+      });
+      sameInBothModes(pair, `${tag}Null`, '(I)I', [[0], [4], [5], [16]]);
+    }
+    // exactly at capacity: no exit; one short: the builder grows in TypeScript's intrinsic or the bytecode
+    expect(callsIn(pair, 'count', '(I)I', [6])).toBe(false);
+    expect(callsIn(pair, 'count', '(I)I', [5])).toBe(true);
+  });
+
+  /** Each array kind: newarray's code, or 0 for anewarray of `cls`, or -1 for a plain object. */
+  const KINDS = [
+    { t: 'I', code: 10 }, { t: 'C', code: 5 }, { t: 'S', code: 9 }, { t: 'B', code: 8 }, { t: 'Z', code: 4 },
+    { t: 'J', code: 11 }, { t: 'D', code: 7 }, { t: 'F', code: 6 },
+    { t: 'String', code: 0, cls: STRING }, { t: 'Object', code: 0, cls: 'java/lang/Object' }, { t: 'Comparable', code: 0, cls: 'java/lang/Comparable' },
+    { t: 'plain', code: -1 },
+  ] as const;
+  type ArrayKind = (typeof KINDS)[number];
+  const STORE_OF: Record<string, number> = { I: 0x4f, C: 0x55, S: 0x56, B: 0x54, Z: 0x54, J: 0x50, D: 0x52, F: 0x51 };
+  const descOfKind = (k: ArrayKind): string => (k.code > 0 ? `[${k.t}` : k.code === 0 ? '[Ljava/lang/Object;' : '');
+  /** Code that leaves an array of kind `k` with `n` elements on the stack, element i holding i * 7 + 1 (a String for references). */
+  const filled = (k: ArrayKind, n: number): Code => {
+    if (k.code < 0) return make('java/lang/Object');
+    const out: Code = [BIPUSH, n, ...(k.code > 0 ? [NEWARRAY_, k.code] : [ANEWARRAY_, { c: ['class', k.cls] } as const])];
+    for (let i = 0; i < n; i++) {
+      out.push(DUP, BIPUSH, i);
+      if (k.code === 0) out.push(...str([0x30 + ((i * 7 + 1) % 40)]), AASTORE);
+      else {
+        out.push(BIPUSH, (i * 7 + 1) & 0x7f);
+        if (k.t === 'J') out.push(I2L);
+        else if (k.t === 'D') out.push(0x87);
+        else if (k.t === 'F') out.push(0x86);
+        out.push(STORE_OF[k.t]!);
+      }
+    }
+    return out;
+  };
+  /** Code that leaves Arrays.hashCode of the array of kind `k` in local `slot` (1 for a plain object). */
+  const hashOf = (k: ArrayKind, slot: number): Code => (k.code < 0 ? [ICONST_0_ + 1] : [ALOAD, slot, INVOKESTATIC, { c: m('java/util/Arrays', 'hashCode', `(${descOfKind(k)})I`) }]);
+  /** arraycopy(src of kind s, sp, dst of kind d (or src itself), dp, len); then the destination's hash. */
+  const copyMethod = (name: string, s: ArrayKind, d: ArrayKind | 'same' | 'nullSrc' | 'nullDst'): AsmMethod => {
+    const src: Code = d === 'nullSrc' ? [ACONST_NULL] : filled(s, 10);
+    const dst: Code = d === 'same' ? [ALOAD, 3] : d === 'nullDst' ? [ACONST_NULL] : filled(d === 'nullSrc' ? s : d, 8);
+    const dk = d === 'same' || typeof d === 'string' ? s : d;
+    return {
+      name, desc: '(III)I', maxLocals: 5, maxStack: 14,
+      code: [...src, ASTORE, 3, ...dst, ASTORE, 4, ALOAD, 3, ILOAD, 0, ALOAD, 4, ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: ARRAYCOPY }, ...hashOf(dk, 4), IRETURN],
+    };
+  };
+  const BOUNDS: readonly (readonly number[])[] = [
+    [0, 0, 0], [0, 0, 8], [2, 0, 8], [3, 0, 8], [0, 1, 7], [0, 1, 8], [9, 7, 1], [10, 8, 0], [10, 8, 1], [11, 0, 0],
+    [-1, 0, 1], [0, -1, 1], [0, 0, -1], [INT_MAX, 0, 1], [1, 0, INT_MAX], [0, 1, INT_MAX], [INT_MIN, 0, 0], [5, 5, 0], [9, 0, 2],
+  ];
+  const SAME_BOUNDS: readonly (readonly number[])[] = [...BOUNDS, [0, 1, 9], [1, 0, 9], [0, 2, 8], [2, 0, 8], [3, 3, 7], [0, 0, 10], [1, 0, 10]];
+
+  it('System.arraycopy: every pair of kinds, the same array overlapping, nulls, bounds one past and wrapping', () => {
+    const methods: AsmMethod[] = [];
+    KINDS.forEach((s, a) => {
+      KINDS.forEach((d, b) => methods.push(copyMethod(`c${a}_${b}`, s, d)));
+      methods.push(copyMethod(`same${a}`, s, 'same'));
+      methods.push(copyMethod(`nullSrc${a}`, s, 'nullSrc'));
+      methods.push(copyMethod(`nullDst${a}`, s, 'nullDst'));
+    });
+    methods.push({
+      name: 'ints', desc: '(III)I', maxLocals: 5, maxStack: 8,
+      code: [BIPUSH, 10, NEWARRAY_, 10, ASTORE, 3, BIPUSH, 8, NEWARRAY_, 10, ASTORE, 4, ALOAD, 3, ILOAD, 0, ALOAD, 4, ILOAD, 1, ILOAD, 2, INVOKESTATIC, { c: ARRAYCOPY }, ALOAD, 4, ICONST_0_, IALOAD, IRETURN],
+    });
+    const pair = defineBoth(methods, callName('CCopy'));
+    const kinds: Record<string, number> = {};
+    KINDS.forEach((s, a) => {
+      KINDS.forEach((d, b) => {
+        const outs = sameInBothModes(pair, `c${a}_${b}`, '(III)I', a === b ? BOUNDS : BOUNDS.slice(0, 4), a === b ? SLICES : []);
+        for (const o of outs) kinds[o.kind === 'throw' ? o.cls : o.kind] = (kinds[o.kind === 'throw' ? o.cls : o.kind] ?? 0) + 1;
+      });
+      sameInBothModes(pair, `same${a}`, '(III)I', SAME_BOUNDS, s.code === -1 ? [] : SLICES);
+      sameInBothModes(pair, `nullSrc${a}`, '(III)I', [[0, 0, 0], [0, 0, 1]], []);
+      sameInBothModes(pair, `nullDst${a}`, '(III)I', [[0, 0, 0], [0, 0, 1]], []);
+    });
+    for (const k of ['value', 'java/lang/ArrayStoreException', 'java/lang/ArrayIndexOutOfBoundsException']) expect(kinds[k] ?? 0, k).toBeGreaterThan(0);
+    // the same kinds, and references needing no store check, take no exit; the rest are TypeScript's
+    expect(callsIn(pair, 'ints', '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, 'ints', '(III)I', [3, 0, 8])).toBe(true);
+    const index = (t: string): number => KINDS.findIndex((k) => k.t === t);
+    expect(callsIn(pair, `c${index('C')}_${index('C')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `same${index('J')}`, '(III)I', [0, 1, 9])).toBe(false);
+    expect(callsIn(pair, `c${index('String')}_${index('Object')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `c${index('String')}_${index('String')}`, '(III)I', [2, 0, 8])).toBe(false);
+    expect(callsIn(pair, `c${index('Object')}_${index('String')}`, '(III)I', [2, 0, 8])).toBe(true);
+    expect(callsIn(pair, `c${index('String')}_${index('Comparable')}`, '(III)I', [2, 0, 8])).toBe(true);
+    expect(callsIn(pair, `c${index('C')}_${index('S')}`, '(III)I', [0, 0, 1])).toBe(true);
+  });
+
+  it('HashMap.hash and Object.getClass', () => {
+    const HASHMAP_HASH = m('java/util/HashMap', 'hash', '(Ljava/lang/Object;)I');
+    const methods: AsmMethod[] = [];
+    STRINGS.forEach((s, k) => {
+      methods.push({ name: `hm${k}`, desc: '()I', maxLocals: 0, maxStack: 10, code: [...str(s), DUP, INVOKESTATIC, { c: HASHMAP_HASH }, SWAP, INVOKESTATIC, { c: HASHMAP_HASH }, IADD_, IRETURN] });
+    });
+    methods.push({ name: 'hmNull', desc: '()I', maxLocals: 0, maxStack: 2, code: [ACONST_NULL, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] });
+    methods.push({ name: 'hmObject', desc: '()I', maxLocals: 0, maxStack: 4, code: [...make('java/lang/Object'), INVOKESTATIC, { c: HASHMAP_HASH }, POP, ICONST_0_ + 1, IRETURN] });
+    methods.push({ name: 'hmLiteral', desc: '()I', maxLocals: 0, maxStack: 2, code: [LDC_W, { c: ['string', 'a literal'] }, INVOKESTATIC, { c: HASHMAP_HASH }, IRETURN] });
+    /** 1 when getClass of what `code` pushes is the class `cls` names. */
+    const isClass = (name: string, code: Code, cls: string): AsmMethod => ({
+      name, desc: '()I', maxLocals: 0, maxStack: 14,
+      code: [...code, INVOKEVIRTUAL, { c: GET_CLASS }, LDC_W, { c: ['class', cls] }, IF_ACMPNE, 0, 5, ICONST_0_ + 1, IRETURN, ICONST_0_, IRETURN],
+    });
+    methods.push(isClass('gcString', str(STRINGS[2]!), STRING));
+    methods.push(isClass('gcObject', make('java/lang/Object'), 'java/lang/Object'));
+    methods.push(isClass('gcInts', [ICONST_0_ + 2, NEWARRAY_, 10], '[I'));
+    // a class whose java.lang.Class object nothing has asked for yet
+    const fresh = callName('CFresh');
+    defineBoth([initMethod], fresh);
+    methods.push(isClass('gcFresh', make(fresh), fresh));
+    // HashMap.hash is package-private: the caller is in java/util
+    const pair = defineBoth(methods, `java/util/CHash${callClasses++}`);
+    STRINGS.forEach((s, k) => {
+      let h = 0;
+      for (const c of s) h = (Math.imul(31, h) + c) | 0;
+      expect(sameInBothModes(pair, `hm${k}`, '()I', [[]])[0]).toEqual({ kind: 'value', value: (2 * (h ^ (h >>> 16))) | 0 });
+    });
+    expect(sameInBothModes(pair, 'hmNull', '()I', [[]])[0]).toEqual({ kind: 'value', value: 0 });
+    sameInBothModes(pair, 'hmObject', '()I', [[]]);
+    sameInBothModes(pair, 'hmLiteral', '()I', [[]]);
+    for (const name of ['gcString', 'gcObject', 'gcInts', 'gcFresh']) expect(sameInBothModes(pair, name, '()I', [[]])[0], name).toEqual({ kind: 'value', value: 1 });
+    expect(callsIn(pair, 'hmNull', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'hmLiteral', '()I', [])).toBe(false);
+    expect(callsIn(pair, 'hmObject', '()I', [])).toBe(true);
+    expect(callsIn(pair, 'gcObject', '()I', [])).toBe(false);
+  });
+
+  it('a call that touches n elements takes n / 8 instructions more, and a slice of any size still ends', () => {
+    // a 4000-char copy in slices of 1: it is finished whole, and the slice after it ends at once
+    const pair = defineBoth([
+      { name: 'big', desc: '(I)I', maxLocals: 3, maxStack: 8, code: [
+        SIPUSH, ...be2(4000), NEWARRAY_, T_CHAR, ASTORE, 1, SIPUSH, ...be2(4000), NEWARRAY_, T_CHAR, ASTORE, 2,
+        ALOAD, 1, ICONST_0_, ALOAD, 2, ICONST_0_, ILOAD, 0, INVOKESTATIC, { c: ARRAYCOPY }, ICONST_0_ + 1, IRETURN,
+      ] },
+    ], callName('CBudget'));
+    const nm = pair.nat.methods.get('big(I)I')!;
+    expect(sameInBothModes(pair, 'big', '(I)I', [[4000], [0]])).toEqual([{ kind: 'value', value: 1 }, { kind: 'value', value: 1 }]);
+    const used = (n: number): number => (runNative(nm, [n]) as { used: number }).used;
+    expect(used(4000) - used(0)).toBe(500);
+    expect(used(7) - used(0)).toBe(0);
+    expect(used(8) - used(0)).toBe(1);
+    // with less budget left than the work: done, the budget spent, the run going on in the next slice
+    for (const slice of [1, 2, 3, 7, 100]) expect(runNative(nm, [4000], 1e9, slice)).toMatchObject({ kind: 'value', value: 1 });
+  });
+
+  it('random arguments, valid and not, seeded, in both modes', () => {
+    const r = rng(0xc0ca11);
+    const pick = (): number => {
+      const k = r() % 4;
+      return k === 0 ? EDGES[r() % EDGES.length]! : k === 1 ? (r() % 24) - 4 : k === 2 ? (r() | 0) : r() % 0x20000;
+    };
+    const methods: AsmMethod[] = [
+      { name: 'min', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MIN }, IRETURN] },
+      { name: 'max', desc: '(II)I', maxLocals: 2, maxStack: 2, code: [ILOAD, 0, ILOAD, 1, INVOKESTATIC, { c: MAX }, IRETURN] },
+      { name: 'at', desc: '(I)I', maxLocals: 1, maxStack: 8, code: [...str(STRINGS[6]!), ILOAD, 0, INVOKEVIRTUAL, { c: CHAR_AT }, IRETURN] },
+      { name: 'idx', desc: '(II)I', maxLocals: 2, maxStack: 8, code: [...str(STRINGS[6]!), ILOAD, 0, ILOAD, 1, INVOKEVIRTUAL, { c: INDEX_OF }, IRETURN] },
+      { name: 'sw', desc: '(I)I', maxLocals: 1, maxStack: 12, code: [...str(STRINGS[6]!), ...str(STRINGS[1]!), ILOAD, 0, INVOKEVIRTUAL, { c: STARTS_WITH }, IRETURN] },
+      {
+        name: 'gc', desc: '(IIII)I', maxLocals: 5, maxStack: 12,
+        code: [...str(STRINGS[6]!), ILOAD, 0, ILOAD, 1, ILOAD, 2, NEWARRAY_, T_CHAR, DUP, ASTORE, 4, ILOAD, 3, INVOKEVIRTUAL, { c: GET_CHARS }, ...hashChars(4), IRETURN],
+      },
+      {
+        name: 'ap', desc: '(I)I', maxLocals: 1, maxStack: 14,
+        code: [NEW, { c: ['class', SB] }, DUP, ILOAD, 0, INVOKESPECIAL, { c: m(SB, '<init>', '(I)V') }, ...str(STRINGS[6]!), INVOKEVIRTUAL, { c: m(SB, 'append', `(Ljava/lang/String;)L${SB};`) },
+          INVOKEVIRTUAL, { c: m(SB, 'toString', '()Ljava/lang/String;') }, INVOKEVIRTUAL, { c: HASH }, IRETURN],
+      },
+      copyMethod('copyInts', KINDS[0], KINDS[0]),
+      copyMethod('copySame', KINDS[1], 'same'),
+      copyMethod('copyStrings', KINDS[8], KINDS[9]),
+    ];
+    const pair = defineBoth(methods, callName('CRandom'));
+    const random = (n: number): number[][] => Array.from({ length: 150 }, () => Array.from({ length: n }, pick));
+    // small values often enough that many calls are the easy case
+    const small = (n: number): number[][] => Array.from({ length: 150 }, () => Array.from({ length: n }, () => r() % 12));
+    for (const [name, desc, n] of [['min', '(II)I', 2], ['max', '(II)I', 2], ['at', '(I)I', 1], ['idx', '(II)I', 2], ['sw', '(I)I', 1], ['gc', '(IIII)I', 4], ['ap', '(I)I', 1],
+      ['copyInts', '(III)I', 3], ['copySame', '(III)I', 3], ['copyStrings', '(III)I', 3]] as const) {
+      sameInBothModes(pair, name, desc, [...random(n), ...small(n)].map((t) => (name === 'gc' ? [t[0]!, t[1]!, Math.min(Math.abs(t[2]!), 200), t[3]!] : name === 'ap' ? [Math.min(t[0]!, 300)] : t)), [1, 7]);
+    }
+  });
+
+  it('a method of a class another loader defines, with the name and descriptor of one the loop finishes, is never given the C form', () => {
+    const boot = nJvm.loader.loadBoot('java/lang/System')!.methods.get('arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V')!;
+    expect(U32[(methodRecordAt(boot.id) + METHOD_C_CALL) >>> 2]).toBe(C_CALL_ARRAYCOPY);
+    // a loader object of its own, whose name space has java/lang/Object already
+    const loaderObj = nJvm.heap.newObject(nJvm.loader.loadBoot('java/lang/Object')!);
+    keepAlive(nJvm).keep(loaderObj);
+    (nJvm.loader as unknown as { record(l: number, n: string, c: JClass): void }).record(loaderObj, 'java/lang/Object', nJvm.loader.loadBoot('java/lang/Object')!);
+    const bytes = assembleClass('java/lang/System', [
+      { name: 'arraycopy', desc: '(Ljava/lang/Object;ILjava/lang/Object;II)V' },
+      { name: 'charAt', desc: '(I)C', access: 0x0001, maxLocals: 2, maxStack: 1, code: [ICONST_0_, IRETURN] },
+    ]);
+    const cls = nJvm.loader.define('java/lang/System', bytes, loaderObj, null);
+    expect(cls.loader).toBe(loaderObj);
+    for (const method of cls.methods.values()) expect(U32[(methodRecordAt(method.id) + METHOD_C_CALL) >>> 2], method.name).toBe(0);
+  });
+});
+
 // Last in the file. Neighbouring free spans are not merged, so once these loops have filled the heap with objects of
 // one size, an allocation of another size may find no room until the heap is made again: every class and every
 // method's code the tests below need is made first, while there is room, and the tests only run them.
@@ -2874,4 +3245,5 @@ describe('allocation', () => {
     expect(sameInBothModes(pair, 'keep', '()I', [[]], [])[0]).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 3 });
   });
 });
+
 

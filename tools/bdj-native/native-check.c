@@ -8,8 +8,10 @@
  * and over a second one in quick forms that allocates an object and an int array through the allocator, stores into
  * and loads from both, and over two that call, return and throw (a static call, an exception caught in the caller
  * and one that leaves the entry frame), and over two that take and give back monitors (recursive entries, a
- * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript); and compares the
- * module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
+ * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript), and over one whose
+ * calls of System.arraycopy and String.charAt the loop finishes itself, then with forged arguments it must leave to
+ * TypeScript without reaching past the top; and compares the module's fmod and fmodf (fmod.c) with this machine's C
+ * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -550,6 +552,131 @@ static void check_fmod(void) {
 }
 
 /* Lays out `block`'s header as Block does for a new block of MAX_BYTES at most; answers the first object's offset. */
+/*
+ * Calls the loop finishes itself (METHOD_C_CALL), over a static method laid out by hand: caller(src, dst, s, i) calls
+ * System.arraycopy(src, 1, dst, 0, 3) (a native whose record names C_CALL_ARRAYCOPY) by QUICK_INVOKESTATIC, then
+ * s.charAt(i) (an intrinsic's record naming C_CALL_STRING_CHAR_AT) by QUICK_INVOKESPECIAL, and answers the char. src
+ * and dst are char[5] and s a String whose value is dst: both calls finish in C ('l'). Then each with a forged
+ * argument: a source length past the top, one whose bytes wrap 32 bits, a source reference whose header lies past the
+ * top, one misaligned, one below the first object, a destination that is no array, a String whose value has a forged
+ * length, and a String whose fields lie past the top. Each is left to TypeScript (EXIT_CALL naming the call,
+ * the destination as it was before the call), and no access of any run is made at or past the top. The block is left
+ * as it was.
+ */
+static void check_c_calls(uint32_t first) {
+  const uint32_t CHARS_ID = 3, STRING_ID = 4, CHAR_ID = 9;
+  const uint32_t caller_words[] = {
+    0x2a, 0x04, 0x2b, 0x03, 0x06, BDJ_QUICK_INVOKESTATIC, 2, 0, /*  0 aload_0 iconst_1 aload_1 iconst_0 iconst_3 arraycopy */
+    0x2c, 0x1d, BDJ_QUICK_INVOKESPECIAL, 3, 0,                 /*  8 aload_2 iload_3 charAt */
+    0xac,                                                      /* 13 ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * nc + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t chars = bdj_class_record(CHARS_ID), string = bdj_class_record(STRING_ID), prim = bdj_class_record(CHAR_ID);
+  set_word(prim + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_PRIMITIVE);
+  set_word(chars + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_CHAR_ARRAY);
+  set_word(chars + BDJ_CLASS_ELEMENT_BYTES, 2);
+  set_word(chars + BDJ_CLASS_COMPONENT, CHAR_ID);
+  set_word(string + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_STRING);
+  set_word(string + BDJ_CLASS_STRING_FIELDS, 16u | (24u << 16));
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  uint32_t mc = bdj_method_record(1), copy = bdj_method_record(2), at = bdj_method_record(3);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 4);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 4);
+  set_word(mc + BDJ_METHOD_SHAPE, 4 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 10);
+  set_word(copy + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_NATIVE | BDJ_METHOD_RETURNS_VOID);
+  set_word(copy + BDJ_METHOD_ARG_SLOTS, 5);
+  set_word(copy + BDJ_METHOD_SHAPE, 5);
+  set_word(copy + BDJ_METHOD_C_CALL, BDJ_C_CALL_ARRAYCOPY);
+  set_word(at + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_HAS_INTRINSIC);
+  set_word(at + BDJ_METHOD_CLASS, STRING_ID);
+  set_word(at + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(at + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(at + BDJ_METHOD_C_CALL, BDJ_C_CALL_STRING_CHAR_AT);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  /* src "hello", dst, s (value dst), a second char[] for a forged length, and a String at the top whose fields lie past it */
+  uint32_t src = bdj_alloc(32), dst = bdj_alloc(32), s = bdj_alloc(32), other = bdj_alloc(32), tail = bdj_alloc(16);
+  const uint16_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
+  const uint32_t arrays[3] = {src, dst, other};
+  for (int k = 0; k < 3; k++) {
+    set_word(arrays[k] + BDJ_OBJECT_CLASS, CHARS_ID);
+    set_word(arrays[k] + BDJ_OBJECT_LENGTH, 5);
+  }
+  memcpy(block + src + BDJ_OBJECT_HEADER_BYTES, hello, sizeof hello);
+  set_word(s + BDJ_OBJECT_CLASS, STRING_ID);
+  set_word(tail + BDJ_OBJECT_CLASS, STRING_ID);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 16) fail("the objects are not where the allocator puts them", top);
+  enum { CASES = 9 };
+  /* each case: the arguments, a forged length for src (0 for none), and the call it must be left at (0: none) */
+  struct { uint32_t src, dst, s, src_length, value, value_length, left_at; } cases[CASES] = {
+    {src, dst, s, 0, dst, 0, 0},
+    {src, dst, s, 0x7fffffffu, dst, 0, 2},
+    {src, dst, s, 0x80000000u, dst, 0, 2},
+    {top - 8, dst, s, 0, dst, 0, 2},
+    {src + 4, dst, s, 0, dst, 0, 2},
+    {first - 64, dst, s, 0, dst, 0, 2},
+    {src, s, s, 0, dst, 0, 2},
+    {src, dst, s, 0, other, 0xffffffffu, 3},
+    {src, dst, tail, 0, dst, 0, 3},
+  };
+  unsigned refused = 0;
+  for (int k = 0; k < CASES; k++) {
+    memset(block + dst + BDJ_OBJECT_HEADER_BYTES, 0, 10);
+    set_word(src + BDJ_OBJECT_LENGTH, cases[k].src_length != 0 ? cases[k].src_length : 5);
+    set_word(other + BDJ_OBJECT_LENGTH, cases[k].value_length != 0 ? cases[k].value_length : 5);
+    set_word(s + 16, cases[k].value);
+    set_word(rec + BDJ_THREAD_DEPTH, 1);
+    set_word(frames + BDJ_FRAME_METHOD, 1);
+    set_word(frames + BDJ_FRAME_BASE, 0);
+    set_word(frames + BDJ_FRAME_PC, 0);
+    set_word(frames + BDJ_FRAME_SP, 4);
+    set_word(frames + BDJ_FRAME_END, 10);
+    bdj_slot_set_ref(rec, 0, cases[k].src);
+    bdj_slot_set_ref(rec, 1, cases[k].dst);
+    bdj_slot_set_ref(rec, 2, cases[k].s);
+    bdj_slot_set_int(rec, 3, 1);
+    bdj_trace_max = 0;
+    int32_t exit = bdj_run(rec, 1000);
+    if (bdj_trace_max >= top) fail("a C call read or wrote at or past the top", (unsigned)k);
+    int copied = memcmp(block + dst + BDJ_OBJECT_HEADER_BYTES, hello + 1, 6) == 0;
+    if (cases[k].left_at == 0) {
+      if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 'l' || !copied) fail("the C calls did not finish", (unsigned)k);
+    } else if (exit != BDJ_EXIT_CALL || word(rec + BDJ_THREAD_EXIT_B) != cases[k].left_at) {
+      fail("a C call with a forged argument was not left to TypeScript", (unsigned)k);
+    } else if (copied != (cases[k].left_at == 3)) {
+      fail("a C call left to TypeScript changed the destination", (unsigned)k);
+    } else refused++;
+  }
+  if (refused == CASES - 1) {
+    printf("native-check: arraycopy and charAt finished in C; forged lengths, references and fields left to TypeScript, no access at or past the top\n");
+  }
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 static uint32_t lay_out(void) {
   uint32_t bitmap = ((MAX_BYTES + 63) / 64 + 7) / 8 * 8;
   uint32_t first = BDJ_HEAP_HEADER_BYTES + 2 * bitmap;
@@ -705,6 +832,7 @@ int main(void) {
   check_objects(first);
   check_calls(first);
   check_monitors(first);
+  check_c_calls(first);
   check_free_spans(first);
   check_fmod();
 

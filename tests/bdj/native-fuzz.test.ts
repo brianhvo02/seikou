@@ -47,7 +47,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -913,6 +913,55 @@ function monitorsConsistent(): string | null {
 /** The synchronized static methods each generated class of calls has (s0 to s3). */
 const SYNCHRONIZED_PER_CLASS = 4;
 
+/**
+ * Code that calls one of the methods the loop finishes itself (layout.json's C calls) with arguments made in place,
+ * valid or not (negative, past the end, Integer.MIN_VALUE and MAX_VALUE, null, arrays of other kinds, the same array
+ * overlapping), and drops what it answers: the stack as before. No ldc, so that no operand is quickened into a target,
+ * and every reference made here is a real object of the kind its call names or null, so that TypeScript's form, which
+ * takes the calls the loop leaves, sees only what Java code can pass. Needs 6 slots of stack.
+ */
+function cCallCode(r: (n: number) => number): Item[] {
+  const STRING = 'java/lang/String';
+  const SB = 'java/lang/StringBuilder';
+  const int = (): Item[] => {
+    const k = r(10);
+    if (k === 0) return [0x02, 0x04, 0x7c]; // Integer.MAX_VALUE: -1 >>> 1
+    if (k === 1) return [0x04, 0x10, 31, 0x78]; // Integer.MIN_VALUE: 1 << 31
+    const v = k < 8 ? r(16) - 2 : r(0x20000) - 0x8000;
+    return v >= -128 && v < 128 ? [0x10, v & 0xff] : [0x11, (v >> 8) & 0xff, v & 0xff];
+  };
+  // a String of the digits of an int, or of a long, or now and then null
+  const str = (): Item[] => (r(8) === 0 ? [0x01]
+    : r(3) === 0 ? [...int(), 0x85, 0x10, 40, 0x79, 0xb8, { c: ['method', STRING, 'valueOf', '(J)Ljava/lang/String;'] }]
+      : [...int(), 0xb8, { c: ['method', STRING, 'valueOf', '(I)Ljava/lang/String;'] }]);
+  const array = (): Item[] => {
+    const k = r(7);
+    const length = r(6) === 0 ? int() : [0x10, r(12)];
+    if (k < 5) return [...length, 0xbc, [5, 10, 8, 11, 9][k]!];
+    return [...length, 0xbd, { c: ['class', k === 5 ? STRING : 'java/lang/Object'] }];
+  };
+  const call = (op: number, cls: string, name: string, desc: string): Item[] => [op, { c: ['method', cls, name, desc] }];
+  const POP = 0x57;
+  switch (r(10)) {
+    case 0: return [...int(), ...int(), ...call(0xb8, 'java/lang/Math', r(2) === 0 ? 'min' : 'max', '(II)I'), POP];
+    case 1: {
+      const copy = call(0xb8, 'java/lang/System', 'arraycopy', '(Ljava/lang/Object;ILjava/lang/Object;II)V');
+      // the same array: src, sp, src (dup, swap), dp, len
+      if (r(3) === 0) return [...array(), 0x59, ...int(), 0x5f, ...int(), ...int(), ...copy];
+      return [...array(), ...int(), ...(r(8) === 0 ? [0x01] : array()), ...int(), ...int(), ...copy];
+    }
+    case 2: return [...str(), ...int(), ...call(0xb6, STRING, 'charAt', '(I)C'), POP];
+    case 3: return [...str(), ...int(), ...int(), ...call(0xb6, STRING, 'indexOf', '(II)I'), POP];
+    case 4: return [...str(), ...(r(4) === 0 ? array() : str()), ...call(0xb6, STRING, 'equals', '(Ljava/lang/Object;)Z'), POP];
+    case 5: return [...str(), ...str(), ...int(), ...call(0xb6, STRING, 'startsWith', '(Ljava/lang/String;I)Z'), POP];
+    case 6: return [...str(), ...call(0xb6, STRING, 'hashCode', '()I'), POP];
+    case 7: return [...str(), ...int(), ...int(), ...(r(8) === 0 ? [0x01] : [0x10, r(12), 0xbc, 5]), ...int(), ...call(0xb6, STRING, 'getChars', '(II[CI)V')];
+    case 8: return [0xbb, { c: ['class', SB] }, 0x59, ...int(), ...call(0xb7, SB, '<init>', '(I)V'), ...str(), ...call(0xb6, SB, 'append', `(Ljava/lang/String;)L${SB};`),
+      ...str(), ...call(0xb6, SB, 'append', `(Ljava/lang/String;)L${SB};`), POP];
+    default: return [...(r(2) === 0 ? str() : array()), ...call(0xb6, 'java/lang/Object', 'getClass', '()Ljava/lang/Class;'), POP];
+  }
+}
+
 describe('random call graphs and exception tables through the driver', () => {
   it(`call, return and unwind as the driver and the loop carry out, frames consistent at every exit (${CALL_METHODS} methods, seed ${SEED})`, () => {
     const r = rng(SEED ^ 0xca11);
@@ -975,6 +1024,7 @@ describe('random call graphs and exception tables through the driver', () => {
           ? objEffect(c, 0, 0, [0xbb, { c: ['class', c.r(2) === 0 ? CALL_A : CALL_B] }, 0xb6, { c: ['method', CALL_A, 'sv', '()V'] }])
           : objEffect(c, 1, 0, [0xb6, { c: ['method', CALL_A, 'sv', '()V'] }])) },
         { name: 'return', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb1]) },
+        { name: 'C call', weight: 6, make: (c) => (room(c, 6) ? objEffect(c, 0, 0, cCallCode(c.r)) : null) },
         // a return instruction of another kind than the method's descriptor's (V): the code check rejects the method
         { name: 'wrong return', weight: 1, make: (c) => {
           const [push, ret] = [[0x03, 0xac], [0x09, 0xad], [0x0b, 0xae], [0x0e, 0xaf], [0x01, 0xb0]][c.r(5)]!;
@@ -1086,7 +1136,11 @@ describe('random call graphs and exception tables through the driver', () => {
         let bad: string | null = null;
         const observe = (exit: number): void => {
           counts['exits']!++;
-          if (exit === EXIT_CALL) count('exit CALL');
+          if (exit === EXIT_CALL) {
+            count('exit CALL');
+            const called = nativeRecord(thread).exitA;
+            if (called !== 0 && U32[(methodRecordAt(called) + METHOD_C_CALL) >>> 2] !== 0) count('C call left to TypeScript');
+          }
           if (exit === EXIT_THROW) count('exit THROW');
           if (exit === EXIT_MONITOR) count('exit MONITOR');
           if (exit === EXIT_THROW_NEW && nativeRecord(thread).exitA === THROW_NEW_WRONG_RETURN) count('wrong return thrown');
@@ -1174,7 +1228,7 @@ describe('random call graphs and exception tables through the driver', () => {
     expect(counts['wrong return thrown in a loop'] ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
-    for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
+    for (const k of ['returned', 'budget', 'exit CALL', 'C call left to TypeScript', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);

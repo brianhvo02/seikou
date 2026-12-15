@@ -39,6 +39,22 @@ import {
   CLASS_INTERFACE_METHODS,
   CLASS_IS_ARRAY,
   CLASS_IS_BOOLEAN_ARRAY,
+  CLASS_IS_CHAR_ARRAY,
+  CLASS_IS_STRING,
+  CLASS_STRING_FIELDS,
+  C_CALL_APPEND_STRING,
+  C_CALL_ARRAYCOPY,
+  C_CALL_GET_CLASS,
+  C_CALL_HASHMAP_HASH,
+  C_CALL_MATH_MAX_INT,
+  C_CALL_MATH_MIN_INT,
+  C_CALL_STRING_CHAR_AT,
+  C_CALL_STRING_EQUALS,
+  C_CALL_STRING_GET_CHARS,
+  C_CALL_STRING_HASH_CODE,
+  C_CALL_STRING_INDEX_OF,
+  C_CALL_STRING_STARTS_WITH,
+  METHOD_C_CALL,
   CLASS_IS_DEAD,
   CLASS_IS_INITIALISED,
   CLASS_IS_INTERFACE,
@@ -192,6 +208,38 @@ function defineHierarchy(jvm: Jvm): void {
 const interfaceMethods = (i: JClass): JMethod[] =>
   [...i.methods.values()].filter((m) => !m.isStatic && (m.access & 0x0002) === 0 && m.name !== '<clinit>' && m.name !== '<init>');
 
+/** The calls the loop finishes itself, by key, and whether each is a native (else an intrinsic). */
+const C_CALL_KEYS: Readonly<Record<string, readonly [number, boolean]>> = {
+  'java/lang/Math.min(II)I': [C_CALL_MATH_MIN_INT, false],
+  'java/lang/Math.max(II)I': [C_CALL_MATH_MAX_INT, false],
+  'java/lang/System.arraycopy(Ljava/lang/Object;ILjava/lang/Object;II)V': [C_CALL_ARRAYCOPY, true],
+  'java/lang/String.charAt(I)C': [C_CALL_STRING_CHAR_AT, false],
+  'java/lang/String.getChars(II[CI)V': [C_CALL_STRING_GET_CHARS, false],
+  'java/lang/String.indexOf(II)I': [C_CALL_STRING_INDEX_OF, false],
+  'java/lang/String.hashCode()I': [C_CALL_STRING_HASH_CODE, false],
+  'java/lang/String.equals(Ljava/lang/Object;)Z': [C_CALL_STRING_EQUALS, false],
+  'java/lang/String.startsWith(Ljava/lang/String;I)Z': [C_CALL_STRING_STARTS_WITH, false],
+  'java/lang/AbstractStringBuilder.append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder;': [C_CALL_APPEND_STRING, false],
+  'java/lang/StringBuilder.append(Ljava/lang/String;)Ljava/lang/StringBuilder;': [C_CALL_APPEND_STRING, false],
+  'java/util/HashMap.hash(Ljava/lang/Object;)I': [C_CALL_HASHMAP_HASH, false],
+  'java/lang/Object.getClass()Ljava/lang/Class;': [C_CALL_GET_CLASS, true],
+};
+
+/** The CLASS_STRING_FIELDS a class's record should hold: its two fields' byte offsets for the boot String and builders. */
+function stringFieldsWant(c: JClass): number {
+  const pairs: Record<string, readonly [string, string]> = {
+    'java/lang/String': ['value', 'hash'],
+    'java/lang/AbstractStringBuilder': ['value', 'count'],
+    'java/lang/StringBuilder': ['value', 'count'],
+    'java/lang/StringBuffer': ['value', 'count'],
+  };
+  const pair = c.loader === null ? pairs[c.name] : undefined;
+  if (pair === undefined) return 0;
+  const low = c.findField(pair[0], '[C');
+  const high = c.findField(pair[1], 'I');
+  return low && high ? ((16 + 8 * low.slot) | ((16 + 8 * high.slot) << 16)) >>> 0 : 0;
+}
+
 /** Checks every record of `jvm`'s classes and methods against the loader's own objects. */
 function checkRecords(jvm: Jvm, native: NativeModule): void {
   const classes = jvm.loader.classById;
@@ -206,6 +254,8 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
     if (c.name === 'java/lang/Object' && c.loader === null) flags |= CLASS_IS_ROOT;
     if (c.componentType && !c.componentType.isPrimitive) flags |= CLASS_IS_REF_ARRAY;
     if (c.componentType?.isPrimitive && c.componentType.descriptor === 'Z') flags |= CLASS_IS_BOOLEAN_ARRAY;
+    if (c.componentType?.isPrimitive && c.componentType.descriptor === 'C') flags |= CLASS_IS_CHAR_ARRAY;
+    if (c.name === 'java/lang/String' && c.loader === null) flags |= CLASS_IS_STRING;
     const supers: number[] = [];
     for (let s = c.superClass; s; s = s.superClass) supers.unshift(s.classId);
     const plain = !c.componentType && !c.isInterface && !c.isPrimitive;
@@ -224,6 +274,7 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
       itable: itableWords.filter((_, i) => i % 2 === 0),
       interfaceMethods: word(r + CLASS_INTERFACE_METHODS),
       instanceBytes: word(r + CLASS_INSTANCE_BYTES),
+      stringFields: word(r + CLASS_STRING_FIELDS),
     }, c.name).toEqual({
       flags,
       superId: c.superClass?.classId ?? 0,
@@ -238,6 +289,7 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
       interfaceMethods: c.isInterface ? interfaceMethods(c).length : 0,
       // what the heap allocates an instance with
       instanceBytes: plain ? instanceBytes(c.classId) : 0,
+      stringFields: stringFieldsWant(c),
     });
     // each interface's method table: the method invokeinterface selects for each slot
     itable.forEach((i, k) => {
@@ -271,6 +323,7 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
         vtableIndex: signed(mr + METHOD_VTABLE_INDEX),
         iface: word(mr + METHOD_INTERFACE),
         slot: signed(mr + METHOD_INTERFACE_SLOT),
+        cCall: word(mr + METHOD_C_CALL),
       }, m.nativeKey).toEqual({
         flags: mf,
         cls: c.classId,
@@ -282,6 +335,11 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
         vtableIndex: m.vtableIndex,
         iface: slot >= 0 ? c.classId : 0,
         slot,
+        // the boot class's method, with its intrinsic or as the native the call stands for
+        cCall: (() => {
+          const k = c.loader === null && !m.isSynchronized ? C_CALL_KEYS[m.nativeKey] : undefined;
+          return k !== undefined && (k[1] ? m.isNative && m.intrinsic === undefined : m.intrinsic !== undefined) ? k[0] : 0;
+        })(),
       });
       if (word(mr + METHOD_CODE) !== 0) checkCode(m);
     }
