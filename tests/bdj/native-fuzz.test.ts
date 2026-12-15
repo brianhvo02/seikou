@@ -20,7 +20,7 @@
  *
  * A third generator makes call graphs run through the driver: static calls among a class's methods (recursion to the
  * frame limit included), virtual, special and interface calls on new objects and on whatever the stack holds, a
- * native that returns or throws, synchronized methods, athrow of exceptions, of objects that are no Throwable, of null
+ * native that returns or throws (its marker frame pushed by the loop), synchronized methods, athrow of exceptions, of objects that are no Throwable, of null
  * and of forged references, monitor instructions, and random exception tables (overlapping ranges, ranges that cover
  * their own handler, catch classes that are no exception or do not exist). At every exit of the loop the thread's
  * frame records must be consistent; the run must end without a trap and with the thread empty, and the block's header
@@ -1140,6 +1140,8 @@ describe('random call graphs and exception tables through the driver', () => {
             count('exit CALL');
             const called = nativeRecord(thread).exitA;
             if (called !== 0 && U32[(methodRecordAt(called) + METHOD_C_CALL) >>> 2] !== 0) count('C call left to TypeScript');
+            const rec = nativeRecord(thread);
+            if (rec.depth > 0 && (nativeFrame(thread, rec.depth - 1).flags & FRAME_MARKER) !== 0) count('native marker pushed by the loop');
           }
           if (exit === EXIT_THROW) count('exit THROW');
           if (exit === EXIT_MONITOR) count('exit MONITOR');
@@ -1228,7 +1230,7 @@ describe('random call graphs and exception tables through the driver', () => {
     expect(counts['wrong return thrown in a loop'] ?? 0).toBeGreaterThanOrEqual(10_000);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
-    for (const k of ['returned', 'budget', 'exit CALL', 'C call left to TypeScript', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
+    for (const k of ['returned', 'budget', 'exit CALL', 'C call left to TypeScript', 'native marker pushed by the loop', 'exit THROW', 'exit MONITOR', 'monitor handed on', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);

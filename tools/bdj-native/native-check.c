@@ -10,7 +10,8 @@
  * and one that leaves the entry frame), and over two that take and give back monitors (recursive entries, a
  * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript), and over one whose
  * calls of System.arraycopy and String.charAt the loop finishes itself, then with forged arguments it must leave to
- * TypeScript without reaching past the top; and compares the module's fmod and fmodf (fmod.c) with this machine's C
+ * TypeScript without reaching past the top, and over one that calls a native, whose marker frame the loop pushes and
+ * bdj_native_done pops (with forged threads it must refuse); and compares the module's fmod and fmodf (fmod.c) with this machine's C
  * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
@@ -678,6 +679,126 @@ static void check_c_calls(uint32_t first) {
 }
 
 /*
+ * A native's marker frame pushed by the loop and popped by bdj_native_done, over a caller laid out by hand: caller(a,
+ * b) calls native n(a, b) (static, (II)I), its arguments in slots 2 and 3 above its locals, and returns what it
+ * answers. The loop pushes the marker (the words threads-native.ts pushNativeMarker writes) and exits EXIT_CALL;
+ * bdj_native_done writes the value and the caller returns it. No marker is pushed for a synchronized native, one with an intrinsic, or when the frames area is full;
+ * and bdj_native_done changes nothing for a depth below 2 or past the frames area or the limit, slots over 2, a top
+ * frame that is no marker, or a caller whose frame has no room for the value or passes the values area. No access of
+ * any run is made at or past the top. The block is left as it was.
+ */
+static void check_native_marker(uint32_t first) {
+  const uint32_t caller_words[] = {
+    0x1a, 0x1b, BDJ_QUICK_INVOKESTATIC, 2, 0, /* 0 iload_0 iload_1 invokestatic n */
+    0xac,                                      /* 5 ireturn */
+  };
+  const uint32_t nc = sizeof caller_words / 4;
+  uint32_t methods = first, method_chunk = first + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = (code + 4 * nc + 7) & ~7u, values = rec + 128, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < nc; i++) set_word(code + 4 * i, caller_words[i]);
+  uint32_t mc = bdj_method_record(1), mn = bdj_method_record(2);
+  set_word(mc + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(mc + BDJ_METHOD_CODE, code);
+  set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
+  set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
+  set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(mc + BDJ_METHOD_FRAME_SLOTS, 4);
+  set_word(mn + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mn + BDJ_METHOD_SHAPE, 2 | (1u << 16));
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_ENTRY_DEPTH, 1);
+  set_word(BDJ_HEAP_TOP, end);
+  const uint32_t native = BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC | BDJ_METHOD_IS_NATIVE;
+  /* the thread at the caller's first instruction with arguments 40 and 2, and the native's flags and the frames area */
+  #define ENTER(flags, capacity)                                   \
+    do {                                                           \
+      set_word(mn + BDJ_METHOD_FLAGS, (flags));                    \
+      set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, (capacity));      \
+      set_word(rec + BDJ_THREAD_DEPTH, 1);                         \
+      memset(block + frames, 0xee, 2 * BDJ_FRAME_RECORD_BYTES);    \
+      set_word(frames + BDJ_FRAME_METHOD, 1);                      \
+      set_word(frames + BDJ_FRAME_BASE, 0);                        \
+      set_word(frames + BDJ_FRAME_PC, 0);                          \
+      set_word(frames + BDJ_FRAME_SP, 2);                          \
+      set_word(frames + BDJ_FRAME_END, 4);                         \
+      set_word(frames + BDJ_FRAME_FLAGS, 0);                       \
+      bdj_slot_set_int(rec, 0, 40);                                \
+      bdj_slot_set_int(rec, 1, 2);                                 \
+    } while (0)
+  bdj_trace_max = 0;
+  ENTER(native, 4);
+  int32_t exit = bdj_run(rec, 1000);
+  uint32_t marker = frames + BDJ_FRAME_RECORD_BYTES;
+  const uint32_t want_marker[9] = {2, 4, 4, 0, 0, 4, BDJ_FRAME_MARKER, 1, 0};
+  const uint32_t offsets[9] = {BDJ_FRAME_METHOD, BDJ_FRAME_BASE, BDJ_FRAME_SP, BDJ_FRAME_PC, BDJ_FRAME_NEXT_PC, BDJ_FRAME_END, BDJ_FRAME_FLAGS, BDJ_FRAME_RESULT_SLOTS, BDJ_FRAME_LOCK};
+  int marked = exit == BDJ_EXIT_CALL && word(rec + BDJ_THREAD_EXIT_A) == 2 && word(rec + BDJ_THREAD_EXIT_B) == 2 && bdj_thread_depth(rec) == 2 &&
+               word(frames + BDJ_FRAME_PC) == 2 && word(frames + BDJ_FRAME_NEXT_PC) == 5 && word(frames + BDJ_FRAME_SP) == 2 &&
+               bdj_thread_pc(rec) == 0 && bdj_thread_sp(rec) == 4 && bdj_thread_base(rec) == 4 && (int32_t)word(rec + BDJ_THREAD_BUDGET) == 997;
+  for (int i = 0; i < 9; i++) marked = marked && word(marker + offsets[i]) == want_marker[i];
+  if (!marked) fail("the loop did not push the native's marker as pushNativeMarker does", (unsigned)exit);
+  /* forged states first: each changes nothing */
+  static uint8_t before[64 * BDJ_SLOT_BYTES + 4 * BDJ_FRAME_RECORD_BYTES + 128];
+  #define SAME() (memcmp(before, block + rec, sizeof before) == 0)
+  struct { uint32_t at, value, slots, want; } forged[] = {
+    {rec + BDJ_THREAD_DEPTH, 1, 1, 1},
+    {rec + BDJ_THREAD_DEPTH, BDJ_THREAD_MAX_FRAMES + 1, 1, 1},
+    {rec + BDJ_THREAD_FRAMES_CAPACITY, 1, 1, 1},
+    {rec + BDJ_THREAD_DEPTH, 2, 3, 1},
+    {marker + BDJ_FRAME_FLAGS, 0, 1, 2},
+    {frames + BDJ_FRAME_SP, 4, 1, 3},
+    {frames + BDJ_FRAME_SP, 0xffffffffu, 2, 3},
+    {frames + BDJ_FRAME_END, 65, 1, 3},
+  };
+  unsigned refused = 0;
+  for (unsigned k = 0; k < sizeof forged / sizeof forged[0]; k++) {
+    uint32_t was = word(forged[k].at);
+    set_word(forged[k].at, forged[k].value);
+    memcpy(before, block + rec, sizeof before);
+    uint32_t r = bdj_native_done(rec, forged[k].slots, 7, 7);
+    if (r != forged[k].want || !SAME()) fail("bdj_native_done took a forged thread", k);
+    else refused++;
+    set_word(forged[k].at, was);
+  }
+  /* then the value: the caller returns it */
+  if (bdj_native_done(rec, 1, 42, 0) != 0 || bdj_thread_depth(rec) != 1 || bdj_slot_int(rec, 2) != 42 || word(values + 2 * BDJ_SLOT_BYTES + 4) != 0 ||
+      word(frames + BDJ_FRAME_SP) != 3 || word(frames + BDJ_FRAME_PC) != 5 || bdj_thread_pc(rec) != 5 || bdj_thread_sp(rec) != 3 || bdj_thread_base(rec) != 0) {
+    fail("bdj_native_done did not pop the marker and write the value", 0);
+  }
+  exit = bdj_run(rec, 1000);
+  if (exit != BDJ_EXIT_RETURNED || bdj_slot_int(rec, 0) != 42) fail("the caller did not return the native's value", (unsigned)exit);
+  /* no marker: a synchronized native, one with an intrinsic, a full frames area */
+  const uint32_t flags[3] = {native | BDJ_METHOD_IS_SYNCHRONIZED, native | BDJ_METHOD_HAS_INTRINSIC, native};
+  const uint32_t capacities[3] = {4, 4, 1};
+  for (int k = 0; k < 3; k++) {
+    ENTER(flags[k], capacities[k]);
+    exit = bdj_run(rec, 1000);
+    if (exit != BDJ_EXIT_CALL || bdj_thread_depth(rec) != 1 || word(frames + BDJ_FRAME_SP) != 4 || word(frames + BDJ_FRAME_PC) != 2 || word(marker) != 0xeeeeeeeeu) {
+      fail("the loop pushed a marker it must leave to TypeScript", (unsigned)k);
+    }
+  }
+  if (bdj_trace_max >= end) fail("a native's marker read or wrote at or past the top", bdj_trace_max);
+  if (refused == sizeof forged / sizeof forged[0]) {
+    printf("native-check: a native's marker pushed by the loop and popped with its value; forged threads refused, no marker where TypeScript takes the call\n");
+  }
+  #undef ENTER
+  #undef SAME
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, end - first);
+}
+
+/*
  * The collector (collect.c) over objects laid out by hand, with the collection record, the shape entries and the roots
  * written past the top as collector.ts writes them. Shapes: 1 a node of two slots whose slot 1 is a reference, 2 a
  * reference array, 3 an int array, 4 a table (an untraced int array). Every collection is checked to read and write
@@ -1151,6 +1272,7 @@ int main(void) {
   check_calls(first);
   check_monitors(first);
   check_c_calls(first);
+  check_native_marker(first);
   check_free_spans(first);
   check_collect(first);
   check_fmod();

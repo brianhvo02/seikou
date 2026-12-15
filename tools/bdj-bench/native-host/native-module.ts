@@ -28,6 +28,7 @@ export interface HostNative {
   slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
   /** bdj_run through host.c's counters (host_run). */
   run(thread: number, budget: number): number;
+  native_done(thread: number, slots: number, lo: number, hi: number): number;
   fmod(x: number, y: number): number;
   fmodf(x: number, y: number): number;
   /** Zeroes host.c's counters and turns them on. */
@@ -72,6 +73,7 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_method_record: n.method_record,
       bdj_slot_check: n.slot_check,
       bdj_run: n.run,
+      bdj_native_done: n.native_done,
       bdj_fmod: n.fmod,
       bdj_fmodf: n.fmodf,
       bdj_collect: n.collect,

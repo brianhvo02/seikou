@@ -1285,7 +1285,14 @@
  * for a method that is native, abstract, synchronized, has an intrinsic, has no code written yet (METHOD_CODE 0, which
  * includes code the check rejected: METHOD_CODE_REJECTED) or no record. TypeScript selects again when THREAD_EXIT_A is
  * 0, then carries out the call (a native or an intrinsic run; AbstractMethodError; VerifyError; a monitor entered and
- * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again.
+ * the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again. For a native that is
+ * not synchronized and has no intrinsic (METHOD_IS_NATIVE without METHOD_IS_SYNCHRONIZED or METHOD_HAS_INTRINSIC), when
+ * one more frame record fits the frames area and the limit, the loop has pushed its marker frame already, as
+ * threads-native.ts pushNativeMarker pushes one: the caller's pc is the call's and its next pc the instruction after
+ * it, its sp the arguments' base (the arguments still in its slots), and the marker (FRAME_MARKER, no slots, at the
+ * caller's FRAME_END, FRAME_RESULT_SLOTS the native's) is the top frame, with THREAD_EXIT_A the native and
+ * THREAD_EXIT_B the resolved method. TypeScript runs the native under it and hands a value back with bdj_native_done,
+ * or pops the marker itself for any other end of the call.
  */
 #define BDJ_EXIT_CALL 4
 

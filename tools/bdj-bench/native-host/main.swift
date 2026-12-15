@@ -188,6 +188,9 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
         JSValueMakeNumber(c, Double(bdj_slot_check(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)), u32(arg(c, n, a, 3)), u32(arg(c, n, a, 4)))))
     }),
     ("run", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(host_run(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1)))))) }),
+    ("native_done", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_native_done(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)), u32(arg(c, n, a, 3)))))
+    }),
     ("fmod", { c, _, _, n, a, _ in JSValueMakeNumber(c, bdj_fmod(arg(c, n, a, 0), arg(c, n, a, 1))) }),
     ("fmodf", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_fmodf(Float(arg(c, n, a, 0)), Float(arg(c, n, a, 1))))) }),
     // the C collector over the block (collect.c), which collector.ts calls with the record and roots past the top

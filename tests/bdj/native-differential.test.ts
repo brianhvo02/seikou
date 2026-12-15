@@ -28,7 +28,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, FRAME_FLAGS, FRAME_MARKER, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
@@ -2389,6 +2389,50 @@ describe('the driver\'s call of a native the loop leaves to it', () => {
     twice(pair, 'd', '(I)I', [[1]]);
   });
 
+  it('the marker the loop pushes at a call of a native is the frame pushNativeMarker pushes, word for word', () => {
+    const cls = callName('LoopMarker');
+    for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n(JI)I`]: () => 5 });
+    const pair = defineBoth([
+      { name: 'n', desc: '(JI)I', access: 0x0009 },
+      { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 6, code: [NOP, LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', '(JI)I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller(JI)I')!;
+    const callee = pair.nat.methods.get('n(JI)I')!;
+    expect(runNative(caller, [1n, 2])).toMatchObject({ kind: 'value', value: 5 });
+    const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+    const state = (t: JThread): number[] => [
+      ...[THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH].map((o) => U32[(t.native!.at + o) >>> 2]!),
+      ...words(nativeRecord(t).frames, 2 * FRAME_RECORD_BYTES),
+      ...words(U32[(t.native!.at + THREAD_VALUES) >>> 2]!, 8 * 8),
+    ];
+    const enter = (t: JThread): void => {
+      expect(createNativeThread(nJvm, t)).not.toBeNull();
+      expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+      writeSlot(t, 0, 'J', 1n);
+      writeSlot(t, 2, 'I', 2);
+      U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+    };
+    const t1 = new JThread(nextId++, null);
+    const t2 = new JThread(nextId++, null);
+    try {
+      enter(t1);
+      enter(t2);
+      // nop, two loads, then the call: the loop pushes the marker and exits
+      expect(native.run(t1.native!.at, 100)).toBe(EXIT_CALL);
+      expect(U32[(nativeRecord(t1).frames + FRAME_RECORD_BYTES + FRAME_FLAGS) >>> 2]! & FRAME_MARKER).toBe(FRAME_MARKER);
+      // the same call laid out in TypeScript: the loads' values, the caller's pc at the call and next pc after it
+      writeSlot(t2, 3, 'J', 1n);
+      writeSlot(t2, 5, 'I', 2);
+      setNativeSp(t2, 6);
+      setNativeFramePc(t2, 5, 8);
+      expect(pushNativeMarker(t2.native!, callee, 3, U32[(methodRecordAt(callee.id) + METHOD_SHAPE) >>> 2]! >>> 16)).toBe(true);
+      expect(state(t1)).toEqual(state(t2));
+    } finally {
+      t1.native!.finish();
+      t2.native!.finish();
+    }
+  });
+
   it('the quick call leaves the thread record, the frames and the caller\'s slots word for word as the general path does, for every kind of result', () => {
     const kinds = ['I', 'J', 'F', 'D', 'L', 'V'] as const;
     const answers: Record<(typeof kinds)[number], JValue | undefined> = { I: -7, J: LONG_MIN + 5n, F: Math.fround(-2.5), D: 1e300, L: null, V: undefined };
@@ -2418,6 +2462,8 @@ describe('the driver\'s call of a native the loop leaves to it', () => {
           U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
           // nop, two loads, then the call exits to TypeScript
           expect(native.run(t.native!.at, 100)).toBe(EXIT_CALL);
+          // the loop has pushed the native's marker; the general path takes it off and calls from the call instruction
+          expect(U32[(nativeRecord(t).frames + FRAME_RECORD_BYTES + FRAME_FLAGS) >>> 2]! & FRAME_MARKER).toBe(FRAME_MARKER);
           callExitForTests(nJvm, t, quick);
           return { state: state(t), returns: [...t.native!.returns] };
         } finally {

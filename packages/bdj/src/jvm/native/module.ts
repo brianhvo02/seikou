@@ -26,13 +26,14 @@ export interface NativeExports {
   bdj_method_record(id: number): number;
   bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
   bdj_run(thread: number, budget: number): number;
+  bdj_native_done(thread: number, slots: number, lo: number, hi: number): number;
   bdj_fmod(x: number, y: number): number;
   bdj_fmodf(x: number, y: number): number;
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -95,6 +96,15 @@ export interface NativeModule {
    * every view of it afresh afterwards all the same.
    */
   run(thread: number, budget: number): number;
+  /**
+   * Ends a native's call that the loop left to TypeScript with the native's marker frame pushed (EXIT_CALL with a
+   * marker on top), once the native answered a value, on the thread whose record is at `thread`: the marker popped,
+   * `slots` slots of the value (0 for none; 1: `lo` in the low word; 2: `lo` and `hi`, a long's or a double's bits, low
+   * word first) written at the caller's sp, and the caller on at its next pc (packages/bdj/native/bdj.h
+   * bdj_native_done). Answers 0; anything else when the thread's records are not a marker over a caller with room for
+   * the value, having changed nothing.
+   */
+  nativeDone(thread: number, slots: number, lo: number, hi: number): number;
   /** The C module's own floating-point remainder of two doubles, which Java's drem is: what `x % y` is in JavaScript. */
   fmod(x: number, y: number): number;
   /**
@@ -198,6 +208,8 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     slotCheck: (thread: number, at: number, n: number, ref: number, mode: number) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
     // called once a slice, so without a wrapper of its own
     run: e.bdj_run,
+    // called once a native call, so without a wrapper of its own
+    nativeDone: e.bdj_native_done,
     fmod: (x: number, y: number) => e.bdj_fmod(x, y),
     fmodf: (x: number, y: number) => e.bdj_fmodf(x, y),
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,

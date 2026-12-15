@@ -196,6 +196,18 @@ uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, 
 int32_t bdj_run(uint32_t thread, int32_t budget);
 
 /*
+ * The end of a native's call the loop left to TypeScript with its marker frame pushed (loop.c, EXIT_CALL with a
+ * marker on top), once the native has answered a value: the marker popped, the value's `slots` slots (0 for none; 1:
+ * `lo` in the low word, the high word 0; 2: `lo` and `hi`, a long's or a double's bits, low word first) written at the
+ * caller's sp and its sp moved past them, the caller's pc set to its next pc, and the thread record's depth, pc, sp and
+ * base made the caller's: the words threads-native.ts popNativeFrame and driver.ts completeNative leave. Answers 0;
+ * or, changing nothing, 1 when the depth is below 2, past THREAD_MAX_FRAMES or the frames area, or `slots` is over 2;
+ * 2 when the top frame is no marker; 3 when the value would not fit the caller's frame or the frame passes the values
+ * area.
+ */
+uint32_t bdj_native_done(uint32_t thread, uint32_t slots, uint32_t lo, uint32_t hi);
+
+/*
  * The remainder of x / y with the quotient truncated to an integer, exactly, as Java's drem and frem and C's fmod
  * define it (fmod.c): the module's own, since no library is linked.
  */

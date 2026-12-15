@@ -1777,6 +1777,38 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
           continue;
         }
       }
+      /*
+       * A native that is not synchronized and has no intrinsic, with room for one more frame record: its marker frame
+       * pushed here, as threads-native.ts pushNativeMarker pushes one (the caller's pc, next pc and sp, the arguments'
+       * base, stored first; the marker's slots none, at the caller's FRAME_END), and the call left to TypeScript at
+       * the marker (EXIT_CALL with the marker on top), which runs the native and hands a value back through
+       * bdj_native_done. A call at the frame limit, or one whose marker would need a larger frames area, is
+       * TypeScript's from the call instruction as before.
+       */
+      if (cm != 0 && (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_IS_SYNCHRONIZED)) == BDJ_METHOD_IS_NATIVE &&
+          depth < BDJ_THREAD_MAX_FRAMES && depth < frames_cap) {
+        uint32_t base = sp - bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
+        uint32_t end = bdj_frame_end(f);
+        bdj_frame_set_pc(f, pc);
+        bdj_frame_set_next_pc(f, next);
+        bdj_frame_set_sp(f, base);
+        f = frames_off + depth * BDJ_FRAME_RECORD_BYTES;
+        bdj_set_u32(f + BDJ_FRAME_METHOD, callee);
+        bdj_set_u32(f + BDJ_FRAME_BASE, end);
+        bdj_set_u32(f + BDJ_FRAME_SP, end);
+        bdj_set_u32(f + BDJ_FRAME_PC, 0);
+        bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
+        bdj_set_u32(f + BDJ_FRAME_END, end);
+        bdj_set_u32(f + BDJ_FRAME_FLAGS, BDJ_FRAME_MARKER);
+        bdj_set_u32(f + BDJ_FRAME_RESULT_SLOTS, bdj_u32(cm + BDJ_METHOD_SHAPE) >> 16);
+        bdj_set_u32(f + BDJ_FRAME_LOCK, 0);
+        depth++;
+        bdj_thread_set_depth(t, depth);
+        pc = 0;
+        sp = end;
+        lb = end;
+        EXIT(BDJ_EXIT_CALL, callee, resolved);
+      }
       EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
     }
     uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
@@ -1852,4 +1884,31 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   }
   unwound:;
   }
+}
+
+uint32_t bdj_native_done(uint32_t t, uint32_t slots, uint32_t lo, uint32_t hi) {
+  /*
+   * The thread's top frame must be a native's marker over a caller, inside the frames area and the frame limit; the
+   * value's slots inside the caller's frame, which lies inside the values area. Anything else changes nothing.
+   */
+  uint32_t depth = bdj_thread_depth(t);
+  if (depth < 2 || depth > BDJ_THREAD_MAX_FRAMES || depth > bdj_thread_frames_capacity(t) || slots > 2) return 1;
+  uint32_t marker = bdj_thread_frames(t) + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
+  if ((bdj_frame_flags(marker) & BDJ_FRAME_MARKER) == 0) return 2;
+  uint32_t caller = marker - BDJ_FRAME_RECORD_BYTES;
+  uint32_t sp = bdj_frame_sp(caller);
+  uint32_t end = bdj_frame_end(caller);
+  if ((uint64_t)sp + slots > end || end > bdj_thread_values_limit(t)) return 3;
+  if (slots != 0) {
+    uint32_t at = bdj_thread_values(t) + sp * BDJ_SLOT_BYTES;
+    bdj_set_u64(at, slots == 2 ? ((uint64_t)hi << 32 | lo) : lo);
+    bdj_frame_set_sp(caller, sp + slots);
+  }
+  uint32_t next = bdj_frame_next_pc(caller);
+  bdj_frame_set_pc(caller, next);
+  bdj_thread_set_depth(t, depth - 1);
+  bdj_thread_set_pc(t, next);
+  bdj_thread_set_sp(t, sp + slots);
+  bdj_thread_set_base(t, bdj_frame_base(caller));
+  return 0;
 }

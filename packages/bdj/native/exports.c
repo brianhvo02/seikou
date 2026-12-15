@@ -25,6 +25,7 @@ BDJ_EXPORT("bdj_class_record") uint32_t bdj_class_record(uint32_t id);
 BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
 BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
 BDJ_EXPORT("bdj_run") int32_t bdj_run(uint32_t thread, int32_t budget);
+BDJ_EXPORT("bdj_native_done") uint32_t bdj_native_done(uint32_t thread, uint32_t slots, uint32_t lo, uint32_t hi);
 BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
 BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
 BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);

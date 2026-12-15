@@ -107,6 +107,8 @@ import {
   FRAME_HOLDS_LOCK,
   FRAME_BASE,
   FRAME_END,
+  FRAME_FLAGS,
+  FRAME_MARKER,
   FRAME_METHOD,
   FRAME_NEXT_PC,
   FRAME_PC,
@@ -1294,13 +1296,17 @@ function callExit(jvm: Jvm, t: JThread): void {
   const u32 = U32;
   const selected = u32[(at + THREAD_EXIT_A) >>> 2]!;
   const depth = u32[(at + THREAD_DEPTH) >>> 2]!;
+  const f = u32[(at + THREAD_FRAMES) >>> 2]! + (depth - 1) * FRAME_RECORD_BYTES;
+  if ((u32[(f + FRAME_FLAGS) >>> 2]! & FRAME_MARKER) !== 0) {
+    nativeAtMarker(jvm, t, selected, depth, f);
+    return;
+  }
   const pc = u32[(at + THREAD_PC) >>> 2]!;
   const m = selected === 0 ? undefined : n.tables.methodOfLoop(selected);
   if (m === undefined || depth >= MAX_FRAMES || (m.intrinsic === undefined && !m.isNative)) {
     callFromExit(jvm, t, pc, selected, u32[(at + THREAD_EXIT_B) >>> 2]!);
     return;
   }
-  const f = u32[(at + THREAD_FRAMES) >>> 2]! + (depth - 1) * FRAME_RECORD_BYTES;
   const code = u32[(methodRecordAt(u32[(f + FRAME_METHOD) >>> 2]!) + METHOD_CODE) >>> 2]!;
   const next = pc + (u32[(code >>> 2) + pc] === QUICK_INVOKEINTERFACE ? 5 : 3);
   const argsBase = u32[(at + THREAD_SP) >>> 2]! - m.argSlots;
@@ -1455,14 +1461,157 @@ function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBas
   completeNative(jvm, t, nativeResult(t, m, r, mark));
 }
 
+/** Scratch words a native's value is taken to bits through, for bdj_native_done. */
+const scratch = new ArrayBuffer(8);
+const scratchU32 = new Uint32Array(scratch);
+const scratchF32 = new Float32Array(scratch);
+const scratchF64 = new Float64Array(scratch);
+const scratchI64 = new BigInt64Array(scratch);
+
+/**
+ * EXIT_CALL with a native's marker frame on top (at `marker`, the thread `depth` frames deep), pushed by the loop for
+ * the native it selected (`id`): the native run as callNativeFromLoop runs it, its arguments read from the caller's
+ * slots from its sp, and a value it answers at once handed to the C module (bdj_native_done), which pops the marker,
+ * writes the value onto the caller's stack and moves the caller on, the words callNativeFromLoop writes. A native of
+ * more than five arguments, or one not registered, runs as callNative runs it; any result but a value goes on as
+ * callNative's does (completeNative). Should TypeScript take the method for one the loop does not push a marker for,
+ * the marker is taken off and the call is made from its instruction (callExit).
+ */
+function nativeAtMarker(jvm: Jvm, t: JThread, id: number, depth: number, marker: number): void {
+  const n = t.native!;
+  const at = n.at;
+  const m = n.tables.methodOfLoop(id);
+  const caller = marker - FRAME_RECORD_BYTES;
+  const argsBase = U32[(caller + FRAME_SP) >>> 2]!;
+  if (m === undefined) throw new Error(`method id ${id} is not one of this virtual machine's`);
+  if (depth < 2 || U32[(marker + FRAME_METHOD) >>> 2] !== id) throw new Error(`fatal: thread #${t.id}'s marker frame does not name the method the loop called`);
+  if (!m.isNative || m.intrinsic !== undefined || m.isSynchronized) {
+    leaveMarker(t, argsBase + m.argSlots);
+    callExit(jvm, t);
+    return;
+  }
+  const info = callInfoOf(m);
+  const kinds = info.kinds;
+  const count = kinds.length;
+  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  if (fn === undefined || count > 5) {
+    leaveMarker(t, argsBase + m.argSlots);
+    callNative(jvm, t, m, argsBase, U32[(caller + FRAME_PC) >>> 2]!, U32[(caller + FRAME_NEXT_PC) >>> 2]!);
+    return;
+  }
+  // the return descriptor at the caller's index, and no continuation at the marker's, as pushNativeMarker leaves them
+  n.returns[depth - 2] = m.returnType;
+  if (n.continuations.length > depth - 1) n.continuations[depth - 1] = undefined;
+  let a = U32[(at + THREAD_VALUES) >>> 2]! + argsBase * SLOT_BYTES;
+  // the arguments, in the caller's slots below the marker: none of this allocates
+  let a0: JValue = null, a1: JValue = null, a2: JValue = null, a3: JValue = null, a4: JValue = null;
+  for (let i = 0; i < count; i++) {
+    const kind = kinds[i]!;
+    const v = slotValue(kind, a);
+    a += kind === KIND_LONG || kind === KIND_DOUBLE ? 2 * SLOT_BYTES : SLOT_BYTES;
+    if (i === 0) a0 = v;
+    else if (i === 1) a1 = v;
+    else if (i === 2) a2 = v;
+    else if (i === 3) a3 = v;
+    else a4 = v;
+  }
+  const held = t.held;
+  const mark = held.length;
+  let r: NativeResult;
+  try {
+    const ctx = { jvm, thread: t, method: m };
+    switch (count) {
+      case 0: r = fn(ctx); break;
+      case 1: r = fn(ctx, a0); break;
+      case 2: r = fn(ctx, a0, a1); break;
+      case 3: r = fn(ctx, a0, a1, a2); break;
+      case 4: r = fn(ctx, a0, a1, a2, a3); break;
+      default: r = fn(ctx, a0, a1, a2, a3, a4);
+    }
+  } catch (e) {
+    // a JS error stops the runtime; the marker stays so the fault's stack shows the native
+    if (!(e instanceof JavaThrowable)) throw e;
+    r = new ThrowResult(e.obj);
+  }
+  if (n.live && U32[(at + THREAD_DEPTH) >>> 2] === depth) {
+    if (typeof r !== 'object' || r === null) {
+      if (STRESS) checkResult(m, r);
+      if (held.length > mark) held.length = mark;
+      if (t.state === 'suspended-native') t.state = 'runnable';
+      // the value as bits, and nothing between here and the C module's write that can allocate
+      let slots = 0, lo = 0, hi = 0;
+      if (r !== undefined) {
+        switch (info.ret) {
+          case KIND_INT:
+            slots = 1;
+            lo = r as number;
+            break;
+          case KIND_REF:
+            slots = 1;
+            lo = r === null ? 0 : (r as number);
+            break;
+          case KIND_FLOAT:
+            slots = 1;
+            scratchF32[0] = r as number;
+            lo = scratchU32[0]!;
+            break;
+          case KIND_LONG:
+            slots = 2;
+            scratchI64[0] = r as bigint;
+            lo = scratchU32[0]!;
+            hi = scratchU32[1]!;
+            break;
+          case KIND_DOUBLE:
+            slots = 2;
+            scratchF64[0] = r as number;
+            lo = scratchU32[0]!;
+            hi = scratchU32[1]!;
+            break;
+        }
+      }
+      if (n.continuations.length >= depth) n.continuations.length = depth - 1;
+      if (n.tables.native.nativeDone(at, slots, lo, hi) !== 0) {
+        throw new Error(`fatal: thread #${t.id}'s records are no native's marker over its caller: the BD-J heap or the thread's records are corrupt`);
+      }
+      return;
+    }
+    popNativeFrame(t);
+  }
+  if (typeof r !== 'object' || r === null) {
+    if (STRESS) checkResult(m, r);
+    if (held.length > mark) held.length = mark;
+    completeNative(jvm, t, r);
+    return;
+  }
+  completeNative(jvm, t, nativeResult(t, m, r, mark));
+}
+
+/**
+ * Takes the native's marker the loop pushed off `t`, leaving the caller at its call instruction with the arguments on
+ * its stack (its sp `sp`), as the loop leaves an EXIT_CALL it pushes no marker for.
+ */
+function leaveMarker(t: JThread, sp: number): void {
+  popNativeFrame(t);
+  setNativeSp(t, sp);
+}
+
 /**
  * Tests: carries out the EXIT_CALL `t` was just left with by the C loop, by the quick call of an intrinsic or a native
- * (callExit) or, with `quick` false, by the general path (callFromExit), so that the two can be compared word for word.
+ * (callExit, the native's marker the loop pushed included) or, with `quick` false, by the general path (callFromExit,
+ * after taking off a marker the loop pushed), so that the two can be compared word for word.
  */
 export function callExitForTests(jvm: Jvm, t: JThread, quick: boolean): void {
   const at = t.native!.at;
-  if (quick) callExit(jvm, t);
-  else callFromExit(jvm, t, U32[(at + THREAD_PC) >>> 2]!, U32[(at + THREAD_EXIT_A) >>> 2]!, U32[(at + THREAD_EXIT_B) >>> 2]!);
+  if (quick) {
+    callExit(jvm, t);
+    return;
+  }
+  const top = nativeTopFrame(t);
+  if ((U32[(top + FRAME_FLAGS) >>> 2]! & FRAME_MARKER) !== 0) {
+    const m = t.native!.tables.methodOfLoop(U32[(at + THREAD_EXIT_A) >>> 2]!)!;
+    leaveMarker(t, U32[(top - FRAME_RECORD_BYTES + FRAME_SP) >>> 2]! + m.argSlots);
+  }
+  callFromExit(jvm, t, U32[(at + THREAD_PC) >>> 2]!, U32[(at + THREAD_EXIT_A) >>> 2]!, U32[(at + THREAD_EXIT_B) >>> 2]!);
 }
 
 /**
