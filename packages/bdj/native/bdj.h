@@ -21,6 +21,13 @@
 #include "layout.h"
 
 /*
+ * Little-endian targets only (WebAssembly is; so are the native builds' hosts): a slot keeps an int, a float or a
+ * reference in its low 4 bytes, read at the slot's own address, and the block is shared with TypeScript's typed
+ * arrays, which use the host's byte order.
+ */
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the module's code assumes a little-endian target");
+
+/*
  * The block's address. In WebAssembly the block is the module's linear memory from byte 0, so an offset in the block
  * is its address. In a native build the block is wherever the host put it: bdj_attach records its address in
  * bdj_base, the one piece of the module's state that is not in the block, defined once in exports.c and declared here
