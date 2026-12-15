@@ -459,7 +459,7 @@ export function registerLangNatives(table: NativeTable): void {
     },
     'java/lang/Thread.holdsLock(Ljava/lang/Object;)Z': (ctx, o) => {
       if (o === null) return ctx.jvm.throwNew('java/lang/NullPointerException');
-      return monitorOf(o as JObject)?.owner === ctx.thread ? 1 : 0;
+      return monitorOf(o as JObject)?.ownerToken === ctx.thread.token ? 1 : 0;
     },
     'java/lang/Thread.interrupt0()V': (ctx, self) => {
       const t = jthread(self);

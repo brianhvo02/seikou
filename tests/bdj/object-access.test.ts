@@ -71,7 +71,7 @@ const STORAGE_MODULES = new Set([
 const STORAGE_NAMES = new Set([
   'I8', 'U8', 'U16', 'I16', 'I32', 'U32', 'F32', 'F64', 'I64',
   'allocate', 'allocateObject', 'inEmergency', 'createHeapOn',
-  'MONITOR_WORD', 'DATA_WORD', 'MONITOR_VALUES', 'DATA_VALUES', 'ARRAY_DATA', 'bindMonitor', 'unbindMonitor', 'enterMonitor', 'exitMonitor', 'BlockMonitor', 'bindData',
+  'MONITOR_WORD', 'DATA_WORD', 'MONITOR_VALUES', 'DATA_VALUES', 'ARRAY_DATA', 'bindMonitor', 'unbindMonitor', 'enterMonitor', 'exitMonitor', 'monitorAt', 'BlockMonitor', 'bindData',
 ]);
 
 /** Resolves an import's module specifier from `file` to a path from the repository without `.ts`; null for a package outside BD-J. */

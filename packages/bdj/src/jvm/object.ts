@@ -10,7 +10,7 @@
 import type { JClass, JField } from './loader';
 import type { Monitor } from './threads';
 import type { ArrayData, JValue, Ref } from './values';
-import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, MONITOR_VALUES, STRESS, U16, U32, bindData, bindMonitor, check, enterMonitor, exitMonitor, unbindMonitor, type BlockMonitor } from './store';
+import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, STRESS, U16, U32, bindData, bindMonitor, check, enterMonitor, exitMonitor, monitorAt, unbindMonitor, type BlockMonitor } from './store';
 
 /*
  * The layout (collector.ts): a 16-byte header, then 8 bytes a field at `at + 16 + 8 * slot` (an int-like value, a
@@ -243,8 +243,7 @@ export function declareStatic(c: JClass, desc: string): number {
 /** The object's monitor, or null before it has one. */
 export function monitorOf(o: Ref): BlockMonitor | null {
   if (STRESS) check(o);
-  const i = U32[(o >>> 2) + 2]!;
-  return i === 0 ? null : MONITOR_VALUES[i]!;
+  return monitorAt(o);
 }
 
 /**
@@ -260,7 +259,7 @@ export function setMonitor(o: Ref, m: Monitor | null): void {
 /**
  * monitorenter's common case for the thread whose token (JThread.token) is `token`: takes `o`'s monitor when it is
  * free, or enters it again when the thread holds it, and answers 1; 0 when another thread holds it; -1 when `o` has
- * no monitor yet and the heap has no room for one.
+ * no monitor yet and the heap has no room for one; -2 when the thread has entered it as many times as its count holds.
  */
 export function tryEnterMonitor(o: Ref, token: number): number {
   if (STRESS) check(o);

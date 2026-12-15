@@ -6,6 +6,7 @@ import { Jvm } from './jvm';
 import { withMonitor } from './natives/util';
 import type { JMethod } from './loader';
 import { classOf, getStatic, monitorOf } from './object';
+import { refuseMonitors } from './store';
 import type { JThread } from './threads';
 import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
@@ -279,6 +280,50 @@ describe('monitors', () => {
     spawn('viaInvoke');
     expect(await runWithClock(jvm, clock)).toBe('idle');
     expect(get('n')).toBe(11);
+  });
+
+  for (const [what, callee] of [['method', 'incSync()V'], ['native', 'slow()V']] as const) {
+    it(`a synchronized ${what} reached through an Invoke throws OutOfMemoryError when its object can have no monitor`, async () => {
+      const { jvm, clock, get, spawn } = setup();
+      jvm.natives.register({ 'T.slow()V': () => undefined });
+      const seen: string[] = [];
+      let refuse = true;
+      jvm.natives.register({
+        'T.viaInvoke()V': (ctx) => {
+          if (refuse) refuseMonitors(1);
+          return new Invoke(ctx.method.cls.methods.get(callee)!, [], () => (seen.push('returned'), undefined), (e) => (seen.push(classOf(e).name), undefined));
+        },
+      });
+      const t = spawn('viaInvoke');
+      expect(await runWithClock(jvm, clock)).toBe('idle');
+      refuseMonitors(0);
+      expect(seen).toEqual(['java/lang/OutOfMemoryError']);
+      expect(t.state).toBe('terminated');
+      expect(get('n')).toBe(0);
+      // nothing was left behind: the method runs and returns once its object can have a monitor
+      refuse = false;
+      spawn('viaInvoke');
+      expect(await runWithClock(jvm, clock)).toBe('idle');
+      expect(seen).toEqual(['java/lang/OutOfMemoryError', 'returned']);
+      expect(monitorOf(jvm.mirror(jvm.loader.loadBoot('T')!))?.owner ?? null).toBeNull();
+    });
+  }
+
+  it('a monitor entered 2^32 - 1 times refuses another entry with an InternalError, at the enter', () => {
+    const { jvm } = setup();
+    const o = jvm.mirror(jvm.loader.loadBoot('T')!);
+    const t = jvm.threads.spawnWith(null, () => new Suspend(new Promise(() => {})));
+    expect(jvm.threads.monitorEnter(t, o)).toBe(true);
+    monitorOf(o)!.count = 0xffffffff;
+    let thrown: unknown;
+    try {
+      jvm.threads.monitorEnter(t, o);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(JavaThrowable);
+    expect(classOf((thrown as JavaThrowable).obj).name).toBe('java/lang/InternalError');
+    expect(monitorOf(o)).toMatchObject({ owner: t, count: 0xffffffff });
   });
 
   it('a synchronized native holds the monitor until its suspension settles', async () => {

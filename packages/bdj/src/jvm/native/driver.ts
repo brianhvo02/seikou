@@ -71,6 +71,7 @@ import {
   type NativeResult,
   fieldKind,
   ldc2,
+  lockForCall,
   multiArray,
   resolveClass,
   resolveField,
@@ -104,6 +105,8 @@ import {
   EXIT_UNSUPPORTED,
   FRAME_HAS_CONTINUATION,
   FRAME_HOLDS_LOCK,
+  FRAME_BASE,
+  FRAME_END,
   FRAME_METHOD,
   FRAME_NEXT_PC,
   FRAME_PC,
@@ -637,9 +640,14 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
           return;
         }
         const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
-        if (lock !== null && !jvm.threads.monitorEnter(t, lock)) {
+        const locked = lock !== null ? lockForCall(jvm, t, lock) : true;
+        if (locked === false) {
           jvm.threads.later(t, inv);
           return;
+        }
+        if (locked !== true) {
+          r = inv.onThrow ? inv.onThrow(locked) : new ThrowResult(locked);
+          continue;
         }
         if (STRESS) checkArgs(m, inv.args);
         // its marker on top of every slot in use while it runs, as the TypeScript interpreter's callNative lays it;
@@ -736,10 +744,15 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         continue;
       }
       const lock = m.isSynchronized ? (m.isStatic ? jvm.mirror(m.cls) : (inv.args[0] as JObject)) : null;
-      if (lock !== null && !jvm.threads.monitorEnter(t, lock)) {
+      const locked = lock !== null ? lockForCall(jvm, t, lock) : true;
+      if (locked !== true) {
         if (t.held.length > mark) t.held.length = mark;
-        jvm.threads.later(t, inv);
-        return;
+        if (locked === false) {
+          jvm.threads.later(t, inv);
+          return;
+        }
+        r = thrown(locked);
+        continue;
       }
       let pushed: boolean;
       try {
@@ -1203,12 +1216,11 @@ function callExit(jvm: Jvm, t: JThread): void {
     return;
   }
   if (STRESS) checkResult(m, v);
-  // through the views as they are now: the intrinsic may have allocated, and the block grown
-  let top = argsBase;
-  if (v !== undefined) {
-    writeSlot(t, argsBase, m.returnType, m.returnType === 'J' ? BigInt.asIntN(64, v as bigint) : v);
-    top += slotsOf(m.returnType);
-  }
+  // through the views as they are now: the intrinsic may have allocated, and the block grown; the stack's new top
+  // inside the frame, as setNativeSp checks it
+  const top = v === undefined ? argsBase : argsBase + slotsOf(m.returnType);
+  if (!(argsBase >= U32[(f + FRAME_BASE) >>> 2]! && top <= U32[(f + FRAME_END) >>> 2]!)) throw new RangeError(`sp ${top} outside the top frame`);
+  if (v !== undefined) writeSlot(t, argsBase, m.returnType, m.returnType === 'J' ? BigInt.asIntN(64, v as bigint) : v);
   U32[(f + FRAME_SP) >>> 2] = top;
   U32[(at + THREAD_SP) >>> 2] = top;
   U32[(f + FRAME_PC) >>> 2] = next;

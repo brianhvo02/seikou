@@ -134,7 +134,10 @@ let releasing: number[] = [];
  * both; its owner is a thread's token (JThread.token). Its entry and wait sets are JS arrays, in MONITOR_VALUES by the
  * same index; MONITOR_QUEUED is set whenever its entry set may hold a thread, so that code over the block leaves a
  * final release to the scheduler, which hands the monitor on. The table is an untraced object of its own, rooted
- * here, replaced by one twice its size when it is full.
+ * here, replaced by one twice its size when it is full. Being a heap object, it can be written by bytecode holding a
+ * forged reference, so nothing here trusts what it reads from it: which object a monitor belongs to is kept in JS as
+ * well (the collector's roots and the sweep go by that copy, and a monitor word naming another object's monitor is
+ * no monitor), and a forged owner or count only gives that program's own monitors wrong states.
  */
 
 /** The header word (in 4-byte words from the object's start) holding an object's monitor index. */
@@ -165,6 +168,13 @@ export const MONITOR_VALUES: (BlockMonitor | undefined)[] = [undefined];
 export const DATA_VALUES: unknown[] = [undefined];
 const dataOwners: number[] = [0];
 const freeMonitors: number[] = [];
+/**
+ * The object each monitor belongs to, by index (0: none). The entry's MONITOR_OBJECT word says the same for the C
+ * loop, but the table is a heap object a forged reference can write, so the collector's roots, the sweep and every
+ * lookup here go by this copy; each collection puts a changed word back (until then the loop leaves that monitor to
+ * the code here).
+ */
+const monitorObjects: number[] = [0];
 const freeData: number[] = [];
 /** The native data of arrays, by offset. */
 export const ARRAY_DATA = new Map<number, unknown>();
@@ -212,10 +222,29 @@ function monitorRoom(i: number): boolean {
 }
 
 /**
- * Gives the object at `at` (whose monitor word is 0) a monitor owned by the thread whose token is `owner` (0: free)
+ * The index of the monitor of the object at `at`: its header's monitor word when that monitor is the object's, else 0
+ * (none yet, or a word overwritten from Java).
+ */
+function monitorIndex(at: number): number {
+  const i = U32[(at >>> 2) + MONITOR_WORD]!;
+  return i !== 0 && monitorObjects[i] === at ? i : 0;
+}
+
+/** The monitor of the object at `at`, or null before it has one of its own. */
+export function monitorAt(at: number): BlockMonitor | null {
+  const i = monitorIndex(at);
+  return i === 0 ? null : MONITOR_VALUES[i]!;
+}
+
+/**
+ * Gives the object at `at` (with no monitor of its own) a monitor owned by the thread whose token is `owner` (0: free)
  * `count` times, with these entry and wait sets. Its index, or 0 when the heap has no room for the table to grow.
  */
 function newMonitor(at: number, owner: number, count: number, entrySet: JThread[], waitSet: JThread[]): number {
+  if (monitorRefusals > 0) {
+    monitorRefusals--;
+    return 0;
+  }
   const popped = freeMonitors.pop();
   const i = popped ?? MONITOR_VALUES.length;
   if (!monitorRoom(i)) {
@@ -228,38 +257,46 @@ function newMonitor(at: number, owner: number, count: number, entrySet: JThread[
   U32[e + FLAGS] = entrySet.length > 0 ? MONITOR_QUEUED : 0;
   U32[e + OBJECT] = at;
   MONITOR_VALUES[i] = new BlockMonitor(i, entrySet, waitSet);
+  monitorObjects[i] = at;
   U32[(at >>> 2) + MONITOR_WORD] = i;
   return i;
 }
 
 /**
- * Gives the object at `at` (whose monitor word is 0) a monitor in the state of `m`, whose entry and wait sets it
+ * Gives the object at `at` (with no monitor of its own) a monitor in the state of `m`, whose entry and wait sets it
  * keeps. False when the heap has no room for it.
  */
 export function bindMonitor(at: number, m: Monitor): boolean {
   return newMonitor(at, m.owner?.token ?? 0, m.count, m.entrySet, m.waitSet) !== 0;
 }
 
-/** Takes the object's monitor away. */
+/** Takes the object's monitor away (a monitor word naming another object's monitor is only cleared). */
 export function unbindMonitor(at: number): void {
-  const w = (at >>> 2) + MONITOR_WORD;
-  const i = U32[w]!;
+  const i = monitorIndex(at);
+  U32[(at >>> 2) + MONITOR_WORD] = 0;
   if (i === 0) return;
-  U32[w] = 0;
+  freeMonitor(i);
+}
+
+/** Frees monitor `i`: its entry is zeroed and the index may be given again. */
+function freeMonitor(i: number): void {
   U32.fill(0, entryWord(i), entryWord(i) + ENTRY_WORDS);
   MONITOR_VALUES[i] = undefined;
+  monitorObjects[i] = 0;
   freeMonitors.push(i);
 }
 
 /**
  * monitorenter's common case, for the thread whose token is `token`: takes the monitor of the object at `at` when it
  * is free, or enters it again when the thread holds it already, and answers 1; 0 when another thread holds it (the
- * caller blocks); -1 when the object has no monitor yet and the heap has no room for one (OutOfMemoryError).
+ * caller blocks); -1 when the object has no monitor yet and the heap has no room for one (OutOfMemoryError); -2,
+ * changing nothing, when the thread has entered it 2^32 - 1 times already (the count's limit, the C loop's too).
  */
 export function enterMonitor(at: number, token: number): number {
+  // monitorIndex and entryWord written out: this runs at every monitorenter and synchronized call
   let i = U32[(at >>> 2) + MONITOR_WORD]!;
-  if (i === 0 && (i = newMonitor(at, 0, 0, [], [])) === 0) return -1;
-  const e = entryWord(i);
+  if ((i === 0 || monitorObjects[i] !== at) && (i = newMonitor(at, 0, 0, [], [])) === 0) return -1;
+  const e = (U32[MONITORS]! >>> 2) + i * ENTRY_WORDS;
   const owner = U32[e + OWNER]!;
   if (owner === 0) {
     U32[e + OWNER] = token;
@@ -267,7 +304,9 @@ export function enterMonitor(at: number, token: number): number {
     return 1;
   }
   if (owner !== token) return 0;
-  U32[e + COUNT] = U32[e + COUNT]! + 1;
+  const count = U32[e + COUNT]!;
+  if (count === 0xffffffff) return -2;
+  U32[e + COUNT] = count + 1;
   return 1;
 }
 
@@ -279,8 +318,8 @@ export function enterMonitor(at: number, token: number): number {
  */
 export function exitMonitor(at: number, token: number): number {
   const i = U32[(at >>> 2) + MONITOR_WORD]!;
-  if (i === 0) return 0;
-  const e = entryWord(i);
+  if (i === 0 || monitorObjects[i] !== at) return 0;
+  const e = (U32[MONITORS]! >>> 2) + i * ENTRY_WORDS;
   const count = U32[e + COUNT]!;
   if (U32[e + OWNER] !== token || count === 0) return 0;
   if (count > 1) {
@@ -329,6 +368,11 @@ export class BlockMonitor implements Monitor {
     readonly entrySet: JThread[],
     readonly waitSet: JThread[],
   ) {}
+
+  /** The owner's token (JThread.token), 0 when the monitor is free: compare it with a thread's for the owner without finding the thread. */
+  get ownerToken(): number {
+    return U32[entryWord(this.index) + OWNER]!;
+  }
 
   get owner(): JThread | null {
     const token = U32[entryWord(this.index) + OWNER]!;
@@ -432,8 +476,7 @@ const allRoots: RootSource = {
     // an object whose monitor a live thread holds or waits on stays, whatever else holds it
     for (let i = 1; i < MONITOR_VALUES.length; i++) {
       const m = MONITOR_VALUES[i];
-      const e = entryWord(i);
-      if (m !== undefined && inUse(m, U32[e + OWNER]!)) exact(U32[e + OBJECT]!);
+      if (m !== undefined && inUse(m, U32[entryWord(i) + OWNER]!)) exact(monitorObjects[i]!);
     }
   },
 };
@@ -498,6 +541,7 @@ function discard(): void {
   freeIds.length = 0;
   releasing = [];
   MONITOR_VALUES.length = 1;
+  monitorObjects.length = 1;
   freeMonitors.length = 0;
   DATA_VALUES.length = 1;
   dataOwners.length = 1;
@@ -720,6 +764,14 @@ export function allocateStatics(slots: number, refSlots: Int32Array): { readonly
   return { at, id };
 }
 
+/** Tests: how many of the next new monitors `newMonitor` refuses, as if the heap and its reserve had no room. */
+let monitorRefusals = 0;
+
+/** Tests: the next `n` objects to get a monitor find no room for it (0 takes it back). */
+export function refuseMonitors(n: number): void {
+  monitorRefusals = n;
+}
+
 /** Tests: how many of the next statics objects `allocateStatics` refuses, as if the heap and its reserve had no room. */
 let staticsRefusals = 0;
 
@@ -823,11 +875,9 @@ function dropFreed(b: Block): void {
   const live = (at: number): boolean => b.isObject(at);
   for (let i = 1; i < MONITOR_VALUES.length; i++) {
     if (MONITOR_VALUES[i] === undefined) continue;
-    const e = entryWord(i);
-    if (live(U32[e + OBJECT]!)) continue;
-    U32.fill(0, e, e + ENTRY_WORDS);
-    MONITOR_VALUES[i] = undefined;
-    freeMonitors.push(i);
+    const at = monitorObjects[i]!;
+    if (live(at)) U32[entryWord(i) + OBJECT] = at;
+    else freeMonitor(i);
   }
   for (let i = 1; i < DATA_VALUES.length; i++) {
     if (dataOwners[i] !== 0 && !live(dataOwners[i]!)) {

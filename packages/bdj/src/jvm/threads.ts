@@ -325,12 +325,16 @@ export class Scheduler {
 
   /**
    * monitorenter (§6.5): takes or re-enters `o`'s monitor and returns true, or puts `t` in its entry set as
-   * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs.
+   * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs. Throws, changing
+   * nothing, OutOfMemoryError when `o` has no monitor yet and the heap has no room for one, and InternalError when `t`
+   * has entered it 2^32 - 1 times already: the count has no room for another, and an exception at this enter is what
+   * the program can handle (a wrapped count would make a later exit throw IllegalMonitorStateException instead).
    */
   monitorEnter(t: JThread, o: JObject): boolean {
     const r = tryEnterMonitor(o, t.token);
     if (r > 0) return true;
-    if (r < 0) throw this.noRoomForMonitor();
+    if (r === -1) throw this.noRoomForMonitor();
+    if (r === -2) throw new JavaThrowable(this.jvm.throwNew('java/lang/InternalError', 'a monitor entered 4294967295 times').exception);
     const m = monitorOf(o)!;
     t.state = 'blocked-monitor';
     t.blocker = o;

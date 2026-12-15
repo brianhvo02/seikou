@@ -118,7 +118,9 @@ export function perClass<T>(make: (cls: JClass) => T): (cls: JClass) => T {
 /** True when `t` could enter and leave `o`'s monitor at once, with nothing else to see (no owner, no waiting entrants). */
 export function monitorFree(t: JThread, o: JObject): boolean {
   const m = monitorOf(o);
-  return m === null || m.owner === t || (m.owner === null && m.entrySet.length === 0);
+  if (m === null) return true;
+  const owner = m.ownerToken;
+  return owner === t.token || (owner === 0 && m.entrySet.length === 0);
 }
 
 /** f2i (JVM §6.5): NaN is 0, out-of-range values saturate. */
