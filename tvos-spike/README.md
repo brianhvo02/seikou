@@ -182,4 +182,4 @@ million instructions through the C loop (by the test driver, `native/driver.ts`)
 Measured 2026-12-14 on the Apple TV 4K (2nd generation), tvOS 27.2.1: the right sum from both, 3.1 ns an instruction
 in C and 86 ns in the TypeScript interpreter, 27 times as long. In the tvOS simulator on the Mac, where JavaScript
 has its JIT: 0.9 ns in C, 2.1 ns in TypeScript. The WebAssembly audio decoders and a disc's playback ran as before
-with the block reserved. Java's threads do not run on the loop here yet: that needs the scheduler's driver.
+with the block reserved. Java's threads do not run on the loop here: that needs a driver in the scheduler.
