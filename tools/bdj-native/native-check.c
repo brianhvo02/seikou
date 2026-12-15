@@ -155,9 +155,9 @@ int main(void) {
   set_word(BDJ_HEAP_MARKS_BYTES, bitmap);
   set_word(BDJ_HEAP_LIMIT, LIMIT);
   set_word(BDJ_HEAP_ROOM, LIMIT);
-  bdj_attach(block);
-  /* bdj.h's bdj_base is per translation unit: this file's own calls of the inline accessors (threads.h) read it too */
-  bdj_base = block;
+  /* a base that is not 8-aligned is refused, leaving the block unattached */
+  if (bdj_attach(block + 4) == 0 || bdj_base != NULL) fail("a block at an address that is not 8-aligned was attached", 0);
+  if (bdj_attach(block) != 0 || bdj_base != block) fail("the block was not attached", 0);
   check_records(first);
   check_threads(first);
 

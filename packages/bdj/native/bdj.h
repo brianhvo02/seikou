@@ -23,15 +23,15 @@
 /*
  * The block's address. In WebAssembly the block is the module's linear memory from byte 0, so an offset in the block
  * is its address. In a native build the block is wherever the host put it: bdj_attach records its address in
- * bdj_base, the one piece of the module's state that is not in the block (the module is one translation unit,
- * exports.c, so there is one copy of it).
+ * bdj_base, the one piece of the module's state that is not in the block, defined once in exports.c and declared here
+ * for every file that reads the block.
  */
 #ifdef __wasm__
 static inline void *bdj_addr(uint32_t at) {
   return (void *)(uintptr_t)at;
 }
 #else
-static uint8_t *bdj_base;
+extern uint8_t *bdj_base;
 static inline void *bdj_addr(uint32_t at) {
   return bdj_base + at;
 }
@@ -88,8 +88,11 @@ uint32_t bdj_method_record(uint32_t id);
 uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
 
 #ifndef __wasm__
-/* A native build: the block is at `base` (8-aligned) from now on. */
-void bdj_attach(uint8_t *base);
+/*
+ * A native build: the block is at `base` from now on. Returns 0; or, for a base that is not 8-aligned (every 8-byte
+ * value in the block is read in place, aligned), non-zero with nothing changed.
+ */
+int bdj_attach(uint8_t *base);
 #endif
 
 #endif

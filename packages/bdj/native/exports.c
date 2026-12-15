@@ -105,8 +105,13 @@ uint32_t bdj_layout_version(void) {
 }
 
 #ifndef __wasm__
-void bdj_attach(uint8_t *base) {
+/* The block's address in a native build (bdj.h). */
+uint8_t *bdj_base;
+
+int bdj_attach(uint8_t *base) {
+  if (((uintptr_t)base & 7) != 0) return 1;
   bdj_base = base;
+  return 0;
 }
 #endif
 
