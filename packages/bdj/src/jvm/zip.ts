@@ -51,7 +51,12 @@ const CRC_TABLES = (() => {
   for (let n = 0; n < 256; n++) for (let k = 1; k < 4; k++) t[k]![n] = t[0]![t[k - 1]![n]! & 0xff]! ^ (t[k - 1]![n]! >>> 8);
   return t;
 })();
-const CRC_TABLE = CRC_TABLES[0]!;
+/**
+ * The CRC-32 table (the reflected polynomial 0xEDB88320): entry b is the CRC of the byte b. Every Java class that
+ * computes a CRC-32 from a table of its own holds this one; an intrinsic compares a class's table with it before
+ * handing the work to zlib. Not to be written.
+ */
+export const CRC_TABLE: Int32Array = CRC_TABLES[0]!;
 
 /** The Adler-32 checksum (RFC 1950 §2.2) of `data[start, end)`, continuing from `seed` (1 for a new checksum). */
 export function adler32(data: Uint8Array, start = 0, end = data.length, seed = 1): number {

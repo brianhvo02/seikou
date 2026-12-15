@@ -41,6 +41,8 @@
         { "name": "HEAP_MONITORS_CAPACITY", "offset": 216, "bytes": 4, "doc": "The entries the monitor table holds; an OBJECT_MONITOR index at or past it names no entry (code over the block then leaves the monitor to TypeScript)." },
         { "name": "HEAP_COLLECTION", "offset": 220, "bytes": 4, "doc": "While the C module collects (bdj_collect), the address of the collection record (the \"collection record\" section) TypeScript wrote for it, in the collector's reserve at HEAP_TOP; 0 at every other time." },
         { "name": "HEAP_RESERVE", "offset": 224, "bytes": 4, "doc": "The bytes past HEAP_TOP that no allocation takes: both allocators (block.ts Block.alloc, store.ts allocateObject, alloc.c bdj_alloc) take the never-used end of the block only while HEAP_TOP plus the span plus this stays within HEAP_SIZE, growing the block for it as they grow it for the span. A heap on the C module's memory keeps COLLECT_RESERVE_BYTES here from its creation, so the C collector's record, roots and mark stack always fit between HEAP_TOP and HEAP_SIZE, and a collection never grows the block; 0 in any other heap, whose allocators then behave as before." },
+        { "name": "HEAP_STREAMS", "offset": 228, "bytes": 4, "doc": "In a heap on a WebAssembly module's memory, the address of the inflate stream table (the payload of an untraced table object of STREAMS_MAX words, each the reference of an open stream's state byte[] or 0, indexed by the stream's handle); 0 while there is none, and always 0 in a native build, whose streams live outside the block." },
+        { "name": "HEAP_RESULT", "offset": 232, "bytes": 24, "doc": "The result area: what a kernel export answers beyond its one return value (the \"kernel result\" section's fields), written by the export and read by TypeScript (jvm/native/kernels.ts) straight after the call. Its contents mean nothing at any other time." },
         { "name": "NATIVE_AREA", "offset": 256, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
         { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
         { "name": "HEAP_HEADER_BYTES", "value": 65792, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
@@ -359,6 +361,35 @@
         { "name": "THROW_NEW_WRONG_RETURN", "value": 12, "doc": "EXIT_THROW_NEW: java/lang/VerifyError, at a QUICK_WRONG_RETURN (a return of another kind than its method's descriptor's); detail 0. The frame is as it was before the return, so the exception is thrown at the return's pc and a handler of the method or of its callers may catch it." },
         { "name": "MONITOR_ENTER", "value": 1, "doc": "EXIT_MONITOR: monitorenter (or a synchronized method's entry)." },
         { "name": "MONITOR_EXIT", "value": 2, "doc": "EXIT_MONITOR: monitorexit (or a synchronized method's return)." }
+      ]
+    },
+    {
+      "name": "kernel result",
+      "about": "The result area at HEAP_RESULT: the fields a kernel export writes beyond its return value, each a 32-bit word. A field an export does not name is left as it was.",
+      "entries": [
+        { "name": "RESULT_IN", "offset": 0, "bytes": 4, "doc": "The input bytes an inflate call consumed." },
+        { "name": "RESULT_OUT", "offset": 4, "bytes": 4, "doc": "The output bytes an inflate call wrote." },
+        { "name": "RESULT_SUM", "offset": 8, "bytes": 4, "doc": "A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's answer, and an inflate stream's running Adler-32." },
+        { "name": "RESULT_ZLIB", "offset": 12, "bytes": 4, "doc": "zlib's return code of an inflate call, a signed word." },
+        { "name": "RESULT_MESSAGE", "offset": 16, "bytes": 4, "doc": "Which of zlib's messages an inflate call ended with: 0 for none, 1 to INFLATE_MESSAGE_OTHER - 1 for the messages in the order packages/bdj/native/streams.c lists them, INFLATE_MESSAGE_OTHER for a text not on the list." },
+        { "name": "RESULT_COUNT", "offset": 20, "bytes": 4, "doc": "The plane copy's change in the count of opaque pixels, a signed word." },
+        { "name": "RESULT_BYTES", "value": 24, "doc": "The bytes of the result area." }
+      ]
+    },
+    {
+      "name": "kernels",
+      "about": "The C module's kernels: exports that do one native's heavy work over Java arrays, each checking every reference and range it is handed before it writes anything. Their return codes, and the limits of the inflate streams.",
+      "entries": [
+        { "name": "KERNEL_OK", "value": 0, "doc": "A kernel did its work; its answers are in the result area." },
+        { "name": "KERNEL_BAD_ARRAY", "value": 1, "doc": "A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit, outside the objects, a table object, no live array class, another element size, an array of references, or a boolean[] where a byte[] is read), or whose elements pass HEAP_TOP." },
+        { "name": "KERNEL_BAD_RANGE", "value": 2, "doc": "A refusal, nothing written: an index range outside its array, negative, or wrapping." },
+        { "name": "KERNEL_BAD_ARGUMENT", "value": 3, "doc": "A refusal, nothing written: an operation, kind, size or rectangle the export does not take." },
+        { "name": "KERNEL_BAD_STREAM", "value": 4, "doc": "A refusal, nothing written: a stream handle out of range or not open, a state array that fails its check, a native build with no stream memory, or zlib's own state check failing." },
+        { "name": "STREAMS_MAX", "value": 4096, "doc": "The inflate stream table's entries; handles run from 1 to STREAMS_MAX - 1." },
+        { "name": "INFLATE_STATE_BYTES", "value": 40960, "doc": "The bytes of one inflate stream's state: its stream record, zlib's inflate state and its 32 KiB window, each 8-aligned." },
+        { "name": "STREAMS_COLLECT_AT", "value": 256, "doc": "In a native build, how many more streams than were open just after the last collection make the streams ask for a collection." },
+        { "name": "JAR_CHUNK_BYTES", "value": 32768, "doc": "The bytes of each of the two fixed byte[] a JVM streams a class library jar's entries through." },
+        { "name": "INFLATE_MESSAGE_OTHER", "value": 16, "doc": "RESULT_MESSAGE for a zlib message not on the list, which TypeScript reports as an internal error naming it." }
       ]
     }
   ]

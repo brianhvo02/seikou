@@ -26,6 +26,11 @@
  * frame records must be consistent; the run must end without a trap and with the thread empty, and the block's header
  * must still be one Block.attach accepts.
  *
+ * A fourth part calls the kernel exports (CRC-32 and Adler-32 over a byte[]) with array references at random offsets
+ * around real objects of every kind, past HEAP_TOP, and inside byte[]s over headers written there, and with ranges of
+ * every sign and size: each call must answer the refusal an independent check of the reference and range gives, or
+ * the right sum, and the block from the end of its header to HEAP_TOP must hash the same before and after.
+ *
  * BDJ_FUZZ_METHODS sets how many methods (default 20,000), BDJ_FUZZ_OBJECT_METHODS how many of the second kind
  * (default 5,000), BDJ_FUZZ_CALL_METHODS how many of the third (default 1,200), BDJ_FUZZ_SEED the seed.
  *
@@ -39,7 +44,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
-import { I32, MONITOR_VALUES, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, MONITOR_VALUES, U32, U8, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
 import { executeMethodNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
@@ -47,13 +52,15 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_OK, RESULT_SUM, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { codeFor, codeRejection, forceMidWorkCollections, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
+import { resultWord } from '@seikou/bdj/jvm/native/kernels';
+import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -1248,4 +1255,97 @@ describe('random call graphs and exception tables through the driver', () => {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);
+});
+
+describe('kernel exports handed forged arrays and ranges', () => {
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it('10,000 seeded calls answer the refusal an independent check gives, or the right sum, and change nothing', () => {
+    const r = rng(SEED ^ 0x6b65726e);
+    const byteClass = jvm.loader.arrayOf(jvm.loader.primitive('B'));
+    const kinds = [
+      jvm.loader.arrayOf(jvm.loader.primitive('I')),
+      jvm.loader.arrayOf(jvm.loader.primitive('Z')),
+      jvm.loader.arrayOf(jvm.loader.primitive('S')),
+      jvm.loader.arrayOf(jvm.loader.primitive('J')),
+      jvm.loader.arrayOf(jvm.bootClass('java/lang/Object')),
+    ];
+    const objectClass = jvm.bootClass('java/lang/Object');
+    const objects: number[] = [];
+    const forged: number[] = [];
+    for (let k = 0; k < 400; k++) {
+      const pick = r(10);
+      if (pick < 5) {
+        const a = jvm.heap.newArray(byteClass, r(300));
+        const b = U8.subarray(a + 16, a + 16 + U32[(a >>> 2) + 3]!);
+        for (let i = 0; i < b.length; i++) b[i] = r(256);
+        objects.push(a);
+        // headers written inside its elements: byte[]'s class id and a length that fits, or any length
+        for (let at = (a + 16 + 7) & ~7; at + 16 <= a + 16 + b.length; at += 8) {
+          if (r(4) !== 0) continue;
+          I32[at >>> 2] = byteClass.classId;
+          I32[(at >>> 2) + 3] = r(2) === 0 ? r(64) : (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+          forged.push(at);
+        }
+      } else if (pick < 9) objects.push(jvm.heap.newArray(kinds[r(kinds.length)]!, r(40)));
+      else objects.push(jvm.heap.newObject(objectClass));
+    }
+    const top = U32[HEAP_TOP >>> 2]!;
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    const starts = U32[HEAP_STARTS >>> 2]!;
+    const hash = (): number => {
+      let h = 0x811c9dc5;
+      for (let i = HEAP_HEADER_BYTES; i < top; i++) h = Math.imul(h ^ U8[i]!, 0x01000193);
+      return h >>> 0;
+    };
+    /** The byte[]'s length when `ref` is one, by this file's own reading of the block; -1 otherwise. */
+    const byteArrayLength = (ref: number): number => {
+      if (ref < first || ref % 8 !== 0 || ref + 16 > top) return -1;
+      if (((U8[starts + (ref >>> 6)]! >>> ((ref >>> 3) & 7)) & 1) === 0) return -1;
+      if (U32[ref >>> 2] !== byteClass.classId) return -1;
+      const n = U32[(ref >>> 2) + 3]!;
+      return n <= 0x7fffffff && ref + 16 + n <= top ? n : -1;
+    };
+    const anyInt = (): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+    const before = hash();
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => {
+      counts[k] = (counts[k] ?? 0) + 1;
+    };
+    const wrong: string[] = [];
+    for (let k = 0; k < 10_000; k++) {
+      const where = r(10);
+      const ref =
+        where < 3 ? objects[r(objects.length)]!
+        : where < 6 ? (objects[r(objects.length)]! + r(129) - 64) >>> 0
+        : where < 8 ? forged[r(forged.length)]! + (r(3) === 0 ? r(17) - 8 : 0)
+        : where < 9 ? top + 8 * r(512) - (r(4) === 0 ? 8 : 0)
+        : anyInt() >>> 0;
+      const n = byteArrayLength(ref);
+      const len0 = n < 0 ? 64 : n;
+      const shape = r(6);
+      const off = shape < 3 ? r(len0 + 1) : shape === 3 ? anyInt() : shape === 4 ? len0 + 1 + r(8) : -1 - r(8);
+      const len = shape < 3 ? r(Math.max(0, len0 - Math.max(off, 0)) + 1) : shape === 3 ? anyInt() : r(3) === 0 ? 0x7fffffff : r(16);
+      const adler = (k & 1) === 1;
+      const seed = adler ? 1 : anyInt() >>> 0;
+      const code = adler ? native.adler32(seed, ref, off, len) : native.crc32(seed, ref, off, len);
+      const want = n < 0 ? KERNEL_BAD_ARRAY : off < 0 || len < 0 || off + len > n ? KERNEL_BAD_RANGE : KERNEL_OK;
+      count(want === KERNEL_OK ? 'ok' : want === KERNEL_BAD_ARRAY ? 'bad array' : 'bad range');
+      if (code !== want) {
+        wrong.push(`call ${k}: ${adler ? 'adler32' : 'crc32'}(${seed}, ${ref}, ${off}, ${len}) answered ${code}, not ${want}`);
+        continue;
+      }
+      if (code !== KERNEL_OK) continue;
+      const data = U8.subarray(ref + 16 + off, ref + 16 + off + len);
+      const sum = adler ? adler32(data, 0, len, seed) : crc32(data, 0, len, seed);
+      if (resultWord(RESULT_SUM) >>> 0 !== sum) wrong.push(`call ${k}: the sum ${resultWord(RESULT_SUM) >>> 0}, not ${sum}`);
+    }
+    console.log(`native kernel fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong.slice(0, 5), `${wrong.length} of 10,000 calls`).toEqual([]);
+    expect(hash()).toBe(before);
+    for (const k of ['ok', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(400);
+  }, 120_000);
 });

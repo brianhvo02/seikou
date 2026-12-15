@@ -1,6 +1,7 @@
 /*
  * Original code for Seikou: the BD-J C module as one translation unit: the functions it exports to its host, and the
- * files that define them, included here so that the compiler sees them whole.
+ * files that define them, included here so that the compiler sees them whole. zlib (zlib/) is the one part compiled
+ * apart, as its own translation units; this file and zlib's are compiled with Z_SOLO and NO_GZIP.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -29,6 +30,8 @@ BDJ_EXPORT("bdj_native_done") uint32_t bdj_native_done(uint32_t thread, uint32_t
 BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
 BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
 BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
+BDJ_EXPORT("bdj_crc32") int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
+BDJ_EXPORT("bdj_adler32") int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 
 #include "alloc.c"
 #include "collect.c"
@@ -36,6 +39,8 @@ BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact
 #include "threads.h"
 #include "fmod.c"
 #include "loop.c"
+#include "arrays.h"
+#include "streams.c"
 
 uint32_t bdj_class_record(uint32_t id) {
   return bdj_class_at(id);

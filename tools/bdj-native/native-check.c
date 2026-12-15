@@ -11,7 +11,8 @@
  * synchronized call, return and unwind, and the cases the loop must refuse or leave to TypeScript), and over one whose
  * calls of System.arraycopy and String.charAt the loop finishes itself, then with forged arguments it must leave to
  * TypeScript without reaching past the top, and over one that calls a native, whose marker frame the loop pushes and
- * bdj_native_done pops (with forged threads it must refuse); and compares the module's fmod and fmodf (fmod.c) with this machine's C
+ * bdj_native_done pops (with forged threads it must refuse); runs the kernels (CRC-32 and Adler-32 through zlib) over
+ * arrays laid out by hand and with forged arrays and ranges they must refuse; and compares the module's fmod and fmodf (fmod.c) with this machine's C
  * library over a million operand pairs. Built and run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
@@ -1505,6 +1506,141 @@ static void check_reach(void) {
   printf("native-check: the largest offset any access was made at: %u (of 4294967295)\n", bdj_trace_max);
 }
 
+/* FNV-1a (32 bits) of the block's bytes from `from` to `to`. */
+static uint32_t block_hash(uint32_t from, uint32_t to) {
+  uint32_t h = 0x811c9dc5u;
+  for (uint32_t i = from; i < to; i++) h = (h ^ block[i]) * 0x01000193u;
+  return h;
+}
+
+/* The CRC-32 of `n` bytes at `p` continuing from `crc`, bit by bit (the reflected polynomial 0xedb88320). */
+static uint32_t bitwise_crc32(uint32_t crc, const uint8_t *p, uint32_t n) {
+  crc = ~crc;
+  for (uint32_t i = 0; i < n; i++) {
+    crc ^= p[i];
+    for (int k = 0; k < 8; k++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+/*
+ * The kernel exports (bdj_crc32 and bdj_adler32) over arrays laid out by hand at `first` with a class directory of
+ * their own: on a byte[] and a range inside it they answer the sums; handed a forged reference or range they answer
+ * its KERNEL_ code with the block from the end of its header to HEAP_TOP and the result area as they were, and no
+ * access of any call is made at or past the top. The block is left as it was.
+ */
+__attribute__((noinline)) static void check_kernels(uint32_t first) {
+  enum { BYTES_ID = 3, BOOLEANS_ID, INTS_ID, REFS_ID, PLAIN_ID, TABLE_ID, DEAD_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  set_word(BDJ_HEAP_TABLE_CLASS, TABLE_ID);
+  const struct { uint32_t id, flags, element_bytes; } kinds[] = {
+    {BYTES_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 1},
+    {BOOLEANS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_BOOLEAN_ARRAY, 1},
+    {INTS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {REFS_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY | BDJ_CLASS_IS_REF_ARRAY, 4},
+    {PLAIN_ID, BDJ_CLASS_IS_LIVE, 0},
+    {TABLE_ID, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY, 4},
+    {DEAD_ID, BDJ_CLASS_IS_ARRAY, 1},
+  };
+  for (unsigned k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+    uint32_t rec = bdj_class_record(kinds[k].id);
+    set_word(rec + BDJ_CLASS_FLAGS, kinds[k].flags);
+    set_word(rec + BDJ_CLASS_ELEMENT_BYTES, kinds[k].element_bytes);
+  }
+  set_word(BDJ_HEAP_TOP, end);
+  /* a byte[] of 256, one holding forged headers in its elements, and one object of each other kind */
+  uint32_t arr = bdj_alloc(16 + 256), holder = bdj_alloc(16 + 512), booleans = bdj_alloc(16 + 64), ints = bdj_alloc(16 + 64);
+  uint32_t refs = bdj_alloc(16 + 64), plain = bdj_alloc(16), table = bdj_alloc(16 + 64), dead = bdj_alloc(16 + 64);
+  const uint32_t made[][3] = {{arr, BYTES_ID, 256}, {holder, BYTES_ID, 512}, {booleans, BOOLEANS_ID, 64}, {ints, INTS_ID, 16},
+                              {refs, REFS_ID, 16}, {plain, PLAIN_ID, 0}, {table, TABLE_ID, 16}, {dead, DEAD_ID, 64}};
+  for (unsigned k = 0; k < sizeof made / sizeof made[0]; k++) {
+    set_word(made[k][0] + BDJ_OBJECT_CLASS, made[k][1]);
+    set_word(made[k][0] + BDJ_OBJECT_LENGTH, made[k][2]);
+  }
+  for (uint32_t i = 0; i < 256; i++) block[arr + 16 + i] = (uint8_t)(i * 37 + 11);
+  uint32_t forged = holder + 16 + 64, forged_long = holder + 16 + 256;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 32);
+  set_word(forged_long + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged_long + BDJ_OBJECT_LENGTH, 0x7fffffffu);
+  /* a byte[] at the top whose length word reaches past it */
+  uint32_t tail = bdj_alloc(16 + 8);
+  set_word(tail + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(tail + BDJ_OBJECT_LENGTH, 9);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  if (top != tail + 24) fail("the kernels' objects are not where the allocator puts them", top);
+
+  /* the sums */
+  unsigned bad = 0;
+  if (bdj_crc32(0, arr, 0, 256) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != bitwise_crc32(0, block + arr + 16, 256)) bad++;
+  if (bdj_crc32(0x12345678u, arr, 10, 100) != BDJ_KERNEL_OK ||
+      word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != bitwise_crc32(0x12345678u, block + arr + 16 + 10, 100)) bad++;
+  if (bdj_crc32(0xcafef00du, arr, 256, 0) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != 0xcafef00du) bad++;
+  uint32_t a = 1, b = 0;
+  for (uint32_t i = 0; i < 256; i++) {
+    a = (a + block[arr + 16 + i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  if (bdj_adler32(1, arr, 0, 256) != BDJ_KERNEL_OK || word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (b << 16 | a)) bad++;
+  if (bad != 0) fail("a kernel's sum is wrong", bad);
+
+  /* the forged arguments */
+  struct { uint32_t arr; int32_t off, len; int32_t code; } cases[] = {
+    {0, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {forged, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {forged_long, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {top, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {top + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {0xfffffff8u, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr + 1, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {64, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {first - 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {table, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {ints, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {booleans, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {refs, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {plain, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {dead, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {tail, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {arr, 0x7fffffff, 2, BDJ_KERNEL_BAD_RANGE},
+    {arr, 2, 0x7fffffff, BDJ_KERNEL_BAD_RANGE},
+    {arr, 0, -1, BDJ_KERNEL_BAD_RANGE},
+    {arr, 0, INT32_MIN, BDJ_KERNEL_BAD_RANGE},
+    {arr, -1, 1, BDJ_KERNEL_BAD_RANGE},
+    {arr, 200, 57, BDJ_KERNEL_BAD_RANGE},
+    {arr, 257, 0, BDJ_KERNEL_BAD_RANGE},
+  };
+  enum { CASES = sizeof cases / sizeof cases[0] };
+  for (uint32_t i = 0; i < BDJ_RESULT_BYTES; i += 4) set_word(BDJ_HEAP_RESULT + i, 0xa5a5a5a5u ^ i);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  unsigned refused = 0;
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_crc32(0x12345678u, cases[k].arr, cases[k].off, cases[k].len);
+    int32_t d = bdj_adler32(1, cases[k].arr, cases[k].off, cases[k].len);
+    if (bdj_trace_max >= top) fail("a kernel read or wrote at or past the top", k);
+    if (c != cases[k].code || d != cases[k].code) fail("a kernel handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused kernel wrote the result area", k);
+    else refused++;
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused kernel changed the block", 0);
+  if (bad == 0 && refused == CASES) {
+    printf("native-check: CRC-32 and Adler-32 over a byte[] right; %u forged arrays and ranges refused with their codes, the block unchanged, no access at or past the top\n", (unsigned)CASES);
+  }
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -1524,6 +1660,7 @@ int main(void) {
   check_more_c_calls(first);
   check_free_spans(first);
   check_collect(first);
+  check_kernels(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

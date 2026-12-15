@@ -30,10 +30,12 @@ export interface NativeExports {
   bdj_fmod(x: number, y: number): number;
   bdj_fmodf(x: number, y: number): number;
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
+  bdj_crc32(crc: number, arr: number, off: number, len: number): number;
+  bdj_adler32(adler: number, arr: number, off: number, len: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -119,6 +121,15 @@ export interface NativeModule {
    * Collector writes the record and the roots past the block's top and reads the answers (collector.ts collectNative).
    */
   collect(rootsAt: number, exactCount: number, maybeCount: number): number;
+  /**
+   * The C module's CRC-32 (zlib's crc32, packages/bdj/native/streams.c) continuing from `crc` over the `len` bytes
+   * from index `off` of the byte[] at `arr`, every argument checked by C: KERNEL_OK with the sum in the result area's
+   * RESULT_SUM, or a refusal (KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE) having written nothing. Natives call it through
+   * kernels.ts kernelCrc32, which counts the calls and reads the sum.
+   */
+  crc32(crc: number, arr: number, off: number, len: number): number;
+  /** The C module's Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as `crc32`, with its answers. */
+  adler32(adler: number, arr: number, off: number, len: number): number;
 }
 
 /** The C module as WebAssembly instantiates it, over a `WebAssembly.Memory` it may grow. */
@@ -213,6 +224,8 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     fmod: (x: number, y: number) => e.bdj_fmod(x, y),
     fmodf: (x: number, y: number) => e.bdj_fmodf(x, y),
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
+    crc32: (crc: number, arr: number, off: number, len: number) => e.bdj_crc32(crc, arr, off, len),
+    adler32: (adler: number, arr: number, off: number, len: number) => e.bdj_adler32(adler, arr, off, len),
   };
   loaded.push(new WeakRef(module));
   return module;

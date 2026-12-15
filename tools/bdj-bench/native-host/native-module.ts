@@ -45,6 +45,10 @@ export interface HostNative {
   timer_cost_ns(): number;
   /** The C collector (bdj_collect), which collector.ts calls with the record and roots it wrote past the block's top. */
   collect(rootsAt: number, exactCount: number, maybeCount: number): number;
+  /** bdj_crc32: CRC-32 over a byte[]'s range, the sum in the result area; a KERNEL_ code. */
+  crc32(crc: number, arr: number, off: number, len: number): number;
+  /** bdj_adler32: Adler-32 over a byte[]'s range, as crc32. */
+  adler32(adler: number, arr: number, off: number, len: number): number;
 }
 
 /** The host's `__bdjNative`, when this runs in the native host. */
@@ -77,6 +81,8 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_fmod: n.fmod,
       bdj_fmodf: n.fmodf,
       bdj_collect: n.collect,
+      bdj_crc32: n.crc32,
+      bdj_adler32: n.adler32,
     },
     buffer,
   );

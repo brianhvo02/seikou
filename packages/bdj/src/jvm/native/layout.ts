@@ -177,6 +177,21 @@ export const HEAP_COLLECTION = 220;
 export const HEAP_RESERVE = 224;
 
 /**
+ * The offset of a 4-byte field of the heap header: In a heap on a WebAssembly module's memory, the address of the
+ * inflate stream table (the payload of an untraced table object of STREAMS_MAX words, each the reference of an open
+ * stream's state byte[] or 0, indexed by the stream's handle); 0 while there is none, and always 0 in a native build,
+ * whose streams live outside the block.
+ */
+export const HEAP_STREAMS = 228;
+
+/**
+ * The offset of a 24-byte field of the heap header: The result area: what a kernel export answers beyond its one return
+ * value (the "kernel result" section's fields), written by the export and read by TypeScript (jvm/native/kernels.ts)
+ * straight after the call. Its contents mean nothing at any other time.
+ */
+export const HEAP_RESULT = 232;
+
+/**
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
  * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
  * process provides them. TypeScript never reads or writes it.
@@ -1459,8 +1474,89 @@ export const MONITOR_ENTER = 1;
 /** EXIT_MONITOR: monitorexit (or a synchronized method's return). */
 export const MONITOR_EXIT = 2;
 
+// kernel result: The result area at HEAP_RESULT: the fields a kernel export writes beyond its return value, each a
+// 32-bit word. A field an export does not name is left as it was.
+
+/** The offset of a 4-byte field of the kernel result: The input bytes an inflate call consumed. */
+export const RESULT_IN = 0;
+
+/** The offset of a 4-byte field of the kernel result: The output bytes an inflate call wrote. */
+export const RESULT_OUT = 4;
+
+/**
+ * The offset of a 4-byte field of the kernel result: A CRC-32 or an Adler-32 (unsigned): bdj_crc32's and bdj_adler32's
+ * answer, and an inflate stream's running Adler-32.
+ */
+export const RESULT_SUM = 8;
+
+/** The offset of a 4-byte field of the kernel result: zlib's return code of an inflate call, a signed word. */
+export const RESULT_ZLIB = 12;
+
+/**
+ * The offset of a 4-byte field of the kernel result: Which of zlib's messages an inflate call ended with: 0 for none, 1
+ * to INFLATE_MESSAGE_OTHER - 1 for the messages in the order packages/bdj/native/streams.c lists them,
+ * INFLATE_MESSAGE_OTHER for a text not on the list.
+ */
+export const RESULT_MESSAGE = 16;
+
+/**
+ * The offset of a 4-byte field of the kernel result: The plane copy's change in the count of opaque pixels, a signed
+ * word.
+ */
+export const RESULT_COUNT = 20;
+
+/** The bytes of the result area. */
+export const RESULT_BYTES = 24;
+
+// kernels: The C module's kernels: exports that do one native's heavy work over Java arrays, each checking every
+// reference and range it is handed before it writes anything. Their return codes, and the limits of the inflate
+// streams.
+
+/** A kernel did its work; its answers are in the result area. */
+export const KERNEL_OK = 0;
+
+/**
+ * A refusal, nothing written: a reference that is not an array of the kind the export reads (null, no start bit,
+ * outside the objects, a table object, no live array class, another element size, an array of references, or a
+ * boolean[] where a byte[] is read), or whose elements pass HEAP_TOP.
+ */
+export const KERNEL_BAD_ARRAY = 1;
+
+/** A refusal, nothing written: an index range outside its array, negative, or wrapping. */
+export const KERNEL_BAD_RANGE = 2;
+
+/** A refusal, nothing written: an operation, kind, size or rectangle the export does not take. */
+export const KERNEL_BAD_ARGUMENT = 3;
+
+/**
+ * A refusal, nothing written: a stream handle out of range or not open, a state array that fails its check, a native
+ * build with no stream memory, or zlib's own state check failing.
+ */
+export const KERNEL_BAD_STREAM = 4;
+
+/** The inflate stream table's entries; handles run from 1 to STREAMS_MAX - 1. */
+export const STREAMS_MAX = 4096;
+
+/**
+ * The bytes of one inflate stream's state: its stream record, zlib's inflate state and its 32 KiB window, each
+ * 8-aligned.
+ */
+export const INFLATE_STATE_BYTES = 40960;
+
+/**
+ * In a native build, how many more streams than were open just after the last collection make the streams ask for a
+ * collection.
+ */
+export const STREAMS_COLLECT_AT = 256;
+
+/** The bytes of each of the two fixed byte[] a JVM streams a class library jar's entries through. */
+export const JAR_CHUNK_BYTES = 32768;
+
+/** RESULT_MESSAGE for a zlib message not on the list, which TypeScript reports as an internal error naming it. */
+export const INFLATE_MESSAGE_OTHER = 16;
+
 /**
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0xdb1501aa;
+export const LAYOUT_VERSION = 0x4f47c422;

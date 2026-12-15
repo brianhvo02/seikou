@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds bdj.wasm (the BD-J virtual machine's C code: exports.c and the files it includes) in Docker, reproducibly.
+# Builds bdj.wasm (the BD-J virtual machine's C code: exports.c and the files it includes, and zlib 1.3.1's inflate side
+# in zlib/, compiled as its own translation units) in Docker, reproducibly. zlib/zlib.sh check runs first: the zlib
+# files must be the release's, unmodified.
 # Pinned: the emsdk image the engine's modules use (by digest), linux/amd64 everywhere, so CI and Apple-silicon hosts
 # produce the same bytes. Only the image's clang and wasm-ld are used, not emcc's link: emcc adds its runtime's exports,
 # a table, its own stack and a fixed memory, and the module must have none of them.
@@ -32,6 +34,11 @@
 #   -Wl,--import-memory               the host makes the memory and sizes it
 #   -Wl,--no-stack-first -Wl,--global-base=<area> -Wl,-z,stack-size=<n>   the data and stack in NATIVE_AREA, as above
 #   -Wl,--strip-all                   no names or debug sections
+#   -DZ_SOLO -DNO_GZIP                zlib with no library beneath it (no libc, no default allocator) and no gzip
+#                                     wrapper, for zlib's files and for exports.c, which includes zlib.h
+# zlib's files are compiled apart, each to an object, with the same target and feature flags and -O2 -std=c11, under
+# -Wall without -Werror (its warnings are shown, and do not fail the build: the files are not ours to change), but
+# with -Werror=frame-larger-than (a frame over 1 KiB does). The three links take those objects.
 # After linking, check-module.mjs fails the build unless the module is as it must be (see that file).
 set -euo pipefail
 
@@ -39,6 +46,7 @@ EMSDK_IMAGE=emscripten/emsdk@sha256:77638e6c215a65f25a704c0c831d5c2463a8c0468a58
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 if [[ "${1:-}" != "--inside" ]]; then
+  sh "$HERE/zlib/zlib.sh" check
   exec docker run --rm --platform linux/amd64 -e SOURCE_DATE_EPOCH=0 -v "$HERE:/out" "$EMSDK_IMAGE" bash /out/build.sh --inside
 fi
 
@@ -49,14 +57,20 @@ AREA_BYTES="$(define NATIVE_AREA_BYTES)"
 [[ -n "$AREA" && -n "$AREA_BYTES" ]] || { echo 'layout.h has no NATIVE_AREA' >&2; exit 1; }
 AREA_END=$((AREA + AREA_BYTES))
 
-mkdir -p /build && cd /build
+mkdir -p /build/zlib && cd /build
+TARGET=(--target=wasm32-unknown-unknown -ffreestanding -nostdlib -mcpu=mvp -mbulk-memory -msign-ext -mnontrapping-fptoint -mmutable-globals)
+ZLIB_OBJECTS=()
+for f in adler32 crc32 inffast inflate inftrees zutil; do
+  "$BIN/clang" "${TARGET[@]}" -O2 -std=c11 -DZ_SOLO -DNO_GZIP -Wall -Wframe-larger-than=1024 -Werror=frame-larger-than \
+    -c "/out/zlib/$f.c" -o "/build/zlib/$f.o"
+  ZLIB_OBJECTS+=("/build/zlib/$f.o")
+done
 link() { # <stack bytes> <output> [extra linker flags]
-  "$BIN/clang" --target=wasm32-unknown-unknown -ffreestanding -nostdlib \
-    -mcpu=mvp -mbulk-memory -msign-ext -mnontrapping-fptoint -mmutable-globals \
-    -O2 -std=c11 -fno-strict-aliasing -Wall -Wextra -Werror -Wframe-larger-than=1024 \
+  "$BIN/clang" "${TARGET[@]}" \
+    -O2 -std=c11 -fno-strict-aliasing -Wall -Wextra -Werror -Wframe-larger-than=1024 -DZ_SOLO -DNO_GZIP \
     -Wl,--no-entry -Wl,--import-memory -Wl,--no-stack-first "-Wl,--global-base=$AREA" "-Wl,-z,stack-size=$1" \
     -Wl,--strip-all ${3:-} \
-    /out/exports.c -o "$2"
+    /out/exports.c "${ZLIB_OBJECTS[@]}" -o "$2"
 }
 link 16 /build/measure.wasm -Wl,--export=__data_end
 DATA_END="$("$EMSDK_NODE" /out/check-module.mjs /build/measure.wasm "$AREA" "$AREA_BYTES" data-end)"

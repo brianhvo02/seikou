@@ -24,11 +24,18 @@ OUT=${TMPDIR:-/tmp}/seikou-native-host
 HERE=tools/bdj-bench/native-host
 NATIVE=packages/bdj/native
 mkdir -p "$OUT"
-# the C module as tools/bdj-native/native-check.sh compiles it, but without its address tracing
-CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -Wframe-larger-than=1024 -fno-strict-aliasing -I$NATIVE"
+# the C module as tools/bdj-native/native-check.sh compiles it (zlib's files apart, checked first), but without its
+# address tracing
+CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror -Wframe-larger-than=1024 -fno-strict-aliasing -DZ_SOLO -DNO_GZIP -I$NATIVE"
+sh "$NATIVE/zlib/zlib.sh" check
+ZLIB_OBJECTS=""
+for f in adler32 crc32 inffast inflate inftrees zutil; do
+  clang -std=c11 -O2 -DZ_SOLO -DNO_GZIP -Wall -Wframe-larger-than=1024 -Werror=frame-larger-than -c "$NATIVE/zlib/$f.c" -o "$OUT/zlib-$f.o"
+  ZLIB_OBJECTS="$ZLIB_OBJECTS $OUT/zlib-$f.o"
+done
 clang $CFLAGS -c "$NATIVE/exports.c" -o "$OUT/exports.o"
 clang $CFLAGS -c "$HERE/host.c" -o "$OUT/host.o"
-swiftc -O -module-name NativeHost -import-objc-header "$HERE/host.h" -Xcc "-I$NATIVE" "$HERE/main.swift" "$OUT/exports.o" "$OUT/host.o" -framework JavaScriptCore -o "$OUT/native-host"
+swiftc -O -module-name NativeHost -import-objc-header "$HERE/host.h" -Xcc "-I$NATIVE" "$HERE/main.swift" "$OUT/exports.o" $ZLIB_OBJECTS "$OUT/host.o" -framework JavaScriptCore -o "$OUT/native-host"
 # signed with the right to JIT, so that the environment's JSC_useJIT=0 is what turns the JIT off (main.swift checks)
 codesign -f -s - -o runtime --entitlements "$HERE/jit.entitlements" "$OUT/native-host" 2>/dev/null
 # the bundle as for run-jsc.sh, then wrapped in an async function (JSContext evaluates scripts, not modules); nothing

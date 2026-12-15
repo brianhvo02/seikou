@@ -195,6 +195,13 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("fmodf", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_fmodf(Float(arg(c, n, a, 0)), Float(arg(c, n, a, 1))))) }),
     // the C collector over the block (collect.c), which collector.ts calls with the record and roots past the top
     ("collect", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_collect(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2))))) }),
+    // the kernels: CRC-32 and Adler-32 over a byte[]'s range, the sum in the result area (packages/bdj/native/streams.c)
+    ("crc32", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_crc32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
+    }),
+    ("adler32", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_adler32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
+    }),
     ("stats_start", { c, _, _, _, _, _ in host_stats_start(); return JSValueMakeUndefined(c) }),
     ("stats_read", { c, _, _, _, _, _ in
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))

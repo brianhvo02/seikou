@@ -196,6 +196,11 @@ export class Jvm {
   readonly pinned = new Set<JObject>();
   /** The records this JVM keeps in the block (native/tables.ts); undefined without `JvmOptions.native`. */
   readonly tables: JvmTables | undefined;
+  /**
+   * The C module the JVM was made with (`JvmOptions.native`, or the environment's), whose memory the heap is on;
+   * undefined without one. Natives hand it to native/kernels.ts, which runs their heavy work in C.
+   */
+  readonly module: NativeModule | undefined;
   /** Whether the C loop runs this JVM's threads (their frames records in the block): with tables, unless `typescriptThreads`. */
   readonly onLoop: boolean;
   private statusSlot = -1;
@@ -206,6 +211,7 @@ export class Jvm {
     const native = opts.native === undefined ? (nativeFromEnvironment() ? environmentModule() : undefined) : opts.native ?? undefined;
     // before anything else is registered: it throws when the heap is not on the module's memory
     this.tables = native !== undefined ? openTables(native) : undefined;
+    this.module = native;
     this.onLoop = this.tables !== undefined && opts.typescriptThreads !== true;
     const stress = stressFromEnvironment();
     if (stress) setStress(true);

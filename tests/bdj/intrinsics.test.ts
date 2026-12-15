@@ -21,6 +21,7 @@ import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
 import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { MAX_FRAMES } from '@seikou/bdj/jvm/interpreter';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
+import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
 
 const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
 const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
@@ -689,6 +690,7 @@ describe('Arrays.fill(int[], int)', () => {
 
 describe('PNGImageDecoder.update_crc', () => {
   it('returns the Java CRC, and throws where Java throws', async () => {
+    resetKernelCounts();
     for (let i = 0; i < 200; i++) {
       const r = rng(13000 + i);
       const buf = r() < 0.05 ? null : Array.from({ length: int(r, 0, 64) }, () => int(r, -128, 127));
@@ -696,6 +698,9 @@ describe('PNGImageDecoder.update_crc', () => {
       const res = await both((s) => s.call('sun/awt/image/PNGImageDecoder', 'update_crc(I[BII)I', [args[0]!, buf ? s.byteArray(buf) : null, args[1]!, args[2]!]));
       expect(res.on, `case ${i}`).toEqual(res.off);
     }
+    // on the C module (BDJ_NATIVE=1) zlib computes the CRCs the intrinsic takes; without it, none
+    if (process.env['BDJ_NATIVE'] === '1') expect(kernelCounts().handled.crc32).toBeGreaterThan(0);
+    else expect(kernelCounts().handled.crc32).toBe(0);
   });
 });
 

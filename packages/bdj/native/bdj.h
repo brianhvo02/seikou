@@ -3,7 +3,8 @@
  * functions the hosts call.
  *
  * What the module may link. Nothing from Emscripten's libc or from compiler-rt is linked, and nothing may be without
- * being recorded in native/NOTICE under its own licence. memcpy and memset (and the loops the compiler turns into them)
+ * being recorded in native/NOTICE under its own licence. The one third-party code linked is zlib 1.3.1's inflate side
+ * (zlib/, unmodified, under its own licence, zlib/LICENSE), built with Z_SOLO so that it needs no library either. memcpy and memset (and the loops the compiler turns into them)
  * lower to WebAssembly's bulk-memory instructions, so they need no library. Floating-point remainder (fmod, for Java's
  * frem and drem) has no instruction: the module has its own original one (fmod.c), not libc's.
  * long double and __int128 are not to be used: on wasm32 they call compiler-rt.
@@ -221,6 +222,16 @@ float bdj_fmodf(float x, float y);
  * answers and, on an error, its details.
  */
 uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
+
+/*
+ * CRC-32 (zlib's crc32) continuing from `crc` over the `len` bytes from index `off` of the byte[] at `arr`, into the
+ * result area's RESULT_SUM: KERNEL_OK; or a refusal, writing nothing, when `arr` is no byte[] (arrays.h
+ * bdj_array_span: KERNEL_BAD_ARRAY) or the range is not inside it (KERNEL_BAD_RANGE). A `len` of 0 answers `crc`.
+ */
+int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
+
+/* Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as bdj_crc32, with the same answers. */
+int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 
 #ifndef __wasm__
 /*
