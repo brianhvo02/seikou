@@ -4,8 +4,9 @@
  * allocates and frees a few thousand times, checking that allocations never overlap, come zeroed, and leave the
  * header's accounting right; and, first, finds class and method records through a directory built by hand, as tables.h
  * finds them, and reads and writes a thread's slots and frame records through threads.h; then runs the instruction
- * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices, and
- * compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and
+ * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices,
+ * and over a second one in quick forms that allocates an object and an int array through the allocator, stores into
+ * and loads from both, and compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and
  * run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
@@ -209,6 +210,77 @@ static void check_loop(uint32_t first) {
   memset(block + first, 0, end - first);
 }
 
+/*
+ * The loop's object and array instructions over a method in quick forms laid out by hand, with a class directory
+ * holding int[]'s record: an object allocated (QUICK_NEW), an int field written and read, an int[10] allocated
+ * (QUICK_NEWARRAY), an element stored and loaded, its length read; returns field + length. The hand-built tables sit
+ * below HEAP_TOP so the allocations come after them; the block's header and memory are left as they were.
+ */
+static void check_objects(uint32_t first) {
+  const uint32_t OBJECT_ID = 3, INT_ARRAY_ID = 4;
+  const uint32_t code_words[] = {
+    BDJ_QUICK_NEW, OBJECT_ID, 24,                          /*  0 new (24 bytes) */
+    0x4b,                                                  /*  3 astore_0 */
+    0x2a, 0x10, 77,                                        /*  4 aload_0 bipush 77 */
+    BDJ_QUICK_PUTFIELD + BDJ_QUICK_KIND_INT, 16, 0,        /*  7 putfield (offset 16) */
+    0x2a, BDJ_QUICK_GETFIELD + BDJ_QUICK_KIND_INT, 16, 0,  /* 10 aload_0 getfield (offset 16) */
+    0x3c,                                                  /* 14 istore_1 */
+    0x10, 10, BDJ_QUICK_NEWARRAY, INT_ARRAY_ID,            /* 15 bipush 10 newarray int */
+    0x4d,                                                  /* 19 astore_2 */
+    0x2c, 0x06, 0x1b, 0x4f,                                /* 20 aload_2 iconst_3 iload_1 iastore */
+    0x2c, 0x06, 0x2e,                                      /* 24 aload_2 iconst_3 iaload */
+    0x2c, 0xbe, 0x60, 0xac,                                /* 27 aload_2 arraylength iadd ireturn */
+  };
+  const uint32_t length = sizeof code_words / 4;
+  uint32_t classes = first, class_chunk = first + 16, methods = class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES;
+  uint32_t method_chunk = methods + 16, code = method_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = code + 4 * length + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = (frames + 4 * BDJ_FRAME_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t ints = bdj_class_record(INT_ARRAY_ID);
+  set_word(ints + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(ints + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(methods, method_chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, methods);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < length; i++) set_word(code + 4 * i, code_words[i]);
+  uint32_t m = bdj_method_record(1);
+  set_word(m + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(m + BDJ_METHOD_CODE, code);
+  set_word(m + BDJ_METHOD_CODE_LENGTH, length);
+  set_word(m + BDJ_METHOD_MAX_LOCALS, 3);
+  set_word(m + BDJ_METHOD_ARG_SLOTS, 0);
+  set_word(m + BDJ_METHOD_FRAME_SLOTS, 6);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_DEPTH, 1);
+  set_word(frames + BDJ_FRAME_METHOD, 1);
+  set_word(frames + BDJ_FRAME_SP, 3);
+  set_word(frames + BDJ_FRAME_END, 6);
+  /* the tables are below the top, as the heap's own are */
+  set_word(BDJ_HEAP_TOP, end);
+  int32_t exit = bdj_run(rec, 1000);
+  if (exit != BDJ_EXIT_RETURNED) fail("the object method did not return", (unsigned)exit);
+  if (bdj_slot_int(rec, 0) != 87) fail("the object method's result is wrong", (unsigned)bdj_slot_int(rec, 0));
+  uint32_t object = end, array = end + 24;
+  if (word(object + BDJ_OBJECT_CLASS) != OBJECT_ID || word(object + 16) != 77) fail("the object is not where the allocator puts it, or not written", word(object));
+  if (word(array + BDJ_OBJECT_CLASS) != INT_ARRAY_ID || word(array + BDJ_OBJECT_LENGTH) != 10 || word(array + 16 + 12) != 77) {
+    fail("the array is not where the allocator puts it, or not written", word(array));
+  }
+  if (word(BDJ_HEAP_TOP) != array + 56 || word(BDJ_HEAP_ALLOCATIONS) != 2) fail("the allocations are not counted", word(BDJ_HEAP_TOP));
+  printf("native-check: an object and an int array allocated, stored into and read through the loop: %d\n", bdj_slot_int(rec, 0));
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, array + 56 - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 /* The module's fmod and fmodf against this machine's C library, bit for bit (any NaN equal), on random bit patterns. */
 static void check_fmod(void) {
   uint64_t x = 0x9e3779b97f4a7c15ull;
@@ -250,6 +322,7 @@ int main(void) {
   check_records(first);
   check_threads(first);
   check_loop(first);
+  check_objects(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];
