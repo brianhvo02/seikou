@@ -16,6 +16,7 @@ import { Jvm } from '../jvm';
 import { wordCode } from '../interpreter';
 import {
   CLASSES,
+  STRESS,
   U32,
   collectNow,
   createHeapOn,
@@ -25,6 +26,7 @@ import {
   registerClass,
   resetHeap,
   setHolder,
+  setStress,
   type HeapSizes,
 } from '../store';
 import { JThread } from '../threads';
@@ -123,6 +125,7 @@ import { checkMethodCode } from './code-check';
 import { loadNativeModule, type NativeModule } from './module';
 import {
   NoRoomForTables,
+  cCallOf,
   classRecordAt,
   codeFor,
   failTableAllocation,
@@ -359,7 +362,9 @@ function checkRecords(jvm: Jvm, native: NativeModule): void {
           const k = c.loader === null && !m.isSynchronized ? C_CALL_KEYS[m.nativeKey] : undefined;
           // a call that waits for classes has its number once they are initialised
           const ready = (k?.[2] ?? []).every((name) => jvm.loader.loadBoot(name)?.state === 'initialized');
-          return k !== undefined && ready && (k[1] ? m.isNative && m.intrinsic === undefined : m.intrinsic !== undefined) ? k[0] : 0;
+          // the stress mode leaves Unsafe's put and compare-and-swap of a reference to TypeScript
+          const stressed = STRESS && (k?.[0] === C_CALL_UNSAFE_PUT_OBJECT || k?.[0] === C_CALL_UNSAFE_CAS_OBJECT);
+          return k !== undefined && ready && !stressed && (k[1] ? m.isNative && m.intrinsic === undefined : m.intrinsic !== undefined) ? k[0] : 0;
         })(),
       });
       if (word(mr + METHOD_CODE) !== 0) checkCode(m);
@@ -516,6 +521,23 @@ describe('class and method records in the block', () => {
     jvm.dispose();
     setInitialTableChunks(undefined);
     resetHeap();
+  });
+
+  it('leaves Unsafe put and compare-and-swap of a reference to TypeScript in the stress mode, and only those', () => {
+    const unsafe = jvm.loader.loadBoot('sun/misc/Unsafe')!;
+    const method = (key: string): JMethod => [...unsafe.methods.values()].find((m) => m.nativeKey === key)!;
+    const keys = Object.keys(C_CALL_KEYS).filter((k) => k.startsWith('sun/misc/Unsafe.'));
+    const was = STRESS;
+    try {
+      setStress(false);
+      const plain = keys.map((k) => cCallOf(method(k)));
+      setStress(true);
+      const stressed = keys.map((k) => cCallOf(method(k)));
+      expect(plain).toEqual(keys.map((k) => C_CALL_KEYS[k]![0]));
+      expect(stressed).toEqual(keys.map((k) => (C_CALL_KEYS[k]![0] === C_CALL_UNSAFE_GET_OBJECT ? C_CALL_UNSAFE_GET_OBJECT : 0)));
+    } finally {
+      setStress(was);
+    }
   });
 
   it('grows the directories by chunks without moving a record', () => {

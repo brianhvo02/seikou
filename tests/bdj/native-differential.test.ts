@@ -23,7 +23,7 @@ import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
 import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
-import { I32, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, STRESS, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
@@ -3461,9 +3461,101 @@ describe('calls the loop finishes itself (METHOD_C_CALL)', () => {
     }
     expect(sameInBothModes(pair, 'gField', '()I', [[]])[0]).toEqual({ kind: 'value', value: 1 });
     expect(callsIn(pair, 'gs', '(I)I', [3])).toBe(false);
-    expect(callsIn(pair, 'pvo', '(I)I', [2])).toBe(false);
-    expect(callsIn(pair, 'cass', '(II)I', [1, 1])).toBe(false);
+    // the stress mode leaves put and compare-and-swap to TypeScript, whose native checks the reference it stores
+    expect(callsIn(pair, 'pvo', '(I)I', [2])).toBe(STRESS);
+    expect(callsIn(pair, 'cass', '(II)I', [1, 1])).toBe(STRESS);
     expect(callsIn(pair, 'gField', '()I', [])).toBe(true);
+  });
+
+  it('Unsafe refuses an offset outside the object it names, or of the wrong kind, with InternalError, leaving the next object as it was', () => {
+    const UNSAFE = 'sun/misc/Unsafe';
+    const THE_UNSAFE: Const = ['field', UNSAFE, 'theUnsafe', `L${UNSAFE};`];
+    const um = (name: string, desc: string): Const => m(UNSAFE, name, desc);
+    const OBJ_ = 'Ljava/lang/Object;';
+    const T_BYTE = 8, T_INT = 10, POP2 = 0x58;
+    const N = 4;
+    /** Array A (or another base) in local 2, made first, then B, its neighbour, an Object[N] of one-char strings, in local 3. */
+    const arrays = (a: Code): Code => {
+      const out: Code = [...a, ASTORE, 2, BIPUSH, N, ANEWARRAY_, { c: ['class', 'java/lang/Object'] }, ASTORE, 3];
+      for (let i = 0; i < N; i++) out.push(ALOAD, 3, BIPUSH, i, ...str([0x41 + i]), AASTORE);
+      return out;
+    };
+    /** The sum of B's strings' hashes: 266 while B is as it was made. */
+    const sumB: Code = [ICONST_0_];
+    for (let i = 0; i < N; i++) sumB.push(ALOAD, 3, BIPUSH, i, AALOAD, INVOKEVIRTUAL, { c: HASH }, IADD_);
+    const B_SUM = 0x41 + 0x42 + 0x43 + 0x44;
+    /**
+     * A method of the offset (a long): makes its base and B, calls Unsafe on the base at the offset, and answers B's sum,
+     * or B's sum plus 1000 when the call threw InternalError.
+     */
+    const probe = (name: string, base: Code, call: Code): AsmMethod => {
+      const pre = arrays(base);
+      const body: Code = [GETSTATIC, { c: THE_UNSAFE }, ALOAD, 2, LLOAD, 0, ...call];
+      const start = codeBytes(pre);
+      const end = start + codeBytes(body);
+      const normal: Code = [...sumB, IRETURN];
+      return {
+        name, desc: '(J)I', maxLocals: 4, maxStack: 14,
+        code: [...pre, ...body, ...normal, POP, ...sumB, SIPUSH, ...be2(1000), IADD_, IRETURN],
+        handlers: [[start, end, end + codeBytes(normal), 'java/lang/InternalError']],
+      };
+    };
+    const objects: Code = [BIPUSH, N, ANEWARRAY_, { c: ['class', 'java/lang/Object'] }];
+    const ints: Code = [BIPUSH, N, NEWARRAY_, T_INT];
+    const bytes16: Code = [BIPUSH, 16, NEWARRAY_, T_BYTE];
+    const aString: Code = str([0x61]);
+    const zz = str([0x7a, 0x7a]);
+    const methods: AsmMethod[] = [
+      // reference arrays: the C loop's calls, which leave what they refuse to TypeScript
+      probe('getO', objects, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('getOV', objects, [INVOKEVIRTUAL, { c: um('getObjectVolatile', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putO', objects, [...zz, INVOKEVIRTUAL, { c: um('putObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('putOO', objects, [...zz, INVOKEVIRTUAL, { c: um('putOrderedObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('casO', objects, [ACONST_NULL, ...zz, INVOKEVIRTUAL, { c: um('compareAndSwapObject', `(${OBJ_}J${OBJ_}${OBJ_})Z`) }, POP]),
+      // primitive arrays, and the wrong kind of access, TypeScript's in both modes
+      probe('getI', ints, [INVOKEVIRTUAL, { c: um('getInt', `(${OBJ_}J)I`) }, POP]),
+      probe('putI', ints, [SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('putInt', `(${OBJ_}JI)V`) }]),
+      probe('casI', ints, [ICONST_0_, SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('compareAndSwapInt', `(${OBJ_}JII)Z`) }, POP]),
+      probe('getOofI', ints, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putIofO', objects, [SIPUSH, ...be2(0x1234), INVOKEVIRTUAL, { c: um('putInt', `(${OBJ_}JI)V`) }]),
+      probe('getJB', bytes16, [INVOKEVIRTUAL, { c: um('getLong', `(${OBJ_}J)J`) }, POP2]),
+      probe('putJB', bytes16, [LCONST_0, INVOKEVIRTUAL, { c: um('putLong', `(${OBJ_}JJ)V`) }]),
+      // an object's fields by slot, and memory off the heap
+      probe('getOF', aString, [INVOKEVIRTUAL, { c: um('getObject', `(${OBJ_}J)${OBJ_}`) }, POP]),
+      probe('putOF', aString, [...zz, INVOKEVIRTUAL, { c: um('putObject', `(${OBJ_}J${OBJ_})V`) }]),
+      probe('getIF', aString, [INVOKEVIRTUAL, { c: um('getInt', `(${OBJ_}J)I`) }, POP]),
+      probe('getJN', [ACONST_NULL], [INVOKEVIRTUAL, { c: um('getLong', `(${OBJ_}J)J`) }, POP2]),
+    ];
+    const pair = defineBoth(methods, callName('CUnsafeBounds'));
+    const outside = [-1n, -4n, BigInt(N), BigInt(N + 1), BigInt(N + 3), BigInt(N + 6), 1n << 32n, (1n << 32n) + 1n, LONG_MIN, LONG_MAX];
+    const run = (name: string, offsets: readonly bigint[]): number[] =>
+      sameInBothModes(pair, name, '(J)I', offsets.map((o) => [o])).map((o) => {
+        expect(o.kind, `${name}: ${show(o)}`).toBe('value');
+        return (o as { value: number }).value;
+      });
+    const refusedEach = (n: number): number[] => Array<number>(n).fill(B_SUM + 1000);
+    const acceptedEach = (n: number): number[] => Array<number>(n).fill(B_SUM);
+    for (const name of ['getO', 'getOV', 'putO', 'putOO', 'casO', 'getI', 'putI', 'casI']) {
+      expect(run(name, outside), name).toEqual(refusedEach(outside.length));
+      expect(run(name, [0n, BigInt(N - 1)]), name).toEqual(acceptedEach(2));
+    }
+    // a reference read from an int[], an int written into an Object[]: inside the array, of the wrong kind
+    expect(run('getOofI', [0n, 1n])).toEqual(refusedEach(2));
+    expect(run('putIofO', [0n, 1n])).toEqual(refusedEach(2));
+    // a long of a byte[16] fits at 0 to 8
+    expect(run('getJB', [0n, 8n])).toEqual(acceptedEach(2));
+    expect(run('putJB', [0n, 8n])).toEqual(acceptedEach(2));
+    expect(run('getJB', [9n, 15n, 16n, -1n, 1n << 32n])).toEqual(refusedEach(5));
+    expect(run('putJB', [9n, 15n, 16n, -1n, 1n << 32n])).toEqual(refusedEach(5));
+    // a String's fields: its char[] by slot; past its fields, or its char[] read as an int, refused
+    const value = BigInt(tsJvm.loader.loadBoot('java/lang/String')!.findField('value', '[C')!.slot);
+    const fields = BigInt(tsJvm.loader.loadBoot('java/lang/String')!.instanceFields.length);
+    expect(run('getOF', [value])).toEqual(acceptedEach(1));
+    expect(run('getOF', [-1n, fields, fields + 10n, 1n << 32n])).toEqual(refusedEach(4));
+    expect(run('putOF', [-1n, fields, fields + 10n, 1n << 32n])).toEqual(refusedEach(4));
+    expect(run('getIF', [value])).toEqual(refusedEach(1));
+    // no memory was allocated off the heap
+    expect(run('getJN', [0n, 1n, -8n, 1n << 62n])).toEqual(refusedEach(4));
   });
 
   it('Object.hashCode once given, and Float.intBitsToFloat and floatToRawIntBits but for NaNs', () => {

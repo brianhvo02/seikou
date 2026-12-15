@@ -663,12 +663,14 @@ const NEEDS_BY_NUMBER = new Map([...C_CALLS.values()].filter((c) => c.needs !== 
  * definition the C form stands beside is there (the intrinsic, or the native, which an intrinsic must not replace);
  * else 0. The string and builder calls also need their classes' CLASS_STRING_FIELDS, which the loop tests itself. A
  * call that waits for classes (CCall.needs) is 0 until all of them are initialised in `t`'s virtual machine (always
- * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then.
+ * without `t`): the method is noted in `t`, and tableClassInitialised gives it the number then. In the stress mode,
+ * Unsafe's put and compare-and-swap of a reference are 0, so that TypeScript's native stores the reference, checking it.
  */
 export function cCallOf(m: JMethod, t?: JvmTables): number {
   if (m.cls.loader !== null || m.isSynchronized) return 0;
   const c = C_CALLS.get(m.nativeKey);
   if (c === undefined || m.nativeKey !== `${m.cls.name}.${m.name}${m.desc}`) return 0;
+  if (STRESS && (c.n === C_CALL_UNSAFE_PUT_OBJECT || c.n === C_CALL_UNSAFE_CAS_OBJECT)) return 0;
   if (c.native ? !m.isNative || m.intrinsic !== undefined : m.intrinsic === undefined) return 0;
   if (c.needs !== undefined && (t === undefined || !c.needs.every((name) => t.initialisedBoot.has(name)))) {
     // given once the classes are initialised (tableClassInitialised)
