@@ -6,6 +6,10 @@
  * a menu runs code already loaded. Runs in Node
  * (`npx tsx tools/bdj-bench/interp-bench.ts [rounds]`, `NODE_OPTIONS=--jitless` for no JIT) and in JavaScriptCore's shell
  * (`sh tools/bdj-bench/run-jsc.sh [rounds]`, which turns the JIT off as on an Apple TV or in Lockdown Mode).
+ * Three engines: the TypeScript interpreter; the C loop as WebAssembly (`BDJ_NATIVE=1` in Node); and the C loop
+ * compiled for the machine, in the native host (`sh tools/bdj-bench/native-host/run.sh [rounds]`, which runs this in a
+ * JSContext with the JIT off, as the Apple TV app will). With the C loop, a last round counts the exits of a warm
+ * round by kind (and, in the native host, times the C loop and the JavaScript work of its exits apart).
  * Run from the repository's root.
  */
 import { heapStats } from '@seikou/bdj/jvm/store';
@@ -14,12 +18,20 @@ import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JValue } from '@seikou/bdj/jvm/values';
 import { setBytecodeProfile, type BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
+import { I32 } from '@seikou/bdj/jvm/store';
+import { environmentModule } from '@seikou/bdj/jvm/native/environment';
+import type { NativeModule } from '@seikou/bdj/jvm/native/module';
+import {
+  EXIT_BUDGET, EXIT_CALL, EXIT_HOOK, EXIT_INIT_CLASS, EXIT_MONITOR, EXIT_NEEDS_STACK, EXIT_NO_ROOM, EXIT_NONE, EXIT_RESOLVE,
+  EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, EXIT_UNSUPPORTED, THREAD_BUDGET,
+} from '@seikou/bdj/jvm/native/layout';
 import { assembleClass, type AsmMethod } from '../../tests/helpers/jvm-asm';
+import { hostModule, hostNative } from './native-host/native-module';
 
 type Host = { readBin(path: string): Uint8Array; log(s: string): void; args: string[]; exit(code: number): void };
-const g = globalThis as unknown as { readFile?: (p: string, mode: string) => ArrayBuffer; print?: (s: string) => void; scriptArgs?: string[]; arguments?: string[]; process?: { getBuiltinModule(n: string): { readFileSync(p: string): Uint8Array }; argv: string[]; exit(c: number): void } };
+const g = globalThis as unknown as { readFile?: (p: string, mode: string) => ArrayBuffer; print?: (s: string) => void; scriptArgs?: string[]; arguments?: string[]; hostExit?: (c: number) => void; process?: { getBuiltinModule(n: string): { readFileSync(p: string): Uint8Array }; argv: string[]; env: Record<string, string | undefined>; exit(c: number): void } };
 const host: Host = g.readFile
-  ? { readBin: (p) => new Uint8Array(g.readFile!(p, 'binary')), log: (s) => g.print!(s), args: g.scriptArgs ?? g.arguments ?? [], exit: () => {} }
+  ? { readBin: (p) => new Uint8Array(g.readFile!(p, 'binary')), log: (s) => g.print!(s), args: g.scriptArgs ?? g.arguments ?? [], exit: (c) => g.hostExit?.(c) }
   : { readBin: (p) => new Uint8Array(g.process!.getBuiltinModule('node:fs').readFileSync(p)), log: (s) => console.log(s), args: g.process!.argv.slice(2), exit: (c) => g.process!.exit(c) };
 
 const PROGRAMS = ['Arith', 'Arrays', 'Exceptions', 'Init', 'Strings', 'Collections', 'Reflect', 'Sorted', 'FieldReflect'];
@@ -34,6 +46,39 @@ const jars = [host.readBin('packages/bdj-classlib/libbluray-j2se.jar'), host.rea
 const expected = new Map(PROGRAMS.map((p) => [p, new TextDecoder().decode(host.readBin(`tests/bdj/conformance/${p}.out`))]));
 
 const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[xs.length >> 1]!;
+
+/** The exit kinds by number. */
+const EXIT_NAMES: Readonly<Record<number, string>> = {
+  [EXIT_NONE]: 'NONE', [EXIT_NEEDS_STACK]: 'NEEDS_STACK', [EXIT_BUDGET]: 'BUDGET', [EXIT_RETURNED]: 'RETURNED', [EXIT_CALL]: 'CALL',
+  [EXIT_RESOLVE]: 'RESOLVE', [EXIT_INIT_CLASS]: 'INIT_CLASS', [EXIT_THROW_NEW]: 'THROW_NEW', [EXIT_THROW]: 'THROW',
+  [EXIT_MONITOR]: 'MONITOR', [EXIT_NO_ROOM]: 'NO_ROOM', [EXIT_UNSUPPORTED]: 'UNSUPPORTED', [EXIT_HOOK]: 'HOOK',
+};
+/** The exit kinds counted apart; a larger value counts as the last. */
+const EXIT_KINDS = 16;
+const appNative = hostNative();
+const engine = appNative !== undefined ? 'the C loop in the native host' : g.process?.env['BDJ_NATIVE'] === '1' ? 'the C loop as WebAssembly' : 'the TypeScript interpreter';
+/** The exit counter of the WebAssembly module (the native host counts in C): on only for the counted round. */
+const counter = { on: false, runs: 0, instructions: 0, exits: new Array<number>(EXIT_KINDS).fill(0) };
+/** A module whose run counts its exits and the instructions the loop used while the counter is on. */
+const counted = (m: NativeModule): NativeModule => ({
+  ...m,
+  run: (thread, budget) => {
+    const exit = m.run(thread, budget);
+    if (counter.on) {
+      counter.runs++;
+      counter.exits[exit >>> 0 < EXIT_KINDS ? exit : EXIT_KINDS - 1]!++;
+      counter.instructions += exit === EXIT_BUDGET ? budget : budget - I32[(thread + THREAD_BUDGET) >>> 2]!;
+    }
+    return exit;
+  },
+});
+/** The C module every JVM runs on (the process's heap made on its memory once), or undefined for the TypeScript interpreter. */
+let nativeModule: NativeModule | undefined;
+const native = (): NativeModule | undefined => {
+  if (nativeModule === undefined && appNative !== undefined) nativeModule = hostModule(appNative);
+  else if (nativeModule === undefined && g.process?.env['BDJ_NATIVE'] === '1') nativeModule = counted(environmentModule());
+  return nativeModule;
+};
 let out = '';
 let wrong = 0;
 const newJvm = (): Jvm =>
@@ -45,6 +90,7 @@ const newJvm = (): Jvm =>
     stderr: () => {},
     vfs: new Vfs({ disc: null, discPaths: undefined, jdkLib: ZipArchive.open(RT), nowMs: () => Date.now() }),
     systemProperties: new Map([['awt.toolkit', 'java.awt.BDToolkit']]),
+    native: native() ?? null,
   });
 async function runMain(jvm: Jvm, p: string): Promise<void> {
   out = '';
@@ -160,5 +206,48 @@ for (let r = 0; r < (counting || host.args[1] === 'each' || host.args[1] === 'mi
   const h = heapStats();
   host.log(`heap: ${h.collections} collections taking ${h.collectMs.toFixed(0)} ms, ${(h.allocatedBytes / 1e6).toFixed(0)} MB allocated, ${(h.usedBytes / 1e6).toFixed(1)} MB in use, a block of ${(h.blockBytes / 1e6).toFixed(0)} MB`);
 }
-if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro') host.log(`cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro') host.log(`${engine}: cold ${median(cold).toFixed(0)} ms (${cold.map((x) => x.toFixed(0)).join(' ')}); warm ${median(warm).toFixed(0)} ms (${warm.map((x) => x.toFixed(0)).join(' ')}); medians of ${rounds}; ${wrong ? `${wrong} WRONG` : 'all outputs right'}`);
+/**
+ * With the C loop, one more round whose warm part is counted: the calls of the C loop, the instructions it ran and its
+ * exits by kind. In the native host, host.c also times the C loop and the time from each exit to the next call of the
+ * loop (the JavaScript work the exit caused, both crossings included), by the kind of exit.
+ */
+if (!counting && host.args[1] !== 'each' && host.args[1] !== 'micro' && native() !== undefined) {
+  const jvm = newJvm();
+  await jvm.boot();
+  for (const p of PROGRAMS) await runMain(jvm, p);
+  let stats: number[] | null = null;
+  const w0 = performance.now();
+  if (appNative !== undefined) appNative.stats_start();
+  else counter.on = true;
+  for (let i = 0; i < WARM_RUNS; i++) for (const p of REPEATABLE) await runMain(jvm, p);
+  if (appNative !== undefined) stats = appNative.stats_read();
+  counter.on = false;
+  const ms = performance.now() - w0;
+  jvm.dispose();
+  const runs = stats !== null ? stats[2]! : counter.runs;
+  const instructions = stats !== null ? stats[3]! : counter.instructions;
+  const exits = stats !== null ? stats.slice(4, 4 + EXIT_KINDS) : counter.exits;
+  const fmt = (x: number, d = 0): string => x.toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
+  host.log(`counted warm round: ${ms.toFixed(0)} ms, ${fmt(instructions / 1e6, 2)} M instructions in ${fmt(runs)} calls of the C loop, ${fmt(runs * 1000 / instructions, 1)} exits per 1,000 instructions`);
+  const kinds = exits.map((n, k) => [k, n] as const).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  if (stats === null) host.log(`  exits by kind: ${kinds.map(([k, n]) => `${EXIT_NAMES[k] ?? k} ${fmt(n)}`).join(', ')}`);
+  else {
+    const wall = stats[0]!, inside = stats[1]!, outside = stats.slice(4 + EXIT_KINDS, 4 + 2 * EXIT_KINDS);
+    const out = outside.reduce((a, b) => a + b, 0);
+    host.log(`  wall ${fmt(wall / 1e6, 1)} ms: inside bdj_run ${fmt(inside / 1e6, 1)} ms (${fmt(100 * inside / wall, 1)}%), outside ${fmt((wall - inside) / 1e6, 1)} ms, of which charged to exits ${fmt(out / 1e6, 1)} ms`);
+    host.log(`  ${fmt(inside / instructions, 2)} ns an instruction in C (bdj_run's whole time over the instructions it ran); ${fmt(out / runs, 0)} ns of JavaScript an exit (the time from a return of bdj_run to the next call, over the calls)`);
+    host.log('  by kind: exits, share, ns of JavaScript each, ms in all');
+    for (const [k, n] of kinds) host.log(`    ${(EXIT_NAMES[k] ?? String(k)).padEnd(12)} ${fmt(n).padStart(10)} ${fmt(100 * n / runs, 1).padStart(5)}% ${fmt(outside[k]! / n, 0).padStart(8)} ns ${fmt(outside[k]! / 1e6, 1).padStart(8)} ms`);
+    const N = 200_000;
+    let t0 = performance.now();
+    for (let i = 0; i < N; i++) appNative!.layout_version();
+    const call = (performance.now() - t0) * 1e6 / N;
+    t0 = performance.now();
+    let x = 0;
+    for (let i = 0; i < N; i++) x = (x + i) | 0;
+    const loop = (performance.now() - t0) * 1e6 / N + (x & 0);
+    host.log(`  a call of a C function from JavaScript (bdj_layout_version): ${fmt(call - loop, 0)} ns over an empty loop's turn; a reading of the counters' clock ${fmt(appNative!.timer_cost_ns(), 1)} ns, two at each call of the loop`);
+  }
+}
 host.exit(wrong ? 1 : 0);
