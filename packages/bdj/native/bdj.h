@@ -202,6 +202,14 @@ int32_t bdj_run(uint32_t thread, int32_t budget);
 double bdj_fmod(double x, double y);
 float bdj_fmodf(float x, float y);
 
+/*
+ * Collects the block (collect.c): marks from the `exact_count` exact roots at `roots_at`, the `maybe_count` numbers
+ * that may be references after them, and the native threads the collection record at HEAP_COLLECTION lists, then frees
+ * every unmarked object, as packages/bdj/src/jvm/collector.ts does. Answers a COLLECT_ result; the record holds the
+ * answers and, on an error, its details.
+ */
+uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
+
 #ifndef __wasm__
 /*
  * A native build: the block is at `base` from now on. Returns 0; or, for a base that is not 8-aligned (every 8-byte

@@ -47,6 +47,7 @@ import type { JMethod } from '../loader';
 import type { JObject, JValue, Ref } from '../values';
 import type { NativeResult } from '../interpreter';
 import type { NativeFrames } from './frames';
+import { deepThreadError } from '../collector';
 import { methodRecordAt, tableObject, type JvmTables } from './tables';
 import {
   FRAME_BASE,
@@ -63,6 +64,7 @@ import {
   FRAME_RECORD_BYTES,
   FRAME_SP,
   FRAME_WIDE_RESULT,
+  HEAP_SIZE,
   METHOD_ARG_SLOTS,
   METHOD_FLAGS,
   METHOD_FRAME_SLOTS,
@@ -186,12 +188,17 @@ function ensureRegistry(): Registry {
   if (registry !== null && registry.generation === generation) return registry;
   const r: Registry = { generation, threads: new Set() };
   registry = r;
-  addHeapRoots({ roots: (exact, maybe) => scan(r, exact, maybe) });
+  addHeapRoots({ roots: (exact, maybe, thread) => scan(r, exact, maybe, thread) });
   return r;
 }
 
-/** The roots of every live native thread (see the file's head): its record and areas exactly, its monitors, exception and slots conservatively. */
-function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => void): void {
+/**
+ * The roots of every live native thread (see the file's head): its record and areas exactly, its monitors, exception
+ * and slots conservatively, or, given `thread` (the C collector's), its record handed to `thread` for the C code to
+ * scan them as this does (packages/bdj/native/collect.c collect_thread). A depth past THREAD_MAX_FRAMES, which only a
+ * forged record has, is an error, in both.
+ */
+function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => void, thread?: (record: number) => void): void {
   const u32 = U32;
   for (const n of r.threads) {
     const rec = n.at;
@@ -200,18 +207,25 @@ function scan(r: Registry, exact: (at: number) => void, maybe: (n: number) => vo
     exact(rec - TABLE_PAYLOAD);
     exact(values - TABLE_PAYLOAD);
     exact(frames - TABLE_PAYLOAD);
+    if (thread !== undefined) {
+      thread(rec);
+      continue;
+    }
     // the exception an unwind holds; conservatively, since code that forges references can throw one that names no object
     const exc = u32[(rec + THREAD_EXCEPTION) >>> 2]!;
     if (exc !== 0) maybe(exc);
     const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
     if (depth === 0) continue;
+    if (depth > THREAD_MAX_FRAMES) throw deepThreadError(rec, depth);
     // the monitors the frames hold, which their objects' entries name too while the thread is alive
     for (let i = 0, f = frames; i < depth; i++, f += FRAME_RECORD_BYTES) {
       if ((u32[(f + FRAME_FLAGS) >>> 2]! & FRAME_HOLDS_LOCK) !== 0) maybe(u32[(f + FRAME_LOCK) >>> 2]!);
     }
     const end = u32[(frames + (depth - 1) * FRAME_RECORD_BYTES + FRAME_END) >>> 2]!;
-    // the low word of each slot only: a reference is never anywhere else
-    for (let w = values >>> 2, stop = w + end * SLOT_WORDS; w < stop; w += SLOT_WORDS) {
+    // the low word of each slot only: a reference is never anywhere else; nothing at or past the block's size, which a
+    // forged FRAME_END would otherwise have this read for billions of words (as collect.c stops there)
+    const size = u32[HEAP_SIZE >>> 2]! >>> 2;
+    for (let w = values >>> 2, stop = Math.min(w + end * SLOT_WORDS, size); w < stop; w += SLOT_WORDS) {
       const v = u32[w]!;
       if (v !== 0) maybe(v);
     }

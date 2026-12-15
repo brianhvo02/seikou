@@ -25,10 +25,11 @@ interface Exports {
   bdj_run(thread: number, budget: number): number;
   bdj_fmod(x: number, y: number): number;
   bdj_fmodf(x: number, y: number): number;
+  bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf'];
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -95,6 +96,13 @@ export interface NativeModule {
    * `Math.fround(x % y)` of the two floats.
    */
   fmodf(x: number, y: number): number;
+  /**
+   * The C module's collector (packages/bdj/native/collect.c) over the block in `memory`: marks from the `exactCount`
+   * exact roots at `rootsAt`, the `maybeCount` numbers after them that may be references, and the native threads the
+   * collection record at HEAP_COLLECTION lists, then frees the rest as collector.ts does; a COLLECT_ result. The
+   * Collector writes the record and the roots past the block's top and reads the answers (collector.ts collectNative).
+   */
+  collect(rootsAt: number, exactCount: number, maybeCount: number): number;
 }
 
 /**
@@ -166,6 +174,7 @@ function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): Nativ
     run: (thread, budget) => e.bdj_run(thread, budget),
     fmod: (x, y) => e.bdj_fmod(x, y),
     fmodf: (x, y) => e.bdj_fmodf(x, y),
+    collect: (rootsAt, exactCount, maybeCount) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
   };
   loaded.push(new WeakRef(module));
   return module;

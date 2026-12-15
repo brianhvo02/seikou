@@ -303,6 +303,20 @@ export class Block {
   /** The most bytes the block may grow to. */
   get maxBytes(): number { return this.v32[MAX]!; }
 
+  /** The block's size now (the header's): its memory, rounded down to 8 and at most the maximum. */
+  get sizeBytes(): number { return this.v32[SIZE]!; }
+
+  /**
+   * Makes at least `bytes` of the block's never-used memory, from the top, part of the block, growing it when it is
+   * shorter (every view is replaced then); false when the maximum or the backing does not allow it. That memory is zero
+   * and stays the allocator's: whoever writes there (the collector's scratch memory) zeroes it again before anything
+   * allocates.
+   */
+  reserveAboveTop(bytes: number): boolean {
+    const needed = this.v32[TOP]! + bytes;
+    return needed <= this.v32[SIZE]! || this.grow(needed);
+  }
+
   /**
    * Bytes for an object, zeroed and 8-byte aligned; 0 when there is no room even after growing to the maximum, and
    * for any `bytes` that is not a finite number from 0 to the maximum (nothing changes then). `bytes` is rounded up

@@ -27,8 +27,10 @@ BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t a
 BDJ_EXPORT("bdj_run") int32_t bdj_run(uint32_t thread, int32_t budget);
 BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
 BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
+BDJ_EXPORT("bdj_collect") uint32_t bdj_collect(uint32_t roots_at, uint32_t exact_count, uint32_t maybe_count);
 
 #include "alloc.c"
+#include "collect.c"
 #include "tables.h"
 #include "threads.h"
 #include "fmod.c"

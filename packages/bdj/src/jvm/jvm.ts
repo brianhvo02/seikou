@@ -21,7 +21,7 @@ import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
 import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
-import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm, setStress } from './store';
+import { addJvm, atSafePoint, collectNow, collectorStats, configureHeap, heapStats, removeJvm, setCollectorMode, setStress } from './store';
 import type { HeapSizes } from './store';
 import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
@@ -113,6 +113,28 @@ function nativeFromEnvironment(): boolean {
   return env?.['BDJ_NATIVE'] === '1';
 }
 
+/**
+ * Tests only: `BDJ_GC_CROSSCHECK=1` in the environment makes every collection of a heap on the C module's memory run
+ * both collectors' markers and compare their marks before the C collector sweeps (store.setCollectorMode
+ * 'crosscheck'); with `BDJ_GC_CROSSCHECK_LOG=<prefix>` each JVM's disposal writes the process's collector counts
+ * (collector.ts collectorCounts) as JSON to `<prefix>.<process id>`, replacing what an earlier disposal wrote. Read at
+ * each JVM's construction.
+ */
+function crossCheckFromEnvironment(): void {
+  const proc = (globalThis as {
+    process?: { env?: Record<string, string | undefined>; pid?: number; getBuiltinModule?(name: string): unknown };
+  }).process;
+  if (proc?.env?.['BDJ_GC_CROSSCHECK'] !== '1') return;
+  setCollectorMode('crosscheck');
+  const log = proc.env['BDJ_GC_CROSSCHECK_LOG'];
+  const fs = proc.getBuiltinModule?.('node:fs') as { writeFileSync(path: string, data: string): void } | undefined;
+  if (log === undefined || fs === undefined) return;
+  logCrossChecks = () => fs.writeFileSync(`${log}.${proc.pid ?? 0}`, JSON.stringify(collectorStats()));
+}
+
+/** Writes the process's collector counts where BDJ_GC_CROSSCHECK_LOG says, or nothing. */
+let logCrossChecks: () => void = () => {};
+
 /** What the collector reads of one JVM, until the JVM is disposed. */
 class JvmRoots implements RootSource {
   constructor(private readonly jvm: Jvm) {}
@@ -187,6 +209,7 @@ export class Jvm {
     this.onLoop = this.tables !== undefined && opts.typescriptThreads !== true;
     const stress = stressFromEnvironment();
     if (stress) setStress(true);
+    crossCheckFromEnvironment();
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
     addJvm(this.disposal.token, this.disposal.roots);
     // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
@@ -243,6 +266,7 @@ export class Jvm {
     this.threads.halt();
     this.threads.retire();
     this.natives.dispose();
+    logCrossChecks();
     if (this.tables !== undefined) {
       closeNativeThreads(this.tables);
       closeTables(this.tables);

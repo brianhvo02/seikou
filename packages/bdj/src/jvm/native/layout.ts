@@ -160,6 +160,13 @@ export const HEAP_MONITORS = 212;
 export const HEAP_MONITORS_CAPACITY = 216;
 
 /**
+ * The offset of a 4-byte field of the heap header: While the C module collects (bdj_collect), the address of the
+ * collection record (the "collection record" section) TypeScript wrote for it, in the never-used memory at or past
+ * HEAP_TOP; 0 at every other time.
+ */
+export const HEAP_COLLECTION = 220;
+
+/**
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
  * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
  * process provides them. TypeScript never reads or writes it.
@@ -775,6 +782,204 @@ export const SLOT_LOW = 0;
  */
 export const SLOT_HIGH = 4;
 
+// collection record: What TypeScript gives the C collector (bdj_collect) and what it answers, written just before the
+// call in the never-used memory from HEAP_TOP (which TypeScript zeroes again once the call returns, so the allocators
+// still find it zero), with the regions it names after it: the shape entries, the reference slots they list, the thread
+// records, the roots (bdj_collect's own arguments name them) and the mark stack. Nothing runs between the write and the
+// call, so the record is TypeScript's own; the C code still checks that every region lies between HEAP_TOP and
+// HEAP_SIZE and that every shape entry is well formed, and answers COLLECT_BAD_RECORD otherwise.
+
+/**
+ * The offset of a 4-byte field of the collection record: The COLLECT_ flags below that ask something of the collection.
+ */
+export const COLLECT_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the shape entries (SHAPE_ENTRY_BYTES each), by
+ * class id from 0.
+ */
+export const COLLECT_SHAPES = 4;
+
+/**
+ * The offset of a 4-byte field of the collection record: How many shape entries there are: an object whose class id is
+ * at or past it has no shape.
+ */
+export const COLLECT_SHAPE_COUNT = 8;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the reference slots the shape entries list
+ * (SHAPE_REFS), one 32-bit slot number each.
+ */
+export const COLLECT_REFS = 12;
+
+/** The offset of a 4-byte field of the collection record: How many reference slots there are. */
+export const COLLECT_REF_COUNT = 16;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the list of the live native threads' records
+ * (32-bit addresses, from TypeScript's own registry), whose values the C code scans conservatively: the exception an
+ * unwind holds, the objects whose monitors the frames hold, and the low word of every slot up to the top frame's
+ * FRAME_END. Their records and areas are among the exact roots already.
+ */
+export const COLLECT_THREADS = 20;
+
+/** The offset of a 4-byte field of the collection record: How many thread records the list holds. */
+export const COLLECT_THREAD_COUNT = 24;
+
+/**
+ * The offset of a 4-byte field of the collection record: The address of the mark stack: COLLECT_STACK_CAPACITY 32-bit
+ * words. The sweep writes the freed objects' offsets there, in address order, as many as fit.
+ */
+export const COLLECT_STACK = 28;
+
+/**
+ * The offset of a 4-byte field of the collection record: The mark stack's words (at least 1). An object marked while
+ * the stack is full is not stacked: the C code notes the overflow and, once the stack is empty, traces every marked
+ * object again in address order, until a pass stacks everything it marks.
+ */
+export const COLLECT_STACK_CAPACITY = 32;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer: how many objects the sweep freed (the list at
+ * COLLECT_STACK holds the first COLLECT_STACK_CAPACITY of them).
+ */
+export const COLLECT_FREED = 36;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer: the bytes the sweep freed, each object's size rounded
+ * up to 8.
+ */
+export const COLLECT_FREED_BYTES = 40;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer: the most words of the mark stack written at once, by
+ * marking or by the freed list: TypeScript zeroes the scratch memory up to there.
+ */
+export const COLLECT_HIGH = 44;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer: how many passes over the marked objects an overflowing
+ * mark stack took (0 when it never overflowed).
+ */
+export const COLLECT_RESCANS = 48;
+
+/**
+ * The offset of a 4-byte field of the collection record: Answer with an error: its first detail (the COLLECT_ result
+ * says which).
+ */
+export const COLLECT_DETAIL_A = 52;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its second detail. */
+export const COLLECT_DETAIL_B = 56;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its third detail. */
+export const COLLECT_DETAIL_C = 60;
+
+/** The offset of a 4-byte field of the collection record: Answer with an error: its fourth detail. */
+export const COLLECT_DETAIL_D = 64;
+
+/** The bytes of the collection record (its last 4 are unused). */
+export const COLLECT_RECORD_BYTES = 72;
+
+/**
+ * Flag: the stress mode: before an unreachable object is freed, no other object's start may lie inside it
+ * (COLLECT_COVERS), and its bytes are filled with 0xDD before it is listed.
+ */
+export const COLLECT_STRESS = 1;
+
+/**
+ * Flag: mark, and return with the marks left set (nothing freed), so that TypeScript can compare them with its own
+ * collector's.
+ */
+export const COLLECT_MARK_ONLY = 2;
+
+/** Flag: do not mark: sweep by the marks already set, then clear them. */
+export const COLLECT_SWEEP_ONLY = 4;
+
+/** Result: the collection finished; the answers are written. */
+export const COLLECT_DONE = 0;
+
+/** Result: an exact root is not a live object's start (detail A). Nothing is freed; the marks are clear. */
+export const COLLECT_BAD_ROOT = 1;
+
+/**
+ * Result: the object at detail A, of class id detail B, holds detail C in a reference field or element, which is
+ * neither 0 nor a live object's start. Nothing is freed; the marks are clear.
+ */
+export const COLLECT_CORRUPT = 2;
+
+/**
+ * Result: the object at detail A has class id detail B, which has no shape. While marking, nothing is freed; while
+ * sweeping, the objects before it are freed. The marks are clear.
+ */
+export const COLLECT_NO_SHAPE = 3;
+
+/**
+ * Result: the object at detail A, of class id detail B, with the length word detail C, would end past HEAP_TOP (a
+ * reachable one whose references were to be read, or an unreachable one about to be freed). The marks are clear.
+ */
+export const COLLECT_PAST_TOP = 4;
+
+/**
+ * Result (stress mode): the unreachable object at detail A, of class id detail B and length word detail C, covers the
+ * start of the object at detail D. The objects before it are freed; the marks are clear.
+ */
+export const COLLECT_COVERS = 5;
+
+/**
+ * Result: the thread record at detail A says it has detail B frames, more than THREAD_MAX_FRAMES. Nothing is freed; the
+ * marks are clear.
+ */
+export const COLLECT_DEEP_THREAD = 6;
+
+/**
+ * Result: the heap's header is not laid out as a block's (its bitmaps, top, size or maximum): nothing is read past it
+ * and nothing changes.
+ */
+export const COLLECT_BAD_HEAP = 7;
+
+/** Result: the collection record or a region it names is not as TypeScript writes it: nothing changes. */
+export const COLLECT_BAD_RECORD = 8;
+
+// shape entry: What the collector knows of one class id, in the collection record's shape entries: TypeScript's
+// ObjectShape (collector.ts), written from its own copy at every collection, so a forged heap word cannot change it.
+
+/**
+ * The offset of a 4-byte field of the shape entry: The SHAPE_ flags, with the bytes per array element (0 for a class
+ * that is not an array class) in bits SHAPE_ELEMENT_SHIFT and up; 0 for a class id with no shape.
+ */
+export const SHAPE_FLAGS = 0;
+
+/**
+ * The offset of a 4-byte field of the shape entry: The instance field slots of an object of the class; 0 for an array
+ * class.
+ */
+export const SHAPE_SLOTS = 4;
+
+/**
+ * The offset of a 4-byte field of the shape entry: The index in the reference slots (COLLECT_REFS) of the first slot of
+ * this class that holds a reference.
+ */
+export const SHAPE_REFS = 8;
+
+/**
+ * The offset of a 4-byte field of the shape entry: How many of the class's slots hold references (each below
+ * SHAPE_SLOTS).
+ */
+export const SHAPE_REF_COUNT = 12;
+
+/** The bytes of a shape entry. */
+export const SHAPE_ENTRY_BYTES = 16;
+
+/** Flag: the class id has a shape. */
+export const SHAPE_KNOWN = 1;
+
+/** Flag: an array class whose elements are references (4 bytes each, an offset or 0). */
+export const SHAPE_REF_ELEMENTS = 2;
+
+/** The bit SHAPE_FLAGS's element bytes start at. */
+export const SHAPE_ELEMENT_SHIFT = 8;
+
 // C calls: The numbers METHOD_C_CALL holds: calls the loop finishes itself, each in the easy cases its entry names,
 // everything else left to TypeScript (EXIT_CALL) with the stack untouched. Every reference is tested as the loop tests
 // one (BDJ_REF_OK, BDJ_SPAN_OK) before it is read; one that fails leaves the call to TypeScript. A call that touches n
@@ -1161,4 +1366,4 @@ export const MONITOR_EXIT = 2;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x6476e16e;
+export const LAYOUT_VERSION = 0xbe4a5eda;

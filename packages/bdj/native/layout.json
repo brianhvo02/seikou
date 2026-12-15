@@ -39,6 +39,7 @@
         { "name": "HEAP_TABLE_CLASS", "offset": 208, "bytes": 4, "doc": "The class id of table objects: the untraced int[]-like objects every table (directory, chunk, display, vtable, interface table, method table, code, exception table) is allocated as; 0 while none exists." },
         { "name": "HEAP_MONITORS", "offset": 212, "bytes": 4, "doc": "The address of the monitor table (the payload of an untraced object of its own, OBJECT_HEADER_BYTES into it): HEAP_MONITORS_CAPACITY entries of MONITOR_ENTRY_BYTES, indexed by an object's OBJECT_MONITOR word; 0 while no object has a monitor. It is in the block in both modes, so that TypeScript and the C loop read and write one monitor state: an index below the capacity names an entry; entry 0 is never used." },
         { "name": "HEAP_MONITORS_CAPACITY", "offset": 216, "bytes": 4, "doc": "The entries the monitor table holds; an OBJECT_MONITOR index at or past it names no entry (code over the block then leaves the monitor to TypeScript)." },
+        { "name": "HEAP_COLLECTION", "offset": 220, "bytes": 4, "doc": "While the C module collects (bdj_collect), the address of the collection record (the \"collection record\" section) TypeScript wrote for it, in the never-used memory at or past HEAP_TOP; 0 at every other time." },
         { "name": "NATIVE_AREA", "offset": 256, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
         { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
         { "name": "HEAP_HEADER_BYTES", "value": 65792, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
@@ -212,6 +213,56 @@
       "entries": [
         { "name": "SLOT_LOW", "offset": 0, "bytes": 4, "doc": "An int-like value, a float's bits or a reference." },
         { "name": "SLOT_HIGH", "offset": 4, "bytes": 4, "doc": "The high half of a long or a double held whole in the slot; 0 otherwise." }
+      ]
+    },
+    {
+      "name": "collection record",
+      "about": "What TypeScript gives the C collector (bdj_collect) and what it answers, written just before the call in the never-used memory from HEAP_TOP (which TypeScript zeroes again once the call returns, so the allocators still find it zero), with the regions it names after it: the shape entries, the reference slots they list, the thread records, the roots (bdj_collect's own arguments name them) and the mark stack. Nothing runs between the write and the call, so the record is TypeScript's own; the C code still checks that every region lies between HEAP_TOP and HEAP_SIZE and that every shape entry is well formed, and answers COLLECT_BAD_RECORD otherwise.",
+      "entries": [
+        { "name": "COLLECT_FLAGS", "offset": 0, "bytes": 4, "doc": "The COLLECT_ flags below that ask something of the collection." },
+        { "name": "COLLECT_SHAPES", "offset": 4, "bytes": 4, "doc": "The address of the shape entries (SHAPE_ENTRY_BYTES each), by class id from 0." },
+        { "name": "COLLECT_SHAPE_COUNT", "offset": 8, "bytes": 4, "doc": "How many shape entries there are: an object whose class id is at or past it has no shape." },
+        { "name": "COLLECT_REFS", "offset": 12, "bytes": 4, "doc": "The address of the reference slots the shape entries list (SHAPE_REFS), one 32-bit slot number each." },
+        { "name": "COLLECT_REF_COUNT", "offset": 16, "bytes": 4, "doc": "How many reference slots there are." },
+        { "name": "COLLECT_THREADS", "offset": 20, "bytes": 4, "doc": "The address of the list of the live native threads' records (32-bit addresses, from TypeScript's own registry), whose values the C code scans conservatively: the exception an unwind holds, the objects whose monitors the frames hold, and the low word of every slot up to the top frame's FRAME_END. Their records and areas are among the exact roots already." },
+        { "name": "COLLECT_THREAD_COUNT", "offset": 24, "bytes": 4, "doc": "How many thread records the list holds." },
+        { "name": "COLLECT_STACK", "offset": 28, "bytes": 4, "doc": "The address of the mark stack: COLLECT_STACK_CAPACITY 32-bit words. The sweep writes the freed objects' offsets there, in address order, as many as fit." },
+        { "name": "COLLECT_STACK_CAPACITY", "offset": 32, "bytes": 4, "doc": "The mark stack's words (at least 1). An object marked while the stack is full is not stacked: the C code notes the overflow and, once the stack is empty, traces every marked object again in address order, until a pass stacks everything it marks." },
+        { "name": "COLLECT_FREED", "offset": 36, "bytes": 4, "doc": "Answer: how many objects the sweep freed (the list at COLLECT_STACK holds the first COLLECT_STACK_CAPACITY of them)." },
+        { "name": "COLLECT_FREED_BYTES", "offset": 40, "bytes": 4, "doc": "Answer: the bytes the sweep freed, each object's size rounded up to 8." },
+        { "name": "COLLECT_HIGH", "offset": 44, "bytes": 4, "doc": "Answer: the most words of the mark stack written at once, by marking or by the freed list: TypeScript zeroes the scratch memory up to there." },
+        { "name": "COLLECT_RESCANS", "offset": 48, "bytes": 4, "doc": "Answer: how many passes over the marked objects an overflowing mark stack took (0 when it never overflowed)." },
+        { "name": "COLLECT_DETAIL_A", "offset": 52, "bytes": 4, "doc": "Answer with an error: its first detail (the COLLECT_ result says which)." },
+        { "name": "COLLECT_DETAIL_B", "offset": 56, "bytes": 4, "doc": "Answer with an error: its second detail." },
+        { "name": "COLLECT_DETAIL_C", "offset": 60, "bytes": 4, "doc": "Answer with an error: its third detail." },
+        { "name": "COLLECT_DETAIL_D", "offset": 64, "bytes": 4, "doc": "Answer with an error: its fourth detail." },
+        { "name": "COLLECT_RECORD_BYTES", "value": 72, "doc": "The bytes of the collection record (its last 4 are unused)." },
+        { "name": "COLLECT_STRESS", "value": 1, "doc": "Flag: the stress mode: before an unreachable object is freed, no other object's start may lie inside it (COLLECT_COVERS), and its bytes are filled with 0xDD before it is listed." },
+        { "name": "COLLECT_MARK_ONLY", "value": 2, "doc": "Flag: mark, and return with the marks left set (nothing freed), so that TypeScript can compare them with its own collector's." },
+        { "name": "COLLECT_SWEEP_ONLY", "value": 4, "doc": "Flag: do not mark: sweep by the marks already set, then clear them." },
+        { "name": "COLLECT_DONE", "value": 0, "doc": "Result: the collection finished; the answers are written." },
+        { "name": "COLLECT_BAD_ROOT", "value": 1, "doc": "Result: an exact root is not a live object's start (detail A). Nothing is freed; the marks are clear." },
+        { "name": "COLLECT_CORRUPT", "value": 2, "doc": "Result: the object at detail A, of class id detail B, holds detail C in a reference field or element, which is neither 0 nor a live object's start. Nothing is freed; the marks are clear." },
+        { "name": "COLLECT_NO_SHAPE", "value": 3, "doc": "Result: the object at detail A has class id detail B, which has no shape. While marking, nothing is freed; while sweeping, the objects before it are freed. The marks are clear." },
+        { "name": "COLLECT_PAST_TOP", "value": 4, "doc": "Result: the object at detail A, of class id detail B, with the length word detail C, would end past HEAP_TOP (a reachable one whose references were to be read, or an unreachable one about to be freed). The marks are clear." },
+        { "name": "COLLECT_COVERS", "value": 5, "doc": "Result (stress mode): the unreachable object at detail A, of class id detail B and length word detail C, covers the start of the object at detail D. The objects before it are freed; the marks are clear." },
+        { "name": "COLLECT_DEEP_THREAD", "value": 6, "doc": "Result: the thread record at detail A says it has detail B frames, more than THREAD_MAX_FRAMES. Nothing is freed; the marks are clear." },
+        { "name": "COLLECT_BAD_HEAP", "value": 7, "doc": "Result: the heap's header is not laid out as a block's (its bitmaps, top, size or maximum): nothing is read past it and nothing changes." },
+        { "name": "COLLECT_BAD_RECORD", "value": 8, "doc": "Result: the collection record or a region it names is not as TypeScript writes it: nothing changes." }
+      ]
+    },
+    {
+      "name": "shape entry",
+      "about": "What the collector knows of one class id, in the collection record's shape entries: TypeScript's ObjectShape (collector.ts), written from its own copy at every collection, so a forged heap word cannot change it.",
+      "entries": [
+        { "name": "SHAPE_FLAGS", "offset": 0, "bytes": 4, "doc": "The SHAPE_ flags, with the bytes per array element (0 for a class that is not an array class) in bits SHAPE_ELEMENT_SHIFT and up; 0 for a class id with no shape." },
+        { "name": "SHAPE_SLOTS", "offset": 4, "bytes": 4, "doc": "The instance field slots of an object of the class; 0 for an array class." },
+        { "name": "SHAPE_REFS", "offset": 8, "bytes": 4, "doc": "The index in the reference slots (COLLECT_REFS) of the first slot of this class that holds a reference." },
+        { "name": "SHAPE_REF_COUNT", "offset": 12, "bytes": 4, "doc": "How many of the class's slots hold references (each below SHAPE_SLOTS)." },
+        { "name": "SHAPE_ENTRY_BYTES", "value": 16, "doc": "The bytes of a shape entry." },
+        { "name": "SHAPE_KNOWN", "value": 1, "doc": "Flag: the class id has a shape." },
+        { "name": "SHAPE_REF_ELEMENTS", "value": 2, "doc": "Flag: an array class whose elements are references (4 bytes each, an offset or 0)." },
+        { "name": "SHAPE_ELEMENT_SHIFT", "value": 8, "doc": "The bit SHAPE_FLAGS's element bytes start at." }
       ]
     },
     {

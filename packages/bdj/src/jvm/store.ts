@@ -25,7 +25,8 @@
  */
 
 import { Block, HEADER_BYTES, type BlockBacking } from './block';
-import { Collector, type ObjectShape, type RootSource } from './collector';
+import { Collector, collectorCounts, type CollectorMode, type ObjectShape, type RootSource } from './collector';
+import { moduleOfBuffer } from './native/module';
 import {
   HEAP_ALLOCATIONS,
   HEAP_HEADER_BYTES,
@@ -468,8 +469,8 @@ const alive = (t: { readonly state: string; readonly retired: boolean }): boolea
 const inUse = (m: BlockMonitor, owner: number): boolean => (owner !== 0 && alive(threadOf(owner))) || m.entrySet.some(alive) || m.waitSet.some(alive);
 
 const allRoots: RootSource = {
-  roots(exact, maybe) {
-    for (const s of sources) s.roots(exact, maybe);
+  roots(exact, maybe, thread) {
+    for (const s of sources) s.roots(exact, maybe, thread);
     const table = U32[MONITORS] ?? 0;
     if (table === 0) return;
     exact(table - HEADER_BYTES);
@@ -499,8 +500,11 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
   const h = b.i32;
   h[LIMIT] = s.max;
   h[ROOM] = s.max;
-  collector = new Collector(b, shapeOf, SHAPES);
+  // a block on the C module's memory is collected by the module's collector
+  collector = new Collector(b, shapeOf, SHAPES, moduleOfBuffer(b.i8.buffer) ?? null);
   collector.stress = STRESS;
+  collector.mode = collectorMode;
+  collector.blockGrew = () => refresh(b);
   b.detachOnGrow = STRESS;
   collector.addRoots(allRoots);
   refresh(b);
@@ -587,6 +591,24 @@ export function resetHeap(opts?: HeapSizes): void {
   sizes = opts ?? null;
 }
 
+/** Which collector collects a heap on the C module's memory (collector.ts CollectorMode): the C module's by default. */
+let collectorMode: CollectorMode = 'c';
+
+/**
+ * Tests and measurements: which collector collects a heap on the C module's memory, now and for every heap made
+ * after: 'c' (the default), 'typescript', or 'crosscheck' (both markers compared at every collection). A heap that is
+ * not on the module's memory is always collected in TypeScript.
+ */
+export function setCollectorMode(mode: CollectorMode): void {
+  collectorMode = mode;
+  if (collector) collector.mode = mode;
+}
+
+/** How the process's collectors have run (collector.ts collectorCounts): tests and measurements. */
+export function collectorStats(): ReturnType<typeof collectorCounts> {
+  return collectorCounts();
+}
+
 /**
  * Turns the stress test mode on or off: accessors check their object, freed memory is poisoned, and the block's old
  * buffer is detached when it grows (a view kept across an allocation then reads as empty).
@@ -646,6 +668,7 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
   const id = freeIds.pop() ?? CLASSES.length;
   CLASSES[id] = cls;
   SHAPES[id] = shape;
+  collector?.shapesChanged();
   OBJECT_BYTES[id] = shape.elementBytes > 0 ? 0 : (HEADER_BYTES + 8 * shape.slots + 7) & ~7;
   return id;
 }
@@ -758,6 +781,7 @@ export function allocateStatics(slots: number, refSlots: Int32Array): { readonly
   if (at === 0) {
     // no object has the id: it is free again at once
     SHAPES[id] = undefined;
+    collector?.shapesChanged();
     freeIds.push(id);
     return null;
   }
@@ -911,6 +935,7 @@ function releaseIds(b: Block): void {
     CLASSES[id] = undefined;
     SHAPES[id] = undefined;
     freeIds.push(id);
+    collector?.shapesChanged();
   }
 }
 
@@ -918,7 +943,13 @@ function releaseIds(b: Block): void {
 export function collectNow(): number {
   if (collector === null || block === null) return 0;
   const t0 = performance.now();
-  const n = collector.collect();
+  let n: number;
+  try {
+    n = collector.collect();
+  } finally {
+    // the C collector's scratch memory may have grown the block
+    if (block.grows !== viewsAt) refresh(block);
+  }
   dropFreed(block);
   collectMs += performance.now() - t0;
   collections++;
