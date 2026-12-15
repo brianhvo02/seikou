@@ -539,8 +539,22 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
 function ensureShapeTable(): void {
   const b = block;
   if (b === null || collector === null || live.size === 0) return;
+  const was = collector.shapeTable;
   collector.ensureShapeTable();
+  tableMade(b, was);
+}
+
+/**
+ * After the shape table may have been made (it was at `was`): the block's views made again if it grew, and, in stress
+ * mode, a check that no side table has an entry for the table's memory. None can: the table is never handed to Java,
+ * and it is made only where no freed object's entries are left (never between a sweep and dropFreed).
+ */
+function tableMade(b: Block, was: number): void {
   if (b.grows !== viewsAt) refresh(b);
+  const at = collector?.shapeTable ?? 0;
+  if (!STRESS || at === 0 || at === was) return;
+  const entry = monitorObjects.indexOf(at) > 0 ? 'a monitor' : dataOwners.indexOf(at) > 0 ? 'native data' : ARRAY_DATA.has(at) ? 'array data' : null;
+  if (entry !== null) throw new Error(`the shape table was made at ${at}, which still has ${entry}: a freed object's entry was left`);
 }
 
 function ensure(): Block {
@@ -702,7 +716,7 @@ export function registerClass(cls: JClass | undefined, shape: ObjectShape): numb
   const id = freeIds.pop() ?? CLASSES.length;
   CLASSES[id] = cls;
   SHAPES[id] = shape;
-  collector?.shapesChanged();
+  collector?.shapesChanged(id);
   OBJECT_BYTES[id] = shape.elementBytes > 0 ? 0 : (HEADER_BYTES + 8 * shape.slots + 7) & ~7;
   ensureShapeTable();
   return id;
@@ -817,7 +831,7 @@ export function allocateStatics(slots: number, refSlots: Int32Array): { readonly
   if (at === 0) {
     // no object has the id: it is free again at once
     SHAPES[id] = undefined;
-    collector?.shapesChanged();
+    collector?.shapesChanged(id);
     freeIds.push(id);
     return null;
   }
@@ -971,7 +985,7 @@ function releaseIds(b: Block): void {
     CLASSES[id] = undefined;
     SHAPES[id] = undefined;
     freeIds.push(id);
-    collector?.shapesChanged();
+    collector?.shapesChanged(id);
   }
 }
 
@@ -983,10 +997,15 @@ export function collectNow(): number {
   try {
     n = collector.collect();
   } finally {
-    // the C collector's scratch memory may have grown the block
+    // a collection never grows the block (the C collector works in the reserve past the top); checked all the same
     if (block.grows !== viewsAt) refresh(block);
   }
+  // Nothing allocates between the sweep and dropFreed: an object made there could take a freed object's memory and
+  // keep its monitor, native data or array data, as dropFreed would read it as live. The collector allocates nothing
+  // while it collects, no onFree is given, dropFreed and the sweep hooks only let go; the shape table is made after.
   dropFreed(block);
+  const table = collector.shapeTable;
+  if (collector.tidyShapeTable()) tableMade(block, table);
   collectMs += performance.now() - t0;
   collections++;
   allocatedBefore += allocatedSince();

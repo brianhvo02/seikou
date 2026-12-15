@@ -617,7 +617,10 @@ describe('the C collector at the block\'s maximum', () => {
     let after = collectorCounts();
     expect(after.fallbacks - before.fallbacks).toBe(1);
     expect(after.typescript - before.typescript).toBe(1);
-    // that collection freed the block, and the table was made again after it
+    // the collection allocated nothing: what it freed is free still
+    expect(b.isObject(big)).toBe(false);
+    // the table is made after it (as the store does once its side tables have let go of what was freed)
+    expect(col.tidyShapeTable()).toBe(true);
     col.collect();
     after = collectorCounts();
     expect(after.native - before.native).toBe(1);

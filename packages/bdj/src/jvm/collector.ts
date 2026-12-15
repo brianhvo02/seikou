@@ -188,8 +188,15 @@ export class Collector {
   private exactCount = 0;
   private maybeCount = 0;
   private readonly threads: number[] = [];
-  /** The shape entries and their reference slots as the C collector reads them; null until made, or after a change. */
+  /**
+   * The shape entries and their reference slots as the C collector reads them; null until made, or after a change.
+   * Made only when the table is written: when it grows, and before a C collection.
+   */
   private entryCache: { readonly entries: Uint32Array; readonly refs: Uint32Array } | null = null;
+  /** Each class id's reference slots as counted in `refTotal`, so that a change to one id is counted alone. */
+  private readonly refCounts: number[] = [];
+  /** The reference slots of every class id: with 4 words an id, what the shape table's payload must hold. */
+  private refTotal = 0;
   /**
    * The words of mark stack the C collector asks for next: it takes what the block has past the reserve's roots, up to
    * this, which is never fewer than the reserve's COLLECT_MIN_STACK_WORDS unless this is set lower; doubled after a
@@ -220,27 +227,52 @@ export class Collector {
   ) {
     // the shape table is an exact root of both collectors, first of all
     this.sources.push({ roots: (exact) => { if (this.table !== 0) exact(this.table); } });
+    this.countShapes();
   }
 
   /**
-   * Makes sure the shape table holds every class id's shape, allocating a larger one (and giving back the old) when it
-   * does not: an allocation, made when a class is registered or a JVM made, never during a collection. False, with the
-   * table as it was, when the block has no room for it; the C collector then waits for one, and this file's collects.
+   * Makes sure the shape table has room for every class id's shape, allocating a larger one (half as large again, and
+   * giving back the old) when it has not, and writing it then; otherwise nothing, so a class's registration costs the
+   * same however many there are (the table is written again before each C collection). An allocation: made when a
+   * class is registered or a JVM made, or by tidyShapeTable, never between a sweep and the side tables' letting go of
+   * what it freed. The table is never handed to Java, so no side table ever has an entry for it, and giving it back
+   * with Block.free needs no one told. False, with the table as it was, when the block has no room for it; the C
+   * collector then waits for one, and this file's collects.
    */
   ensureShapeTable(): boolean {
     if (this.tableClass === 0 || this.shapes === null) return false;
-    const { entries, refs } = this.shapeEntries();
-    const words = entries.length + refs.length;
-    if (this.table === 0 || words > this.tableWords) {
-      const want = words + (words >>> 1) + 64;
-      const at = this.block.alloc(OBJECT_HEADER_BYTES + 4 * want);
-      if (at === 0) return false;
-      if (this.table !== 0) this.block.free(this.table, OBJECT_HEADER_BYTES + 4 * this.tableWords);
-      this.table = at;
-      this.tableWords = want;
+    const words = this.neededWords();
+    if (this.table !== 0 && words <= this.tableWords) return true;
+    const want = words + (words >>> 1) + 64;
+    const at = this.block.alloc(OBJECT_HEADER_BYTES + 4 * want);
+    if (at === 0) return false;
+    if (this.table !== 0) this.block.free(this.table, OBJECT_HEADER_BYTES + 4 * this.tableWords);
+    this.table = at;
+    this.tableWords = want;
+    // the header at least, so that the block's walks read an int array of `want` words
+    if (!this.writeShapeTable()) {
+      const w = at >>> 2;
+      this.block.u32[w + (OBJECT_CLASS >>> 2)] = this.tableClass;
+      this.block.u32[w + (OBJECT_LENGTH >>> 2)] = want;
     }
-    this.writeShapeTable();
     return true;
+  }
+
+  /** The payload words the shape table needs now: 4 for each class id, and each id's reference slots. */
+  private neededWords(): number {
+    return (this.shapes?.length ?? 0) * (SHAPE_ENTRY_BYTES >>> 2) + this.refTotal;
+  }
+
+  /** Counts every class id's reference slots afresh. */
+  private countShapes(): void {
+    const shapes = this.shapes ?? [];
+    this.refCounts.length = 0;
+    this.refTotal = 0;
+    for (let id = 0; id < shapes.length; id++) {
+      const n = shapes[id]?.refSlots.length ?? 0;
+      this.refCounts.push(n);
+      this.refTotal += n;
+    }
   }
 
   /** Tests: the shape table's object (0 for none), which a collector given `useShapeTable` keeps alive too. */
@@ -264,9 +296,21 @@ export class Collector {
     this.sources.push(source);
   }
 
-  /** A class id's shape changed (registered, released): the C collector's shape entries are made again. */
-  shapesChanged(): void {
+  /**
+   * Class id `id`'s shape changed (registered, released), or, with no `id`, any of them: the C collector's shape entries
+   * are made again when next written. With `id`, a step that costs the same however many classes there are.
+   */
+  shapesChanged(id?: number): void {
     this.entryCache = null;
+    if (id === undefined) {
+      this.countShapes();
+      return;
+    }
+    const counts = this.refCounts;
+    while (counts.length <= id) counts.push(0);
+    const n = this.shapes?.[id]?.refSlots.length ?? 0;
+    this.refTotal += n - counts[id]!;
+    counts[id] = n;
   }
 
   /**
@@ -286,39 +330,42 @@ export class Collector {
    * while marking).
    */
   collect(onFree?: (at: number) => void): number {
+    // allocates nothing: an object made here could take the memory of one this collection freed, which the caller's
+    // side tables still have entries for until it has read what was freed (tidyShapeTable is for after that)
+    if (this.native !== null && this.mode !== 'typescript') {
+      const freed = this.collectNative(onFree);
+      if (freed !== null) return freed;
+      counts.fallbacks++;
+    }
+    if (this.native !== null) counts.typescript++;
+    this.marks = this.block.markBits;
     try {
-      if (this.native !== null && this.mode !== 'typescript') {
-        const freed = this.collectNative(onFree);
-        if (freed !== null) return freed;
-        counts.fallbacks++;
-      }
-      if (this.native !== null) counts.typescript++;
-      this.marks = this.block.markBits;
-      try {
-        this.mark();
-        return this.sweep(onFree);
-      } catch (err) {
-        this.depth = 0;
-        throw err;
-      } finally {
-        this.clearMarks();
-      }
+      this.mark();
+      return this.sweep(onFree);
+    } catch (err) {
+      this.depth = 0;
+      throw err;
     } finally {
-      this.afterCollection();
+      this.clearMarks();
     }
   }
 
-  /** Gives the shape table back when it is not to be kept, or makes it hold every shape when it is (an allocation). */
-  private afterCollection(): void {
-    if (this.tableClass === 0 || this.native === null) return;
+  /**
+   * After a collection, once whatever keeps entries for objects (the store's side tables) has let go of the ones it
+   * freed: gives the shape table back when it is not to be kept (keepShapeTable), or makes one with room for every
+   * shape when the last could not be (an allocation, which may grow the block). Returns whether the table changed.
+   */
+  tidyShapeTable(): boolean {
+    if (this.tableClass === 0 || this.native === null) return false;
+    const was = this.table;
     if (this.keepShapeTable()) {
-      const { entries, refs } = this.shapeEntries();
-      if (this.table === 0 || entries.length + refs.length > this.tableWords) this.ensureShapeTable();
+      if (this.table === 0 || this.neededWords() > this.tableWords) this.ensureShapeTable();
     } else if (this.table !== 0) {
       this.block.free(this.table, OBJECT_HEADER_BYTES + 4 * this.tableWords);
       this.table = 0;
       this.tableWords = 0;
     }
+    return this.table !== was;
   }
 
   /** Whether no object is marked (true outside a collection, even after one that threw). */
@@ -496,9 +543,7 @@ export class Collector {
   private collectNative(onFree: ((at: number) => void) | undefined): number | null {
     const block = this.block;
     if (this.shapes === null || this.table === 0 || block.collectorReserve < COLLECT_RESERVE_BYTES) return null;
-    const { entries, refs } = this.shapeEntries();
-    if (entries.length + refs.length > this.tableWords) return null;
-    this.writeShapeTable();
+    if (this.neededWords() > this.tableWords || !this.writeShapeTable()) return null;
     this.gather();
     const top = block.highWater;
     // the allocators keep the reserve free past the top: a block that does not is not collected here
@@ -514,6 +559,7 @@ export class Collector {
     const u32 = block.u32;
     const r = record >>> 2;
     u32.fill(0, r, r + (COLLECT_RECORD_BYTES >>> 2));
+    const { entries, refs } = this.shapeEntries();
     const payload = this.table + OBJECT_HEADER_BYTES;
     u32[r + (COLLECT_SHAPES >>> 2)] = payload;
     u32[r + (COLLECT_SHAPE_COUNT >>> 2)] = entries.length / (SHAPE_ENTRY_BYTES >>> 2);
@@ -595,10 +641,12 @@ export class Collector {
 
   /**
    * Writes the shape table's header and payload from this collector's own shapes, so that what the C code reads is
-   * this file's copy whatever the heap's contents were made to say.
+   * this file's copy whatever the heap's contents were made to say; false, writing nothing, when the shapes do not fit
+   * the table (a shape changed with no shapesChanged).
    */
-  private writeShapeTable(): void {
+  private writeShapeTable(): boolean {
     const { entries, refs } = this.shapeEntries();
+    if (entries.length + refs.length > this.tableWords) return false;
     const u32 = this.block.u32;
     const w = this.table >>> 2;
     u32[w + (OBJECT_CLASS >>> 2)] = this.tableClass;
@@ -606,6 +654,7 @@ export class Collector {
     const payload = w + (OBJECT_HEADER_BYTES >>> 2);
     u32.set(entries, payload);
     u32.set(refs, payload + entries.length);
+    return true;
   }
 
   /** The Error the C collector's result `result` stands for, from the details in the record at `record`. */
