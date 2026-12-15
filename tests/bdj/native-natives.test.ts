@@ -1,0 +1,346 @@
+/*
+ * Original code for Seikou: java.util.zip.Inflater as Java sees it in each of the three ways natives run (no C module,
+ * the C loop, the TypeScript interpreter on the C module): the same bytes as node:zlib for good streams, the same
+ * exception and zlib's message for corrupt ones, the same Adler-32, needsDictionary and reset; and the C streams'
+ * lives tied to their JVM's.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { deflateRawSync, deflateSync, inflateRawSync, inflateSync } from 'node:zlib';
+import { afterAll, describe, expect, it } from 'vitest';
+import { Jvm, type JvmOptions } from '@seikou/bdj/jvm/jvm';
+import { bytes } from '@seikou/bdj/jvm/object';
+import { Vfs } from '@seikou/bdj/jvm/vfs';
+import { ZipArchive } from '@seikou/bdj/jvm/zip';
+import type { JArray } from '@seikou/bdj/jvm/values';
+import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
+import { INFLATE_MESSAGES, openStreamCount } from '@seikou/bdj/jvm/native/streams';
+import { assembleClass, keepAlive, type Const } from '../helpers/jvm-asm';
+import { jvmInMode, type KernelMode } from '../helpers/bdj-modes';
+
+const file = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
+const RT = file('../../packages/bdj-classlib/rt-bdj.jar');
+const BOOT_JARS = [file('../../packages/bdj-classlib/libbluray-j2se.jar'), file('../../packages/bdj-classlib/libbluray-awt-j2se.jar'), RT];
+
+const ILOAD_0 = 0x1a, ILOAD_1 = 0x1b, ILOAD_2 = 0x1c, ALOAD_0 = 0x2a, DUP = 0x59, IRETURN = 0xac, RETURN = 0xb1;
+const GETSTATIC = 0xb2, PUTSTATIC = 0xb3, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 0xb7, NEW = 0xbb;
+
+const INFLATER = 'java/util/zip/Inflater';
+const FIELD: { c: Const } = { c: ['field', 'Inf', 'inf', 'Ljava/util/zip/Inflater;'] };
+const call = (name: string, desc: string): { c: Const } => ({ c: ['method', INFLATER, name, desc] });
+
+/** A static Inflater and a method for each of its calls a stream's reader makes. */
+const INF = assembleClass(
+  'Inf',
+  [
+    { name: 'open', desc: '(Z)V', maxStack: 3, maxLocals: 1, code: [NEW, { c: ['class', INFLATER] }, DUP, ILOAD_0, INVOKESPECIAL, call('<init>', '(Z)V'), PUTSTATIC, FIELD, RETURN] },
+    { name: 'setInput', desc: '([BII)V', maxStack: 4, maxLocals: 3, code: [GETSTATIC, FIELD, ALOAD_0, ILOAD_1, ILOAD_2, INVOKEVIRTUAL, call('setInput', '([BII)V'), RETURN] },
+    { name: 'inflate', desc: '([BII)I', maxStack: 4, maxLocals: 3, code: [GETSTATIC, FIELD, ALOAD_0, ILOAD_1, ILOAD_2, INVOKEVIRTUAL, call('inflate', '([BII)I'), IRETURN] },
+    ...(['needsInput', 'needsDictionary', 'finished'] as const).map((n) => ({ name: n, desc: '()Z', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()Z'), IRETURN] })),
+    { name: 'adler', desc: '()I', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call('getAdler', '()I'), IRETURN] },
+    ...(['reset', 'end'] as const).map((n) => ({ name: n, desc: '()V', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()V'), RETURN] })),
+  ],
+  [['inf', 'Ljava/util/zip/Inflater;']],
+);
+
+function options(): Omit<JvmOptions, 'native' | 'typescriptThreads'> {
+  return {
+    bootJars: BOOT_JARS,
+    nowMs: () => 0,
+    setTimer: (ms, fn) => {
+      const id = setTimeout(fn, ms);
+      return () => clearTimeout(id);
+    },
+    stdout: () => {},
+    stderr: () => {},
+    vfs: new Vfs({ disc: null, jdkLib: ZipArchive.open(RT), nowMs: () => 0 }),
+    heapBytes: { initial: 32 << 20, max: 96 << 20 },
+  };
+}
+
+/** mulberry32: a number below `n`. */
+function rng(seed: number): (n: number) => number {
+  let a = seed >>> 0;
+  return (n) => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+  };
+}
+
+/** What Java's reading of one stream came to. */
+interface Read {
+  out: number[];
+  adler: number;
+  finished: boolean;
+  needsDictionary: boolean;
+  /** The uncaught exception, as `Class: message`, or null. */
+  thrown: string | null;
+  /** How much of the data was handed to setInput. */
+  given: number;
+}
+
+/** One JVM with Inf defined, and Java byte[] made from JS kept alive across its runs. */
+class Java {
+  private readonly kept: ReturnType<typeof keepAlive>;
+
+  constructor(readonly jvm: Jvm) {
+    this.kept = keepAlive(jvm);
+  }
+
+  static async boot(jvm: Jvm): Promise<Java> {
+    await jvm.boot();
+    jvm.loader.define('Inf', INF, null, null);
+    return new Java(jvm);
+  }
+
+  byteArray(data: Uint8Array | number): JArray {
+    const n = typeof data === 'number' ? data : data.length;
+    const a = this.kept.keep(this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('B')), n) as JArray);
+    if (typeof data !== 'number') bytes(a).set(data);
+    return a;
+  }
+
+  release(): void {
+    this.kept.release();
+  }
+
+  async call(name: string, desc: string, args: readonly (number | JArray)[] = []): Promise<number> {
+    return (await this.jvm.callStatic('Inf', name, desc, args as never)) as number;
+  }
+
+  /** Opens an Inflater. */
+  async open(nowrap: boolean): Promise<void> {
+    await this.call('open', '(Z)V', [nowrap ? 1 : 0]);
+  }
+
+  /**
+   * Reads `data` through the open Inflater as InflaterInputStream does: input `inChunk` bytes at a time when it needs
+   * input, output `outChunk` bytes at a time, until it finishes, asks for a dictionary, throws, or wants input there is
+   * no more of. `stopAfter` stops after that many inflate calls, leaving the stream open mid-way; `from` carries on
+   * handing over the data from there.
+   */
+  async read(data: Uint8Array, inChunk: number, outChunk: number, stopAfter = Infinity, from = 0): Promise<Read> {
+    const input = this.byteArray(data);
+    const output = this.byteArray(outChunk);
+    const r: Read = { out: [], adler: 0, finished: false, needsDictionary: false, thrown: null, given: 0 };
+    let pos = from;
+    try {
+      for (let calls = 0; calls < stopAfter; calls++) {
+        if ((await this.call('needsInput', '()Z')) !== 0 && pos < data.length) {
+          const n = Math.min(inChunk, data.length - pos);
+          await this.call('setInput', '([BII)V', [input, pos, n]);
+          pos += n;
+        }
+        const n = await this.call('inflate', '([BII)I', [output, 0, outChunk]);
+        for (let i = 0; i < n; i++) r.out.push(bytes(output)[i]! & 0xff);
+        if ((await this.call('finished', '()Z')) !== 0) {
+          r.finished = true;
+          break;
+        }
+        if ((await this.call('needsDictionary', '()Z')) !== 0) {
+          r.needsDictionary = true;
+          break;
+        }
+        if (n === 0 && pos >= data.length && (await this.call('needsInput', '()Z')) !== 0) break;
+      }
+    } catch (e) {
+      r.thrown = (e as Error).message;
+    }
+    r.adler = (await this.call('adler', '()I')) >>> 0;
+    r.given = pos;
+    return r;
+  }
+}
+
+/** Seeded data: text, noise and long runs. */
+function sample(kind: number, size: number, seed: number): Uint8Array {
+  const r = rng(seed);
+  const out = new Uint8Array(size);
+  if (kind === 0) {
+    const words = ['lantern', 'road', 'starfall', 'wanderer', 'menu', 'title', 'the', 'of', 'chapter', '\n'];
+    let s = '';
+    while (s.length < size) s += words[r(words.length)]! + ' ';
+    out.set(new TextEncoder().encode(s.slice(0, size)));
+  } else if (kind === 1) for (let i = 0; i < size; i++) out[i] = r(256);
+  else for (let i = 0; i < size; ) for (let b = r(256), n = 1 + r(900); n > 0 && i < size; n--) out[i++] = b;
+  return out;
+}
+
+const u8 = (b: Buffer): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.length);
+
+interface Case {
+  readonly name: string;
+  readonly nowrap: boolean;
+  readonly z: Uint8Array;
+  readonly inChunk: number;
+  readonly outChunk: number;
+  /** node:zlib's answer for a good stream; null for a corrupt one. */
+  readonly expect: Uint8Array | null;
+}
+
+/** The cases every mode reads: good streams at several piece sizes, a dictionary header, truncated and corrupt ones. */
+function cases(): Case[] {
+  const list: Case[] = [];
+  for (let kind = 0; kind < 3; kind++) {
+    const data = sample(kind, 40_000, 0x1ee7 + kind);
+    for (const level of [0, 1, 6, 9]) {
+      for (const nowrap of [false, true]) {
+        const z = u8(nowrap ? deflateRawSync(data, { level }) : deflateSync(data, { level }));
+        const plain = u8(nowrap ? inflateRawSync(z) : inflateSync(z));
+        for (const [inChunk, outChunk] of [[512, 4096], [8192, 65536], [z.length, data.length + 16]] as const) {
+          list.push({ name: `kind ${kind}, level ${level}, ${nowrap ? 'raw' : 'wrapped'}, in ${inChunk}, out ${outChunk}`, nowrap, z, inChunk, outChunk, expect: plain });
+        }
+      }
+    }
+  }
+  list.push({ name: 'a preset dictionary', nowrap: false, z: Uint8Array.of(0x78, 0xbb, 0x12, 0x34, 0x56, 0x78, 0x03, 0x00), inChunk: 1, outChunk: 64, expect: null });
+  const r = rng(0xbad);
+  const base = sample(0, 6000, 0xbad);
+  for (let k = 0; k < 120; k++) {
+    const nowrap = k % 2 === 1;
+    const z = u8(nowrap ? deflateRawSync(base, { level: 1 + (k % 9) }) : deflateSync(base, { level: 1 + (k % 9) })).slice();
+    const kind = k % 3;
+    let bad = z;
+    if (kind === 0) for (let n = 1 + r(3); n > 0; n--) { const i = r(z.length); z[i] = z[i]! ^ (1 << r(8)); }
+    else if (kind === 1) for (let n = 1 + r(3); n > 0; n--) z[r(z.length)] = r(256);
+    else bad = z.subarray(0, r(z.length));
+    // whole output: the inflater without the C module decodes ahead, so smaller pieces could see the fault a call early
+    list.push({ name: `corrupt ${k}`, nowrap, z: bad, inChunk: [7, 512, 4096][r(3)]!, outChunk: 70_000, expect: null });
+  }
+  return list;
+}
+
+const CASES = cases();
+const MODES: readonly KernelMode[] = ['typescript', 'loop', 'module'];
+const results = new Map<KernelMode, Read[]>();
+const resets = new Map<KernelMode, Read[]>();
+
+describe.each(MODES)('Inflater in %s mode', (mode) => {
+  let java: Java;
+
+  afterAll(() => {
+    java?.release();
+    java?.jvm.dispose();
+  });
+
+  it('reads good streams as node:zlib does, and corrupt ones to an exception', async () => {
+    java = await Java.boot(jvmInMode(mode, options()));
+    resetKernelCounts();
+    const reads: Read[] = [];
+    for (const c of CASES) {
+      await java.open(c.nowrap);
+      const got = await java.read(c.z, c.inChunk, c.outChunk);
+      await java.call('end', '()V');
+      if (c.expect !== null) {
+        expect(got.thrown, c.name).toBeNull();
+        expect(got.finished, c.name).toBe(true);
+        expect(Buffer.from(got.out).equals(Buffer.from(c.expect)), c.name).toBe(true);
+      }
+      if (got.thrown !== null && got.thrown.startsWith('java.util.zip.DataFormatException')) {
+        expect(INFLATE_MESSAGES, c.name).toContain(got.thrown.slice('java.util.zip.DataFormatException: '.length));
+      }
+      reads.push(got);
+      java.release();
+    }
+    results.set(mode, reads);
+    const counts = kernelCounts();
+    if (mode === 'typescript') expect(counts.handled.inflate).toBe(0);
+    else expect(counts.handled.inflate).toBeGreaterThan(CASES.length);
+    expect(counts.refused.inflate).toBe(0);
+    expect(openStreamCount()).toBe(0);
+  }, 600_000);
+
+  it('a preset dictionary: needsDictionary, no bytes, Adler-32 1, and the same again on the next call', async () => {
+    const dict = CASES.find((c) => c.name === 'a preset dictionary')!;
+    await java.open(false);
+    const first = await java.read(dict.z, 8, 64);
+    expect([first.needsDictionary, first.finished, first.out.length, first.adler, first.thrown]).toEqual([true, false, 0, 1, null]);
+    const again = await java.read(dict.z.subarray(2), 8, 64, 1);
+    expect([again.out.length, again.thrown]).toEqual([0, null]);
+    await java.call('end', '()V');
+    java.release();
+  }, 60_000);
+
+  it('reset starts the Inflater again, mid-stream and after its end', async () => {
+    const data = sample(0, 30_000, 0x5e7);
+    const z = u8(deflateSync(data, { level: 6 }));
+    const reads: Read[] = [];
+    await java.open(false);
+    for (let i = 0; i < 6; i++) {
+      const whole = i % 2 === 0;
+      const got = await java.read(z, 1024, 4096, whole ? Infinity : 3);
+      if (whole) {
+        expect(got.finished).toBe(true);
+        expect(Buffer.from(got.out).equals(Buffer.from(data))).toBe(true);
+      }
+      reads.push(got);
+      await java.call('reset', '()V');
+      expect((await java.call('adler', '()I')) >>> 0).toBe(1);
+      java.release();
+    }
+    await java.call('end', '()V');
+    resets.set(mode, reads);
+  }, 120_000);
+});
+
+describe('the three modes', () => {
+  it('end every stream alike: the same bytes, Adler-32, flags and exception', () => {
+    const ts = results.get('typescript')!;
+    for (const mode of ['loop', 'module'] as const) {
+      const got = results.get(mode)!;
+      expect(got.length).toBe(CASES.length);
+      for (let i = 0; i < CASES.length; i++) {
+        const what = `${mode}: ${CASES[i]!.name}`;
+        expect({ ...got[i]!, out: got[i]!.out.length }, what).toEqual({ ...ts[i]!, out: ts[i]!.out.length });
+        expect(Buffer.from(got[i]!.out).equals(Buffer.from(ts[i]!.out)), what).toBe(true);
+      }
+      // whole reads only: how much one call hands out mid-stream is the decoder's own (the TypeScript one decodes ahead)
+      const whole = (m: KernelMode): Read[] => resets.get(m)!.filter((_, k) => k % 2 === 0);
+      expect(whole(mode)).toEqual(whole('typescript'));
+    }
+    // the corpus reaches DataFormatException
+    expect(ts.filter((r) => r.thrown?.startsWith('java.util.zip.DataFormatException')).length).toBeGreaterThan(30);
+  });
+});
+
+describe('streams and their JVMs', () => {
+  it('disposing a JVM closes its streams and only its own; a JVM that cannot be built opens none', async () => {
+    const opts = options();
+    const first = await Java.boot(jvmInMode('module', opts));
+    const second = await Java.boot(new Jvm({ ...opts, native: first.jvm.module!, typescriptThreads: true }));
+    const data = sample(2, 50_000, 0x2);
+    const z = u8(deflateSync(data, { level: 9 }));
+    const before = openStreamCount();
+    await first.open(false);
+    await first.read(z, 512, 1024, 4);
+    await second.open(false);
+    const part = await second.read(z, 512, 1024, 4);
+    expect(openStreamCount()).toBe(before + 2);
+
+    first.release();
+    first.jvm.dispose();
+    expect(openStreamCount()).toBe(before + 1);
+    second.jvm.collect();
+
+    const rest = await second.read(z, 512, 1024, Infinity, part.given);
+    expect(rest.thrown).toBeNull();
+    expect(rest.finished).toBe(true);
+    expect(Buffer.from([...part.out, ...rest.out]).equals(Buffer.from(data))).toBe(true);
+
+    expect(() => new Jvm({ ...opts, bootJars: [Uint8Array.of(1, 2, 3)], native: second.jvm.module!, typescriptThreads: true })).toThrow();
+    expect(openStreamCount()).toBe(before + 1);
+
+    await second.call('end', '()V');
+    expect(openStreamCount()).toBe(before);
+    second.release();
+    second.jvm.dispose();
+  }, 120_000);
+});

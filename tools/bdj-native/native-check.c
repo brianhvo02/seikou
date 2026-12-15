@@ -1641,6 +1641,265 @@ __attribute__((noinline)) static void check_kernels(uint32_t first) {
   memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
 }
 
+/* What the stream checks' allocator handed out: each piece with 16 guard bytes on either side, checked when given back. */
+#define STREAM_GUARD 16
+static unsigned stream_live, stream_guards_broken;
+static void *stream_pieces[8];
+
+static void *stream_take(uint32_t bytes) {
+  uint8_t *p = malloc(bytes + 2 * STREAM_GUARD + 8);
+  if (p == NULL) return NULL;
+  /* the length first, then guards of 0xa5 round the piece */
+  memcpy(p, &bytes, 4);
+  memset(p + 8, 0xa5, STREAM_GUARD);
+  memset(p + 8 + STREAM_GUARD + bytes, 0xa5, STREAM_GUARD);
+  stream_live++;
+  for (unsigned k = 0; k < 8; k++) {
+    if (stream_pieces[k] == NULL) {
+      stream_pieces[k] = p + 8 + STREAM_GUARD;
+      break;
+    }
+  }
+  return p + 8 + STREAM_GUARD;
+}
+
+static int stream_guards_whole(uint8_t *at) {
+  uint8_t *p = at - STREAM_GUARD - 8;
+  uint32_t bytes;
+  memcpy(&bytes, p, 4);
+  for (unsigned k = 0; k < STREAM_GUARD; k++) {
+    if (p[8 + k] != 0xa5 || at[bytes + k] != 0xa5) return 0;
+  }
+  return 1;
+}
+
+static void stream_give(void *at) {
+  if (!stream_guards_whole(at)) stream_guards_broken++;
+  for (unsigned k = 0; k < 8; k++) {
+    if (stream_pieces[k] == at) stream_pieces[k] = NULL;
+  }
+  stream_live--;
+  free((uint8_t *)at - STREAM_GUARD - 8);
+}
+
+/* A zlib stream (level 9) of the 3,000 bytes stream_text makes. */
+static const uint8_t STREAM_Z[] = {
+  0x78, 0xda, 0x85, 0x56, 0x5b, 0x6e, 0xc4, 0x20, 0x0c, 0xfc, 0xef, 0x29, 0x72, 0xb5, 0xa8, 0x0b,
+  0x4a, 0xa5, 0x34, 0x54, 0x59, 0xaa, 0x5e, 0xbf, 0xda, 0x80, 0xcd, 0x8c, 0x6d, 0x36, 0x1f, 0xdd,
+  0x86, 0x04, 0x3f, 0xc6, 0x9e, 0x31, 0xd4, 0x2d, 0x2d, 0xfb, 0x7a, 0xd4, 0x74, 0x1e, 0xfa, 0xff,
+  0x3b, 0x1d, 0xbf, 0xcb, 0x59, 0xd6, 0x87, 0xbe, 0x79, 0xd6, 0xf5, 0xcc, 0xeb, 0xbe, 0x2f, 0xf5,
+  0xab, 0xee, 0xa9, 0xff, 0xd2, 0x8e, 0x6b, 0x71, 0x19, 0x8e, 0x9f, 0xba, 0xc9, 0x56, 0xda, 0xf5,
+  0xb7, 0x1e, 0x8f, 0x74, 0xa6, 0x73, 0x78, 0x7d, 0xf3, 0x20, 0x96, 0x25, 0x37, 0x9f, 0x25, 0x2f,
+  0x9f, 0xdb, 0xfa, 0x53, 0xd3, 0xf9, 0xa1, 0x31, 0x74, 0x73, 0x7b, 0xd3, 0x52, 0xdc, 0xda, 0x9f,
+  0x06, 0xd3, 0x87, 0x92, 0x5b, 0x1a, 0x6a, 0x05, 0x2e, 0x4b, 0x7e, 0xad, 0x5e, 0x76, 0xf2, 0x26,
+  0xf6, 0x71, 0x05, 0xe2, 0x95, 0x1a, 0x8c, 0xf0, 0x50, 0xab, 0x92, 0x03, 0x2f, 0xae, 0xba, 0xb6,
+  0x11, 0x84, 0x74, 0x12, 0xfc, 0xc2, 0x12, 0x54, 0x99, 0x6c, 0x65, 0xa1, 0x91, 0xd4, 0x3c, 0x0e,
+  0x71, 0x79, 0x80, 0xba, 0x8c, 0xfe, 0x63, 0xb9, 0x4b, 0x66, 0xca, 0x90, 0x2f, 0x6e, 0x8a, 0xae,
+  0x64, 0x8f, 0x86, 0x6a, 0xa9, 0xbb, 0xd7, 0xaf, 0x36, 0x68, 0x25, 0x7b, 0x4f, 0x4a, 0xb6, 0xad,
+  0xde, 0x12, 0xe2, 0xf7, 0xb8, 0x83, 0xce, 0x60, 0x63, 0xb1, 0x2b, 0xc0, 0x1d, 0xf2, 0x43, 0x0b,
+  0x49, 0x46, 0x33, 0x93, 0x0f, 0x8e, 0x93, 0xc4, 0x9b, 0x6e, 0xe6, 0xc2, 0xe9, 0x6e, 0xe1, 0xa4,
+  0x94, 0xb3, 0x05, 0xf0, 0xdd, 0x32, 0x80, 0xcd, 0xb6, 0xee, 0x09, 0x93, 0x1d, 0x52, 0x66, 0xce,
+  0xc7, 0xb4, 0x06, 0xb1, 0x09, 0x03, 0x46, 0x9e, 0x21, 0x29, 0x4d, 0x06, 0x01, 0x51, 0x2b, 0x0c,
+  0x18, 0x8a, 0x6a, 0x66, 0x0a, 0x66, 0xdd, 0x81, 0x50, 0x58, 0x57, 0x54, 0x64, 0x03, 0xbe, 0xe4,
+  0x1c, 0x1c, 0x36, 0x0b, 0xe3, 0xa6, 0x24, 0xef, 0x24, 0x4f, 0x7a, 0xa3, 0x05, 0xf1, 0x84, 0x2b,
+  0xef, 0x94, 0x60, 0x3a, 0x76, 0xdb, 0x74, 0x64, 0x11, 0xf3, 0xc5, 0xcf, 0xed, 0x29, 0x58, 0x23,
+  0x3f, 0xac, 0xa5, 0x9b, 0x4a, 0x42, 0x05, 0x97, 0xf9, 0x6d, 0x14, 0x9c, 0x14, 0xec, 0x0e, 0xba,
+  0x8c, 0x04, 0x89, 0xe7, 0x8c, 0xcf, 0x3a, 0x68, 0xc6, 0xbc, 0xc0, 0xf6, 0xf0, 0x8a, 0xe2, 0x0d,
+  0x51, 0xd3, 0x24, 0x0d, 0x49, 0x12, 0xcf, 0x93, 0xd9, 0x21, 0xf0, 0x1e, 0x48, 0xc7, 0x6f, 0xc4,
+  0x79, 0x59, 0x53, 0xff, 0xbd, 0x0c, 0xdd, 0x04, 0x57, 0x3f, 0x94, 0x91, 0x56, 0x1b, 0xe4, 0x6a,
+  0xd1, 0xd1, 0xa0, 0x8d, 0xdb, 0x2f, 0x50, 0x48, 0xa5, 0xac, 0xfd, 0x39, 0x2f, 0x49, 0x59, 0xfc,
+  0x89, 0x2f, 0x04, 0x06, 0x38, 0xa7, 0x80, 0xc3, 0x52, 0xb1, 0x72, 0xeb, 0xe9, 0x34, 0xc2, 0x7c,
+  0x00, 0x17, 0xc7, 0xf7, 0x22, 0x43, 0x3c, 0xc2, 0xfc, 0xf0, 0xf4, 0x1e, 0xf1, 0xf1, 0xb3, 0xfa,
+  0x41, 0x59, 0x9b, 0x31, 0xcd, 0xf3, 0x2e, 0xa0, 0x9d, 0x84, 0x26, 0x4e, 0xcd, 0xb4, 0x0e, 0x81,
+  0xf8, 0x0c, 0xb1, 0x03, 0xd3, 0x09, 0xc3, 0x6d, 0xb7, 0x40, 0x68, 0x23, 0x69, 0x00, 0x45, 0x24,
+  0x33, 0x97, 0x4f, 0x81, 0xde, 0xa5, 0x41, 0x3d, 0x79, 0xb0, 0xec, 0x8b, 0xb3, 0x19, 0x20, 0xfb,
+  0x9d, 0x0c, 0xca, 0x34, 0xbf, 0x2c, 0x40, 0x4a, 0x34, 0x8f, 0xa3, 0xc3, 0x77, 0x42, 0xf4, 0x11,
+  0x78, 0x7e, 0x67, 0x09, 0x46, 0xb7, 0xe1, 0x30, 0x15, 0xde, 0x8b, 0x06, 0x59, 0x32, 0xb9, 0x13,
+  0x8f, 0xa9, 0xcf, 0xba, 0xec, 0x16, 0xff, 0x3d, 0x29, 0x58, 0x36,
+};
+
+/* The text STREAM_Z holds: words chosen by a linear congruential generator, cut at 3,000 bytes. */
+static void stream_text(uint8_t *out) {
+  static const char *const words[] = {"lantern ", "road ", "starfall ", "wanderer ", "menu ", "title ", "the ", "of ", "chapter\n"};
+  uint32_t rng = 20261215u, n = 0;
+  while (n < 3000) {
+    rng = rng * 1664525u + 1013904223u;
+    const char *w = words[(rng >> 8) % 9];
+    for (uint32_t i = 0; w[i] != 0 && n < 3000; i++) out[n++] = (uint8_t)w[i];
+  }
+}
+
+/*
+ * Forged handles, arrays and ranges handed to bdj_inflate on open stream 1, with `in` (`zn` bytes), `out` (3,064),
+ * `ints` an int[] and `forged` a header inside a byte[]: each refused with its code, the block and the result area as
+ * they were, no access at or past `top`. Answers how many were.
+ */
+__attribute__((noinline)) static unsigned check_stream_refusals(uint32_t in, uint32_t out, uint32_t ints, uint32_t forged, uint32_t zn, uint32_t top) {
+  /* forged arguments, refused with the block and the result area as they were */
+  struct { uint32_t handle, in; int32_t in_off, in_len; uint32_t out; int32_t out_off, out_len; int32_t code; } cases[] = {
+    {0, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {2, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {BDJ_STREAMS_MAX, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {0xffffffffu, in, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_STREAM},
+    {1, 0, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, forged, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, forged, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, top, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, top + 8, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in + 8, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, ints, 0, 1, out, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0, 1, ints, 0, 1, BDJ_KERNEL_BAD_ARRAY},
+    {1, in, 0x7fffffff, 2, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, -1, 1, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, (int32_t)zn + 1, out, 0, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, 1, out, 3000 + 64, 1, BDJ_KERNEL_BAD_RANGE},
+    {1, in, 0, 1, out, 0, INT32_MIN, BDJ_KERNEL_BAD_RANGE},
+  };
+  enum { CASES = sizeof cases / sizeof cases[0] };
+  for (uint32_t i = 0; i < BDJ_RESULT_BYTES; i += 4) set_word(BDJ_HEAP_RESULT + i, 0xa5a5a5a5u ^ i);
+  uint8_t area[BDJ_RESULT_BYTES];
+  memcpy(area, block + BDJ_HEAP_RESULT, sizeof area);
+  uint32_t before = block_hash(BDJ_HEAP_HEADER_BYTES, top);
+  for (unsigned k = 0; k < CASES; k++) {
+    bdj_trace_max = 0;
+    int32_t c = bdj_inflate(cases[k].handle, cases[k].in, cases[k].in_off, cases[k].in_len, cases[k].out, cases[k].out_off, cases[k].out_len);
+    if (bdj_trace_max >= top) fail("a refused inflate read or wrote at or past the top", k);
+    if (c != cases[k].code) fail("an inflate handed a forged argument answered the wrong code", k);
+    else if (memcmp(area, block + BDJ_HEAP_RESULT, sizeof area) != 0) fail("a refused inflate wrote the result area", k);
+  }
+  if (block_hash(BDJ_HEAP_HEADER_BYTES, top) != before) fail("a refused inflate changed the block", 0);
+  return CASES;
+}
+
+/*
+ * The inflate streams over the host's memory (bdj_stream_memory), with arrays laid out by hand at `first` as
+ * check_kernels lays them out: refused before memory is registered; opened, refused for forged handles, states and
+ * arguments; a wrapped and a raw stream inflating STREAM_Z in small pieces to stream_text's bytes with zlib's Adler-32,
+ * nothing in the block changed outside the output range and no access at or past the top; a stream whose z_stream was
+ * overwritten refused, and closed all the same; resets; every piece given back with its guards whole.
+ */
+__attribute__((noinline)) static void check_streams(uint32_t first) {
+  enum { BYTES_ID = 3, INTS_ID };
+  uint32_t classes = first, class_chunk = first + 16;
+  uint32_t end = (class_chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_CLASS_RECORD_BYTES + 7) & ~7u;
+  uint8_t header[256];
+  memcpy(header, block, sizeof header);
+  set_word(classes, class_chunk);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY, classes);
+  set_word(BDJ_HEAP_CLASS_DIRECTORY_CAPACITY, 1);
+  uint32_t rec = bdj_class_record(BYTES_ID);
+  set_word(rec + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 1);
+  rec = bdj_class_record(INTS_ID);
+  set_word(rec + BDJ_CLASS_FLAGS, BDJ_CLASS_IS_LIVE | BDJ_CLASS_IS_ARRAY);
+  set_word(rec + BDJ_CLASS_ELEMENT_BYTES, 4);
+  set_word(BDJ_HEAP_TOP, end);
+  uint32_t zn = (uint32_t)sizeof STREAM_Z;
+  uint32_t in = bdj_alloc(16 + zn), raw = bdj_alloc(16 + zn - 6), out = bdj_alloc(16 + 3000 + 64), ints = bdj_alloc(16 + 64);
+  uint32_t holder = bdj_alloc(16 + 256);
+  set_word(in + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(in + BDJ_OBJECT_LENGTH, zn);
+  set_word(raw + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(raw + BDJ_OBJECT_LENGTH, zn - 6);
+  set_word(out + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(out + BDJ_OBJECT_LENGTH, 3000 + 64);
+  set_word(ints + BDJ_OBJECT_CLASS, INTS_ID);
+  set_word(ints + BDJ_OBJECT_LENGTH, 16);
+  set_word(holder + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(holder + BDJ_OBJECT_LENGTH, 256);
+  memcpy(block + in + 16, STREAM_Z, zn);
+  memcpy(block + raw + 16, STREAM_Z + 2, zn - 6);
+  uint32_t forged = holder + 16 + 64;
+  set_word(forged + BDJ_OBJECT_CLASS, BYTES_ID);
+  set_word(forged + BDJ_OBJECT_LENGTH, 32);
+  uint32_t top = word(BDJ_HEAP_TOP);
+  static uint8_t text[3000];
+  stream_text(text);
+  uint32_t a = 1, b = 0;
+  for (uint32_t i = 0; i < 3000; i++) {
+    a = (a + text[i]) % 65521u;
+    b = (b + a) % 65521u;
+  }
+  uint32_t adler = b << 16 | a;
+  unsigned bad = 0;
+
+  /* no memory registered: refused */
+  bdj_stream_memory(0, 0);
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_BAD_STREAM) bad++;
+  bdj_stream_memory(stream_take, stream_give);
+  if (stream_live != 0) bad++;
+  if (bdj_inflate_open(0, 0, 0) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_open(BDJ_STREAMS_MAX, 0, 0) != BDJ_KERNEL_BAD_STREAM) bad++;
+  if (bdj_inflate_open(1, 0, 2) != BDJ_KERNEL_BAD_ARGUMENT || bdj_inflate_open(1, out, 0) != BDJ_KERNEL_BAD_ARGUMENT) bad++;
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_OK || bdj_inflate_open(BDJ_STREAMS_MAX - 1, 0, 1) != BDJ_KERNEL_OK) bad++;
+  if (bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_BAD_STREAM || stream_live != 2) bad++;
+  if (bad != 0) fail("opening streams went wrong", bad);
+
+  /* the two streams, in pieces of 7 in and 100 out */
+  for (unsigned pass = 0; pass < 4; pass++) {
+    uint32_t handle = pass % 2 == 0 ? 1 : BDJ_STREAMS_MAX - 1, src = pass % 2 == 0 ? in : raw, n = pass % 2 == 0 ? zn : zn - 6;
+    memset(block + out + 16, 0, 3000 + 64);
+    uint32_t got = 0, used = 0;
+    int32_t z = 0;
+    for (unsigned calls = 0; calls < 100000 && z != 1; calls++) {
+      uint32_t give = n - used < 7 ? n - used : 7, room = 3000 + 64 - got < 100 ? 3000 + 64 - got : 100;
+      uint32_t lo = out + 16 + got, before_lo = block_hash(BDJ_HEAP_HEADER_BYTES, lo), before_hi = block_hash(lo + room, top);
+      bdj_trace_max = 0;
+      int32_t code = bdj_inflate(handle, src, (int32_t)used, (int32_t)give, out, (int32_t)got, (int32_t)room);
+      if (bdj_trace_max >= top) fail("an inflate read or wrote at or past the top", calls);
+      if (code != BDJ_KERNEL_OK) {
+        fail("an inflate was refused", calls);
+        break;
+      }
+      if (block_hash(BDJ_HEAP_HEADER_BYTES, lo) != before_lo || block_hash(lo + room, top) != before_hi) fail("an inflate changed the block outside its output", calls);
+      used += word(BDJ_HEAP_RESULT + BDJ_RESULT_IN);
+      got += word(BDJ_HEAP_RESULT + BDJ_RESULT_OUT);
+      z = (int32_t)word(BDJ_HEAP_RESULT + BDJ_RESULT_ZLIB);
+      if (z != 0 && z != 1 && z != -5) {
+        fail("an inflate answered a zlib code other than Z_OK, Z_STREAM_END and Z_BUF_ERROR", (unsigned)z);
+        break;
+      }
+    }
+    if (z != 1 || got != 3000 || used != n || memcmp(block + out + 16, text, 3000) != 0) fail("a stream did not inflate to its text", pass);
+    if (word(BDJ_HEAP_RESULT + BDJ_RESULT_SUM) != (pass % 2 == 0 ? adler : 1)) fail("a stream's Adler-32 is wrong", pass);
+    if (bdj_inflate_reset(handle) != BDJ_KERNEL_OK) fail("a reset was refused", pass);
+  }
+
+  unsigned refused = check_stream_refusals(in, out, ints, forged, zn, top);
+  if (bdj_inflate_reset(2) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_close(2) != BDJ_KERNEL_BAD_STREAM) fail("a reset or close of a handle not open was not refused", 0);
+
+  /* a stream whose z_stream was overwritten: refused, then closed all the same */
+  uint8_t *spoilt = NULL;
+  for (unsigned k = 0; k < 8; k++) if (stream_pieces[k] != NULL) spoilt = stream_pieces[k];
+  if (spoilt == NULL) fail("no stream piece to spoil", 0);
+  else {
+    uint32_t live = stream_live;
+    uint32_t handle = 0;
+    /* which handle it is: spoil a copy's worth and see which stream refuses */
+    uint8_t saved[64];
+    memcpy(saved, spoilt, sizeof saved);
+    memset(spoilt, 0x5a, sizeof saved);
+    if (bdj_inflate(1, in, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_STREAM) handle = 1;
+    else if (bdj_inflate(BDJ_STREAMS_MAX - 1, in, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_STREAM) handle = BDJ_STREAMS_MAX - 1;
+    if (handle == 0) fail("a stream whose z_stream was overwritten was not refused", 0);
+    else {
+      if (bdj_inflate_reset(handle) != BDJ_KERNEL_BAD_STREAM) fail("a reset of an overwritten stream was not refused", 0);
+      if (bdj_inflate_close(handle) != BDJ_KERNEL_BAD_STREAM || stream_live != live - 1) fail("an overwritten stream was not closed", 0);
+      if (bdj_inflate(handle, in, 0, 1, out, 0, 1) != BDJ_KERNEL_BAD_STREAM) fail("a closed stream was not refused", 0);
+      if (bdj_inflate_open(handle, 0, handle == 1 ? 0 : 1) != BDJ_KERNEL_OK) fail("a closed handle could not be opened again", 0);
+    }
+  }
+  if (bdj_inflate_close(1) != BDJ_KERNEL_OK || bdj_inflate_close(BDJ_STREAMS_MAX - 1) != BDJ_KERNEL_OK) fail("a stream did not close", 0);
+  if (stream_live != 0) fail("a stream's memory was not given back", stream_live);
+  if (stream_guards_broken != 0) fail("a stream wrote outside its memory", stream_guards_broken);
+  if (failures == 0) {
+    printf("native-check: streams on the host's memory: refused before it is registered; a wrapped and a raw stream inflated in pieces, the block unchanged outside the output, no access at or past the top; %u forged arguments refused; an overwritten state refused and closed; every piece given back, guards whole\n", refused);
+  }
+  bdj_stream_memory(0, 0);
+  memcpy(block, header, sizeof header);
+  memset(block + first, 0, top - first);
+  memset(block + BDJ_HEAP_HEADER_BYTES, 0, 2 * (((MAX_BYTES + 63) / 64 + 7) / 8 * 8));
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -1661,6 +1920,7 @@ int main(void) {
   check_free_spans(first);
   check_collect(first);
   check_kernels(first);
+  check_streams(first);
   check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];

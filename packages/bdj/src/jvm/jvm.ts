@@ -30,6 +30,7 @@ import { environmentModule } from './native/environment';
 import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
+import { closeStreamsOf } from './native/streams';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -161,6 +162,8 @@ interface Disposal {
 function dispose(d: Disposal): void {
   if (d.disposed) return;
   d.disposed = true;
+  // the C module's inflate streams the JVM's natives opened: their state would otherwise stay a root
+  closeStreamsOf(d.token);
   removeJvm(d.token, d.roots, d.ids);
 }
 
@@ -205,6 +208,11 @@ export class Jvm {
   readonly onLoop: boolean;
   private statusSlot = -1;
   private readonly disposal: Disposal;
+  /**
+   * The JVM's token in the process's heap, which what the JVM keeps outside it is tagged with (the C module's inflate
+   * streams, native/streams.ts) so that disposing the JVM can let it go.
+   */
+  readonly owner: object;
 
   constructor(readonly opts: JvmOptions) {
     configureHeap(opts.heapBytes);
@@ -217,6 +225,7 @@ export class Jvm {
     if (stress) setStress(true);
     crossCheckFromEnvironment();
     this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
+    this.owner = this.disposal.token;
     addJvm(this.disposal.token, this.disposal.roots);
     // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
     // cannot be read

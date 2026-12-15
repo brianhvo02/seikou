@@ -32,10 +32,14 @@ export interface NativeExports {
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
   bdj_crc32(crc: number, arr: number, off: number, len: number): number;
   bdj_adler32(adler: number, arr: number, off: number, len: number): number;
+  bdj_inflate_open(handle: number, state: number, nowrap: number): number;
+  bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
+  bdj_inflate_reset(handle: number): number;
+  bdj_inflate_close(handle: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_native_done', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect', 'bdj_crc32', 'bdj_adler32', 'bdj_inflate_open', 'bdj_inflate', 'bdj_inflate_reset', 'bdj_inflate_close'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -130,6 +134,28 @@ export interface NativeModule {
   crc32(crc: number, arr: number, off: number, len: number): number;
   /** The C module's Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as `crc32`, with its answers. */
   adler32(adler: number, arr: number, off: number, len: number): number;
+  /**
+   * Opens the C module's inflate stream `handle` (1 to STREAMS_MAX - 1; packages/bdj/native/streams.c), raw when
+   * `nowrap` is 1, zlib-wrapped when 0. On a WebAssembly module `state` is a byte[] of exactly INFLATE_STATE_BYTES
+   * that becomes the stream's state, written into the stream table HEAP_STREAMS names; on a native host's, 0 (the host
+   * gives the memory). A KERNEL_ code. streams.ts openStream calls it.
+   */
+  inflateOpen(handle: number, state: number, nowrap: number): number;
+  /**
+   * Inflates on stream `handle` from `inArr[inOff, inOff + inLen)` (inArr 0 only with inLen 0) into
+   * `outArr[outOff, outOff + outLen)`: KERNEL_OK with bytes consumed and written, the Adler-32, zlib's code and its
+   * message's index in the result area, or a refusal having written nothing. streams.ts streamInflate calls it.
+   */
+  inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
+  /** Starts stream `handle` again (zlib's inflateReset): a KERNEL_ code. */
+  inflateReset(handle: number): number;
+  /** Closes stream `handle` (zlib's inflateEnd, its table word cleared, a native host's memory given back): a KERNEL_ code. */
+  inflateClose(handle: number): number;
+  /**
+   * Whether the inflate streams' state is the host's memory outside the block (a native host, nativeModuleFrom) rather
+   * than byte[]s in the heap (WebAssembly, loadNativeModule): then the heap does not count it.
+   */
+  readonly hostStreams: boolean;
 }
 
 /** The C module as WebAssembly instantiates it, over a `WebAssembly.Memory` it may grow. */
@@ -186,7 +212,7 @@ function memoryFor(opts: { initialBytes: number; maxBytes: number }): WebAssembl
 
 /** The module's exports as a NativeModule, checked; registered for moduleOfBuffer. */
 function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): WasmNativeModule {
-  return moduleOver(instance.exports as unknown as NativeExports, memory, 'bdj.wasm');
+  return moduleOver(instance.exports as unknown as NativeExports, memory, 'bdj.wasm', false);
 }
 
 /**
@@ -196,10 +222,10 @@ function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): WasmN
  * goes on that buffer with createHeapOn, before any Jvm made with the module.
  */
 export function nativeModuleFrom(exports: NativeExports, buffer: ArrayBufferLike): NativeModule {
-  return moduleOver(exports, { buffer }, 'the native module');
+  return moduleOver(exports, { buffer }, 'the native module', true);
 }
 
-function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExports, memory: M, name: string): NativeModule & { readonly memory: M } {
+function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExports, memory: M, name: string, hostStreams: boolean): NativeModule & { readonly memory: M } {
   for (const key of EXPORTS) {
     if (typeof e[key] !== 'function') throw new Error(`${name} has no export ${key}: it is not this code's module`);
   }
@@ -226,6 +252,12 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
     crc32: (crc: number, arr: number, off: number, len: number) => e.bdj_crc32(crc, arr, off, len),
     adler32: (adler: number, arr: number, off: number, len: number) => e.bdj_adler32(adler, arr, off, len),
+    inflateOpen: (handle: number, state: number, nowrap: number) => e.bdj_inflate_open(handle, state, nowrap),
+    // called once an Inflater.inflateBytes, so without a wrapper of its own
+    inflate: e.bdj_inflate,
+    inflateReset: (handle: number) => e.bdj_inflate_reset(handle),
+    inflateClose: (handle: number) => e.bdj_inflate_close(handle),
+    hostStreams,
   };
   loaded.push(new WeakRef(module));
   return module;

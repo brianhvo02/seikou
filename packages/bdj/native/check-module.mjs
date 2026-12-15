@@ -30,7 +30,7 @@
 
 import { readFileSync } from 'node:fs';
 
-const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fmod', 'bdj_fmodf', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
+const EXPORTS = ['bdj_adler32', 'bdj_alloc', 'bdj_assignable', 'bdj_class_record', 'bdj_collect', 'bdj_crc32', 'bdj_fmod', 'bdj_fmodf', 'bdj_inflate', 'bdj_inflate_close', 'bdj_inflate_open', 'bdj_inflate_reset', 'bdj_layout_version', 'bdj_method_record', 'bdj_native_done', 'bdj_run', 'bdj_select', 'bdj_selftest', 'bdj_slot_check'];
 const SECTION_NAMES = { 0: 'custom', 1: 'type', 2: 'import', 3: 'function', 4: 'table', 5: 'memory', 6: 'global', 7: 'export', 8: 'start', 9: 'element', 10: 'code', 11: 'data', 12: 'data count' };
 const ALLOWED = new Set([0, 1, 2, 3, 4, 6, 7, 9, 10, 11, 12]);
 

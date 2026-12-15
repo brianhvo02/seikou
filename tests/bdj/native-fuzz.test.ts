@@ -52,7 +52,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_OK, RESULT_SUM, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, HEAP_STREAMS, INFLATE_STATE_BYTES, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -61,6 +61,7 @@ import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/
 import { codeFor, codeRejection, forceMidWorkCollections, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 import { resultWord } from '@seikou/bdj/jvm/native/kernels';
 import { adler32, crc32 } from '@seikou/bdj/jvm/zip';
+import { closeStream, openStream, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -1348,4 +1349,116 @@ describe('kernel exports handed forged arrays and ranges', () => {
     expect(hash()).toBe(before);
     for (const k of ['ok', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(400);
   }, 120_000);
+});
+
+describe('inflate streams handed forged handles, arrays and ranges', () => {
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it('10,000 seeded calls answer the refusal an independent check gives, or inflate within their ranges and the stream\'s state', () => {
+    const r = rng(SEED ^ 0x7a6c6962);
+    const byteClass = jvm.loader.arrayOf(jvm.loader.primitive('B'));
+    // the streams first, so no reference near an object below lands on a state array
+    const streams: NativeStream[] = [];
+    for (let k = 0; k < 4; k++) streams.push(openStream(jvm, k % 2 === 1)!);
+    const closed = openStream(jvm, false)!;
+    closeStream(closed);
+    const table = U32[HEAP_STREAMS >>> 2]!;
+    const stateOf = (h: number): number => U32[(table >>> 2) + h]!;
+    const objects: number[] = [];
+    const forged: number[] = [];
+    for (let k = 0; k < 300; k++) {
+      const pick = r(10);
+      if (pick < 7) {
+        const a = jvm.heap.newArray(byteClass, r(2000));
+        const b = U8.subarray(a + 16, a + 16 + U32[(a >>> 2) + 3]!);
+        for (let i = 0; i < b.length; i++) b[i] = r(256);
+        objects.push(a);
+        for (let at = (a + 16 + 7) & ~7; at + 16 <= a + 16 + b.length; at += 8) {
+          if (r(16) !== 0) continue;
+          I32[at >>> 2] = byteClass.classId;
+          I32[(at >>> 2) + 3] = r(2) === 0 ? r(64) : (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+          forged.push(at);
+        }
+      } else objects.push(jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('I')), r(40)));
+    }
+    const top = U32[HEAP_TOP >>> 2]!;
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    const starts = U32[HEAP_STARTS >>> 2]!;
+    const byteArrayLength = (ref: number): number => {
+      if (ref < first || ref % 8 !== 0 || ref + 16 > top) return -1;
+      if (((U8[starts + (ref >>> 6)]! >>> ((ref >>> 3) & 7)) & 1) === 0) return -1;
+      if (U32[ref >>> 2] !== byteClass.classId) return -1;
+      const n = U32[(ref >>> 2) + 3]!;
+      return n <= 0x7fffffff && ref + 16 + n <= top ? n : -1;
+    };
+    const anyInt = (): number => (r(0x10000) * 0x10000 + r(0x10000)) | 0;
+    const pickRef = (): number => {
+      const where = r(10);
+      return where < 7 ? objects[r(objects.length)]!
+        : where < 8 ? (objects[r(objects.length)]! + r(129) - 64) >>> 0
+        : where < 9 ? (r(2) === 0 ? forged[r(forged.length)]! : top + 8 * r(64))
+        : anyInt() >>> 0;
+    };
+    const pickRange = (n: number): [number, number] => {
+      const len0 = n < 0 ? 64 : n;
+      const shape = r(8);
+      const off = shape < 5 ? r(len0 + 1) : shape === 5 ? anyInt() : shape === 6 ? len0 + 1 + r(8) : -1 - r(8);
+      const len = shape < 5 ? r(Math.max(0, len0 - Math.max(off, 0)) + 1) : shape === 5 ? anyInt() : r(3) === 0 ? 0x7fffffff : r(16);
+      return [off, len];
+    };
+    const counts: Record<string, number> = {};
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const wrong: string[] = [];
+    for (let k = 0; k < 10_000 && wrong.length < 5; k++) {
+      const hw = r(10);
+      const open = streams[r(streams.length)]!;
+      const handle = hw < 8 ? open.handle : hw === 8 ? closed.handle : r(3) === 0 ? anyInt() : r(STREAMS_MAX + 8);
+      const isOpen = streams.some((s) => s.handle === handle);
+      const inRef = r(12) === 0 ? 0 : pickRef();
+      const outRef = pickRef();
+      const inN = inRef === 0 ? 0 : byteArrayLength(inRef);
+      const outN = byteArrayLength(outRef);
+      const [inOff, inLen] = inRef === 0 ? (r(2) === 0 ? [0, 0] : [r(4), r(4)]) : pickRange(inN);
+      const [outOff, outLen] = pickRange(outN);
+      const want = !isOpen ? KERNEL_BAD_STREAM
+        : inRef === 0 ? (inLen !== 0 ? KERNEL_BAD_ARRAY : outN < 0 ? KERNEL_BAD_ARRAY : outOff < 0 || outLen < 0 || outOff + outLen > outN ? KERNEL_BAD_RANGE : KERNEL_OK)
+        : inN < 0 ? KERNEL_BAD_ARRAY
+        : inOff < 0 || inLen < 0 || inOff + inLen > inN ? KERNEL_BAD_RANGE
+        : outN < 0 ? KERNEL_BAD_ARRAY
+        : outOff < 0 || outLen < 0 || outOff + outLen > outN ? KERNEL_BAD_RANGE
+        : KERNEL_OK;
+      count(want === KERNEL_OK ? 'ok' : want === KERNEL_BAD_STREAM ? 'bad stream' : want === KERNEL_BAD_ARRAY ? 'bad array' : 'bad range');
+      const before = Uint8Array.from(U8.subarray(0, top));
+      const code = native.inflate(handle, inRef, inOff, inLen, outRef, outOff, outLen);
+      const what = `call ${k}: inflate(${handle}, ${inRef}, ${inOff}, ${inLen}, ${outRef}, ${outOff}, ${outLen})`;
+      if (code !== want) {
+        wrong.push(`${what} answered ${code}, not ${want}`);
+        continue;
+      }
+      const after = U8.subarray(0, top);
+      // what may change: the result area on success, the output range, the stream's state
+      const may: [number, number][] = [];
+      if (code === KERNEL_OK) {
+        const written = resultWord(RESULT_OUT) >>> 0;
+        const consumed = resultWord(RESULT_IN) >>> 0;
+        if (written > outLen || consumed > inLen) wrong.push(`${what}: wrote ${written}, consumed ${consumed}`);
+        may.push([0, HEAP_HEADER_BYTES], [outRef + 16 + outOff, outRef + 16 + outOff + outLen], [stateOf(handle), stateOf(handle) + 16 + INFLATE_STATE_BYTES]);
+      }
+      may.sort((a, b) => a[0] - b[0]);
+      let at = 0;
+      for (const [lo, hi] of [...may, [top, top] as [number, number]]) {
+        if (lo > at && Buffer.compare(before.subarray(at, lo), after.subarray(at, lo)) !== 0) wrong.push(`${what} changed bytes in [${at}, ${lo})`);
+        at = Math.max(at, hi);
+      }
+      // now and then, a stream begins again
+      if (r(50) === 0) expect(native.inflateReset(open.handle)).toBe(KERNEL_OK);
+    }
+    console.log(`native stream fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong, 'calls').toEqual([]);
+    for (const k of ['ok', 'bad stream', 'bad array', 'bad range']) expect(counts[k] ?? 0, k).toBeGreaterThan(400);
+    for (const s of streams) closeStream(s);
+  }, 300_000);
 });

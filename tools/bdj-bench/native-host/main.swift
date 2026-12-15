@@ -46,6 +46,8 @@ guard let p = mmap(nil, Block.reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0
 }
 if bdj_attach(p.assumingMemoryBound(to: UInt8.self)) != 0 { fatal("the reservation's start is not 8-aligned") }
 Block.base = p
+// the inflate streams' state: the C library's heap, outside the reservation, so that no offset in the block reaches it
+bdj_stream_memory({ bytes in malloc(Int(bytes)) }, { at in free(at) })
 
 // MARK: helpers over the C API
 
@@ -202,6 +204,16 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("adler32", { c, _, _, n, a, _ in
         JSValueMakeNumber(c, Double(bdj_adler32(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))))))
     }),
+    // inflate streams (streams.c), their state in memory the host gives (bdj_stream_memory, below)
+    ("inflate_open", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_inflate_open(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2)))))
+    }),
+    ("inflate", { c, _, _, n, a, _ in
+        JSValueMakeNumber(c, Double(bdj_inflate(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), Int32(bitPattern: u32(arg(c, n, a, 2))), Int32(bitPattern: u32(arg(c, n, a, 3))),
+                                                u32(arg(c, n, a, 4)), Int32(bitPattern: u32(arg(c, n, a, 5))), Int32(bitPattern: u32(arg(c, n, a, 6))))))
+    }),
+    ("inflate_reset", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_reset(u32(arg(c, n, a, 0))))) }),
+    ("inflate_close", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_inflate_close(u32(arg(c, n, a, 0))))) }),
     ("stats_start", { c, _, _, _, _, _ in host_stats_start(); return JSValueMakeUndefined(c) }),
     ("stats_read", { c, _, _, _, _, _ in
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))

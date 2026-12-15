@@ -1,8 +1,10 @@
 /*
  * Original code for Seikou: java.util.zip and java.util.jar natives of the BD-J virtual machine. ZipFile handles
- * stand for ZipArchives read whole from the Vfs; Inflater and Deflater handles for streams over zip.ts's inflateRaw
- * coroutine and DeflateEncoder, with the zlib wrapper (RFC 1950) when nowrap is false. The fields the JDK's C code
- * updates (off, len, finished, needDict, setParams) are updated the same way.
+ * stand for ZipArchives read whole from the Vfs. An Inflater's handle stands for a stream of zlib's inflate in the C
+ * module (native/streams.ts) when the JVM has one and the stream can be opened, else for a ZInflater over zip.ts's
+ * inflateRaw coroutine; a Deflater's for zip.ts's DeflateEncoder; each with the zlib wrapper (RFC 1950) when nowrap is
+ * false. The fields the JDK's C code updates (off, len, finished, needDict, setParams) are updated the same way, and a
+ * corrupt stream's DataFormatException carries zlib's message whichever inflater ran.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -14,7 +16,10 @@ import type { Jvm } from '../jvm';
 import type { Vfs } from '../vfs';
 import { DeflateEncoder, ZipArchive, ZipError, adler32, crc32, inflateRaw } from '../zip';
 import type { InflateCoroutine, ZipEntry } from '../zip';
-import { arrayLength, bytes } from '../object';
+import { arrayLength, bytes, classOf, getInt, getRef, setInt } from '../object';
+import { INFLATE_MESSAGES, closeStream, openStream, streamInflate, streamReset } from '../native/streams';
+import type { NativeStream } from '../native/streams';
+import { perClass, slotOf } from './intrinsics/common';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeContext, NativeTable } from './index';
 import { offHeap } from './unsafe';
@@ -38,9 +43,42 @@ interface Handles {
   /** zip_util's cache of open zips: an open of a file that is open already, and unchanged, shares its handle. */
   readonly open: Map<string, bigint>;
   readonly entries: Map<bigint, ZipEntry>;
-  readonly inflaters: Map<bigint, ZInflater>;
+  readonly inflaters: Map<bigint, InflaterEntry>;
   readonly deflaters: Map<bigint, ZDeflater>;
 }
+
+/**
+ * An Inflater's native state. `init` makes it with nothing else; the first `inflateBytes` records the Inflater (`at`)
+ * and opens its stream: one in the C module when the JVM has one and it can be opened, else a ZInflater (`ts`) for the
+ * stream's life.
+ */
+interface InflaterEntry {
+  readonly nowrap: boolean;
+  /** The Inflater's reference, from its first inflateBytes; 0 before. */
+  at: number;
+  stream: NativeStream | null;
+  ts: ZInflater | null;
+  /** The C stream's Adler-32 after its last call. */
+  adler: number;
+}
+
+/** The slots of the Inflater fields inflateBytes reads and writes, by the Inflater's class. */
+const inflaterSlots = perClass((cls) => ({
+  buf: slotOf(cls, 'buf', '[B'),
+  off: slotOf(cls, 'off', 'I'),
+  len: slotOf(cls, 'len', 'I'),
+  finished: slotOf(cls, 'finished', 'Z'),
+  needDict: slotOf(cls, 'needDict', 'Z'),
+}));
+
+/** zlib's return codes, as the C module's inflate answers them. */
+const Z_STREAM_END = 1;
+const Z_NEED_DICT = 2;
+const Z_DATA_ERROR = -3;
+const Z_MEM_ERROR = -4;
+const Z_BUF_ERROR = -5;
+/** zlib's message for a stream whose Adler-32 trailer is not its data's. */
+const CHECK_FAILED = INFLATE_MESSAGES[15]!;
 
 const perVm = new WeakMap<Jvm, Handles>();
 
@@ -97,26 +135,16 @@ function readWhole(vfs: Vfs, path: string): Uint8Array | Promise<Uint8Array> | n
   return step(0);
 }
 
-const ZLIB_MESSAGES: Readonly<Record<string, string>> = {
-  'inflate: invalid block type': 'invalid block type',
-  'inflate: stored block length mismatch': 'invalid stored block lengths',
-  'inflate: bad dynamic header': 'too many length or distance symbols',
-  'inflate: over-subscribed Huffman code': 'invalid code lengths set',
-  'inflate: incomplete Huffman code': 'invalid code lengths set',
-  'inflate: repeat with no previous length': 'invalid bit length repeat',
-  'inflate: too many code lengths': 'invalid bit length repeat',
-  'inflate: no end-of-block code': 'invalid code -- missing end-of-block',
-  'inflate: invalid Huffman code': 'invalid code lengths set',
-  'inflate: invalid literal/length code': 'invalid literal/length code',
-  'inflate: invalid length symbol': 'invalid literal/length code',
-  'inflate: invalid distance symbol': 'invalid distance code',
-  'inflate: distance too far back': 'invalid distance too far back',
-};
+/** A corrupt stream, with zlib's message for it (Java's DataFormatException). */
+export class DataFormat extends Error {}
 
-class DataFormat extends Error {}
-
-/** zlib's inflate over inflateRaw: the RFC 1950 header and Adler-32 trailer unless nowrap. */
-class ZInflater {
+/**
+ * zlib's inflate over inflateRaw: the RFC 1950 header and Adler-32 trailer unless nowrap, with zlib's messages for a
+ * corrupt stream. A header that asks for a preset dictionary sets needDict with its two bytes consumed, and every later
+ * call consumes nothing and returns 0 (a dictionary is never set). The Inflater natives' inflater when the C module's
+ * is not there; tests hold it to the C module's.
+ */
+export class ZInflater {
   private raw: InflateCoroutine = inflateRaw();
   /** The bytes inflateRaw holds, of which its `remaining` are the unconsumed tail. */
   private window = new Uint8Array(0);
@@ -124,7 +152,7 @@ class ZInflater {
   private trailer: number[] = [];
   /** Input not yet handed to the header, the body or the trailer. */
   private pend = new Uint8Array(0);
-  private phase: 'header' | 'body' | 'trailer' | 'done';
+  private phase: 'header' | 'dict' | 'body' | 'trailer' | 'done';
   adler = 1;
   needDict = false;
   /** The Java buffer range the unconsumed bytes came from, so a repeated call does not feed them twice. */
@@ -152,6 +180,7 @@ class ZInflater {
   }
 
   inflate(out: Uint8Array, offset: number, length: number): number {
+    if (this.phase === 'dict') return 0;
     if (this.phase === 'header') {
       while (this.header.length < 2 && this.pend.length > 0) {
         this.header.push(this.pend[0]!);
@@ -162,11 +191,12 @@ class ZInflater {
       if (((cmf << 8) | flg) % 31 !== 0) throw new DataFormat('incorrect header check');
       if ((cmf & 15) !== 8) throw new DataFormat('unknown compression method');
       if ((cmf >> 4) + 8 > 15) throw new DataFormat('invalid window size');
-      this.phase = 'body';
       if (flg & 0x20) {
+        this.phase = 'dict';
         this.needDict = true;
         return 0;
       }
+      this.phase = 'body';
     }
     let n = 0;
     if (this.phase === 'body') {
@@ -182,7 +212,7 @@ class ZInflater {
       try {
         n = this.raw.pull(out, offset, length);
       } catch (e) {
-        if (e instanceof ZipError) throw new DataFormat(ZLIB_MESSAGES[e.message] ?? e.message.replace(/^inflate: /, ''));
+        if (e instanceof ZipError) throw new DataFormat(e.message.replace(/^inflate: /, ''));
         throw e;
       }
       if (!this.nowrap) this.adler = adler32(out, offset, offset + n, this.adler);
@@ -419,7 +449,7 @@ export function registerZipNatives(natives: NativeTable): void {
     'java/util/zip/Inflater.init(Z)J': (ctx, nowrap) => {
       const h = handles(ctx.jvm);
       const id = h.next++;
-      h.inflaters.set(id, new ZInflater(nowrap === 1));
+      h.inflaters.set(id, { nowrap: nowrap === 1, at: 0, stream: null, ts: null, adler: 1 });
       return id;
     },
     'java/util/zip/Inflater.setDictionary(J[BII)V': (ctx) => ctx.jvm.throwNew('java/lang/IllegalArgumentException', 'preset dictionaries are not supported'),
@@ -427,12 +457,40 @@ export function registerZipNatives(natives: NativeTable): void {
       const jvm = ctx.jvm;
       const bad = checkRange(jvm, b, off as number, len as number);
       if (bad) return bad;
-      const inf = handles(jvm).inflaters.get(addr as bigint);
-      if (!inf) return jvm.throwNew('java/lang/NullPointerException');
+      const e = handles(jvm).inflaters.get(addr as bigint);
+      if (!e) return jvm.throwNew('java/lang/NullPointerException');
       const o = self as JObject;
-      const buf = jvm.getField(o, 'buf', '[B');
-      const inOff = jvm.getField(o, 'off', 'I') as number;
-      const inLen = jvm.getField(o, 'len', 'I') as number;
+      if (e.at === 0) {
+        e.at = o;
+        if (jvm.module !== undefined) e.stream = openStream(jvm, e.nowrap);
+        if (e.stream === null) e.ts = new ZInflater(e.nowrap);
+      }
+      const slots = inflaterSlots(classOf(o));
+      const buf = getRef(o, slots.buf) as JArray | null;
+      const inOff = getInt(o, slots.off);
+      const inLen = getInt(o, slots.len);
+      if (e.stream !== null) {
+        const a = streamInflate(e.stream, buf, buf === null ? 0 : inOff, buf === null ? 0 : inLen, b as JArray, off as number, len as number);
+        // only a forged Inflater or state makes C refuse, or zlib answer anything but these
+        if (a.code !== 0) return jvm.throwNew('java/lang/InternalError', `inflate: the C module refused the call (${a.code})`);
+        if (a.zlib === Z_DATA_ERROR) {
+          if (a.message === null) return jvm.throwNew('java/lang/InternalError', 'inflate: zlib ended with a message not on the list');
+          // getAdler then answers what ZInflater's does: the sum over every byte inflated when the trailer is wrong, the
+          // sum before this call for a fault inside the data
+          if (a.message === CHECK_FAILED) e.adler = a.adler;
+          return jvm.throwNew('java/util/zip/DataFormatException', a.message);
+        }
+        if (a.zlib === Z_MEM_ERROR) return jvm.throwNew('java/lang/OutOfMemoryError');
+        if (a.zlib < 0 && a.zlib !== Z_BUF_ERROR) return jvm.throwNew('java/lang/InternalError', `inflate: zlib answered ${a.zlib}`);
+        const consumed = buf === null ? 0 : a.consumed;
+        setInt(o, slots.off, inOff + consumed);
+        setInt(o, slots.len, inLen - consumed);
+        if (a.zlib === Z_STREAM_END) setInt(o, slots.finished, 1);
+        if (a.zlib === Z_NEED_DICT) setInt(o, slots.needDict, 1);
+        e.adler = a.adler;
+        return a.written;
+      }
+      const inf = e.ts!;
       const last = inf.last;
       if (!(last && last.buf === buf && last.off === inOff && last.len === inLen && inf.remaining === inLen) && inLen > 0 && buf !== null) {
         inf.give(bytesOf(buf, inOff, inLen).slice());
@@ -440,25 +498,36 @@ export function registerZipNatives(natives: NativeTable): void {
       let n: number;
       try {
         n = inf.inflate(bytesOf(b), off as number, len as number);
-      } catch (e) {
-        if (e instanceof DataFormat) return jvm.throwNew('java/util/zip/DataFormatException', e.message);
-        throw e;
+      } catch (err) {
+        if (err instanceof DataFormat) return jvm.throwNew('java/util/zip/DataFormatException', err.message);
+        throw err;
       }
       const consumed = Math.max(0, inLen - inf.remaining);
-      jvm.setField(o, 'off', 'I', inOff + consumed);
-      jvm.setField(o, 'len', 'I', inLen - consumed);
+      setInt(o, slots.off, inOff + consumed);
+      setInt(o, slots.len, inLen - consumed);
       inf.last = { buf, off: inOff + consumed, len: inLen - consumed };
-      if (inf.finished) jvm.setField(o, 'finished', 'Z', 1);
-      if (inf.needDict) jvm.setField(o, 'needDict', 'Z', 1);
+      if (inf.finished) setInt(o, slots.finished, 1);
+      if (inf.needDict) setInt(o, slots.needDict, 1);
       return n;
     },
-    'java/util/zip/Inflater.getAdler(J)I': (ctx, addr) => (handles(ctx.jvm).inflaters.get(addr as bigint)?.adler ?? 1) | 0,
-    'java/util/zip/Inflater.reset(J)V': (ctx, addr) => {
-      const h = handles(ctx.jvm);
-      const inf = h.inflaters.get(addr as bigint);
-      if (inf) h.inflaters.set(addr as bigint, new ZInflater(inf.nowrap));
+    'java/util/zip/Inflater.getAdler(J)I': (ctx, addr) => {
+      const e = handles(ctx.jvm).inflaters.get(addr as bigint);
+      return ((e?.stream ? e.adler : e?.ts?.adler) ?? 1) | 0;
     },
-    'java/util/zip/Inflater.end(J)V': (ctx, addr) => void handles(ctx.jvm).inflaters.delete(addr as bigint),
+    'java/util/zip/Inflater.reset(J)V': (ctx, addr) => {
+      const e = handles(ctx.jvm).inflaters.get(addr as bigint);
+      if (!e) return;
+      if (e.stream !== null) {
+        streamReset(e.stream);
+        e.adler = 1;
+      } else if (e.ts !== null) e.ts = new ZInflater(e.nowrap);
+    },
+    'java/util/zip/Inflater.end(J)V': (ctx, addr) => {
+      const h = handles(ctx.jvm);
+      const e = h.inflaters.get(addr as bigint);
+      if (e?.stream) closeStream(e.stream);
+      h.inflaters.delete(addr as bigint);
+    },
 
     'java/util/zip/Deflater.initIDs()V': none,
     'java/util/zip/Deflater.init(IIZ)J': (ctx, level, _strategy, nowrap) => {

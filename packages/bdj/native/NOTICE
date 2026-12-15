@@ -26,7 +26,9 @@ WebAssembly are indices into such a table); at most one global, the stack pointe
 block's NATIVE_AREA, which also holds its stack. Its exports are bdj_alloc, bdj_run (the instruction loop),
 bdj_collect (the collector), bdj_native_done, bdj_layout_version, bdj_fmod and bdj_fmodf (the remainder, exported so
 that tests can compare it with JavaScript's), the kernels bdj_crc32 and bdj_adler32 (zlib's sums over a Java byte[]),
-and the checks bdj_selftest (the build), bdj_class_record, bdj_method_record, bdj_assignable and bdj_select (the
+the inflate streams bdj_inflate_open, bdj_inflate, bdj_inflate_reset and bdj_inflate_close (zlib's inflate, one
+stream per java.util.zip.Inflater, its state in a byte[] the module names through a stream table in the block; the
+module's table holds the two allocator functions zlib calls), and the checks bdj_selftest (the build), bdj_class_record, bdj_method_record, bdj_assignable and bdj_select (the
 tables), and bdj_slot_check (a thread's slots).
 
 What it may link in future, and what then must be recorded here: nothing from Emscripten's libc or compiler-rt is

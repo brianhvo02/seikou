@@ -37,6 +37,12 @@ export function resetKernelCounts(): void {
   refused = zeroCounts();
 }
 
+/** Counts one call of kernel `name` as handled by C, or as refused (for the files here that make the calls). */
+export function countKernel(name: KernelName, wasHandled: boolean): void {
+  if (wasHandled) handled[name]++;
+  else refused[name]++;
+}
+
 /**
  * The word at `field` (a RESULT_ offset of the layout) of the result area, as a signed 32-bit number: what the last
  * kernel call that wrote it left there.
