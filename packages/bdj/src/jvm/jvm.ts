@@ -27,7 +27,7 @@ import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 import type { NativeModule } from './native/module';
 import { environmentModule } from './native/environment';
-import { closeTables, openTables, type JvmTables } from './native/tables';
+import { closeTables, openTables, tableMirrorMade, type JvmTables } from './native/tables';
 import { frameCount, frameMethod, framePc } from './native/frames';
 import { closeNativeThreads } from './native/threads-native';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
@@ -427,6 +427,7 @@ export class Jvm {
       const loaderField = classClass.findField('classLoader', 'Ljava/lang/ClassLoader;');
       if (loaderField) setRef(m, loaderField.slot, cls.loader);
       cls.mirror = m;
+      if (this.tables !== undefined) tableMirrorMade(this.tables, cls);
     }
     return cls.mirror;
   }

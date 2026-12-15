@@ -37,6 +37,8 @@
         { "name": "HEAP_METHOD_DIRECTORY", "offset": 200, "bytes": 4, "doc": "The address of the method records' directory, laid out as the class directory's; 0 while no method records are kept." },
         { "name": "HEAP_METHOD_DIRECTORY_CAPACITY", "offset": 204, "bytes": 4, "doc": "How many chunk addresses the method directory holds." },
         { "name": "HEAP_TABLE_CLASS", "offset": 208, "bytes": 4, "doc": "The class id of table objects: the untraced int[]-like objects every table (directory, chunk, display, vtable, interface table, method table, code, exception table) is allocated as; 0 while none exists." },
+        { "name": "HEAP_MONITORS", "offset": 212, "bytes": 4, "doc": "The address of the monitor table (the payload of an untraced object of its own, OBJECT_HEADER_BYTES into it): HEAP_MONITORS_CAPACITY entries of MONITOR_ENTRY_BYTES, indexed by an object's OBJECT_MONITOR word; 0 while no object has a monitor. It is in the block in both modes, so that TypeScript and the C loop read and write one monitor state: an index below the capacity names an entry; entry 0 is never used." },
+        { "name": "HEAP_MONITORS_CAPACITY", "offset": 216, "bytes": 4, "doc": "The entries the monitor table holds; an OBJECT_MONITOR index at or past it names no entry (code over the block then leaves the monitor to TypeScript)." },
         { "name": "NATIVE_AREA", "offset": 256, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
         { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
         { "name": "HEAP_HEADER_BYTES", "value": 65792, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
@@ -48,10 +50,22 @@
       "entries": [
         { "name": "OBJECT_CLASS", "offset": 0, "bytes": 4, "doc": "The object's class id." },
         { "name": "OBJECT_HASH", "offset": 4, "bytes": 4, "doc": "The identity hash in the low 31 bits; the top bit is reserved and always 0." },
-        { "name": "OBJECT_MONITOR", "offset": 8, "bytes": 4, "doc": "The index of the object's monitor in the monitor table; 0 for none." },
+        { "name": "OBJECT_MONITOR", "offset": 8, "bytes": 4, "doc": "The index of the object's entry in the monitor table (HEAP_MONITORS); 0 for none." },
         { "name": "OBJECT_LENGTH", "offset": 12, "bytes": 4, "doc": "An array's length; for any other object, the index of its native data in the data table, 0 for none." },
         { "name": "OBJECT_HEADER_BYTES", "value": 16, "doc": "The bytes of an object's header." },
         { "name": "SLOT_BYTES", "value": 8, "doc": "The bytes of one field slot." }
+      ]
+    },
+    {
+      "name": "monitor entry",
+      "about": "One entry of the monitor table (HEAP_MONITORS), by the index in an object's OBJECT_MONITOR word: the monitor's owner and count, which TypeScript (threads.ts, through store.ts) and the C loop both read and write, so that a monitor taken in either is taken for both. The threads blocked entering it and those waiting on it are TypeScript's (store.ts keeps them by the same index); MONITOR_QUEUED tells code over the block that a release must be TypeScript's, since one of them may have to be woken. An entry is given to an object by TypeScript the first time its monitor is used, and freed when a collection frees the object.",
+      "entries": [
+        { "name": "MONITOR_OWNER", "offset": 0, "bytes": 4, "doc": "The token (THREAD_TOKEN, JThread.token) of the thread that owns the monitor; 0 when it is free." },
+        { "name": "MONITOR_COUNT", "offset": 4, "bytes": 4, "doc": "How many times the owner has entered it (monitors are reentrant); 0 when it is free." },
+        { "name": "MONITOR_FLAGS", "offset": 8, "bytes": 4, "doc": "The MONITOR_ bits below." },
+        { "name": "MONITOR_OBJECT", "offset": 12, "bytes": 4, "doc": "The object the entry belongs to (its offset); 0 for a free entry." },
+        { "name": "MONITOR_ENTRY_BYTES", "value": 16, "doc": "The bytes of a monitor entry." },
+        { "name": "MONITOR_QUEUED", "value": 1, "doc": "Flag: some thread is blocked entering the monitor or is taking it back after a wait: its final release is TypeScript's, which hands it on." }
       ]
     },
     {
@@ -83,7 +97,8 @@
         { "name": "CLASS_ITABLE_LENGTH", "offset": 44, "bytes": 4, "doc": "The interface table's pairs." },
         { "name": "CLASS_INTERFACE_METHODS", "offset": 48, "bytes": 4, "doc": "For an interface, how many interface method slots it has (the length of every class's method table for it); 0 otherwise." },
         { "name": "CLASS_INSTANCE_BYTES", "offset": 52, "bytes": 4, "doc": "The bytes an instance takes, the object header included and rounded up to 8; 0 for array, interface and primitive classes." },
-        { "name": "CLASS_RECORD_BYTES", "value": 64, "doc": "The bytes of a class record (its last 8 are unused)." },
+        { "name": "CLASS_MIRROR", "offset": 56, "bytes": 4, "doc": "The class's java.lang.Class object (whose monitor a synchronized static method of the class takes), once TypeScript has made it; 0 before." },
+        { "name": "CLASS_RECORD_BYTES", "value": 64, "doc": "The bytes of a class record (its last 4 are unused)." },
         { "name": "CLASS_IS_LIVE", "value": 1, "doc": "Flag: the record describes a class of a live virtual machine." },
         { "name": "CLASS_IS_DEAD", "value": 2, "doc": "Flag: the record's class belonged to a disposed virtual machine; nothing else in the record is kept." },
         { "name": "CLASS_IS_INTERFACE", "value": 4, "doc": "Flag: an interface." },
@@ -157,7 +172,8 @@
         { "name": "THREAD_EXCEPTION", "offset": 52, "bytes": 4, "doc": "The exception being thrown on the thread (an object's offset; 0 for none): set by the loop when it stops an unwind (EXIT_THROW, or EXIT_BUDGET or EXIT_RESOLVE in the middle of one), and by TypeScript to have the loop throw it (an exception TypeScript made, or one a native threw). While it is not 0, the next run first unwinds it from the top frame's pc, searching that frame's exception table from entry THREAD_UNWIND_FROM; the loop sets it back to 0 at the handler that takes it. A root of the collector while not 0." },
         { "name": "THREAD_ENTRY_DEPTH", "offset": 56, "bytes": 4, "doc": "The depth of the frame a run of the loop was entered at, set by TypeScript before the run (at least 1): a return from a frame at that depth or below, or an unwind out of one, exits to TypeScript (EXIT_RETURNED, EXIT_THROW) instead of continuing in the caller." },
         { "name": "THREAD_UNWIND_FROM", "offset": 60, "bytes": 4, "doc": "While THREAD_EXCEPTION is not 0: the entry of the top frame's exception table the unwind's search continues at (0 to search it whole). The loop sets it when it stops an unwind in the middle of a table (EXIT_RESOLVE for a catch class, EXIT_BUDGET), and to 0 when it moves to a caller or a handler takes the exception; TypeScript sets it past an entry whose catch class could not be resolved, so that the search goes on without it, as the TypeScript interpreter's goes on." },
-        { "name": "THREAD_RECORD_BYTES", "value": 64, "doc": "The bytes of a thread record." },
+        { "name": "THREAD_TOKEN", "offset": 64, "bytes": 4, "doc": "The thread's monitor token: the number a monitor entry's MONITOR_OWNER holds while the thread owns the monitor (JThread.token, never 0, unique in the process)." },
+        { "name": "THREAD_RECORD_BYTES", "value": 72, "doc": "The bytes of a thread record." },
         { "name": "THREAD_IS_LIVE", "value": 1, "doc": "Flag: the thread's areas are kept; its record and areas may be read." },
         { "name": "THREAD_IS_DEAD", "value": 2, "doc": "Flag: the thread finished or its virtual machine was disposed; its areas are no longer kept and every other word of the record is 0." },
         { "name": "THREAD_INITIAL_SLOTS", "value": 1024, "doc": "The slots a new thread's values area holds (8 KiB): small, since a thread's areas are in the heap, and most threads stay shallow." },
@@ -178,9 +194,10 @@
         { "name": "FRAME_END", "offset": 20, "bytes": 4, "doc": "The slot index one past the frame's last slot (FRAME_BASE plus the method's METHOD_FRAME_SLOTS; FRAME_BASE for a marker): the collector reads the thread's slots up to the top frame's." },
         { "name": "FRAME_FLAGS", "offset": 24, "bytes": 4, "doc": "The FRAME_ bits below." },
         { "name": "FRAME_RESULT_SLOTS", "offset": 28, "bytes": 4, "doc": "The slots the call that pushed the frame leaves on its caller's stack when it returns: the return slots of the call site's method (METHOD_SHAPE >> 16 of the resolved method, the pushed method's own when TypeScript pushes it). A return leaves its caller's sp at the frame's FRAME_BASE plus these, whatever the return instruction was, so a frame's caller keeps the depths the code check proved for the call." },
-        { "name": "FRAME_RECORD_BYTES", "value": 32, "doc": "The bytes of a frame record." },
+        { "name": "FRAME_LOCK", "offset": 32, "bytes": 4, "doc": "With FRAME_HOLDS_LOCK: the object whose monitor the frame's synchronized method holds (its receiver, or its class's java.lang.Class object), given back when the frame returns or an exception leaves it; 0 otherwise." },
+        { "name": "FRAME_RECORD_BYTES", "value": 40, "doc": "The bytes of a frame record (its last 4 are unused)." },
         { "name": "FRAME_HAS_CONTINUATION", "value": 1, "doc": "Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its caller." },
-        { "name": "FRAME_HOLDS_LOCK", "value": 2, "doc": "Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it." },
+        { "name": "FRAME_HOLDS_LOCK", "value": 2, "doc": "Flag: the frame's method is synchronized and holds the monitor of the object at FRAME_LOCK." },
         { "name": "FRAME_WIDE_RESULT", "value": 4, "doc": "Flag: the native call pending at FRAME_PC returns a double, which takes two slots." },
         { "name": "FRAME_MARKER", "value": 8, "doc": "Flag: a native method's frame while it runs, with no slots (FRAME_BASE = FRAME_SP = FRAME_END)." }
       ]

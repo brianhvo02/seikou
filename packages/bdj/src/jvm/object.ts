@@ -10,7 +10,7 @@
 import type { JClass, JField } from './loader';
 import type { Monitor } from './threads';
 import type { ArrayData, JValue, Ref } from './values';
-import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, MONITOR_VALUES, STRESS, U16, U32, bindData, bindMonitor, check, unbindMonitor } from './store';
+import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, MONITOR_VALUES, STRESS, U16, U32, bindData, bindMonitor, check, enterMonitor, exitMonitor, unbindMonitor, type BlockMonitor } from './store';
 
 /*
  * The layout (collector.ts): a 16-byte header, then 8 bytes a field at `at + 16 + 8 * slot` (an int-like value, a
@@ -241,17 +241,40 @@ export function declareStatic(c: JClass, desc: string): number {
 }
 
 /** The object's monitor, or null before it has one. */
-export function monitorOf(o: Ref): Monitor | null {
+export function monitorOf(o: Ref): BlockMonitor | null {
   if (STRESS) check(o);
   const i = U32[(o >>> 2) + 2]!;
   return i === 0 ? null : MONITOR_VALUES[i]!;
 }
 
-/** Gives the object its monitor (or clears it with null). */
+/**
+ * Gives the object a monitor in the state of `m` (or clears it with null): its owner and count are copied into the
+ * block's monitor table, its entry and wait sets kept. Throws a RangeError when the heap has no room for it.
+ */
 export function setMonitor(o: Ref, m: Monitor | null): void {
   if (STRESS) check(o);
   unbindMonitor(o);
-  if (m !== null) bindMonitor(o, m);
+  if (m !== null && !bindMonitor(o, m)) throw new RangeError('the heap has no room for a monitor');
+}
+
+/**
+ * monitorenter's common case for the thread whose token (JThread.token) is `token`: takes `o`'s monitor when it is
+ * free, or enters it again when the thread holds it, and answers 1; 0 when another thread holds it; -1 when `o` has
+ * no monitor yet and the heap has no room for one.
+ */
+export function tryEnterMonitor(o: Ref, token: number): number {
+  if (STRESS) check(o);
+  return enterMonitor(o, token);
+}
+
+/**
+ * monitorexit's common case for the thread whose token is `token`: leaves `o`'s monitor once and answers 1 (freeing it
+ * at its last entry when no thread may wait for it); 0 when the thread does not hold it; 2, changing nothing, when the
+ * last entry's release must hand the monitor on (the scheduler's to do).
+ */
+export function tryExitMonitor(o: Ref, token: number): number {
+  if (STRESS) check(o);
+  return exitMonitor(o, token);
 }
 
 /** The data the JVM's natives attached to the object, or null. */

@@ -20,17 +20,17 @@ import { memoryBacking } from '@seikou/bdj/jvm/block';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
-import { classOf, nativeData } from '@seikou/bdj/jvm/object';
+import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
 import { I32, U32, classForId, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, EXIT_INIT_CLASS, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, pushNativeFrame, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
-import { VirtualClock, assembleClass, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -1047,8 +1047,8 @@ describe('what the loop leaves to the driver', () => {
     const make = [0xbb, { c: ['class', rte] as Const }, 0x59, 0xb7, { c: ['method', rte, '<init>', '()V'] as Const }];
     const name = `d/C${classCount++}`;
     const pair = defineBoth([
-      // synchronized, so that its frame is the driver's to pop and the unwind goes on in TypeScript; its locals put
-      // the exception above the caller's frame, where no scan of the thread's slots looks once the frame is gone
+      // synchronized (its frame popped, its monitor given back, by the loop or by the driver); its locals put the
+      // exception above the caller's frame, where no scan of the thread's slots looks once the frame is gone
       { name: 'thrower', desc: '()V', access: 0x0029, maxLocals: 4, maxStack: 2, code: [...make, 0xbf] },
       {
         name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1,
@@ -1071,8 +1071,9 @@ describe('what the loop leaves to the driver', () => {
       const o = executeMethodNative(nJvm, native, caller, [], {
         thread: t,
         observe: (exit) => {
-          // the catch class's link at the search finds no room once, and collects
-          if (exit === EXIT_THROW && !armed) {
+          // the catch class's link at the search finds no room once, and collects: the search is the driver's once an
+          // exit leaves the unwind to it (EXIT_THROW), or the loop's, which exits to have the class linked
+          if ((exit === EXIT_THROW || exit === EXIT_RESOLVE) && !armed) {
             armed = true;
             failTableAllocation(1);
           }
@@ -1942,6 +1943,243 @@ describe('call shapes', () => {
   });
 });
 
+// --- monitors on the C loop ----------------------------------------------------------------------------------------
+
+/** The kinds of exit a run of `m` in C makes (executeMethodNative's observe), on the reused native thread. */
+function exitsOf(m: JMethod, args: readonly JValue[]): number[] {
+  const exits: number[] = [];
+  const o = executeMethodNative(nJvm, native, m, args, { thread: nThread, observe: (e) => exits.push(e) });
+  if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}`);
+  return exits;
+}
+
+/** The exits of `exits` other than the run's last (the entry frame's return or throw, always TypeScript's). */
+const midRun = (exits: readonly number[]): number[] => exits.slice(0, -1);
+
+describe('monitors on the C loop', () => {
+  const IFNE = 0x9a, IFLE = 0x9e;
+  const OBJECT_WAIT: Const = ['method', 'java/lang/Object', 'wait', '()V'];
+  const OBJECT_NOTIFY: Const = ['method', 'java/lang/Object', 'notify', '()V'];
+
+  it('monitorenter and monitorexit, nested and recursive, run in C with no exit, the monitor free after', () => {
+    const pair = defineBoth([
+      { name: 'rec', desc: '(Ljava/lang/Object;Ljava/lang/Object;)I', maxLocals: 2, maxStack: 2, code: [
+        ALOAD, 0, MONITORENTER, ALOAD, 0, MONITORENTER, ALOAD, 1, MONITORENTER, ALOAD, 0, MONITORENTER,
+        ALOAD, 0, MONITOREXIT, ALOAD, 1, MONITOREXIT, ALOAD, 0, MONITOREXIT, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_,
+      ] },
+    ], callName('MonRec'));
+    twice(pair, 'rec', '(Ljava/lang/Object;Ljava/lang/Object;)I', [[objA, objB]]);
+    const m = pair.nat.methods.get('rec(Ljava/lang/Object;Ljava/lang/Object;)I')!;
+    expect(midRun(exitsOf(m, [objA, objB]))).toEqual([]);
+    for (const jvm of [tsJvm, nJvm]) {
+      const other = new JThread(nextId++, null);
+      for (const o of [objA, objB]) {
+        expect(jvm.threads.monitorEnter(other, o)).toBe(true);
+        expect(monitorOf(o)).toMatchObject({ owner: other, count: 1 });
+        jvm.threads.monitorExit(other, o);
+      }
+    }
+  });
+
+  it('a monitorexit of a monitor another thread holds is IllegalMonitorStateException in both modes, that thread still its owner', () => {
+    const pair = defineBoth([
+      { name: 'x', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [NOP, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+      { name: 'ex', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [ALOAD, 0, MONITORENTER, ALOAD, 0, MONITOREXIT, ALOAD, 0, MONITOREXIT, ICONST_1, IRETURN_] },
+    ], callName('MonOther'));
+    const other = new JThread(nextId++, null);
+    expect(tsJvm.threads.monitorEnter(other, objB)).toBe(true);
+    try {
+      expect(twice(pair, 'x', '(Ljava/lang/Object;)I', [[objB]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalMonitorStateException', pc: 3 });
+      expect(monitorOf(objB)).toMatchObject({ owner: other, count: 1 });
+    } finally {
+      tsJvm.threads.monitorExit(other, objB);
+    }
+    // one exit too many, of a monitor the thread took in C
+    expect(twice(pair, 'ex', '(Ljava/lang/Object;)I', [[objA]])[0]).toMatchObject({ kind: 'throw', cls: 'java/lang/IllegalMonitorStateException', pc: 8 });
+    expect(monitorOf(objA)?.owner ?? null).toBeNull();
+  });
+
+  it('synchronized methods that return, throw, are unwound through and are static are entered and left in C, the lock given back once', () => {
+    const cls = callName('SyncC');
+    const catchAll = (body: LItem[], after: LItem[]): { code: Code; handlers: [number, number, number, null][] } => {
+      const l = lasm([{ at: 's' }, ...body, { at: 'e' }, ...after]);
+      return { code: l.code, handlers: [[l.at('s'), l.at('e'), l.at('h'), null]] };
+    };
+    const callerCatch = catchAll([ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'sthrow', '(Ljava/lang/Throwable;)I'] }, IRETURN_], [{ at: 'h' }, POP, BIPUSH, -1, IRETURN_]);
+    const deep = catchAll([ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'mid', '(Ljava/lang/Throwable;)I'] }, IRETURN_], [{ at: 'h' }, POP, BIPUSH, -2, IRETURN_]);
+    const pair = defineBoth([
+      initMethod,
+      { name: 'sv', desc: '(I)I', access: ACC_PUBLIC | ACC_SYNC, maxLocals: 2, maxStack: 2, code: [ILOAD, 1, ICONST_1, IADD, IRETURN_] },
+      { name: 'ss', desc: '(I)I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 2, code: [ILOAD, 0, ICONST_1, ISUB, IRETURN_] },
+      { name: 'sthrow', desc: '(Ljava/lang/Throwable;)I', access: 0x0009 | ACC_SYNC, maxLocals: 1, maxStack: 1, code: [ALOAD, 0, ATHROW] },
+      { name: 'mid', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 1, code: [ALOAD, 0, INVOKESTATIC, { c: ['method', cls, 'sthrow', '(Ljava/lang/Throwable;)I'] }, IRETURN_] },
+      { name: 'callerCatch', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 2, code: callerCatch.code, handlers: callerCatch.handlers },
+      { name: 'deep', desc: '(Ljava/lang/Throwable;)I', maxLocals: 1, maxStack: 2, code: deep.code, handlers: deep.handlers },
+      { name: 'viaStatic', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'ss', '(I)I'] }, INVOKESTATIC, { c: ['method', cls, 'ss', '(I)I'] }, IRETURN_] },
+      // its receiver an object of its own virtual machine's class, kept in a static field (its monitor made by its first call)
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [...make(cls), PUTSTATIC, { c: ['field', cls, 'inst', `L${cls};`] }, RETURN] },
+      { name: 'viaInstance', desc: '(I)I', maxLocals: 1, maxStack: 3, code: [GETSTATIC, { c: ['field', cls, 'inst', `L${cls};`] }, ILOAD, 0, INVOKEVIRTUAL, { c: ['method', cls, 'sv', '(I)I'] }, IRETURN_] },
+    ], cls, [['inst', `L${cls};`]]);
+    const { keep, release } = keepAlive(tsJvm);
+    try {
+      const exc = keep(tsJvm.throwNew('java/lang/IllegalStateException', 'held').exception);
+      twice(pair, 'viaStatic', '(I)I', [[5], [INT_MIN]]);
+      twice(pair, 'viaInstance', '(I)I', [[7]]);
+      expect(twice(pair, 'callerCatch', '(Ljava/lang/Throwable;)I', [[exc]])[0]).toEqual({ kind: 'value', value: -1 });
+      expect(twice(pair, 'deep', '(Ljava/lang/Throwable;)I', [[exc]])[0]).toEqual({ kind: 'value', value: -2 });
+      // once warm, none of them leaves the loop before its own end
+      for (const [name, desc, args] of [['viaStatic', '(I)I', [5]], ['viaInstance', '(I)I', [7]], ['callerCatch', '(Ljava/lang/Throwable;)I', [exc]], ['deep', '(Ljava/lang/Throwable;)I', [exc]]] as const) {
+        expect(midRun(exitsOf(pair.nat.methods.get(name + desc)!, args)), name).toEqual([]);
+      }
+      // each lock given back exactly once: another thread takes it at a count of 1
+      for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+        const other = new JThread(nextId++, null);
+        const lock = jvm.mirror(c);
+        expect(jvm.threads.monitorEnter(other, lock)).toBe(true);
+        expect(monitorOf(lock)).toMatchObject({ owner: other, count: 1 });
+        jvm.threads.monitorExit(other, lock);
+      }
+    } finally {
+      release();
+    }
+  });
+
+  it('a monitor taken in C is the one the natives see: Thread.holdsLock inside a synchronized method and a monitorenter', () => {
+    const cls = callName('Holds');
+    const holds: Code = [LDC_W, { c: ['class', cls] }, INVOKESTATIC, { c: ['method', 'java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z'] }];
+    const pair = defineBoth([
+      { name: 'in', desc: '()I', access: 0x0009 | ACC_SYNC, maxLocals: 0, maxStack: 1, code: [...holds, IRETURN_] },
+      { name: 'out', desc: '()I', maxLocals: 0, maxStack: 1, code: [INVOKESTATIC, { c: ['method', cls, 'in', '()I'] }, POP, ...holds, IRETURN_] },
+      { name: 'block', desc: '(Ljava/lang/Object;)I', maxLocals: 1, maxStack: 2, code: [ALOAD, 0, MONITORENTER, ALOAD, 0, INVOKESTATIC, { c: ['method', 'java/lang/Thread', 'holdsLock', '(Ljava/lang/Object;)Z'] }, ALOAD, 0, MONITOREXIT, IRETURN_] },
+    ], cls);
+    expect(twice(pair, 'in', '()I')[0]).toEqual({ kind: 'value', value: 1 });
+    expect(twice(pair, 'out', '()I')[0]).toEqual({ kind: 'value', value: 0 });
+    expect(twice(pair, 'block', '(Ljava/lang/Object;)I', [[objA]])[0]).toEqual({ kind: 'value', value: 1 });
+  });
+
+  /** A class whose threads contend for a synchronized static method and for a monitor on an object in a static field, and wait and notify. */
+  function contention(cls: string): AsmMethod[] {
+    const n: Const = ['field', cls, 'n', 'I'];
+    const k: Const = ['field', cls, 'k', 'I'];
+    const lock: Const = ['field', cls, 'lock', OBJ];
+    const flag: Const = ['field', cls, 'flag', 'I'];
+    const value: Const = ['field', cls, 'value', 'I'];
+    const loop = lasm([
+      { at: 's' }, ILOAD, 0, { jump: IFLE, to: 'end' },
+      INVOKESTATIC, { c: ['method', cls, 'inc', '()V'] },
+      GETSTATIC, { c: lock }, MONITORENTER, GETSTATIC, { c: k }, ICONST_1, IADD, PUTSTATIC, { c: k }, GETSTATIC, { c: lock }, MONITOREXIT,
+      IINC, 0, -1, { jump: GOTO, to: 's' },
+      { at: 'end' }, RETURN,
+    ]);
+    const consumer = lasm([
+      GETSTATIC, { c: lock }, DUP, ASTORE, 0, MONITORENTER,
+      { at: 'w' }, GETSTATIC, { c: flag }, { jump: IFNE, to: 'got' }, GETSTATIC, { c: lock }, INVOKEVIRTUAL, { c: OBJECT_WAIT }, { jump: GOTO, to: 'w' },
+      { at: 'got' }, GETSTATIC, { c: value }, ISTORE, 1, ALOAD, 0, MONITOREXIT, ILOAD, 1, IRETURN_,
+    ]);
+    return [
+      { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [...make('java/lang/Object'), PUTSTATIC, { c: lock }, RETURN] },
+      { name: 'inc', desc: '()V', access: 0x0009 | ACC_SYNC, maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: n }, ICONST_1, IADD, PUTSTATIC, { c: n }, RETURN] },
+      { name: 'loop', desc: '(I)V', maxLocals: 1, maxStack: 2, code: loop.code },
+      { name: 'consumer', desc: '()I', maxLocals: 2, maxStack: 2, code: consumer.code },
+      { name: 'producer', desc: '()V', maxLocals: 1, maxStack: 2, code: [
+        GETSTATIC, { c: lock }, DUP, ASTORE, 0, MONITORENTER, BIPUSH, 42, PUTSTATIC, { c: value }, ICONST_1, PUTSTATIC, { c: flag },
+        GETSTATIC, { c: lock }, INVOKEVIRTUAL, { c: OBJECT_NOTIFY }, ALOAD, 0, MONITOREXIT, RETURN,
+      ] },
+      { name: 'get', desc: '()I', maxLocals: 0, maxStack: 2, code: [GETSTATIC, { c: n }, GETSTATIC, { c: k }, IADD, IRETURN_] },
+    ];
+  }
+
+  /** Counts the times `jvm`'s scheduler finds a monitor taken and blocks a thread on it, while `fn` runs. */
+  async function countingBlocks(jvm: Jvm, fn: () => Promise<void>): Promise<number> {
+    const sched = jvm.threads;
+    const enter = sched.monitorEnter;
+    let blocks = 0;
+    sched.monitorEnter = (t, o) => {
+      const r = enter.call(sched, t, o);
+      if (!r) blocks++;
+      return r;
+    };
+    try {
+      await fn();
+    } finally {
+      sched.monitorEnter = enter;
+    }
+    return blocks;
+  }
+
+  /** The value of `get()I` of `pair` in the mode of `jvm`. */
+  const getOf = (jvm: Jvm, pair: Pair): number =>
+    (jvm === tsJvm ? (runTs(pair.ts.methods.get('get()I')!, []) as { value: number }) : (runNative(pair.nat.methods.get('get()I')!, []) as { value: number })).value;
+
+  it('two threads contending for monitors and a synchronized method: the blocked thread resumes and no increment is lost, in both modes, at several slices', async () => {
+    const cls = callName('Contend');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      for (const slice of [3, 7, 50]) {
+        const before = getOf(jvm, pair);
+        const saved = jvm.threads.slice;
+        jvm.threads.slice = slice;
+        try {
+          const blocks = await countingBlocks(jvm, async () => {
+            const a = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [300]);
+            const b = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [300]);
+            expect(await jvm.threads.run()).toBe('idle');
+            expect([a.state, b.state, a.uncaught, b.uncaught]).toEqual(['terminated', 'terminated', null, null]);
+          });
+          expect(blocks, `slice ${slice}`).toBeGreaterThan(0);
+        } finally {
+          jvm.threads.slice = saved;
+        }
+        expect(getOf(jvm, pair) - before).toBe(1200);
+      }
+    }
+  });
+
+  it('a blocked thread is woken by a release in C: a slice that ends inside the monitor, then the holder leaves it', async () => {
+    const cls = callName('Wake');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      const saved = jvm.threads.slice;
+      // the first thread stops inside its first synchronized call, and the second blocks on the class's monitor
+      jvm.threads.slice = 6;
+      try {
+        const blocks = await countingBlocks(jvm, async () => {
+          const a = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [1]);
+          const b = jvm.threads.spawn(null, c.methods.get('loop(I)V')!, [1]);
+          expect(await jvm.threads.run()).toBe('idle');
+          expect([a.state, b.state]).toEqual(['terminated', 'terminated']);
+        });
+        expect(blocks).toBeGreaterThan(0);
+      } finally {
+        jvm.threads.slice = saved;
+      }
+    }
+  });
+
+  it('wait and notify across monitors taken and left in C: the consumer waits, the producer notifies and leaves, the consumer takes the value', async () => {
+    const cls = callName('WaitNotify');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    for (const [jvm, c] of [[tsJvm, pair.ts], [nJvm, pair.nat]] as const) {
+      const consumer = jvm.threads.spawn(null, c.methods.get('consumer()I')!, []);
+      const producer = jvm.threads.spawn(null, c.methods.get('producer()V')!, []);
+      expect(await jvm.threads.run()).toBe('idle');
+      expect([consumer.state, producer.state, consumer.uncaught, producer.uncaught]).toEqual(['terminated', 'terminated', null, null]);
+      expect(consumer.result).toBe(42);
+    }
+  });
+
+  it('an uncontended loop of monitors and synchronized calls leaves the C loop only for its slices', async () => {
+    const cls = callName('Quiet');
+    const pair = defineBoth(contention(cls), cls, [['n', 'I'], ['k', 'I'], ['lock', OBJ], ['flag', 'I'], ['value', 'I']]);
+    const loop = pair.nat.methods.get('loop(I)V')!;
+    // the class initialised and every instruction quickened first
+    await nJvm.callStatic(cls, 'loop', '(I)V', [1]);
+    exitsOf(loop, [1]);
+    const exits = midRun(exitsOf(loop, [1000]));
+    expect(exits.filter((e) => e !== EXIT_BUDGET)).toEqual([]);
+  });
+});
+
 // --- objects and arrays --------------------------------------------------------------------------------------------
 
 const LDC = 0x12, LDC2_W = 0x14, POP = 0x57, DUP = 0x59, IF_ACMPEQ = 0xa5, ATHROW = 0xbf;
@@ -2539,3 +2777,4 @@ describe('allocation', () => {
     expect(sameInBothModes(pair, 'keep', '()I', [[]], [])[0]).toEqual({ kind: 'throw', cls: 'java/lang/OutOfMemoryError', message: 'Java heap space', pc: 3 });
   });
 });
+

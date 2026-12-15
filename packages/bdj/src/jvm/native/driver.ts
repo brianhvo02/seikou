@@ -24,12 +24,14 @@
  *
  * As the TypeScript interpreter. A frame's `then` is its record's continuation (NativeThread.continuations, by depth),
  * called exactly once when the frame returns or an exception leaves it, after the frame is popped and its monitor
- * released; a synchronized method's monitor is taken by the scheduler's monitorEnter before its frame is pushed, and
- * a thread that must wait for one blocks with the instruction still to run; a native runs with a marker frame on top
+ * released; a synchronized method's monitor is taken before its frame is pushed (by the loop in the common cases,
+ * otherwise by the scheduler's monitorEnter, both on the monitor's entry in the block), and a thread that must wait
+ * for one blocks with the instruction still to run; a native runs with a marker frame on top
  * while it runs, in a scope of its thread's (what it allocates is held until its result is final); its result is
  * completed as interpreter.ts complete completes one (completeNative): an Invoke enters its method, a Suspend parks
  * the thread, a ThrowResult is thrown, a value goes onto the caller's stack. Every frame of a thread the scheduler
- * runs is the loop's to run but those of TypeScript's (a continuation, a monitor, the outermost): the run's entry
+ * runs is the loop's to run but those of TypeScript's (a continuation, a monitor the loop may not give back, the
+ * outermost): the run's entry
  * depth (THREAD_ENTRY_DEPTH) is 1, since no native runs Java code inside its own call.
  *
  * Budget. An instruction that exits for TypeScript has been counted by the loop. When it then runs again at once
@@ -474,7 +476,7 @@ function returned(jvm: Jvm, t: JThread, slots: number, op: number, pc: number, r
   const top = nativeFrame(t, depth - 1);
   const tm = methodOf(jvm, top.method);
   const value = slots === 0 ? undefined : readSlot(t, top.base, tm.returnType);
-  const lock = (top.flags & FRAME_HOLDS_LOCK) !== 0 ? n.locks[depth - 1] ?? null : null;
+  const lock = (top.flags & FRAME_HOLDS_LOCK) !== 0 ? (top.lock as JObject) : null;
   const k = (top.flags & FRAME_HAS_CONTINUATION) !== 0 ? n.continuations[depth - 1] : undefined;
   if (depth <= run.entry) {
     if (lock !== null) jvm.threads.monitorExit(t, lock);
@@ -543,7 +545,7 @@ function unwind(jvm: Jvm, t: JThread, exc: JObject, run: Run | undefined, search
       setNativeFramePc(t, handler, handler);
       return;
     }
-    const lock = (top.flags & FRAME_HOLDS_LOCK) !== 0 ? n.locks[depth - 1] ?? null : null;
+    const lock = (top.flags & FRAME_HOLDS_LOCK) !== 0 ? (top.lock as JObject) : null;
     if (run !== undefined && depth <= run.entry) {
       if (lock !== null) jvm.threads.monitorExit(t, lock);
       const exception = describeObject(jvm, exc);

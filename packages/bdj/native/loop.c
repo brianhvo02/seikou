@@ -213,6 +213,58 @@ static inline int ret_target(uint32_t targets, uint32_t code_length, uint32_t to
   return targets != 0 && to < code_length && ((bdj_u32(targets + ((to >> 5) << 2)) >> (to & 31)) & 1u) != 0;
 }
 
+/*
+ * Monitors (the layout's "monitor entry"): TypeScript gives an object its entry the first time its monitor is used,
+ * and keeps the threads blocked on it; the loop takes, enters again and leaves a monitor in the common cases, and
+ * leaves the rest to TypeScript (EXIT_MONITOR, or a call, a return or an unwind that exits).
+ */
+
+/*
+ * The address of the monitor entry of the object at `o` (its header tested with NEED_REF): its OBJECT_MONITOR index
+ * in the table, when that entry belongs to `o`; 0 otherwise.
+ */
+static inline uint32_t monitor_entry(uint32_t o) {
+  uint32_t i = bdj_u32(o + BDJ_OBJECT_MONITOR);
+  uint32_t table = bdj_u32(BDJ_HEAP_MONITORS);
+  if (i == 0 || table == 0 || i >= bdj_u32(BDJ_HEAP_MONITORS_CAPACITY)) return 0;
+  uint32_t e = table + i * BDJ_MONITOR_ENTRY_BYTES;
+  return bdj_u32(e + BDJ_MONITOR_OBJECT) == o ? e : 0;
+}
+
+/*
+ * Takes the monitor whose entry is at `e` for the thread whose token is `token` (not 0) when it is free, or enters it
+ * again when the thread holds it: 1; 0, changing nothing, when another thread holds it or its count is at its limit.
+ */
+static inline int monitor_enter(uint32_t e, uint32_t token) {
+  uint32_t owner = bdj_u32(e + BDJ_MONITOR_OWNER);
+  if (owner == 0) {
+    bdj_set_u32(e + BDJ_MONITOR_OWNER, token);
+    bdj_set_u32(e + BDJ_MONITOR_COUNT, 1);
+    return 1;
+  }
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT);
+  if (owner != token || count == UINT32_MAX) return 0;
+  bdj_set_u32(e + BDJ_MONITOR_COUNT, count + 1);
+  return 1;
+}
+
+/*
+ * Whether the thread whose token is `token` (not 0) may leave the monitor whose entry is at `e` once in the loop: it
+ * holds it, and a last release has no thread to hand it to (MONITOR_QUEUED clear).
+ */
+static inline int monitor_can_exit(uint32_t e, uint32_t token) {
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT);
+  if (bdj_u32(e + BDJ_MONITOR_OWNER) != token || count == 0) return 0;
+  return count > 1 || (bdj_u32(e + BDJ_MONITOR_FLAGS) & BDJ_MONITOR_QUEUED) == 0;
+}
+
+/* Leaves the monitor whose entry is at `e` once (monitor_can_exit said it may): at its last entry it is free. */
+static inline void monitor_exit(uint32_t e) {
+  uint32_t count = bdj_u32(e + BDJ_MONITOR_COUNT) - 1;
+  bdj_set_u32(e + BDJ_MONITOR_COUNT, count);
+  if (count == 0) bdj_set_u32(e + BDJ_MONITOR_OWNER, 0);
+}
+
 /* fcmpl and fcmpg, dcmpl and dcmpg: 1, -1 or 0, or `nan` when either is NaN. */
 static inline int32_t compare_f(double a, double b, int32_t nan) {
   return a > b ? 1 : a < b ? -1 : a == b ? 0 : nan;
@@ -256,6 +308,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   /* an unwind's state: the exception, and the exception table entry its search goes on at */
   uint32_t exc = bdj_u32(t + BDJ_THREAD_EXCEPTION);
   uint32_t from = exc != 0 ? bdj_u32(t + BDJ_THREAD_UNWIND_FROM) : 0;
+  /* the thread's monitor token: what a monitor entry's owner holds while the thread owns it (0: the loop takes none) */
+  uint32_t token = bdj_u32(t + BDJ_THREAD_TOKEN);
 
   /*
    * The outer loop runs once per exception thrown: the unwind at its head, then the instructions (the inner loop) from
@@ -313,7 +367,15 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         exc = 0;
         break;
       }
-      if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
+      /* a frame holding a monitor the loop may not give back here (see `ret`) is TypeScript's to pop too */
+      uint32_t held = 0;
+      uint32_t fflags = bdj_frame_flags(f);
+      if ((fflags & BDJ_FRAME_HOLDS_LOCK) != 0) {
+        uint32_t lock = bdj_u32(f + BDJ_FRAME_LOCK);
+        held = token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+        if (held != 0 && !monitor_can_exit(held, token)) held = 0;
+      }
+      if (depth <= entry || (fflags & BDJ_FRAME_HAS_CONTINUATION) != 0 || ((fflags & BDJ_FRAME_HOLDS_LOCK) != 0 && held == 0)) {
         PEND(exc, 0);
         EXIT(BDJ_EXIT_THROW, exc, 0);
       }
@@ -323,6 +385,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         EXIT(BDJ_EXIT_BUDGET, 0, 0);
       }
       budget--;
+      if (held != 0) monitor_exit(held);
       depth--;
       bdj_thread_set_depth(t, depth);
       f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
@@ -1134,6 +1197,15 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         uint32_t o = GET_U(sp - 1);
         if (o == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
         NEED_REF(o, BDJ_OBJECT_HEADER_BYTES);
+        /* the common cases here; an object with no monitor yet, contention, a release to hand on and an exit by a
+           thread that does not hold it are TypeScript's */
+        uint32_t e = token == 0 ? 0 : monitor_entry(o);
+        if (e != 0 && (op == 194 ? monitor_enter(e, token) : monitor_can_exit(e, token))) {
+          if (op == 195) monitor_exit(e);
+          sp--;
+          pc++;
+          break;
+        }
         EXIT(BDJ_EXIT_MONITOR, op == 194 ? BDJ_MONITOR_ENTER : BDJ_MONITOR_EXIT, o);
       }
       case 196: { /* wide */
@@ -1392,7 +1464,10 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
      * A call of `callee` (0 for none selected) from the instruction at pc, its arguments on the stack: entered here
      * when its method is plain bytecode with code written, else left to TypeScript (EXIT_CALL). The frame is pushed as
      * threads-native.ts pushNativeFrame pushes one, after the caller's pc, next pc and sp (the arguments' base, which
-     * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call.
+     * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call. A synchronized
+     * method's monitor (its receiver's, or its class's java.lang.Class object's) is taken last, once nothing else can
+     * exit, and recorded in its frame (FRAME_LOCK); a call whose monitor the loop cannot take, or whose frame would
+     * need larger areas or pass the slot limit, is TypeScript's, which takes the monitor first as the interpreter does.
      */
     uint32_t cm = callee == 0 ? 0 : bdj_live_method(callee);
     if (site == 0) site = cm;
@@ -1405,13 +1480,22 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     }
     uint32_t cflags = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_FLAGS);
     uint32_t ccode = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_CODE);
-    if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_IS_SYNCHRONIZED | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
+    if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
       EXIT(BDJ_EXIT_CALL, cm == 0 ? 0 : callee, resolved);
     }
     uint32_t args = bdj_u32(cm + BDJ_METHOD_ARG_SLOTS);
     uint32_t base = sp - args;
     if (depth >= BDJ_THREAD_MAX_FRAMES) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
     uint64_t end = (uint64_t)base + bdj_u32(cm + BDJ_METHOD_FRAME_SLOTS);
+    uint32_t lock = 0;
+    if ((cflags & BDJ_METHOD_IS_SYNCHRONIZED) != 0) {
+      uint32_t lr = (cflags & BDJ_METHOD_IS_STATIC) != 0 ? bdj_live_class(bdj_u32(cm + BDJ_METHOD_CLASS)) : 0;
+      lock = (cflags & BDJ_METHOD_IS_STATIC) != 0 ? (lr == 0 ? 0 : bdj_u32(lr + BDJ_CLASS_MIRROR)) : GET_U(base);
+      uint32_t le = lock == 0 || token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+      if (le == 0 || end > BDJ_THREAD_MAX_SLOTS || end > vals_limit || depth >= frames_cap || !monitor_enter(le, token)) {
+        EXIT(BDJ_EXIT_CALL, callee, resolved);
+      }
+    }
     if (end > BDJ_THREAD_MAX_SLOTS) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_STACK_OVERFLOW, 0);
     if (end > vals_limit || depth >= frames_cap) EXIT(BDJ_EXIT_NEEDS_STACK, (uint32_t)end, depth + 1);
     bdj_frame_set_pc(f, pc);
@@ -1426,8 +1510,9 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     bdj_set_u32(f + BDJ_FRAME_PC, 0);
     bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
     bdj_set_u32(f + BDJ_FRAME_END, (uint32_t)end);
-    bdj_set_u32(f + BDJ_FRAME_FLAGS, 0);
+    bdj_set_u32(f + BDJ_FRAME_FLAGS, lock != 0 ? BDJ_FRAME_HOLDS_LOCK : 0);
     bdj_set_u32(f + BDJ_FRAME_RESULT_SLOTS, bdj_u32(site + BDJ_METHOD_SHAPE) >> 16);
+    bdj_set_u32(f + BDJ_FRAME_LOCK, lock);
     depth++;
     bdj_thread_set_depth(t, depth);
     m = cm;
@@ -1443,12 +1528,19 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   ret : {
     /*
      * A return of `nret` value slots, the value already at the frame's base. A frame at the entry depth or below, or
-     * one with a continuation or a monitor, is TypeScript's to pop; any other is popped here, and its caller goes on
-     * at its next pc with the value on its stack where the arguments began, its sp past the slots the call site's
-     * result takes (FRAME_RESULT_SLOTS, stored when the frame was pushed), not the slots the return instruction moved.
+     * one with a continuation, is TypeScript's to pop, and so is one holding a monitor the loop may not give back (the
+     * thread does not hold it, or a last release must hand it on); any other is popped here, its monitor given back,
+     * and its caller goes on at its next pc with the value on its stack where the arguments began, its sp past the
+     * slots the call site's result takes (FRAME_RESULT_SLOTS, stored when the frame was pushed), not the slots the
+     * return instruction moved.
      */
-    if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
-      EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+    uint32_t rflags = bdj_frame_flags(f);
+    if (depth <= entry || (rflags & BDJ_FRAME_HAS_CONTINUATION) != 0) EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+    if ((rflags & BDJ_FRAME_HOLDS_LOCK) != 0) {
+      uint32_t lock = bdj_u32(f + BDJ_FRAME_LOCK);
+      uint32_t le = token == 0 || !BDJ_REF_OK(first, top, lock, BDJ_OBJECT_HEADER_BYTES) ? 0 : monitor_entry(lock);
+      if (le == 0 || !monitor_can_exit(le, token)) EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
+      monitor_exit(le);
     }
     uint32_t result_end = lb + bdj_u32(f + BDJ_FRAME_RESULT_SLOTS);
     depth--;

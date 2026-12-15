@@ -12,8 +12,8 @@ import type { JObject, JValue } from './values';
 import type { JClass, JMethod } from './loader';
 import type { Jvm } from './jvm';
 import type { Heap } from './heap';
-import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor } from './object';
-import { STRESS, collectIfDue, collectNow, hold, setHolder } from './store';
+import { chars, classOf, getRef, monitorOf, nativeData, setInt, setMonitor, tryEnterMonitor, tryExitMonitor } from './object';
+import { STRESS, collectIfDue, collectNow, hold, registerThread, setHolder, type BlockMonitor } from './store';
 import { BLOCKED, Invoke, Suspend, ThrowResult, andThen, checkArgs, complete, execute } from './interpreter';
 import type { Frame, NativeResult } from './interpreter';
 import { dropPerClassFastPaths } from './natives/intrinsics/common';
@@ -103,6 +103,8 @@ export class JThread {
    * native/frames.ts, which answers for either kind.
    */
   native: NativeThread | null = null;
+  /** The thread's monitor token, unique in the process and never 0: what a monitor it owns records as its owner. */
+  readonly token: number = registerThread(this);
   constructor(
     readonly id: number,
     public javaThread: JObject | null,
@@ -326,27 +328,24 @@ export class Scheduler {
    * 'blocked-monitor' and returns false; the caller then retries the entry when the thread next runs.
    */
   monitorEnter(t: JThread, o: JObject): boolean {
-    const m = ensureMonitor(o);
-    if (m.owner === null) {
-      m.owner = t;
-      m.count = 1;
-      return true;
-    }
-    if (m.owner === t) {
-      m.count++;
-      return true;
-    }
+    const r = tryEnterMonitor(o, t.token);
+    if (r > 0) return true;
+    if (r < 0) throw this.noRoomForMonitor();
+    const m = monitorOf(o)!;
     t.state = 'blocked-monitor';
     t.blocker = o;
-    if (!m.entrySet.includes(t)) m.entrySet.push(t);
+    if (!m.entrySet.includes(t)) {
+      m.entrySet.push(t);
+      m.entrySetChanged();
+    }
     return false;
   }
 
   /** monitorexit (§6.5): leaves `o`'s monitor once, freeing it at count 0. Throws IllegalMonitorStateException (a JavaThrowable) when `t` does not own it. */
   monitorExit(t: JThread, o: JObject): void {
-    const m = monitorOf(o);
-    if (m?.owner !== t) throw this.illegalMonitorState();
-    if (--m.count === 0) this.release(m);
+    const r = tryExitMonitor(o, t.token);
+    if (r === 0) throw this.illegalMonitorState();
+    if (r === 2) this.release(monitorOf(o)!);
   }
 
   /**
@@ -376,7 +375,7 @@ export class Scheduler {
     this.wakeWaiters(m, all);
   }
 
-  private wakeWaiters(m: Monitor, all: boolean): void {
+  private wakeWaiters(m: BlockMonitor, all: boolean): void {
     const waiters = m.waitSet.filter((w) => this.waiting.get(w)!.count > 0);
     for (const w of all ? waiters : waiters.slice(0, 1)) this.endWait(w, () => undefined);
   }
@@ -444,7 +443,7 @@ export class Scheduler {
   /** JVM Specification §5.5, step 2: waits on the class's monitor until the initialising thread finishes; the caller then retries. */
   awaitInit(t: JThread, c: JClass): NativeResult {
     const o = this.jvm.mirror(c);
-    ensureMonitor(o).waitSet.push(t);
+    this.ensureMonitor(o).waitSet.push(t);
     this.waiting.set(t, { o, count: 0 });
     t.blocker = o;
     t.state = 'waiting';
@@ -738,11 +737,12 @@ export class Scheduler {
    * parallel at once. Without it, a MediaTracker waiter woken by an image's "complete" only ran after the fetcher had
    * also reported its late error, which held some discs back from their menus.
    */
-  private release(m: Monitor): void {
+  private release(m: BlockMonitor): void {
     m.owner = null;
     m.count = 0;
     const next = m.entrySet.shift();
     if (!next) return;
+    m.entrySetChanged();
     const re = this.reacquiring.get(next);
     if (!re) {
       this.makeRunnable(next);
@@ -772,6 +772,7 @@ export class Scheduler {
     } else {
       t.state = 'blocked-monitor';
       m.entrySet.push(t);
+      m.entrySetChanged();
       this.reacquiring.set(t, { count: w.count, result });
     }
   }
@@ -801,6 +802,24 @@ export class Scheduler {
   private illegalMonitorState(): JavaThrowable {
     return new JavaThrowable(this.jvm.throwNew('java/lang/IllegalMonitorStateException').exception);
   }
+
+  /** OutOfMemoryError, for an object whose first monitor finds no room in the heap. */
+  private noRoomForMonitor(): JavaThrowable {
+    return new JavaThrowable(this.jvm.throwNew('java/lang/OutOfMemoryError', 'Java heap space').exception);
+  }
+
+  /** `o`'s monitor, made free on first use; throws OutOfMemoryError when the heap has no room for it. */
+  private ensureMonitor(o: JObject): BlockMonitor {
+    const m = monitorOf(o);
+    if (m !== null) return m;
+    try {
+      setMonitor(o, { owner: null, count: 0, entrySet: [], waitSet: [] });
+    } catch (e) {
+      if (e instanceof RangeError) throw this.noRoomForMonitor();
+      throw e;
+    }
+    return monitorOf(o)!;
+  }
 }
 
 /** An object as a thread dump names it: its class and identity hash, or the class a mirror stands for. */
@@ -809,15 +828,6 @@ function objectText(heap: Heap, o: JObject): string {
   const c = classOf(o).name === 'java/lang/Class' ? (nativeData(o) as JClass | null) : null;
   if (c !== null) return `class ${c.name.replace(/\//g, '.')}`;
   return `${classOf(o).name.replace(/\//g, '.')}@${(heap.storedHash(o) >>> 0).toString(16)}`;
-}
-
-function ensureMonitor(o: JObject): Monitor {
-  let m = monitorOf(o);
-  if (m === null) {
-    m = { owner: null, count: 0, entrySet: [], waitSet: [] };
-    setMonitor(o, m);
-  }
-  return m;
 }
 
 function takeInterrupt(t: JThread): boolean {

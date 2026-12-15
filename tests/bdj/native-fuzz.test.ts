@@ -39,14 +39,14 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
-import { I32, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, MONITOR_VALUES, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
 import { executeMethodNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, FRAME_MARKER, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -877,12 +877,40 @@ function framesConsistent(t: JThread): string | null {
     below = f.base;
     const mr = methodRecordAt(f.method);
     if (mr === 0 || (U32[(mr + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) return `frame ${i}: method ${f.method} has no live record`;
+    if ((f.flags & FRAME_HOLDS_LOCK) !== 0 && (f.lock === 0 || U32[(f.lock + OBJECT_MONITOR) >>> 2] === 0)) return `frame ${i} holds a lock with no monitor (${f.lock})`;
+    if ((f.flags & FRAME_HOLDS_LOCK) === 0 && f.lock !== 0) return `frame ${i} names a lock (${f.lock}) it does not hold`;
     if ((f.flags & FRAME_MARKER) !== 0) continue;
     const length = U32[(mr + METHOD_CODE_LENGTH) >>> 2]!;
     if (f.pc >= length || f.nextPc > length) return `frame ${i}: pc ${f.pc}, next pc ${f.nextPc}, code of ${length}`;
   }
   return null;
 }
+
+/**
+ * The monitor table's invariants (the layout's "monitor entry"): each monitor's entry names an object whose monitor
+ * word names the entry back, a monitor is free exactly when its count is 0, and MONITOR_QUEUED is set exactly while
+ * its entry set holds a thread. Answers what is wrong, or null.
+ */
+function monitorsConsistent(): string | null {
+  const table = U32[HEAP_MONITORS >>> 2]!;
+  const capacity = U32[HEAP_MONITORS_CAPACITY >>> 2]!;
+  for (let i = 1; i < MONITOR_VALUES.length; i++) {
+    const m = MONITOR_VALUES[i];
+    if (m === undefined) continue;
+    if (i >= capacity) return `monitor ${i} past the table's ${capacity} entries`;
+    const e = table + i * MONITOR_ENTRY_BYTES;
+    const o = U32[(e + MONITOR_OBJECT) >>> 2]!;
+    if (o === 0 || U32[(o + OBJECT_MONITOR) >>> 2] !== i) return `monitor ${i}: its object ${o} names monitor ${o === 0 ? 0 : U32[(o + OBJECT_MONITOR) >>> 2]}`;
+    const owner = U32[(e + MONITOR_OWNER) >>> 2]!;
+    const count = U32[(e + MONITOR_COUNT) >>> 2]!;
+    if ((owner === 0) !== (count === 0)) return `monitor ${i}: owner ${owner} with count ${count}`;
+    if (((U32[(e + MONITOR_FLAGS) >>> 2]! & MONITOR_QUEUED) !== 0) !== m.entrySet.length > 0) return `monitor ${i}: queued flag and ${m.entrySet.length} threads entering`;
+  }
+  return null;
+}
+
+/** The synchronized static methods each generated class of calls has (s0 to s3). */
+const SYNCHRONIZED_PER_CLASS = 4;
 
 describe('random call graphs and exception tables through the driver', () => {
   it(`call, return and unwind as the driver and the loop carry out, frames consistent at every exit (${CALL_METHODS} methods, seed ${SEED})`, () => {
@@ -930,6 +958,11 @@ describe('random call graphs and exception tables through the driver', () => {
         { name: 'throw new', weight: 3, make: (c) => (room(c, 1) ? objEffect(c, 0, 0, [0xbb, { c: ['class', ['java/lang/Error', 'java/lang/RuntimeException', BOX][c.r(3)]!] }, 0xbf]) : null) },
         { name: 'throw null', weight: 2, make: (c) => (room(c, 1) ? objEffect(c, 0, 0, [0x01, 0xbf]) : null) },
         { name: 'monitor', weight: 2, make: (c) => objEffect(c, 1, 0, [c.r(2) === 0 ? 0xc2 : 0xc3]) },
+        // a monitor entered and left again, once or twice over (dup, monitorenter, ..., monitorexit)
+        { name: 'monitor pair', weight: 3, make: (c) => (room(c, 2)
+          ? objEffect(c, 1, 0, c.r(2) === 0 ? [0x59, 0xc2, 0xc3] : [0x59, 0x59, 0xc2, 0x59, 0xc2, 0xc3, 0xc3])
+          : null) },
+        { name: 'invokestatic synchronized', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb8, { c: ['method', cls, `s${c.r(SYNCHRONIZED_PER_CLASS)}`, '()V'] }]) },
         { name: 'return', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb1]) },
         // a return instruction of another kind than the method's descriptor's (V): the code check rejects the method
         { name: 'wrong return', weight: 1, make: (c) => {
@@ -972,6 +1005,14 @@ describe('random call graphs and exception tables through the driver', () => {
       // a method that recurses until the stack overflows, with a handler of its own now and then
       methods.push({ name: 'deep', desc: '()V', maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 'deep', '()V'] }, 0xb1], handlers: c % 2 === 0 ? [] : [[0, 3, 3, 'java/lang/StackOverflowError']] });
       methods.push({ name: 'deepEnd', desc: '()V', maxLocals: 1, maxStack: 1, code: [0x57, 0xb1] });
+      // synchronized static methods on the class's monitor: one that calls a generated method (which may throw through
+      // it), one that throws, one that returns, and one that enters the monitor again through another
+      methods.push(
+        { name: 's0', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, `k${r(n)}`, '()V'] }, 0xb1] },
+        { name: 's1', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 2, code: [0xbb, { c: ['class', 'java/lang/Error'] }, 0xbf] },
+        { name: 's2', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb1] },
+        { name: 's3', desc: '()V', access: 0x0029, maxLocals: 1, maxStack: 1, code: [0xb8, { c: ['method', name, 's2', '()V'] }, 0xb1] },
+      );
       generated += methods.length - 1;
       loader.define(name, assembleClass(name, methods), null, null);
       const cls = loader.loadBoot(name)!;
@@ -1021,6 +1062,8 @@ describe('random call graphs and exception tables through the driver', () => {
           wrong.push(`${what}: ${(e as Error).message}`);
         }
         if (bad !== null) wrong.push(`${what}: ${bad}`);
+        const monitors = monitorsConsistent();
+        if (monitors !== null) wrong.push(`${what}: ${monitors}`);
         if (canaryWords().some((w) => w !== 0x5ca1ab1e)) {
           wrong.push(`${what}: the canary changed`);
           canaryWords().fill(0x5ca1ab1e);

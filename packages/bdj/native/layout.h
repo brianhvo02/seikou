@@ -151,6 +151,20 @@
 #define BDJ_HEAP_TABLE_CLASS 208
 
 /*
+ * The offset of a 4-byte field of the heap header: The address of the monitor table (the payload of an untraced object
+ * of its own, OBJECT_HEADER_BYTES into it): HEAP_MONITORS_CAPACITY entries of MONITOR_ENTRY_BYTES, indexed by an
+ * object's OBJECT_MONITOR word; 0 while no object has a monitor. It is in the block in both modes, so that TypeScript
+ * and the C loop read and write one monitor state: an index below the capacity names an entry; entry 0 is never used.
+ */
+#define BDJ_HEAP_MONITORS 212
+
+/*
+ * The offset of a 4-byte field of the heap header: The entries the monitor table holds; an OBJECT_MONITOR index at or
+ * past it names no entry (code over the block then leaves the monitor to TypeScript).
+ */
+#define BDJ_HEAP_MONITORS_CAPACITY 216
+
+/*
  * The offset of a 65536-byte field of the heap header: The C module's own static data and stack in a WebAssembly build
  * (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the
  * process provides them. TypeScript never reads or writes it.
@@ -178,8 +192,8 @@
 #define BDJ_OBJECT_HASH 4
 
 /*
- * The offset of a 4-byte field of the object header: The index of the object's monitor in the monitor table; 0 for
- * none.
+ * The offset of a 4-byte field of the object header: The index of the object's entry in the monitor table
+ * (HEAP_MONITORS); 0 for none.
  */
 #define BDJ_OBJECT_MONITOR 8
 
@@ -194,6 +208,44 @@
 
 /* The bytes of one field slot. */
 #define BDJ_SLOT_BYTES 8
+
+/*
+ * monitor entry: One entry of the monitor table (HEAP_MONITORS), by the index in an object's OBJECT_MONITOR word: the
+ * monitor's owner and count, which TypeScript (threads.ts, through store.ts) and the C loop both read and write, so
+ * that a monitor taken in either is taken for both. The threads blocked entering it and those waiting on it are
+ * TypeScript's (store.ts keeps them by the same index); MONITOR_QUEUED tells code over the block that a release must be
+ * TypeScript's, since one of them may have to be woken. An entry is given to an object by TypeScript the first time its
+ * monitor is used, and freed when a collection frees the object.
+ */
+
+/*
+ * The offset of a 4-byte field of the monitor entry: The token (THREAD_TOKEN, JThread.token) of the thread that owns
+ * the monitor; 0 when it is free.
+ */
+#define BDJ_MONITOR_OWNER 0
+
+/*
+ * The offset of a 4-byte field of the monitor entry: How many times the owner has entered it (monitors are reentrant);
+ * 0 when it is free.
+ */
+#define BDJ_MONITOR_COUNT 4
+
+/* The offset of a 4-byte field of the monitor entry: The MONITOR_ bits below. */
+#define BDJ_MONITOR_FLAGS 8
+
+/*
+ * The offset of a 4-byte field of the monitor entry: The object the entry belongs to (its offset); 0 for a free entry.
+ */
+#define BDJ_MONITOR_OBJECT 12
+
+/* The bytes of a monitor entry. */
+#define BDJ_MONITOR_ENTRY_BYTES 16
+
+/*
+ * Flag: some thread is blocked entering the monitor or is taking it back after a wait: its final release is
+ * TypeScript's, which hands it on.
+ */
+#define BDJ_MONITOR_QUEUED 1
 
 /*
  * tables: Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no
@@ -311,7 +363,13 @@
  */
 #define BDJ_CLASS_INSTANCE_BYTES 52
 
-/* The bytes of a class record (its last 8 are unused). */
+/*
+ * The offset of a 4-byte field of the class record: The class's java.lang.Class object (whose monitor a synchronized
+ * static method of the class takes), once TypeScript has made it; 0 before.
+ */
+#define BDJ_CLASS_MIRROR 56
+
+/* The bytes of a class record (its last 4 are unused). */
 #define BDJ_CLASS_RECORD_BYTES 64
 
 /* Flag: the record describes a class of a live virtual machine. */
@@ -583,8 +641,14 @@
  */
 #define BDJ_THREAD_UNWIND_FROM 60
 
+/*
+ * The offset of a 4-byte field of the thread record: The thread's monitor token: the number a monitor entry's
+ * MONITOR_OWNER holds while the thread owns the monitor (JThread.token, never 0, unique in the process).
+ */
+#define BDJ_THREAD_TOKEN 64
+
 /* The bytes of a thread record. */
-#define BDJ_THREAD_RECORD_BYTES 64
+#define BDJ_THREAD_RECORD_BYTES 72
 
 /* Flag: the thread's areas are kept; its record and areas may be read. */
 #define BDJ_THREAD_IS_LIVE 1
@@ -661,8 +725,15 @@
  */
 #define BDJ_FRAME_RESULT_SLOTS 28
 
-/* The bytes of a frame record. */
-#define BDJ_FRAME_RECORD_BYTES 32
+/*
+ * The offset of a 4-byte field of the frame record: With FRAME_HOLDS_LOCK: the object whose monitor the frame's
+ * synchronized method holds (its receiver, or its class's java.lang.Class object), given back when the frame returns or
+ * an exception leaves it; 0 otherwise.
+ */
+#define BDJ_FRAME_LOCK 32
+
+/* The bytes of a frame record (its last 4 are unused). */
+#define BDJ_FRAME_RECORD_BYTES 40
 
 /*
  * Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its
@@ -670,7 +741,7 @@
  */
 #define BDJ_FRAME_HAS_CONTINUATION 1
 
-/* Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it. */
+/* Flag: the frame's method is synchronized and holds the monitor of the object at FRAME_LOCK. */
 #define BDJ_FRAME_HOLDS_LOCK 2
 
 /* Flag: the native call pending at FRAME_PC returns a double, which takes two slots. */
@@ -1000,6 +1071,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x49cfa69du
+#define BDJ_LAYOUT_VERSION 0xf903b432u
 
 #endif

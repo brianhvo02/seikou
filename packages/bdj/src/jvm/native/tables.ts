@@ -64,6 +64,7 @@ import {
   CLASS_IS_ROOT,
   CLASS_ITABLE,
   CLASS_ITABLE_LENGTH,
+  CLASS_MIRROR,
   CLASS_RECORD_BYTES,
   CLASS_SLOTS,
   CLASS_STATICS,
@@ -181,6 +182,17 @@ export class JvmTables {
     const at = classRecordAt(id);
     return at !== 0 && (U32[(at + CLASS_FLAGS) >>> 2]! & CLASS_IS_LIVE) !== 0 ? classForId(id) : undefined;
   }
+}
+
+/**
+ * Records `cls`'s java.lang.Class object in its class record (CLASS_MIRROR), when `t` has a live record for it: the
+ * monitor a synchronized static method of the class takes. Allocates nothing.
+ */
+export function tableMirrorMade(t: JvmTables, cls: JClass): void {
+  const s = state;
+  if (s === null || s.classOwners[cls.classId] !== t || cls.mirror === null) return;
+  const at = classRecordAt(cls.classId);
+  if (at !== 0 && (U32[(at + CLASS_FLAGS) >>> 2]! & CLASS_IS_LIVE) !== 0) U32[(at + CLASS_MIRROR) >>> 2] = cls.mirror;
 }
 
 /**
@@ -539,6 +551,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
     CLASS_INTERFACE_METHODS, cls.isInterface ? slot : 0,
     // what the heap allocates an instance with (store.ts), for a class that has instances of its own shape
     CLASS_INSTANCE_BYTES, !array && !cls.isInterface && !cls.isPrimitive ? instanceBytes(cls.classId) : 0,
+    CLASS_MIRROR, cls.mirror ?? 0,
   ]);
   s.classOwners[cls.classId] = t;
   t.classIds.push(cls.classId);
