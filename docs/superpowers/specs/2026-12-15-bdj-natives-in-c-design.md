@@ -1,0 +1,251 @@
+# BD-J's heavy natives in C
+
+Status: design, not built. It follows `2026-12-14-bdj-native-interpreter-design.md` (the C loop), whose section 10
+holds the measurements this design starts from.
+
+## 1. Why
+
+The C loop made bytecode cheap where JavaScript has no JIT, and a real disc barely noticed: on the Mac host with the
+JIT off, a disc's Java start-up is 1.26 and 1.59 times faster, because the time is not in bytecode. It is in a few
+native methods and loop hooks whose work is still JavaScript. Measured on the two local discs (Mac host, JIT off, C
+loop; an Apple TV is about three times slower):
+
+| span | Java time | of it, five natives |
+|---|---|---|
+| BDJ_DISC_A, open to the first playlist call | 8.7 s | 5.9 s |
+| BDJ_DISC_A, one menu change | 0.75 s | 0.66 to 0.76 s |
+| BDJ_DISC_B, opening a menu page that decodes its images | 5.6 s | 4.9 s |
+| BDJ_DISC_B, open to the first playlist call | 2.6 s | 0.2 s |
+
+The third row is the complaint this work began with: going from one menu to another draws slowly enough to look
+broken. The five are `Inflater.inflateBytes` (94 to 110 ns per output byte), `BDGraphicsBase.drawImageN` (about 108 ns
+a pixel), the `BDImageConsumer.setPixels` loop hook (about 198 ns a pixel), `Libbluray.updateGraphicN` (25 to 29 ns a
+pixel) and the `PNGImageDecoder.produceImage` row hook (39 ns a pixel), with `PNGImageDecoder.update_crc` behind
+them. The same work in C costs between 0.03 and 5 ns a pixel and under 1 ns a byte.
+
+A sixth cost has the same cure. Every start-up reads the class library's jars again: about 0.6 s of the 1.05 s that
+class loading costs is inflating and CRC-checking 6.2 to 6.5 MB in JavaScript.
+
+## 2. Goals
+
+Measured on the Mac host with the JIT off and the C loop, medians of three runs:
+
+1. BDJ_DISC_B's image-decoding menu page: Java time at most 1.0 s (5.6 s now).
+2. BDJ_DISC_A's menu change: Java time at most 0.15 s (0.75 s now).
+3. BDJ_DISC_A's start-up to the first playlist call: Java time at most 3.5 s (8.7 s now). BDJ_DISC_B's: at most 2.0 s
+   (2.6 s now).
+4. Every plane hash, trace golden and intrinsic test is unchanged, in both modes. Nothing Java can see changes.
+5. The default TypeScript mode is no slower, on JavaScriptCore without a JIT and in Node.
+
+The goals of the C loop's design on the television (menu changes at 25 frames a second or better, Java start-up under
+5 s) are what this serves; they are measured there when the Apple TV app is built, not here.
+
+Not goals: decoding PNG outside Java (the class library's decoder keeps running; only its hot loops move); JPEG;
+fonts and text; the engine worker's reading of the plane (ARGB to RGBA for the canvas), which the Apple TV app
+replaces with its own presentation; caching parsed classes or checked bytecode between runs (about 0.5 s, a later
+piece); switching the C loop on in browsers.
+
+Would make this a failure even if it were fast: a menu that differs from libbluray's by one pixel; a title that can
+make C read or write outside the object it was handed; a second implementation that only one platform runs and no
+test compares.
+
+## 3. Approaches
+
+1. **Kernels in the portable C module, the glue in TypeScript** (chosen by the owner, 2026-12-15). The work moves
+   into `packages/bdj/native`, built into `bdj.wasm` and into the native build from the same sources. Browsers, Node
+   and the Apple TV run one implementation, compared against the TypeScript one by tests.
+2. **Apple-only host code**: Swift over the system's libz and image decoders. Fastest to a result on the
+   television, nothing for browsers, a second implementation to keep in step, and a system PNG decoder that must be
+   shown never to apply gamma, colour management or premultiplication. Rejected.
+3. **Hybrid**: drawing and pixels in C, decompression by the system library on Apple and TypeScript elsewhere.
+   Rejected: browsers keep the largest single item.
+
+Decompression is **zlib, vendored** (owner, 2026-12-15), not a C rendering of the TypeScript decoder: a title's bytes
+are untrusted and the native build has no sandbox, and zlib's inflate has had twenty-five years of hostile input.
+
+## 4. Design
+
+### 4.1 The shape: TypeScript resolves, C does the work
+
+Each of these natives and hooks stays where it is, registered as it is. What changes is its body: after it has read
+the Java objects it needs, and decided that the call is one it handles, it calls an export of the C module with
+references to Java arrays and plain numbers, instead of looping in JavaScript.
+
+So C learns nothing about `BDImage`, `AlphaComposite`, `Rectangle`, colour models or the PNG decoder. No field
+offsets or class ids are handed to it. TypeScript keeps every decision the intrinsics make today: which class of
+image, which composite rule, whether the `Area`'s monitor is free, the clip (through the class library's
+`Rectangle.intersection` helper, where it is now), and the all-or-nothing rule that an intrinsic declines to the
+bytecode whenever the bytecode would throw partway.
+
+Where a body works row by row today (a clip and a source clamp per row, in drawing), TypeScript does that work once
+per call when every row is whole, and hands C the rectangle; only calls with uneven rows go row by row. Otherwise
+the per-row JavaScript would be what is left.
+
+The exits these calls take stay as they are. Their overhead is about 2.5 µs each, and the calls are few against the
+work: 26,803 inflate calls on BDJ_DISC_A's start-up cost about 70 ms of exits for 2.4 s of work removed.
+
+The TypeScript bodies stay as the implementation of the default mode and of any call C refuses. A JVM without the C
+module never reaches the new code. A JVM with the module uses the C functions whichever interpreter runs its threads
+(the C loop, or the TypeScript interpreter over the module's memory, which is how the Mac host times the TypeScript
+engine).
+
+### 4.2 What C is handed, and what it checks
+
+An export takes array references (byte offsets in the block) and integers. It trusts none of them. For every array
+it reads the header itself and checks that the reference lies in the heap, that the object is an array of the element
+size the export expects, and that every index range it was given lies inside the array's length, with arithmetic that
+cannot wrap. It checks before writing anything, and answers a refusal code if any check fails; TypeScript then runs
+its own body. Natively every access goes through `bdj_addr`, as in the loop.
+
+No export allocates, takes a monitor or can run a collection, so the rooting rule needs nothing new: the references
+are the native's own arguments or reached from them, held by the frame for the length of the call.
+
+### 4.3 The exports
+
+**Drawing** (`BDGraphicsBase.drawImageN`, `drawSpanN`). One export blends a rectangle of rows from a source `int[]`
+into a destination `int[]`: source and destination offsets and strides, width, height, the composite rule (SRC or
+SRC_OVER), the extra alpha as float bits, the XOR colour and whether it applies, and whether rows are flipped. It
+reproduces libbluray's `alphaBlend` and `applyComposite` exactly, including the float steps and Java's float-to-int
+conversion, and it writes rows and pixels in the order the TypeScript does, so that a source and destination that
+are the same array come out the same. A second export fills a span with one colour. The intrinsic's dry pass keeps
+its TypeScript half (the clip, the `Area`'s monitor, the source clamp); C adds its own check of the array bounds
+before it writes. CLEAR and any rule the intrinsic does not know stay in TypeScript. The dirty `Area` is still
+updated by TypeScript.
+
+This file is derived from libbluray, as `intrinsics/graphics.ts` is: LGPL-2.1-or-later, with the porting and
+copyright lines and an entry in `packages/bdj/NOTICE`. So is the plane copy below, which derives from
+`graphics-plane.ts`. `npm run licence-check` reads only TypeScript paths from a NOTICE today and learns the native
+directory's C files as part of this work.
+
+**Pixels through a colour model** (`BDImageConsumer.setPixels` hook). TypeScript looks at the model once per call. Two
+cases go to C: a `DirectColorModel` in sRGB, not premultiplied, whose masks are each eight contiguous bits with a
+scale factor of one (so every component is a shift and a mask, with alpha taken as 255 when the model has none), and
+an `IndexColorModel` (a lookup of the masked pixel in its `rgb` array). C is handed the mask shifts, or the table, and converts a row of `int` or `byte` pixels into the back
+buffer. Any other model, or a premultiplied one, stays in TypeScript. The eight-bit case is written from the
+behaviour `DirectColorModel.getRGB` specifies, not from the OpenJDK-derived code in `bdj-classlib`.
+
+**PNG rows** (`PNGImageDecoder.produceImage` hook). C packs an un-filtered row into ARGB for the colour types and bit
+depth the hook sees on these paths: 8-bit RGBA, 8-bit RGB (with its transparent colour, if any), and the 8-bit byte
+path (palette indices and grey: a copy), each with the interlace pass's output stride. Other depths and types stay in
+TypeScript. The hook stays in `bdj-classlib` and still sets the decoder's locals as it leaves; it reaches the C
+function through a helper, as the drawing intrinsic reaches `Rectangle.intersection`. Written from the PNG
+specification, not from the class library's row loop.
+
+**CRC and Adler** (`PNGImageDecoder.update_crc`, and inside the inflater). zlib's `crc32` and `adler32`.
+`update_crc` runs the class's own table with no inversion at either end, so it calls zlib's as `~crc32(~c, …)`, and
+only after TypeScript has seen that the class's static table is the standard one.
+
+**Inflate** (`Inflater`'s natives: `init`, `inflateBytes`, `getAdler`, `reset`, `end`; and the class library's
+jars). zlib's inflate, one stream per `Inflater`, raw or zlib-wrapped as `init` says. The export takes the stream's
+handle (an index C checks, never a pointer), the input array and range, and the output array and range; it answers
+bytes consumed, bytes written, the running Adler-32, zlib's return code and which of zlib's messages applies.
+TypeScript sets `Inflater`'s fields from those, as now, by slot and not by name.
+
+What Java sees stays what it sees today, with one correction. Preset dictionaries stay refused, as the TypeScript
+native refuses them: a stream that asks for one is reported as it is today (the dictionary needed, two header bytes
+consumed), and `setDictionary` never reaches zlib. Error messages become zlib's own in both modes: the TypeScript
+decoder's messages are an approximation of zlib's and differ for some corrupt streams, and where they differ the
+TypeScript side is corrected, since zlib is what a player's Java runs on. Whether `finished` is reported on the same
+call as a stream's last bytes may differ at a buffer boundary; tests compare whole streams.
+
+Where a stream's state lives (zlib's own structure and its 32 KiB window, about 40 KiB, all of it handed to zlib up
+front from one piece so that nothing is allocated mid-stream) differs by build, because zlib keeps real pointers in
+it:
+
+- **Natively**, the host gives the module an allocator over memory outside the block's reservation. No Java
+  reference can name it. This is the build with no sandbox, and the rule there is absolute.
+- **In WebAssembly**, the state is a Java `byte[]` in the heap, allocated by TypeScript when the stream is made and
+  kept alive by the stream's entry in a table TypeScript holds. A forged reference could reach it there; what that
+  buys a hostile title is wrong offsets inside the module's own memory, which bytecode can already produce and the
+  sandbox already contains. In exchange the heap's limit counts the memory and a collection reclaims it.
+
+The class library never ends the `Inflater` it makes for a PNG, and finalizers do not run, so a stream is freed when
+its `Inflater` is found dead by a collection (the sweep already tells TypeScript which objects with native data
+died), as well as by `Inflater.end` and by the JVM's disposal. Natively, where the heap does not feel these
+streams, more than a set number outstanding asks for a collection. A stream that cannot get its state stays on the
+TypeScript decoder for its life.
+
+`ZipArchive.read`, for whole entries of the class library's jars, uses the same inflate and zlib's `crc32`. Those
+bytes are JavaScript arrays outside the module's memory, so the loader is given an inflate function that streams an
+entry through a pair of fixed arrays in the heap; a loader given none inflates in TypeScript as now.
+
+**The plane** (`Libbluray.updateGraphicN`). The plane is not in the module's memory: it is a buffer the engine
+worker shares with the BD-J worker. The copy, with its early stop per row and its count of opaque pixels, is written
+once in portable C taking the destination as a pointer. A native host that can reach both memories offers it to
+TypeScript as an optional member of the module; in WebAssembly that member is absent and `GraphicsPlaneWriter` runs
+as now. The Apple TV app owns its plane. The Mac host's plane is a JavaScript buffer today, and the host is changed
+to make the plane's memory itself, as it makes the block's, so that the measurements of section 2 include this copy;
+goals 1 and 2 depend on it. Moving the plane into the module's memory would change the contract between the two workers and is not part
+of this.
+
+### 4.4 zlib in the tree
+
+zlib 1.3.1's inflate side only (`inflate.c`, `inftrees.c`, `inffast.c`, `adler32.c`, `crc32.c`, `zutil.c` and their
+headers), unmodified, committed under `packages/bdj/native` with a script that checks each file's SHA-256 against the
+release, because the native builds compile from the checkout. It is built with `Z_SOLO` and `NO_GZIP`, as its own
+translation units with its own warning flags, by `npm run wasm:build:bdj` in the pinned image and by the native
+builds. The module stays freestanding with its one import.
+
+zlib calls its allocator through function pointers, which in WebAssembly needs a function table and an element
+segment. The module's check allows exactly that: a table the module defines and does not export or import.
+`packages/bdj/native/NOTICE` stops saying the module holds no third-party code, no table and only original code: it
+names zlib with its licence text beside it, and the two libbluray-derived files.
+
+zlib's static tables are about 5 KiB and fit the module's own area beside its stack.
+
+### 4.5 Tests
+
+- **C against TypeScript**, per export, on seeded inputs: the same arrays, return values and refusals. For drawing,
+  every rule, alpha from 0 to 255 on both sides, extra alpha, XOR, flipped and aliased rows; for inflate, whole
+  streams cut at every call size, raw and zlib-wrapped, asking for a dictionary, truncated, corrupt (the exception's
+  class and message compared), and the fuzz corpus the TypeScript decoder has.
+- **That C ran.** Tests count the calls C handled, so a pool that filled or a refusal that became the rule cannot
+  pass as a silent fall to TypeScript.
+- **Streams are freed**: thousands of PNG decodes in one JVM leave no more streams than are live.
+- **The existing intrinsic tests** (`tests/bdj/intrinsics.test.ts`) run with the C module: the intrinsics still match
+  the bytecode.
+- **Hostile arguments**, in `native-check` and the fuzz: references outside the heap, to objects of the wrong kind,
+  ranges past an array's end, lengths that wrap. Every one is a refusal with nothing written.
+- **Goldens**: the menu disc's plane hashes and the local discs' goldens, in both modes, unchanged.
+- **Every BD-J suite in both modes, and under collection stress**, as for the loop.
+- **The disc measurements** of section 2. The host's disc mode learns key sequences (the menu page of goal 1 is
+  reached by a move and then a selection; goal 2 is measured for a selection and for a move to another menu), and
+  the goals are timed without the natives profile, whose wrappers add cost; a profiled run beside them shows each
+  item's new cost.
+
+## 5. Order of work
+
+1. Inflate, CRC and Adler, with the class library's jars. The largest item and the only one with third-party code;
+   it settles where inflate state lives.
+2. Drawing.
+3. Pixels through a colour model, and PNG rows.
+4. The plane copy for hosts, and the measurements against section 2.
+
+Each is useful alone and is measured as it lands. The Apple TV app comes after, and is where the television's goals
+are judged.
+
+## 6. Risks
+
+- **Exactness of the blend.** The float steps of `applyComposite` must give the same bits in C as in JavaScript and
+  in Java. The C loop already matches Java's float arithmetic and conversions for bytecode; the same rules apply, and
+  the seeded comparison covers every alpha pair.
+- **zlib's state.** Natively, living outside anything a Java reference can name is the whole defence against a
+  forged reference reaching zlib's pointers. In WebAssembly that defence is the sandbox (4.3).
+- **The remainder may not be small.** After this, BDJ_DISC_B's menu page is estimated at about 0.8 s of Java, most of
+  it exits and thread wake-ups rather than work. If the television needs more, that is where the next measurement
+  looks, not here.
+- **Browsers.** With a JIT these natives are not the bottleneck; the C versions must not be slower there, and the
+  cold-round cost of the C loop in Node (56 against 42 ms) is still open from the earlier design. Nothing here
+  switches the C module on in browsers.
+
+## 7. Decisions
+
+- 2026-12-15, owner: the heavy natives move into the portable C module; decompression is vendored zlib.
+- Design's own calls, open to correction: TypeScript resolves objects and C takes arrays and numbers, so no class
+  tables are handed to C; only the eight-bit `DirectColorModel`, `IndexColorModel` and 8-bit PNG rows go to C, the
+  rest staying in TypeScript; the plane copy is offered by native hosts and absent in WebAssembly, and the Mac
+  goals depend on it; the class library's jars stay compressed and are read through the C inflate, not stored
+  uncompressed; inflate state is host memory natively and a Java array in WebAssembly, freed when a collection finds
+  its `Inflater` dead; preset dictionaries stay refused; corrupt streams report zlib's own messages in both modes
+  (the TypeScript decoder's are corrected where they differ); the module gains a function table for zlib; this work
+  comes before the Apple TV app.
