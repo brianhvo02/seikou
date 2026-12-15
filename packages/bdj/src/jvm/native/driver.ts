@@ -12,7 +12,7 @@ import type { JMethod } from '../loader';
 import { JThread } from '../threads';
 import type { JValue } from '../values';
 import type { NativeModule } from './module';
-import { codeFor, type JvmTables } from './tables';
+import { codeFor, codeRejection, type JvmTables } from './tables';
 import {
   EXIT_BUDGET,
   EXIT_CALL,
@@ -54,6 +54,13 @@ export interface NativeOutcome {
   readonly budgetLeft: number;
 }
 
+/** executeNative's answer for a method whose code failed the check made before it is written (tables.ts codeFor): the loop never ran. */
+export interface NativeRejection {
+  readonly exit: 'rejected';
+  /** Why the check rejected the code (what VerifyError would say). */
+  readonly reason: string;
+}
+
 /** Options of executeNative. */
 export interface NativeRunOptions {
   /** The instructions the whole run may take (default: no limit); at the limit it ends with EXIT_BUDGET. */
@@ -83,8 +90,8 @@ let nextThreadId = 1 << 30;
  * (codeFor), the arguments into its first locals by descriptor, and its frame pushed; then the C loop runs it, again
  * and again while it stops for the budget, growing the thread's areas when it asks (EXIT_NEEDS_STACK). It answers at
  * EXIT_RETURNED with the return value read by the method's return type, at EXIT_THROW_NEW with which exception and
- * its detail (no exception object is made), and at EXIT_BUDGET when `opts.budget` runs out; the thread is left with
- * no frames. Any other exit throws an error naming it (EXIT_UNSUPPORTED names the opcode and its pc). Every view of
+ * its detail (no exception object is made), and at EXIT_BUDGET when `opts.budget` runs out, and with a NativeRejection, without
+ * running anything, when the method's code fails the check codeFor makes; the thread is left with no frames. Any other exit throws an error naming it (EXIT_UNSUPPORTED names the opcode and its pc). Every view of
  * the block is read afresh after each call of the C loop.
  */
 export function executeNative(
@@ -93,7 +100,7 @@ export function executeNative(
   m: JMethod,
   args: readonly JValue[],
   opts: NativeRunOptions = {},
-): NativeOutcome {
+): NativeOutcome | NativeRejection {
   if (!m.isStatic) throw new Error(`executeNative runs static methods only, not ${m.nativeKey}`);
   const own = opts.thread === undefined;
   let t: JThread;
@@ -113,9 +120,14 @@ export function executeNative(
   }
 }
 
-function run(native: NativeModule, t: JThread, m: JMethod, args: readonly JValue[], opts: NativeRunOptions): NativeOutcome {
+function run(native: NativeModule, t: JThread, m: JMethod, args: readonly JValue[], opts: NativeRunOptions): NativeOutcome | NativeRejection {
   const code = m.code;
-  if (code === null || codeFor(m) === 0) throw new Error(`${m.nativeKey} has no code in the block`);
+  if (code === null) throw new Error(`${m.nativeKey} has no code`);
+  if (codeFor(m) === 0) {
+    const reason = codeRejection(m);
+    if (reason !== undefined) return { exit: 'rejected', reason };
+    throw new Error(`${m.nativeKey} has no code in the block`);
+  }
   const slots = Math.max(code.maxLocals, m.argSlots) + code.maxStack;
   for (;;) {
     const pushed = pushNativeFrame(t, m, 0);

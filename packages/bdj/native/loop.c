@@ -35,9 +35,15 @@
  * taken down by one; with none left the loop exits with EXIT_BUDGET at that instruction, which has not run. An
  * instruction that exits for TypeScript has been counted.
  *
- * Trust. The code is trusted as the TypeScript interpreter trusts it (no verifier runs): a pc outside the method's
- * code, and a tableswitch or lookupswitch whose table would reach past it, exit with EXIT_UNSUPPORTED, but local
- * indices and the operand stack's depth are not checked.
+ * Trust. Code reaches the block only after the structural check (packages/bdj/src/jvm/native/code-check.ts, run by
+ * codeFor): every instruction is defined and lies inside the code, every branch, switch target and handler lands on
+ * an instruction, every local an instruction names is inside the frame's locals, and the operand stack's depth stays
+ * between 0 and max_stack on every path, so the loop tests none of these. What the check cannot follow is a ret's
+ * target, a value in a local: ret and wide ret take it only when the method's ret targets bitmap (METHOD_RET_TARGETS:
+ * the pcs that follow its jsr and jsr_w instructions) has it, and otherwise exit with THROW_NEW_VERIFY. A pc outside
+ * the code, and a switch table that would reach past it, still exit with EXIT_UNSUPPORTED (cheap tests that cost
+ * nothing on the paths that matter). Types are not checked: a slot used as a kind it does not hold gives whatever
+ * its bits mean.
  *
  * The stack budget. No function here recurses or calls through a pointer, and the loop holds its state in a few
  * scalar locals; every function of the module is compiled with -Wframe-larger-than=1024 as an error, in both builds,
@@ -110,6 +116,11 @@ static inline uint64_t shr64(uint64_t u, uint32_t n) {
   return (u & 0x8000000000000000ull) != 0 ? ~(~u >> n) : u >> n;
 }
 
+/* Whether `to` is a pc the method's ret targets bitmap (at `targets`, 0 for none) holds. */
+static inline int ret_target(uint32_t targets, uint32_t code_length, uint32_t to) {
+  return targets != 0 && to < code_length && ((bdj_u32(targets + ((to >> 5) << 2)) >> (to & 31)) & 1u) != 0;
+}
+
 /* fcmpl and fcmpg, dcmpl and dcmpg: 1, -1 or 0, or `nan` when either is NaN. */
 static inline int32_t compare_f(double a, double b, int32_t nan) {
   return a > b ? 1 : a < b ? -1 : a == b ? 0 : nan;
@@ -132,6 +143,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
   }
   uint32_t code_length = bdj_u32(m + BDJ_METHOD_CODE_LENGTH);
+  uint32_t ret_targets = bdj_u32(m + BDJ_METHOD_RET_TARGETS);
   const int32_t *code = (const int32_t *)bdj_addr(code_at);
   uint8_t *vals = (uint8_t *)bdj_addr(bdj_thread_values(t));
 
@@ -748,9 +760,12 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         sp++;
         pc += (uint32_t)S2(pc + 1);
         break;
-      case 169: /* ret */
-        pc = GET_U(lb + U1(pc + 1));
+      case 169: { /* ret */
+        uint32_t to = GET_U(lb + U1(pc + 1));
+        if (!ret_target(ret_targets, code_length, to)) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, to);
+        pc = to;
         break;
+      }
       case 170: { /* tableswitch */
         uint32_t p = (pc + 4) & ~3u;
         if (p + 12 > code_length) EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
@@ -852,10 +867,13 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
             SET_U(n, GET_U(n) + (uint32_t)S2(pc + 4));
             pc += 2;
             break;
-          case 169: /* ret */
-            pc = GET_U(n) - 4u;
+          case 169: { /* ret */
+            uint32_t to = GET_U(n);
+            if (!ret_target(ret_targets, code_length, to)) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, to);
+            pc = to - 4u;
             break;
-          default:
+          }
+          default: /* checked code has none: the check rejects a wide of any other sub-opcode */
             EXIT(BDJ_EXIT_UNSUPPORTED, op, wop);
         }
         pc += 4;
@@ -882,7 +900,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       case 203: /* goto with a loop hook: the goto it replaced (see the file's head) */
         pc += (uint32_t)S2(pc + 1);
         break;
-      default:
+      default: /* an undefined opcode: checked code has none */
         EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
     }
   }

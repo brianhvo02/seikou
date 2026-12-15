@@ -25,7 +25,7 @@
  * only once they are, so every class the loader can return has a live record, and every method it declares one.
  *
  * Memory. Every table (the two directories, their chunks of records, and each record's variable parts: display,
- * vtable, interface table, each interface's method table, code, exception table) is an object of one internal class,
+ * vtable, interface table, each interface's method table, code, exception table, ret targets) is an object of one internal class,
  * the heap's table class: an int[]-like object of 32-bit words whose elements the collector does not trace. Tables
  * point to each other by payload address (the object's start plus TABLE_PAYLOAD). One root source for the heap keeps
  * them: the directories, their chunks, and the tables every live record points to, with each live class's statics
@@ -43,6 +43,7 @@ import { wordCode } from '../interpreter';
 import { I32, I8, U32, addHeapRoots, allocate, classForId, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
 import type { RootSource } from '../collector';
 import type { NativeModule } from './module';
+import { checkMethodCode } from './code-check';
 import {
   CLASS_COMPONENT,
   CLASS_DEPTH,
@@ -99,6 +100,8 @@ import {
   METHOD_IS_SYNCHRONIZED,
   METHOD_MAX_LOCALS,
   METHOD_RECORD_BYTES,
+  METHOD_RET_TARGETS,
+  METHOD_CODE_REJECTED,
   METHOD_RETURNS_VOID,
   METHOD_RETURNS_WIDE,
   METHOD_VTABLE_INDEX,
@@ -495,27 +498,49 @@ function catchWord(m: JMethod, catchType: number): number {
   return resolved instanceof JClass ? resolved.classId : TABLE_UNRESOLVED | catchType;
 }
 
+/** Why each method whose code failed the check (code-check.ts) was rejected. */
+const rejections = new WeakMap<JMethod, string>();
+
+/** Why `m`'s code was rejected by the check codeFor makes (its record then has METHOD_CODE_REJECTED); undefined when it was not. */
+export function codeRejection(m: JMethod): string | undefined {
+  return rejections.get(m);
+}
+
 /**
  * The address of a method's code in the block, written on the first request: its word code (interpreter.ts
  * `wordCode`, one 32-bit word per bytecode byte at the same pcs, no instruction rewritten, constant-pool operands as
  * their indices), with its exception table in the same pcs (an entry's catch word is the class id when the class's
  * constant is resolved by then or once a handler search resolves it, else TABLE_UNRESOLVED with the constant-pool
- * index). 0 for a method without code or without a record. Both tables are allocated before the record changes, as
- * linking allocates (the reserve, never a collection), so it may be called wherever a class may be linked; throws
- * NoRoomForTables, with the record unchanged.
+ * index) and, for a method with jsr, the bitmap of its ret targets. 0 for a method without code or without a record.
+ *
+ * Before anything is written the code passes the structural check (code-check.ts) once: a method that fails it gets
+ * METHOD_CODE_REJECTED in its record and no code, the reason is kept (codeRejection), and 0 is answered then and on
+ * every request after it. The tables are allocated before the record changes, as linking allocates (the reserve, never
+ * a collection), so it may be called wherever a class may be linked; throws NoRoomForTables, with the record
+ * unchanged.
  */
 export function codeFor(m: JMethod): number {
   const code = m.code;
   if (code === null || m.id === 0) return 0;
   const rec = methodRecordAt(m.id);
-  if (rec === 0 || (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) === 0) return 0;
+  if (rec === 0) return 0;
+  const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
+  if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
   const written = U32[(rec + METHOD_CODE) >>> 2]!;
   if (written !== 0) return written;
+  const verdict = checkMethodCode(m);
+  if (!verdict.ok) {
+    rejections.set(m, verdict.reason);
+    U32[(rec + METHOD_FLAGS) >>> 2] = flags | METHOD_CODE_REJECTED;
+    return 0;
+  }
   const words = wordCode(m);
   const handlers = code.handlers;
   const at = table(words.length);
   const handlerTable = table((handlers.length * HANDLER_BYTES) >>> 2);
+  const retTargets = verdict.retTargets === null ? 0 : table(verdict.retTargets.length);
   I32.set(words, at >>> 2);
+  if (verdict.retTargets !== null) U32.set(verdict.retTargets, retTargets >>> 2);
   handlers.forEach((h, i) => {
     const e = handlerTable + i * HANDLER_BYTES;
     const u32 = U32;
@@ -527,6 +552,7 @@ export function codeFor(m: JMethod): number {
   checkPlace(rec);
   U32[(rec + METHOD_HANDLERS) >>> 2] = handlerTable;
   U32[(rec + METHOD_HANDLER_COUNT) >>> 2] = handlers.length;
+  U32[(rec + METHOD_RET_TARGETS) >>> 2] = retTargets;
   U32[(rec + METHOD_CODE) >>> 2] = at;
   return at;
 }
@@ -751,6 +777,7 @@ function eachKept(visit: (object: number) => void, statics: (at: number) => void
         } else {
           keep(U32[w + (METHOD_CODE >>> 2)]!);
           keep(U32[w + (METHOD_HANDLERS >>> 2)]!);
+          keep(U32[w + (METHOD_RET_TARGETS >>> 2)]!);
         }
       }
     }

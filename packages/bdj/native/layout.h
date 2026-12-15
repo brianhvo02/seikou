@@ -408,8 +408,16 @@
  */
 #define BDJ_METHOD_INTERFACE_SLOT 44
 
+/*
+ * The offset of a 4-byte field of the method record: The address of the bitmap of pcs a ret may continue at, written
+ * with the code: bit (pc & 31) of word (pc >> 5) is set for each pc that follows a jsr or jsr_w, every other bit clear,
+ * ceil(code length / 32) words. 0 when the method has no jsr or jsr_w (a ret in it then continues nowhere). ret and
+ * wide ret continue only at a pc whose bit is set, and otherwise throw (THROW_NEW_VERIFY).
+ */
+#define BDJ_METHOD_RET_TARGETS 48
+
 /* The bytes of a method record. */
-#define BDJ_METHOD_RECORD_BYTES 48
+#define BDJ_METHOD_RECORD_BYTES 56
 
 /* Flag: the record describes a method of a live virtual machine. */
 #define BDJ_METHOD_IS_LIVE 1
@@ -437,6 +445,14 @@
 
 /* Flag: returns nothing. */
 #define BDJ_METHOD_RETURNS_VOID 256
+
+/*
+ * Flag: the method's code failed the structural check made before it would be written into the block
+ * (jvm/native/code-check.ts: instruction boundaries, branch, switch and handler targets, local indices, operand stack
+ * depths): METHOD_CODE stays 0, no code is written, and the loop never runs it. TypeScript keeps the reason; calling
+ * the method throws java/lang/VerifyError.
+ */
+#define BDJ_METHOD_CODE_REJECTED 512
 
 /* exception table entry: One entry of a method's exception table, in the units of its code's pcs. */
 
@@ -699,9 +715,12 @@
 #define BDJ_EXIT_NO_ROOM 10
 
 /*
- * The loop does not carry out the instruction at pc: THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame
- * cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of
- * a wide instruction, else 0.
+ * The loop does not carry out the instruction at pc, a valid instruction of checked code (ldc, ldc_w, ldc2_w and any
+ * other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all:
+ * no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction,
+ * else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method
+ * (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as
+ * anything Java can see.
  */
 #define BDJ_EXIT_UNSUPPORTED 11
 
@@ -738,6 +757,12 @@
 /* EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected. */
 #define BDJ_THROW_NEW_ABSTRACT_METHOD 10
 
+/*
+ * EXIT_THROW_NEW: java/lang/VerifyError (a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the
+ * method); detail the value the local held, a signed word.
+ */
+#define BDJ_THROW_NEW_VERIFY 11
+
 /* EXIT_MONITOR: monitorenter (or a synchronized method's entry). */
 #define BDJ_MONITOR_ENTER 1
 
@@ -748,6 +773,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xf6eee6beu
+#define BDJ_LAYOUT_VERSION 0x65f2aa17u
 
 #endif

@@ -2,9 +2,11 @@
  * Original code for Seikou: the C instruction loop against the TypeScript interpreter. Each test assembles methods,
  * runs each in a TypeScript-mode Jvm through the real interpreter and in a native-mode Jvm through the C loop
  * (native/driver.ts), and expects the same: the same return value, bit for bit (a float or a double compared by its
- * bits, except that any NaN equals any NaN: Java defines no NaN's payload, and a JavaScript number need not keep
- * one), or the same exception at the same pc, or, stopped by the budget, the same pc. Both Jvms run on one heap, on
- * the C module's memory.
+ * bits, except that any NaN equals any NaN: NaN bit patterns are not compared, since Java defines no arithmetic NaN's
+ * payload and a JavaScript number need not keep one; the one rule Java does give for a NaN's bits, that fneg and
+ * dneg flip only the sign, is checked in C on raw slot bits that never pass through a number), or the same exception
+ * at the same pc, or, stopped by the budget, the same pc. Both Jvms run on one heap, on the C module's memory. Every
+ * method also passes through the code check before C runs it (codeFor); a rejection fails the comparison.
  *
  * Copyright (C) 2026 Seikou contributors
  *
@@ -19,14 +21,14 @@ import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
 import { classOf } from '@seikou/bdj/jvm/object';
-import { I32, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, U32, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import type { JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { executeNative } from '@seikou/bdj/jvm/native/driver';
-import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW_NEW, THROW_NEW_ARITHMETIC } from '@seikou/bdj/jvm/native/layout';
+import { EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_REJECTED, METHOD_FLAGS, THROW_NEW_ARITHMETIC, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
-import { codeFor } from '@seikou/bdj/jvm/native/tables';
+import { codeFor, codeRejection, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -290,6 +292,7 @@ function runTs(m: JMethod, args: readonly JValue[], budget = 1e9, count = false)
 /** Runs `m` in C through the driver on the reused native thread. */
 function runNative(m: JMethod, args: readonly JValue[], budget = 1e9, slice?: number): Outcome {
   const o = executeNative(nJvm, native, m, args, { thread: nThread, budget, ...(slice !== undefined ? { slice } : {}) });
+  if (o.exit === 'rejected') throw new Error(`the code check rejected ${m.nativeKey}: ${o.reason}`);
   if (o.exit === EXIT_BUDGET) return { kind: 'budget', pc: o.pc };
   if (o.exit === EXIT_THROW_NEW) return { kind: 'throw', cls: THROW_NEW_CLASSES[o.exitA] ?? `THROW_NEW ${o.exitA}`, pc: o.pc };
   expect(o.exit).toBe(EXIT_RETURNED);
@@ -459,6 +462,117 @@ describe('arithmetic, logic, conversions and comparisons', () => {
     const p = sameInBothModes(pair2, 'r', '(JJ)J', [[5n, 0n], [LONG_MIN, -1n]]);
     expect(p[0]).toEqual({ kind: 'throw', cls: 'java/lang/ArithmeticException', pc: 4 });
     expect(p[1]).toEqual({ kind: 'value', value: 0n });
+  });
+
+  it('conversions at their rounding and saturation edges', () => {
+    const dBits = (x: number): bigint => ((f64[0] = x), (BigInt(u32x2[1]!) << 32n) | BigInt(u32x2[0]!));
+    const dOf = (b: bigint): number => ((u32x2[0] = Number(b & 0xffffffffn)), (u32x2[1] = Number((b >> 32n) & 0xffffffffn)), f64[0]!);
+    /** x and the doubles next to it on either side. */
+    const dNear = (x: number): number[] => [dOf(dBits(x) - 1n), x, dOf(dBits(x) + 1n)];
+    /** x (a float) and the floats next to it on either side. */
+    const fNear = (x: number): number[] => {
+      f32[0] = x;
+      const b = u32x1[0]!;
+      return [b - 1, b, b + 1].map((v) => ((u32x1[0] = v), f32[0]!));
+    };
+    const both = <T>(xs: T[], neg: (x: T) => T): T[] => [...xs, ...xs.map(neg)];
+    // l2f: longs whose rounding to a double lands on a float's halfway point, so that rounding twice would differ
+    const l2f = both([
+      2n ** 60n + 2n ** 36n + 1n, 2n ** 60n + 2n ** 36n, 2n ** 60n + 2n ** 36n - 1n, 2n ** 60n + 3n * 2n ** 36n, 2n ** 62n + 2n ** 38n + 1n,
+      2n ** 24n + 1n, 2n ** 24n + 3n, 2n ** 53n + 1n, 2n ** 40n + 2n ** 16n + 1n, LONG_MAX, 2n ** 63n - 2n ** 39n, 2n ** 63n - 2n ** 39n - 1n,
+    ], (x) => -x).concat([LONG_MIN]);
+    const l2d = both([2n ** 53n + 1n, 2n ** 53n + 3n, 2n ** 54n + 2n, 2n ** 54n + 6n, 2n ** 62n + 2n ** 9n, 2n ** 62n + 2n ** 9n + 1n, LONG_MAX], (x) => -x).concat([LONG_MIN]);
+    // d2f: the float maximum and the halfway point above it, halfway points between floats, the subnormal boundaries
+    const half = F32_MAX + 2 ** 103;
+    const d2f = both([
+      ...dNear(F32_MAX), ...dNear(half), ...dNear(2 ** -149), ...dNear(2 ** -150), ...dNear(3 * 2 ** -150),
+      ...dNear(2 ** -126), ...dNear(2 ** -126 - 2 ** -150), ...dNear(1 + 2 ** -24), ...dNear(1 + 3 * 2 ** -24), 2 ** 128, Infinity,
+    ], (x) => -x).concat([NaN]);
+    // i2f: ties at and above 2^24
+    const i2f = both([16777216, 16777217, 16777218, 16777219, 16777220, 33554433, 33554434, 33554435, 33554438, INT_MAX, INT_MAX - 64, INT_MAX - 63, 2 ** 30 + 64, 2 ** 30 + 65], (x) => -x).concat([INT_MIN, INT_MIN + 1]);
+    // float and double to int and long: at and beside 2^31 and 2^63, either sign
+    const fEdges = both([...fNear(2 ** 31), ...fNear(2 ** 63), ...fNear(2 ** 31 - 128), Infinity, 0.5, 1.5], (x) => -x).concat([NaN]);
+    const dEdges = both([...dNear(2 ** 31), ...dNear(2 ** 31 - 1), ...dNear(2 ** 63), ...dNear(2 ** 63 - 1024), 2147483647.5, Infinity, 0.5], (x) => -x).concat([NaN]);
+    const run = (name: string, values: JValue[]): void => {
+      const o = OPS.find((x) => x.name === name)!;
+      sameInBothModes(pair, name, methodDesc(o.args, o.ret), values.map((v) => [v]));
+    };
+    run('l2f', l2f);
+    run('l2d', l2d);
+    run('d2f', d2f);
+    run('i2f', i2f);
+    for (const name of ['f2i', 'f2l', 'f2d']) run(name, fEdges);
+    for (const name of ['d2i', 'd2l']) run(name, dEdges);
+  });
+});
+
+describe('raw bits', () => {
+  it('fneg and dneg flip exactly the sign bit of a NaN with a payload, in C, on slot bits no number carries', () => {
+    // the argument goes in as an int or a long, is loaded as a float or a double, negated, and comes back as an int
+    // or a long: its bits are written and read as slot bits only
+    const pair = defineBoth([
+      { name: 'dneg', desc: '(J)J', maxLocals: 4, maxStack: 2, code: [DLOAD, 0, 0x77, DSTORE, 2, LLOAD, 2, LRETURN] },
+      { name: 'fneg', desc: '(I)I', maxLocals: 2, maxStack: 1, code: [FLOAD, 0, 0x76, FSTORE, 1, ILOAD, 1, IRETURN] },
+    ]);
+    const dm = pair.nat.methods.get('dneg(J)J')!;
+    const fm = pair.nat.methods.get('fneg(I)I')!;
+    for (const bits of [0x7ff0000000000001n, 0x7ff8deadbeef0001n, 0x7fffffffffffffffn, BigInt.asIntN(64, 0xfff0000000000123n), BigInt.asIntN(64, 0xfff8000000000000n)]) {
+      const o = executeNative(nJvm, native, dm, [bits], { thread: nThread });
+      expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: BigInt.asIntN(64, bits ^ (1n << 63n)) });
+    }
+    for (const bits of [0x7f800001, 0x7fc12345, 0x7fffffff, 0xff800abc | 0, 0xffc00000 | 0]) {
+      const o = executeNative(nJvm, native, fm, [bits], { thread: nThread });
+      expect(o, bits.toString(16)).toMatchObject({ exit: EXIT_RETURNED, value: (bits ^ 0x80000000) | 0 });
+    }
+  });
+});
+
+describe('the code check', () => {
+  it('rejects a method whose store would land past its frame: no code is written and the loop never runs it', () => {
+    // iconst_0; wide istore 65534; return, in a method of one local
+    const pair = defineBoth([{ name: 'probe', desc: '()V', maxLocals: 1, maxStack: 1, code: [ICONST_0, WIDE, ISTORE, 0xff, 0xfe, RETURN] }]);
+    const m = pair.nat.methods.get('probe()V')!;
+    const o = executeNative(nJvm, native, m, [], { thread: nThread });
+    expect(o).toEqual({ exit: 'rejected', reason: 'pc 1: local 65534 past max_locals 1' });
+    expect(codeFor(m)).toBe(0);
+    expect(codeRejection(m)).toBe('pc 1: local 65534 past max_locals 1');
+    const rec = methodRecordAt(m.id);
+    expect(U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_CODE_REJECTED).toBe(METHOD_CODE_REJECTED);
+    expect(U32[(rec + METHOD_CODE) >>> 2]).toBe(0);
+  });
+
+  it('accepts a finally compiled with jsr and ret, subroutines nested, and runs it as the TypeScript interpreter does', () => {
+    const code = [
+      0x1a, 0x3c, JSR, 0, 11, 0x1b, IRETURN, // 0 x = a; 2 jsr finally; 5 return x
+      0x4d, JSR, 0, 5, 0x2c, 0xbf, // 7 the catch-all: keep the exception, jsr finally, throw it again
+      0x4e, IINC, 1, 5, JSR, 0, 5, RET, 3, // 13 finally: x += 5, then the inner finally, ret
+      ASTORE, 4, 0x1b, ICONST_0 + 3, IMUL, 0x3c, RET, 4, // 22 inner finally: x *= 3, ret
+    ];
+    const pair = defineBoth([{ name: 'f', desc: '(I)I', maxLocals: 5, maxStack: 2, code, handlers: [[0, 2, 7, null]] }]);
+    const o = sameInBothModes(pair, 'f', '(I)I', [[0], [1], [-5], [INT_MAX], [INT_MIN]]);
+    expect(o.map((x) => (x as { value: number }).value)).toEqual([0, 1, -5, INT_MAX, INT_MIN].map((a) => Math.imul((a + 5) | 0, 3)));
+  });
+
+  it('accepts a ret whose local was forged, and the C loop stops it with VerifyError, never jumping', () => {
+    // x = a; jsr S; return 0 (at 5) ... S: keep the return address in local 2, then ret 1: local 1 holds the argument
+    const tail = (ret: number[]): number[] => [0x1a, 0x3c, JSR, 0, 6, ICONST_0, IRETURN, NOP, 0x4d, ...ret];
+    const pair = defineBoth([
+      { name: 'ret', desc: '(I)I', maxLocals: 3, maxStack: 1, code: tail([RET, 1]) },
+      { name: 'wideRet', desc: '(I)I', maxLocals: 3, maxStack: 1, code: tail([WIDE, RET, 0, 1]) },
+      { name: 'noJsr', desc: '(I)I', maxLocals: 2, maxStack: 1, code: [0x1a, 0x3c, RET, 1] },
+    ]);
+    for (const name of ['ret', 'wideRet']) {
+      const m = pair.nat.methods.get(`${name}(I)I`)!;
+      // 5 follows the jsr: a ret may go there
+      expect(executeNative(nJvm, native, m, [5], { thread: nThread })).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
+      for (const forged of [0, 2, 3, 6, 7, 8, 9, 100, -1, INT_MIN]) {
+        const o = executeNative(nJvm, native, m, [forged], { thread: nThread });
+        expect(o, `${name} to ${forged}`).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 9 });
+        expect((o as { exitB: number }).exitB | 0).toBe(forged);
+      }
+    }
+    const m = pair.nat.methods.get('noJsr(I)I')!;
+    for (const forged of [0, 1, 2, 3, 4]) expect(executeNative(nJvm, native, m, [forged], { thread: nThread })).toMatchObject({ exit: EXIT_THROW_NEW, exitA: THROW_NEW_VERIFY, pc: 2 });
   });
 });
 
@@ -747,6 +861,7 @@ describe('switches', () => {
   it('tableswitch: negative bounds, a hole, the extreme keys, one entry, the default, at each alignment', () => {
     const tables: [string, number, number, number][] = [
       ['small', 0, 4, -1], ['negative', -5, 4, -1], ['hole', -2, 5, 2], ['lowest', INT_MIN, 3, -1], ['highest', INT_MAX - 2, 3, -1], ['one', 7, 1, -1], ['oneMin', INT_MIN, 1, -1],
+      ['bottom4', INT_MIN, 4, -1], ['top4', INT_MAX - 3, 4, -1], ['oneMax', INT_MAX, 1, -1],
     ];
     const methods: AsmMethod[] = [];
     for (const [name, low, count, hole] of tables) for (let pad = 0; pad < 4; pad++) methods.push(tableMethod(`${name}${pad}`, low, count, hole, pad));

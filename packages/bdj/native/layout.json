@@ -110,7 +110,8 @@
         { "name": "METHOD_VTABLE_INDEX", "offset": 36, "bytes": 4, "doc": "Its index in its class's vtable, a signed word: -1 for static, private and initialiser methods and interface methods. invokevirtual of a method with an index takes the receiver's vtable at it; of an interface's method (index -1, METHOD_INTERFACE set), the receiver's method table for that interface at METHOD_INTERFACE_SLOT, or the method itself when that holds 0; of any other method, the method itself." },
         { "name": "METHOD_INTERFACE", "offset": 40, "bytes": 4, "doc": "For a method of an interface that invokeinterface can name (not static, not private, not an initialiser), the interface's id; 0 otherwise. invokeinterface of such a method takes the receiver's method table for the interface at METHOD_INTERFACE_SLOT; an interface method reference that resolves to a public method of java/lang/Object has no interface id (slot -1) and goes through the receiver's vtable at its vtable index." },
         { "name": "METHOD_INTERFACE_SLOT", "offset": 44, "bytes": 4, "doc": "Its slot in that interface's method tables (the order the interface declares such methods in), a signed word; -1 otherwise." },
-        { "name": "METHOD_RECORD_BYTES", "value": 48, "doc": "The bytes of a method record." },
+        { "name": "METHOD_RET_TARGETS", "offset": 48, "bytes": 4, "doc": "The address of the bitmap of pcs a ret may continue at, written with the code: bit (pc & 31) of word (pc >> 5) is set for each pc that follows a jsr or jsr_w, every other bit clear, ceil(code length / 32) words. 0 when the method has no jsr or jsr_w (a ret in it then continues nowhere). ret and wide ret continue only at a pc whose bit is set, and otherwise throw (THROW_NEW_VERIFY)." },
+        { "name": "METHOD_RECORD_BYTES", "value": 56, "doc": "The bytes of a method record." },
         { "name": "METHOD_IS_LIVE", "value": 1, "doc": "Flag: the record describes a method of a live virtual machine." },
         { "name": "METHOD_IS_DEAD", "value": 2, "doc": "Flag: the method belonged to a disposed virtual machine; nothing else in the record is kept." },
         { "name": "METHOD_IS_STATIC", "value": 4, "doc": "Flag: static." },
@@ -119,7 +120,8 @@
         { "name": "METHOD_IS_ABSTRACT", "value": 32, "doc": "Flag: abstract." },
         { "name": "METHOD_HAS_INTRINSIC", "value": 64, "doc": "Flag: a JavaScript fast path is tried before its bytecode." },
         { "name": "METHOD_RETURNS_WIDE", "value": 128, "doc": "Flag: returns a long or double (two slots)." },
-        { "name": "METHOD_RETURNS_VOID", "value": 256, "doc": "Flag: returns nothing." }
+        { "name": "METHOD_RETURNS_VOID", "value": 256, "doc": "Flag: returns nothing." },
+        { "name": "METHOD_CODE_REJECTED", "value": 512, "doc": "Flag: the method's code failed the structural check made before it would be written into the block (jvm/native/code-check.ts: instruction boundaries, branch, switch and handler targets, local indices, operand stack depths): METHOD_CODE stays 0, no code is written, and the loop never runs it. TypeScript keeps the reason; calling the method throws java/lang/VerifyError." }
       ]
     },
     {
@@ -200,7 +202,7 @@
         { "name": "EXIT_THROW", "value": 8, "doc": "An exception object is to be thrown from the instruction at pc and its frame has no handler the loop can take: THREAD_EXIT_A is the exception's offset, THREAD_EXIT_B 0. TypeScript unwinds." },
         { "name": "EXIT_MONITOR", "value": 9, "doc": "The instruction at pc enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT, THREAD_EXIT_B the object's offset." },
         { "name": "EXIT_NO_ROOM", "value": 10, "doc": "An allocation at pc found no room on the block's fast path (bdj_alloc answered 0): THREAD_EXIT_A is the bytes asked for, THREAD_EXIT_B 0. TypeScript allocates or collects and runs the thread again at the same instruction." },
-        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc: THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0." },
+        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc, a valid instruction of checked code (ldc, ldc_w, ldc2_w and any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see." },
         { "name": "NO_OPCODE", "value": 2147483647, "doc": "EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name." },
         { "name": "THROW_NEW_ARITHMETIC", "value": 1, "doc": "EXIT_THROW_NEW: java/lang/ArithmeticException (an integer division or remainder by zero); detail 0." },
         { "name": "THROW_NEW_NULL_POINTER", "value": 2, "doc": "EXIT_THROW_NEW: java/lang/NullPointerException; detail 0." },
@@ -212,6 +214,7 @@
         { "name": "THROW_NEW_STACK_OVERFLOW", "value": 8, "doc": "EXIT_THROW_NEW: java/lang/StackOverflowError; detail 0." },
         { "name": "THROW_NEW_INCOMPATIBLE_CLASS_CHANGE", "value": 9, "doc": "EXIT_THROW_NEW: java/lang/IncompatibleClassChangeError; detail the method id or class id concerned, 0 for none." },
         { "name": "THROW_NEW_ABSTRACT_METHOD", "value": 10, "doc": "EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected." },
+        { "name": "THROW_NEW_VERIFY", "value": 11, "doc": "EXIT_THROW_NEW: java/lang/VerifyError (a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the method); detail the value the local held, a signed word." },
         { "name": "MONITOR_ENTER", "value": 1, "doc": "EXIT_MONITOR: monitorenter (or a synchronized method's entry)." },
         { "name": "MONITOR_EXIT", "value": 2, "doc": "EXIT_MONITOR: monitorexit (or a synchronized method's return)." }
       ]

@@ -1,0 +1,457 @@
+/*
+ * Original code for Seikou: the structural check a method's code passes, once, before it is written into the block
+ * for the C loop to run (tables.ts codeFor). Written from the class-file format's own rules (the JVM Specification,
+ * Java SE 8, chapter 4, and chapter 6 for each instruction's operands and stack effect).
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+/*
+ * Why. The C loop trusts the code it runs: it does not test a local's index against the frame, nor the operand stack's
+ * depth, nor that a branch lands on an instruction. Class files come from discs, and the loader verifies nothing, so
+ * a method whose code would break one of those is refused here instead, before any of its code is written.
+ *
+ * What is checked, in three linear passes over the method's original bytecode:
+ *   1. Instructions, walked from pc 0 by each one's length: every opcode is defined (a hooked goto, 0xcb, only where
+ *      the class library's loop hooks put one), a wide names a load, a store, iinc or ret, every instruction lies
+ *      wholly inside the code, a tableswitch has high >= low and a lookupswitch a count >= 0 with keys strictly
+ *      ascending (C binary-searches them), both tables inside the code; every local an instruction names (and the
+ *      second slot of a long or double) is below max_locals; every constant-pool operand is of the kind its
+ *      instruction needs, with a well-formed descriptor; newarray names a primitive type and multianewarray at least
+ *      one dimension. The last instruction cannot fall through (a return, athrow, goto, goto_w, ret, or a switch).
+ *      The code is 1 to 65,535 bytes, the arguments fit max_locals, and the frame fits a thread's values area.
+ *   2. Targets: every branch, switch target and default lands inside the code on an instruction's start; every
+ *      exception handler's start and entry do too, its end does or is the code's length, and its range is not empty.
+ *   3. Operand stack depths, in slots, over the code reachable from pc 0: each instruction's pops and pushes (from the
+ *      constant pool's descriptor for invokes, field access and ldc), never below 0 nor above max_stack, and the same
+ *      depth wherever paths meet (a branch target, a fall-through into one, a handler's entry, which has depth 1).
+ *      jsr and jsr_w push one slot (the return address) and continue at their target; a ret continues at every pc that
+ *      follows a jsr or jsr_w of the method, each with the depth the ret has. Code no path reaches is checked by the
+ *      first two passes only.
+ *
+ * Why reachable code is enough. A frame starts at pc 0, and the loop moves only from an instruction to its
+ * successors: the next instruction, a branch's or a switch's targets, a jsr's target, a handler's entry (from an
+ * instruction its range covers, itself reached), or a ret's target. The pass follows every one of those from pc 0. A
+ * ret's target is a value in a local, which a check of depths alone cannot follow: the method's ret targets (the pcs
+ * that follow its jsr and jsr_w instructions) are written beside its code, and C's ret and wide ret take only those,
+ * throwing VerifyError otherwise; every one of them is a successor of every ret here, so whichever one a ret takes,
+ * the pass has been there with that depth.
+ *
+ * What it does not prove: types. A slot holding an int where a reference is used, or a ret's local holding something
+ * other than a return address, passes; where C reads a reference it does so on its own terms.
+ *
+ * Cost: each pass is linear in the code's bytes, except that the third looks through the exception table at each
+ * reachable instruction (instructions times handlers, a few of each in real methods); a descriptor is parsed once per
+ * instruction that names one.
+ */
+
+import type { CpEntry, ExceptionHandler } from '../classfile';
+import type { JMethod } from '../loader';
+import { THREAD_MAX_SLOTS } from './layout';
+
+/** What the check reads of a method. */
+export interface CodeInput {
+  /** The bytecode as the class file has it (a hooked goto, 0xcb, where the class library's loop hooks put one). */
+  readonly code: Uint8Array;
+  readonly maxStack: number;
+  readonly maxLocals: number;
+  readonly handlers: readonly ExceptionHandler[];
+  /** The local variable slots the arguments take, this included. */
+  readonly argSlots: number;
+  /** The class's constant pool, as parsed. */
+  readonly cp: readonly CpEntry[];
+  /** The pcs of the gotos the class library's loop hooks replaced with 0xcb; none when absent. */
+  readonly hookedGotos?: { has(pc: number): boolean } | undefined;
+}
+
+/** The check's answer: accepted, with the ret targets bitmap (null when the method has no jsr), or rejected, with the reason. */
+export type CodeVerdict =
+  | { readonly ok: true; readonly retTargets: Uint32Array | null }
+  | { readonly ok: false; readonly reason: string };
+
+/** Raised inside the check with the reason. */
+class Reject extends Error {}
+
+/** Each opcode's length in bytes: 0 for an undefined one, -1 for the switches and wide, which depend on their operands. */
+const LENGTH = new Int8Array(256);
+/** Each opcode's pops and pushes in slots, where they do not depend on the constant pool (-1 where they do). */
+const POP = new Int8Array(256).fill(-1);
+const PUSH = new Int8Array(256).fill(-1);
+/** The slots a value of each load and store kind takes: int, long, float, double, reference. */
+const KIND_SLOTS = [1, 2, 1, 2, 1];
+
+{
+  const len = (from: number, to: number, n: number): void => void LENGTH.fill(n, from, to + 1);
+  const eff = (op: number, pop: number, push: number): void => {
+    POP[op] = pop;
+    PUSH[op] = push;
+  };
+  len(0x00, 0x0f, 1);
+  len(0x10, 0x10, 2);
+  len(0x11, 0x11, 3);
+  len(0x12, 0x12, 2);
+  len(0x13, 0x14, 3);
+  len(0x15, 0x19, 2);
+  len(0x1a, 0x35, 1);
+  len(0x36, 0x3a, 2);
+  len(0x3b, 0x83, 1);
+  len(0x84, 0x84, 3);
+  len(0x85, 0x98, 1);
+  len(0x99, 0xa8, 3);
+  len(0xa9, 0xa9, 2);
+  len(0xaa, 0xab, -1);
+  len(0xac, 0xb1, 1);
+  len(0xb2, 0xb8, 3);
+  len(0xb9, 0xba, 5);
+  len(0xbb, 0xbb, 3);
+  len(0xbc, 0xbc, 2);
+  len(0xbd, 0xbd, 3);
+  len(0xbe, 0xbf, 1);
+  len(0xc0, 0xc1, 3);
+  len(0xc2, 0xc3, 1);
+  len(0xc4, 0xc4, -1);
+  len(0xc5, 0xc5, 4);
+  len(0xc6, 0xc7, 3);
+  len(0xc8, 0xc9, 5);
+  // 0xcb, the hooked goto, is defined only where a hook is: see instructionLength
+
+  eff(0x00, 0, 0);
+  for (let op = 0x01; op <= 0x08; op++) eff(op, 0, 1);
+  eff(0x09, 0, 2);
+  eff(0x0a, 0, 2);
+  for (let op = 0x0b; op <= 0x0d; op++) eff(op, 0, 1);
+  eff(0x0e, 0, 2);
+  eff(0x0f, 0, 2);
+  eff(0x10, 0, 1);
+  eff(0x11, 0, 1);
+  for (let k = 0; k < 5; k++) {
+    eff(0x15 + k, 0, KIND_SLOTS[k]!);
+    eff(0x36 + k, KIND_SLOTS[k]!, 0);
+    for (let n = 0; n < 4; n++) {
+      eff(0x1a + 4 * k + n, 0, KIND_SLOTS[k]!);
+      eff(0x3b + 4 * k + n, KIND_SLOTS[k]!, 0);
+    }
+  }
+  [1, 2, 1, 2, 1, 1, 1, 1].forEach((push, i) => eff(0x2e + i, 2, push)); // array loads
+  [3, 4, 3, 4, 3, 3, 3, 3].forEach((pop, i) => eff(0x4f + i, pop, 0)); // array stores
+  [[1, 0], [2, 0], [1, 2], [2, 3], [3, 4], [2, 4], [3, 5], [4, 6], [2, 2]].forEach(([pop, push], i) => eff(0x57 + i, pop!, push!));
+  for (let op = 0x60; op <= 0x73; op++) eff(op, (op - 0x60) % 2 === 0 ? 2 : 4, (op - 0x60) % 2 === 0 ? 1 : 2); // i, l, f, d by turns
+  [[1, 1], [2, 2], [1, 1], [2, 2]].forEach(([pop, push], i) => eff(0x74 + i, pop!, push!)); // negations
+  for (let op = 0x78; op <= 0x7d; op++) eff(op, (op - 0x78) % 2 === 0 ? 2 : 3, (op - 0x78) % 2 === 0 ? 1 : 2); // shifts
+  for (let op = 0x7e; op <= 0x83; op++) eff(op, (op - 0x7e) % 2 === 0 ? 2 : 4, (op - 0x7e) % 2 === 0 ? 1 : 2); // and, or, xor
+  eff(0x84, 0, 0);
+  [[1, 2], [1, 1], [1, 2], [2, 1], [2, 1], [2, 2], [1, 1], [1, 2], [1, 2], [2, 1], [2, 2], [2, 1], [1, 1], [1, 1], [1, 1]].forEach(([pop, push], i) => eff(0x85 + i, pop!, push!));
+  eff(0x94, 4, 1);
+  eff(0x95, 2, 1);
+  eff(0x96, 2, 1);
+  eff(0x97, 4, 1);
+  eff(0x98, 4, 1);
+  for (let op = 0x99; op <= 0x9e; op++) eff(op, 1, 0);
+  for (let op = 0x9f; op <= 0xa6; op++) eff(op, 2, 0);
+  eff(0xa7, 0, 0);
+  eff(0xa8, 0, 1);
+  eff(0xa9, 0, 0);
+  eff(0xaa, 1, 0);
+  eff(0xab, 1, 0);
+  [1, 2, 1, 2, 1, 0].forEach((pop, i) => eff(0xac + i, pop, 0)); // returns
+  eff(0xbb, 0, 1);
+  eff(0xbc, 1, 1);
+  eff(0xbd, 1, 1);
+  eff(0xbe, 1, 1);
+  eff(0xbf, 1, 0);
+  eff(0xc0, 1, 1);
+  eff(0xc1, 1, 1);
+  eff(0xc2, 1, 0);
+  eff(0xc3, 1, 0);
+  eff(0xc6, 1, 0);
+  eff(0xc7, 1, 0);
+  eff(0xc8, 0, 0);
+  eff(0xc9, 0, 1);
+  eff(0xcb, 0, 0);
+}
+
+/** The wide forms: loads, stores, iinc and ret. */
+const isWideSub = (op: number): boolean => (op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3a) || op === 0x84 || op === 0xa9;
+
+/** Instructions after which control does not go on to the next one. */
+const isEnd = (op: number): boolean => op === 0xa7 || op === 0xc8 || op === 0xcb || op === 0xa9 || op === 0xaa || op === 0xab || (op >= 0xac && op <= 0xb1) || op === 0xbf;
+
+/** The slots of the field descriptor starting at `i` of `d`, and where it ends; null when there is none there. */
+function fieldAt(d: string, i: number): { slots: number; end: number } | null {
+  let at = i;
+  while (d.charCodeAt(at) === 0x5b) at++; // [
+  const array = at > i;
+  if (at - i > 255) return null;
+  switch (d[at]) {
+    case 'B': case 'C': case 'F': case 'I': case 'S': case 'Z':
+      return { slots: 1, end: at + 1 };
+    case 'J': case 'D':
+      return { slots: array ? 1 : 2, end: at + 1 };
+    case 'L': {
+      const semi = d.indexOf(';', at + 1);
+      if (semi <= at + 1) return null;
+      return { slots: 1, end: semi + 1 };
+    }
+    default:
+      return null;
+  }
+}
+
+/** A field descriptor's slots (1 or 2); null when `d` is not one. */
+export function fieldSlots(d: string): number | null {
+  const f = fieldAt(d, 0);
+  return f !== null && f.end === d.length ? f.slots : null;
+}
+
+/** A method descriptor's argument slots (no receiver) and return slots (0 for V); null when `d` is not one. */
+export function descriptorSlots(d: string): { args: number; ret: number } | null {
+  if (d.charCodeAt(0) !== 0x28) return null; // (
+  let i = 1;
+  let args = 0;
+  while (i < d.length && d.charCodeAt(i) !== 0x29) {
+    const f = fieldAt(d, i);
+    if (f === null) return null;
+    args += f.slots;
+    i = f.end;
+  }
+  if (i >= d.length) return null;
+  i++;
+  if (d[i] === 'V' && i + 1 === d.length) return { args, ret: 0 };
+  const r = fieldAt(d, i);
+  return r !== null && r.end === d.length ? { args, ret: r.slots } : null;
+}
+
+/** Checks `input`'s code: see the comment at the top of the file. Never throws. */
+export function checkCode(input: CodeInput): CodeVerdict {
+  try {
+    return { ok: true, retTargets: check(input) };
+  } catch (e) {
+    if (e instanceof Reject) return { ok: false, reason: e.message };
+    throw e;
+  }
+}
+
+/** Checks a method of a linked class: its code as its class file has it, with the class's hooked gotos. */
+export function checkMethodCode(m: JMethod): CodeVerdict {
+  const code = m.code;
+  if (code === null) return { ok: false, reason: 'no code' };
+  return checkCode({
+    code: code.code,
+    maxStack: code.maxStack,
+    maxLocals: code.maxLocals,
+    handlers: code.handlers,
+    argSlots: m.argSlots,
+    cp: m.cls.file?.cp ?? [],
+    hookedGotos: m.loopHooks,
+  });
+}
+
+function check(input: CodeInput): Uint32Array | null {
+  const { code, maxStack, maxLocals, handlers, cp } = input;
+  const n = code.length;
+  const fail = (why: string): never => {
+    throw new Reject(why);
+  };
+  if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`);
+  if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`);
+  if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
+
+  const u1 = (i: number): number => code[i]!;
+  const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
+  const s2 = (i: number): number => ((code[i]! << 24) >> 16) | code[i + 1]!;
+  const s4 = (i: number): number => (code[i]! << 24) | (code[i + 1]! << 16) | (code[i + 2]! << 8) | code[i + 3]!;
+  const hooked = input.hookedGotos;
+
+  // pass 1: instructions, their operands, locals and constants; each start's pops and pushes
+  const start = new Uint8Array(n);
+  const pops = new Int32Array(n);
+  const pushes = new Int32Array(n);
+  const afterJsr: number[] = [];
+  const local = (pc: number, index: number, slots: number): void => {
+    if (index + slots > maxLocals) fail(`pc ${pc}: local ${index}${slots === 2 ? ' (two slots)' : ''} past max_locals ${maxLocals}`);
+  };
+  const constant = (pc: number, index: number, what: string, tags: readonly string[]): CpEntry & object => {
+    const e = index > 0 && index < cp.length ? cp[index] : null;
+    if (e == null || !tags.includes(e.tag)) fail(`pc ${pc}: constant ${index} is not ${what}`);
+    return e!;
+  };
+  const utf8 = (pc: number, index: number): string => {
+    const e = index > 0 && index < cp.length ? cp[index] : null;
+    if (e == null || e.tag !== 'utf8') fail(`pc ${pc}: constant ${index} is not a name`);
+    return (e as { value: string }).value;
+  };
+  /** The descriptor a member reference's NameAndType names. */
+  const natDesc = (pc: number, natIndex: number): string => {
+    const nat = natIndex > 0 && natIndex < cp.length ? cp[natIndex] : null;
+    if (nat == null || nat.tag !== 'nat') fail(`pc ${pc}: constant ${natIndex} is not a name and type`);
+    return utf8(pc, (nat as { desc: number }).desc);
+  };
+  let pc = 0;
+  let last = 0;
+  while (pc < n) {
+    const op = u1(pc);
+    let length = LENGTH[op]!;
+    if (op === 0xcb && hooked?.has(pc) === true) length = 3;
+    if (length === 0) fail(`pc ${pc}: undefined opcode 0x${op.toString(16)}`);
+    let pop = POP[op]!;
+    let push = PUSH[op]!;
+    if (op === 0xaa || op === 0xab) {
+      const p = (pc + 4) & ~3;
+      const head = op === 0xaa ? 12 : 8;
+      if (p + head > n) fail(`pc ${pc}: switch runs past the code's end`);
+      if (op === 0xaa) {
+        const low = s4(p + 4);
+        const high = s4(p + 8);
+        if (high < low) fail(`pc ${pc}: tableswitch with high ${high} below low ${low}`);
+        if (p + 12 + 4 * (high - low + 1) > n) fail(`pc ${pc}: tableswitch's table runs past the code's end`);
+        length = p + 12 + 4 * (high - low + 1) - pc;
+      } else {
+        const count = s4(p + 4);
+        if (count < 0) fail(`pc ${pc}: lookupswitch with ${count} pairs`);
+        if (p + 8 + 8 * count > n) fail(`pc ${pc}: lookupswitch's table runs past the code's end`);
+        for (let i = 1; i < count; i++) if (s4(p + 8 + 8 * i) <= s4(p + 8 * i)) fail(`pc ${pc}: lookupswitch keys not in ascending order`);
+        length = p + 8 + 8 * count - pc;
+      }
+    } else if (op === 0xc4) {
+      if (pc + 2 > n) fail(`pc ${pc}: wide runs past the code's end`);
+      const sub = u1(pc + 1);
+      if (!isWideSub(sub)) fail(`pc ${pc}: wide with sub-opcode 0x${sub.toString(16)}`);
+      length = sub === 0x84 ? 6 : 4;
+      if (pc + length > n) fail(`pc ${pc}: wide ${sub === 0x84 ? 'iinc' : 'instruction'} runs past the code's end`);
+      const index = u2(pc + 2);
+      if (sub === 0x84 || sub === 0xa9) {
+        local(pc, index, 1);
+        pop = 0;
+        push = 0;
+      } else {
+        const k = sub <= 0x19 ? sub - 0x15 : sub - 0x36;
+        local(pc, index, KIND_SLOTS[k]!);
+        pop = POP[sub]!;
+        push = PUSH[sub]!;
+      }
+    }
+    if (pc + length > n) fail(`pc ${pc}: instruction runs past the code's end`);
+    // locals and constants of the fixed-length instructions
+    if ((op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3a)) local(pc, u1(pc + 1), KIND_SLOTS[op <= 0x19 ? op - 0x15 : op - 0x36]!);
+    else if (op >= 0x1a && op <= 0x2d) local(pc, (op - 0x1a) & 3, KIND_SLOTS[(op - 0x1a) >> 2]!);
+    else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
+    else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
+    else if (op === 0x12 || op === 0x13) {
+      constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
+      pop = 0;
+      push = 1;
+    } else if (op === 0x14) {
+      constant(pc, u2(pc + 1), 'one ldc2_w loads', ['long', 'double']);
+      pop = 0;
+      push = 2;
+    } else if (op >= 0xb2 && op <= 0xb5) {
+      const names = ['getstatic', 'putstatic', 'getfield', 'putfield'];
+      const ref = constant(pc, u2(pc + 1), `a field for ${names[op - 0xb2]}`, ['fieldref']) as { nat: number };
+      const slots = fieldSlots(natDesc(pc, ref.nat));
+      if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb2]}`);
+      const receiver = op >= 0xb4 ? 1 : 0;
+      const value = slots!;
+      pop = receiver + (op === 0xb3 || op === 0xb5 ? value : 0);
+      push = op === 0xb2 || op === 0xb4 ? value : 0;
+    } else if (op >= 0xb6 && op <= 0xba) {
+      const names = ['invokevirtual', 'invokespecial', 'invokestatic', 'invokeinterface', 'invokedynamic'];
+      const tags = [['methodref'], ['methodref', 'imethodref'], ['methodref', 'imethodref'], ['imethodref'], ['indy']][op - 0xb6]!;
+      const ref = constant(pc, u2(pc + 1), `a method for ${names[op - 0xb6]}`, tags) as { nat: number };
+      const slots = descriptorSlots(natDesc(pc, ref.nat));
+      if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb6]}`);
+      pop = slots!.args + (op === 0xb8 || op === 0xba ? 0 : 1);
+      push = slots!.ret;
+    } else if (op === 0xbb || op === 0xbd || op === 0xc0 || op === 0xc1) {
+      constant(pc, u2(pc + 1), `a class for ${op === 0xbb ? 'new' : op === 0xbd ? 'anewarray' : op === 0xc0 ? 'checkcast' : 'instanceof'}`, ['class']);
+    } else if (op === 0xbc) {
+      const type = u1(pc + 1);
+      if (type < 4 || type > 11) fail(`pc ${pc}: newarray of type ${type}`);
+    } else if (op === 0xc5) {
+      constant(pc, u2(pc + 1), 'a class for multianewarray', ['class']);
+      const dims = u1(pc + 3);
+      if (dims === 0) fail(`pc ${pc}: multianewarray of 0 dimensions`);
+      pop = dims;
+      push = 1;
+    } else if (op === 0xa8 || op === 0xc9) {
+      afterJsr.push(pc + length);
+    }
+    start[pc] = 1;
+    pops[pc] = pop;
+    pushes[pc] = push;
+    last = pc;
+    pc += length;
+  }
+  const lastOp = u1(last) === 0xc4 ? u1(last + 1) : u1(last);
+  if (!isEnd(lastOp) || (u1(last) === 0xc4 && lastOp !== 0xa9)) fail(`code falls off its end at pc ${last}`);
+
+  // pass 2: targets
+  const target = (from: number, to: number): number => {
+    if (to < 0 || to >= n) fail(`pc ${from}: branch to ${to} outside the code`);
+    if (start[to] === 0) fail(`pc ${from}: branch to ${to} not on an instruction boundary`);
+    return to;
+  };
+  /** Calls `visit` with each pc control goes to from the instruction at `at` other than the next one. */
+  const branches = (at: number, visit: (to: number) => void): void => {
+    const op = u1(at);
+    if ((op >= 0x99 && op <= 0xa8) || op === 0xc6 || op === 0xc7 || op === 0xcb) visit(target(at, at + s2(at + 1)));
+    else if (op === 0xc8 || op === 0xc9) visit(target(at, at + s4(at + 1)));
+    else if (op === 0xaa) {
+      const p = (at + 4) & ~3;
+      visit(target(at, at + s4(p)));
+      for (let i = 0, k = s4(p + 8) - s4(p + 4) + 1; i < k; i++) visit(target(at, at + s4(p + 12 + 4 * i)));
+    } else if (op === 0xab) {
+      const p = (at + 4) & ~3;
+      visit(target(at, at + s4(p)));
+      for (let i = 0, k = s4(p + 4); i < k; i++) visit(target(at, at + s4(p + 12 + 8 * i)));
+    }
+  };
+  for (let at = 0; at < n; at++) if (start[at] === 1) branches(at, () => {});
+  handlers.forEach((h, i) => {
+    const onStart = (pcAt: number): boolean => pcAt >= 0 && pcAt < n && start[pcAt] === 1;
+    const where = (what: string, v: number): string => `handler ${i}: ${what} ${v} ${v < 0 || v > n || (what !== 'end' && v === n) ? 'outside the code' : 'not on an instruction boundary'}`;
+    if (!onStart(h.startPc)) fail(where('start', h.startPc));
+    if (h.endPc !== n && !onStart(h.endPc)) fail(where('end', h.endPc));
+    if (!onStart(h.handlerPc)) fail(where('entry', h.handlerPc));
+    if (h.endPc <= h.startPc) fail(`handler ${i}: empty range ${h.startPc} to ${h.endPc}`);
+  });
+
+  // pass 3: depths over reachable code
+  const depth = new Int32Array(n).fill(-1);
+  const work: number[] = [];
+  const reach = (to: number, d: number): void => {
+    if (d > maxStack) fail(`pc ${to}: depth ${d} past max_stack ${maxStack}`);
+    const had = depth[to]!;
+    if (had === -1) {
+      depth[to] = d;
+      work.push(to);
+    } else if (had !== d) {
+      fail(`depths disagree at pc ${to}: ${had} and ${d}`);
+    }
+  };
+  reach(0, 0);
+  while (work.length > 0) {
+    const at = work.pop()!;
+    const d = depth[at]!;
+    const after = d - pops[at]!;
+    if (after < 0) fail(`pc ${at}: operand stack underflow (depth ${d}, ${pops[at]} taken)`);
+    const out = after + pushes[at]!;
+    if (out > maxStack) fail(`pc ${at}: depth ${out} past max_stack ${maxStack}`);
+    for (const h of handlers) if (at >= h.startPc && at < h.endPc) reach(h.handlerPc, 1);
+    const op = u1(at);
+    branches(at, (to) => reach(to, out));
+    if (op === 0xa9 || (op === 0xc4 && u1(at + 1) === 0xa9)) {
+      for (const to of afterJsr) reach(to, out);
+    } else if (!isEnd(op) && op !== 0xa8 && op !== 0xc9) {
+      let next = at + 1;
+      while (next < n && start[next] === 0) next++;
+      reach(next, out);
+    }
+  }
+
+  if (afterJsr.length === 0) return null;
+  const bits = new Uint32Array((n + 31) >>> 5);
+  for (const to of afterJsr) bits[to >>> 5]! |= 1 << (to & 31);
+  return bits;
+}
