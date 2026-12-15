@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseClassFile, type CpEntry, type ExceptionHandler } from '../classfile';
 import { ZipArchive } from '../zip';
-import { checkCode, descriptorSlots, type CodeInput } from './code-check';
+import { OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES, KIND_SLOTS, checkCode, descriptorSlots, fieldSlots, isEnd, isWideSub, type CodeInput, type CodeVerdict } from './code-check';
+import { THREAD_MAX_SLOTS } from './layout';
 
 /** A small constant pool: an int, a long, a String, a class, a static field of type J, methods (JJ)I and ()V. */
 const CP: readonly CpEntry[] = [
@@ -37,6 +38,7 @@ const CP: readonly CpEntry[] = [
   { tag: 'utf8', value: '(J' }, // 17
   { tag: 'nat', name: 7, desc: 17 }, // 18
   { tag: 'methodref', cls: 5, nat: 18 }, // 19: a broken descriptor
+  { tag: 'indy', bsm: 0, nat: 15 }, // 20: ()V
 ];
 
 /** A method of `code` with room to spare unless told otherwise. */
@@ -174,6 +176,19 @@ describe('a rejected method, by each rule', () => {
     expect(reason(input([0xc5, 0, 5, 0, 0xb0]))).toMatch(/pc 0: multianewarray .*0 dimensions/);
   });
 
+  it('an invokeinterface whose count byte is not its argument slots plus one, or whose last byte is not 0', () => {
+    expect(accepted(input([0x01, 0xb9, 0, 16, 1, 0, 0xb1]))).toBe(true);
+    expect(reason(input([0x01, 0xb9, 0, 16, 2, 0, 0xb1]))).toMatch(/pc 1: invokeinterface with count 2 and 0 for 1 argument slots/);
+    expect(reason(input([0x01, 0xb9, 0, 16, 0, 0, 0xb1]))).toMatch(/pc 1: invokeinterface with count 0/);
+    expect(reason(input([0x01, 0xb9, 0, 16, 1, 1, 0xb1]))).toMatch(/pc 1: invokeinterface with count 1 and 1/);
+  });
+
+  it('an invokedynamic whose two last bytes are not zeros', () => {
+    expect(accepted(input([0xba, 0, 20, 0, 0, 0xb1]))).toBe(true);
+    expect(reason(input([0xba, 0, 20, 1, 0, 0xb1]))).toMatch(/pc 0: invokedynamic with 1 and 0/);
+    expect(reason(input([0xba, 0, 20, 0, 9, 0xb1]))).toMatch(/pc 0: invokedynamic with 0 and 9/);
+  });
+
   it('code of no length or of 65,536 bytes', () => {
     expect(reason(input([]))).toMatch(/code length 0/);
     expect(reason(input([...new Array<number>(65535).fill(0), 0xb1]))).toMatch(/code length 65536/);
@@ -273,5 +288,320 @@ describe('real code', () => {
     console.log(`code check: ${methods} methods (${bytes} bytes of code) in ${jars.length} jars, ${rejected.length} rejected; ${ms.toFixed(0)} ms, ${((ms * 1000) / methods).toFixed(1)} us a method`);
     expect(rejected).toEqual([]);
     expect(methods).toBeGreaterThan(5000);
+  });
+});
+
+/** Raised by the reference routine with the reason. */
+class ReferenceReject extends Error {}
+
+/**
+ * The check as first written, kept as a reference: the same rules and the same order of work, but every reachable
+ * instruction looks through the whole exception table (instructions times handlers). The check must give the same
+ * verdict, the same reason and the same ret targets.
+ */
+function reference(input: CodeInput): CodeVerdict {
+  try {
+    return { ok: true, retTargets: referenceCheck(input) };
+  } catch (e) {
+    if (e instanceof ReferenceReject) return { ok: false, reason: e.message };
+    throw e;
+  }
+}
+
+function referenceCheck(input: CodeInput): Uint32Array | null {
+  const { code, maxStack, maxLocals, handlers, cp } = input;
+  const n = code.length;
+  const fail = (why: string): never => {
+    throw new ReferenceReject(why);
+  };
+  if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`);
+  if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`);
+  if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
+
+  const u1 = (i: number): number => code[i]!;
+  const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
+  const s2 = (i: number): number => ((code[i]! << 24) >> 16) | code[i + 1]!;
+  const s4 = (i: number): number => (code[i]! << 24) | (code[i + 1]! << 16) | (code[i + 2]! << 8) | code[i + 3]!;
+  const hooked = input.hookedGotos;
+
+  // pass 1: instructions, their operands, locals and constants; each start's pops and pushes
+  const start = new Uint8Array(n);
+  const pops = new Int32Array(n);
+  const pushes = new Int32Array(n);
+  const afterJsr: number[] = [];
+  const local = (pc: number, index: number, slots: number): void => {
+    if (index + slots > maxLocals) fail(`pc ${pc}: local ${index}${slots === 2 ? ' (two slots)' : ''} past max_locals ${maxLocals}`);
+  };
+  const constant = (pc: number, index: number, what: string, tags: readonly string[]): CpEntry & object => {
+    const e = index > 0 && index < cp.length ? cp[index] : null;
+    if (e == null || !tags.includes(e.tag)) fail(`pc ${pc}: constant ${index} is not ${what}`);
+    return e!;
+  };
+  const utf8 = (pc: number, index: number): string => {
+    const e = index > 0 && index < cp.length ? cp[index] : null;
+    if (e == null || e.tag !== 'utf8') fail(`pc ${pc}: constant ${index} is not a name`);
+    return (e as { value: string }).value;
+  };
+  /** The descriptor a member reference's NameAndType names. */
+  const natDesc = (pc: number, natIndex: number): string => {
+    const nat = natIndex > 0 && natIndex < cp.length ? cp[natIndex] : null;
+    if (nat == null || nat.tag !== 'nat') fail(`pc ${pc}: constant ${natIndex} is not a name and type`);
+    return utf8(pc, (nat as { desc: number }).desc);
+  };
+  let pc = 0;
+  let last = 0;
+  while (pc < n) {
+    const op = u1(pc);
+    let length = OPCODE_LENGTH[op]!;
+    if (op === 0xcb && hooked?.has(pc) === true) length = 3;
+    if (length === 0) fail(`pc ${pc}: undefined opcode 0x${op.toString(16)}`);
+    let pop = OPCODE_POPS[op]!;
+    let push = OPCODE_PUSHES[op]!;
+    if (op === 0xaa || op === 0xab) {
+      const p = (pc + 4) & ~3;
+      const head = op === 0xaa ? 12 : 8;
+      if (p + head > n) fail(`pc ${pc}: switch runs past the code's end`);
+      if (op === 0xaa) {
+        const low = s4(p + 4);
+        const high = s4(p + 8);
+        if (high < low) fail(`pc ${pc}: tableswitch with high ${high} below low ${low}`);
+        if (p + 12 + 4 * (high - low + 1) > n) fail(`pc ${pc}: tableswitch's table runs past the code's end`);
+        length = p + 12 + 4 * (high - low + 1) - pc;
+      } else {
+        const count = s4(p + 4);
+        if (count < 0) fail(`pc ${pc}: lookupswitch with ${count} pairs`);
+        if (p + 8 + 8 * count > n) fail(`pc ${pc}: lookupswitch's table runs past the code's end`);
+        for (let i = 1; i < count; i++) if (s4(p + 8 + 8 * i) <= s4(p + 8 * i)) fail(`pc ${pc}: lookupswitch keys not in ascending order`);
+        length = p + 8 + 8 * count - pc;
+      }
+    } else if (op === 0xc4) {
+      if (pc + 2 > n) fail(`pc ${pc}: wide runs past the code's end`);
+      const sub = u1(pc + 1);
+      if (!isWideSub(sub)) fail(`pc ${pc}: wide with sub-opcode 0x${sub.toString(16)}`);
+      length = sub === 0x84 ? 6 : 4;
+      if (pc + length > n) fail(`pc ${pc}: wide ${sub === 0x84 ? 'iinc' : 'instruction'} runs past the code's end`);
+      const index = u2(pc + 2);
+      if (sub === 0x84 || sub === 0xa9) {
+        local(pc, index, 1);
+        pop = 0;
+        push = 0;
+      } else {
+        const k = sub <= 0x19 ? sub - 0x15 : sub - 0x36;
+        local(pc, index, KIND_SLOTS[k]!);
+        pop = OPCODE_POPS[sub]!;
+        push = OPCODE_PUSHES[sub]!;
+      }
+    }
+    if (pc + length > n) fail(`pc ${pc}: instruction runs past the code's end`);
+    // locals and constants of the fixed-length instructions
+    if ((op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3a)) local(pc, u1(pc + 1), KIND_SLOTS[op <= 0x19 ? op - 0x15 : op - 0x36]!);
+    else if (op >= 0x1a && op <= 0x2d) local(pc, (op - 0x1a) & 3, KIND_SLOTS[(op - 0x1a) >> 2]!);
+    else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
+    else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
+    else if (op === 0x12 || op === 0x13) {
+      constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
+      pop = 0;
+      push = 1;
+    } else if (op === 0x14) {
+      constant(pc, u2(pc + 1), 'one ldc2_w loads', ['long', 'double']);
+      pop = 0;
+      push = 2;
+    } else if (op >= 0xb2 && op <= 0xb5) {
+      const names = ['getstatic', 'putstatic', 'getfield', 'putfield'];
+      const ref = constant(pc, u2(pc + 1), `a field for ${names[op - 0xb2]}`, ['fieldref']) as { nat: number };
+      const slots = fieldSlots(natDesc(pc, ref.nat));
+      if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb2]}`);
+      const receiver = op >= 0xb4 ? 1 : 0;
+      const value = slots!;
+      pop = receiver + (op === 0xb3 || op === 0xb5 ? value : 0);
+      push = op === 0xb2 || op === 0xb4 ? value : 0;
+    } else if (op >= 0xb6 && op <= 0xba) {
+      const names = ['invokevirtual', 'invokespecial', 'invokestatic', 'invokeinterface', 'invokedynamic'];
+      const tags = [['methodref'], ['methodref', 'imethodref'], ['methodref', 'imethodref'], ['imethodref'], ['indy']][op - 0xb6]!;
+      const ref = constant(pc, u2(pc + 1), `a method for ${names[op - 0xb6]}`, tags) as { nat: number };
+      const slots = descriptorSlots(natDesc(pc, ref.nat));
+      if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb6]}`);
+      pop = slots!.args + (op === 0xb8 || op === 0xba ? 0 : 1);
+      push = slots!.ret;
+      if (op === 0xb9 && (u1(pc + 3) !== pop || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokeinterface with count ${u1(pc + 3)} and ${u1(pc + 4)} for ${pop} argument slots`);
+      if (op === 0xba && (u1(pc + 3) !== 0 || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokedynamic with ${u1(pc + 3)} and ${u1(pc + 4)} where the format has zeros`);
+    } else if (op === 0xbb || op === 0xbd || op === 0xc0 || op === 0xc1) {
+      constant(pc, u2(pc + 1), `a class for ${op === 0xbb ? 'new' : op === 0xbd ? 'anewarray' : op === 0xc0 ? 'checkcast' : 'instanceof'}`, ['class']);
+    } else if (op === 0xbc) {
+      const type = u1(pc + 1);
+      if (type < 4 || type > 11) fail(`pc ${pc}: newarray of type ${type}`);
+    } else if (op === 0xc5) {
+      constant(pc, u2(pc + 1), 'a class for multianewarray', ['class']);
+      const dims = u1(pc + 3);
+      if (dims === 0) fail(`pc ${pc}: multianewarray of 0 dimensions`);
+      pop = dims;
+      push = 1;
+    } else if (op === 0xa8 || op === 0xc9) {
+      afterJsr.push(pc + length);
+    }
+    start[pc] = 1;
+    pops[pc] = pop;
+    pushes[pc] = push;
+    last = pc;
+    pc += length;
+  }
+  const lastOp = u1(last) === 0xc4 ? u1(last + 1) : u1(last);
+  if (!isEnd(lastOp) || (u1(last) === 0xc4 && lastOp !== 0xa9)) fail(`code falls off its end at pc ${last}`);
+
+  // pass 2: targets
+  const target = (from: number, to: number): number => {
+    if (to < 0 || to >= n) fail(`pc ${from}: branch to ${to} outside the code`);
+    if (start[to] === 0) fail(`pc ${from}: branch to ${to} not on an instruction boundary`);
+    return to;
+  };
+  /** Calls `visit` with each pc control goes to from the instruction at `at` other than the next one. */
+  const branches = (at: number, visit: (to: number) => void): void => {
+    const op = u1(at);
+    if ((op >= 0x99 && op <= 0xa8) || op === 0xc6 || op === 0xc7 || op === 0xcb) visit(target(at, at + s2(at + 1)));
+    else if (op === 0xc8 || op === 0xc9) visit(target(at, at + s4(at + 1)));
+    else if (op === 0xaa) {
+      const p = (at + 4) & ~3;
+      visit(target(at, at + s4(p)));
+      for (let i = 0, k = s4(p + 8) - s4(p + 4) + 1; i < k; i++) visit(target(at, at + s4(p + 12 + 4 * i)));
+    } else if (op === 0xab) {
+      const p = (at + 4) & ~3;
+      visit(target(at, at + s4(p)));
+      for (let i = 0, k = s4(p + 4); i < k; i++) visit(target(at, at + s4(p + 12 + 8 * i)));
+    }
+  };
+  for (let at = 0; at < n; at++) if (start[at] === 1) branches(at, () => {});
+  handlers.forEach((h, i) => {
+    const onStart = (pcAt: number): boolean => pcAt >= 0 && pcAt < n && start[pcAt] === 1;
+    const where = (what: string, v: number): string => `handler ${i}: ${what} ${v} ${v < 0 || v > n || (what !== 'end' && v === n) ? 'outside the code' : 'not on an instruction boundary'}`;
+    if (!onStart(h.startPc)) fail(where('start', h.startPc));
+    if (h.endPc !== n && !onStart(h.endPc)) fail(where('end', h.endPc));
+    if (!onStart(h.handlerPc)) fail(where('entry', h.handlerPc));
+    if (h.endPc <= h.startPc) fail(`handler ${i}: empty range ${h.startPc} to ${h.endPc}`);
+  });
+
+  // pass 3: depths over reachable code
+  const depth = new Int32Array(n).fill(-1);
+  const work: number[] = [];
+  const reach = (to: number, d: number): void => {
+    if (d > maxStack) fail(`pc ${to}: depth ${d} past max_stack ${maxStack}`);
+    const had = depth[to]!;
+    if (had === -1) {
+      depth[to] = d;
+      work.push(to);
+    } else if (had !== d) {
+      fail(`depths disagree at pc ${to}: ${had} and ${d}`);
+    }
+  };
+  reach(0, 0);
+  while (work.length > 0) {
+    const at = work.pop()!;
+    const d = depth[at]!;
+    const after = d - pops[at]!;
+    if (after < 0) fail(`pc ${at}: operand stack underflow (depth ${d}, ${pops[at]} taken)`);
+    const out = after + pushes[at]!;
+    if (out > maxStack) fail(`pc ${at}: depth ${out} past max_stack ${maxStack}`);
+    for (const h of handlers) if (at >= h.startPc && at < h.endPc) reach(h.handlerPc, 1);
+    const op = u1(at);
+    branches(at, (to) => reach(to, out));
+    if (op === 0xa9 || (op === 0xc4 && u1(at + 1) === 0xa9)) {
+      for (const to of afterJsr) reach(to, out);
+    } else if (!isEnd(op) && op !== 0xa8 && op !== 0xc9) {
+      let next = at + 1;
+      while (next < n && start[next] === 0) next++;
+      reach(next, out);
+    }
+  }
+
+  if (afterJsr.length === 0) return null;
+  const bits = new Uint32Array((n + 31) >>> 5);
+  for (const to of afterJsr) bits[to >>> 5]! |= 1 << (to & 31);
+  return bits;
+}
+
+/** Every method with code in the class library's jars, as check inputs. */
+function libraryInputs(): CodeInput[] {
+  const out: CodeInput[] = [];
+  for (const j of ['libbluray-j2se.jar', 'libbluray-awt-j2se.jar', 'rt-bdj.jar']) {
+    const zip = ZipArchive.open(readFileSync(fileURLToPath(new URL(`../../../../bdj-classlib/${j}`, import.meta.url))));
+    for (const n of zip.names) {
+      if (!n.endsWith('.class')) continue;
+      const file = parseClassFile(zip.read(n)!);
+      for (const m of file.methods) {
+        if (m.code === null) continue;
+        const argSlots = descriptorSlots(m.desc)!.args + ((m.access & 0x0008) !== 0 ? 0 : 1);
+        out.push({ code: m.code.code, maxStack: m.code.maxStack, maxLocals: m.code.maxLocals, handlers: m.code.handlers, cp: file.cp, argSlots });
+      }
+    }
+  }
+  return out;
+}
+
+const same = (a: CodeVerdict, b: CodeVerdict): boolean =>
+  a.ok === b.ok && (a.ok ? JSON.stringify([...(a.retTargets ?? [])]) === JSON.stringify([...((b as typeof a).retTargets ?? [])]) && (a.retTargets === null) === ((b as typeof a).retTargets === null) : a.reason === (b as { reason: string }).reason);
+
+describe('exception tables of any size', () => {
+  it('checks a method of 65,535 instructions and 65,535 handlers covering all of it in well under a second', () => {
+    // nops, then return; the handler: pop, return
+    const code = new Uint8Array(65535);
+    code[65532] = 0xb1;
+    code[65533] = 0x57;
+    code[65534] = 0xb1;
+    const handlers = new Array<ExceptionHandler>(65535).fill(handler(0, 65535, 65533));
+    const start = performance.now();
+    const v = checkCode({ code, maxStack: 1, maxLocals: 0, argSlots: 0, handlers, cp: CP });
+    const ms = performance.now() - start;
+    console.log(`code check: 65,535 instructions under 65,535 handlers in ${ms.toFixed(1)} ms`);
+    expect(v.ok).toBe(true);
+    expect(ms).toBeLessThan(200);
+  });
+
+  it("gives the reference routine's verdicts and reasons on every method of the class library", () => {
+    const inputs = libraryInputs();
+    const wrong = inputs.filter((i) => !same(checkCode(i), reference(i)));
+    expect(wrong.length, `${wrong.length} of ${inputs.length}`).toBe(0);
+    expect(inputs.length).toBeGreaterThan(30000);
+  });
+
+  it("gives the reference routine's verdicts and reasons on small methods with random exception tables", () => {
+    let seed = 20261214;
+    const rnd = (n: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % n;
+    };
+    // small methods: branches, a jsr, unreachable code, handler code reachable only through handlers
+    const bodies: { code: number[]; maxStack: number; maxLocals: number; argSlots: number }[] = [
+      { code: [0x03, 0x57, 0xb1, 0x57, 0xb1, 0x57, 0x03, 0x57, 0xb1], maxStack: 1, maxLocals: 0, argSlots: 0 },
+      { code: [0x1a, 0x99, 0, 7, 0x03, 0x57, 0x00, 0xb1, 0x57, 0xb1, 0x00, 0x57, 0xa7, 0xff, 0xfe], maxStack: 2, maxLocals: 1, argSlots: 1 },
+      { code: [0x03, 0x99, 0, 6, 0xa8, 0, 5, 0xb1, 0x00, 0x4c, 0x00, 0xa9, 1, 0x57, 0xb1], maxStack: 2, maxLocals: 2, argSlots: 0 },
+      { code: [0x04, 0x05, 0x60, 0x57, 0xa7, 0, 5, 0x00, 0x57, 0xb1, 0x57, 0x04, 0x57, 0xb1], maxStack: 2, maxLocals: 0, argSlots: 0 },
+      { code: [0x00, 0x00, 0x00, 0xb1], maxStack: 0, maxLocals: 0, argSlots: 0 },
+    ];
+    let accepted = 0;
+    let n = 0;
+    const wrong: string[] = [];
+    for (let round = 0; round < 4000; round++) {
+      const b = bodies[rnd(bodies.length)]!;
+      const len = b.code.length;
+      // pcs near and off instruction starts, the end, and beyond it; empty, nested, overlapping and unreachable ranges
+      const pcAt = (): number => (rnd(10) === 0 ? len + rnd(3) - 1 : rnd(len));
+      const handlers: ExceptionHandler[] = [];
+      for (let k = rnd(6); k > 0; k--) {
+        const a = pcAt();
+        const kind = rnd(4);
+        const e = kind === 0 ? a : kind === 1 ? len : Math.min(len + 1, a + 1 + rnd(4));
+        handlers.push(handler(a, e, rnd(3) === 0 ? pcAt() : [3, 5, 8, 10, 11, 13][rnd(6)]! % len));
+        if (rnd(3) === 0) handlers.push(handlers[rnd(handlers.length)]!);
+      }
+      const i: CodeInput = { code: new Uint8Array(b.code), maxStack: b.maxStack + rnd(2), maxLocals: b.maxLocals, argSlots: b.argSlots, handlers, cp: CP };
+      const got = checkCode(i);
+      const want = reference(i);
+      n++;
+      if (got.ok) accepted++;
+      if (!same(got, want)) wrong.push(`${JSON.stringify(handlers)} on ${JSON.stringify(b.code)}: ${JSON.stringify(got)} against ${JSON.stringify(want)}`);
+    }
+    expect(wrong.slice(0, 5), `${wrong.length} of ${n}`).toEqual([]);
+    // both verdicts are well represented
+    expect(accepted).toBeGreaterThan(n / 10);
+    expect(accepted).toBeLessThan(n - n / 10);
   });
 });

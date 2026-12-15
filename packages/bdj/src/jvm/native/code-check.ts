@@ -20,8 +20,10 @@
  *      ascending (C binary-searches them), both tables inside the code; every local an instruction names (and the
  *      second slot of a long or double) is below max_locals; every constant-pool operand is of the kind its
  *      instruction needs, with a well-formed descriptor; newarray names a primitive type and multianewarray at least
- *      one dimension. The last instruction cannot fall through (a return, athrow, goto, goto_w, ret, or a switch).
- *      The code is 1 to 65,535 bytes, the arguments fit max_locals, and the frame fits a thread's values area.
+ *      one dimension; invokeinterface's count byte is its argument slots plus one and its last byte 0, and
+ *      invokedynamic's two last bytes are 0, as the format requires. The last instruction cannot fall through (a
+ *      return, athrow, goto, goto_w, ret, or a switch). The code is 1 to 65,535 bytes, the arguments fit max_locals,
+ *      and the frame fits a thread's values area.
  *   2. Targets: every branch, switch target and default lands inside the code on an instruction's start; every
  *      exception handler's start and entry do too, its end does or is the code's length, and its range is not empty.
  *   3. Operand stack depths, in slots, over the code reachable from pc 0: each instruction's pops and pushes (from the
@@ -39,12 +41,26 @@
  * throwing VerifyError otherwise; every one of them is a successor of every ret here, so whichever one a ret takes,
  * the pass has been there with that depth.
  *
+ * The contract for whoever resumes the C loop. The loop is safe only while the frames it runs keep the depths this
+ * check proved, so code that changes a frame between runs keeps them:
+ *   - On resuming after an exit, the frame's sp is exactly what the instruction's effect as checked here gives: for a
+ *     call, the arguments its call site's descriptor names popped and the result that descriptor names pushed; for
+ *     field access and ldc, the slots their constant's descriptor or kind gives; at an exception handler's entry, the
+ *     locals' end plus one (depth 1, the exception), whatever the depth was where it was thrown.
+ *   - A call site whose resolved method's descriptor differs from the site's own (a signature-polymorphic call such as
+ *     MethodHandle.invoke) still leaves the site's descriptor's effect: the site's descriptor is what was checked.
+ *   - A pc the loop resumes at is one the check reached: the instruction after the one that exited, a branch target,
+ *     a handler's entry, or a ret target from the bitmap.
+ *   - A method record whose code address (METHOD_CODE) is 0 has no code the loop may run: never set one but through
+ *     codeFor, which writes it only after the method passes.
+ *
  * What it does not prove: types. A slot holding an int where a reference is used, or a ret's local holding something
  * other than a return address, passes; where C reads a reference it does so on its own terms.
  *
- * Cost: each pass is linear in the code's bytes, except that the third looks through the exception table at each
- * reachable instruction (instructions times handlers, a few of each in real methods); a descriptor is parsed once per
- * instruction that names one.
+ * Cost: the first two passes are linear in the code's bytes and the exception table; the third enters each handler
+ * once, at the first reachable instruction its range covers, finding the handlers covering a pc through a tree
+ * (Handlers below), so it costs O((instructions + handlers) log handlers) even for a table of 65,535 entries that all
+ * cover all of a method of 65,535 instructions. A descriptor is parsed once per instruction that names one.
  */
 
 import type { CpEntry, ExceptionHandler } from '../classfile';
@@ -74,13 +90,20 @@ export type CodeVerdict =
 /** Raised inside the check with the reason. */
 class Reject extends Error {}
 
-/** Each opcode's length in bytes: 0 for an undefined one, -1 for the switches and wide, which depend on their operands. */
-const LENGTH = new Int8Array(256);
-/** Each opcode's pops and pushes in slots, where they do not depend on the constant pool (-1 where they do). */
-const POP = new Int8Array(256).fill(-1);
-const PUSH = new Int8Array(256).fill(-1);
+/**
+ * Each opcode's length in bytes: 0 for an undefined one (0xcb too: the hooked goto is defined only where a hook is), -1
+ * for the switches and wide, which depend on their operands.
+ */
+export const OPCODE_LENGTH = new Int8Array(256);
+/** Each opcode's pops in slots, where they do not depend on the constant pool or the operands (-1 where they do). */
+export const OPCODE_POPS = new Int8Array(256).fill(-1);
+/** Each opcode's pushes in slots, where they do not depend on the constant pool or the operands (-1 where they do). */
+export const OPCODE_PUSHES = new Int8Array(256).fill(-1);
+const LENGTH = OPCODE_LENGTH;
+const POP = OPCODE_POPS;
+const PUSH = OPCODE_PUSHES;
 /** The slots a value of each load and store kind takes: int, long, float, double, reference. */
-const KIND_SLOTS = [1, 2, 1, 2, 1];
+export const KIND_SLOTS: readonly number[] = [1, 2, 1, 2, 1];
 
 {
   const len = (from: number, to: number, n: number): void => void LENGTH.fill(n, from, to + 1);
@@ -172,11 +195,11 @@ const KIND_SLOTS = [1, 2, 1, 2, 1];
   eff(0xcb, 0, 0);
 }
 
-/** The wide forms: loads, stores, iinc and ret. */
-const isWideSub = (op: number): boolean => (op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3a) || op === 0x84 || op === 0xa9;
+/** Whether `op` is one wide may modify: a load, a store, iinc or ret. */
+export const isWideSub = (op: number): boolean => (op >= 0x15 && op <= 0x19) || (op >= 0x36 && op <= 0x3a) || op === 0x84 || op === 0xa9;
 
-/** Instructions after which control does not go on to the next one. */
-const isEnd = (op: number): boolean => op === 0xa7 || op === 0xc8 || op === 0xcb || op === 0xa9 || op === 0xaa || op === 0xab || (op >= 0xac && op <= 0xb1) || op === 0xbf;
+/** Whether control never goes on from instruction `op` to the next one (a return, athrow, an unconditional branch, ret, a switch). */
+export const isEnd = (op: number): boolean => op === 0xa7 || op === 0xc8 || op === 0xcb || op === 0xa9 || op === 0xaa || op === 0xab || (op >= 0xac && op <= 0xb1) || op === 0xbf;
 
 /** The slots of the field descriptor starting at `i` of `d`, and where it ends; null when there is none there. */
 function fieldAt(d: string, i: number): { slots: number; end: number } | null {
@@ -246,6 +269,78 @@ export function checkMethodCode(m: JMethod): CodeVerdict {
     cp: m.cls.file?.cp ?? [],
     hookedGotos: m.loopHooks,
   });
+}
+
+/**
+ * The handlers of an exception table not yet entered, found by pc. A handler's entry has depth 1 whichever
+ * instruction of its range throws, so it is entered once, at the first reachable instruction its range covers. The
+ * handlers are kept sorted by start in a tree of the largest end among those not yet entered, so that the ones
+ * covering a pc are found in O(log n) each and a pc covered by none costs O(log n): with every handler entered at most
+ * once, the whole pass costs O((instructions + handlers) log handlers) however large the table is.
+ */
+class Handlers {
+  private readonly handlers: readonly ExceptionHandler[];
+  /** Handler indices sorted by start (then by index). */
+  private readonly order: Int32Array;
+  /** The starts in that order. */
+  private readonly starts: Int32Array;
+  /** Leaves from `size`: each handler's end in that order, -1 once entered; above them, each node's larger child. */
+  private readonly tree: Int32Array;
+  private readonly size: number;
+  private readonly found: number[] = [];
+  private readonly stack: number[] = [];
+
+  constructor(handlers: readonly ExceptionHandler[]) {
+    this.handlers = handlers;
+    const n = handlers.length;
+    this.order = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => handlers[a]!.startPc - handlers[b]!.startPc || a - b);
+    this.starts = Int32Array.from(this.order, (i) => handlers[i]!.startPc);
+    let size = 1;
+    while (size < n) size <<= 1;
+    this.size = size;
+    const tree = (this.tree = new Int32Array(2 * size).fill(-1));
+    this.order.forEach((h, k) => (tree[size + k] = handlers[h]!.endPc));
+    for (let k = size - 1; k >= 1; k--) tree[k] = Math.max(tree[2 * k]!, tree[2 * k + 1]!);
+  }
+
+  /** Enters, in exception-table order, every handler not entered yet whose range covers `at`. */
+  enter(at: number, reach: (to: number, depth: number) => void): void {
+    const { tree, size, starts, found, stack } = this;
+    // the handlers that start at or before `at`: the first `limit` in start order
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid]! <= at) lo = mid + 1;
+      else hi = mid;
+    }
+    const limit = lo;
+    if (limit === 0 || tree[1]! <= at) return;
+    // the leaves below `limit` whose end is past `at`: those not entered yet that cover it
+    found.length = 0;
+    stack.length = 0;
+    stack.push(1, 0, size);
+    while (stack.length > 0) {
+      const width = stack.pop()!;
+      const first = stack.pop()!;
+      const node = stack.pop()!;
+      if (first >= limit || tree[node]! <= at) continue;
+      if (node >= size) {
+        found.push(node - size);
+        continue;
+      }
+      const half = width >>> 1;
+      stack.push(2 * node + 1, first + half, half, 2 * node, first, half);
+    }
+    if (found.length === 0) return;
+    const entered = found.map((k) => this.order[k]!).sort((a, b) => a - b);
+    for (const k of found) {
+      let node = size + k;
+      tree[node] = -1;
+      for (node >>>= 1; node >= 1; node >>>= 1) tree[node] = Math.max(tree[2 * node]!, tree[2 * node + 1]!);
+    }
+    for (const h of entered) reach(this.handlers[h]!.handlerPc, 1);
+  }
 }
 
 function check(input: CodeInput): Uint32Array | null {
@@ -363,6 +458,8 @@ function check(input: CodeInput): Uint32Array | null {
       if (slots === null) fail(`pc ${pc}: bad descriptor for ${names[op - 0xb6]}`);
       pop = slots!.args + (op === 0xb8 || op === 0xba ? 0 : 1);
       push = slots!.ret;
+      if (op === 0xb9 && (u1(pc + 3) !== pop || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokeinterface with count ${u1(pc + 3)} and ${u1(pc + 4)} for ${pop} argument slots`);
+      if (op === 0xba && (u1(pc + 3) !== 0 || u1(pc + 4) !== 0)) fail(`pc ${pc}: invokedynamic with ${u1(pc + 3)} and ${u1(pc + 4)} where the format has zeros`);
     } else if (op === 0xbb || op === 0xbd || op === 0xc0 || op === 0xc1) {
       constant(pc, u2(pc + 1), `a class for ${op === 0xbb ? 'new' : op === 0xbd ? 'anewarray' : op === 0xc0 ? 'checkcast' : 'instanceof'}`, ['class']);
     } else if (op === 0xbc) {
@@ -418,6 +515,7 @@ function check(input: CodeInput): Uint32Array | null {
   });
 
   // pass 3: depths over reachable code
+  const enterable = handlers.length === 0 ? null : new Handlers(handlers);
   const depth = new Int32Array(n).fill(-1);
   const work: number[] = [];
   const reach = (to: number, d: number): void => {
@@ -438,7 +536,7 @@ function check(input: CodeInput): Uint32Array | null {
     if (after < 0) fail(`pc ${at}: operand stack underflow (depth ${d}, ${pops[at]} taken)`);
     const out = after + pushes[at]!;
     if (out > maxStack) fail(`pc ${at}: depth ${out} past max_stack ${maxStack}`);
-    for (const h of handlers) if (at >= h.startPc && at < h.endPc) reach(h.handlerPc, 1);
+    if (enterable !== null) enterable.enter(at, reach);
     const op = u1(at);
     branches(at, (to) => reach(to, out));
     if (op === 0xa9 || (op === 0xc4 && u1(at + 1) === 0xa9)) {
