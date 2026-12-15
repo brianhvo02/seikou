@@ -2,10 +2,10 @@
  * Original code for Seikou: what the BD-J C module's files share: how they reach the block of memory, and the
  * functions the hosts call.
  *
- * What the module may link. Nothing from Emscripten's libc or from compiler-rt is linked today, and nothing may be
- * without being recorded in native/NOTICE under its own licence. memcpy and memset (and the loops the compiler turns
- * into them) lower to WebAssembly's bulk-memory instructions, so they need no library. Floating-point remainder
- * (fmod, for Java's frem and drem) has no instruction: it needs the module's own original implementation, not libc's.
+ * What the module may link. Nothing from Emscripten's libc or from compiler-rt is linked, and nothing may be without
+ * being recorded in native/NOTICE under its own licence. memcpy and memset (and the loops the compiler turns into them)
+ * lower to WebAssembly's bulk-memory instructions, so they need no library. Floating-point remainder (fmod, for Java's
+ * frem and drem) has no instruction: the module has its own original one (fmod.c), not libc's.
  * long double and __int128 are not to be used: on wasm32 they call compiler-rt.
  *
  * Copyright (C) 2026 Seikou contributors
@@ -52,6 +52,42 @@ static inline double bdj_f64(uint32_t at) { return *(const double *)bdj_addr(at)
 static inline void bdj_set_f64(uint32_t at, double v) { *(double *)bdj_addr(at) = v; }
 
 /*
+ * Bits as other types, without arithmetic on the value (a NaN's payload is kept): a float's or a double's IEEE bits
+ * and back, and an unsigned word as the signed word with the same bits (which C's own conversion leaves to the
+ * implementation for a value over the signed maximum).
+ */
+static inline uint32_t float_bits(float f) {
+  uint32_t u;
+  __builtin_memcpy(&u, &f, 4);
+  return u;
+}
+static inline float bits_float(uint32_t u) {
+  float f;
+  __builtin_memcpy(&f, &u, 4);
+  return f;
+}
+static inline uint64_t double_bits(double d) {
+  uint64_t u;
+  __builtin_memcpy(&u, &d, 8);
+  return u;
+}
+static inline double bits_double(uint64_t u) {
+  double d;
+  __builtin_memcpy(&d, &u, 8);
+  return d;
+}
+static inline int32_t as_i32(uint32_t u) {
+  int32_t v;
+  __builtin_memcpy(&v, &u, 4);
+  return v;
+}
+static inline int64_t as_i64(uint64_t u) {
+  int64_t v;
+  __builtin_memcpy(&v, &u, 8);
+  return v;
+}
+
+/*
  * Allocates `bytes` (rounded up to 8, at least 8) from the block: a span from the size class's free list (zeroed),
  * or from the never-used end of the block. Returns the offset, or 0 having changed nothing when TypeScript's
  * allocator must do it: the room would go below 0, the block would have to grow, or a span over 256 bytes might come
@@ -86,6 +122,20 @@ uint32_t bdj_method_record(uint32_t id);
  * NaN's payload.
  */
 uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
+
+/*
+ * Runs the Java thread whose record is at `thread` (threads.h) from its top frame's pc for at most `budget`
+ * instructions, and answers why it stopped: an EXIT_ value, also stored in the record with its two details, after the
+ * top frame's pc and sp and the budget left are stored (loop.c).
+ */
+int32_t bdj_run(uint32_t thread, int32_t budget);
+
+/*
+ * The remainder of x / y with the quotient truncated to an integer, exactly, as Java's drem and frem and C's fmod
+ * define it (fmod.c): the module's own, since no library is linked.
+ */
+double bdj_fmod(double x, double y);
+float bdj_fmodf(float x, float y);
 
 #ifndef __wasm__
 /*

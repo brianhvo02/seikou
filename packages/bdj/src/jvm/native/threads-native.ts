@@ -69,6 +69,7 @@ import {
   SLOT_HIGH,
   TABLE_PAYLOAD,
   THREAD_BASE,
+  THREAD_BUDGET,
   THREAD_DEPTH,
   THREAD_EXIT_A,
   THREAD_EXIT_B,
@@ -478,14 +479,14 @@ export function nativeFrame(t: JThread, i: number): { method: number; base: numb
 /** The thread record of `t` as numbers (tests and diagnostics). */
 export function nativeRecord(t: JThread): {
   flags: number; values: number; valuesLimit: number; frames: number; framesCapacity: number; depth: number;
-  pc: number; sp: number; base: number; exitKind: number; exitA: number; exitB: number;
+  pc: number; sp: number; base: number; exitKind: number; exitA: number; exitB: number; budget: number;
 } {
   const rec = t.native!.at;
   const w = (off: number): number => U32[(rec + off) >>> 2]!;
   return {
     flags: w(THREAD_FLAGS), values: w(THREAD_VALUES), valuesLimit: w(THREAD_VALUES_LIMIT), frames: w(THREAD_FRAMES),
     framesCapacity: w(THREAD_FRAMES_CAPACITY), depth: w(THREAD_DEPTH), pc: w(THREAD_PC), sp: w(THREAD_SP), base: w(THREAD_BASE),
-    exitKind: w(THREAD_EXIT_KIND), exitA: w(THREAD_EXIT_A), exitB: w(THREAD_EXIT_B),
+    exitKind: w(THREAD_EXIT_KIND), exitA: w(THREAD_EXIT_A), exitB: w(THREAD_EXIT_B), budget: w(THREAD_BUDGET) | 0,
   };
 }
 

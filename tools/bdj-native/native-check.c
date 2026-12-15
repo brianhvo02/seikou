@@ -3,13 +3,17 @@
  * (malloc), as a native host would: lays out a header as Block does for a small maximum, attaches the block, and
  * allocates and frees a few thousand times, checking that allocations never overlap, come zeroed, and leave the
  * header's accounting right; and, first, finds class and method records through a directory built by hand, as tables.h
- * finds them, and reads and writes a thread's slots and frame records through threads.h. Built and run by native-check.sh (npm run bdj-native:check).
+ * finds them, and reads and writes a thread's slots and frame records through threads.h; then runs the instruction
+ * loop (loop.c) over a method assembled by hand, a counting loop with arithmetic, to its return, in budget slices, and
+ * compares the module's fmod and fmodf (fmod.c) with this machine's C library over a million operand pairs. Built and
+ * run by native-check.sh (npm run bdj-native:check).
  *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,6 +144,91 @@ static void check_threads(uint32_t first) {
   memset(block + first, 0, frames + 4 * BDJ_FRAME_RECORD_BYTES - first);
 }
 
+/*
+ * The loop over a hand-assembled static int sum(int n): the sum over i < n of i * 31 + (i >> 3), in a frame on a
+ * thread laid out by hand at `first` (a method directory and record, its code, a thread record, values and frames),
+ * run to its return in slices of 1000 instructions. The result, the instructions counted (4 to set up, 15 an
+ * iteration, 5 to leave) and the exit's details must be right. The block is left as it was.
+ */
+static void check_loop(uint32_t first) {
+  static const uint8_t SUM[] = {
+    0x03, 0x3d, 0x03, 0x3c,             /*  0 iconst_0 istore_2 iconst_0 istore_1 */
+    0x1b, 0x1a, 0xa2, 0x00, 0x14,       /*  4 iload_1 iload_0 if_icmpge +20 (26) */
+    0x1c, 0x1b, 0x10, 0x1f, 0x68,       /*  9 iload_2 iload_1 bipush 31 imul */
+    0x1b, 0x06, 0x7a, 0x60, 0x60, 0x3d, /* 14 iload_1 iconst_3 ishr iadd iadd istore_2 */
+    0x84, 0x01, 0x01,                   /* 20 iinc 1 1 */
+    0xa7, 0xff, 0xed,                   /* 23 goto -19 (4) */
+    0x1c, 0xac,                         /* 26 iload_2 ireturn */
+  };
+  const uint32_t n = 1000;
+  uint32_t directory = first, chunk = first + 16, code = chunk + BDJ_TABLE_CHUNK_RECORDS * BDJ_METHOD_RECORD_BYTES;
+  uint32_t rec = code + 4 * sizeof SUM + 8, values = rec + 64, frames = values + 64 * BDJ_SLOT_BYTES;
+  uint32_t end = frames + 4 * BDJ_FRAME_RECORD_BYTES;
+  set_word(directory, chunk);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, directory);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 1);
+  for (uint32_t i = 0; i < sizeof SUM; i++) set_word(code + 4 * i, SUM[i]);
+  uint32_t m = bdj_method_record(1);
+  if (m != chunk + BDJ_METHOD_RECORD_BYTES) fail("the method record is not where the loop finds it", 0);
+  set_word(m + BDJ_METHOD_FLAGS, BDJ_METHOD_IS_LIVE | BDJ_METHOD_IS_STATIC);
+  set_word(m + BDJ_METHOD_CODE, code);
+  set_word(m + BDJ_METHOD_CODE_LENGTH, sizeof SUM);
+  set_word(m + BDJ_METHOD_MAX_LOCALS, 3);
+  set_word(m + BDJ_METHOD_ARG_SLOTS, 1);
+  set_word(m + BDJ_METHOD_FRAME_SLOTS, 6);
+  set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
+  set_word(rec + BDJ_THREAD_VALUES, values);
+  set_word(rec + BDJ_THREAD_VALUES_LIMIT, 64);
+  set_word(rec + BDJ_THREAD_FRAMES, frames);
+  set_word(rec + BDJ_THREAD_FRAMES_CAPACITY, 4);
+  set_word(rec + BDJ_THREAD_DEPTH, 1);
+  set_word(frames + BDJ_FRAME_METHOD, 1);
+  set_word(frames + BDJ_FRAME_SP, 3);
+  set_word(frames + BDJ_FRAME_END, 6);
+  bdj_slot_set_int(rec, 0, (int32_t)n);
+  uint32_t want = 0;
+  for (uint32_t i = 0; i < n; i++) want += i * 31 + (i >> 3);
+  int32_t exit;
+  uint32_t runs = 0;
+  uint64_t used = 0;
+  while ((exit = bdj_run(rec, 1000)) == BDJ_EXIT_BUDGET) {
+    runs++;
+    used += 1000;
+    if (runs > 100) break;
+  }
+  used += 1000 - (uint32_t)(int32_t)word(rec + BDJ_THREAD_BUDGET);
+  if (exit != BDJ_EXIT_RETURNED) fail("the loop did not return", (unsigned)exit);
+  if ((uint32_t)bdj_slot_int(rec, 0) != want) fail("the loop's result is wrong", (unsigned)bdj_slot_int(rec, 0));
+  if (used != 4 + 15 * (uint64_t)n + 5) fail("the loop counted the wrong number of instructions", (unsigned)used);
+  if (word(rec + BDJ_THREAD_EXIT_A) != 1 || word(rec + BDJ_THREAD_EXIT_B) != 0xac || word(frames + BDJ_FRAME_PC) != 27) {
+    fail("the return's exit is not recorded", word(frames + BDJ_FRAME_PC));
+  }
+  printf("native-check: the loop summed %u iterations in %u runs (%llu instructions): %u\n", n, runs + 1, (unsigned long long)used, want);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY, 0);
+  set_word(BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, 0);
+  memset(block + first, 0, end - first);
+}
+
+/* The module's fmod and fmodf against this machine's C library, bit for bit (any NaN equal), on random bit patterns. */
+static void check_fmod(void) {
+  uint64_t x = 0x9e3779b97f4a7c15ull;
+  unsigned wrong = 0;
+  for (unsigned i = 0; i < 1000000; i++) {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    uint64_t y = x * 0xd1342543de82ef95ull;
+    double a = bits_double(x), b = bits_double(i % 3 == 0 ? (x & 0xfff0000000000000ull) | (y >> 12) : y);
+    double r = bdj_fmod(a, b), c = fmod(a, b);
+    if (!(r != r && c != c) && double_bits(r) != double_bits(c)) wrong++;
+    float fa = bits_float((uint32_t)x), fb = bits_float((uint32_t)(i % 3 == 0 ? ((x & 0xff800000u) | ((y >> 41) & 0x7fffffu)) : (y >> 32)));
+    float fr = bdj_fmodf(fa, fb), fc = fmodf(fa, fb);
+    if (!(fr != fr && fc != fc) && float_bits(fr) != float_bits(fc)) wrong++;
+  }
+  if (wrong != 0) fail("fmod or fmodf differs from the C library's", wrong);
+  else printf("native-check: fmod and fmodf equal the C library's on a million operand pairs each\n");
+}
+
 int main(void) {
   /* 8-aligned, zeroed, laid out as Block lays out a new block of MAX_BYTES at most, all of it there from the start */
   block = calloc(1, MAX_BYTES);
@@ -160,6 +249,8 @@ int main(void) {
   if (bdj_attach(block) != 0 || bdj_base != block) fail("the block was not attached", 0);
   check_records(first);
   check_threads(first);
+  check_loop(first);
+  check_fmod();
 
   static uint32_t at_of[LIVE], n_of[LIVE];
   static uint8_t fill_of[LIVE];

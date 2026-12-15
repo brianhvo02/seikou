@@ -22,10 +22,15 @@ BDJ_EXPORT("bdj_selftest") uint32_t bdj_selftest(uint32_t x);
 BDJ_EXPORT("bdj_class_record") uint32_t bdj_class_record(uint32_t id);
 BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
 BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
+BDJ_EXPORT("bdj_run") int32_t bdj_run(uint32_t thread, int32_t budget);
+BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
+BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
 
 #include "alloc.c"
 #include "tables.h"
 #include "threads.h"
+#include "fmod.c"
+#include "loop.c"
 
 uint32_t bdj_class_record(uint32_t id) {
   return bdj_class_at(id);
@@ -33,28 +38,6 @@ uint32_t bdj_class_record(uint32_t id) {
 
 uint32_t bdj_method_record(uint32_t id) {
   return bdj_method_at(id);
-}
-
-/* Bits of a float or a double, without arithmetic on the value (a NaN's payload is kept). */
-static inline uint32_t float_bits(float f) {
-  union { float f; uint32_t u; } x;
-  x.f = f;
-  return x.u;
-}
-static inline float bits_float(uint32_t u) {
-  union { float f; uint32_t u; } x;
-  x.u = u;
-  return x.f;
-}
-static inline uint64_t double_bits(double d) {
-  union { double d; uint64_t u; } x;
-  x.d = d;
-  return x.u;
-}
-static inline double bits_double(uint64_t u) {
-  union { double d; uint64_t u; } x;
-  x.u = u;
-  return x.d;
 }
 
 /* The int bdj_slot_check puts at the k-th of its int slots. */

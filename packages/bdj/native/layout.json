@@ -149,7 +149,8 @@
         { "name": "THREAD_EXIT_KIND", "offset": 36, "bytes": 4, "doc": "Why code over the block last returned for the thread: one of the EXIT_ values." },
         { "name": "THREAD_EXIT_A", "offset": 40, "bytes": 4, "doc": "The exit's first detail (its meaning is the exit kind's)." },
         { "name": "THREAD_EXIT_B", "offset": 44, "bytes": 4, "doc": "The exit's second detail." },
-        { "name": "THREAD_RECORD_BYTES", "value": 48, "doc": "The bytes of a thread record." },
+        { "name": "THREAD_BUDGET", "offset": 48, "bytes": 4, "doc": "The instructions left of the budget code over the block was last given for the thread, a signed word: the budget less every instruction it carried out or began, the one it exited at included (that instruction is counted even when TypeScript then carries it out, as the TypeScript interpreter counts an instruction that calls or throws); 0 at EXIT_BUDGET." },
+        { "name": "THREAD_RECORD_BYTES", "value": 56, "doc": "The bytes of a thread record (its last 4 are unused)." },
         { "name": "THREAD_IS_LIVE", "value": 1, "doc": "Flag: the thread's areas are kept; its record and areas may be read." },
         { "name": "THREAD_IS_DEAD", "value": 2, "doc": "Flag: the thread finished or its virtual machine was disposed; its areas are no longer kept and every other word of the record is 0." },
         { "name": "THREAD_INITIAL_SLOTS", "value": 8192, "doc": "The slots a new thread's values area holds (64 KiB)." },
@@ -189,7 +190,30 @@
       "about": "Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and THREAD_EXIT_B then hold.",
       "entries": [
         { "name": "EXIT_NONE", "value": 0, "doc": "No exit recorded." },
-        { "name": "EXIT_NEEDS_STACK", "value": 1, "doc": "A call would not fit the thread's areas: THREAD_EXIT_A is the slots the values area must hold and THREAD_EXIT_B the frame records the frame area must hold; TypeScript grows them and runs the thread again at the same instruction." }
+        { "name": "EXIT_NEEDS_STACK", "value": 1, "doc": "A call would not fit the thread's areas: THREAD_EXIT_A is the slots the values area must hold and THREAD_EXIT_B the frame records the frame area must hold; TypeScript grows them and runs the thread again at the same instruction." },
+        { "name": "EXIT_BUDGET", "value": 2, "doc": "The budget ran out before the instruction at the top frame's pc, which has not run (the TypeScript interpreter stops at the same instruction). THREAD_EXIT_A and THREAD_EXIT_B are 0." },
+        { "name": "EXIT_RETURNED", "value": 3, "doc": "The top frame carried out a return instruction (its pc is at it). Its value, if any, is in the slot at the frame's FRAME_BASE (where its caller's operand stack continues: the caller's sp for a call pushed by pushNativeFrame), as the slot layout holds a value of its kind; THREAD_EXIT_A is the slots the value takes (0 for return, 1, or 2 for a long or a double) and THREAD_EXIT_B the return instruction's opcode. The frame is still on the thread: TypeScript pops it and hands the value on (to its continuation, or to a caller), and releases its monitor." },
+        { "name": "EXIT_CALL", "value": 4, "doc": "The instruction at pc calls a method TypeScript must enter or run (a native, an intrinsic, a method made while Java runs, or any call the loop does not make itself): THREAD_EXIT_A is its method id (0 for a method with no record), THREAD_EXIT_B 0." },
+        { "name": "EXIT_RESOLVE", "value": 5, "doc": "The instruction at pc needs a constant-pool reference resolved first: THREAD_EXIT_A is its opcode, THREAD_EXIT_B the constant-pool index. TypeScript resolves it and runs the thread again at the same instruction." },
+        { "name": "EXIT_INIT_CLASS", "value": 6, "doc": "The instruction at pc needs a class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0. TypeScript initialises it and runs the thread again at the same instruction." },
+        { "name": "EXIT_THROW_NEW", "value": 7, "doc": "The instruction at pc throws an exception the virtual machine makes: THREAD_EXIT_A is which (a THROW_NEW_ value), THREAD_EXIT_B its detail (see each). The frame's sp is as it was before the instruction. TypeScript makes the exception and unwinds." },
+        { "name": "EXIT_THROW", "value": 8, "doc": "An exception object is to be thrown from the instruction at pc and its frame has no handler the loop can take: THREAD_EXIT_A is the exception's offset, THREAD_EXIT_B 0. TypeScript unwinds." },
+        { "name": "EXIT_MONITOR", "value": 9, "doc": "The instruction at pc enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT, THREAD_EXIT_B the object's offset." },
+        { "name": "EXIT_NO_ROOM", "value": 10, "doc": "An allocation at pc found no room on the block's fast path (bdj_alloc answered 0): THREAD_EXIT_A is the bytes asked for, THREAD_EXIT_B 0. TypeScript allocates or collects and runs the thread again at the same instruction." },
+        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc: THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0." },
+        { "name": "NO_OPCODE", "value": 2147483647, "doc": "EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name." },
+        { "name": "THROW_NEW_ARITHMETIC", "value": 1, "doc": "EXIT_THROW_NEW: java/lang/ArithmeticException (an integer division or remainder by zero); detail 0." },
+        { "name": "THROW_NEW_NULL_POINTER", "value": 2, "doc": "EXIT_THROW_NEW: java/lang/NullPointerException; detail 0." },
+        { "name": "THROW_NEW_ARRAY_INDEX", "value": 3, "doc": "EXIT_THROW_NEW: java/lang/ArrayIndexOutOfBoundsException; detail the index, a signed word." },
+        { "name": "THROW_NEW_NEGATIVE_ARRAY_SIZE", "value": 4, "doc": "EXIT_THROW_NEW: java/lang/NegativeArraySizeException; detail the size asked for, a signed word." },
+        { "name": "THROW_NEW_CLASS_CAST", "value": 5, "doc": "EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the object that could not be cast." },
+        { "name": "THROW_NEW_ARRAY_STORE", "value": 6, "doc": "EXIT_THROW_NEW: java/lang/ArrayStoreException; detail the class id of the value that could not be stored." },
+        { "name": "THROW_NEW_ILLEGAL_MONITOR_STATE", "value": 7, "doc": "EXIT_THROW_NEW: java/lang/IllegalMonitorStateException; detail 0." },
+        { "name": "THROW_NEW_STACK_OVERFLOW", "value": 8, "doc": "EXIT_THROW_NEW: java/lang/StackOverflowError; detail 0." },
+        { "name": "THROW_NEW_INCOMPATIBLE_CLASS_CHANGE", "value": 9, "doc": "EXIT_THROW_NEW: java/lang/IncompatibleClassChangeError; detail the method id or class id concerned, 0 for none." },
+        { "name": "THROW_NEW_ABSTRACT_METHOD", "value": 10, "doc": "EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected." },
+        { "name": "MONITOR_ENTER", "value": 1, "doc": "EXIT_MONITOR: monitorenter (or a synchronized method's entry)." },
+        { "name": "MONITOR_EXIT", "value": 2, "doc": "EXIT_MONITOR: monitorexit (or a synchronized method's return)." }
       ]
     }
   ]

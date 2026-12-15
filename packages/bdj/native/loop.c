@@ -1,0 +1,889 @@
+/*
+ * Original code for Seikou: the instruction loop. bdj_run carries out a Java thread's bytecode over the block (the
+ * thread's values and frame records, threads.h; the method's code, tables.h) as the TypeScript interpreter does
+ * (packages/bdj/src/jvm/interpreter.ts, run), instruction for instruction, and returns to TypeScript, with a reason
+ * (an EXIT_ value of layout.h), whenever something is for TypeScript to do.
+ *
+ * Shape. One switch on the opcode word, its cases in numeric order with number labels, so that both builds (WebAssembly
+ * and native, compiled from this same source) make one jump table. The pc, the sp, the locals' base, the code and
+ * values pointers and the budget live in C locals while the loop runs; every return goes through EXIT, which first
+ * stores the pc and the sp in the top frame's record and in the thread record, with the locals' base and the budget
+ * left. Nothing is kept between runs except in the block.
+ *
+ * Code. A method's code in the block is one 32-bit word per bytecode byte at the same pcs (tables.ts, codeFor): an
+ * opcode's word, then one word per operand byte, so a two-byte operand is two words, high byte first. A goto that the
+ * class library's loop hooks replace (opcode word 0xcb: a TypeScript fast path for a whole known loop, which may
+ * decline and then takes the goto) keeps the goto's operand, and the loop takes it as that goto: the hook stands for
+ * running the same loop, so running the loop gives the same result.
+ *
+ * Values. A slot is 8 bytes (threads.h): an int, a float, a reference or a return address in its low 4 bytes with the
+ * high 4 bytes written 0; a long or a double in all 8 bytes of its first slot, the second unused. Java's two-slot
+ * accounting is kept (lload_2 reads local 2; local 3 is the unused half), so instructions that move raw slots (loads,
+ * stores, dup and the rest, swap) move whole 8-byte slots, which is right for both categories.
+ *
+ * Java's arithmetic, with nothing left to C's undefined or implementation-defined behaviour: integer +, - and * and
+ * negation wrap (done in unsigned); a division or remainder by zero exits with ArithmeticException before dividing,
+ * and MIN / -1 is MIN and MIN % -1 is 0 by a test before dividing (C leaves both undefined; WebAssembly traps); shift
+ * distances are masked (& 31, & 63), arithmetic right shifts are done on unsigned values with the sign filled in by
+ * hand; float-to-integer conversions map NaN to 0 and saturate by explicit tests before the cast; i2b and i2s
+ * sign-extend and i2c zero-extends by masks; a float's arithmetic is done in float and a double's in double, each
+ * rounded once (IEC 60559, which both targets follow: round to nearest even, as JavaScript's Math.fround of a double
+ * result is for +, -, * and /); fneg and dneg flip the sign bit; frem and drem are the module's exact fmod (fmod.c).
+ * Values change type only through bit copies (bdj.h).
+ *
+ * The budget. Counted as the TypeScript interpreter counts it: before each instruction, the budget is tested and
+ * taken down by one; with none left the loop exits with EXIT_BUDGET at that instruction, which has not run. An
+ * instruction that exits for TypeScript has been counted.
+ *
+ * Trust. The code is trusted as the TypeScript interpreter trusts it (no verifier runs): a pc outside the method's
+ * code, and a tableswitch or lookupswitch whose table would reach past it, exit with EXIT_UNSUPPORTED, but local
+ * indices and the operand stack's depth are not checked.
+ *
+ * The stack budget. No function here recurses or calls through a pointer, and the loop holds its state in a few
+ * scalar locals; every function of the module is compiled with -Wframe-larger-than=1024 as an error, in both builds,
+ * so the deepest chain of calls takes a few KiB at most of the stack NATIVE_AREA gives it (about 64 KiB).
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "bdj.h"
+#include "tables.h"
+#include "threads.h"
+
+/* A slot of the values area by index: its address, and its value read or written as each kind. */
+#define SLOT(i) (vals + ((uint32_t)(i) << 3))
+#define RAW(i) (*(uint64_t *)SLOT(i))
+#define GET_I(i) (*(const int32_t *)SLOT(i))
+#define GET_U(i) (*(const uint32_t *)SLOT(i))
+#define SET_U(i, v) (RAW(i) = (uint64_t)(uint32_t)(v))
+#define GET_L(i) (*(const int64_t *)SLOT(i))
+#define SET_L(i, v) (*(int64_t *)SLOT(i) = (v))
+#define GET_F(i) (*(const float *)SLOT(i))
+#define SET_F(i, v) SET_U(i, float_bits(v))
+#define GET_D(i) (*(const double *)SLOT(i))
+#define SET_D(i, v) (*(double *)SLOT(i) = (v))
+
+/* Operands from the code: an unsigned byte, a signed byte, a signed 16-bit and a signed 32-bit big-endian value. */
+#define U1(at) ((uint32_t)code[at])
+#define S1(at) (as_i32((U1(at) ^ 0x80u) - 0x80u))
+#define U2(at) ((U1(at) << 8) | U1((at) + 1))
+#define S2(at) (as_i32((U2(at) ^ 0x8000u) - 0x8000u))
+#define S4(at) (as_i32((U1(at) << 24) | (U1((at) + 1) << 16) | (U1((at) + 2) << 8) | U1((at) + 3)))
+
+/* Stores the loop's state in the frame and thread records, records an exit, and returns its kind. */
+#define EXIT(kind, a, b)                                  \
+  do {                                                    \
+    bdj_frame_set_pc(f, pc);                              \
+    bdj_frame_set_sp(f, sp);                              \
+    bdj_thread_set_pc(t, pc);                             \
+    bdj_thread_set_sp(t, sp);                             \
+    bdj_thread_set_base(t, lb);                           \
+    bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);           \
+    bdj_thread_exit(t, (kind), (uint32_t)(a), (uint32_t)(b)); \
+    return (kind);                                        \
+  } while (0)
+
+/* A branch: the instruction at pc jumps by `offset` when `taken`, else goes on `length` words further. */
+#define BRANCH(taken, offset, length) (pc += (taken) ? (uint32_t)(offset) : (uint32_t)(length))
+
+/* Java's float- and double-to-integer conversions: NaN is 0, a value out of range saturates, others truncate. */
+static inline int32_t java_d2i(double d) {
+  if (d != d) return 0;
+  if (d >= 2147483647.0) return INT32_MAX;
+  if (d <= -2147483648.0) return INT32_MIN;
+  return (int32_t)d;
+}
+static inline int64_t java_d2l(double d) {
+  if (d != d) return 0;
+  if (d >= 0x1p63) return INT64_MAX;
+  if (d <= -0x1p63) return INT64_MIN;
+  return (int64_t)d;
+}
+
+/* An arithmetic right shift by n (0 to 31, or 0 to 63) on the bits of a signed value, the sign filled in by hand. */
+static inline uint32_t shr32(uint32_t u, uint32_t n) {
+  return (u & 0x80000000u) != 0 ? ~(~u >> n) : u >> n;
+}
+static inline uint64_t shr64(uint64_t u, uint32_t n) {
+  return (u & 0x8000000000000000ull) != 0 ? ~(~u >> n) : u >> n;
+}
+
+/* fcmpl and fcmpg, dcmpl and dcmpg: 1, -1 or 0, or `nan` when either is NaN. */
+static inline int32_t compare_f(double a, double b, int32_t nan) {
+  return a > b ? 1 : a < b ? -1 : a == b ? 0 : nan;
+}
+
+int32_t bdj_run(uint32_t t, int32_t budget) {
+  uint32_t depth = bdj_thread_depth(t);
+  if (depth == 0) {
+    bdj_set_i32(t + BDJ_THREAD_BUDGET, budget);
+    bdj_thread_exit(t, BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
+    return BDJ_EXIT_UNSUPPORTED;
+  }
+  uint32_t f = bdj_frame_at(t, depth - 1);
+  uint32_t pc = bdj_frame_pc(f);
+  uint32_t sp = bdj_frame_sp(f);
+  uint32_t lb = bdj_frame_base(f);
+  uint32_t m = bdj_method_at(bdj_frame_method(f));
+  uint32_t code_at = m == 0 ? 0 : bdj_u32(m + BDJ_METHOD_CODE);
+  if ((bdj_frame_flags(f) & BDJ_FRAME_MARKER) != 0 || code_at == 0 || (bdj_u32(m + BDJ_METHOD_FLAGS) & BDJ_METHOD_IS_LIVE) == 0) {
+    EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
+  }
+  uint32_t code_length = bdj_u32(m + BDJ_METHOD_CODE_LENGTH);
+  const int32_t *code = (const int32_t *)bdj_addr(code_at);
+  uint8_t *vals = (uint8_t *)bdj_addr(bdj_thread_values(t));
+
+  for (;;) {
+    if (budget <= 0) {
+      budget = 0;
+      EXIT(BDJ_EXIT_BUDGET, 0, 0);
+    }
+    budget--;
+    if (pc >= code_length) EXIT(BDJ_EXIT_UNSUPPORTED, BDJ_NO_OPCODE, 0);
+    uint32_t op = (uint32_t)code[pc];
+    switch (op) {
+      case 0: /* nop */
+        pc++;
+        break;
+      case 1: /* aconst_null */
+        SET_U(sp, 0);
+        sp++;
+        pc++;
+        break;
+      case 2: /* iconst_m1 */
+      case 3: /* iconst_0 */
+      case 4: /* iconst_1 */
+      case 5: /* iconst_2 */
+      case 6: /* iconst_3 */
+      case 7: /* iconst_4 */
+      case 8: /* iconst_5 */
+        SET_U(sp, op - 3u);
+        sp++;
+        pc++;
+        break;
+      case 9: /* lconst_0 */
+      case 10: /* lconst_1 */
+        SET_L(sp, (int64_t)(op - 9u));
+        sp += 2;
+        pc++;
+        break;
+      case 11: /* fconst_0 */
+      case 12: /* fconst_1 */
+      case 13: /* fconst_2 */
+        SET_F(sp, (float)(op - 11u));
+        sp++;
+        pc++;
+        break;
+      case 14: /* dconst_0 */
+      case 15: /* dconst_1 */
+        SET_D(sp, (double)(op - 14u));
+        sp += 2;
+        pc++;
+        break;
+      case 16: /* bipush */
+        SET_U(sp, (uint32_t)S1(pc + 1));
+        sp++;
+        pc += 2;
+        break;
+      case 17: /* sipush */
+        SET_U(sp, (uint32_t)S2(pc + 1));
+        sp++;
+        pc += 3;
+        break;
+      case 18: /* ldc */
+      case 19: /* ldc_w */
+      case 20: /* ldc2_w */
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 21: /* iload */
+      case 23: /* fload */
+      case 25: /* aload */
+        RAW(sp) = RAW(lb + U1(pc + 1));
+        sp++;
+        pc += 2;
+        break;
+      case 22: /* lload */
+      case 24: /* dload */
+        RAW(sp) = RAW(lb + U1(pc + 1));
+        sp += 2;
+        pc += 2;
+        break;
+      case 26: /* iload_0 */
+      case 27: /* iload_1 */
+      case 28: /* iload_2 */
+      case 29: /* iload_3 */
+        RAW(sp) = RAW(lb + op - 26u);
+        sp++;
+        pc++;
+        break;
+      case 30: /* lload_0 */
+      case 31: /* lload_1 */
+      case 32: /* lload_2 */
+      case 33: /* lload_3 */
+        RAW(sp) = RAW(lb + op - 30u);
+        sp += 2;
+        pc++;
+        break;
+      case 34: /* fload_0 */
+      case 35: /* fload_1 */
+      case 36: /* fload_2 */
+      case 37: /* fload_3 */
+        RAW(sp) = RAW(lb + op - 34u);
+        sp++;
+        pc++;
+        break;
+      case 38: /* dload_0 */
+      case 39: /* dload_1 */
+      case 40: /* dload_2 */
+      case 41: /* dload_3 */
+        RAW(sp) = RAW(lb + op - 38u);
+        sp += 2;
+        pc++;
+        break;
+      case 42: /* aload_0 */
+      case 43: /* aload_1 */
+      case 44: /* aload_2 */
+      case 45: /* aload_3 */
+        RAW(sp) = RAW(lb + op - 42u);
+        sp++;
+        pc++;
+        break;
+      case 46: /* iaload */
+      case 47: /* laload */
+      case 48: /* faload */
+      case 49: /* daload */
+      case 50: /* aaload */
+      case 51: /* baload */
+      case 52: /* caload */
+      case 53: /* saload */
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 54: /* istore */
+      case 56: /* fstore */
+      case 58: /* astore */
+        sp--;
+        RAW(lb + U1(pc + 1)) = RAW(sp);
+        pc += 2;
+        break;
+      case 55: /* lstore */
+      case 57: /* dstore */
+        sp -= 2;
+        RAW(lb + U1(pc + 1)) = RAW(sp);
+        pc += 2;
+        break;
+      case 59: /* istore_0 */
+      case 60: /* istore_1 */
+      case 61: /* istore_2 */
+      case 62: /* istore_3 */
+        sp--;
+        RAW(lb + op - 59u) = RAW(sp);
+        pc++;
+        break;
+      case 63: /* lstore_0 */
+      case 64: /* lstore_1 */
+      case 65: /* lstore_2 */
+      case 66: /* lstore_3 */
+        sp -= 2;
+        RAW(lb + op - 63u) = RAW(sp);
+        pc++;
+        break;
+      case 67: /* fstore_0 */
+      case 68: /* fstore_1 */
+      case 69: /* fstore_2 */
+      case 70: /* fstore_3 */
+        sp--;
+        RAW(lb + op - 67u) = RAW(sp);
+        pc++;
+        break;
+      case 71: /* dstore_0 */
+      case 72: /* dstore_1 */
+      case 73: /* dstore_2 */
+      case 74: /* dstore_3 */
+        sp -= 2;
+        RAW(lb + op - 71u) = RAW(sp);
+        pc++;
+        break;
+      case 75: /* astore_0 */
+      case 76: /* astore_1 */
+      case 77: /* astore_2 */
+      case 78: /* astore_3 */
+        sp--;
+        RAW(lb + op - 75u) = RAW(sp);
+        pc++;
+        break;
+      case 79: /* iastore */
+      case 80: /* lastore */
+      case 81: /* fastore */
+      case 82: /* dastore */
+      case 83: /* aastore */
+      case 84: /* bastore */
+      case 85: /* castore */
+      case 86: /* sastore */
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 87: /* pop */
+        sp--;
+        pc++;
+        break;
+      case 88: /* pop2 */
+        sp -= 2;
+        pc++;
+        break;
+      case 89: /* dup */
+        RAW(sp) = RAW(sp - 1);
+        sp++;
+        pc++;
+        break;
+      case 90: { /* dup_x1 */
+        uint64_t v1 = RAW(sp - 1);
+        RAW(sp - 1) = RAW(sp - 2);
+        RAW(sp - 2) = v1;
+        RAW(sp) = v1;
+        sp++;
+        pc++;
+        break;
+      }
+      case 91: { /* dup_x2 */
+        uint64_t v1 = RAW(sp - 1);
+        RAW(sp - 1) = RAW(sp - 2);
+        RAW(sp - 2) = RAW(sp - 3);
+        RAW(sp - 3) = v1;
+        RAW(sp) = v1;
+        sp++;
+        pc++;
+        break;
+      }
+      case 92: /* dup2 */
+        RAW(sp) = RAW(sp - 2);
+        RAW(sp + 1) = RAW(sp - 1);
+        sp += 2;
+        pc++;
+        break;
+      case 93: { /* dup2_x1 */
+        uint64_t v1 = RAW(sp - 1);
+        uint64_t v2 = RAW(sp - 2);
+        uint64_t v3 = RAW(sp - 3);
+        RAW(sp - 3) = v2;
+        RAW(sp - 2) = v1;
+        RAW(sp - 1) = v3;
+        RAW(sp) = v2;
+        RAW(sp + 1) = v1;
+        sp += 2;
+        pc++;
+        break;
+      }
+      case 94: { /* dup2_x2 */
+        uint64_t v1 = RAW(sp - 1);
+        uint64_t v2 = RAW(sp - 2);
+        uint64_t v3 = RAW(sp - 3);
+        uint64_t v4 = RAW(sp - 4);
+        RAW(sp - 4) = v2;
+        RAW(sp - 3) = v1;
+        RAW(sp - 2) = v4;
+        RAW(sp - 1) = v3;
+        RAW(sp) = v2;
+        RAW(sp + 1) = v1;
+        sp += 2;
+        pc++;
+        break;
+      }
+      case 95: { /* swap */
+        uint64_t v1 = RAW(sp - 1);
+        RAW(sp - 1) = RAW(sp - 2);
+        RAW(sp - 2) = v1;
+        pc++;
+        break;
+      }
+      case 96: /* iadd */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) + GET_U(sp));
+        pc++;
+        break;
+      case 97: /* ladd */
+        sp -= 2;
+        RAW(sp - 2) = RAW(sp - 2) + RAW(sp);
+        pc++;
+        break;
+      case 98: /* fadd */
+        sp--;
+        SET_F(sp - 1, GET_F(sp - 1) + GET_F(sp));
+        pc++;
+        break;
+      case 99: /* dadd */
+        sp -= 2;
+        SET_D(sp - 2, GET_D(sp - 2) + GET_D(sp));
+        pc++;
+        break;
+      case 100: /* isub */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) - GET_U(sp));
+        pc++;
+        break;
+      case 101: /* lsub */
+        sp -= 2;
+        RAW(sp - 2) = RAW(sp - 2) - RAW(sp);
+        pc++;
+        break;
+      case 102: /* fsub */
+        sp--;
+        SET_F(sp - 1, GET_F(sp - 1) - GET_F(sp));
+        pc++;
+        break;
+      case 103: /* dsub */
+        sp -= 2;
+        SET_D(sp - 2, GET_D(sp - 2) - GET_D(sp));
+        pc++;
+        break;
+      case 104: /* imul */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) * GET_U(sp));
+        pc++;
+        break;
+      case 105: /* lmul */
+        sp -= 2;
+        RAW(sp - 2) = RAW(sp - 2) * RAW(sp);
+        pc++;
+        break;
+      case 106: /* fmul */
+        sp--;
+        SET_F(sp - 1, GET_F(sp - 1) * GET_F(sp));
+        pc++;
+        break;
+      case 107: /* dmul */
+        sp -= 2;
+        SET_D(sp - 2, GET_D(sp - 2) * GET_D(sp));
+        pc++;
+        break;
+      case 108: { /* idiv */
+        int32_t b = GET_I(sp - 1);
+        if (b == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_ARITHMETIC, 0);
+        int32_t a = GET_I(sp - 2);
+        /* MIN / -1 overflows: Java's answer is MIN, which 0 - a in unsigned gives, as it gives -a for every other a */
+        sp--;
+        SET_U(sp - 1, b == -1 ? 0u - (uint32_t)a : (uint32_t)(a / b));
+        pc++;
+        break;
+      }
+      case 109: { /* ldiv */
+        int64_t b = GET_L(sp - 2);
+        if (b == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_ARITHMETIC, 0);
+        int64_t a = GET_L(sp - 4);
+        sp -= 2;
+        RAW(sp - 2) = b == -1 ? 0u - (uint64_t)a : (uint64_t)(a / b);
+        pc++;
+        break;
+      }
+      case 110: /* fdiv */
+        sp--;
+        SET_F(sp - 1, GET_F(sp - 1) / GET_F(sp));
+        pc++;
+        break;
+      case 111: /* ddiv */
+        sp -= 2;
+        SET_D(sp - 2, GET_D(sp - 2) / GET_D(sp));
+        pc++;
+        break;
+      case 112: { /* irem */
+        int32_t b = GET_I(sp - 1);
+        if (b == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_ARITHMETIC, 0);
+        int32_t a = GET_I(sp - 2);
+        /* anything % -1 is 0, MIN % -1 included (which C leaves undefined) */
+        sp--;
+        SET_U(sp - 1, b == -1 ? 0u : (uint32_t)(a % b));
+        pc++;
+        break;
+      }
+      case 113: { /* lrem */
+        int64_t b = GET_L(sp - 2);
+        if (b == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_ARITHMETIC, 0);
+        int64_t a = GET_L(sp - 4);
+        sp -= 2;
+        RAW(sp - 2) = b == -1 ? 0u : (uint64_t)(a % b);
+        pc++;
+        break;
+      }
+      case 114: /* frem */
+        sp--;
+        SET_F(sp - 1, bdj_fmodf(GET_F(sp - 1), GET_F(sp)));
+        pc++;
+        break;
+      case 115: /* drem */
+        sp -= 2;
+        SET_D(sp - 2, bdj_fmod(GET_D(sp - 2), GET_D(sp)));
+        pc++;
+        break;
+      case 116: /* ineg */
+        SET_U(sp - 1, 0u - GET_U(sp - 1));
+        pc++;
+        break;
+      case 117: /* lneg */
+        RAW(sp - 2) = 0u - RAW(sp - 2);
+        pc++;
+        break;
+      case 118: /* fneg */
+        SET_U(sp - 1, GET_U(sp - 1) ^ 0x80000000u);
+        pc++;
+        break;
+      case 119: /* dneg */
+        RAW(sp - 2) ^= 0x8000000000000000ull;
+        pc++;
+        break;
+      case 120: /* ishl */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) << (GET_U(sp) & 31u));
+        pc++;
+        break;
+      case 121: /* lshl */
+        sp--;
+        RAW(sp - 2) = RAW(sp - 2) << (GET_U(sp) & 63u);
+        pc++;
+        break;
+      case 122: /* ishr */
+        sp--;
+        SET_U(sp - 1, shr32(GET_U(sp - 1), GET_U(sp) & 31u));
+        pc++;
+        break;
+      case 123: /* lshr */
+        sp--;
+        RAW(sp - 2) = shr64(RAW(sp - 2), GET_U(sp) & 63u);
+        pc++;
+        break;
+      case 124: /* iushr */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) >> (GET_U(sp) & 31u));
+        pc++;
+        break;
+      case 125: /* lushr */
+        sp--;
+        RAW(sp - 2) = RAW(sp - 2) >> (GET_U(sp) & 63u);
+        pc++;
+        break;
+      case 126: /* iand */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) & GET_U(sp));
+        pc++;
+        break;
+      case 127: /* land */
+        sp -= 2;
+        RAW(sp - 2) &= RAW(sp);
+        pc++;
+        break;
+      case 128: /* ior */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) | GET_U(sp));
+        pc++;
+        break;
+      case 129: /* lor */
+        sp -= 2;
+        RAW(sp - 2) |= RAW(sp);
+        pc++;
+        break;
+      case 130: /* ixor */
+        sp--;
+        SET_U(sp - 1, GET_U(sp - 1) ^ GET_U(sp));
+        pc++;
+        break;
+      case 131: /* lxor */
+        sp -= 2;
+        RAW(sp - 2) ^= RAW(sp);
+        pc++;
+        break;
+      case 132: { /* iinc */
+        uint32_t n = lb + U1(pc + 1);
+        SET_U(n, GET_U(n) + (uint32_t)S1(pc + 2));
+        pc += 3;
+        break;
+      }
+      case 133: /* i2l */
+        SET_L(sp - 1, (int64_t)GET_I(sp - 1));
+        sp++;
+        pc++;
+        break;
+      case 134: /* i2f */
+        SET_F(sp - 1, (float)GET_I(sp - 1));
+        pc++;
+        break;
+      case 135: /* i2d */
+        SET_D(sp - 1, (double)GET_I(sp - 1));
+        sp++;
+        pc++;
+        break;
+      case 136: /* l2i */
+        sp--;
+        SET_U(sp - 1, (uint32_t)RAW(sp - 1));
+        pc++;
+        break;
+      case 137: /* l2f */
+        sp--;
+        SET_F(sp - 1, (float)GET_L(sp - 1));
+        pc++;
+        break;
+      case 138: /* l2d */
+        SET_D(sp - 2, (double)GET_L(sp - 2));
+        pc++;
+        break;
+      case 139: /* f2i */
+        SET_U(sp - 1, (uint32_t)java_d2i((double)GET_F(sp - 1)));
+        pc++;
+        break;
+      case 140: /* f2l */
+        SET_L(sp - 1, java_d2l((double)GET_F(sp - 1)));
+        sp++;
+        pc++;
+        break;
+      case 141: /* f2d */
+        SET_D(sp - 1, (double)GET_F(sp - 1));
+        sp++;
+        pc++;
+        break;
+      case 142: /* d2i */
+        sp--;
+        SET_U(sp - 1, (uint32_t)java_d2i(GET_D(sp - 1)));
+        pc++;
+        break;
+      case 143: /* d2l */
+        SET_L(sp - 2, java_d2l(GET_D(sp - 2)));
+        pc++;
+        break;
+      case 144: /* d2f */
+        sp--;
+        SET_F(sp - 1, (float)GET_D(sp - 1));
+        pc++;
+        break;
+      case 145: /* i2b */
+        SET_U(sp - 1, ((GET_U(sp - 1) & 0xffu) ^ 0x80u) - 0x80u);
+        pc++;
+        break;
+      case 146: /* i2c */
+        SET_U(sp - 1, GET_U(sp - 1) & 0xffffu);
+        pc++;
+        break;
+      case 147: /* i2s */
+        SET_U(sp - 1, ((GET_U(sp - 1) & 0xffffu) ^ 0x8000u) - 0x8000u);
+        pc++;
+        break;
+      case 148: { /* lcmp */
+        int64_t a = GET_L(sp - 4);
+        int64_t b = GET_L(sp - 2);
+        sp -= 3;
+        SET_U(sp - 1, (uint32_t)(a > b ? 1 : a < b ? -1 : 0));
+        pc++;
+        break;
+      }
+      case 149: /* fcmpl */
+      case 150: /* fcmpg */
+        sp--;
+        SET_U(sp - 1, (uint32_t)compare_f(GET_F(sp - 1), GET_F(sp), op == 149 ? -1 : 1));
+        pc++;
+        break;
+      case 151: /* dcmpl */
+      case 152: { /* dcmpg */
+        double a = GET_D(sp - 4);
+        double b = GET_D(sp - 2);
+        sp -= 3;
+        SET_U(sp - 1, (uint32_t)compare_f(a, b, op == 151 ? -1 : 1));
+        pc++;
+        break;
+      }
+      case 153: /* ifeq */
+        sp--;
+        BRANCH(GET_I(sp) == 0, S2(pc + 1), 3);
+        break;
+      case 154: /* ifne */
+        sp--;
+        BRANCH(GET_I(sp) != 0, S2(pc + 1), 3);
+        break;
+      case 155: /* iflt */
+        sp--;
+        BRANCH(GET_I(sp) < 0, S2(pc + 1), 3);
+        break;
+      case 156: /* ifge */
+        sp--;
+        BRANCH(GET_I(sp) >= 0, S2(pc + 1), 3);
+        break;
+      case 157: /* ifgt */
+        sp--;
+        BRANCH(GET_I(sp) > 0, S2(pc + 1), 3);
+        break;
+      case 158: /* ifle */
+        sp--;
+        BRANCH(GET_I(sp) <= 0, S2(pc + 1), 3);
+        break;
+      case 159: /* if_icmpeq */
+        sp -= 2;
+        BRANCH(GET_I(sp) == GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 160: /* if_icmpne */
+        sp -= 2;
+        BRANCH(GET_I(sp) != GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 161: /* if_icmplt */
+        sp -= 2;
+        BRANCH(GET_I(sp) < GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 162: /* if_icmpge */
+        sp -= 2;
+        BRANCH(GET_I(sp) >= GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 163: /* if_icmpgt */
+        sp -= 2;
+        BRANCH(GET_I(sp) > GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 164: /* if_icmple */
+        sp -= 2;
+        BRANCH(GET_I(sp) <= GET_I(sp + 1), S2(pc + 1), 3);
+        break;
+      case 165: /* if_acmpeq */
+        sp -= 2;
+        BRANCH(GET_U(sp) == GET_U(sp + 1), S2(pc + 1), 3);
+        break;
+      case 166: /* if_acmpne */
+        sp -= 2;
+        BRANCH(GET_U(sp) != GET_U(sp + 1), S2(pc + 1), 3);
+        break;
+      case 167: /* goto */
+        pc += (uint32_t)S2(pc + 1);
+        break;
+      case 168: /* jsr */
+        SET_U(sp, pc + 3);
+        sp++;
+        pc += (uint32_t)S2(pc + 1);
+        break;
+      case 169: /* ret */
+        pc = GET_U(lb + U1(pc + 1));
+        break;
+      case 170: { /* tableswitch */
+        uint32_t p = (pc + 4) & ~3u;
+        if (p + 12 > code_length) EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+        int32_t low = S4(p + 4);
+        int32_t high = S4(p + 8);
+        /* the table's entries, high - low + 1 (none when low > high, where every key takes the default, as in the
+         * TypeScript interpreter), counted in 64 bits so that no bound can wrap */
+        if (low <= high && (int64_t)p + 12 + 4 * ((int64_t)high - low + 1) > (int64_t)code_length) EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+        sp--;
+        int32_t i = GET_I(sp);
+        pc += (uint32_t)(i < low || i > high ? S4(p) : S4(p + 12 + ((uint32_t)i - (uint32_t)low) * 4));
+        break;
+      }
+      case 171: { /* lookupswitch */
+        uint32_t p = (pc + 4) & ~3u;
+        if (p + 8 > code_length) EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+        int32_t pairs = S4(p + 4);
+        if (pairs < 0 || (int64_t)p + 8 + 8 * (int64_t)pairs > (int64_t)code_length) EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+        sp--;
+        int32_t key = GET_I(sp);
+        int32_t offset = S4(p);
+        /* a binary search of the pairs, sorted by key, as the TypeScript interpreter searches them */
+        int32_t lo = 0;
+        int32_t hi = pairs - 1;
+        while (lo <= hi) {
+          int32_t mid = lo + (hi - lo) / 2;
+          int32_t k = S4(p + 8 + (uint32_t)mid * 8);
+          if (k < key) {
+            lo = mid + 1;
+          } else if (k > key) {
+            hi = mid - 1;
+          } else {
+            offset = S4(p + 12 + (uint32_t)mid * 8);
+            break;
+          }
+        }
+        pc += (uint32_t)offset;
+        break;
+      }
+      case 172: /* ireturn */
+      case 174: /* freturn */
+      case 176: /* areturn */
+        sp--;
+        RAW(lb) = RAW(sp);
+        EXIT(BDJ_EXIT_RETURNED, 1, op);
+      case 173: /* lreturn */
+      case 175: /* dreturn */
+        sp -= 2;
+        RAW(lb) = RAW(sp);
+        EXIT(BDJ_EXIT_RETURNED, 2, op);
+      case 177: /* return */
+        EXIT(BDJ_EXIT_RETURNED, 0, op);
+      case 178: /* getstatic */
+      case 179: /* putstatic */
+      case 180: /* getfield */
+      case 181: /* putfield */
+      case 182: /* invokevirtual */
+      case 183: /* invokespecial */
+      case 184: /* invokestatic */
+      case 185: /* invokeinterface */
+      case 186: /* invokedynamic */
+      case 187: /* new */
+      case 188: /* newarray */
+      case 189: /* anewarray */
+      case 190: /* arraylength */
+      case 191: /* athrow */
+      case 192: /* checkcast */
+      case 193: /* instanceof */
+      case 194: /* monitorenter */
+      case 195: /* monitorexit */
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 196: { /* wide */
+        uint32_t wop = U1(pc + 1);
+        uint32_t n = lb + U2(pc + 2);
+        switch (wop) {
+          case 21: /* iload */
+          case 23: /* fload */
+          case 25: /* aload */
+            RAW(sp) = RAW(n);
+            sp++;
+            break;
+          case 22: /* lload */
+          case 24: /* dload */
+            RAW(sp) = RAW(n);
+            sp += 2;
+            break;
+          case 54: /* istore */
+          case 56: /* fstore */
+          case 58: /* astore */
+            sp--;
+            RAW(n) = RAW(sp);
+            break;
+          case 55: /* lstore */
+          case 57: /* dstore */
+            sp -= 2;
+            RAW(n) = RAW(sp);
+            break;
+          case 132: /* iinc */
+            SET_U(n, GET_U(n) + (uint32_t)S2(pc + 4));
+            pc += 2;
+            break;
+          case 169: /* ret */
+            pc = GET_U(n) - 4u;
+            break;
+          default:
+            EXIT(BDJ_EXIT_UNSUPPORTED, op, wop);
+        }
+        pc += 4;
+        break;
+      }
+      case 197: /* multianewarray */
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+      case 198: /* ifnull */
+        sp--;
+        BRANCH(GET_U(sp) == 0, S2(pc + 1), 3);
+        break;
+      case 199: /* ifnonnull */
+        sp--;
+        BRANCH(GET_U(sp) != 0, S2(pc + 1), 3);
+        break;
+      case 200: /* goto_w */
+        pc += (uint32_t)S4(pc + 1);
+        break;
+      case 201: /* jsr_w */
+        SET_U(sp, pc + 5);
+        sp++;
+        pc += (uint32_t)S4(pc + 1);
+        break;
+      case 203: /* goto with a loop hook: the goto it replaced (see the file's head) */
+        pc += (uint32_t)S2(pc + 1);
+        break;
+      default:
+        EXIT(BDJ_EXIT_UNSUPPORTED, op, 0);
+    }
+  }
+}

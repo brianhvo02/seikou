@@ -520,8 +520,16 @@
 /* The offset of a 4-byte field of the thread record: The exit's second detail. */
 #define BDJ_THREAD_EXIT_B 44
 
-/* The bytes of a thread record. */
-#define BDJ_THREAD_RECORD_BYTES 48
+/*
+ * The offset of a 4-byte field of the thread record: The instructions left of the budget code over the block was last
+ * given for the thread, a signed word: the budget less every instruction it carried out or began, the one it exited at
+ * included (that instruction is counted even when TypeScript then carries it out, as the TypeScript interpreter counts
+ * an instruction that calls or throws); 0 at EXIT_BUDGET.
+ */
+#define BDJ_THREAD_BUDGET 48
+
+/* The bytes of a thread record (its last 4 are unused). */
+#define BDJ_THREAD_RECORD_BYTES 56
 
 /* Flag: the thread's areas are kept; its record and areas may be read. */
 #define BDJ_THREAD_IS_LIVE 1
@@ -632,9 +640,114 @@
 #define BDJ_EXIT_NEEDS_STACK 1
 
 /*
+ * The budget ran out before the instruction at the top frame's pc, which has not run (the TypeScript interpreter stops
+ * at the same instruction). THREAD_EXIT_A and THREAD_EXIT_B are 0.
+ */
+#define BDJ_EXIT_BUDGET 2
+
+/*
+ * The top frame carried out a return instruction (its pc is at it). Its value, if any, is in the slot at the frame's
+ * FRAME_BASE (where its caller's operand stack continues: the caller's sp for a call pushed by pushNativeFrame), as the
+ * slot layout holds a value of its kind; THREAD_EXIT_A is the slots the value takes (0 for return, 1, or 2 for a long
+ * or a double) and THREAD_EXIT_B the return instruction's opcode. The frame is still on the thread: TypeScript pops it
+ * and hands the value on (to its continuation, or to a caller), and releases its monitor.
+ */
+#define BDJ_EXIT_RETURNED 3
+
+/*
+ * The instruction at pc calls a method TypeScript must enter or run (a native, an intrinsic, a method made while Java
+ * runs, or any call the loop does not make itself): THREAD_EXIT_A is its method id (0 for a method with no record),
+ * THREAD_EXIT_B 0.
+ */
+#define BDJ_EXIT_CALL 4
+
+/*
+ * The instruction at pc needs a constant-pool reference resolved first: THREAD_EXIT_A is its opcode, THREAD_EXIT_B the
+ * constant-pool index. TypeScript resolves it and runs the thread again at the same instruction.
+ */
+#define BDJ_EXIT_RESOLVE 5
+
+/*
+ * The instruction at pc needs a class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0. TypeScript
+ * initialises it and runs the thread again at the same instruction.
+ */
+#define BDJ_EXIT_INIT_CLASS 6
+
+/*
+ * The instruction at pc throws an exception the virtual machine makes: THREAD_EXIT_A is which (a THROW_NEW_ value),
+ * THREAD_EXIT_B its detail (see each). The frame's sp is as it was before the instruction. TypeScript makes the
+ * exception and unwinds.
+ */
+#define BDJ_EXIT_THROW_NEW 7
+
+/*
+ * An exception object is to be thrown from the instruction at pc and its frame has no handler the loop can take:
+ * THREAD_EXIT_A is the exception's offset, THREAD_EXIT_B 0. TypeScript unwinds.
+ */
+#define BDJ_EXIT_THROW 8
+
+/*
+ * The instruction at pc enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT,
+ * THREAD_EXIT_B the object's offset.
+ */
+#define BDJ_EXIT_MONITOR 9
+
+/*
+ * An allocation at pc found no room on the block's fast path (bdj_alloc answered 0): THREAD_EXIT_A is the bytes asked
+ * for, THREAD_EXIT_B 0. TypeScript allocates or collects and runs the thread again at the same instruction.
+ */
+#define BDJ_EXIT_NO_ROOM 10
+
+/*
+ * The loop does not carry out the instruction at pc: THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame
+ * cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of
+ * a wide instruction, else 0.
+ */
+#define BDJ_EXIT_UNSUPPORTED 11
+
+/* EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name. */
+#define BDJ_NO_OPCODE 2147483647
+
+/* EXIT_THROW_NEW: java/lang/ArithmeticException (an integer division or remainder by zero); detail 0. */
+#define BDJ_THROW_NEW_ARITHMETIC 1
+
+/* EXIT_THROW_NEW: java/lang/NullPointerException; detail 0. */
+#define BDJ_THROW_NEW_NULL_POINTER 2
+
+/* EXIT_THROW_NEW: java/lang/ArrayIndexOutOfBoundsException; detail the index, a signed word. */
+#define BDJ_THROW_NEW_ARRAY_INDEX 3
+
+/* EXIT_THROW_NEW: java/lang/NegativeArraySizeException; detail the size asked for, a signed word. */
+#define BDJ_THROW_NEW_NEGATIVE_ARRAY_SIZE 4
+
+/* EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the object that could not be cast. */
+#define BDJ_THROW_NEW_CLASS_CAST 5
+
+/* EXIT_THROW_NEW: java/lang/ArrayStoreException; detail the class id of the value that could not be stored. */
+#define BDJ_THROW_NEW_ARRAY_STORE 6
+
+/* EXIT_THROW_NEW: java/lang/IllegalMonitorStateException; detail 0. */
+#define BDJ_THROW_NEW_ILLEGAL_MONITOR_STATE 7
+
+/* EXIT_THROW_NEW: java/lang/StackOverflowError; detail 0. */
+#define BDJ_THROW_NEW_STACK_OVERFLOW 8
+
+/* EXIT_THROW_NEW: java/lang/IncompatibleClassChangeError; detail the method id or class id concerned, 0 for none. */
+#define BDJ_THROW_NEW_INCOMPATIBLE_CLASS_CHANGE 9
+
+/* EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected. */
+#define BDJ_THROW_NEW_ABSTRACT_METHOD 10
+
+/* EXIT_MONITOR: monitorenter (or a synchronized method's entry). */
+#define BDJ_MONITOR_ENTER 1
+
+/* EXIT_MONITOR: monitorexit (or a synchronized method's return). */
+#define BDJ_MONITOR_EXIT 2
+
+/*
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0x9ea0a8e0u
+#define BDJ_LAYOUT_VERSION 0xf6eee6beu
 
 #endif

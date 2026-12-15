@@ -20,10 +20,13 @@ interface Exports {
   bdj_class_record(id: number): number;
   bdj_method_record(id: number): number;
   bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
+  bdj_run(thread: number, budget: number): number;
+  bdj_fmod(x: number, y: number): number;
+  bdj_fmodf(x: number, y: number): number;
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record', 'bdj_slot_check'];
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
@@ -63,6 +66,21 @@ export interface NativeModule {
    * getters and answers how many differ (with a mode other than 0 a NaN need only be a NaN).
    */
   slotCheck(thread: number, at: number, n: number, ref: number, mode: number): number;
+  /**
+   * Runs the Java thread whose record is at `thread` (threads-native.ts) in C from its top frame's pc, for at most
+   * `budget` instructions (a whole number from 0 to 2^31 - 1), and answers why it stopped: an EXIT_ value of the
+   * layout, also in the thread record with its two details (THREAD_EXIT_A, THREAD_EXIT_B), after the top frame's pc
+   * and sp and the budget left (THREAD_BUDGET) are stored there. The memory does not grow while it runs, but read
+   * every view of it afresh afterwards all the same.
+   */
+  run(thread: number, budget: number): number;
+  /** The C module's own floating-point remainder of two doubles, which Java's drem is: what `x % y` is in JavaScript. */
+  fmod(x: number, y: number): number;
+  /**
+   * The C module's remainder of two floats (each argument is rounded to a float first), which Java's frem is:
+   * `Math.fround(x % y)` of the two floats.
+   */
+  fmodf(x: number, y: number): number;
 }
 
 /**
@@ -93,5 +111,8 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
     classRecord: (id) => e.bdj_class_record(id) >>> 0,
     methodRecord: (id) => e.bdj_method_record(id) >>> 0,
     slotCheck: (thread, at, n, ref, mode) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
+    run: (thread, budget) => e.bdj_run(thread, budget),
+    fmod: (x, y) => e.bdj_fmod(x, y),
+    fmodf: (x, y) => e.bdj_fmodf(x, y),
   };
 }
