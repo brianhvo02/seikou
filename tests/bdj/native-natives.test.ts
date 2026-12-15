@@ -20,6 +20,7 @@ import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray } from '@seikou/bdj/jvm/values';
 import { kernelCounts, resetKernelCounts } from '@seikou/bdj/jvm/native/kernels';
 import { INFLATE_MESSAGES, openStreamCount } from '@seikou/bdj/jvm/native/streams';
+import { STREAM_SLOTS } from '@seikou/bdj/jvm/native/layout';
 import { assembleClass, keepAlive, type Const } from '../helpers/jvm-asm';
 import { jvmInMode, type KernelMode } from '../helpers/bdj-modes';
 
@@ -32,6 +33,8 @@ const GETSTATIC = 0xb2, PUTSTATIC = 0xb3, INVOKEVIRTUAL = 0xb6, INVOKESPECIAL = 
 
 const INFLATER = 'java/util/zip/Inflater';
 const FIELD: { c: Const } = { c: ['field', 'Inf', 'inf', 'Ljava/util/zip/Inflater;'] };
+const KEPT: { c: Const } = { c: ['field', 'Inf', 'kept', '[Ljava/util/zip/Inflater;'] };
+const ANEWARRAY = 0xbd, AALOAD = 0x32, AASTORE = 0x53;
 const call = (name: string, desc: string): { c: Const } => ({ c: ['method', INFLATER, name, desc] });
 
 /** A static Inflater and a method for each of its calls a stream's reader makes. */
@@ -44,8 +47,12 @@ const INF = assembleClass(
     ...(['needsInput', 'needsDictionary', 'finished'] as const).map((n) => ({ name: n, desc: '()Z', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()Z'), IRETURN] })),
     { name: 'adler', desc: '()I', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call('getAdler', '()I'), IRETURN] },
     ...(['reset', 'end'] as const).map((n) => ({ name: n, desc: '()V', maxStack: 1, maxLocals: 0, code: [GETSTATIC, FIELD, INVOKEVIRTUAL, call(n, '()V'), RETURN] })),
+    // kept = new Inflater[n]; kept[i] = inf; inf = kept[i]: many Inflaters open at once
+    { name: 'keep', desc: '(I)V', maxStack: 1, maxLocals: 1, code: [ILOAD_0, ANEWARRAY, { c: ['class', INFLATER] }, PUTSTATIC, KEPT, RETURN] },
+    { name: 'stash', desc: '(I)V', maxStack: 3, maxLocals: 1, code: [GETSTATIC, KEPT, ILOAD_0, GETSTATIC, FIELD, AASTORE, RETURN] },
+    { name: 'take', desc: '(I)V', maxStack: 2, maxLocals: 1, code: [GETSTATIC, KEPT, ILOAD_0, AALOAD, PUTSTATIC, FIELD, RETURN] },
   ],
-  [['inf', 'Ljava/util/zip/Inflater;']],
+  [['inf', 'Ljava/util/zip/Inflater;'], ['kept', '[Ljava/util/zip/Inflater;']],
 );
 
 function options(): Omit<JvmOptions, 'native' | 'typescriptThreads'> {
@@ -176,6 +183,17 @@ function sample(kind: number, size: number, seed: number): Uint8Array {
 
 const u8 = (b: Buffer): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.length);
 
+/** zlib's Adler-32 of `data`. */
+function adler32Of(data: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (const v of data) {
+    a = (a + v) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
 interface Case {
   readonly name: string;
   readonly nowrap: boolean;
@@ -268,6 +286,47 @@ describe.each(MODES)('Inflater in %s mode', (mode) => {
     await java.call('end', '()V');
     java.release();
   }, 60_000);
+
+  it('past every slot of the arena, an Inflater runs on the TypeScript inflater with the same output; closing one frees a slot', async () => {
+    const data = sample(0, 20_000, 0x65);
+    const z = u8(deflateSync(data, { level: 6 }));
+    await java.call('keep', '(I)V', [STREAM_SLOTS + 2]);
+    const counts = (): number => kernelCounts().handled.inflate ?? 0;
+    // STREAM_SLOTS Inflaters each with its stream open (a stream opens at the first inflate)
+    for (let i = 0; i < STREAM_SLOTS; i++) {
+      await java.open(i % 2 === 1);
+      await java.read(i % 2 === 1 ? u8(deflateRawSync(data)) : z, 64, 64, 1);
+      await java.call('stash', '(I)V', [i]);
+    }
+    const native = mode !== 'typescript';
+    expect(openStreamCount()).toBe(native ? STREAM_SLOTS : 0);
+    // one more: every slot taken, it inflates on the TypeScript inflater, the same bytes
+    await java.open(false);
+    const before = counts();
+    const past = await java.read(z, 512, 4096);
+    expect(counts()).toBe(before);
+    expect(past.finished).toBe(true);
+    expect(Buffer.from(past.out).equals(Buffer.from(data))).toBe(true);
+    expect(past.adler).toBe(adler32Of(data));
+    await java.call('end', '()V');
+    // one of the first closed: the next Inflater has its slot, on C
+    await java.call('take', '(I)V', [7]);
+    await java.call('end', '()V');
+    expect(openStreamCount()).toBe(native ? STREAM_SLOTS - 1 : 0);
+    await java.open(false);
+    const again = await java.read(z, 512, 4096);
+    expect(counts() > before).toBe(native);
+    expect(Buffer.from(again.out).equals(Buffer.from(data))).toBe(true);
+    expect(openStreamCount()).toBe(native ? STREAM_SLOTS : 0);
+    await java.call('end', '()V');
+    for (let i = 0; i < STREAM_SLOTS; i++) {
+      if (i === 7) continue;
+      await java.call('take', '(I)V', [i]);
+      await java.call('end', '()V');
+    }
+    expect(openStreamCount()).toBe(0);
+    java.release();
+  }, 300_000);
 
   it('reset starts the Inflater again, mid-stream and after its end', async () => {
     const data = sample(0, 30_000, 0x5e7);

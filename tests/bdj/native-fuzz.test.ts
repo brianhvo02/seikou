@@ -52,7 +52,7 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { monitorOf } from '@seikou/bdj/jvm/object';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, HEAP_STREAMS, INFLATE_STATE_BYTES, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_IN, RESULT_OUT, RESULT_SUM, INFLATE_WINDOW_BYTES, STREAM_SLOTS, STREAMS_MAX, EXIT_BUDGET, EXIT_CALL, EXIT_MONITOR, METHOD_C_CALL, FRAME_HOLDS_LOCK, FRAME_MARKER, HEAP_MONITORS, HEAP_MONITORS_CAPACITY, MONITOR_COUNT, MONITOR_ENTRY_BYTES, MONITOR_FLAGS, MONITOR_OBJECT, MONITOR_OWNER, MONITOR_QUEUED, OBJECT_MONITOR, METHOD_CODE_LENGTH, METHOD_FLAGS, METHOD_IS_LIVE, THREAD_MAX_FRAMES, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
@@ -1360,13 +1360,12 @@ describe('inflate streams handed forged handles, arrays and ranges', () => {
   it('10,000 seeded calls answer the refusal an independent check gives, or inflate within their ranges and the stream\'s state', () => {
     const r = rng(SEED ^ 0x7a6c6962);
     const byteClass = jvm.loader.arrayOf(jvm.loader.primitive('B'));
-    // the streams first, so no reference near an object below lands on a state array
+    // the streams first, their windows below the objects the calls are handed
     const streams: NativeStream[] = [];
     for (let k = 0; k < 4; k++) streams.push(openStream(jvm, k % 2 === 1)!);
     const closed = openStream(jvm, false)!;
     closeStream(closed);
-    const table = U32[HEAP_STREAMS >>> 2]!;
-    const stateOf = (h: number): number => U32[(table >>> 2) + h]!;
+    const windowOf = (h: number): number => streams.find((s) => s.handle === h)!.window;
     const objects: number[] = [];
     const forged: number[] = [];
     for (let k = 0; k < 300; k++) {
@@ -1415,7 +1414,7 @@ describe('inflate streams handed forged handles, arrays and ranges', () => {
     for (let k = 0; k < 10_000 && wrong.length < 5; k++) {
       const hw = r(10);
       const open = streams[r(streams.length)]!;
-      const handle = hw < 8 ? open.handle : hw === 8 ? closed.handle : r(3) === 0 ? anyInt() : r(STREAMS_MAX + 8);
+      const handle = hw < 8 ? open.handle : hw === 8 ? closed.handle : r(3) === 0 ? anyInt() : r(2) === 0 ? r(STREAM_SLOTS + 8) : r(STREAMS_MAX + 8);
       const isOpen = streams.some((s) => s.handle === handle);
       const inRef = r(12) === 0 ? 0 : pickRef();
       const outRef = pickRef();
@@ -1445,7 +1444,7 @@ describe('inflate streams handed forged handles, arrays and ranges', () => {
         const written = resultWord(RESULT_OUT) >>> 0;
         const consumed = resultWord(RESULT_IN) >>> 0;
         if (written > outLen || consumed > inLen) wrong.push(`${what}: wrote ${written}, consumed ${consumed}`);
-        may.push([0, HEAP_HEADER_BYTES], [outRef + 16 + outOff, outRef + 16 + outOff + outLen], [stateOf(handle), stateOf(handle) + 16 + INFLATE_STATE_BYTES]);
+        may.push([0, HEAP_HEADER_BYTES], [outRef + 16 + outOff, outRef + 16 + outOff + outLen], [windowOf(handle), windowOf(handle) + 16 + INFLATE_WINDOW_BYTES]);
       }
       may.sort((a, b) => a[0] - b[0]);
       let at = 0;

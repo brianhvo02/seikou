@@ -24,8 +24,9 @@ import { DataFormat, ZInflater } from '@seikou/bdj/jvm/natives/zip';
 import { kernelAdler32, kernelCounts, kernelCrc32, resetKernelCounts, resultWord } from '@seikou/bdj/jvm/native/kernels';
 import { INFLATE_MESSAGES, closeStream, openStream, openStreamCount, streamInflate, streamReset, type NativeStream } from '@seikou/bdj/jvm/native/streams';
 import {
-  HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_RESULT, HEAP_STREAMS, HEAP_TOP, INFLATE_STATE_BYTES, KERNEL_BAD_ARGUMENT, KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE,
-  KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAMS_MAX, TABLE_PAYLOAD,
+  HEAP_CLASS_DIRECTORY, HEAP_HEADER_BYTES, HEAP_MARKS, HEAP_MARKS_BYTES, HEAP_RESULT, HEAP_STREAM_SLOTS, HEAP_TOP, INFLATE_WINDOW_BYTES, KERNEL_BAD_ARGUMENT,
+  KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE, KERNEL_BAD_STREAM, KERNEL_OK, RESULT_BYTES, RESULT_SUM, STREAM_ARENA, STREAM_ARENA_BYTES, STREAM_SLOTS,
+  STREAM_SLOT_BYTES, STREAMS_MAX, TABLE_PAYLOAD,
 } from '@seikou/bdj/jvm/native/layout';
 import type { NativeModule } from '@seikou/bdj/jvm/native/module';
 import { VirtualClock, keepAlive } from '../helpers/jvm-asm';
@@ -356,6 +357,95 @@ function compress(data: Uint8Array, level: number, nowrap: boolean): Uint8Array 
   return new Uint8Array(b.buffer, b.byteOffset, b.length);
 }
 
+/** Bits written as deflate writes them: values from their low bit, Huffman codes from their high bit. */
+class BitWriter {
+  private readonly out: number[] = [];
+  private bit = 0;
+
+  bits(value: number, n: number): this {
+    for (let i = 0; i < n; i++) this.push((value >>> i) & 1);
+    return this;
+  }
+
+  code(code: number, n: number): this {
+    for (let i = n - 1; i >= 0; i--) this.push((code >>> i) & 1);
+    return this;
+  }
+
+  bytes(): Uint8Array {
+    return Uint8Array.from(this.out);
+  }
+
+  private push(b: number): void {
+    if (this.bit === 0) this.out.push(0);
+    this.out[this.out.length - 1]! |= b << this.bit;
+    this.bit = (this.bit + 1) & 7;
+  }
+}
+
+/** The order deflate sends the code-length code's lengths in. */
+const CL_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+/**
+ * A raw dynamic block (final) with HLIT, HDIST, the code-length code's lengths `cl` (by symbol) and the lengths of the
+ * literal/length and distance codes sent with code-length symbols 0 and 1 only (each of length 1, so sym 0 is bit 0
+ * and sym 1 bit 1), then `tail`.
+ */
+function dynamicBlock(nlen: number, ndist: number, lengths: readonly number[], tail: (w: BitWriter) => void): Uint8Array {
+  const w = new BitWriter().bits(1, 1).bits(2, 2).bits(nlen - 257, 5).bits(ndist - 1, 5);
+  const cl = new Array<number>(19).fill(0);
+  cl[0] = 1;
+  cl[1] = 1;
+  // code-length lengths up to symbol 1's place in the order
+  const hclen = CL_ORDER.indexOf(1) + 1;
+  w.bits(hclen - 4, 4);
+  for (let i = 0; i < hclen; i++) w.bits(cl[CL_ORDER[i]!]!, 3);
+  for (const l of lengths) w.code(l, 1);
+  tail(w);
+  w.bits(0, 16);
+  return w.bytes();
+}
+
+/** Literal/length then distance lengths: `ones` (indices) of length 1 among `nlen`, and `dists` likewise among `ndist`. */
+function lengthsOf(nlen: number, ones: readonly number[], ndist: number, dists: readonly number[]): number[] {
+  const l = new Array<number>(nlen + ndist).fill(0);
+  for (const i of ones) l[i] = 1;
+  for (const i of dists) l[nlen + i] = 1;
+  return l;
+}
+
+/** Streams made to end in each of zlib's messages: [the message, raw, the stream]. */
+const TARGETED: readonly (readonly [string, boolean, Uint8Array])[] = (() => {
+  const list: [string, boolean, Uint8Array][] = [];
+  const good = compress(new TextEncoder().encode('lantern road '.repeat(50)), 6, false);
+  list.push(['incorrect header check', false, Uint8Array.of(0x78, 0x9d, 0x03, 0x00)]);
+  // CM 7, a right check
+  list.push(['unknown compression method', false, Uint8Array.of(0x77, 0x09, 0x03, 0x00)]);
+  // CINFO 8 (a 64 KiB window), a right check
+  list.push(['invalid window size', false, Uint8Array.of(0x88, 0x1c, 0x03, 0x00)]);
+  list.push(['invalid block type', true, Uint8Array.of(0x07, 0x00)]);
+  list.push(['invalid stored block lengths', true, Uint8Array.of(0x01, 0x01, 0x00, 0x01, 0x00, 0x41)]);
+  // HLIT 30: 287 literal/length codes
+  list.push(['too many length or distance symbols', true, new BitWriter().bits(1, 1).bits(2, 2).bits(30, 5).bits(0, 5).bits(0, 4).bits(0, 16).bytes()]);
+  // a code-length code of one length-1 symbol: incomplete
+  list.push(['invalid code lengths set', true, new BitWriter().bits(1, 1).bits(2, 2).bits(0, 5).bits(0, 5).bits(0, 4).bits(1, 3).bits(0, 9).bits(0, 16).bytes()]);
+  // code-length symbols 0 (bit 0) and 16 (bit 1): a repeat first
+  list.push(['invalid bit length repeat', true, new BitWriter().bits(1, 1).bits(2, 2).bits(0, 5).bits(0, 5).bits(0, 4).bits(1, 3).bits(0, 3).bits(0, 3).bits(1, 3).code(1, 1).bits(0, 2).bits(0, 16).bytes()]);
+  list.push(['invalid code -- missing end-of-block', true, dynamicBlock(257, 1, lengthsOf(257, [0, 1], 1, [0]), () => {})]);
+  list.push(['invalid literal/lengths set', true, dynamicBlock(257, 1, lengthsOf(257, [0, 1, 256], 1, [0]), () => {})]);
+  list.push(['invalid distances set', true, dynamicBlock(257, 3, lengthsOf(257, [0, 256], 3, [0, 1, 2]), () => {})]);
+  // one literal/length code (end-of-block, bit 0), allowed incomplete: bit 1 names nothing
+  list.push(['invalid literal/length code', true, dynamicBlock(257, 1, lengthsOf(257, [256], 1, [0]), (w) => w.code(1, 1))]);
+  // end-of-block and length 3 (bit 1), one distance code (bit 0): bit 1 names none
+  list.push(['invalid distance code', true, dynamicBlock(258, 1, lengthsOf(258, [256, 257], 1, [0]), (w) => w.code(1, 1).code(1, 1))]);
+  // a fixed block whose first symbol is a match (length 3: 0000001, distance 1: 00000) with nothing before it
+  list.push(['invalid distance too far back', true, new BitWriter().bits(1, 1).bits(1, 2).code(1, 7).code(0, 5).bits(0, 16).bytes()]);
+  const bad = good.slice();
+  bad[bad.length - 1] = bad[bad.length - 1]! ^ 0x40;
+  list.push(['incorrect data check', false, bad]);
+  return list;
+})();
+
 describe('inflate streams', () => {
   beforeAll(() => {
     const kept = keepAlive(jvm);
@@ -527,8 +617,22 @@ describe('inflate streams', () => {
         }
       }
     }
-    // the corpus reaches most of zlib's messages
-    expect(messages.size).toBeGreaterThanOrEqual(8);
+    // streams made to end in each of zlib's messages, through the same comparison
+    for (const [name, nowrap, z] of TARGETED) {
+      for (const inChunk of [1, 7, WHOLE]) {
+        const s = openStream(jvm, nowrap)!;
+        const c = inflateC(s, z, { inChunk, outChunk: WHOLE }, 70_000);
+        closeStream(s);
+        const t = inflateTs(nowrap, z, { inChunk, outChunk: WHOLE }, 70_000);
+        const what = `the stream made for "${name}", in ${inChunk}`;
+        expect([c.end, c.message], what).toEqual(['error', name]);
+        expect([t.end, t.message, t.out.length], what).toEqual(['error', name, c.out.length]);
+        messages.set(name, (messages.get(name) ?? 0) + 1);
+      }
+    }
+    // every one of zlib's messages, each by name
+    for (const name of INFLATE_MESSAGES.slice(1)) expect(messages.get(name) ?? 0, name).toBeGreaterThan(0);
+    expect(messages.size).toBe(INFLATE_MESSAGES.length - 1);
   }, 600_000);
 
   it('a thousand resets of one stream, mid-stream and after its end, beside a stream of the other wrap: each whole, never out of memory', () => {
@@ -571,7 +675,7 @@ describe('inflate streams', () => {
     closeStream(raw);
   }, 120_000);
 
-  it('forged handles, states and ranges are refused with the block and the result area as they were', () => {
+  it('forged handles, windows and ranges are refused with the block, the arena and the result area as they were', () => {
     const data = samples(2000, 9)[0]!.data;
     const z = compress(data, 6, false);
     const inArr = byteArray(z);
@@ -583,40 +687,42 @@ describe('inflate streams', () => {
     I32[forged >>> 2] = byteClass.classId;
     I32[(forged >>> 2) + 3] = 32;
     const s = openStream(jvm, false)!;
-    // a stream whose z_stream bytes Java overwrote
-    const spoilt = openStream(jvm, true)!;
     const closed = openStream(jvm, false)!;
     const closedHandle = closed.handle;
     closeStream(closed);
-    const short = jvm.heap.newArray(byteClass, INFLATE_STATE_BYTES - 1);
-    const right = jvm.heap.newArray(byteClass, INFLATE_STATE_BYTES);
-    const table = U32[HEAP_STREAMS >>> 2]!;
+    const short = jvm.heap.newArray(byteClass, INFLATE_WINDOW_BYTES - 1);
+    const right = jvm.heap.newArray(byteClass, INFLATE_WINDOW_BYTES);
+    const longer = jvm.heap.newArray(byteClass, INFLATE_WINDOW_BYTES + 1);
     const top = U32[HEAP_TOP >>> 2]!;
-    expect(table).not.toBe(0);
-    const spoiltState = U32[(table >>> 2) + spoilt.handle]!;
-    for (let i = 0; i < 56; i++) U8[spoiltState + 16 + i] = 0x5a;
+    const slots = U32[HEAP_STREAM_SLOTS >>> 2]!;
+    expect(slots).toBe(STREAM_SLOTS);
 
     const before = blockHash();
+    const arena = Uint8Array.from(U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES));
     const area = (): number[] => Array.from(U32.subarray(HEAP_RESULT >>> 2, (HEAP_RESULT + RESULT_BYTES) >>> 2));
     for (let i = 0; i < RESULT_BYTES / 4; i++) U32[(HEAP_RESULT >>> 2) + i] = 0xa5a5a5a5 ^ i;
     const sentinel = area();
     const h = s.handle;
     const calls: readonly (readonly [what: string, call: () => number, code: number])[] = [
       ['handle 0', () => m.inflate(0, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
+      ['a handle past the slots', () => m.inflate(slots + 1, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
       ['handle STREAMS_MAX', () => m.inflate(STREAMS_MAX, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
       ['handle -1', () => m.inflate(-1, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
       ['a closed handle', () => m.inflate(closedHandle, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
-      ['a stream whose z_stream was overwritten', () => m.inflate(spoilt.handle, inArr, 0, 10, out, 0, 100), KERNEL_BAD_STREAM],
       ['reset of a closed handle', () => m.inflateReset(closedHandle), KERNEL_BAD_STREAM],
-      ['reset of an overwritten stream', () => m.inflateReset(spoilt.handle), KERNEL_BAD_STREAM],
       ['close of handle 0', () => m.inflateClose(0), KERNEL_BAD_STREAM],
+      ['close of a handle past the slots', () => m.inflateClose(slots + 1), KERNEL_BAD_STREAM],
       ['close of a closed handle', () => m.inflateClose(closedHandle), KERNEL_BAD_STREAM],
       ['open over an open handle', () => m.inflateOpen(h, right, 0), KERNEL_BAD_STREAM],
-      ['open with a state one byte short', () => m.inflateOpen(closedHandle, short, 0), KERNEL_BAD_STREAM],
-      ['open with an int[] state', () => m.inflateOpen(closedHandle, ints, 0), KERNEL_BAD_STREAM],
-      ['open with a forged state', () => m.inflateOpen(closedHandle, forged, 0), KERNEL_BAD_STREAM],
+      ['open with a window one byte short', () => m.inflateOpen(closedHandle, short, 0), KERNEL_BAD_STREAM],
+      ['open with a window one byte long', () => m.inflateOpen(closedHandle, longer, 0), KERNEL_BAD_STREAM],
+      ['open with an int[] window', () => m.inflateOpen(closedHandle, ints, 0), KERNEL_BAD_STREAM],
+      ['open with a forged window', () => m.inflateOpen(closedHandle, forged, 0), KERNEL_BAD_STREAM],
+      ['open with no window', () => m.inflateOpen(closedHandle, 0, 0), KERNEL_BAD_STREAM],
+      ['open with a window in the arena', () => m.inflateOpen(closedHandle, STREAM_ARENA + 64, 0), KERNEL_BAD_STREAM],
       ['open with nowrap 2', () => m.inflateOpen(closedHandle, right, 2), KERNEL_BAD_ARGUMENT],
       ['open of handle 0', () => m.inflateOpen(0, right, 0), KERNEL_BAD_STREAM],
+      ['open of a handle past the slots', () => m.inflateOpen(slots + 1, right, 0), KERNEL_BAD_STREAM],
       ['open of handle STREAMS_MAX', () => m.inflateOpen(STREAMS_MAX, right, 0), KERNEL_BAD_STREAM],
       ['no input array with a length', () => m.inflate(h, 0, 0, 1, out, 0, 100), KERNEL_BAD_ARRAY],
     ];
@@ -628,6 +734,7 @@ describe('inflate streams', () => {
       ['the header', 64, 0, 1, KERNEL_BAD_ARRAY],
       ['an int[]', ints, 0, 1, KERNEL_BAD_ARRAY],
       ['a boolean[]', booleans, 0, 1, KERNEL_BAD_ARRAY],
+      ['the stream\'s window', s.window, 0, 1, KERNEL_OK],
       ['off 0x7fffffff, len 2', inArr, 0x7fffffff, 2, KERNEL_BAD_RANGE],
       ['a negative length', inArr, 0, -1, KERNEL_BAD_RANGE],
       ['a negative offset', inArr, -1, 1, KERNEL_BAD_RANGE],
@@ -639,20 +746,138 @@ describe('inflate streams', () => {
       expect(area(), `the result area after ${what}`).toEqual(sentinel);
     }
     for (const [what, arr, off, len, code] of arrays) {
+      if (code === KERNEL_OK) continue;
       expect(m.inflate(h, arr, off, len, out, 0, 100), `input: ${what}`).toBe(code);
       expect(m.inflate(h, inArr, 0, 10, arr, off, len), `output: ${what}`).toBe(code);
       expect(blockHash(), `the block after ${what}`).toBe(before);
       expect(area(), `the result area after ${what}`).toEqual(sentinel);
     }
     expect(blockHash()).toBe(before);
+    expect(Buffer.compare(arena, U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES))).toBe(0);
     // the stream refused all of that is untouched: it inflates its data whole
     const c = inflateC(s, z, { inChunk: 64, outChunk: WHOLE }, data.length);
     expect([c.end, c.out.length]).toEqual(['finished', data.length]);
     closeStream(s);
-    // an overwritten stream still closes (its handle freed, its word cleared)
-    const open = openStreamCount();
-    closeStream(spoilt);
-    expect(openStreamCount()).toBe(open - 1);
-    expect(U32[(table >>> 2) + spoilt.handle]).toBe(0);
+  });
+
+  it('no address in the arena, where zlib\'s state lives, passes any export\'s reference check', () => {
+    // the arena lies below the first object, so the reference check every export and the C loop make refuses it
+    const first = U32[HEAP_MARKS >>> 2]! + U32[HEAP_MARKS_BYTES >>> 2]!;
+    expect(STREAM_ARENA + STREAM_ARENA_BYTES).toBeLessThanOrEqual(first);
+    const s = openStream(jvm, true)!;
+    const z = compress(samples(3000, 4)[0]!.data, 6, true);
+    const inArr = byteArray(z);
+    const out = jvm.heap.newArray(byteClass, 8192);
+    expect(streamInflate(s, inArr, 0, 100, out, 0, 8192).code).toBe(KERNEL_OK);
+    const before = blockHash();
+    const arena = Uint8Array.from(U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES));
+    let tried = 0;
+    // every 8 bytes of the first slots (each z_stream, inflate_state and code table), and slot starts throughout
+    const addresses: number[] = [];
+    for (let at = STREAM_ARENA; at < STREAM_ARENA + 2 * STREAM_SLOT_BYTES; at += 8) addresses.push(at);
+    for (let k = 0; k < STREAM_SLOTS; k++) addresses.push(STREAM_ARENA + k * STREAM_SLOT_BYTES, STREAM_ARENA + k * STREAM_SLOT_BYTES + 16);
+    for (const at of addresses) {
+      tried++;
+      const as = [
+        m.crc32(0, at, 0, 1), m.adler32(1, at, 0, 1),
+        m.inflate(s.handle, at, 0, 1, out, 0, 8192), m.inflate(s.handle, inArr, 0, 1, at, 0, 1),
+      ];
+      expect(as, `at ${at}`).toEqual([KERNEL_BAD_ARRAY, KERNEL_BAD_ARRAY, KERNEL_BAD_ARRAY, KERNEL_BAD_ARRAY]);
+      expect(m.inflateOpen(STREAM_SLOTS, at, 0), `a window at ${at}`).toBe(KERNEL_BAD_STREAM);
+    }
+    expect(tried).toBeGreaterThan(1800);
+    expect(blockHash()).toBe(before);
+    expect(Buffer.compare(arena, U8.subarray(STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES))).toBe(0);
+    closeStream(s);
+  });
+
+  it('a window array that stops being one is refused; its bytes overwritten mid-stream change only what is inflated', () => {
+    const data = samples(60_000, 0x77)[1]!.data;
+    const z = compress(data, 9, false);
+    const IN_BYTES = 80_000;
+    const inArr = jvm.heap.newArray(byteClass, IN_BYTES);
+    bytes(inArr).set(z);
+    const out = jvm.heap.newArray(byteClass, 70_000);
+    // the window's class or length changed: refused until put back
+    const s = openStream(jvm, false)!;
+    expect(streamInflate(s, inArr, 0, 4000, out, 0, 70_000).code).toBe(KERNEL_OK);
+    const w = s.window;
+    const id = U32[w >>> 2]!;
+    U32[w >>> 2] = jvm.loader.arrayOf(jvm.loader.primitive('Z')).classId;
+    expect(m.inflate(s.handle, inArr, 0, 1, out, 0, 1)).toBe(KERNEL_BAD_STREAM);
+    expect(m.inflateReset(s.handle)).toBe(KERNEL_BAD_STREAM);
+    U32[w >>> 2] = id;
+    U32[(w >>> 2) + 3] = INFLATE_WINDOW_BYTES - 8;
+    expect(m.inflate(s.handle, inArr, 0, 1, out, 0, 1)).toBe(KERNEL_BAD_STREAM);
+    U32[(w >>> 2) + 3] = INFLATE_WINDOW_BYTES;
+    expect(m.inflate(s.handle, inArr, 0, 0, out, 0, 1)).toBe(KERNEL_OK);
+    closeStream(s);
+
+    // the window's bytes overwritten between calls, many times: the output may change or end in zlib's error, nothing more
+    const r = rng(0x3d);
+    let errors = 0;
+    let ends = 0;
+    for (let k = 0; k < 200; k++) {
+      const t = openStream(jvm, k % 2 === 1)!;
+      const zz = k % 2 === 1 ? compress(data, 1 + (k % 9), true) : z;
+      bytes(inArr).set(zz);
+      const n = zz.length;
+      let off = 0;
+      for (let calls = 0; calls < 10_000; calls++) {
+        const outOff = r(1000);
+        const outLen = 1 + r(4000);
+        const lo = out + 16 + outOff;
+        const snapshot = Uint8Array.from(U8.subarray(HEAP_HEADER_BYTES, U32[HEAP_TOP >>> 2]!));
+        const win = U8.subarray(t.window + 16, t.window + 16 + INFLATE_WINDOW_BYTES);
+        for (let i = r(64); i > 0; i--) win[r(INFLATE_WINDOW_BYTES)] = r(256);
+        if (r(20) === 0) win.fill(r(256));
+        const a = streamInflate(t, inArr, off, Math.min(1 + r(3000), n - off), out, outOff, outLen);
+        expect(a.code).toBe(KERNEL_OK);
+        expect(a.written).toBeLessThanOrEqual(outLen);
+        // nothing changed outside the output range and the window (whose bytes zlib keeps writing)
+        const now = U8.subarray(HEAP_HEADER_BYTES, U32[HEAP_TOP >>> 2]!);
+        const ranges: [number, number][] = [[lo, lo + outLen], [t.window + 16, t.window + 16 + INFLATE_WINDOW_BYTES]].sort((x, y) => x[0] - y[0]) as [number, number][];
+        let at = HEAP_HEADER_BYTES;
+        for (const [a0, a1] of [...ranges, [now.length + HEAP_HEADER_BYTES, 0] as [number, number]]) {
+          if (a0 > at) expect(Buffer.compare(snapshot.subarray(at - HEAP_HEADER_BYTES, a0 - HEAP_HEADER_BYTES), now.subarray(at - HEAP_HEADER_BYTES, a0 - HEAP_HEADER_BYTES)), `stream ${k}, call ${calls}`).toBe(0);
+          at = Math.max(at, a1);
+        }
+        off += a.consumed;
+        if (a.zlib === -3) {
+          errors++;
+          expect(INFLATE_MESSAGES).toContain(a.message);
+          break;
+        }
+        expect([0, 1, -5]).toContain(a.zlib);
+        if (a.zlib === 1) {
+          ends++;
+          break;
+        }
+        if (off >= n && a.written === 0) break;
+      }
+      closeStream(t);
+    }
+    expect(errors + ends).toBeGreaterThan(100);
+  }, 300_000);
+
+  it('the arena\'s slots are the handles: with every slot open no stream opens, and closing one frees its slot', () => {
+    const open: NativeStream[] = [];
+    for (let k = 0; k < STREAM_SLOTS; k++) {
+      const s = openStream(jvm, k % 2 === 0);
+      expect(s, `stream ${k + 1}`).not.toBeNull();
+      open.push(s!);
+    }
+    expect(new Set(open.map((s) => s.handle))).toEqual(new Set(Array.from({ length: STREAM_SLOTS }, (_, k) => k + 1)));
+    expect(openStream(jvm, false)).toBeNull();
+    const freed = open[17]!;
+    closeStream(freed);
+    const again = openStream(jvm, true)!;
+    expect(again.handle).toBe(freed.handle);
+    const data = samples(5000, 0x65)[0]!.data;
+    const c = inflateC(again, compress(data, 6, true), { inChunk: 512, outChunk: WHOLE }, data.length);
+    expect([c.end, Buffer.from(c.out).equals(Buffer.from(data))]).toEqual(['finished', true]);
+    for (const s of open) closeStream(s);
+    closeStream(again);
+    expect(openStreamCount()).toBe(0);
   });
 });

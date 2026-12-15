@@ -37,6 +37,7 @@ import {
   HEAP_MONITORS,
   HEAP_MONITORS_CAPACITY,
   HEAP_RESERVE,
+  HEAP_STREAM_SLOTS,
   HEAP_ROOM,
   HEAP_SIZE,
   HEAP_TOP,
@@ -50,6 +51,9 @@ import {
   OBJECT_LENGTH,
   OBJECT_MONITOR,
   SIZE_CLASS_MAX_BYTES,
+  STREAM_ARENA,
+  STREAM_ARENA_BYTES,
+  STREAM_SLOTS,
 } from './native/layout';
 import type { JClass } from './loader';
 import type { JThread, Monitor } from './threads';
@@ -519,6 +523,12 @@ function create(s: HeapSizes, backing?: BlockBacking): Block {
   const h = b.i32;
   h[LIMIT] = s.max;
   h[ROOM] = s.max;
+  // a WebAssembly module's inflate streams keep their state in the header's arena, every slot free in a new heap
+  // (native/streams.ts); no other heap uses it
+  if (module !== null && !module.hostStreams) {
+    b.i8.fill(0, STREAM_ARENA, STREAM_ARENA + STREAM_ARENA_BYTES);
+    h[HEAP_STREAM_SLOTS >>> 2] = STREAM_SLOTS;
+  }
   if (module !== null && shapeTableClass === 0) {
     shapeTableClass = registerClass(undefined, { slots: 0, refSlots: new Int32Array(0), elementBytes: 4, refElements: false });
   }

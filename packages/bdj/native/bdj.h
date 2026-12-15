@@ -234,15 +234,15 @@ int32_t bdj_crc32(uint32_t crc, uint32_t arr, int32_t off, int32_t len);
 int32_t bdj_adler32(uint32_t adler, uint32_t arr, int32_t off, int32_t len);
 
 /*
- * Opens inflate stream `handle` (1 to STREAMS_MAX - 1, not open; streams.c), raw when `nowrap` is 1, zlib-wrapped when
- * it is 0, by zlib's inflateInit2 with -15 or 15 window bits. In WebAssembly `state` is a byte[] of exactly
- * INFLATE_STATE_BYTES that becomes the stream's state, and the stream table's word for the handle (HEAP_STREAMS), which
- * must be 0, is set to it; natively `state` must be 0 and the state is taken from the memory bdj_stream_memory
- * registered. KERNEL_OK; KERNEL_BAD_ARGUMENT for a `nowrap` over 1 or, natively, a `state` other than 0;
- * KERNEL_BAD_STREAM for a handle out of range or open already, no stream table, a `state` that is no such byte[], no
- * memory registered or none given, or zlib refusing.
+ * Opens inflate stream `handle` (not open; streams.c), raw when `nowrap` is 1, zlib-wrapped when it is 0, by zlib's
+ * inflateInit2 with -15 or 15 window bits. In WebAssembly the handle is a slot of the header's STREAM_ARENA (1 to
+ * HEAP_STREAM_SLOTS), where the stream's state is kept, and `window` a byte[] of exactly INFLATE_WINDOW_BYTES that
+ * becomes its window; natively the handle runs from 1 to STREAMS_MAX - 1, `window` must be 0, and the state and window
+ * are taken from the memory bdj_stream_memory registered. KERNEL_OK; KERNEL_BAD_ARGUMENT for a `nowrap` over 1 or,
+ * natively, a `window` other than 0; KERNEL_BAD_STREAM for a handle out of range or open already, a `window` that is no
+ * such byte[], no memory registered or none given, or zlib refusing.
  */
-int32_t bdj_inflate_open(uint32_t handle, uint32_t state, uint32_t nowrap);
+int32_t bdj_inflate_open(uint32_t handle, uint32_t window, uint32_t nowrap);
 
 /*
  * Inflates on open stream `handle` from the `in_len` bytes at index `in_off` of the byte[] at `in` (which may be 0,
@@ -251,26 +251,29 @@ int32_t bdj_inflate_open(uint32_t handle, uint32_t state, uint32_t nowrap);
  * (the stream's running Adler-32; 1 for a raw stream), RESULT_ZLIB (zlib's code) and RESULT_MESSAGE (for Z_DATA_ERROR,
  * which of zlib's messages, else 0). A wrapped stream whose header asks for a preset dictionary answers Z_NEED_DICT
  * with its two header bytes consumed and an Adler-32 of 1, and again on every later call, consuming nothing. A
- * refusal, writing nothing: KERNEL_BAD_STREAM (the handle not open, its state failing the check), KERNEL_BAD_ARRAY,
- * KERNEL_BAD_RANGE (arrays.h, for either array).
+ * refusal, writing nothing: KERNEL_BAD_STREAM (the handle not open; in WebAssembly, its window array failing the
+ * check), KERNEL_BAD_ARRAY, KERNEL_BAD_RANGE (arrays.h, for either array).
  */
 int32_t bdj_inflate(uint32_t handle, uint32_t in, int32_t in_off, int32_t in_len, uint32_t out, int32_t out_off, int32_t out_len);
 
-/* Starts open stream `handle` again (zlib's inflateReset, keeping its window): KERNEL_OK, or KERNEL_BAD_STREAM. */
+/*
+ * Starts open stream `handle` again (zlib's inflateReset, keeping its window): KERNEL_OK, or KERNEL_BAD_STREAM as
+ * bdj_inflate answers it.
+ */
 int32_t bdj_inflate_reset(uint32_t handle);
 
 /*
- * Closes open stream `handle`: zlib's inflateEnd when its state passes the check, the stream table's word or the native
- * entry cleared, natively its memory given back. KERNEL_OK; KERNEL_BAD_STREAM for a handle not open, or a state that
- * failed the check (closed all the same).
+ * Closes open stream `handle`: zlib's inflateEnd, its slot or native entry freed, natively its memory given back (a
+ * window array is TypeScript's to let go). KERNEL_OK; KERNEL_BAD_STREAM for a handle not open.
  */
 int32_t bdj_inflate_close(uint32_t handle);
 
 #ifndef __wasm__
 /*
- * A native build: registers the allocator inflate streams take their state from (`take`, INFLATE_STATE_BYTES at a
- * time, 8-aligned, NULL when there is none) and give it back to (`give`). Memory outside the block's reservation, so
- * that no Java reference can name it. Until this is called every bdj_inflate_open is refused.
+ * A native build: registers the allocator inflate streams take their state and window from (`take`, STREAM_SLOT_BYTES
+ * plus INFLATE_WINDOW_BYTES at a time, 8-aligned, NULL when there is none) and give it back to (`give`). Memory
+ * outside the block's reservation, so that no Java reference can name it. Until this is called every
+ * bdj_inflate_open is refused.
  */
 void bdj_stream_memory(void *(*take)(uint32_t bytes), void (*give)(void *at));
 #endif

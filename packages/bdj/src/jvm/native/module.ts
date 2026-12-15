@@ -32,7 +32,7 @@ export interface NativeExports {
   bdj_collect(rootsAt: number, exactCount: number, maybeCount: number): number;
   bdj_crc32(crc: number, arr: number, off: number, len: number): number;
   bdj_adler32(adler: number, arr: number, off: number, len: number): number;
-  bdj_inflate_open(handle: number, state: number, nowrap: number): number;
+  bdj_inflate_open(handle: number, window: number, nowrap: number): number;
   bdj_inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   bdj_inflate_reset(handle: number): number;
   bdj_inflate_close(handle: number): number;
@@ -135,12 +135,13 @@ export interface NativeModule {
   /** The C module's Adler-32 (zlib's adler32) continuing from `adler`, over a byte[]'s range as `crc32`, with its answers. */
   adler32(adler: number, arr: number, off: number, len: number): number;
   /**
-   * Opens the C module's inflate stream `handle` (1 to STREAMS_MAX - 1; packages/bdj/native/streams.c), raw when
-   * `nowrap` is 1, zlib-wrapped when 0. On a WebAssembly module `state` is a byte[] of exactly INFLATE_STATE_BYTES
-   * that becomes the stream's state, written into the stream table HEAP_STREAMS names; on a native host's, 0 (the host
-   * gives the memory). A KERNEL_ code. streams.ts openStream calls it.
+   * Opens the C module's inflate stream `handle` (packages/bdj/native/streams.c), raw when `nowrap` is 1,
+   * zlib-wrapped when 0. On a WebAssembly module the handle is a slot of the header's STREAM_ARENA (1 to
+   * HEAP_STREAM_SLOTS), where C keeps the state, and `window` a byte[] of exactly INFLATE_WINDOW_BYTES, the stream's
+   * window; on a native host's the handle runs to STREAMS_MAX - 1 and `window` is 0 (the host gives the memory). A
+   * KERNEL_ code. streams.ts openStream calls it.
    */
-  inflateOpen(handle: number, state: number, nowrap: number): number;
+  inflateOpen(handle: number, window: number, nowrap: number): number;
   /**
    * Inflates on stream `handle` from `inArr[inOff, inOff + inLen)` (inArr 0 only with inLen 0) into
    * `outArr[outOff, outOff + outLen)`: KERNEL_OK with bytes consumed and written, the Adler-32, zlib's code and its
@@ -152,8 +153,9 @@ export interface NativeModule {
   /** Closes stream `handle` (zlib's inflateEnd, its table word cleared, a native host's memory given back): a KERNEL_ code. */
   inflateClose(handle: number): number;
   /**
-   * Whether the inflate streams' state is the host's memory outside the block (a native host, nativeModuleFrom) rather
-   * than byte[]s in the heap (WebAssembly, loadNativeModule): then the heap does not count it.
+   * Whether the inflate streams' state and window are the host's memory outside the block (a native host,
+   * nativeModuleFrom) rather than the header's stream arena and a byte[] window in the heap (WebAssembly,
+   * loadNativeModule): then the heap holds nothing of them.
    */
   readonly hostStreams: boolean;
 }
@@ -252,7 +254,7 @@ function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExp
     collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
     crc32: (crc: number, arr: number, off: number, len: number) => e.bdj_crc32(crc, arr, off, len),
     adler32: (adler: number, arr: number, off: number, len: number) => e.bdj_adler32(adler, arr, off, len),
-    inflateOpen: (handle: number, state: number, nowrap: number) => e.bdj_inflate_open(handle, state, nowrap),
+    inflateOpen: (handle: number, window: number, nowrap: number) => e.bdj_inflate_open(handle, window, nowrap),
     // called once an Inflater.inflateBytes, so without a wrapper of its own
     inflate: e.bdj_inflate,
     inflateReset: (handle: number) => e.bdj_inflate_reset(handle),

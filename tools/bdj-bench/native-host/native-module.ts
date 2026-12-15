@@ -49,8 +49,8 @@ export interface HostNative {
   crc32(crc: number, arr: number, off: number, len: number): number;
   /** bdj_adler32: Adler-32 over a byte[]'s range, as crc32. */
   adler32(adler: number, arr: number, off: number, len: number): number;
-  /** bdj_inflate_open: opens an inflate stream, its state from the host's memory (`state` 0); a KERNEL_ code. */
-  inflate_open(handle: number, state: number, nowrap: number): number;
+  /** bdj_inflate_open: opens an inflate stream, its state and window from the host's memory (`window` 0); a KERNEL_ code. */
+  inflate_open(handle: number, window: number, nowrap: number): number;
   /** bdj_inflate: inflates between two byte[] ranges, the answers in the result area; a KERNEL_ code. */
   inflate(handle: number, inArr: number, inOff: number, inLen: number, outArr: number, outOff: number, outLen: number): number;
   /** bdj_inflate_reset: starts a stream again; a KERNEL_ code. */

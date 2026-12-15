@@ -1644,7 +1644,6 @@ __attribute__((noinline)) static void check_kernels(uint32_t first) {
 /* What the stream checks' allocator handed out: each piece with 16 guard bytes on either side, checked when given back. */
 #define STREAM_GUARD 16
 static unsigned stream_live, stream_guards_broken;
-static void *stream_pieces[8];
 
 static void *stream_take(uint32_t bytes) {
   uint8_t *p = malloc(bytes + 2 * STREAM_GUARD + 8);
@@ -1654,12 +1653,6 @@ static void *stream_take(uint32_t bytes) {
   memset(p + 8, 0xa5, STREAM_GUARD);
   memset(p + 8 + STREAM_GUARD + bytes, 0xa5, STREAM_GUARD);
   stream_live++;
-  for (unsigned k = 0; k < 8; k++) {
-    if (stream_pieces[k] == NULL) {
-      stream_pieces[k] = p + 8 + STREAM_GUARD;
-      break;
-    }
-  }
   return p + 8 + STREAM_GUARD;
 }
 
@@ -1675,9 +1668,6 @@ static int stream_guards_whole(uint8_t *at) {
 
 static void stream_give(void *at) {
   if (!stream_guards_whole(at)) stream_guards_broken++;
-  for (unsigned k = 0; k < 8; k++) {
-    if (stream_pieces[k] == at) stream_pieces[k] = NULL;
-  }
   stream_live--;
   free((uint8_t *)at - STREAM_GUARD - 8);
 }
@@ -1775,8 +1765,9 @@ __attribute__((noinline)) static unsigned check_stream_refusals(uint32_t in, uin
  * The inflate streams over the host's memory (bdj_stream_memory), with arrays laid out by hand at `first` as
  * check_kernels lays them out: refused before memory is registered; opened, refused for forged handles, states and
  * arguments; a wrapped and a raw stream inflating STREAM_Z in small pieces to stream_text's bytes with zlib's Adler-32,
- * nothing in the block changed outside the output range and no access at or past the top; a stream whose z_stream was
- * overwritten refused, and closed all the same; resets; every piece given back with its guards whole.
+ * nothing in the block changed outside the output range and no access at or past the top; resets; a closed handle
+ * refused and opened again; no address in WebAssembly's stream arena passing the array check; every piece given
+ * back with its guards whole.
  */
 __attribute__((noinline)) static void check_streams(uint32_t first) {
   enum { BYTES_ID = 3, INTS_ID };
@@ -1867,32 +1858,31 @@ __attribute__((noinline)) static void check_streams(uint32_t first) {
   unsigned refused = check_stream_refusals(in, out, ints, forged, zn, top);
   if (bdj_inflate_reset(2) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_close(2) != BDJ_KERNEL_BAD_STREAM) fail("a reset or close of a handle not open was not refused", 0);
 
-  /* a stream whose z_stream was overwritten: refused, then closed all the same */
-  uint8_t *spoilt = NULL;
-  for (unsigned k = 0; k < 8; k++) if (stream_pieces[k] != NULL) spoilt = stream_pieces[k];
-  if (spoilt == NULL) fail("no stream piece to spoil", 0);
-  else {
-    uint32_t live = stream_live;
-    uint32_t handle = 0;
-    /* which handle it is: spoil a copy's worth and see which stream refuses */
-    uint8_t saved[64];
-    memcpy(saved, spoilt, sizeof saved);
-    memset(spoilt, 0x5a, sizeof saved);
-    if (bdj_inflate(1, in, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_STREAM) handle = 1;
-    else if (bdj_inflate(BDJ_STREAMS_MAX - 1, in, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_STREAM) handle = BDJ_STREAMS_MAX - 1;
-    if (handle == 0) fail("a stream whose z_stream was overwritten was not refused", 0);
-    else {
-      if (bdj_inflate_reset(handle) != BDJ_KERNEL_BAD_STREAM) fail("a reset of an overwritten stream was not refused", 0);
-      if (bdj_inflate_close(handle) != BDJ_KERNEL_BAD_STREAM || stream_live != live - 1) fail("an overwritten stream was not closed", 0);
-      if (bdj_inflate(handle, in, 0, 1, out, 0, 1) != BDJ_KERNEL_BAD_STREAM) fail("a closed stream was not refused", 0);
-      if (bdj_inflate_open(handle, 0, handle == 1 ? 0 : 1) != BDJ_KERNEL_OK) fail("a closed handle could not be opened again", 0);
-    }
+  /* a stream closed is not open, and its handle opens again */
+  if (bdj_inflate_close(1) != BDJ_KERNEL_OK || bdj_inflate(1, in, 0, 1, out, 0, 1) != BDJ_KERNEL_BAD_STREAM ||
+      bdj_inflate_close(1) != BDJ_KERNEL_BAD_STREAM || bdj_inflate_open(1, 0, 0) != BDJ_KERNEL_OK) {
+    fail("a closed stream was not closed, or its handle did not open again", 0);
   }
+
+  /* the arena (WebAssembly's streams) lies below the first object: no address in it passes the array check */
+  unsigned arena_refused = 0, arena_tried = 0;
+  for (uint32_t at = BDJ_STREAM_ARENA; at < BDJ_STREAM_ARENA + BDJ_STREAM_ARENA_BYTES; at += 8 * 61) {
+    set_word(at + BDJ_OBJECT_CLASS, BYTES_ID);
+    set_word(at + BDJ_OBJECT_LENGTH, 8);
+    arena_tried++;
+    if (bdj_crc32(0, at, 0, 1) == BDJ_KERNEL_BAD_ARRAY && bdj_inflate(1, at, 0, 1, out, 0, 1) == BDJ_KERNEL_BAD_ARRAY &&
+        bdj_inflate(1, in, 0, 1, at, 0, 1) == BDJ_KERNEL_BAD_ARRAY) {
+      arena_refused++;
+    }
+    set_word(at + BDJ_OBJECT_CLASS, 0);
+    set_word(at + BDJ_OBJECT_LENGTH, 0);
+  }
+  if (BDJ_STREAM_ARENA + BDJ_STREAM_ARENA_BYTES > first || arena_refused != arena_tried) fail("an address in the stream arena passed the array check", arena_tried - arena_refused);
   if (bdj_inflate_close(1) != BDJ_KERNEL_OK || bdj_inflate_close(BDJ_STREAMS_MAX - 1) != BDJ_KERNEL_OK) fail("a stream did not close", 0);
   if (stream_live != 0) fail("a stream's memory was not given back", stream_live);
   if (stream_guards_broken != 0) fail("a stream wrote outside its memory", stream_guards_broken);
   if (failures == 0) {
-    printf("native-check: streams on the host's memory: refused before it is registered; a wrapped and a raw stream inflated in pieces, the block unchanged outside the output, no access at or past the top; %u forged arguments refused; an overwritten state refused and closed; every piece given back, guards whole\n", refused);
+    printf("native-check: streams on the host's memory: refused before it is registered; a wrapped and a raw stream inflated in pieces, the block unchanged outside the output, no access at or past the top; %u forged arguments refused; a closed handle refused and opened again; %u addresses in the stream arena, each made to look like a byte[], refused as arrays; every piece given back, guards whole\n", refused, arena_tried);
   }
   bdj_stream_memory(0, 0);
   memcpy(block, header, sizeof header);

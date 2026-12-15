@@ -162,7 +162,7 @@ interface Disposal {
 function dispose(d: Disposal): void {
   if (d.disposed) return;
   d.disposed = true;
-  // the C module's inflate streams the JVM's natives opened: their state would otherwise stay a root
+  // the C module's inflate streams the JVM's natives opened: their slots and windows would otherwise stay taken
   closeStreamsOf(d.token);
   removeJvm(d.token, d.roots, d.ids);
 }

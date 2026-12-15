@@ -35,9 +35,9 @@ export const BITMAP_BYTES_PER_BYTE = 64;
 export const BLOCK_MAX_BYTES = 2147483640;
 
 // heap header: The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's
-// own area. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark
-// bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise
-// is not one.
+// own area and the inflate streams' arena. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C
+// module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a
+// block laid out otherwise is not one.
 
 /**
  * The offset of a 4-byte field of the heap header: The next never-used byte (the bump pointer); no allocation, live or
@@ -177,12 +177,11 @@ export const HEAP_COLLECTION = 220;
 export const HEAP_RESERVE = 224;
 
 /**
- * The offset of a 4-byte field of the heap header: In a heap on a WebAssembly module's memory, the address of the
- * inflate stream table (the payload of an untraced table object of STREAMS_MAX words, each the reference of an open
- * stream's state byte[] or 0, indexed by the stream's handle); 0 while there is none, and always 0 in a native build,
- * whose streams live outside the block.
+ * The offset of a 4-byte field of the heap header: How many of STREAM_ARENA's slots inflate streams may take in this
+ * heap: STREAM_SLOTS in a heap on a WebAssembly module's memory, set when the heap is made; 0 in any other heap (a heap
+ * of its own runs no C streams, and a native build's streams live in the host's memory), whose arena is never written.
  */
-export const HEAP_STREAMS = 228;
+export const HEAP_STREAM_SLOTS = 228;
 
 /**
  * The offset of a 24-byte field of the heap header: The result area: what a kernel export answers beyond its one return
@@ -201,8 +200,23 @@ export const NATIVE_AREA = 256;
 /** The size of NATIVE_AREA. */
 export const NATIVE_AREA_BYTES = 65536;
 
-/** The header's size, reserved bytes and the C module's area included: the start bitmap begins here. */
-export const HEAP_HEADER_BYTES = 65792;
+/**
+ * The offset of a 466944-byte field of the heap header: The inflate streams' arena in a heap on a WebAssembly module's
+ * memory: STREAM_SLOTS slots of STREAM_SLOT_BYTES, the slot of the stream with handle h at STREAM_ARENA + (h - 1) *
+ * STREAM_SLOT_BYTES, each holding a stream's record, zlib's z_stream and its inflate_state
+ * (packages/bdj/native/streams.c), which hold real pointers zlib follows. It lies below every object, so no reference
+ * the C loop, a kernel or a native accepts reaches it; only C reads or writes it. A stream's 32 KiB window, which is
+ * data only, is a Java byte[] instead.
+ */
+export const STREAM_ARENA = 65792;
+
+/** The size of STREAM_ARENA: STREAM_SLOTS * STREAM_SLOT_BYTES. */
+export const STREAM_ARENA_BYTES = 466944;
+
+/**
+ * The header's size, reserved bytes, the C module's area and the stream arena included: the start bitmap begins here.
+ */
+export const HEAP_HEADER_BYTES = 532736;
 
 // object header: An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot;
 // array elements are packed by type from the header's end, a reference element taking 4 bytes.
@@ -1529,19 +1543,34 @@ export const KERNEL_BAD_RANGE = 2;
 export const KERNEL_BAD_ARGUMENT = 3;
 
 /**
- * A refusal, nothing written: a stream handle out of range or not open, a state array that fails its check, a native
- * build with no stream memory, or zlib's own state check failing.
+ * A refusal, nothing written: a stream handle out of range or not open, a window array that fails its check, a native
+ * build with no stream memory, or zlib refusing.
  */
 export const KERNEL_BAD_STREAM = 4;
 
-/** The inflate stream table's entries; handles run from 1 to STREAMS_MAX - 1. */
+/**
+ * In a native build, the stream handles' bound: handles run from 1 to STREAMS_MAX - 1. In WebAssembly the handles are
+ * the arena's slots, 1 to STREAM_SLOTS.
+ */
 export const STREAMS_MAX = 4096;
 
 /**
- * The bytes of one inflate stream's state: its stream record, zlib's inflate state and its 32 KiB window, each
- * 8-aligned.
+ * The inflate streams STREAM_ARENA holds: past this many open streams on a WebAssembly module, an Inflater runs on the
+ * TypeScript inflater for its life.
  */
-export const INFLATE_STATE_BYTES = 40960;
+export const STREAM_SLOTS = 64;
+
+/**
+ * The bytes of one arena slot: a stream's record and zlib's z_stream, then zlib's inflate_state, each 8-aligned, as
+ * large as either build makes them (streams.c checks it in both).
+ */
+export const STREAM_SLOT_BYTES = 7296;
+
+/**
+ * The length of a stream's window: in WebAssembly a byte[] of exactly this many elements that TypeScript allocates
+ * before the open and keeps alive while the stream is open; natively the bytes after the slot's in the host's memory.
+ */
+export const INFLATE_WINDOW_BYTES = 32768;
 
 /**
  * In a native build, how many more streams than were open just after the last collection make the streams ask for a
@@ -1559,4 +1588,4 @@ export const INFLATE_MESSAGE_OTHER = 16;
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-export const LAYOUT_VERSION = 0x4f47c422;
+export const LAYOUT_VERSION = 0x98752f07;

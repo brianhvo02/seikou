@@ -148,16 +148,19 @@ decoder's messages are an approximation of zlib's and differ for some corrupt st
 TypeScript side is corrected, since zlib is what a player's Java runs on. Whether `finished` is reported on the same
 call as a stream's last bytes may differ at a buffer boundary; tests compare whole streams.
 
-Where a stream's state lives (zlib's own structure and its 32 KiB window, about 40 KiB, all of it handed to zlib up
-front from one piece so that nothing is allocated mid-stream) differs by build, because zlib keeps real pointers in
-it:
+A stream has two parts: zlib's own structures (its stream record and inflate state, about 7 KiB, full of pointers it
+follows and counts it trusts) and its 32 KiB window, which is data only. Both are handed to zlib when the stream is
+set up, so that nothing is allocated mid-stream. zlib's structures must live where nothing but C can write them,
+since a stream whose tables or counts were forged can make zlib loop for ever, trap, or write far outside its
+output, and no check over those structures can be complete:
 
-- **Natively**, the host gives the module an allocator over memory outside the block's reservation. No Java
-  reference can name it. This is the build with no sandbox, and the rule there is absolute.
-- **In WebAssembly**, the state is a Java `byte[]` in the heap, allocated by TypeScript when the stream is made and
-  kept alive by the stream's entry in a table TypeScript holds. A forged reference could reach it there; what that
-  buys a hostile title is wrong offsets inside the module's own memory, which bytecode can already produce and the
-  sandbox already contains. In exchange the heap's limit counts the memory and a collection reclaims it.
+- **Natively**, the host gives the module an allocator over memory outside the block's reservation, which holds both
+  parts. No Java reference can name it.
+- **In WebAssembly**, zlib's structures live in an arena of 64 slots in the heap's header, below every object, where
+  no reference the C loop, a kernel or a native accepts can reach; a stream's handle is its slot. The window is a
+  Java `byte[]` that TypeScript allocates when the stream opens and keeps alive while it is open; each call checks
+  that array again and points zlib's window at it, and whatever its bytes are they can only change what the stream
+  inflates. Past 64 open streams, an `Inflater` uses the TypeScript decoder for its life.
 
 The class library never ends the `Inflater` it makes for a PNG, and finalizers do not run, so a stream is freed when
 its `Inflater` is found dead by a collection (the sweep already tells TypeScript which objects with native data
@@ -229,8 +232,9 @@ are judged.
 - **Exactness of the blend.** The float steps of `applyComposite` must give the same bits in C as in JavaScript and
   in Java. The C loop already matches Java's float arithmetic and conversions for bytecode; the same rules apply, and
   the seeded comparison covers every alpha pair.
-- **zlib's state.** Natively, living outside anything a Java reference can name is the whole defence against a
-  forged reference reaching zlib's pointers. In WebAssembly that defence is the sandbox (4.3).
+- **zlib's state.** In both builds, living outside anything a Java reference can name is the whole defence against a
+  forged reference reaching zlib's pointers: host memory natively, the header's stream arena in WebAssembly (4.3).
+  Only the window, which is data, is a Java array, and only in WebAssembly.
 - **The remainder may not be small.** After this, BDJ_DISC_B's menu page is estimated at about 0.8 s of Java, most of
   it exits and thread wake-ups rather than work. If the television needs more, that is where the next measurement
   looks, not here.
@@ -245,7 +249,8 @@ are judged.
   tables are handed to C; only the eight-bit `DirectColorModel`, `IndexColorModel` and 8-bit PNG rows go to C, the
   rest staying in TypeScript; the plane copy is offered by native hosts and absent in WebAssembly, and the Mac
   goals depend on it; the class library's jars stay compressed and are read through the C inflate, not stored
-  uncompressed; inflate state is host memory natively and a Java array in WebAssembly, freed when a collection finds
-  its `Inflater` dead; preset dictionaries stay refused; corrupt streams report zlib's own messages in both modes
+  uncompressed; inflate state is host memory natively and, in WebAssembly, an arena of 64 slots in the heap's header
+  with only the window a Java array, past 64 open streams an `Inflater` using the TypeScript decoder, a stream freed
+  when a collection finds its `Inflater` dead; preset dictionaries stay refused; corrupt streams report zlib's own messages in both modes
   (the TypeScript decoder's are corrected where they differ); the module gains a function table for zlib; this work
   comes before the Apple TV app.

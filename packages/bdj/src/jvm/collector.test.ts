@@ -569,7 +569,7 @@ describe('the C collector at the block\'s maximum', () => {
   }
 
   it('collects in C, in several calls when its roots pass the reserve, after the block has been filled to its maximum, without growing it', () => {
-    const { block: b, module } = blockFor(true, 1 << 20);
+    const { block: b, module } = blockFor(true, 1 << 21);
     const col = new Collector(b, shapeOf, SHAPE_ARRAY, module, TABLE_CLASS);
     expect(col.ensureShapeTable()).toBe(true);
     const all = fill(b);
