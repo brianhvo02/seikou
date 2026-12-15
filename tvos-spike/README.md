@@ -157,3 +157,29 @@ stream's first picture until the engine's clock reaches it, so pictures decoded 
 engine's flush at a stream's end hands on the pictures the reordering held back (a still menu has only a few).
 Replayed from the Mac on the same disc with `--key-after` (pop-up, main menu, a button): the menu's picture held at
 its still and the film played on after it. Swipes (the touch surface, the phone's remote) are arrow moves now.
+
+## The BD-J loop in C
+
+Seikou's BD-J virtual machine is gaining an instruction loop in C (`packages/bdj/native/`) that runs over the same
+block of memory as the TypeScript side; in browsers it is a WebAssembly module, and here it is compiled into the app
+(`Sources/NativeLoop.swift`; only `exports.c` is compiled, since it includes the loop, the allocator and `fmod.c`, with
+the flags of `tools/bdj-native/native-check.sh`). The C reaches the block only at its start plus a 32-bit offset, so at
+most 4 GiB and 16 bytes past it. At launch, before any JavaScript context exists, the app reserves 4 GiB + 64 KiB of
+address space that faults on access, so that code corrupting the block can reach nothing else of the process's; the
+system grants that once (with it held, the `--reserve` probe is granted no second 4 GiB, so that launch leaves the
+block unreserved). A refusal leaves native mode off and says so; it is never fatal.
+
+The first 2 GiB less 64 KiB of the reservation are opened read-write and handed to JavaScript as one `ArrayBuffer`
+without a copy. A buffer made that way cannot grow, so the heap is laid out with its size at its maximum from the
+start (about 100 MB for the constrained profile, 265 MB for the desktop's); pages it never writes cost nothing. The
+module's functions go to JavaScript as `__bdjNative` through the JavaScriptCore C API, numbers in and numbers out, and
+`js/native-module.ts` makes from them the `NativeModule` the TypeScript side uses for the WebAssembly one, refusing C
+compiled from another layout version than the script's.
+
+`--native-smoke` (`js/native-smoke.ts`) lays the constrained profile's heap on the block, has the C allocator and
+TypeScript's take turns over 20,000 objects and checks the block's header, then runs a hand-assembled sum loop of 54
+million instructions through the C loop (by the test driver, `native/driver.ts`) and through the TypeScript interpreter.
+Measured 2026-12-14 on the Apple TV 4K (2nd generation), tvOS 27.2.1: the right sum from both, 3.1 ns an instruction
+in C and 86 ns in the TypeScript interpreter, 27 times as long. In the tvOS simulator on the Mac, where JavaScript
+has its JIT: 0.9 ns in C, 2.1 ns in TypeScript. The WebAssembly audio decoders and a disc's playback ran as before
+with the block reserved. Java's threads do not run on the loop here yet: that needs the scheduler's driver.

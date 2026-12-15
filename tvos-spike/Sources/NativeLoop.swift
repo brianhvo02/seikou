@@ -13,7 +13,7 @@
 // The arrangement: the app opens the first 2 GiB less 64 KiB of the reservation read-write at once and hands that whole
 // stretch to JavaScript as one ArrayBuffer. Untouched anonymous pages cost no memory, so the open stretch costs only
 // what the heap writes. The heap's block is laid out with its size at its maximum (heapBlockSizes gives about 100 MB
-// for the constrained profile and 270 MB for the desktop's), which fits in the buffer, so it never asks to grow; the
+// for the constrained profile and 265 MB for the desktop's), which fits in the buffer, so it never asks to grow; the
 // backing js/native-module.ts gives the heap answers a growth within the buffer and refuses one past it. The length
 // stays under 2^31 so that a typed array over all of it has fewer than 2^31 bytes, which every JavaScriptCore takes.
 // The memory is zero only once: one heap can be laid out on it per process, so one JavaScript context gets it.
