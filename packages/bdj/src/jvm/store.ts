@@ -568,7 +568,8 @@ function discard(): void {
 /**
  * Makes the process's heap afresh, of sizes `s`, on `backing` (zeroed memory made for `heapBlockSizes(s)`, such as the
  * C module's), and returns its block. Throws while any JVM is not disposed. The heap is otherwise made on first use in
- * an `ArrayBuffer` of its own.
+ * an `ArrayBuffer` of its own. Nothing here clears the backing: memory that held a heap before must be zeroed again
+ * (or be new memory) before a heap is made on it again.
  */
 export function createHeapOn(s: HeapSizes, backing: BlockBacking): Block {
   if (live.size > 0) throw new Error(`${live.size} JVM(s) are not disposed; the heap cannot be made again`);

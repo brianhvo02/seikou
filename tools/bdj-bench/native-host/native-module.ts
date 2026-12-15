@@ -7,8 +7,7 @@
  * the same bytes through the ArrayBuffer.
  */
 import type { BlockBacking } from '@seikou/bdj/jvm/block';
-import type { NativeModule } from '@seikou/bdj/jvm/native/module';
-import { HEAP_MAX, LAYOUT_VERSION } from '@seikou/bdj/jvm/native/layout';
+import { nativeModuleFrom, type NativeModule } from '@seikou/bdj/jvm/native/module';
 import { configuredHeapSizes, createHeapOn, heapBlockSizes } from '@seikou/bdj/jvm/store';
 
 /** What the host installs as `__bdjNative`: each function is the C export of the same name less its `bdj_` prefix. */
@@ -52,35 +51,31 @@ export function hostNative(): HostNative | undefined {
 
 /**
  * The host's C module, with the process's heap made on its block at the configured sizes (store.ts createHeapOn):
- * call once, before the first Jvm, and give the module to every Jvm as `JvmOptions.native`.
+ * call once, before the first Jvm, and give the module to every Jvm as `JvmOptions.native`. The host's memory is fresh
+ * from mmap, so zero; a second heap on it would need it zeroed again (createHeapOn clears nothing).
  */
 export function hostModule(n: HostNative): NativeModule {
-  const version = n.layout_version() >>> 0;
-  if (version !== LAYOUT_VERSION) {
-    throw new Error(`the host's C was compiled from layout version ${version.toString(16)}, this script has ${LAYOUT_VERSION.toString(16)}: rebuild the host`);
-  }
   const { maxBytes } = heapBlockSizes(configuredHeapSizes());
   const buffer = n.open(maxBytes);
+  const module = nativeModuleFrom(
+    {
+      bdj_alloc: n.alloc,
+      bdj_layout_version: n.layout_version,
+      bdj_selftest: n.selftest,
+      bdj_class_record: n.class_record,
+      bdj_assignable: n.assignable,
+      bdj_select: n.select,
+      bdj_method_record: n.method_record,
+      bdj_slot_check: n.slot_check,
+      bdj_run: n.run,
+      bdj_fmod: n.fmod,
+      bdj_fmodf: n.fmodf,
+    },
+    buffer,
+  );
   // the block is laid out at its maximum from the start (Block takes the backing's length, capped at the maximum), so
   // it never asks to grow
   const backing: BlockBacking = { buffer: () => buffer, grow: (toBytes) => toBytes <= buffer.byteLength };
   createHeapOn(configuredHeapSizes(), backing);
-  const header = new Int32Array(buffer, 0, (HEAP_MAX >>> 2) + 1);
-  // NativeModule.memory is a WebAssembly.Memory; the JVM reads only its `buffer` (tables.ts openTables compares it with
-  // the heap's) and the host never grows
-  const memory = { buffer, grow: (): number => { throw new RangeError("the host's block has a fixed length"); } } as unknown as WebAssembly.Memory;
-  return {
-    memory,
-    alloc: (bytes) => (bytes >= 0 && bytes <= header[HEAP_MAX >>> 2]! ? n.alloc(bytes) >>> 0 : 0),
-    layoutVersion: () => n.layout_version() >>> 0,
-    selftest: (x) => n.selftest(x) >>> 0,
-    classRecord: (id) => n.class_record(id) >>> 0,
-    methodRecord: (id) => n.method_record(id) >>> 0,
-    assignable: (from, to) => n.assignable(from, to) !== 0,
-    select: (receiver, method, iface) => n.select(receiver, method, iface ? 1 : 0) >>> 0,
-    slotCheck: (thread, at, count, ref, mode) => n.slot_check(thread, at, count, ref, mode) >>> 0,
-    run: n.run,
-    fmod: n.fmod,
-    fmodf: n.fmodf,
-  };
+  return module;
 }

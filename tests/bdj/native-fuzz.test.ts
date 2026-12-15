@@ -52,7 +52,7 @@ import {
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
-import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
+import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { codeFor, codeRejection, forceMidWorkCollections, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
@@ -312,7 +312,7 @@ function makeMethod(r: (n: number) => number, name: string, entries: readonly En
   return { name, desc: RETURN_DESCS[ret - 0xac]!, maxLocals, maxStack, code };
 }
 
-let native: NativeModule;
+let native: WasmNativeModule;
 let jvm: Jvm;
 let thread: JThread;
 
