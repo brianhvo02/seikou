@@ -30,7 +30,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
-import type { JMethod } from '@seikou/bdj/jvm/loader';
+import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { I32, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { Block, memoryBacking as backingOf } from '@seikou/bdj/jvm/block';
 import { Q_GETFIELD, Q_GETSTATIC, Q_PUTFIELD, Q_PUTSTATIC, fieldKind, resolveClass, resolveField } from '@seikou/bdj/jvm/interpreter';
@@ -38,7 +38,7 @@ import { executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { KIND_SLOTS, OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES } from '@seikou/bdj/jvm/native/code-check';
 import {
-  EXIT_BUDGET, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
+  EXIT_BUDGET, EXIT_NO_ROOM, EXIT_RESOLVE, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, HEAP_ALLOCATIONS, HEAP_HEADER_BYTES, HEAP_HEADS, HEAP_LARGE_HEAD, HEAP_MARKS,
   HEAP_MARKS_BYTES, HEAP_ROOM, HEAP_SIZE, HEAP_STARTS, HEAP_STARTS_BYTES, HEAP_TOP, HEAP_USED, QUICK_ANEWARRAY, QUICK_CHECKCAST, QUICK_INSTANCEOF,
   QUICK_LDC, QUICK_LDC2_W, QUICK_LDC_W, QUICK_NEW, QUICK_NEWARRAY, THROW_NEW_ARITHMETIC, THROW_NEW_ARRAY_INDEX, THROW_NEW_ARRAY_STORE,
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY,
@@ -58,6 +58,7 @@ const BOOT = [
 const SIZES: HeapSizes = { initial: 32 * 1024 * 1024, max: 128 * 1024 * 1024 };
 const METHODS = Number(process.env['BDJ_FUZZ_METHODS'] ?? 20_000);
 const OBJECT_METHODS = Number(process.env['BDJ_FUZZ_OBJECT_METHODS'] ?? 5_000);
+const DRIVEN_METHODS = Number(process.env['BDJ_FUZZ_DRIVEN_METHODS'] ?? 1_500);
 const SEED = Number(process.env['BDJ_FUZZ_SEED'] ?? 20261214);
 /** Instructions each run may take. */
 const BUDGET = 3000;
@@ -279,7 +280,8 @@ let native: NativeModule;
 let jvm: Jvm;
 let thread: JThread;
 
-beforeAll(async () => {
+/** A heap, module, virtual machine and native thread of their own, made afresh. */
+async function freshHeap(): Promise<void> {
   resetHeap();
   native = await loadNativeModule(readNativeModule(), heapBlockSizes(SIZES));
   createHeapOn(SIZES, backingOf(native.memory));
@@ -287,13 +289,17 @@ beforeAll(async () => {
   jvm = new Jvm({ bootJars: BOOT, nowMs: clock.nowMs, setTimer: clock.setTimer, stdout: () => {}, stderr: () => {}, native });
   thread = new JThread(3_000_000, null);
   expect(createNativeThread(jvm, thread)).not.toBeNull();
-}, 120_000);
+}
 
-afterAll(() => {
+/** Gives the heap, the virtual machine and the thread up. */
+function dropHeap(): void {
   thread.native?.finish();
   jvm.dispose();
   resetHeap();
-});
+}
+
+beforeAll(freshHeap, 120_000);
+afterAll(dropHeap);
 
 /** A method's name, code and limits, for a message. */
 function describeMethod(cls: string, am: AsmMethod): string {
@@ -396,6 +402,19 @@ describe('random methods the check accepts', () => {
 const BOX = 'z/Box';
 const BOX_FIELDS: readonly [string, string][] = [['i', 'I'], ['b', 'B'], ['f', 'F'], ['j', 'J'], ['d', 'D'], ['r', 'Ljava/lang/Object;']];
 const slotsOfDesc = (desc: string): number => (desc === 'J' || desc === 'D' ? 2 : 1);
+/** Defines the sandbox class (once) and initialises it through the driver, as a static access in C would have it. */
+function defineBox(): JClass {
+  if (jvm.loader.loadBoot(BOX) === null) {
+    jvm.loader.define(BOX, assembleClass(BOX, [
+      { name: 'touch', desc: '()I', maxLocals: 0, code: [0xb2, { c: ['field', BOX, 'si', 'I'] }, 0xac] },
+    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }), null, null);
+  }
+  const box = jvm.loader.loadBoot(BOX)!;
+  expect(executeNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
+  for (const name of TYPE_CLASSES) jvm.loader.loadBoot(name);
+  return box;
+}
+
 /** The classes the type tests and anewarray name. */
 const TYPE_CLASSES = [BOX, 'java/lang/Object', 'java/lang/String', '[I', '[Ljava/lang/Object;', 'java/lang/Cloneable'];
 
@@ -453,13 +472,7 @@ for (let at = HEAP_HEADS; at < 192; at += 4) ALLOCATOR_WORDS.add(at);
 describe('random methods of objects and arrays, references forged', () => {
   it(`never reach outside the Java objects, the frame or the allocator's words (${OBJECT_METHODS} methods, seed ${SEED})`, () => {
     const r = rng(SEED ^ 0x0b1ec7);
-    // the class, initialised (through the driver, as a static access in C would have it)
-    jvm.loader.define(BOX, assembleClass(BOX, [
-      { name: 'touch', desc: '()I', maxLocals: 0, code: [0xb2, { c: ['field', BOX, 'si', 'I'] }, 0xac] },
-    ], BOX_FIELDS.map(([n, d]) => [`s${n}`, d] as [string, string]), 'java/lang/Object', { instanceFields: BOX_FIELDS }), null, null);
-    const box = jvm.loader.loadBoot(BOX)!;
-    expect(executeNative(jvm, native, box.methods.get('touch()I')!, [], { thread })).toMatchObject({ exit: EXIT_RETURNED });
-    for (const name of TYPE_CLASSES) jvm.loader.loadBoot(name);
+    const box = defineBox();
 
     // every method made, checked and quickened (but for its reference constants) before the sandbox exists
     const perClass = 50;
@@ -638,3 +651,138 @@ describe('random methods of objects and arrays, references forged', () => {
     for (const k of ['budget', 'returned', 'resolve', 'no room', 'null', 'index', 'cast', 'verify']) expect(counts[k] ?? 0, k).toBeGreaterThan(0);
   }, 600_000);
 });
+
+/** The classes whose initialisers the driven methods trigger, one static int each. */
+const LATE_CLASSES = 8;
+
+describe('random methods of objects and arrays through the driver', () => {
+  // a heap of their own: the forged lengths and headers above leave one that no collection may walk
+  beforeAll(async () => {
+    dropHeap();
+    await freshHeap();
+  }, 120_000);
+
+  it(`resolve, initialise and allocate as the driver carries out, with references into the sandbox (${DRIVEN_METHODS} methods, seed ${SEED})`, () => {
+    const r = rng(SEED ^ 0xd21fe5);
+    // classes not yet initialised, each with an initialiser that allocates
+    for (let k = 0; k < LATE_CLASSES; k++) {
+      const name = `z/Late${k}`;
+      jvm.loader.define(name, assembleClass(name, [
+        { name: '<clinit>', desc: '()V', access: 0x0008, maxLocals: 0, maxStack: 2, code: [0x10, 3, 0xbc, 10, 0x57, 0x10, 7, 0xb3, { c: ['field', name, 'x', 'I'] }, 0xb1] },
+      ], [['x', 'I']]), null, null);
+    }
+    let late = 0;
+    // The code check knows widths, not types, and neither interpreter tests an object's class at a field access: a
+    // field store into an object smaller than the box runs over into the next object, and an int stored into a
+    // reference field is traced by the next collection, which then finds the heap corrupt. These methods make and
+    // name only objects at least as large as the box, with no reference elements, and never write a reference
+    // field, so the heap stays whole and is collected as they run.
+    const entries: readonly Entry[] = [
+      ...OBJECT_ENTRIES.filter((e) => !['field', 'newarray', 'anewarray', 'multianewarray'].includes(e.name)),
+      { name: 'field', weight: 10, make: (c) => {
+        const [name, desc] = BOX_FIELDS[c.r(BOX_FIELDS.length)]!;
+        const ref: Item = { c: ['field', BOX, name, desc] };
+        const sref: Item = { c: ['field', BOX, `s${name}`, desc] };
+        const w = slotsOfDesc(desc);
+        const write = desc[0] !== 'L' && c.r(2) === 0;
+        if (c.r(2) === 0) return write ? objEffect(c, 1 + w, 0, [0xb5, ref]) : objEffect(c, 1, w, [0xb4, ref]);
+        return write ? objEffect(c, w, 0, [0xb3, sref]) : objEffect(c, 0, w, [0xb2, sref]);
+      } },
+      // 64 elements: 80 bytes and more, larger than the box; now and then a negative count
+      { name: 'newarray', weight: 3, make: (c) => objEffect(c, 0, 1, [0x10, c.r(8) === 0 ? 0xff : 64, 0xbc, 4 + c.r(8)]) },
+      { name: 'late static', weight: 2, make: (c) => {
+        const ref: Item = { c: ['field', `z/Late${(late + c.r(2)) % LATE_CLASSES}`, 'x', 'I'] };
+        return c.r(2) === 0 ? objEffect(c, 0, 1, [0xb2, ref]) : objEffect(c, 1, 0, [0xb3, ref]);
+      } },
+    ];
+    // objects the reference constants name: boxes and arrays, made before the methods run
+    const loader = jvm.loader;
+    const box = defineBox();
+    const prim = (d: 'B' | 'I' | 'J'): number => loader.arrayOf(loader.primitive(d)).classId;
+    const targets: number[] = [];
+    for (let k = 0; k < 8; k++) {
+      targets.push(allocate(box.classId, 0, false), allocate(prim('I'), 16, false), allocate(prim('J'), 8, false), allocate(prim('B'), 64, false));
+    }
+    expect(Math.min(...targets.map((t) => (U32[t >>> 2] === box.classId ? instanceBytes(box.classId) : 80)))).toBeGreaterThanOrEqual(instanceBytes(box.classId));
+    let holding = true;
+    jvm.natives.addRoots({ roots: (exact) => void (holding && targets.forEach((t) => exact(t))) });
+
+    const perClass = 50;
+    const made: { cls: string; am: AsmMethod; m: JMethod }[] = [];
+    let generated = 0;
+    for (let c = 0; c * perClass < DRIVEN_METHODS; c++) {
+      late = c;
+      const methods = Array.from({ length: Math.min(perClass, DRIVEN_METHODS - c * perClass) }, (_, k) => makeMethod(r, `d${k}`, entries));
+      generated += methods.length;
+      const name = `z/Driven${c}`;
+      jvm.loader.define(name, assembleClass(name, methods), null, null);
+      const cls = jvm.loader.loadBoot(name)!;
+      for (const am of methods) {
+        const m = cls.methods.get(`${am.name}()V`)!;
+        if (codeFor(m) === 0) continue;
+        // some reference constants name a sandbox object before the first run; the rest the driver resolves
+        const bytes = m.code!.code;
+        for (const pc of instructionPcs(bytes)) {
+          const op = bytes[pc]!;
+          if ((op === 0x12 || op === 0x13) && r(2) === 0) quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [targets[r(targets.length)]!]);
+        }
+        made.push({ cls: name, am, m });
+      }
+    }
+
+    const counts: Record<string, number> = { methods: generated, accepted: made.length };
+    const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
+    const wrong: string[] = [];
+    const topBefore = U32[HEAP_TOP >>> 2]!;
+    const collectionsBefore = jvm.memoryStats().heapCollections;
+    let ran = 0;
+    try {
+      for (const x of made) {
+        const what = describeMethod(x.cls, x.am);
+        const quickBefore = quickCount(x.m);
+        try {
+          const o = executeNative(jvm, native, x.m, [], { thread, budget: BUDGET });
+          if (o.exit === 'rejected') wrong.push(`${what}: rejected (${o.reason})`);
+          else if (o.exit === EXIT_RETURNED) count('returned');
+          else if (o.exit === EXIT_BUDGET) count('budget');
+          else if (o.exit === EXIT_THROW_NEW || o.exit === EXIT_THROW) count(`throw ${o.exception!.cls.replace(/^java\/lang\//, '')}`);
+          else wrong.push(`${what}: exit ${o.exit}`);
+        } catch (e) {
+          wrong.push(`${what}: ${(e as Error).message}`);
+        }
+        if (quickCount(x.m) > quickBefore) count('resolved');
+        // a collection now and then, which traces and sweeps what the methods left
+        if (++ran % 100 === 0) {
+          try {
+            jvm.collect();
+          } catch (e) {
+            wrong.push(`after ${what}: ${(e as Error).message}`);
+          }
+        }
+        if (thread.native!.depth() !== 0) wrong.push(`${what}: the thread was left with frames`);
+        if (wrong.length > 20) break;
+      }
+    } finally {
+      holding = false;
+    }
+    const initialised = Array.from({ length: LATE_CLASSES }, (_, k) => loader.loadBoot(`z/Late${k}`)!).filter((c) => c.state === 'initialized').length;
+    counts['initialised'] = initialised;
+    counts['allocated bytes'] = U32[HEAP_TOP >>> 2]! - topBefore;
+    counts['collections'] = jvm.memoryStats().heapCollections - collectionsBefore;
+    console.log(`native driven fuzz: ${JSON.stringify(counts)}`);
+    expect(wrong.slice(0, 5), `${wrong.length} of ${made.length} accepted methods`).toEqual([]);
+    expect(made.length).toBeGreaterThan(generated / 4);
+    expect(initialised).toBeGreaterThan(LATE_CLASSES / 2);
+    expect(counts['resolved'] ?? 0).toBeGreaterThan(made.length / 4);
+    expect(counts['collections']).toBeGreaterThan(0);
+    for (const k of ['returned', 'budget', 'throw NullPointerException', 'throw VerifyError', 'throw NegativeArraySizeException', 'throw ClassCastException']) expect(counts[k] ?? 0, k).toBeGreaterThan(0);
+  }, 600_000);
+});
+
+/** How many of `m`'s instructions in the block are quick forms. */
+function quickCount(m: JMethod): number {
+  const at = codeFor(m) >>> 2;
+  let n = 0;
+  for (const pc of instructionPcs(m.code!.code)) if (U32[at + pc]! >= 0x100) n++;
+  return n;
+}
