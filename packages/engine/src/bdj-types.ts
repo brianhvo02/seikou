@@ -161,9 +161,14 @@ export interface JvmMemoryStats {
   readonly vfsUsedBytes: number;
   /** /jdk/lib/ files read from rt-bdj.jar. */
   readonly jdkFileBytes: number;
-  /** The Java heap: the bytes its objects take now (live or not yet collected), the bytes its block has, its maximum. */
+  /** The Java heap: the bytes its objects take now (live or not yet collected). */
   readonly heapUsedBytes: number;
+  /**
+   * The bytes the heap's block of memory has now, the allocator's header and its two bitmaps (1/32 of the block's
+   * maximum together) included: what the heap costs the device.
+   */
   readonly heapBlockBytes: number;
+  /** The most bytes the heap's objects may take (its soft maximum). */
   readonly heapMaxBytes: number;
   /** Collections the heap has run. The heap is the process's, so every JVM in it is counted. */
   readonly heapCollections: number;

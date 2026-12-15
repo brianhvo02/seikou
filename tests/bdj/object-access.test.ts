@@ -23,7 +23,10 @@ const CONVERTED: string[] = [
  * objects live in, and the interpreter, whose instruction loop reads and writes storage inline because, with no
  * JavaScript JIT, a call per field or array instruction costs about as much as the instruction itself. The block and
  * its collector are the storage itself. So is every file under ALLOWED_DIRS: `jvm/native/`, the code that lays out
- * the block for a second party allocating from it and running over the same memory.
+ * the block for a second party allocating from it and running over the same memory. A file there may import ALL of
+ * the storage, views, allocators and side tables included, not only the layout: the driver that will hand the native
+ * loop its work reads and writes objects, frames and the allocator's words exactly as the interpreter does, for the
+ * same reason (a call per access costs as much as the access without a JavaScript JIT).
  */
 const ALLOWED_DIRS = ['packages/bdj/src/jvm/native/'];
 const ALLOWED = [
@@ -40,7 +43,14 @@ const allowed = (file: string): boolean => ALLOWED.includes(file) || ALLOWED_DIR
 
 /** The modules that hold the storage, as paths from the repository without `.ts`. */
 const STORE = 'packages/bdj/src/jvm/store';
-const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/bdj/src/jvm/collector', 'packages/bdj/src/jvm/native/layout']);
+const STORAGE_MODULES = new Set([
+  STORE,
+  'packages/bdj/src/jvm/block',
+  'packages/bdj/src/jvm/collector',
+  'packages/bdj/src/jvm/native/layout',
+  // the file layout.ts is generated from: importing it gives the same constants
+  'packages/bdj/native/layout.json',
+]);
 
 /**
  * What of store.ts is storage, which only the ALLOWED files may import as a value: the block's typed views (an object
@@ -53,8 +63,9 @@ const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/
  * whose fields are then read only through object.ts). Every value block.ts and collector.ts export is storage
  * (Block, HEADER_BYTES, MAX_CLASS_BYTES, Collector, objectBytes); their types are not. Every value of jvm/native/layout.ts
  * (the file generated from packages/bdj/native/layout.json) is storage too: its constants are the block's header words,
- * the bitmaps' places and the object header's words, and whoever knows them knows the object layout. A type-only
- * import never is: it cannot reach memory.
+ * the bitmaps' places and the object header's words, and whoever knows them knows the object layout. So is
+ * anything of packages/bdj/native/layout.json, which holds the same numbers. A type-only import never is: it cannot
+ * reach memory.
  */
 const STORAGE_NAMES = new Set([
   'I8', 'U8', 'U16', 'I16', 'I32', 'U32', 'F32', 'F64', 'I64',
@@ -277,6 +288,8 @@ describe('object access convention', () => {
     expect(storageImports(f, "import { HEADER_BYTES } from '../block';\n")).toEqual(["1: HEADER_BYTES from '../block'"]);
     expect(storageImports(f, "import { HEAP_TOP } from '../native/layout';\n")).toEqual(["1: HEAP_TOP from '../native/layout'"]);
     expect(storageImports('packages/bdj-classlib/intrinsics/y.ts', "import { SLOT_BYTES } from '@seikou/bdj/jvm/native/layout';\n")).toEqual(["1: SLOT_BYTES from '@seikou/bdj/jvm/native/layout'"]);
+    expect(storageImports(f, "import layout from '../../../native/layout.json';\n")).toEqual(["1: layout from '../../../native/layout.json'"]);
+    expect(storageImports(f, "import { sections } from '../../../native/layout.json';\n")).toEqual(["1: sections from '../../../native/layout.json'"]);
     expect(storageImports(f, "const x = 1;\nimport * as S from '../store';\n")).toEqual(["2: * as S from '../store'"]);
     expect(storageImports(f, "export { I32 } from '../store';\n")).toEqual(["1: I32 from '../store'"]);
     expect(storageImports('packages/bdj-classlib/intrinsics/y.ts', "import { F64 } from '@seikou/bdj/jvm/store';\n")).toEqual(["1: F64 from '@seikou/bdj/jvm/store'"]);
