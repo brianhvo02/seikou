@@ -43,6 +43,11 @@ export function ${name}(...a: Parameters<typeof ${name}__timed>): ReturnType<typ
   },
 };
 
+// the layout version of the layout.ts the bundle is built from, which the host compares with its C code's at start
+const layout = await readFile(new URL('../../../packages/bdj/src/jvm/native/layout.ts', import.meta.url), 'utf8');
+const version = /^export const LAYOUT_VERSION = 0x([0-9a-f]+);$/m.exec(layout)?.[1];
+if (version === undefined) throw new Error('layout.ts has no LAYOUT_VERSION');
+
 await build({
   entryPoints: [entry],
   bundle: true,
@@ -51,6 +56,7 @@ await build({
   mainFields: ['module', 'main'],
   define: { 'import.meta.url': '"file:///bundle.js"' },
   outfile,
+  banner: { js: `// bdj-layout-version: ${version}` },
   logLevel: 'warning',
   plugins: mode === 'link' ? [linkTimes] : [],
 });

@@ -190,6 +190,8 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
     ("run", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(host_run(u32(arg(c, n, a, 0)), Int32(bitPattern: u32(arg(c, n, a, 1)))))) }),
     ("fmod", { c, _, _, n, a, _ in JSValueMakeNumber(c, bdj_fmod(arg(c, n, a, 0), arg(c, n, a, 1))) }),
     ("fmodf", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_fmodf(Float(arg(c, n, a, 0)), Float(arg(c, n, a, 1))))) }),
+    // the C collector over the block (collect.c), which collector.ts calls with the record and roots past the top
+    ("collect", { c, _, _, n, a, _ in JSValueMakeNumber(c, Double(bdj_collect(u32(arg(c, n, a, 0)), u32(arg(c, n, a, 1)), u32(arg(c, n, a, 2))))) }),
     ("stats_start", { c, _, _, _, _, _ in host_stats_start(); return JSValueMakeUndefined(c) }),
     ("stats_read", { c, _, _, _, _, _ in
         var out = [Double](repeating: 0, count: Int(HOST_STATS_COUNT))
@@ -212,7 +214,6 @@ let functions: [(String, JSObjectCallAsFunctionCallback)] = [
         return JSObjectMakeArray(c, values.count, &values, nil)
     }),
     ("timer_cost_ns", { c, _, _, _, _, _ in JSValueMakeNumber(c, host_timer_cost_ns()) }),
-    // the collector in C would be given to JavaScript here, as `collect`; TypeScript's collector runs over the block
 ]
 for (name, f) in functions {
     let s = jsString(name)
@@ -244,6 +245,13 @@ print("host: \(Block.reserved >> 20) MB reserved for the block, C layout version
 // run.sh wraps the bundle (ESM, with top-level awaits and no imports or exports) in an async function, so the script's
 // value is the promise of its end: the C API evaluates scripts, not modules
 guard let source = readText(args[1]) else { fatal("cannot read \(args[1])") }
+// the layout the bundle was built with (bundle.mjs writes it in a comment from the layout.ts it bundles) must be the C
+// code's, or the two would read the block's words in different places
+guard let mark = source.range(of: "// bdj-layout-version: ") else { fatal("the bundle does not say what layout it was built with: rebuild it with run.sh") }
+let bundleLayout = UInt32(source[mark.upperBound...].prefix(while: { $0.isHexDigit }), radix: 16)
+if bundleLayout != bdj_layout_version() {
+    fatal("the bundle was built with layout version \(bundleLayout.map { String($0, radix: 16) } ?? "?"), but the C code has \(String(bdj_layout_version(), radix: 16)): run npm run bdj-native:layout and build both again")
+}
 var settled = false
 let promise = context.evaluateScript(source, withSourceURL: URL(fileURLWithPath: args[1]))
 let onDone: @convention(block) (JSValue) -> Void = { _ in settled = true }

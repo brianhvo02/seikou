@@ -3,8 +3,7 @@
  * The BD-J C module compiled into the benchmark's native host (main.swift), as the NativeModule the JVM uses for the
  * WebAssembly one. The host puts `__bdjNative` on the global object: `open`, which opens the block's bytes at the start
  * of the host's reservation and answers them as one ArrayBuffer over that memory (no copy), and the module's functions
- * (JSObjectMakeFunctionWithCallback), which take and give numbers only. The collector stays TypeScript's: it works on
- * the same bytes through the ArrayBuffer.
+ * (JSObjectMakeFunctionWithCallback), which take and give numbers only, the C collector (`collect`) among them.
  */
 import type { BlockBacking } from '@seikou/bdj/jvm/block';
 import { nativeModuleFrom, type NativeModule } from '@seikou/bdj/jvm/native/module';
@@ -43,11 +42,8 @@ export interface HostNative {
   keys_read(): number[];
   /** What one reading of the counters' clock costs, in nanoseconds. */
   timer_cost_ns(): number;
-  /**
-   * The place for the collector in C, when there is one: JavaScript's collector runs over the block for now, and the
-   * host installs no such function.
-   */
-  collect?: (...args: number[]) => number;
+  /** The C collector (bdj_collect), which collector.ts calls with the record and roots it wrote past the block's top. */
+  collect(rootsAt: number, exactCount: number, maybeCount: number): number;
 }
 
 /** The host's `__bdjNative`, when this runs in the native host. */
@@ -57,7 +53,8 @@ export function hostNative(): HostNative | undefined {
 
 /**
  * The host's C module, with the process's heap made on its block at `sizes` (store.ts createHeapOn; the configured
- * sizes by default, which a Jvm must then ask for too, or it discards the heap):
+ * sizes by default, which a Jvm must then ask for too, or it discards the heap). The module is registered before the
+ * heap is made, so the heap has the C collector's reserve past its top and is collected in C, as in native mode:
  * call once, before the first Jvm, and give the module to every Jvm as `JvmOptions.native`. The host's memory is fresh
  * from mmap, so zero; a second heap on it would need it zeroed again (createHeapOn clears nothing).
  */
@@ -77,12 +74,13 @@ export function hostModule(n: HostNative, sizes: HeapSizes = configuredHeapSizes
       bdj_run: n.run,
       bdj_fmod: n.fmod,
       bdj_fmodf: n.fmodf,
+      bdj_collect: n.collect,
     },
     buffer,
   );
   // the block is laid out at its maximum from the start (Block takes the backing's length, capped at the maximum), so
   // it never asks to grow
   const backing: BlockBacking = { buffer: () => buffer, grow: (toBytes) => toBytes <= buffer.byteLength };
-  createHeapOn(sizes, backing);
+  if (createHeapOn(sizes, backing).collectorReserve === 0) throw new Error('the heap on the host block has no collector reserve: the C collector cannot run');
   return module;
 }
