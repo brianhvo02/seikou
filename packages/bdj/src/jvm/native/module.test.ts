@@ -84,6 +84,16 @@ describe('the C module', () => {
     );
   });
 
+  it('refuses, changing nothing, any size Block.alloc refuses: never wrapping one to 32 bits', async () => {
+    const { mod, b } = await blockOnModule(PAGE, 8 * 1024 * 1024);
+    mod.alloc(40);
+    const before = front(b).slice();
+    for (const n of [2 ** 32 + 8, 2 ** 31, NaN, -8, Infinity, -Infinity, b.maxBytes + 1]) {
+      expect(mod.alloc(n)).toBe(0);
+      expect(Buffer.compare(Buffer.from(front(b)), Buffer.from(before))).toBe(0);
+    }
+  });
+
   it('allocates from the same heap as TypeScript: 20,000 mixed allocations and frees never overlap', async () => {
     const next = rng(20261215);
     const limit = 32 * 1024 * 1024;

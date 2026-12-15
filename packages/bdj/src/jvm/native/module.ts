@@ -7,7 +7,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import { LAYOUT_VERSION } from './layout';
+import { HEAP_MAX, LAYOUT_VERSION } from './layout';
 
 /** The bytes of a WebAssembly page. */
 const PAGE_BYTES = 65536;
@@ -27,7 +27,9 @@ export interface NativeModule {
    * taken from a size class's free list, zeroed, or from the never-used end of the block, with the start bit and the
    * header's accounting written; 0, with nothing changed, whenever TypeScript's allocator must do it instead (the room
    * would go below 0, the block would have to grow, or a span over 256 bytes might come from the large free list).
-   * No class id is written: the caller writes the object's header before anything can run a collection.
+   * No class id is written: the caller writes the object's header before anything can run a collection. Answers 0
+   * without calling C for what `Block.alloc` refuses: any `bytes` that is not a finite number from 0 to the block's
+   * maximum (WebAssembly would wrap it to 32 bits).
    */
   alloc(bytes: number): number;
   /** The layout version the module was built from (`LAYOUT_VERSION` of the layout it was built with). */
@@ -51,7 +53,7 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
   }
   return {
     memory,
-    alloc: (n) => e.bdj_alloc(n) >>> 0,
+    alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
     layoutVersion: () => e.bdj_layout_version(),
   };
 }
