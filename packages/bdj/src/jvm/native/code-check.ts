@@ -21,9 +21,12 @@
  *      second slot of a long or double) is below max_locals; every constant-pool operand is of the kind its
  *      instruction needs, with a well-formed descriptor; newarray names a primitive type and multianewarray at least
  *      one dimension; invokeinterface's count byte is its argument slots plus one and its last byte 0, and
- *      invokedynamic's two last bytes are 0, as the format requires. The last instruction cannot fall through (a
+ *      invokedynamic's two last bytes are 0, as the format requires; every return instruction is the one the method's
+ *      descriptor returns by (return for V; ireturn for Z, B, C, S and I; lreturn for J; freturn for F; dreturn for
+ *      D; areturn for a reference). The last instruction cannot fall through (a
  *      return, athrow, goto, goto_w, ret, or a switch). The code is 1 to 65,535 bytes, the arguments fit max_locals,
- *      and the frame fits a thread's values area.
+ *      and the frame fits a thread's values area; the
+ *      method's descriptor is well formed.
  *   2. Targets: every branch, switch target and default lands inside the code on an instruction's start; every
  *      exception handler's start and entry do too, its end does or is the code's length, and its range is not empty.
  *   3. Operand stack depths, in slots, over the code reachable from pc 0: each instruction's pops and pushes (from the
@@ -44,9 +47,14 @@
  * The contract for whoever resumes the C loop. The loop is safe only while the frames it runs keep the depths this
  * check proved, so code that changes a frame between runs keeps them:
  *   - On resuming after an exit, the frame's sp is exactly what the instruction's effect as checked here gives: for a
- *     call, the arguments its call site's descriptor names popped and the result that descriptor names pushed; for
- *     field access and ldc, the slots their constant's descriptor or kind gives; at an exception handler's entry, the
- *     locals' end plus one (depth 1, the exception), whatever the depth was where it was thrown.
+ *     call, the arguments its call site's descriptor names popped and the result that descriptor names pushed (a
+ *     method run for the call has the call site's argument and result slots, and a return leaves the caller's sp by
+ *     the call site's result slots, whatever the return instruction: a method's return instructions are checked
+ *     against its own descriptor only); for field access and ldc, the slots their constant's descriptor or kind
+ *     gives; at an exception handler's entry, the locals' end plus one (depth 1, the exception), whatever the depth
+ *     was where it was thrown.
+ *   - A method's return instructions return by its descriptor: TypeScript reads a returned value by the method's
+ *     descriptor, and the loop moves the slots its return instruction names.
  *   - A call site whose resolved method's descriptor differs from the site's own (a signature-polymorphic call such as
  *     MethodHandle.invoke) still leaves the site's descriptor's effect: the site's descriptor is what was checked.
  *   - A pc the loop resumes at is one the check reached: the instruction after the one that exited, a branch target,
@@ -79,6 +87,8 @@ export interface CodeInput {
   readonly handlers: readonly ExceptionHandler[];
   /** The local variable slots the arguments take, this included. */
   readonly argSlots: number;
+  /** The method's descriptor: its return type names the one return instruction the code may use. */
+  readonly desc: string;
   /** The class's constant pool, as parsed. */
   readonly cp: readonly CpEntry[];
   /** The pcs of the gotos the class library's loop hooks replaced with 0xcb; none when absent. */
@@ -249,6 +259,27 @@ export function descriptorSlots(d: string): { args: number; ret: number } | null
   return r !== null && r.end === d.length ? { args, ret: r.slots } : null;
 }
 
+/**
+ * The return instruction a method of descriptor `d` returns by (0xac ireturn to 0xb1 return); null when `d` is not a
+ * method descriptor.
+ */
+export function returnOpcode(d: string): number | null {
+  if (descriptorSlots(d) === null) return null;
+  const r = d.charCodeAt(d.indexOf(')') + 1);
+  switch (r) {
+    case 0x56: return 0xb1; // V
+    case 0x4a: return 0xad; // J
+    case 0x46: return 0xae; // F
+    case 0x44: return 0xaf; // D
+    case 0x4c: // L
+    case 0x5b: return 0xb0; // [
+    default: return 0xac; // Z B C S I
+  }
+}
+
+/** The return instructions' names, from ireturn (0xac). */
+const RETURN_NAMES = ['ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn', 'return'];
+
 /** Checks `input`'s code: see the comment at the top of the file. Never throws. */
 export function checkCode(input: CodeInput): CodeVerdict {
   try {
@@ -269,6 +300,7 @@ export function checkMethodCode(m: JMethod): CodeVerdict {
     maxLocals: code.maxLocals,
     handlers: code.handlers,
     argSlots: m.argSlots,
+    desc: m.desc,
     cp: m.cls.file?.cp ?? [],
     hookedGotos: m.loopHooks,
   });
@@ -355,6 +387,8 @@ function check(input: CodeInput): Uint32Array | null {
   if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`);
   if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`);
   if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
+  const returns = returnOpcode(input.desc);
+  if (returns === null) fail(`the method's descriptor ${input.desc} is not one`);
 
   const u1 = (i: number): number => code[i]!;
   const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
@@ -436,7 +470,9 @@ function check(input: CodeInput): Uint32Array | null {
     else if (op >= 0x1a && op <= 0x2d) local(pc, (op - 0x1a) & 3, KIND_SLOTS[(op - 0x1a) >> 2]!);
     else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
     else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
-    else if (op === 0x12 || op === 0x13) {
+    else if (op >= 0xac && op <= 0xb1) {
+      if (op !== returns) fail(`pc ${pc}: ${RETURN_NAMES[op - 0xac]} in a method of descriptor ${input.desc}, which returns by ${RETURN_NAMES[returns! - 0xac]}`);
+    } else if (op === 0x12 || op === 0x13) {
       constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
       pop = 0;
       push = 1;

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseClassFile, type CpEntry, type ExceptionHandler } from '../classfile';
 import { ZipArchive } from '../zip';
-import { OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES, KIND_SLOTS, checkCode, descriptorSlots, fieldSlots, isEnd, isWideSub, type CodeInput, type CodeVerdict } from './code-check';
+import { OPCODE_LENGTH, OPCODE_POPS, OPCODE_PUSHES, KIND_SLOTS, checkCode, descriptorSlots, fieldSlots, isEnd, isWideSub, returnOpcode, type CodeInput, type CodeVerdict } from './code-check';
 import { THREAD_MAX_SLOTS } from './layout';
 
 /** A small constant pool: an int, a long, a String, a class, a static field of type J, methods (JJ)I and ()V. */
@@ -41,9 +41,12 @@ const CP: readonly CpEntry[] = [
   { tag: 'indy', bsm: 0, nat: 15 }, // 20: ()V
 ];
 
-/** A method of `code` with room to spare unless told otherwise. */
+/** A descriptor that returns by the code's last byte when that is a return instruction, else ()V. */
+const descFor = (code: readonly number[]): string => ['()I', '()J', '()F', '()D', '()Ljava/lang/Object;', '()V'][code[code.length - 1]! - 0xac] ?? '()V';
+
+/** A method of `code` with room to spare unless told otherwise, of a descriptor its last return instruction fits. */
 function input(code: readonly number[], o: Partial<Omit<CodeInput, 'code'>> = {}): CodeInput {
-  return { code: new Uint8Array(code), maxStack: 4, maxLocals: 4, argSlots: 0, handlers: [], cp: CP, ...o };
+  return { code: new Uint8Array(code), maxStack: 4, maxLocals: 4, argSlots: 0, desc: descFor(code), handlers: [], cp: CP, ...o };
 }
 const handler = (startPc: number, endPc: number, handlerPc: number): ExceptionHandler => ({ startPc, endPc, handlerPc, catchType: 0 });
 const be4 = (v: number): number[] => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
@@ -240,6 +243,31 @@ describe('descriptors', () => {
   });
 });
 
+describe('return instructions', () => {
+  it("are each the one the method's descriptor returns by", () => {
+    const ops: Record<string, number> = { V: 0xb1, Z: 0xac, B: 0xac, C: 0xac, S: 0xac, I: 0xac, J: 0xad, F: 0xae, D: 0xaf, 'Ljava/lang/String;': 0xb0, '[I': 0xb0, '[[Ljava/lang/Object;': 0xb0 };
+    // a value of each kind to return: nothing, an int, a long, a float, a double, null
+    const pushFor: Record<number, number[]> = { 0xb1: [], 0xac: [0x03], 0xad: [0x09], 0xae: [0x0b], 0xaf: [0x0e], 0xb0: [0x01] };
+    for (const [type, op] of Object.entries(ops)) {
+      expect(returnOpcode(`(IJ)${type}`)).toBe(op);
+      for (const other of [0xac, 0xad, 0xae, 0xaf, 0xb0, 0xb1]) {
+        const i = input([...pushFor[other]!, other], { desc: `()${type}` });
+        if (other === op) expect(accepted(i), `${type} by 0x${other.toString(16)}`).toBe(true);
+        else expect(reason(i), `${type} by 0x${other.toString(16)}`).toMatch(/pc \d+: \w*return in a method of descriptor/);
+      }
+    }
+  });
+
+  it('rejects a method returning a long where its descriptor returns an int, wherever the return is', () => {
+    // bad()I { lconst_0; lreturn }: the call's caller would gain a slot at each return
+    expect(reason(input([0x09, 0xad], { desc: '()I' }))).toBe('pc 1: lreturn in a method of descriptor ()I, which returns by ireturn');
+    // a void method with an ireturn behind a branch, reachable or not
+    expect(reason(input([0x03, 0x99, 0, 4, 0xb1, 0x03, 0xac], { desc: '()V' }))).toMatch(/pc 6: ireturn .*\(\)V/);
+    expect(reason(input([0xb1, 0x03, 0xac], { desc: '()V' }))).toMatch(/pc 2: ireturn/);
+    expect(reason(input([0xb1], { desc: '(I' }))).toMatch(/descriptor \(I is not one/);
+  });
+});
+
 describe('real code', () => {
   /** Every method with code in every class of `jar`, checked from its class file: the count, and each rejection. */
   function checkJar(bytes: Uint8Array): { methods: number; bytes: number; ms: number; rejected: string[] } {
@@ -254,7 +282,7 @@ describe('real code', () => {
         if (m.code === null) continue;
         const slots = descriptorSlots(m.desc);
         if (slots === null) throw new Error(`${name} ${m.name}${m.desc}: no descriptor`);
-        const v = checkCode({ code: m.code.code, maxStack: m.code.maxStack, maxLocals: m.code.maxLocals, handlers: m.code.handlers, cp: file.cp, argSlots: slots.args + ((m.access & 0x0008) !== 0 ? 0 : 1) });
+        const v = checkCode({ code: m.code.code, maxStack: m.code.maxStack, maxLocals: m.code.maxLocals, handlers: m.code.handlers, cp: file.cp, argSlots: slots.args + ((m.access & 0x0008) !== 0 ? 0 : 1), desc: m.desc });
         methods++;
         codeBytes += m.code.code.length;
         if (!v.ok) rejected.push(`${name} ${m.name}${m.desc}: ${v.reason}`);
@@ -317,6 +345,9 @@ function referenceCheck(input: CodeInput): Uint32Array | null {
   if (n === 0 || n > 65535) fail(`code length ${n}: a method's code is 1 to 65535 bytes`);
   if (input.argSlots > maxLocals) fail(`arguments take ${input.argSlots} slots, past max_locals ${maxLocals}`);
   if (maxLocals + maxStack > THREAD_MAX_SLOTS) fail(`a frame of ${maxLocals + maxStack} slots passes a thread's ${THREAD_MAX_SLOTS}`);
+  const returns = returnOpcode(input.desc);
+  if (returns === null) fail(`the method's descriptor ${input.desc} is not one`);
+  const returnNames = ['ireturn', 'lreturn', 'freturn', 'dreturn', 'areturn', 'return'];
 
   const u1 = (i: number): number => code[i]!;
   const u2 = (i: number): number => (code[i]! << 8) | code[i + 1]!;
@@ -398,7 +429,9 @@ function referenceCheck(input: CodeInput): Uint32Array | null {
     else if (op >= 0x1a && op <= 0x2d) local(pc, (op - 0x1a) & 3, KIND_SLOTS[(op - 0x1a) >> 2]!);
     else if (op >= 0x3b && op <= 0x4e) local(pc, (op - 0x3b) & 3, KIND_SLOTS[(op - 0x3b) >> 2]!);
     else if (op === 0x84 || op === 0xa9) local(pc, u1(pc + 1), 1);
-    else if (op === 0x12 || op === 0x13) {
+    else if (op >= 0xac && op <= 0xb1) {
+      if (op !== returns) fail(`pc ${pc}: ${returnNames[op - 0xac]} in a method of descriptor ${input.desc}, which returns by ${returnNames[returns! - 0xac]}`);
+    } else if (op === 0x12 || op === 0x13) {
       constant(pc, op === 0x12 ? u1(pc + 1) : u2(pc + 1), 'one ldc loads', ['int', 'float', 'string', 'class', 'mtype', 'mhandle']);
       pop = 0;
       push = 1;
@@ -529,7 +562,7 @@ function libraryInputs(): CodeInput[] {
       for (const m of file.methods) {
         if (m.code === null) continue;
         const argSlots = descriptorSlots(m.desc)!.args + ((m.access & 0x0008) !== 0 ? 0 : 1);
-        out.push({ code: m.code.code, maxStack: m.code.maxStack, maxLocals: m.code.maxLocals, handlers: m.code.handlers, cp: file.cp, argSlots });
+        out.push({ code: m.code.code, maxStack: m.code.maxStack, maxLocals: m.code.maxLocals, handlers: m.code.handlers, cp: file.cp, argSlots, desc: m.desc });
       }
     }
   }
@@ -548,7 +581,7 @@ describe('exception tables of any size', () => {
     code[65534] = 0xb1;
     const handlers = new Array<ExceptionHandler>(65535).fill(handler(0, 65535, 65533));
     const start = performance.now();
-    const v = checkCode({ code, maxStack: 1, maxLocals: 0, argSlots: 0, handlers, cp: CP });
+    const v = checkCode({ code, maxStack: 1, maxLocals: 0, argSlots: 0, desc: '()V', handlers, cp: CP });
     const ms = performance.now() - start;
     console.log(`code check: 65,535 instructions under 65,535 handlers in ${ms.toFixed(1)} ms`);
     expect(v.ok).toBe(true);
@@ -592,7 +625,7 @@ describe('exception tables of any size', () => {
         handlers.push(handler(a, e, rnd(3) === 0 ? pcAt() : [3, 5, 8, 10, 11, 13][rnd(6)]! % len));
         if (rnd(3) === 0) handlers.push(handlers[rnd(handlers.length)]!);
       }
-      const i: CodeInput = { code: new Uint8Array(b.code), maxStack: b.maxStack + rnd(2), maxLocals: b.maxLocals, argSlots: b.argSlots, handlers, cp: CP };
+      const i: CodeInput = { code: new Uint8Array(b.code), maxStack: b.maxStack + rnd(2), maxLocals: b.maxLocals, argSlots: b.argSlots, desc: '()V', handlers, cp: CP };
       const got = checkCode(i);
       const want = reference(i);
       n++;
