@@ -421,12 +421,15 @@ describe('the heap and its collector', () => {
     const jvm = newJvm();
     setStress(true);
     // a java.lang.Thread nothing in Java reaches, made outside any thread's code: only thread B holds it, while B lives
-    const threadObject = jvm.heap.newObject(jvm.bootClass('java/lang/Thread'));
+    // (kept by the test until B has it: A's run may collect before, where it links a class)
+    const { keep, release } = keepAlive(jvm);
+    const threadObject = keep(jvm.heap.newObject(jvm.bootClass('java/lang/Thread')));
     let b: JThread | null = null;
     jvm.natives.register({
       // thread A starts thread B, then waits on the host
       'T.go()V': (ctx) => {
         b = ctx.jvm.threads.spawn(threadObject, ctx.jvm.loader.loadBoot('T')!.methods.get('nop()V')!, []);
+        release();
         b.syncStatus(ctx.jvm.threadStatusSlot);
         return new Suspend(new Promise<undefined>(() => {}));
       },

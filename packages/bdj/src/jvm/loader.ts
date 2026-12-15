@@ -17,11 +17,11 @@ import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
 import { classOf, declareStatic, nativeData, setStatic } from './object';
-import { allocateStatics, collectNow, registerClass } from './store';
+import { STRESS, allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
-import { NoRoomForTables, tableClassInitialised, tableClassLinked } from './native/tables';
+import { NoRoomForTables, tableClassInitialised, tableClassLinked, withTableRetry } from './native/tables';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -879,13 +879,7 @@ export class Loader {
     const tables = this.jvm.tables;
     if (tables !== undefined) {
       try {
-        try {
-          tableClassLinked(tables, cls);
-        } catch (e) {
-          if (!(e instanceof NoRoomForTables)) throw e;
-          collectNow();
-          tableClassLinked(tables, cls);
-        }
+        withTableRetry(STRESS && this.jvm.onLoop, () => tableClassLinked(tables, cls));
       } catch (e) {
         if (e instanceof NoRoomForTables) this.forget(cls);
         throw e;

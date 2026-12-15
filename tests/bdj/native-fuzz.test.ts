@@ -36,7 +36,7 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { I32, U32, allocate, createHeapOn, heapBlockSizes, instanceBytes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
@@ -52,7 +52,7 @@ import {
   THROW_NEW_CLASS_CAST, THROW_NEW_NEGATIVE_ARRAY_SIZE, THROW_NEW_NULL_POINTER, THROW_NEW_VERIFY, THROW_NEW_WRONG_RETURN,
 } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
-import { codeFor, codeRejection, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
+import { codeFor, codeRejection, forceMidWorkCollections, methodRecordAt } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, growNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, slotAddress } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -507,6 +507,9 @@ for (let at = HEAP_HEADS; at < 192; at += 4) ALLOCATOR_WORDS.add(at);
 
 describe('random methods of objects and arrays, references forged', () => {
   it(`never reach outside the Java objects, the frame or the allocator's words (${OBJECT_METHODS} methods, seed ${SEED})`, () => {
+    // the sandbox needs the heap with no free span, and no collection while it runs: none forced in the middle of work
+    forceMidWorkCollections(false);
+    onTestFinished(() => forceMidWorkCollections(true));
     const r = rng(SEED ^ 0x0b1ec7);
     const box = defineBox();
 

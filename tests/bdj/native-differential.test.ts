@@ -26,9 +26,9 @@ import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import { executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, EXIT_INIT_CLASS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { CLASS_COMPONENT, EXIT_INIT_CLASS, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
 import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
-import { classRecordAt, codeFor, codeRejection, failTableAllocation, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
+import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
 import { createNativeThread, nativeFrame, nativeRecord, pushNativeFrame, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
@@ -1038,6 +1038,55 @@ describe('what the loop leaves to the driver', () => {
     );
     sameInBothModes(pair, 'k', '(I)I', [[0], [1], [5]]);
   });
+
+  it('an exception being unwound stays a root while a catch class is linked, a link that finds no room collecting', () => {
+    const rte = 'java/lang/RuntimeException';
+    // a catch class of the class library no other test loads: the search links it there
+    const unloaded = 'java/util/zip/DataFormatException';
+    expect(nJvm.loader.findLoaded(null, unloaded)).toBeFalsy();
+    const make = [0xbb, { c: ['class', rte] as Const }, 0x59, 0xb7, { c: ['method', rte, '<init>', '()V'] as Const }];
+    const name = `d/C${classCount++}`;
+    const pair = defineBoth([
+      // synchronized, so that its frame is the driver's to pop and the unwind goes on in TypeScript; its locals put
+      // the exception above the caller's frame, where no scan of the thread's slots looks once the frame is gone
+      { name: 'thrower', desc: '()V', access: 0x0029, maxLocals: 4, maxStack: 2, code: [...make, 0xbf] },
+      {
+        name: 'caller', desc: '()I', maxLocals: 0, maxStack: 1,
+        code: [INVOKESTATIC, { c: ['method', name, 'thrower', '()V'] }, ICONST_0, IRETURN, 0xc1, { c: ['class', rte] }, IRETURN],
+        handlers: [[0, 3, 5, unloaded], [0, 3, 5, rte]],
+      },
+      { name: 'warm', desc: '()V', maxLocals: 0, maxStack: 2, code: [...make, 0x57, RETURN] },
+    ], name);
+    // a thread of its own, no other thread's stale values naming what it allocates
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    // RuntimeException's constructors written and quickened first, so that the throw allocates no table
+    expect(executeMethodNative(nJvm, native, pair.nat.methods.get('warm()V')!, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED });
+    const caller = pair.nat.methods.get('caller()I')!;
+    expect(codeFor(caller)).not.toBe(0);
+    expect(codeFor(pair.nat.methods.get('thrower()V')!)).not.toBe(0);
+    const before = collectionCount();
+    let armed = false;
+    try {
+      const o = executeMethodNative(nJvm, native, caller, [], {
+        thread: t,
+        observe: (exit) => {
+          // the catch class's link at the search finds no room once, and collects
+          if (exit === EXIT_THROW && !armed) {
+            armed = true;
+            failTableAllocation(1);
+          }
+        },
+      });
+      expect(armed).toBe(true);
+      expect(collectionCount()).toBeGreaterThan(before);
+      expect(o).toMatchObject({ exit: EXIT_RETURNED, value: 1 });
+    } finally {
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
+    sameInBothModes(pair, 'caller', '()I', [[]]);
+  });
 });
 
 // --- calls, returns and exceptions ---------------------------------------------------------------------------------
@@ -1444,6 +1493,48 @@ describe('calls, returns and exceptions', () => {
     expect(twice(pair, 'viaK', '()I')[0]).toEqual({ kind: 'value', value: 8 });
     // once a run: two tuples, each run once whole and once in every slicing, in both modes
     expect(calls).toBe(2 * 2 * (1 + SLICES.length));
+  });
+
+  it('a synchronized native a continuation calls gives its monitor back when it finds no room for its record (OutOfMemoryError)', () => {
+    const cls = callName('SyncNat');
+    // a synchronized native no class declares (as a method made while Java runs is): it has no record until called
+    let lone: JMethod | null = null;
+    nJvm.natives.register({
+      [`${cls}.sn()I`]: () => 3,
+      [`${cls}.k()I`]: () => new Invoke(lone!, [], (v) => v),
+    });
+    const bytes = assembleClass(cls, [
+      { name: 'sn', desc: '()I', access: 0x0009 | ACC_SYNC | 0x0100 },
+      { name: 'k', desc: '()I', access: 0x0009 | 0x0100 },
+      { name: 'viaK', desc: '()I', access: 0x0009, maxLocals: 0, maxStack: 1, code: [INVOKESTATIC, { c: ['method', cls, 'k', '()I'] }, IRETURN_] },
+    ]);
+    nJvm.loader.define(cls, bytes, null, null);
+    const c = nJvm.loader.loadBoot(cls)!;
+    const viaK = c.methods.get('viaK()I')!;
+    expect(codeFor(viaK)).not.toBe(0);
+    const t = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t)).not.toBeNull();
+    try {
+      // a first run through the declared native: the classes initialised, the call quickened
+      lone = c.methods.get('sn()I')!;
+      expect(executeMethodNative(nJvm, native, viaK, [], { thread: t })).toMatchObject({ exit: EXIT_RETURNED, value: 3 });
+      lone = { ...lone, id: 0 };
+      // the method ids taken up to the end of a chunk of records, so that the next record needs a new chunk
+      for (let filler = tableCounters(); filler.freeMethodIds > 0 || filler.nextMethodId % TABLE_CHUNK_RECORDS !== 0; filler = tableCounters()) {
+        tableLoneMethod(nJvm.tables!, { ...lone, id: 0 });
+      }
+      // its record finds no room, and none after the collection either
+      failTableAllocation(1, 2);
+      const o = executeMethodNative(nJvm, native, viaK, [], { thread: t });
+      expect(o).toMatchObject({ exit: EXIT_THROW, exception: { cls: 'java/lang/OutOfMemoryError' } });
+      // another thread takes the class's monitor at once: no thread holds it
+      const other = new JThread(nextId++, null);
+      expect(nJvm.threads.monitorEnter(other, nJvm.mirror(c))).toBe(true);
+      nJvm.threads.monitorExit(other, nJvm.mirror(c));
+    } finally {
+      failTableAllocation(undefined);
+      t.native!.finish();
+    }
   });
 
   it('exceptions from a native and from an intrinsic are caught by the caller; an intrinsic that declines runs the bytecode', () => {

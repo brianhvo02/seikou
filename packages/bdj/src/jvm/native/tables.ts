@@ -41,7 +41,7 @@
 
 import { JClass, selectMethod, type JMethod } from '../loader';
 import { wordCode } from '../interpreter';
-import { I32, I8, U32, addHeapRoots, allocate, classForId, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
+import { I32, I8, STRESS, U32, addHeapRoots, allocate, atSafePoint, classForId, collectNow, heapGeneration, inEmergency, instanceBytes, registerClass } from '../store';
 import type { RootSource } from '../collector';
 import type { NativeModule } from './module';
 import { checkMethodCode } from './code-check';
@@ -215,6 +215,48 @@ export function failTableAllocation(n: number | undefined, times = 1): void {
   failTimes = n === undefined ? 0 : times;
 }
 
+/** Whether the next table allocation finds no room, once (withTableRetry's forced first try). */
+let forcedFailure = false;
+
+/** Whether the stress mode forces the collections a mid-work allocation may make (on but for a test that turns it off). */
+let forcing = true;
+
+/**
+ * Tests: whether the stress mode collects at every point in the middle of an instruction's work where one may be made
+ * (withTableRetry, a thread's areas growing, a new thread), as if no room were found there; on by default. Off only
+ * for a test whose checks need the heap's free lists exactly as its set-up left them.
+ */
+export function forceMidWorkCollections(on: boolean): void {
+  forcing = on;
+}
+
+/** Whether the stress mode collects at each point a collection may be made in the middle of an instruction's work. */
+export function midWorkCollectionsForced(): boolean {
+  return STRESS && forcing;
+}
+
+/**
+ * Runs `fn`, which writes tables; on NoRoomForTables, a collection and one more try, whose NoRoomForTables is thrown
+ * on. Only on a thread (a thread's code runs: store.ts atSafePoint is false), whose JS code holds what it keeps; code
+ * outside every thread (a host setting up a call) keeps what it made in nothing the collector sees, so there no room
+ * is NoRoomForTables at once. With `force` (the stress mode on the C loop), the first try's first table allocation
+ * finds no room, so that the collection is made whenever `fn` writes a table at all: a stress run then finds a
+ * reference the caller keeps only in JS across it.
+ */
+export function withTableRetry<T>(force: boolean, fn: () => T): T {
+  const onThread = !atSafePoint();
+  forcedFailure = force && forcing && onThread;
+  try {
+    return fn();
+  } catch (e) {
+    if (!(e instanceof NoRoomForTables) || !onThread) throw e;
+  } finally {
+    forcedFailure = false;
+  }
+  collectNow();
+  return fn();
+}
+
 /** Tests: the tables' counters, to show that a failed link changed none of them. */
 export function tableCounters(): {
   readonly nextMethodId: number;
@@ -286,10 +328,14 @@ function table(words: number): number {
  */
 export function tableObject(words: number, reserve: boolean): number {
   keptChanged();
+  // a forced failure takes the place of no other: a test's failure due on the same allocation is spent with it
+  const forced = forcedFailure;
+  forcedFailure = false;
   if (failAfter > 0 && --failAfter === 0) {
     if (--failTimes > 0) failAfter = 1;
     return 0;
   }
+  if (forced) return 0;
   const id = tableClass!.id;
   const at = allocate(id, words, false) || (reserve ? inEmergency(() => allocate(id, words, false)) : 0);
   return at === 0 ? 0 : at + TABLE_PAYLOAD;
@@ -884,7 +930,7 @@ function keptIn(directoryWord: number, capacityWord: number, isClass: boolean, i
  * What eachKept visits, as it was when last read: made again only after a table was allocated or a record written
  * (keptChanged), since nothing else changes it, so that a collection does not read every record.
  */
-let keptCache: { readonly generation: number; readonly objects: Int32Array } | null = null;
+let keptCache: { readonly generation: number; readonly objects: Uint32Array } | null = null;
 
 /** The tables or records changed: the next collection reads what they keep afresh. */
 function keptChanged(): void {
@@ -899,7 +945,7 @@ const roots: RootSource = {
       const list: number[] = [];
       const add = (at: number): void => void list.push(at);
       eachKept(add, add);
-      cache = keptCache = { generation: heapGeneration(), objects: Int32Array.from(list) };
+      cache = keptCache = { generation: heapGeneration(), objects: Uint32Array.from(list) };
     }
     const objects = cache.objects;
     for (let i = 0; i < objects.length; i++) exact(objects[i]!);

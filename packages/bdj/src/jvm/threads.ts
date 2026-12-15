@@ -276,9 +276,8 @@ export class Scheduler {
    */
   spawn(javaThread: JObject | null, method: JMethod, args: readonly JValue[]): JThread {
     if (STRESS) checkArgs(method, args);
+    // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
     return this.spawnWith(javaThread, (t) => {
-      // the arguments wait in the closure below while the class initialises: the thread holds them until it ends
-      for (const a of args) hold(t, a);
       const call = (): Invoke =>
         new Invoke(method, args, (ret) => {
           t.result = ret;
@@ -289,24 +288,34 @@ export class Scheduler {
         return init === null ? call() : andThen(init, start);
       };
       return start();
-    });
+    }, args);
   }
 
   /**
    * A new thread whose work is `start`'s result, usually an Invoke chain. What the thread's JS code makes or keeps is
    * held (JThread.held) until the thread ends, unless it is made inside a native's scope. A chain that keeps running
    * (a watcher that loops on sleeps) must put each unit of its work in `inScope`, or its holds grow for ever; under
-   * the stress mode a thread holding more than 10,000 entries outside any scope throws.
+   * the stress mode a thread holding more than 10,000 entries outside any scope throws. The thread holds `keep` from
+   * the start, before anything could collect.
    */
-  spawnWith(javaThread: JObject | null, start: (t: JThread) => NativeResult): JThread {
+  spawnWith(javaThread: JObject | null, start: (t: JThread) => NativeResult, keep: readonly JValue[] = []): JThread {
     const t = new JThread(this.nextId++, javaThread);
     if (this.halted) {
       t.state = 'terminated';
       return t;
     }
-    // in the native mode every thread's frames are in the block, and the C loop runs them
-    if (this.jvm.onLoop) startNativeThread(this.jvm, t);
+    // one of the threads (its java.lang.Thread and what it keeps roots) before its frames are made, which may collect
     this.threads.push(t);
+    for (const a of keep) hold(t, a);
+    // in the native mode every thread's frames are in the block, and the C loop runs them
+    if (this.jvm.onLoop) {
+      try {
+        startNativeThread(this.jvm, t);
+      } catch (e) {
+        this.threads.splice(this.threads.indexOf(t), 1);
+        throw e;
+      }
+    }
     this.inThread(t, () => this.complete(t, start(t)));
     if (t.state === 'runnable') this.enqueue(t);
     return t;

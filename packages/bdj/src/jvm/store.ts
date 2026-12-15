@@ -14,8 +14,12 @@
  * The block's typed views are the module-level bindings below, replaced whenever the block grows: read them where
  * they are used, never copy one into a field, a closure or a variable that lives across an allocation.
  *
- * A collection runs only between the scheduler's slices (collectIfDue) or when asked (collectNow); allocation never
- * collects. Each Jvm adds a RootSource; JS code that keeps an object across a suspension of its thread (a native's
+ * A collection runs between the scheduler's slices (collectIfDue) or when asked (collectNow); allocation never
+ * collects. A JVM whose threads run on the C loop also collects in the middle of an instruction's work, when a table
+ * or a thread's area finds no room (a class's link, a method's code or record, a thread's areas, a new thread:
+ * native/tables.ts withTableRetry, native/driver.ts), and the stress mode collects at each of those wherever the work
+ * allocates at all: a reference JS code keeps across one must be in a root (a slot, the thread's pending exception,
+ * its held list). Each Jvm adds a RootSource; JS code that keeps an object across a suspension of its thread (a native's
  * continuation) records it in its thread's held list (hold), which the thread's root source reads.
  */
 

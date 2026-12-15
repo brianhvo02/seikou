@@ -79,14 +79,14 @@ import {
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
 import { classOf, getStatic, setStatic } from '../object';
-import { CLASSES, I32, STRESS, U32, allocate, allocateObject, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
+import { CLASSES, I32, STRESS, U32, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
 import { linkCallSite } from '../natives/invoke';
 import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
-import { NoRoomForTables, codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved, tableLoneMethod } from './tables';
+import { NoRoomForTables, codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved, midWorkCollectionsForced, tableLoneMethod, withTableRetry } from './tables';
 import {
   EXIT_BUDGET,
   EXIT_CALL,
@@ -502,9 +502,7 @@ function returned(jvm: Jvm, t: JThread, slots: number, op: number, pc: number, r
  * unwind goes on here (unwind), from that frame without a search.
  */
 function thrownOut(jvm: Jvm, t: JThread, pc: number, run: Run): void {
-  const exc = pending(t);
-  setPending(t, 0);
-  unwind(jvm, t, exc as JObject, run, pc);
+  unwind(jvm, t, pending(t) as JObject, run, pc);
 }
 
 /**
@@ -515,13 +513,16 @@ function thrownOut(jvm: Jvm, t: JThread, pc: number, run: Run): void {
  * closed; one without is popped, its monitor released, and its continuation receives the exception (the unwind goes
  * on only if that throws again), the scopes above it closed. With no frame left, the thread ends with it. For
  * executeMethodNative, the drive ends at its method's frame with the exception none of the method's handlers took.
+ * Until it is in a slot or handed on, the exception stays the thread's pending one (THREAD_EXCEPTION, a root): a
+ * search may link a catch class, and a link that finds no room for its tables collects.
  */
 function unwind(jvm: Jvm, t: JThread, exc: JObject, run: Run | undefined, searched = -1): void {
   const n = t.native!;
-  setPending(t, 0);
+  setPending(t, exc);
   for (let first = true; ; first = false) {
     const depth = n.depth();
     if (depth === 0) {
+      setPending(t, 0);
       endUncaught(t, exc);
       return;
     }
@@ -537,6 +538,7 @@ function unwind(jvm: Jvm, t: JThread, exc: JObject, run: Run | undefined, search
       dropScopes(t, depth - 1);
       const bottom = top.base + Math.max(m.code!.maxLocals, m.argSlots);
       writeSlot(t, bottom, 'L', exc);
+      setPending(t, 0);
       setNativeSp(t, bottom + 1);
       setNativeFramePc(t, handler, handler);
       return;
@@ -545,6 +547,7 @@ function unwind(jvm: Jvm, t: JThread, exc: JObject, run: Run | undefined, search
     if (run !== undefined && depth <= run.entry) {
       if (lock !== null) jvm.threads.monitorExit(t, lock);
       const exception = describeObject(jvm, exc);
+      setPending(t, 0);
       const named = run.named;
       const pc = skip ? searched : top.pc;
       run.outcome =
@@ -561,10 +564,12 @@ function unwind(jvm: Jvm, t: JThread, exc: JObject, run: Run | undefined, search
       // what ran above this frame is over, natives included; the native this frame belongs to goes on
       dropScopes(t, depth - 1);
       hold(t, exc);
+      setPending(t, 0);
       const r = k(undefined, exc);
       if (r instanceof ThrowResult) {
         if (STRESS) check(r.exception);
         exc = r.exception;
+        setPending(t, exc);
         continue;
       }
       completeNative(jvm, t, r);
@@ -626,8 +631,18 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
         // the arguments held while the marker may need a collection, then in the native's own scope
         const mark = t.held.length;
         for (const a of inv.args) hold(t, a);
-        ensureRecord(jvm, m);
-        const pushed = pushGrowing(jvm, t, m, -1);
+        let pushed: boolean;
+        try {
+          ensureRecord(jvm, m);
+          pushed = pushGrowing(jvm, t, m, -1);
+        } catch (e) {
+          // no room for its record or its marker (OutOfMemoryError): the monitor it took is given back
+          if (t.held.length > mark) t.held.length = mark;
+          if (lock !== null) jvm.threads.monitorExit(t, lock);
+          if (!(e instanceof JavaThrowable)) throw e;
+          r = inv.onThrow ? inv.onThrow(e.obj) : new ThrowResult(e.obj);
+          continue;
+        }
         if (t.held.length > mark) t.held.length = mark;
         if (!pushed) {
           if (lock !== null) jvm.threads.monitorExit(t, lock);
@@ -695,11 +710,13 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
       try {
         code = codeDuringRun(jvm, m);
       } catch (e) {
+        if (t.held.length > mark) t.held.length = mark;
         if (!(e instanceof JavaThrowable)) throw e;
         r = thrown(e.obj);
         continue;
       }
       if (code === 0) {
+        if (t.held.length > mark) t.held.length = mark;
         r = thrown(jvm.throwNew('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`).exception);
         continue;
       }
@@ -713,12 +730,14 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
       try {
         pushed = pushGrowing(jvm, t, m, -1);
       } catch (e) {
+        if (t.held.length > mark) t.held.length = mark;
         if (lock !== null) jvm.threads.monitorExit(t, lock);
         if (!(e instanceof JavaThrowable)) throw e;
         r = thrown(e.obj);
         continue;
       }
       if (!pushed) {
+        if (t.held.length > mark) t.held.length = mark;
         if (lock !== null) jvm.threads.monitorExit(t, lock);
         r = thrown(jvm.throwNew('java/lang/StackOverflowError').exception);
         continue;
@@ -776,8 +795,11 @@ function throwIntoNative(jvm: Jvm, t: JThread, exc: JObject): void {
  * the TypeScript interpreter's threads start whatever the heap holds), then OutOfMemoryError (a JavaThrowable).
  */
 export function startNativeThread(jvm: Jvm, t: JThread): void {
-  if (createNativeThread(jvm, t) !== null) return;
-  collectNow();
+  // only on a thread (store.ts atSafePoint false) is what JS code keeps held: outside every thread, no collection
+  const onThread = !atSafePoint();
+  // the stress mode collects as if the first try had found no room
+  if (!(midWorkCollectionsForced() && onThread) && createNativeThread(jvm, t) !== null) return;
+  if (onThread) collectNow();
   if (createNativeThread(jvm, t) !== null || createNativeThread(jvm, t, true) !== null) return;
   throw jvm.heap.outOfMemory();
 }
@@ -876,13 +898,7 @@ function codeDuringRun(jvm: Jvm, m: JMethod): number {
 /** Runs `fn`, which allocates tables; on NoRoomForTables, a collection and one more try, then OutOfMemoryError. */
 function withTableRoom<T>(jvm: Jvm, fn: () => T): T {
   try {
-    return fn();
-  } catch (e) {
-    if (!(e instanceof NoRoomForTables)) throw e;
-  }
-  collectNow();
-  try {
-    return fn();
+    return withTableRetry(STRESS && jvm.onLoop, fn);
   } catch (e) {
     if (e instanceof NoRoomForTables) throw jvm.heap.outOfMemory();
     throw e;
@@ -1108,6 +1124,11 @@ function pushGrowing(jvm: Jvm, t: JThread, m: JMethod, argsBase: number): boolea
     const r = argsBase < 0 ? pushNativeFrameOnTop(t, m) : pushNativeFrame(t, m, argsBase);
     if (r === 'pushed') return true;
     if (r === 'overflow') return false;
+    // the stress mode collects wherever the thread grows, as if it had found no room
+    if (midWorkCollectionsForced() && !collected) {
+      collectNow();
+      collected = true;
+    }
     const depth = t.native!.depth();
     const top = depth === 0 ? 0 : nativeFrame(t, depth - 1).end;
     const frame = m.isNative || m.code === null ? 0 : Math.max(m.code.maxLocals, m.argSlots) + m.code.maxStack;

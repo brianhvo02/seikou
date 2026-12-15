@@ -24,8 +24,10 @@ import {
   refuseStatics,
   registerClass,
   resetHeap,
+  setHolder,
   type HeapSizes,
 } from '../store';
+import { JThread } from '../threads';
 import { JavaThrowable } from '../values';
 import {
   CLASS_COMPONENT,
@@ -865,13 +867,23 @@ describe('tables written whole or not at all', () => {
     checkReturnable(jvm);
   });
 
-  it('links a class whose tables find no room once after a collection, whole', () => {
+  it('links a class whose tables find no room once after a collection, whole, on a thread; outside every thread, not', () => {
+    // outside every thread no collection is made: what the host keeps in JS is in no root
+    failTableAllocation(1);
+    try {
+      expect(() => jvm.loader.define('t/Outside', assembleClass('t/Outside', [returns('f', ICONST_1)]), null, null)).toThrow();
+    } finally {
+      failTableAllocation(undefined);
+    }
+    expect(jvm.loader.findLoaded(null, 't/Outside')).toBeNull();
     const bytes = assembleClass('t/Once', [returns('f', ICONST_1)]);
+    const holder = setHolder(new JThread(1 << 28, null));
     failTableAllocation(1);
     try {
       jvm.loader.define('t/Once', bytes, null, null);
     } finally {
       failTableAllocation(undefined);
+      setHolder(holder);
     }
     const c = jvm.loader.findLoaded(null, 't/Once')!;
     expect(c).not.toBeNull();
