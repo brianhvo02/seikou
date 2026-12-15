@@ -114,6 +114,13 @@ export class NativeThread implements NativeFrames {
   readonly continuations: (FrameContinuation | undefined)[] = [];
   /** The record and its areas are kept; false once the thread finished or its virtual machine was disposed. */
   live = true;
+  /**
+   * The top instruction is an allocation that found no room, the slice ended for a collection: the driver carries it
+   * out before the loop runs the thread again.
+   */
+  retrying = false;
+  /** The return descriptor of the native call pending at each frame (by index), for the value its chain ends with. */
+  readonly returns: string[] = [];
 
   constructor(
     /** The thread record's address in the block. */
@@ -420,6 +427,41 @@ function push(t: JThread, m: JMethod, argsBase: number): PushResult {
   return 'pushed';
 }
 
+/**
+ * Pushes a native's marker frame on `n`'s thread for a call from bytecode, as pushNativeFrame does for a native `m`
+ * whose arguments begin at slot `argsBase` (the caller's sp becomes `argsBase`; the marker has no slots, at the
+ * caller's end), with `resultSlots` the method record's result slots (METHOD_SHAPE >>> 16). The caller has checked
+ * that `m` is native with a live record and that the thread has a frame. False, changing nothing, when the marker
+ * does not fit the frames area now or the thread is at THREAD_MAX_FRAMES (pushNativeFrame then answers).
+ */
+export function pushNativeMarker(n: NativeThread, m: JMethod, argsBase: number, resultSlots: number): boolean {
+  const rec = n.at;
+  const u32 = U32;
+  const depth = u32[(rec + THREAD_DEPTH) >>> 2]!;
+  if (depth >= THREAD_MAX_FRAMES || depth >= u32[(rec + THREAD_FRAMES_CAPACITY) >>> 2]!) return false;
+  const frames = u32[(rec + THREAD_FRAMES) >>> 2]!;
+  const caller = frames + (depth - 1) * FRAME_RECORD_BYTES;
+  const top = u32[(caller + FRAME_END) >>> 2]!;
+  u32[(caller + FRAME_SP) >>> 2] = argsBase;
+  const f = caller + FRAME_RECORD_BYTES;
+  u32[(f + FRAME_METHOD) >>> 2] = m.id;
+  u32[(f + FRAME_BASE) >>> 2] = top;
+  u32[(f + FRAME_SP) >>> 2] = top;
+  u32[(f + FRAME_PC) >>> 2] = 0;
+  u32[(f + FRAME_NEXT_PC) >>> 2] = 0;
+  u32[(f + FRAME_END) >>> 2] = top;
+  u32[(f + FRAME_FLAGS) >>> 2] = FRAME_MARKER;
+  u32[(f + FRAME_RESULT_SLOTS) >>> 2] = resultSlots;
+  u32[(f + FRAME_LOCK) >>> 2] = 0;
+  u32[(rec + THREAD_DEPTH) >>> 2] = depth + 1;
+  u32[(rec + THREAD_PC) >>> 2] = 0;
+  u32[(rec + THREAD_SP) >>> 2] = top;
+  u32[(rec + THREAD_BASE) >>> 2] = top;
+  // an index at or past the length reads undefined already
+  if (n.continuations.length > depth) n.continuations[depth] = undefined;
+  return true;
+}
+
 /** Copies frame record `f`'s pc, sp and base into the thread record at `rec` (0 for no frame: zeros). */
 function cacheTop(rec: number, f: number): void {
   const u32 = U32;
@@ -443,8 +485,8 @@ export function popNativeFrame(t: JThread): void {
   cacheTop(rec, depth === 1 ? 0 : u32[(rec + THREAD_FRAMES) >>> 2]! + (depth - 2) * FRAME_RECORD_BYTES);
 }
 
-/** The address of `t`'s top frame record. */
-function topFrame(t: JThread): number {
+/** The address of `t`'s top frame record; throws when `t` has no live frames or no frame. */
+export function nativeTopFrame(t: JThread): number {
   const rec = live(t).at;
   const depth = U32[(rec + THREAD_DEPTH) >>> 2]!;
   if (depth === 0) throw new Error(`thread #${t.id} has no frame`);
@@ -453,7 +495,7 @@ function topFrame(t: JThread): number {
 
 /** Sets the top frame's pc and the pc to continue at once its pending call completes (the thread record's copy too). */
 export function setNativeFramePc(t: JThread, pc: number, nextPc: number): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   U32[(f + FRAME_PC) >>> 2] = pc;
   U32[(f + FRAME_NEXT_PC) >>> 2] = nextPc;
   U32[(t.native!.at + THREAD_PC) >>> 2] = pc;
@@ -465,7 +507,7 @@ export function setNativeFramePc(t: JThread, pc: number, nextPc: number): void {
  * below the frame's base or past its end.
  */
 export function setNativeSp(t: JThread, sp: number): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   const u32 = U32;
   if (!(sp >= u32[(f + FRAME_BASE) >>> 2]! && sp <= u32[(f + FRAME_END) >>> 2]!)) throw new RangeError(`sp ${sp} outside the top frame`);
   u32[(f + FRAME_SP) >>> 2] = sp;
@@ -474,7 +516,7 @@ export function setNativeSp(t: JThread, sp: number): void {
 
 /** Gives the top frame the continuation `k` (FRAME_HAS_CONTINUATION), or takes it away (undefined). */
 export function setNativeFrameContinuation(t: JThread, k: FrameContinuation | undefined): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   const n = t.native!;
   n.continuations[n.depth() - 1] = k;
   setFlag(f, FRAME_HAS_CONTINUATION, k !== undefined);
@@ -482,14 +524,14 @@ export function setNativeFrameContinuation(t: JThread, k: FrameContinuation | un
 
 /** Records that the top frame's synchronized method holds `lock`'s monitor (FRAME_HOLDS_LOCK), or none (null). */
 export function setNativeFrameLock(t: JThread, lock: JObject | null): void {
-  const f = topFrame(t);
+  const f = nativeTopFrame(t);
   U32[(f + FRAME_LOCK) >>> 2] = lock ?? 0;
   setFlag(f, FRAME_HOLDS_LOCK, lock !== null);
 }
 
 /** Records whether the native call pending in the top frame returns a double (FRAME_WIDE_RESULT). */
 export function setNativeFrameWideResult(t: JThread, wide: boolean): void {
-  setFlag(topFrame(t), FRAME_WIDE_RESULT, wide);
+  setFlag(nativeTopFrame(t), FRAME_WIDE_RESULT, wide);
 }
 
 function setFlag(f: number, flag: number, on: boolean): void {
@@ -500,8 +542,12 @@ function setFlag(f: number, flag: number, on: boolean): void {
 /** Frame `i`'s record of `t` as numbers (tests and diagnostics). */
 export function nativeFrame(t: JThread, i: number): { method: number; base: number; sp: number; pc: number; nextPc: number; end: number; flags: number; resultSlots: number; lock: number } {
   const f = frameAt(live(t).at, i);
-  const w = (off: number): number => U32[(f + off) >>> 2]!;
-  return { method: w(FRAME_METHOD), base: w(FRAME_BASE), sp: w(FRAME_SP), pc: w(FRAME_PC), nextPc: w(FRAME_NEXT_PC), end: w(FRAME_END), flags: w(FRAME_FLAGS), resultSlots: w(FRAME_RESULT_SLOTS), lock: w(FRAME_LOCK) };
+  const u32 = U32;
+  return {
+    method: u32[(f + FRAME_METHOD) >>> 2]!, base: u32[(f + FRAME_BASE) >>> 2]!, sp: u32[(f + FRAME_SP) >>> 2]!, pc: u32[(f + FRAME_PC) >>> 2]!,
+    nextPc: u32[(f + FRAME_NEXT_PC) >>> 2]!, end: u32[(f + FRAME_END) >>> 2]!, flags: u32[(f + FRAME_FLAGS) >>> 2]!,
+    resultSlots: u32[(f + FRAME_RESULT_SLOTS) >>> 2]!, lock: u32[(f + FRAME_LOCK) >>> 2]!,
+  };
 }
 
 /** The thread record of `t` as numbers (tests and diagnostics). */

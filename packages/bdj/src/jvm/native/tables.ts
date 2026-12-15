@@ -191,6 +191,15 @@ export class JvmTables {
     return at !== 0 && (U32[(at + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0 ? s.methods[id] : undefined;
   }
 
+  /**
+   * The method with method id `id` when the method is this JVM's, without reading its record: for an id the C loop
+   * answered as a method whose record it found live (EXIT_CALL's selected method, a frame's method).
+   */
+  methodOfLoop(id: number): JMethod | undefined {
+    const s = state;
+    return s !== null && s.methodOwners[id] === this ? s.methods[id] : undefined;
+  }
+
   /** The class with class id `id`, when its record is live and the class is this JVM's; undefined otherwise. */
   classById(id: number): JClass | undefined {
     const s = state;
@@ -698,6 +707,19 @@ const rejections = new WeakMap<JMethod, string>();
 /** Why `m`'s code was rejected by the check codeFor makes (its record then has METHOD_CODE_REJECTED); undefined when it was not. */
 export function codeRejection(m: JMethod): string | undefined {
   return rejections.get(m);
+}
+
+/**
+ * The address of `m`'s code in the block when it is written already (codeFor's answer then, without writing
+ * anything); 0 when it is not written, or not to be (no live record, the check rejected it).
+ */
+export function writtenCode(m: JMethod): number {
+  if (m.id === 0) return 0;
+  const rec = methodRecordAt(m.id);
+  if (rec === 0) return 0;
+  const flags = U32[(rec + METHOD_FLAGS) >>> 2]!;
+  if ((flags & METHOD_IS_LIVE) === 0 || (flags & METHOD_CODE_REJECTED) !== 0) return 0;
+  return U32[(rec + METHOD_CODE) >>> 2]!;
 }
 
 /**
