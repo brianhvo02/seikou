@@ -94,8 +94,8 @@ array view across a call that may grow it. It holds:
   object, and the collector's roots, the sweep and every lookup go by that copy; each collection writes a changed
   word back, and until then the loop leaves that monitor to TypeScript.
 - **The heap's header**: the allocator's state (bump pointer, free-list heads, bytes in use, collection accounting),
-  the start and mark bitmaps, and the collector's reserve (4.4), all read and written by C and TypeScript alike, as
-  `packages/bdj/native/layout.json` lays them out.
+  the offsets and sizes of the start and mark bitmaps, which follow the header, and the size of the collector's
+  reserve (4.4), all read and written by C and TypeScript alike, as `packages/bdj/native/layout.json` lays them out.
 - **Method code**: each method's quick code (the `Int32Array` of the earlier spec, same pcs), its exception table and
   the table its quick forms index.
 - **Class tables**: per class, the vtable, the field layout the collector needs (which offsets hold references),
@@ -121,8 +121,8 @@ the loop reads.
 
 For a plain native (not synchronized, no intrinsic) the loop pushes the native's marker frame itself before it
 returns; TypeScript runs the native and hands back a value through `bdj_native_done`, which pops the marker, and only
-a native that throws, suspends or calls Java takes TypeScript's general path. Some small class-library calls the loop
-finishes itself in their easy cases (`METHOD_C_CALL`: `Math.min` and `max` of ints, `System.arraycopy`, `String`'s `charAt`,
+a native that throws, suspends or calls Java takes TypeScript's general path. Twenty small class-library calls the
+loop finishes itself in their easy cases (`METHOD_C_CALL`: `Math.min` and `max` of ints, `System.arraycopy`, `String`'s `charAt`,
 `getChars`, `indexOf`, `lastIndexOf`, `hashCode`, `equals`, `startsWith` and `String(char[], int, int)`, the two
 `append(String)`, `HashMap.hash`, `Object.getClass` and `hashCode`, `Unsafe`'s object get, put and compare-and-swap
 on reference arrays, and the float bits); every other case of the same call is left to TypeScript with the stack
@@ -176,9 +176,9 @@ TypeScript may hold offsets and the layout of 4.1 never shifts under a view. Fre
   (validating the exact ones), and writes a collection record, each class id's reference layout from its own copy,
   the thread records, the roots and a mark stack into the room past the bump pointer; C checks every region, marks
   (threads conservatively, as TypeScript scans them), sweeps onto the same free lists, and answers; TypeScript then
-  zeroes what it wrote and drops the side-table entries of freed objects. That room is the collector's reserve, a
-  header word (8,264 bytes in a heap on the C module's memory, 0 in any other) that every allocator, C's and
-  TypeScript's, leaves free past the bump pointer, so a collection never grows the block and never finds no room
+  zeroes what it wrote and drops the side-table entries of freed objects. That room is the collector's reserve: bytes
+  past the bump pointer that every allocator, C's and TypeScript's, leaves free, their count kept in a header word
+  (8,264 in a heap on the C module's memory, 0 in any other), so a collection never grows the block and never finds no room
   however full the heap; roots that do not fit go to C in several calls. The two collectors leave byte-identical
   blocks. A heap the TypeScript interpreter runs keeps the TypeScript collector.
 
@@ -222,7 +222,8 @@ made unnecessary.
 - **Conservative roots** can keep a dead object alive for a while. That costs memory, never correctness; the
   constrained profile's limits are checked on an iPhone.
 - **The prototype measured a loop**, seven small programs with a toy heap. Real code has checks and exceptions the
-  prototype lacks. The estimate for a disc is six to ten times, not fifteen.
+  prototype lacks. The estimate for a disc is six to ten times, not fifteen. Measured at the end of stage 2 on the
+  Mac without a JIT, a disc's Java start-up was 1.26 and 1.59 times faster (section 10).
 - **Memory**: one block sized for the heap limit of the memory profile, in addition to today's JavaScript heap
   until stage 1 removes Java's objects from it.
 
@@ -403,11 +404,15 @@ each). Per program (`each`, ns an instruction, TypeScript without a JIT / the ho
 WebAssembly): Arith 73 / 7 / 10 / 3, Arrays 47 / 3 / 5 / 2, Exceptions 82 / 17 / 37 / 5, Strings 72 / 7 / 11 / 4,
 Collections 71 / 6 / 6 / 3, Reflect 83 / 15 / 7 / 5, Sorted 71 / 6 / 5 / 3.
 
-**The gate.** Warm in the native host: 136 ms, under the 400 ms set (the stage 1 figure for TypeScript without a JIT
-was 1,291 ms, and the design's goal 800 ms). Node in native mode against TypeScript mode, warm: 64 against 104 ms.
-Both are met. The benchmark's cold round is slower with the C loop in Node (56 against 42 ms): a new JVM writes every
-class's and method's records and checks each method's code before it runs. A disc's start-up in Node is faster with
-the C loop all the same (below). The section 2 goals on the television itself are measured in the Apple TV app.
+**The bar for this measurement.** Set for the measurement on the Mac, on the benchmark's warm round: under 400 ms in
+the native host (TypeScript without a JIT took 1,291 ms at the end of stage 1), and Node with the C loop no slower
+than Node in TypeScript mode. Both are met: 136 ms in the host; 64 against 104 ms in Node.
+
+**Section 5's "no browser slower".** Met on warm rounds and on both discs' start-up in Node (below). Not met on the
+benchmark's cold round in Node: 56 against 42 ms, because a new JVM writes every class's and method's records and
+checks each method's code before it runs. This is open: it is to be recovered, or accepted by the owner, before the
+C loop is switched on in browsers. Section 5's gate on the television is not decided by these figures; the section 2
+goals there are measured in the Apple TV app.
 
 ### Real discs (Java's time to the first playlist call)
 
@@ -471,6 +476,13 @@ work below, took the same 22 to 26 ms in both engines: about 90,000 instructions
 The exit work missed both of its bars: exit overhead was to fall by 40% and fell by 12% and 14%; Java's time was to
 fall to 8,311 and 2,188 ms and fell to 8,824 and 2,612 (−2.9% and −9.7%). What it left is class loading and the
 natives that do the host's work (decompressing, images, jar manifests, reads), which the exits cannot remove.
+
+This table's figures were each taken when its piece was finished, against the figures just before it; its last row's
+disc figures (8,824 and 2,612 ms; exit overhead 1,993 and 1,796 ms) come from the runs at the commit that ended the
+exit work. The tables above are the medians of runs taken again at the stage's final commit, which changed only
+`Unsafe`'s bounds: 8,809 and 2,502 ms, exit overhead 1,949 and 1,747 ms. Both reckon the overhead the same way (Java's
+time less the time in C, the natives' own work and the collector, from one run with every native timed); the
+difference between them is the spread between runs.
 
 ### Costs accepted
 
