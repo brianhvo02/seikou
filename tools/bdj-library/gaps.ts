@@ -8,6 +8,7 @@ import { setUnwindObserver } from '@seikou/bdj/jvm/interpreter';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JObject } from '@seikou/bdj/jvm/values';
 import { gapExempt, gapOf, type UnwindStep } from './classify';
+import { classOf } from '@seikou/bdj/jvm/object';
 
 /** Throwables that mean a gap in the class library (Task 2's work): a class, a native or a platform method missing. */
 const GAPS = new Set(['java/lang/NoClassDefFoundError', 'java/lang/ClassNotFoundException', 'java/lang/UnsatisfiedLinkError', 'java/lang/NoSuchMethodError']);
@@ -24,7 +25,7 @@ export function trackGaps(limit = 5000): GapTracker {
   const fill = Jvm.prototype.fillInStackTrace;
   Jvm.prototype.fillInStackTrace = function (this: Jvm, e, t) {
     fill.call(this, e, t);
-    if (thrown.length < limit && GAPS.has(e.cls.name) && !paths.has(e)) {
+    if (thrown.length < limit && GAPS.has(classOf(e).name) && !paths.has(e)) {
       const steps: UnwindStep[] = [];
       paths.set(e, steps);
       thrown.push({ jvm: this, e, steps });
@@ -50,7 +51,7 @@ export function trackGaps(limit = 5000): GapTracker {
         }
         if (!gap) continue;
         all.add(gap);
-        if (!gapExempt(e.cls.name, steps)) counted.add(gap);
+        if (!gapExempt(classOf(e).name, steps)) counted.add(gap);
       }
       return { all, counted };
     },

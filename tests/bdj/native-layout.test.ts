@@ -1,0 +1,78 @@
+/*
+ * Original code for Seikou: the block's layout file and the two files generated from it stay in step.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { generate, layoutVersion, type Layout } from '../../tools/bdj-native/gen-layout';
+
+const ROOT = resolve(import.meta.dirname, '../..');
+const read = (rel: string): string => readFileSync(resolve(ROOT, rel), 'utf8');
+const layout = (): Layout => JSON.parse(read('packages/bdj/native/layout.json')) as Layout;
+
+describe('the native layout', () => {
+  it('the committed layout.h and layout.ts are what the generator writes from layout.json', () => {
+    const out = generate(layout());
+    expect(out.header).toBe(read('packages/bdj/native/layout.h'));
+    expect(out.module).toBe(read('packages/bdj/src/jvm/native/layout.ts'));
+  });
+
+  it('the generator\'s check mode passes over the committed files', () => {
+    const tsx = resolve(ROOT, 'node_modules/.bin/tsx');
+    const run = (): string => execFileSync(tsx, ['tools/bdj-native/gen-layout.ts', '--check'], { cwd: ROOT, encoding: 'utf8' });
+    expect(run).not.toThrow();
+  });
+
+  it('refuses overlapping fields, misaligned fields and repeated names', () => {
+    const overlap = layout();
+    overlap.sections[1]!.entries[1] = { name: 'HEAP_USED', offset: 10, bytes: 4, doc: 'x.' };
+    expect(() => generate(overlap)).toThrow(/overlap|align/);
+    const twice = layout();
+    twice.sections[0]!.entries.push({ name: 'HEAP_TOP', value: 1, doc: 'x.' });
+    expect(() => generate(twice)).toThrow(/HEAP_TOP/);
+  });
+
+  it('the layout\'s version is computed: any number changes it, a description does not, and no entry may take its name', () => {
+    const base = layoutVersion(layout());
+    const moved = layout();
+    moved.sections[1]!.entries[0]!.offset = 4096;
+    expect(layoutVersion(moved)).not.toBe(base);
+    const resized = layout();
+    resized.sections[0]!.entries[2]!.value = 512;
+    expect(layoutVersion(resized)).not.toBe(base);
+    const reworded = layout();
+    reworded.sections[1]!.entries[0]!.doc = 'Reworded.';
+    reworded.about = 'Reworded.';
+    expect(layoutVersion(reworded)).toBe(base);
+    expect(generate(layout()).header).toContain(`#define BDJ_LAYOUT_VERSION 0x${base.toString(16).padStart(8, '0')}u`);
+    const taken = layout();
+    taken.sections[0]!.entries.push({ name: 'LAYOUT_VERSION', value: 1, doc: 'x.' });
+    expect(() => generate(taken)).toThrow(/LAYOUT_VERSION/);
+  });
+
+  it('the header and the bitmaps\' place agree', () => {
+    const entries = layout().sections.flatMap((s) => s.entries);
+    const byName = new Map(entries.map((e) => [e.name, e]));
+    const heads = byName.get('HEAP_HEADS')!;
+    expect(heads.bytes).toBe(4 * byName.get('SIZE_CLASS_COUNT')!.value!);
+    const area = byName.get('NATIVE_AREA')!;
+    // the C module's area follows the header's words (the allocator's, then the tables'), at the next multiple of 64,
+    // and the bitmaps follow it
+    const header = layout().sections.find((s) => s.name === 'heap header')!.entries.filter((e) => e.offset !== undefined && e.name !== 'NATIVE_AREA');
+    const wordsEnd = Math.max(...header.map((e) => e.offset! + e.bytes!));
+    expect(wordsEnd).toBeGreaterThanOrEqual(heads.offset! + heads.bytes!);
+    expect(area.offset).toBe(Math.ceil(wordsEnd / 64) * 64);
+    expect(area.bytes).toBe(byName.get('NATIVE_AREA_BYTES')!.value);
+    expect(area.offset! + area.bytes!).toBe(byName.get('HEAP_HEADER_BYTES')!.value);
+    expect(area.offset! % 16).toBe(0);
+    expect(byName.get('HEAP_HEADER_BYTES')!.value! % 16).toBe(0);
+    expect(byName.get('HEAP_TOP')!.offset).toBe(byName.get('BLOCK_RESERVED_BYTES')!.value);
+    expect(byName.get('HEAP_HEADER_BYTES')!.value! % 8).toBe(0);
+  });
+});

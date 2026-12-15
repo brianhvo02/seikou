@@ -5,6 +5,7 @@ import { Invoke, Suspend, ThrowResult } from './interpreter';
 import { Jvm } from './jvm';
 import { withMonitor } from './natives/util';
 import type { JMethod } from './loader';
+import { classOf, getStatic, monitorOf } from './object';
 import type { JThread } from './threads';
 import { JavaThrowable } from './values';
 import type { JObject, JValue } from './values';
@@ -177,7 +178,7 @@ function setup(): { jvm: Jvm; clock: VirtualClock; spawn: (name: string, desc?: 
     jvm,
     clock,
     spawn: (name, desc) => jvm.threads.spawn(null, m(name, desc), []),
-    get: (f) => t.staticValues[t.findField(f, 'I')!.slot]!,
+    get: (f) => getStatic(t, t.findField(f, 'I')!),
   };
 }
 
@@ -294,7 +295,7 @@ describe('monitors', () => {
     release();
     expect(await run).toBe('idle');
     expect(get('flag')).toBe(1);
-    expect(jvm.mirror(jvm.loader.loadBoot('T')!).monitor?.owner).toBeNull();
+    expect(monitorOf(jvm.mirror(jvm.loader.loadBoot('T')!))?.owner).toBeNull();
   });
 });
 
@@ -381,7 +382,7 @@ describe('suspension', () => {
     spawn('holdAndScale');
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
-    expect(b.uncaught?.cls.name).toBe('java/lang/IllegalStateException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/IllegalStateException');
   });
   it('a success-path continuation that throws runs exactly once', async () => {
     const { jvm, clock, spawn } = setup();
@@ -403,7 +404,7 @@ describe('suspension', () => {
     const b = spawn('callOuter');
     expect(await runWithClock(jvm, clock)).toBe('idle');
     expect(runs).toBe(1);
-    expect(b.uncaught?.cls.name).toBe('java/lang/RuntimeException');
+    expect(classOf(b.uncaught!).name).toBe('java/lang/RuntimeException');
   });
 });
 

@@ -37,6 +37,8 @@ export interface MemoryProfile {
    * from them, /persistent/, /buda/): a write beyond this fails as on a full disk.
    */
   readonly bdjVfsCacheBytes: number;
+  /** The most the BD-J Java heap (the block Java's objects live in) may grow to; a full heap throws OutOfMemoryError. */
+  readonly bdjHeapBytes: number;
   /**
    * Decoded BD-J background stills: a still larger than this is not shown; while a replacement decodes, the shown
    * one is dropped first if both would not fit.
@@ -90,6 +92,7 @@ export const MEMORY_PROFILES: Readonly<Record<MemoryProfileName, MemoryProfile>>
     bdjClassCacheBytes: 32 * MB,
     // no limit: desktop BD-J writes as much as libbluray lets it
     bdjVfsCacheBytes: Infinity,
+    bdjHeapBytes: 256 * MB,
     bdjDecodedImageBytes: 64 * MB,
     remoteReadAheadBytes: 128 * MB,
     bdjRemoteReadAheadBytes: 16 * MB,
@@ -108,6 +111,7 @@ export const MEMORY_PROFILES: Readonly<Record<MemoryProfileName, MemoryProfile>>
     bdjTapWindowMs: 500,
     bdjClassCacheBytes: 4 * MB,
     bdjVfsCacheBytes: 64 * MB,
+    bdjHeapBytes: 96 * MB,
     // two 1920x1080 stills (7.9 MB each) while one replaces the other
     bdjDecodedImageBytes: 16 * MB,
     remoteReadAheadBytes: 48 * MB,

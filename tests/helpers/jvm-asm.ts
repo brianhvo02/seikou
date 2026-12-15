@@ -19,8 +19,11 @@ export interface AsmClassOptions {
 export interface AsmMethod {
   readonly name: string;
   readonly desc: string;
-  /** Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index. Absent for a native or abstract method. */
-  readonly code?: readonly (number | { readonly c: Const })[];
+  /**
+   * Bytecode; a `{ c: Const }` entry becomes its 2-byte constant-pool index, a `{ c1: Const }` entry its 1-byte index
+   * (ldc's; the index must be below 256). Absent for a native or abstract method.
+   */
+  readonly code?: readonly (number | { readonly c: Const } | { readonly c1: Const })[];
   /** Defaults to public static (0x0009); ACC_NATIVE is added when there is no code. */
   readonly access?: number;
   readonly maxStack?: number;
@@ -92,7 +95,17 @@ export function assembleClass(
   const codeName = cp(['utf8', 'Code']);
   const bodies = methods.map((m) => {
     const code: number[] | null = m.code ? [] : null;
-    for (const op of m.code ?? []) if (typeof op === 'number') code!.push(op & 0xff); else { const i = cp(op.c); code!.push(i >> 8, i & 0xff); }
+    for (const op of m.code ?? []) {
+      if (typeof op === 'number') code!.push(op & 0xff);
+      else if ('c1' in op) {
+        const i = cp(op.c1);
+        if (i > 255) throw new Error(`constant ${i} does not fit ldc's one-byte index`);
+        code!.push(i);
+      } else {
+        const i = cp(op.c);
+        code!.push(i >> 8, i & 0xff);
+      }
+    }
     const handlers = (m.handlers ?? []).map(([s, e, h, t]) => [s, e, h, t === null ? 0 : cp(['class', t])] as const);
     const access = (m.access ?? ACC_PUBLIC_STATIC) | (code || (m.access ?? 0) & 0x0400 ? 0 : ACC_NATIVE);
     return { access, name: cp(['utf8', m.name]), desc: cp(['utf8', m.desc]), code, handlers, maxStack: m.maxStack ?? 8, maxLocals: m.maxLocals ?? 4 };
@@ -224,7 +237,8 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
     const c = crc(data);
     le(local, 0x04034b50, 4); le(local, 10, 2); le(local, 0, 2); le(local, 0, 2); le(local, 0, 4);
     le(local, c, 4); le(local, data.length, 4); le(local, data.length, 4); le(local, nb.length, 2); le(local, 0, 2);
-    local.push(...nb, ...data);
+    for (const b of nb) local.push(b);
+    for (const b of data) local.push(b);
     le(central, 0x02014b50, 4); le(central, 20, 2); le(central, 10, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4);
     le(central, c, 4); le(central, data.length, 4); le(central, data.length, 4); le(central, nb.length, 2);
     le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 2); le(central, 0, 4); le(central, offset, 4);
@@ -234,4 +248,30 @@ export function storedZip(entries: readonly (readonly [name: string, data: Uint8
   le(end, 0x06054b50, 4); le(end, 0, 4); le(end, entries.length, 2); le(end, entries.length, 2);
   le(end, central.length, 4); le(end, local.length, 4); le(end, 0, 2);
   return new Uint8Array([...local, ...central, ...end]);
+}
+
+/** What keepAlive needs of a Jvm: a place to add a source of the collector's roots. */
+interface RootsHost {
+  readonly natives: { addRoots(source: { roots(exact: (at: number) => void, maybe: (n: number) => void): void }): void };
+}
+
+/**
+ * Keeps what a test holds in JS variables alive across the JVM's collections, which see only the JVM's own roots
+ * (objects a test makes and uses across several runs of the scheduler would be freed otherwise). `keep` gives back
+ * its value, kept until `release`.
+ */
+export function keepAlive(jvm: RootsHost): { keep: <T>(v: T) => T; release: () => void } {
+  const kept = new Set<unknown>();
+  jvm.natives.addRoots({
+    roots: (_exact, maybe) => {
+      for (const v of kept) if (typeof v === 'number') maybe(v);
+    },
+  });
+  return {
+    keep: <T>(v: T): T => {
+      kept.add(v);
+      return v;
+    },
+    release: () => kept.clear(),
+  };
 }

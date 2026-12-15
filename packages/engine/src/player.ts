@@ -2877,7 +2877,7 @@ export class Player {
 
   /** The memory profile's budgets the BD-J worker applies. */
   private bdjBudgets(): BdjMemoryBudgets {
-    return { classBytes: this.memory.bdjClassCacheBytes, vfsBytes: this.memory.bdjVfsCacheBytes };
+    return { classBytes: this.memory.bdjClassCacheBytes, vfsBytes: this.memory.bdjVfsCacheBytes, heapBytes: this.memory.bdjHeapBytes };
   }
 
   /** Terminates an early BD-J worker no title adopted. */

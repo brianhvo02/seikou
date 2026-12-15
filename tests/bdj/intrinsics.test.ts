@@ -7,17 +7,18 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { Invoke, setBytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import type { BytecodeProfile } from '@seikou/bdj/jvm/interpreter';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { StackTrace } from '@seikou/bdj/jvm/jvm';
 import { JClass } from '@seikou/bdj/jvm/loader';
 import { parseClassFile } from '@seikou/bdj/jvm/classfile';
+import * as O from '@seikou/bdj/jvm/object';
 import { Vfs } from '@seikou/bdj/jvm/vfs';
 import { ZipArchive } from '@seikou/bdj/jvm/zip';
 import type { JArray, JObject, JValue } from '@seikou/bdj/jvm/values';
-import { assembleClass } from '../helpers/jvm-asm';
+import { assembleClass, keepAlive } from '../helpers/jvm-asm';
 import { MAX_FRAMES } from '@seikou/bdj/jvm/interpreter';
 import { registerClassLibraryIntrinsics } from '@seikou/bdj-classlib/intrinsics';
 
@@ -61,29 +62,52 @@ interface Outcome {
   readonly thrown: string | null;
 }
 
-/** One side of the comparison: a booted JVM, with helpers to build objects and call methods in it. */
+/** The return descriptor of the method each Outcome comes from (whether its `ret` is a reference). */
+const returnTypes = new WeakMap<Outcome, string>();
+
+/** Whether an Outcome's value is a reference (its method returns a class or an array type). */
+const returnsRef = (o: Outcome): boolean => /^[L[]/.test(returnTypes.get(o) ?? '');
+
+/**
+ * One side of the comparison: a booted JVM, with helpers to build objects and call methods in it. What the helpers
+ * make or get back is kept alive across collections (`keep`) until the test ends.
+ */
 class Side {
-  constructor(readonly jvm: Jvm) {}
+  private readonly kept: ReturnType<typeof keepAlive>;
+
+  constructor(readonly jvm: Jvm) {
+    this.kept = keepAlive(jvm);
+  }
+
+  /** Keeps `v` alive across the JVM's collections until the test ends. */
+  keep<T>(v: T): T {
+    return this.kept.keep(v);
+  }
+
+  /** Lets go of what the helpers kept. */
+  release(): void {
+    this.kept.release();
+  }
 
   cls(name: string): JClass {
     return this.jvm.bootClass(name);
   }
 
   intArray(values: ArrayLike<number>): JArray {
-    const a = this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('I')), values.length);
-    (a.data as Int32Array).set(values);
+    const a = this.keep(this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('I')), values.length));
+    O.ints(a).set(values);
     return a;
   }
 
   byteArray(values: ArrayLike<number>): JArray {
-    const a = this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('B')), values.length);
-    (a.data as Int8Array).set(values);
+    const a = this.keep(this.jvm.heap.newArray(this.jvm.loader.arrayOf(this.jvm.loader.primitive('B')), values.length));
+    O.bytes(a).set(values);
     return a;
   }
 
   /** A new object whose fields are set directly (no constructor runs). */
   object(cls: string, fields: Readonly<Record<string, readonly [desc: string, value: JValue]>> = {}): JObject {
-    const o = this.jvm.heap.newObject(this.cls(cls));
+    const o = this.keep(this.jvm.heap.newObject(this.cls(cls)));
     for (const [name, [desc, value]] of Object.entries(fields)) this.jvm.setField(o, name, desc, value);
     return o;
   }
@@ -98,6 +122,7 @@ class Side {
     const m = c.methods.get(key);
     if (!m) throw new Error(`${cls}.${key} is missing`);
     const jvm = this.jvm;
+    for (const a of args) this.keep(a);
     const t = jvm.threads.spawnWith(jvm.mainThread, (t) =>
       jvm.withInit(t, c, () =>
         new Invoke(m, args, (ret) => {
@@ -115,15 +140,20 @@ class Side {
     }
     t.onTerminate = null;
     if (t.state !== 'terminated') throw new Error(`${cls}.${key} did not finish (${outcome})`);
-    if (!t.uncaught) return { ret: t.result, thrown: null };
-    const trace = t.uncaught.nativeData as StackTrace;
-    const where = trace.methods.map((m, i) => `${m.nativeKey}@${trace.pcs[i]}`);
-    return { ret: undefined, thrown: [jvm.describe(t.uncaught), ...where].join('\n  ') };
+    let out: Outcome;
+    if (!t.uncaught) out = { ret: this.keep(t.result), thrown: null };
+    else {
+      const trace = O.nativeData(t.uncaught) as StackTrace;
+      const where = trace.methods.map((m, i) => `${m.nativeKey}@${trace.pcs[i]}`);
+      out = { ret: undefined, thrown: [jvm.describe(t.uncaught), ...where].join('\n  ') };
+    }
+    returnTypes.set(out, m.returnType);
+    return out;
   }
 
   /** A new instance through its constructor. */
   async construct(cls: string, desc: string, args: readonly JValue[]): Promise<JObject> {
-    const o = this.jvm.heap.newObject(this.cls(cls));
+    const o = this.keep(this.jvm.heap.newObject(this.cls(cls)));
     const r = await this.call(cls, `<init>${desc}`, [o, ...args]);
     if (r.thrown) throw new Error(r.thrown);
     return o;
@@ -193,6 +223,11 @@ beforeAll(async () => {
   setBytecodeProfile(profile);
   return () => setBytecodeProfile(null);
 }, 60_000);
+
+afterEach(() => {
+  sides.off.release();
+  sides.on.release();
+});
 
 /** Bytecodes a side's JVM (by default the one with intrinsics) has run in the method `key` (class.name+desc). */
 function bytecodesIn(key: string, side: 'on' | 'off' = 'on'): number {
@@ -276,7 +311,7 @@ describe('without the class library intrinsics', () => {
       xorColor: ['Ljava/awt/Color;', null],
     });
     expect(await s.call('java/awt/BDGraphicsBase', 'drawSpanN(IIII)V', [g, 1, 0, 2, 0x11223344])).toEqual({ ret: undefined, thrown: null });
-    expect([...(buf.data as Int32Array)]).toEqual([0, 0x11223344, 0x11223344, 0]);
+    expect([...O.ints(buf)]).toEqual([0, 0x11223344, 0x11223344, 0]);
   });
 });
 
@@ -347,7 +382,7 @@ describe('BDGraphicsBase.drawSpanN', () => {
   function state(s: Side, o: JObject): unknown {
     const buf = s.field(o, 'backBuffer', '[I') as JArray | null;
     const dirty = s.field(o, 'dirty', 'Ljava/awt/Area;') as JObject;
-    return { buf: buf ? [...(buf.data as Int32Array)] : null, dirty: ['x0', 'y0', 'x1', 'y1'].map((f) => s.field(dirty, f, 'I')) };
+    return { buf: buf ? [...O.ints(buf)] : null, dirty: ['x0', 'y0', 'x1', 'y1'].map((f) => s.field(dirty, f, 'I')) };
   }
 
   it('one colour along a span: identical pixels, dirty area and exceptions', async () => {
@@ -471,7 +506,7 @@ describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
         const more: unknown[] = [];
         const result = async (key: string, args: JValue[]): Promise<void> => {
           const out = await s.call(R, key, [t, ...args]);
-          more.push(key, out.thrown ?? (out.ret === undefined || typeof out.ret !== 'object' || out.ret === null ? out.ret : [out.ret === t ? 'this' : 'new', ...four(out.ret as JObject)]), four(t));
+          more.push(key, out.thrown ?? (out.ret === undefined || !returnsRef(out) || out.ret === null ? out.ret : [out.ret === t ? 'this' : 'new', ...four(out.ret as JObject)]), four(t));
         };
         await result('intersects(Ljava/awt/Rectangle;)Z', [o]);
         await result('union(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;', [o]);
@@ -482,7 +517,7 @@ describe('Rectangle: the constructor, reshape, isEmpty and add', () => {
         await result('setBounds(IIII)V', b);
         await result('intersects(Ljava/awt/Rectangle;)Z', [o]);
         await result('setBounds(Ljava/awt/Rectangle;)V', [o]);
-        const copy = s.jvm.heap.newObject(s.cls(R));
+        const copy = s.keep(s.jvm.heap.newObject(s.cls(R)));
         const copied = await s.call(R, '<init>(Ljava/awt/Rectangle;)V', [copy, o]);
         return { made, empty, added, sum, reshaped, emptyAfter, more, copied: copied.thrown ?? four(copy) };
       });
@@ -509,7 +544,7 @@ describe('ArrayList.get', () => {
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
         const list = await s.construct(L, '()V', []);
-        for (const item of items) await s.call(L, 'add(Ljava/lang/Object;)Z', [list, item === null ? null : s.jvm.heap.newString(item)]);
+        for (const item of items) await s.call(L, 'add(Ljava/lang/Object;)Z', [list, item === null ? null : s.keep(s.jvm.heap.newString(item))]);
         const outs: unknown[] = [];
         for (const index of indexes) {
           const o = await s.call(L, 'get(I)Ljava/lang/Object;', [list, index]);
@@ -558,7 +593,7 @@ describe('BDGraphicsBase.drawSpanN reading its own back buffer (src aliases back
           xorColor: ['Ljava/awt/Color;', null],
         });
         const out = await s.call('java/awt/BDGraphicsBase', key.slice(key.indexOf('.') + 1), [o, x, y, length, back, srcOffset, flip]);
-        return { out, buf: [...(back.data as Int32Array)] };
+        return { out, buf: [...O.ints(back)] };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (res.off.buf.some((v, k) => v !== buf[k])) drawn++;
@@ -608,7 +643,7 @@ describe('BDImageConsumer.setPixels: every colour model gives the pixels the Jav
         const px = bytes ? s.byteArray(pixels) : s.intArray(pixels);
         const out = await s.call('java/awt/BDImageConsumer', key.slice(key.indexOf('.') + 1), [image, x, y, w, h, cm, px, 0, scansize]);
         const buf = s.field(image, 'backBuffer', '[I') as JArray | null;
-        return { dims, out, buf: buf ? [...(buf.data as Int32Array)] : null };
+        return { dims, out, buf: buf ? [...O.ints(buf)] : null };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (!res.off.out.thrown && w > 0 && h > 0) kinds[kind]!++;
@@ -645,7 +680,7 @@ describe('Arrays.fill(int[], int)', () => {
       const res = await both(async (s) => {
         const arr = a ? s.intArray(a) : null;
         const out = await s.call('java/util/Arrays', 'fill([II)V', [arr, v]);
-        return { out, arr: arr ? [...(arr.data as Int32Array)] : null };
+        return { out, arr: arr ? [...O.ints(arr)] : null };
       });
       expect(res.on).toEqual(res.off);
     }
@@ -720,7 +755,7 @@ describe('SHA.implCompress0', () => {
         s.jvm.setField(sha, 'W', '[I', W);
         s.jvm.setField(sha, 'state', '[I', st);
         const out = await s.call('sun/security/provider/SHA', 'implCompress0([BI)V', [sha, null, 0]);
-        return { out, W: [...(W.data as Int32Array)], state: [...(st.data as Int32Array)] };
+        return { out, W: [...O.ints(W)], state: [...O.ints(st)] };
       });
       expect(res.on, `block ${i}`).toEqual(res.off);
     }
@@ -746,7 +781,7 @@ describe('BigInteger.implMulAdd', () => {
       const res = await both(async (s) => {
         const o = out ? s.intArray(out) : null;
         const ret = await s.call('java/math/BigInteger', 'implMulAdd([I[IIII)I', [o, input ? s.intArray(input) : null, args[0]!, args[1]!, args[2]!]);
-        return { ret, out: o ? [...(o.data as Int32Array)] : null };
+        return { ret, out: o ? [...O.ints(o)] : null };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(key) === before) intrinsic++;
@@ -773,8 +808,8 @@ describe('String methods and the UTF-8 decoder', () => {
       const prefix = r() < 0.05 ? null : 'b';
       const offset = pick(r, [0, int(r, -2, a.length + 2)]);
       const res = await both(async (s) => {
-        const sa = s.jvm.heap.newString(a);
-        const sb = s.jvm.heap.newString(b);
+        const sa = s.keep(s.jvm.heap.newString(a));
+        const sb = s.keep(s.jvm.heap.newString(b));
         const out: Outcome[] = [];
         out.push(await s.call(S, 'hashCode()I', [sa]));
         out.push(await s.call(S, 'hashCode()I', [sa])); // cached
@@ -803,11 +838,11 @@ describe('String methods and the UTF-8 decoder', () => {
       const daLen = r() < 0.8 ? Math.max(len, 0) + int(r, 0, 3) : int(r, 0, 30);
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
-        const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.jvm.heap.newString('UTF-8')])).ret as JObject;
-        const decoder = (await s.call(charset.cls.name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
-        const da = s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), daLen);
+        const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.keep(s.jvm.heap.newString('UTF-8'))])).ret as JObject;
+        const decoder = (await s.call(O.classOf(charset).name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
+        const da = s.keep(s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), daLen));
         const out = await s.call('sun/nio/cs/UTF_8$Decoder', 'decode([BII[C)I', [decoder, s.byteArray(bytes), sp, len, da]);
-        return { out, da: [...(da.data as Uint16Array)] };
+        return { out, da: [...O.chars(da)] };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(key) === before) intrinsic++;
@@ -893,7 +928,7 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
     const h = vfs.open(path, 'w')!;
     vfs.write(h, png, 0, png.length);
     vfs.close(h);
-    const src = await s.construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [s.jvm.heap.newString(path)]);
+    const src = await s.construct('sun/awt/image/FileImageSource', '(Ljava/lang/String;)V', [s.keep(s.jvm.heap.newString(path))]);
     const image = await s.construct('java/awt/BDImageConsumer', '(Ljava/awt/image/ImageProducer;)V', [src]);
     s.jvm.setField(src, 'awaitingFetch', 'Z', 1); // fetch here, not on an ImageFetcher thread
     const added = await s.call('sun/awt/image/InputStreamImageSource', 'addConsumer(Ljava/awt/image/ImageConsumer;)V', [src, image]);
@@ -905,7 +940,7 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
       width: s.field(image, 'width', 'I'),
       height: s.field(image, 'height', 'I'),
       status: s.field(image, 'status', 'I'),
-      buf: buf ? [...(buf.data as Int32Array)] : null,
+      buf: buf ? [...O.ints(buf)] : null,
     };
   }
 
@@ -952,10 +987,10 @@ describe('PNG decoding into an image (PNGImageDecoder.produceImage row loop, BDI
 /** An Outcome with a returned String or array as its contents (objects of the two JVMs are never equal themselves). */
 function plain(s: Side, o: Outcome): { ret: unknown; thrown: string | null } {
   const v = o.ret;
-  if (v === null || v === undefined || typeof v !== 'object') return { ret: v, thrown: o.thrown };
-  if ('data' in v) return { ret: [...(v as JArray).data] as unknown[], thrown: o.thrown };
+  if (v === null || v === undefined || !returnsRef(o)) return { ret: v, thrown: o.thrown };
+  if (O.isArray(v as JObject)) return { ret: [...O.elements(v as JObject)] as unknown[], thrown: o.thrown };
   const obj = v as JObject;
-  return { ret: obj.cls.name === 'java/lang/String' ? `"${s.jvm.heap.jsString(obj)}"` : `<${obj.cls.name}>`, thrown: o.thrown };
+  return { ret: O.classOf(obj).name === 'java/lang/String' ? `"${s.jvm.heap.jsString(obj)}"` : `<${O.classOf(obj).name}>`, thrown: o.thrown };
 }
 
 /** A random string: ASCII letters, digits and punctuation mostly, sometimes Latin-1 or beyond. */
@@ -988,19 +1023,19 @@ describe('start-up intrinsics: java.lang and java.util', () => {
       const append = r() < 0.05 ? null : textOf(r, 20);
       const before = bytecodesIn(APPEND);
       const res = await both(async (s) => {
-        const dst = dstLen === null ? null : s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), dstLen);
-        const got = await s.call(S, 'getChars(II[CI)V', [s.jvm.heap.newString(a), begin, end, dst, at]);
+        const dst = dstLen === null ? null : s.keep(s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), dstLen));
+        const got = await s.call(S, 'getChars(II[CI)V', [s.keep(s.jvm.heap.newString(a)), begin, end, dst, at]);
         const sb = await s.construct('java/lang/StringBuilder', '(I)V', [cap]);
         const outs: unknown[] = [];
         for (const [cls, key] of [
           ['java/lang/StringBuilder', 'append(Ljava/lang/String;)Ljava/lang/StringBuilder;'],
           ['java/lang/AbstractStringBuilder', 'append(Ljava/lang/String;)Ljava/lang/AbstractStringBuilder;'],
         ] as const) {
-          const o = await s.call(cls, key, [sb, append === null ? null : s.jvm.heap.newString(append)]);
+          const o = await s.call(cls, key, [sb, append === null ? null : s.keep(s.jvm.heap.newString(append))]);
           outs.push(o.thrown ?? (o.ret === sb ? 'this' : 'other'));
         }
         const str = (await s.call('java/lang/StringBuilder', 'toString()Ljava/lang/String;', [sb])).ret as JObject;
-        return { got, dst: dst ? [...(dst.data as Uint16Array)] : null, outs, text: s.jvm.heap.jsString(str), capacity: (s.field(sb, 'value', '[C') as JArray).data.length };
+        return { got, dst: dst ? [...O.chars(dst)] : null, outs, text: s.jvm.heap.jsString(str), capacity: O.arrayLength(s.field(sb, 'value', '[C') as JArray) };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(APPEND) === before) intrinsic++;
@@ -1019,7 +1054,7 @@ describe('start-up intrinsics: java.lang and java.util', () => {
       const c = pick(r, [int(r, 0, 127), int(r, 128, 0x7ff), -1, 0x10000 + int(r, 0, 99)]);
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
-        const js = str === null ? null : s.jvm.heap.newString(str);
+        const js = str === null ? null : s.keep(s.jvm.heap.newString(str));
         return [
           await s.call('java/lang/Integer', 'parseInt(Ljava/lang/String;I)I', [js, radix]),
           await s.call('java/lang/Integer', 'parseInt(Ljava/lang/String;)I', [js]),
@@ -1049,13 +1084,13 @@ describe('start-up intrinsics: java.lang and java.util', () => {
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
         const b = bytes === null ? null : s.byteArray(bytes);
-        const c = chars === null ? null : s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), chars.length);
-        if (c && chars) (c.data as Uint16Array).set(chars);
+        const c = chars === null ? null : s.keep(s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), chars.length));
+        if (c && chars) O.chars(c).set(chars);
         const results: unknown[] = [];
-        const viaBytes = s.jvm.heap.newObject(s.cls(S));
-        const o1 = await s.call(S, '<init>([BIILjava/lang/String;)V', [viaBytes, b, off, len, name === null ? null : s.jvm.heap.newString(name)]);
+        const viaBytes = s.keep(s.jvm.heap.newObject(s.cls(S)));
+        const o1 = await s.call(S, '<init>([BIILjava/lang/String;)V', [viaBytes, b, off, len, name === null ? null : s.keep(s.jvm.heap.newString(name))]);
         results.push(o1.thrown ?? s.jvm.heap.jsString(viaBytes));
-        const viaChars = s.jvm.heap.newObject(s.cls(S));
+        const viaChars = s.keep(s.jvm.heap.newObject(s.cls(S)));
         const o2 = await s.call(S, '<init>([CII)V', [viaChars, c, from, to - from]);
         results.push(o2.thrown ?? s.jvm.heap.jsString(viaChars));
         results.push(plain(s, await s.call('java/util/Arrays', 'copyOfRange([CII)[C', [c, from, to])));
@@ -1076,8 +1111,8 @@ describe('start-up intrinsics: java.lang and java.util', () => {
       const tag = pick(r, [['en'], [''], ['tr'], ['az'], ['lt'], ['fr', 'CA'], ['TR'], null] as const);
       const before = bytecodesIn(key);
       const res = await both(async (s) => {
-        const str = s.jvm.heap.newString(text);
-        const locale = tag === null ? null : await s.construct('java/util/Locale', '(Ljava/lang/String;Ljava/lang/String;)V', [s.jvm.heap.newString(tag[0]!), s.jvm.heap.newString(tag[1] ?? '')]);
+        const str = s.keep(s.jvm.heap.newString(text));
+        const locale = tag === null ? null : await s.construct('java/util/Locale', '(Ljava/lang/String;Ljava/lang/String;)V', [s.keep(s.jvm.heap.newString(tag[0]!)), s.keep(s.jvm.heap.newString(tag[1] ?? ''))]);
         const lower = await s.call(S, 'toLowerCase(Ljava/util/Locale;)Ljava/lang/String;', [str, locale]);
         const upper = await s.call(S, 'toUpperCase(Ljava/util/Locale;)Ljava/lang/String;', [str, locale]);
         return [plain(s, lower), lower.ret === str, plain(s, upper), upper.ret === str];
@@ -1097,7 +1132,7 @@ describe('start-up intrinsics: java.lang and java.util', () => {
       const text = textOf(r);
       const res = await both(async (s) => {
         const k =
-          kind === 'string' ? s.jvm.heap.newString(text) : kind === 'empty' ? s.jvm.heap.newString('') : kind === 'null' ? null : (await s.call('java/lang/Integer', 'valueOf(I)Ljava/lang/Integer;', [b])).ret;
+          kind === 'string' ? s.keep(s.jvm.heap.newString(text)) : kind === 'empty' ? s.keep(s.jvm.heap.newString('')) : kind === 'null' ? null : (await s.call('java/lang/Integer', 'valueOf(I)Ljava/lang/Integer;', [b])).ret;
         const out = [
           await s.call('java/lang/Math', 'min(II)I', [a, b]),
           await s.call('java/lang/Math', 'max(II)I', [a, b]),
@@ -1132,7 +1167,7 @@ describe('start-up intrinsics: java.lang and java.util', () => {
         const o2 = await s.call('java/math/BigInteger', 'mulAdd([I[IIII)I', [oa, s.intArray(input), offset, len, k]);
         const aa = s.intArray(out);
         const o3 = await s.call('java/math/BigInteger', 'addOne([IIII)I', [aa, aOff, mlen, carry]);
-        return [o1, [...(xa.data as Int32Array)], o2, [...(oa.data as Int32Array)], o3, [...(aa.data as Int32Array)]];
+        return [o1, [...O.ints(xa)], o2, [...O.ints(oa)], o3, [...O.ints(aa)]];
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
       if (bytecodesIn(key) === before) intrinsic++;
@@ -1147,11 +1182,11 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
     const method = key.slice(key.indexOf('.') + 1);
     const statics = (s: Side, name: string, desc: string): JValue => {
       const c = s.cls('java/util/jar/JarFile');
-      return c.staticValues[c.findField(name, desc)!.slot]!;
+      return O.getStatic(c, c.findField(name, desc)!);
     };
     // a first call initialises JarFile, whose static tables the search uses
     for (const s of [sides.off, sides.on]) {
-      await s.call('java/util/jar/JarFile', method, [null, s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), 1), s.byteArray([]), s.intArray(new Array(128).fill(0)), s.intArray([1])]);
+      await s.call('java/util/jar/JarFile', method, [null, s.keep(s.jvm.heap.newArray(s.jvm.loader.arrayOf(s.jvm.loader.primitive('C')), 1)), s.byteArray([]), s.intArray(new Array(128).fill(0)), s.intArray([1])]);
     }
     const before = [bytecodesIn(key), bytecodesIn(key, 'off')];
     for (let i = 0; i < 100; i++) {
@@ -1174,10 +1209,10 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
       const path = r() < 0.05 ? null : pick(r, [textOf(r), `/${textOf(r, 6)}/${textOf(r, 6)}`, '//a//b/', '/', '', 'a/b/']);
       const name = r() < 0.03 ? null : pick(r, [textOf(r, 80), 'Manifest-Version', 'Class_Path-2', 'a'.repeat(int(r, 69, 71))]);
       const res = await both(async (s) => {
-        const p = path === null ? null : s.jvm.heap.newString(path);
+        const p = path === null ? null : s.keep(s.jvm.heap.newString(path));
         const fs = s.object('java/io/UnixFileSystem');
         const norm = await s.call('java/io/UnixFileSystem', 'normalize(Ljava/lang/String;)Ljava/lang/String;', [fs, p]);
-        const n = name === null ? null : s.jvm.heap.newString(name);
+        const n = name === null ? null : s.keep(s.jvm.heap.newString(name));
         return [
           plain(s, norm),
           norm.ret === p,
@@ -1204,7 +1239,7 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
         const eq = bytes === null ? null : await s.construct('sun/security/util/Cache$EqualByteArray', '([B)V', [s.byteArray(bytes)]);
         const hash = 'hashCode()I';
         const hashes = eq ? [await s.call('sun/security/util/Cache$EqualByteArray', hash, [eq]), await s.call('sun/security/util/Cache$EqualByteArray', hash, [eq])] : null;
-        return { got, out: [...(out.data as Int32Array)], hashes };
+        return { got, out: [...O.ints(out)], hashes };
       });
       expect(res.on, `case ${i}`).toEqual(res.off);
     }
@@ -1257,7 +1292,7 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
         for (let k = 0; k < 400; k++) {
           const b = s.byteArray(new Array(lineLen + 4).fill(0));
           const o = await s.call('java/util/jar/Manifest$FastInputStream', 'readLine([BII)I', [fin, b, k % 3, lineLen]);
-          lines.push(o, [...(b.data as Int8Array)]);
+          lines.push(o, [...O.bytes(b)]);
           if (o.thrown || o.ret === -1) break;
         }
         return lines;
@@ -1326,10 +1361,10 @@ describe("start-up intrinsics and loop hooks: the class library's jar, manifest 
       const count = r() < 0.85 ? int(r, 0, Math.max(0, n - Math.max(off, 0))) : int(r, -2, n + 2);
       const hibyte = r() < 0.8 ? 0 : int(r, -300, 300);
       const res = await both(async (s) => {
-        const str = s.jvm.heap.newObject(s.cls('java/lang/String'));
+        const str = s.keep(s.jvm.heap.newObject(s.cls('java/lang/String')));
         const made = await s.call('java/lang/String', '<init>([BIII)V', [str, s.byteArray(bytes), hibyte, off, count]);
-        const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.jvm.heap.newString('UTF-8')])).ret as JObject;
-        const decoder = (await s.call(charset.cls.name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
+        const charset = (await s.call('java/nio/charset/Charset', 'forName(Ljava/lang/String;)Ljava/nio/charset/Charset;', [s.keep(s.jvm.heap.newString('UTF-8'))])).ret as JObject;
+        const decoder = (await s.call(O.classOf(charset).name, 'newDecoder()Ljava/nio/charset/CharsetDecoder;', [charset])).ret as JObject;
         const buf = (await s.call('java/nio/ByteBuffer', 'wrap([B)Ljava/nio/ByteBuffer;', [s.byteArray(bytes)])).ret as JObject;
         const decoded = await s.call('java/nio/charset/CharsetDecoder', 'decode(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;', [decoder, buf]);
         const text = decoded.thrown ?? plain(s, await s.call('java/nio/CharBuffer', 'toString()Ljava/lang/String;', [decoded.ret as JObject]));

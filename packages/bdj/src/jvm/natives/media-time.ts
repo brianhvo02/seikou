@@ -13,12 +13,13 @@
  */
 
 import type { BdjHost } from '../../host';
-import { Invoke, andThen, type NativeResult } from '../interpreter';
+import { Invoke, andThen, inScope, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
-import type { JMethod } from '../loader';
+import type { JClass, JMethod } from '../loader';
 import type { JThread } from '../threads';
 import type { JObject, JValue } from '../values';
 import type { NativeTable } from './index';
+import { classOf } from '../object';
 
 const CONTROL = 'org/videolan/media/content/playlist/MediaTimeEventControlImpl';
 /** The native-table key of notifyWhen(MediaTimeEventListener, long, int), which this file replaces. */
@@ -47,6 +48,21 @@ interface Waiting {
  */
 export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): void {
   const waiting: Waiting[] = [];
+  /** Requests taken from `waiting` whose events are being delivered. */
+  const delivering = new Set<Waiting>();
+  // the listeners and controls are kept alive while their requests wait or are delivered
+  table.addRoots({
+    roots: (exact) => {
+      for (const w of waiting) {
+        exact(w.listener);
+        exact(w.control);
+      }
+      for (const w of delivering) {
+        exact(w.listener);
+        exact(w.control);
+      }
+    },
+  });
   let watching = false;
   /** The media time at the last look. */
   let last = 0n;
@@ -55,7 +71,7 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
 
   /** The listener's receiveMediaTimeEvent, wherever its class has it. */
   const receiver = (listener: JObject): JMethod | undefined => {
-    for (let c: typeof listener.cls | null = listener.cls; c; c = c.superClass) {
+    for (let c: JClass | null = classOf(listener); c; c = c.superClass) {
       const m = c.methods.get(RECEIVE);
       if (m) return m;
     }
@@ -66,19 +82,27 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
   const deliver = (jvm: Jvm, t: JThread, due: readonly Waiting[], k: () => NativeResult): NativeResult => {
     const [w, ...rest] = due;
     if (!w) return k();
-    const next = (): NativeResult => deliver(jvm, t, rest, k);
+    const next = (): NativeResult => {
+      delivering.delete(w);
+      return deliver(jvm, t, rest, k);
+    };
     const receive = receiver(w.listener);
     const cls = jvm.bootClass(EVENT);
     const init = cls.methods.get('<init>(Ljava/lang/Object;JI)V');
     if (!receive || !init) return next();
     const failed = (e: JObject): NativeResult => {
       host.log(CONTROL, 0, `a media time listener failed: ${jvm.describe(e)}`, true);
-      return next();
+      return undefined;
     };
-    return jvm.withInit(t, cls, () => {
-      const event = jvm.heap.newObject(cls);
-      return new Invoke(init, [event, w.control, w.timeNs, w.id], () => new Invoke(receive, [w.listener, event], next, failed), failed);
-    });
+    // each delivery in a scope of its own: the watching thread lives as long as anything waits, and what a delivery
+    // made (its MediaTimeEvent) must not stay held for all that time
+    const delivered = inScope(t, () =>
+      jvm.withInit(t, cls, () => {
+        const event = jvm.heap.newObject(cls);
+        return new Invoke(init, [event, w.control, w.timeNs, w.id], () => new Invoke(receive, [w.listener, event], () => undefined, failed), failed);
+      }),
+    );
+    return andThen(delivered, next);
   };
 
   /** One look at the time after a wait, and so on while any listener waits. */
@@ -94,6 +118,7 @@ export function registerMediaTimeNatives(table: NativeTable, host: BdjHost): voi
           if (from <= w.timeNs && w.timeNs <= at) due.unshift(...waiting.splice(i, 1));
         }
         due.sort((a, b) => (a.timeNs < b.timeNs ? -1 : a.timeNs > b.timeNs ? 1 : 0));
+        for (const w of due) delivering.add(w);
       }
       return deliver(jvm, t, due, () => {
         if (waiting.length > 0 && !jvm.threads.isHalted) return watch(jvm, t);

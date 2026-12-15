@@ -9,61 +9,83 @@
 
 import type { JClass, JField } from './loader';
 import type { Monitor } from './threads';
-import type { ArrayData, JArray, JValue, Ref } from './values';
+import type { ArrayData, JValue, Ref } from './values';
+import { ARRAY_DATA, CLASSES, DATA_VALUES, F32, F64, I16, I32, I64, I8, MONITOR_VALUES, STRESS, U16, U32, bindData, bindMonitor, check, unbindMonitor } from './store';
+
+/*
+ * The layout (collector.ts): a 16-byte header, then 8 bytes a field at `at + 16 + 8 * slot` (an int-like value, a
+ * float or a reference in the first 4 bytes, a long or a double in all 8), or an array's elements packed from +16. A
+ * reference is stored as its offset, 0 for null.
+ */
 
 /** The class of an object (for an array, its array class). */
 export function classOf(o: Ref): JClass {
-  return o.cls;
+  if (STRESS) check(o);
+  return CLASSES[U32[o >>> 2]!]!;
 }
 
 /** Reads a boolean, byte, char, short or int field by slot. */
 export function getInt(o: Ref, slot: number): number {
-  return o.fields[slot] as number;
+  if (STRESS) check(o);
+  return I32[(o + 16 + 8 * slot) >>> 2]!;
 }
 
 /** Reads a float field by slot. */
 export function getFloat(o: Ref, slot: number): number {
-  return o.fields[slot] as number;
+  if (STRESS) check(o);
+  return F32[(o + 16 + 8 * slot) >>> 2]!;
 }
 
 /** Reads a double field by slot. */
 export function getDouble(o: Ref, slot: number): number {
-  return o.fields[slot] as number;
+  if (STRESS) check(o);
+  return F64[(o + 16 + 8 * slot) >>> 3]!;
 }
 
 /** Reads a long field by slot. */
 export function getLong(o: Ref, slot: number): bigint {
-  return o.fields[slot] as bigint;
+  if (STRESS) check(o);
+  return I64[(o + 16 + 8 * slot) >>> 3]!;
 }
 
 /** Reads a reference field by slot. */
 export function getRef(o: Ref, slot: number): Ref | null {
-  return o.fields[slot] as Ref | null;
+  if (STRESS) check(o);
+  const v = U32[(o + 16 + 8 * slot) >>> 2]!;
+  return v === 0 ? null : (v as Ref);
 }
 
 /** Writes a boolean, byte, char, short or int field by slot. */
 export function setInt(o: Ref, slot: number, v: number): void {
-  o.fields[slot] = v;
+  if (STRESS) check(o);
+  I32[(o + 16 + 8 * slot) >>> 2] = v;
 }
 
 /** Writes a float field by slot. */
 export function setFloat(o: Ref, slot: number, v: number): void {
-  o.fields[slot] = v;
+  if (STRESS) check(o);
+  F32[(o + 16 + 8 * slot) >>> 2] = v;
 }
 
 /** Writes a double field by slot. */
 export function setDouble(o: Ref, slot: number, v: number): void {
-  o.fields[slot] = v;
+  if (STRESS) check(o);
+  F64[(o + 16 + 8 * slot) >>> 3] = v;
 }
 
 /** Writes a long field by slot. */
 export function setLong(o: Ref, slot: number, v: bigint): void {
-  o.fields[slot] = v;
+  if (STRESS) check(o);
+  I64[(o + 16 + 8 * slot) >>> 3] = v;
 }
 
 /** Writes a reference field by slot. */
 export function setRef(o: Ref, slot: number, v: Ref | null): void {
-  o.fields[slot] = v;
+  if (STRESS) {
+    check(o);
+    if (v !== null) check(v);
+  }
+  U32[(o + 16 + 8 * slot) >>> 2] = v === null ? 0 : v;
 }
 
 /** Reads an instance field as a `JValue`, by the kind its descriptor names. */
@@ -92,93 +114,160 @@ export function setValue(o: Ref, f: JField, v: JValue): void {
 
 /** Whether the object is an array. */
 export function isArray(o: Ref): boolean {
-  return (o as Partial<JArray>).data !== undefined;
+  return classOf(o).componentType !== null;
 }
 
 /** The number of elements of an array. */
 export function arrayLength(a: Ref): number {
-  return (a as JArray).data.length;
+  if (STRESS) check(a);
+  return U32[(a >>> 2) + 3]!;
 }
 
-/** The elements of a boolean or byte array. */
+/** The elements of a boolean or byte array: a view of the heap made now, stale once anything allocates. */
 export function bytes(a: Ref): Int8Array {
-  return (a as JArray).data as Int8Array;
+  if (STRESS) check(a);
+  const at = a + 16;
+  return I8.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of a char array. */
+/** The elements of a char array: a view of the heap made now, stale once anything allocates. */
 export function chars(a: Ref): Uint16Array {
-  return (a as JArray).data as Uint16Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 1;
+  return U16.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of a short array. */
+/** The elements of a short array: a view of the heap made now, stale once anything allocates. */
 export function shorts(a: Ref): Int16Array {
-  return (a as JArray).data as Int16Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 1;
+  return I16.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of an int array. */
+/** The elements of an int array: a view of the heap made now, stale once anything allocates. */
 export function ints(a: Ref): Int32Array {
-  return (a as JArray).data as Int32Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 2;
+  return I32.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of a float array. */
+/** The elements of a float array: a view of the heap made now, stale once anything allocates. */
 export function floats(a: Ref): Float32Array {
-  return (a as JArray).data as Float32Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 2;
+  return F32.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of a double array. */
+/** The elements of a double array: a view of the heap made now, stale once anything allocates. */
 export function doubles(a: Ref): Float64Array {
-  return (a as JArray).data as Float64Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 3;
+  return F64.subarray(at, at + U32[(a >>> 2) + 3]!);
 }
 
-/** The elements of a long array. */
+/** The elements of a long array: a view of the heap made now, stale once anything allocates. */
 export function longs(a: Ref): BigInt64Array {
-  return (a as JArray).data as BigInt64Array;
+  if (STRESS) check(a);
+  const at = (a + 16) >>> 3;
+  return I64.subarray(at, at + U32[(a >>> 2) + 3]!);
+}
+
+/** The char at index `i` of a char array (the caller has checked the index): a string's char without a view. */
+export function charAt(a: Ref, i: number): number {
+  if (STRESS) check(a);
+  return U16[((a + 16) >>> 1) + i]!;
+}
+
+/** Whether the array's elements are references (its component type is a class or an array class). */
+export function isRefArray(a: Ref): boolean {
+  return !classOf(a).componentType!.isPrimitive;
 }
 
 /**
- * The elements of an array whose element type the caller does not know (reflection, Unsafe, System.arraycopy): the
- * typed array of its primitive type, or a plain array of references.
+ * The elements of a primitive array whose element type the caller does not know (reflection, Unsafe,
+ * System.arraycopy): the view of its primitive type, made now. Throws for an array of references, whose elements are
+ * read with refAt and written with setRefAt.
  */
 export function elements(a: Ref): ArrayData {
-  return (a as JArray).data;
+  const component = classOf(a).componentType!;
+  switch (component.descriptor) {
+    case 'Z':
+    case 'B': return bytes(a);
+    case 'C': return chars(a);
+    case 'S': return shorts(a);
+    case 'I': return ints(a);
+    case 'F': return floats(a);
+    case 'D': return doubles(a);
+    case 'J': return longs(a);
+    default: throw new Error(`elements of ${classOf(a).name}, an array of references`);
+  }
 }
 
 /** The element of a reference array at an index. */
 export function refAt(a: Ref, i: number): Ref | null {
-  return ((a as JArray).data as (Ref | null)[])[i]!;
+  if (STRESS) check(a);
+  const v = U32[((a + 16) >>> 2) + i]!;
+  return v === 0 ? null : (v as Ref);
 }
 
 /** Sets the element of a reference array at an index. */
 export function setRefAt(a: Ref, i: number, v: Ref | null): void {
-  ((a as JArray).data as (Ref | null)[])[i] = v;
+  if (STRESS) {
+    check(a);
+    if (v !== null) check(v);
+  }
+  U32[((a + 16) >>> 2) + i] = v === null ? 0 : v;
 }
 
 /** Reads a static field of a class as a `JValue`. */
 export function getStatic(c: JClass, f: JField): JValue {
-  return c.staticValues[f.slot]!;
+  const s = c.statics as Ref;
+  return getValue(s, f);
 }
 
 /** Writes a static field of a class from a `JValue`. */
 export function setStatic(c: JClass, f: JField, v: JValue): void {
-  c.staticValues[f.slot] = v;
+  setValue(c.statics as Ref, f, v);
+}
+
+/**
+ * Adds a static field of descriptor `desc` to a class and returns its slot, which holds the field's default (zero or
+ * null) once the statics object is made; a reference field's slot is one the collector traces. Statics are laid out
+ * while the class is made, before its statics object exists, and never after (JClass.addStatic throws then).
+ */
+export function declareStatic(c: JClass, desc: string): number {
+  const k = desc.charCodeAt(0);
+  return c.addStatic(k === 0x4c || k === 0x5b); // L [
 }
 
 /** The object's monitor, or null before it has one. */
 export function monitorOf(o: Ref): Monitor | null {
-  return o.monitor;
+  if (STRESS) check(o);
+  const i = U32[(o >>> 2) + 2]!;
+  return i === 0 ? null : MONITOR_VALUES[i]!;
 }
 
 /** Gives the object its monitor (or clears it with null). */
 export function setMonitor(o: Ref, m: Monitor | null): void {
-  o.monitor = m;
+  if (STRESS) check(o);
+  unbindMonitor(o);
+  if (m !== null) bindMonitor(o, m);
 }
 
 /** The data the JVM's natives attached to the object, or null. */
 export function nativeData(o: Ref): unknown {
-  return o.nativeData;
+  if (STRESS) check(o);
+  if (CLASSES[U32[o >>> 2]!]!.elementBytes > 0) return ARRAY_DATA.get(o) ?? null;
+  const i = U32[(o >>> 2) + 3]!;
+  return i === 0 ? null : (DATA_VALUES[i] ?? null);
 }
 
 /** Attaches data to the object for the JVM's natives. */
 export function setNativeData(o: Ref, v: unknown): void {
-  o.nativeData = v;
+  if (STRESS) check(o);
+  const none = v === null || v === undefined;
+  if (CLASSES[U32[o >>> 2]!]!.elementBytes > 0) {
+    if (none) ARRAY_DATA.delete(o);
+    else ARRAY_DATA.set(o, v);
+  } else bindData(o, none ? undefined : v);
 }

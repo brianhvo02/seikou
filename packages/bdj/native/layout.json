@@ -1,0 +1,260 @@
+{
+  "licence": "SPDX-License-Identifier: LGPL-3.0-or-later",
+  "about": "The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and packages/bdj/src/jvm/native/layout.ts from it, with LAYOUT_VERSION, a hash of every name, offset, size and value here (not the descriptions), which the C module reports so that a host refuses a module built from another layout. An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.",
+  "sections": [
+    {
+      "name": "block",
+      "about": "The block as a whole: what is never handed out, and the allocator's units.",
+      "entries": [
+        { "name": "BLOCK_RESERVED_BYTES", "value": 8, "doc": "The bytes at the start of the block that are never handed out, so that offset 0 can mean null." },
+        { "name": "BLOCK_ALIGN", "value": 8, "doc": "Every allocation starts at a multiple of this and its size is rounded up to one." },
+        { "name": "SIZE_CLASS_MAX_BYTES", "value": 256, "doc": "The largest span served from a size class; a larger one is kept on the first-fit list." },
+        { "name": "SIZE_CLASS_COUNT", "value": 33, "doc": "The size classes' list heads, indexed by span bytes / 8 (index 0 is never used)." },
+        { "name": "BITMAP_BYTES_PER_BYTE", "value": 64, "doc": "The block bytes one bitmap byte covers: one bit per 8 bytes, so a block of M bytes at most needs M / 64 bytes of bitmap." },
+        { "name": "BLOCK_MAX_BYTES", "value": 2147483640, "doc": "The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic." }
+      ]
+    },
+    {
+      "name": "heap header",
+      "about": "The block's header: after the reserved bytes, the allocator's state as 32-bit words, then the C module's own area. The start bitmap begins where the header ends (HEAP_HEADER_BYTES, past the C module's area), the mark bitmap follows it, each sized for the block's maximum, and the first object follows them; a block laid out otherwise is not one.",
+      "entries": [
+        { "name": "HEAP_TOP", "offset": 8, "bytes": 4, "doc": "The next never-used byte (the bump pointer); no allocation, live or freed, reaches beyond it." },
+        { "name": "HEAP_USED", "offset": 12, "bytes": 4, "doc": "The bytes allocated and not freed, each allocation rounded up to 8; the header and bitmaps are not counted." },
+        { "name": "HEAP_ROOM", "offset": 16, "bytes": 4, "doc": "The bytes that may still be allocated before a collection is needed: HEAP_LIMIT less HEAP_LIVE_AFTER less the bytes allocated since the last collection. Signed: an allocation that would take it below 0 takes the slow path, which may go past it only while an OutOfMemoryError is being made." },
+        { "name": "HEAP_LIVE_AFTER", "offset": 20, "bytes": 4, "doc": "The bytes in use just after the last collection." },
+        { "name": "HEAP_LIMIT", "offset": 24, "bytes": 4, "doc": "The heap's soft maximum: the most bytes objects may take outside the OutOfMemoryError reserve. The bytes allocated since the last collection are HEAP_LIMIT - HEAP_LIVE_AFTER - HEAP_ROOM." },
+        { "name": "HEAP_ALLOCATIONS", "offset": 28, "bytes": 4, "doc": "How many allocations have been made since the last collection, by any allocator (a statistic)." },
+        { "name": "HEAP_SIZE", "offset": 32, "bytes": 4, "doc": "The block's size in bytes now." },
+        { "name": "HEAP_MAX", "offset": 36, "bytes": 4, "doc": "The most bytes the block may grow to (a multiple of 8)." },
+        { "name": "HEAP_LARGE_HEAD", "offset": 40, "bytes": 4, "doc": "The head of the first-fit list of free spans over 256 bytes (next offset, then size, at the span's start); 0 is an empty list." },
+        { "name": "HEAP_STARTS", "offset": 44, "bytes": 4, "doc": "The offset of the start bitmap, always HEAP_HEADER_BYTES (it begins where the header ends): bit (at >> 3) & 7 of its byte at >> 6 is set at the start of every live allocation." },
+        { "name": "HEAP_STARTS_BYTES", "offset": 48, "bytes": 4, "doc": "The start bitmap's length in bytes: HEAP_MAX / BITMAP_BYTES_PER_BYTE rounded up to a multiple of 8." },
+        { "name": "HEAP_MARKS", "offset": 52, "bytes": 4, "doc": "The offset of the collector's mark bitmap, always HEAP_STARTS + HEAP_STARTS_BYTES (right after the start bitmap) and laid out as it; all clear outside a collection." },
+        { "name": "HEAP_MARKS_BYTES", "offset": 56, "bytes": 4, "doc": "The mark bitmap's length in bytes, equal to the start bitmap's; the first object may begin at HEAP_MARKS + HEAP_MARKS_BYTES." },
+        { "name": "HEAP_HEADS", "offset": 60, "bytes": 132, "doc": "The size classes' free-list heads, one 32-bit word each by span bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list." },
+        { "name": "HEAP_CLASS_DIRECTORY", "offset": 192, "bytes": 4, "doc": "The address of the class records' directory (a table's payload, TABLE_PAYLOAD bytes into its table object): HEAP_CLASS_DIRECTORY_CAPACITY words, each the address of a chunk of TABLE_CHUNK_RECORDS class records or 0. 0 while no class records are kept (a heap whose virtual machines keep no tables)." },
+        { "name": "HEAP_CLASS_DIRECTORY_CAPACITY", "offset": 196, "bytes": 4, "doc": "How many chunk addresses the class directory holds: class ids from 0 to HEAP_CLASS_DIRECTORY_CAPACITY * TABLE_CHUNK_RECORDS - 1 have a place." },
+        { "name": "HEAP_METHOD_DIRECTORY", "offset": 200, "bytes": 4, "doc": "The address of the method records' directory, laid out as the class directory's; 0 while no method records are kept." },
+        { "name": "HEAP_METHOD_DIRECTORY_CAPACITY", "offset": 204, "bytes": 4, "doc": "How many chunk addresses the method directory holds." },
+        { "name": "HEAP_TABLE_CLASS", "offset": 208, "bytes": 4, "doc": "The class id of table objects: the untraced int[]-like objects every table (directory, chunk, display, vtable, interface table, method table, code, exception table) is allocated as; 0 while none exists." },
+        { "name": "NATIVE_AREA", "offset": 256, "bytes": 65536, "doc": "The C module's own static data and stack in a WebAssembly build (its data from the area's start, its stack growing down from the area's end); unused in a native build, where the process provides them. TypeScript never reads or writes it." },
+        { "name": "NATIVE_AREA_BYTES", "value": 65536, "doc": "The size of NATIVE_AREA." },
+        { "name": "HEAP_HEADER_BYTES", "value": 65792, "doc": "The header's size, reserved bytes and the C module's area included: the start bitmap begins here." }
+      ]
+    },
+    {
+      "name": "object header",
+      "about": "An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot; array elements are packed by type from the header's end, a reference element taking 4 bytes.",
+      "entries": [
+        { "name": "OBJECT_CLASS", "offset": 0, "bytes": 4, "doc": "The object's class id." },
+        { "name": "OBJECT_HASH", "offset": 4, "bytes": 4, "doc": "The identity hash in the low 31 bits; the top bit is reserved and always 0." },
+        { "name": "OBJECT_MONITOR", "offset": 8, "bytes": 4, "doc": "The index of the object's monitor in the monitor table; 0 for none." },
+        { "name": "OBJECT_LENGTH", "offset": 12, "bytes": 4, "doc": "An array's length; for any other object, the index of its native data in the data table, 0 for none." },
+        { "name": "OBJECT_HEADER_BYTES", "value": 16, "doc": "The bytes of an object's header." },
+        { "name": "SLOT_BYTES", "value": 8, "doc": "The bytes of one field slot." }
+      ]
+    },
+    {
+      "name": "tables",
+      "about": "Each class's and each method's record, reached by id through a directory of fixed-size chunks so that no record ever moves: the record of id i is at directory[i >> TABLE_CHUNK_SHIFT] + (i & TABLE_CHUNK_MASK) * its record's bytes, where directory is HEAP_CLASS_DIRECTORY or HEAP_METHOD_DIRECTORY. Every table is a table object (class id HEAP_TABLE_CLASS: a header, then 32-bit words; the collector does not trace it, and the tables' own root source keeps alive every table a live record or a directory points to). Every address stored in a record, a directory or another table is a table's payload address, TABLE_PAYLOAD bytes past its object's start, where its first word is; 0 is none.",
+      "entries": [
+        { "name": "TABLE_PAYLOAD", "value": 16, "doc": "The bytes from a table object's start to its first word: an address kept in the tables is the object's start plus this." },
+        { "name": "TABLE_CHUNK_SHIFT", "value": 8, "doc": "An id's chunk in a directory is id >> TABLE_CHUNK_SHIFT." },
+        { "name": "TABLE_CHUNK_RECORDS", "value": 256, "doc": "The records in one chunk (1 << TABLE_CHUNK_SHIFT)." },
+        { "name": "TABLE_CHUNK_MASK", "value": 255, "doc": "An id's place in its chunk is id & TABLE_CHUNK_MASK." },
+        { "name": "TABLE_UNRESOLVED", "value": 1073741824, "doc": "In an exception table entry's catch word: bit 30 set means the catch class is not resolved yet, and the low 16 bits are its constant-pool index (class ids stay below it)." }
+      ]
+    },
+    {
+      "name": "class record",
+      "about": "A class's record, by class id. Ids are the heap's class ids (the word at OBJECT_CLASS); an id that names no class (a statics object's shape, a table's, a free id) has a record of all zeros or a dead one.",
+      "entries": [
+        { "name": "CLASS_FLAGS", "offset": 0, "bytes": 4, "doc": "The CLASS_IS_ bits; 0 for an id with no record." },
+        { "name": "CLASS_SUPER", "offset": 4, "bytes": 4, "doc": "The superclass's id; 0 for java/lang/Object, interfaces and primitive classes." },
+        { "name": "CLASS_DEPTH", "offset": 8, "bytes": 4, "doc": "How many superclasses the class has: 0 for java/lang/Object, interfaces and primitive classes." },
+        { "name": "CLASS_DISPLAY", "offset": 12, "bytes": 4, "doc": "The address of the display: CLASS_DEPTH + 1 words, the ids of the class's superclasses from the root down, then its own. For a class B that is not an interface, not an array, not primitive and not java/lang/Object, A is B or a subclass of B exactly when B's depth is at most A's and A's display holds B's id at B's depth. An interface's depth is 0 and its display holds only itself, so a reader tests the target's interface flag before the display." },
+        { "name": "CLASS_SLOTS", "offset": 16, "bytes": 4, "doc": "The instance field slots of an object of the class (8 bytes each after the object header); 0 for an array class." },
+        { "name": "CLASS_ELEMENT_BYTES", "offset": 20, "bytes": 4, "doc": "An array class's bytes per element (1, 2, 4 or 8, a reference taking 4); 0 otherwise." },
+        { "name": "CLASS_COMPONENT", "offset": 24, "bytes": 4, "doc": "An array class's component class id; 0 otherwise." },
+        { "name": "CLASS_STATICS", "offset": 28, "bytes": 4, "doc": "The class's statics object (a Java object's offset, a root of the collector while the record is live); 0 for a class with no static fields." },
+        { "name": "CLASS_VTABLE", "offset": 32, "bytes": 4, "doc": "The address of the vtable: CLASS_VTABLE_LENGTH method ids by vtable index, the method invokevirtual runs for each; 0 when empty." },
+        { "name": "CLASS_VTABLE_LENGTH", "offset": 36, "bytes": 4, "doc": "The vtable's length: a reader uses a vtable index only below it." },
+        { "name": "CLASS_ITABLE", "offset": 40, "bytes": 4, "doc": "The address of the interface table: CLASS_ITABLE_LENGTH pairs of words sorted by the first, (interface id, address of the class's method table for that interface), for every interface the class, its superclasses and their interfaces implement, directly or not (an array's: Cloneable and Serializable); for an interface, its superinterfaces, with no method tables (0). A method table has one word per interface method slot (CLASS_INTERFACE_METHODS of the interface; its own length is its table object's OBJECT_LENGTH word, TABLE_PAYLOAD - OBJECT_LENGTH bytes before its address, and a reader uses a slot only below it): the id of the method selected for it, which may be an abstract method's (the class's own abstract declaration), so a reader checks METHOD_IS_ABSTRACT as well as 0; 0 when no method is selected. 0 when the class implements no interface." },
+        { "name": "CLASS_ITABLE_LENGTH", "offset": 44, "bytes": 4, "doc": "The interface table's pairs." },
+        { "name": "CLASS_INTERFACE_METHODS", "offset": 48, "bytes": 4, "doc": "For an interface, how many interface method slots it has (the length of every class's method table for it); 0 otherwise." },
+        { "name": "CLASS_INSTANCE_BYTES", "offset": 52, "bytes": 4, "doc": "The bytes an instance takes, the object header included and rounded up to 8; 0 for array, interface and primitive classes." },
+        { "name": "CLASS_RECORD_BYTES", "value": 64, "doc": "The bytes of a class record (its last 8 are unused)." },
+        { "name": "CLASS_IS_LIVE", "value": 1, "doc": "Flag: the record describes a class of a live virtual machine." },
+        { "name": "CLASS_IS_DEAD", "value": 2, "doc": "Flag: the record's class belonged to a disposed virtual machine; nothing else in the record is kept." },
+        { "name": "CLASS_IS_INTERFACE", "value": 4, "doc": "Flag: an interface." },
+        { "name": "CLASS_IS_ARRAY", "value": 8, "doc": "Flag: an array class." },
+        { "name": "CLASS_IS_INITIALISED", "value": 16, "doc": "Flag: the class is initialised (its static initialiser has run, or it needs none: array and primitive classes)." },
+        { "name": "CLASS_IS_PRIMITIVE", "value": 32, "doc": "Flag: a primitive class (int and the like)." },
+        { "name": "CLASS_IS_ROOT", "value": 64, "doc": "Flag: java/lang/Object, which every class that is not primitive is assignable to." },
+        { "name": "CLASS_IS_REF_ARRAY", "value": 128, "doc": "Flag: an array class whose elements are references." },
+        { "name": "CLASS_IS_BOOLEAN_ARRAY", "value": 256, "doc": "Flag: boolean[], whose bastore keeps only the low bit of the value (byte[] keeps its low 8)." }
+      ]
+    },
+    {
+      "name": "method record",
+      "about": "A method's record, by method id (a number the tables give each method a class declares when they keep the class's record, unique among live records). 0 is no method id: a method made while Java runs (a call site's, a method handle's) has id 0 and no record, and its call is handed to TypeScript; no vtable or method table holds such a method.",
+      "entries": [
+        { "name": "METHOD_FLAGS", "offset": 0, "bytes": 4, "doc": "The METHOD_IS_ bits; 0 for an id with no record." },
+        { "name": "METHOD_CLASS", "offset": 4, "bytes": 4, "doc": "The id of the class that declares it." },
+        { "name": "METHOD_CODE", "offset": 8, "bytes": 4, "doc": "The address of its code, once written (0 before): one 32-bit word per bytecode byte, at the same pcs, before any instruction is rewritten; a constant-pool operand is still its constant-pool index." },
+        { "name": "METHOD_CODE_LENGTH", "offset": 12, "bytes": 4, "doc": "The code's words (its bytecode's length); 0 for an abstract or native method." },
+        { "name": "METHOD_MAX_LOCALS", "offset": 16, "bytes": 4, "doc": "max_locals of its Code attribute; 0 without one." },
+        { "name": "METHOD_ARG_SLOTS", "offset": 20, "bytes": 4, "doc": "The local variable slots its arguments take, this included." },
+        { "name": "METHOD_FRAME_SLOTS", "offset": 24, "bytes": 4, "doc": "The slots a frame of it takes: its locals (max_locals, at least its argument slots), then its operand stack (max_stack); 0 without code." },
+        { "name": "METHOD_HANDLERS", "offset": 28, "bytes": 4, "doc": "The address of its exception table, once its code is written (HANDLER_BYTES per entry, in the class file's order); 0 when it has none." },
+        { "name": "METHOD_HANDLER_COUNT", "offset": 32, "bytes": 4, "doc": "The exception table's entries." },
+        { "name": "METHOD_VTABLE_INDEX", "offset": 36, "bytes": 4, "doc": "Its index in its class's vtable, a signed word: -1 for static, private and initialiser methods and interface methods. invokevirtual of a method with an index takes the receiver's vtable at it; of an interface's method (index -1, METHOD_INTERFACE set), the receiver's method table for that interface at METHOD_INTERFACE_SLOT, or the method itself when that holds 0; of any other method, the method itself." },
+        { "name": "METHOD_INTERFACE", "offset": 40, "bytes": 4, "doc": "For a method of an interface that invokeinterface can name (not static, not private, not an initialiser), the interface's id; 0 otherwise. invokeinterface of such a method takes the receiver's method table for the interface at METHOD_INTERFACE_SLOT; an interface method reference that resolves to a public method of java/lang/Object has no interface id (slot -1) and goes through the receiver's vtable at its vtable index." },
+        { "name": "METHOD_INTERFACE_SLOT", "offset": 44, "bytes": 4, "doc": "Its slot in that interface's method tables (the order the interface declares such methods in), a signed word; -1 otherwise." },
+        { "name": "METHOD_RET_TARGETS", "offset": 48, "bytes": 4, "doc": "The address of the bitmap of pcs a ret may continue at, written with the code: bit (pc & 31) of word (pc >> 5) is set for each pc that follows a jsr or jsr_w, every other bit clear, ceil(code length / 32) words. 0 when the method has no jsr or jsr_w (a ret in it then continues nowhere). ret and wide ret continue only at a pc whose bit is set, and otherwise throw (THROW_NEW_VERIFY)." },
+        { "name": "METHOD_SHAPE", "offset": 52, "bytes": 4, "doc": "The slots its arguments take (METHOD_ARG_SLOTS) in the low 16 bits and the slots its result takes (0 for void, 2 for a long or a double, else 1) in the bits above: two methods of one shape take and leave the same slots of a caller's operand stack. A call runs a selected method only when its shape is the resolved method's (the call site's), else throws VerifyError (THROW_NEW_VERIFY, detail the receiver)." },
+        { "name": "METHOD_RECORD_BYTES", "value": 56, "doc": "The bytes of a method record." },
+        { "name": "METHOD_IS_LIVE", "value": 1, "doc": "Flag: the record describes a method of a live virtual machine." },
+        { "name": "METHOD_IS_DEAD", "value": 2, "doc": "Flag: the method belonged to a disposed virtual machine; nothing else in the record is kept." },
+        { "name": "METHOD_IS_STATIC", "value": 4, "doc": "Flag: static." },
+        { "name": "METHOD_IS_NATIVE", "value": 8, "doc": "Flag: declared native, or a Java method the virtual machine runs natively instead." },
+        { "name": "METHOD_IS_SYNCHRONIZED", "value": 16, "doc": "Flag: synchronized." },
+        { "name": "METHOD_IS_ABSTRACT", "value": 32, "doc": "Flag: abstract." },
+        { "name": "METHOD_HAS_INTRINSIC", "value": 64, "doc": "Flag: a JavaScript fast path is tried before its bytecode." },
+        { "name": "METHOD_RETURNS_WIDE", "value": 128, "doc": "Flag: returns a long or double (two slots)." },
+        { "name": "METHOD_RETURNS_VOID", "value": 256, "doc": "Flag: returns nothing." },
+        { "name": "METHOD_CODE_REJECTED", "value": 512, "doc": "Flag: the method's code failed the structural check made before it would be written into the block (jvm/native/code-check.ts: instruction boundaries, branch, switch and handler targets, local indices, operand stack depths): METHOD_CODE stays 0, no code is written, and the loop never runs it. TypeScript keeps the reason; calling the method throws java/lang/VerifyError." }
+      ]
+    },
+    {
+      "name": "exception table entry",
+      "about": "One entry of a method's exception table, in the units of its code's pcs.",
+      "entries": [
+        { "name": "HANDLER_START", "offset": 0, "bytes": 4, "doc": "The first pc the entry covers." },
+        { "name": "HANDLER_END", "offset": 4, "bytes": 4, "doc": "The pc just past the last it covers." },
+        { "name": "HANDLER_PC", "offset": 8, "bytes": 4, "doc": "Where the handler begins." },
+        { "name": "HANDLER_CATCH", "offset": 12, "bytes": 4, "doc": "0 to catch anything; the catch class's id once resolved; otherwise TABLE_UNRESOLVED with the class's constant-pool index in the low 16 bits." },
+        { "name": "HANDLER_BYTES", "value": 16, "doc": "The bytes of an entry." }
+      ]
+    },
+    {
+      "name": "thread record",
+      "about": "A Java thread's record, for a thread whose values and frames are in the block: the payload of a table object of its own (TABLE_PAYLOAD bytes into it), which never moves, so its address names the thread to code over the block for the thread's life. Between runs of that code the cached pc, sp and base equal the top frame record's.",
+      "entries": [
+        { "name": "THREAD_FLAGS", "offset": 0, "bytes": 4, "doc": "The THREAD_IS_ bits." },
+        { "name": "THREAD_VALUES", "offset": 4, "bytes": 4, "doc": "The address of the values area: THREAD_VALUES_LIMIT slots of SLOT_BYTES each, the payload of a table object; slot i is at THREAD_VALUES + i * SLOT_BYTES." },
+        { "name": "THREAD_VALUES_LIMIT", "offset": 8, "bytes": 4, "doc": "The slots the values area holds: no frame's slots reach this index." },
+        { "name": "THREAD_FRAMES", "offset": 12, "bytes": 4, "doc": "The address of the frame records' area: THREAD_FRAMES_CAPACITY records of FRAME_RECORD_BYTES, outermost first, the payload of a table object." },
+        { "name": "THREAD_FRAMES_CAPACITY", "offset": 16, "bytes": 4, "doc": "The frame records the area holds." },
+        { "name": "THREAD_DEPTH", "offset": 20, "bytes": 4, "doc": "The frames on the thread; the top one is record THREAD_DEPTH - 1." },
+        { "name": "THREAD_PC", "offset": 24, "bytes": 4, "doc": "The top frame's pc, as the loop keeps it while it runs; written back to the frame record at every exit." },
+        { "name": "THREAD_SP", "offset": 28, "bytes": 4, "doc": "The top frame's sp (a slot index), as the loop keeps it; written back to the frame record at every exit." },
+        { "name": "THREAD_BASE", "offset": 32, "bytes": 4, "doc": "The top frame's base (a slot index), as the loop keeps it." },
+        { "name": "THREAD_EXIT_KIND", "offset": 36, "bytes": 4, "doc": "Why code over the block last returned for the thread: one of the EXIT_ values." },
+        { "name": "THREAD_EXIT_A", "offset": 40, "bytes": 4, "doc": "The exit's first detail (its meaning is the exit kind's)." },
+        { "name": "THREAD_EXIT_B", "offset": 44, "bytes": 4, "doc": "The exit's second detail." },
+        { "name": "THREAD_BUDGET", "offset": 48, "bytes": 4, "doc": "The instructions left of the budget code over the block was last given for the thread, a signed word: the budget less every instruction it carried out or began, the one it exited at included (that instruction is counted even when TypeScript then carries it out, as the TypeScript interpreter counts an instruction that calls or throws); 0 at EXIT_BUDGET. The loop also counts what the TypeScript interpreter does not: each exception table entry an unwind looks at and each frame it pops cost one, and a method the TypeScript interpreter runs without a frame costs its instructions, so a budget lasts no longer here than there, never starving a thread of its turn: the loop's slices can only end sooner." },
+        { "name": "THREAD_EXCEPTION", "offset": 52, "bytes": 4, "doc": "The exception being thrown on the thread (an object's offset; 0 for none): set by the loop when it stops an unwind (EXIT_THROW, or EXIT_BUDGET or EXIT_RESOLVE in the middle of one), and by TypeScript to have the loop throw it (an exception TypeScript made, or one a native threw). While it is not 0, the next run first unwinds it from the top frame's pc, searching that frame's exception table from entry THREAD_UNWIND_FROM; the loop sets it back to 0 at the handler that takes it. A root of the collector while not 0." },
+        { "name": "THREAD_ENTRY_DEPTH", "offset": 56, "bytes": 4, "doc": "The depth of the frame a run of the loop was entered at, set by TypeScript before the run (at least 1): a return from a frame at that depth or below, or an unwind out of one, exits to TypeScript (EXIT_RETURNED, EXIT_THROW) instead of continuing in the caller." },
+        { "name": "THREAD_UNWIND_FROM", "offset": 60, "bytes": 4, "doc": "While THREAD_EXCEPTION is not 0: the entry of the top frame's exception table the unwind's search continues at (0 to search it whole). The loop sets it when it stops an unwind in the middle of a table (EXIT_RESOLVE for a catch class, EXIT_BUDGET), and to 0 when it moves to a caller or a handler takes the exception; TypeScript sets it past an entry whose catch class could not be resolved, so that the search goes on without it, as the TypeScript interpreter's goes on." },
+        { "name": "THREAD_RECORD_BYTES", "value": 64, "doc": "The bytes of a thread record." },
+        { "name": "THREAD_IS_LIVE", "value": 1, "doc": "Flag: the thread's areas are kept; its record and areas may be read." },
+        { "name": "THREAD_IS_DEAD", "value": 2, "doc": "Flag: the thread finished or its virtual machine was disposed; its areas are no longer kept and every other word of the record is 0." },
+        { "name": "THREAD_INITIAL_SLOTS", "value": 8192, "doc": "The slots a new thread's values area holds (64 KiB)." },
+        { "name": "THREAD_INITIAL_FRAMES", "value": 128, "doc": "The frame records a new thread's frame area holds." },
+        { "name": "THREAD_MAX_SLOTS", "value": 1048576, "doc": "The most slots a values area grows to (8 MiB): a call whose frame would reach beyond it overflows the stack." },
+        { "name": "THREAD_MAX_FRAMES", "value": 4000, "doc": "The deepest a thread's stack gets, as the TypeScript interpreter's MAX_FRAMES: a call beyond it throws StackOverflowError." }
+      ]
+    },
+    {
+      "name": "frame record",
+      "about": "One frame of a thread whose frames are in the block. A frame is a window on the thread's values: its locals from FRAME_BASE, its operand stack after them, and a call's arguments become the callee's first locals where they lie. What a frame keeps that is a TypeScript value (a native call's continuation, the monitor a synchronized method holds) is kept by TypeScript by depth, and the record's flags say which there are.",
+      "entries": [
+        { "name": "FRAME_METHOD", "offset": 0, "bytes": 4, "doc": "The method's id (its method record)." },
+        { "name": "FRAME_BASE", "offset": 4, "bytes": 4, "doc": "The slot index where its local variables start." },
+        { "name": "FRAME_SP", "offset": 8, "bytes": 4, "doc": "The slot index one past the top of its operand stack." },
+        { "name": "FRAME_PC", "offset": 12, "bytes": 4, "doc": "The bytecode offset of the instruction running, or to run next once the frame resumes." },
+        { "name": "FRAME_NEXT_PC", "offset": 16, "bytes": 4, "doc": "Where to continue once the call made at FRAME_PC completes; FRAME_PC itself to retry the instruction. Written with FRAME_PC (the invoke's pc) and FRAME_SP (the arguments' base, which becomes the callee's FRAME_BASE) whenever a call is made, by C or by TypeScript, before the callee's frame is pushed; a return continues the caller here, its sp the callee's FRAME_BASE plus the callee frame's FRAME_RESULT_SLOTS." },
+        { "name": "FRAME_END", "offset": 20, "bytes": 4, "doc": "The slot index one past the frame's last slot (FRAME_BASE plus the method's METHOD_FRAME_SLOTS; FRAME_BASE for a marker): the collector reads the thread's slots up to the top frame's." },
+        { "name": "FRAME_FLAGS", "offset": 24, "bytes": 4, "doc": "The FRAME_ bits below." },
+        { "name": "FRAME_RESULT_SLOTS", "offset": 28, "bytes": 4, "doc": "The slots the call that pushed the frame leaves on its caller's stack when it returns: the return slots of the call site's method (METHOD_SHAPE >> 16 of the resolved method, the pushed method's own when TypeScript pushes it). A return leaves its caller's sp at the frame's FRAME_BASE plus these, whatever the return instruction was, so a frame's caller keeps the depths the code check proved for the call." },
+        { "name": "FRAME_RECORD_BYTES", "value": 32, "doc": "The bytes of a frame record." },
+        { "name": "FRAME_HAS_CONTINUATION", "value": 1, "doc": "Flag: the frame's result or exception goes to a continuation TypeScript keeps (a call a native made), not to its caller." },
+        { "name": "FRAME_HOLDS_LOCK", "value": 2, "doc": "Flag: the frame's method is synchronized and holds the monitor TypeScript keeps for it." },
+        { "name": "FRAME_WIDE_RESULT", "value": 4, "doc": "Flag: the native call pending at FRAME_PC returns a double, which takes two slots." },
+        { "name": "FRAME_MARKER", "value": 8, "doc": "Flag: a native method's frame while it runs, with no slots (FRAME_BASE = FRAME_SP = FRAME_END)." }
+      ]
+    },
+    {
+      "name": "values",
+      "about": "A slot of a thread's values area, SLOT_BYTES long, little-endian. An int, a short, a char, a byte, a boolean, a float (its IEEE bits) or a reference (an object's offset, null 0) is in the low 4 bytes, with the high 4 bytes 0 when written. A long or a double takes all 8 bytes of its first slot; its second slot is unused. A reference is therefore only ever in a slot's low 4 bytes.",
+      "entries": [
+        { "name": "SLOT_LOW", "offset": 0, "bytes": 4, "doc": "An int-like value, a float's bits or a reference." },
+        { "name": "SLOT_HIGH", "offset": 4, "bytes": 4, "doc": "The high half of a long or a double held whole in the slot; 0 otherwise." }
+      ]
+    },
+    {
+      "name": "quick forms",
+      "about": "What an instruction of a method's code in the block becomes once its operand is resolved: TypeScript (on EXIT_RESOLVE or EXIT_INIT_CLASS) rewrites the opcode word in place to one of these and the operand words to what C needs, never changing the instruction's length, its stack effect or any branch, so that the code check's proof still holds. Code is shared by every thread of its virtual machine: a rewrite is idempotent, and a thread reaching an already rewritten word runs it. The field forms are the TypeScript interpreter's own numbers (interpreter.ts): each field instruction has one form per kind of field, its base plus QUICK_KIND_ of the field's descriptor. The others exist only in the block, numbered from 0x140, above every quick form of the TypeScript interpreter. Operand words a form does not name keep what they held.",
+      "entries": [
+        { "name": "QUICK_GETFIELD", "value": 272, "doc": "getfield (0x110 plus the kind): word pc + 1 is the field's byte offset in its object." },
+        { "name": "QUICK_PUTFIELD", "value": 280, "doc": "putfield (0x118 plus the kind): word pc + 1 is the field's byte offset in its object." },
+        { "name": "QUICK_GETSTATIC", "value": 288, "doc": "getstatic (0x120 plus the kind) of an initialised class: word pc + 1 is the address of the field's 8-byte slot in its class's statics object, which never moves and lives as long as the class (CLASS_STATICS keeps it)." },
+        { "name": "QUICK_PUTSTATIC", "value": 296, "doc": "putstatic (0x128 plus the kind) of an initialised class: word pc + 1 is the address of the field's slot." },
+        { "name": "QUICK_KIND_INT", "value": 0, "doc": "A field form's kind for boolean, byte, char, short and int: 4 bytes, read and written whole (as the TypeScript interpreter does, with no narrowing)." },
+        { "name": "QUICK_KIND_FLOAT", "value": 1, "doc": "A field form's kind for float: 4 bytes." },
+        { "name": "QUICK_KIND_DOUBLE", "value": 2, "doc": "A field form's kind for double: 8 bytes, two stack slots." },
+        { "name": "QUICK_KIND_LONG", "value": 3, "doc": "A field form's kind for long: 8 bytes, two stack slots." },
+        { "name": "QUICK_KIND_REF", "value": 4, "doc": "A field form's kind for a reference: 4 bytes." },
+        { "name": "QUICK_LDC", "value": 320, "doc": "ldc (two words) of an int, a float, a String or a Class: word pc + 1 holds the value's 32 bits (a String's or a Class's address: the interned string or the class's mirror, which the virtual machine keeps alive for its life)." },
+        { "name": "QUICK_LDC_W", "value": 321, "doc": "ldc_w (three words), as QUICK_LDC: word pc + 1 holds the value's 32 bits." },
+        { "name": "QUICK_LDC2_W", "value": 322, "doc": "ldc2_w (three words): word pc + 1 holds the low 32 bits of the long's or the double's 64, word pc + 2 the high 32." },
+        { "name": "QUICK_NEW", "value": 323, "doc": "new of an initialised class: word pc + 1 is its class id, word pc + 2 the bytes an instance takes (CLASS_INSTANCE_BYTES)." },
+        { "name": "QUICK_NEWARRAY", "value": 324, "doc": "newarray (two words): word pc + 1 is the class id of the primitive array class; its element size is its record's CLASS_ELEMENT_BYTES." },
+        { "name": "QUICK_ANEWARRAY", "value": 325, "doc": "anewarray: word pc + 1 is the class id of the array class (of the resolved class); its elements take 4 bytes." },
+        { "name": "QUICK_CHECKCAST", "value": 326, "doc": "checkcast: word pc + 1 is the class id of the class cast to." },
+        { "name": "QUICK_INSTANCEOF", "value": 327, "doc": "instanceof: word pc + 1 is the class id of the class tested." },
+        { "name": "QUICK_NEEDS_INIT", "value": 328, "doc": "A getstatic, putstatic, new or invokestatic resolved while its class was not initialised: word pc + 1 is the class id, word pc + 2 the original opcode in its high 16 bits and the constant-pool index in its low 16. C exits EXIT_INIT_CLASS at it every time; TypeScript rewrites it to the quick form once the class is initialised." },
+        { "name": "QUICK_INVOKEVIRTUAL", "value": 262, "doc": "invokevirtual (the TypeScript interpreter's number for it): word pc + 1 is the resolved method's id, a method with a live record whose descriptor is the call site's. The receiver is at sp minus the method's METHOD_ARG_SLOTS; the method run is selected from the receiver's class as tables.ts recordSelectVirtual selects it. A selected method whose METHOD_SHAPE is not the resolved method's throws VerifyError (THROW_NEW_VERIFY, detail the receiver): only a receiver that is no instance of the method's class, in code a verifier would refuse, can select one; a receiver of another class whose selected method has the same shape runs it, as the TypeScript interpreter does." },
+        { "name": "QUICK_INVOKESPECIAL", "value": 263, "doc": "invokespecial (the TypeScript interpreter's number): word pc + 1 is the id of the method called, after invokespecial's superclass rule." },
+        { "name": "QUICK_INVOKESTATIC", "value": 264, "doc": "invokestatic (the TypeScript interpreter's number) of a method whose class is initialised: word pc + 1 is the method's id." },
+        { "name": "QUICK_INVOKEINTERFACE", "value": 329, "doc": "invokeinterface (five words): word pc + 1 is the resolved method's id; the method run is selected as tables.ts recordSelectInterface selects it, with METHOD_SHAPE checked as for QUICK_INVOKEVIRTUAL. A receiver whose class does not implement the method's class selects none, and the call exits (EXIT_CALL) for TypeScript to throw IncompatibleClassChangeError. Words pc + 3 and pc + 4 keep the count and the 0 of the class file." },
+        { "name": "QUICK_WRONG_RETURN", "value": 330, "doc": "A return instruction of another kind than the one its method's descriptor returns by: the code check passes it and lists its pc, and codeFor writes it so with the code (not a rewrite at run time). Still one word long; the original return instruction is the method's class-file byte at pc. C exits EXIT_THROW_NEW with THROW_NEW_WRONG_RETURN at it every time, so a return C carries out is always the one its method's descriptor names." }
+      ]
+    },
+    {
+      "name": "exit",
+      "about": "Why code over the block returned to TypeScript for a thread (THREAD_EXIT_KIND), with what THREAD_EXIT_A and THREAD_EXIT_B then hold.",
+      "entries": [
+        { "name": "EXIT_NONE", "value": 0, "doc": "No exit recorded." },
+        { "name": "EXIT_NEEDS_STACK", "value": 1, "doc": "A call would not fit the thread's areas: THREAD_EXIT_A is the slots the values area must hold and THREAD_EXIT_B the frame records the frame area must hold; TypeScript grows them and runs the thread again at the same instruction." },
+        { "name": "EXIT_BUDGET", "value": 2, "doc": "The budget ran out before the instruction at the top frame's pc, which has not run (the TypeScript interpreter stops at the same instruction). THREAD_EXIT_A and THREAD_EXIT_B are 0." },
+        { "name": "EXIT_RETURNED", "value": 3, "doc": "The top frame carried out a return instruction (its pc is at it) and is a frame the loop does not pop itself: at THREAD_ENTRY_DEPTH or below, or with a continuation or a monitor (FRAME_HAS_CONTINUATION, FRAME_HOLDS_LOCK). Its value, if any, is in the slot at the frame's FRAME_BASE (where its caller's operand stack continues: the caller's sp for a call pushed by pushNativeFrame), as the slot layout holds a value of its kind; THREAD_EXIT_A is the slots the value takes (0 for return, 1, or 2 for a long or a double) and THREAD_EXIT_B the return instruction's opcode. The frame is still on the thread: TypeScript pops it and hands the value on (to its continuation, or to a caller), and releases its monitor." },
+        { "name": "EXIT_CALL", "value": 4, "doc": "The instruction at pc (an invoke in quick form, its operands still on the stack) calls a method the loop does not enter itself: THREAD_EXIT_A is the method selected (0 when the selection found none in the receiver's tables, or found a method with no live record), THREAD_EXIT_B the resolved method (the quick form's operand). The loop exits so for a method that is native, abstract, synchronized, has an intrinsic, has no code written yet (METHOD_CODE 0, which includes code the check rejected: METHOD_CODE_REJECTED) or no record. TypeScript selects again when THREAD_EXIT_A is 0, then carries out the call (a native or an intrinsic run; AbstractMethodError; VerifyError; a monitor entered and the frame pushed with FRAME_HOLDS_LOCK; a frame pushed after codeFor) and runs the thread again." },
+        { "name": "EXIT_RESOLVE", "value": 5, "doc": "The instruction at pc is in its original form, whose operand C cannot use (a constant-pool index; newarray's type code): THREAD_EXIT_A is its opcode, THREAD_EXIT_B the operand (the constant-pool index, or the type code). Or, with THREAD_EXIT_A RESOLVE_CATCH, an unwind (THREAD_EXCEPTION) met an entry of the top frame's exception table that covers its pc and whose catch class is not resolved: THREAD_EXIT_B is the entry's index, and THREAD_UNWIND_FROM is it too; TypeScript resolves the class as the TypeScript interpreter's handler search does and writes its id into the entry (then the run searches from that entry again), or sets THREAD_UNWIND_FROM past it when the class cannot be resolved. The frame's sp is as it was before the instruction. TypeScript resolves the operand (which may load and link classes, or throw), rewrites the instruction's words in place to its quick form (the \"quick forms\" section: same length, same stack effect, no branch moved), and runs the thread again at the same instruction." },
+        { "name": "EXIT_INIT_CLASS", "value": 6, "doc": "The instruction at pc (QUICK_NEEDS_INIT: a getstatic, putstatic, new or invokestatic whose class was not initialised when it was resolved) needs its class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0; the frame's sp is as it was before the instruction. TypeScript initialises the class; once it is initialised it rewrites the instruction to its quick form and runs the thread again at the same instruction. While the class's initialisation is in progress on the same thread (its static initialiser reaching its own statics), TypeScript carries out the instruction itself and resumes after it, leaving it unquickened." },
+        { "name": "EXIT_THROW_NEW", "value": 7, "doc": "The instruction at pc throws an exception the virtual machine makes: THREAD_EXIT_A is which (a THROW_NEW_ value), THREAD_EXIT_B its detail (see each). The frame's sp is as it was before the instruction. TypeScript makes the exception and unwinds." },
+        { "name": "EXIT_THROW", "value": 8, "doc": "An unwind reached a frame the loop does not pop itself and found no handler in it: a frame at THREAD_ENTRY_DEPTH or below, or one with a continuation or a monitor. THREAD_EXCEPTION and THREAD_EXIT_A are the exception's offset, THREAD_EXIT_B 0; the frame is still on the thread, at the pc the exception was thrown from or passed through. TypeScript pops it (releasing its monitor, calling its continuation) and, unless that ends the exception, runs the thread again with THREAD_EXCEPTION set, and the unwind goes on in the caller." },
+        { "name": "EXIT_MONITOR", "value": 9, "doc": "The instruction at pc (monitorenter or monitorexit, its object not null and a reference inside the objects, BDJ_REF_OK, still on the stack at sp - 1) enters or exits a monitor TypeScript keeps: THREAD_EXIT_A is MONITOR_ENTER or MONITOR_EXIT, THREAD_EXIT_B the object's offset. TypeScript carries out the instruction (or its exception) and resumes the thread after it." },
+        { "name": "EXIT_NO_ROOM", "value": 10, "doc": "The allocating instruction at pc is TypeScript's to carry out: a new, newarray or anewarray in quick form for which bdj_alloc answered 0 (which does not mean the heap is full: it also refuses to grow the block, to take a span from the large free list and to split one) or whose size passes what the fast path takes, and every multianewarray. THREAD_EXIT_A is the bytes asked for (0 for multianewarray; 0xffffffff for more than 32 bits hold), THREAD_EXIT_B 0. The frame's sp is as it was before the instruction, its operands still on the stack. TypeScript carries out the whole instruction through its own allocator, which collects and tries again, grows the block, or throws OutOfMemoryError, exactly as the TypeScript interpreter does, and resumes the thread after the instruction." },
+        { "name": "EXIT_UNSUPPORTED", "value": 11, "doc": "The loop does not carry out the instruction at pc, a valid instruction of checked code (invokedynamic, or any other the loop has no case for): THREAD_EXIT_A is its opcode word (NO_OPCODE when the top frame cannot be run at all: no frame, a marker, no code written, or a pc outside its code), THREAD_EXIT_B the sub-opcode of a wide instruction, else 0. An undefined opcode or a bad wide sub-opcode never reaches the loop: the code check rejects its method (METHOD_CODE_REJECTED). Whoever runs the thread treats this exit as an internal error of the virtual machine, not as anything Java can see." },
+        { "name": "RESOLVE_CATCH", "value": 65536, "doc": "EXIT_RESOLVE's THREAD_EXIT_A for an exception table entry's catch class (above every opcode)." },
+        { "name": "NO_OPCODE", "value": 2147483647, "doc": "EXIT_UNSUPPORTED's THREAD_EXIT_A when there is no instruction to name." },
+        { "name": "THROW_NEW_ARITHMETIC", "value": 1, "doc": "EXIT_THROW_NEW: java/lang/ArithmeticException (an integer division or remainder by zero); detail 0." },
+        { "name": "THROW_NEW_NULL_POINTER", "value": 2, "doc": "EXIT_THROW_NEW: java/lang/NullPointerException; detail 0." },
+        { "name": "THROW_NEW_ARRAY_INDEX", "value": 3, "doc": "EXIT_THROW_NEW: java/lang/ArrayIndexOutOfBoundsException; detail the index, a signed word." },
+        { "name": "THROW_NEW_NEGATIVE_ARRAY_SIZE", "value": 4, "doc": "EXIT_THROW_NEW: java/lang/NegativeArraySizeException; detail the size asked for, a signed word." },
+        { "name": "THROW_NEW_CLASS_CAST", "value": 5, "doc": "EXIT_THROW_NEW: java/lang/ClassCastException; detail the class id of the class cast to (the object that could not be cast is still on the operand stack, at sp - 1)." },
+        { "name": "THROW_NEW_ARRAY_STORE", "value": 6, "doc": "EXIT_THROW_NEW: java/lang/ArrayStoreException; detail the class id of the value that could not be stored." },
+        { "name": "THROW_NEW_ILLEGAL_MONITOR_STATE", "value": 7, "doc": "EXIT_THROW_NEW: java/lang/IllegalMonitorStateException; detail 0." },
+        { "name": "THROW_NEW_STACK_OVERFLOW", "value": 8, "doc": "EXIT_THROW_NEW: java/lang/StackOverflowError; detail 0." },
+        { "name": "THROW_NEW_INCOMPATIBLE_CLASS_CHANGE", "value": 9, "doc": "EXIT_THROW_NEW: java/lang/IncompatibleClassChangeError; detail the method id or class id concerned, 0 for none." },
+        { "name": "THROW_NEW_ABSTRACT_METHOD", "value": 10, "doc": "EXIT_THROW_NEW: java/lang/AbstractMethodError; detail the method id selected." },
+        { "name": "THROW_NEW_VERIFY", "value": 11, "doc": "EXIT_THROW_NEW: java/lang/VerifyError, for code that uses a value as what it is not: a ret or wide ret whose local holds no pc that follows a jsr or jsr_w of the method (detail the value the local held, a signed word); a reference that is not 8-aligned or does not lie, with the bytes read or written through it, between the first object and HEAP_TOP (detail the reference); an array element whose bytes would not lie below HEAP_TOP (detail the array); an object whose class id has no live class record (detail the class id); a call whose selected method's METHOD_SHAPE is not the resolved method's (detail the receiver)." },
+        { "name": "THROW_NEW_WRONG_RETURN", "value": 12, "doc": "EXIT_THROW_NEW: java/lang/VerifyError, at a QUICK_WRONG_RETURN (a return of another kind than its method's descriptor's); detail 0. The frame is as it was before the return, so the exception is thrown at the return's pc and a handler of the method or of its callers may catch it." },
+        { "name": "MONITOR_ENTER", "value": 1, "doc": "EXIT_MONITOR: monitorenter (or a synchronized method's entry)." },
+        { "name": "MONITOR_EXIT", "value": 2, "doc": "EXIT_MONITOR: monitorexit (or a synchronized method's return)." }
+      ]
+    }
+  ]
+}

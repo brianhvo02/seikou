@@ -12,6 +12,7 @@
  */
 
 import type { JArray, JObject, JValue } from '../../values';
+import { bytes as bytesOf, getInt, getRef, ints } from '../../object';
 import { pixelToRGB } from './color-model';
 import { DECLINE, perClass, slotOf } from './common';
 import type { LoopHook, LoopHookFn } from './common';
@@ -39,15 +40,15 @@ function setPixelsHook(bytes: boolean, exit: number): LoopHookFn {
     let X = locals[9] as number;
     let Y = locals[10] as number;
     const s = consumerSlots(m.cls);
-    const bufArr = self.fields[s.backBuffer] as JArray | null;
-    const width = self.fields[s.width] as number;
+    const bufArr = getRef(self, s.backBuffer);
+    const width = getInt(self, s.width);
     if (cm === null || pixelsArr === null || bufArr === null) return DECLINE;
     const toRGB = pixelToRGB(jvm.natives.helpers, cm);
     if (toRGB === null) return DECLINE;
     const xEnd = (x + w) | 0;
     const yEnd = (y + h) | 0;
-    const buf = bufArr.data as Int32Array;
-    const pixels = pixelsArr.data as Int32Array | Int8Array;
+    const buf = ints(bufArr);
+    const pixels = bytes ? bytesOf(pixelsArr) : ints(pixelsArr);
     // Every index the remaining iterations use must be in range, or the bytecode runs and throws where Java does.
     // The int arithmetic agrees with these exact sums modulo 2^32, so an exact sum in range is the index Java uses.
     for (let r = Y, c0 = X; r < yEnd; r++, c0 = x) {

@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { execute } from './interpreter';
 import { Jvm } from './jvm';
-import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
+import { VirtualClock, assembleClass, keepAlive } from '../../../../tests/helpers/jvm-asm';
 import type { AsmMethod } from '../../../../tests/helpers/jvm-asm';
 
 const jar = (rel: string): Uint8Array => readFileSync(fileURLToPath(new URL(rel, import.meta.url)));
@@ -157,7 +157,9 @@ describe('quick forms', () => {
   it('instance fields read and write the same after quickening, and still throw on null', async () => {
     const jvm = newJvm();
     defineShapes(jvm);
-    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const a = keep(jvm.heap.newObject(jvm.loader.loadBoot('A')!));
     for (let i = 0; i < 2; i++) {
       expect(await jvm.callStatic('A', 'get', '(LA;)I', [a])).toBe(i === 0 ? 0 : 9);
       await jvm.callStatic('A', 'set', '(LA;)V', [a]);
@@ -171,11 +173,65 @@ describe('quick forms', () => {
     await expect(jvm.callStatic('A', 'wide', '(LA;J)J', [null, 1n, null])).rejects.toThrow('java.lang.NullPointerException');
   });
 
+  it('each kind of field has its own quick form, which reads and writes the field\'s value', async () => {
+    const jvm = newJvm();
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const obj = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
+    const obj2 = keep(jvm.heap.newObject(jvm.loader.loadBoot('java/lang/Object')!));
+    // [descriptor, load of local 0, return, value, quick getfield, putfield, getstatic, putstatic, the second run's
+    // value: written by the quick forms, so a quick put that wrote nothing would read the first value back]
+    const kinds = [
+      ['I', 0x1a, 0xac, 7, 0x110, 0x118, 0x120, 0x128, -123456],
+      ['F', 0x22, 0xae, Math.fround(1.1), 0x111, 0x119, 0x121, 0x129, -2.5],
+      ['D', 0x26, 0xaf, 1.1, 0x112, 0x11a, 0x122, 0x12a, -4],
+      ['J', 0x1e, 0xad, 2n ** 40n, 0x113, 0x11b, 0x123, 0x12b, -(2n ** 50n) - 3n],
+      ['Ljava/lang/Object;', 0x2a, 0xb0, obj, 0x114, 0x11c, 0x124, 0x12c, obj2],
+    ] as const;
+    const name = (d: string): string => d[0]!;
+    const methods: AsmMethod[] = [];
+    for (const [d, load0, ret] of kinds) {
+      const n = name(d);
+      const fld = { c: ['field', 'K', `i${n}`, d] } as const;
+      const sfld = { c: ['field', 'K', `s${n}`, d] } as const;
+      methods.push(
+        { name: `get${n}`, desc: `(LK;)${d}`, code: [ALOAD_0, GETFIELD, fld, ret] },
+        { name: `set${n}`, desc: `(LK;${d})V`, code: [ALOAD_0, load0 + 1, PUTFIELD, fld, RETURN] },
+        { name: `sget${n}`, desc: `()${d}`, code: [GETSTATIC, sfld, ret] },
+        { name: `sput${n}`, desc: `(${d})V`, code: [load0, PUTSTATIC, sfld, RETURN] },
+      );
+    }
+    jvm.loader.define('K', assembleClass('K', methods, kinds.map(([d]) => [`s${name(d)}`, d]), 'java/lang/Object', {
+      instanceFields: kinds.map(([d]) => [`i${name(d)}`, d]),
+    }), null, null);
+    const k = keep(jvm.heap.newObject(jvm.loader.loadBoot('K')!));
+    for (const [d, , , value, qGet, qPut, qSget, qSput, second] of kinds) {
+      const n = name(d);
+      const wide = d === 'J' || d === 'D';
+      for (const v of [value, second]) {
+        const arg = wide ? [v, null] : [v];
+        await jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [k, ...arg]);
+        expect(await jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [k])).toBe(v);
+        await jvm.callStatic('K', `sput${n}`, `(${d})V`, arg);
+        expect(await jvm.callStatic('K', `sget${n}`, `()${d}`)).toBe(v);
+      }
+      const arg = wide ? [value, null] : [value];
+      expect(quickOp(jvm, 'K', `get${n}`, `(LK;)${d}`, 1)).toBe(qGet);
+      expect(quickOp(jvm, 'K', `set${n}`, `(LK;${d})V`, 2)).toBe(qPut);
+      expect(quickOp(jvm, 'K', `sget${n}`, `()${d}`, 0)).toBe(qSget);
+      expect(quickOp(jvm, 'K', `sput${n}`, `(${d})V`, 1)).toBe(qSput);
+      await expect(jvm.callStatic('K', `get${n}`, `(LK;)${d}`, [null])).rejects.toThrow('java.lang.NullPointerException');
+      await expect(jvm.callStatic('K', `set${n}`, `(LK;${d})V`, [null, ...arg])).rejects.toThrow('java.lang.NullPointerException');
+    }
+  });
+
   it('a quickened virtual call still picks the receiver\'s method, and a quickened invokespecial the named one', async () => {
     const jvm = newJvm();
     defineShapes(jvm);
-    const a = jvm.heap.newObject(jvm.loader.loadBoot('A')!);
-    const b = jvm.heap.newObject(jvm.loader.loadBoot('B')!);
+    // the test holds its objects across runs of the scheduler, where the collector cannot see them
+    const { keep } = keepAlive(jvm);
+    const a = keep(jvm.heap.newObject(jvm.loader.loadBoot('A')!));
+    const b = keep(jvm.heap.newObject(jvm.loader.loadBoot('B')!));
     for (let i = 0; i < 2; i++) {
       expect(await jvm.callStatic('A', 'call', '(LA;)I', [a])).toBe(1);
       expect(await jvm.callStatic('A', 'call', '(LA;)I', [b])).toBe(2);

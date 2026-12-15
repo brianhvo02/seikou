@@ -22,6 +22,9 @@ import { registerStrictMathNatives } from './strictmath';
 import { registerUnsafeNatives } from './unsafe';
 import { registerZipNatives } from './zip';
 import type { ClassLibraryHelpers, IntrinsicFn, LoopHook } from './intrinsics/index';
+import { classOf } from '../object';
+import type { RootSource } from '../collector';
+import { afterSweep } from '../store';
 
 /** What a native function is called with besides its arguments: the JVM, the calling thread and the native method. */
 export interface NativeContext {
@@ -45,6 +48,29 @@ export class NativeTable {
   private readonly hooks = new Map<string, readonly LoopHook[]>();
   /** What the class library's intrinsics module lends the engine's intrinsics. */
   readonly helpers: ClassLibraryHelpers = { pixelConverters: new Map() };
+  /** Objects natives keep in their own state between calls, which the JVM's collector reads as roots. */
+  readonly rootSources: RootSource[] = [];
+
+  private readonly freeHooks: (() => void)[] = [];
+
+  /** Adds a source of the objects some natives keep (the JVM's roots). */
+  addRoots(source: RootSource): void {
+    this.rootSources.push(source);
+  }
+
+  /**
+   * Runs `fn` after each collection (of the process's heap) until the JVM is disposed, with a test of whether an
+   * offset is still a live object; for natives that keep data by object without keeping the object alive, to drop
+   * the entries of the objects freed. `fn` must not allocate.
+   */
+  afterSweep(fn: (live: (at: number) => boolean) => void): void {
+    this.freeHooks.push(afterSweep(fn));
+  }
+
+  /** Removes the JVM's free hooks (Jvm.dispose). */
+  dispose(): void {
+    for (const remove of this.freeHooks.splice(0)) remove();
+  }
 
   /** Keys are 'java/lang/Object.hashCode()I'. */
   register(entries: Readonly<Record<string, NativeFn>>): void {
@@ -103,7 +129,7 @@ export function registerBootstrapNatives(table: NativeTable): void {
   table.register({
     'java/lang/Object.registerNatives()V': none,
     'java/lang/Object.hashCode()I': (ctx, self) => ctx.jvm.heap.identityHash(self as JObject),
-    'java/lang/Object.getClass()Ljava/lang/Class;': (ctx, self) => ctx.jvm.mirror((self as JObject).cls),
+    'java/lang/Object.getClass()Ljava/lang/Class;': (ctx, self) => ctx.jvm.mirror(classOf((self as JObject))),
     'java/lang/System.registerNatives()V': none,
     'java/lang/Class.registerNatives()V': none,
     'java/lang/Class.desiredAssertionStatus0(Ljava/lang/Class;)Z': () => 0,

@@ -8,7 +8,7 @@
  */
 
 import type { BdjHost } from '../../host';
-import { Invoke, Suspend, ThrowResult, type NativeResult } from '../interpreter';
+import { Invoke, Suspend, ThrowResult, inScope, type NativeResult } from '../interpreter';
 import type { Jvm } from '../jvm';
 import { arrayLength, bytes, ints } from '../object';
 import type { JArray, JObject, JValue } from '../values';
@@ -85,7 +85,8 @@ export function registerJpegNatives(table: NativeTable, host: BdjHost): void {
           return new Invoke(header, [decoder, width, height, 0, 0, 0], () => {
             const rows = Array.from({ length: height }, (_, y) => y);
             let going = true;
-            return each(rows, (y): NativeResult => {
+            // each row in a scope of its own: its array is let go once sendPixels has it, not at the decode's end
+            return each(rows, (y): NativeResult => inScope(ctx.thread, () => {
               if (!going) return undefined;
               const row = jvm.heap.newArray(intArray, width);
               const out = ints(row);
@@ -95,7 +96,7 @@ export function registerJpegNatives(table: NativeTable, host: BdjHost): void {
                 if (!more) going = false; // the consumer went away (the decoder's `aborted`)
                 return undefined;
               });
-            }, () => undefined);
+            }), () => undefined);
           });
         });
       });

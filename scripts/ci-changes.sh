@@ -34,6 +34,8 @@ ASS='^(packages/ass/|packages/engine/src/subs/|packages/engine/src/memory-profil
 SITE="^(src/|tools/devsite/|public/|vite/|vite\.config\.ts|index\.html|probe\.html|docs/[^/]+\.md$|CHANGELOG\.md$|tsconfig[^/]*\.json|$PKG|packages/)"
 IMAGE="^(server/|tsconfig\.server\.json|$PKG|packages/)"
 # BD-J (packages/bdj, packages/bdj-classlib) runs only in the browser: the server bundle never holds it.
+# packages/bdj/native/ (the C module, bdj.wasm) is part of packages/bdj and runs the same jobs; wasm.yml rebuilds the
+# module and checks it against its source, as it does packages/engine/wasm/.
 NOT_IMAGE='^packages/bdj(-classlib)?/'
 
 has() { printf '%s\n' "$files" | grep -Eq "$1"; }

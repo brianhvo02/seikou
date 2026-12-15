@@ -14,10 +14,11 @@ import type { JClass, JField, JMethod } from '../loader';
 import type { MemberInfo } from '../classfile';
 import type { Jvm } from '../jvm';
 import type { JThread } from '../threads';
-import { arrayLength, bytes as byteView, elements, ints, refAt, setRefAt } from '../object';
+import { frameCount, frameMethod } from '../native/frames';
+import { arrayLength, bytes as byteView, elements, ints, refAt, setRefAt, classOf } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
-import { classOf } from './lang';
+import { mirroredClass } from './lang';
 import { box, boxedType, byteArray, internalName, jsStr, throwConstructed, unbox, widen } from './util';
 
 const FIELD_MODIFIERS = 0x50df;
@@ -74,7 +75,7 @@ export function newField(jvm: Jvm, f: JField): JObject {
 
 /** The JField behind a java.lang.reflect.Field. */
 export function fieldOf(jvm: Jvm, o: JObject): JField | null {
-  const c = classOf(jvm.getField(o, 'clazz', 'Ljava/lang/Class;'));
+  const c = mirroredClass(jvm.getField(o, 'clazz', 'Ljava/lang/Class;'));
   const slot = jvm.getField(o, 'slot', 'I') as number;
   const isStatic = ((jvm.getField(o, 'modifiers', 'I') as number) & 0x0008) !== 0;
   for (const f of c.declaredFields) if (f.slot === slot && f.isStatic === isStatic) return f;
@@ -110,12 +111,12 @@ export function newExecutable(jvm: Jvm, m: JMethod): JObject {
 
 /** The JMethod behind a java.lang.reflect.Method or Constructor. */
 export function methodOf(jvm: Jvm, o: JObject): JMethod {
-  const c = classOf(jvm.getField(o, 'clazz', 'Ljava/lang/Class;'));
+  const c = mirroredClass(jvm.getField(o, 'clazz', 'Ljava/lang/Class;'));
   return methodList(c)[jvm.getField(o, 'slot', 'I') as number]!;
 }
 
 function declaredMethods(jvm: Jvm, self: JValue, publicOnly: JValue, ctors: boolean): NativeResult {
-  const c = classOf(self);
+  const c = mirroredClass(self);
   const list = methodList(c).filter(
     (m) => (ctors ? m.name === '<init>' : m.name !== '<init>' && m.name !== '<clinit>') && (!publicOnly || (m.access & ACC_PUBLIC) !== 0),
   );
@@ -136,7 +137,7 @@ function convertArgs(jvm: Jvm, m: JMethod, args: JValue): JValue[] | ThrowResult
       if (p === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
       out.push(p);
     } else {
-      if (v !== null && !v.cls.isSubclassOf(typeOf(jvm, m.cls, type))) {
+      if (v !== null && !classOf(v).isSubclassOf(typeOf(jvm, m.cls, type))) {
         return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
       }
       out.push(v);
@@ -159,13 +160,13 @@ function invoke0(jvm: Jvm, t: JThread, mobj: JValue, obj: JValue, args: JValue):
     if (m.isStatic) return jvm.withInit(t, m.cls, () => new Invoke(m, converted, done, wrapTarget(jvm, t)));
     if (obj === null) return jvm.throwNew('java/lang/NullPointerException');
     const recv = obj as JObject;
-    if (!recv.cls.isSubclassOf(m.cls)) return jvm.throwNew('java/lang/IllegalArgumentException', 'object is not an instance of declaring class');
+    if (!classOf(recv).isSubclassOf(m.cls)) return jvm.throwNew('java/lang/IllegalArgumentException', 'object is not an instance of declaring class');
     let target = m;
     if ((m.access & ACC_PRIVATE) === 0) {
-      if (m.cls.isInterface) target = selectMethod(recv.cls, m) ?? m;
-      else if (m.vtableIndex >= 0) target = recv.cls.vtable[m.vtableIndex] ?? m;
+      if (m.cls.isInterface) target = selectMethod(classOf(recv), m) ?? m;
+      else if (m.vtableIndex >= 0) target = classOf(recv).vtable[m.vtableIndex] ?? m;
     }
-    if (target.isAbstract) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(recv.cls.name)}.${m.name}${m.desc}`);
+    if (target.isAbstract) return jvm.throwNew('java/lang/AbstractMethodError', `${externalName(classOf(recv).name)}.${m.name}${m.desc}`);
     return new Invoke(target, [recv, ...converted], done, wrapTarget(jvm, t));
   });
 }
@@ -184,7 +185,7 @@ function newInstance0(jvm: Jvm, t: JThread, cobj: JValue, args: JValue): NativeR
 
 function checkArray(jvm: Jvm, arr: JValue): JArray | ThrowResult {
   if (arr === null) return jvm.throwNew('java/lang/NullPointerException');
-  if (!(arr as JObject).cls.componentType) return jvm.throwNew('java/lang/IllegalArgumentException', 'Argument is not an array');
+  if (!classOf(arr as JObject).componentType) return jvm.throwNew('java/lang/IllegalArgumentException', 'Argument is not an array');
   return arr as JArray;
 }
 
@@ -193,7 +194,7 @@ function element(jvm: Jvm, arr: JValue, i: JValue): { a: JArray; type: string; i
   if (a instanceof ThrowResult) return a;
   const n = i as number;
   if (n < 0 || n >= arrayLength(a)) return jvm.throwNew('java/lang/ArrayIndexOutOfBoundsException');
-  return { a, type: a.cls.componentType!.descriptor, i: n };
+  return { a, type: classOf(a).componentType!.descriptor, i: n };
 }
 
 function getAs(jvm: Jvm, arr: JValue, i: JValue, to: string): NativeResult {
@@ -209,13 +210,13 @@ function setAs(jvm: Jvm, arr: JValue, i: JValue, v: JValue, from: string): Nativ
   if (e instanceof ThrowResult) return e;
   const w = e.type.length === 1 ? widen(v, from, e.type) : undefined;
   if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-  (elements(e.a) as JValue[])[e.i] = w;
+  (elements(e.a) as unknown as JValue[])[e.i] = w;
   return undefined;
 }
 
 function newArrayOf(jvm: Jvm, component: JValue, dims: readonly number[]): NativeResult {
   if (component === null) return jvm.throwNew('java/lang/NullPointerException');
-  let c = classOf(component);
+  let c = mirroredClass(component);
   if (c.descriptor === 'V') return jvm.throwNew('java/lang/IllegalArgumentException');
   if (dims.some((n) => n < 0)) return jvm.throwNew('java/lang/NegativeArraySizeException');
   let depth = dims.length;
@@ -238,7 +239,7 @@ function ignoredFrame(jvm: Jvm, m: JMethod): boolean {
 }
 
 function cpEntryOf(jvm: Jvm, cp: JValue, index: JValue): { c: JClass; e: NonNullable<NonNullable<JClass['file']>['cp'][number]> } | ThrowResult {
-  const c = classOf(cp);
+  const c = mirroredClass(cp);
   const e = c.file?.cp[index as number];
   if (!e) return jvm.throwNew('java/lang/IllegalArgumentException', 'Wrong type at constant pool index');
   return { c, e };
@@ -284,13 +285,13 @@ export function registerReflectNatives(table: NativeTable): void {
   table.register({
     'java/lang/Class.getDeclaredFields0(Z)[Ljava/lang/reflect/Field;': (ctx, self, publicOnly) => {
       const jvm = ctx.jvm;
-      const fields = [...classOf(self).declaredFields].filter((f) => !publicOnly || (f.access & ACC_PUBLIC) !== 0);
+      const fields = [...mirroredClass(self).declaredFields].filter((f) => !publicOnly || (f.access & ACC_PUBLIC) !== 0);
       return retrying(() => jvm.newArray(jvm.bootClass('java/lang/reflect/Field'), fields.map((f) => newField(jvm, f))));
     },
     'java/lang/Class.getDeclaredMethods0(Z)[Ljava/lang/reflect/Method;': (ctx, self, publicOnly) => declaredMethods(ctx.jvm, self, publicOnly, false),
     'java/lang/Class.getDeclaredConstructors0(Z)[Ljava/lang/reflect/Constructor;': (ctx, self, publicOnly) =>
       declaredMethods(ctx.jvm, self, publicOnly, true),
-    'java/lang/Class.getRawAnnotations()[B': (ctx, self) => byteArray(ctx.jvm, classOf(self).file?.annotations ?? null),
+    'java/lang/Class.getRawAnnotations()[B': (ctx, self) => byteArray(ctx.jvm, mirroredClass(self).file?.annotations ?? null),
     'java/lang/Class.getRawTypeAnnotations()[B': () => null,
     'java/lang/Class.getConstantPool()Lsun/reflect/ConstantPool;': (ctx, self) => {
       const cp = ctx.jvm.heap.newObject(ctx.jvm.bootClass('sun/reflect/ConstantPool'));
@@ -303,9 +304,9 @@ export function registerReflectNatives(table: NativeTable): void {
 
     // Frame 0 is getCallerClass itself, frame 1 the caller-sensitive method that called it.
     'sun/reflect/Reflection.getCallerClass()Ljava/lang/Class;': (ctx) => {
-      const frames = ctx.thread.frames;
-      for (let i = frames.length - 3; i >= 0; i--) {
-        const m = frames[i]!.method;
+      const t = ctx.thread;
+      for (let i = frameCount(t) - 3; i >= 0; i--) {
+        const m = frameMethod(t, i);
         if (!ignoredFrame(ctx.jvm, m)) return ctx.jvm.mirror(m.cls);
       }
       return null;
@@ -313,12 +314,15 @@ export function registerReflectNatives(table: NativeTable): void {
     'sun/reflect/Reflection.getCallerClass(I)Ljava/lang/Class;': (ctx, depth) => {
       const jvm = ctx.jvm;
       const list: JClass[] = [];
-      const frames = ctx.thread.frames;
-      for (let i = frames.length - 1; i >= 0; i--) if (!ignoredFrame(jvm, frames[i]!.method)) list.push(frames[i]!.method.cls);
+      const t = ctx.thread;
+      for (let i = frameCount(t) - 1; i >= 0; i--) {
+        const m = frameMethod(t, i);
+        if (!ignoredFrame(jvm, m)) list.push(m.cls);
+      }
       const c = list[depth as number];
       return c ? jvm.mirror(c) : null;
     },
-    'sun/reflect/Reflection.getClassAccessFlags(Ljava/lang/Class;)I': (_ctx, c) => classOf(c).access & JVM_ACC_WRITTEN_FLAGS,
+    'sun/reflect/Reflection.getClassAccessFlags(Ljava/lang/Class;)I': (_ctx, c) => mirroredClass(c).access & JVM_ACC_WRITTEN_FLAGS,
 
     'sun/reflect/NativeMethodAccessorImpl.invoke0(Ljava/lang/reflect/Method;Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;': (ctx, m, obj, args) =>
       invoke0(ctx.jvm, ctx.thread, m, obj, args),
@@ -332,7 +336,7 @@ export function registerReflectNatives(table: NativeTable): void {
     'java/lang/reflect/Array.get(Ljava/lang/Object;I)Ljava/lang/Object;': (ctx, arr, i) => {
       const e = element(ctx.jvm, arr, i);
       if (e instanceof ThrowResult) return e;
-      return e.type.length === 1 ? box(ctx.jvm, e.type, elements(e.a)[e.i]!) : (elements(e.a)[e.i] as JValue);
+      return e.type.length === 1 ? box(ctx.jvm, e.type, elements(e.a)[e.i]!) : refAt(e.a, e.i);
     },
     'java/lang/reflect/Array.getBoolean(Ljava/lang/Object;I)Z': (ctx, a, i) => getAs(ctx.jvm, a, i, 'Z'),
     'java/lang/reflect/Array.getByte(Ljava/lang/Object;I)B': (ctx, a, i) => getAs(ctx.jvm, a, i, 'B'),
@@ -347,7 +351,7 @@ export function registerReflectNatives(table: NativeTable): void {
       const e = element(jvm, arr, i);
       if (e instanceof ThrowResult) return e;
       if (e.type.length !== 1) {
-        if (v !== null && !(v as JObject).cls.isSubclassOf(e.a.cls.componentType!)) {
+        if (v !== null && !classOf(v as JObject).isSubclassOf(classOf(e.a).componentType!)) {
           return jvm.throwNew('java/lang/IllegalArgumentException', 'array element type mismatch');
         }
         setRefAt(e.a, e.i, v as JObject | null);
@@ -356,7 +360,7 @@ export function registerReflectNatives(table: NativeTable): void {
       const from = v === null ? null : boxedType(v as JObject);
       const w = from === null ? undefined : unbox(v, e.type);
       if (w === undefined) return jvm.throwNew('java/lang/IllegalArgumentException', 'argument type mismatch');
-      (elements(e.a) as JValue[])[e.i] = w;
+      (elements(e.a) as unknown as JValue[])[e.i] = w;
       return undefined;
     },
     'java/lang/reflect/Array.setBoolean(Ljava/lang/Object;IZ)V': (ctx, a, i, v) => setAs(ctx.jvm, a, i, v, 'Z'),
@@ -383,7 +387,7 @@ export function registerReflectNatives(table: NativeTable): void {
       return retrying(() => jvm.mirror(jvm.loader.define(internal, bytes, loader as JObject | null, null)));
     },
 
-    'sun/reflect/ConstantPool.getSize0(Ljava/lang/Object;)I': (_ctx, _self, cp) => classOf(cp).file?.cp.length ?? 0,
+    'sun/reflect/ConstantPool.getSize0(Ljava/lang/Object;)I': (_ctx, _self, cp) => mirroredClass(cp).file?.cp.length ?? 0,
     'sun/reflect/ConstantPool.getClassAt0(Ljava/lang/Object;I)Ljava/lang/Class;': (ctx, _self, cp, i) => {
       const r = cpEntryOf(ctx.jvm, cp, i);
       if (r instanceof ThrowResult) return r;

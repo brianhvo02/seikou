@@ -22,8 +22,9 @@
 import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
 import { Invoke, type NativeResult } from '../interpreter';
+import type { JClass } from '../loader';
 import type { Jvm } from '../jvm';
-import { arrayLength, refAt } from '../object';
+import { arrayLength, classOf, refAt } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import type { NativeTable } from './index';
 import { virtual } from './util';
@@ -42,7 +43,7 @@ const PLAYLIST_PLAYER = 'org/videolan/media/content/playlist/Handler';
 const WHOLE: ScreenRect = { x: 0, y: 0, width: 1, height: 1 };
 
 const isA = (o: JObject, name: string): boolean => {
-  for (let c: typeof o.cls | null = o.cls; c; c = c.superClass) if (c.name === name) return true;
+  for (let c: JClass | null = classOf(o); c; c = c.superClass) if (c.name === name) return true;
   return false;
 };
 
@@ -61,8 +62,13 @@ const whole = (r: ScreenRect): boolean => r.x === 0 && r.y === 0 && r.width === 
  * rectangle is in force closes. Without `host.videoArea` they only keep the field, as libbluray does.
  */
 export function registerVideoNatives(table: NativeTable, host: BdjHost): void {
-  /** The control whose rectangle the host has now. */
+  /** The control whose rectangle the host has now; kept alive, since doClose compares its own controls with it. */
   let inForce: JObject | null = null;
+  table.addRoots({
+    roots: (exact) => {
+      if (inForce !== null) exact(inForce);
+    },
+  });
   /** VideoControl.setVideoArea: libbluray's body without its "unimplemented" log, then the host. */
   const setVideoArea = (jvm: Jvm, control: JObject, rectangle: JValue): void => {
     jvm.setField(control, 'dstArea', RECT, rectangle);

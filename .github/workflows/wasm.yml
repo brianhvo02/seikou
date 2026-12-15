@@ -3,9 +3,9 @@ name: WASM
 on:
   push:
     branches: [main]
-    paths: ['packages/engine/wasm/**']
+    paths: ['packages/engine/wasm/**', 'packages/bdj/native/**']
   pull_request:
-    paths: ['packages/engine/wasm/**']
+    paths: ['packages/engine/wasm/**', 'packages/bdj/native/**']
 
 jobs:
   reproducible:
@@ -22,6 +22,8 @@ jobs:
             dir: packages/engine/wasm/video
           - module: freetype
             dir: packages/engine/wasm/freetype
+          - module: bdj
+            dir: packages/bdj/native
     steps:
       - uses: actions/checkout@v4
       - run: ${{ matrix.dir }}/build.sh

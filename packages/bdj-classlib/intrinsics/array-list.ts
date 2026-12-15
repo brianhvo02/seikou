@@ -14,7 +14,8 @@
  * SPDX-License-Identifier: GPL-2.0-only WITH Classpath-exception-2.0
  */
 
-import type { JArray, JObject } from '@seikou/bdj/jvm/values';
+import type { JObject } from '@seikou/bdj/jvm/values';
+import { arrayLength, getInt, getRef, refAt } from '@seikou/bdj/jvm/object';
 import { DECLINE, perClass, slotOf } from '@seikou/bdj/jvm/natives/intrinsics/common';
 import type { IntrinsicFn } from '@seikou/bdj/jvm/natives/intrinsics/common';
 
@@ -23,11 +24,11 @@ const slots = perClass((cls) => ({ size: slotOf(cls, 'size', 'I'), elementData: 
 /** ArrayList.get(int) for an index the list holds; declines where the bytecode throws (out of range, no array). */
 const get: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const s = slots(m.cls);
-  const f = (stack[base] as JObject).fields;
+  const list = stack[base] as JObject;
   const index = stack[base + 1] as number;
-  const arr = f[s.elementData] as JArray | null;
-  if (arr === null || index < 0 || index >= (f[s.size] as number) || index >= arr.data.length) return DECLINE;
-  return (arr.data as unknown as (JObject | null)[])[index]!;
+  const arr = getRef(list, s.elementData);
+  if (arr === null || index < 0 || index >= getInt(list, s.size) || index >= arrayLength(arr)) return DECLINE;
+  return refAt(arr, index);
 };
 
 /** The intrinsics in this file by native-table key, for NativeTable.intrinsify. */

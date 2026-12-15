@@ -173,7 +173,7 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
         workers++;
         if (opts.worker) return opts.worker;
         const { port1, port2 } = new MessageChannel();
-        runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
+        const handle = runBdjWorker(port2 as unknown as Parameters<typeof runBdjWorker>[0], workerFetch ? { fetch: workerFetch } : {});
         toEngine = port2;
         const worker: WorkerLike = {
           postMessage: (m: ToBdj, transfer: Transferable[] = []) => {
@@ -190,6 +190,8 @@ async function harness(files: Map<string, Uint8Array<ArrayBuffer>>, opts: Harnes
             terminated = true;
             port1.close();
             port2.close();
+            // a terminated worker's JVM is gone with it: in this process its runtime gives the heap back
+            handle.runtime?.close();
           },
         };
         return worker;
@@ -1223,7 +1225,7 @@ describe('Player with BD-J titles (in-process BD-J worker)', () => {
     expect(w.sent.find((m) => m.type === 'boot')).toMatchObject({ memoryStatsMs: 5000 });
     await h.play(600);
     expect(lastTelemetry(h)?.bdjMemory).toEqual({ jvm: null, freeType: null, planeBytes: (16 + 1920 * 1080) * 4, stillBytes: 0, compositorBytes: 0 });
-    const jvm = { bootJarBytes: 1, classes: 2, classFileBytes: 3, zipHandles: 4, zipBytes: 5, vfsFiles: 6, vfsBytes: 7, vfsUsedBytes: 8, jdkFileBytes: 9 };
+    const jvm = { bootJarBytes: 1, classes: 2, classFileBytes: 3, zipHandles: 4, zipBytes: 5, vfsFiles: 6, vfsBytes: 7, vfsUsedBytes: 8, jdkFileBytes: 9, heapUsedBytes: 10, heapBlockBytes: 11, heapMaxBytes: 12, heapCollections: 13, heapCollectMs: 14 };
     w.emit({ type: 'memory', jvm, freeType: { wasmBytes: 2097152, faces: 1 } });
     await h.play(600);
     expect(lastTelemetry(h)?.bdjMemory).toMatchObject({ jvm, freeType: { wasmBytes: 2097152, faces: 1 } });

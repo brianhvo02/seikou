@@ -21,6 +21,7 @@ import type { FreeType } from '@seikou/engine/fonts/freetype';
 import type { NativeTable } from './jvm/natives/index';
 import { GraphicsPlaneReader, GraphicsPlaneWriter } from './graphics-plane';
 import { BdjRuntime } from './runtime';
+import type { BdjRuntimeDeps } from './runtime';
 import { SharedRegisterView } from './shared-registers';
 import { StatusBlockReader } from './status-block';
 import type { BdjStore, StorageLoss } from './store/bdj-store';
@@ -189,6 +190,8 @@ export interface BdjWorkerOptions {
    * the copy here is what keeps a page closed early from losing saves), or stays here on a server that keeps no people. Without it such a disc takes `createStore`, as a picked folder does.
    */
   readonly indexedDB?: IDBFactory;
+  /** Tests only: BdjRuntimeDeps.jvm, the JVM's heap sizes and collection rate for the collector's stress runs. */
+  readonly jvm?: BdjRuntimeDeps['jvm'];
 }
 
 /** Serves one BD-J session over `port`: boot, then title starts, events and call replies in arrival order. */
@@ -270,7 +273,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     post({ type: 'failed', code, message });
     ended = true;
     driving?.abort();
-    rt?.jvm.threads.halt();
+    rt?.close();
   };
 
   const call = (name: BdjCallName, args: readonly BdjWireValue[]): Promise<number | string> => {
@@ -427,6 +430,7 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
         },
         yieldTask: eventLoopTurn(),
         ...(options.extraIntrinsics ? { extraIntrinsics: options.extraIntrinsics } : {}),
+        ...(options.jvm ? { jvm: options.jvm } : {}),
         ...(loadFreeType && options.loadDefaultFont
           ? {
               fonts: {
@@ -529,7 +533,8 @@ export function runBdjWorker(port: BdjPort, options: BdjWorkerOptions = {}): Bdj
     }
     ended = true;
     driving?.abort();
-    rt?.jvm.threads.halt();
+    // whatever state BD-J was in, its JVM ends here and gives the heap back
+    rt?.close();
     // the snapshot is what Java left: after a shutdown that ran out of time possibly in the middle of a write (a file
     // half written stays so, as after a power cut); a NAS disc's write-ahead copy is put on the NAS too, while the
     // engine waits (else at the next open)

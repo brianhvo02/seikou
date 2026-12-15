@@ -1,7 +1,9 @@
 # A native interpreter loop for BD-J — Design Spec
 
-Status: Approved by the owner 2026-12-14; stage 0 under way. Nothing here is built except the loop prototypes
-(`tools/bdj-bench/swift-loop/`). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
+Status: Approved by the owner 2026-12-14. Stage 0 done; stage 1 (Java's objects in one block of memory, with their
+own collector) complete 2026-12-14. The thread's values (frames, locals and operand stack) are still a JavaScript
+array: they move into the block with the C loop in stage 2, because only that loop reads them there and a move before
+it would only add cost (4.2). Follows `2026-12-14-bdj-interpreter-speed-design.md` (its section 6 and the
 measurements at its end).
 
 ## 1. Why
@@ -227,7 +229,90 @@ against `interp-bench.ts micro`. All on an M-series Mac unless said.
 
 Both gates pass. Stage 1 is next.
 
-## 8. Decisions (the owner, 2026-12-14)
+## 9. Stage 1 measurements
+
+`sh tools/bdj-bench/run-jsc.sh` (JavaScriptCore, JIT off) and `npx tsx tools/bdj-bench/interp-bench.ts` (Node, JIT on),
+warm, medians of three runs before and after each step.
+
+| Step | JSC no JIT warm | Node JIT warm |
+| --- | --- | --- |
+| The natives through the accessor module | 1,222 → 1,255 ms | 105 → 106 ms |
+| The intrinsics through the accessor module | 1,257 → 1,270 ms | 109 → 109 ms |
+| The loader, threads, runtime and session through it | 1,319 → 1,293 ms | 110 → 115 ms |
+| A quick form for each kind of field; the tests through the module | 1,219 → 1,216 ms | 104 → 103 ms |
+| An object's class through the module | 1,202 → 1,240 ms | 104 → 102 ms |
+| Java's objects in the block, with the collector | about 1,240 → 1,310 ms | 106–108 → 104–110 ms |
+
+The storage change misses the 5% limit with no JIT (about 5.7%): a field, array or class read through a typed array
+costs a few nanoseconds more than a JavaScript property read when nothing is compiled. A collection at about 10 MB
+live takes 2 to 5 ms in Node and 41 to 82 ms in Node with `--jitless`. The owner accepted this step's miss of 5.7%
+(2026-12-14): stage 1 is finished and stage 2 follows at once, and stage 1 is not put on the television in between.
+The whole stage's figure is in the closing table below.
+The last step was measured base and changed alternately, three times each (the machine's own drift between runs was
+about 1 to 2 per cent). For this step JavaScriptCore without a JIT stays about 5 per cent slower: a field, array element or class read
+through a typed array costs a few nanoseconds more than through a JavaScript object there (an isolated `getfield`
+about 5 ns, about 20 ns in the bench's loop), and a collection costs 40 to 50 ms for a heap of 6 to 9 MB, nearly all of
+it the sweep's walk over dead objects.
+
+### Stage 1 closed (2026-12-14)
+
+Stage start (2c0b9f1f, before the objects moved) against stage end, `run-jsc.sh` and `interp-bench.ts` run alternately,
+three times each, the median of the three runs' medians of five rounds; the base worktree is a detached checkout.
+
+| | Stage start | Stage end | Change |
+| --- | --- | --- | --- |
+| JavaScriptCore, no JIT, warm | 1,194 ms (1,190 1,198 1,194) | 1,291 ms (1,309 1,291 1,274) | +8.1% |
+| JavaScriptCore, no JIT, cold | 391 ms | 401 ms | +2.6% |
+| Node, JIT, warm | 104 ms (107 104 102) | 104 ms (104 104 103) | 0% |
+| Node, JIT, cold | 40 ms | 42 ms | +5% |
+
+The no-JIT figure is above the 5% limit, and above the 5.7% of the storage step alone, which is what the owner
+accepted first; the owner accepted the 8.1% for the whole stage on 2026-12-14, on the same footing (stage 2 follows at
+once, and stage 1 is not put on the television in between). The machine's drift
+between runs is about 1 to 2%, and the three runs of each side lie apart by far less than the 97 ms between them. Single instructions
+(`run-jsc.sh 1 micro`, ns over the empty loop, stage start then end): an add 101 → 102, a static call 390 → 386, a
+virtual call 438 → 450, `getfield` 86 → 95, `getstatic` 67 → 56, `new Object` 212 → 350 (the allocation now writes a
+header and records the object in the thread's holds). Per program (`run-jsc.sh 1 each`, ns an instruction): Arith 65 →
+71, Arrays 46 → 46, Exceptions 71 → 84, Strings 66 → 70, Collections 64 → 70, Reflect 73 → 81, Sorted 65 → 70.
+
+The heap (`tests/bdj/heap-census.ts`, the two local BD-J discs): start-up allocates 295,360 and 314,058 objects (61.0
+and 38.8 MB), and 79,416 and 88,365 are alive at the first playlist (44.1 and 21.2 MB, the largest object 8.29 MB).
+These are close to the stage 0 estimate (70,000 to 80,000 alive, 38 to 60 MB allocated). The benchmark's heap line, with the JSC no-JIT run: 25 collections took 1,108 ms in
+all (about 44 ms each) for 216 MB allocated, 6.3 MB in use after the last, in a block of 34 MB. The JVM's memory
+figures now carry the heap's use, block, maximum, collections and collecting time.
+
+Stress mode now also checks the reference a store writes, and under it a thread holding more than 10,000 entries
+outside any native scope throws (a leak detector for start chains that never use `inScope`).
+
+### What stage 2 inherits
+
+Facts about the storage as stage 1 left it, for whoever writes the C loop:
+
+- The header is four 32-bit words: the class id at +0; the identity hash at +4 (low 31 bits; the top bit is reserved
+  and stays 0, since the collector marks in a bitmap of its own); at +8 an index into the monitor side table (0: no
+  monitor), not an owner and count as section 4.2 planned, so an uncontended monitor in C needs that table or a new
+  header word; at +12 an array's length, or, for an object that is not an array, an index into the native-data
+  table (0: none).
+- The allocator's state lives in JavaScript, outside the block: the size classes' free-list heads, the object-start
+  bitmap, the bump pointer and the byte counters. Before a C allocation fast path exists it must move into the block
+  with one owner, read and written by C and TypeScript alike.
+- A thread's values (its frames' locals and operand stacks) are still a JavaScript array, scanned conservatively.
+  Once they are 8-byte untyped slots in the block, the low words of longs and doubles will look like references
+  and pin objects too.
+- The held lists and the natives' scopes are keyed by the thread's frame count, and depend on the marker frame a
+  native call pushes.
+- A quickened `getstatic` or `putstatic` holds the absolute address of its field. Statics objects never move: a
+  class's statics are laid out before its statics object is made, and none is added after.
+- `Unsafe`'s offsets are field slots and element indexes, not byte offsets.
+- A typed view of the block must be taken after the last thing that can allocate (an allocation, a class load, an
+  `Invoke`, a `Suspend`): the block is replaced when it grows. Stress mode detaches the old buffer then, so a stale
+  view reads as empty, as a WebAssembly memory's old buffer will.
+- Collections run only at slice boundaries, from the scheduler, and through the allocating instructions' retry (an
+  instruction that finds no room ends the slice so that a collection runs, then tries once more).
+- Whether a collection's pause shows in a menu animation depends on the bytes allocated per frame, which has not
+  been measured.
+
+## 10. Decisions (the owner, 2026-12-14)
 
 - The Apple TV app is meant to become a real part of the project, given that it is feasible; this work has its main
   user there.

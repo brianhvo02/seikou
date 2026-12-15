@@ -12,6 +12,7 @@
 import type { JClass } from '../../loader';
 import type { Jvm } from '../../jvm';
 import type { JArray, JObject } from '../../values';
+import { arrayLength, chars, setRef } from '../../object';
 import { DECLINE, perClass, slotOf } from './common';
 import type { IntrinsicFn } from './common';
 
@@ -38,16 +39,21 @@ const minInt: IntrinsicFn = (_jvm, _t, _m, stack, base) => Math.min(stack[base] 
 /** Math.max(int, int). */
 const maxInt: IntrinsicFn = (_jvm, _t, _m, stack, base) => Math.max(stack[base] as number, stack[base + 1] as number);
 
-/** A new char[] holding original[from, to), padded with zeros past original's end; null where the bytecode throws. */
+/**
+ * A new char[] holding original[from, to), padded with zeros past original's end; null where the bytecode throws, and
+ * when the heap has no room (the bytecode allocates then, after a collection if it must).
+ */
 function charRange(jvm: Jvm, originalArr: JArray | null, from: number, to: number): JArray | null {
   if (originalArr === null || !mathReady(jvm)) return null;
-  const original = originalArr.data as Uint16Array;
+  const originalLength = arrayLength(originalArr);
   const length = to - from;
   // a negative length (IllegalArgumentException), a start outside original (System.arraycopy throws); and a size this
   // engine would rather let the bytecode allocate
-  if (length < 0 || from < 0 || from > original.length || length > 0x7fffffff) return null;
-  const copy = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
-  (copy.data as Uint16Array).set(original.subarray(from, from + Math.min(original.length - from, length)));
+  if (length < 0 || from < 0 || from > originalLength || length > 0x7fffffff) return null;
+  const copy = jvm.heap.tryNewArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), length);
+  if (copy === null) return null;
+  const original = chars(originalArr); // taken after the allocation
+  chars(copy).set(original.subarray(from, from + Math.min(originalLength - from, length)));
   return copy;
 }
 
@@ -66,11 +72,11 @@ const stringFromChars: IntrinsicFn = (jvm, _t, m, stack, base) => {
   const valueArr = stack[base + 1] as JArray | null;
   const offset = stack[base + 2] as number;
   const count = stack[base + 3] as number;
-  if (valueArr === null || offset < 0 || count <= 0 || offset > valueArr.data.length - count) return DECLINE;
+  if (valueArr === null || offset < 0 || count <= 0 || offset > arrayLength(valueArr) - count) return DECLINE;
   if (!classReady(jvm, 'java/util/Arrays')) return DECLINE; // the bytecode's call of copyOfRange would initialise it
   const copy = charRange(jvm, valueArr, offset, offset + count);
   if (copy === null) return DECLINE;
-  self.fields[stringSlots(m.cls).value] = copy;
+  setRef(self, stringSlots(m.cls).value, copy);
   return undefined;
 };
 

@@ -1,0 +1,128 @@
+/*
+ * Original code for Seikou: the BD-J C module as one translation unit: the functions it exports to its host, and the
+ * files that define them, included here so that the compiler sees them whole.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+#include "bdj.h"
+
+/* The exports, by name; in a native build these are plain external functions. */
+#ifdef __wasm__
+#define BDJ_EXPORT(name) __attribute__((export_name(name)))
+#else
+#define BDJ_EXPORT(name)
+#endif
+
+BDJ_EXPORT("bdj_alloc") uint32_t bdj_alloc(uint32_t bytes);
+BDJ_EXPORT("bdj_layout_version") uint32_t bdj_layout_version(void);
+BDJ_EXPORT("bdj_selftest") uint32_t bdj_selftest(uint32_t x);
+BDJ_EXPORT("bdj_assignable") uint32_t bdj_assignable(uint32_t from, uint32_t to);
+BDJ_EXPORT("bdj_select") uint32_t bdj_select(uint32_t receiver, uint32_t method, uint32_t interface);
+BDJ_EXPORT("bdj_class_record") uint32_t bdj_class_record(uint32_t id);
+BDJ_EXPORT("bdj_method_record") uint32_t bdj_method_record(uint32_t id);
+BDJ_EXPORT("bdj_slot_check") uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode);
+BDJ_EXPORT("bdj_run") int32_t bdj_run(uint32_t thread, int32_t budget);
+BDJ_EXPORT("bdj_fmod") double bdj_fmod(double x, double y);
+BDJ_EXPORT("bdj_fmodf") float bdj_fmodf(float x, float y);
+
+#include "alloc.c"
+#include "tables.h"
+#include "threads.h"
+#include "fmod.c"
+#include "loop.c"
+
+uint32_t bdj_class_record(uint32_t id) {
+  return bdj_class_at(id);
+}
+
+uint32_t bdj_method_record(uint32_t id) {
+  return bdj_method_at(id);
+}
+
+uint32_t bdj_assignable(uint32_t from, uint32_t to) {
+  return bdj_is_assignable(from, to) ? 1u : 0u;
+}
+
+uint32_t bdj_select(uint32_t receiver, uint32_t method, uint32_t interface) {
+  return interface != 0 ? bdj_select_interface(receiver, method) : bdj_select_virtual(receiver, method);
+}
+
+/* The int bdj_slot_check puts at the k-th of its int slots. */
+static inline int32_t slot_check_int(uint32_t k) {
+  return k == 0 ? INT32_MIN : k == 1 ? INT32_MAX : (int32_t)(k * 2654435761u);
+}
+
+/* The slots bdj_slot_check uses after its ints, by kind and value. */
+#define CHECK_DOUBLE_NAN 0x7ff80000deadbeefull
+#define CHECK_FLOAT_NAN 0x7fa00001u
+
+uint32_t bdj_slot_check(uint32_t thread, uint32_t at, uint32_t n, uint32_t ref, uint32_t mode) {
+  uint32_t k = at + n;
+  if (mode == 0) {
+    for (uint32_t i = 0; i < n; i++) bdj_slot_set_int(thread, at + i, slot_check_int(i));
+    bdj_slot_set_long(thread, k, INT64_MIN);
+    bdj_slot_set_long(thread, k + 2, INT64_MAX);
+    bdj_slot_set_double(thread, k + 4, bits_double(0x8000000000000000ull));
+    bdj_slot_set_double(thread, k + 6, bits_double(CHECK_DOUBLE_NAN));
+    bdj_slot_set_float(thread, k + 8, bits_float(CHECK_FLOAT_NAN));
+    bdj_slot_set_float(thread, k + 9, bits_float(0x80000000u));
+    bdj_slot_set_ref(thread, k + 10, ref);
+    bdj_slot_set_ref(thread, k + 11, 0);
+  }
+  uint32_t wrong = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    if (bdj_slot_int(thread, at + i) != slot_check_int(i)) wrong++;
+    if (bdj_u32(bdj_slot_at(thread, at + i) + BDJ_SLOT_HIGH) != 0) wrong++;
+  }
+  if (bdj_slot_long(thread, k) != INT64_MIN) wrong++;
+  if (bdj_slot_long(thread, k + 2) != INT64_MAX) wrong++;
+  if (double_bits(bdj_slot_double(thread, k + 4)) != 0x8000000000000000ull) wrong++;
+  double d = bdj_slot_double(thread, k + 6);
+  /* written by TypeScript the NaN went through a JavaScript number, which need not keep its payload */
+  if (mode == 0 ? double_bits(d) != CHECK_DOUBLE_NAN : d == d) wrong++;
+  float f = bdj_slot_float(thread, k + 8);
+  if (mode == 0 ? float_bits(f) != CHECK_FLOAT_NAN : f == f) wrong++;
+  if (float_bits(bdj_slot_float(thread, k + 9)) != 0x80000000u) wrong++;
+  if (bdj_slot_ref(thread, k + 10) != ref || bdj_slot_ref(thread, k + 11) != 0) wrong++;
+  for (uint32_t i = 8; i < 12; i++) {
+    if (bdj_u32(bdj_slot_at(thread, k + i) + BDJ_SLOT_HIGH) != 0) wrong++;
+  }
+  return wrong;
+}
+
+uint32_t bdj_layout_version(void) {
+  return BDJ_LAYOUT_VERSION;
+}
+
+#ifndef __wasm__
+/* The block's address in a native build (bdj.h). */
+uint8_t *bdj_base;
+#ifdef BDJ_TRACE_ADDR
+/* The largest offset bdj_addr has been given (the native check's tracing build only). */
+uint32_t bdj_trace_max;
+#endif
+
+int bdj_attach(uint8_t *base) {
+  if (((uintptr_t)base & 7) != 0) return 1;
+  bdj_base = base;
+  return 0;
+}
+#endif
+
+/* Twelve arbitrary words: the self-test's static data. */
+static const uint32_t SELFTEST_TABLE[12] = {
+  0x9e3779b9u, 0x7f4a7c15u, 0xf39cc060u, 0x5ced1b6fu, 0x1b873593u, 0xcc9e2d51u,
+  0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu, 0x165667b1u, 0xd3a2646cu, 0xfd7046c5u,
+};
+
+uint32_t bdj_selftest(uint32_t x) {
+  /* volatile, so the array cannot be kept in registers: it is in memory, on the stack, and read back from there */
+  volatile uint32_t words[8];
+  for (uint32_t i = 0; i < 8; i++) words[i] = SELFTEST_TABLE[(x + i) % 12] ^ i;
+  uint32_t h = 0;
+  for (uint32_t i = 0; i < 8; i++) h = (h ^ words[i]) * 0x01000193u;
+  return h;
+}

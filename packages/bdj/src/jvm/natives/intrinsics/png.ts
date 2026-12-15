@@ -10,10 +10,11 @@
  */
 
 import type { JArray } from '../../values';
-import { DECLINE, perClass, slotOf } from './common';
+import { arrayLength, bytes, getStatic, ints } from '../../object';
+import { DECLINE, perClass, staticFieldOf } from './common';
 import type { IntrinsicFn } from './common';
 
-const crcTableSlot = perClass((cls) => slotOf(cls, 'crc_table', '[I', true));
+const crcTableField = perClass((cls) => staticFieldOf(cls, 'crc_table', '[I'));
 
 /** PNGImageDecoder.update_crc(int crc, byte[] buf, int offset, int len) (static). */
 const updateCrc: IntrinsicFn = (_jvm, _t, m, stack, base) => {
@@ -22,11 +23,12 @@ const updateCrc: IntrinsicFn = (_jvm, _t, m, stack, base) => {
   const offset = stack[base + 2] as number;
   const len = stack[base + 3] as number;
   if (len <= 0) return crc;
-  const tableArr = m.cls.staticValues[crcTableSlot(m.cls)] as JArray | null;
-  if (bufArr === null || tableArr === null || tableArr.data.length < 256) return DECLINE;
-  const buf = bufArr.data as Int8Array;
+  const tableField = crcTableField(m.cls);
+  const tableArr = getStatic(tableField.cls, tableField) as JArray | null;
+  if (bufArr === null || tableArr === null || arrayLength(tableArr) < 256) return DECLINE;
+  const buf = bytes(bufArr);
   if (offset < 0 || offset + len > buf.length) return DECLINE;
-  const table = tableArr.data as Int32Array;
+  const table = ints(tableArr);
   for (let i = offset; i < offset + len; i++) crc = table[(crc ^ buf[i]!) & 0xff]! ^ (crc >>> 8);
   return crc;
 };

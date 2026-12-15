@@ -10,15 +10,18 @@
 import { ClassFormatError, UnsupportedClassVersionError, parseClassFile } from './classfile';
 import type { ClassFile, CodeAttr } from './classfile';
 import type { ZipArchive } from './zip';
-import { JavaThrowable, defaultValue, isWide } from './values';
+import { JavaThrowable, isWide } from './values';
 import type { JObject, JValue } from './values';
 import type { JThread } from './threads';
 import type { Jvm } from './jvm';
 import { Invoke, ThrowResult, andThen } from './interpreter';
 import type { NativeResult, Tiny } from './interpreter';
+import { classOf, declareStatic, nativeData, setStatic } from './object';
+import { allocateStatics, registerClass } from './store';
 import type { NativeFn } from './natives/index';
 import type { IntrinsicFn, LoopHook, LoopHookFn } from './natives/intrinsics/index';
 import { HOOKED_GOTO, codeChecksum } from './natives/intrinsics/common';
+import { NoRoomForTables, tableClassInitialised, tableClassLinked } from './native/tables';
 
 /** access_flags bit: declared public (JVM Specification, Java SE 8, §4.1, §4.5, §4.6). */
 export const ACC_PUBLIC = 0x0001;
@@ -114,6 +117,11 @@ export interface JMethod {
   frameSlots?: number | undefined;
   /** Per invokedynamic instruction (by pc), the linked call site. */
   callSites?: Map<number, JMethod>;
+  /**
+   * The method's id in the block's method records (native/tables.ts), given when its class is linked in a JVM that
+   * keeps them; 0 in one that does not, and for a method no class declares.
+   */
+  id: number;
 }
 
 /**
@@ -152,6 +160,9 @@ function hookedCode(key: string, code: CodeAttr, hooks: readonly LoopHook[]): Co
   return { ...code, code: bytes };
 }
 
+/** Bytes per array element by primitive component descriptor; a reference component is absent (4 bytes, an offset). */
+const ELEMENT_BYTES: Readonly<Record<string, number>> = { Z: 1, B: 1, C: 2, S: 2, I: 4, F: 4, J: 8, D: 8 };
+
 const packageOf = (name: string): string => name.slice(0, Math.max(0, name.lastIndexOf('/')));
 
 interface JClassInit {
@@ -173,6 +184,18 @@ interface JClassInit {
   readonly intrinsics?: ReadonlyMap<string, IntrinsicFn>;
   /** Loop hooks by native-table key. */
   readonly loopHooks?: ReadonlyMap<string, readonly LoopHook[]>;
+  /** The loader's list of the classes it made, which the new class joins (to release their ids when the JVM goes). */
+  readonly classById?: JClass[];
+  /** The JVM's list of class ids, which the new class's ids join (Jvm.dispose releases them). */
+  readonly ids?: number[];
+}
+
+/** A class's statics object found no room in the heap: the loader throws OutOfMemoryError for it. */
+class NoRoomForStatics extends Error {
+  /** `cls` is the class, made only in part, whose statics found no room. */
+  constructor(readonly cls: JClass) {
+    super(`no room in the BD-J heap for the static fields of ${cls.name}`);
+  }
 }
 
 /**
@@ -199,8 +222,13 @@ export class JClass {
   initError: JObject | null = null;
   /** Every instance field, the superclass's first, in slot order. */
   readonly instanceFields: readonly JField[];
-  /** The values of the class's own static fields, by slot. */
-  readonly staticValues: JValue[];
+  /**
+   * The offset of the object in the heap holding the class's own static fields by slot, laid out as an instance's
+   * fields are (object.ts getStatic); 0 for a class with none. A root of the collector.
+   */
+  statics = 0;
+  /** The class id of the statics object's shape; 0 with no statics object. */
+  staticsId = 0;
   /** Virtual methods by vtable index, for invokevirtual; empty for interfaces. */
   readonly vtable: JMethod[];
   /** The declared methods, keyed by name and descriptor (`toString()Ljava/lang/String;`). */
@@ -219,8 +247,17 @@ export class JClass {
   readonly descriptor: string;
   /** Per constant-pool index, the resolved class, field, method or interned string. */
   readonly resolved: unknown[];
-  /** Initial `fields` of a new instance. */
-  readonly fieldTemplate: readonly JValue[];
+  /**
+   * The objects `resolved` holds besides interned strings (method types and handles that ldc resolved, an anonymous
+   * class's patches): roots of the collector for the class's life.
+   */
+  readonly constantRefs: JObject[] = [];
+  /** The number identifying the class in the heap's class table (store.ts), unique across every live JVM; never 0. */
+  readonly classId: number;
+  /** Bytes per element of an array class's instances (1, 2, 4 or 8, a reference taking 4); 0 for other classes. */
+  readonly elementBytes: number;
+  /** The slots of the instance fields that hold references (descriptors starting `L` or `[`), the superclass's first. */
+  readonly refSlots: Int32Array;
   /** The array class whose components are this class, once created. */
   arrayType: JClass | null = null;
   /** Receiver-class dispatch cache for interface methods. */
@@ -228,6 +265,11 @@ export class JClass {
   private readonly declared = new Map<string, JField>();
   private readonly objectClass: JClass | null;
   private ifaceSet: Set<JClass> | null = null;
+  /** Per static slot, whether it holds a reference. */
+  private readonly staticRefs: boolean[] = [];
+  /** Whether the statics are laid out (makeStatics has run): no static may be added after. */
+  private staticsLaidOut = false;
+  private readonly ids: number[] | undefined;
   private supersToInit: readonly JClass[] | null = null;
 
   constructor(init: JClassInit) {
@@ -248,22 +290,32 @@ export class JClass {
     if (!file) this.state = 'initialized';
 
     const instanceFields = init.superClass ? [...init.superClass.instanceFields] : [];
-    const template = init.superClass ? [...init.superClass.fieldTemplate] : [];
-    const staticValues: JValue[] = [];
-    for (const f of file?.fields ?? []) {
+    for (const f of file?.fields ?? []) { // not a Java object
       const isStatic = (f.access & ACC_STATIC) !== 0;
-      const slot = isStatic ? staticValues.length : template.length;
+      const slot = isStatic ? declareStatic(this, f.desc) : instanceFields.length;
       const field: JField = { cls: this, name: f.name, desc: f.desc, access: f.access, slot, isStatic, wide: isWide(f.desc) };
       this.declared.set(f.name + f.desc, field);
-      if (isStatic) staticValues.push(defaultValue(f.desc));
-      else {
-        instanceFields.push(field);
-        template.push(defaultValue(f.desc));
-      }
+      if (!isStatic) instanceFields.push(field);
     }
     this.instanceFields = instanceFields;
-    this.fieldTemplate = template;
-    this.staticValues = staticValues;
+    const refSlots: number[] = [];
+    for (const f of instanceFields) {
+      const c = f.desc.charCodeAt(0);
+      if (c === 0x4c || c === 0x5b) refSlots.push(f.slot);
+    }
+    this.refSlots = Int32Array.from(refSlots);
+    const component = init.componentType?.descriptor;
+    this.elementBytes = component === undefined ? 0 : (ELEMENT_BYTES[component] ?? 4);
+    this.classId = registerClass(this, {
+      slots: instanceFields.length,
+      refSlots: this.refSlots,
+      elementBytes: this.elementBytes,
+      refElements: component !== undefined && ELEMENT_BYTES[component] === undefined,
+    });
+    init.classById?.push(this);
+    this.ids = init.ids;
+    this.ids?.push(this.classId);
+    this.makeStatics();
 
     const methods = new Map<string, JMethod>();
     for (const m of file?.methods ?? []) {
@@ -300,6 +352,7 @@ export class JClass {
         tiny: undefined,
         quick: undefined,
         refs: undefined,
+        id: 0,
       });
     }
     this.methods = methods;
@@ -317,6 +370,34 @@ export class JClass {
       const m = methods.get(key.slice(init.name.length + 1));
       if (!m?.code || m.isSynchronized) throw new Error(`intrinsic ${key} names no unsynchronized method with code in ${init.name}`);
     }
+  }
+
+  /**
+   * Adds a static slot and returns it (object.ts declareStatic). Statics are laid out while the class is made, before
+   * its statics object exists, and never after: quickened getstatic and putstatic hold the statics object's address,
+   * so it must never be replaced. Throws once the statics object has been made.
+   */
+  addStatic(isRef: boolean): number {
+    if (this.staticsLaidOut) throw new Error(`${this.name} has its statics object already: a static field cannot be added to it`);
+    this.staticRefs.push(isRef);
+    return this.staticRefs.length - 1;
+  }
+
+  /**
+   * Makes the statics object for the slots laid out; ends the layout. Throws NoRoomForStatics when the heap has no
+   * room for it, even in its reserve.
+   */
+  private makeStatics(): void {
+    this.staticsLaidOut = true;
+    const n = this.staticRefs.length;
+    if (n === 0) return;
+    const refSlots: number[] = [];
+    this.staticRefs.forEach((r, i) => r && refSlots.push(i));
+    const made = allocateStatics(n, Int32Array.from(refSlots));
+    if (made === null) throw new NoRoomForStatics(this);
+    this.statics = made.at;
+    this.staticsId = made.id;
+    this.ids?.push(made.id);
   }
 
   /** Overriding (§5.4.5) by name and descriptor; a package-private method is overridden only from its runtime package. */
@@ -531,12 +612,15 @@ type PrimitiveCode = keyof typeof PRIMITIVE_NAMES;
  * LoadPending.
  */
 export class Loader {
+  /** Every class this loader has made, in the order made; their ids are in the heap's class table (store.ts). */
+  readonly classById: JClass[] = [];
   private readonly boot = new Map<string, JClass>();
-  /** Per Java class loader, the classes it defined or initiated loading of (§5.3). */
-  private readonly byLoader = new Map<JObject, Map<string, JClass>>();
+  /** Per Java class loader (its offset), the classes it defined or initiated loading of (§5.3). The keys are roots. */
+  private readonly byLoader = new Map<number, Map<string, JClass>>();
   private readonly defining = new Set<string>();
   private readonly primitives = new Map<string, JClass>();
   private anonymousCount = 0;
+  private booleans = 0;
   /** Classes defined from class files, and the class-file bytes they keep (memory accounting). */
   private definedClasses = 0;
   private classFileBytes = 0;
@@ -545,7 +629,32 @@ export class Loader {
   constructor(
     private readonly jvm: Jvm,
     readonly bootPath: ClassPath,
+    /** The class ids of every class this loader makes and of their statics objects, as the heap's table has them. */
+    readonly ids: number[] = [],
   ) {}
+
+  /**
+   * The collector's roots this loader holds: each class's mirror, initialisation error, signers, statics object,
+   * defining loader and protection domain, the objects its constant pool resolved to besides interned strings (method
+   * types and handles, an anonymous class's patches), and the Java class loaders its table is kept by.
+   */
+  roots(exact: (at: number) => void): void {
+    for (const c of this.classById) {
+      if (c.mirror !== null) exact(c.mirror);
+      if (c.initError !== null) exact(c.initError);
+      if (c.signers !== null) exact(c.signers);
+      if (c.statics !== 0) exact(c.statics);
+      if (c.loader !== null) exact(c.loader);
+      if (c.protectionDomain !== null) exact(c.protectionDomain);
+      for (const r of c.constantRefs) exact(r);
+    }
+    for (const l of this.byLoader.keys()) exact(l);
+  }
+
+  /** The class id of boolean[] (bastore stores the low bit only into one), made on first use. */
+  get booleanArrayId(): number {
+    return (this.booleans ||= this.arrayOf(this.primitive('Z')).classId);
+  }
 
   /** Bootstrap loading (§5.3.1); null when the class path has no such class. Throws ClassFormatError and the like for a bad class file. */
   loadBoot(name: string): JClass | null {
@@ -614,18 +723,18 @@ export class Loader {
    */
   loadVia(loader: JObject, name: string, forResolution: boolean): NativeResult {
     const base = this.loadBoot('java/lang/ClassLoader')!.methods.get('loadClass(Ljava/lang/String;)Ljava/lang/Class;')!;
-    const target = loader.cls.vtable[base.vtableIndex] ?? base;
+    const target = classOf(loader).vtable[base.vtableIndex] ?? base;
     return new Invoke(
       target,
       [loader, this.jvm.heap.newString(externalName(name))],
       (ret) => {
         if (ret === null || ret === undefined) return this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
-        this.record(loader, name, (ret as JObject).nativeData as JClass);
+        this.record(loader, name, nativeData(ret as JObject) as JClass);
         return ret;
       },
       (e) => {
         const cnfe = this.loadBoot('java/lang/ClassNotFoundException');
-        if (forResolution && cnfe && e.cls.isSubclassOf(cnfe)) {
+        if (forResolution && cnfe && classOf(e).isSubclassOf(cnfe)) {
           const ncdfe = this.jvm.throwNew('java/lang/NoClassDefFoundError', name);
           this.jvm.setField(ncdfe.exception, 'cause', 'Ljava/lang/Throwable;', e);
           return ncdfe;
@@ -672,7 +781,9 @@ export class Loader {
     for (let i = 0; patches && i < patches.length; i++) {
       const p = patches[i];
       if (!p) continue;
-      cls.resolved[i] = file.cp[i]?.tag === 'class' && p.cls.name === 'java/lang/Class' ? p.nativeData : p;
+      const isClass = file.cp[i]?.tag === 'class' && classOf(p).name === 'java/lang/Class';
+      cls.resolved[i] = isClass ? nativeData(p) : p;
+      if (!isClass) cls.constantRefs.push(p);
     }
     this.setConstants(cls);
     this.counted(file);
@@ -750,6 +861,63 @@ export class Loader {
     this.defining.delete(busy);
     const isInterface = (file.access & ACC_INTERFACE) !== 0;
     const objectClass = name === 'java/lang/Object' ? null : this.objectClass();
+    try {
+      return this.linked(this.makeClass(file, superClass, interfaces, isInterface, loader, protectionDomain, objectClass));
+    } catch (e) {
+      if (e instanceof NoRoomForStatics) this.forget(e.cls);
+      if (e instanceof NoRoomForStatics || e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
+      throw e;
+    }
+  }
+
+  /**
+   * Writes a class just made into the block's tables when the JVM keeps them (native/tables.ts), and returns it. May
+   * throw NoRoomForTables, having written nothing; the class is then not one of the loader's.
+   */
+  private linked(cls: JClass): JClass {
+    const tables = this.jvm.tables;
+    if (tables !== undefined) {
+      try {
+        tableClassLinked(tables, cls);
+      } catch (e) {
+        if (e instanceof NoRoomForTables) this.forget(cls);
+        throw e;
+      }
+    }
+    return cls;
+  }
+
+  /**
+   * A class that failed to link for want of room (its statics or its tables) is not one of the loader's: it leaves
+   * the class list, so nothing roots its loader or protection domain and code over the block never meets a class
+   * with no record. Nothing else holds it, since the link threw before any cache or table took it; its ids stay in
+   * the JVM's list until the JVM is disposed.
+   */
+  private forget(cls: JClass): void {
+    const i = this.classById.lastIndexOf(cls);
+    if (i >= 0) this.classById.splice(i, 1);
+  }
+
+  /** `linked`, for a class whose tables find no room: OutOfMemoryError. */
+  private linkedOrOutOfMemory(cls: JClass): JClass {
+    try {
+      return this.linked(cls);
+    } catch (e) {
+      if (e instanceof NoRoomForTables) throw this.jvm.heap.outOfMemory();
+      throw e;
+    }
+  }
+
+  private makeClass(
+    file: ClassFile,
+    superClass: JClass | null,
+    interfaces: JClass[],
+    isInterface: boolean,
+    loader: JObject | null,
+    protectionDomain: JObject | null,
+    objectClass: JClass | null,
+  ): JClass {
+    const name = file.name;
     return new JClass({
       name,
       file,
@@ -763,14 +931,16 @@ export class Loader {
       replaced: this.jvm.natives.replaced,
       intrinsics: this.jvm.natives.intrinsics,
       loopHooks: this.jvm.natives.loopHooks,
+      classById: this.classById,
+      ids: this.ids,
     });
   }
 
   private setConstants(cls: JClass): void {
     const file = cls.file!;
-    for (const f of file.fields) {
+    for (const f of file.fields) { // not a Java object
       const field = cls.declaredField(f.name, f.desc);
-      if (field?.isStatic && f.constantValue !== null) cls.staticValues[field.slot] = this.constant(cls, f.constantValue);
+      if (field?.isStatic && f.constantValue !== null) setStatic(field.cls, field, this.constant(cls, f.constantValue));
     }
   }
 
@@ -817,8 +987,11 @@ export class Loader {
       componentType: component,
       primitive: false,
       objectClass: object,
+      classById: this.classById,
+      ids: this.ids,
     });
-    component.arrayType = cls;
+    // cached only once its records are written: a class the loader returns always has them
+    component.arrayType = this.linkedOrOutOfMemory(cls);
     return cls;
   }
 
@@ -837,8 +1010,10 @@ export class Loader {
         primitive: true,
         descriptor: code,
         objectClass: null,
+        classById: this.classById,
+        ids: this.ids,
       });
-      this.primitives.set(code, cls);
+      this.primitives.set(code, this.linkedOrOutOfMemory(cls));
     }
     return cls;
   }
@@ -879,6 +1054,8 @@ export class Loader {
   private initDone(c: JClass): undefined {
     c.state = 'initialized';
     c.initThread = null;
+    const tables = this.jvm.tables;
+    if (tables !== undefined) tableClassInitialised(c);
     this.jvm.threads.initFinished(c);
     return undefined;
   }
@@ -893,7 +1070,7 @@ export class Loader {
 
   private initError(e: JObject): JObject {
     const error = this.loadBoot('java/lang/Error');
-    if (error && e.cls.isSubclassOf(error)) return e;
+    if (error && classOf(e).isSubclassOf(error)) return e;
     const wrapper = this.jvm.throwNew('java/lang/ExceptionInInitializerError').exception;
     this.jvm.setField(wrapper, 'exception', 'Ljava/lang/Throwable;', e);
     return wrapper;

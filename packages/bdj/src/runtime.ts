@@ -19,6 +19,7 @@ import type { BdjErrorCode } from './errors';
 import type { BdjHost, TraceEntry } from './host';
 import { Invoke, andThen, type NativeResult } from './jvm/interpreter';
 import { Jvm } from './jvm/jvm';
+import type { JvmOptions } from './jvm/jvm';
 import { externalName } from './jvm/loader';
 import type { JMethod } from './jvm/loader';
 import { lineNumber } from './jvm/natives/lang';
@@ -31,6 +32,8 @@ import { registerVideoNatives } from './jvm/natives/video';
 import { registerLibblurayNatives } from './jvm/natives/libbluray';
 import type { StackTrace } from './jvm/jvm';
 import type { JThread } from './jvm/threads';
+import { frameCount, frameMethod, framePc } from './jvm/native/frames';
+import { classOf, nativeData, setNativeData } from './jvm/object';
 import { JavaThrowable } from './jvm/values';
 import type { JObject, JValue } from './jvm/values';
 import { Vfs, type VfsChange } from './jvm/vfs';
@@ -69,6 +72,11 @@ export interface BdjRuntimeDeps {
   readonly onVfsChange?: (path: string, change: VfsChange, to?: string) => void;
   /** A write refused for room, by the memory budget or a scope's quota (VfsOptions.onFull). */
   readonly onVfsFull?: (path: string) => void;
+  /**
+   * Tests only: the JVM's heap sizes and collection rate (JvmOptions.heapBytes, collectEvery), over what `memory`
+   * gives; the collector's stress runs set them.
+   */
+  readonly jvm?: Pick<JvmOptions, 'heapBytes' | 'collectEvery'>;
 }
 
 /** Where BD-J text comes from; each is called when text first needs it, not at boot. */
@@ -122,6 +130,9 @@ const DISC_ROOT = '/disc/';
 const PERSISTENT_ROOT = '/persistent/';
 const BUDA_ROOT = '/buda/';
 const STOP_TIMEOUT_MS = 5000;
+
+/** The Java heap's first size; it grows from there to the memory profile's maximum. */
+const HEAP_INITIAL = 16 * 1024 * 1024;
 
 /** _create_jvm's -D options for a Java 8 JVM. */
 const JVM_PROPERTIES: ReadonlyMap<string, string> = new Map([
@@ -181,6 +192,8 @@ export class BdjRuntime {
       stdout: (s) => this.output(s),
       stderr: (s) => this.output(s),
       ...(deps.memory ? { classBytesBudget: deps.memory.classBytes } : {}),
+      ...(deps.memory?.heapBytes ? { heapBytes: { initial: Math.min(HEAP_INITIAL, deps.memory.heapBytes), max: deps.memory.heapBytes } } : {}),
+      ...deps.jvm,
       warn: (line) => deps.log(line),
       vfs: new Vfs({
         disc: deps.disc,
@@ -195,16 +208,22 @@ export class BdjRuntime {
       systemProperties: JVM_PROPERTIES,
     });
     const host = this.logging(inner);
-    registerLibblurayNatives(
-      this.jvm.natives,
-      host,
-      fonts ? { loadFreeType: fonts.loadFreeType, fallbackFontPath: DEFAULT_FONT_PATH, log: deps.log } : { log: deps.log },
-    );
-    registerHaviNatives(this.jvm.natives, host);
-    registerVideoNatives(this.jvm.natives, host);
-    registerMediaTimeNatives(this.jvm.natives, host);
-    registerSoundNatives(this.jvm.natives, host);
-    registerJpegNatives(this.jvm.natives, host);
+    try {
+      registerLibblurayNatives(
+        this.jvm.natives,
+        host,
+        fonts ? { loadFreeType: fonts.loadFreeType, fallbackFontPath: DEFAULT_FONT_PATH, log: deps.log } : { log: deps.log },
+      );
+      registerHaviNatives(this.jvm.natives, host);
+      registerVideoNatives(this.jvm.natives, host);
+      registerMediaTimeNatives(this.jvm.natives, host);
+      registerSoundNatives(this.jvm.natives, host);
+      registerJpegNatives(this.jvm.natives, host);
+    } catch (e) {
+      // a runtime that cannot be set up gives its JVM's heap back at once: nothing else could close it
+      this.jvm.dispose();
+      throw e;
+    }
   }
 
   /**
@@ -256,7 +275,7 @@ export class BdjRuntime {
       ]);
     } catch (e) {
       // bdj_open closes the VM when _bdj_init fails
-      this.jvm.threads.halt();
+      this.close();
       throw this.bootError(e);
     }
     this.booted = true;
@@ -320,7 +339,7 @@ export class BdjRuntime {
       };
       return start();
     });
-    if (this.jvm.mainThread) this.jvm.mainThread.nativeData = t;
+    if (this.jvm.mainThread) setNativeData(this.jvm.mainThread, t);
     return t;
   }
 
@@ -403,9 +422,19 @@ export class BdjRuntime {
         }
       } finally {
         cancel();
-        this.jvm.threads.halt();
+        this.close();
       }
     });
+  }
+
+  /**
+   * Ends the runtime for good: the JVM halts and gives its heap back (the next collection frees its objects, and a
+   * runtime with other heap sizes may start). Safe to call more than once and in any state; nothing of the runtime
+   * may run afterwards. Throws, tearing nothing down, when called from inside Java code or a native (Jvm.dispose).
+   */
+  close(): void {
+    // dispose halts the threads itself, after its check that no Java code or native runs
+    this.jvm.dispose();
   }
 
   /** A thread dump of the Java threads (diagnostics: the boot timeout, a deadlock), with the events still queued. */
@@ -451,7 +480,7 @@ export class BdjRuntime {
   private spawn(name: string, desc: string, args: readonly JValue[]): JThread {
     const m = this.method(name, desc);
     const t = this.jvm.threads.spawn(this.jvm.mainThread, m, args);
-    if (this.jvm.mainThread) this.jvm.mainThread.nativeData = t;
+    if (this.jvm.mainThread) setNativeData(this.jvm.mainThread, t);
     return t;
   }
 
@@ -500,7 +529,7 @@ export class BdjRuntime {
     let code: BdjErrorCode = 'internal';
     for (const [name, c] of ERROR_CODES) {
       const cls = this.jvm.loader.loadBoot(name);
-      if (cls && exc.cls.isSubclassOf(cls)) {
+      if (cls && classOf(exc).isSubclassOf(cls)) {
         code = c;
         break;
       }
@@ -511,7 +540,7 @@ export class BdjRuntime {
   }
 
   private exceptionStack(exc: JObject): string[] {
-    const trace = exc.nativeData as StackTrace | null | undefined;
+    const trace = nativeData(exc) as StackTrace | null | undefined;
     if (!trace?.methods) return [];
     return trace.methods.map((m, i) => frameText(m, trace.pcs[i]!));
   }
@@ -576,8 +605,9 @@ export class BdjRuntime {
   /** An interpreter or host failure: the runtime stops, and the error carries the Java stack of the thread at fault. */
   private internal(e: unknown): BdjError {
     const t = this.jvm.threads.faulted;
-    const stack = t ? [...t.frames].reverse().map((f) => frameText(f.method, f.pc)) : [];
-    this.jvm.threads.halt();
+    const stack: string[] = [];
+    if (t) for (let i = frameCount(t) - 1; i >= 0; i--) stack.push(frameText(frameMethod(t, i), framePc(t, i)));
+    this.close();
     if (e instanceof BdjError) return e;
     const message = e instanceof Error ? e.message : String(e);
     return new BdjError('internal', stack[0] ? `${message} (in ${stack[0]})` : message, stack);

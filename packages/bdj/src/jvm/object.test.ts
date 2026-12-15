@@ -64,6 +64,54 @@ describe('object accessors', () => {
     O.setStatic(c, sl, 6n); expect(O.getStatic(c, sl)).toBe(6n);
   });
 
+  it('a class gets static slots in order, at their defaults', () => {
+    const { o } = make();
+    const c = O.classOf(o);
+    const sv = c.declaredField('sv', 'I')!, sl = c.declaredField('sl', 'J')!;
+    expect([sv.slot, sl.slot]).toEqual([0, 1]);
+    expect(O.getStatic(c, sv)).toBe(0);
+    expect(O.getStatic(c, sl)).toBe(0n);
+  });
+
+  it('refuses a static added to a class whose statics object exists, which quickened code holds by address', () => {
+    const { o } = make();
+    const c = O.classOf(o);
+    expect(c.statics).not.toBe(0);
+    const at = c.statics;
+    expect(() => O.declareStatic(c, 'I')).toThrow(/statics object/);
+    expect(() => c.addStatic(false)).toThrow(/statics object/);
+    expect(c.statics).toBe(at);
+  });
+
+  it('a static of each kind reads back exactly what was written', () => {
+    const jvm = newJvm();
+    const kinds: [string, string][] = [['d', 'D'], ['whole', 'D'], ['f', 'F'], ['j', 'J'], ['i', 'I'], ['r', 'Ljava/lang/Object;']];
+    const c = jvm.loader.define('Kinds', assembleClass('Kinds', [], kinds), null, null);
+    const f = (n: string) => c.declaredField(n, kinds.find((k) => k[0] === n)![1])!;
+    const obj = jvm.heap.newObject(jvm.bootClass('java/lang/Object'));
+    O.setStatic(c, f('d'), 0.1);
+    O.setStatic(c, f('whole'), 3);
+    O.setStatic(c, f('f'), Math.fround(2.5));
+    O.setStatic(c, f('j'), -(2n ** 62n) + 3n);
+    O.setStatic(c, f('i'), -123456);
+    O.setStatic(c, f('r'), obj);
+    expect(O.getStatic(c, f('d'))).toBe(0.1);
+    expect(O.getStatic(c, f('whole'))).toBe(3);
+    expect(O.getStatic(c, f('f'))).toBe(2.5);
+    expect(O.getStatic(c, f('j'))).toBe(-(2n ** 62n) + 3n);
+    expect(O.getStatic(c, f('i'))).toBe(-123456);
+    expect(O.getStatic(c, f('r'))).toBe(obj);
+  });
+
+  it('storedHash reads an identity hash without giving one', () => {
+    const a = make(), b = make();
+    expect(a.jvm.heap.storedHash(a.o)).toBe(0);
+    expect(a.jvm.heap.storedHash(a.o)).toBe(0);
+    const h = a.jvm.heap.identityHash(a.o);
+    expect(h).toBe(b.jvm.heap.identityHash(b.o));
+    expect(a.jvm.heap.storedHash(a.o)).toBe(h);
+  });
+
   it('monitor and native data', () => {
     const { o } = make();
     expect(O.monitorOf(o)).toBeNull();
@@ -96,17 +144,29 @@ describe('object accessors', () => {
     expect(O.ints(ints)[1]).toBe(42);
   });
 
-  it('elements gives the view of any array', () => {
+  it('elements gives the view of any primitive array, and refuses an array of references', () => {
     const { jvm } = make();
     const mk = (d: string, n: number): Ref => jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive(d as 'I')), n);
+    const same = (x: ArrayBufferView, y: ArrayBufferView): void => {
+      expect(x.constructor).toBe(y.constructor);
+      expect([x.buffer, x.byteOffset, x.byteLength]).toEqual([y.buffer, y.byteOffset, y.byteLength]);
+    };
     const i = mk('I', 2);
-    expect(O.elements(i)).toBe(O.ints(i));
+    same(O.elements(i), O.ints(i));
     const a = mk('J', 2);
-    expect(O.elements(a)).toBe(O.longs(a));
+    same(O.elements(a), O.longs(a));
     const string = jvm.loader.loadBoot('java/lang/String')!;
     const r = jvm.heap.newArray(jvm.loader.arrayOf(string), 2);
-    expect(Array.isArray(O.elements(r))).toBe(true);
-    expect(O.elements(r).length).toBe(2);
+    expect(O.isRefArray(r)).toBe(true);
+    expect(() => O.elements(r)).toThrow(/references/);
+    expect(O.arrayLength(r)).toBe(2);
+  });
+
+  it('charAt reads one char of a char array without a view', () => {
+    const { jvm } = make();
+    const a = jvm.heap.newArray(jvm.loader.arrayOf(jvm.loader.primitive('C')), 3);
+    O.chars(a).set([0x41, 0xffff, 0x7a]);
+    expect([O.charAt(a, 0), O.charAt(a, 1), O.charAt(a, 2)]).toEqual([0x41, 0xffff, 0x7a]);
   });
 
   it('refAt and setRefAt on a String[]', () => {

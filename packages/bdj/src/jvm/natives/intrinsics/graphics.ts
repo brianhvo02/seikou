@@ -14,8 +14,9 @@
 
 import type { JClass, JMethod } from '../../loader';
 import type { JThread } from '../../threads';
-import type { JArray, JObject } from '../../values';
+import type { JObject } from '../../values';
 import type { Jvm } from '../../jvm';
+import { arrayLength, classOf, getFloat, getInt, getRef, ints, setInt } from '../../object';
 import { DECLINE, f2i, monitorFree, perClass, slotOf } from './common';
 import type { IntrinsicFn, Span } from './common';
 
@@ -94,18 +95,17 @@ function intersect(jvm: Jvm, clip: JObject, x: number, y: number, w: number, h: 
 
 /** Whether `dirty.add(rect)` can be done here: libbluray's Area, its monitor free for `t`. */
 function canAddDirty(t: JThread, dirty: JObject | null): dirty is JObject {
-  return dirty !== null && areaSlots(dirty.cls) !== null && monitorFree(t, dirty);
+  return dirty !== null && areaSlots(classOf(dirty)) !== null && monitorFree(t, dirty);
 }
 
 /** Area.add(Rectangle) with the span. */
 function addDirty(dirty: JObject, s: Span): void {
-  const a = areaSlots(dirty.cls)!;
-  const f = dirty.fields;
+  const a = areaSlots(classOf(dirty))!;
   if ((s.x | s.width | s.y | s.height) >= 0) {
-    f[a.x0] = Math.min(f[a.x0] as number, s.x);
-    f[a.x1] = Math.max(f[a.x1] as number, (s.x + s.width - 1) | 0);
-    f[a.y0] = Math.min(f[a.y0] as number, s.y);
-    f[a.y1] = Math.max(f[a.y1] as number, (s.y + s.height - 1) | 0);
+    setInt(dirty, a.x0, Math.min(getInt(dirty, a.x0), s.x));
+    setInt(dirty, a.x1, Math.max(getInt(dirty, a.x1), (s.x + s.width - 1) | 0));
+    setInt(dirty, a.y0, Math.min(getInt(dirty, a.y0), s.y));
+    setInt(dirty, a.y1, Math.max(getInt(dirty, a.y1), (s.y + s.height - 1) | 0));
   }
 }
 
@@ -117,40 +117,39 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   let length = stack[base + 3] as number;
   let rgb = stack[base + 4] as number;
   const g = graphicsSlots(m.cls);
-  const fields = self.fields;
-  const clip = fields[g.actualClip] as JObject | null;
+  const clip = getRef(self, g.actualClip);
   if (clip === null || !intersect(jvm, clip, x, y, length, 1)) return DECLINE;
-  const buf = fields[g.backBuffer] as JArray | null;
+  const buf = getRef(self, g.backBuffer);
   if (span.width <= 0 || span.height <= 0 || span.x < 0 || span.y < 0 || buf === null) return undefined;
   x = span.x;
   length = span.width;
-  const dirty = fields[g.dirty] as JObject | null;
+  const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = buf.data as Int32Array;
-  const start = (Math.imul(y, fields[g.width] as number) + x) | 0;
+  const data = ints(buf);
+  const start = (Math.imul(y, getInt(self, g.width)) + x) | 0;
   if (start < 0 || start + length > data.length) return DECLINE; // the bytecode throws partway
-  const xor = fields[g.xorColor] as JObject | null;
+  const xor = getRef(self, g.xorColor);
   if (xor !== null) {
-    const value = colorValueSlot(xor.cls);
+    const value = colorValueSlot(classOf(xor));
     if (value === null) return DECLINE;
-    const v = (xor.fields[value] as number) ^ rgb;
+    const v = getInt(xor, value) ^ rgb;
     for (let i = 0; i < length; i++) data[start + i] ^= v;
     addDirty(dirty, span);
     return undefined;
   }
-  const composite = fields[g.composite] as JObject | null;
+  const composite = getRef(self, g.composite);
   if (composite === null) return DECLINE;
-  const c = compositeSlots(composite.cls);
-  switch (composite.fields[c.rule] as number) {
+  const c = compositeSlots(classOf(composite));
+  switch (getInt(composite, c.rule)) {
     case CLEAR:
       data.fill(0, start, start + length);
       break;
     case SRC:
-      rgb = applyComposite(rgb, composite.fields[c.extraAlpha] as number);
+      rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
       data.fill(rgb, start, start + length);
       break;
     case SRC_OVER:
-      rgb = applyComposite(rgb, composite.fields[c.extraAlpha] as number);
+      rgb = applyComposite(rgb, getFloat(composite, c.extraAlpha));
       for (let i = start; i < start + length; i++) data[i] = alphaBlend(data[i]!, rgb);
       break;
   }
@@ -160,15 +159,15 @@ const drawSpanColor: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
 
 /** BDGraphicsBase.drawSpanN(int x, int y, int length, int[] src, int srcOffset, boolean flipX): pixels along a span. */
 const drawSpanPixels: IntrinsicFn = (jvm, t, m: JMethod, stack, base) =>
-  spanPixels(jvm, t, m.cls, stack[base] as JObject, stack[base + 1] as number, stack[base + 2] as number, stack[base + 3] as number, stack[base + 4] as JArray | null, stack[base + 5] as number, (stack[base + 6] as number) !== 0, false);
+  spanPixels(jvm, t, m.cls, stack[base] as JObject, stack[base + 1] as number, stack[base + 2] as number, stack[base + 3] as number, stack[base + 4] as JObject | null, stack[base + 5] as number, (stack[base + 6] as number) !== 0, false);
 
 /**
  * drawSpanN's pixels form for `self` (a BDGraphicsBase, whose fields `cls` declares): draws and returns undefined, or
  * returns DECLINE with nothing drawn where the bytecode must run. With `dry`, draws nothing and only says which.
  */
-function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number, y: number, length: number, srcArr: JArray | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
+function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number, y: number, length: number, srcArr: JObject | null, srcOffset: number, flipX: boolean, dry: boolean): undefined | typeof DECLINE {
   if (srcArr === null) return DECLINE;
-  const src = srcArr.data as Int32Array;
+  const src = ints(srcArr);
   // avoid overreading source
   if (((srcOffset + length) | 0) > src.length) length = (length - ((((srcOffset + length) | 0) - src.length) | 0)) | 0;
   // avoid underreading source
@@ -179,33 +178,32 @@ function spanPixels(jvm: Jvm, t: JThread, cls: JClass, self: JObject, x: number,
   }
   if (length <= 0) return undefined;
   const g = graphicsSlots(cls);
-  const fields = self.fields;
-  const clip = fields[g.actualClip] as JObject | null;
+  const clip = getRef(self, g.actualClip);
   if (clip === null || !intersect(jvm, clip, x, y, length, 1)) return DECLINE;
-  const buf = fields[g.backBuffer] as JArray | null;
+  const buf = getRef(self, g.backBuffer);
   if (span.width <= 0 || span.height <= 0 || span.x < 0 || span.y < 0 || buf === null) return undefined;
   srcOffset = (srcOffset + ((span.x - x) | 0)) | 0;
   x = span.x;
   length = span.width;
-  const dirty = fields[g.dirty] as JObject | null;
+  const dirty = getRef(self, g.dirty);
   if (!canAddDirty(t, dirty)) return DECLINE;
-  const data = buf.data as Int32Array;
-  const dst = (Math.imul(y, fields[g.width] as number) + x) | 0;
+  const data = ints(buf);
+  const dst = (Math.imul(y, getInt(self, g.width)) + x) | 0;
   if (dst < 0 || dst + length > data.length) return DECLINE; // the bytecode throws partway
-  const xor = fields[g.xorColor] as JObject | null;
+  const xor = getRef(self, g.xorColor);
   let rule = 0;
   let extraAlpha = 0;
   let value = 0;
   if (xor !== null) {
-    const slot = colorValueSlot(xor.cls);
+    const slot = colorValueSlot(classOf(xor));
     if (slot === null) return DECLINE;
-    value = xor.fields[slot] as number;
+    value = getInt(xor, slot);
   } else {
-    const composite = fields[g.composite] as JObject | null;
+    const composite = getRef(self, g.composite);
     if (composite === null) return DECLINE;
-    const c = compositeSlots(composite.cls);
-    rule = composite.fields[c.rule] as number;
-    extraAlpha = composite.fields[c.extraAlpha] as number;
+    const c = compositeSlots(classOf(composite));
+    rule = getInt(composite, c.rule);
+    extraAlpha = getFloat(composite, c.extraAlpha);
   }
   const readsSrc = xor !== null || rule === SRC || rule === SRC_OVER;
   if (readsSrc && (srcOffset < 0 || srcOffset + length > src.length)) return DECLINE;
@@ -262,15 +260,15 @@ const dvbImageSlot = perClass((cls): number =>
  * DVBBufferedImage's image. Null where that is not a BDImage or BDImageConsumer (the bytecode then decides).
  */
 function pixelImage(img: JObject): JObject | null {
-  if (imageSlots(img.cls) !== null) return img;
+  if (imageSlots(classOf(img)) !== null) return img;
   let buffered: JObject | null = img;
-  const dvb = dvbImageSlot(img.cls);
-  if (dvb >= 0) buffered = img.fields[dvb] as JObject | null;
+  const dvb = dvbImageSlot(classOf(img));
+  if (dvb >= 0) buffered = getRef(img, dvb);
   if (buffered === null) return null;
-  const peer = bufferedPeerSlot(buffered.cls);
+  const peer = bufferedPeerSlot(classOf(buffered));
   if (peer < 0) return null;
-  const held = buffered.fields[peer] as JObject | null;
-  return held !== null && imageSlots(held.cls) !== null ? held : null;
+  const held = getRef(buffered, peer);
+  return held !== null && imageSlots(classOf(held)) !== null ? held : null;
 }
 
 /**
@@ -296,19 +294,18 @@ const drawImage: IntrinsicFn = (jvm, t, m: JMethod, stack, base) => {
   if (img === null || stack[base + 12] !== null) return DECLINE;
   const held = pixelImage(img);
   if (held === null) return DECLINE;
-  const i = imageSlots(held.cls)!;
-  const image = held.fields;
-  if (i.status >= 0 && ((image[i.status] as number) & ALLBITS) === 0) return DECLINE;
-  const stride = image[i.width] as number;
+  const i = imageSlots(classOf(held))!;
+  if (i.status >= 0 && (getInt(held, i.status) & ALLBITS) === 0) return DECLINE;
+  const stride = getInt(held, i.width);
   if (sw < 0) sw = stride;
-  if (sh < 0) sh = image[i.height] as number;
+  if (sh < 0) sh = getInt(held, i.height);
   if (dw < 0) dw = stride;
-  if (dh < 0) dh = image[i.height] as number;
+  if (dh < 0) dh = getInt(held, i.height);
   if (dw !== sw || dh !== sh) return DECLINE;
-  const src = image[i.backBuffer] as JArray | null;
+  const src = getRef(held, i.backBuffer);
   const g = graphicsSlots(m.cls);
-  const x = (dx + (self.fields[g.originX] as number)) | 0;
-  const top = (dy + (self.fields[g.originY] as number)) | 0;
+  const x = (dx + getInt(self, g.originX)) | 0;
+  const top = (dy + getInt(self, g.originY)) | 0;
   for (let pass = 0; pass < 2; pass++) {
     for (let row = 0; row < dh; row++) {
       const y = flipY ? (top + ((dh - 1 - row) | 0)) | 0 : (top + row) | 0;
@@ -324,13 +321,13 @@ const rootWindowSlots = perClass((cls) => ({ width: slotOf(cls, 'width', 'I'), h
 
 /** BDRootWindow.isBackBufferClear: whether the first height * width pixels are all 0. */
 const isBackBufferClear: IntrinsicFn = (_jvm, _t, m, stack, base) => {
-  const fields = (stack[base] as JObject).fields;
+  const self = stack[base] as JObject;
   const w = rootWindowSlots(m.cls);
-  const n = Math.imul(fields[w.height] as number, fields[w.width] as number);
+  const n = Math.imul(getInt(self, w.height), getInt(self, w.width));
   if (n <= 0) return 1;
-  const buf = fields[w.backBuffer] as JArray | null;
-  if (buf === null || n > buf.data.length) return DECLINE;
-  const data = buf.data as Int32Array;
+  const buf = getRef(self, w.backBuffer);
+  if (buf === null || n > arrayLength(buf)) return DECLINE;
+  const data = ints(buf);
   for (let i = 0; i < n; i++) if (data[i] !== 0) return 0;
   return 1;
 };

@@ -20,7 +20,15 @@ import { openZipStats } from './natives/zip';
 import { JavaThrowable } from './values';
 import type { JArray, JObject, JValue } from './values';
 import type { Vfs } from './vfs';
+import { classOf, getStatic, getValue, nativeData, setNativeData, setRef, setRefAt, setValue } from './object';
+import { addJvm, atSafePoint, collectNow, configureHeap, heapStats, removeJvm, setStress } from './store';
+import type { HeapSizes } from './store';
+import type { RootSource } from './collector';
 import type { JvmMemoryStats } from '@seikou/engine/bdj-types';
+import type { NativeModule } from './native/module';
+import { closeTables, openTables, type JvmTables } from './native/tables';
+import { frameCount, frameMethod, framePc } from './native/frames';
+import { closeNativeThreads } from './native/threads-native';
 export type { JvmMemoryStats } from '@seikou/engine/bdj-types';
 
 /** What a Jvm is built from and how it reaches the outside world. */
@@ -52,7 +60,68 @@ export interface JvmOptions {
   readonly classBytesBudget?: number;
   /** The VM's own diagnostics (not Java's output). */
   readonly warn?: (line: string) => void;
+  /**
+   * The Java heap's first and largest size in bytes. The heap is the process's, shared by its JVMs: the first JVM's
+   * sizes stand (a desktop's 16 MB growing to 256 MB when it names none), and another JVM naming other sizes while
+   * one is alive is an error.
+   */
+  readonly heapBytes?: HeapSizes;
+  /**
+   * Tests only: the scheduler collects at every n-th slice boundary, whatever was allocated (1 = every boundary), so
+   * an object the collector cannot see is freed while still in use as soon as possible. The heap is the process's, so
+   * such a collection reads every live JVM's roots. Unset, collections run only when due.
+   */
+  readonly collectEvery?: number;
+  /**
+   * The C module whose memory backs the heap and, once a driver exists, runs Java code. Today such a Jvm still runs
+   * the TypeScript interpreter and only keeps the tables: each class's and method's record in the block
+   * (native/tables.ts). The process's heap must already be on the module's memory: `createHeapOn(sizes,
+   * memoryBacking(native.memory))`, called once before the first such Jvm, on a memory made for
+   * `heapBlockSizes(sizes)`; the constructor throws otherwise. Without it the Jvm keeps no tables at all.
+   */
+  readonly native?: NativeModule;
 }
+
+/**
+ * Tests only: `BDJ_GC_STRESS=1` in the environment (Node's `process.env`; there is none in a browser) runs every JVM
+ * under the collector's stress mode (freed memory poisoned, every object access checked; store.setStress) and makes
+ * `collectEvery` default to 1, so an existing suite runs under a collection at every safe point unchanged. Read once
+ * per JVM, at its construction; unset, it costs nothing more.
+ */
+function stressFromEnvironment(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
+  return env?.['BDJ_GC_STRESS'] === '1';
+}
+
+/** What the collector reads of one JVM, until the JVM is disposed. */
+class JvmRoots implements RootSource {
+  constructor(private readonly jvm: Jvm) {}
+
+  roots(exact: (at: number) => void, maybe: (n: number) => void): void {
+    const jvm = this.jvm;
+    for (const s of jvm.heap.internedStrings()) exact(s);
+    jvm.loader.roots(exact);
+    jvm.threads.roots(exact, maybe);
+    if (jvm.mainThread !== null) exact(jvm.mainThread);
+    for (const p of jvm.pinned) exact(p);
+    for (const source of jvm.natives.rootSources) source.roots(exact, maybe);
+  }
+}
+
+/** What disposing a JVM needs. */
+interface Disposal {
+  readonly token: object;
+  readonly roots: RootSource;
+  readonly ids: number[];
+  disposed: boolean;
+}
+
+function dispose(d: Disposal): void {
+  if (d.disposed) return;
+  d.disposed = true;
+  removeJvm(d.token, d.roots, d.ids);
+}
+
 
 /** A Throwable's stack, innermost first, kept in its nativeData. */
 export interface StackTrace {
@@ -81,28 +150,94 @@ export class Jvm {
   mainThread: JObject | null = null;
   /** Set by Runtime.halt (Shutdown.halt0). */
   exitStatus: number | null = null;
+  /** Objects the JVM's natives keep for the JVM's life (a linked call site's target); roots of the collector. */
+  readonly pinned = new Set<JObject>();
+  /** The records this JVM keeps in the block (native/tables.ts); undefined without `JvmOptions.native`. */
+  readonly tables: JvmTables | undefined;
   private statusSlot = -1;
+  private readonly disposal: Disposal;
 
   constructor(readonly opts: JvmOptions) {
-    this.heap = new Heap(this);
-    this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))));
-    this.natives = new NativeTable();
-    registerBootstrapNatives(this.natives);
-    registerSchedulerNatives(this.natives);
-    registerJdkNatives(this.natives);
-    if (opts.intrinsics !== false) {
-      registerIntrinsics(this.natives);
-      opts.extraIntrinsics?.(this.natives);
+    configureHeap(opts.heapBytes);
+    // before anything else is registered: it throws when the heap is not on the module's memory
+    this.tables = opts.native !== undefined ? openTables(opts.native) : undefined;
+    const stress = stressFromEnvironment();
+    if (stress) setStress(true);
+    this.disposal = { token: {}, roots: new JvmRoots(this), ids: [], disposed: false };
+    addJvm(this.disposal.token, this.disposal.roots);
+    // a JVM that cannot be built (an unreadable boot jar) leaves the heap as it found it: a half-built one's roots
+    // cannot be read
+    try {
+      this.heap = new Heap(this);
+      this.loader = new Loader(this, new ClassPath(opts.bootJars.map((b) => ZipArchive.open(b))), this.disposal.ids);
+      this.natives = new NativeTable();
+      registerBootstrapNatives(this.natives);
+      registerSchedulerNatives(this.natives);
+      registerJdkNatives(this.natives);
+      if (opts.intrinsics !== false) {
+        registerIntrinsics(this.natives);
+        opts.extraIntrinsics?.(this.natives);
+      }
+      this.threads = new Scheduler(this, {
+        slice: TIME_SLICE,
+        nowMs: opts.nowMs,
+        setTimer: opts.setTimer,
+        ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}),
+        collectEvery: opts.collectEvery ?? (stress ? 1 : 0),
+      });
+    } catch (e) {
+      if (this.tables !== undefined) closeTables(this.tables);
+      dispose(this.disposal);
+      throw e;
     }
-    this.threads = new Scheduler(this, { slice: TIME_SLICE, nowMs: opts.nowMs, setTimer: opts.setTimer, ...(opts.yieldTask ? { yieldTask: opts.yieldTask } : {}) });
   }
 
-  /** What the JVM keeps outside its Java heap. */
+  /**
+   * Collects the process's heap now (every JVM's garbage, not this one's alone); returns the bytes freed. Throws
+   * while Java code, a native or a continuation runs (the scheduler collects between slices by itself).
+   */
+  collect(): number {
+    if (this.currentThread !== null || !atSafePoint()) {
+      throw new Error('Jvm.collect was called while Java code or a native runs, not at a safe point: collect between runs of the scheduler');
+    }
+    return collectNow();
+  }
+
+  /**
+   * Ends the JVM's claim on the heap: its roots go, so the next collection frees its objects, and its classes' ids are
+   * released after that. Its threads are halted first; nothing of the JVM may run afterwards, and disposing again does
+   * nothing. Throws while Java code, a native or a continuation runs (a native cannot dispose its own JVM: its objects
+   * would be freed under it). A JVM must be disposed for its objects ever to be freed: the heap's class table keeps
+   * every JVM that is not, and with it everything it holds.
+   */
+  dispose(): void {
+    if (this.disposal.disposed) return;
+    if (this.currentThread !== null || !atSafePoint()) {
+      throw new Error('Jvm.dispose was called while Java code or a native runs: dispose between runs of the scheduler');
+    }
+    // the threads end first, while their objects are still there to be told (threadStatus)
+    this.threads.halt();
+    this.threads.retire();
+    this.natives.dispose();
+    if (this.tables !== undefined) {
+      closeNativeThreads(this.tables);
+      closeTables(this.tables);
+    }
+    dispose(this.disposal);
+  }
+
+  /** What the JVM keeps outside its Java heap, and the process's Java heap. */
   memoryStats(): JvmMemoryStats {
     const vfs = this.opts.vfs?.memoryStats();
     const zips = openZipStats(this);
     const classes = this.loader.classStats;
+    const heap = heapStats();
     return {
+      heapUsedBytes: heap.usedBytes,
+      heapBlockBytes: heap.blockBytes,
+      heapMaxBytes: heap.maxBytes,
+      heapCollections: heap.collections,
+      heapCollectMs: heap.collectMs,
       bootJarBytes: this.opts.bootJars.reduce((n, b) => n + b.byteLength, 0),
       classes: classes.classes,
       classFileBytes: classes.retainedBytes,
@@ -124,7 +259,7 @@ export class Jvm {
       const m = c.methods.get(name + desc);
       if (!m?.isStatic) throw new Error(`java.lang.NoSuchMethodError: ${externalName(cls)}.${name}${desc}`);
       t = this.threads.spawn(this.mainThread, m, args);
-      if (this.mainThread) this.mainThread.nativeData = t;
+      if (this.mainThread) setNativeData(this.mainThread, t);
     } catch (e) {
       if (e instanceof JavaThrowable) throw new Error(this.describe(e.obj));
       throw e;
@@ -178,7 +313,7 @@ export class Jvm {
               const main = this.heap.newObject(thread);
               this.setField(main, 'priority', 'I', 5);
               t.javaThread = main;
-              main.nativeData = t;
+              setNativeData(main, t);
               this.mainThread = main;
               return new Invoke(method(thread, '<init>(Ljava/lang/ThreadGroup;Ljava/lang/String;)V'), [main, mainGroup, this.heap.intern('main')], () => {
                 this.setField(main, 'threadStatus', 'I', 5);
@@ -206,13 +341,13 @@ export class Jvm {
 
   /** The class a java.lang.Class instance stands for. */
   classOf(mirror: JObject): JClass {
-    return mirror.nativeData as JClass;
+    return nativeData(mirror) as JClass;
   }
 
   /** A new array of `component` holding `items`. */
   newArray(component: JClass, items: readonly JValue[]): JArray {
     const arr = this.heap.newArray(this.loader.arrayOf(component), items.length);
-    for (let i = 0; i < items.length; i++) (arr.data as JValue[])[i] = items[i]!;
+    for (let i = 0; i < items.length; i++) setRefAt(arr, i, items[i] as JObject | null);
     return arr;
   }
 
@@ -233,7 +368,7 @@ export class Jvm {
     const throwable = this.loader.loadBoot('java/lang/Throwable')!;
     if (throwable.state === 'initialized') {
       const sentinel = throwable.findField('SUPPRESSED_SENTINEL', 'Ljava/util/List;');
-      if (sentinel) this.setField(e, 'suppressedExceptions', 'Ljava/util/List;', throwable.staticValues[sentinel.slot]!);
+      if (sentinel) this.setField(e, 'suppressedExceptions', 'Ljava/util/List;', getStatic(sentinel.cls, sentinel));
     }
     this.fillInStackTrace(e, this.currentThread);
     return new ThrowResult(e);
@@ -246,16 +381,15 @@ export class Jvm {
   fillInStackTrace(e: JObject, t: JThread | null): void {
     const methods: JMethod[] = [];
     const pcs: number[] = [];
-    const frames = t?.frames ?? [];
-    let i = frames.length - 1;
-    while (i >= 0 && frames[i]!.method.name.startsWith('fillInStackTrace')) i--;
-    while (i >= 0 && frames[i]!.method.name === '<init>' && e.cls.isSubclassOf(frames[i]!.method.cls)) i--;
+    let i = t === null ? -1 : frameCount(t) - 1;
+    while (i >= 0 && frameMethod(t!, i).name.startsWith('fillInStackTrace')) i--;
+    while (i >= 0 && frameMethod(t!, i).name === '<init>' && classOf(e).isSubclassOf(frameMethod(t!, i).cls)) i--;
     for (; i >= 0 && methods.length < MAX_TRACE_DEPTH; i--) {
-      methods.push(frames[i]!.method);
-      pcs.push(frames[i]!.pc);
+      methods.push(frameMethod(t!, i));
+      pcs.push(framePc(t!, i));
     }
     const trace: StackTrace = { methods, pcs };
-    e.nativeData = trace;
+    setNativeData(e, trace);
     this.setField(e, 'backtrace', 'Ljava/lang/Object;', e);
   }
 
@@ -265,9 +399,9 @@ export class Jvm {
       const classClass = this.loader.loadBoot('java/lang/Class');
       if (!classClass) throw new Error('java/lang/Class is not on the boot class path');
       const m = this.heap.newObject(classClass);
-      m.nativeData = cls;
+      setNativeData(m, cls);
       const loaderField = classClass.findField('classLoader', 'Ljava/lang/ClassLoader;');
-      if (loaderField) m.fields[loaderField.slot] = cls.loader;
+      if (loaderField) setRef(m, loaderField.slot, cls.loader);
       cls.mirror = m;
     }
     return cls.mirror;
@@ -275,21 +409,21 @@ export class Jvm {
 
   /** Reads an instance field by name and descriptor (searching superclasses); throws a JS Error when there is none. */
   getField(o: JObject, name: string, desc: string): JValue {
-    const f = o.cls.findField(name, desc);
-    if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
-    return o.fields[f.slot]!;
+    const f = classOf(o).findField(name, desc);
+    if (!f || f.isStatic) throw new Error(`${classOf(o).name} has no field ${name} ${desc}`);
+    return getValue(o, f);
   }
 
   /** Writes an instance field by name and descriptor (searching superclasses); throws a JS Error when there is none. */
   setField(o: JObject, name: string, desc: string, value: JValue): void {
-    const f = o.cls.findField(name, desc);
-    if (!f || f.isStatic) throw new Error(`${o.cls.name} has no field ${name} ${desc}`);
-    o.fields[f.slot] = value;
+    const f = classOf(o).findField(name, desc);
+    if (!f || f.isStatic) throw new Error(`${classOf(o).name} has no field ${name} ${desc}`);
+    setValue(o, f, value);
   }
 
   /** Throwable.toString(), computed natively: the class name, then ': ' and the detail message if there is one. */
   describe(e: JObject): string {
     const message = this.heap.jsString(this.getField(e, 'detailMessage', 'Ljava/lang/String;') as JObject | null);
-    return message === null ? externalName(e.cls.name) : `${externalName(e.cls.name)}: ${message}`;
+    return message === null ? externalName(classOf(e).name) : `${externalName(classOf(e).name)}: ${message}`;
   }
 }

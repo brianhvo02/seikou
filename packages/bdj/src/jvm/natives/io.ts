@@ -166,7 +166,14 @@ export function readBytes(ctx: NativeContext, self: JValue, b: JValue, off: JVal
   if (len === 0) return 0;
   const h = handleOf(jvm, self);
   if (!h) return jvm.throwNew('java/io/IOException', 'Stream Closed');
-  return readHandle(jvm, h, bytesOf(b), off as number, len as number);
+  // a disc read finishes after a suspension, when the heap may have grown and a view of it gone stale: it reads into
+  // bytes of its own, copied into the array once they are there
+  const into = b as JArray;
+  const buffer = new Uint8Array(len as number);
+  return readHandle(jvm, h, buffer, 0, len as number, (n) => {
+    if (n > 0) bytesOf(into).set(buffer.subarray(0, n), off as number);
+    return n;
+  });
 }
 
 function readByte(ctx: NativeContext, self: JValue): NativeResult {

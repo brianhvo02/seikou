@@ -714,6 +714,49 @@ the [roadmap, "Next up"](roadmap.md#next-up-behave-like-a-real-player), which pl
   with it on. It stayed off in the player, and every change to the interpreter had to be carried into it, so the
   owner chose to remove it when the interpreter's speed work began (spec
   `docs/superpowers/specs/2026-12-14-bdj-interpreter-speed-design.md`). It is in the git history before that work.
+- **Thread stacks are scanned conservatively.** The collector cannot tell a number on a thread's stack or in its held
+  list from a reference, so a number that looks like one keeps that object alive. This costs memory only, never
+  correctness. *Revisit if* a disc's heap grows with no cause a leak check finds.
+- **The Java heap has a limit by memory profile, and a full heap throws.** The block grows to 256 MB on a desktop and
+  96 MB on a phone or tablet. At the limit the four allocating instructions (`new`, `newarray`, `anewarray`,
+  `multianewarray`) end the time slice so that a collection runs, then try once more; if there is still no room Java
+  gets an `OutOfMemoryError`, as on a JVM with a fixed `-Xmx`. An intrinsic that finds no room hands the call to its
+  bytecode, whose allocating instruction gets that collection and retry. A native's own allocation (a string or an
+  array a native makes) gets neither: it throws `OutOfMemoryError` at once, even when the heap is full only of
+  garbage a collection would free. A class's statics object is taken from the reserve when the heap is at its limit,
+  and class loading throws `OutOfMemoryError` when even the reserve has no room. A disc that needs more than the
+  limit fails inside Java, where libbluray's JVM would grow.
+- **A class whose static fields find no room keeps its class id until its JVM is disposed.** It leaves its
+  loader's class list, so its defining loader and protection domain are not kept alive by it, but each failed load
+  costs one class id until the JVM goes. Statics are taken from the heap's reserve, so loading a class on a heap full only of
+  garbage gets no collection and retry, and can leave too little of the reserve to make the `OutOfMemoryError`
+  itself, which then stops the runtime. *Revisit if* a disc is seen to fill the heap while still loading classes.
+- **With the C module, the class and method tables count against the Java heap.** A JVM made with the native
+  module keeps each class's and method's record, and each method's code once asked for, in the block as untraced
+  objects: about 0.26 MB after start-up, up to about 0.8 MB with every method's code written.
+- **A thread whose frames are in the block has a smaller stack and costs heap.** A thread given its values and frame
+  records in the block (`jvm/native/threads-native.ts`) holds at most 1,048,576 slots of values (8 MiB) and 4,000
+  frames, where a thread run by the TypeScript interpreter has the same frame limit but values that grow without one,
+  so a deep recursion of methods with hundreds of locals each can throw `StackOverflowError` sooner there. Each such
+  thread takes about 68 KiB of the Java heap from its start (64 KiB of values, 4 KiB of frame records, the record),
+  more as it grows, given back when it ends. *Revisit if* a disc is seen to overflow there and not on the TypeScript
+  interpreter, or to start enough threads that their areas crowd the heap.
+- **The Java heap's block never shrinks, and its free space is not merged.** A small request is served only from its
+  own size class's free list (or the block's unused end), and large free spans are split but never joined, so over a
+  long session the block's size can creep toward the sum of each size class's peak use rather than the peak of the
+  whole. The phone memory budget checks do not count the block. *Revisit when* a long replay has measured the
+  block's growth, and decide it with the native loop's allocator.
+- **With no JavaScript JIT the interpreter is about 8% slower than before the objects moved into the block, and a
+  collection takes tens of milliseconds.** A field, array element or class read through a typed array costs a few
+  nanoseconds more than a JavaScript property read when nothing is compiled; a collection at 6 to 9 MB live takes 40
+  to 80 ms there (2 to 5 ms with a JIT), nearly all of it the sweep's walk over dead objects; `new` costs 350 ns
+  where it cost 212. Measured over the whole change the slowdown is 8.1% (with a JIT, none). The owner accepted 5.7%
+  for the move into the block itself on 2026-12-14, because the native loop follows, and the 8.1% total on
+  2026-12-14 for the same reason. *Revisit if* an Apple TV menu stutters at a collection.
+- **Stress mode has limits.** Memory reused by an object of the same class hides a stale reference from the check,
+  and the instruction loop's fast paths read the block directly, so they are checked only where a value crosses a
+  boundary (a native's argument, a store through `object.ts`, a slice boundary). A thread that holds more than 10,000
+  entries outside any native scope throws in stress mode only, as a leak.
 - **5c timings (Chrome, production build, this machine).** Time from opening the disc to the first frame of the
   title's playlist, as `bdj.firstFrameMs`:
 

@@ -20,8 +20,9 @@
 import type { ScreenRect } from '../../background';
 import type { BdjHost } from '../../host';
 import type { NativeResult } from '../interpreter';
+import type { JClass } from '../loader';
 import type { Jvm } from '../jvm';
-import { bytes, getValue } from '../object';
+import { bytes, classOf, getValue } from '../object';
 import type { JArray, JObject, JValue } from '../values';
 import { ZipArchive } from '../zip';
 import type { NativeTable } from './index';
@@ -50,12 +51,12 @@ export type StillSource =
 
 /** The field `name` of `o`, or undefined when its class has no such instance field. */
 function fieldOf(o: JObject, name: string, desc: string): JValue | undefined {
-  const f = o.cls.findField(name, desc);
+  const f = classOf(o).findField(name, desc);
   return f && !f.isStatic ? getValue(o, f) : undefined;
 }
 
 const isA = (o: JObject, name: string): boolean => {
-  for (let c: typeof o.cls | null = o.cls; c; c = c.superClass) if (c.name === name) return true;
+  for (let c: JClass | null = classOf(o); c; c = c.superClass) if (c.name === name) return true;
   return false;
 };
 
@@ -91,7 +92,7 @@ export function urlSource(protocol: string, file: string, spec: string): StillSo
 function sourceOf(jvm: Jvm, image: JObject): StillSource {
   const img = fieldOf(image, 'img', 'Ljava/awt/Image;') as JObject | null | undefined;
   if (!img) return { kind: 'none' }; // HBackgroundImage(byte[]) with null pixels leaves no image
-  if (!isA(img, IMAGE_CONSUMER)) return { kind: 'unsupported', what: img.cls.name };
+  if (!isA(img, IMAGE_CONSUMER)) return { kind: 'unsupported', what: classOf(img).name };
   const producer = fieldOf(img, 'producer', 'Ljava/awt/image/ImageProducer;') as JObject | null | undefined;
   if (!producer) return { kind: 'none' };
   const str = (o: JObject, name: string): string | null => jvm.heap.jsString((fieldOf(o, name, 'Ljava/lang/String;') ?? null) as JObject | null);
@@ -116,7 +117,7 @@ function sourceOf(jvm: Jvm, image: JObject): StillSource {
     const host = str(url, 'host') ?? '';
     return urlSource(protocol, file, `${protocol}:${host ? `//${host}` : ''}${file}`);
   }
-  return { kind: 'unsupported', what: producer.cls.name };
+  return { kind: 'unsupported', what: classOf(producer).name };
 }
 
 /** HScreenRectangle's public fields; libbluray's default is the whole screen. */

@@ -1,0 +1,134 @@
+/*
+ * Original code for Seikou: loads the BD-J C module (packages/bdj/native/bdj.wasm) over a memory the host makes, the
+ * memory the block of Java objects lives in.
+ *
+ * Copyright (C) 2026 Seikou contributors
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+
+import { HEAP_HEADER_BYTES, HEAP_MAX, LAYOUT_VERSION } from './layout';
+
+/** The bytes of a WebAssembly page. */
+const PAGE_BYTES = 65536;
+
+/** What the C module's exports are, as WebAssembly hands them over. */
+interface Exports {
+  bdj_alloc(bytes: number): number;
+  bdj_layout_version(): number;
+  bdj_selftest(x: number): number;
+  bdj_class_record(id: number): number;
+  bdj_assignable(from: number, to: number): number;
+  bdj_select(receiver: number, method: number, iface: number): number;
+  bdj_method_record(id: number): number;
+  bdj_slot_check(thread: number, at: number, n: number, ref: number, mode: number): number;
+  bdj_run(thread: number, budget: number): number;
+  bdj_fmod(x: number, y: number): number;
+  bdj_fmodf(x: number, y: number): number;
+}
+
+/** The exports a module must have. */
+const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf'];
+
+/** The C module, instantiated over its memory. */
+export interface NativeModule {
+  /** The memory the module works on, which it imports: the block lives in it from byte 0. */
+  readonly memory: WebAssembly.Memory;
+  /**
+   * The allocator's fast path in C over the block in `memory`: the offset of `bytes` (rounded up to 8, at least 8)
+   * taken from a size class's free list, zeroed, or from the never-used end of the block, with the start bit and the
+   * header's accounting written; 0, with nothing changed, whenever TypeScript's allocator must do it instead (the room
+   * would go below 0, the block would have to grow, or a span over 256 bytes might come from the large free list).
+   * No class id is written: the caller writes the object's header before anything can run a collection. Answers 0
+   * without calling C for what `Block.alloc` refuses: any `bytes` that is not a finite number from 0 to the block's
+   * maximum (WebAssembly would wrap it to 32 bits).
+   */
+  alloc(bytes: number): number;
+  /** The layout version the module was built from (`LAYOUT_VERSION` of the layout it was built with). */
+  layoutVersion(): number;
+  /**
+   * A check of the build: a value the C code computes from a table in its static data and an array on its stack, both
+   * in the block's NATIVE_AREA (a test compares it with the same computation in TypeScript).
+   */
+  selftest(x: number): number;
+  /**
+   * The address the C code computes for the class record of class id `id` (packages/bdj/native/tables.h), through the
+   * directory the heap's header points to; 0 when the directory has no place for it. A check that both sides find a
+   * record in the same place.
+   */
+  classRecord(id: number): number;
+  /** The address the C code computes for the method record of method id `id`, as `classRecord` does for classes. */
+  methodRecord(id: number): number;
+  /**
+   * Whether the C code takes an object of class id `from` to be an instance of class id `to` (packages/bdj/native/
+   * tables.h bdj_is_assignable, what checkcast, instanceof and aastore decide by): a check that it answers as
+   * tables.ts recordIsAssignable does.
+   */
+  assignable(from: number, to: number): boolean;
+  /**
+   * The method id the C code selects for resolved method id `method` on a receiver of class id `receiver`
+   * (packages/bdj/native/tables.h): invokeinterface's selection when `iface` is true, invokevirtual's otherwise; 0 for
+   * none. A check that it answers as tables.ts recordSelectInterface and recordSelectVirtual do.
+   */
+  select(receiver: number, method: number, iface: boolean): number;
+  /**
+   * A check that the C code's slot accessors (packages/bdj/native/threads.h) and threads-native.ts lay out every kind
+   * of value alike, over the values area of the thread whose record is at `thread`: with `mode` 0 the C code first
+   * writes `n` ints from slot `at` and then, from slot at + n, a long Long.MIN_VALUE, a long Long.MAX_VALUE, a double
+   * -0.0, a double NaN with bits 0x7ff80000deadbeef, a float NaN with bits 0x7fa00001, a float -0.0, the reference
+   * `ref` and null (packages/bdj/native/bdj.h says which ints); with any mode it reads them all back through its
+   * getters and answers how many differ (with a mode other than 0 a NaN need only be a NaN).
+   */
+  slotCheck(thread: number, at: number, n: number, ref: number, mode: number): number;
+  /**
+   * Runs the Java thread whose record is at `thread` (threads-native.ts) in C from its top frame's pc, for at most
+   * `budget` instructions (a whole number from 0 to 2^31 - 1), and answers why it stopped: an EXIT_ value of the
+   * layout, also in the thread record with its two details (THREAD_EXIT_A, THREAD_EXIT_B), after the top frame's pc
+   * and sp and the budget left (THREAD_BUDGET) are stored there. The memory does not grow while it runs, but read
+   * every view of it afresh afterwards all the same.
+   */
+  run(thread: number, budget: number): number;
+  /** The C module's own floating-point remainder of two doubles, which Java's drem is: what `x % y` is in JavaScript. */
+  fmod(x: number, y: number): number;
+  /**
+   * The C module's remainder of two floats (each argument is rounded to a float first), which Java's frem is:
+   * `Math.fround(x % y)` of the two floats.
+   */
+  fmodf(x: number, y: number): number;
+}
+
+/**
+ * Instantiates the C module from its bytes over a new memory of `initialBytes` that may grow to `maxBytes` (each
+ * rounded up to 64 KiB pages, and at least the pages that hold the block's header, the module's area included;
+ * `maxBytes` is the block's maximum, header and bitmaps included). The memory starts zeroed but for the module's
+ * static data, which lies in the header's NATIVE_AREA with its stack. Rejects a module that lacks an export, naming
+ * it, and one built from another layout than this code's.
+ */
+export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes: number; maxBytes: number }): Promise<NativeModule> {
+  const initial = Math.max(Math.ceil(opts.initialBytes / PAGE_BYTES), Math.ceil(HEAP_HEADER_BYTES / PAGE_BYTES));
+  const maximum = Math.max(initial, Math.ceil(opts.maxBytes / PAGE_BYTES));
+  const memory = new WebAssembly.Memory({ initial, maximum });
+  const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
+  const e = instance.exports as unknown as Exports;
+  for (const name of EXPORTS) {
+    if (typeof e[name] !== 'function') throw new Error(`bdj.wasm has no export ${name}: it is not this code's module`);
+  }
+  const version = e.bdj_layout_version() >>> 0;
+  if (version !== LAYOUT_VERSION) {
+    throw new Error(`bdj.wasm was built from layout version ${version}, but this code has layout version ${LAYOUT_VERSION}: rebuild it (npm run wasm:build:bdj)`);
+  }
+  return {
+    memory,
+    alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
+    layoutVersion: () => e.bdj_layout_version() >>> 0,
+    selftest: (x) => e.bdj_selftest(x) >>> 0,
+    classRecord: (id) => e.bdj_class_record(id) >>> 0,
+    methodRecord: (id) => e.bdj_method_record(id) >>> 0,
+    assignable: (from, to) => e.bdj_assignable(from, to) !== 0,
+    select: (receiver, method, iface) => e.bdj_select(receiver, method, iface ? 1 : 0) >>> 0,
+    slotCheck: (thread, at, n, ref, mode) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
+    run: (thread, budget) => e.bdj_run(thread, budget),
+    fmod: (x, y) => e.bdj_fmod(x, y),
+    fmodf: (x, y) => e.bdj_fmodf(x, y),
+  };
+}

@@ -12,6 +12,7 @@ import type { DiscModel } from '@seikou/engine/disc/open-disc';
 import { BdjError } from './errors';
 import { RecordingHost } from './host';
 import type { BdjHost, TraceEntry } from './host';
+import { classOf, getRef } from './jvm/object';
 import type { JThread } from './jvm/threads';
 import type { JObject } from './jvm/values';
 import { ZipArchive } from './jvm/zip';
@@ -159,8 +160,8 @@ describe('BdjRuntime on disc-bdj', () => {
   it("passes the disc's id.bdmv disc ID to Libbluray.init, or 32 zeros without one, as _bdj_init does", async () => {
     const currentDisc = async (rt: BdjRuntime): Promise<string | null> => {
       const dm = (await rt.jvm.callStatic('org/bluray/ti/DiscManager', 'getDiscManager', '()Lorg/bluray/ti/DiscManager;')) as JObject;
-      const field = dm.cls.findField('discId', 'Ljava/lang/String;')!;
-      return rt.jvm.heap.jsString(dm.fields[field.slot] as JObject | null);
+      const field = classOf(dm).findField('discId', 'Ljava/lang/String;')!;
+      return rt.jvm.heap.jsString(getRef(dm, field.slot));
     };
     const withId = runtime({ discId: '88000000000000000000000000139561' }).rt;
     await withId.boot();
@@ -169,6 +170,31 @@ describe('BdjRuntime on disc-bdj', () => {
     await without.boot();
     expect(await currentDisc(without)).toBe('00000000000000000000000000000000');
   }, 60_000);
+
+  it('refuses close() from inside a native before anything is torn down: the runtime goes on running', async () => {
+    const { rt } = runtime();
+    let refused: unknown = null;
+    rt.jvm.natives.register({
+      'T.closeMe()V': () => {
+        try {
+          rt.close();
+        } catch (e) {
+          refused = e;
+        }
+        return undefined;
+      },
+    });
+    const BIPUSH = 0x10, IRETURN = 0xac, INVOKESTATIC = 0xb8, RETURN = 0xb1;
+    rt.jvm.loader.define('T', assembleClass('T', [
+      { name: 'm', desc: '()V', code: [INVOKESTATIC, { c: ['method', 'T', 'closeMe', '()V'] }, RETURN] },
+      { name: 'answer', desc: '()I', code: [BIPUSH, 42, IRETURN] },
+      { name: 'closeMe', desc: '()V' },
+    ]), null, null);
+    await rt.jvm.callStatic('T', 'm', '()V');
+    expect(String(refused)).toMatch(/Jvm.dispose was called while Java code or a native runs/);
+    expect(rt.jvm.threads.isHalted).toBe(false);
+    expect(await rt.jvm.callStatic('T', 'answer', '()I')).toBe(42);
+  });
 
   it('starts First Play and makes the control calls libbluray makes, up to the first selectPlaylistN', async () => {
     const { rt, lines, trace } = runtime();

@@ -8,6 +8,7 @@
  */
 
 import type { JArray } from '../../values';
+import { ints } from '../../object';
 import { DECLINE } from './common';
 import type { IntrinsicFn } from './common';
 
@@ -15,7 +16,7 @@ import type { IntrinsicFn } from './common';
 const fillInt: IntrinsicFn = (_jvm, _t, _m, stack, base) => {
   const a = stack[base] as JArray | null;
   if (a === null) return DECLINE;
-  (a.data as Int32Array).fill(stack[base + 1] as number);
+  ints(a).fill(stack[base + 1] as number);
   return undefined;
 };
 

@@ -6,7 +6,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-import type { JClass, JMethod } from '../../loader';
+import type { JClass, JField, JMethod } from '../../loader';
+import { monitorOf } from '../../object';
 import type { JThread } from '../../threads';
 import type { Jvm } from '../../jvm';
 import type { JObject, JValue } from '../../values';
@@ -64,11 +65,21 @@ export interface ClassLibraryHelpers {
   readonly pixelConverters: Map<string, (cm: JObject) => ((pixel: number) => number) | null>;
 }
 
-/** The slot of an instance field (or, with `isStatic`, a static one) found from `cls` as getfield resolves it. */
-export function slotOf(cls: JClass, name: string, desc: string, isStatic = false): number {
+/** The slot of an instance field found from `cls` as getfield resolves it. */
+export function slotOf(cls: JClass, name: string, desc: string): number {
   const f = cls.findField(name, desc);
-  if (!f || f.isStatic !== isStatic) throw new Error(`intrinsic: ${cls.name} has no ${isStatic ? 'static' : 'instance'} field ${name} ${desc}`);
+  if (!f || f.isStatic) throw new Error(`intrinsic: ${cls.name} has no instance field ${name} ${desc}`);
   return f.slot;
+}
+
+/**
+ * The static field `name` declared by `cls` or an ancestor, as getstatic resolves it. Read it with
+ * `getStatic(field.cls, field)`: the class that declares the field holds its value.
+ */
+export function staticFieldOf(cls: JClass, name: string, desc: string): JField {
+  const f = cls.findField(name, desc);
+  if (!f || !f.isStatic) throw new Error(`intrinsic: ${cls.name} has no static field ${name} ${desc}`);
+  return f;
 }
 
 /** Every perClass cache's reset of its one-entry fast path. */
@@ -106,7 +117,7 @@ export function perClass<T>(make: (cls: JClass) => T): (cls: JClass) => T {
 
 /** True when `t` could enter and leave `o`'s monitor at once, with nothing else to see (no owner, no waiting entrants). */
 export function monitorFree(t: JThread, o: JObject): boolean {
-  const m = o.monitor;
+  const m = monitorOf(o);
   return m === null || m.owner === t || (m.owner === null && m.entrySet.length === 0);
 }
 
