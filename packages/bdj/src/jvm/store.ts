@@ -18,8 +18,9 @@
  * collects. A JVM whose threads run on the C loop also collects in the middle of an instruction's work, when a table
  * or a thread's area finds no room (a class's link, a method's code or record, a thread's areas, a new thread:
  * native/tables.ts withTableRetry, native/driver.ts), and the stress mode collects at each of those wherever the work
- * allocates at all: a reference JS code keeps across one must be in a root (a slot, the thread's pending exception,
- * its held list). Each Jvm adds a RootSource; JS code that keeps an object across a suspension of its thread (a native's
+ * allocates at all. Those collections are made only while a thread's code runs (never from host code outside every
+ * thread, whose objects are in no root): a reference JS code keeps across one must be in a root (a slot, the thread's
+ * pending exception, its held list). Each Jvm adds a RootSource; JS code that keeps an object across a suspension of its thread (a native's
  * continuation) records it in its thread's held list (hold), which the thread's root source reads.
  */
 
