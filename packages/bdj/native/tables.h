@@ -18,6 +18,15 @@
  *   id, slot -1) takes the receiver's vtable at its vtable index.
  * - Method id 0 is no method: a method made while Java runs has no record, and its call goes to TypeScript.
  *
+ * What the caller of a selection guarantees: the method id is one resolved against a class the receiver's class is
+ * assignable to (a quick form's operand, a receiver from the heap). What the selection guarantees whatever it is
+ * given: it never reads outside the receiver's own tables. A vtable index is used only when 0 <= index <
+ * CLASS_VTABLE_LENGTH and the vtable's address is not 0; an interface slot only when 0 <= slot <
+ * bdj_table_length(method table) and the table's address is not 0; otherwise the answer is 0. A method answered as
+ * "itself" is answered only when the method's class (METHOD_CLASS) is the receiver's class, in its display (the
+ * receiver not an interface or primitive) or in its interface table, else 0; never through the rule that
+ * java/lang/Object takes any class, which would also take another virtual machine's.
+ *
  * Copyright (C) 2026 Seikou contributors
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
@@ -49,6 +58,14 @@ static inline uint32_t bdj_class_at(uint32_t id) {
 /* The address of the method record of method id `id`; 0 when it has no place yet. */
 static inline uint32_t bdj_method_at(uint32_t id) {
   return bdj_record_at(BDJ_HEAP_METHOD_DIRECTORY, BDJ_HEAP_METHOD_DIRECTORY_CAPACITY, BDJ_METHOD_RECORD_BYTES, id);
+}
+
+/*
+ * The words of the table whose payload is at `table` (not 0): every table is a table object, whose header's
+ * OBJECT_LENGTH word holds its length in words, TABLE_PAYLOAD bytes before the payload's start.
+ */
+static inline uint32_t bdj_table_length(uint32_t table) {
+  return bdj_u32(table - BDJ_TABLE_PAYLOAD + BDJ_OBJECT_LENGTH);
 }
 
 #endif

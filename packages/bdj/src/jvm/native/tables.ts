@@ -103,6 +103,7 @@ import {
   METHOD_RETURNS_WIDE,
   METHOD_VTABLE_INDEX,
   OBJECT_HEADER_BYTES,
+  OBJECT_LENGTH,
   TABLE_CHUNK_MASK,
   TABLE_CHUNK_RECORDS,
   TABLE_CHUNK_SHIFT,
@@ -622,12 +623,45 @@ export function recordIsAssignable(fromId: number, toId: number): boolean {
   }
 }
 
-/** The receiver's method table entry for interface method `method` (a method record): a method id, or 0 for none. */
+/** The words of the table whose payload is at `table` (not 0): its table object's length, in its header. */
+function tableLength(table: number): number {
+  return U32[(table - TABLE_PAYLOAD + OBJECT_LENGTH) >>> 2]!;
+}
+
+/**
+ * The receiver's method table entry for interface method `method` (a method record): a method id, or 0 for none,
+ * when the receiver has no method table for the interface, or when the slot is outside it.
+ */
 function interfaceSlot(receiver: number, method: number): number {
   const entry = itableEntry(receiver, U32[(method + METHOD_INTERFACE) >>> 2]!);
   if (entry === 0) return 0;
   const table = U32[(entry + 4) >>> 2]!;
-  return table === 0 ? 0 : U32[(table >>> 2) + (U32[(method + METHOD_INTERFACE_SLOT) >>> 2]! | 0)]!;
+  const slot = U32[(method + METHOD_INTERFACE_SLOT) >>> 2]! | 0;
+  return table === 0 || slot < 0 || slot >= tableLength(table) ? 0 : U32[(table >>> 2) + slot]!;
+}
+
+/** The receiver's vtable at `index`; 0 when the index is outside it (an empty vtable has none). */
+function vtableAt(receiver: number, index: number): number {
+  const vtable = U32[(receiver + CLASS_VTABLE) >>> 2]!;
+  return vtable === 0 || index < 0 || index >= U32[(receiver + CLASS_VTABLE_LENGTH) >>> 2]! ? 0 : U32[(vtable >>> 2) + index]!;
+}
+
+/**
+ * `methodId` itself, as a selection answers it, when the method's class is in the receiver's own hierarchy: the
+ * receiver's class, a class its display holds (a class that is not an interface), or an interface its interface table
+ * holds; else 0. Only the receiver's own record and tables are read (not recordIsAssignable, whose rule that
+ * java/lang/Object takes any class would also take another JVM's java/lang/Object).
+ */
+function itself(receiverId: number, receiver: number, method: number, methodId: number): number {
+  const owner = U32[(method + METHOD_CLASS) >>> 2]!;
+  if (owner === receiverId) return methodId;
+  const flags = U32[(receiver + CLASS_FLAGS) >>> 2]!;
+  if ((flags & (CLASS_IS_INTERFACE | CLASS_IS_PRIMITIVE)) !== 0) return 0;
+  if (itableEntry(receiver, owner) !== 0) return methodId;
+  const depth = U32[(receiver + CLASS_DEPTH) >>> 2]!;
+  const display = U32[(receiver + CLASS_DISPLAY) >>> 2]! >>> 2;
+  for (let d = 0; d < depth; d++) if (U32[display + d] === owner) return methodId;
+  return 0;
 }
 
 /**
@@ -636,7 +670,11 @@ function interfaceSlot(receiver: number, method: number): number {
  * receiver's method table for that interface at the method's slot, or the resolved method itself when that has none;
  * otherwise (a private or final method with no vtable index) the resolved method. The caller throws
  * AbstractMethodError when the method it gets is abstract. 0 when either id has no live record, before any table is
- * read.
+ * read. *
+ * The caller guarantees that the method was resolved against a class the receiver's class is assignable to (a quick
+ * form's operand, a receiver from the heap). Whatever it is given, the selection never reads outside the receiver's
+ * own tables: a vtable index or interface slot outside its table, or a table that is empty, answers 0, and so does a
+ * method answered as itself whose class is not in the receiver's display or interface table.
  */
 export function recordSelectVirtual(receiverId: number, methodId: number): number {
   // both records live first: a dead or unwritten record has no vtable, and reading one would read the block's header
@@ -644,9 +682,9 @@ export function recordSelectVirtual(receiverId: number, methodId: number): numbe
   const method = liveMethodRecord(methodId);
   if (receiver === 0 || method === 0) return 0;
   const index = U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0;
-  if (index >= 0) return U32[(U32[(receiver + CLASS_VTABLE) >>> 2]! >>> 2) + index]!;
-  if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method) || methodId;
-  return methodId;
+  if (index >= 0) return vtableAt(receiver, index);
+  if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method) || itself(receiverId, receiver, method, methodId);
+  return itself(receiverId, receiver, method, methodId);
 }
 
 /**
@@ -656,7 +694,11 @@ export function recordSelectVirtual(receiverId: number, methodId: number): numbe
  * selected method's id, possibly an abstract method's (the class's own abstract declaration), or 0 when none is
  * selected; for a public method of java/lang/Object (no interface id, slot -1), the receiver's vtable at its vtable
  * index. The caller throws AbstractMethodError for 0 and for an abstract method. 0 when either id has no live record,
- * before any table is read.
+ * before any table is read. *
+ * The caller guarantees that the method was resolved against a class the receiver's class is assignable to (a quick
+ * form's operand, a receiver from the heap). Whatever it is given, the selection never reads outside the receiver's
+ * own tables: a vtable index or interface slot outside its table, or a table that is empty, answers 0, and so does a
+ * method answered as itself whose class is not in the receiver's display or interface table.
  */
 export function recordSelectInterface(receiverId: number, methodId: number): number {
   // both records live first: a dead or unwritten record has no vtable, and reading one would read the block's header
@@ -664,8 +706,7 @@ export function recordSelectInterface(receiverId: number, methodId: number): num
   const method = liveMethodRecord(methodId);
   if (receiver === 0 || method === 0) return 0;
   if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method);
-  const index = U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0;
-  return index >= 0 ? U32[(U32[(receiver + CLASS_VTABLE) >>> 2]! >>> 2) + index]! : 0;
+  return vtableAt(receiver, U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0);
 }
 
 /** Calls `visit` with each table object (its start) the tables keep, and each live class's statics object as `statics`. */

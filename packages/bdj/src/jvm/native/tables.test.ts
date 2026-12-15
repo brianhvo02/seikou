@@ -561,6 +561,67 @@ describe('class and method records in the block', () => {
     expect(theirs.methodById(om.id)).toBeUndefined();
   });
 
+  it('never selects outside the receiver\'s own tables, whatever live method id it is given', () => {
+    const other = newJvm(native);
+    defineHierarchy(other);
+    const loader = jvm.loader;
+    const receivers = new Set<JClass>(loader.classById);
+    for (const p of loader['primitives'].values()) receivers.add(p);
+    for (const c of [...receivers]) for (let a = c.arrayType; a; a = a.arrayType) receivers.add(a);
+    const own = [...loader.classById].flatMap((c) => [...c.methods.values()]);
+    const foreign = other.loader.classById.flatMap((c) => [...c.methods.values()]);
+    const tables = tablesFor(jvm)!;
+    const wrong: string[] = [];
+    let pairs = 0;
+    let outside = 0;
+    for (const r of receivers) {
+      // what a selection may answer for this receiver: a method its class or a supertype declares
+      const allowed = new Set<number>();
+      for (let c: JClass | null = r; c; c = c.superClass) for (const m of c.methods.values()) allowed.add(m.id);
+      for (const i of r.allInterfaces()) for (const m of i.methods.values()) allowed.add(m.id);
+      const vtableLength = r.vtable.length;
+      for (const m of [...own, ...foreign]) {
+        pairs++;
+        if (m.vtableIndex >= vtableLength) outside++;
+        for (const [kind, got] of [['virtual', recordSelectVirtual(r.classId, m.id)], ['interface', recordSelectInterface(r.classId, m.id)]] as const) {
+          if (got !== 0 && (!allowed.has(got) || tables.methodById(got) === undefined)) wrong.push(`${kind} ${r.name} ${m.cls.name}.${m.nativeKey}: ${got}`);
+        }
+      }
+    }
+    expect(wrong.slice(0, 10)).toEqual([]);
+    expect(pairs).toBeGreaterThan(1_000_000);
+    expect(outside).toBeGreaterThan(10_000);
+
+    // the direct cases: an interface receiver and a primitive receiver have no vtable
+    const toString = loader.loadBoot('java/lang/Object')!.methods.get('toString()Ljava/lang/String;')!;
+    expect(toString.vtableIndex).toBeGreaterThanOrEqual(0);
+    for (const r of [loader.loadBoot('t/I')!, loader.primitive('I')]) {
+      expect(word(classRecordAt(r.classId) + CLASS_VTABLE)).toBe(0);
+      expect(recordSelectVirtual(r.classId, toString.id)).toBe(0);
+      expect(recordSelectInterface(r.classId, toString.id)).toBe(0);
+    }
+    // an index exactly the vtable's length
+    const object = loader.loadBoot('java/lang/Object')!;
+    const atLength = own.find((m) => m.vtableIndex === object.vtable.length)!;
+    expect(atLength).toBeDefined();
+    expect(recordSelectVirtual(object.classId, atLength.id)).toBe(0);
+    expect(recordSelectInterface(object.classId, atLength.id)).toBe(0);
+    // a slot exactly the method table's length (written by hand: no record the tables write has one)
+    const c1 = loader.loadBoot('t/C1')!;
+    const h = loader.loadBoot('t/I')!.methods.get('h()V') ?? [...loader.loadBoot('t/I')!.methods.values()].find((m) => !m.isStatic && m.isAbstract)!;
+    const slotWord = (methodRecordAt(h.id) + METHOD_INTERFACE_SLOT) >>> 2;
+    const slot = U32[slotWord]!;
+    expect(recordSelectInterface(c1.classId, h.id)).not.toBe(0);
+    U32[slotWord] = word(classRecordAt(h.cls.classId) + CLASS_INTERFACE_METHODS);
+    try {
+      expect(recordSelectInterface(c1.classId, h.id)).toBe(0);
+      expect(recordSelectVirtual(c1.classId, h.id)).toBe(h.id);
+    } finally {
+      U32[slotWord] = slot;
+    }
+    other.dispose();
+  });
+
   it('answers nothing for an id that is not live: dead, unwritten, 0 or beyond the directory', () => {
     const gone = newJvm(native);
     defineHierarchy(gone);

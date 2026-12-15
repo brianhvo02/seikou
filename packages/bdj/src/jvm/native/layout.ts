@@ -270,7 +270,9 @@ export const CLASS_STATICS = 28;
  */
 export const CLASS_VTABLE = 32;
 
-/** The offset of a 4-byte field of the class record: The vtable's length. */
+/**
+ * The offset of a 4-byte field of the class record: The vtable's length: a reader uses a vtable index only below it.
+ */
 export const CLASS_VTABLE_LENGTH = 36;
 
 /**
@@ -278,9 +280,10 @@ export const CLASS_VTABLE_LENGTH = 36;
  * words sorted by the first, (interface id, address of the class's method table for that interface), for every
  * interface the class, its superclasses and their interfaces implement, directly or not (an array's: Cloneable and
  * Serializable); for an interface, its superinterfaces, with no method tables (0). A method table has one word per
- * interface method slot (CLASS_INTERFACE_METHODS of the interface): the id of the method selected for it, which may be
- * an abstract method's (the class's own abstract declaration), so a reader checks METHOD_IS_ABSTRACT as well as 0; 0
- * when no method is selected. 0 when the class implements no interface.
+ * interface method slot (CLASS_INTERFACE_METHODS of the interface; its own length is its table object's OBJECT_LENGTH
+ * word, TABLE_PAYLOAD - OBJECT_LENGTH bytes before its address, and a reader uses a slot only below it): the id of the
+ * method selected for it, which may be an abstract method's (the class's own abstract declaration), so a reader checks
+ * METHOD_IS_ABSTRACT as well as 0; 0 when no method is selected. 0 when the class implements no interface.
  */
 export const CLASS_ITABLE = 40;
 
