@@ -112,6 +112,8 @@ interface Ctx {
   readonly maxLocals: number;
   readonly maxStack: number;
   readonly depth: number;
+  /** The return instruction the method's descriptor names (ireturn 0xac to return 0xb1). */
+  readonly ret: number;
 }
 
 /**
@@ -235,7 +237,8 @@ const ENTRIES: readonly Entry[] = [
     };
     return { ins, after: c.depth - 1 };
   } },
-  { name: 'return', weight: 2, make: (c) => { const op = 0xac + c.r(6); return effect(c, op, [op]); } },
+  // the method's own return mostly; any other now and then, which the code check rejects
+  { name: 'return', weight: 2, make: (c) => { const op = c.r(4) === 0 ? 0xac + c.r(6) : c.ret; return effect(c, op, [op]); } },
 ];
 
 /** Where a made method's instructions start and the operand stack depth before each (makeMethod's `layout`). */
@@ -244,14 +247,23 @@ interface Layout {
   before: number[];
 }
 
+/** A method descriptor of no arguments for each return instruction, from ireturn (0xac). */
+const RETURN_DESCS = ['()I', '()J', '()F', '()D', '()Ljava/lang/Object;', '()V'];
+/** A constant of each return instruction's kind, from ireturn. */
+const RETURN_CONSTANTS = [0x03, 0x09, 0x0b, 0x0e, 0x01];
+
 /**
  * A random method's code made from `entries`: instructions with their branches resolved to instructions of the depth
- * they want. With `layout`, the instructions' pcs and depths are written into it.
+ * they want. With `layout`, the instructions' pcs and depths are written into it. The method takes no arguments and
+ * ends by `fixedRet` (ireturn 0xac to return 0xb1; by default one of them at random), as its descriptor says.
  */
-function makeMethod(r: (n: number) => number, name: string, entries: readonly Entry[] = ENTRIES, layout?: Layout): AsmMethod {
+function makeMethod(r: (n: number) => number, name: string, entries: readonly Entry[] = ENTRIES, layout?: Layout, fixedRet?: number): AsmMethod {
   const total = entries.reduce((n, e) => n + e.weight, 0);
   const maxLocals = r(5) === 0 ? 250 + r(60) : 1 + r(8);
   const maxStack = 1 + r(10);
+  let ret = fixedRet ?? 0xac + r(6);
+  // a long or a double needs two slots of stack to be returned
+  if (maxStack < 2 && (ret === 0xad || ret === 0xaf)) ret = 0xb1;
   const list: Ins[] = [];
   const before: number[] = [];
   let depth = 0;
@@ -267,14 +279,16 @@ function makeMethod(r: (n: number) => number, name: string, entries: readonly En
         }
         pick -= x.weight;
       }
-      made = e.make({ r, maxLocals, maxStack, depth });
+      made = e.make({ r, maxLocals, maxStack, depth, ret });
     }
     if (made === null) continue;
     list.push(made.ins);
     before.push(depth);
     depth = made.after;
   }
-  list.push(fixed([0xb1]));
+  // the last instruction: the method's return, its value pushed first when the stack has too few slots for one
+  const slots = ret === 0xb1 ? 0 : ret === 0xad || ret === 0xaf ? 2 : 1;
+  list.push(fixed(depth >= slots ? [ret] : [...Array<number>(depth).fill(0x57), RETURN_CONSTANTS[ret - 0xac]!, ret]));
   before.push(depth);
   // each target: an instruction made with the depth it wants, mostly; any instruction now and then
   for (const ins of list) {
@@ -294,7 +308,7 @@ function makeMethod(r: (n: number) => number, name: string, entries: readonly En
     layout.pcs = pcs;
     layout.before = before;
   }
-  return { name, desc: '()V', maxLocals, maxStack, code };
+  return { name, desc: RETURN_DESCS[ret - 0xac]!, maxLocals, maxStack, code };
 }
 
 let native: NativeModule;
@@ -393,7 +407,7 @@ describe('random methods the check accepts', () => {
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
         counts.methods++;
-        const m = cls.methods.get(`${am.name}()V`)!;
+        const m = cls.methods.get(am.name + am.desc)!;
         if (codeFor(m) === 0) {
           expect(codeRejection(m)).toBeDefined();
           continue;
@@ -506,7 +520,7 @@ describe('random methods of objects and arrays, references forged', () => {
       jvm.loader.define(name, assembleClass(name, methods), null, null);
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
-        const m = cls.methods.get(`${am.name}()V`)!;
+        const m = cls.methods.get(am.name + am.desc)!;
         if (codeFor(m) === 0) continue;
         const bytes = m.code!.code;
         const ldcs: number[] = [];
@@ -739,7 +753,7 @@ describe('random methods of objects and arrays through the driver', () => {
       jvm.loader.define(name, assembleClass(name, methods), null, null);
       const cls = jvm.loader.loadBoot(name)!;
       for (const am of methods) {
-        const m = cls.methods.get(`${am.name}()V`)!;
+        const m = cls.methods.get(am.name + am.desc)!;
         if (codeFor(m) === 0) continue;
         // some reference constants name a sandbox object before the first run; the rest the driver resolves
         const bytes = m.code!.code;
@@ -817,6 +831,19 @@ const CALL_A = 'z/CallA';
 const CALL_B = 'z/CallB';
 const CALL_I = 'z/CallI';
 const CALL_NATIVE = 'z/CallNative';
+/**
+ * Classes unrelated to CALL_A, for receivers of another class: their first methods take CALL_A.v's vtable place, of
+ * the same shape (()V, run as TypeScript runs it), of other shapes (an int or a long result, an argument), or none at
+ * all (a vtable too short), so the loop must refuse every one but the first.
+ */
+const CALL_UNRELATED: readonly (readonly AsmMethod[])[] = [
+  [{ name: 'u', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] }],
+  [{ name: 'u', desc: '()I', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0x03, 0xac] }],
+  [{ name: 'u', desc: '()J', access: 0x0001, maxLocals: 1, maxStack: 2, code: [0x09, 0xad] }, { name: 'u2', desc: '()V', access: 0x0001, maxLocals: 1, maxStack: 1, code: [0xb1] }],
+  [{ name: 'u', desc: '(J)V', access: 0x0001, maxLocals: 3, maxStack: 1, code: [0xb1] }],
+  [],
+];
+const unrelatedName = (k: number): string => `z/CallU${k}`;
 /** The catch classes a random exception table names: any, real exception classes, a class that is no exception, one that does not exist. */
 const CATCH_TYPES: readonly (string | null)[] = [null, 'java/lang/Throwable', 'java/lang/RuntimeException', 'java/lang/NullPointerException', 'java/lang/Error', 'java/lang/StackOverflowError', BOX, 'z/NoSuchCatch'];
 
@@ -869,11 +896,16 @@ describe('random call graphs and exception tables through the driver', () => {
       let n = 0;
       jvm.natives.register({ [`${CALL_NATIVE}.n()V`]: (ctx) => (n++ % 3 === 0 ? ctx.jvm.throwNew('java/lang/IllegalStateException', 'from a native') : undefined) });
       loader.define(CALL_NATIVE, assembleClass(CALL_NATIVE, [{ name: 'n', desc: '()V', access: 0x0009 }]), null, null);
+      CALL_UNRELATED.forEach((methods, k) => loader.define(unrelatedName(k), assembleClass(unrelatedName(k), [...methods]), null, null));
     }
     const targets: number[] = [];
     for (let k = 0; k < 8; k++) targets.push(allocate(box.classId, 0, false), allocate(loader.arrayOf(loader.primitive('I')).classId, 16, false));
+    // a canary no generated code names: an int array whose words must keep their pattern through every run
+    const canary = allocate(loader.arrayOf(loader.primitive('I')).classId, 256, false);
+    const canaryWords = (): Uint32Array => U32.subarray((canary >>> 2) + 4, (canary >>> 2) + 4 + 256);
+    canaryWords().fill(0x5ca1ab1e);
     let holding = true;
-    jvm.natives.addRoots({ roots: (exact) => void (holding && targets.forEach((t) => exact(t))) });
+    jvm.natives.addRoots({ roots: (exact) => void (holding && [...targets, canary].forEach((t) => exact(t))) });
 
     /** The instructions for calls, throws and monitors in class `cls` of `count` methods, beside the plain ones. */
     const callEntries = (cls: string, count: number): readonly Entry[] => {
@@ -895,12 +927,23 @@ describe('random call graphs and exception tables through the driver', () => {
         { name: 'throw null', weight: 2, make: (c) => (room(c, 1) ? objEffect(c, 0, 0, [0x01, 0xbf]) : null) },
         { name: 'monitor', weight: 2, make: (c) => objEffect(c, 1, 0, [c.r(2) === 0 ? 0xc2 : 0xc3]) },
         { name: 'return', weight: 3, make: (c) => objEffect(c, 0, 0, [0xb1]) },
+        // a return instruction of another kind than the method's descriptor's (V): the code check rejects the method
+        { name: 'wrong return', weight: 1, make: (c) => {
+          const [push, ret] = [[0x03, 0xac], [0x09, 0xad], [0x0b, 0xae], [0x0e, 0xaf], [0x01, 0xb0]][c.r(5)]!;
+          return room(c, push === 0x09 || push === 0x0e ? 2 : 1) ? objEffect(c, 0, 0, [push!, ret!]) : null;
+        } },
+        // receivers of an unrelated class, on purpose
+        { name: 'invokevirtual on another class', weight: 4, make: (c) => (room(c, 1)
+          ? objEffect(c, 0, 0, [0xbb, { c: ['class', unrelatedName(c.r(CALL_UNRELATED.length))] }, 0xb6, { c: ['method', CALL_A, 'v', '()V'] }])
+          : null) },
       ];
     };
 
     const perClass = 40;
     const made: { cls: string; am: AsmMethod; m: JMethod }[] = [];
     let generated = 0;
+    let returnRejected = 0;
+    const returnAccepted: string[] = [];
     for (let c = 0; c * perClass < CALL_METHODS; c++) {
       const name = `z/Calls${c}`;
       const n = Math.min(perClass, CALL_METHODS - c * perClass);
@@ -908,7 +951,7 @@ describe('random call graphs and exception tables through the driver', () => {
       const methods: AsmMethod[] = [];
       for (let k = 0; k < n; k++) {
         const layout: Layout = { pcs: [], before: [] };
-        const am = makeMethod(r, `k${k}`, entries, layout);
+        const am = makeMethod(r, `k${k}`, entries, layout, 0xb1);
         const length = itemBytes(am.code as Item[]);
         // exception tables: overlapping ranges, ranges that cover their handler, handlers where the depth is 1 mostly
         const handlers: [number, number, number, string | null][] = [];
@@ -930,9 +973,14 @@ describe('random call graphs and exception tables through the driver', () => {
       const cls = loader.loadBoot(name)!;
       for (const am of methods) {
         if (am.name === 'deepEnd') continue;
-        const m = cls.methods.get(`${am.name}()V`)!;
-        if (codeFor(m) === 0) continue;
+        const m = cls.methods.get(am.name + am.desc)!;
         const bytes = m.code!.code;
+        const wrongReturn = callPcs(bytes).some((pc) => bytes[pc]! >= 0xac && bytes[pc]! <= 0xb0);
+        if (codeFor(m) === 0) {
+          if (/return in a method of descriptor/.test(codeRejection(m) ?? '')) returnRejected++;
+          continue;
+        }
+        if (wrongReturn) returnAccepted.push(describeMethod(name, am));
         for (const pc of callPcs(bytes)) {
           const op = bytes[pc]!;
           if ((op === 0x12 || op === 0x13) && r(2) === 0) quickenInBlock(m, pc, op === 0x12 ? QUICK_LDC : QUICK_LDC_W, [targets[r(targets.length)]!]);
@@ -941,7 +989,7 @@ describe('random call graphs and exception tables through the driver', () => {
       }
     }
 
-    const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0 };
+    const counts: Record<string, number> = { methods: generated, accepted: made.length, exits: 0, 'rejected for a return': returnRejected };
     const count = (k: string): void => void (counts[k] = (counts[k] ?? 0) + 1);
     const wrong: string[] = [];
     let ran = 0;
@@ -968,6 +1016,10 @@ describe('random call graphs and exception tables through the driver', () => {
           wrong.push(`${what}: ${(e as Error).message}`);
         }
         if (bad !== null) wrong.push(`${what}: ${bad}`);
+        if (canaryWords().some((w) => w !== 0x5ca1ab1e)) {
+          wrong.push(`${what}: the canary changed`);
+          canaryWords().fill(0x5ca1ab1e);
+        }
         if (++ran % 100 === 0) {
           try {
             jvm.collect();
@@ -983,9 +1035,11 @@ describe('random call graphs and exception tables through the driver', () => {
     }
     console.log(`native call fuzz: ${JSON.stringify(counts)}`);
     expect(wrong.slice(0, 5), `${wrong.length} of ${made.length} accepted methods`).toEqual([]);
+    expect(returnAccepted, 'methods with a return of another kind than their descriptor\'s that the check passed').toEqual([]);
+    expect(returnRejected).toBeGreaterThan(0);
     expect(made.length).toBeGreaterThan(generated / 4);
     expect(() => Block.attach(backingOf(native.memory))).not.toThrow();
-    for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException']) {
+    for (const k of ['returned', 'budget', 'exit CALL', 'exit THROW', 'exit MONITOR', 'throw NullPointerException', 'throw VerifyError', 'throw StackOverflowError', 'throw Error', 'throw IllegalStateException', 'throw IncompatibleClassChangeError']) {
       expect(counts[k] ?? 0, k).toBeGreaterThan(0);
     }
   }, 600_000);

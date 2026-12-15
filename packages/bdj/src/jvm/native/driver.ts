@@ -71,7 +71,7 @@ import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
 import { OPCODE_LENGTH } from './code-check';
 import type { NativeModule } from './module';
-import { codeFor, codeRejection, methodBeside, methodRecordAt, tableHandlerResolved } from './tables';
+import { codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved } from './tables';
 import {
   EXIT_BUDGET,
   EXIT_CALL,
@@ -336,8 +336,9 @@ function run(jvm: Jvm, native: NativeModule, t: JThread, m: JMethod, args: reado
             hold(t, value);
             completeNative(jvm, t, k(value, null));
           } else {
-            // the value is where the caller's operand stack goes on (the frame's base, the arguments' place)
-            setNativeSp(t, top.base + rec.exitA);
+            // the value is where the caller's operand stack goes on (the frame's base, the arguments' place), its sp
+            // past the call site's result slots
+            setNativeSp(t, top.base + top.resultSlots);
             const caller = nativeFrame(t, depth - 2);
             setNativeFramePc(t, caller.nextPc, caller.nextPc);
           }
@@ -584,14 +585,32 @@ function callFromExit(jvm: Jvm, t: JThread, pc: number, selected: number, resolv
   else if (op === QUICK_INVOKEVIRTUAL) {
     const rc = receiverClass();
     target = resolved.cls.isInterface ? selectMethod(rc, resolved) ?? resolved : resolved.vtableIndex >= 0 ? rc.vtable[resolved.vtableIndex] ?? null : resolved;
-    // the loop checked that the receiver is an instance of the method's class: a table without the entry is corrupt
+    // a receiver that is no instance of the method's class, with a vtable too short for the method's place
     if (target === null) throw new PendingThrow('java/lang/VerifyError', `${externalName(rc.name)} has no method at ${resolved.nativeKey}'s place`);
-  } else if (op === QUICK_INVOKEINTERFACE) target = selectMethod(receiverClass(), resolved);
-  else target = resolved;
+  } else if (op === QUICK_INVOKEINTERFACE) {
+    const rc = receiverClass();
+    // the loop selects none for a receiver that does not implement the interface
+    if (!rc.isSubclassOf(resolved.cls)) {
+      throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Class ${externalName(rc.name)} does not implement the requested interface ${externalName(resolved.cls.name)}`);
+    }
+    target = selectMethod(rc, resolved);
+  } else target = resolved;
+  if (virtual) checkShape(t, sp, resolved, target);
   if (virtual && (target === null || target.access & ACC_ABSTRACT)) {
     throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(receiverClass().name)}.${resolved.name}${resolved.desc}`);
   }
   callMethod(jvm, t, target!, pc, pc + length);
+}
+
+/**
+ * As the loop checks a selected method: one that is not the resolved method `resolved` must take its argument slots
+ * and leave its result slots (tables.ts methodShape), else VerifyError with the receiver (the slot under the
+ * arguments at `sp`) as its detail.
+ */
+function checkShape(t: JThread, sp: number, resolved: JMethod, target: JMethod | null): void {
+  if (target === null || target === resolved || methodShape(target) === methodShape(resolved)) return;
+  const recv = U32[slotAddress(t, sp - resolved.argSlots) >>> 2]!;
+  throw new PendingThrow('java/lang/VerifyError', `a value used as what it is not (${recv | 0})`);
 }
 
 /**
@@ -853,7 +872,8 @@ function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
     if (r !== undefined) {
       const desc = returns.get(t)?.[depth - 1];
       if (desc === undefined) throw new Error(`no native call is pending at frame ${depth - 1} of thread #${t.id}`);
-      writeSlot(t, f.sp, desc, r);
+      // a long a native answers is taken to 64 bits, as a slot holds it
+      writeSlot(t, f.sp, desc, desc === 'J' ? BigInt.asIntN(64, r as bigint) : r);
       setNativeSp(t, f.sp + slotsOf(desc));
     }
     setNativeFramePc(t, f.nextPc, f.nextPc);
@@ -1118,12 +1138,13 @@ function resolveInvoke(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number,
     const recv = readSlot(t, sp - r.argSlots, 'L') as JObject | null;
     if (recv === null) throw new PendingThrow('java/lang/NullPointerException');
     const rc = classOf(recv);
-    // as the loop refuses a receiver that is no instance of an invokevirtual's class
-    if (op === 0xb6 && !rc.isSubclassOf(r.cls)) throw new PendingThrow('java/lang/VerifyError', `a value used as what it is not (${recv})`);
     if (op === 0xb9 && !rc.isSubclassOf(r.cls)) {
       throw new PendingThrow('java/lang/IncompatibleClassChangeError', `Class ${externalName(rc.name)} does not implement the requested interface ${externalName(r.cls.name)}`);
     }
-    const picked = op === 0xb9 ? selectMethod(rc, r) : r.cls.isInterface ? selectMethod(rc, r) ?? r : r.vtableIndex >= 0 ? rc.vtable[r.vtableIndex]! : r;
+    const picked = op === 0xb9 ? selectMethod(rc, r) : r.cls.isInterface ? selectMethod(rc, r) ?? r : r.vtableIndex >= 0 ? rc.vtable[r.vtableIndex] ?? null : r;
+    if (picked === null && op === 0xb6) throw new PendingThrow('java/lang/VerifyError', `${externalName(rc.name)} has no method at ${r.nativeKey}'s place`);
+    // as the loop: a method selected for a receiver of another class runs only with the call site's shape
+    checkShape(t, sp, r, picked);
     if (!picked || picked.access & ACC_ABSTRACT) throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(rc.name)}.${r.name}${r.desc}`);
     target = picked;
   } else if (op === 0xb7 && readSlot(t, sp - r.argSlots, 'L') === null) {
@@ -1179,7 +1200,8 @@ function initThenQuicken(jvm: Jvm, t: JThread, m: JMethod, pc: number, id: numbe
   const op = word >>> 16;
   const index = word & 0xffff;
   if (op === 0xb8) {
-    initialise(jvm, c);
+    // an initialisation in progress on `t` itself: resolveInvoke calls the method without waiting for it
+    if (!(c.state === 'initializing' && c.initThread === t)) initialise(jvm, c);
     return resolveInvoke(jvm, t, m, pc, op, index);
   }
   if (c.state === 'initializing' && c.initThread === t) {

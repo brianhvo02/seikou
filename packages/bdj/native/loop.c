@@ -248,6 +248,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
   /* a call's state between its case and `invoke`: the method selected, the one resolved, the pc after the call */
   uint32_t callee = 0;
   uint32_t resolved = 0;
+  /* a call's resolved method's record (the call site's), between its case and `invoke`; 0 when it is the callee's */
+  uint32_t site = 0;
   uint32_t next = 0;
   /* a return's value slots, between its case and `ret` */
   uint32_t nret = 0;
@@ -327,6 +329,8 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
       pc = bdj_frame_pc(f);
       sp = bdj_frame_sp(f);
       lb = bdj_frame_base(f);
+      /* the exception stays in the record should the caller's frame be one the loop cannot run (ENTER_FRAME exits) */
+      PEND(exc, 0);
       ENTER_FRAME();
       from = 0;
     }
@@ -1348,32 +1352,33 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
         /* the receiver, under the arguments the call site's descriptor names (the resolved method's) */
         uint32_t recv = GET_U(sp - bdj_u32(rm + BDJ_METHOD_ARG_SLOTS));
         if (recv == 0) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_NULL_POINTER, 0);
+        site = rm;
         next = pc + 3;
         if (op == BDJ_QUICK_INVOKESPECIAL) {
           callee = resolved;
           goto invoke;
         }
+        /*
+         * The selection, from the receiver's class. The code check knows no types, so a receiver may be no instance of
+         * the method's class: its tables then give whatever they hold at the method's place, or none, and `invoke`
+         * runs a method selected only when it takes and leaves the call site's slots. A receiver that does not
+         * implement an interface selects none for invokeinterface, and TypeScript throws IncompatibleClassChangeError.
+         */
         uint32_t rc;
         uint32_t rrec;
         CLASS_OF(rc, rrec, recv);
         (void)rrec;
         if (op == BDJ_QUICK_INVOKEVIRTUAL) {
-          /*
-           * A receiver that is no instance of the method's class (code the check passes, which knows no types, can
-           * call a method on anything) would select a method of another descriptor, and the stack would no longer be
-           * the one the check proved: VerifyError, as a verifier would have refused the code.
-           */
-          if (!bdj_is_assignable(rc, bdj_u32(rm + BDJ_METHOD_CLASS))) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, recv);
           callee = bdj_select_virtual(rc, resolved);
           goto invoke;
         }
-        if (!bdj_is_assignable(rc, bdj_u32(rm + BDJ_METHOD_CLASS))) EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_INCOMPATIBLE_CLASS_CHANGE, resolved);
         callee = bdj_select_interface(rc, resolved);
         next = pc + 5;
         goto invoke;
       }
       case BDJ_QUICK_INVOKESTATIC:
         callee = resolved = CODE(pc + 1);
+        site = 0;
         next = pc + 3;
         goto invoke;
       default: /* an undefined opcode: checked code has none */
@@ -1389,6 +1394,14 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
      * becomes the callee's locals' base) are stored in its record, so that a stack walk sees the call.
      */
     uint32_t cm = callee == 0 ? 0 : bdj_live_method(callee);
+    if (site == 0) site = cm;
+    /*
+     * A method selected for the call takes the call site's argument slots and leaves its result slots (METHOD_SHAPE),
+     * or the frames would no longer have the depths the code check proved: VerifyError, the receiver its detail.
+     */
+    if (cm != 0 && cm != site && bdj_u32(cm + BDJ_METHOD_SHAPE) != bdj_u32(site + BDJ_METHOD_SHAPE)) {
+      EXIT(BDJ_EXIT_THROW_NEW, BDJ_THROW_NEW_VERIFY, GET_U(sp - bdj_u32(site + BDJ_METHOD_ARG_SLOTS)));
+    }
     uint32_t cflags = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_FLAGS);
     uint32_t ccode = cm == 0 ? 0 : bdj_u32(cm + BDJ_METHOD_CODE);
     if (ccode == 0 || (cflags & (BDJ_METHOD_IS_NATIVE | BDJ_METHOD_IS_ABSTRACT | BDJ_METHOD_IS_SYNCHRONIZED | BDJ_METHOD_HAS_INTRINSIC | BDJ_METHOD_CODE_REJECTED)) != 0) {
@@ -1413,6 +1426,7 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     bdj_set_u32(f + BDJ_FRAME_NEXT_PC, 0);
     bdj_set_u32(f + BDJ_FRAME_END, (uint32_t)end);
     bdj_set_u32(f + BDJ_FRAME_FLAGS, 0);
+    bdj_set_u32(f + BDJ_FRAME_RESULT_SLOTS, bdj_u32(site + BDJ_METHOD_SHAPE) >> 16);
     depth++;
     bdj_thread_set_depth(t, depth);
     m = cm;
@@ -1429,17 +1443,18 @@ int32_t bdj_run(uint32_t t, int32_t budget) {
     /*
      * A return of `nret` value slots, the value already at the frame's base. A frame at the entry depth or below, or
      * one with a continuation or a monitor, is TypeScript's to pop; any other is popped here, and its caller goes on
-     * at its next pc with the value on its stack where the arguments began.
+     * at its next pc with the value on its stack where the arguments began, its sp past the slots the call site's
+     * result takes (FRAME_RESULT_SLOTS, stored when the frame was pushed), not the slots the return instruction moved.
      */
     if (depth <= entry || (bdj_frame_flags(f) & (BDJ_FRAME_HAS_CONTINUATION | BDJ_FRAME_HOLDS_LOCK)) != 0) {
       EXIT(BDJ_EXIT_RETURNED, nret, CODE(pc));
     }
-    uint32_t value_at = lb;
+    uint32_t result_end = lb + bdj_u32(f + BDJ_FRAME_RESULT_SLOTS);
     depth--;
     bdj_thread_set_depth(t, depth);
     f = frames_off + (depth - 1) * BDJ_FRAME_RECORD_BYTES;
     pc = bdj_frame_next_pc(f);
-    sp = value_at + nret;
+    sp = result_end;
     lb = bdj_frame_base(f);
     ENTER_FRAME();
     continue;

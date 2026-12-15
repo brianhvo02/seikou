@@ -419,6 +419,14 @@
  */
 #define BDJ_METHOD_RET_TARGETS 48
 
+/*
+ * The offset of a 4-byte field of the method record: The slots its arguments take (METHOD_ARG_SLOTS) in the low 16 bits
+ * and the slots its result takes (0 for void, 2 for a long or a double, else 1) in the bits above: two methods of one
+ * shape take and leave the same slots of a caller's operand stack. A call runs a selected method only when its shape is
+ * the resolved method's (the call site's), else throws VerifyError (THROW_NEW_VERIFY, detail the receiver).
+ */
+#define BDJ_METHOD_SHAPE 52
+
 /* The bytes of a method record. */
 #define BDJ_METHOD_RECORD_BYTES 56
 
@@ -543,7 +551,10 @@
  * The offset of a 4-byte field of the thread record: The instructions left of the budget code over the block was last
  * given for the thread, a signed word: the budget less every instruction it carried out or began, the one it exited at
  * included (that instruction is counted even when TypeScript then carries it out, as the TypeScript interpreter counts
- * an instruction that calls or throws); 0 at EXIT_BUDGET.
+ * an instruction that calls or throws); 0 at EXIT_BUDGET. The loop also counts what the TypeScript interpreter does
+ * not: each exception table entry an unwind looks at and each frame it pops cost one, and a method the TypeScript
+ * interpreter runs without a frame costs its instructions, so a budget lasts no longer here than there, never starving
+ * a thread of its turn: the loop's slices can only end sooner.
  */
 #define BDJ_THREAD_BUDGET 48
 
@@ -625,7 +636,8 @@
  * The offset of a 4-byte field of the frame record: Where to continue once the call made at FRAME_PC completes;
  * FRAME_PC itself to retry the instruction. Written with FRAME_PC (the invoke's pc) and FRAME_SP (the arguments' base,
  * which becomes the callee's FRAME_BASE) whenever a call is made, by C or by TypeScript, before the callee's frame is
- * pushed; a return in C continues the caller here, its sp the callee's FRAME_BASE plus the value's slots.
+ * pushed; a return continues the caller here, its sp the callee's FRAME_BASE plus the callee frame's
+ * FRAME_RESULT_SLOTS.
  */
 #define BDJ_FRAME_NEXT_PC 16
 
@@ -638,7 +650,15 @@
 /* The offset of a 4-byte field of the frame record: The FRAME_ bits below. */
 #define BDJ_FRAME_FLAGS 24
 
-/* The bytes of a frame record (its last 4 are unused). */
+/*
+ * The offset of a 4-byte field of the frame record: The slots the call that pushed the frame leaves on its caller's
+ * stack when it returns: the return slots of the call site's method (METHOD_SHAPE >> 16 of the resolved method, the
+ * pushed method's own when TypeScript pushes it). A return leaves its caller's sp at the frame's FRAME_BASE plus these,
+ * whatever the return instruction was, so a frame's caller keeps the depths the code check proved for the call.
+ */
+#define BDJ_FRAME_RESULT_SLOTS 28
+
+/* The bytes of a frame record. */
 #define BDJ_FRAME_RECORD_BYTES 32
 
 /*
@@ -758,9 +778,10 @@
 /*
  * invokevirtual (the TypeScript interpreter's number for it): word pc + 1 is the resolved method's id, a method with a
  * live record whose descriptor is the call site's. The receiver is at sp minus the method's METHOD_ARG_SLOTS; the
- * method run is selected from the receiver's class as tables.ts recordSelectVirtual selects it. A receiver whose class
- * is not assignable to the method's class throws VerifyError (THROW_NEW_VERIFY, detail the receiver): the selection
- * would find a method of another descriptor.
+ * method run is selected from the receiver's class as tables.ts recordSelectVirtual selects it. A selected method whose
+ * METHOD_SHAPE is not the resolved method's throws VerifyError (THROW_NEW_VERIFY, detail the receiver): only a receiver
+ * that is no instance of the method's class, in code a verifier would refuse, can select one; a receiver of another
+ * class whose selected method has the same shape runs it, as the TypeScript interpreter does.
  */
 #define BDJ_QUICK_INVOKEVIRTUAL 262
 
@@ -777,9 +798,10 @@
 #define BDJ_QUICK_INVOKESTATIC 264
 
 /*
- * invokeinterface (five words): word pc + 1 is the resolved method's id; the receiver's class must implement the
- * method's class (else IncompatibleClassChangeError), and the method run is selected as tables.ts recordSelectInterface
- * selects it. Words pc + 3 and pc + 4 keep the count and the 0 of the class file.
+ * invokeinterface (five words): word pc + 1 is the resolved method's id; the method run is selected as tables.ts
+ * recordSelectInterface selects it, with METHOD_SHAPE checked as for QUICK_INVOKEVIRTUAL. A receiver whose class does
+ * not implement the method's class selects none, and the call exits (EXIT_CALL) for TypeScript to throw
+ * IncompatibleClassChangeError. Words pc + 3 and pc + 4 keep the count and the 0 of the class file.
  */
 #define BDJ_QUICK_INVOKEINTERFACE 329
 
@@ -839,12 +861,12 @@
 #define BDJ_EXIT_RESOLVE 5
 
 /*
- * The instruction at pc (QUICK_NEEDS_INIT: a getstatic, putstatic or new whose class was not initialised when it was
- * resolved) needs its class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0; the frame's sp is as it
- * was before the instruction. TypeScript initialises the class; once it is initialised it rewrites the instruction to
- * its quick form and runs the thread again at the same instruction. While the class's initialisation is in progress on
- * the same thread (its static initialiser reaching its own statics), TypeScript carries out the instruction itself and
- * resumes after it, leaving it unquickened.
+ * The instruction at pc (QUICK_NEEDS_INIT: a getstatic, putstatic, new or invokestatic whose class was not initialised
+ * when it was resolved) needs its class initialised first: THREAD_EXIT_A is the class id, THREAD_EXIT_B 0; the frame's
+ * sp is as it was before the instruction. TypeScript initialises the class; once it is initialised it rewrites the
+ * instruction to its quick form and runs the thread again at the same instruction. While the class's initialisation is
+ * in progress on the same thread (its static initialiser reaching its own statics), TypeScript carries out the
+ * instruction itself and resumes after it, leaving it unquickened.
  */
 #define BDJ_EXIT_INIT_CLASS 6
 
@@ -937,7 +959,8 @@
  * holds no pc that follows a jsr or jsr_w of the method (detail the value the local held, a signed word); a reference
  * that is not 8-aligned or does not lie, with the bytes read or written through it, between the first object and
  * HEAP_TOP (detail the reference); an array element whose bytes would not lie below HEAP_TOP (detail the array); an
- * object whose class id has no live class record (detail the class id).
+ * object whose class id has no live class record (detail the class id); a call whose selected method's METHOD_SHAPE is
+ * not the resolved method's (detail the receiver).
  */
 #define BDJ_THROW_NEW_VERIFY 11
 
@@ -951,6 +974,6 @@
  * The layout's identity, computed by the generator from every name, offset, size and value above (not the
  * descriptions): the C module reports it (bdj_layout_version), and a host refuses a module whose number differs.
  */
-#define BDJ_LAYOUT_VERSION 0xcfe201c3u
+#define BDJ_LAYOUT_VERSION 0x806c0d0au
 
 #endif

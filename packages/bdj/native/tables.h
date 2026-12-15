@@ -20,10 +20,12 @@
  * C makes these decisions with bdj_is_assignable, bdj_select_virtual and bdj_select_interface below, transcriptions of
  * recordIsAssignable, recordSelectVirtual and recordSelectInterface with the same bounds and liveness checks.
  *
- * What the caller of a selection guarantees: the method id is one resolved against a class the receiver's class is
- * assignable to (a quick form's operand, a receiver from the heap). What the selection guarantees whatever it is
- * given: it never reads outside the receiver's own tables. A vtable index is used only when 0 <= index <
- * CLASS_VTABLE_LENGTH and the vtable's address is not 0; an interface slot only when 0 <= slot <
+ * What the caller of a selection gives: a method id resolved for a call site (a quick form's operand) and a receiver
+ * from the heap, whose class the code check cannot know is assignable to the method's class (it knows no types). The
+ * selection then answers whatever the receiver's tables hold at the method's place, which may be a method of another
+ * shape: the loop runs a selected method only when its METHOD_SHAPE is the resolved method's. What the selection
+ * guarantees whatever it is given: it never reads outside the receiver's own tables. A vtable index is used only when
+ * 0 <= index < CLASS_VTABLE_LENGTH and the vtable's address is not 0; an interface slot only when 0 <= slot <
  * bdj_table_length(method table) and the table's address is not 0; otherwise the answer is 0. A method answered as
  * "itself" is answered only when the method's class (METHOD_CLASS) is the receiver's class, in its display (the
  * receiver not an interface or primitive) or in its interface table, else 0; never through the rule that

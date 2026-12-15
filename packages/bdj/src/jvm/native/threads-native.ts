@@ -50,6 +50,7 @@ import {
   FRAME_BASE,
   FRAME_END,
   FRAME_FLAGS,
+  FRAME_RESULT_SLOTS,
   FRAME_HAS_CONTINUATION,
   FRAME_HOLDS_LOCK,
   FRAME_MARKER,
@@ -65,6 +66,7 @@ import {
   METHOD_IS_LIVE,
   METHOD_IS_NATIVE,
   METHOD_MAX_LOCALS,
+  METHOD_SHAPE,
   SLOT_BYTES,
   SLOT_HIGH,
   TABLE_PAYLOAD,
@@ -386,6 +388,8 @@ function push(t: JThread, m: JMethod, argsBase: number): PushResult {
   u32[(f + FRAME_NEXT_PC) >>> 2] = 0;
   u32[(f + FRAME_END) >>> 2] = end;
   u32[(f + FRAME_FLAGS) >>> 2] = marker ? FRAME_MARKER : 0;
+  // the method's own result slots: whoever pushes a frame for a call checks that the call site's are the same
+  u32[(f + FRAME_RESULT_SLOTS) >>> 2] = u32[(mr + METHOD_SHAPE) >>> 2]! >>> 16;
   u32[(rec + THREAD_DEPTH) >>> 2] = depth + 1;
   cacheTop(rec, f);
   const n = t.native!;
@@ -474,10 +478,10 @@ function setFlag(f: number, flag: number, on: boolean): void {
 }
 
 /** Frame `i`'s record of `t` as numbers (tests and diagnostics). */
-export function nativeFrame(t: JThread, i: number): { method: number; base: number; sp: number; pc: number; nextPc: number; end: number; flags: number } {
+export function nativeFrame(t: JThread, i: number): { method: number; base: number; sp: number; pc: number; nextPc: number; end: number; flags: number; resultSlots: number } {
   const f = frameAt(live(t).at, i);
   const w = (off: number): number => U32[(f + off) >>> 2]!;
-  return { method: w(FRAME_METHOD), base: w(FRAME_BASE), sp: w(FRAME_SP), pc: w(FRAME_PC), nextPc: w(FRAME_NEXT_PC), end: w(FRAME_END), flags: w(FRAME_FLAGS) };
+  return { method: w(FRAME_METHOD), base: w(FRAME_BASE), sp: w(FRAME_SP), pc: w(FRAME_PC), nextPc: w(FRAME_NEXT_PC), end: w(FRAME_END), flags: w(FRAME_FLAGS), resultSlots: w(FRAME_RESULT_SLOTS) };
 }
 
 /** The thread record of `t` as numbers (tests and diagnostics). */

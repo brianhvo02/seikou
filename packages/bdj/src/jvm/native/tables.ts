@@ -101,6 +101,7 @@ import {
   METHOD_IS_SYNCHRONIZED,
   METHOD_MAX_LOCALS,
   METHOD_RECORD_BYTES,
+  METHOD_SHAPE,
   METHOD_RET_TARGETS,
   METHOD_CODE_REJECTED,
   METHOD_RETURNS_VOID,
@@ -461,6 +462,7 @@ export function tableClassLinked(t: JvmTables, cls: JClass): void {
       METHOD_VTABLE_INDEX, m.vtableIndex,
       METHOD_INTERFACE, ifaceSlot >= 0 ? cls.classId : 0,
       METHOD_INTERFACE_SLOT, ifaceSlot,
+      METHOD_SHAPE, methodShape(m),
     ]);
   }
 
@@ -755,6 +757,16 @@ export function recordSelectInterface(receiverId: number, methodId: number): num
   if (receiver === 0 || method === 0) return 0;
   if (U32[(method + METHOD_INTERFACE) >>> 2] !== 0) return interfaceSlot(receiver, method);
   return vtableAt(receiver, U32[(method + METHOD_VTABLE_INDEX) >>> 2]! | 0);
+}
+
+/**
+ * A method's METHOD_SHAPE: its argument slots, this included, in the low 16 bits and its result's slots (0 for void, 2
+ * for a long or a double, else 1) above them.
+ */
+export function methodShape(m: JMethod): number {
+  const r = m.returnType;
+  const ret = r === 'V' ? 0 : r === 'J' || r === 'D' ? 2 : 1;
+  return (m.argSlots | (ret << 16)) >>> 0;
 }
 
 /** Calls `visit` with each table object (its start) the tables keep, and each live class's statics object as `statics`. */

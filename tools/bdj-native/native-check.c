@@ -338,6 +338,7 @@ static void check_calls(uint32_t first) {
   set_word(mc + BDJ_METHOD_CODE_LENGTH, nc);
   set_word(mc + BDJ_METHOD_MAX_LOCALS, 2);
   set_word(mc + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(mc + BDJ_METHOD_SHAPE, 2 | (1u << 16));
   set_word(mc + BDJ_METHOD_FRAME_SLOTS, 5);
   set_word(mc + BDJ_METHOD_HANDLERS, table);
   set_word(mc + BDJ_METHOD_HANDLER_COUNT, 1);
@@ -346,6 +347,7 @@ static void check_calls(uint32_t first) {
   set_word(me + BDJ_METHOD_CODE_LENGTH, ne);
   set_word(me + BDJ_METHOD_MAX_LOCALS, 2);
   set_word(me + BDJ_METHOD_ARG_SLOTS, 2);
+  set_word(me + BDJ_METHOD_SHAPE, 2 | (1u << 16));
   set_word(me + BDJ_METHOD_FRAME_SLOTS, 4);
   set_word(rec + BDJ_THREAD_FLAGS, BDJ_THREAD_IS_LIVE);
   set_word(rec + BDJ_THREAD_VALUES, values);
