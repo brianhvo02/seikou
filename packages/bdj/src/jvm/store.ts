@@ -21,6 +21,18 @@
 
 import { Block, HEADER_BYTES } from './block';
 import { Collector, type ObjectShape, type RootSource } from './collector';
+import {
+  HEAP_ALLOCATED_SINCE,
+  HEAP_HEADER_BYTES,
+  HEAP_HEADS,
+  HEAP_LIVE_AFTER,
+  HEAP_SIZE,
+  HEAP_TOP,
+  HEAP_USED,
+  OBJECT_LENGTH,
+  OBJECT_MONITOR,
+  SIZE_CLASS_MAX_BYTES,
+} from './native/layout';
 import type { JClass } from './loader';
 import type { Monitor } from './threads';
 
@@ -74,12 +86,10 @@ let softMax = 0;
 let emergency = 0;
 /** An allocation failed for room: the next safe point collects. */
 let starved = false;
-let allocatedSince = 0;
 /** Block.grows when the views were last made. */
 let viewsAt = 0;
-let liveAfter = 0;
 let allocations = 0;
-/** The bytes allocated before the last collection (allocatedBytes is this plus allocatedSince). */
+/** The bytes allocated before the last collection (allocatedBytes is this plus the header's allocated-since word). */
 let allocatedBefore = 0;
 let collections = 0;
 let collectMs = 0;
@@ -103,9 +113,22 @@ let releasing: number[] = [];
  */
 
 /** The header word (in 4-byte words from the object's start) holding an object's monitor index. */
-export const MONITOR_WORD = 2;
+export const MONITOR_WORD = OBJECT_MONITOR >>> 2;
 /** The header word holding the native data index of an object that is not an array. */
-export const DATA_WORD = 3;
+export const DATA_WORD = OBJECT_LENGTH >>> 2;
+
+/*
+ * The block's header words this file reads and writes, as indices into its 32-bit views: the allocator's state and the
+ * collection accounting live there, not in this module, so that whatever else allocates from the block sees them.
+ */
+const TOP = HEAP_TOP >>> 2;
+const USED = HEAP_USED >>> 2;
+const SIZE = HEAP_SIZE >>> 2;
+const HEADS = HEAP_HEADS >>> 2;
+const SINCE = HEAP_ALLOCATED_SINCE >>> 2;
+const LIVE_AFTER = HEAP_LIVE_AFTER >>> 2;
+/** The start bitmap's offset: it always follows the header (Block checks the layout). */
+const STARTS = HEAP_HEADER_BYTES;
 /** Monitors by index; index 0 is never used. */
 export const MONITOR_VALUES: (Monitor | undefined)[] = [undefined];
 /** Native data by index; index 0 is never used. */
@@ -215,7 +238,9 @@ const allRoots: RootSource = {
 };
 
 function create(s: HeapSizes): Block {
-  const b = new Block({ initialBytes: s.initial, maxBytes: s.max + RESERVE });
+  const max = s.max + RESERVE;
+  // the initial size is the room for objects: the header and the bitmaps, sized for the maximum, come on top
+  const b = new Block({ initialBytes: s.initial + Block.overhead(max), maxBytes: max });
   block = b;
   softMax = s.max;
   collector = new Collector(b, shapeOf, SHAPES);
@@ -267,8 +292,6 @@ function discard(): void {
   freeData.length = 0;
   ARRAY_DATA.clear();
   sources.clear();
-  allocatedSince = 0;
-  liveAfter = 0;
   viewsAt = 0;
   starved = false;
   allocations = 0;
@@ -359,7 +382,7 @@ export function allocate(id: number, length: number, record: boolean): number {
   const bytes = eb > 0 ? HEADER_BYTES + length * eb : HEADER_BYTES + 8 * shape.slots;
   const n = bytes < 0x40000000 ? (bytes + 7) & ~7 : Math.ceil(bytes / 8) * 8;
   const b = block ?? ensure();
-  if (liveAfter + allocatedSince + n > softMax && emergency === 0) {
+  if (I32[LIVE_AFTER]! + I32[SINCE]! + n > softMax && emergency === 0) {
     starved = true;
     return 0;
   }
@@ -373,7 +396,7 @@ export function allocate(id: number, length: number, record: boolean): number {
   U32[w] = id;
   // the length word of an array; for any other object it is the native-data index, which starts at 0
   if (eb > 0) U32[w + 3] = length;
-  allocatedSince += n;
+  I32[SINCE] = I32[SINCE]! + n;
   allocations++;
   if (record && holder !== null && holder.quiet === 0) {
     holder.held.push(at, holder.frames.length);
@@ -389,25 +412,26 @@ export function allocate(id: number, length: number, record: boolean): number {
  */
 export function allocateObject(id: number, record: boolean): number {
   const n = OBJECT_BYTES[id]!;
-  const b = block;
+  // the header's words, through the one view (empty before the block exists, so the first check sends it to allocate)
+  const h = I32;
+  const since = h[SINCE]!;
   // nothing is freed outside a collection, so what is in use is what lived after the last one and what came since
-  if (b === null || n > 256 || liveAfter + allocatedSince + n > softMax) return allocate(id, 0, record);
-  const k = n >>> 3;
-  const heads = b.heads;
-  let at = heads[k]!;
+  if (n > SIZE_CLASS_MAX_BYTES || !(h[LIVE_AFTER]! + since + n <= softMax)) return allocate(id, 0, record);
+  const k = HEADS + (n >>> 3);
+  let at = h[k]!;
   if (at !== 0) {
-    heads[k] = U32[at >>> 2]!;
+    h[k] = h[at >>> 2]!;
     const f = F64;
     for (let i = at >>> 3, end = (at + n) >>> 3; i < end; i++) f[i] = 0;
   } else {
-    at = b.top;
-    if (at + n > b.capacity) return allocate(id, 0, record);
-    b.top = at + n;
+    at = h[TOP]!;
+    if (at + n > h[SIZE]!) return allocate(id, 0, record);
+    h[TOP] = at + n;
   }
-  b.starts[at >>> 6]! |= 1 << ((at >>> 3) & 7);
-  b.used += n;
-  U32[at >>> 2] = id;
-  allocatedSince += n;
+  U8[STARTS + (at >>> 6)]! |= 1 << ((at >>> 3) & 7);
+  h[USED] = h[USED]! + n;
+  h[at >>> 2] = id;
+  h[SINCE] = since + n;
   allocations++;
   if (record && holder !== null && holder.quiet === 0) {
     holder.held.push(at, holder.frames.length);
@@ -498,7 +522,7 @@ export function heapStats(): {
     blockBytes: block ? I8.length : 0,
     maxBytes: softMax || (sizes ?? DESKTOP_HEAP).max,
     allocations,
-    allocatedBytes: allocatedBefore + allocatedSince,
+    allocatedBytes: allocatedBefore + (block !== null ? I32[SINCE]! : 0),
     collections,
     collectMs,
   };
@@ -577,9 +601,9 @@ export function collectNow(): number {
   dropFreed(block);
   collectMs += performance.now() - t0;
   collections++;
-  allocatedBefore += allocatedSince;
-  liveAfter = block.usedBytes;
-  allocatedSince = 0;
+  allocatedBefore += I32[SINCE]!;
+  I32[LIVE_AFTER] = block.usedBytes;
+  I32[SINCE] = 0;
   starved = false;
   if (releasing.length > 0) releaseIds(block);
   return n;
@@ -593,8 +617,10 @@ export function collectNow(): number {
 export function collectDue(): boolean {
   if (block === null) return false;
   if (starved) return true;
-  if (allocatedSince >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
-  return liveAfter + allocatedSince > softMax * 0.75 && allocatedSince >= softMax / 32;
+  const liveAfter = I32[LIVE_AFTER]!;
+  const since = I32[SINCE]!;
+  if (since >= Math.max(liveAfter / 4, MIN_COLLECT_BYTES)) return true;
+  return liveAfter + since > softMax * 0.75 && since >= softMax / 32;
 }
 
 /** Collects when one is due (collectDue); the scheduler calls it between slices, when no Java code or native runs. */

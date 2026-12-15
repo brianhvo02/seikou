@@ -12,6 +12,18 @@ import { describe, expect, it } from 'vitest';
 import { Block, HEADER_BYTES } from './block';
 import { Jvm } from './jvm';
 import { classForId } from './store';
+import {
+  BITMAP_BYTES_PER_BYTE,
+  HEAP_HEADER_BYTES,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_MAX,
+  HEAP_SIZE,
+  HEAP_STARTS,
+  HEAP_STARTS_BYTES,
+  HEAP_TOP,
+  HEAP_USED,
+} from './native/layout';
 import { VirtualClock, assembleClass } from '../../../../tests/helpers/jvm-asm';
 
 /** mulberry32. */
@@ -156,7 +168,9 @@ describe('Block', () => {
     let n = 0;
     while (b.alloc(8) !== 0) n++;
     expect(b.i8.length).toBe(1000);
-    expect(n).toBe((1000 - 8) / 8);
+    // every byte past the header and the bitmaps, which are sized for the maximum
+    expect(n).toBe((1000 - b.firstObject) / 8);
+    expect(b.firstObject).toBe(216);
   });
 
   it('refuses frees that are not an allocation start', () => {
@@ -235,6 +249,82 @@ describe('Block', () => {
       expect(b.isObject(at)).toBe(true);
       expect(mismatches(b, at, round8(n), fill)).toBe(0);
     }
+  });
+
+  it('keeps all of its state in the block: a block attached to the same bytes allocates next what it would', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const next = rng(seed);
+      const b = new Block({ initialBytes: 4096, maxBytes: 1 << 22 });
+      const live = new Map<number, number>();
+      const steps = 200 + Math.floor(next() * 2000);
+      for (let i = 0; i < steps; i++) {
+        if (live.size > 0 && next() < 0.4) {
+          const keys = [...live.keys()];
+          const at = keys[Math.floor(next() * keys.length)]!;
+          b.free(at, live.get(at)!);
+          live.delete(at);
+        } else {
+          const n = next() < 0.8 ? Math.floor(next() * 257) : 257 + Math.floor(next() * 3000);
+          live.set(b.alloc(n), n);
+        }
+      }
+      // a copy of the bytes, attached: it must answer and allocate exactly as the original does
+      const copy = Block.attach(b.i8.buffer.slice(0) as ArrayBuffer);
+      expect(copy.usedBytes).toBe(b.usedBytes);
+      expect(copy.highWater).toBe(b.highWater);
+      expect(copy.i8.length).toBe(b.i8.length);
+      let disagree = 0;
+      for (let at = 0; at < b.highWater + 64; at += 8) if (copy.isObject(at) !== b.isObject(at)) disagree++;
+      expect(disagree).toBe(0);
+      const walked: number[] = [];
+      copy.objects((at) => walked.push(at));
+      expect(walked).toEqual([...live.keys()].sort((x, y) => x - y));
+      for (let i = 0; i < 300; i++) {
+        const n = next() < 0.7 ? Math.floor(next() * 257) : 257 + Math.floor(next() * 3000);
+        expect(copy.alloc(n)).toBe(b.alloc(n));
+      }
+      expect(copy.usedBytes).toBe(b.usedBytes);
+      // and one attached to the very same bytes sees, and makes, the same changes
+      const same = Block.attach(b.i8.buffer as ArrayBuffer);
+      const at = same.alloc(40);
+      expect(b.isObject(at)).toBe(true);
+      expect(b.usedBytes).toBe(same.usedBytes);
+      expect(b.highWater).toBe(same.highWater);
+      b.free(at, 40);
+      expect(same.isObject(at)).toBe(false);
+      expect(same.alloc(40)).toBe(at);
+    }
+  });
+
+  it('attaching reads the header and changes nothing', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    b.alloc(24);
+    b.free(b.alloc(300), 300);
+    const before = b.i8.slice();
+    Block.attach(b.i8.buffer as ArrayBuffer);
+    expect(b.i8).toEqual(before);
+  });
+
+  it('refuses to attach to bytes whose header does not describe them', () => {
+    const b = new Block({ initialBytes: 4096, maxBytes: 1 << 20 });
+    expect(() => Block.attach(new ArrayBuffer(4096))).toThrow(Error);
+    expect(() => Block.attach(b.i8.buffer.slice(0, 2048) as ArrayBuffer)).toThrow(Error);
+  });
+
+  it('reserves the two bitmaps, sized for the maximum, before the first object, outside the used bytes', () => {
+    const max = 1 << 20;
+    const b = new Block({ initialBytes: 64, maxBytes: max });
+    const at = b.alloc(8);
+    expect(at).toBeGreaterThanOrEqual(HEAP_HEADER_BYTES + 2 * (max / BITMAP_BYTES_PER_BYTE));
+    expect(b.usedBytes).toBe(8);
+    expect(b.u32[HEAP_STARTS >>> 2]).toBe(HEAP_HEADER_BYTES);
+    expect(b.u32[HEAP_STARTS_BYTES >>> 2]).toBe(max / BITMAP_BYTES_PER_BYTE);
+    expect(b.u32[HEAP_MARKS >>> 2]).toBe(HEAP_HEADER_BYTES + max / BITMAP_BYTES_PER_BYTE);
+    expect(b.u32[HEAP_MARKS_BYTES >>> 2]).toBe(max / BITMAP_BYTES_PER_BYTE);
+    expect(b.u32[HEAP_TOP >>> 2]).toBe(at + 8);
+    expect(b.u32[HEAP_USED >>> 2]).toBe(8);
+    expect(b.u32[HEAP_SIZE >>> 2]).toBe(b.i8.length);
+    expect(b.u32[HEAP_MAX >>> 2]).toBe(max);
   });
 });
 

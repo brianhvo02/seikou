@@ -22,8 +22,10 @@ const CONVERTED: string[] = [
  * Files that may touch an object's representation: the accessors, the heap, the store that owns the block of memory
  * objects live in, and the interpreter, whose instruction loop reads and writes storage inline because, with no
  * JavaScript JIT, a call per field or array instruction costs about as much as the instruction itself. The block and
- * its collector are the storage itself.
+ * its collector are the storage itself. So is every file under ALLOWED_DIRS: `jvm/native/`, the code that lays out
+ * the block for a second party allocating from it and running over the same memory.
  */
+const ALLOWED_DIRS = ['packages/bdj/src/jvm/native/'];
 const ALLOWED = [
   'packages/bdj/src/jvm/object.ts',
   'packages/bdj/src/jvm/heap.ts',
@@ -33,9 +35,12 @@ const ALLOWED = [
   'packages/bdj/src/jvm/collector.ts',
 ];
 
+/** Whether `file` (relative to the repository) may import the storage. */
+const allowed = (file: string): boolean => ALLOWED.includes(file) || ALLOWED_DIRS.some((d) => file.startsWith(d));
+
 /** The modules that hold the storage, as paths from the repository without `.ts`. */
 const STORE = 'packages/bdj/src/jvm/store';
-const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/bdj/src/jvm/collector']);
+const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/bdj/src/jvm/collector', 'packages/bdj/src/jvm/native/layout']);
 
 /**
  * What of store.ts is storage, which only the ALLOWED files may import as a value: the block's typed views (an object
@@ -46,8 +51,10 @@ const STORAGE_MODULES = new Set([STORE, 'packages/bdj/src/jvm/block', 'packages/
  * JVM and root registration, the class table by id and class registration (a class's shape, no offsets), the
  * held lists and safe points, the collection triggers, sweep hooks, and allocateStatics (a class's statics object,
  * whose fields are then read only through object.ts). Every value block.ts and collector.ts export is storage
- * (Block, HEADER_BYTES, MAX_CLASS_BYTES, Collector, objectBytes); their types are not. A type-only import never is:
- * it cannot reach memory.
+ * (Block, HEADER_BYTES, MAX_CLASS_BYTES, Collector, objectBytes); their types are not. Every value of jvm/native/layout.ts
+ * (the file generated from packages/bdj/native/layout.json) is storage too: its constants are the block's header words,
+ * the bitmaps' places and the object header's words, and whoever knows them knows the object layout. A type-only
+ * import never is: it cannot reach memory.
  */
 const STORAGE_NAMES = new Set([
   'I8', 'U8', 'U16', 'I16', 'I32', 'U32', 'F32', 'F64', 'I64',
@@ -268,6 +275,8 @@ describe('object access convention', () => {
     expect(storageImports(f, "import { hold, setHolder, heapStats, afterSweep, registerClass } from '../store';\n")).toEqual([]);
     expect(storageImports(f, "import type { Block } from '../block';\nimport { type Collector, type RootSource } from '../collector';\n")).toEqual([]);
     expect(storageImports(f, "import { HEADER_BYTES } from '../block';\n")).toEqual(["1: HEADER_BYTES from '../block'"]);
+    expect(storageImports(f, "import { HEAP_TOP } from '../native/layout';\n")).toEqual(["1: HEAP_TOP from '../native/layout'"]);
+    expect(storageImports('packages/bdj-classlib/intrinsics/y.ts', "import { SLOT_BYTES } from '@seikou/bdj/jvm/native/layout';\n")).toEqual(["1: SLOT_BYTES from '@seikou/bdj/jvm/native/layout'"]);
     expect(storageImports(f, "const x = 1;\nimport * as S from '../store';\n")).toEqual(["2: * as S from '../store'"]);
     expect(storageImports(f, "export { I32 } from '../store';\n")).toEqual(["1: I32 from '../store'"]);
     expect(storageImports('packages/bdj-classlib/intrinsics/y.ts', "import { F64 } from '@seikou/bdj/jvm/store';\n")).toEqual(["1: F64 from '@seikou/bdj/jvm/store'"]);
@@ -275,15 +284,22 @@ describe('object access convention', () => {
     expect(storageImports(f, "import { U8 } from '../other';\n// import { U8 } from '../store';\n")).toEqual([]);
   });
 
+  it('the layout\'s directory may import the storage, and nothing beside it', () => {
+    expect(allowed('packages/bdj/src/jvm/native/layout.ts')).toBe(true);
+    expect(allowed('packages/bdj/src/jvm/native/driver.ts')).toBe(true);
+    expect(allowed('packages/bdj/src/jvm/natives/lang.ts')).toBe(false);
+    expect(allowed('packages/bdj/src/jvm/native.ts')).toBe(false);
+  });
+
   it('only the allowed files import the storage', () => {
-    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f));
+    const files = CONVERTED.flatMap(sources).filter((f) => !allowed(f));
     const found: string[] = [];
     for (const f of files) for (const v of storageImports(f, readFileSync(join(ROOT, f), 'utf8'))) found.push(`${f}:${v}`);
     expect(found).toEqual([]);
   });
 
   it('converted files reach Java objects only through object.ts', () => {
-    const files = CONVERTED.flatMap(sources).filter((f) => !ALLOWED.includes(f));
+    const files = CONVERTED.flatMap(sources).filter((f) => !allowed(f));
     const found: string[] = [];
     let exempt = 0;
     for (const f of files) {

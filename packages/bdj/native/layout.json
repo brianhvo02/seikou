@@ -1,0 +1,49 @@
+{
+  "licence": "SPDX-License-Identifier: LGPL-3.0-or-later",
+  "about": "The layout of the block of memory the BD-J virtual machine's Java objects live in: every offset, size and value that the TypeScript side and the C side both use. tools/bdj-native/gen-layout.ts writes layout.h and packages/bdj/src/jvm/native/layout.ts from it. An entry with an offset is a field of its section's structure, `bytes` long; an entry with a value is a constant.",
+  "sections": [
+    {
+      "name": "block",
+      "about": "The block as a whole: what is never handed out, and the allocator's units.",
+      "entries": [
+        { "name": "BLOCK_RESERVED_BYTES", "value": 8, "doc": "The bytes at the start of the block that are never handed out, so that offset 0 can mean null." },
+        { "name": "BLOCK_ALIGN", "value": 8, "doc": "Every allocation starts at a multiple of this and its size is rounded up to one." },
+        { "name": "SIZE_CLASS_MAX_BYTES", "value": 256, "doc": "The largest span served from a size class; a larger one is kept on the first-fit list." },
+        { "name": "SIZE_CLASS_COUNT", "value": 33, "doc": "The size classes' list heads, indexed by span bytes / 8 (index 0 is never used)." },
+        { "name": "BITMAP_BYTES_PER_BYTE", "value": 64, "doc": "The block bytes one bitmap byte covers: one bit per 8 bytes, so a block of M bytes at most needs M / 64 bytes of bitmap." },
+        { "name": "BLOCK_MAX_BYTES", "value": 2147483640, "doc": "The largest block: offsets stay below 2 GiB, so they fit int32 words and 32-bit arithmetic." }
+      ]
+    },
+    {
+      "name": "heap header",
+      "about": "The allocator's state, as 32-bit words at the start of the block, after the reserved bytes. The two bitmaps follow it, then the first object.",
+      "entries": [
+        { "name": "HEAP_TOP", "offset": 8, "bytes": 4, "doc": "The next never-used byte (the bump pointer); no allocation, live or freed, reaches beyond it." },
+        { "name": "HEAP_USED", "offset": 12, "bytes": 4, "doc": "The bytes allocated and not freed, each allocation rounded up to 8; the header and bitmaps are not counted." },
+        { "name": "HEAP_ALLOCATED_SINCE", "offset": 16, "bytes": 4, "doc": "The bytes allocated since the last collection." },
+        { "name": "HEAP_LIVE_AFTER", "offset": 20, "bytes": 4, "doc": "The bytes in use just after the last collection." },
+        { "name": "HEAP_SIZE", "offset": 24, "bytes": 4, "doc": "The block's size in bytes now." },
+        { "name": "HEAP_MAX", "offset": 28, "bytes": 4, "doc": "The most bytes the block may grow to (a multiple of 8)." },
+        { "name": "HEAP_LARGE_HEAD", "offset": 32, "bytes": 4, "doc": "The head of the first-fit list of free spans over 256 bytes (next offset, then size, at the span's start); 0 is an empty list." },
+        { "name": "HEAP_STARTS", "offset": 36, "bytes": 4, "doc": "The offset of the start bitmap: bit (at >> 3) & 7 of byte at >> 6 is set at the start of every live allocation." },
+        { "name": "HEAP_STARTS_BYTES", "offset": 40, "bytes": 4, "doc": "The start bitmap's length in bytes, sized for the maximum." },
+        { "name": "HEAP_MARKS", "offset": 44, "bytes": 4, "doc": "The offset of the collector's mark bitmap, laid out as the start bitmap; all clear outside a collection." },
+        { "name": "HEAP_MARKS_BYTES", "offset": 48, "bytes": 4, "doc": "The mark bitmap's length in bytes, sized for the maximum." },
+        { "name": "HEAP_HEADS", "offset": 52, "bytes": 132, "doc": "The size classes' free-list heads, one 32-bit word each by span bytes / 8; a free span's first word holds the next one's offset, and 0 ends a list." },
+        { "name": "HEAP_HEADER_BYTES", "value": 184, "doc": "The header's size, reserved bytes included: the start bitmap begins here." }
+      ]
+    },
+    {
+      "name": "object header",
+      "about": "An object's header, four 32-bit words. A field is 8 bytes at the header's end plus 8 times its slot; array elements are packed by type from the header's end, a reference element taking 4 bytes.",
+      "entries": [
+        { "name": "OBJECT_CLASS", "offset": 0, "bytes": 4, "doc": "The object's class id." },
+        { "name": "OBJECT_HASH", "offset": 4, "bytes": 4, "doc": "The identity hash in the low 31 bits; the top bit is reserved and always 0." },
+        { "name": "OBJECT_MONITOR", "offset": 8, "bytes": 4, "doc": "The index of the object's monitor in the monitor table; 0 for none." },
+        { "name": "OBJECT_LENGTH", "offset": 12, "bytes": 4, "doc": "An array's length; for any other object, the index of its native data in the data table, 0 for none." },
+        { "name": "OBJECT_HEADER_BYTES", "value": 16, "doc": "The bytes of an object's header." },
+        { "name": "SLOT_BYTES", "value": 8, "doc": "The bytes of one field slot." }
+      ]
+    }
+  ]
+}

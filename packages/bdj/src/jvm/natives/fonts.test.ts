@@ -324,7 +324,8 @@ describe('BD-J font and text natives against libbluray', () => {
           await ok('java/awt/BDGraphics', 'postInit()V', [g]);
           await ok('java/awt/BDGraphics', 'setColor(Ljava/awt/Color;)V', [g, await construct('java/awt/Color', '(IZ)V', [d.rgb, 1])]);
           await ok('java/awt/BDGraphics', 'drawString(Ljava/lang/String;II)V', [g, str(utf16(d.text)), d.x, d.y]);
-          expect(`${font.name} ${size.size} ${utf16(d.text)}: ${fnv(data)}`).toBe(`${font.name} ${size.size} ${utf16(d.text)}: ${d.bufferHash}`);
+          // the array's view is read again: drawing allocates, and the block may have grown since `data` was taken
+          expect(`${font.name} ${size.size} ${utf16(d.text)}: ${fnv(ints(buffer))}`).toBe(`${font.name} ${size.size} ${utf16(d.text)}: ${d.bufferHash}`);
         }
         const metrics = (await ok('java/awt/BDGraphics', 'getFontMetrics(Ljava/awt/Font;)Ljava/awt/FontMetrics;', [keep(jvm, jvm.heap.newObject(jvm.bootClass('java/awt/BDGraphics'))), derived])) as JObject;
         for (const s of size.stringWidths) {

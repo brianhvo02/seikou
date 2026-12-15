@@ -6,37 +6,69 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
+import {
+  BITMAP_BYTES_PER_BYTE,
+  BLOCK_MAX_BYTES,
+  BLOCK_RESERVED_BYTES,
+  HEAP_HEADER_BYTES,
+  HEAP_HEADS,
+  HEAP_LARGE_HEAD,
+  HEAP_MARKS,
+  HEAP_MARKS_BYTES,
+  HEAP_MAX,
+  HEAP_SIZE,
+  HEAP_STARTS,
+  HEAP_STARTS_BYTES,
+  HEAP_TOP,
+  HEAP_USED,
+  OBJECT_HEADER_BYTES,
+  SIZE_CLASS_COUNT,
+  SIZE_CLASS_MAX_BYTES,
+} from './native/layout';
+
 /**
  * The bytes at the start of every object: class id u32, flags and identity hash u32, monitor word u32, array length
  * u32. A field is 8 bytes at `HEADER_BYTES + 8 * slot`; array elements are packed by type from `HEADER_BYTES`, a
  * reference element taking 4 bytes.
  */
-export const HEADER_BYTES = 16;
+export const HEADER_BYTES = OBJECT_HEADER_BYTES;
 
-/** The bytes at the start of the block that are never handed out, so that offset 0 can mean null. */
-const RESERVED = 8;
 /** The largest span served from a size class; a larger one is kept on the first-fit list. */
-export const MAX_CLASS_BYTES = 256;
-const CLASS_COUNT = MAX_CLASS_BYTES / 8 + 1;
-/** The largest block: offsets stay below 2 GiB, so they fit the int32 words of quickened code and 32-bit arithmetic. */
-const MAX_BLOCK = 0x7ffffff8;
+export const MAX_CLASS_BYTES = SIZE_CLASS_MAX_BYTES;
+
+// The header's words, as indices into the block's 32-bit views.
+const TOP = HEAP_TOP >>> 2;
+const USED = HEAP_USED >>> 2;
+const SIZE = HEAP_SIZE >>> 2;
+const MAX = HEAP_MAX >>> 2;
+const LARGE = HEAP_LARGE_HEAD >>> 2;
+const HEADS = HEAP_HEADS >>> 2;
+const STARTS = HEAP_STARTS >>> 2;
+const STARTS_BYTES = HEAP_STARTS_BYTES >>> 2;
+const MARKS = HEAP_MARKS >>> 2;
+const MARKS_BYTES = HEAP_MARKS_BYTES >>> 2;
 
 /** Rounds up to a multiple of 8 with arithmetic that does not wrap at 32 bits. */
 const round8 = (n: number): number => Math.ceil(n / 8) * 8;
 
+/** The bytes of each bitmap for a block of at most `max` bytes: one bit per 8 bytes, rounded up to 8. */
+const bitmapBytes = (max: number): number => round8(Math.ceil(max / BITMAP_BYTES_PER_BYTE));
+
 /**
  * One contiguous block of memory with an allocator. A reference is an object's byte offset in the block and 0 is
- * null. `starts`, `top`, `used`, `heads`, `capacity` and `vf64` are the allocator's own state, public only so that
- * the store's allocation of small objects (store.ts allocateObject) can do what `alloc` does without a call: nothing
- * else may touch them. The block grows by making a new, larger `ArrayBuffer` and copying, so every view is replaced then: code must
- * read the view fields afresh after anything that may allocate and never keep a view across one.
+ * null. All of the allocator's state is in the block itself, laid out by `native/layout.ts`: after 8 reserved bytes, a
+ * header of 32-bit words (the bump pointer, the bytes in use, the collection accounting, the block's size and maximum,
+ * the free lists' heads, and where the two bitmaps are), then the start bitmap and the collector's mark bitmap, each
+ * sized for the block's maximum, then the objects. Another party that reads and writes the same words, or a second
+ * `Block` attached to the same bytes (`Block.attach`), allocates from the same heap. The block grows by making a new,
+ * larger `ArrayBuffer` and copying, so every view is replaced then: code must read the view fields afresh after
+ * anything that may allocate and never keep a view across one.
  *
  * Free spans are kept in size classes for 8 to 256 bytes, each a list threaded through the freed spans themselves
  * (the first 4 bytes of a free span hold the next span's offset), and one first-fit list for larger spans (next
  * offset, then size). Neighbouring free spans are not merged: coalescing is left out.
  */
 export class Block {
-  private readonly maxBytes: number;
   private buffer: ArrayBuffer;
   private v8: Int8Array;
   private v16u: Uint16Array;
@@ -44,22 +76,14 @@ export class Block {
   private v32: Int32Array;
   private v32u: Uint32Array;
   private vf32: Float32Array;
-  /** The block as 64-bit floats (`f64`); the store's fast path zeroes reused spans through it. */
-  vf64: Float64Array;
+  private vf64: Float64Array;
   private v64: BigInt64Array;
-  /** One bit per 8 bytes of the block: set at the start of every live object. */
-  starts: Uint8Array;
-  /** The next never-used byte. */
-  top = RESERVED;
-  /** The bytes allocated and not freed (usedBytes). */
-  used = 0;
-  /** Head of each size class's free list, by span bytes / 8; 0 is an empty list. */
-  readonly heads = new Int32Array(CLASS_COUNT);
-  private largeHead = 0;
+  /** The start bitmap, a view of its place in the block. */
+  private starts: Uint8Array;
+  /** The mark bitmap, a view of its place in the block. */
+  private marks: Uint8Array;
   /** How many times the block has grown: every view is replaced each time. */
   grows = 0;
-  /** The buffer's size in bytes (kept apart: reading an ArrayBuffer's byteLength is a call without a JIT). */
-  capacity: number;
   /**
    * Test mode (the store's stress mode): growing detaches the old buffer, so that a view taken before the growth reads
    * as empty and writes nothing, as a WebAssembly memory's old buffer would once it grows. Off otherwise: a stale view
@@ -67,20 +91,80 @@ export class Block {
    */
   detachOnGrow = false;
 
-  constructor(opts: { initialBytes: number; maxBytes: number }) {
-    this.maxBytes = Math.min(Math.floor(opts.maxBytes / 8) * 8, MAX_BLOCK);
-    const initial = Math.min(Math.max(round8(opts.initialBytes), 64), this.maxBytes);
-    this.buffer = new ArrayBuffer(initial);
-    this.capacity = initial;
-    this.starts = new Uint8Array(Math.ceil(initial / 64));
-    this.v8 = new Int8Array(this.buffer);
-    this.v16u = new Uint16Array(this.buffer);
-    this.v16 = new Int16Array(this.buffer);
-    this.v32 = new Int32Array(this.buffer);
-    this.v32u = new Uint32Array(this.buffer);
-    this.vf32 = new Float32Array(this.buffer);
-    this.vf64 = new Float64Array(this.buffer);
-    this.v64 = new BigInt64Array(this.buffer);
+  /**
+   * A new, empty block of `initialBytes` that may grow to `maxBytes` (rounded down to 8). The header and both bitmaps
+   * (each `maxBytes / 64` bytes) come first, so a block asked to start smaller than they are and 64 bytes more starts
+   * at that size; a maximum too small to hold them and one object is refused with a RangeError.
+   */
+  constructor(opts: { initialBytes: number; maxBytes: number } | { attach: ArrayBuffer }) {
+    if ('attach' in opts) {
+      this.buffer = opts.attach;
+      Block.validate(new Int32Array(this.buffer));
+    } else {
+      const max = Math.min(Math.floor(opts.maxBytes / 8) * 8, BLOCK_MAX_BYTES);
+      const bitmap = bitmapBytes(max);
+      const first = Block.overhead(max);
+      if (!(max >= first + 8)) throw new RangeError(`a block of at most ${opts.maxBytes} bytes cannot hold its header, its bitmaps and an object`);
+      const initial = Math.min(Math.max(round8(opts.initialBytes), first + 64), max);
+      this.buffer = new ArrayBuffer(initial);
+      const h = new Int32Array(this.buffer);
+      h[TOP] = first;
+      h[SIZE] = initial;
+      h[MAX] = max;
+      h[STARTS] = HEAP_HEADER_BYTES;
+      h[STARTS_BYTES] = bitmap;
+      h[MARKS] = HEAP_HEADER_BYTES + bitmap;
+      h[MARKS_BYTES] = bitmap;
+    }
+    const buffer = this.buffer;
+    const h = new Int32Array(buffer);
+    this.v8 = new Int8Array(buffer);
+    this.v16u = new Uint16Array(buffer);
+    this.v16 = new Int16Array(buffer);
+    this.v32 = h;
+    this.v32u = new Uint32Array(buffer);
+    this.vf32 = new Float32Array(buffer);
+    this.vf64 = new Float64Array(buffer);
+    this.v64 = new BigInt64Array(buffer);
+    this.starts = new Uint8Array(buffer, h[STARTS]!, h[STARTS_BYTES]!);
+    this.marks = new Uint8Array(buffer, h[MARKS]!, h[MARKS_BYTES]!);
+  }
+
+  /** The bytes before the first object in a block of at most `maxBytes`: the header and the two bitmaps. */
+  static overhead(maxBytes: number): number {
+    return HEAP_HEADER_BYTES + 2 * bitmapBytes(Math.min(Math.floor(maxBytes / 8) * 8, BLOCK_MAX_BYTES));
+  }
+
+  /**
+   * A block over `buffer`, whose header already describes it (a block's bytes, or memory another party laid out the
+   * same way): everything is read from the header and nothing is written. Throws when the header does not fit the
+   * buffer.
+   */
+  static attach(buffer: ArrayBuffer): Block {
+    return new Block({ attach: buffer });
+  }
+
+  /** Throws unless the header in `h` describes a block of `h`'s length laid out as `native/layout.ts` says. */
+  private static validate(h: Int32Array): void {
+    const bytes = h.length * 4;
+    const fail = (why: string): never => {
+      throw new Error(`these ${bytes} bytes are not a block: ${why}`);
+    };
+    if (bytes < HEAP_HEADER_BYTES || bytes % 8 !== 0) fail('too short, or not a multiple of 8');
+    const max = h[MAX]!;
+    if (h[SIZE] !== bytes) fail(`the header gives a size of ${h[SIZE]}`);
+    if (max < bytes || max > BLOCK_MAX_BYTES || max % 8 !== 0) fail(`the header gives a maximum of ${max}`);
+    const bitmap = bitmapBytes(max);
+    if (h[STARTS] !== HEAP_HEADER_BYTES || h[STARTS_BYTES] !== bitmap || h[MARKS] !== HEAP_HEADER_BYTES + bitmap || h[MARKS_BYTES] !== bitmap) {
+      fail('the bitmaps are not where the layout puts them');
+    }
+    const top = h[TOP]!;
+    if (top < HEAP_HEADER_BYTES + 2 * bitmap || top > bytes || top % 8 !== 0) fail(`the header gives a top of ${top}`);
+    if (h[USED]! < 0 || h[USED]! > top) fail(`the header gives ${h[USED]} bytes in use`);
+    for (let k = 0; k < SIZE_CLASS_COUNT; k++) {
+      const at = h[HEADS + k]!;
+      if (at !== 0 && (at < 0 || at >= top || at % 8 !== 0)) fail(`size class ${k} starts at ${at}`);
+    }
   }
 
   /** The block as bytes. */
@@ -101,10 +185,16 @@ export class Block {
   get i64(): BigInt64Array { return this.v64; }
 
   /** The offset just past the last byte ever handed out; no allocation, live or freed, reaches beyond it. */
-  get highWater(): number { return this.top; }
+  get highWater(): number { return this.v32[TOP]!; }
 
-  /** The sum of the sizes (rounded up to 8) of the allocations not yet freed. */
-  get usedBytes(): number { return this.used; }
+  /** The sum of the sizes (rounded up to 8) of the allocations not yet freed; the header and bitmaps are not counted. */
+  get usedBytes(): number { return this.v32[USED]!; }
+
+  /** The offset of the first byte an object may take: just past the header and the two bitmaps. */
+  get firstObject(): number { return this.v32[MARKS]! + this.v32[MARKS_BYTES]!; }
+
+  /** The most bytes the block may grow to. */
+  get maxBytes(): number { return this.v32[MAX]!; }
 
   /**
    * Bytes for an object, zeroed and 8-byte aligned; 0 when there is no room even after growing to the maximum, and
@@ -112,16 +202,17 @@ export class Block {
    * to a multiple of 8; 0 gets the smallest span, 8 bytes, since an object always has a header.
    */
   alloc(bytes: number): number {
-    if (!(bytes >= 0 && bytes <= this.maxBytes)) return 0;
+    let h = this.v32;
+    if (!(bytes >= 0 && bytes <= h[MAX]!)) return 0;
     // the maximum is under 2 GiB, so 32-bit arithmetic rounds it safely
     const n = bytes <= 8 ? 8 : (bytes + 7) & ~7;
     let at: number;
     if (n <= MAX_CLASS_BYTES) {
       // the size class's free list, inline: this runs for nearly every object
-      const k = n >>> 3;
-      at = this.heads[k]!;
+      const k = HEADS + (n >>> 3);
+      at = h[k]!;
       if (at !== 0) {
-        this.heads[k] = this.v32u[at >>> 2]!;
+        h[k] = h[at >>> 2]!;
         const f = this.vf64;
         for (let i = at >>> 3, end = (at + n) >>> 3; i < end; i++) f[i] = 0;
       }
@@ -130,13 +221,16 @@ export class Block {
       if (at !== 0) this.v8.fill(0, at, at + n);
     }
     if (at === 0) {
-      if (this.top + n > this.capacity && !this.grow(this.top + n)) return 0;
+      at = h[TOP]!;
+      if (at + n > h[SIZE]!) {
+        if (!this.grow(at + n)) return 0;
+        h = this.v32;
+      }
       // never handed out before, so still zero
-      at = this.top;
-      this.top += n;
+      h[TOP] = at + n;
     }
     this.starts[at >>> 6] |= 1 << ((at >>> 3) & 7);
-    this.used += n;
+    h[USED] = h[USED]! + n;
     return at;
   }
 
@@ -146,10 +240,7 @@ export class Block {
    */
   free(at: number, bytes: number): void {
     if (!this.isObject(at)) throw new Error(`free of ${at}, which is not the start of a live allocation`);
-    const n = Math.max(round8(bytes), 8);
-    this.starts[at >>> 6] &= ~(1 << ((at >>> 3) & 7));
-    this.used -= n;
-    this.release(at, n);
+    this.freeSpan(at, Math.max(round8(bytes), 8));
   }
 
   /**
@@ -158,21 +249,30 @@ export class Block {
    */
   freeSpan(at: number, n: number): void {
     this.starts[at >>> 6] &= ~(1 << ((at >>> 3) & 7));
-    this.used -= n;
+    this.v32[USED] = this.v32[USED]! - n;
     this.release(at, n);
   }
 
   /**
    * One bit per 8 bytes of the block, set at the start of every live allocation (bit `(at >>> 3) & 7` of byte
-   * `at >>> 6`). The collector reads it to walk the allocations; it is replaced when the block grows.
+   * `at >>> 6`): a view of the start bitmap in the block. The collector reads it to walk the allocations; it is
+   * replaced when the block grows.
    */
   get startBits(): Uint8Array {
     return this.starts;
   }
 
+  /**
+   * The collector's mark bitmap, laid out as the start bitmap: a view of its place in the block, all clear outside a
+   * collection. It is replaced when the block grows.
+   */
+  get markBits(): Uint8Array {
+    return this.marks;
+  }
+
   /** Whether `at` is the start of a live object. Safe for any number. */
   isObject(at: number): boolean {
-    if (!Number.isInteger(at) || at < RESERVED || at >= this.top || (at & 7) !== 0) return false;
+    if (!Number.isInteger(at) || at < BLOCK_RESERVED_BYTES || at >= this.v32[TOP]! || (at & 7) !== 0) return false;
     return (this.starts[at >>> 6]! & (1 << ((at >>> 3) & 7))) !== 0;
   }
 
@@ -181,10 +281,11 @@ export class Block {
    * given; freeing any other allocation or allocating during the walk is not allowed.
    */
   objects(visit: (at: number) => void): void {
-    const end = this.top;
+    const end = this.v32[TOP]!;
+    const starts = this.starts;
     const last = (end - 1) >>> 6;
-    for (let i = RESERVED >>> 6; i <= last; i++) {
-      const bits = this.starts[i]!;
+    for (let i = this.firstObject >>> 6; i <= last; i++) {
+      const bits = starts[i]!;
       if (bits === 0) continue;
       for (let bit = 0; bit < 8; bit++) {
         if ((bits & (1 << bit)) === 0) continue;
@@ -196,24 +297,27 @@ export class Block {
   }
 
   private release(at: number, n: number): void {
+    const h = this.v32;
     if (n <= MAX_CLASS_BYTES) {
-      this.v32u[at >>> 2] = this.heads[n >>> 3]!;
-      this.heads[n >>> 3] = at;
+      const k = HEADS + (n >>> 3);
+      h[at >>> 2] = h[k]!;
+      h[k] = at;
     } else {
-      this.v32u[at >>> 2] = this.largeHead;
-      this.v32u[(at >>> 2) + 1] = n;
-      this.largeHead = at;
+      h[at >>> 2] = h[LARGE]!;
+      h[(at >>> 2) + 1] = n;
+      h[LARGE] = at;
     }
   }
 
   private takeLarge(n: number): number {
+    const h = this.v32;
     let prev = 0;
-    for (let at = this.largeHead; at !== 0; prev = at, at = this.v32u[at >>> 2]!) {
-      const size = this.v32u[(at >>> 2) + 1]!;
+    for (let at = h[LARGE]!; at !== 0; prev = at, at = h[at >>> 2]!) {
+      const size = h[(at >>> 2) + 1]!;
       if (size < n) continue;
-      const next = this.v32u[at >>> 2]!;
-      if (prev === 0) this.largeHead = next;
-      else this.v32u[prev >>> 2] = next;
+      const next = h[at >>> 2]!;
+      if (prev === 0) h[LARGE] = next;
+      else h[prev >>> 2] = next;
       if (size > n) this.release(at + n, size - n);
       return at;
     }
@@ -222,8 +326,9 @@ export class Block {
 
   /** Replaces the buffer and every view with a larger copy holding at least `needed` bytes; false at the maximum. */
   private grow(needed: number): boolean {
-    if (needed > this.maxBytes) return false;
-    const size = Math.min(Math.max(this.buffer.byteLength * 2, round8(needed)), this.maxBytes);
+    const max = this.v32[MAX]!;
+    if (needed > max) return false;
+    const size = Math.min(Math.max(this.v32[SIZE]! * 2, round8(needed)), max);
     let buffer: ArrayBuffer;
     // ArrayBuffer.prototype.transfer (ES2024, in every supported browser and Node 24; not in the project's type lib)
     if (this.detachOnGrow) buffer = (this.buffer as ArrayBuffer & { transfer(length: number): ArrayBuffer }).transfer(size);
@@ -231,19 +336,19 @@ export class Block {
       buffer = new ArrayBuffer(size);
       new Uint8Array(buffer).set(this.v8);
     }
-    const starts = new Uint8Array(Math.ceil(size / 64));
-    starts.set(this.starts);
+    const h = new Int32Array(buffer);
+    h[SIZE] = size;
     this.buffer = buffer;
-    this.capacity = size;
-    this.starts = starts;
     this.v8 = new Int8Array(buffer);
     this.v16u = new Uint16Array(buffer);
     this.v16 = new Int16Array(buffer);
-    this.v32 = new Int32Array(buffer);
+    this.v32 = h;
     this.v32u = new Uint32Array(buffer);
     this.vf32 = new Float32Array(buffer);
     this.vf64 = new Float64Array(buffer);
     this.v64 = new BigInt64Array(buffer);
+    this.starts = new Uint8Array(buffer, h[STARTS]!, h[STARTS_BYTES]!);
+    this.marks = new Uint8Array(buffer, h[MARKS]!, h[MARKS_BYTES]!);
     this.grows++;
     return true;
   }

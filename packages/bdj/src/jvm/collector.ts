@@ -19,11 +19,15 @@
  * - An object's size is `objectBytes(shape, length)`, the number it is allocated and freed with.
  *
  * Marking is iterative, with an explicit stack, so a deep object graph cannot overflow the JavaScript stack. The marks
- * are a bitmap laid out as the block's start bits (one bit per 8 bytes): the sweep takes `starts & ~marks` a byte at a
+ * are a bitmap in the block, laid out as its start bits (one bit per 8 bytes): the sweep takes `starts & ~marks` a byte at a
  * time, so it touches the dead objects only, and the survivors need no unmarking (the bitmap is cleared at the end).
  */
 
 import { HEADER_BYTES, MAX_CLASS_BYTES, type Block } from './block';
+import { HEAP_HEADS, HEAP_USED } from './native/layout';
+
+const HEADS = HEAP_HEADS >>> 2;
+const USED = HEAP_USED >>> 2;
 
 /** What the collector needs to know of a class to size and trace its objects. */
 export interface ObjectShape {
@@ -54,8 +58,8 @@ export class Collector {
   private readonly sources: RootSource[] = [];
   private stack = new Uint32Array(1024);
   private depth = 0;
-  /** The mark bitmap, as long as the block's start bits; all clear outside a collection. */
-  private marks = new Uint8Array(0);
+  /** The block's mark bitmap, read at the start of each collection (the block does not grow during one). */
+  private marks: Uint8Array = new Uint8Array(0);
 
   /** Test mode: freed memory is filled with 0xDD before it is freed, so a use of a freed object shows. */
   stress = false;
@@ -89,8 +93,7 @@ export class Collector {
    * mark bit is cleared again (and nothing has been freed when it came while marking).
    */
   collect(onFree?: (at: number) => void): number {
-    const starts = this.block.startBits;
-    if (this.marks.length !== starts.length) this.marks = new Uint8Array(starts.length);
+    this.marks = this.block.markBits;
     try {
       this.mark();
       return this.sweep(onFree);
@@ -98,13 +101,14 @@ export class Collector {
       this.depth = 0;
       throw err;
     } finally {
-      this.marks.fill(0);
+      // a mark is set only at an object's start, below the top
+      this.marks.fill(0, this.block.firstObject >>> 6, (this.block.highWater + 63) >>> 6);
     }
   }
 
   /** Whether no object is marked (true outside a collection, even after one that threw). */
   marksClear(): boolean {
-    return this.marks.every((b) => b === 0);
+    return this.block.markBits.every((b) => b === 0);
   }
 
   /** Throws unless `at` is the start of a live object; its message names the offset. */
@@ -220,13 +224,14 @@ export class Collector {
     const end = block.highWater;
     const last = (end - 1) >>> 6;
     const shapes = this.shapes;
-    const heads = block.heads;
+    const i32 = block.i32;
     const marks = this.marks;
     let freed = 0;
     // the size-class frees are done here, inline (as Block.freeSpan does them), and counted off the block at the end
     let small = 0;
     try {
-      for (let i = 0; i <= last; i++) {
+      // the header and the bitmaps come before the first object, and have no start bits
+      for (let i = block.firstObject >>> 6; i <= last; i++) {
         const dead = starts[i]! & ~marks[i]!;
         if (dead === 0) continue;
         for (let bit = 0; bit < 8; bit++) {
@@ -247,8 +252,8 @@ export class Collector {
           if (this.stress) block.i8.fill(-0x23, at, at + n);
           if (n <= MAX_CLASS_BYTES) {
             starts[i] = starts[i]! & ~(1 << bit);
-            u32[at >>> 2] = heads[n >>> 3]!;
-            heads[n >>> 3] = at;
+            u32[at >>> 2] = i32[HEADS + (n >>> 3)]!;
+            i32[HEADS + (n >>> 3)] = at;
             small += n;
           } else {
             block.freeSpan(at, n);
@@ -257,7 +262,7 @@ export class Collector {
         }
       }
     } finally {
-      block.used -= small;
+      i32[USED] = i32[USED]! - small;
     }
     return freed;
   }

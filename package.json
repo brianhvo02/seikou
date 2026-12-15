@@ -31,6 +31,7 @@
     "bdj-trace:build": "tools/bdj-trace/build.sh",
     "bdj-classlib:build": "tools/bdj-classlib/build.sh",
     "bdj-classlib:collect": "tools/bdj-classlib/collect.sh",
+    "bdj-native:layout": "tsx tools/bdj-native/gen-layout.ts",
     "vm-trace:golden": "tools/vm-trace/golden.sh",
     "bdj-trace:golden": "tools/bdj-trace/golden.sh",
     "bdj-trace:freetype-golden": "tools/bdj-trace/freetype-golden.sh",
