@@ -82,14 +82,14 @@ import {
 import type { Jvm } from '../jvm';
 import { ACC_ABSTRACT, JClass, LoadPending, externalName, selectMethod, type JMethod } from '../loader';
 import { classOf, getStatic, setStatic } from '../object';
-import { CLASSES, I32, STRESS, U32, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
+import { CLASSES, F32, F64, I32, I64, STRESS, U32, allocate, allocateObject, atSafePoint, check, classForId, collectNow, hold, instanceBytes, setHolder } from '../store';
 import { JThread, prune } from '../threads';
 import { JavaThrowable, type JObject, type JValue, type Ref } from '../values';
 import { DECLINE } from '../natives/intrinsics/common';
 import { linkCallSite } from '../natives/invoke';
 import { OPCODE_LENGTH, RETURN_NAMES, returnOpcode } from './code-check';
 import type { NativeModule } from './module';
-import { NoRoomForTables, codeFor, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved, midWorkCollectionsForced, tableLoneMethod, withTableRetry } from './tables';
+import { NoRoomForTables, codeFor, writtenCode, codeRejection, methodBeside, methodRecordAt, methodShape, tableHandlerResolved, midWorkCollectionsForced, tableLoneMethod, withTableRetry } from './tables';
 import {
   EXIT_BUDGET,
   EXIT_CALL,
@@ -116,6 +116,7 @@ import {
   METHOD_CODE_LENGTH,
   METHOD_FLAGS,
   METHOD_IS_LIVE,
+  METHOD_SHAPE,
   MONITOR_ENTER,
   NO_OPCODE,
   QUICK_ANEWARRAY,
@@ -135,8 +136,11 @@ import {
   QUICK_NEW,
   QUICK_NEWARRAY,
   RESOLVE_CATCH,
+  SLOT_BYTES,
+  SLOT_HIGH,
   THREAD_BUDGET,
   THREAD_DEPTH,
+  THREAD_BASE,
   THREAD_ENTRY_DEPTH,
   THREAD_EXCEPTION,
   THREAD_EXIT_A,
@@ -145,6 +149,7 @@ import {
   THREAD_PC,
   THREAD_SP,
   THREAD_UNWIND_FROM,
+  THREAD_VALUES,
   THROW_NEW_ARITHMETIC,
   THROW_NEW_ARRAY_INDEX,
   THROW_NEW_ARRAY_STORE,
@@ -164,6 +169,8 @@ import {
   popNativeFrame,
   pushNativeFrame,
   pushNativeFrameOnTop,
+  pushNativeMarker,
+  nativeTopFrame,
   readSlot,
   setNativeFrameContinuation,
   setNativeFrameLock,
@@ -324,12 +331,16 @@ function drive(jvm: Jvm, t: JThread, run: Run): ExitReason {
 function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
   const native = moduleOf(jvm);
   const n = t.native!;
+  const at = n.at;
   const threads = jvm.threads;
+  // profiling (a debug aid) runs one instruction at a time, to know which method each one ran in; it is set between
+  // runs of the scheduler, never while a thread runs
+  const prof = bytecodeProfile();
   for (;;) {
     if (t.state === 'terminated' || run.outcome !== null) return 'finished';
     if (t.state !== 'runnable') return 'blocked';
     if (threads.preempted) return 'budget';
-    if (n.depth() === 0) {
+    if (U32[(at + THREAD_DEPTH) >>> 2] === 0) {
       // a thread with no frame left: ended, by an exception no frame took if one is pending
       const exc = pending(t);
       if (exc !== 0) {
@@ -339,12 +350,13 @@ function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
       return 'finished';
     }
     if (run.left <= 0) return 'budget';
-    if (retrying.delete(t)) {
+    if (n.retrying) {
       // the allocation that found no room, after the collection the slice ended for: here, so that its success or
       // its second failure counts as the TypeScript interpreter counts it (retryAfterCollection)
+      n.retrying = false;
       try {
-        if (!allocateInTypeScript(jvm, t, topMethod(jvm, t), nativeRecord(t).pc, run)) {
-          retrying.add(t);
+        if (!allocateInTypeScript(jvm, t, topMethod(jvm, t), U32[(at + THREAD_PC) >>> 2]!, run)) {
+          n.retrying = true;
           return 'budget';
         }
       } catch (e) {
@@ -352,22 +364,22 @@ function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
       }
       continue;
     }
-    U32[(n.at + THREAD_ENTRY_DEPTH) >>> 2] = run.entry === 0 ? 1 : run.entry;
-    // profiling (a debug aid) runs one instruction at a time, to know which method each one ran in
-    const prof = bytecodeProfile();
-    const give = prof !== null ? 1 : Math.min(run.slice, run.left, 0x7fffffff);
+    U32[(at + THREAD_ENTRY_DEPTH) >>> 2] = run.entry === 0 ? 1 : run.entry;
+    const left = run.left;
+    const give = prof !== null ? 1 : run.slice < left ? (run.slice < 0x7fffffff ? run.slice : 0x7fffffff) : left < 0x7fffffff ? left : 0x7fffffff;
     const depth = prof !== null ? n.depth() : 0;
     const before = prof !== null ? n.method(depth - 1) : null;
     const exit = runLoop(native, t, give);
-    run.observe?.(exit);
+    if (run.observe !== undefined) run.observe(exit);
     // the C code may have written anything in the block: every read below goes through the views as they are now
-    const used = give - (exit === EXIT_BUDGET ? 0 : I32[(n.at + THREAD_BUDGET) >>> 2]!);
-    run.left -= used;
+    const used = give - (exit === EXIT_BUDGET ? 0 : I32[(at + THREAD_BUDGET) >>> 2]!);
+    run.left = left - used;
     if (prof !== null && before !== null && used > 0) prof.bytecodes.set(before, (prof.bytecodes.get(before) ?? 0) + used);
     const scopes = t.scopes.length;
     const mark = t.held.length;
     try {
-      if (handle(jvm, t, exit, run)) return 'budget';
+      if (exit === EXIT_CALL) callExit(jvm, t);
+      else if (handle(jvm, t, exit, run)) return 'budget';
     } catch (e) {
       raise(jvm, t, e);
     } finally {
@@ -381,12 +393,6 @@ function driveOn(jvm: Jvm, t: JThread, run: Run): ExitReason {
     }
   }
 }
-
-/**
- * The threads whose top instruction is an allocation that found no room, the slice ended for a collection: the driver
- * carries it out before the loop runs the thread again.
- */
-const retrying = new WeakSet<JThread>();
 
 /** Sets the exception `t`'s next run unwinds (0 for none), its search from the top frame's first entry. */
 function setPending(t: JThread, exc: number): void {
@@ -407,12 +413,15 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
     callExit(jvm, t);
     return false;
   }
-  const rec = nativeRecord(t);
+  const at = t.native!.at;
+  const exitA = U32[(at + THREAD_EXIT_A) >>> 2]!;
+  const exitB = U32[(at + THREAD_EXIT_B) >>> 2]!;
+  const pc = U32[(at + THREAD_PC) >>> 2]!;
   switch (exit) {
     case EXIT_BUDGET:
       return false;
     case EXIT_NEEDS_STACK: {
-      const grown = growNativeThread(t, rec.exitA, rec.exitB);
+      const grown = growNativeThread(t, exitA, exitB);
       if (grown === 'overflow') throw new PendingThrow('java/lang/StackOverflowError');
       if (grown === 'no-room') return noRoom(jvm, t, run);
       t.allocFailedAt = -1;
@@ -421,13 +430,13 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
       return false;
     }
     case EXIT_RETURNED:
-      returned(jvm, t, rec.exitA, rec.exitB, rec.pc, run);
+      returned(jvm, t, exitA, exitB, pc, run);
       return false;
     case EXIT_THROW:
-      thrownOut(jvm, t, rec.pc, run);
+      thrownOut(jvm, t, pc, run);
       return false;
     case EXIT_THROW_NEW: {
-      const e = throwNewException(jvm, t, rec.exitA, rec.exitB);
+      const e = throwNewException(jvm, t, exitA, exitB);
       t.quiet++;
       let exc: JObject;
       try {
@@ -435,48 +444,48 @@ function handle(jvm: Jvm, t: JThread, exit: number, run: Run): boolean {
       } finally {
         t.quiet--;
       }
-      run.named = { exc, kind: rec.exitA, detail: rec.exitB };
+      run.named = { exc, kind: exitA, detail: exitB };
       setPending(t, exc);
       return false;
     }
     case EXIT_RESOLVE:
-      if (rec.exitA === RESOLVE_CATCH) {
-        resolveCatch(jvm, t, rec.exitB);
+      if (exitA === RESOLVE_CATCH) {
+        resolveCatch(jvm, t, exitB);
         return false;
       }
       // the instruction runs again (once quickened): it is counted once
-      if (resolveInBlock(jvm, t, topMethod(jvm, t), rec.pc, rec.exitA)) run.left += 1;
+      if (resolveInBlock(jvm, t, topMethod(jvm, t), pc, exitA)) run.left += 1;
       return false;
     case EXIT_INIT_CLASS:
-      if (initThenQuicken(jvm, t, topMethod(jvm, t), rec.pc, rec.exitA)) run.left += 1;
+      if (initThenQuicken(jvm, t, topMethod(jvm, t), pc, exitA)) run.left += 1;
       return false;
     case EXIT_NO_ROOM:
-      if (allocateInTypeScript(jvm, t, topMethod(jvm, t), rec.pc, run)) return false;
-      retrying.add(t);
+      if (allocateInTypeScript(jvm, t, topMethod(jvm, t), pc, run)) return false;
+      t.native!.retrying = true;
       return true;
     case EXIT_MONITOR: {
-      const o = rec.exitB as JObject;
+      const o = exitB as JObject;
       // the loop checked that the reference lies inside the objects; code that forges one may still name no object
       if (!isObject(o)) throw new PendingThrow('java/lang/VerifyError', `a value used as what it is not (${o})`);
-      if (rec.exitA === MONITOR_ENTER) {
+      if (exitA === MONITOR_ENTER) {
         // blocked: the thread enters the monitor when it runs the instruction again
         if (!jvm.threads.monitorEnter(t, o)) return false;
       } else {
         jvm.threads.monitorExit(t, o);
       }
-      setNativeSp(t, rec.sp - 1);
-      setNativeFramePc(t, rec.pc + 1, rec.pc + 1);
+      setNativeSp(t, U32[(at + THREAD_SP) >>> 2]! - 1);
+      setNativeFramePc(t, pc + 1, pc + 1);
       return false;
     }
     case EXIT_HOOK:
-      runHook(jvm, t, rec.pc);
+      runHook(jvm, t, pc);
       return false;
     case EXIT_UNSUPPORTED: {
-      const what = rec.exitA === NO_OPCODE ? 'a frame it cannot run' : `opcode 0x${rec.exitA.toString(16)}${rec.exitB !== 0 ? ` (wide 0x${rec.exitB.toString(16)})` : ''}`;
-      throw new Error(`fatal: the C loop does not carry out ${what} at pc ${rec.pc} of ${topMethod(jvm, t).nativeKey}`);
+      const what = exitA === NO_OPCODE ? 'a frame it cannot run' : `opcode 0x${exitA.toString(16)}${exitB !== 0 ? ` (wide 0x${exitB.toString(16)})` : ''}`;
+      throw new Error(`fatal: the C loop does not carry out ${what} at pc ${pc} of ${topMethod(jvm, t).nativeKey}`);
     }
     default:
-      throw new Error(`fatal: the C loop exited with ${EXIT_NAMES[exit] ?? exit} at pc ${rec.pc} of thread #${t.id}`);
+      throw new Error(`fatal: the C loop exited with ${EXIT_NAMES[exit] ?? exit} at pc ${pc} of thread #${t.id}`);
   }
 }
 
@@ -801,7 +810,7 @@ export function completeNative(jvm: Jvm, t: JThread, r: NativeResult): void {
     }
     const f = nativeFrame(t, depth - 1);
     if (r !== undefined) {
-      const desc = returns.get(t)?.[depth - 1];
+      const desc = n.returns[depth - 1];
       if (desc === undefined) throw new Error(`no native call is pending at frame ${depth - 1} of thread #${t.id}`);
       // a long a native answers is taken to 64 bits, as a slot holds it
       writeSlot(t, f.sp, desc, desc === 'J' ? BigInt.asIntN(64, r as bigint) : r);
@@ -878,7 +887,7 @@ export function executeMethodNative(jvm: Jvm, native: NativeModule, m: JMethod, 
     t.scopes.length = 0;
     t.held.length = Math.min(t.held.length, held);
     running.delete(t);
-    returns.delete(t);
+    n.returns.length = 0;
     if (own) n.finish();
   }
 }
@@ -987,7 +996,7 @@ function methodOf(jvm: Jvm, id: number): JMethod {
 
 /** The method of `t`'s top frame. */
 function topMethod(jvm: Jvm, t: JThread): JMethod {
-  return methodOf(jvm, nativeFrame(t, t.native!.depth() - 1).method);
+  return methodOf(jvm, U32[(nativeTopFrame(t) + FRAME_METHOD) >>> 2]!);
 }
 
 /** Whether `at` is a live object's offset. */
@@ -1028,7 +1037,7 @@ function throwNewException(jvm: Jvm, t: JThread, kind: number, detail: number): 
     case THROW_NEW_NEGATIVE_ARRAY_SIZE:
       return { cls: 'java/lang/NegativeArraySizeException', message: null };
     case THROW_NEW_CLASS_CAST: {
-      const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+      const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
       const o = U32[slotAddress(t, sp - 1) >>> 2]!;
       return { cls: 'java/lang/ClassCastException', message: `${name(U32[o >>> 2]!)} cannot be cast to ${name(detail)}` };
     }
@@ -1039,7 +1048,7 @@ function throwNewException(jvm: Jvm, t: JThread, kind: number, detail: number): 
     case THROW_NEW_INCOMPATIBLE_CLASS_CHANGE: {
       // invokeinterface on a receiver whose class does not implement the method's interface
       const resolved = methodOf(jvm, detail);
-      const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+      const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
       const o = U32[slotAddress(t, sp - resolved.argSlots) >>> 2]!;
       return { cls: 'java/lang/IncompatibleClassChangeError', message: `Class ${name(U32[o >>> 2]!)} does not implement the requested interface ${externalName(resolved.cls.name)}` };
     }
@@ -1103,9 +1112,6 @@ function runHook(jvm: Jvm, t: JThread, pc: number): void {
 }
 
 // --- calls ---------------------------------------------------------------------------------------------------------
-
-/** By thread, the return descriptor of the native call pending at each frame (by index), for the value its chain ends with. */
-const returns = new WeakMap<JThread, string[]>();
 
 const slotsOf = (desc: string): number => (desc === 'J' || desc === 'D' ? 2 : 1);
 
@@ -1177,37 +1183,159 @@ function hasRecord(m: JMethod): boolean {
   return rec !== 0 && (U32[(rec + METHOD_FLAGS) >>> 2]! & METHOD_IS_LIVE) !== 0;
 }
 
+/** The kinds of a value in a slot, as a call reads its arguments and writes its result. */
+const KIND_INT = 0;
+const KIND_FLOAT = 1;
+const KIND_LONG = 2;
+const KIND_DOUBLE = 3;
+const KIND_REF = 4;
+const KIND_VOID = 5;
+
+/** A descriptor's kind of slot value. */
+function kindOf(desc: string): number {
+  switch (desc.charCodeAt(0)) {
+    case 0x4a: // J
+      return KIND_LONG;
+    case 0x44: // D
+      return KIND_DOUBLE;
+    case 0x46: // F
+      return KIND_FLOAT;
+    case 0x4c: // L
+    case 0x5b: // [
+      return KIND_REF;
+    case 0x56: // V
+      return KIND_VOID;
+    default:
+      return KIND_INT;
+  }
+}
+
+/** What a call from bytecode needs of a method, made once per method and kept on it (callInfoOf). */
+interface CallInfo {
+  /** Each argument's kind, the receiver first. */
+  readonly kinds: readonly number[];
+  /** The return value's kind (KIND_VOID for none). */
+  readonly ret: number;
+  /** The slots the return value takes. */
+  readonly retSlots: number;
+  /** The result slots of the method's record (METHOD_SHAPE >>> 16), which a marker frame of a native carries. */
+  readonly recordResultSlots: number;
+}
+
+/**
+ * `m`'s CallInfo (`m` has a live record), kept on the method itself (JMethod.loopCall): it is collected with the
+ * method, and a method that takes over a dead method's id makes its own.
+ */
+function callInfoOf(m: JMethod): CallInfo {
+  const known = m.loopCall as CallInfo | undefined;
+  if (known !== undefined) return known;
+  const kinds: number[] = [];
+  if (!m.isStatic) kinds.push(KIND_REF);
+  for (const a of m.argTypes) kinds.push(kindOf(a));
+  const ret = kindOf(m.returnType);
+  const info: CallInfo = {
+    kinds,
+    ret,
+    retSlots: ret === KIND_VOID ? 0 : ret === KIND_LONG || ret === KIND_DOUBLE ? 2 : 1,
+    recordResultSlots: U32[(methodRecordAt(m.id) + METHOD_SHAPE) >>> 2]! >>> 16,
+  };
+  m.loopCall = info;
+  return info;
+}
+
+/** The value of kind `kind` in the slot at address `a`, as readSlot reads it. */
+function slotValue(kind: number, a: number): JValue {
+  switch (kind) {
+    case KIND_INT:
+      return I32[a >>> 2]!;
+    case KIND_REF: {
+      const r = U32[a >>> 2]!;
+      return r === 0 ? null : (r as Ref);
+    }
+    case KIND_LONG:
+      return I64[a >>> 3]!;
+    case KIND_DOUBLE:
+      return F64[a >>> 3]!;
+    default:
+      return F32[a >>> 2]!;
+  }
+}
+
+/** Writes `v` of kind `kind` into the slot at address `a`, as writeSlot writes it (a long taken to 64 bits). */
+function setSlotValue(kind: number, a: number, v: JValue): void {
+  switch (kind) {
+    case KIND_INT:
+      I32[a >>> 2] = v as number;
+      break;
+    case KIND_REF:
+      U32[a >>> 2] = v === null ? 0 : (v as number);
+      break;
+    case KIND_LONG:
+      I64[a >>> 3] = BigInt.asIntN(64, v as bigint);
+      return;
+    case KIND_DOUBLE:
+      F64[a >>> 3] = v as number;
+      return;
+    default:
+      F32[a >>> 2] = v as number;
+  }
+  U32[(a + SLOT_HIGH) >>> 2] = 0;
+}
+
 /**
  * EXIT_CALL: the call at the top frame's pc, of the method the loop selected (`exitA`, 0 for none) through the one it
- * resolved (`exitB`). An intrinsic or a native the loop selected is called here straight from the thread's records,
- * with none of the general path's lookups (callFromExit), which takes every other call, and an intrinsic that
- * declines.
+ * resolved (`exitB`). An intrinsic, or a native that is not synchronized, the loop selected is called here straight
+ * from the thread's records with what callInfoOf keeps of it (callIntrinsic, callNativeFromLoop); callFromExit takes
+ * every other call.
  */
 function callExit(jvm: Jvm, t: JThread): void {
-  const at = t.native!.at;
+  const n = t.native!;
+  const at = n.at;
   const u32 = U32;
-  const pc = u32[(at + THREAD_PC) >>> 2]!;
   const selected = u32[(at + THREAD_EXIT_A) >>> 2]!;
-  const resolved = u32[(at + THREAD_EXIT_B) >>> 2]!;
-  const m = selected === 0 ? undefined : jvm.tables!.methodById(selected);
   const depth = u32[(at + THREAD_DEPTH) >>> 2]!;
+  const pc = u32[(at + THREAD_PC) >>> 2]!;
+  const m = selected === 0 ? undefined : n.tables.methodOfLoop(selected);
   if (m === undefined || depth >= MAX_FRAMES || (m.intrinsic === undefined && !m.isNative)) {
-    callFromExit(jvm, t, pc, selected, resolved);
+    callFromExit(jvm, t, pc, selected, u32[(at + THREAD_EXIT_B) >>> 2]!);
     return;
   }
   const f = u32[(at + THREAD_FRAMES) >>> 2]! + (depth - 1) * FRAME_RECORD_BYTES;
   const code = u32[(methodRecordAt(u32[(f + FRAME_METHOD) >>> 2]!) + METHOD_CODE) >>> 2]!;
   const next = pc + (u32[(code >>> 2) + pc] === QUICK_INVOKEINTERFACE ? 5 : 3);
   const argsBase = u32[(at + THREAD_SP) >>> 2]! - m.argSlots;
-  const intrinsic = m.intrinsic;
-  if (intrinsic === undefined) {
-    callNative(jvm, t, m, argsBase, pc, next);
-    return;
+  if (!(argsBase >= u32[(f + FRAME_BASE) >>> 2]! && argsBase + m.argSlots <= u32[(f + FRAME_END) >>> 2]!)) {
+    throw new RangeError(`the arguments at ${argsBase} are outside the top frame`);
   }
+  if (m.intrinsic !== undefined) callIntrinsic(jvm, t, m, f, argsBase, pc, next);
+  else if (m.isSynchronized) callNative(jvm, t, m, argsBase, pc, next);
+  else callNativeFromLoop(jvm, t, m, f, argsBase, pc, next);
+}
+
+/**
+ * An intrinsic `m` called by bytecode from the frame record at `f`, its arguments from slot `argsBase`, laid out as an
+ * operand stack holds them (a long's or a double's second entry null); its value goes onto the caller's stack and the
+ * caller goes on at `next`. One that declines is called as a method (callMethod).
+ */
+function callIntrinsic(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: number, pc: number, next: number): void {
+  const info = callInfoOf(m);
+  const kinds = info.kinds;
+  const stack = intrinsicStack;
+  let a = U32[(t.native!.at + THREAD_VALUES) >>> 2]! + argsBase * SLOT_BYTES;
+  let k = 0;
+  for (let i = 0; i < kinds.length; i++) {
+    const kind = kinds[i]!;
+    stack[k++] = slotValue(kind, a);
+    if (kind === KIND_LONG || kind === KIND_DOUBLE) {
+      stack[k++] = null;
+      a += 2 * SLOT_BYTES;
+    } else a += SLOT_BYTES;
+  }
+  stack.length = k;
   t.quiet++;
   let v;
   try {
-    v = intrinsic(jvm, t, m, stackAt(t, m, argsBase), 0);
+    v = m.intrinsic!(jvm, t, m, stack, 0);
   } finally {
     t.quiet--;
   }
@@ -1216,16 +1344,125 @@ function callExit(jvm: Jvm, t: JThread): void {
     return;
   }
   if (STRESS) checkResult(m, v);
-  // through the views as they are now: the intrinsic may have allocated, and the block grown; the stack's new top
-  // inside the frame, as setNativeSp checks it
-  const top = v === undefined ? argsBase : argsBase + slotsOf(m.returnType);
-  if (!(argsBase >= U32[(f + FRAME_BASE) >>> 2]! && top <= U32[(f + FRAME_END) >>> 2]!)) throw new RangeError(`sp ${top} outside the top frame`);
-  if (v !== undefined) writeSlot(t, argsBase, m.returnType, m.returnType === 'J' ? BigInt.asIntN(64, v as bigint) : v);
+  // through the views as they are now: the intrinsic may have allocated, and the block grown
+  const top = v === undefined ? argsBase : argsBase + info.retSlots;
+  if (top > U32[(f + FRAME_END) >>> 2]!) throw new RangeError(`sp ${top} outside the top frame`);
+  const at = t.native!.at;
+  if (v !== undefined) setSlotValue(info.ret, U32[(at + THREAD_VALUES) >>> 2]! + argsBase * SLOT_BYTES, v);
   U32[(f + FRAME_SP) >>> 2] = top;
-  U32[(at + THREAD_SP) >>> 2] = top;
   U32[(f + FRAME_PC) >>> 2] = next;
   U32[(f + FRAME_NEXT_PC) >>> 2] = next;
+  U32[(at + THREAD_SP) >>> 2] = top;
   U32[(at + THREAD_PC) >>> 2] = next;
+}
+
+/**
+ * A native `m` that is not synchronized, called by bytecode from the frame record at `f`, its arguments from slot
+ * `argsBase`: as callNative calls it (its marker frame on top while it runs, what it allocates held until its result
+ * is final), with the arguments read straight from the slots and a value it answers at once written straight onto
+ * the caller's stack. A native of more than five arguments, or one whose marker needs the thread's frames area grown,
+ * goes through callNative; any result but a value goes on as callNative's does (completeNative).
+ */
+function callNativeFromLoop(jvm: Jvm, t: JThread, m: JMethod, f: number, argsBase: number, pc: number, next: number): void {
+  const info = callInfoOf(m);
+  const kinds = info.kinds;
+  const fn = (m.native ??= jvm.natives.get(m.nativeKey));
+  const n = t.native!;
+  const count = kinds.length;
+  if (fn === undefined || count > 5) {
+    callNative(jvm, t, m, argsBase, pc, next);
+    return;
+  }
+  const at = n.at;
+  // the caller's pc and next pc before the marker goes on, as callNative stores them
+  let u32 = U32;
+  u32[(f + FRAME_PC) >>> 2] = pc;
+  u32[(f + FRAME_NEXT_PC) >>> 2] = next;
+  u32[(at + THREAD_PC) >>> 2] = pc;
+  // the return descriptor at the caller's index before the marker goes on, as callNative records it
+  n.returns[u32[(at + THREAD_DEPTH) >>> 2]! - 1] = m.returnType;
+  if (!pushNativeMarker(n, m, argsBase, info.recordResultSlots)) {
+    callNative(jvm, t, m, argsBase, pc, next);
+    return;
+  }
+  let a = u32[(at + THREAD_VALUES) >>> 2]! + argsBase * SLOT_BYTES;
+  // the arguments, read after the marker is on (it writes no slot): none of this allocates
+  let a0: JValue = null, a1: JValue = null, a2: JValue = null, a3: JValue = null, a4: JValue = null;
+  for (let i = 0; i < count; i++) {
+    const kind = kinds[i]!;
+    const v = slotValue(kind, a);
+    a += kind === KIND_LONG || kind === KIND_DOUBLE ? 2 * SLOT_BYTES : SLOT_BYTES;
+    if (i === 0) a0 = v;
+    else if (i === 1) a1 = v;
+    else if (i === 2) a2 = v;
+    else if (i === 3) a3 = v;
+    else a4 = v;
+  }
+  const depth = u32[(at + THREAD_DEPTH) >>> 2]!;
+  const held = t.held;
+  const mark = held.length;
+  let r: NativeResult;
+  try {
+    const ctx = { jvm, thread: t, method: m };
+    switch (count) {
+      case 0: r = fn(ctx); break;
+      case 1: r = fn(ctx, a0); break;
+      case 2: r = fn(ctx, a0, a1); break;
+      case 3: r = fn(ctx, a0, a1, a2); break;
+      case 4: r = fn(ctx, a0, a1, a2, a3); break;
+      default: r = fn(ctx, a0, a1, a2, a3, a4);
+    }
+  } catch (e) {
+    // a JS error stops the runtime; the marker stays so the fault's stack shows the native
+    if (!(e instanceof JavaThrowable)) throw e;
+    r = new ThrowResult(e.obj);
+  }
+  // the native may have allocated, and the block grown: the views as they are now
+  u32 = U32;
+  if (n.live && u32[(at + THREAD_DEPTH) >>> 2] === depth) {
+    if (typeof r !== 'object' || r === null) {
+      // a value, final: the marker popped, the value onto the caller's stack (the views as they are now) and the
+      // caller on at its next pc, as popNativeFrame and completeNative leave them
+      if (STRESS) checkResult(m, r);
+      if (held.length > mark) held.length = mark;
+      if (t.state === 'suspended-native') t.state = 'runnable';
+      const caller = u32[(at + THREAD_FRAMES) >>> 2]! + (depth - 2) * FRAME_RECORD_BYTES;
+      const sp = u32[(caller + FRAME_SP) >>> 2]!;
+      let top = sp;
+      if (r !== undefined) {
+        top = sp + info.retSlots;
+        if (top > u32[(caller + FRAME_END) >>> 2]!) throw new RangeError(`sp ${top} outside the top frame`);
+        setSlotValue(info.ret, u32[(at + THREAD_VALUES) >>> 2]! + sp * SLOT_BYTES, r);
+        u32[(caller + FRAME_SP) >>> 2] = top;
+      }
+      const nextPc = u32[(caller + FRAME_NEXT_PC) >>> 2]!;
+      u32[(caller + FRAME_PC) >>> 2] = nextPc;
+      u32[(at + THREAD_DEPTH) >>> 2] = depth - 1;
+      if (n.continuations.length >= depth) n.continuations.length = depth - 1;
+      u32[(at + THREAD_PC) >>> 2] = nextPc;
+      u32[(at + THREAD_SP) >>> 2] = top;
+      u32[(at + THREAD_BASE) >>> 2] = u32[(caller + FRAME_BASE) >>> 2]!;
+      return;
+    }
+    popNativeFrame(t);
+  }
+  if (typeof r !== 'object' || r === null) {
+    if (STRESS) checkResult(m, r);
+    if (held.length > mark) held.length = mark;
+    completeNative(jvm, t, r);
+    return;
+  }
+  completeNative(jvm, t, nativeResult(t, m, r, mark));
+}
+
+/**
+ * Tests: carries out the EXIT_CALL `t` was just left with by the C loop, by the quick call of an intrinsic or a native
+ * (callExit) or, with `quick` false, by the general path (callFromExit), so that the two can be compared word for word.
+ */
+export function callExitForTests(jvm: Jvm, t: JThread, quick: boolean): void {
+  const at = t.native!.at;
+  if (quick) callExit(jvm, t);
+  else callFromExit(jvm, t, U32[(at + THREAD_PC) >>> 2]!, U32[(at + THREAD_EXIT_A) >>> 2]!, U32[(at + THREAD_EXIT_B) >>> 2]!);
 }
 
 /**
@@ -1237,7 +1474,7 @@ function callFromExit(jvm: Jvm, t: JThread, pc: number, selected: number, resolv
   const caller = topMethod(jvm, t);
   const op = U32[(codeFor(caller) >>> 2) + pc]!;
   const resolved = methodOf(jvm, resolvedId);
-  const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+  const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
   const length = op === QUICK_INVOKEINTERFACE ? 5 : 3;
   const virtual = op === QUICK_INVOKEVIRTUAL || op === QUICK_INVOKEINTERFACE;
   const receiverClass = (): JClass => CLASSES[U32[U32[slotAddress(t, sp - resolved.argSlots) >>> 2]! >>> 2]!]!;
@@ -1285,7 +1522,7 @@ function checkShape(t: JThread, sp: number, resolved: JMethod, target: JMethod |
 function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number, declined = false): void {
   const n = t.native!;
   const depth = n.depth();
-  const argsBase = nativeFrame(t, depth - 1).sp - m.argSlots;
+  const argsBase = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]! - m.argSlots;
   const intrinsic = m.intrinsic;
   if (intrinsic !== undefined && depth < MAX_FRAMES && !declined) {
     t.quiet++;
@@ -1313,7 +1550,7 @@ function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number
   if (!m.code) throw new PendingThrow('java/lang/AbstractMethodError', `${externalName(m.cls.name)}.${m.name}${m.desc}`);
   if (depth >= MAX_FRAMES) throw new PendingThrow('java/lang/StackOverflowError');
   ensureRecord(jvm, m);
-  if (codeDuringRun(jvm, m) === 0) throw new PendingThrow('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`);
+  if (m.code === null || (writtenCode(m) === 0 && codeDuringRun(jvm, m) === 0)) throw new PendingThrow('java/lang/VerifyError', codeRejection(m) ?? `${m.nativeKey} has no code in the block`);
   let lock: JObject | null = null;
   if (m.isSynchronized) {
     lock = m.isStatic ? jvm.mirror(m.cls) : (readSlot(t, argsBase, 'L') as JObject);
@@ -1322,11 +1559,14 @@ function callMethod(jvm: Jvm, t: JThread, m: JMethod, pc: number, nextPc: number
   }
   setNativeFramePc(t, pc, nextPc);
   let pushed: boolean;
-  try {
-    pushed = pushGrowing(jvm, t, m, argsBase);
-  } catch (e) {
-    if (lock !== null) jvm.threads.monitorExit(t, lock);
-    throw e;
+  if (lock === null) pushed = pushNativeFrame(t, m, argsBase) === 'pushed' || pushGrowing(jvm, t, m, argsBase);
+  else {
+    try {
+      pushed = pushGrowing(jvm, t, m, argsBase);
+    } catch (e) {
+      jvm.threads.monitorExit(t, lock);
+      throw e;
+    }
   }
   if (!pushed) {
     if (lock !== null) jvm.threads.monitorExit(t, lock);
@@ -1346,9 +1586,7 @@ function callNative(jvm: Jvm, t: JThread, m: JMethod, argsBase: number, pc: numb
   if (lock !== null && !jvm.threads.monitorEnter(t, lock)) return;
   const args = argumentsAt(t, m, argsBase);
   setNativeFramePc(t, pc, nextPc);
-  let list = returns.get(t);
-  if (list === undefined) returns.set(t, (list = []));
-  list[t.native!.depth() - 1] = m.returnType;
+  t.native!.returns[t.native!.depth() - 1] = m.returnType;
   let pushed: boolean;
   try {
     ensureRecord(jvm, m);
@@ -1405,11 +1643,24 @@ function runNative(jvm: Jvm, t: JThread, m: JMethod, args: readonly JValue[], ho
   } finally {
     if (!failed && n.live && n.depth() === depth) popNativeFrame(t);
   }
-  if (typeof r !== 'object' || r === null || r instanceof ThrowResult) {
-    if (STRESS) {
-      if (r instanceof ThrowResult) check(r.exception);
-      else checkResult(m, r);
-    }
+  if (typeof r !== 'object' || r === null) {
+    if (STRESS) checkResult(m, r);
+    if (held.length > mark) held.length = mark;
+    return r;
+  }
+  return nativeResult(t, m, r, mark);
+}
+
+/**
+ * The rest of a native's call once it has answered `r`, an object (a ThrowResult, an Invoke or a Suspend), its marker
+ * popped: a ThrowResult is final, what the native allocated let go (the thread's holds back to `mark`); otherwise the
+ * native's scope stays open until the chain's final result, as the TypeScript interpreter's callNative keeps it.
+ */
+function nativeResult(t: JThread, m: JMethod, r: Exclude<NativeResult, JValue | undefined>, mark: number): NativeResult {
+  const n = t.native!;
+  const held = t.held;
+  if (r instanceof ThrowResult) {
+    if (STRESS) check(r.exception);
     if (held.length > mark) held.length = mark;
     return r;
   }
@@ -1654,7 +1905,7 @@ function resolveInvoke(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number,
   if (r.desc !== siteDescriptor(cls, index) || r.isStatic !== (op === 0xb8)) {
     throw new Error(`fatal: the call of ${r.nativeKey} at pc ${pc} of ${m.nativeKey} is not of the call site's descriptor or kind`);
   }
-  const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+  const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
   if (op === 0xb7) {
     if (readSlot(t, sp - r.argSlots, 'L') === null) throw new PendingThrow('java/lang/NullPointerException');
     if (
@@ -1697,7 +1948,7 @@ function resolveInvoke(jvm: Jvm, t: JThread, m: JMethod, pc: number, op: number,
 
 /** The int `depth` slots below the top of `t`'s top frame's operand stack (1 is the top). */
 function stackInt(t: JThread, depth: number): number {
-  const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+  const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
   return I32[slotAddress(t, sp - depth) >>> 2]!;
 }
 
@@ -1755,7 +2006,7 @@ function initThenQuicken(jvm: Jvm, t: JThread, m: JMethod, pc: number, id: numbe
     }
     const fld = resolveField(jvm, m.cls, index);
     if (fld.cls !== c) throw new Error(`fatal: the field at pc ${pc} of ${m.nativeKey} is not of class ${c.name}`);
-    const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+    const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
     const slots = fld.wide ? 2 : 1;
     if (op === 0xb2) {
       writeSlot(t, sp, fld.desc, getStatic(c, fld));
@@ -1821,7 +2072,7 @@ function helpersOf(jvm: Jvm): Set<JThread> {
 function allocateInTypeScript(jvm: Jvm, t: JThread, m: JMethod, pc: number, run: Run | null): boolean {
   const w = codeFor(m) >>> 2;
   const op = U32[w + pc]!;
-  const sp = nativeFrame(t, t.native!.depth() - 1).sp;
+  const sp = U32[(nativeTopFrame(t) + FRAME_SP) >>> 2]!;
   const slotInt = (at: number): number => I32[slotAddress(t, at) >>> 2]!;
   let make: () => number;
   let resultAt: number;

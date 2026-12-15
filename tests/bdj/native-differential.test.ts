@@ -15,21 +15,23 @@
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { memoryBacking } from '@seikou/bdj/jvm/block';
 import { Jvm } from '@seikou/bdj/jvm/jvm';
 import type { JClass, JMethod } from '@seikou/bdj/jvm/loader';
 import { Invoke, complete, execute, setBytecodeProfile, setUnwindObserver, type BytecodeProfile, type Frame } from '@seikou/bdj/jvm/interpreter';
 import { classOf, monitorOf, nativeData } from '@seikou/bdj/jvm/object';
-import { I32, U32, classForId, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
+import { I32, U32, classForId, collectNow, collectionCount, createHeapOn, heapBlockSizes, resetHeap, type HeapSizes } from '@seikou/bdj/jvm/store';
 import { JThread } from '@seikou/bdj/jvm/threads';
 import { JavaThrowable, type JValue } from '@seikou/bdj/jvm/values';
 import { DECLINE, codeChecksum } from '@seikou/bdj/jvm/natives/intrinsics/common';
-import { executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
-import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
-import { loadNativeModule, type NativeModule } from '@seikou/bdj/jvm/native/module';
+import { callExitForTests, executeMethodNative, executeNative, quickenInBlock } from '@seikou/bdj/jvm/native/driver';
+import { CLASS_COMPONENT, C_CALL_ARRAYCOPY, EXIT_CALL, METHOD_C_CALL, EXIT_INIT_CLASS, EXIT_RESOLVE, TABLE_CHUNK_RECORDS, FRAME_RECORD_BYTES, METHOD_SHAPE, QUICK_INVOKEINTERFACE, QUICK_INVOKESPECIAL, QUICK_INVOKESTATIC, QUICK_INVOKEVIRTUAL, THREAD_ENTRY_DEPTH, THREAD_VALUES, THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH, THREAD_FRAMES_CAPACITY, THREAD_FRAMES, THREAD_RECORD_BYTES, THREAD_TOKEN, EXIT_BUDGET, EXIT_RETURNED, EXIT_THROW, EXIT_THROW_NEW, METHOD_CODE, METHOD_CODE_LENGTH, METHOD_CODE_REJECTED, METHOD_FLAGS, HEAP_TABLE_CLASS, QUICK_CHECKCAST, QUICK_INSTANCEOF, QUICK_KIND_INT, QUICK_KIND_LONG, QUICK_LDC, QUICK_LDC2_W, QUICK_NEEDS_INIT, QUICK_NEW, THROW_NEW_VERIFY } from '@seikou/bdj/jvm/native/layout';
+import { loadNativeModule, type WasmNativeModule } from '@seikou/bdj/jvm/native/module';
 import { classRecordAt, codeFor, codeRejection, failTableAllocation, tableCounters, tableLoneMethod, methodRecordAt, recordIsAssignable, recordSelectInterface, recordSelectVirtual } from '@seikou/bdj/jvm/native/tables';
-import { createNativeThread, nativeFrame, nativeRecord, pushNativeFrame, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
+import { createNativeThread, nativeFrame, nativeRecord, popNativeFrame, pushNativeFrame, pushNativeMarker, setNativeFramePc, setNativeSp, writeSlot } from '@seikou/bdj/jvm/native/threads-native';
 import { VirtualClock, assembleClass, keepAlive, type AsmClassOptions, type AsmMethod, type Const } from '../helpers/jvm-asm';
 import { readNativeModule } from '../helpers/bdj-native';
 
@@ -226,7 +228,7 @@ function tuples(kinds: readonly Exclude<Kind, 'L'>[], seed: number, count = 200)
 
 // --- the two modes -------------------------------------------------------------------------------------------------
 
-let native: NativeModule;
+let native: WasmNativeModule;
 let tsJvm: Jvm;
 let nJvm: Jvm;
 /** The native thread every native run reuses. */
@@ -2274,6 +2276,258 @@ describe('intrinsics and natives the loop selects', () => {
     const kinds = (name: string, args: readonly number[]): string[] => args.map((a) => twice(pair, name, '(I)I', [[a]])[0]!.kind);
     expect(kinds('copy', [1, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
     expect(kinds('at', [0, 2, 3, -1])).toEqual(['value', 'value', 'throw', 'throw']);
+  });
+});
+
+/** Words of a thread record that differ between two threads in the same state: where their areas lie, and the token. */
+const THREAD_OWN_WORDS = [THREAD_FRAMES >>> 2, THREAD_VALUES >>> 2, THREAD_TOKEN >>> 2];
+
+describe('the driver\'s call of a native the loop leaves to it', () => {
+  it('natives of 0 to 7 arguments of every kind, each kind of result and void: the arguments arrive and the result lands as in TypeScript', () => {
+    const r = rng(907);
+    const lists: Kind[][] = [[], ['I'], ['J'], ['D'], ['F'], ['L'], ['J', 'D'], ['L', 'F', 'I'], ['I', 'J', 'F', 'D'], ['I', 'J', 'F', 'D', 'L'], ['D', 'J', 'D', 'J', 'I'], ['I', 'I', 'J', 'I', 'D', 'L'], ['L', 'L', 'L', 'L', 'L', 'L', 'L']];
+    const results = ['I', 'J', 'F', 'D', 'L', 'V'] as const;
+    for (const kinds of lists) {
+      for (const rk of results) {
+        const cls = callName('NatArgs');
+        const desc = `(${kinds.map(descOf).join('')})${rk === 'V' ? 'V' : descOf(rk)}`;
+        // a value of the result's kind made from every argument, so that a misplaced one shows
+        const fold = (...a: JValue[]): JValue | undefined => {
+          let i = 0, j = 7n, f = Math.fround(0.5), d = 0.25;
+          let o: JValue = null;
+          a.forEach((v, n) => {
+            const k = kinds[n]!;
+            if (k === 'I') i = (i * 31 + (v as number)) | 0;
+            else if (k === 'J') j = BigInt.asIntN(64, j * 3n + (v as bigint));
+            else if (k === 'F') f = Math.fround(f + (v as number));
+            else if (k === 'D') d = d * 2 + (v as number);
+            else o = v;
+            i = (i + n) | 0;
+          });
+          return rk === 'I' ? i : rk === 'J' ? j : rk === 'F' ? f : rk === 'D' ? d : rk === 'L' ? o : undefined;
+        };
+        for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n${desc}`]: (_c: unknown, ...a: JValue[]) => fold(...a) });
+        const slots = slotsOf(kinds);
+        const ret = rk === 'V' ? [ICONST_0, IRETURN] : [RETURNS[rk]];
+        const tdesc = `(${kinds.map(descOf).join('')})${rk === 'V' ? 'I' : descOf(rk)}`;
+        const pair = defineBoth([
+          { name: 'n', desc, access: 0x0009 },
+          { name: 't', desc: tdesc, maxLocals: slots, maxStack: slots + 2, code: [...loadArgs(kinds), INVOKESTATIC, { c: ['method', cls, 'n', desc] }, ...ret] },
+        ], cls);
+        twice(pair, 't', tdesc, Array.from({ length: 3 }, () => kinds.map((k) => valueOf(k, r))));
+      }
+    }
+  });
+
+  it('the marker the quick call pushes is the frame pushNativeFrame pushes for the native, word for word, and it changes nothing when the frames area is full', () => {
+    const cls = callName('Marker');
+    nJvm.natives.register({ [`${cls}.n(JI)I`]: () => 0 });
+    tsJvm.natives.register({ [`${cls}.n(JI)I`]: () => 0 });
+    const pair = defineBoth([
+      { name: 'n', desc: '(JI)I', access: 0x0009 },
+      { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 5, code: [LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', '(JI)I'] }, IRETURN_] },
+    ], cls);
+    const caller = pair.nat.methods.get('caller(JI)I')!;
+    const callee = pair.nat.methods.get('n(JI)I')!;
+    const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+    const record = (t: JThread): number[] => [THREAD_PC, THREAD_SP, THREAD_BASE, THREAD_DEPTH].map((o) => U32[(t.native!.at + o) >>> 2]!);
+    const frames = (t: JThread): number[] => words(nativeRecord(t).frames, 2 * FRAME_RECORD_BYTES);
+    const enter = (t: JThread): void => {
+      expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+      writeSlot(t, 0, 'J', 1n);
+      writeSlot(t, 2, 'I', 2);
+      setNativeSp(t, 3 + 3);
+      setNativeFramePc(t, 5, 8);
+    };
+    const t1 = new JThread(nextId++, null);
+    const t2 = new JThread(nextId++, null);
+    expect(createNativeThread(nJvm, t1)).not.toBeNull();
+    expect(createNativeThread(nJvm, t2)).not.toBeNull();
+    try {
+      enter(t1);
+      enter(t2);
+      expect(pushNativeMarker(t1.native!, callee, 3, U32[(methodRecordAt(callee.id) + METHOD_SHAPE) >>> 2]! >>> 16)).toBe(true);
+      expect(pushNativeFrame(t2, callee, 3)).toBe('pushed');
+      expect(frames(t1)).toEqual(frames(t2));
+      expect(record(t1)).toEqual(record(t2));
+      expect(t1.native!.continuations[1]).toBeUndefined();
+      // a frames area with no room for one more: false, and the thread as it was
+      popNativeFrame(t1);
+      const capacity = U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2]!;
+      U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2] = 1;
+      const before = [...frames(t1), ...record(t1)];
+      expect(pushNativeMarker(t1.native!, callee, 3, 1)).toBe(false);
+      expect([...frames(t1), ...record(t1)]).toEqual(before);
+      U32[(t1.native!.at + THREAD_FRAMES_CAPACITY) >>> 2] = capacity;
+    } finally {
+      t1.native!.finish();
+      t2.native!.finish();
+    }
+  });
+
+  it('a native on every frame of a deep recursion: the frames area grows under a marker, and at the frame limit the call is StackOverflowError as in TypeScript', () => {
+    const cls = callName('NatRec');
+    for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n(I)I`]: (_c: unknown, v: JValue) => ((v as number) * 7 + 1) | 0 });
+    const N: Const = ['method', cls, 'n', '(I)I'];
+    // r(k) = k == 0 ? n(0) : n(k) + r(k - 1)
+    const rec = lasm([
+      ILOAD, 0, { jump: IFEQ, to: 'z' },
+      ILOAD, 0, INVOKESTATIC, { c: N }, ILOAD, 0, ICONST_1, ISUB, INVOKESTATIC, { c: ['method', cls, 'r', '(I)I'] }, IADD, IRETURN_,
+      { at: 'z' }, ICONST_0, INVOKESTATIC, { c: N }, IRETURN_,
+    ]);
+    // d(k): n(k), then d(k + 1), the depth reached when StackOverflowError comes back
+    const deep = lasm([
+      { at: 's' }, ILOAD, 0, INVOKESTATIC, { c: N }, POP, ILOAD, 0, ICONST_1, IADD, INVOKESTATIC, { c: ['method', cls, 'd', '(I)I'] }, { at: 'e' }, IRETURN_,
+      { at: 'h' }, POP, ILOAD, 0, IRETURN_,
+    ]);
+    const pair = defineBoth([
+      { name: 'n', desc: '(I)I', access: 0x0009 },
+      { name: 'r', desc: '(I)I', maxLocals: 1, maxStack: 3, code: rec.code },
+      { name: 'd', desc: '(I)I', maxLocals: 1, maxStack: 2, code: deep.code, handlers: [[deep.at('s'), deep.at('e'), deep.at('h'), 'java/lang/StackOverflowError']] },
+    ], cls);
+    twice(pair, 'r', '(I)I', [[1], [40], [3000]]);
+    twice(pair, 'd', '(I)I', [[1]]);
+  });
+
+  it('the quick call leaves the thread record, the frames and the caller\'s slots word for word as the general path does, for every kind of result', () => {
+    const kinds = ['I', 'J', 'F', 'D', 'L', 'V'] as const;
+    const answers: Record<(typeof kinds)[number], JValue | undefined> = { I: -7, J: LONG_MIN + 5n, F: Math.fround(-2.5), D: 1e300, L: null, V: undefined };
+    for (const k of kinds) {
+      const cls = callName('Pin');
+      const desc = `(JI)${k === 'V' ? 'V' : descOf(k)}`;
+      for (const jvm of [tsJvm, nJvm]) jvm.natives.register({ [`${cls}.n${desc}`]: () => (k === 'L' ? objA : answers[k]) });
+      const pair = defineBoth([
+        { name: 'n', desc, access: 0x0009 },
+        { name: 'caller', desc: '(JI)I', maxLocals: 3, maxStack: 6, code: [NOP, LLOAD, 0, ILOAD, 2, INVOKESTATIC, { c: ['method', cls, 'n', desc] }, ICONST_0, IRETURN_] },
+      ], cls);
+      const caller = pair.nat.methods.get('caller(JI)I')!;
+      // a first run quickens the call and writes the native's record
+      expect(runNative(caller, [1n, 2])).toMatchObject({ kind: 'value', value: 0 });
+      const words = (at: number, bytes: number): number[] => Array.from(U32.subarray(at >>> 2, (at + bytes) >>> 2));
+      const state = (t: JThread): number[] => {
+        const rec = nativeRecord(t);
+        return [...words(t.native!.at, THREAD_RECORD_BYTES).filter((_, i) => !THREAD_OWN_WORDS.includes(i)), ...words(rec.frames, 2 * FRAME_RECORD_BYTES), ...words(U32[(t.native!.at + THREAD_VALUES) >>> 2]!, 8 * 8)];
+      };
+      const run = (quick: boolean): { state: number[]; returns: string[] } => {
+        const t = new JThread(nextId++, null);
+        expect(createNativeThread(nJvm, t)).not.toBeNull();
+        try {
+          expect(pushNativeFrame(t, caller, 0)).toBe('pushed');
+          writeSlot(t, 0, 'J', 1n);
+          writeSlot(t, 2, 'I', 2);
+          U32[(t.native!.at + THREAD_ENTRY_DEPTH) >>> 2] = 1;
+          // nop, two loads, then the call exits to TypeScript
+          expect(native.run(t.native!.at, 100)).toBe(EXIT_CALL);
+          callExitForTests(nJvm, t, quick);
+          return { state: state(t), returns: [...t.native!.returns] };
+        } finally {
+          t.native!.finish();
+        }
+      };
+      const quick = run(true);
+      const general = run(false);
+      expect(quick.state, `result ${k}`).toEqual(general.state);
+      expect(quick.returns, `result ${k}`).toEqual(general.returns);
+    }
+  });
+
+  it('a method that takes over a disposed Jvm\'s method id is called as itself through the quick call, never as the dead method', () => {
+    const goneIds = new Set<number>();
+    {
+      const gone = newJvm(native);
+      const cls = callName('GoneIds');
+      const natives: Record<string, (c: unknown, v: JValue) => JValue> = {};
+      const methods: AsmMethod[] = [];
+      const code: Code = [];
+      for (let i = 0; i < 40; i++) {
+        natives[`${cls}.n${i}(I)I`] = (_c, v) => ((v as number) + 1) | 0;
+        methods.push({ name: `n${i}`, desc: '(I)I', access: 0x0009 });
+        code.push(ILOAD, 0, INVOKESTATIC, { c: ['method', cls, `n${i}`, '(I)I'] }, POP);
+      }
+      gone.natives.register(natives);
+      methods.push({ name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [...code, ICONST_0, IRETURN_] });
+      gone.loader.define(cls, assembleClass(cls, methods), null, null);
+      const c = gone.loader.loadBoot(cls)!;
+      expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [5])).toMatchObject({ exit: EXIT_RETURNED, value: 0 });
+      for (let i = 0; i < 40; i++) goneIds.add(c.methods.get(`n${i}(I)I`)!.id);
+      gone.dispose();
+    }
+    const cls = callName('TakesIds');
+    const natives: Record<string, (c: unknown, a: JValue, b: JValue) => JValue> = {};
+    const methods: AsmMethod[] = [];
+    for (let i = 0; i < 400; i++) {
+      natives[`${cls}.m${i}(JI)J`] = (_c, a, b) => (a as bigint) * 3n + BigInt(b as number) + BigInt(i);
+      methods.push({ name: `m${i}`, desc: '(JI)J', access: 0x0009 });
+    }
+    nJvm.natives.register(natives);
+    nJvm.loader.define(cls, assembleClass(cls, methods), null, null);
+    const c = nJvm.loader.loadBoot(cls)!;
+    const taken = [...c.methods.values()].filter((m) => goneIds.has(m.id));
+    expect(taken.length, 'a method of the new class took a dead method\'s id').toBeGreaterThan(0);
+    for (const m of taken) {
+      const i = Number(m.name.slice(1));
+      const callerName = callName('TakesIdsCaller');
+      nJvm.loader.define(callerName, assembleClass(callerName, [{ name: 't', desc: '(J)J', maxLocals: 2, maxStack: 4, code: [LLOAD, 0, BIPUSH, 9, INVOKESTATIC, { c: ['method', cls, m.name, '(JI)J'] }, LRETURN] }]), null, null);
+      const t = nJvm.loader.loadBoot(callerName)!.methods.get('t(J)J')!;
+      for (const v of [4n, -11n]) expect(executeMethodNative(nJvm, native, t, [v])).toMatchObject({ exit: EXIT_RETURNED, value: v * 3n + 9n + BigInt(i) });
+    }
+  });
+
+  it('a disposed Jvm\'s methods that went through the quick call are collected with it', async () => {
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const ref = ((): WeakRef<JMethod> => {
+      const gone = newJvm(native);
+      const cls = callName('Collected');
+      gone.natives.register({ [`${cls}.n(I)I`]: (_c: unknown, v: JValue) => ((v as number) * 2) | 0 });
+      gone.loader.define(cls, assembleClass(cls, [
+        { name: 'n', desc: '(I)I', access: 0x0009 },
+        { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 'n', '(I)I'] }, IRETURN_] },
+      ]), null, null);
+      const c = gone.loader.loadBoot(cls)!;
+      expect(executeMethodNative(gone, native, c.methods.get('t(I)I')!, [21])).toMatchObject({ exit: EXIT_RETURNED, value: 42 });
+      const w = new WeakRef(c.methods.get('n(I)I')!);
+      gone.dispose();
+      // the heap gives a disposed Jvm's class ids back (and lets go of its classes) at its next collection
+      collectNow();
+      return w;
+    })();
+    // deref keeps its target alive to the end of the job it runs in: each collection runs in a job of its own
+    const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    let alive = true;
+    for (let i = 0; i < 10 && alive; i++) {
+      await tick();
+      gc();
+      await tick();
+      alive = ref.deref() !== undefined;
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('what a native allocates for its result is held until the result is on the caller\'s stack, through collections', () => {
+    const cls = callName('NatAlloc');
+    for (const jvm of [tsJvm, nJvm]) {
+      jvm.natives.register({
+        // a string, with garbage made before and after it
+        [`${cls}.s(I)Ljava/lang/String;`]: (ctx: { jvm: Jvm }, v: JValue) => {
+          ctx.jvm.heap.newString('garbage before');
+          const out = ctx.jvm.heap.newString(`value ${v as number}`);
+          ctx.jvm.heap.newString('garbage after');
+          return out;
+        },
+      });
+    }
+    const HASH: Const = ['method', 'java/lang/String', 'hashCode', '()I'];
+    const pair = defineBoth([
+      { name: 's', desc: '(I)Ljava/lang/String;', access: 0x0009 },
+      { name: 't', desc: '(I)I', maxLocals: 1, maxStack: 2, code: [ILOAD, 0, INVOKESTATIC, { c: ['method', cls, 's', '(I)Ljava/lang/String;'] }, INVOKEVIRTUAL, { c: HASH }, IRETURN_] },
+    ], cls);
+    const want = (k: number): number => {
+      let h = 0;
+      for (const ch of `value ${k}`) h = (h * 31 + ch.charCodeAt(0)) | 0;
+      return h;
+    };
+    for (const k of [0, 5, -3]) expect(twice(pair, 't', '(I)I', [[k]])[0]).toMatchObject({ kind: 'value', value: want(k) });
   });
 });
 

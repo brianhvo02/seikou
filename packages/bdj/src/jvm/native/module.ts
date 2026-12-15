@@ -12,8 +12,11 @@ import { HEAP_HEADER_BYTES, HEAP_MAX, LAYOUT_VERSION } from './layout';
 /** The bytes of a WebAssembly page. */
 const PAGE_BYTES = 65536;
 
-/** What the C module's exports are, as WebAssembly hands them over. */
-interface Exports {
+/**
+ * What the C module's exports are, as WebAssembly hands them over: also what a host that compiles the same C code
+ * natively gives `nativeModuleFrom`, each function taking and answering numbers as WebAssembly's do.
+ */
+export interface NativeExports {
   bdj_alloc(bytes: number): number;
   bdj_layout_version(): number;
   bdj_selftest(x: number): number;
@@ -29,12 +32,15 @@ interface Exports {
 }
 
 /** The exports a module must have. */
-const EXPORTS: readonly (keyof Exports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
+const EXPORTS: readonly (keyof NativeExports)[] = ['bdj_alloc', 'bdj_layout_version', 'bdj_selftest', 'bdj_class_record', 'bdj_assignable', 'bdj_select', 'bdj_method_record', 'bdj_slot_check', 'bdj_run', 'bdj_fmod', 'bdj_fmodf', 'bdj_collect'];
 
 /** The C module, instantiated over its memory. */
 export interface NativeModule {
-  /** The memory the module works on, which it imports: the block lives in it from byte 0. */
-  readonly memory: WebAssembly.Memory;
+  /**
+   * The memory the module works on (its buffer), which it imports: the block lives in it from byte 0. A WebAssembly
+   * module's is its `WebAssembly.Memory` (WasmNativeModule); a native host's is the block's bytes as one buffer.
+   */
+  readonly memory: { readonly buffer: ArrayBufferLike };
   /**
    * The allocator's fast path in C over the block in `memory`: the offset of `bytes` (rounded up to 8, at least 8)
    * taken from a size class's free list, zeroed, or from the never-used end of the block, with the start bit and the
@@ -105,6 +111,12 @@ export interface NativeModule {
   collect(rootsAt: number, exactCount: number, maybeCount: number): number;
 }
 
+/** The C module as WebAssembly instantiates it, over a `WebAssembly.Memory` it may grow. */
+export interface WasmNativeModule extends NativeModule {
+  /** The memory the module imports: the block lives in it from byte 0. */
+  readonly memory: WebAssembly.Memory;
+}
+
 /**
  * Instantiates the C module from its bytes over a new memory of `initialBytes` that may grow to `maxBytes` (each
  * rounded up to 64 KiB pages, and at least the pages that hold the block's header, the module's area included;
@@ -112,7 +124,7 @@ export interface NativeModule {
  * static data, which lies in the header's NATIVE_AREA with its stack. Rejects a module that lacks an export, naming
  * it, and one built from another layout than this code's.
  */
-export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes: number; maxBytes: number }): Promise<NativeModule> {
+export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes: number; maxBytes: number }): Promise<WasmNativeModule> {
   const memory = memoryFor(opts);
   const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });
   return wrap(instance, memory);
@@ -123,7 +135,7 @@ export async function loadNativeModule(bytes: BufferSource, opts: { initialBytes
  * module's memory where waiting for a promise is not possible (a Jvm's constructor). Compiling and instantiating at
  * once is allowed for a module this small everywhere the JVM runs.
  */
-export function loadNativeModuleSync(compiled: WebAssembly.Module, opts: { initialBytes: number; maxBytes: number }): NativeModule {
+export function loadNativeModuleSync(compiled: WebAssembly.Module, opts: { initialBytes: number; maxBytes: number }): WasmNativeModule {
   const memory = memoryFor(opts);
   return wrap(new WebAssembly.Instance(compiled, { env: { memory } }), memory);
 }
@@ -152,29 +164,43 @@ function memoryFor(opts: { initialBytes: number; maxBytes: number }): WebAssembl
 }
 
 /** The module's exports as a NativeModule, checked; registered for moduleOfBuffer. */
-function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): NativeModule {
-  const e = instance.exports as unknown as Exports;
-  for (const name of EXPORTS) {
-    if (typeof e[name] !== 'function') throw new Error(`bdj.wasm has no export ${name}: it is not this code's module`);
+function wrap(instance: WebAssembly.Instance, memory: WebAssembly.Memory): WasmNativeModule {
+  return moduleOver(instance.exports as unknown as NativeExports, memory, 'bdj.wasm');
+}
+
+/**
+ * The C module's functions `exports` over the block's bytes `buffer` as a NativeModule, checked as a WebAssembly
+ * module's are (every export there, the same layout version) and registered for moduleOfBuffer: for a host that
+ * compiles the C code natively and gives the block to JavaScript as one buffer that never detaches nor grows. The heap
+ * goes on that buffer with createHeapOn, before any Jvm made with the module.
+ */
+export function nativeModuleFrom(exports: NativeExports, buffer: ArrayBufferLike): NativeModule {
+  return moduleOver(exports, { buffer }, 'the native module');
+}
+
+function moduleOver<M extends { readonly buffer: ArrayBufferLike }>(e: NativeExports, memory: M, name: string): NativeModule & { readonly memory: M } {
+  for (const key of EXPORTS) {
+    if (typeof e[key] !== 'function') throw new Error(`${name} has no export ${key}: it is not this code's module`);
   }
   const version = e.bdj_layout_version() >>> 0;
   if (version !== LAYOUT_VERSION) {
-    throw new Error(`bdj.wasm was built from layout version ${version}, but this code has layout version ${LAYOUT_VERSION}: rebuild it (npm run wasm:build:bdj)`);
+    throw new Error(`${name} was built from layout version ${version}, but this code has layout version ${LAYOUT_VERSION}: rebuild it (npm run wasm:build:bdj)`);
   }
-  const module: NativeModule = {
+  const module = {
     memory,
-    alloc: (n) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
+    alloc: (n: number) => (n >= 0 && n <= new Int32Array(memory.buffer, HEAP_MAX, 1)[0]! ? e.bdj_alloc(n) >>> 0 : 0),
     layoutVersion: () => e.bdj_layout_version() >>> 0,
-    selftest: (x) => e.bdj_selftest(x) >>> 0,
-    classRecord: (id) => e.bdj_class_record(id) >>> 0,
-    methodRecord: (id) => e.bdj_method_record(id) >>> 0,
-    assignable: (from, to) => e.bdj_assignable(from, to) !== 0,
-    select: (receiver, method, iface) => e.bdj_select(receiver, method, iface ? 1 : 0) >>> 0,
-    slotCheck: (thread, at, n, ref, mode) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
-    run: (thread, budget) => e.bdj_run(thread, budget),
-    fmod: (x, y) => e.bdj_fmod(x, y),
-    fmodf: (x, y) => e.bdj_fmodf(x, y),
-    collect: (rootsAt, exactCount, maybeCount) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
+    selftest: (x: number) => e.bdj_selftest(x) >>> 0,
+    classRecord: (id: number) => e.bdj_class_record(id) >>> 0,
+    methodRecord: (id: number) => e.bdj_method_record(id) >>> 0,
+    assignable: (from: number, to: number) => e.bdj_assignable(from, to) !== 0,
+    select: (receiver: number, method: number, iface: boolean) => e.bdj_select(receiver, method, iface ? 1 : 0) >>> 0,
+    slotCheck: (thread: number, at: number, n: number, ref: number, mode: number) => e.bdj_slot_check(thread, at, n, ref, mode) >>> 0,
+    // called once a slice, so without a wrapper of its own
+    run: e.bdj_run,
+    fmod: (x: number, y: number) => e.bdj_fmod(x, y),
+    fmodf: (x: number, y: number) => e.bdj_fmodf(x, y),
+    collect: (rootsAt: number, exactCount: number, maybeCount: number) => e.bdj_collect(rootsAt, exactCount, maybeCount) >>> 0,
   };
   loaded.push(new WeakRef(module));
   return module;
